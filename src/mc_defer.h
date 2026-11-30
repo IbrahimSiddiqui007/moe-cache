@@ -56,8 +56,9 @@ inline void apply(defer_t & d, float * w, size_t nb1, size_t nb2, int64_t n_embd
         d.pending.clear();
         d.pending_layer = -1;
     }
-    // the last layer never defers: nothing comes after it to add the outputs into
-    if (layer < n_layer - 1 && d.n > 0 && d.n <= n_used / 2) {
+    // the last two layers never defer: nothing comes after the last one, and the last layer's FFN input is cropped to the output rows (llama.cpp
+    // get_rows before it: 0 rows in a window half that scores nothing, so it never reaches the executor), so nothing can be added there
+    if (layer < n_layer - 2 && d.n > 0 && d.n <= n_used / 2) {
         d.pending.assign(want, 0.0f);
         for (int64_t t = 0; t < n_tok; t++) {
             float * tok = (float *) ((char *) w + (size_t) t * nb2);

@@ -761,6 +761,7 @@ void print_capabilities(state_t & s) {
     }
     if (s.fewer > 0) o += std::string(" approx_fewer=") + std::to_string(s.fewer);
     if (s.defer > 0) o += std::string(" approx_defer=") + std::to_string(s.defer);
+    if (s.defer_claim) o += " defer_claim=on";
     if (s.route_mode) o += std::string(" approx_route=skip");
     {   // AUD-005: boolean switches that are set to something other than their default (one parse for all: mc_env.h)
         static const struct { const char * name; bool def; } flags[] = {

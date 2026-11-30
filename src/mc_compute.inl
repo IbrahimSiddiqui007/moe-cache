@@ -273,24 +273,27 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
             // expert deferral (MOE_CACHE_DEFER, quality test only, mc_defer.h): on the weighted node a layer's expert sum exists in full, and
             // the router weights were computed just before it, so its lowest-ranked slots can still be moved to the next layer (the combined
             // sum over the two layers stays the same). Unset MOE_CACHE_DEFER never reaches this.
-            if (s.defer > 0 && nd->op == GGML_OP_MUL && nd->type == GGML_TYPE_F32 && nd->src[0] && nd->src[0]->src[0] &&
+            if (s.defer_claim && nd->op == GGML_OP_MUL && nd->type == GGML_TYPE_F32 && nd->src[0] && nd->src[0]->src[0] &&
                 strncmp(nd->name, "ffn_moe_weighted-", 17) == 0 && strncmp(nd->src[0]->name, "ffn_moe_down", 12) == 0 &&
                 s.by_tensor.find(nd->src[0]->src[0]) != s.by_tensor.end()) {
-                st = exec_run_nodes(c, cg, batch);      // this node too: its data must be complete before the deferral reads it
-                batch.clear();
-                if (st != GGML_STATUS_SUCCESS) {
-                    break;
-                }
-                if (nd->ne[2] <= s.exec_maxcol) {       // the batch sizes the executor takes; a larger prompt keeps every expert in place
-                    if (s.defer_n_layer < 0) {          // the model's layer count, computed once
-                        int mx = -1;
-                        for (const auto & t : s.tensors) {
-                            mx = std::max(mx, t->layer);
-                        }
-                        s.defer_n_layer = mx + 1;
+                s.defer_claimed++;
+                if (s.defer > 0) {
+                    st = exec_run_nodes(c, cg, batch);      // this node too: its data must be complete before the deferral reads it
+                    batch.clear();
+                    if (st != GGML_STATUS_SUCCESS) {
+                        break;
                     }
-                    mcdefer::apply(s.defer_st, (float *) nd->data, (size_t) nd->nb[1], (size_t) nd->nb[2], nd->ne[0], (int) nd->ne[1],
-                                   nd->ne[2], atoi(strrchr(nd->name, '-') + 1), s.defer_n_layer);
+                    if (nd->ne[2] <= s.exec_maxcol) {       // the batch sizes the executor takes; a larger prompt keeps every expert in place
+                        if (s.defer_n_layer < 0) {          // the model's layer count, computed once
+                            int mx = -1;
+                            for (const auto & t : s.tensors) {
+                                mx = std::max(mx, t->layer);
+                            }
+                            s.defer_n_layer = mx + 1;
+                        }
+                        mcdefer::apply(s.defer_st, (float *) nd->data, (size_t) nd->nb[1], (size_t) nd->nb[2], nd->ne[0], (int) nd->ne[1],
+                                       nd->ne[2], atoi(strrchr(nd->name, '-') + 1), s.defer_n_layer);
+                    }
                 }
             }
         }

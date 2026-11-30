@@ -406,6 +406,9 @@
             if (fewer > 0) {
                 fprintf(stderr, "moe-cache: approximate: fewer experts (MOE_CACHE_FEWER=%d): %llu of the lowest-ranked picks on executor layers dropped\n", fewer, (unsigned long long) fewer_dropped);
             }
+            if (defer_claim) {
+                fprintf(stderr, "moe-cache: expert deferral claim: the plugin computed %llu router-weight MULs\n", (unsigned long long) defer_claimed);
+            }
             if (defer > 0) {
                 fprintf(stderr, "moe-cache: approximate: expert deferral (MOE_CACHE_DEFER=%d): %llu expert outputs moved one layer later, %llu gaps\n",
                         defer, (unsigned long long) defer_st.moved, (unsigned long long) defer_st.gaps);

@@ -21,6 +21,8 @@ struct state_route_t {
     // experts of a layer are not added into that layer's expert sum but into the next one's, which emulates computing them one layer later (so
     // CPU experts could overlap the next layer's GPU attention). The sum over each pair of layers stays the same (mc_defer.h).
     int  defer = 0;
+    bool defer_claim = false;                           // MOE_CACHE_DEFER>0 or MOE_CACHE_DEFER_CLAIM=1: the plugin also computes the router-weight MUL of short batches (mc_device.inl)
+    uint64_t defer_claimed = 0;                         // weighted MULs the plugin really computed (the control arm's proof that the claim happened)
     int  defer_n_layer = -1;                            // the model's layer count (largest layer among s.tensors + 1), computed on the first deferral
     mcdefer::defer_t defer_st;
     std::unordered_map<const ggml_tensor *, std::vector<int32_t>> route_ids;   // ids tensor -> effective expert per (token, pick); -1 = skipped

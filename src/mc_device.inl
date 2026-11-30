@@ -66,8 +66,7 @@ bool gpu_sum_on() {
 }
 
 // ENGINE-1316 (MOE_CACHE_DEFER=N, or MOE_CACHE_DEFER_CLAIM=1 for the control arm: claim, defer nothing): the router-weight MUL of a SHORT batch is not ours by default
-// (it runs on the GPU, in another split than the experts), so the deferral could never see its data. With either switch the plugin also takes that MUL (f32
-// elementwise, same arithmetic on every backend, the arm "claim only" checks that). Both unset: nothing changes.
+// (it runs on the GPU, in another split than the experts), so the deferral could never see its data. With either switch the plugin also takes that MUL (f32 elementwise, but CUDA fuses the MUL with the sum when it starts a CUDA split, so the arithmetic can differ in the last bit: the "claim only" arm measures that). Both unset: nothing changes.
 bool defer_claim_on() {
     static const bool on = [] {
         const char * a = getenv("MOE_CACHE_DEFER"), * b = getenv("MOE_CACHE_DEFER_CLAIM");

@@ -47,8 +47,8 @@ int main() {
         buf_t w1 = ref1, w2 = ref2;
         mcdefer::defer_t d;
         d.n = 2;
-        mcdefer::apply(d, w1.mem.data(), w1.nb1, w1.nb2, NE, NU, NT, 2, NL);
-        mcdefer::apply(d, w2.mem.data(), w2.nb1, w2.nb2, NE, NU, NT, 3, NL);
+        mcdefer::apply(d, w1.mem.data(), w1.nb1, w1.nb2, NE, NU, NT, 2, NL + 1);
+        mcdefer::apply(d, w2.mem.data(), w2.nb1, w2.nb2, NE, NU, NT, 3, NL + 1);
         CHECK(d.moved == 2 * (uint64_t) NT);
         CHECK(d.added == 2 * (uint64_t) NT);
         CHECK(d.pending.empty());
@@ -84,6 +84,16 @@ int main() {
         buf_t w = make(NE, NU, NT, 0);
         buf_t ref = w;
         mcdefer::apply(d, w.mem.data(), w.nb1, w.nb2, NE, NU, NT, NL - 1, NL);
+        CHECK(d.pending.empty() && d.moved == 0);
+        CHECK(memcmp(w.mem.data(), ref.mem.data(), w.mem.size() * sizeof(float)) == 0);
+    }
+
+    // the last two layers never defer (the last layer's input is cropped to the output rows)
+    {
+        mcdefer::defer_t d;
+        d.n = 1;
+        buf_t w = make(NE, NU, NT, 0), ref = w;
+        mcdefer::apply(d, w.mem.data(), w.nb1, w.nb2, NE, NU, NT, NL - 2, NL);
         CHECK(d.pending.empty() && d.moved == 0);
         CHECK(memcmp(w.mem.data(), ref.mem.data(), w.mem.size() * sizeof(float)) == 0);
     }
