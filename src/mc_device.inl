@@ -65,6 +65,17 @@ bool gpu_sum_on() {
     return on;
 }
 
+// ENGINE-1316 (MOE_CACHE_DEFER=N, or MOE_CACHE_DEFER_CLAIM=1 for the control arm: claim, defer nothing): the router-weight MUL of a SHORT batch is not ours by default
+// (it runs on the GPU, in another split than the experts), so the deferral could never see its data. With either switch the plugin also takes that MUL (f32
+// elementwise, same arithmetic on every backend, the arm "claim only" checks that). Both unset: nothing changes.
+bool defer_claim_on() {
+    static const bool on = [] {
+        const char * a = getenv("MOE_CACHE_DEFER"), * b = getenv("MOE_CACHE_DEFER_CLAIM");
+        return (a && atoi(a) > 0) || (b && mcenv::flag_value(b, false));
+    }();
+    return on;
+}
+
 bool is_expert_output(const ggml_tensor * t) {
     if (!t || t->op != GGML_OP_MUL_MAT_ID) {
         return false;
@@ -103,6 +114,10 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
         fprintf(stderr, "moe-cache: supports_op %s src0=%s buf=%p\n", ggml_op_name(op->op), op->src[0] ? op->src[0]->name : "-", op->src[0] ? (void *) op->src[0]->buffer : nullptr);
     }
     if (op->op == g_op_glu) {
+        return true;
+    }
+    if (defer_claim_on() && op->op == GGML_OP_MUL && op->type == GGML_TYPE_F32 && op->ne[2] <= EXEC_MAXCOL && is_expert_output(op->src[0]) &&
+        strncmp(op->name, "ffn_moe_weighted-", 17) == 0) {
         return true;
     }
     switch (op->op) {

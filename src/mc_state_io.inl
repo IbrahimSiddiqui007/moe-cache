@@ -409,6 +409,8 @@
             if (defer > 0) {
                 fprintf(stderr, "moe-cache: approximate: expert deferral (MOE_CACHE_DEFER=%d): %llu expert outputs moved one layer later, %llu gaps\n",
                         defer, (unsigned long long) defer_st.moved, (unsigned long long) defer_st.gaps);
+                fprintf(stderr, "moe-cache: approximate: expert deferral added %llu of the moved outputs into the next layer, dropped %llu (they reached no layer)\n",
+                        (unsigned long long) defer_st.added, (unsigned long long) defer_st.dropped);
             }
             if (small_mapped || small_over) {
                 fprintf(stderr, "moe-cache: cache smaller than one op: %llu experts mapped from the model file, %llu loaded over the cache size\n",

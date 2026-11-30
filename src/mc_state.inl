@@ -694,7 +694,8 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             fewer = std::max(0, std::min(64, atoi(v)));
         }
         if (const char * v = getenv("MOE_CACHE_DEFER")) {
-            defer = mcdefer::clamp_n(atoi(v));          // 0..4; each layer also caps it at half of its picks (mc_defer.h)
+            defer = mcdefer::clamp_n(atoi(v));
+            defer_st.n = defer;          // 0..4; each layer also caps it at half of its picks (mc_defer.h)
         }
         if (const char * v = getenv("MOE_CACHE_ROUTE_KEEP")) {
             route_keep = atoi(v);

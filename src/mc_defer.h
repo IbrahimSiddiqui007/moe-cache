@@ -14,7 +14,7 @@ struct defer_t {
     int n = 0;                  // how many of the lowest-ranked picks to defer (0 = off; capped per layer at half of the picks)
     int pending_layer = -1;     // the layer the pending outputs came from (-1: none)
     std::vector<float> pending; // n_embd x n x n_tok, token after token
-    uint64_t moved = 0, added = 0, gaps = 0;
+    uint64_t moved = 0, added = 0, gaps = 0, dropped = 0;   // dropped: pending outputs that never reached a next layer (a new pass started, or the batch size changed): the arm is void
 };
 
 // the env value: at most 4, never negative (a huge N would defer most of a layer's experts)
@@ -22,7 +22,7 @@ inline int clamp_n(int v) {
     return v < 0 ? 0 : v > 4 ? 4 : v;
 }
 
-// the start of each graph compute: pending outputs of the last layer would be nonsense in a new graph
+// forgets pending outputs (tests; the plugin relies on the layer rule in apply, not on a reset per graph: one graph is one scheduler split)
 inline void reset(defer_t & d) {
     d.pending.clear();
     d.pending_layer = -1;
@@ -32,7 +32,14 @@ inline void reset(defer_t & d) {
 // (a) add what an earlier layer deferred into this one's first n slots (slot k gets deferred pick k; the layer's sum is the same wherever it lands), (b) move this layer's own last n slots to the next layer.
 inline void apply(defer_t & d, float * w, size_t nb1, size_t nb2, int64_t n_embd, int n_used, int64_t n_tok, int layer, int n_layer) {
     const size_t want = (size_t) n_embd * (size_t) d.n * (size_t) n_tok;
-    if (!d.pending.empty() && d.pending.size() == want) {       // sized for (n_embd, n_tok) with the current n
+    // exec_run_graph runs once per scheduler split, so pending outputs must survive from one split to the next; a pass ends when the layer number
+    // does not grow (the next token / batch starts again at a lower layer), and what is still pending then reached no layer: counted, never silent
+    if (!d.pending.empty() && (d.pending_layer >= layer || d.pending.size() != want)) {
+        d.dropped += (uint64_t) (d.pending.size() / (size_t) n_embd);
+        d.pending.clear();
+        d.pending_layer = -1;
+    }
+    if (!d.pending.empty()) {       // sized for (n_embd, n_tok) with the current n (checked above)
         if (d.pending_layer != layer - 1) {
             d.gaps++;       // a layer in between did not defer (dense layer, or its weighted node was not hooked)
         }

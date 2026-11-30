@@ -157,6 +157,29 @@ int main() {
         CHECK(d.gaps == 1);
     }
 
+    // a new pass (the layer number does not grow) drops what is still pending, counted; a batch-size change does the same
+    {
+        mcdefer::defer_t d;
+        d.n = 2;
+        buf_t w = make(NE, NU, NT, 0);
+        mcdefer::apply(d, w.mem.data(), w.nb1, w.nb2, NE, NU, NT, 7, 10);       // layer 7 defers 2 x NT outputs
+        CHECK(d.pending_layer == 7 && d.dropped == 0);
+        buf_t w0 = make(NE, NU, NT, 0), ref0 = w0;
+        mcdefer::apply(d, w0.mem.data(), w0.nb1, w0.nb2, NE, NU, NT, 0, 10);    // the next token starts at layer 0: nothing is added to it
+        CHECK(d.dropped == 2 * (uint64_t) NT && d.added == 0 && d.gaps == 0);
+        CHECK(d.pending_layer == 0);                                           // and layer 0 deferred its own again
+        buf_t w1 = make(NE, NU, NT - 1, 0);
+        mcdefer::apply(d, w1.mem.data(), w1.nb1, w1.nb2, NE, NU, NT - 1, 1, 10); // other batch size: the old pending cannot be added
+        CHECK(d.dropped == 4 * (uint64_t) NT && d.added == 0);
+        // split by split: one apply per call, nothing is reset in between, so a deferral survives from layer l to layer l+1
+        mcdefer::defer_t e;
+        e.n = 2;
+        buf_t a = make(NE, NU, NT, 0), b = make(NE, NU, NT, 0);
+        mcdefer::apply(e, a.mem.data(), a.nb1, a.nb2, NE, NU, NT, 4, 10);
+        mcdefer::apply(e, b.mem.data(), b.nb1, b.nb2, NE, NU, NT, 5, 10);
+        CHECK(e.added == 2 * (uint64_t) NT && e.dropped == 0 && e.gaps == 0 && e.moved == 4 * (uint64_t) NT);
+    }
+
     // N=0 changes nothing (memcmp)
     {
         buf_t w = make(NE, NU, NT, 1);

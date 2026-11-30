@@ -175,9 +175,6 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
     const int n = ggml_graph_n_nodes(cg);
     std::vector<int> batch;
     enum ggml_status st = GGML_STATUS_SUCCESS;
-    if (s.defer > 0) {
-        mcdefer::reset(s.defer_st);    // a graph never carries pending outputs across graphs
-    }
     for (int i = 0; i < n && st == GGML_STATUS_SUCCESS; i++) {
         if (mcabort::stop_requested(mcabort::global())) {      // SERVER-012: a cancelled request does not finish the micro-batch
             st = GGML_STATUS_ABORTED;
