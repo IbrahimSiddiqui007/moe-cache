@@ -1080,6 +1080,19 @@ try:
     check(mc.settle_first_start(x, q) is not x, "q8_0 -> f16 KV (looser) is taken without a size condition")
 finally:
     mc.say = _old_say
+def _kvpl(k, v, compute, state):
+    y = _pl3(state=state, compute=compute); y.cmd = y.cmd + ["-ctk", k, "-ctv", v]; return y
+_old_say = mc.say; mc.say = lambda *a_, **k_: None
+try:
+    for (k1, v1, k2, v2) in (("q8_0", "q8_0", "q8_0", "q4_0"), ("q8_0", "q8_0", "q4_0", "q4_0"), ("q8_0", "q4_0", "q4_0", "q4_0"), ("f16", "f16", "q8_0", "q4_0")):
+        x = _kvpl(k1, v1, 1750, "tuned")
+        check(mc.settle_first_start(x, lambda: _kvpl(k2, v2, 1500, "cached")) is x, f"KV {k1}/{v1} -> {k2}/{v2} with a smaller measured buffer: not taken")
+        x = _kvpl(k1, v1, 1750, "tuned")
+        check(mc.settle_first_start(x, lambda: _kvpl(k2, v2, 2600, "cached")) is not x, f"KV {k1}/{v1} -> {k2}/{v2} with a bigger measured buffer: taken")
+    x = _kvpl("q4_0", "q4_0", 1750, "tuned")
+    check(mc.settle_first_start(x, lambda: _kvpl("q8_0", "q4_0", 1500, "cached")) is not x, "KV q4_0/q4_0 -> K q8_0 / V q4_0 (a step UP the ladder) is taken freely")
+finally:
+    mc.say = _old_say
 check(not hasattr(mc, "_without_port"), "_without_port is gone (unused)")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

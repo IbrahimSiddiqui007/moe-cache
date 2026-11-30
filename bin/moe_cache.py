@@ -3238,7 +3238,7 @@ def settle_first_start(plan, replan):
     Right after a tune that measured in THIS start, the plan is made once more the way the next start makes it (replan() -> a plan with the stored pick replayed on the measured buffers,
     the commit check included), and that plan starts the server when its command or environment differs (not counted: the port, the live --cache-ram value and the RAM-derived environment values, SETTLE_LIVE_ENV: they drift between two plans made seconds apart). Nothing new is guessed: it is the plan the second start already runs. Not done when
     the tune did not measure here (stored pick, --exact, skipped, too slow, aborted), when the replan is not the replay of the same stored result, or is refused/failed: then the first plan
-    starts as before. A STRICTER re-plan (more expert layers on the CPU, smaller -ub, a smaller GPU expert cache, an f16 KV cache turned into a quantized one) is taken only when the measured compute buffer is bigger than the planned one: a smaller GPU room alone
+    starts as before. A STRICTER re-plan (more expert layers on the CPU, smaller -ub, a smaller GPU expert cache, any step down the KV ladder f16 > q8_0/q8_0 > K q8_0 + V q4_0 > q4_0/q4_0) is taken only when the measured compute buffer is bigger than the planned one: a smaller GPU room alone
     is not a measurement of the buffers (the free figure moves right after the probe servers stop). Returns the plan to run."""
     info = getattr(plan, "autotune", None)
     if not isinstance(info, dict) or info.get("state") != "tuned" or not info.get("key") or plan.commit_refusal:
@@ -3277,7 +3277,8 @@ def settle_first_start(plan, replan):
         diff = ["other settings (cache size, -ot, environment other than the RAM readings)"]
     n1, n2, u1, u2 = num(plan.cmd, "--n-cpu-moe", "-ncmoe"), num(p2.cmd, "--n-cpu-moe", "-ncmoe"), num(plan.cmd, "-ub", "--ubatch-size"), num(p2.cmd, "-ub", "--ubatch-size")
     g1, g2 = num(plan.cmd, "--moe-cache-mib"), num(p2.cmd, "--moe-cache-mib")
-    kvq = kv_quantized(p2.cmd) and not kv_quantized(plan.cmd)          # f16 -> quantized KV (the Windows commit check after the probes can do it): less memory, a quality cost
+    kvq = (kv_fit_index(arg_after(p2.cmd, "-ctk", "--cache-type-k"), arg_after(p2.cmd, "-ctv", "--cache-type-v"))
+           > kv_fit_index(arg_after(plan.cmd, "-ctk", "--cache-type-k"), arg_after(plan.cmd, "-ctv", "--cache-type-v")))          # a step down the KV ladder (f16, q8/q8, K q8 / V q4, q4/q4): less memory, a quality cost
     stricter = (kvq or (n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
                 or (g1 is not None and g2 is not None and g2 < g1))          # a smaller GPU expert cache and a KV switch to a quantized type count too (-ot moves are not looked at: slower, never an out-of-memory risk, but a quantized KV cache is a quality change, so it needs its measured reason)
     c1, c2 = mib(plan), mib(p2)
