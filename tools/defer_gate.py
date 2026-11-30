@@ -78,7 +78,9 @@ def main():
             print(f"{tag}: base logits reused (same commit, library, binary and text)")
         else:
             print(f"{tag}: writes the base logits")
-            run(tag, path, False, env)
+            btxt = run(tag, path, False, env)
+            if tag == "base_C0" and not re.search(r"expert deferral claim: the plugin computed [1-9]\d* router-weight MULs", btxt):
+                print("FAIL: the claim-only base run did not compute any router-weight MUL (the claim did not happen)"); sys.exit(2)
             json.dump(meta, open(mp, "w"))
         return path
 

@@ -69,8 +69,7 @@ bool gpu_sum_on() {
 // (it runs on the GPU, in another split than the experts), so the deferral could never see its data. With either switch the plugin also takes that MUL (f32 elementwise, but CUDA fuses the MUL with the sum when it starts a CUDA split, so the arithmetic can differ in the last bit: the "claim only" arm measures that). Both unset: nothing changes.
 bool defer_claim_on() {
     static const bool on = [] {
-        const char * a = getenv("MOE_CACHE_DEFER"), * b = getenv("MOE_CACHE_DEFER_CLAIM");
-        return (a && atoi(a) > 0) || (b && mcenv::flag_value(b, false));
+        return mcdefer::claim_wanted(getenv("MOE_CACHE_DEFER"), getenv("MOE_CACHE_DEFER_CLAIM"));
     }();
     return on;
 }

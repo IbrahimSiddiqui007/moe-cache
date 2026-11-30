@@ -6,6 +6,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 
 namespace mcdefer {
@@ -16,6 +18,18 @@ struct defer_t {
     std::vector<float> pending; // n_embd x n x n_tok, token after token
     uint64_t moved = 0, added = 0, gaps = 0, dropped = 0;   // dropped: pending outputs that never reached a next layer (a new pass started, or the batch size changed): the arm is void
 };
+
+// the claim predicate shared by the device (which node the plugin takes) and the state (which counts and hooks it): one function, so they cannot disagree.
+// defer_env = MOE_CACHE_DEFER, claim_env = MOE_CACHE_DEFER_CLAIM (either may be null). Claim = deferral on, or the claim-only control switch not off/0/false/no.
+inline bool claim_wanted(const char * defer_env, const char * claim_env) {
+    if (defer_env && atoi(defer_env) > 0) {
+        return true;
+    }
+    if (!claim_env || !*claim_env) {
+        return false;
+    }
+    return strcmp(claim_env, "0") != 0 && strcmp(claim_env, "off") != 0 && strcmp(claim_env, "false") != 0 && strcmp(claim_env, "no") != 0;
+}
 
 // the env value: at most 4, never negative (a huge N would defer most of a layer's experts)
 inline int clamp_n(int v) {

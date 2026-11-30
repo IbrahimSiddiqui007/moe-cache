@@ -98,6 +98,15 @@ int main() {
         CHECK(memcmp(w.mem.data(), ref.mem.data(), w.mem.size() * sizeof(float)) == 0);
     }
 
+    // the claim predicate (device and state use this one function)
+    CHECK(!mcdefer::claim_wanted(nullptr, nullptr));
+    CHECK(!mcdefer::claim_wanted("0", ""));
+    CHECK(!mcdefer::claim_wanted("0", "0"));
+    CHECK(!mcdefer::claim_wanted(nullptr, "off"));
+    CHECK(mcdefer::claim_wanted("2", nullptr));
+    CHECK(mcdefer::claim_wanted(nullptr, "1"));
+    CHECK(!mcdefer::claim_wanted("-1", nullptr));
+
     // the clamp: 0..4
     CHECK(mcdefer::clamp_n(-3) == 0);
     CHECK(mcdefer::clamp_n(0) == 0);
