@@ -3207,7 +3207,8 @@ def server(argv):
 def _replan_from_stored(full_argv, machine=None):
     """LAUNCHER-1323: the plan the NEXT start would make: the same arguments planned again from scratch (fresh options, so no state of the first plan leaks), without measuring
     (the auto-tune reads the pick it just stored; --retune is dropped here, it only said "measure", which was just done), quiet (nothing printed twice). machine: the first plan's
-    own Machine (its device listing and memory readings are not taken again seconds after the probe servers stopped)."""
+    own Machine object (its 60 s device-listing memo may still hold; its free-memory and RAM readings are LIVE and are read again, seconds after the probe servers stopped: why
+    settle_first_start ignores the RAM-derived settings and takes a stricter plan only on a bigger measured buffer)."""
     a2, extra2, argv2 = parse_server(list(full_argv))
     a2.autotune_probe = False
     a2.retune = False
@@ -3216,6 +3217,18 @@ def _replan_from_stored(full_argv, machine=None):
 
 SETTLE_FLAGS = (("-ub", ("-ub", "--ubatch-size")), ("--n-cpu-moe", ("--n-cpu-moe", "-ncmoe")), ("-np", ("-np", "--parallel")), ("-ctk", ("-ctk", "--cache-type-k")),
                 ("-ctv", ("-ctv", "--cache-type-v")), ("--moe-cache-mib", ("--moe-cache-mib",)))
+
+
+SETTLE_LIVE_ENV = ("MOE_CACHE_RAM_GIB", "MOE_CACHE_MAX_RAM_GB", "MOE_CACHE_PEER_CAP_GIB", "MOE_CACHE_HOST_RESERVE_MIB")      # worked out from the RAM / commit available NOW: they drift between two plans made seconds apart
+
+
+def _settle_view(cmd, env):
+    """(command without the port and the live --cache-ram value, environment without the live RAM readings): what a re-plan has to change to count as a different plan."""
+    c, mask = [], False
+    for t in cmd:
+        c.append("<live>" if mask else t)
+        mask = t in ("--port", "--cache-ram")
+    return c, sorted((k, v) for k, v in env if k not in SETTLE_LIVE_ENV)
 
 
 def _without_port(cmd):
@@ -3246,6 +3259,12 @@ def settle_first_start(plan, replan):
     saved = (LAUNCHER_CACHE[0], EXPECT_CPU_WORK[0], LOAD_NONE_BY_RULE[0])
     def keep():
         LAUNCHER_CACHE[0], EXPECT_CPU_WORK[0], LOAD_NONE_BY_RULE[0] = saved
+        pa = getattr(plan, "a", None)
+        if pa is not None and getattr(pa, "project", None) and not getattr(pa, "dry_run", False) and getattr(plan, "slotdir", None):
+            try:
+                write_server_id(plan.slotdir, plan.model, plan.ctx, plan.cmd)        # the re-plan wrote server.id from its own command (--project): plan 1's again
+            except Exception:
+                pass
         return plan
     try:
         p2 = replan()
@@ -3263,13 +3282,15 @@ def settle_first_start(plan, replan):
         v = arg_after(cmd, *names)
         return int(v) if isinstance(v, str) and v.isdigit() else None
     diff = [f"{n} {arg_after(plan.cmd, *f)} -> {arg_after(p2.cmd, *f)}" for n, f in SETTLE_FLAGS if arg_after(plan.cmd, *f) != arg_after(p2.cmd, *f)]
-    same = _without_port(p2.cmd) == _without_port(plan.cmd) and sorted(p2.env) == sorted(plan.env)
+    same = _settle_view(p2.cmd, p2.env) == _settle_view(plan.cmd, plan.env)
     if same:
         return keep()
     if not diff:
-        diff = ["other settings (cache size, -ot, environment)"]
+        diff = ["other settings (cache size, -ot, environment other than the RAM readings)"]
     n1, n2, u1, u2 = num(plan.cmd, "--n-cpu-moe", "-ncmoe"), num(p2.cmd, "--n-cpu-moe", "-ncmoe"), num(plan.cmd, "-ub", "--ubatch-size"), num(p2.cmd, "-ub", "--ubatch-size")
-    stricter = (n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
+    g1, g2 = num(plan.cmd, "--moe-cache-mib"), num(p2.cmd, "--moe-cache-mib")
+    stricter = ((n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
+                or (g1 is not None and g2 is not None and g2 < g1))          # a smaller GPU expert cache counts too (KV type and -ot moves are not looked at: documented, slower never unsafe)
     c1, c2 = mib(plan), mib(p2)
     if stricter and not (c1 is not None and c2 is not None and c2 > c1):
         return keep()

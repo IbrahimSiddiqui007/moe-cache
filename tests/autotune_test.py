@@ -989,6 +989,63 @@ try:
     check(r is kept, "re-plan raises: plan 1 kept")
 finally:
     mc.CACHE_DIR, mc.port_busy, mc.autotune_probe, mc.measured_loads, mc.walk_floor, mc.WINDOWS = saved5
+# no --ram (the default on Windows): the RAM-derived env values move with the free memory between plan 1 and the re-plan and must NOT count as a different plan
+class DriftM(Big):
+    avail = 24.0e9
+    def mem_available(self): return DriftM.avail
+tmp6 = tempfile.mkdtemp(prefix="settle-ram-"); open(os.path.join(tmp6, "libggml-moe-cache.so"), "w").close()
+saved6 = (mc.CACHE_DIR, mc.port_busy, mc.autotune_probe, mc.measured_loads, mc.walk_floor, mc.WINDOWS)
+mc.CACHE_DIR = os.path.join(tmp6, "cache"); mc.port_busy = lambda port: False; mc.WINDOWS = False
+recorded["on"] = False
+mc.autotune_probe = runner5
+mc.measured_loads = lambda *a_, **k_: (_ml_small if recorded["on"] else {})
+_ml_small = {"buffers": {u: {"compute_mib": 100} for u in (512, 1024, 2048, 3072, 4096)}}
+mc.walk_floor = lambda *a_, **k_: None
+argv6 = [m for m in argv5 if m not in ("--ram", "40")]
+try:
+    for measured_small in (False, True):
+        for f_ in [f_ for f_ in (os.listdir(os.path.join(mc.CACHE_DIR, "autotune")) if os.path.isdir(os.path.join(mc.CACHE_DIR, "autotune")) else []) if f_.endswith(".json")]:
+            os.unlink(os.path.join(mc.CACHE_DIR, "autotune", f_))
+        recorded["on"] = False
+        _ml_small = ({"buffers": {u: {"compute_mib": 100} for u in (512, 1024, 2048, 3072, 4096)}} if measured_small else {})
+        mc.measured_loads = lambda *a_, **k_: (_ml_small if recorded["on"] else {})
+        DriftM.avail = 24.0e9
+        a_, ex_, ar_ = mc.parse_server(argv6); a_.autotune_probe = True
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            q1 = mc.launch_plan(a_, ex_, ar_, machine=DriftM(tmp6), quiet=True)
+        ram1 = dict(q1.env).get("MOE_CACHE_RAM_GIB")
+        DriftM.avail = 23.95e9                      # 50 MB less free RAM when the re-plan is made
+        out6 = []; old_say = mc.say; mc.say = lambda t, err=False: out6.append(t)
+        try:
+            r6 = mc.settle_first_start(q1, lambda: mc._replan_from_stored(argv6, DriftM(tmp6)))
+        finally:
+            mc.say = old_say
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            q2 = mc._replan_from_stored(argv6, DriftM(tmp6))
+        check(ram1 is not None and dict(q2.env).get("MOE_CACHE_RAM_GIB") != ram1, "no --ram: the RAM figure of the env really moved between the two plans (the test has teeth)")
+        if measured_small:
+            check(r6 is not q1 and any("next start would make" in t and "--n-cpu-moe" in t for t in out6), "no --ram, buffers measured smaller: the re-plan is taken and the line names --n-cpu-moe")
+        else:
+            check(r6 is q1 and not any("next start would make" in t for t in out6), "no --ram, nothing measured differently: only the RAM figure moved -> plan 1 stays, nothing said")
+finally:
+    mc.CACHE_DIR, mc.port_busy, mc.autotune_probe, mc.measured_loads, mc.walk_floor, mc.WINDOWS = saved6
+# the live parts are ignored one by one
+p1 = _t3.SimpleNamespace(cmd=["ls", "--port", "8080", "--cache-ram", "2048", "-ub", "2048"], env=[("MOE_CACHE_RAM_GIB", "12.352"), ("MOE_CACHE_MAX_RAM_GB", "15.41"), ("A", "1")])
+p2_ = _t3.SimpleNamespace(cmd=["ls", "--port", "8081", "--cache-ram", "1900", "-ub", "2048"], env=[("MOE_CACHE_RAM_GIB", "12.398"), ("MOE_CACHE_MAX_RAM_GB", "15.46"), ("A", "1")])
+check(mc._settle_view(p1.cmd, p1.env) == mc._settle_view(p2_.cmd, p2_.env), "port, --cache-ram value and the RAM-derived env are not part of the compare")
+p2_.env[2] = ("A", "2"); check(mc._settle_view(p1.cmd, p1.env) != mc._settle_view(p2_.cmd, p2_.env), "another real env value is")
+# a smaller GPU cache is stricter (taken only with a bigger measured buffer)
+def _pl4(mib, compute):
+    q = _pl(0, "cached" if mib else "tuned", compute=compute); q.cmd = q.cmd + ["--moe-cache-mib", str(mib)]; q.env = []; return q
+_old_say = mc.say; mc.say = lambda *a_, **k_: None
+try:
+    x = _pl4(4000, 1750); x.autotune = {"state": "tuned", "key": "K1"}
+    check(mc.settle_first_start(x, lambda: _pl4(3000, 1500)) is x, "a smaller --moe-cache-mib with a SMALLER measured buffer: not taken")
+    x = _pl4(4000, 1750); x.autotune = {"state": "tuned", "key": "K1"}
+    check(mc.settle_first_start(x, lambda: _pl4(3000, 2500)) is not x, "a smaller --moe-cache-mib with a BIGGER measured buffer: taken")
+finally:
+    mc.say = _old_say
+
 # full command / environment compared; a stricter re-plan only when the measured compute buffer is bigger; model / ctx mismatch
 def _pl3(cmd_extra=(), env=(), ncmoe=8, compute=1750, state="tuned", ctx=65536, model="m", ub="2048"):
     q = _pl(ncmoe, state, compute=compute, ub=ub); q.cmd = q.cmd + list(cmd_extra); q.env = list(env); q.ctx = ctx; q.model = model; return q
