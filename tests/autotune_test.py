@@ -1066,5 +1066,20 @@ try:
 finally:
     mc.say = _old_say
 
+# f16 KV -> quantized KV (the Windows commit check after the probes) counts as stricter: taken only with a bigger measured compute buffer
+_old_say = mc.say; mc.say = lambda *a_, **k_: None
+try:
+    x = _pl3(); x.cmd = x.cmd + ["-ctk", "f16", "-ctv", "f16"]
+    q = lambda: (lambda y: (setattr(y, "cmd", y.cmd + ["-ctk", "q8_0", "-ctv", "q8_0"]), y)[1])(_pl3(state="cached", compute=1500))
+    check(mc.settle_first_start(x, q) is x, "f16 -> q8_0 KV with a SMALLER measured buffer: not taken (no measured reason)")
+    x = _pl3(); x.cmd = x.cmd + ["-ctk", "f16", "-ctv", "f16"]
+    q = lambda: (lambda y: (setattr(y, "cmd", y.cmd + ["-ctk", "q8_0", "-ctv", "q8_0"]), y)[1])(_pl3(state="cached", compute=2600))
+    check(mc.settle_first_start(x, q) is not x, "f16 -> q8_0 KV with a BIGGER measured buffer: taken")
+    x = _pl3(); x.cmd = x.cmd + ["-ctk", "q8_0", "-ctv", "q8_0"]
+    q = lambda: (lambda y: (setattr(y, "cmd", y.cmd + ["-ctk", "f16", "-ctv", "f16"]), y)[1])(_pl3(state="cached", compute=1500))
+    check(mc.settle_first_start(x, q) is not x, "q8_0 -> f16 KV (looser) is taken without a size condition")
+finally:
+    mc.say = _old_say
+check(not hasattr(mc, "_without_port"), "_without_port is gone (unused)")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

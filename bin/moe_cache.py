@@ -3231,26 +3231,14 @@ def _settle_view(cmd, env):
     return c, sorted((k, v) for k, v in env if k not in SETTLE_LIVE_ENV)
 
 
-def _without_port(cmd):
-    out, skip = [], False
-    for t in cmd:
-        if skip:
-            skip = False
-        elif t == "--port":
-            skip = True
-        else:
-            out.append(t)
-    return out
-
-
 def settle_first_start(plan, replan):
     """LAUNCHER-1323 (R19): the first start of a model on a machine plans with our compute-buffer table; the auto-tune's own probe loads then record llama-server's real buffer sizes
     (planner/load_record), and the NEXT start plans from them. PC RX 9070 XT, 35B UD-IQ3_XXS (records 2026-11-28, chain30 day_b): compute buffer 1750 -> 676 MiB at 64k, 3150 -> 816 at
     128k, so the first start ran --n-cpu-moe 8 / 17 and the second 4 / 8 (decode 76.5 -> 93.3, 59.8 -> 80.4, n=1 each, forecast). The walk could not close it: its fit limit used the same table.
     Right after a tune that measured in THIS start, the plan is made once more the way the next start makes it (replan() -> a plan with the stored pick replayed on the measured buffers,
-    the commit check included), and that plan starts the server when its command or environment differs. Nothing new is guessed: it is the plan the second start already runs. Not done when
+    the commit check included), and that plan starts the server when its command or environment differs (not counted: the port, the live --cache-ram value and the RAM-derived environment values, SETTLE_LIVE_ENV: they drift between two plans made seconds apart). Nothing new is guessed: it is the plan the second start already runs. Not done when
     the tune did not measure here (stored pick, --exact, skipped, too slow, aborted), when the replan is not the replay of the same stored result, or is refused/failed: then the first plan
-    starts as before. A STRICTER re-plan (more expert layers on the CPU, smaller -ub) is taken only when the measured compute buffer is bigger than the planned one: a smaller GPU room alone
+    starts as before. A STRICTER re-plan (more expert layers on the CPU, smaller -ub, a smaller GPU expert cache, an f16 KV cache turned into a quantized one) is taken only when the measured compute buffer is bigger than the planned one: a smaller GPU room alone
     is not a measurement of the buffers (the free figure moves right after the probe servers stop). Returns the plan to run."""
     info = getattr(plan, "autotune", None)
     if not isinstance(info, dict) or info.get("state") != "tuned" or not info.get("key") or plan.commit_refusal:
@@ -3289,8 +3277,9 @@ def settle_first_start(plan, replan):
         diff = ["other settings (cache size, -ot, environment other than the RAM readings)"]
     n1, n2, u1, u2 = num(plan.cmd, "--n-cpu-moe", "-ncmoe"), num(p2.cmd, "--n-cpu-moe", "-ncmoe"), num(plan.cmd, "-ub", "--ubatch-size"), num(p2.cmd, "-ub", "--ubatch-size")
     g1, g2 = num(plan.cmd, "--moe-cache-mib"), num(p2.cmd, "--moe-cache-mib")
-    stricter = ((n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
-                or (g1 is not None and g2 is not None and g2 < g1))          # a smaller GPU expert cache counts too (KV type and -ot moves are not looked at: documented, slower never unsafe)
+    kvq = kv_quantized(p2.cmd) and not kv_quantized(plan.cmd)          # f16 -> quantized KV (the Windows commit check after the probes can do it): less memory, a quality cost
+    stricter = (kvq or (n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
+                or (g1 is not None and g2 is not None and g2 < g1))          # a smaller GPU expert cache and a KV switch to a quantized type count too (-ot moves are not looked at: slower, never an out-of-memory risk, but a quantized KV cache is a quality change, so it needs its measured reason)
     c1, c2 = mib(plan), mib(p2)
     if stricter and not (c1 is not None and c2 is not None and c2 > c1):
         return keep()
