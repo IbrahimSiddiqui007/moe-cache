@@ -3175,7 +3175,7 @@ def server(argv):
     a.autotune_probe = not (a.dry_run or a.plan_json)       # LAUNCHER-994: only a real start measures; everything that just describes the launch reads the stored pick
     plan = launch_plan(a, extra, argv, quiet=a.plan_json)
     if a.autotune_probe:
-        plan = settle_first_start(plan, lambda: _replan_from_stored(full_argv))        # LAUNCHER-1323
+        plan = settle_first_start(plan, lambda: _replan_from_stored(full_argv, plan.machine))        # LAUNCHER-1323
     if plan.commit_refusal and not a.dry_run and not a.plan_json:
         raise SystemExit(plan.commit_refusal)       # LAUNCHER-991: before anything loads a model, the --approx canary included
     if a.max_ram and not a.plan_json:
@@ -3204,15 +3204,30 @@ def server(argv):
     return run_launch_plan(plan)
 
 
-def _replan_from_stored(full_argv):
+def _replan_from_stored(full_argv, machine=None):
     """LAUNCHER-1323: the plan the NEXT start would make: the same arguments planned again from scratch (fresh options, so no state of the first plan leaks), without measuring
-    (the auto-tune reads the pick it just stored), quiet (nothing printed twice)."""
+    (the auto-tune reads the pick it just stored; --retune is dropped here, it only said "measure", which was just done), quiet (nothing printed twice). machine: the first plan's
+    own Machine (its device listing and memory readings are not taken again seconds after the probe servers stopped)."""
     a2, extra2, argv2 = parse_server(list(full_argv))
     a2.autotune_probe = False
-    return launch_plan(a2, extra2, argv2, quiet=True)
+    a2.retune = False
+    return launch_plan(a2, extra2, argv2, machine=machine, quiet=True)
 
 
-SETTLE_FLAGS = (("-ub", ("-ub", "--ubatch-size")), ("--n-cpu-moe", ("--n-cpu-moe", "-ncmoe")), ("-np", ("-np", "--parallel")), ("-ctk", ("-ctk", "--cache-type-k")))
+SETTLE_FLAGS = (("-ub", ("-ub", "--ubatch-size")), ("--n-cpu-moe", ("--n-cpu-moe", "-ncmoe")), ("-np", ("-np", "--parallel")), ("-ctk", ("-ctk", "--cache-type-k")),
+                ("-ctv", ("-ctv", "--cache-type-v")), ("--moe-cache-mib", ("--moe-cache-mib",)))
+
+
+def _without_port(cmd):
+    out, skip = [], False
+    for t in cmd:
+        if skip:
+            skip = False
+        elif t == "--port":
+            skip = True
+        else:
+            out.append(t)
+    return out
 
 
 def settle_first_start(plan, replan):
@@ -3220,29 +3235,46 @@ def settle_first_start(plan, replan):
     (planner/load_record), and the NEXT start plans from them. PC RX 9070 XT, 35B UD-IQ3_XXS (records 2026-11-28, chain30 day_b): compute buffer 1750 -> 676 MiB at 64k, 3150 -> 816 at
     128k, so the first start ran --n-cpu-moe 8 / 17 and the second 4 / 8 (decode 76.5 -> 93.3, 59.8 -> 80.4, n=1 each, forecast). The walk could not close it: its fit limit used the same table.
     Right after a tune that measured in THIS start, the plan is made once more the way the next start makes it (replan() -> a plan with the stored pick replayed on the measured buffers,
-    the commit check included), and that plan starts the server when it differs. Nothing new is guessed: it is the plan the second start already runs. Not done when the tune did not
-    measure here (stored pick, --exact, skipped, too slow, aborted), when the replan is not the replay of the same stored result, or is refused/failed: then the first plan starts as before.
-    Returns the plan to run."""
+    the commit check included), and that plan starts the server when its command or environment differs. Nothing new is guessed: it is the plan the second start already runs. Not done when
+    the tune did not measure here (stored pick, --exact, skipped, too slow, aborted), when the replan is not the replay of the same stored result, or is refused/failed: then the first plan
+    starts as before. A STRICTER re-plan (more expert layers on the CPU, smaller -ub) is taken only when the measured compute buffer is bigger than the planned one: a smaller GPU room alone
+    is not a measurement of the buffers (the free figure moves right after the probe servers stop). Returns the plan to run."""
     info = getattr(plan, "autotune", None)
     if not isinstance(info, dict) or info.get("state") != "tuned" or not info.get("key") or plan.commit_refusal:
+        return plan
+    # the plan functions keep their last answers in module globals that run time reads (cache fallback retry, load record, CPU note): a re-plan that is not taken must leave plan 1's
+    saved = (LAUNCHER_CACHE[0], EXPECT_CPU_WORK[0], LOAD_NONE_BY_RULE[0])
+    def keep():
+        LAUNCHER_CACHE[0], EXPECT_CPU_WORK[0], LOAD_NONE_BY_RULE[0] = saved
         return plan
     try:
         p2 = replan()
     except Exception as e:                       # never costs the launch: the first plan runs
         say(f"moe-cache: auto-tune: the re-plan from the measured buffers failed ({type(e).__name__}: {e}); the first plan runs", err=True)
-        return plan
+        return keep()
     i2 = getattr(p2, "autotune", None)
     if (p2 is None or p2.commit_refusal or not isinstance(i2, dict) or i2.get("state") != "cached" or i2.get("key") != info.get("key")
             or getattr(p2, "engine", None) != plan.engine or getattr(p2, "model", None) != plan.model or getattr(p2, "ctx", None) != plan.ctx):
-        return plan
-    diff = [f"{n} {arg_after(plan.cmd, *f)} -> {arg_after(p2.cmd, *f)}" for n, f in SETTLE_FLAGS if arg_after(plan.cmd, *f) != arg_after(p2.cmd, *f)]
-    if not diff:
-        return plan
+        return keep()
     def mib(pl):
-        return next((r.get("value") for r in (getattr(pl, "tuned", None) or {}).get("inputs", []) if r.get("setting") == "gpu_compute_mib"), None)
-    say("moe-cache: auto-tune: first start: the tune's own loads measured llama-server's buffers (compute buffer "
-        f"{mib(plan)} MiB planned, {mib(p2)} MiB measured), so the server starts with the plan the next start would make: {', '.join(diff)}")
-    p2.settled_from = {"flags": diff, "compute_mib_planned": mib(plan), "compute_mib_measured": mib(p2)}
+        v = next((r.get("value") for r in (getattr(pl, "tuned", None) or {}).get("inputs", []) if r.get("setting") == "gpu_compute_mib"), None)
+        return v if isinstance(v, (int, float)) else None
+    def num(cmd, *names):
+        v = arg_after(cmd, *names)
+        return int(v) if isinstance(v, str) and v.isdigit() else None
+    diff = [f"{n} {arg_after(plan.cmd, *f)} -> {arg_after(p2.cmd, *f)}" for n, f in SETTLE_FLAGS if arg_after(plan.cmd, *f) != arg_after(p2.cmd, *f)]
+    same = _without_port(p2.cmd) == _without_port(plan.cmd) and sorted(p2.env) == sorted(plan.env)
+    if same:
+        return keep()
+    if not diff:
+        diff = ["other settings (cache size, -ot, environment)"]
+    n1, n2, u1, u2 = num(plan.cmd, "--n-cpu-moe", "-ncmoe"), num(p2.cmd, "--n-cpu-moe", "-ncmoe"), num(plan.cmd, "-ub", "--ubatch-size"), num(p2.cmd, "-ub", "--ubatch-size")
+    stricter = (n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
+    c1, c2 = mib(plan), mib(p2)
+    if stricter and not (c1 is not None and c2 is not None and c2 > c1):
+        return keep()
+    say("moe-cache: auto-tune: first start: the tune's own loads measured this machine (llama-server's buffer sizes), so the server starts with the plan the next start would make: "
+        + ", ".join(diff))
     return p2
 
 

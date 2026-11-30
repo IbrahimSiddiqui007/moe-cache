@@ -912,14 +912,14 @@ for _k2, _v2 in _saved.items():
 # --- LAUNCHER-1323: settle_first_start: the plan the next start would make, right after a tune that measured here ---
 import types as _t3
 def _pl(ncmoe, state, key="K1", compute=1750, engine="stock", ub="2048", refusal=None):
-    return _t3.SimpleNamespace(cmd=["llama-server", "-m", "m", "--n-cpu-moe", str(ncmoe), "-ub", ub, "-c", "65536"], engine=engine, model="m", ctx=65536, commit_refusal=refusal,
+    return _t3.SimpleNamespace(cmd=["llama-server", "-m", "m", "--n-cpu-moe", str(ncmoe), "-ub", ub, "-c", "65536"], env=[], engine=engine, model="m", ctx=65536, commit_refusal=refusal,
                                autotune={"state": state, "key": key}, tuned={"inputs": [{"setting": "gpu_compute_mib", "value": compute}]})
 _say = []; _old_say = mc.say; mc.say = lambda t, err=False: _say.append(t)
 try:
     # the PC case of 2026-11-28 (35B 64k): first plan 8 with the table's 1750 MiB, the measured re-plan 4 with 676 MiB
     r = mc.settle_first_start(_pl(8, "tuned"), lambda: _pl(4, "cached", compute=676))
-    check(mc.arg_after(r.cmd, "--n-cpu-moe") == "4" and r.settled_from["flags"] == ["--n-cpu-moe 8 -> 4"] and r.settled_from["compute_mib_measured"] == 676, "tuned here + measured re-plan: the server starts with the re-plan (--n-cpu-moe 8 -> 4)")
-    check(any("1750 MiB planned, 676 MiB measured" in t for t in _say), "...and the line says the buffer planned vs measured")
+    check(mc.arg_after(r.cmd, "--n-cpu-moe") == "4", "tuned here + measured re-plan: the server starts with the re-plan (--n-cpu-moe 8 -> 4)")
+    check(any("--n-cpu-moe 8 -> 4" in t and "measured this machine" in t for t in _say), "...and the line names the changed flags, not a guessed cause")
     p1 = _pl(8, "tuned"); check(mc.settle_first_start(p1, lambda: _pl(8, "cached")) is p1, "re-plan identical: the first plan stays")
     p1 = _pl(8, "tuned"); check(mc.settle_first_start(p1, lambda: _pl(4, "tuned")) is p1, "re-plan that measured again (not the stored pick): ignored")
     p1 = _pl(8, "tuned"); check(mc.settle_first_start(p1, lambda: _pl(4, "cached", key="K2")) is p1, "re-plan reads another stored result (key differs): ignored")
@@ -932,8 +932,80 @@ try:
         p1 = _pl(8, st); check(mc.settle_first_start(p1, lambda: _pl(4, "cached")) is p1, f"tune state {st}: nothing measured here, no re-plan taken")
     p1 = _pl(8, "tuned"); p1.autotune = None; check(mc.settle_first_start(p1, lambda: _pl(4, "cached")) is p1, "no auto-tune info: the first plan runs")
     p1 = _pl(8, "tuned", refusal="no"); check(mc.settle_first_start(p1, lambda: _pl(4, "cached")) is p1, "first plan refused: untouched")
-    r = mc.settle_first_start(_pl(8, "tuned", ub="4096"), lambda: _pl(10, "cached", ub="2048", compute=900))
-    check(r.settled_from["flags"] == ["-ub 4096 -> 2048", "--n-cpu-moe 8 -> 10"], "a stricter measured plan is taken too (it is the next start's plan; fewer GPU layers is the safe direction)")
+    r = mc.settle_first_start(_pl(8, "tuned", ub="4096"), lambda: _pl(10, "cached", ub="2048", compute=2900))
+    check(r.autotune and mc.arg_after(r.cmd, "--n-cpu-moe") == "10", "a stricter plan whose measured buffer is bigger is taken")
+finally:
+    mc.say = _old_say
+
+# --- LAUNCHER-1323, the ordinary path (R9): two real launch_plan calls in one process, the tune's probe "records" a smaller compute buffer ---
+tmp5 = tempfile.mkdtemp(prefix="settle-")
+model5 = os.path.join(tmp5, "m.gguf"); lpt.make_synthetic_model(model5)
+ls5 = os.path.join(tmp5, "llama-server"); open(ls5, "w").close(); open(os.path.join(tmp5, "libggml-moe-cache.so"), "w").close()
+saved5 = (mc.CACHE_DIR, mc.port_busy, mc.autotune_probe, mc.measured_loads, mc.walk_floor, mc.WINDOWS)
+mc.CACHE_DIR = os.path.join(tmp5, "cache"); mc.port_busy = lambda port: False; mc.WINDOWS = False
+recorded = {"on": False}
+def runner5(cmd_, env_, left_, n_, record=None):
+    recorded["on"] = True                      # the probe load wrote llama-server's real buffer sizes (Recorder.finish -> loads.json)
+    return dict(ok=True, load_s=5, prompt_tps=300, decode_tps=20, decode_n=n_)
+mc.autotune_probe = runner5
+_real_ml = mc.measured_loads
+mc.measured_loads = lambda *a_, **k_: ({"buffers": {u: {"compute_mib": 100} for u in (512, 1024, 2048, 3072, 4096)}} if recorded["on"] else {})
+mc.walk_floor = lambda *a_, **k_: None
+argv5 = [model5, "--llama-server", ls5, "--ram", "40", "--no-pin", "--always-plugin", "--no-long-prompt", "--ctx", "65536"]
+def plan5(extra_args=(), probe=True):
+    a_, ex_, ar_ = mc.parse_server(argv5 + list(extra_args))
+    a_.autotune_probe = probe
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        return mc.launch_plan(a_, ex_, ar_, machine=Big(tmp5), quiet=True)
+try:
+    for retune in ((), ("--retune",)):
+        recorded["on"] = False
+        for f_ in [f_ for f_ in (os.listdir(os.path.join(mc.CACHE_DIR, "autotune")) if os.path.isdir(os.path.join(mc.CACHE_DIR, "autotune")) else []) if f_.endswith(".json")]:
+            os.unlink(os.path.join(mc.CACHE_DIR, "autotune", f_))
+        p1 = plan5(retune)
+        check(p1.autotune and p1.autotune["state"] == "tuned", f"real path{' --retune' if retune else ''}: the first plan tuned here ({p1.autotune and p1.autotune['state']})")
+        g1 = (mc.LAUNCHER_CACHE[0], mc.EXPECT_CPU_WORK[0], mc.LOAD_NONE_BY_RULE[0])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            p2 = mc._replan_from_stored(argv5 + list(retune), Big(tmp5))
+        check(p2.autotune["state"] == "cached" and p2.autotune["key"] == p1.autotune["key"], f"real path{' --retune' if retune else ''}: the re-plan replays the stored result (state {p2.autotune['state']}, same key)")
+        n1, n2 = int(at.flag_value(p1.cmd, "--n-cpu-moe")), int(at.flag_value(p2.cmd, "--n-cpu-moe"))
+        check(n2 < n1, f"real path{' --retune' if retune else ''}: the measured buffer puts layers on the GPU ({n1} -> {n2})")
+        # settle with the globals of p2 in place: adopted -> p2; and a kept plan 1 gets its own globals back
+        out5 = []; old_say = mc.say; mc.say = lambda t, err=False: out5.append(t)
+        try:
+            r5 = mc.settle_first_start(p1, lambda: mc._replan_from_stored(argv5 + list(retune), Big(tmp5)))
+        finally:
+            mc.say = old_say
+        check(r5 is not p1 and at.flag_value(r5.cmd, "--n-cpu-moe") == str(n2) and any("the plan the next start would make" in t for t in out5), "real path: settle_first_start hands back the re-plan and says so")
+    mc.LAUNCHER_CACHE[0], mc.EXPECT_CPU_WORK[0], mc.LOAD_NONE_BY_RULE[0] = False, False, False
+    def _leaky():
+        mc.LAUNCHER_CACHE[0], mc.EXPECT_CPU_WORK[0], mc.LOAD_NONE_BY_RULE[0] = True, True, True
+        return _pl2()
+    def _pl2():
+        q = _pl(8, "cached"); return q
+    kept = _pl(8, "tuned"); r = mc.settle_first_start(kept, _leaky)       # re-plan identical -> plan 1 kept
+    check(r is kept and (mc.LAUNCHER_CACHE[0], mc.EXPECT_CPU_WORK[0], mc.LOAD_NONE_BY_RULE[0]) == (False, False, False), "plan 1 kept: the module globals the re-plan wrote are put back")
+    kept = _pl(8, "tuned"); r = mc.settle_first_start(kept, lambda: (_ for _ in ()).throw(RuntimeError("x")))
+    check(r is kept, "re-plan raises: plan 1 kept")
+finally:
+    mc.CACHE_DIR, mc.port_busy, mc.autotune_probe, mc.measured_loads, mc.walk_floor, mc.WINDOWS = saved5
+# full command / environment compared; a stricter re-plan only when the measured compute buffer is bigger; model / ctx mismatch
+def _pl3(cmd_extra=(), env=(), ncmoe=8, compute=1750, state="tuned", ctx=65536, model="m", ub="2048"):
+    q = _pl(ncmoe, state, compute=compute, ub=ub); q.cmd = q.cmd + list(cmd_extra); q.env = list(env); q.ctx = ctx; q.model = model; return q
+_old_say = mc.say; mc.say = lambda *a_, **k_: None
+try:
+    p1 = _pl3(); r = mc.settle_first_start(p1, lambda: _pl3(("--moe-cache-mib", "900"), state="cached"))
+    check(r is not p1 and mc.arg_after(r.cmd, "--moe-cache-mib") == "900", "a re-plan that changes only --moe-cache-mib is taken (the full command is compared)")
+    p1 = _pl3(); r = mc.settle_first_start(p1, lambda: _pl3(env=[("MOE_CACHE_GPU_BLOCK_CAP_MIB", "700")], state="cached"))
+    check(r is not p1, "a re-plan that changes only the environment is taken")
+    p1 = _pl3(); r = mc.settle_first_start(p1, lambda: _pl3(state="cached"))
+    check(r is p1, "identical command and environment: plan 1 stays")
+    p1 = _pl3(); r = mc.settle_first_start(p1, lambda: _pl3(ncmoe=12, compute=1500, state="cached"))
+    check(r is p1, "a stricter re-plan with a SMALLER measured compute buffer (a free-memory reading only) is not taken")
+    p1 = _pl3(); r = mc.settle_first_start(p1, lambda: _pl3(ncmoe=12, compute=2500, state="cached"))
+    check(r is not p1, "a stricter re-plan with a BIGGER measured compute buffer is taken")
+    p1 = _pl3(); check(mc.settle_first_start(p1, lambda: _pl3(ncmoe=4, state="cached", ctx=131072)) is p1, "other context: ignored")
+    p1 = _pl3(); check(mc.settle_first_start(p1, lambda: _pl3(ncmoe=4, state="cached", model="other")) is p1, "other model: ignored")
 finally:
     mc.say = _old_say
 
