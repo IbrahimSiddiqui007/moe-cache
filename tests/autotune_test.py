@@ -909,5 +909,33 @@ for _k2, _v2 in _saved.items():
     if _v2 is not None:
         os.environ[_k2] = _v2
 
+# --- LAUNCHER-1323: settle_first_start: the plan the next start would make, right after a tune that measured here ---
+import types as _t3
+def _pl(ncmoe, state, key="K1", compute=1750, engine="stock", ub="2048", refusal=None):
+    return _t3.SimpleNamespace(cmd=["llama-server", "-m", "m", "--n-cpu-moe", str(ncmoe), "-ub", ub, "-c", "65536"], engine=engine, model="m", ctx=65536, commit_refusal=refusal,
+                               autotune={"state": state, "key": key}, tuned={"inputs": [{"setting": "gpu_compute_mib", "value": compute}]})
+_say = []; _old_say = mc.say; mc.say = lambda t, err=False: _say.append(t)
+try:
+    # the PC case of 2026-11-28 (35B 64k): first plan 8 with the table's 1750 MiB, the measured re-plan 4 with 676 MiB
+    r = mc.settle_first_start(_pl(8, "tuned"), lambda: _pl(4, "cached", compute=676))
+    check(mc.arg_after(r.cmd, "--n-cpu-moe") == "4" and r.settled_from["flags"] == ["--n-cpu-moe 8 -> 4"] and r.settled_from["compute_mib_measured"] == 676, "tuned here + measured re-plan: the server starts with the re-plan (--n-cpu-moe 8 -> 4)")
+    check(any("1750 MiB planned, 676 MiB measured" in t for t in _say), "...and the line says the buffer planned vs measured")
+    p1 = _pl(8, "tuned"); check(mc.settle_first_start(p1, lambda: _pl(8, "cached")) is p1, "re-plan identical: the first plan stays")
+    p1 = _pl(8, "tuned"); check(mc.settle_first_start(p1, lambda: _pl(4, "tuned")) is p1, "re-plan that measured again (not the stored pick): ignored")
+    p1 = _pl(8, "tuned"); check(mc.settle_first_start(p1, lambda: _pl(4, "cached", key="K2")) is p1, "re-plan reads another stored result (key differs): ignored")
+    p1 = _pl(8, "tuned"); check(mc.settle_first_start(p1, lambda: _pl(4, "cached", refusal="commit too small")) is p1, "re-plan the commit check refuses: ignored")
+    p1 = _pl(8, "tuned"); check(mc.settle_first_start(p1, lambda: _pl(4, "cached", engine="plugin")) is p1, "re-plan with another engine: ignored")
+    def _boom():
+        raise RuntimeError("x")
+    p1 = _pl(8, "tuned"); check(mc.settle_first_start(p1, _boom) is p1, "re-plan raises: the first plan runs")
+    for st in ("cached", "off", "skipped", "slow_load", "aborted", "too_slow", "pending", "bad", None):
+        p1 = _pl(8, st); check(mc.settle_first_start(p1, lambda: _pl(4, "cached")) is p1, f"tune state {st}: nothing measured here, no re-plan taken")
+    p1 = _pl(8, "tuned"); p1.autotune = None; check(mc.settle_first_start(p1, lambda: _pl(4, "cached")) is p1, "no auto-tune info: the first plan runs")
+    p1 = _pl(8, "tuned", refusal="no"); check(mc.settle_first_start(p1, lambda: _pl(4, "cached")) is p1, "first plan refused: untouched")
+    r = mc.settle_first_start(_pl(8, "tuned", ub="4096"), lambda: _pl(10, "cached", ub="2048", compute=900))
+    check(r.settled_from["flags"] == ["-ub 4096 -> 2048", "--n-cpu-moe 8 -> 10"], "a stricter measured plan is taken too (it is the next start's plan; fewer GPU layers is the safe direction)")
+finally:
+    mc.say = _old_say
+
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

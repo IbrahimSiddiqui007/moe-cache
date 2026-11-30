@@ -3174,6 +3174,8 @@ def server(argv):
         return 0
     a.autotune_probe = not (a.dry_run or a.plan_json)       # LAUNCHER-994: only a real start measures; everything that just describes the launch reads the stored pick
     plan = launch_plan(a, extra, argv, quiet=a.plan_json)
+    if a.autotune_probe:
+        plan = settle_first_start(plan, lambda: _replan_from_stored(full_argv))        # LAUNCHER-1323
     if plan.commit_refusal and not a.dry_run and not a.plan_json:
         raise SystemExit(plan.commit_refusal)       # LAUNCHER-991: before anything loads a model, the --approx canary included
     if a.max_ram and not a.plan_json:
@@ -3200,6 +3202,48 @@ def server(argv):
     if not a.dry_run:
         plan_file_stage(a, plan)                      # the final plan (after the canary), and not over the file of a server that already holds the port
     return run_launch_plan(plan)
+
+
+def _replan_from_stored(full_argv):
+    """LAUNCHER-1323: the plan the NEXT start would make: the same arguments planned again from scratch (fresh options, so no state of the first plan leaks), without measuring
+    (the auto-tune reads the pick it just stored), quiet (nothing printed twice)."""
+    a2, extra2, argv2 = parse_server(list(full_argv))
+    a2.autotune_probe = False
+    return launch_plan(a2, extra2, argv2, quiet=True)
+
+
+SETTLE_FLAGS = (("-ub", ("-ub", "--ubatch-size")), ("--n-cpu-moe", ("--n-cpu-moe", "-ncmoe")), ("-np", ("-np", "--parallel")), ("-ctk", ("-ctk", "--cache-type-k")))
+
+
+def settle_first_start(plan, replan):
+    """LAUNCHER-1323 (R19): the first start of a model on a machine plans with our compute-buffer table; the auto-tune's own probe loads then record llama-server's real buffer sizes
+    (planner/load_record), and the NEXT start plans from them. PC RX 9070 XT, 35B UD-IQ3_XXS (records 2026-11-28, chain30 day_b): compute buffer 1750 -> 676 MiB at 64k, 3150 -> 816 at
+    128k, so the first start ran --n-cpu-moe 8 / 17 and the second 4 / 8 (decode 76.5 -> 93.3, 59.8 -> 80.4, n=1 each, forecast). The walk could not close it: its fit limit used the same table.
+    Right after a tune that measured in THIS start, the plan is made once more the way the next start makes it (replan() -> a plan with the stored pick replayed on the measured buffers,
+    the commit check included), and that plan starts the server when it differs. Nothing new is guessed: it is the plan the second start already runs. Not done when the tune did not
+    measure here (stored pick, --exact, skipped, too slow, aborted), when the replan is not the replay of the same stored result, or is refused/failed: then the first plan starts as before.
+    Returns the plan to run."""
+    info = getattr(plan, "autotune", None)
+    if not isinstance(info, dict) or info.get("state") != "tuned" or not info.get("key") or plan.commit_refusal:
+        return plan
+    try:
+        p2 = replan()
+    except Exception as e:                       # never costs the launch: the first plan runs
+        say(f"moe-cache: auto-tune: the re-plan from the measured buffers failed ({type(e).__name__}: {e}); the first plan runs", err=True)
+        return plan
+    i2 = getattr(p2, "autotune", None)
+    if (p2 is None or p2.commit_refusal or not isinstance(i2, dict) or i2.get("state") != "cached" or i2.get("key") != info.get("key")
+            or getattr(p2, "engine", None) != plan.engine or getattr(p2, "model", None) != plan.model or getattr(p2, "ctx", None) != plan.ctx):
+        return plan
+    diff = [f"{n} {arg_after(plan.cmd, *f)} -> {arg_after(p2.cmd, *f)}" for n, f in SETTLE_FLAGS if arg_after(plan.cmd, *f) != arg_after(p2.cmd, *f)]
+    if not diff:
+        return plan
+    def mib(pl):
+        return next((r.get("value") for r in (getattr(pl, "tuned", None) or {}).get("inputs", []) if r.get("setting") == "gpu_compute_mib"), None)
+    say("moe-cache: auto-tune: first start: the tune's own loads measured llama-server's buffers (compute buffer "
+        f"{mib(plan)} MiB planned, {mib(p2)} MiB measured), so the server starts with the plan the next start would make: {', '.join(diff)}")
+    p2.settled_from = {"flags": diff, "compute_mib_planned": mib(plan), "compute_mib_measured": mib(p2)}
+    return p2
 
 
 def plan_file_stage(a, plan):
