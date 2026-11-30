@@ -175,6 +175,9 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
     const int n = ggml_graph_n_nodes(cg);
     std::vector<int> batch;
     enum ggml_status st = GGML_STATUS_SUCCESS;
+    if (s.defer > 0) {
+        mcdefer::reset(s.defer_st);    // a graph never carries pending outputs across graphs
+    }
     for (int i = 0; i < n && st == GGML_STATUS_SUCCESS; i++) {
         if (mcabort::stop_requested(mcabort::global())) {      // SERVER-012: a cancelled request does not finish the micro-batch
             st = GGML_STATUS_ABORTED;
@@ -270,6 +273,29 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
             }
 #endif
             batch.push_back(i);
+            // expert deferral (MOE_CACHE_DEFER, quality test only, mc_defer.h): on the weighted node a layer's expert sum exists in full, and
+            // the router weights were computed just before it, so its lowest-ranked slots can still be moved to the next layer (the combined
+            // sum over the two layers stays the same). Unset MOE_CACHE_DEFER never reaches this.
+            if (s.defer > 0 && nd->op == GGML_OP_MUL && nd->type == GGML_TYPE_F32 && nd->src[0] && nd->src[0]->src[0] &&
+                strncmp(nd->name, "ffn_moe_weighted-", 17) == 0 && strncmp(nd->src[0]->name, "ffn_moe_down", 12) == 0 &&
+                s.by_tensor.find(nd->src[0]->src[0]) != s.by_tensor.end()) {
+                st = exec_run_nodes(c, cg, batch);      // this node too: its data must be complete before the deferral reads it
+                batch.clear();
+                if (st != GGML_STATUS_SUCCESS) {
+                    break;
+                }
+                if (nd->ne[2] <= s.exec_maxcol) {       // the batch sizes the executor takes; a larger prompt keeps every expert in place
+                    if (s.defer_n_layer < 0) {          // the model's layer count, computed once
+                        int mx = -1;
+                        for (const auto & t : s.tensors) {
+                            mx = std::max(mx, t->layer);
+                        }
+                        s.defer_n_layer = mx + 1;
+                    }
+                    mcdefer::apply(s.defer_st, (float *) nd->data, (size_t) nd->nb[1], (size_t) nd->nb[2], nd->ne[0], (int) nd->ne[1],
+                                   nd->ne[2], atoi(strrchr(nd->name, '-') + 1), s.defer_n_layer);
+                }
+            }
         }
     }
     if (st == GGML_STATUS_SUCCESS) {

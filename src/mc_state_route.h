@@ -2,6 +2,8 @@
 // A data-only base of state_t (src/mc_state.inl): the members moved here unchanged, so every s.name and every method of state_t still reads them by the same name.
 #pragma once
 
+#include "mc_defer.h"
+
 struct state_route_t {
     // approximate routing (MOE_CACHE_ROUTE=skip, decode and small batches, executor only; off by default; quality-gated, see the maintainers' private note EXPERIMENTS):
     // the lowest-ranked picks of a token that are NOT in RAM are dropped. (The "subst" mode, a different resident expert in their place, was removed on 2026-11-20.)
@@ -15,6 +17,12 @@ struct state_route_t {
     // experts are the lowest-ranked ones); MOE_CACHE_FEWER_RENORM=1 is not implemented, quality is judged by the gate (docs/reference/quality-gate.md, level fewer).
     int  fewer = 0;
     uint64_t fewer_dropped = 0, fewer_considered = 0;
+    // expert deferral (MOE_CACHE_DEFER=N, approximate, quality test only, no real overlap): the weighted outputs of the N lowest-ranked routed
+    // experts of a layer are not added into that layer's expert sum but into the next one's, which emulates computing them one layer later (so
+    // CPU experts could overlap the next layer's GPU attention). The sum over each pair of layers stays the same (mc_defer.h).
+    int  defer = 0;
+    int  defer_n_layer = -1;                            // the model's layer count (largest layer among s.tensors + 1), computed on the first deferral
+    mcdefer::defer_t defer_st;
     std::unordered_map<const ggml_tensor *, std::vector<int32_t>> route_ids;   // ids tensor -> effective expert per (token, pick); -1 = skipped
     // GUI-043: the last decode steps (one token's pass through the layers) that ran through the routing change above, with how many picks it changed in each.
     // The page maps them to the tokens of an answer ("at risk" marks). A step ends when the layer number does not grow any more (the next token starts) or when

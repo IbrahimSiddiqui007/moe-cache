@@ -406,6 +406,10 @@
             if (fewer > 0) {
                 fprintf(stderr, "moe-cache: approximate: fewer experts (MOE_CACHE_FEWER=%d): %llu of the lowest-ranked picks on executor layers dropped\n", fewer, (unsigned long long) fewer_dropped);
             }
+            if (defer > 0) {
+                fprintf(stderr, "moe-cache: approximate: expert deferral (MOE_CACHE_DEFER=%d): %llu expert outputs moved one layer later, %llu gaps\n",
+                        defer, (unsigned long long) defer_st.moved, (unsigned long long) defer_st.gaps);
+            }
             if (small_mapped || small_over) {
                 fprintf(stderr, "moe-cache: cache smaller than one op: %llu experts mapped from the model file, %llu loaded over the cache size\n",
                         (unsigned long long) small_mapped, (unsigned long long) small_over);
