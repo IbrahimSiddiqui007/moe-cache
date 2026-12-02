@@ -166,6 +166,16 @@ jobs:
         id: tested
         shell: bash
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Temp files on D (the launcher tests write multi-GB synthetic models; C of the hosted VM ran out of space, intermittently, since 54cfe9e9)
+        run: |
+          # tests/multigpu_test.py and commit_guard_test.py build 10-18 GB synthetic GGUFs with truncate() in Python's temp folder, which is
+          # C:\Users\...\Temp by default; NTFS allocates that space and C: of windows-latest has less room than D: (runner log: "not enough
+          # space on the disk"). Every later step of this job gets TMP/TEMP on D: (falls back to RUNNER_TEMP when there is no D:).
+          $t = if (Test-Path D:\) { "D:\moe-tmp" } else { $env:RUNNER_TEMP }
+          New-Item -ItemType Directory -Force $t | Out-Null
+          "TMP=$t" >> $env:GITHUB_ENV
+          "TEMP=$t" >> $env:GITHUB_ENV
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}, @{n='UsedGB';e={[math]::Round($_.Used/1GB,1)}}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: win-dll
@@ -348,6 +358,9 @@ jobs:
           python tests/audit_test.py    # GUI-043: the audit's scoring and orchestration against a fake server
           if ($LASTEXITCODE -ne 0) { throw "audit test failed" }
 
+      - name: Free disk after the launcher tests
+        if: always()
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}, @{n='UsedGB';e={[math]::Round($_.Used/1GB,1)}}
       - name: Launcher real start with --ram (no job limit with the file view; MOE_CACHE_WIN_VIEW=0 keeps WP3) and --agent (tool call, connect)
         run: |
           $env:MOE_CACHE_LIB = "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll"
