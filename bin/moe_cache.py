@@ -3690,7 +3690,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             # the planner plans at that -ub (loop_ubs, loop_plan) and counts the model's dense bias buffer there. Only on a Vulkan llama-server, where the bias is a dense buffer
             # (PC buffer lines); on CUDA it is not (laptop 4060, -ub 2048, 4k: 547 MiB of compute in all), so other backends keep the old plan, as do --exact / --cpu-only.
             lm_ = loop_meta(model)
-            if a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu):
+            if a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:      # PATCH-1336: compact bias = no dense buffer to count
                 kw["loop_n_head"] = 0
             else:
                 kw["loop_n_head"] = lm_[5]
@@ -5013,6 +5013,10 @@ LOOP_OP_OFFLOAD_BUILD = 12642     # first llama.cpp release with PR 32807 (commi
                                   # looped model gives NaN / '!!!!' (INKLING-1250, upstream 32807 thread)
 LOOP_UBS = (512, 256, 128)        # micro-batches tried for a looped model, largest first; 128 is the floor (the old fixed rule)
 LOOP_RULE_UB = 128                # the looped-model rule's -ub without MOE_CACHE_LOOP_FIT (inkling_loop_stage), which the planner plans at (LAUNCHER-1303)
+# PATCH-1336 (2026-12-03): llama.cpp's compact attention bias (#32740 op, #33053 Inkling graph, #33063 CUDA/HIP FA, #32898 Vulkan FA; the last one first in b12809) replaces the dense
+# n_kv x n_tokens x n_head F32 bias, so a looped model no longer needs the small -ub. OPT-IN (MOE_CACHE_LOOP_UB=compact) until the PC pair passes and the owner makes it the default (R1).
+LOOP_COMPACT_BIAS_BUILD = 12931   # the LOWEST build this was run on (the pin, laptop kill test); b12809..b12930 have the code but were never run here (R21 finding 4)
+LOOP_COMPACT_MAX_UB = 1024        # the largest -ub measured with the compact bias (laptop RTX 4060 Vulkan, Inkling Q2_K_XL, 32k/64k, PATCH-1336 kill test; forecast). R19: never above it
 LOOP_MAX_TENSOR_GIB = 2.0         # one bias tensor (ctx x ub x n_head x 4 B) must stay under this: Vulkan drivers often cap one allocation at 2-4 GiB (assumed, not read from the device)
 # R19 source label (TOOLS-1309 c): this is an assumed constant (the low end of the 2-4 GiB range drivers are known to use, nothing measured on any device; maxMemoryAllocationSize is not queried),
 # not a run-time input. Wherever the plan prints the cap it says so (LOOP_MAX_TENSOR_SRC)
@@ -5090,6 +5094,26 @@ def loop_compute_mib(ctx, ub, n_head, staged_bytes):
     32k -ub 512, INKLING-1243, laptop), plus the normal-model buffer at -ub 512 from our table, plus what op-offload stages (staged_bytes)."""
     from gguf_plan import loop_base_mib
     return 2 * ctx * ub * max(n_head, 1) * 4 / 1048576 + loop_base_mib(ctx, ub) + staged_bytes / 1048576
+
+
+def loop_compact_ub(a, ls):
+    """PATCH-1336: (on, why) for the compact-bias micro-batch rule. On only with MOE_CACHE_LOOP_UB=compact (opt-in), a llama-server build >= LOOP_COMPACT_BIAS_BUILD (`--version`,
+    read at run time) and a Vulkan or single-CUDA device listing (`--list-devices`; the backends with indexed-bias flash attention in that build; others fall back to the dense
+    bias inside llama.cpp). why = the plan line's source, None when the switch is not set. Cached on `a` (the planner and the stage ask it)."""
+    if getattr(a, "_loop_compact", None) is not None:
+        return a._loop_compact
+    r = (False, None)
+    if os.environ.get("MOE_CACHE_LOOP_UB", "").strip().lower() == "compact" and not (getattr(a, "exact", False) or getattr(a, "cpu_only", False)):
+        build = ls_build_cached(ls) if ls else None
+        if not build or build < LOOP_COMPACT_BIAS_BUILD:
+            r = (False, (f"llama-server build {build}" if build else "llama-server build unknown") + f" is older than b{LOOP_COMPACT_BIAS_BUILD}, the first build the compact bias was run on: the dense-bias rule stays")
+        elif not (getattr(a, "vulkan_listing", False) or getattr(a, "cuda_listing", False)):
+            r = (False, "the device list shows neither Vulkan nor one CUDA device (the backends with the compact bias in flash attention): the dense-bias rule stays")
+        else:
+            r = (True, f"MOE_CACHE_LOOP_UB=compact and llama-server b{build} has the compact attention bias (llama.cpp #32740/#33053, in flash attention on "
+                       f"{'Vulkan' if getattr(a, 'vulkan_listing', False) else 'CUDA'}), so no dense bias buffer: the planner's -ub, at most {LOOP_COMPACT_MAX_UB} (the largest measured, laptop forecast)")
+    a._loop_compact = r
+    return r
 
 
 def loop_fit_on():
@@ -5213,7 +5237,17 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         say(f"moe-cache: op-offload {'on' if opo else 'off (--no-op-offload)'} for the looped model (source: {why}; "
             f"{'llama.cpp moves prompt batches of the CPU-held weights to the GPU' if opo else 'llama.cpp computes the prompt of CPU-held layers on the CPU, except where the plugin long-prompt block takes them'}; "
             "MOE_CACHE_INKLING_OP_OFFLOAD=1/0 forces it)")
-    if a.ub == "auto" and ub and str(ub).isdigit() and int(ub) > 128:
+    compact, compact_why = loop_compact_ub(a, ls)
+    if compact_why and not compact:
+        say(f"moe-cache: MOE_CACHE_LOOP_UB=compact not used ({compact_why})")
+    if compact and a.ub == "auto" and ub and str(ub).isdigit():
+        pick = min(int(ub), LOOP_COMPACT_MAX_UB)
+        for i, x in enumerate(extra):
+            if x == "-ub" and i + 1 < len(extra):
+                extra[i + 1] = str(pick)
+        say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: {compact_why}; --ub N to change)")
+        ub = str(pick)
+    elif a.ub == "auto" and ub and str(ub).isdigit() and int(ub) > 128:
         st = staged if (opo and not dense) else 0
         if fit_on:
             pick = next((u for u in LOOP_UBS if u <= int(ub) and fits(u, st)), 128)
