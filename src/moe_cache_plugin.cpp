@@ -104,7 +104,7 @@ static FILE * fopen_private(const char * path) {
 }
 
 // ggml builds CI runs this build against (comma-separated, src/mc_tested.h; TOOLS-1305): the identity.yml rows with tested "yes", named by commit because a ggml
-// version number covers many llama.cpp builds. API 4 = release b12651 (1.0.0@f5e6915c2, current); API 3 = release b12207 (0.29.0@998200491, previous). API 2 (ggml 0.25) has
+// version number covers many llama.cpp builds. API 4 = release b12651 (1.0.0@f5e6915c2) and the new pin b12931 (1.1.1@cdaf1d9e8, PATCH-1336: listed here only after its PC run); API 3 = release b12207 (0.29.0@998200491, previous). API 2 (ggml 0.25) has
 // no CI row and no tested claim any more (owner 2026-11-26): the plugin still builds for it, an API 2 llama-server gets the "not tested" note.
 #ifndef MOE_CACHE_TESTED_GGML
 #if defined(MC_API_TAG) && MC_API_TAG == 4
@@ -138,7 +138,8 @@ static int moe_cache_api_of_ggml(const char * v) {
     // 0.26 and newer 0.x: API 3, as the launcher says (bin/moe_cache.py ggml_api_of; ggml 0.28 did not bump it). A future API 4 is not guessed here: ggml's
     // loader compares reg.api_version for GGML_BACKEND_PATH, and ggml_struct_layout_mismatch() (start-up, also LD_PRELOAD) refuses a changed struct layout.
     if (maj == 0 && min >= 26) return 3;
-    if (maj == 1 && min == 0) return 3;     // ggml 1.0 (llama.cpp 46eb1742d, 2026-11-21): backend API still 3; built with GGML_API=4 headers (ops renumbered)
+    if (maj == 1 && min <= 1) return 3;     // ggml 1.0 (llama.cpp 46eb1742d, 2026-11-21) and 1.1 (b12931, 2026-12-02): backend API still 3; built with GGML_API=4 headers
+                                            // (ops renumbered at 1.0; 1.1 only appends GGML_OP_SIGMOID_BACK before COUNT, same numbers otherwise, PATCH-1336)
     return -1;
 }
 

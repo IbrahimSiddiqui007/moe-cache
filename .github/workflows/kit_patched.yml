@@ -1,4 +1,4 @@
-# The Windows kit exactly as release.yml builds it: OUR llama.cpp build (llama_patched.yml, commit b12651, ggml 1.0, backend API 4) in llama\ plus both plugin DLLs;
+# The Windows kit exactly as release.yml builds it: OUR llama.cpp build (llama_patched.yml, commit b12931, ggml 1.1, our API 4 tag) in llama\ plus both plugin DLLs;
 # then the kit as a user gets it, on a Windows runner: no --llama-server, no MOE_CACHE_LIB; the bundled llama-server must report ggml 1.0 and the launcher must pick the
 # API 4 DLL (owner 2026-11-23: the CI kit of windows.yml carries the OFFICIAL build, so it cannot show the patched one). Nothing is published; the zip is an artifact for the PC check.
 # Runs on a push to ci/kit-patched or ci/kit-patched-*; manual dispatch needs the file on main.
@@ -45,7 +45,7 @@ jobs:
         run: |
           tools/make_windows_kit.sh 0.0.0-ci
           z=dist/moe-cache-v0.0.0-ci-windows-x64.zip
-          unzip -p "$z" "moe-cache-v0.0.0-ci-windows-x64/llama/PATCHES-moe-cache.txt" | tr -d '\r' | grep -Fx "llama.cpp b12651 + moe-cache patches $(cd patches/llama.cpp && ls -1 [0-9]*.patch | sed 's/-.*//' | paste -sd, -) built in, switches all off" || { echo "FAIL: the kit's llama has no patched-build note"; exit 1; }
+          unzip -p "$z" "moe-cache-v0.0.0-ci-windows-x64/llama/PATCHES-moe-cache.txt" | tr -d '\r' | grep -Fx "llama.cpp b12931 + moe-cache patches $(cd patches/llama.cpp && ls -1 [0-9]*.patch | sed 's/-.*//' | paste -sd, -) built in, switches all off" || { echo "FAIL: the kit's llama has no patched-build note"; exit 1; }
           unzip -l "$z" | grep -E 'llama/(llama-server\.exe|ggml-vulkan\.dll)' | wc -l | grep -qx 2 || { echo "FAIL: llama-server.exe / ggml-vulkan.dll missing"; exit 1; }
           unzip -l "$z" | grep -q 'llama/llama-fit-params\.exe' || { echo "FAIL: llama-fit-params.exe missing from the kit"; exit 1; }
           unzip -l "$z" | grep -q 'ggml-moe-cache-api4.dll' || { echo "FAIL: no api4 DLL in the kit"; exit 1; }
@@ -84,7 +84,7 @@ jobs:
           Pop-Location
           $t = Get-Content $env:RUNNER_TEMP\kit_check.txt -Raw
           if ($t -notmatch [regex]::Escape("llama\llama-server.exe")) { throw "kit: check did not use the bundled llama\llama-server.exe" }
-          if ($t -notmatch "llama-server\s+commit f5e6915c2") { throw "kit: the bundled llama-server is not commit f5e6915c2 (the old official build?)" }
+          if ($t -notmatch "llama-server\s+commit cdaf1d9e8") { throw "kit: the bundled llama-server is not commit cdaf1d9e8 (the old official build?)" }
           if ($t -notmatch "moe-cache\s+\S+, plugin ggml-moe-cache-api4\.dll") { throw "kit: the launcher did not pick the API 4 plugin" }
           if ($t -notmatch "ggml-moe-cache-api4.dll") { throw "kit: check did not pick the API 4 DLL" }
           if ($t -match "ggml-moe-cache-api3.dll") { throw "kit: check names the API 3 DLL" }

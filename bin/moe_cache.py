@@ -239,7 +239,7 @@ def ls_build(ls):
 
 def llama_patch_line(ls):
     """The one-line note the kit's patched llama.cpp carries next to llama-server (PATCHES-moe-cache.txt, written by tools/bundle_llama_patched.sh), e.g.
-    'llama.cpp b12651 + moe-cache patches 0004,0020,0030,0040,0090,0091,0092,0093,0094 built in, switches all off'. None for an official or any other build (no such file)."""
+    'llama.cpp b12931 + moe-cache patches 0004,0020,0030,0040,0090,0091,0092,0093,0094 built in, switches all off'. None for an official or any other build (no such file)."""
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(ls)), "PATCHES-moe-cache.txt"), encoding="utf-8", errors="replace") as f:
             line = f.readline().strip()
@@ -496,7 +496,7 @@ def load_env(ls, lib, method="auto"):
     raise SystemExit(f"unknown load method: {method} (use auto, preload or path)")
 
 
-GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4"}   # "4" = plugin build with the ggml 1.0 headers (GGML_API=4; backend API is still 3, but op numbers moved)
+GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4", (1, 1): "4"}   # "4" = plugin build with the ggml 1.x headers (GGML_API=4; backend API is still 3, but op numbers moved at 1.0; 1.1 = b12931 only appends an op, PATCH-1336)
 
 
 def ggml_api_of(major, minor):
@@ -507,7 +507,7 @@ def ggml_api_of(major, minor):
         return GGML_API_OF[(major, minor)]
     if major == 0:
         return "3" if minor > 27 else None
-    return None            # ggml 1.0 is in the table; later 1.x are added when one is tested (a stray "1.2.3" string in a DLL must not pick a plugin build)
+    return None            # ggml 1.0 and 1.1 are in the table; later 1.x are added when one is tested (a stray "1.2.3" string in a DLL must not pick a plugin build)
 
 
 def ggml_api_in_dll(data):
@@ -5144,7 +5144,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     arch, n_l, ls_, le_, cnt, n_head = lm
     a.loop_locked = fit_on                        # autotune lock only with MOE_CACHE_LOOP_FIT=1: with no env set the start is exactly 9114606's (critic 3)
     assumed = "" if arch in LOOP_KNOWN_ARCHS else f" (assumed from Inkling 2: {arch} was never run here)"
-    say("moe-cache: note: this model needs a llama.cpp that contains PR 32704 (commit 690b87d; the bundled build b12651 has it); a llama-server from before it answers '!!!!', then use one built with it (LLAMA_SERVER=...)" + assumed)
+    say("moe-cache: note: this model needs a llama.cpp that contains PR 32704 (commit 690b87d; the bundled build b12931 has it); a llama-server from before it answers '!!!!', then use one built with it (LLAMA_SERVER=...)" + assumed)
     own_ot = any(x in ("-ot", "--override-tensor", "--cpu-moe", "-cmoe") or x.startswith("--override-tensor=") for x in extra)
     own_nc = ncmoe_user is not None or a.n_cpu_moe is not None or any(x in ("--n-cpu-moe", "-ncmoe") for x in extra)
     nc = ncmoe if (ncmoe or "").isdigit() else ""
