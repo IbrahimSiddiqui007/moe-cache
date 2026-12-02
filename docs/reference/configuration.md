@@ -35,6 +35,7 @@
 | `MOE_CACHE_DROP_READAHEAD=1` | default off, Linux only. After the startup fill, drops the model files' page cache copy (posix_fadvise DONTNEED). Not done in file-view mode (there the page cache is the cache) |
 | `MOE_CACHE_GPU_SUM=0` | turn off the GPU sum: on by default since 2026-11-02, a long-prompt block also takes the router-weight multiply and the add chain after its last expert, so only their sum is read back (paired on the PC, text byte-identical; speed numbers follow in a later release; `src/mc_device.inl`) |
 | `MOE_CACHE_HOST_OUT=0` | turn off the direct copy of plugin outputs to the GPU (on by default; RESULTS 76) |
+| `MOE_CACHE_DEFER_EVICT=1`, `MOE_CACHE_DEFER_EVICT_MB=N` | default off, being measured. An evicted expert's pages are given back to the system by an idle reader thread instead of on the decode thread (needs the executor; at most N MiB wait, default 256). Same bytes computed; speed not measured yet |
 | `MOE_CACHE_EXEC_CHECK=1` | recompute every expert op the stock way and compare (slow; for testing) |
 | `MOE_CACHE_TILED_CACHE=1` | audit idea D19, off by default, not measured: the duplicate-expert scan that decides whether llama.cpp would use its tiled routine runs once per ids tensor and graph run instead of for gate, up and down (same answer; per-op saving only for batches with 8+ picks) |
 | `MOE_CACHE_FAST_KERNELS=0` | use llama.cpp's own Q2_0 kernel instead of the plugin's |
