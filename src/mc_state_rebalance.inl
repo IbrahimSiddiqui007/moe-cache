@@ -138,7 +138,7 @@
                     refused = true;
                     break;
                 }
-                reclaim_release(s, lk);      // DECODE-123: a pending release of these pages is cancelled (or waited for) before the read
+                reclaim_release(s);      // DECODE-123: a pending release of these pages is cancelled (or waited for) before the read
                 if (!commit_for(ti, c.e)) {
                     refused = true;
                     break;

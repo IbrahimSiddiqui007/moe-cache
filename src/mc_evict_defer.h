@@ -2,18 +2,20 @@
 // LRU and the budget) but hands the system call that gives its pages back (file_view_drop / mem_decommit) to an idle reader thread, so the
 // decode thread no longer pays it under the cache lock. Header-only, no ggml: tests/evict_defer_test.cpp includes it.
 //
-// Per-node state (node_t::rel, read and written only under the cache lock mu):
+// Per-node state (node_t::rel, __atomic builtins like node_t::loading):
 //   REL_NONE    nothing pending
-//   REL_QUEUED  a release is queued; a reload cancels it (the pages still hold the old bytes, the read overwrites them)
-//   REL_DROPPING a reader took it and runs the system call without the lock; a reload must wait until it is back to REL_NONE
-// The queue itself is also guarded by mu (every push and every claim already holds it); readers wake on rq_cv only when the queue goes from
-// empty to non-empty, and serve expert reads before releases.
+//   REL_QUEUED  a release is queued (set under mu); a reload cancels it under mu (the pages still hold the old bytes, the read overwrites them)
+//   REL_DROPPING a reader took it under mu and runs the system call without the lock; it stores REL_NONE (release) when the call returns,
+//               without mu, so a reload that finds REL_DROPPING spins for one system call while holding mu: its own checks stay valid
+// The queue itself is guarded by mu (every push and every claim already holds it); readers wake on rq_cv only when the queue goes from
+// empty to non-empty, take ONE entry per pass, and serve expert reads first (a reader goes back to the read queue after every release).
+// Memory: queued pages are still in RAM but no longer in resident_bytes, so real use can exceed the budget by up to defer_cap (256 MiB).
 #pragma once
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <deque>
 
 namespace mcdefer {
 
@@ -47,7 +49,7 @@ struct stats_t {
     std::atomic<uint64_t> waits{0};         // a reload had to wait for a release already running
     std::atomic<uint64_t> ns_wait{0};       // time the reloading thread waited for it
     std::atomic<uint64_t> ns_wait_dec{0};   // of which during decode steps (the part still on the decode critical path)
-    std::atomic<uint64_t> drained_at_stop{0};// releases run by stop_threads() after the readers ended
+    std::atomic<uint64_t> discarded_at_stop{0};// queued releases dropped without their system call at teardown
 };
 
 }  // namespace mcdefer
@@ -57,7 +59,7 @@ struct state_defer_t {
     bool   defer_evict = false;                 // MOE_CACHE_DEFER_EVICT=1 (default off: our default stays unchanged until a PC A/B shows a gain)
     bool   defer_live = false;                  // readers are running and drain the queue (set under mu after they start, cleared in stop_threads)
     size_t defer_cap = (size_t) 256 << 20;      // MOE_CACHE_DEFER_EVICT_MB: bytes the queue may hold (pages still in RAM until a reader drops them)
-    std::vector<mcdefer::job_t> relq;           // under mu
+    std::deque<mcdefer::job_t> relq;            // under mu
     size_t relq_bytes = 0;                      // under mu: bytes of the live (REL_QUEUED) entries
     std::atomic<size_t> relq_n{0};              // entries in relq; written under mu, read by the readers' wait predicate under rq_mu
     mcdefer::stats_t defer_st;

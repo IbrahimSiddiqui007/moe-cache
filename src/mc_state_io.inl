@@ -18,7 +18,7 @@
                 }
                 if (rq.empty()) {
                     lk.unlock();
-                    drain_releases();
+                    drain_one_release();      // one release, then back to the read queue
                     continue;
                 }
                 j = rq.front();
@@ -270,7 +270,7 @@
         for (auto & t : readers) {
             t.join();
         }
-        drain_releases(true);            // what the readers left in the queue
+        discard_releases();              // what the readers left: no system calls at teardown
         if (stats) { print_exec_times(); }
 #ifdef __linux__
         g_stats_stop = true;
@@ -450,10 +450,10 @@
                     evict_t.ns.load() / 1e9, evict_t.ns_dec.load() / 1e9, (unsigned long long) evict_t.calls_dec.load(), ns_prep / 1e9);
             if (defer_evict) {
                 fprintf(stderr, "moe-cache: deferred evict: %llu releases handed to readers (%.3fs there, %.3fs of them from decode), %llu run inline (queue full), "
-                                "%llu cancelled by a reload, %llu reloads waited %.3fs (decode %.3fs), %llu run at exit\n",
+                                "%llu cancelled by a reload, %llu reloads waited %.3fs (decode %.3fs), %llu dropped unrun at exit\n",
                         (unsigned long long) defer_st.deferred.load(), defer_st.ns_release.load() / 1e9, defer_st.ns_release_dec.load() / 1e9,
                         (unsigned long long) defer_st.inline_full.load(), (unsigned long long) defer_st.cancelled.load(), (unsigned long long) defer_st.waits.load(),
-                        defer_st.ns_wait.load() / 1e9, defer_st.ns_wait_dec.load() / 1e9, (unsigned long long) defer_st.drained_at_stop.load());
+                        defer_st.ns_wait.load() / 1e9, defer_st.ns_wait_dec.load() / 1e9, (unsigned long long) defer_st.discarded_at_stop.load());
             }
             fprintf(stderr, "moe-cache: time prep=%.2fs (of which reads %.2fs) cpu_compute=%.2fs total_in_backend=%.2fs\n", ns_prep / 1e9, ns_read / 1e9, ns_cpu / 1e9, ns_total / 1e9);
             if (n_gap) {
