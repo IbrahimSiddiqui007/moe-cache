@@ -2,6 +2,7 @@
 """LAUNCHER-1068: a dense model that fits fully on the GPU loads with `--load-mode none` on Windows (PC 2026-11-10: default mmap load spiked used RAM ~12 GB for Qwen3.8-27B,
 `--load-mode none` added 2-6 GB, ready in < 1 min). Linux, spilling layouts, --exact and the user's own load flags keep mmap.  python3 tests/loadmode_fit_test.py"""
 import os, struct, sys, tempfile
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import launch_plan_test as lp      # noqa: E402
@@ -34,7 +35,7 @@ def make_dense(path, n_layers=24, d=2048):
         head += string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", x) for x in dims) + struct.pack("<IQ", ty, o)
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
-        f.write(head); f.truncate(len(head) + off)
+        f.write(head); sparsefile.truncate(f, len(head) + off)
 
 with tempfile.TemporaryDirectory() as tmp:
     model = os.path.join(tmp, "dense-7b-Q4.gguf"); make_dense(model)

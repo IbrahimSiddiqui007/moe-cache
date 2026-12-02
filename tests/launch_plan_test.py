@@ -8,6 +8,7 @@ only on the launcher's code and on the model's GGUF header.
    python3 tests/launch_plan_test.py MODEL.gguf --record   write the golden file from the current code
 The recorded model is Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf (13 211 155 424 bytes, the dense_fits file; re-recorded 2026-11-23 from the code at experimental 9114606 because the first recorded Ollama blob was deleted): reading its header is cheap, nothing is loaded."""
 import contextlib, io, json, os, sys, tempfile, types
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -133,7 +134,7 @@ def make_synthetic_model(path, n_layers=40, n_expert=256, ne0=2048, ne1=512):
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
         f.write(head)
-        f.truncate(len(head) + off)        # sparse: the tensor data is never written
+        sparsefile.truncate(f, len(head) + off)        # sparse: the tensor data is never written
 
 
 _REAL_OTHER_SERVERS = mc.other_llama_servers

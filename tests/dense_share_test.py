@@ -5,6 +5,7 @@ MM6 --auto-fit: a dense model gets no -ngl / --n-cpu-moe (llama.cpp's --fit plac
 MM6 --mmproj: auto-finds mmproj*.gguf next to the model, passes it, counts it in RAM and VRAM; a missing one is an error.
 MM7 --share-ram: other llama-servers' RSS shrinks this server's share; --ram stays; nothing running = a line only. Everything off: same command line."""
 import copy, os, re, struct, sys, tempfile
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests"))
@@ -39,7 +40,7 @@ def make_dense(path, n_layers=24, d=2048):
         head += string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", x) for x in dims) + struct.pack("<IQ", ty, o)
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
-        f.write(head); f.truncate(len(head) + off)
+        f.write(head); sparsefile.truncate(f, len(head) + off)
 
 def make_dense_unequal(path, mults, d=2048):
     """a dense header whose layers have different FFN sizes (mults[i] x the base FFN width)"""
@@ -62,7 +63,7 @@ def make_dense_unequal(path, mults, d=2048):
         head += string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", x) for x in dims) + struct.pack("<IQ", ty, o)
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
-        f.write(head); f.truncate(len(head) + off)
+        f.write(head); sparsefile.truncate(f, len(head) + off)
 
 def cmdline(r):
     m = re.search(r"^.*llama-server\S* -m .*$", r["stdout"], re.M)
@@ -71,7 +72,7 @@ def cmdline(r):
 with tempfile.TemporaryDirectory() as tmp:
     moe = os.path.join(tmp, "moe", "synthetic-moe.gguf"); os.makedirs(os.path.dirname(moe)); lp.make_synthetic_model(moe)
     dense = os.path.join(tmp, "dense", "vision-7b-Q4.gguf"); os.makedirs(os.path.dirname(dense)); make_dense(dense)
-    proj = os.path.join(tmp, "dense", "mmproj-vision-7b-f16.gguf"); open(proj, "wb").write(b"GGUF"); os.truncate(proj, 600 * 2**20)
+    proj = os.path.join(tmp, "dense", "mmproj-vision-7b-f16.gguf"); open(proj, "wb").write(b"GGUF"); sparsefile.truncate_path(proj, 600 * 2**20)
     other = {"pids": []}
     mc.other_llama_servers = lambda: other["pids"]
     run = lambda model, opts, extra=(), mach="linux": lp.run_case(mach, ["--ram", "12"] + opts, list(extra), model, tmp)
@@ -144,7 +145,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(sz + mc.DENSE_FIT_TARGET_MIB * 2**20 <= 8 * GIB and spills == fits, "dense thread rule: a tiny test file on an 8 GiB card also fits (rule unchanged for it)")
     big_dense = os.path.join(tmp, "big-dense.gguf")
     with open(big_dense, "wb") as f:
-        f.truncate(9 * GIB)
+        sparsefile.truncate(f, 9 * GIB)
     with contextlib.redirect_stdout(_io.StringIO()):
         spill9 = Pm(PinMachine(), big_dense)
     check(spill9[:4] == ["-C", "0xff", "--cpu-strict", "1"], "dense thread rule: a 9 GiB dense file on an 8 GiB card spills to the CPU -> the 8-thread rule")

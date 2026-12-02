@@ -166,11 +166,11 @@ jobs:
         id: tested
         shell: bash
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Temp files on D (the launcher tests write multi-GB synthetic models; C of the hosted VM ran out of space, intermittently, since 54cfe9e9)
+      - name: Temp files on D (the launcher tests write multi-GB fake models; the step failed with "not enough space on the disk" on C, intermittently)
         run: |
-          # tests/multigpu_test.py and commit_guard_test.py build 10-18 GB synthetic GGUFs with truncate() in Python's temp folder, which is
-          # C:\Users\...\Temp by default; NTFS allocates that space and C: of windows-latest has less room than D: (runner log: "not enough
-          # space on the disk"). Every later step of this job gets TMP/TEMP on D: (falls back to RUNNER_TEMP when there is no D:).
+          # Tests build 10-30 GB fake GGUFs with truncate() in Python's temp folder (C:\Users\...\Temp by default). tests/sparsefile.py now marks
+          # them sparse on Windows; as a second line of defence every later step of this job gets TMP/TEMP on D: (RUNNER_TEMP when there is no D:).
+          # The free-disk lines below and after the launcher step show what each drive had (not assumed).
           $t = if (Test-Path D:\) { "D:\moe-tmp" } else { $env:RUNNER_TEMP }
           New-Item -ItemType Directory -Force $t | Out-Null
           "TMP=$t" >> $env:GITHUB_ENV

@@ -8,6 +8,7 @@
   - the compute buffer estimate at -ub 128 against the PC (153.3 MiB at 4k, 1699.2 MiB at 64k).
 Forecasts of the planner checked against recorded buffer sizes; no speed is measured here."""
 import os
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 import shutil
 import struct
 import sys
@@ -58,7 +59,7 @@ def write_gguf(path, meta, tensors):
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
         f.write(head)
-        f.truncate(len(head) + off)
+        sparsefile.truncate(f, len(head) + off)
 
 
 PATTERN = [(i % 6) != 5 for i in range(24)]          # Inkling 2 Mini: every 6th layer full attention, the rest a 1024-token window

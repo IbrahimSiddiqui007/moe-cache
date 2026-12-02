@@ -3,6 +3,13 @@
 HTTP script); no model weights, no real server.
    python3 tests/autotune_test.py"""
 import contextlib, io, json, os, stat, sys, tempfile, time, types
+import atexit, shutil
+_tmp_dirs = []                      # every mkdtemp folder of this test (fake 18 GB models inside): removed at exit (CI disk, 2026-12-03)
+def _mkdtemp_clean(**kw):
+    d = tempfile.mkdtemp(**kw)
+    _tmp_dirs.append(d)
+    return d
+atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in _tmp_dirs])
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
@@ -207,7 +214,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(at.load(tmp, parts) is None, "a broken file is ignored, never an error")
 
 # --- autotune_stage through the launcher ---
-tmp = tempfile.mkdtemp(prefix="autotune-")
+tmp = _mkdtemp_clean(prefix="autotune-")
 model = os.path.join(tmp, "m.gguf"); lpt.make_synthetic_model(model)
 ls = os.path.join(tmp, "llama-server"); open(ls, "w").close()
 saved = (mc.CACHE_DIR, mc.port_busy)
@@ -330,7 +337,7 @@ finally:
 
 
 # --- LAUNCHER-1042 / 1044 / TEST-1046: commit interplay, guard stop, model size ---
-tmp2 = tempfile.mkdtemp(prefix="autotune-b-")
+tmp2 = _mkdtemp_clean(prefix="autotune-b-")
 saved2 = (mc.CACHE_DIR, mc.port_busy)
 mc.CACHE_DIR = os.path.join(tmp2, "cache"); mc.port_busy = lambda port: False
 def stage2(runner, probe=True, machine=None, size=None, avail=None, fits=None, **k):
@@ -483,7 +490,7 @@ with tempfile.TemporaryDirectory() as lk:
         os.link = real_link
     at.release_lock(lk)
 
-tmp3 = tempfile.mkdtemp(prefix="autotune-c-")
+tmp3 = _mkdtemp_clean(prefix="autotune-c-")
 saved3 = (mc.CACHE_DIR, mc.port_busy)
 mc.CACHE_DIR = os.path.join(tmp3, "cache"); mc.port_busy = lambda port: False
 def stage3(runner, probe=True, retune=False, **k):
@@ -819,7 +826,7 @@ with tempfile.TemporaryDirectory() as tmp_w:
 check("vram_user=vram_user" in open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "moe_cache.py"), encoding="utf-8").read(), "the launcher passes vram_user to autotune_stage")
 
 # --- pre-tag (Granite 1B, PC 2026-11-11): the plan's first probe aborts at load with the known ggml-impl.h q8_0 KV abort ---
-tmp4 = tempfile.mkdtemp(prefix="autotune-d-")
+tmp4 = _mkdtemp_clean(prefix="autotune-d-")
 saved4 = (mc.CACHE_DIR, mc.port_busy)
 mc.CACHE_DIR = os.path.join(tmp4, "cache"); mc.port_busy = lambda port: False
 def stage4(runner, exact=False, argv=("--dry",), fits=None):
@@ -938,7 +945,7 @@ finally:
     mc.say = _old_say
 
 # --- LAUNCHER-1323, the ordinary path (R9): two real launch_plan calls in one process, the tune's probe "records" a smaller compute buffer ---
-tmp5 = tempfile.mkdtemp(prefix="settle-")
+tmp5 = _mkdtemp_clean(prefix="settle-")
 model5 = os.path.join(tmp5, "m.gguf"); lpt.make_synthetic_model(model5)
 ls5 = os.path.join(tmp5, "llama-server"); open(ls5, "w").close(); open(os.path.join(tmp5, "libggml-moe-cache.so"), "w").close()
 saved5 = (mc.CACHE_DIR, mc.port_busy, mc.autotune_probe, mc.measured_loads, mc.walk_floor, mc.WINDOWS)
@@ -993,7 +1000,7 @@ finally:
 class DriftM(Big):
     avail = 24.0e9
     def mem_available(self): return DriftM.avail
-tmp6 = tempfile.mkdtemp(prefix="settle-ram-"); open(os.path.join(tmp6, "libggml-moe-cache.so"), "w").close()
+tmp6 = _mkdtemp_clean(prefix="settle-ram-"); open(os.path.join(tmp6, "libggml-moe-cache.so"), "w").close()
 saved6 = (mc.CACHE_DIR, mc.port_busy, mc.autotune_probe, mc.measured_loads, mc.walk_floor, mc.WINDOWS)
 mc.CACHE_DIR = os.path.join(tmp6, "cache"); mc.port_busy = lambda port: False; mc.WINDOWS = False
 recorded["on"] = False

@@ -2,6 +2,7 @@
 """MOE_CACHE_PLAN_RULE helpers and the GPU memory log parsers (no model, no GPU): the rule's reserve never falls when -ub or the context grows,
 llama-fit-params output and Windows GPU Process Memory counters are parsed, the log is off unless its switch is set."""
 import os, re, sys
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner"))
@@ -101,7 +102,7 @@ for _n, _sz in _rt:
     _ro.append(_rtot); _rtot += _sz
 _rh = b"GGUF" + struct.pack("<IQQ", 3, len(_rt), len(_rk)) + b"".join(_rk) + b"".join(_rs(n) + struct.pack("<IQIQ", 1, 8, 0, o) for (n, _), o in zip(_rt, _ro))
 with open(_rm, "wb") as _f:
-    _f.write(_rh + b"\0" * (-len(_rh) % 32)); _f.truncate(len(_rh) + (-len(_rh) % 32) + _rtot)       # sparse
+    _f.write(_rh + b"\0" * (-len(_rh) % 32)); sparsefile.truncate(_f, len(_rh) + (-len(_rh) % 32) + _rtot)       # sparse
 _asked = []
 _stub = {"mib": 100.0}
 _orig_fp, _orig_pf = gp.fit_params_buffer_mib, gp.prefetch_fit_params

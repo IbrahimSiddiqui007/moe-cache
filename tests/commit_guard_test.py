@@ -4,6 +4,7 @@
 The incident: Qwen3.8-27B on the PC (RX 9070 XT, Vulkan; GPU allocations count as Windows commit) at 64k / 128k took llama-server to 15.7 / 17.6 GB of commit and
 Windows killed claude.exe, dwm.exe and codex.exe (2026-11-09, twice). The model figures below are rounded stand-ins for that 27B (Q3_K_XL), not measurements."""
 import os, sys
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner"))
 import commit_guard as cg   # noqa: E402
@@ -308,7 +309,7 @@ def make_dense27(path, n_layers=64, d=8192, kvh=2, heads=64):
         head += string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", x) for x in dims) + struct.pack("<IQ", ty, o)
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
-        f.write(head); f.truncate(len(head) + off)
+        f.write(head); sparsefile.truncate(f, len(head) + off)
 with tempfile.TemporaryDirectory() as tmp:
     dm = os.path.join(tmp, "dense27.gguf"); make_dense27(dm)
     ff = cg.facts_from_model(dm)

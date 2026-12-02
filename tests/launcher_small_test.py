@@ -2,6 +2,7 @@
 """LAUNCHER-005: the small launcher fixes of the third audit that are still open, each on its own (A3-17, 20, 21, 22, 23, 25, 26, 27, 28). No model, no server.
    python3 tests/launcher_small_test.py"""
 import json, os, sys, tempfile, time, types
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="moe-small-test-")
@@ -123,7 +124,7 @@ check(not any("CPU cores left free" in t for t in n2), "leave-room: with your ow
 # CACHE-181: the loading line names the size and a seconds range; a missing file still gives a line
 lf = os.path.join(tmp2, "m.gguf")
 with open(lf, "wb") as fh:
-    fh.truncate(6_000_000_000)
+    sparsefile.truncate(fh, 6_000_000_000)
 ll = mc.loading_line(lf)
 check("loading 6.0 GB" in ll and "about 2-12 s" in ll, f"loading line: size and range ({ll})")
 check("size unknown" in mc.loading_line(os.path.join(tmp2, "none.gguf")), "loading line: missing file gives a line, no crash")
