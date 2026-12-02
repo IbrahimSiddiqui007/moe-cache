@@ -315,8 +315,12 @@ try:
     check(gguf_plan.LAST_FREE_SOURCE[0] == "nvidia-smi-free", "gpu_total_free_bytes labels its reading (the re-plan's gap source)")
 finally:
     gguf_plan.subprocess.run = _gp_run
-check(mc.retry_free_source(types.SimpleNamespace(free_vram_source=lambda: "nvidia-smi-free")) == "nvidia-smi-free", "retry_free_source: the machine's label on Linux (also with the user's --vram: the retry reads the card again)")
 _win_saved = mc.WINDOWS
+mc.WINDOWS = False          # the Linux case on every runner (Windows CI ran it with WINDOWS True: "llama-server", hidden until the disk fix let the step run)
+try:
+    check(mc.retry_free_source(types.SimpleNamespace(free_vram_source=lambda: "nvidia-smi-free")) == "nvidia-smi-free", "retry_free_source: the machine's label on Linux (also with the user's --vram: the retry reads the card again)")
+finally:
+    mc.WINDOWS = _win_saved
 mc.WINDOWS = True
 try:
     check(mc.retry_free_source(types.SimpleNamespace(free_vram_source=lambda: "nvidia-smi")) == "llama-server", "retry_free_source: llama-server's own figure on Windows")
