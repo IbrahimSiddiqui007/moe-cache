@@ -118,8 +118,16 @@ jobs:
       - name: Build
         working-directory: llama.cpp
         run: |
-          cmake -S . -B build -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON
+          cmake -S . -B build -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON 2>&1 | Tee-Object -FilePath cmake_configure.log
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           cmake --build build --config Release --target ggml-vulkan
+      - name: "Throwaway P0 kit: runtime shader generation must be built in (patched variant)"
+        if: matrix.variant == 'patched'
+        working-directory: llama.cpp
+        shell: bash
+        run: |
+          if grep -q "runtime shader generation (GGML_VULKAN_CODEGEN) is disabled" cmake_configure.log; then echo "::error::GGML_VULKAN_CODEGEN is disabled in this build"; exit 1; fi
+          grep "Vulkan shader codegen:" cmake_configure.log || { echo "::error::no 'Vulkan shader codegen:' line"; exit 1; }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: llama-${{ matrix.variant }}-win-vulkan-x64
@@ -247,7 +255,12 @@ jobs:
       - name: Build
         working-directory: llama.cpp
         run: |
-          cmake -B build -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON $CMAKE_ARGS -DLLAMA_BUILD_TESTS=ON
+          set -o pipefail
+          cmake -B build -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON $CMAKE_ARGS -DLLAMA_BUILD_TESTS=ON 2>&1 | tee cmake_configure.log
+          if [ '${{ matrix.variant }}' = patched ]; then   # throwaway P0 kit: runtime shader generation must be built in
+            if grep -q "runtime shader generation (GGML_VULKAN_CODEGEN) is disabled" cmake_configure.log; then echo "::error::GGML_VULKAN_CODEGEN is disabled in this build"; exit 1; fi
+            grep "Vulkan shader codegen:" cmake_configure.log || { echo "::error::no 'Vulkan shader codegen:' line"; exit 1; }
+          fi
           T='llama-server llama-fit-params test-backend-ops'; if [ '${{ matrix.variant }}' = patched ]; then T="$T test-cpu-gpu-split"; fi
           cmake --build build --config Release --target $T -j $(nproc)
           build/bin/llama-server --version

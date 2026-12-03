@@ -1,0 +1,14 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index e712a0c67..c8310d42c 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -15562,7 +15562,8 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+         std::fill(ctx->query_nodes.begin(), ctx->query_nodes.end(), nullptr);
+         std::fill(ctx->query_node_idx.begin(), ctx->query_node_idx.end(), 0);
+ 
+-        GGML_ASSERT(ctx->compute_ctx.expired());
++        // An async tensor copy or read (set/get/cpy_tensor_async) may have left a compute context open; reuse it.
++        // Its commands come before the first timestamp, so they are not counted in any node's time.
+         compute_ctx = ggml_vk_get_compute_ctx(ctx);
+         ctx->query_idx = 0;
+         compute_ctx->s->buffer->buf.writeTimestamp(vk::PipelineStageFlagBits::eAllCommands, ctx->query_pool, ctx->query_idx++);
