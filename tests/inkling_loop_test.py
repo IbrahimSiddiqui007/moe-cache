@@ -217,7 +217,7 @@ ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "4096", "13", None, False, c
 check(ub == "256", f"tuned with loop_bias_mib: the whole compute budget counts (LAUNCHER-1303: the bias is no longer taken off it); -ub 512 stays out by the 2 GiB per-tensor cap [got {ub}]")
 del os.environ["MOE_CACHE_LOOP_FIT"]
 
-# PATCH-1336: MOE_CACHE_LOOP_UB=compact (opt-in): build >= 12931 and a Vulkan / one-CUDA listing -> the planner's -ub, at most 1024; anything else keeps the dense rule
+# PATCH-1336: MOE_CACHE_LOOP_UB=compact (opt-in): build >= 12931 and a Vulkan listing (the only backend measured; CUDA keeps the dense rule, R19) -> the planner's -ub, at most 1024; anything else keeps the dense rule
 def compact(build, ub="2048", nc="12", env="compact", **kw):
     mc.ls_build = lambda ls: build; mc._LS_BUILD.clear()
     if env is None:
@@ -234,13 +234,13 @@ check(r[0] == "1024" and x[1] == "1024" and "--no-op-offload" in x, f"compact, b
 (r, x) = compact(12931, ub="512")
 check(r[0] == "512" and x[1] == "512", f"compact: a planner -ub under the cap is kept (512) [got {r}]")
 (r, x) = compact(12931, cuda_listing=True, vulkan_listing=False)
-check(r[0] == "1024", f"compact on one CUDA device: same rule [got {r}]")
+check(r[0] == "128", f"compact on one CUDA device: not measured there, dense rule, -ub 128 (R19) [got {r}]")
 (r, x) = compact(12930)
 check(r[0] == "128", f"compact asked, b12930 (below the lowest build run): dense rule, -ub 128 [got {r}]")
 (r, x) = compact(None)
 check(r[0] == "128", f"compact asked, build unknown: dense rule, -ub 128 [got {r}]")
 (r, x) = compact(12931, vulkan_listing=False, cuda_listing=False)
-check(r[0] == "128", f"compact asked, neither Vulkan nor CUDA listed (Metal, SYCL, ...): dense rule, -ub 128 [got {r}]")
+check(r[0] == "128", f"compact asked, no Vulkan listed (Metal, SYCL, ...): dense rule, -ub 128 [got {r}]")
 (r, x) = compact(12931, env=None)
 check(r[0] == "128", f"default (no MOE_CACHE_LOOP_UB) on b12931: unchanged, -ub 128 [got {r}]")
 os.environ["MOE_CACHE_LOOP_UB"] = "compact"; mc.ls_build = lambda ls: 12931; mc._LS_BUILD.clear()

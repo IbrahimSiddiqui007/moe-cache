@@ -5100,8 +5100,8 @@ def loop_compute_mib(ctx, ub, n_head, staged_bytes):
 
 def loop_compact_ub(a, ls):
     """PATCH-1336: (on, why) for the compact-bias micro-batch rule. On only with MOE_CACHE_LOOP_UB=compact (opt-in), a llama-server build >= LOOP_COMPACT_BIAS_BUILD (`--version`,
-    read at run time) and a Vulkan or single-CUDA device listing (`--list-devices`; the backends with indexed-bias flash attention in that build; others fall back to the dense
-    bias inside llama.cpp). why = the plan line's source, None when the switch is not set. Cached on `a` (the planner and the stage ask it)."""
+    read at run time) and a Vulkan device listing (`--list-devices`). R19 scope: only Vulkan was measured (laptop kill test); CUDA also has the indexed bias in that build
+    but was never run with it, so a CUDA-only listing keeps the dense-bias rule (critic 945089f8 finding 3). why = the plan line's source, None when the switch is not set. Cached on `a` (the planner and the stage ask it)."""
     if getattr(a, "_loop_compact", None) is not None:
         return a._loop_compact
     r = (False, None)
@@ -5109,11 +5109,11 @@ def loop_compact_ub(a, ls):
         build = ls_build_cached(ls) if ls else None
         if not build or build < LOOP_COMPACT_BIAS_BUILD:
             r = (False, (f"llama-server build {build}" if build else "llama-server build unknown") + f" is older than b{LOOP_COMPACT_BIAS_BUILD}, the first build the compact bias was run on: the dense-bias rule stays")
-        elif not (getattr(a, "vulkan_listing", False) or getattr(a, "cuda_listing", False)):
-            r = (False, "the device list shows neither Vulkan nor one CUDA device (the backends with the compact bias in flash attention): the dense-bias rule stays")
+        elif not getattr(a, "vulkan_listing", False):
+            r = (False, "the device list shows no Vulkan device; the compact bias was measured only on Vulkan (CUDA: not measured): the dense-bias rule stays")
         else:
             r = (True, f"MOE_CACHE_LOOP_UB=compact and llama-server b{build} has the compact attention bias (llama.cpp #32740/#33053, in flash attention on "
-                       f"{'Vulkan' if getattr(a, 'vulkan_listing', False) else 'CUDA'}), so no dense bias buffer: the planner's -ub, at most {LOOP_COMPACT_MAX_UB} (the largest measured, laptop forecast)")
+                       f"Vulkan), so no dense bias buffer: the planner's -ub, at most {LOOP_COMPACT_MAX_UB} (the largest measured, laptop forecast)")
     a._loop_compact = r
     return r
 
