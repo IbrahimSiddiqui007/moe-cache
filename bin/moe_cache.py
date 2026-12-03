@@ -5409,6 +5409,20 @@ def default_gpu_cache_stage(a, extra, ls, machine, listing, dense, stock_engine,
     return "auto"
 
 
+def gpu_cache_no_size_text(gcache, tuned, static):
+    """LAUNCHER-1361: the line printed when --gpu-cache gave no usable cache size, saying what really happened: an odd value of yours, no planner answer, an answer with no GPU
+    information, or the tuner's own answer (a cache would be under 1.5 GiB or 4 % of the experts, so the placement's static layers are used). static = n_cpu_moe the plan falls back to."""
+    tail = "using the planner's static GPU layers"
+    if gcache != "auto":
+        return f"moe-cache: --gpu-cache {gcache}: not off, auto or a number of MiB, {tail}"
+    if not tuned:
+        return f"moe-cache: --gpu-cache: could not work out a size (planner unavailable?), {tail}"
+    if tuned.get("static_n_cpu_moe") is None:
+        return f"moe-cache: --gpu-cache: no cache: the planner has no GPU memory information for this model, {tail}"
+    return (f"moe-cache: --gpu-cache: no cache: the tuner found it would be under 1.5 GiB or under 4 % of the experts; {tail} "
+            f"(experts of {static} layers stay on the CPU side)")
+
+
 def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, stock, profile, machine, ctx=None):
     """ENGINE-029, stage "GPU expert cache and hybrid bank": the size of llama.cpp's GPU expert cache (--gpu-cache auto/MiB, capped by one Vulkan device buffer), or the hybrid bank (--hybrid); both put every expert on the CPU side (n_cpu_moe 999). env and extra grow in place. Returns n_cpu_moe as text."""
     LAUNCHER_CACHE[0] = False
@@ -5423,10 +5437,7 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
             for w in (tuned or {}).get("why", []):
                 say("moe-cache: tuner: " + w)
         if not gcmib.isdigit():
-            if tuned:                 # LAUNCHER-1361: the planner ran and chose GPU layers (a cache would be too small): say that, not "planner unavailable"
-                say("moe-cache: --gpu-cache: no cache this time: the tuner kept experts as GPU layers instead (a cache would be too small), using the planner's static GPU layers")
-            else:
-                say("moe-cache: --gpu-cache: could not work out a size (planner unavailable?), using the planner's static GPU layers")
+            say(gpu_cache_no_size_text(gcache, tuned, static))
             gcmib = ""
         else:
             cap, lim = machine.vk_cache_cap(ls, model, listing)

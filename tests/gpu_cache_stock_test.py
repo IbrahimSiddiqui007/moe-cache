@@ -73,5 +73,20 @@ with tempfile.TemporaryDirectory() as tmp:
     lp.HELP_TEXT = lp.HELP_TEXT.replace("  --moe-cache-mib N\n", "")
     d = dplan([])
     check(not d["why"] and d["cache"] is None, "default off when llama-server has no --moe-cache-mib")
+    # LAUNCHER-1361: the line printed when --gpu-cache gives no size says what really happened (one case per path)
+    import moe_cache as mc
+    cases = [("auto", None, "7", "planner unavailable"),
+             ("auto", {"n_cpu_moe": 999, "gpu_cache_mib": 0, "why": ["no GPU memory information: all experts stay on the CPU"]}, "999", "no GPU memory information for this model"),
+             ("auto", {"n_cpu_moe": 40, "gpu_cache_mib": 0, "static_n_cpu_moe": 0, "why": []}, "0", "under 1.5 GiB or under 4 % of the experts"),
+             ("auto", {"n_cpu_moe": 40, "gpu_cache_mib": 0, "static_n_cpu_moe": 40, "why": []}, "40", "experts of 40 layers stay on the CPU side"),
+             ("2G", {"n_cpu_moe": 40, "gpu_cache_mib": 900, "static_n_cpu_moe": 3, "why": []}, "3", "--gpu-cache 2G: not off, auto or a number")]
+    for gc, tn, st, want in cases:
+        t = mc.gpu_cache_no_size_text(gc, tn, st)
+        bad = "planner unavailable" in t if want != "planner unavailable" else False
+        check(want in t and not bad, f"no-size text ({gc}, {'none' if tn is None else sorted(tn)[0]}): {want}")
+    p = plan(model, tmp, ["--gpu-cache", "2G"])
+    check("--gpu-cache 2G: not off, auto or a number" in p["out"] and "planner unavailable" not in p["out"] and p["cache"] is None, "a --gpu-cache value that is not a number is said so, not blamed on the planner (dry run)")
+    p = plan(model, tmp, ["--gpu-cache", "auto", "--vram", "8"])
+    check("planner unavailable" not in p["out"], "auto with a working tuner never says the planner is unavailable (dry run)")
 print("gpu_cache_stock_test: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)
