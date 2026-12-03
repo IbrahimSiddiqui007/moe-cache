@@ -118,7 +118,7 @@ jobs:
       - name: Build
         working-directory: llama.cpp
         run: |
-          cmake -S . -B build -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON 2>&1 | Tee-Object -FilePath cmake_configure.log
+          cmake -S . -B build -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON -DCMAKE_TRY_COMPILE_CONFIGURATION=Release 2>&1 | Tee-Object -FilePath cmake_configure.log   # throwaway P0 kit: the VS generator try-compiles in Debug (/MDd) and the SDK ships only the Release shaderc_combined (/MD)
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           cmake --build build --config Release --target ggml-vulkan
       - name: "Throwaway P0 kit: runtime shader generation must be built in (patched variant)"
@@ -126,7 +126,11 @@ jobs:
         working-directory: llama.cpp
         shell: bash
         run: |
-          if grep -q "runtime shader generation (GGML_VULKAN_CODEGEN) is disabled" cmake_configure.log; then echo "::error::GGML_VULKAN_CODEGEN is disabled in this build"; exit 1; fi
+          if grep -q "runtime shader generation (GGML_VULKAN_CODEGEN) is disabled" cmake_configure.log; then
+            echo "::error::GGML_VULKAN_CODEGEN is disabled in this build"
+            grep -n -A60 "_ggml_vk_shaderc_links" build/CMakeFiles/CMakeConfigureLog.yaml | grep -iE "error|LNK|unresolved|mismatch|cannot|fatal" | head -40 || true
+            exit 1
+          fi
           grep "Vulkan shader codegen:" cmake_configure.log || { echo "::error::no 'Vulkan shader codegen:' line"; exit 1; }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
