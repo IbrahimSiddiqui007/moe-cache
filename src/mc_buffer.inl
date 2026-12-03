@@ -249,8 +249,42 @@ bool gpu_cache_mode() {
     return on;
 }
 
+// PROMPT-1362 hybrid (MOE_CACHE_PROMPT_OFFLOAD, default off; see mc_prompt_offload.h): long batches are given back to llama.cpp's own op offload.
+// The scheduler only offloads an op whose weight sits in a host buffer of its last (CPU) backend, so our weight buffer then says "host" (the CPU
+// backend accepts it when we decline the op) and the GPU copies the used experts straight from their addresses: the model file's read-only view.
+int po_threshold() {
+    static const int t = mcpo::threshold(getenv("MOE_CACHE_PROMPT_OFFLOAD"), S().exec_maxcol);
+    return t;
+}
+
+std::atomic<bool> g_po_armed{false};     // set by dev_supports_op when a scheduled graph uses one of our registered weights (the model is loaded)
+
+bool po_layout_ok() {
+    state_t & s = S();
+    static size_t checked_for = (size_t) -1;
+    static bool ok = false;
+    if (checked_for != s.tensors.size()) {
+        size_t n = 0, n_view = 0, n_repack = 0;
+        for (const auto & tp : s.tensors) {
+            if (!tp || !tp->data || tp->n_expert <= 0) {
+                continue;             // forgotten (its buffer was freed)
+            }
+            n++;
+            n_view += tp->view ? 1 : 0;
+            n_repack += tp->repack ? 1 : 0;
+        }
+        ok = s.cache_on && mcpo::layout_ok(n, n_view, n_repack);
+        checked_for = s.tensors.size();
+    }
+    return ok;
+}
+
+bool po_active() {
+    return po_threshold() > 0 && g_po_armed.load(std::memory_order_acquire) && po_layout_ok();
+}
+
 bool buft_is_host(ggml_backend_buffer_type_t) {
-    return gpu_cache_mode();
+    return gpu_cache_mode() || po_active();
 }
 
 // make the experts that cover [p, p+size) resident, if p points into one of our expert tensors

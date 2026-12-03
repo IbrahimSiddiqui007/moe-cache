@@ -76,9 +76,15 @@ bool is_expert_output(const ggml_tensor * t) {
     return w && w->buffer && is_our_buft(ggml_backend_buffer_get_type(w->buffer)) && w->ne[2] > 1 && layer_ok(w);
 }
 
+// PROMPT-1362: a long batch that llama.cpp's op offload takes instead of us (mc_prompt_offload.h). ne[2] is the batch of MUL_MAT_ID, of the
+// expert GLU [n_ff, n_used, n_tokens] and of the router-weight MUL; checked again at every graph, so a mode that turns off later hands them back.
+bool po_gives_back(const ggml_tensor * t) {
+    return mcpo::give_back(po_threshold(), g_po_armed.load(std::memory_order_acquire), po_layout_ok(), (long long) t->ne[2]);
+}
+
 bool is_weighted_experts(const ggml_tensor * t) {
     const int min_tok = S().gpu_min_tokens;
-    return t && t->op == GGML_OP_MUL && is_expert_output(t->src[0]) && min_tok > 0 && t->ne[2] >= min_tok && S().gpu_dev;
+    return t && t->op == GGML_OP_MUL && is_expert_output(t->src[0]) && min_tok > 0 && t->ne[2] >= min_tok && S().gpu_dev && !po_gives_back(t);
 }
 
 bool is_expert_sum(const ggml_tensor * t) {
@@ -106,7 +112,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
         fprintf(stderr, "moe-cache: supports_op %s src0=%s buf=%p\n", ggml_op_name(op->op), op->src[0] ? op->src[0]->name : "-", op->src[0] ? (void *) op->src[0]->buffer : nullptr);
     }
     if (op->op == g_op_glu) {
-        return true;
+        return !po_gives_back(op);
     }
     switch (op->op) {
         case GGML_OP_NONE:
@@ -122,6 +128,16 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
     }
     const ggml_tensor * w = op->src[0];
     if (!w || !w->buffer || !is_our_buft(ggml_backend_buffer_get_type(w->buffer))) {
+        return false;
+    }
+    if (po_threshold() > 0 && !g_po_armed.load(std::memory_order_acquire) && S().by_tensor.count(w)) {
+        // a registered weight in a scheduled graph: llama.cpp has loaded the model (its load-time checks use stand-in tensors), so our
+        // buffer may now say "host" without its loader writing past us (mc_buffer.inl buft_is_host)
+        g_po_armed.store(true, std::memory_order_release);
+        fprintf(stderr, "moe-cache: prompt offload %s: batches of %d+ tokens go to llama.cpp's own op offload, smaller ones stay with the executor\n",
+                mcpo::state_word(po_threshold(), po_layout_ok()), po_threshold());
+    }
+    if (po_gives_back(op)) {
         return false;
     }
     return w->ne[2] > 1 && layer_ok(w);

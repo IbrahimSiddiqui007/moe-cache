@@ -749,6 +749,9 @@ void print_capabilities(state_t & s) {
     o += " cpu_kernels=" + g_cpu_traits_from;
 #endif
     o += std::string(" gpu_cache_host_buffer=") + (gpu_cache_mode() ? "on" : "off");
+    if (po_threshold() > 0) {
+        o += std::string(" prompt_offload=") + mcpo::state_word(po_threshold(), po_layout_ok()) + "(>=" + std::to_string(po_threshold()) + " tokens to llama.cpp)";
+    }
     o += s.gpu_dev ? " long_prompt_gpu=on(>=" + std::to_string(s.gpu_min_tokens) + " tokens)" : " long_prompt_gpu=off(no GPU device)";
     if (s.gpu_dev) {
         const shared_plan_t sp = shared_gpu_plan(s, s.gpu_dev);

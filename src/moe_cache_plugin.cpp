@@ -58,6 +58,7 @@
 #include "mc_abort.h"
 #include "mc_lru_rule.h"
 #include "mc_names.h"
+#include "mc_prompt_offload.h"
 #include "mc_devpick.h"
 #include "mc_release_rule.h"
 #include "mc_pack_rule.h"
