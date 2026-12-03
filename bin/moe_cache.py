@@ -5423,7 +5423,11 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
             for w in (tuned or {}).get("why", []):
                 say("moe-cache: tuner: " + w)
         if not gcmib.isdigit():
-            say("moe-cache: --gpu-cache: could not work out a size (planner unavailable?), using the planner's static GPU layers"); gcmib = ""
+            if tuned:                 # LAUNCHER-1361: the planner ran and chose GPU layers (a cache would be too small): say that, not "planner unavailable"
+                say("moe-cache: --gpu-cache: no cache this time: the tuner kept experts as GPU layers instead (a cache would be too small), using the planner's static GPU layers")
+            else:
+                say("moe-cache: --gpu-cache: could not work out a size (planner unavailable?), using the planner's static GPU layers")
+            gcmib = ""
         else:
             cap, lim = machine.vk_cache_cap(ls, model, listing)
             if cap is not None and int(gcmib) > cap:
