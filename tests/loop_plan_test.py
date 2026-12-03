@@ -184,6 +184,23 @@ check(mc.loop_bias_dense(A(vulkan_listing=True)) and not mc.loop_bias_dense(A(vu
 check(mc.loop_bias_dense(A(), ("Vulkan1", "AMD Radeon RX 9070 XT", 15419, 16304)) and not mc.loop_bias_dense(A(), ("CUDA0", "RTX 4060", 7600, 7806)), "loop_bias_dense: the Windows GPU pick")
 check("if a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:" in src and "a.vulkan_listing = vulkan_listing(dev_listing)" in src, "tune_launch passes loop_ubs / heads only on Vulkan")
 
+# 7. PATCH-1336: compact (indexed) bias on b12931+ (MOE_CACHE_LOOP_UB=compact): measured buffer line, never above the largest measured -ub
+#    laptop 4060 Vulkan, Inkling Q2_K_XL, b12931, --no-op-offload: 198.09 MiB at -ub 128, 792.37 at 512, 1584.73 at 1024, the same at 32k and 64k
+for ctx in (32768, 65536):
+    for u, real in ((128, 198.09), (512, 792.37), (1024, 1584.73)):
+        check(gguf_plan.loop_compact_mib(ctx, u) >= real, f"loop_compact_mib({ctx}, {u}) = {gguf_plan.loop_compact_mib(ctx, u):.0f} >= measured {real}")
+check(gguf_plan.LOOP_COMPACT_MAX_UB == mc.LOOP_COMPACT_MAX_UB == 1024, "one largest measured -ub for the planner and the launcher")
+bad = []
+for ctx in (4096, 32768, 65536):
+    for f in (7.5, 11.0, 15.06):
+        c = gguf_plan.tune(INK, ctx, free=f * GiB, want_cache=False, loop_n_head=0, loop_compact=True)
+        if c["ub"] > 1024 or (c["ub"] <= 1024 and c["compute_mib"] < gguf_plan.loop_compact_mib(ctx, c["ub"]) - 1):
+            bad.append((ctx, f, c["ub"], c["compute_mib"]))
+check(not bad, f"loop_compact plans: -ub <= 1024 and the compact estimate ({bad or 'all'})")
+o, n = gguf_plan.tune(INK, 32768, free=11 * GiB, want_cache=False, loop_n_head=0), gguf_plan.tune(INK, 32768, free=11 * GiB, want_cache=False, loop_n_head=0, loop_compact=True)
+check(n["compute_mib"] > 770 and o["compute_mib"] <= 990, f"32k: the compact plan counts {n['compute_mib']:.0f} MiB at -ub {n['ub']} where the generic table said {o['compute_mib']:.0f} at -ub {o['ub']} (real 1585 at 1024)")
+check('kw["loop_compact"] = True' in src, "the launcher passes loop_compact when the opt-in compact rule is on")
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("loop plan checks: " + (f"{fails} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)
