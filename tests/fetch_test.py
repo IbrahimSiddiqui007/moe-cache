@@ -161,6 +161,8 @@ os.environ["HF_ENDPOINT"] = f"http://127.0.0.1:{srv.server_address[1]}"
 rec = {"id": "t", "download": {"folder": folder}}
 S["cut_at"] = 700_000
 real = L.Deps()
+# plenty of free disk for the happy path: the result must not depend on how full the machine's /tmp is (the 2 GB margin refuses a small tmpfs)
+shutil.disk_usage = lambda p: shutil._ntuple_diskusage(100 * 10**9, 10 * 10**9, 90 * 10**9)
 check(real.download(rec) == 0 and open(os.path.join(folder, "sub", "m.gguf"), "rb").read() == DATA, "Deps.download: cut + resume through the launcher, file in the catalogue path")
 check(H_paths and H_paths[0] == "/o/r/resolve/abc/sub/m.gguf", f"the URL uses the pinned revision ({H_paths[:1]})")
 check(real.verify(rec, lambda x: None) is None, "...and Deps.verify passes on it")

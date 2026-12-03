@@ -524,11 +524,18 @@ t0 = time.time(); b4.stop("test"); dt4 = time.time() - t0
 th4.join(15)
 check("SERVER-836: stop() while a model loads returns at once and ends the load", dt4 < 10 and not th4.is_alive() and str(res4.get("r", "")).startswith("error") and b4.state == "idle", (round(dt4, 1), res4, b4.state))
 # a launcher that ignores SIGTERM during the load: killed after the grace on Linux, never on macOS (no parent-death signal: llama-server would be orphaned)
-STUBBORN = os.path.join(TMP, "stubborn_server.py"); open(STUBBORN, "w").write("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n")
+STUBBORN = os.path.join(TMP, "stubborn_server.py"); open(STUBBORN, "w").write(
+    "import os, signal, sys, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "ready = os.environ.get('STUBBORN_READY')\n"
+    "if ready: open(ready, 'w').write('ready')\n"        # the handler is installed: the test may now stop() without racing it
+    "time.sleep(60)\n")
 if os.name != "nt":
     od.LOAD_STOP_GRACE = 1
     outs = {}
-    for plat in ("linux", "darwin"):
+    for n, plat in enumerate(("linux", "darwin")):
+        ready = os.path.join(TMP, f"stubborn_ready_{n}")
+        os.environ["STUBBORN_READY"] = ready              # one fresh ready file per platform iteration
         bs = od.Backend(dict(choice), launcher=[sys.executable, STUBBORN], idle_min=1, start_timeout=40, log=lambda m: None)
         def _go(b=bs):
             try: b.ensure("stubborn")
@@ -537,12 +544,16 @@ if os.name != "nt":
         for _ in range(100):
             if bs.state == "starting" and bs.p is not None: break
             time.sleep(0.1)
+        t_ready = time.time()
+        while time.time() - t_ready < 10 and not os.path.exists(ready):
+            time.sleep(0.05)                              # a stop() sent before the handler is installed is not ignored: wait for it (up to 10 s)
         pp = bs.p; real_plat = sys.platform; sys.platform = plat
         try: bs.stop("test")
         finally: sys.platform = real_plat
         time.sleep(0.3); outs[plat] = pp.poll() is None
         if outs[plat]: pp.kill()
         tg.join(15)
+    os.environ.pop("STUBBORN_READY", None)
     check("SERVER-836: a launcher that ignores SIGTERM during a load is killed after the grace on Linux and never on macOS", outs == {"linux": False, "darwin": True}, outs)
 real_http = mc.http
 mc.http = lambda url, *a, **k: (200, '{"status": "ok", "on_demand": "idle"}')
@@ -550,6 +561,9 @@ try:
     open(od.PID_FILE, "w").write(f"{os.getpid()} 9\n")
     stale = od.running_pid()
     kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "on-demand"])
+    for _ in range(200):                             # Popen returns after fork, before exec: until then /proc/PID/cmdline is still the test's own (a race under load)
+        if not os.path.isdir("/proc") or od._is_listener(kid.pid): break
+        time.sleep(0.05)
     open(od.PID_FILE, "w").write(f"{kid.pid} 9\n")
     live = od.running_pid(); kid.kill(); kid.wait()
     open(od.PID_FILE, "w").write(f"{kid.pid} 9\n")
