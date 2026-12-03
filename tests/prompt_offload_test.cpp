@@ -37,6 +37,26 @@ int main() {
     CHECK(!mcpo::give_back(9, false, true, 2048));  // still loading
     CHECK(!mcpo::give_back(9, true, false, 2048));  // layout not readable without the plugin
 
+    // arming flow (the plugin's state_t po_armed / po_ok)
+    {
+        std::atomic<bool> armed{false};
+        std::atomic<int> ok{-1};
+        CHECK(!mcpo::arm(armed, ok, 0, true, true));            // mode off: never arms
+        CHECK(!armed.load() && ok.load() == -1 && !mcpo::host_buffer(0, armed, ok));
+        CHECK(!mcpo::arm(armed, ok, 9, false, true));           // load time: stand-in tensors, not registered
+        CHECK(!mcpo::host_buffer(9, armed, ok));                // the loader must not see a host buffer
+        CHECK(mcpo::arm(armed, ok, 9, true, true));             // first scheduled graph with a registered weight: arms (caller prints once)
+        CHECK(armed.load() && ok.load() == 1 && mcpo::host_buffer(9, armed, ok));
+        CHECK(!mcpo::arm(armed, ok, 9, true, true));            // already armed: no second line
+        CHECK(mcpo::give_back(9, armed.load(), ok.load() == 1, 2048) && !mcpo::give_back(9, armed.load(), ok.load() == 1, 8));
+        mcpo::disarm(armed, ok);                                // weight buffer freed (unload / reload)
+        CHECK(!armed.load() && ok.load() == -1 && !mcpo::host_buffer(9, armed, ok));
+        CHECK(!mcpo::give_back(9, armed.load(), ok.load() == 1, 2048));   // long batches back to the plugin while reloading
+        CHECK(mcpo::arm(armed, ok, 9, true, false));            // re-armed, layout not readable (private memory / repacked): the warning path
+        CHECK(armed.load() && ok.load() == 0 && !mcpo::host_buffer(9, armed, ok));
+        CHECK(!mcpo::give_back(9, armed.load(), ok.load() == 1, 2048));   // mode stays off: the plugin keeps every batch
+    }
+
     CHECK(strcmp(mcpo::state_word(0, true), "off") == 0);
     CHECK(strcmp(mcpo::state_word(9, true), "on") == 0);
     CHECK(strncmp(mcpo::state_word(9, false), "off(", 4) == 0);

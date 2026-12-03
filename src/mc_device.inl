@@ -134,12 +134,14 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
         // a registered weight in a scheduled graph: llama.cpp has loaded the model (its load-time checks use stand-in tensors), so our
         // buffer may now say "host" without its loader writing past us (mc_buffer.inl buft_is_host). The layout is checked once, here.
         state_t & s = S();
+        bool armed_now = false;
         {
             std::lock_guard<std::mutex> lk(s.mu);
-            s.po_ok.store(po_check_layout_locked(s) ? 1 : 0, std::memory_order_release);
-            s.po_armed.store(true, std::memory_order_release);
+            armed_now = mcpo::arm(s.po_armed, s.po_ok, po_threshold(), true, po_check_layout_locked(s));
         }
-        if (po_layout_ok()) {
+        if (!armed_now) {
+            // another thread armed it first: nothing to print
+        } else if (po_layout_ok()) {
             fprintf(stderr, "moe-cache: prompt offload on: batches of %d+ tokens go to llama.cpp's own op offload, smaller ones stay with the executor\n", po_threshold());
         } else {
             fprintf(stderr, "moe-cache: WARNING: MOE_CACHE_PROMPT_OFFLOAD asked for but %s: long prompts use the plugin's own GPU block, for which a placement "

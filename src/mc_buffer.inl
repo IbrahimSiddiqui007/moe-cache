@@ -280,7 +280,7 @@ bool po_layout_ok() {
 }
 
 bool po_active() {
-    return po_threshold() > 0 && po_armed() && po_layout_ok();
+    return mcpo::host_buffer(po_threshold(), S().po_armed, S().po_ok);
 }
 
 bool buft_is_host(ggml_backend_buffer_type_t) {

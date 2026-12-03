@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 
 namespace mcpo {
 
@@ -36,6 +37,29 @@ inline bool layout_ok(size_t n_tensors, size_t n_view, size_t n_repack) {
 // before that llama.cpp is still loading, and a host buffer would make its loader bypass the plugin); ok: layout_ok(); tokens: the op's batch.
 inline bool give_back(int thr, bool armed, bool ok, long long tokens) {
     return thr > 0 && armed && ok && tokens >= thr;
+}
+
+// Arming flow (state kept by the plugin in state_t: po_armed, po_ok). arm(): called from supports_op for every expert op; arms once, when the mode
+// is on and the op's weight is one of our registered tensors (a scheduled graph, the model is loaded), and stores the layout check taken then.
+// Returns true only on the call that armed (the caller prints the "on" line or the warning). The caller holds the state mutex around
+// the layout check it passes in. disarm(): a weight buffer of ours is freed (model unload / reload): back to "loading", check cleared.
+inline bool arm(std::atomic<bool> & armed, std::atomic<int> & ok, int thr, bool registered_weight, bool layout_is_ok) {
+    if (thr <= 0 || !registered_weight || armed.load(std::memory_order_acquire)) {
+        return false;
+    }
+    ok.store(layout_is_ok ? 1 : 0, std::memory_order_release);
+    armed.store(true, std::memory_order_release);
+    return true;
+}
+
+inline void disarm(std::atomic<bool> & armed, std::atomic<int> & ok) {
+    armed.store(false, std::memory_order_release);
+    ok.store(-1, std::memory_order_release);
+}
+
+// the weight buffer reports "host" (the scheduler may then offload): mode on, armed and the layout check passed
+inline bool host_buffer(int thr, const std::atomic<bool> & armed, const std::atomic<int> & ok) {
+    return thr > 0 && armed.load(std::memory_order_acquire) && ok.load(std::memory_order_acquire) == 1;
 }
 
 // What the startup line says (mc_exec.inl print_capabilities).
