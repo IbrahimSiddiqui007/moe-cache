@@ -4,6 +4,8 @@
     // may by then belong to someone else. Waits for background reads into that range first. A model loaded afterwards registers afresh.
     void forget_range(const char * base, size_t size) {
         std::unique_lock<std::mutex> lk(mu);
+        po_armed.store(false, std::memory_order_release);     // PROMPT-1362: a model (re)load follows: our buffer must not say "host" while llama.cpp loads
+        po_ok.store(-1, std::memory_order_release);
         for (size_t i = 0; i < tensors.size(); i++) {
             tinfo_t & ti = *tensors[i];
             const char * at = ti.view ? ti.buf_addr : ti.data;     // a view tensor's data is in the model-file view, not in this buffer

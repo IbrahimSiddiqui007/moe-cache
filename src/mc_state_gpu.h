@@ -6,6 +6,8 @@ struct state_gpu_t {
     ggml_backend_dev_t gpu_dev = nullptr;               // first GPU backend device, used for long prompts
     ggml_backend_dev_t gpu_dev2 = nullptr;              // MOE_CACHE_GPU_DEV2 (default off, PROTOTYPE): a second card for long-prompt blocks that do not fit on the first
     std::atomic<uint64_t> gpu_alt_blocks{0};            // blocks that ran on the second card
+    std::atomic<bool> po_armed{false};                  // PROMPT-1362: the hybrid is armed (model loaded; set by dev_supports_op, cleared when a weight buffer is freed)
+    std::atomic<int>  po_ok{-1};                        // PROMPT-1362: layout check taken under mu at arming (1 ok, 0 not, -1 not yet)
     int    gpu_min_tokens = 32;                         // batches of at least this many tokens run their expert block on the GPU (0 = never)
     std::atomic<uint64_t> hyb_groups{0}, hyb_picks{0}, hyb_hits{0};   // MOE_CACHE_HYBRID: layers split between GPU bank and CPU, picks, picks served by the bank
     std::atomic<uint64_t> hyb_drops{0}, hyb_reloads{0}, hyb_reload_ns{0};

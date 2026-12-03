@@ -257,30 +257,30 @@ int po_threshold() {
     return t;
 }
 
-std::atomic<bool> g_po_armed{false};     // set by dev_supports_op when a scheduled graph uses one of our registered weights (the model is loaded)
+// The layout is checked once, under mu, when the mode arms (dev_supports_op); a freed weight buffer (forget_range) disarms it and clears the check.
+bool po_check_layout_locked(state_t & s) {
+    size_t n = 0, n_view = 0, n_repack = 0;
+    for (const auto & tp : s.tensors) {
+        if (!tp || !tp->data || tp->n_expert <= 0) {
+            continue;             // forgotten (its buffer was freed)
+        }
+        n++;
+        n_view += tp->view ? 1 : 0;
+        n_repack += tp->repack ? 1 : 0;
+    }
+    return s.cache_on && mcpo::layout_ok(n, n_view, n_repack);
+}
+
+bool po_armed() {
+    return S().po_armed.load(std::memory_order_acquire);
+}
 
 bool po_layout_ok() {
-    state_t & s = S();
-    static size_t checked_for = (size_t) -1;
-    static bool ok = false;
-    if (checked_for != s.tensors.size()) {
-        size_t n = 0, n_view = 0, n_repack = 0;
-        for (const auto & tp : s.tensors) {
-            if (!tp || !tp->data || tp->n_expert <= 0) {
-                continue;             // forgotten (its buffer was freed)
-            }
-            n++;
-            n_view += tp->view ? 1 : 0;
-            n_repack += tp->repack ? 1 : 0;
-        }
-        ok = s.cache_on && mcpo::layout_ok(n, n_view, n_repack);
-        checked_for = s.tensors.size();
-    }
-    return ok;
+    return S().po_ok.load(std::memory_order_acquire) == 1;
 }
 
 bool po_active() {
-    return po_threshold() > 0 && g_po_armed.load(std::memory_order_acquire) && po_layout_ok();
+    return po_threshold() > 0 && po_armed() && po_layout_ok();
 }
 
 bool buft_is_host(ggml_backend_buffer_type_t) {

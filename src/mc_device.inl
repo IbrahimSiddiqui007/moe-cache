@@ -79,7 +79,7 @@ bool is_expert_output(const ggml_tensor * t) {
 // PROMPT-1362: a long batch that llama.cpp's op offload takes instead of us (mc_prompt_offload.h). ne[2] is the batch of MUL_MAT_ID, of the
 // expert GLU [n_ff, n_used, n_tokens] and of the router-weight MUL; checked again at every graph, so a mode that turns off later hands them back.
 bool po_gives_back(const ggml_tensor * t) {
-    return mcpo::give_back(po_threshold(), g_po_armed.load(std::memory_order_acquire), po_layout_ok(), (long long) t->ne[2]);
+    return mcpo::give_back(po_threshold(), po_armed(), po_layout_ok(), (long long) t->ne[2]);
 }
 
 bool is_weighted_experts(const ggml_tensor * t) {
@@ -130,12 +130,21 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
     if (!w || !w->buffer || !is_our_buft(ggml_backend_buffer_get_type(w->buffer))) {
         return false;
     }
-    if (po_threshold() > 0 && !g_po_armed.load(std::memory_order_acquire) && S().by_tensor.count(w)) {
+    if (po_threshold() > 0 && !po_armed() && S().by_tensor.count(w)) {
         // a registered weight in a scheduled graph: llama.cpp has loaded the model (its load-time checks use stand-in tensors), so our
-        // buffer may now say "host" without its loader writing past us (mc_buffer.inl buft_is_host)
-        g_po_armed.store(true, std::memory_order_release);
-        fprintf(stderr, "moe-cache: prompt offload %s: batches of %d+ tokens go to llama.cpp's own op offload, smaller ones stay with the executor\n",
-                mcpo::state_word(po_threshold(), po_layout_ok()), po_threshold());
+        // buffer may now say "host" without its loader writing past us (mc_buffer.inl buft_is_host). The layout is checked once, here.
+        state_t & s = S();
+        {
+            std::lock_guard<std::mutex> lk(s.mu);
+            s.po_ok.store(po_check_layout_locked(s) ? 1 : 0, std::memory_order_release);
+            s.po_armed.store(true, std::memory_order_release);
+        }
+        if (po_layout_ok()) {
+            fprintf(stderr, "moe-cache: prompt offload on: batches of %d+ tokens go to llama.cpp's own op offload, smaller ones stay with the executor\n", po_threshold());
+        } else {
+            fprintf(stderr, "moe-cache: WARNING: MOE_CACHE_PROMPT_OFFLOAD asked for but %s: long prompts use the plugin's own GPU block, for which a placement "
+                            "planned for the hybrid (as for stock) may have no room; run without MOE_CACHE_PROMPT_OFFLOAD\n", mcpo::state_word(po_threshold(), false));
+        }
     }
     if (po_gives_back(op)) {
         return false;
