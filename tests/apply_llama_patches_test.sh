@@ -45,4 +45,9 @@ g++ -std=c++17 -Wall -DVK_OOM_BODY="\"$T/vk_oom_body.inc\"" -o "$T/vk_oom_wrappe
 grep -q 'device->device.freeMemory(buf->device_memory);' "$P94" || fail "0094: failure path must free the device memory"
 grep -q 'device->device.destroyBuffer(buf->buffer);' "$P94" || fail "0094: failure path must destroy the buffer"
 grep -q '^+        throw;' "$P94" || fail "0094: failure path must rethrow"
+# DECODE-1345: 0097 queues device-to-host input reads and waits once per split, before the copy callback runs
+P97="$HERE/patches/llama.cpp/0097-sched-batch-host-reads.patch"
+grep -q '^+            ggml_backend_tensor_get_async(input_backend, input, input_cpy->data, 0, ggml_nbytes(input));' "$P97" || fail "0097: the read must be queued async"
+grep -q '^+                ggml_backend_synchronize(sched->backends\[b\]);' "$P97" || fail "0097: one synchronize per backend with queued reads"
+awk '/pending_reads & \(1u << b\)/{s=NR} /after the copies above, which may read host memory/{p=NR} END{exit !(s && p && s < p)}' "$P97" || fail "0097: the wait must come before the prefetch and the weight copies (the copy callback reads the other inputs)"
 echo "apply_llama_patches_test: PASS"
