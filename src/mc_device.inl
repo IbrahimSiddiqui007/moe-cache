@@ -101,6 +101,12 @@ bool is_expert_sum(const ggml_tensor * t) {
     return a && a->view_src == b->view_src;
 }
 
+// by_tensor is read under mu (an unload can erase from it); only reached with the hybrid on and not yet armed, so decode pays nothing.
+static bool po_is_registered(const ggml_tensor * w) {
+    std::lock_guard<std::mutex> lk(S().mu);
+    return S().by_tensor.count(w) != 0;
+}
+
 bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
     if (S().disabled) {
         return false;
@@ -130,7 +136,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
     if (!w || !w->buffer || !is_our_buft(ggml_backend_buffer_get_type(w->buffer))) {
         return false;
     }
-    if (po_threshold() > 0 && !po_armed() && S().by_tensor.count(w)) {
+    if (po_threshold() > 0 && !po_armed() && po_is_registered(w)) {
         // a registered weight in a scheduled graph: llama.cpp has loaded the model (its load-time checks use stand-in tensors), so our
         // buffer may now say "host" without its loader writing past us (mc_buffer.inl buft_is_host). The layout is checked once, here.
         state_t & s = S();

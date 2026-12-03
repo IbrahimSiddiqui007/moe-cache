@@ -5536,7 +5536,7 @@ def prompt_offload_stage(a, env, stock, gcache="off"):
     want = os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "")
     if not want or want.lower() in ("0", "off", "false", "no"):
         return env
-    why = ("--stock or a model that runs stock" if stock else "--exact" if a.exact else "it is only for a model that fits in RAM (this one runs the plugin for its own reasons)"
+    why = ("--stock or a model that runs stock" if stock else "--exact" if a.exact else ("it needs the launcher's own partial-offload path for a model that fits in RAM, which --always-plugin does not take" if getattr(a, "always_plugin", False) else "it is only for the launcher's partial-offload path (a model that fits in RAM and runs the plugin for its own reasons)")
            if not getattr(a, "partial_offload", False) else "--hybrid" if a.hybrid else "--fast" if a.fast else "a GPU expert cache" if gcache != "off" else None)
     if why:
         env[:] = [(k, v) for k, v in env if k != "MOE_CACHE_PROMPT_OFFLOAD"]

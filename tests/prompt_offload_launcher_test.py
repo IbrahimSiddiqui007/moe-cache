@@ -36,6 +36,10 @@ for kw, stock, label in (({}, True, "stock"), ({"exact": True}, False, "--exact"
     check(a.prompt_offload is False and env == [("MOE_CACHE_PROMPT_OFFLOAD", "0")], f"{label}: off, and the server is told so (no inherited 1)")
 a = A(); env = mc.prompt_offload_stage(a, [], False, "on")
 check(a.prompt_offload is False, "GPU expert cache: off")
+a = A(); env = mc.prompt_offload_stage(a, [("MOE_CACHE_PROMPT_OFFLOAD", "1")], False, "auto")
+check(a.prompt_offload is False and env == [("MOE_CACHE_PROMPT_OFFLOAD", "0")], "--gpu-cache auto on the plugin path: off, and the server is told so")
+a = A(partial_offload=False, always_plugin=True); env = mc.prompt_offload_stage(a, [], False)
+check(a.prompt_offload is False, "--always-plugin on a fits-in-RAM model (not the partial-offload path): off")
 
 os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = "0"
 a = A(); env = mc.prompt_offload_stage(a, [], False)
