@@ -919,7 +919,8 @@ def token_mode_status(plan, mtp_on, s):
     env = plan.get("env") or {}
     known = bool(env)
     kv = (plan.get("kv_k") or "").startswith("q8")
-    on = {"kv8": kv, "kv-fit": kv, "long-prompt": str(plan.get("ub")) == "4096", "mtp": mtp_on,
+    user_kv = kv and (s.get("mode") == "fast" or bool(s.get("approx")))     # the 8-bit cache the user asked for (--fast / --approx) is kv8; otherwise the launcher chose it because f16 does not fit (kv-fit)
+    on = {"kv8": user_kv, "kv-fit": kv and not user_kv, "long-prompt": str(plan.get("ub")) == "4096", "mtp": mtp_on,
           "fast1": env.get("MOE_CACHE_ROUTE") == "skip" if known else None, "fast2": (env.get("MOE_CACHE_ROUTE_DROP") == "4") if known else None,
           "fewer": (int(env.get("MOE_CACHE_FEWER") or 0) > 0) if known else None, "approx-tiers": bool(s.get("approx"))}
     return [{"id": m["id"], "what": m["what"], "switch": m["switch"], "status": m["status"], "active": on.get(m["id"])} for m in ap.TOKEN_MODES]

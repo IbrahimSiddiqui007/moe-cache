@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as t:
     check(" -ub 4096 " in cmd(r[32768]) + " " and " -ub 4096 " in cmd(r[65536]) + " ", "default at 32k and 64k: the long-prompt mode, -ub 4096 with the f16 KV cache")
     check(" -ub 4096 " not in cmd(r[131072]) + " " and " -ub 4096 " not in cmd(r[262144]) + " " and " -ub 4096 " not in cmd(r[8192]) + " ", "default at 8k, 128k and 256k: no long-prompt mode (as before)")
     lpline = " ".join(l for l in r[65536]["stdout"].splitlines() if "long-prompt mode" in l)
-    check("NOT MEASURED" in lpline and "f16 KV cache" in lpline and "prompts +52 %" in lpline and "decode -10 %" in lpline, "the long-prompt line says f16, NOT MEASURED, and quotes the old record honestly (prompts +52 %, decode -10 %)")
+    check("NOT MEASURED" in lpline and "f16 KV cache" in lpline and "%" not in lpline and "may be slower" in lpline, "F-B: the long-prompt line says f16, NOT MEASURED, answers may be slower, and quotes no figure")
     check("q8_0" not in text(r[65536]).split("long-prompt mode", 1)[1].split("\n", 1)[0].replace("before 2026-12-03", ""), "...and does not say q8_0")
 
     # --- F3: MOE_CACHE_GPU_MIN_TOKENS=64 exactly where the old defaults set it (long-prompt mode and 128k+; never below 32k; never with --no-long-prompt) ---
@@ -114,7 +114,14 @@ with tempfile.TemporaryDirectory() as t:
     ownr = lp.run_case("linux", ["--ram", "12", "--ctx", str(ctx), "--vram", f"{below_v:.3f}"], ["-ctk", "f16", "-ctv", "f16"], m, t)
     check("-ctk q8_0" not in cmd(ownr) and "-ctk f16" in cmd(ownr), "...your own -ctk f16 stands there")
     tiny = lp.run_case("linux", ["--ram", "12", "--ctx", str(ctx), "--vram", "1.0"], [], m, t)
-    check("-ctk q8_0 -ctv q8_0" in cmd(tiny) and "which is still" in text(tiny) and "MiB short" in text(tiny), "a card where even q8_0 does not fit: q8_0 anyway (the smaller spill, like the dense D2 rule), and the line says it is still short")
+    check("-ctk" not in cmd(tiny) and "does not fit the GPU at all" not in text(tiny), "F-D (owner 'Full precision'): a card where even q8_0 does not fit: f16 stays (a MoE model takes q8_0 only when it fits)")
+    # F-C: a no-fit card with --long-prompt: the lines say the KV type the plan really has (q8_0), never f16
+    lpn = lp.run_case("linux", ["--ram", "12", "--ctx", "65536", "--vram", "3.0", "--long-prompt"], [], m, t)
+    lpl = " ".join(l for l in text(lpn).splitlines() if "long-prompt" in l)
+    check("-ctk q8_0" in cmd(lpn) and "f16 KV" not in lpl and "q8_0 KV cache stay" in lpl, "F-C: no-fit (q8_0) + --long-prompt: the long-prompt line says q8_0, not f16")
+    # F-A: --fast=kv at 128k keeps the long-prompt -ub 4096 (as before)
+    fk = lp.run_case("linux", ["--ram", "12", "--ctx", "131072", "--vram", "16", "--fast=kv"], [], m, t)
+    check(" -ub 4096 " in cmd(fk) + " " and "-ctk q8_0" in cmd(fk), "F-A: --fast=kv at 128k keeps -ub 4096 (the long-prompt mode with the user's 8-bit cache)")
     mgr = lp.run_case("linux", ["--ram", "12", "--ctx", str(ctx), "--vram", f"{below_v:.3f}", "--multi-gpu"], [], m, t)
     check("does not fit the GPU at all" not in text(mgr), "F9: --multi-gpu: one card's no-fit does not pick q8_0 (the cards' own plan decides)")
     again = lp.run_case("linux", ["--ram", "12", "--ctx", str(ctx), "--vram", f"{below_v:.3f}"], [], m, t)

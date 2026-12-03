@@ -92,7 +92,9 @@ check(mh.samples[-1]["gpu_util"] == 50.5 and mh.samples[-1]["cpu_sys"] == 12.35 
 check(not mh.watched() and (mh.payload() and mh.watched()), "hardware is read only while somebody looked in the last 20 s")
 check(isinstance(ui.token_mode_status({"kv_k": "q8_0", "ub": "4096", "env": {"MOE_CACHE_ROUTE": "skip"}}, True, {})[0], dict), "token modes come with their status")
 tm = {x["id"]: x for x in ui.token_mode_status({"kv_k": "q8_0", "ub": "4096", "env": {"MOE_CACHE_ROUTE": "skip"}}, True, {"approx": "safe"})}
-check(tm["kv8"]["active"] is True and tm["kv-fit"]["active"] is True and tm["long-prompt"]["active"] is True and tm["mtp"]["active"] is True and tm["fast1"]["active"] is True and tm["fewer"]["active"] is False and tm["approx-tiers"]["active"] is True and tm["kv8"]["status"] == "lost" and tm["kv-fit"]["status"] == "kept", "token modes: which are in use from the real arguments and environment")
+check(tm["kv8"]["active"] is True and tm["kv-fit"]["active"] is False and tm["long-prompt"]["active"] is True and tm["mtp"]["active"] is True and tm["fast1"]["active"] is True and tm["fewer"]["active"] is False and tm["approx-tiers"]["active"] is True and tm["kv8"]["status"] == "lost" and tm["kv-fit"]["status"] == "kept", "token modes: which are in use from the real arguments and environment")
+tm2 = {x["id"]: x for x in ui.token_mode_status({"kv_k": "q8_0", "ub": "512"}, False, {})}
+check(tm2["kv-fit"]["active"] is True and tm2["kv8"]["active"] is False, "token modes: a q8_0 KV cache without --fast / --approx is the kv-fit row, not kv8")
 check(ui.token_mode_status({"ub": "512"}, False, {})[4]["active"] is None, "token modes: unknown (not off) when the environment cannot be read")
 
 # ---- snapshots -> rates and layer columns ----
