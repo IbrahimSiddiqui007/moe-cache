@@ -157,7 +157,14 @@ def main(argv=None):
         ap.add_argument("--root-" + x, default=here); ap.add_argument("--args-" + x, default=""); ap.add_argument("--env-" + x, default=""); ap.add_argument("--seed-" + x, default="")
     ap.add_argument("--allow", default="", help="plan keys that differ on purpose: " + ",".join(HARD))
     ap.add_argument("--cache-seed", default="", help="cache folder both arms start from (an arm's --seed-a/--seed-b wins)")
-    a = ap.parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    joined, i = [], 0                                    # "--args-b --no-ecores": argparse would refuse a value that starts with "--", so join it as --args-b=--no-ecores
+    while i < len(argv):
+        if argv[i] in ("--args-a", "--args-b", "--env-a", "--env-b") and i + 1 < len(argv):
+            joined.append(argv[i] + "=" + argv[i + 1]); i += 2
+        else:
+            joined.append(argv[i]); i += 1
+    a = ap.parse_args(joined)
     allow = {x.strip() for x in a.allow.split(",") if x.strip()}
     bad_allow = allow - set(HARD)
     if bad_allow:

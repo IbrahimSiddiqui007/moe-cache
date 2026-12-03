@@ -143,7 +143,7 @@ if port_busy; then log "port $PORT is in use (another server?): stop"; exit 1; f
 plan_check_run() {   # plan_check_run LABEL [seed-a seed-b]: the launcher's --plan-json for both arms; no model is loaded
   local label=$1 sa=${2:-} sb=${3:-}
   log "plan check ($label): launcher --plan-json of both arms (no model load)"
-  python3 "$HERE/tools/plan_check.py" --model "$MODEL" --llama-server "$LS" --ctx "$CTX" --port "$PORT" --root-a "$RA" --root-b "$RB" --args-a "$AA" --args-b "$AB" --env-a "$EA" --env-b "$EB" \
+  python3 "$HERE/tools/plan_check.py" --model "$MODEL" --llama-server "$LS" --ctx "$CTX" --port "$PORT" --root-a "$RA" --root-b "$RB" --args-a="$AA" --args-b="$AB" --env-a="$EA" --env-b="$EB" \
     ${SEED:+--cache-seed "$SEED"} ${sa:+--seed-a "$sa"} ${sb:+--seed-b "$sb"} ${PLANDIFF:+--allow "$PLANDIFF"} 2>&1 | tee -a "$OUT/progress.log" | tee "$OUT/plan_check_$label.txt" | sed 's/^/  /'
   [ "${PIPESTATUS[0]}" = 0 ] || { log "plan check ($label) FAILED: the two arms do not run the same plan apart from what --plan-diff declares; nothing was run further"; exit 1; }
   while IFS= read -r l; do case "$l" in "PLAN arm"*|"PLAN-NOTE"*) echo "plan check ($label): $l" >> "$NOTES";; esac; done < "$OUT/plan_check_$label.txt"
