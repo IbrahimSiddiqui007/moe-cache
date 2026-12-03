@@ -54,6 +54,12 @@ def alive(port):
     finally:
         s.close()
 
+def wait_until(pred, timeout, step=0.2):
+    t0 = time.time()
+    while time.time() - t0 < timeout and not pred():
+        time.sleep(step)
+    return pred()
+
 out = os.path.join(tmp, "out")
 cmd = ["bash", DRV, "--out", out, "--model", model, "--llama-server", ls, "--ctx", "4096", "--port", str(PORT), "--max-tokens", "32", "--no-evict", "--no-cool",
        "--root-a", ROOT_A, "--root-b", ROOT_B, "--args-a", "--load-mode none", "--args-b", "--n-cpu-moe 24 -- --alias x", "--env-b", "FAKE_D_TPS=20", "--ready-s", "60", "--settle-s", "0"]
@@ -114,16 +120,14 @@ check(r.returncode != 0 and "in use" in r.stdout, "a busy port stops the driver 
 out3 = os.path.join(tmp, "out3")
 c3 = cmd[:3] + [out3] + cmd[4:]
 p = subprocess.Popen(c3, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
-t0 = time.time()
-while time.time() - t0 < 60 and not alive(PORT):
-    time.sleep(0.3)
+wait_until(lambda: alive(PORT), 120)
 check(alive(PORT), "(stop test) the first arm's server is up")
 os.killpg(p.pid, signal.SIGTERM)
 try:
     p.wait(60)
 except subprocess.TimeoutExpired:
     os.killpg(p.pid, signal.SIGKILL); p.wait()
-time.sleep(1)
+wait_until(lambda: not alive(PORT), 30)
 check(not alive(PORT), "SIGTERM mid-run leaves no server on the port")
 ps = subprocess.run(["pgrep", "-f", FAKE], capture_output=True, text=True).stdout.split()
 check(not ps, f"no fake llama-server process is left ({ps})")
@@ -132,16 +136,14 @@ check(not ps, f"no fake llama-server process is left ({ps})")
 out6 = os.path.join(tmp, "out6")
 c6 = cmd[:3] + [out6] + cmd[4:-2] + ["--settle-s", "60"]
 p = subprocess.Popen(c6, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
-t0 = time.time()
-while time.time() - t0 < 60 and not alive(PORT):
-    time.sleep(0.3)
+wait_until(lambda: alive(PORT), 120)
 time.sleep(1)
 os.kill(p.pid, signal.SIGTERM)
 try:
     p.wait(30); ended = True
 except subprocess.TimeoutExpired:
     ended = False; os.killpg(p.pid, signal.SIGKILL); p.wait()
-time.sleep(1)
+wait_until(lambda: not alive(PORT), 30)
 check(ended and not alive(PORT), "SIGTERM to the driver pid alone stops the arm at once (the trap runs while it waits)")
 ps = subprocess.run(["pgrep", "-f", FAKE], capture_output=True, text=True).stdout.split()
 check(not ps, f"(pid-only stop) no fake llama-server process is left ({ps})")

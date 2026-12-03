@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LAUNCHER-006: the doctor says that llama.cpp does not support a model architecture yet, not only that llama-server exited. No model, no real llama-server.
    python3 tests/doctor_arch_test.py"""
-import contextlib, io, os, stat, struct, sys, tempfile
+import contextlib, io, os, socket, stat, struct, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
@@ -14,6 +14,10 @@ def check(ok, what):
         fails.append(what)
 
 TMP = tempfile.mkdtemp(prefix="moe-doctor-arch-")
+
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+PORT = free_port()
 
 # the log parser
 check(mc.arch_in_log(["x", "llama_model_load: error loading model architecture: unknown model architecture: 'clover'"]) == "clover", "log line with quotes: clover")
@@ -46,10 +50,10 @@ if os.name != "nt":
     ls = os.path.join(TMP, "fake-llama-server")
     open(ls, "w").write("#!/bin/sh\necho \"llama_model_load: error loading model architecture: unknown model architecture: 'newarch'\" >&2\nexit 1\n")
     os.chmod(ls, os.stat(ls).st_mode | stat.S_IEXEC)
-    ok_, text = mc.run_check(ls, m2, [], port=18097)
+    ok_, text = mc.run_check(ls, m2, [], port=PORT)
     check(not ok_ and "does not support the model architecture 'newarch' yet" in text and "exited before it was ready" in text, f"cache run: an unknown architecture in llama-server's output is named ({text[:100]})")
     open(ls, "w").write("#!/bin/sh\necho 'something else broke' >&2\nexit 1\n")
-    ok_, text = mc.run_check(ls, m2, [], port=18097)
+    ok_, text = mc.run_check(ls, m2, [], port=PORT)
     check(not ok_ and "does not support" not in text, "cache run: another failure keeps the old wording")
 
 # WINDOWS-061: the llama.cpp version line is plain words (no API numbers, no commit lists)
