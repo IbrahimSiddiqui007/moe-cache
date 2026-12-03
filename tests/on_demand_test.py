@@ -508,7 +508,7 @@ post2({"messages": [{"role": "user", "content": "x"}], "stream": True, "n": 1})
 check("progress: switched off again, the stream request is sent as it came", "return_progress" not in json.load(open(LAST)))
 srv3.shutdown(); b3._stop_locked("test over") if hasattr(b3, "_stop_locked") else None
 
-# SERVER-836: stop() during a model load does not wait for the load (the real wait is up to 5 s lock wait plus up to LOAD_STOP_GRACE after SIGTERM), and a stale PID file is not trusted
+# SERVER-836: stop() during a model load does not wait for the load: 5 s lock wait, then SIGTERM (measured 5.0 s here: the fake server exits at once; bound 10 s so a broken SIGTERM, which would add the 15 s grace, fails), and a stale PID file is not trusted
 SLOW = os.path.join(TMP, "slow_server.py"); open(SLOW, "w").write("import time\ntime.sleep(60)\n")
 b4 = od.Backend(dict(choice), launcher=[sys.executable, SLOW], idle_min=1, start_timeout=40, log=lambda m: None)
 res4 = {}
@@ -523,7 +523,7 @@ for _ in range(100):
     time.sleep(0.1)
 t0 = time.time(); b4.stop("test"); dt4 = time.time() - t0
 th4.join(15)
-check("SERVER-836: stop() while a model loads returns within the 5 s lock wait plus the SIGTERM grace and ends the load", dt4 < 5 + od.LOAD_STOP_GRACE + 5 and not th4.is_alive() and str(res4.get("r", "")).startswith("error") and b4.state == "idle", (round(dt4, 1), res4, b4.state))
+check("SERVER-836: stop() while a model loads returns within the 5 s lock wait (this fake server exits on SIGTERM at once, so the 15 s grace is not reached) and ends the load", dt4 < 10 and not th4.is_alive() and str(res4.get("r", "")).startswith("error") and b4.state == "idle", (round(dt4, 1), res4, b4.state))
 # a launcher that ignores SIGTERM during the load: killed after the grace on Linux, never on macOS (no parent-death signal: llama-server would be orphaned)
 STUBBORN = os.path.join(TMP, "stubborn_server.py"); open(STUBBORN, "w").write(
     "import os, signal, sys, time\n"

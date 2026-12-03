@@ -127,7 +127,7 @@ try:
     p.wait(60)
 except subprocess.TimeoutExpired:
     os.killpg(p.pid, signal.SIGKILL); p.wait()
-wait_until(lambda: not alive(PORT), 30)
+wait_until(lambda: not alive(PORT), 3)
 check(not alive(PORT), "SIGTERM mid-run leaves no server on the port")
 ps = subprocess.run(["pgrep", "-f", FAKE], capture_output=True, text=True).stdout.split()
 check(not ps, f"no fake llama-server process is left ({ps})")
@@ -143,7 +143,7 @@ try:
     p.wait(30); ended = True
 except subprocess.TimeoutExpired:
     ended = False; os.killpg(p.pid, signal.SIGKILL); p.wait()
-wait_until(lambda: not alive(PORT), 30)
+wait_until(lambda: not alive(PORT), 3)
 check(ended and not alive(PORT), "SIGTERM to the driver pid alone stops the arm at once (the trap runs while it waits)")
 ps = subprocess.run(["pgrep", "-f", FAKE], capture_output=True, text=True).stdout.split()
 check(not ps, f"(pid-only stop) no fake llama-server process is left ({ps})")
