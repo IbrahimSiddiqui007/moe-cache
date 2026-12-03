@@ -74,7 +74,7 @@ check(nl.tuner_may_pick([{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}])[
 ok_q4, why_q4 = nl.tuner_may_pick([{"dim": "fast", "flag": "--fast", "value": "1"}])
 check(not ok_q4 and "fast1" in why_q4, f"--fast (gate fast1 lost) is never picked on its own ({why_q4})")
 check(not nl.tuner_may_pick([{"dim": "mystery", "flag": "--x", "value": "1"}])[0], "an unknown dimension is never picked on its own (fail closed)")
-check(nl.tuner_may_pick([{"dim": "kv", "flag": "-ctk", "value": "q8_0"}])[0] == nl.gate_passed("kv8") and nl.gate_passed("kv8") is True, "q8_0 KV: allowed because its gate row kv8 is 'won'")
+check(nl.tuner_may_pick([{"dim": "kv", "flag": "-ctk", "value": "q8_0"}])[0] == nl.gate_passed("kv8") and nl.gate_passed("kv8") is False, "q8_0 KV: never picked by the tuner on its own, its gate row kv8 is 'lost' since 2026-12-03 (the KV cache stays f16)")
 check(nl.tuner_may_pick([{"dim": "mtp", "flag": "--spec-type", "value": "draft-mtp"}])[0] is True, "MTP: allowed because its gate row mtp is 'won' (TOKEN_MODES)")
 cq = [at.Candidate("C0", "plan", []), at.Candidate("fast", "--fast", [{"dim": "fast", "flag": "--fast", "value": "1"}]), at.Candidate("np1", "-np 1", [{"dim": "np", "flag": "-np", "value": "1"}])]
 kept, out = mc.never_filter(cq, cu)

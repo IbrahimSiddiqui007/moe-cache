@@ -4,7 +4,7 @@
    python3 tests/planner_test.py                a synthetic 18 GB MoE header, no download (sparse file) and a fake llama-server: runs model-free in quick.yml (AUD-091)
 Checks rules that must hold for any model: more VRAM never puts more expert layers on the CPU, the margin is respected, the micro-batch is one the
 tuner knows, plan.py's answer is in range, and the launcher passes --vram to the tuner in GiB (audit A12) and --gpu-margin through (audit A05)."""
-import json, os, subprocess, sys, types
+import json, os, shutil, subprocess, sys, types
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -201,9 +201,10 @@ finally:
 rc, out = dry_nolib("--ram", "4", "--always-plugin")
 check(rc != 0 and "MOE_CACHE_LIB points to a file that does not exist" in out, "launcher, plugin missing, --always-plugin: stops with the missing-file message")
 
-# 128k+ context: q8_0 KV by default (--fast=kv, owner 2026-10-30); --exact and an explicit -ctk keep f16; below 128k nothing changes
+# 128k+ context: LAUNCHER-1354 (owner 2026-12-03): the KV cache is f16 by default at every context; q8_0 only on --fast=kv or when f16 does not fit the GPU at all (tests/kv_f16_test.py has the fit cases)
 _d = dry("--ctx", "131072", "--vram", "4")
-check("-ctk q8_0" in _d and "q8_0 KV cache by default" in _d, "launcher ctx 128k: q8_0 KV by default")
+check("q8_0 KV cache by default" not in _d and ("-ctk q8_0" not in _d or "does not fit the GPU at all" in _d), "launcher ctx 128k: no q8_0 KV 'by default' (f16, or q8_0 with the no-fit reason)")
+check("-ctk q8_0" in dry("--ctx", "131072", "--vram", "4", "--fast=kv"), "launcher ctx 128k --fast=kv: q8_0 KV (opt-in)")
 check("-ctk q8_0" not in dry("--ctx", "131072", "--vram", "4", "--exact"), "launcher ctx 128k --exact: f16 KV kept")
 check("-ctk q8_0" not in dry("--ctx", "65536", "--vram", "4"), "launcher ctx 64k: f16 KV (default unchanged below 128k)")
 check("-ctk f16" in dry("--ctx", "131072", "--vram", "4", "--", "-ctk", "f16") and "q8_0 KV cache by default" not in dry("--ctx", "131072", "--vram", "4", "--", "-ctk", "f16"), "launcher ctx 128k with -ctk f16: the user's value wins")
@@ -214,7 +215,7 @@ _sp = importlib.util.spec_from_file_location("moe_cache_launcher", os.path.join(
 L = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(L)
 # the 128k+ q8_0 default skips --stock (plain llama.cpp to compare against) and machines without a GPU (q8_0 KV aborted on the CPU-only build)
 check("-ctk q8_0" not in dry_nolib("--ctx", "131072", "--ram", "8", "--stock")[1], "launcher ctx 128k --stock: f16 KV")
-if L.pick_gpu(L.list_devices(L.default_llama_server())) is None:          # CPU-only machine (CI)
+if L.pick_gpu(L.list_devices(L.default_llama_server())) is None and not shutil.which("nvidia-smi"):          # CPU-only machine (CI); a machine whose nvidia-smi shows a card has a GPU plan (and 0.4 GiB free would make f16 not fit: q8_0 by the kv-fit rule)
     check("-ctk q8_0" not in dry("--ctx", "131072"), "launcher ctx 128k, no GPU listed and no --vram: f16 KV kept")
 # AMD driver version for the checkpoint message (I44): fake winreg with two display adapters
 _keys = {"": ["0000", "0001", "Properties"], "0000": {"DriverDesc": "AMD Radeon(TM) Graphics", "DriverVersion": "31.0.1.1"},
@@ -288,7 +289,7 @@ else:
     check(("MTP on:" in ag) == ("--spec-type draft-mtp --spec-draft-n-max 2" in ag) and "MTP o" in ag, "--agent on a model with an MTP head: one line, args only when on")
 check("--jinja" not in dry(), "no --agent: the command is unchanged (no --jinja added)")
 check("MOE_CACHE_RAM_GIB=3.725" in dry(), "--ram 4 (GB) reaches the plugin as MOE_CACHE_RAM_GIB=3.725 (GiB), not 4 (B1)")
-check("-ctk q8_0 -ctv q8_0" in dry("--fast") and "-ctk" not in dry(), "--fast adds a q8_0 KV cache (I6); the exact default does not")
+check("-ctk q8_0 -ctv q8_0" in dry("--fast") and "-ctk" not in dry("--vram", "8"), "--fast adds a q8_0 KV cache (I6); the default does not (f16 when it fits: --vram 8, whatever the machine's free GPU memory)")
 check("-ctk q8_0 -ctv q8_0" in dry("--fast=kv") and "MOE_CACHE_ROUTE" not in dry("--fast=kv"), "--fast=kv adds the q8_0 KV cache and no route skip")
 check("MOE_CACHE_FEWER=2" in dry("--fast=fewer") and "MOE_CACHE_ROUTE=skip" in dry("--fast=fewer") and "MOE_CACHE_FEWER" not in dry("--fast"), "--fast=fewer sets MOE_CACHE_FEWER=2 on top of --fast; --fast does not")
 check(dry("--fast", "--", "-ctk", "f16").count("-ctk") == 1, "--fast keeps a -ctk given after the --")

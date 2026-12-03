@@ -150,7 +150,7 @@ def build_candidates(cmd, env, locked, ctx, n_layers=None, walk=False, mtp=False
         if n_layers is None or n + 2 <= n_layers:
             byid["ncmoe+2"] = Candidate("ncmoe+2", "2 more expert layers on the CPU (less GPU memory in use)", [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": 2}])
     # LAUNCHER-1043: the probe reads a PROMPT_TOKENS-token prompt, so a micro-batch above that size does the same work as one at that size, and a KV type is judged on
-    # a short context. The planner's long-prompt defaults (-ub 4096, q8_0 KV: measured at 65k) can therefore neither be improved nor be undone by this probe: no KV
+    # a short context. The planner's long-prompt defaults (-ub 4096; before 2026-12-03 with q8_0 KV, measured at 65k) can therefore neither be improved nor be undone by this probe: no KV
     # candidate, and -ub only upward from a small plan (512 -> 1024), never above the prompt length.
     if "ub" not in locked and ub is not None and str(ub).isdigit():
         u = int(ub)

@@ -26,7 +26,7 @@ GATE_LEVELS = {
 # verified: lower-case substrings of the model file name this mode has a gate record for ("granite" = the CI smoke guard only, not a quality statement).
 MODES = {
     "kv8": {"class": "K", "gate": "kv", "switch": "--fast=kv  (-ctk q8_0 -ctv q8_0)", "changes_answers": True,
-            "plain": "the KV cache (the chat's memory) is stored in 8 bit instead of 16 bit: half the memory, answers can differ in a few words",
+            "plain": "the KV cache (the chat's memory) is stored in 8 bit instead of 16 bit: half the memory, answers can differ in a few words; users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next",
             "measured": "mean KL 0.0045-0.015 against stock (RESULTS 53, R11; Flash-Next chat 0.014-0.015, same top token 94-95 %, meaning kept in 10 of 10 checks at 55k)",
             "verified": ["flash-next", "qwen3.6", "qwen3.8", "granite"]},
     "spec-exact": {"class": "S", "gate": "kv", "switch": "--mtp  (the model's own draft head, checked by the model)", "changes_answers": True,
@@ -59,10 +59,15 @@ TIERS = {
 # "unmeasured" = no paired run with a quality check yet -> off until measured. The launcher reads default_on() at each place a default is decided, so changing a status here changes the
 # default and nothing else; tests/token_modes_test.py proves the default enables exactly the "won" rows and that --exact enables none.
 TOKEN_MODES = [
-    {"id": "kv8", "what": "q8_0 KV cache from 128k context on a GPU machine", "switch": "--fast=kv (default from 128k)", "status": "won",
-     "reason": "speed at 256k on a 16 GB card: no run record (not measured at 128k or above); gate level kv passed at 4k (KL 0.0045-0.015, docs/reference/quality-gate.md); owner 2026-10-30"},
-    {"id": "long-prompt", "what": "long-prompt mode from 32k context: -ub 4096 with the q8_0 KV cache, where the memory plan has room", "switch": "--long-prompt (default from 32k)", "status": "won",
-     "reason": "Flash-Next IQ3_XXS, 65k conversation, A C C A: speed figures follow in a later release (claim v038-longprompt-default); KL 0.014-0.015, meaning kept 10 of 10 at 55k"},
+    # LAUNCHER-1354 (owner 2026-12-03): the KV cache stays f16 by default. kv8 (the q8_0 KV default from 128k) is OFF; its switch --fast=kv and --approx safe stay as opt-ins. The one thing the launcher
+    # still does on its own is the "only when f16 cannot fit" step: the kv-fit row below (a dense model's ladder, a MoE model's no-fit retune, the Windows commit guard's last step).
+    {"id": "kv8", "what": "q8_0 KV cache from 128k context on a GPU machine (the old default)", "switch": "--fast=kv (opt-in; was the default from 128k)", "status": "lost",
+     "reason": "owner 2026-12-03: users report that Qwen3.8-Flash-Next lobotomizes with even an 8-bit KV cache in real use; gate level kv passed at 4k only (KL 0.0045-0.015, strict top-1 gate failed on Flash-Next IQ3_XXS at 4k-8k), nothing measured at 128k or above"},
+    {"id": "kv-fit", "what": "8-bit KV cache only when the f16 KV cache cannot fit the GPU at all (dense model, MoE model, Windows commit guard as its last step)", "gate": "kv",
+     "switch": "--exact keeps f16; your own -ctk/-ctv win", "status": "kept",
+     "reason": "owner 2026-12-03 (rule of ours, not a speed win): f16 is the default; the 8-bit step is taken only when f16 does not fit (hard fit, same inputs as the plan; a lost expert layer is not a reason); it is approximate: the strict quality gate failed on Flash-Next IQ3_XXS at 4k-8k (top-1 94.1-94.8 % under 95 %), nothing measured at 64k or above. Dense 27B at 64k on 16 GB still gets q8_0 (f16 spills 0.86 GiB). Exception to R19, which would put a gate-passing mode on by default"},
+    {"id": "long-prompt", "what": "long-prompt mode from 32k up to 128k context: -ub 4096 with the f16 KV cache, where the memory plan has room (NOT MEASURED with f16)", "switch": "--long-prompt (default from 32k to 128k)", "status": "kept",
+     "reason": "owner 2026-12-03, big batch, not measured: on by default with the f16 KV cache. The +77 % of claim v038-longprompt-default was -ub 4096 with q8_0 and 45 layers, a different plan. An old PC record of f16 -ub 4096 against f16 -ub 2048 (2026-11-07 stage 2, Flash-Next IQ3_XXS 64k, ledger TEST-752, raw log not ingested) says prompt +52 %, decode -10 %. A PC A B B A is queued; the quality check failed the strict gate with q8_0 and is not relevant to f16"},
     {"id": "mtp", "what": "the model's own MTP draft head, in agent mode when the MoE model has the head and llama-server supports it (a dense model: only with --mtp, it measured slower)", "switch": "--mtp (default with --agent)", "status": "won",
      "reason": "Qwen3.6 on the PC (speed figures follow in a later release); GLM-5.3 code text differed slightly"},
     # LAUNCHER-1063 (owner 2026-11-10) / QUALITY-014 (2026-11-20): the dense KV ladder's smaller steps have their own rows and gate entries (they used to ride on the kv8 row).

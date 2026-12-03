@@ -161,7 +161,7 @@ def _more_weights_to_ram(f, L, est, free, limit, windows=True):
 
 def decide(f, L, free, limit, locked=(), allow_q8=True, windows=True):
     """Pre-load check. free / limit: free commit and commit limit in bytes. locked: knobs the user fixed ("ub", "kv", "cache", "weights"; "loadmode": the launcher chose --load-mode none itself to avoid the mmap staging spike); they are never touched.
-    Tries, cheapest in speed first: mmap instead of copies, smaller -ub, smaller prompt cache, q8_0 KV cache, then more weights in RAM (never shorter context).
+    Tries, cheapest in speed first: mmap instead of copies, smaller -ub, smaller prompt cache, more weights in RAM, and only last the q8_0 KV cache (D3, LAUNCHER-1354; never shorter context).
     Returns {"ok", "layout", "steps": [text], "est", "need": bytes incl. the floor, "floor"}; ok False = refuse (the layout is the smallest tried)."""
     floor = soft_floor(limit)
     est = estimate(f, L, windows)
@@ -193,16 +193,18 @@ def decide(f, L, free, limit, locked=(), allow_q8=True, windows=True):
         steps.append(f"prompt cache {cur['cache_ram_mib']} MiB (was {old_c})")
         if fits(est, free, limit):
             return done()
-    if "kv" not in locked and allow_q8 and not cur.get("kv_q8") and not cur.get("cpu_only"):
-        if estimate(f, dict(cur, kv_q8=True), windows)["total"] < est["total"] - 1:      # under --fit the capped GPU part would not change: no lossy step for nothing
-            if settle(dict(cur, kv_q8=True), "q8_0 KV cache (half the KV memory; approximate: KL 0.0079 in the 4k gate run, 0.009-0.015 on Flash-Next IQ3_XXS at 4k-60k)"):
-                return done()
     if "weights" not in locked:
         r = _more_weights_to_ram(f, cur, est, free, limit, windows)
         if r:
             cur, est = r[0], estimate(f, r[0], windows)
             steps.append(r[1])
             if fits(est, free, limit):
+                return done()
+    # LAUNCHER-1354 (owner 2026-12-03, D3): the 8-bit KV cache is the LAST step, after the weights have moved to RAM: it costs answer quality, the other steps cost only speed.
+    # allow_q8 follows the kv-fit row of TOKEN_MODES (not --exact, not --stock, not the user's own -ctk/-ctv).
+    if "kv" not in locked and allow_q8 and not cur.get("kv_q8") and not cur.get("cpu_only"):
+        if estimate(f, dict(cur, kv_q8=True), windows)["total"] < est["total"] - 1:      # under --fit the capped GPU part would not change: no lossy step for nothing
+            if settle(dict(cur, kv_q8=True), "q8_0 KV cache as the last step (half the KV memory; approximate, answers can differ: the strict quality gate failed on Flash-Next IQ3_XXS at 4k-8k, KL 0.011-0.015)"):
                 return done()
     return {"ok": False, "layout": cur, "steps": steps, "est": est, "need": est["total"] + floor, "floor": floor}
 

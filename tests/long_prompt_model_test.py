@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LAUNCHER-1244b (R19): the long-prompt mode (-ub 4096 + q8_0 KV) is a per-model planner rule and the plan says where the pick came from.
+"""LAUNCHER-1244b (R19): the long-prompt mode (-ub 4096 with the f16 KV cache since LAUNCHER-1354) is a per-model planner rule and the plan says where the pick came from.
 ON by default for a model bigger than the memory it may use (Flash-Next, PC 64k item 361: prompt +50.7 %, decode +5.3 %, one A B B A = forecast);
 OFF by default for a model that fits in RAM (35B, PC 64k item 351: prompt -42 %, decode -4.5 %, one A B B A = forecast). Both: LAUNCHER-1236 row.
 Model-free: a 35B header twin (sparse file; --ram 12 makes it 'bigger than RAM' the way Flash-Next is on the PC), fake machines, dry-runs. Linux / macOS only."""
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(not p["on"] and p["ub"] == "2048" and p["ctk"] is None and p["off_line"] and "off by default for a model that fits in RAM" in p["out"],
               f"35B fits in RAM, {label}: long-prompt OFF (-ub {p['ub']}, KV {p['ctk'] or 'f16'}) and the plan says why")
     p = plan("linux", twin, ["--vram", "15", "--long-prompt"])
-    check(p["ub"] == "4096" and p["ctk"] == "q8_0" and not p["off_line"], "35B: --long-prompt still asks for it (-ub 4096, q8_0 KV) and prints no 'off by default' line")
+    check(p["ub"] == "4096" and p["ctk"] is None and not p["off_line"], "35B: --long-prompt still asks for it (-ub 4096, f16 KV: LAUNCHER-1354) and prints no 'off by default' line")
     p = plan("linux", twin, ["--vram", "15", "--no-long-prompt"])
     check(p["ub"] == "2048" and p["ctk"] is None and not p["off_line"], "35B: --no-long-prompt prints no 'off by default' line (the user chose)")
     p = plan("linux", twin, ["--vram", "15", "--exact"])
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(plan("linux", twin, ["--vram", "15"])["ub"] == "2048", "35B again: the pick is stable")
     # model bigger than the memory it may use: ON
     p = plan("linux", twin, ["--vram", "15", "--ram", "12"])
-    check(p["on"] and p["ub"] == "4096" and p["ctk"] == "q8_0" and "Flash-Next" in p["out"],
+    check(p["on"] and p["ub"] == "4096" and p["ctk"] is None and "NOT MEASURED" in p["out"],
           f"model bigger than RAM (--ram 12): long-prompt ON by default (-ub {p['ub']}, KV {p['ctk']}), line cites its measurement")
     if os.path.exists(FLASH):
         for m in ("win",):

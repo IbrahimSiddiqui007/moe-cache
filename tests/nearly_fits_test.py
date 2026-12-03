@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(p["plugin"] and "nearly fits the GPU" not in p["out"],
           f"--always-plugin keeps the plugin (--n-cpu-moe {p['ncmoe']}, -ub {p['ub']}, KV {p['ctk'] or 'f16'})")
     p = plan("linux", ["--vram", "15", "--long-prompt", "--always-plugin"])
-    check(p["ub"] == "4096" and p["ctk"] == "q8_0", f"--long-prompt asked for still gives -ub 4096 + q8_0 KV (-ub {p['ub']}, KV {p['ctk']})")
+    check(p["ub"] == "4096" and p["ctk"] is None, f"--long-prompt asked for still gives -ub 4096, with the f16 KV cache since LAUNCHER-1354 (-ub {p['ub']}, KV {p['ctk']})")
     # a model far over the card (8 GiB): the plugin rule is unchanged (10 of 40 layers fit the GPU either way: within the executor's best measured gain)
     p = plan("linux", ["--vram", "8"])
     check(p["plugin"] and "nearly fits the GPU" not in p["out"], f"8 GiB card: the plugin still runs (--n-cpu-moe {p['ncmoe']} of 40 on the CPU)")

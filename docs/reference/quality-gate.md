@@ -35,5 +35,5 @@ Rules that apply to every level:
   the plugin really was active and that nothing went wrong by an order of magnitude; it does not prove quality.
 - A speed gain only counts if the level passes. A level that is faster in every ABBA pair at 4k, 64k and 128k **and** passes is kept.
 - The default stays exact until the maintainer decides with these numbers.
-- Where the q8_0 KV cache (`kv`) is the default (from 32k context with a GPU that has room, and from 128k), `--exact` and `--no-long-prompt` keep f16 at any context.
+- The q8_0 KV cache (`kv`) is no longer a default (owner 2026-12-03: the KV cache is f16 at every context). It is taken only on your `--fast=kv` / `--approx safe`, or by the launcher when f16 cannot fit the GPU at all (row `kv-fit`). The gate was measured at 4k-8k; nothing at 64k or above, which is why a 64k+ check (needle retrieval, long-document questions, KL through the server) is queued.
 - The opt-in `--approx safe|careful|aggressive` tiers ([CONFIGURATION](configuration.md)) use these levels as their gates: safe = `kv`, careful = `fast`, aggressive = `fewer`. `tests/approx_test.py` fails if the numbers in `bin/moe_cache_approx.py` and this table drift apart. The startup canary (about 256 tokens) is a guard only; it never replaces a gate run.

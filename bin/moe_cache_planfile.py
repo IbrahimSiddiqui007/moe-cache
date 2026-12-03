@@ -164,19 +164,21 @@ def build(plan):
     # KV cache type
     ctk, ctv = _after(cmd, "-ctk", "--cache-type-k"), _after(cmd, "-ctv", "--cache-type-v")
     if ctk is None and ctv is None:
-        rows.append(_row("kv_type", "f16", "llama", "no KV type passed: llama.cpp's f16 (--exact, a short context or no GPU)"))
+        rows.append(_row("kv_type", "f16", "llama", "no KV type passed: llama.cpp's f16 = full precision, the default at every context (owner 2026-12-03); the launcher picks q8_0 itself only when f16 cannot fit the GPU at all (kv-fit row of TOKEN_MODES), or on your --fast=kv / --approx safe"))
     elif _has(uextra, "-ctk", "--cache-type-k", "-ctv", "--cache-type-v"):
         rows.append(_row("kv_type", f"{ctk or 'f16'}/{ctv or 'f16'}", "user", "your -ctk / -ctv"))
     elif "kv_type" in cc:
         rows.append(commit_row("kv_type", f"{ctk}/{ctv}"))
     elif getattr(a, "dense_kv", False):
-        rows.append(_row("kv_type", f"{ctk}/{ctv}", "probe", "f16 KV did not fit the free GPU memory next to the model: the next smaller KV type that fits"))
-    elif getattr(a, "lp_kv", False):
-        rows.append(_row("kv_type", f"{ctk}/{ctv}", "constant", "long-prompt mode (-ub 4096 with an 8-bit KV cache), on by default for a big model at agent-sized context (rule of ours, claim v038-longprompt-default)"))
+        rows.append(_row("kv_type", f"{ctk}/{ctv}", "probe", "f16 KV did not fit the free GPU memory next to the model: the next smaller KV type that fits (kv-fit row, owner 2026-12-03)"))
+    elif getattr(a, "kv_nofit", None):
+        n = a.kv_nofit
+        rows.append(_row("kv_type", f"{ctk}/{ctv}", "probe", f"the f16 KV cache does not fit the GPU at all ({n['f16_short_mib']} MiB short with every expert on the CPU: weights besides the experts + KV + compute buffer + reserve, "
+                                                          "same inputs as the plan); q8_0 is the smallest step that helps (kv-fit row, owner 2026-12-03; approximate)"))
     elif _has(own, "--fast", "--approx"):
         rows.append(_row("kv_type", f"{ctk}/{ctv}", "user", "8-bit KV cache from your --fast / --approx"))
     else:
-        rows.append(_row("kv_type", f"{ctk}/{ctv}", "constant", "8-bit KV cache by default from 128k context (rule of ours)"))
+        rows.append(_row("kv_type", f"{ctk}/{ctv}", "user", "8-bit KV cache from your --fast=kv / --approx safe"))
 
     # threads and pinning
     cpumask, thr = _after(cmd, "-C", "--cpu-mask"), _after(cmd, "-t", "--threads")

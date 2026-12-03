@@ -77,7 +77,7 @@ d = cg.decide(f, layout(kv_q8=False, ub=2048, cache_ram_mib=8192, ctx=131072), 2
 check(d["ok"] and d["steps"], f"27B 128k f16, 22 GB free: a smaller layout is found ({'; '.join(d['steps'])})")
 check(d["layout"]["ctx"] == 131072, "the context is never shortened")
 check(22 * GIB - d["est"]["total"] >= 6 * GIB, f"it leaves >= 6 GB free after the load ({(22 * GIB - d['est']['total']) / 1e9:.1f} GB)")
-check(d["steps"][0].startswith("-ub") and any("q8_0" in s for s in d["steps"]), "order: smaller -ub first, q8_0 KV before weights go to RAM")
+check(d["steps"][0].startswith("-ub") and not any("q8_0" in s for s in d["steps"]) and any("FFN weights in RAM" in s for s in d["steps"]), "order (LAUNCHER-1354, owner D3): smaller -ub first, weights go to RAM, and the q8_0 KV cache is NOT taken while that is enough (it is the last step)")
 d2 = cg.decide(f, layout(kv_q8=False, ub=2048, cache_ram_mib=8192, ctx=131072), 36 * GIB, 48 * GIB, locked=("ub", "kv", "cache"))
 check(d2["ok"] and d2["layout"]["ffn_off"] > 0 and not d2["layout"]["kv_q8"] and d2["layout"]["ub"] == 2048 and d2["layout"]["cache_ram_mib"] == 8192,
       f"user-fixed -ub / KV type / prompt cache stay; FFN of {d2['layout']['ffn_off']} layers go to RAM instead")
@@ -165,7 +165,14 @@ d_ = cg.decide(dense27(), layout(fit=True, kv_q8=False, ctx=131072, vram_free=14
 check(d_["ok"] and 0 < d_["layout"]["ffn_off"] < 64 and not d_["layout"]["fit"] and 23.5 * GIB - d_["est"]["total"] >= cg.soft_floor(48 * GIB),
       f"--fit layout: the weights step is sized on the uncapped layout (auditor case: {d_['layout']['ffn_off']} layers, {d_['est']['total'] / GIB:.1f} GiB), no false refusal")
 d_ = cg.decide(dense27(), layout(fit=True, kv_q8=False, ctx=131072, vram_free=14.65 * GIB), 23.5 * GIB, 48 * GIB, locked=("ub", "cache"))
-check(d_["ok"] and any("q8_0" in x for x in d_["steps"]) and d_["layout"]["kv_q8"], "--fit layout, KV free: the q8_0 step is taken, because the KV cache --fit leaves in RAM is private memory and a q8_0 one is smaller (LAUNCHER-1029 review; before, the spill was not counted)")
+check(d_["ok"] and not d_["layout"]["kv_q8"] and not any("q8_0" in x for x in d_["steps"]), "--fit layout, KV free, 23.5 GB: moving weights to RAM is enough, so no q8_0 (LAUNCHER-1354 owner D3: q8_0 is the last step)")
+_found = None
+for _free in range(235, 150, -5):          # a tighter commit: the weights step alone no longer fits, and only then the q8_0 step is taken (last: the KV cache --fit leaves in RAM is private memory and a q8_0 one is smaller, LAUNCHER-1029 review)
+    _d = cg.decide(dense27(), layout(fit=True, kv_q8=False, ctx=131072, vram_free=14.65 * GIB), _free / 10 * GIB, 48 * GIB, locked=("ub", "cache"))
+    if _d["ok"] and any("q8_0" in x for x in _d["steps"]):
+        _found = _d; break
+check(_found is not None and "q8_0" in _found["steps"][-1] and _found["layout"]["kv_q8"] and any("FFN weights in RAM" in x for x in _found["steps"][:-1]),
+      "--fit layout, tighter commit: weights go to RAM first and the q8_0 step comes last, and the plan fits")
 check("estimate, not yet measured" in cg.refusal_text(cg.decide(dense27(), layout(), 3 * GIB, 48 * GIB), 3 * GIB, 48 * GIB, 32 * GIB), "the refusal says the estimate is not measured yet")
 
 print("launcher: the plan on a fake Windows PC (synthetic 18 GB MoE header, sparse file)")

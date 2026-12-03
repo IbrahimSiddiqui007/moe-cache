@@ -72,8 +72,8 @@ def lp(types_):
     finally:
         mc.tune_launch = old
     return extra
-check(lp(None) == ["-t", "8"], "long-prompt fallback: q8_0/q8_0 pair undone")
-check(lp(("q8_0", "q4_0")) == ["-t", "8"], "long-prompt fallback: a dense K q8_0 / V q4_0 pair is undone too (finding 8)")
+check(lp(None) == ["-t", "8", "-ctk", "q8_0", "-ctv", "q8_0"], "long-prompt fallback (LAUNCHER-1354): the stage no longer adds a KV pair, so it leaves the command's -ctk/-ctv alone (the old undo of q8_0/q8_0 is gone)")
+check(lp(("q8_0", "q4_0")) == ["-t", "8", "-ctk", "q8_0", "-ctv", "q4_0"], "long-prompt fallback: a dense K q8_0 / V q4_0 pair stays too (finding 8 is moot: nothing is undone)")
 
 import moe_cache_launch as mcl  # noqa: E402
 # launch --port gets the same range check as server --port

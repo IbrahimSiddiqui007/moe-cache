@@ -118,7 +118,7 @@ check(p["summary"].startswith("moe-cache: the model") and "keeps 33 %" in p["sum
 p = ui.plan_model(small["path"], ram="1", mode="exact")
 check("same as stock" in p["summary"] and any("exact (--exact)" in r for r in p["reasons"]), f"summary + reason: Exact mode keeps the stock promise ({p['summary']})")
 p = ui.plan_model(small["path"], ram="1", mode="default")
-check(any(r.startswith("default: ") and "not byte-identical" in r and "long-prompt mode" in r for r in p["reasons"]), "reasons: Default mode says what the launcher's defaults do")
+check(any(r.startswith("default: ") and "differ slightly from plain llama.cpp" in r and "long-prompt mode" in r and "f16 KV cache" in r for r in p["reasons"]), "reasons: Default mode says what the launcher's defaults do (f16 KV, long-prompt not measured: LAUNCHER-1354)")
 p = ui.plan_model(small["path"], ram="1", engine="stock")
 check(p["kind"] == "stock" and "Run as Stock" in p["summary"] and "compare" in p["summary"], f"summary: stock as asked, model bigger than RAM ({p['summary']})")
 p = ui.plan_model(small["path"], ram="2", engine="plugin")
@@ -1430,7 +1430,7 @@ check("seg button.on { background:var(--accent); color:#fff" not in html and "co
 
 # the Mode texts: Default says what the launcher's defaults do; Exact says it turns them off; Fast says what it changes
 _mh = re.search(r"const MODEHINT = \{.*?\};", html, re.S).group(0)
-check("long-prompt mode from 32k" in _mh and "q8_0 KV" in _mh and "MTP" in _mh and "not byte-identical to plain llama.cpp" in _mh and "Exact (--exact): same output as plain llama.cpp" in _mh
+check("long-prompt mode from 32k" in _mh and "f16 KV cache" in _mh and "q8_0 only when f16 cannot fit" in _mh and "MTP" in _mh and "Exact (--exact): same output as plain llama.cpp" in _mh
       and "same output as stock llama.cpp (default)" not in html, "Mode help: Default and Exact wording")
 check('data-v="default">Default</button><button data-v="exact">Exact</button>' in html and 'mode: "default"' in html, "Mode buttons: Default first, S.mode starts as default")
 check("1 token in 40-50 comes out different" in re.search(r"const MODEHINT = \{.*?\};", html, re.S).group(0) and "no win on the PC" in re.search(r"const MODEHINT = \{.*?\};", html, re.S).group(0) and "10 % faster" not in html, "Mode help: Fast says what it changes, no speed figure")

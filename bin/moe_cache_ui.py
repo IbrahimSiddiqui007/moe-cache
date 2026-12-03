@@ -655,9 +655,9 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
         elif mode == "hybrid":
             R.append("--hybrid computes the most used experts on the GPU from a bank, the rest on the CPU (output differs from stock)")
         elif mode == "exact":
-            R.append("exact (--exact): same output as plain llama.cpp, so no long-prompt mode, no q8_0 KV default and no MTP unless you set it; experts that are not in RAM are read from the SSD")
+            R.append("exact (--exact): same output as plain llama.cpp, so no long-prompt mode and no MTP unless you set it (the KV cache is f16 anyway); experts that are not in RAM are read from the SSD")
         else:
-            R.append("default: the launcher's own settings (long-prompt mode from 32k context when the card has room, a q8_0 KV cache from 128k, for a dense model a q8_0 KV cache instead of f16 when the GPU is short (the 4-bit steps are off: --kv-4bit), MTP drafting in agent mode where the model has the head); answers are not byte-identical to plain llama.cpp; experts that are not in RAM are read from the SSD")
+            R.append("default: the launcher's own settings (long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, not measured; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting in agent mode where the model has the head); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
     if gpu_layers:
         R.append(f"{gpu_layers} of {layers} layers keep their experts on the GPU ({plan['free_vram_GiB']:.1f} GiB free VRAM)")
     elif out["kind"] != "stock" or plan["free_vram_GiB"] == 0:
@@ -701,7 +701,7 @@ def server_args(s):
     if s.get("approx") in ("safe", "careful", "aggressive"):
         a += ["--approx", s["approx"]]       # QUALITY-970: opt-in tiers that change answers; the launcher refuses a model without a gate record
     elif s.get("engine") != "stock" and s.get("mode") == "exact":
-        a.append("--exact")                # Exact = same output as plain llama.cpp (also turns the long-prompt mode, q8_0 KV and MTP defaults off); Default passes no flag (OWNER 2026-11-09)
+        a.append("--exact")                # Exact = same output as plain llama.cpp (also turns the long-prompt mode and the MTP default off); Default passes no flag (OWNER 2026-11-09)
     if s.get("mtp") in (True, False):
         a.append("--mtp" if s["mtp"] else "--no-mtp")
     if s.get("agent"):
@@ -711,7 +711,7 @@ def server_args(s):
     if s.get("leave_room"):
         a.append("--leave-room")
     if s.get("no_long_prompt"):
-        a.append("--no-long-prompt")       # the long-prompt mode (-ub 4096 + the q8_0 KV cache when the memory plan allows) is the default since 2026-11-08; unticking it opts out
+        a.append("--no-long-prompt")       # the long-prompt mode (-ub 4096 with the f16 KV cache when the memory plan allows; not measured) is the default since 2026-11-08; unticking it opts out
     if s.get("peers"):
         a.append("--peers")                # MULTIMODEL-010: plugin servers of one group trade memory at run time (the maintainers' private note TWO_MODELS_DESIGN)
     if s.get("share_ram"):
@@ -919,7 +919,7 @@ def token_mode_status(plan, mtp_on, s):
     env = plan.get("env") or {}
     known = bool(env)
     kv = (plan.get("kv_k") or "").startswith("q8")
-    on = {"kv8": kv, "long-prompt": str(plan.get("ub")) == "4096", "mtp": mtp_on,
+    on = {"kv8": kv, "kv-fit": kv, "long-prompt": str(plan.get("ub")) == "4096", "mtp": mtp_on,
           "fast1": env.get("MOE_CACHE_ROUTE") == "skip" if known else None, "fast2": (env.get("MOE_CACHE_ROUTE_DROP") == "4") if known else None,
           "fewer": (int(env.get("MOE_CACHE_FEWER") or 0) > 0) if known else None, "approx-tiers": bool(s.get("approx"))}
     return [{"id": m["id"], "what": m["what"], "switch": m["switch"], "status": m["status"], "active": on.get(m["id"])} for m in ap.TOKEN_MODES]
@@ -2270,7 +2270,7 @@ MODE_REV = 2          # settings saved with mode_rev 2 or more were written by a
 
 def migrate_mode(saved):
     """Before the page had a real Default mode, "exact" was what every page launch used (and saved). Such a saved 'exact' without mode_rev was never a choice, and kept
-    page launches without the long-prompt mode, q8_0 KV and MTP defaults: it becomes Default once; a later Exact (saved with mode_rev) stays. Returns True when it changed
+    page launches without the long-prompt mode and MTP defaults: it becomes Default once; a later Exact (saved with mode_rev) stays. Returns True when it changed
     `saved["last"]` in place."""
     last = saved.get("last") if isinstance(saved, dict) else None
     if isinstance(last, dict) and last.get("mode") == "exact" and (last.get("mode_rev") or 0) < MODE_REV:

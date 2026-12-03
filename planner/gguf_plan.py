@@ -1466,13 +1466,21 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # LAUNCHER-1303/1236: a block room cut below the full layer is only safe when the plugin keeps the block inside it: the launcher passes it as
     # MOE_CACHE_GPU_BLOCK_CAP_MIB (the plugin's free figure overstates the real room on Windows AMD / Intel, LAUNCHER-1133). 0 = no cap (full room, as before).
     block_cap = int(block // MiB) if plugin and block and share < 1 and block < block_full_for(ub) else 0
+    # the hard fit is judged at the smallest micro-batch (-ub 512, or the plan's own when smaller) and without the long-prompt block: a big -ub you chose, or a long-prompt block that
+    # does not fit, is a speed question; only weights + KV + the smallest compute buffer + reserve beyond the free memory means the KV type does not fit (LAUNCHER-1354, D1)
+    buf_min = min([v for v in (cbm(512, True), comp) if v is not None] or [0])
+    hard_room = room_bytes(free, buf_min, reserve_gb, 0) - fixed
     if block_cap:
         # the cut is kept only when it frees an expert layer against the full-room plan (same ncm, all layers on the CPU: the full room and no cap, as before)
         full = tune(**dict(args, cut_block=False, loop_n_head=loop_n_head))
         if int(full.get("n_cpu_moe", 999)) <= n_cpu_moe or full.get("gpu_cache_mib"):
             return full
     return {"n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
-            "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n}
+            "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
+            # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
+            # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick
+            # q8_0 KV by itself (kv-fit row). The same inputs as the plan, no second estimate.
+            "room_mib": int(room // MiB), "hard_room_mib": int(hard_room // MiB)}
 
 
 def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):
@@ -1510,8 +1518,8 @@ def fast_kv_hint(path, ctx, free=None, reserve_gb=0.5, ub=None, min_ctx=131072, 
     what = ("the context does not fit the card's memory with an f16 KV cache, with q8_0 it does" if no_fit else
             f"{gained} more layers of experts on the GPU ({b['n_cpu_moe']} instead of {a['n_cpu_moe']} on the CPU)" if gained >= 2 else
             f"a prompt chunk of {b['ub']} instead of {a['ub']} tokens (faster long prompts; {b['n_cpu_moe']} instead of {a['n_cpu_moe']} layers of experts on the CPU)")
-    return (f"at {ctx // 1024}k context, --fast would store the KV cache as q8_0 ({kv8 / 2**30:.1f} instead of {kv16 / 2**30:.1f} GiB): {what}. "
-            "It changes some tokens (exact mode stays identical to stock)")
+    return (f"at {ctx // 1024}k context the KV cache stays f16 (full precision, owner decision 2026-12-03); --fast=kv would store it as q8_0 ({kv8 / 2**30:.1f} instead of {kv16 / 2**30:.1f} GiB): {what}. "
+            "It changes some tokens (users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)")
 
 
 if __name__ == "__main__":

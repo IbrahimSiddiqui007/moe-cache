@@ -46,7 +46,7 @@ def main():
         r, rec = plan(["--ram", "12", "--stock"])
         check(rec["engine"] == "stock" and row(rec, "n_cpu_moe")["value"] is not None, "the stock path shows its final --n-cpu-moe")
         r, rec = plan(["--ram", "12", "--ctx", "131072"])
-        check(row(rec, "context")["source"] == "user" and row(rec, "kv_type")["value"] == "q8_0/q8_0" and row(rec, "kv_type")["source"] == "constant", "context from --ctx is the user's; the 128k KV type is ours")
+        check(row(rec, "context")["source"] == "user" and row(rec, "kv_type")["value"] == "f16" and "owner 2026-12-03" in row(rec, "kv_type")["why"], "context from --ctx is the user's; the 128k KV type is f16 (LAUNCHER-1354), with the reason")
         r, rec = plan(["--ram", "12", "--stock"])
         check(row(rec, "engine")["source"] == "user", "--stock is the user's")
         r, rec = plan(["--ram", "12", "--leave-room"])

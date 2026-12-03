@@ -20,9 +20,9 @@ def check(ok, what):
 ids = [m["id"] for m in ax.TOKEN_MODES]
 check(len(ids) == len(set(ids)), "mode ids are unique")
 check(all(m["status"] in ("won", "kept", "lost", "unmeasured") and m["reason"] and m["what"] and m["switch"] for m in ax.TOKEN_MODES), "every row has a status (won / kept / lost / unmeasured), a reason, a description and its switch")
-check(all("failed" in m["reason"] and "owner" in m["reason"] and "approximate" in m["reason"] for m in ax.TOKEN_MODES if m["status"] == "kept"),
-      "a 'kept' row says it failed its gate, that the owner kept it, and that it is approximate")
-check(ax.default_ids() == ["kv8", "long-prompt", "mtp"], f"today's rows on by default: q8_0 KV from 128k, long-prompt from 32k, MTP in agent mode; the dense 4-bit KV steps are off since 2026-11-20 ({ax.default_ids()})")
+check(all("owner" in m["reason"] and ("approximate" in m["reason"] or "not measured" in m["reason"]) for m in ax.TOKEN_MODES if m["status"] == "kept"),
+      "a 'kept' row says the owner kept it, and that it is approximate or not measured")
+check(ax.default_ids() == ["kv-fit", "long-prompt", "mtp"], f"today's rows on by default (2026-12-03): 8-bit KV only when f16 cannot fit, long-prompt (f16, not measured) from 32k, MTP in agent mode; the q8_0 KV default from 128k (kv8) and the dense 4-bit KV steps are off ({ax.default_ids()})")
 check(all(m["status"] == "lost" and "2026-11-09" in m["reason"] for m in ax.TOKEN_MODES if m["id"] in ("fast1", "fast2", "fewer", "approx-tiers")), "expert skipping and the tiers are marked lost with the 2026-11-09 screen as the reason, so off by default")
 
 def cmd(r):
@@ -35,8 +35,8 @@ with tempfile.TemporaryDirectory() as t:
     m = os.path.join(t, "synthetic-moe.gguf"); lp.make_synthetic_model(m)
     run = lambda *o: lp.run_case("win", ["--ram", "12", *o], [], m, t)
     d64, d128, d8 = run("--ctx", "65536"), run("--ctx", "131072"), run("--ctx", "8192")
-    check(on(d64)["kv"] and on(d64)["ub4096"] and not on(d64)["route"], "default at 64k: long-prompt (q8_0 KV, -ub 4096), no expert skipping")
-    check(on(d128)["kv"], "default at 128k: q8_0 KV cache")
+    check(not on(d64)["kv"] and on(d64)["ub4096"] and not on(d64)["route"], "default at 64k: long-prompt (-ub 4096, f16 KV cache), no expert skipping")
+    check(not on(d128)["kv"], "default at 128k: f16 KV cache (owner 2026-12-03)")
     check(not on(d8)["kv"] and not on(d8)["ub4096"], "default at 8k: nothing token-changing")
     for ctx in ("8192", "65536", "131072"):
         ex = run("--ctx", ctx, "--exact")
@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as t:
         env = dict(re.findall(r'\$env:(\w+)="([^"]*)"', c))
         return env, c.split("& ", 1)[1] if "& " in c else c
     base_env, base_argv = split(d64)
-    check(" -ub 4096 " in base_argv + " " and "--n-cpu-moe" in base_argv, "reference: the default plan at 64k has -ub 4096 and q8_0 KV")
+    check(" -ub 4096 " in base_argv + " " and "--n-cpu-moe" in base_argv and "-ctk" not in base_argv, "reference: the default plan at 64k has -ub 4096 and the f16 KV cache")
     EXTRA_OK = {"MOE_CACHE_ROUTE", "MOE_CACHE_ROUTE_DROP", "MOE_CACHE_FEWER", "MOE_CACHE_GPU_MIN_TOKENS"}
     for name, opts in (("--fast", ["--fast"]), ("--fast=2", ["--fast=2"]), ("--fast=fewer", ["--fast=fewer"]), ("--fast=kv", ["--fast=kv"]),
                        ("--approx careful", ["--approx", "careful", "--approx-unverified", "--no-approx-canary"]),
@@ -66,8 +66,8 @@ with tempfile.TemporaryDirectory() as t:
         r = run("--ctx", "65536", *opts)
         env, argv = split(r)
         extra_keys = set(env) - set(base_env)
-        check(r["rc"] == 0 and argv == base_argv and extra_keys <= EXTRA_OK and all(env.get(k) == v for k, v in base_env.items()),
-              f"{name} at 64k: the same command as the default plan (-ub 4096, q8_0 KV, same layers) plus only its own environment {sorted(extra_keys)}")
+        check(r["rc"] == 0 and re.sub(r"--n-cpu-moe \d+", "", argv.replace(" -ctk q8_0 -ctv q8_0", "")) == re.sub(r"--n-cpu-moe \d+", "", base_argv) and " -ctk q8_0 -ctv q8_0" in argv and extra_keys <= EXTRA_OK and all(env.get(k) == v for k, v in base_env.items()),
+              f"{name} at 64k: the same command as the default plan (-ub 4096) plus its own q8_0 KV cache (the default is f16; the smaller KV cache may let more expert layers on the GPU) and only its own environment {sorted(extra_keys)}")
         check("changes nothing" not in r["stdout"], f"{name}: no 'changes nothing' line")
     check(split(run("--ctx", "65536", "--fast"))[0].get("MOE_CACHE_ROUTE") == "skip" and split(run("--ctx", "65536", "--fast=2"))[0].get("MOE_CACHE_ROUTE_DROP") == "4"
           and split(run("--ctx", "65536", "--fast=fewer"))[0].get("MOE_CACHE_FEWER") == "2", "each mode's own environment is there (skip, drop 4, fewer 2)")
@@ -84,12 +84,12 @@ with tempfile.TemporaryDirectory() as t:
 
     # the default follows the table: flip a row and the default follows
     try:
-        ax.token_mode("kv8")["status"] = "lost"
-        check(not on(run("--ctx", "131072", "--no-long-prompt"))["kv"] and on(d64)["kv"], "kv8 marked lost: no q8_0 KV by default at 128k")
+        ax.token_mode("kv8")["status"] = "won"
+        check(not on(run("--ctx", "131072"))["kv"], "kv8 marked won again does not bring the q8_0 default back: the code no longer reads that row (owner 2026-12-03)")
         ax.token_mode("long-prompt")["status"] = "lost"
         check(not on(run("--ctx", "65536"))["kv"] and not on(run("--ctx", "65536"))["ub4096"], "long-prompt marked lost: not on by default at 64k")
     finally:
-        ax.token_mode("kv8")["status"] = "won"; ax.token_mode("long-prompt")["status"] = "won"
+        ax.token_mode("kv8")["status"] = "lost"; ax.token_mode("long-prompt")["status"] = "kept"
     try:
         ax.token_mode("fast1")["status"] = "won"
         w = run("--ctx", "8192"); wex = run("--ctx", "8192", "--exact")
