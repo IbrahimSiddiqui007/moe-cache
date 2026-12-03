@@ -21,6 +21,7 @@ permissions:
 
 env:
   LLAMA_RELEASE: b12931       # the official release this CI tests against (ggml 1.1, our API 4 tag; before it b12651 (ggml 1.0); the kit bundles OUR build of the same commit, kit_patched.yml); earlier: b12207 (0.29.0, API 3), b12064 and b11966 (0.28.0) and b11669 (0.27.0) is what earlier kits, the MSI Claw and the first PC runs used
+  LLAMA_TESTED: "no"          # PATCH-1336: "yes" once LLAMA_RELEASE is in MOE_CACHE_TESTED_GGML (after its PC run, as identity.yml's tested column); "no" = the plugin's "tested with ggml" warning is reported, not a failure
 
 jobs:
   dll:
@@ -517,7 +518,10 @@ jobs:
           $log = "$env:TEMP\moe-cache-test\plugin.err.txt"
           Select-String $log -Pattern "executor=|moe-cache: CPU weight" | ForEach-Object { $_.Line }
           if (Select-String $log -Pattern "CPU weight repacking on" -SimpleMatch -Quiet) { throw "the plugin repacked although llama-server had --no-repack (stock did not)" }
-          if (Select-String $log -Pattern "tested with ggml" -SimpleMatch -Quiet) { throw "the plugin calls ggml of $env:LLAMA_RELEASE (0.29.0 at 998200491, tested) untested (MOE_CACHE_TESTED_GGML)" }
+          if (Select-String $log -Pattern "tested with ggml" -SimpleMatch -Quiet) {
+            if ($env:LLAMA_TESTED -eq "yes") { throw "the plugin calls ggml of $env:LLAMA_RELEASE untested (MOE_CACHE_TESTED_GGML lacks it)" }
+            Write-Host "::warning::$env:LLAMA_RELEASE is not in MOE_CACHE_TESTED_GGML yet (LLAMA_TESTED no: listed after its PC run, PATCH-1336); the plugin's not-tested warning is expected"
+          } elseif ($env:LLAMA_TESTED -ne "yes") { throw "LLAMA_TESTED is '$env:LLAMA_TESTED' but the plugin lists $env:LLAMA_RELEASE as tested: set LLAMA_TESTED yes" }
           if (-not (Select-String $log -Pattern "executor=on" -Quiet)) { throw "the executor did not run" }
           $m = Select-String $log -Pattern '"exec_checked":(\d+),"exec_mismatch":(\d+)' | Select-Object -Last 1
           if (-not $m -or [int64]$m.Matches[0].Groups[1].Value -eq 0 -or [int64]$m.Matches[0].Groups[2].Value -ne 0) { throw "executor byte check: none checked or mismatches ($($m.Line))" }
