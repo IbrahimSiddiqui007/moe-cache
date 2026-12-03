@@ -57,7 +57,7 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
           cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON %CMAKE_ARGS% -DLLAMA_BUILD_TESTS=ON
-          cmake --build build --config Release --target llama-server llama-fit-params test-backend-ops
+          cmake --build build --config Release --target llama-server llama-fit-params test-backend-ops llama-perplexity
       - name: Version line
         shell: bash
         run: llama.cpp/build/bin/Release/llama-server.exe --version
@@ -185,6 +185,7 @@ jobs:
           Get-ChildItem $dir | Select-Object Name, Length | Format-Table | Out-String | Write-Host
           if (-not (Test-Path "$dir\llama-server.exe")) { throw "no llama-server.exe in the package" }
           if (-not (Test-Path "$dir\llama-fit-params.exe")) { throw "no llama-fit-params.exe in the package" }
+          if (-not (Test-Path "$dir\llama-perplexity.exe")) { throw "no llama-perplexity.exe in the package (throwaway P0 kit: the PC KLD item needs it)" }
           & "$dir\llama-server.exe" --version
           $body = '{"prompt":"The quick brown fox jumps over the lazy dog. The quick brown fox","n_predict":100,"temperature":0,"seed":1,"cache_prompt":false}'
           $p = Start-Process "$dir\llama-server.exe" -ArgumentList "-m","granite.gguf","-ngl","0","-ub","2048","-b","2048","-c","4096","--port","8101","--no-warmup" -RedirectStandardError "smoke.err" -RedirectStandardOutput "smoke.out" -PassThru
