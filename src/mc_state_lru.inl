@@ -97,20 +97,39 @@
         return best;
     }
 
-    // give the physical pages of one expert back to the system (pages shared with a neighbour expert stay)
-    void evict(int s) {
-        mcevict::scope_t evict_scope{evict_t, cur_decode};      // DECODE-123: time this eviction (always on)
-        // find the tensor that owns node s
-        tinfo_t & ti = *tensors[node_owner[(size_t) s]];
-        const size_t e = (size_t) (s - ti.node0);
-        const uintptr_t start = (uintptr_t) ti.data + e * ti.nb2;
-        const uintptr_t a = (start + PAGE - 1) / PAGE * PAGE;
+    // the page-aligned range evict() gives back for node s: the expert's own pages (pages shared with a neighbour expert stay)
+    void release_range(int s, uintptr_t & a, size_t & len) const {
+        const tinfo_t & ti = *tensors[node_owner[(size_t) s]];
+        const uintptr_t start = (uintptr_t) ti.data + (size_t) (s - ti.node0) * ti.nb2;
+        a = (start + PAGE - 1) / PAGE * PAGE;
         const uintptr_t b = (start + ti.nb2) / PAGE * PAGE;
-        if (b > a) {
-            if (ti.view) {
-                plat::file_view_drop((void *) a, b - a);   // the pages leave the working set and stay in the file cache
+        len = b > a ? b - a : 0;
+    }
+
+    static void release_now(uintptr_t a, size_t len, bool view) {
+        if (view) {
+            plat::file_view_drop((void *) a, len);   // the pages leave the working set and stay in the file cache
+        } else {
+            plat::mem_decommit((void *) a, len);
+        }
+    }
+
+    // give the physical pages of one expert back to the system. may_defer false: the caller needs the memory back now (commit_for).
+    // DECODE-123 (MOE_CACHE_DEFER_EVICT=1): the system call is queued for an idle reader thread instead (queue_release); called with mu held.
+    void evict(int s, bool may_defer = true) {
+        mcevict::scope_t evict_scope{evict_t, cur_decode};      // DECODE-123: time this eviction (always on)
+        tinfo_t & ti = *tensors[node_owner[(size_t) s]];
+        uintptr_t a = 0;
+        size_t len = 0;
+        release_range(s, a, len);
+        bool deferred = false;
+        if (len) {
+            if (mcdefer::may_defer(defer_evict, defer_live, plat::mem_guard(), plat::is_windows && !ti.view, may_defer, relq_bytes, len, defer_cap)) {
+                queue_release(s, a, len, ti.nb2, ti.view);
+                deferred = true;
             } else {
-                plat::mem_decommit((void *) a, b - a);
+                if (defer_evict && defer_live && may_defer && relq_bytes + len > defer_cap) { defer_st.inline_full++; }
+                release_now(a, len, ti.view);
             }
         }
         evict_age_sum += epoch - nodes[s].epoch;   // how many groups ago this expert was last used
@@ -118,8 +137,105 @@
         nodes[s].resident = false;
         nodes[s].mapped = false;       // the pages were given back (guard mode: made inaccessible); a later fallback maps them again
         resident_bytes -= ti.nb2;
-        if (ti.view) { view_bytes -= ti.nb2; }
+        if (ti.view && !deferred) { view_bytes -= ti.nb2; }     // deferred: the pages stay mapped until the reader drops them (drain_one_release)
         evictions++;
+    }
+
+    // DECODE-123: queue the release of node s for a reader. Called with mu held. Readers are woken only when the queue goes from empty to
+    // non-empty (a reader that is awake takes the next entry after each drop); taking rq_mu before the notify closes the gap between a reader's
+    // predicate check and its wait (lock order mu -> rq_mu, as in prepare_group).
+    void queue_release(int s, uintptr_t a, size_t len, size_t nb2, bool view) {
+        mcdefer::job_t j;
+        j.node = s; j.a = a; j.len = len; j.nb2 = nb2; j.view = view; j.dec = cur_decode;
+        relq.push_back(j);
+        __atomic_store_n(&nodes[(size_t) s].rel, mcdefer::REL_QUEUED, __ATOMIC_RELAXED);
+        relq_bytes += len;
+        defer_st.deferred++;
+        if (relq_n.fetch_add(1) == 0) {
+            { std::lock_guard<std::mutex> ql(rq_mu); }
+            rq_cv.notify_one();
+        }
+    }
+
+    // DECODE-123: node s is about to be written or mapped again (reload, map_from_file, model unload). Called with mu held, before anything
+    // touches the node's pages; never releases mu, so the caller's checks (resident, budget) stay valid. A queued release is cancelled (its
+    // pages still hold the old bytes; the read overwrites them). A release a reader is running (one system call: readers take one entry at a
+    // time and mark it done without mu) is waited for by spinning, so the drop can never discard freshly read bytes; that spin is the only
+    // delay the switch adds before the read is issued (rel_waits / ns_rel_wait).
+    void reclaim_release(int s) {
+        node_t & n = nodes[(size_t) s];
+        const uint8_t st = __atomic_load_n(&n.rel, __ATOMIC_ACQUIRE);
+        if (st == mcdefer::REL_QUEUED) {        // QUEUED -> DROPPING happens only under mu, so this cannot race with a claim
+            uintptr_t a = 0;
+            size_t len = 0;
+            release_range(s, a, len);
+            relq_bytes = relq_bytes > len ? relq_bytes - len : 0;
+            const tinfo_t & ti = *tensors[node_owner[(size_t) s]];
+            if (ti.view) { view_bytes -= ti.nb2; }      // the eviction left them counted; the reload counts them again
+            __atomic_store_n(&n.rel, mcdefer::REL_NONE, __ATOMIC_RELAXED);
+            defer_st.cancelled++;
+            return;
+        }
+        if (st == mcdefer::REL_DROPPING) {
+            const auto w0 = std::chrono::steady_clock::now();
+            defer_st.waits++;
+            while (__atomic_load_n(&n.rel, __ATOMIC_ACQUIRE) == mcdefer::REL_DROPPING) {
+                std::this_thread::yield();
+            }
+            const uint64_t d = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
+            defer_st.ns_wait += d;
+            if (cur_decode) { defer_st.ns_wait_dec += d; }
+        }
+    }
+
+    // DECODE-123: run ONE queued release (a reader thread, between reads). Under mu: skip entries a reload cancelled (or duplicates of a node
+    // evicted again), take the first live one (QUEUED -> DROPPING) and do its accounting; then the system call without mu, then DROPPING ->
+    // NONE with a release store (no lock: a reload spinning in reclaim_release() holds mu). Returns 1 if a release ran, else 0.
+    size_t drain_one_release() {
+        mcdefer::job_t j;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            for (;;) {
+                if (relq.empty()) {
+                    return 0;
+                }
+                j = relq.front();
+                relq.pop_front();
+                relq_n--;
+                node_t & n = nodes[(size_t) j.node];
+                if (__atomic_load_n(&n.rel, __ATOMIC_RELAXED) == mcdefer::REL_QUEUED) {
+                    __atomic_store_n(&n.rel, mcdefer::REL_DROPPING, __ATOMIC_RELAXED);
+                    relq_bytes = relq_bytes > j.len ? relq_bytes - j.len : 0;
+                    if (j.view) { view_bytes -= j.nb2; }      // the pages go now
+                    break;
+                }
+            }
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        release_now(j.a, j.len, j.view);
+        const uint64_t d = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        __atomic_store_n(&nodes[(size_t) j.node].rel, mcdefer::REL_NONE, __ATOMIC_RELEASE);
+        defer_st.ns_release += d;
+        if (j.dec) { defer_st.ns_release_dec += d; }
+        defer_st.done++;
+        return 1;
+    }
+
+    // DECODE-123: at teardown (readers joined) the queued releases are dropped without their system calls: the process is ending or the model's
+    // buffers are being freed by their owner. Called without mu.
+    void discard_releases() {
+        std::lock_guard<std::mutex> lk(mu);
+        for (const mcdefer::job_t & j : relq) {
+            node_t & n = nodes[(size_t) j.node];
+            if (__atomic_load_n(&n.rel, __ATOMIC_RELAXED) == mcdefer::REL_QUEUED) {
+                __atomic_store_n(&n.rel, mcdefer::REL_NONE, __ATOMIC_RELAXED);
+                if (j.view) { view_bytes -= j.nb2; }
+                defer_st.discarded_at_stop++;
+            }
+        }
+        relq.clear();
+        relq_n = 0;
+        relq_bytes = 0;
     }
 
     // cache smaller than one op: map expert e of ti straight from the model file over its own address (copy-on-write file pages, the way stock
@@ -166,7 +282,7 @@
             if (v < 0) {
                 break;       // nothing to give back: load anyway (this step needs it), the commit below still has to succeed
             }
-            evict(v);
+            evict(v, false);      // the commit is needed now: never deferred
             evicted = true;
             commit_evictions++;
         }
@@ -186,7 +302,7 @@
                 fprintf(stderr, "moe-cache: warning: Windows refused memory for an expert (error %lu%s): the cache gives experts back and shrinks; "
                         "a larger page file avoids this\n", plat::commit_error(), plat::commit_error() == 1455 ? ": RAM + page file are full" : "");
             }
-            evict(v);
+            evict(v, false);      // the commit is needed now: never deferred
             evicted = true;
             commit_evictions++;
         }
@@ -270,7 +386,11 @@
                         }
                         evict(v);
                     }
-                    if (resident_bytes + ti.nb2 > budget || !commit_for(ti, e)) {
+                    if (resident_bytes + ti.nb2 > budget) {
+                        continue;
+                    }
+                    reclaim_release(s);      // DECODE-123: a pending release of this expert's pages is cancelled (or waited for) before the read
+                    if (!commit_for(ti, e)) {
                         continue;
                     }
                     n.resident = true;
@@ -305,6 +425,7 @@
                 }
                 misses++;
                 if (cur_decode) { misses_dec++; }
+                reclaim_release(s);      // DECODE-123: before the read or the file mapping below touches the pages
                 if (cur_decode ? rb_armed_dec : rb_armed_pre) { (cur_decode ? rb_dec_miss : rb_pre_miss)++; }
                 bool fits = true;
                 while (resident_bytes + ti.nb2 > budget) {

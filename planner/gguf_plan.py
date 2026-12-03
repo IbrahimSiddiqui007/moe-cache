@@ -1202,6 +1202,18 @@ def loop_base_mib(ctx, ub):
     return (a + b * ctx) * max(ub, 128) / 128 * LOOP_BASE_MARGIN
 
 
+LOOP_COMPACT_MIB128 = 198.1          # MiB at -ub 128, compact (indexed) bias: laptop RTX 4060 8 GB, Vulkan, Inkling 2 Mini UD-Q2_K_XL, llama.cpp b12931 + our patches, -fa 1,
+                                     # --no-op-offload: 198.09 MiB at 32k and at 64k, 792.37 at -ub 512, 1584.73 at -ub 1024 (pin-bump-1 kill_b12931.md, 2026-12-03, n=1: forecast)
+LOOP_COMPACT_MAX_UB = 1024           # the largest -ub measured with the compact bias (R19: no plan above it)
+
+
+def loop_compact_mib(ctx, ub):
+    """PATCH-1336: a looped model's GPU compute buffer when llama.cpp builds the compact (indexed) relative-position bias (b12931+, Vulkan/CUDA flash attention): no
+    dense n_kv x n_tokens x n_head term. Linear in -ub and flat in the context on the laptop (LOOP_COMPACT_MIB128); the PC fit (loop_base_mib, also grown with -ub) is
+    taken when it is larger, +15 %. Errs high: one model, one card per figure."""
+    return max(loop_base_mib(ctx, ub), LOOP_COMPACT_MIB128 * max(ub, 128) / 128 * LOOP_BASE_MARGIN)
+
+
 def loop_plan(kw):
     """LAUNCHER-1303: the plan for a looped model whose launcher rule runs a small micro-batch (kw["loop_ubs"], largest first) whenever expert layers stay on the CPU
     (inkling_loop_stage). Before, tune() planned at -ub 2048 (compute buffer from our table) and the rule then ran -ub 128: the room of the bigger batch was kept free
@@ -1253,7 +1265,7 @@ def room_bytes(free, compute_mib, reserve_gb, block=0):
 
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
-         free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True):
+         free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1352,6 +1364,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             return rule_buffer_mib(path, lay, ctx, u, kv_q8, fit_params)[0]
         if mbuf.get(u, {}).get("compute_mib"):
             return mbuf[u]["compute_mib"]           # measured at the last load with this context, micro-batch and KV type
+        if loop_compact and u <= LOOP_COMPACT_MAX_UB:
+            return loop_compact_mib(ctx, u)         # PATCH-1336: compact bias (MOE_CACHE_LOOP_UB=compact on b12931+): measured line, no dense term
         if loop_n_head and u <= 512:
             return loop_base_mib(ctx, u)            # a looped model at the rule's -ub 128..512: the part besides the bias (loop_base_mib; the Flash-Next table was 13x too high)
         return compute_buffer_guess_mib(ctx, u) if guess else compute_buffer_mib(ctx, u)
@@ -1363,7 +1377,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # slack on Flash-Next at -ub 2048, and at ctx 8192 the block found 423 MiB free where it needed 455, so prompts fell back to the CPU (~20 tok/s)
     # LAUNCHER-1303/1236: below BLOCK_FULL_CTX the room keeps only a share of the layer's weights (the plugin splits a block that does not fit). A looped model's
     # bias buffer that the compute estimate does not count (loop_n_head 0) is never handed to expert layers out of that room (uncounted).
-    heads_uncounted = loop_heads(path) if not loop_n_head and ctx < BLOCK_FULL_CTX else 0
+    heads_uncounted = loop_heads(path) if not loop_n_head and not loop_compact and ctx < BLOCK_FULL_CTX else 0       # compact bias: no dense buffer to keep room for
 
     def block_full_for(u):
         if rule:
@@ -1386,7 +1400,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # gpt-oss (2026-11-02): chunk 2048 at ctx 40960 gave prompts +73 % but decode 14.9 -> 9.9 with one layer's difference, cause not known: it keeps the old choice above 32k
     keep_1024 = ctx > 32768 and "gpt-oss" in (sampling_meta(path).get("arch") or "")
     try_4096 = bool(long_prompt) and not fixed_ub and not want_cache and not keep_1024
-    for ub in ((fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + ((1024, 512) if keep_1024 else (2048, 1024, 512)))):
+    if loop_compact:
+        try_4096 = False      # PATCH-1336: the compact-bias rule never plans above the largest measured -ub
+    for ub in ((fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + ((1024, 512) if keep_1024 or loop_compact else (2048, 1024, 512)))):
         buf = cbm(ub, bool(fixed_ub) or ub == 4096)
         if buf is None:
             continue
@@ -1429,6 +1445,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     comp = cbm(ub, True) if fixed_ub or not best or ub == 4096 else cbm(ub, False)
     if mbuf.get(ub, {}).get("compute_mib"):
         note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
+    elif loop_compact and ub <= LOOP_COMPACT_MAX_UB:
+        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: looped model with the compact bias, {LOOP_COMPACT_MIB128} MiB per 128 of -ub "
+             "(laptop 4060 Vulkan, b12931, n=1) or the PC fit, the larger, +15 %")
     elif rule:
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:

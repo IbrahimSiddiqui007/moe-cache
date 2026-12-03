@@ -1,8 +1,8 @@
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 33ad7845f..c6535b810 100644
+index 8de28ed38..b76ac6b9d 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1919,6 +1919,26 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2252,6 +2252,26 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
  
      GGML_ASSERT((cparams.causal_attn || cparams.n_ubatch >= n_tokens_all) && "non-causal attention requires n_ubatch >= n_tokens");
  
@@ -18,7 +18,7 @@ index 33ad7845f..c6535b810 100644
 +            std::vector<int32_t> rows;
 +            rows.reserve(batch_inp.tokens.size());
 +            for (const auto & tok : batch_inp.tokens) {
-+                if (!tok.has_embd && tok.id >= 0 && tok.id < n_vocab) {
++                if (!tok.has_embd && tok.embd_row < 0 && tok.id >= 0 && tok.id < n_vocab) {
 +                    rows.push_back(tok.id);
 +                }
 +            }
@@ -28,4 +28,4 @@ index 33ad7845f..c6535b810 100644
 +
      // TODO: this clear of the buffer can easily be forgotten - need something better
      // sync first so any in-flight async copies into embd_seq complete before it is freed
-     if (!embd_seq.empty()) {
+     if (!embd_seq.empty() || !embd_span.empty()) {

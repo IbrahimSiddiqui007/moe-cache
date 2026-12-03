@@ -2,6 +2,7 @@
 """LAUNCHER-1131 second half (audit ranks 4 and 5): paging detector, learned ceiling, "every load is a measurement" (planner/real_room.py). Fake counters and recorded log lines, no server.
    python3 tests/real_room_test.py"""
 import json, os, struct, sys, tempfile, time, types
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="moe-realroom-test-")
 os.environ["XDG_CACHE_HOME"] = os.path.join(TMP, "cache")
@@ -38,7 +39,7 @@ def make_dense(path, n_layers=24, d=2048):
         head += string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", x) for x in dims) + struct.pack("<IQ", ty, o)
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
-        f.write(head); f.truncate(len(head) + off)
+        f.write(head); sparsefile.truncate(f, len(head) + off)
 
 def line(pid, kind, mib):
     return f"\\\\pc\\gpu process memory(pid_{pid}_luid_0x0_0x1_phys_0)\\{kind} usage|{mib * 1048576}"

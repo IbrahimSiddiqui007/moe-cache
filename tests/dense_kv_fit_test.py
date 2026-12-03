@@ -3,6 +3,7 @@
    python3 tests/dense_kv_fit_test.py
 PC 2026-11-08: Qwen3.8-27B at --ctx 65536 on a 16 GB card ran 18.9 tok/s against 35 at 24k because the f16 KV cache did not fit beside the model and llama.cpp moved work to the CPU."""
 import os, struct, sys, tempfile, types
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import launch_plan_test as lp      # noqa: E402
@@ -43,7 +44,7 @@ def make_dense(path, n_layers=24, d=2048, nextn=0, ple_gib=0):
         head += string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", x) for x in dims) + struct.pack("<IQ", ty, o)
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
-        f.write(head); f.truncate(len(head) + off)
+        f.write(head); sparsefile.truncate(f, len(head) + off)
 
 with tempfile.TemporaryDirectory() as tmp:
     model = os.path.join(tmp, "dense-7b-Q4.gguf"); make_dense(model)

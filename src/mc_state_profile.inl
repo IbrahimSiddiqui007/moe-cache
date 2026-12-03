@@ -21,6 +21,7 @@
                     resident_bytes -= ti.nb2;
                     if (ti.view) { view_bytes -= ti.nb2; }
                 }
+                reclaim_release(ti.node0 + (int) e);      // DECODE-123: the buffer is going away: no queued drop may run on it later
                 n.mapped = false;
             }
             for (auto it = by_tensor.begin(); it != by_tensor.end();) {
@@ -248,6 +249,7 @@
                 if (nodes[s].resident) {
                     continue;
                 }
+                reclaim_release(s);      // DECODE-123
                 if (!commit_for(ti, take[i].e)) {
                     refused = true;   // Windows refused the memory (nothing evictable yet): the warm start stops here, the cache fills on demand
                     break;

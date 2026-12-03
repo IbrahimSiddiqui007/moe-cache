@@ -3,6 +3,7 @@
    python3 tests/room_test.py
 PC 2026-11-11, RX 9070 XT 16 GB: llama-server --list-devices said 15.4 GiB free, the process kept 13.1-13.5 GiB in dedicated memory and paged the rest; the default launch at 64k picked q8_0 KV (18.5 tok/s) where q4_0 gives 27.8."""
 import json, os, struct, sys, tempfile, types
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="moe-room-test-")
 os.environ["XDG_CACHE_HOME"] = os.path.join(TMP, "cache")
@@ -37,7 +38,7 @@ def make_dense(path, n_layers=24, d=2048):
         head += string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", x) for x in dims) + struct.pack("<IQ", ty, o)
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
-        f.write(head); f.truncate(len(head) + off)
+        f.write(head); sparsefile.truncate(f, len(head) + off)
 
 
 def line(pid, kind, mib):

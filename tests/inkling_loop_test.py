@@ -216,6 +216,43 @@ extra = ["-ub", "4096"]
 ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "4096", "13", None, False, ctx=65536, tuned={"compute_mib": 4660 + 3072, "loop_bias_mib": 3072}, ls="ls")
 check(ub == "256", f"tuned with loop_bias_mib: the whole compute budget counts (LAUNCHER-1303: the bias is no longer taken off it); -ub 512 stays out by the 2 GiB per-tensor cap [got {ub}]")
 del os.environ["MOE_CACHE_LOOP_FIT"]
+
+# PATCH-1336: MOE_CACHE_LOOP_UB=compact (opt-in): build >= 12931 and a Vulkan listing (the only backend measured; CUDA keeps the dense rule, R19) -> the planner's -ub, at most 1024; anything else keeps the dense rule
+def compact(build, ub="2048", nc="12", env="compact", **kw):
+    mc.ls_build = lambda ls: build; mc._LS_BUILD.clear()
+    if env is None:
+        os.environ.pop("MOE_CACHE_LOOP_UB", None)
+    else:
+        os.environ["MOE_CACHE_LOOP_UB"] = env
+    extra = ["-ub", ub, "-b", "2048"]
+    a = A(**{"vulkan_listing": True, "cuda_listing": False, **kw})
+    r = mc.inkling_loop_stage(a, extra, "m.gguf", ub, nc, None, False, ctx=65536, tuned={"compute_mib": 4660}, ls="ls")
+    os.environ.pop("MOE_CACHE_LOOP_UB", None)
+    return r, extra
+(r, x) = compact(12931)
+check(r[0] == "1024" and x[1] == "1024" and "--no-op-offload" in x, f"compact, b12931, Vulkan, planner -ub 2048: -ub 1024 (cap), op-offload rule unchanged (off) [got {r}, {x}]")
+(r, x) = compact(12931, ub="512")
+check(r[0] == "512" and x[1] == "512", f"compact: a planner -ub under the cap is kept (512) [got {r}]")
+(r, x) = compact(12931, cuda_listing=True, vulkan_listing=False)
+check(r[0] == "128", f"compact on one CUDA device: not measured there, dense rule, -ub 128 (R19) [got {r}]")
+(r, x) = compact(12930)
+check(r[0] == "128", f"compact asked, b12930 (below the lowest build run): dense rule, -ub 128 [got {r}]")
+(r, x) = compact(None)
+check(r[0] == "128", f"compact asked, build unknown: dense rule, -ub 128 [got {r}]")
+(r, x) = compact(12931, vulkan_listing=False, cuda_listing=False)
+check(r[0] == "128", f"compact asked, no Vulkan listed (Metal, SYCL, ...): dense rule, -ub 128 [got {r}]")
+(r, x) = compact(12931, env=None)
+check(r[0] == "128", f"default (no MOE_CACHE_LOOP_UB) on b12931: unchanged, -ub 128 [got {r}]")
+os.environ["MOE_CACHE_LOOP_UB"] = "compact"; mc.ls_build = lambda ls: 12931; mc._LS_BUILD.clear()
+ex = ["-ub", "256"]; r = mc.inkling_loop_stage(A(ub="256", vulkan_listing=True), ex, "m.gguf", "256", "12", None, False, ctx=65536, tuned={"compute_mib": 4660}, ls="ls")
+check(r[0] == "256" and ex[1] == "256", f"compact: your --ub stands [got {r}]")
+ex = []; r = mc.inkling_loop_stage(A(exact=True, vulkan_listing=True), ex, "m.gguf", "2048", "12", None, False, ctx=65536, tuned={"compute_mib": 4660}, ls="ls")
+check(r == ("2048", "12") and ex == [], f"compact: --exact untouched [got {r}]")
+os.environ.pop("MOE_CACHE_LOOP_UB", None)
+a0 = A(vulkan_listing=True); os.environ["MOE_CACHE_LOOP_UB"] = "compact"; mc.ls_build = lambda ls: 12931; mc._LS_BUILD.clear()
+check(mc.loop_compact_ub(a0, "ls")[0] and not mc.loop_compact_ub(A(vulkan_listing=True, exact=True), "ls")[0], "loop_compact_ub: on for b12931 + Vulkan, off with --exact (planner asks the same function)")
+os.environ.pop("MOE_CACHE_LOOP_UB", None)
+mc.ls_build = lambda ls: None; mc._LS_BUILD.clear()
 # plugin long-prompt block and --no-op-offload (LOOP-SPEED-2)
 Ah = lambda **kw: types.SimpleNamespace(**{"hybrid": False, **kw})
 check(mc.plugin_no_op_offload_stage(Ah(), [], ["--no-op-offload"], False) == [("MOE_CACHE_GPU_MIN_TOKENS", "0")], "your --no-op-offload: plugin block off (MIN_TOKENS=0)")

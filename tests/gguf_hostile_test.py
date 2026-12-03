@@ -4,6 +4,7 @@ point past the file, nested arrays and odd alignments without allocating a model
 a profile file name. No model needed: the files are a few hundred bytes (one is made sparse to look large).
   python3 tests/gguf_hostile_test.py"""
 import os, resource, struct, subprocess, sys, tempfile
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "planner"))
@@ -44,7 +45,7 @@ def write(name, data, sparse_to=0):
     with open(p, "wb") as f:
         f.write(data)
         if sparse_to:
-            f.truncate(sparse_to)       # looks like a big model file, takes no disk space
+            sparsefile.truncate(f, sparse_to)       # looks like a big model file, takes no disk space
     return p
 
 

@@ -239,7 +239,7 @@ def ls_build(ls):
 
 def llama_patch_line(ls):
     """The one-line note the kit's patched llama.cpp carries next to llama-server (PATCHES-moe-cache.txt, written by tools/bundle_llama_patched.sh), e.g.
-    'llama.cpp b12651 + moe-cache patches 0004,0020,0030,0040,0090,0091,0092,0093,0094,0097 built in, switches all off'. None for an official or any other build (no such file)."""
+    'llama.cpp b12931 + moe-cache patches 0004,0020,0030,0040,0090,0091,0092,0093,0094,0097 built in, switches all off'. None for an official or any other build (no such file)."""
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(ls)), "PATCHES-moe-cache.txt"), encoding="utf-8", errors="replace") as f:
             line = f.readline().strip()
@@ -496,7 +496,7 @@ def load_env(ls, lib, method="auto"):
     raise SystemExit(f"unknown load method: {method} (use auto, preload or path)")
 
 
-GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4"}   # "4" = plugin build with the ggml 1.0 headers (GGML_API=4; backend API is still 3, but op numbers moved)
+GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4", (1, 1): "4"}   # "4" = plugin build with the ggml 1.x headers (GGML_API=4; backend API is still 3, but op numbers moved at 1.0; 1.1 = b12931 only appends an op, PATCH-1336)
 
 
 def ggml_api_of(major, minor):
@@ -507,7 +507,7 @@ def ggml_api_of(major, minor):
         return GGML_API_OF[(major, minor)]
     if major == 0:
         return "3" if minor > 27 else None
-    return None            # ggml 1.0 is in the table; later 1.x are added when one is tested (a stray "1.2.3" string in a DLL must not pick a plugin build)
+    return None            # ggml 1.0 and 1.1 are in the table; later 1.x are added when one is tested (a stray "1.2.3" string in a DLL must not pick a plugin build)
 
 
 def ggml_api_in_dll(data):
@@ -3174,6 +3174,8 @@ def server(argv):
         return 0
     a.autotune_probe = not (a.dry_run or a.plan_json)       # LAUNCHER-994: only a real start measures; everything that just describes the launch reads the stored pick
     plan = launch_plan(a, extra, argv, quiet=a.plan_json)
+    if a.autotune_probe:
+        plan = settle_first_start(plan, lambda: _replan_from_stored(full_argv, plan.machine))        # LAUNCHER-1323
     if plan.commit_refusal and not a.dry_run and not a.plan_json:
         raise SystemExit(plan.commit_refusal)       # LAUNCHER-991: before anything loads a model, the --approx canary included
     if a.max_ram and not a.plan_json:
@@ -3200,6 +3202,91 @@ def server(argv):
     if not a.dry_run:
         plan_file_stage(a, plan)                      # the final plan (after the canary), and not over the file of a server that already holds the port
     return run_launch_plan(plan)
+
+
+def _replan_from_stored(full_argv, machine=None):
+    """LAUNCHER-1323: the plan the NEXT start would make: the same arguments planned again from scratch (fresh options, so no state of the first plan leaks), without measuring
+    (the auto-tune reads the pick it just stored; --retune is dropped here, it only said "measure", which was just done), quiet (nothing printed twice). machine: the first plan's
+    own Machine object (its 60 s device-listing memo may still hold; its free-memory and RAM readings are LIVE and are read again, seconds after the probe servers stopped: why
+    settle_first_start ignores the RAM-derived settings and takes a stricter plan only on a bigger measured buffer)."""
+    a2, extra2, argv2 = parse_server(list(full_argv))
+    a2.autotune_probe = False
+    a2.retune = False
+    return launch_plan(a2, extra2, argv2, machine=machine, quiet=True)
+
+
+SETTLE_FLAGS = (("-ub", ("-ub", "--ubatch-size")), ("--n-cpu-moe", ("--n-cpu-moe", "-ncmoe")), ("-np", ("-np", "--parallel")), ("-ctk", ("-ctk", "--cache-type-k")),
+                ("-ctv", ("-ctv", "--cache-type-v")), ("--moe-cache-mib", ("--moe-cache-mib",)))
+
+
+SETTLE_LIVE_ENV = ("MOE_CACHE_RAM_GIB", "MOE_CACHE_MAX_RAM_GB", "MOE_CACHE_PEER_CAP_GIB", "MOE_CACHE_HOST_RESERVE_MIB")      # worked out from the RAM / commit available NOW: they drift between two plans made seconds apart
+
+
+def _settle_view(cmd, env):
+    """(command without the port and the live --cache-ram value, environment without the live RAM readings): what a re-plan has to change to count as a different plan."""
+    c, mask = [], False
+    for t in cmd:
+        c.append("<live>" if mask else t)
+        mask = t in ("--port", "--cache-ram")
+    return c, sorted((k, v) for k, v in env if k not in SETTLE_LIVE_ENV)
+
+
+def settle_first_start(plan, replan):
+    """LAUNCHER-1323 (R19): the first start of a model on a machine plans with our compute-buffer table; the auto-tune's own probe loads then record llama-server's real buffer sizes
+    (planner/load_record), and the NEXT start plans from them. PC RX 9070 XT, 35B UD-IQ3_XXS (records 2026-11-28, chain30 day_b): compute buffer 1750 -> 676 MiB at 64k, 3150 -> 816 at
+    128k, so the first start ran --n-cpu-moe 8 / 17 and the second 4 / 8 (decode 76.5 -> 93.3, 59.8 -> 80.4, n=1 each, forecast). The walk could not close it: its fit limit used the same table.
+    Right after a tune that measured in THIS start, the plan is made once more the way the next start makes it (replan() -> a plan with the stored pick replayed on the measured buffers,
+    the commit check included), and that plan starts the server when its command or environment differs (not counted: the port, the live --cache-ram value and the RAM-derived environment values, SETTLE_LIVE_ENV: they drift between two plans made seconds apart). Nothing new is guessed: it is the plan the second start already runs. Not done when
+    the tune did not measure here (stored pick, --exact, skipped, too slow, aborted), when the replan is not the replay of the same stored result, or is refused/failed: then the first plan
+    starts as before. A STRICTER re-plan (more expert layers on the CPU, smaller -ub, a smaller GPU expert cache, any step down the KV ladder f16 > q8_0/q8_0 > K q8_0 + V q4_0 > q4_0/q4_0) is taken only when the measured compute buffer is bigger than the planned one: a smaller GPU room alone
+    is not a measurement of the buffers (the free figure moves right after the probe servers stop). Returns the plan to run."""
+    info = getattr(plan, "autotune", None)
+    if not isinstance(info, dict) or info.get("state") != "tuned" or not info.get("key") or plan.commit_refusal:
+        return plan
+    # the plan functions keep their last answers in module globals that run time reads (cache fallback retry, load record, CPU note): a re-plan that is not taken must leave plan 1's
+    saved = (LAUNCHER_CACHE[0], EXPECT_CPU_WORK[0], LOAD_NONE_BY_RULE[0])
+    def keep():
+        LAUNCHER_CACHE[0], EXPECT_CPU_WORK[0], LOAD_NONE_BY_RULE[0] = saved
+        pa = getattr(plan, "a", None)
+        if pa is not None and getattr(pa, "project", None) and not getattr(pa, "dry_run", False) and getattr(plan, "slotdir", None):
+            try:
+                write_server_id(plan.slotdir, plan.model, plan.ctx, plan.cmd)        # the re-plan wrote server.id from its own command (--project): plan 1's again
+            except Exception:
+                pass
+        return plan
+    try:
+        p2 = replan()
+    except Exception as e:                       # never costs the launch: the first plan runs
+        say(f"moe-cache: auto-tune: the re-plan from the measured buffers failed ({type(e).__name__}: {e}); the first plan runs", err=True)
+        return keep()
+    i2 = getattr(p2, "autotune", None)
+    if (p2 is None or p2.commit_refusal or not isinstance(i2, dict) or i2.get("state") != "cached" or i2.get("key") != info.get("key")
+            or getattr(p2, "engine", None) != plan.engine or getattr(p2, "model", None) != plan.model or getattr(p2, "ctx", None) != plan.ctx):
+        return keep()
+    def mib(pl):
+        v = next((r.get("value") for r in (getattr(pl, "tuned", None) or {}).get("inputs", []) if r.get("setting") == "gpu_compute_mib"), None)
+        return v if isinstance(v, (int, float)) else None
+    def num(cmd, *names):
+        v = arg_after(cmd, *names)
+        return int(v) if isinstance(v, str) and v.isdigit() else None
+    diff = [f"{n} {arg_after(plan.cmd, *f)} -> {arg_after(p2.cmd, *f)}" for n, f in SETTLE_FLAGS if arg_after(plan.cmd, *f) != arg_after(p2.cmd, *f)]
+    same = _settle_view(p2.cmd, p2.env) == _settle_view(plan.cmd, plan.env)
+    if same:
+        return keep()
+    if not diff:
+        diff = ["other settings (cache size, -ot, environment other than the RAM readings)"]
+    n1, n2, u1, u2 = num(plan.cmd, "--n-cpu-moe", "-ncmoe"), num(p2.cmd, "--n-cpu-moe", "-ncmoe"), num(plan.cmd, "-ub", "--ubatch-size"), num(p2.cmd, "-ub", "--ubatch-size")
+    g1, g2 = num(plan.cmd, "--moe-cache-mib"), num(p2.cmd, "--moe-cache-mib")
+    kvq = (kv_fit_index(arg_after(p2.cmd, "-ctk", "--cache-type-k"), arg_after(p2.cmd, "-ctv", "--cache-type-v"))
+           > kv_fit_index(arg_after(plan.cmd, "-ctk", "--cache-type-k"), arg_after(plan.cmd, "-ctv", "--cache-type-v")))          # a step down the KV ladder (f16, q8/q8, K q8 / V q4, q4/q4): less memory, a quality cost
+    stricter = (kvq or (n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
+                or (g1 is not None and g2 is not None and g2 < g1))          # a smaller GPU expert cache and a KV switch to a quantized type count too (-ot moves are not looked at: slower, never an out-of-memory risk, but a quantized KV cache is a quality change, so it needs its measured reason)
+    c1, c2 = mib(plan), mib(p2)
+    if stricter and not (c1 is not None and c2 is not None and c2 > c1):
+        return keep()
+    say("moe-cache: auto-tune: first start: the tune's own loads measured this machine (llama-server's buffer sizes), so the server starts with the plan the next start would make: "
+        + ", ".join(diff))
+    return p2
 
 
 def plan_file_stage(a, plan):
@@ -3603,8 +3690,10 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             # the planner plans at that -ub (loop_ubs, loop_plan) and counts the model's dense bias buffer there. Only on a Vulkan llama-server, where the bias is a dense buffer
             # (PC buffer lines); on CUDA it is not (laptop 4060, -ub 2048, 4k: 547 MiB of compute in all), so other backends keep the old plan, as do --exact / --cpu-only.
             lm_ = loop_meta(model)
-            if a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu):
+            if a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:      # PATCH-1336: compact bias = no dense buffer to count
                 kw["loop_n_head"] = 0
+                if lm_ and not (a.exact or a.cpu_only) and loop_compact_ub(a, ls)[0]:
+                    kw["loop_compact"] = True       # PATCH-1336: plan at -ub <= LOOP_COMPACT_MAX_UB with the measured compact-bias buffer (gguf_plan.loop_compact_mib)
             else:
                 kw["loop_n_head"] = lm_[5]
                 if a.ub == "auto" and not (ub_asked or "").isdigit():
@@ -4926,6 +5015,10 @@ LOOP_OP_OFFLOAD_BUILD = 12642     # first llama.cpp release with PR 32807 (commi
                                   # looped model gives NaN / '!!!!' (INKLING-1250, upstream 32807 thread)
 LOOP_UBS = (512, 256, 128)        # micro-batches tried for a looped model, largest first; 128 is the floor (the old fixed rule)
 LOOP_RULE_UB = 128                # the looped-model rule's -ub without MOE_CACHE_LOOP_FIT (inkling_loop_stage), which the planner plans at (LAUNCHER-1303)
+# PATCH-1336 (2026-12-03): llama.cpp's compact attention bias (#32740 op, #33053 Inkling graph, #33063 CUDA/HIP FA, #32898 Vulkan FA; the last one first in b12809) replaces the dense
+# n_kv x n_tokens x n_head F32 bias, so a looped model no longer needs the small -ub. OPT-IN (MOE_CACHE_LOOP_UB=compact) until the PC pair passes and the owner makes it the default (R1).
+LOOP_COMPACT_BIAS_BUILD = 12931   # the LOWEST build this was run on (the pin, laptop kill test); b12809..b12930 have the code but were never run here (R21 finding 4)
+LOOP_COMPACT_MAX_UB = 1024        # the largest -ub measured with the compact bias (laptop RTX 4060 Vulkan, Inkling Q2_K_XL, 32k/64k, PATCH-1336 kill test; forecast). R19: never above it
 LOOP_MAX_TENSOR_GIB = 2.0         # one bias tensor (ctx x ub x n_head x 4 B) must stay under this: Vulkan drivers often cap one allocation at 2-4 GiB (assumed, not read from the device)
 # R19 source label (TOOLS-1309 c): this is an assumed constant (the low end of the 2-4 GiB range drivers are known to use, nothing measured on any device; maxMemoryAllocationSize is not queried),
 # not a run-time input. Wherever the plan prints the cap it says so (LOOP_MAX_TENSOR_SRC)
@@ -4998,11 +5091,31 @@ def model_type(model):
 
 
 def loop_compute_mib(ctx, ub, n_head, staged_bytes):
-    """Our estimate (errs high) of the GPU compute buffer of a looped model at this context and micro-batch, without llama.cpp's compact bias (PR 32740 is not in b12651):
+    """Our estimate (errs high) of the GPU compute buffer of a looped model at this context and micro-batch, without llama.cpp's compact bias (PR 32740 is not in b12669 and older; on b12931+ MOE_CACHE_LOOP_UB=compact plans with gguf_plan.loop_compact_mib instead):
     the relative-position bias is a dense n_kv x n_tokens x n_head F32 tensor and two of them are alive at once (2 x 32768 x 512 x 24 x 4 B = 3 GiB vs 2.8 GiB measured at
     32k -ub 512, INKLING-1243, laptop), plus the normal-model buffer at -ub 512 from our table, plus what op-offload stages (staged_bytes)."""
     from gguf_plan import loop_base_mib
     return 2 * ctx * ub * max(n_head, 1) * 4 / 1048576 + loop_base_mib(ctx, ub) + staged_bytes / 1048576
+
+
+def loop_compact_ub(a, ls):
+    """PATCH-1336: (on, why) for the compact-bias micro-batch rule. On only with MOE_CACHE_LOOP_UB=compact (opt-in), a llama-server build >= LOOP_COMPACT_BIAS_BUILD (`--version`,
+    read at run time) and a Vulkan device listing (`--list-devices`). R19 scope: only Vulkan was measured (laptop kill test); CUDA also has the indexed bias in that build
+    but was never run with it, so a CUDA-only listing keeps the dense-bias rule (critic 945089f8 finding 3). why = the plan line's source, None when the switch is not set. Cached on `a` (the planner and the stage ask it)."""
+    if getattr(a, "_loop_compact", None) is not None:
+        return a._loop_compact
+    r = (False, None)
+    if os.environ.get("MOE_CACHE_LOOP_UB", "").strip().lower() == "compact" and not (getattr(a, "exact", False) or getattr(a, "cpu_only", False)):
+        build = ls_build_cached(ls) if ls else None
+        if not build or build < LOOP_COMPACT_BIAS_BUILD:
+            r = (False, (f"llama-server build {build}" if build else "llama-server build unknown") + f" is older than b{LOOP_COMPACT_BIAS_BUILD}, the first build the compact bias was run on: the dense-bias rule stays")
+        elif not getattr(a, "vulkan_listing", False):
+            r = (False, "the device list shows no Vulkan device; the compact bias was measured only on Vulkan (CUDA: not measured): the dense-bias rule stays")
+        else:
+            r = (True, f"MOE_CACHE_LOOP_UB=compact and llama-server b{build} has the compact attention bias (llama.cpp #32740/#33053, in flash attention on "
+                       f"Vulkan), so no dense bias buffer: the planner's -ub, at most {LOOP_COMPACT_MAX_UB} (the largest measured, laptop forecast)")
+    a._loop_compact = r
+    return r
 
 
 def loop_fit_on():
@@ -5028,7 +5141,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
          once-used layers first (0..start-1, end..n-1), then loop layers from the front: same GPU bytes, bench decode 27.9 vs 20.0 tok/s (laptop RTX 4060, Q2_K_XL, 1.40x,
          5 valid runs vs 7, forecast). A dense looped model gets the same order for its FFN weights in dense_ffn_override (built, not measured: no such model yet).
       2. op-offload (prompt batches of CPU-held weights computed on the GPU): the old rule stands by default (--no-op-offload when anything is on the CPU). With
-         MOE_CACHE_LOOP_FIT=1 (opt-in until the PC run): ON when llama-server contains PR 32807 (build >= 12642; the bundled b12651 does), OFF for an older or unknown build, where it gives NaN. Without it the CPU computes the prompt for every CPU-held expert layer: laptop 64k
+         MOE_CACHE_LOOP_FIT=1 (opt-in until the PC run): ON when llama-server contains PR 32807 (build >= 12642; the bundled b12931 does), OFF for an older or unknown build, where it gives NaN. Without it the CPU computes the prompt for every CPU-held expert layer: laptop 64k
          prefill 77.7 tok/s off (-ub 128) vs 328 on (-ub 256, 1 loop layer on the CPU; Q2_K_XL, n=1, forecast, a build with the compact bias). NOT YET MEASURED ON THE PC
          (item P1, loop-speed-1). MOE_CACHE_INKLING_OP_OFFLOAD=1 / =0 forces it on / off. Not decided when nothing is on the CPU (--n-cpu-moe 0).
       3. micro-batch, at ANY placement (all on the GPU too): the relative-position bias is dense on Vulkan (PC buffer lines); on CUDA it was not seen dense in one laptop run
@@ -5057,7 +5170,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     arch, n_l, ls_, le_, cnt, n_head = lm
     a.loop_locked = fit_on                        # autotune lock only with MOE_CACHE_LOOP_FIT=1: with no env set the start is exactly 9114606's (critic 3)
     assumed = "" if arch in LOOP_KNOWN_ARCHS else f" (assumed from Inkling 2: {arch} was never run here)"
-    say("moe-cache: note: this model needs a llama.cpp that contains PR 32704 (commit 690b87d; the bundled build b12651 has it); a llama-server from before it answers '!!!!', then use one built with it (LLAMA_SERVER=...)" + assumed)
+    say("moe-cache: note: this model needs a llama.cpp that contains PR 32704 (commit 690b87d; the bundled build b12931 has it); a llama-server from before it answers '!!!!', then use one built with it (LLAMA_SERVER=...)" + assumed)
     own_ot = any(x in ("-ot", "--override-tensor", "--cpu-moe", "-cmoe") or x.startswith("--override-tensor=") for x in extra)
     own_nc = ncmoe_user is not None or a.n_cpu_moe is not None or any(x in ("--n-cpu-moe", "-ncmoe") for x in extra)
     nc = ncmoe if (ncmoe or "").isdigit() else ""
@@ -5126,7 +5239,17 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         say(f"moe-cache: op-offload {'on' if opo else 'off (--no-op-offload)'} for the looped model (source: {why}; "
             f"{'llama.cpp moves prompt batches of the CPU-held weights to the GPU' if opo else 'llama.cpp computes the prompt of CPU-held layers on the CPU, except where the plugin long-prompt block takes them'}; "
             "MOE_CACHE_INKLING_OP_OFFLOAD=1/0 forces it)")
-    if a.ub == "auto" and ub and str(ub).isdigit() and int(ub) > 128:
+    compact, compact_why = loop_compact_ub(a, ls)
+    if compact_why and not compact:
+        say(f"moe-cache: MOE_CACHE_LOOP_UB=compact not used ({compact_why})")
+    if compact and a.ub == "auto" and ub and str(ub).isdigit():
+        pick = min(int(ub), LOOP_COMPACT_MAX_UB)
+        for i, x in enumerate(extra):
+            if x == "-ub" and i + 1 < len(extra):
+                extra[i + 1] = str(pick)
+        say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: {compact_why}; --ub N to change)")
+        ub = str(pick)
+    elif a.ub == "auto" and ub and str(ub).isdigit() and int(ub) > 128:
         st = staged if (opo and not dense) else 0
         if fit_on:
             pick = next((u for u in LOOP_UBS if u <= int(ub) and fits(u, st)), 128)

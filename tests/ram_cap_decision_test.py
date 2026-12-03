@@ -4,6 +4,7 @@ The plugin's RAM is sized from the RAM available at start minus a reserve for th
 extra back for its memory-mapped pages. The user's --ram, MOE_CACHE_RAM_GIB, stock, and a Linux cgroup limit are untouched. Numbers: the PC on 2026-11-17 (31.1 GiB, 17.4 GiB
 available with the owner's programs open, Flash-Next IQ3_XXS 70.6 GB file). Built, not measured: the stream term is an assumption until the PC re-run."""
 import os, sys, tempfile
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
@@ -59,7 +60,7 @@ a, _, _ = mc.parse_server(["m.gguf", "--no-pin"])
 with tempfile.TemporaryDirectory() as td:
     big = os.path.join(td, "m.gguf")
     with open(big, "wb") as f:
-        f.truncate(30 * GIB)             # sparse: 30 GiB file, bigger than 17.4 - 4
+        sparsefile.truncate(f, 30 * GIB)             # sparse: 30 GiB file, bigger than 17.4 - 4
     saved = os.environ.pop("MOE_CACHE_RAM_GIB", None)
     try:
         for win in (True, False):

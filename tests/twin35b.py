@@ -1,6 +1,7 @@
 """Header twin of Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf (tests/data/qwen36_35b_iq3xxs_layout.json): every tensor's name and size in a sparse file, no weights.
 Shared by tests/placement_test.py and tests/nearly_fits_test.py."""
 import json
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 import os
 import struct
 
@@ -29,4 +30,4 @@ def make_twin(path):
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
         f.write(head)
-        f.truncate(len(head) + off)          # sparse: no weights are written
+        sparsefile.truncate(f, len(head) + off)          # sparse: no weights are written

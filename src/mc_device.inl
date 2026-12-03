@@ -33,6 +33,9 @@ void dev_props(ggml_backend_dev_t dev, ggml_backend_dev_props * props) {
         /* .buffer_from_host_ptr  = */ false,
         /* .events                = */ false,
         /* .mmap_support          = */ false,
+#if defined(MC_API_TAG) && MC_API_TAG == 4
+        /* .fast_async_host_input = */ false,   // ggml 1.1 (b12931) headers; inside the tail padding, so 1.0 servers see the same size (PATCH-1336)
+#endif
     };
 }
 

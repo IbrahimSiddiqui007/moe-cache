@@ -52,10 +52,11 @@ void remove_crash_report();
 #include "mc_state_repack.h"
 #include "mc_state_view.h"
 #include "mc_state_livestats.h"
+#include "mc_evict_defer.h"
 #include "mc_state_scan.h"
 #include "mc_state_tables.h"
 #include "mc_state_rbstats.h"
-struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, state_policy_t, state_rebalance_t, state_exec_t, state_times_t, state_io_t, state_budget_t, state_profile_t, state_counters_t, state_workers_t, state_files_t, state_repack_t, state_view_t, state_livestats_t, state_scan_t, state_tables_t, state_rbstats_t {
+struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, state_policy_t, state_rebalance_t, state_exec_t, state_times_t, state_io_t, state_budget_t, state_profile_t, state_counters_t, state_workers_t, state_files_t, state_repack_t, state_view_t, state_livestats_t, state_scan_t, state_tables_t, state_rbstats_t, state_defer_t {
     bool   cache_on = false;
     bool   stats = false;
     int    lo = 0, hi = 1 << 30;
@@ -720,11 +721,24 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         if (const char * v = getenv("MOE_CACHE_EXEC_READERS")) {
             exec_readers = std::max(1, std::min(16, atoi(v)));
         }
+        if (const char * v = getenv("MOE_CACHE_DEFER_EVICT")) {     // DECODE-123: default off until a PC A/B shows the gain
+            defer_evict = mcenv::flag_value(v, false);
+        }
+        if (const char * v = getenv("MOE_CACHE_DEFER_EVICT_MB")) {
+            defer_cap = (size_t) std::max(1, std::min(65536, atoi(v))) << 20;
+        }
         if (exec_on) {
             for (int i = 0; i < exec_readers; i++) {
                 readers.emplace_back([this] { reader_main(); });
             }
+            if (defer_evict) {
+                std::lock_guard<std::mutex> lk(mu);
+                defer_live = true;
+                fprintf(stderr, "moe-cache: deferred evict on: the readers give evicted experts' pages back (queue cap %zu MiB)\n", defer_cap >> 20);
+            }
             fprintf(stderr, "moe-cache: expert executor on (%d reader threads, %d extra efficiency-core workers)\n", exec_readers, exec_ecores);
+        } else if (defer_evict) {
+            fprintf(stderr, "moe-cache: MOE_CACHE_DEFER_EVICT=1 needs the executor's reader threads (MOE_CACHE_EXEC=0 is set): evictions give pages back at once\n");
         }
         if (const char * sb = getenv("MOE_CACHE_SIBLINGS")) {
             siblings = strcmp(sb, "0") != 0;

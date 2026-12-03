@@ -5,6 +5,7 @@
 Checks rules that must hold for any model: more VRAM never puts more expert layers on the CPU, the margin is respected, the micro-batch is one the
 tuner knows, plan.py's answer is in range, and the launcher passes --vram to the tuner in GiB (audit A12) and --gpu-margin through (audit A05)."""
 import json, os, subprocess, sys, types
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner"))
@@ -521,7 +522,7 @@ def _gguf_sized(path, tensors):
     ti = b"".join(s(n) + struct.pack("<IQIQ", 1, 8, 0, off) for (n, _), off in zip(tensors, offs))
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kv)) + b"".join(kv) + ti
     with open(path, "wb") as f:
-        f.write(head + b"\0" * (-len(head) % 32)); f.truncate(len(head) + (-len(head) % 32) + o)     # sparse: no data written
+        f.write(head + b"\0" * (-len(head) % 32)); sparsefile.truncate(f, len(head) + (-len(head) % 32) + o)     # sparse: no data written
 _MB = 1 << 20
 _lay = [(256, 256, 225)] * 34 + [(206, 206, 225)] * 11 + [(175, 175, 225)] * 3
 _t = [("token_embd.weight", 300 * _MB)]
@@ -597,7 +598,7 @@ def _full_gguf(path, kv, tensors):
     ti = b"".join(s(n) + struct.pack("<IQIQ", 1, 8, 0, off) for (n, _), off in zip(tensors, offs))
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kv)) + body + ti
     with open(path, "wb") as f:
-        f.write(head + b"\0" * (-len(head) % 32)); f.truncate(len(head) + (-len(head) % 32) + o)
+        f.write(head + b"\0" * (-len(head) % 32)); sparsefile.truncate(f, len(head) + (-len(head) % 32) + o)
 _fkv = [("general.architecture", "qwen4exp"), ("qwen4exp.block_count", 48), ("qwen4exp.attention.head_count", 24), ("qwen4exp.attention.head_count_kv", 2),
         ("qwen4exp.attention.key_length", 256), ("qwen4exp.attention.value_length", 256), ("qwen4exp.full_attention_interval", 4),
         ("qwen4exp.attention.indexer.key_length", 128), ("qwen4exp.ssm.inner_size", 6144), ("qwen4exp.ssm.state_size", 128),
@@ -663,7 +664,7 @@ def _write_gguf(path, kv):
         head += _gg_str(name) + _struct.pack("<I", len(dims)) + b"".join(_struct.pack("<Q", d) for d in dims) + _struct.pack("<IQ", ty, o)
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
-        f.write(head); f.truncate(len(head) + off)      # sparse: the tensor data is never written
+        f.write(head); sparsefile.truncate(f, len(head) + off)      # sparse: the tensor data is never written
 
 _ARCH = "qwen3moe"
 def _kv(with_used=True, with_heads=True):

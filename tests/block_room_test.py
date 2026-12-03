@@ -9,6 +9,7 @@ the cut room to the plugin (and only then); the plugin source caps the block wit
 import os
 import struct
 import sys
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 import tempfile
 import types
 
@@ -47,7 +48,7 @@ def write_gguf(path, meta, tensors):
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
         f.write(head)
-        f.truncate(len(head) + off)        # sparse: no weights written
+        sparsefile.truncate(f, len(head) + off)        # sparse: no weights written
 
 
 def inkling_like(path, looped):

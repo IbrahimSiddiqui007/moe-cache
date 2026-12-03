@@ -3,6 +3,7 @@
    python3 tests/pack_test.py            (standard library only; runs in a second)
    python3 tests/pack_test.py --make-gguf OUT.gguf   write the synthetic model only (CI uses it next to the real tiny model)"""
 import os, struct, sys, tempfile, unittest, zlib, random
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
@@ -162,7 +163,7 @@ class PackTest(unittest.TestCase):
         # simulate a stop after layer 0: a partial file with layer 0 written and a progress file
         os.replace(out, out + ".partial")
         with open(out + ".partial", "r+b") as f:
-            f.truncate(total)
+            sparsefile.truncate(f, total)
             base, stride, _ = lay[1]
             f.seek(base); f.write(b"\xaa" * (stride * 5))     # layer 1 is garbage but listed as not done
             f.seek(0); f.write(b"\0" * mp.round_up(256 + 512 * 3))

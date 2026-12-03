@@ -7,9 +7,19 @@
             io_job_t j;
             {
                 std::unique_lock<std::mutex> lk(rq_mu);
-                rq_cv.wait(lk, [this] { return rq_stop || !rq.empty(); });
+                if (defer_evict) {
+                    // DECODE-123: also wake for queued releases; expert reads go first (the next layer may be waiting for them)
+                    rq_cv.wait(lk, [this] { return rq_stop || !rq.empty() || relq_n.load() > 0; });
+                } else {
+                    rq_cv.wait(lk, [this] { return rq_stop || !rq.empty(); });
+                }
                 if (rq_stop && rq.empty()) {
                     return;
+                }
+                if (rq.empty()) {
+                    lk.unlock();
+                    drain_one_release();      // one release, then back to the read queue
+                    continue;
                 }
                 j = rq.front();
                 rq.pop_front();
@@ -145,6 +155,12 @@
                  ",\"pool_parks\":" + std::to_string(pool ? pool->parks.load() : 0) + ",\"async_in\":" + std::to_string(async_in.load()) +
                  ",\"gpu_up_saved\":" + std::to_string(gpu_up_saved.load()) + ",\"ns_ssd_wait\":" + std::to_string(ns_ssd_wait.load()) + ",\"n_ssd_wait\":" + std::to_string(n_ssd_wait.load()) +
                  ",\"ns_gap\":" + std::to_string(ns_gap.load()) + ",\"ns_sync\":" + std::to_string(ns_sync.load()) + ",\"ns_gpu_seg\":" + std::to_string(ns_gpu_seg.load()) +
+                 ",\"defer_evict\":" + std::to_string(defer_evict ? 1 : 0) + ",\"rel_deferred\":" + std::to_string(defer_st.deferred.load()) +
+                 ",\"rel_inline_full\":" + std::to_string(defer_st.inline_full.load()) + ",\"rel_cancelled\":" + std::to_string(defer_st.cancelled.load()) +
+                 ",\"rel_done\":" + std::to_string(defer_st.done.load()) + ",\"ns_release\":" + std::to_string(defer_st.ns_release.load()) +
+                 ",\"ns_release_dec\":" + std::to_string(defer_st.ns_release_dec.load()) + ",\"rel_waits\":" + std::to_string(defer_st.waits.load()) +
+                 ",\"ns_rel_wait\":" + std::to_string(defer_st.ns_wait.load()) + ",\"ns_rel_wait_dec\":" + std::to_string(defer_st.ns_wait_dec.load()) +
+                 ",\"rel_queued_bytes\":" + std::to_string(relq_bytes) +
                  ",\"n_gap\":" + std::to_string(n_gap.load()) + ",\"gap_b_ns\":[" + std::to_string(gap_b_ns[0].load()) + "," + std::to_string(gap_b_ns[1].load()) + "," +
                  std::to_string(gap_b_ns[2].load()) + "," + std::to_string(gap_b_ns[3].load()) + "]";
             if (hyb_groups) {       // hybrid bank: layer steps, picks served by the bank, swaps, time per phase (ns, summed), bank freed / reloaded for prompts
@@ -243,6 +259,10 @@
         }
         peers_stop();
         {
+            std::lock_guard<std::mutex> lk(mu);
+            defer_live = false;          // DECODE-123: no more releases are queued; evict() gives pages back inline from here on
+        }
+        {
             std::lock_guard<std::mutex> lk(rq_mu);
             rq_stop = true;
         }
@@ -250,6 +270,7 @@
         for (auto & t : readers) {
             t.join();
         }
+        discard_releases();              // what the readers left: no system calls at teardown
         if (stats) { print_exec_times(); }
 #ifdef __linux__
         g_stats_stop = true;
@@ -427,6 +448,13 @@
             }
             fprintf(stderr, "moe-cache: time evict=%.3fs (decode %.3fs, %llu decode calls) of prep %.2fs\n",
                     evict_t.ns.load() / 1e9, evict_t.ns_dec.load() / 1e9, (unsigned long long) evict_t.calls_dec.load(), ns_prep / 1e9);
+            if (defer_evict) {
+                fprintf(stderr, "moe-cache: deferred evict: %llu releases handed to readers (%.3fs there, %.3fs of them from decode), %llu run inline (queue full), "
+                                "%llu cancelled by a reload, %llu reloads waited %.3fs (decode %.3fs), %llu dropped unrun at exit\n",
+                        (unsigned long long) defer_st.deferred.load(), defer_st.ns_release.load() / 1e9, defer_st.ns_release_dec.load() / 1e9,
+                        (unsigned long long) defer_st.inline_full.load(), (unsigned long long) defer_st.cancelled.load(), (unsigned long long) defer_st.waits.load(),
+                        defer_st.ns_wait.load() / 1e9, defer_st.ns_wait_dec.load() / 1e9, (unsigned long long) defer_st.discarded_at_stop.load());
+            }
             fprintf(stderr, "moe-cache: time prep=%.2fs (of which reads %.2fs) cpu_compute=%.2fs total_in_backend=%.2fs\n", ns_prep / 1e9, ns_read / 1e9, ns_cpu / 1e9, ns_total / 1e9);
             if (n_gap) {
                 static const char * bn[4] = { "<0.2 ms", "<1 ms", "<5 ms", ">=5 ms" };

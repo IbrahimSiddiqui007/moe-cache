@@ -31,6 +31,10 @@ def main():
                 os.unlink(path)
             r = lp.run_case(machine, opts + ["--plan-file", path], list(extra), model, tmp)
             return r, (json.load(open(path)) if os.path.exists(path) else None)
+        # LAUNCHER-1312: the real Inkling command (server log 2026-11-28, chain30 c1271_trace_inkling): --n-cpu-moe 0 plus the planner's 13 layers by -ot
+        ot = "blk\\.(0|1|2|3|4|5|6|18|19|20|21|22|23)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
+        check(pf.cpu_expert_layers(["llama-server", "--n-cpu-moe", "0", "-ot", ot]) == [0, 1, 2, 3, 4, 5, 6, 18, 19, 20, 21, 22, 23], "1312: the -ot rule is read as the real CPU expert layers (13)")
+        check(pf.cpu_expert_layers(["llama-server", "--n-cpu-moe", "0"]) == [] and pf.cpu_expert_layers(["-ot", "exps=CPU"]) == [], "1312: no launcher -ot rule = no layers")
         r, rec = plan(["--ram", "12"])
         check(rec is not None and rec["schema"] == 1 and rec["settings"], "a dry run with --plan-file writes the file")
         check(all(x["source"] in ("probe", "measured", "constant", "user", "llama") and x["why"] for x in rec["settings"]), "every row has a source and a reason")
@@ -64,6 +68,16 @@ def main():
         check(row(rec2, "n_cpu_moe")["source"] == "measured", "an ncmoe pick makes --n-cpu-moe 'measured'")
         rec2 = pf.build(stub(base, None, {"ub": ("2048", "1024"), "n_cpu_moe": ("25", "27")}))
         check(row(rec2, "ub")["source"] == "probe" and "commit" in row(rec2, "ub")["why"] and "commit" in row(rec2, "n_cpu_moe")["why"], "a value the commit check changed says so")
+        # LAUNCHER-1312 (critic): build() with the launcher's own -ot placement shows the real CPU layers, labelled probe / measured, never constant
+        inkling = ["llama-server", "--n-cpu-moe", "0", "-ot", ot, "-ub", "128", "-c", "131072"]
+        rec3 = pf.build(stub(inkling))
+        r3 = row(rec3, "n_cpu_moe")
+        check(r3["value"] == 13 and "0, 1, 2" not in r3["why"] and "18,19,20,21,22,23" in r3["why"] and r3["source"] == "probe", "1312: build() prints 13 CPU expert layers (layers listed) with source probe")
+        check(row(pf.build(stub(inkling, {"changed": True, "state": "cached", "picked": "ncmoe-2"})), "n_cpu_moe")["source"] == "measured", "1312: a measured pick labels the -ot row measured")
+        user_ot = stub(inkling); user_ot.user_extra = ["-ot", ot]
+        check(row(pf.build(user_ot), "n_cpu_moe")["value"] == "0", "1312: the user's own -ot keeps the flag value (their placement, not ours)")
+        own_ot = stub(inkling); own_ot.argv_in = ["--override-tensor", ot]
+        check(row(pf.build(own_ot), "n_cpu_moe")["value"] == "0", "1312: a user -ot before -- keeps the flag value")
         path = os.path.join(tmp, "x", "p.json")
         check(pf.write(os.path.join(tmp, "y", "p.json"), {"bad": object()}) is False, "a value that cannot be written never raises")
         pf.write(path, rec2)

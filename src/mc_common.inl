@@ -126,6 +126,7 @@ struct node_t {
     bool     resident = false;
     bool     loading = false;      // a background read (rebalance) is still filling this expert
     bool     mapped = false;       // not resident, but its range maps the model file (cache smaller than one op, see map_from_file)
+    uint8_t  rel = 0;              // DECODE-123: deferred release state (mcdefer::REL_*), under mu
 };
 
 struct tinfo_t {

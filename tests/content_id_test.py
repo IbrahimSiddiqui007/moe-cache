@@ -2,6 +2,7 @@
 """LAUNCHER-1251: stored auto-tune picks and load records are keyed by file CONTENT, not modification time: a model or a llama.cpp build copied again
 (a kit unpacked anew, a model copied to another drive) keeps its key; a changed byte does not. Model-free."""
 import os, shutil, sys, tempfile, time
+import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "planner"), os.path.join(HERE, "..", "bin")]
 import load_record as lr        # noqa: E402
@@ -25,7 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
     big = os.path.join(a, "m.gguf")
     with open(big, "wb") as f:                     # just over the full-hash limit: the sampled path
         f.write(b"GGUF" + os.urandom(2**20))
-        f.truncate(lr.FULL_HASH_MAX + 7 * 2**20)
+        sparsefile.truncate(f, lr.FULL_HASH_MAX + 7 * 2**20)
     time.sleep(0.01)
     for n in os.listdir(a):
         shutil.copyfile(os.path.join(a, n), os.path.join(b, n))      # copyfile: new modification times
