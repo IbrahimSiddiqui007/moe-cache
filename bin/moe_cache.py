@@ -5527,6 +5527,33 @@ def stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=False):
     return env, method
 
 
+def prompt_offload_stage(a, env, stock, gcache="off"):
+    """PROMPT-1362 (PROTOTYPE, opt-in, not measured as a default): MOE_CACHE_PROMPT_OFFLOAD=1 in your environment, on the path where a model that fits in RAM runs through the
+    plugin (partial offload), makes the hybrid: long batches go to llama.cpp's own op offload (as stock llama-server runs them), decode-sized ones stay with the plugin's executor.
+    The placement is then planned as for stock (no room for the plugin's long-prompt block, a.plan_plugin False) and stock's short-batch threshold GGML_OP_OFFLOAD_MIN_BATCH is set.
+    Not with --exact (R19: everything off), --stock, --hybrid, --fast or a GPU expert cache. Sets a.prompt_offload; appends to env."""
+    a.prompt_offload = False
+    want = os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "")
+    if not want or want.lower() in ("0", "off", "false", "no"):
+        return env
+    why = ("--stock or a model that runs stock" if stock else "--exact" if a.exact else "it is only for a model that fits in RAM (this one runs the plugin for its own reasons)"
+           if not getattr(a, "partial_offload", False) else "--hybrid" if a.hybrid else "--fast" if a.fast else "a GPU expert cache" if gcache != "off" else None)
+    if why:
+        env[:] = [(k, v) for k, v in env if k != "MOE_CACHE_PROMPT_OFFLOAD"]
+        env.append(("MOE_CACHE_PROMPT_OFFLOAD", "0"))
+        say(f"moe-cache: MOE_CACHE_PROMPT_OFFLOAD ignored: {why}")
+        return env
+    a.prompt_offload = True
+    env[:] = [(k, v) for k, v in env if k != "MOE_CACHE_PROMPT_OFFLOAD"]
+    env.append(("MOE_CACHE_PROMPT_OFFLOAD", want))
+    if not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH"):
+        env.append(("GGML_OP_OFFLOAD_MIN_BATCH", str(STOCK_OFFLOAD_MIN_BATCH)))
+    say(f"moe-cache: hybrid (MOE_CACHE_PROMPT_OFFLOAD={want}, from your environment; PROTOTYPE, not measured): long prompts run through llama.cpp's own GPU offload, decode through the "
+        f"plugin's executor; layers planned as for stock llama-server, GGML_OP_OFFLOAD_MIN_BATCH="
+        f"{os.environ.get('GGML_OP_OFFLOAD_MIN_BATCH') or STOCK_OFFLOAD_MIN_BATCH} ({'yours' if os.environ.get('GGML_OP_OFFLOAD_MIN_BATCH') else 'the stock setting'})")
+    return env
+
+
 def leave_room_stage(a, env, extra, pinargs, machine):
     """ENGINE-029, stage "--leave-room": lower priority for llama-server and, unless threads are pinned or given, two physical cores left free. Returns the arguments for llama-server (a new list when -t was added)."""
     if a.leave_room:
@@ -6551,7 +6578,8 @@ def _launch_plan(a, extra, argv, machine):
     # micro-batch size and GPU cache size: one shared tuner (planner/gguf_plan.py: tune), so the launcher and the benchmark tool decide the same way
     # (a micro-batch the user chose, with --ub N or llama-server's own -ub, goes into the same decision: the layers must still leave the long-prompt
     # block its room; before, a chosen -ub skipped the tuner and long prompts ran on the CPU, Flash-Next at 34k tokens 121-141 tok/s, RESULTS 61)
-    a.plan_plugin = method != "none (stock)"        # the plugin's long-prompt GPU block is planned for only when the plugin runs (LAUNCHER-1177)
+    prompt_offload_stage(a, env, stock, gcache)
+    a.plan_plugin = method != "none (stock)" and not a.prompt_offload       # the plugin's long-prompt GPU block is planned for only when the plugin runs it (LAUNCHER-1177; PROMPT-1362: not in the hybrid)
     tuned, desk_kw, ub_asked = tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     kv_q8, tuned, desk_kw, ub_asked = kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, dense)
     kv_q8, tuned, desk_kw, ub_asked = long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked)
