@@ -971,7 +971,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // idea P08 (MOE_CACHE_GPU_BUCKET=N, default off): the packed weight tensors are allocated for the part's expert count rounded up to a multiple of N, so
     // blocks that use a few more or fewer experts share one graph shape (with MOE_CACHE_GPU_TMPL); only the used experts are uploaded, the padding is never read
     static const size_t bucket_n = getenv("MOE_CACHE_GPU_BUCKET") ? (size_t) std::max(1, atoi(getenv("MOE_CACHE_GPU_BUCKET"))) : 1;
-    const size_t per_alloc = pack_ids ? (per_chunk + bucket_n - 1) / bucket_n * bucket_n : per_chunk;
+    // PLUGIN-1377: a part of a split block holds at least one expert slot per id slot, so every token's thrown-away rows get distinct experts (mc_split_ids.h)
+    const size_t per_alloc = pack_ids ? (n_chunk > 1 ? mcsplit::min_part_slots((per_chunk + bucket_n - 1) / bucket_n * bucket_n, (size_t) pack_ids->ne[0])
+                                                     : (per_chunk + bucket_n - 1) / bucket_n * bucket_n)
+                                      : per_chunk;
     std::unordered_map<const ggml_tensor *, ggml_tensor *> clone;
     std::vector<std::pair<const ggml_tensor *, ggml_tensor *>> uploads;
     static const bool tmpl_env = mcenv::env_on("MOE_CACHE_GPU_TMPL") && !(getenv("MOE_CACHE_GPU_KEEP_MIB") && atoi(getenv("MOE_CACHE_GPU_KEEP_MIB")) > 0);
@@ -1411,10 +1414,20 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             }
             if (t == pack_ids) {
                 std::vector<int32_t> ids((size_t) (t->ne[0] * t->ne[1]));
+                std::vector<int32_t> tv((size_t) t->ne[0]);
                 for (int64_t i1 = 0; i1 < t->ne[1]; i1++) {
                     for (int64_t i0 = 0; i0 < t->ne[0]; i0++) {
-                        const int32_t v = pack_map[(size_t) *(const int32_t *) ((const char *) t->data + i0 * t->nb[0] + i1 * t->nb[1])];
-                        ids[(size_t) (i1 * t->ne[0] + i0)] = n_chunk == 1 ? v : ((size_t) v >= lo && (size_t) v < hi ? v - (int32_t) lo : 0);
+                        tv[(size_t) i0] = pack_map[(size_t) *(const int32_t *) ((const char *) t->data + i0 * t->nb[0] + i1 * t->nb[1])];
+                    }
+                    int32_t * row = ids.data() + (size_t) (i1 * t->ne[0]);
+                    if (n_chunk == 1) {
+                        std::copy(tv.begin(), tv.end(), row);
+                    } else if (!mcsplit::part_ids(tv.data(), (int) t->ne[0], lo, hi, per_alloc, row)) {
+                        static std::atomic<int> said_dup{0};       // cannot happen (per_alloc >= ne[0] above); says so once if it ever does
+                        if (said_dup++ == 0) {
+                            fprintf(stderr, "moe-cache: split long-prompt block: part has %zu expert slots for %lld ids per token, ids may repeat\n",
+                                    per_alloc, (long long) t->ne[0]);
+                        }
                     }
                 }
                 ggml_backend_tensor_set(d, ids.data(), 0, ids.size() * sizeof(int32_t));

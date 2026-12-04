@@ -62,6 +62,7 @@
 #include "mc_devpick.h"
 #include "mc_release_rule.h"
 #include "mc_pack_rule.h"
+#include "mc_split_ids.h"
 #include "mc_ctx_size.h"
 #include "mc_cat.h"
 #include "mc_ccd.h"
@@ -106,11 +107,11 @@ static FILE * fopen_private(const char * path) {
 }
 
 // ggml builds CI runs this build against (comma-separated, src/mc_tested.h; TOOLS-1305): the identity.yml rows with tested "yes", named by commit because a ggml
-// version number covers many llama.cpp builds. API 4 = release b12651 (1.0.0@f5e6915c2) and the new pin b12969 (1.1.1@74e7f4465, MODELS-1364: listed here only after its PC run); API 3 = release b12207 (0.29.0@998200491, previous). API 2 (ggml 0.25) has
+// version number covers many llama.cpp builds. API 4 = release b12651 (1.0.0@f5e6915c2) and the pin b12969 (1.1.1@74e7f4465, MODELS-1364: listed after its PC kit test for v0.3.9.2); API 3 = release b12207 (0.29.0@998200491, previous). API 2 (ggml 0.25) has
 // no CI row and no tested claim any more (owner 2026-11-26): the plugin still builds for it, an API 2 llama-server gets the "not tested" note.
 #ifndef MOE_CACHE_TESTED_GGML
 #if defined(MC_API_TAG) && MC_API_TAG == 4
-#define MOE_CACHE_TESTED_GGML "1.0.0@f5e6915c2"     // GGML_API=4 build: release b12651; CI identity + Windows tests, and a PC decode A/B against the previous kit (2026-11-23, inside the 5 % gate)
+#define MOE_CACHE_TESTED_GGML "1.0.0@f5e6915c2,1.1.1@74e7f4465"     // GGML_API=4 build: release b12651; CI identity + Windows tests, and a PC decode A/B against the previous kit (2026-11-23, inside the 5 % gate)
 #elif GGML_BACKEND_API_VERSION >= 3
 #define MOE_CACHE_TESTED_GGML "0.29.0@998200491"
 #else

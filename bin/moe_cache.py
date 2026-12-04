@@ -29,7 +29,7 @@ import argparse, glob, json, math, os, re, shutil, signal, socket, subprocess, s
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
 
-VERSION = "0.3.9.1"                    # tools/set_version.sh fills this in with the release's version
+VERSION = "0.3.9.2"                    # tools/set_version.sh fills this in with the release's version
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOWS = os.name == "nt"
 
@@ -216,7 +216,7 @@ def llama_search_dirs():
 
 # llama.cpp commits (first 9 digits) that CI ran this plugin against: the tested "yes" rows of .github/workflows/identity.yml; the @commit entries of
 # MOE_CACHE_TESTED_GGML in src/moe_cache_plugin.cpp are a subset. tests/tested_commits_test.py fails when they disagree.
-TESTED_COMMITS = ("998200491", "f5e6915c2")
+TESTED_COMMITS = ("998200491", "f5e6915c2", "74e7f4465")
 
 
 def tested_commit(ver):
@@ -8487,7 +8487,7 @@ def check(argv):
             ok("ggml version", f"matches a tested commit ({ver or 'b11669'})")
         else:
             warn("ggml version", "this llama.cpp build is not one we tested" + (f" ({ver})" if ver else "") + ": we tested " +
-                 ("b11669, b11966, b12064, b12207 and b12651 on Windows" if WINDOWS else "two llama.cpp commits on Linux (998200491 = b12207 and f5e6915c2 = b12651)") +
+                 ("b11669, b11966, b12064, b12207, b12651 and b12969 on Windows" if WINDOWS else "three llama.cpp commits on Linux (998200491 = b12207, f5e6915c2 = b12651 and 74e7f4465 = b12969)") +
                  ". Other builds usually work; if the plugin does not load, the lines below say so (moe_cache.py update --check shows the newest build)")
         if not WINDOWS:
             if "libggml-base" in ldd(lsp):

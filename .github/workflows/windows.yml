@@ -21,7 +21,7 @@ permissions:
 
 env:
   LLAMA_RELEASE: b12969       # the official release this CI tests against (ggml 1.1, our API 4 tag; before it b12651 (ggml 1.0); the kit bundles OUR build of the same commit, kit_patched.yml); earlier: b12207 (0.29.0, API 3), b12064 and b11966 (0.28.0) and b11669 (0.27.0) is what earlier kits, the MSI Claw and the first PC runs used
-  LLAMA_TESTED: "no"          # PATCH-1336: "yes" once LLAMA_RELEASE is in MOE_CACHE_TESTED_GGML (after its PC run, as identity.yml's tested column); "no" = the plugin's "tested with ggml" warning is reported, not a failure
+  LLAMA_TESTED: "yes"         # PATCH-1336: "yes" once LLAMA_RELEASE is in MOE_CACHE_TESTED_GGML (after its PC run, as identity.yml's tested column); "no" = the plugin's "tested with ggml" warning is reported, not a failure
 
 jobs:
   dll:

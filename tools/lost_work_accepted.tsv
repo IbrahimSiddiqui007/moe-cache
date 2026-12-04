@@ -31,3 +31,23 @@ archive/wt-win-defaults	archived	same (tag)
 *claude/hard-tasks-1141	open	hard task set (MODELS-1141): merges after v0.3.8
 archive/multimodel-010	dropped	desktop app dropped by the owner 2026-11-14 (folder removed before v0.3.8)	d8528dd58,a3210d949,0506add43
 archive/next-v0.3.7	dropped	desktop app dropped by the owner 2026-11-14 (folder removed before v0.3.8)	d8528dd58,a3210d949,0506add43
+# 2026-12-04 (v0.3.9.2 tag, main38 decision): open branches that are reviewed after the tag, and laptop-local archive tags
+*claude/decode-host	open	DECODE host-read batching patch: open work at the v0.3.9.2 tag (main38 decision 2026-12-04): reviewed, then merged or dropped after it	c50e18ba2,b3d06be1b
+*claude/decode-stats	open	DECODE-830 decode time split: waits for v0.3.9.3	80cc6908c,c281c8b4b,b651fb6ac
+*claude/engine-deferral	open	ENGINE-1316 expert deferral quality test: open work at the v0.3.9.2 tag (main38 decision 2026-12-04): reviewed, then merged or dropped after it	cacbe6a95,274e9d8c4,9486161c8,fe8140a9c
+*claude/evict-pool	open	CACHE-1304 eviction tests: waits for v0.3.9.3	ebd44357d,689a75cf6
+*claude/hot-tier-static	open	CACHE-1271 timing-only static GPU set: open work at the v0.3.9.2 tag (main38 decision 2026-12-04): reviewed, then merged or dropped after it	7638a56c7
+*claude/ref-qwen4-stock	open	Qwen4 PC stock reference row, not taken into v0.3.9.2	ab5484f67
+*claude/vk-codegen	open	DECODE-969 Vulkan codegen patches: open work at the v0.3.9.2 tag (main38 decision 2026-12-04): reviewed, then merged or dropped after it	b34b4ac6c,eb392a934,eeb6fd595,b7cb57897,0d22d6999
+archive/activity-monitor	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	a66e6432d,e152a196c,c77340210,36861f984,04f8e54bd,f5f2265ef,235a3ab6b,92a6ac8b4,7693b4b31,98c03fc16,3343a0f02
+archive/agents-monitor-parked	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	7c5fbdea9
+archive/bench-suite-1142	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	147bda2c5,49c80fb40,fe3edecdc,06f602a73,c2d8a6ab7,ead77d7b5
+archive/claude/bench-board-escape	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	9989f3eb1,621fd41ed
+archive/claude/block-prefetch-52b3eb	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	67b5bbacc,7ac037980,4b4237213
+archive/claude/desktop-day1-2-518fff	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	d8528dd58,a3210d949,0506add43
+archive/claude/exec-prefetch-r02	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	7e77cf9f6
+archive/origin-desktop-day1-2-518fff	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	d8528dd58,a3210d949,0506add43,a5839c0bb,727a3c5e8
+archive/pages-site	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	29fbfeef4,01cfc16a7
+archive/planner-buffer-da6484	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	cec199547,2e8be3033,a7ec041f4,45d8856f6
+archive/room-all-paths	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	cec199547,2e8be3033
+archive/website-ef7a4d	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	29fbfeef4,01cfc16a7,2eee99e64
