@@ -51,6 +51,43 @@ int main() {
     uint64_t sum = 0;
     for (int k = 0; k < NCAT; k++) sum += t.ns[k];
     CHECK(sum == t.period_ns);                      // the categories are the whole token
+    CHECK(t.long_ubatches == 1);                    // the prompt ubatch before token 1
+    // the engine's CPU-backend scope around the plugin's compute: one plugin call, no stock call
+    {
+        totals_t u;
+        thread_t w;
+        w.step(u, true, 10);
+        CHECK(w.push(CPU_STOCK, 0, 10));
+        CHECK(w.push(CPU_PLUGIN, 0, 11));
+        CHECK(w.push(CPU_STOCK, 0, 12));            // and the plugin's own use of the CPU backend
+        w.pop(15);
+        w.pop(18);
+        w.pop(19);
+        CHECK(w.push(CPU_STOCK, 0, 20));            // a real stock split
+        w.pop(25);
+        w.step(u, true, 30);
+        CHECK(u.calls[CPU_PLUGIN] == 1 && u.calls[CPU_STOCK] == 1 && u.ns[CPU_PLUGIN] == 8 && u.ns[CPU_STOCK] == 6);
+        uint64_t q[NVAL];
+        read(u, q, NVAL);
+        char o[1536];
+        CHECK(line(q, o, sizeof(o)) > 0 && strstr(o, "gpu_busy_ms=not timed") && strstr(o, "--no-mtp"));
+        CHECK(mcds::json(q, NVAL).find("\"gpu_busy_ns\":null") != std::string::npos);
+    }
+    // nothing but longer ubatches (a speculative run): the line says why there is nothing
+    {
+        totals_t u;
+        thread_t w;
+        w.step(u, false, 10);
+        w.step(u, false, 20);
+        uint64_t q[NVAL];
+        read(u, q, NVAL);
+        char o[1536];
+        CHECK(line(q, o, sizeof(o)) > 0 && strstr(o, "tokens=0: nothing counted (2 longer ubatches"));
+    }
+    // the engine and the plugin read the switch the same way
+    const char * vals[] = { nullptr, "", " ", "0", "1", "2", "-1", "on", "ON", " Yes ", "true", "TRUE", "off", "Off", "no", "false", "junk", "1x" };
+    for (const char * v : vals) CHECK(parse_switch(v) == mcds::parse_switch(v));
+    CHECK(parse_switch("ON") == 1 && parse_switch("0") == 0 && parse_switch("junk") == -1);
     // token 2 is followed by a prompt: not a token time, dropped
     th.step(t, false, 2500);
     CHECK(t.steps == 1 && t.dropped == 1 && t.period_ns == 1000);
@@ -67,8 +104,8 @@ int main() {
     uint64_t v[NVAL];
     CHECK(read(t, v, NVAL - 1) == 0);
     CHECK(read(t, v, NVAL) == NVAL && v[0] == 1 && v[1] == 2);
-    char out[1024];
-    CHECK(line(v, out, sizeof(out)) > 0 && strstr(out, "decode tokens=2 (dropped 2)") && strstr(out, "token_ms=") && strstr(out, "gpu_busy_ms="));
+    char out[1536];
+    CHECK(line(v, out, sizeof(out)) > 0 && strstr(out, "decode tokens=2 (dropped 2,") && strstr(out, "token_ms=") && strstr(out, "gpu_busy_ms="));
     totals_t none;
     read(none, v, NVAL);
     CHECK(line(v, out, sizeof(out)) == 0);
