@@ -497,7 +497,7 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
             if (n_tok == 1 && g_vram_watch.on) {
                 g_vram_watch.end_prompt();
             }
-            s.cur_scan = s.scan_tokens > 0 && n_tok >= s.scan_tokens;
+            s.cur_scan = mclru::is_scan_batch(n_tok, s.scan_tokens);
             if (s.trace_f && n_tok == 1) {
                 int16_t hdr[2] = { (int16_t) s.tensors[tidx[0]]->layer, (int16_t) n_used };
                 bool bad = fwrite(hdr, sizeof(int16_t), 2, s.trace_f) != 2;     // (int16 ids: expert counts per layer stay far below 32767 in real models)

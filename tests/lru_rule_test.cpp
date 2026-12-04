@@ -20,6 +20,10 @@ static void sibling_touch(std::list<int> & lru, int e, bool scan) {
 
 int main() {
     CHECK(mclru::refresh_recency_of_resident(false) && !mclru::refresh_recency_of_resident(true));
+    // CACHE-1304: the threshold (MOE_CACHE_SCAN_TOKENS): default 512; 32 also covers short prompts but not a decode step or a speculative verify batch of 17; 0 = off
+    CHECK(!mclru::is_scan_batch(1, 512) && !mclru::is_scan_batch(511, 512) && mclru::is_scan_batch(512, 512));
+    CHECK(!mclru::is_scan_batch(1, 32) && !mclru::is_scan_batch(17, 32) && mclru::is_scan_batch(32, 32));
+    CHECK(!mclru::is_scan_batch(1 << 20, 0));
     // decode left 1,2,3 resident with 3 the most recent; a 34k prompt then touches every expert 0..5 through the sibling path
     for (bool scan : { false, true }) {
         std::list<int> lru = { 0, 4, 5, 1, 2, 3 };       // 0, 4, 5 are one-use experts, 1, 2, 3 are the ones decode needs
