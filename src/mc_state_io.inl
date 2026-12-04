@@ -83,6 +83,9 @@
     void print_exec_times() {
     if (exec_on && pool && pool->times && pool->n_runs) {
         const double wall = ex_run_ns / 1e9, nt = (double) pool->th.size() + 1;
+        if (pool->ccd.n_groups()) {
+            fprintf(stderr, "moe-cache: exec-times: CCD split: %llu chunks taken from another group\n", (unsigned long long) pool->ccd_stolen.load());
+        }
         fprintf(stderr, "moe-cache: exec-times: %llu pool runs, %.2fs inside the pool (%.1f ms each); quantise %.2fs, task setup %.2fs; "
                         "caller: publish+wake %.2fs, own chunks %.2fs, barrier wait %.2fs\n", (unsigned long long) pool->n_runs.load(), wall,
                 1e3 * wall / (double) pool->n_runs.load(), ex_quant_ns / 1e9, ex_build_ns / 1e9, pool->t_disp_ns / 1e9, pool->t_main_ns / 1e9, pool->t_tail_ns / 1e9);
