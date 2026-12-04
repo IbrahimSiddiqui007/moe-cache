@@ -1,6 +1,7 @@
 // CACHE-1304: prompt reads must not push out the experts decode uses. The rule is MOE_CACHE_SCAN_TOKENS (mclru::is_scan_batch): a batch at or over it
 // loads its misses at the evict-first end and does not move its hits. No model, no GPU: the plugin is included whole and a state_t is driven through
-// the real load path (prepare_group, one graph per layer as with the experts on the CPU) over a small temp file.
+// the real load path (prepare_group, one graph per layer as with the experts on the CPU) over a small temp file. The test sets cur_scan itself with
+// mclru::is_scan_batch; the one-line wiring in be_compute (mc_compute.inl) is covered by code reading only.
 //   g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/scan_protect_test.cpp -o /tmp/scan_protect_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/scan_protect_test
 #include "../src/moe_cache_plugin.cpp"
 #include <cstdio>
@@ -23,6 +24,7 @@ static int kept(int scan_tokens, int n_tok) {
     { FILE * f = fopen(path.c_str(), "wb"); if (!f) { fails++; return -1; } fwrite(g_file.data(), 1, g_file.size(), f); fclose(f); }
     char * buf = (char *) mmap(nullptr, g_file.size(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (buf == MAP_FAILED) { fails++; return -1; }
+    const int fails_before = fails;
     memcpy(buf, g_file.data(), g_file.size());       // registration checks the bytes against the file
     auto * sp = new state_t();                       // never destroyed (no threads of its own matter here; _exit at the end)
     state_t & s = *sp;
@@ -47,7 +49,7 @@ static int kept(int scan_tokens, int n_tok) {
         x.data = buf + NB2 * NEXP * (size_t) t;
         CHECK(s.register_tensor(&x, x.data) == t);
     }
-    if (fails) { return -1; }
+    if (fails != fails_before) { return -1; }     // this case's registration failed (earlier cases' failures do not stop it)
     s.auto_mode = false;
     s.budget = NB2 * 16;                             // room for 16 of 48 experts
     s.scan_tokens = scan_tokens;
