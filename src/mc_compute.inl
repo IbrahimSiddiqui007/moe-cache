@@ -304,6 +304,7 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
     state_t & s = S();
     static const bool seg_times = mcenv::env_on("MOE_CACHE_SEG_TIMES");
     static const bool e1 = seg_times && mcenv::env_on("MOE_CACHE_E1_TIMES");
+    const mcds::scope_t ds_scope(mcds::CPU_PLUGIN);   // DECODE-830: off unless MOE_CACHE_DECODE_STATS=1 on a patched llama.cpp
     auto now_ns = [] { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     if (seg_times) {
         const uint64_t t = now_ns(), last = s.last_exit_ns.load();

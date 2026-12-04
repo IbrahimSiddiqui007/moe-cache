@@ -230,6 +230,7 @@
             for (size_t i = 0; i < layer_misses.size(); i++) { j += (i ? "," : "") + std::to_string(layer_misses[i]); }
             j += "]}";
         }
+        j.insert(j.size() - 1, mcds::json_member());     // DECODE-830: "" unless MOE_CACHE_DECODE_STATS=1
         j = "moe-cache-stats " + j + "\n";
 #ifdef _WIN32
         // one write, so llama-server's own log lines (another C runtime, same file) cannot land inside the JSON (seen in the Windows CI)
@@ -346,6 +347,7 @@
 
     // the profile save and the summary lines (no thread is needed for either)
     void finish() {
+        mcds::print_summary();      // DECODE-830: nothing unless MOE_CACHE_DECODE_STATS=1
         if (trace_f) {
             fclose(trace_f);
         }
