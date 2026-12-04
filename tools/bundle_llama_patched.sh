@@ -5,6 +5,7 @@
 #     SRC_DIR the unpacked CI build: linux = llama-server + llama-fit-params + the .so files (symlinks kept); win = llama-server.exe, llama-fit-params.exe, the CPU/ggml DLLs and ggml-vulkan.dll
 #     TAG     the llama.cpp base the patches apply to (default b12969)
 # Writes next to the server: PATCHES-moe-cache.txt (one line, read by the launcher and printed at start-up), README-moe-cache.txt, LICENSE-llama.cpp.txt.
+# With patch 0096 in patches/llama.cpp the source folder must hold LICENSE-shaderc.txt (copied as is with the build).
 # Every patch in patches/llama.cpp/ is built in and OFF; each has its own environment switch (patches/llama.cpp/README.md).
 # LLAMA_LICENSE_FILE=PATH copies that licence file instead of fetching llama.cpp's from GitHub (tests, offline builds).
 set -e
@@ -17,6 +18,9 @@ FIT=llama-fit-params; [ "$P" = win ] && FIT=llama-fit-params.exe
 [ -f "$S/$FIT" ] || { echo "FAIL: no $FIT in $S (the planner measures the compute buffer with it; LAUNCHER-1236)"; exit 1; }
 [ "$P" = linux ] || [ -f "$S/ggml-vulkan.dll" ] || { echo "FAIL: no ggml-vulkan.dll in $S (the Vulkan artifact was not unpacked next to the server)"; exit 1; }
 NUMS="$(cd "$HERE/patches/llama.cpp" && ls -1 [0-9]*.patch | sed 's/-.*//' | paste -sd, -)"
+# Patch 0096 links shaderc (with glslang and SPIRV-Tools) into the Vulkan backend statically: its licence must ship with the build (llama_patched.yml copies it)
+SHADERC=no; ls "$HERE/patches/llama.cpp/"0096-*.patch >/dev/null 2>&1 && SHADERC=yes
+[ "$SHADERC" = no ] || [ -f "$S/LICENSE-shaderc.txt" ] || { echo "FAIL: no LICENSE-shaderc.txt in $S (patch 0096 links shaderc statically; its licence ships with the build)"; exit 1; }
 [ -n "$NUMS" ] || { echo "FAIL: no patches in patches/llama.cpp"; exit 1; }
 LINE="llama.cpp $TAG + moe-cache patches $NUMS built in, switches all off"
 rm -rf "$D/llama"; mkdir -p "$D/llama"
@@ -29,6 +33,7 @@ printf '%s%b' "$LINE" "$NL" > "$D/llama/PATCHES-moe-cache.txt"
 {
   printf 'llama.cpp %s with moe-cache patches (%s), built from the official source by GitHub Actions (.github/workflows/llama_patched.yml).%b' "$TAG" "$NUMS" "$NL"
   printf 'The patches are in patches/llama.cpp/ of the moe-cache repository; the build is otherwise unmodified. Licence: MIT (LICENSE-llama.cpp.txt).%b' "$NL"
+  if [ "$SHADERC" = yes ]; then printf 'The Vulkan backend has Shaderc, glslang and SPIRV-Tools linked in statically (patch 0096, runtime shader generation): their licences (Apache-2.0 and others) are in LICENSE-shaderc.txt.%b' "$NL"; fi
   printf 'Every patch that changes behaviour is built in but OFF: each has its own environment switch and does nothing until it is set (patches/llama.cpp/README.md). Two error-path fixes (0093, 0094) have no switch: they only act when a Vulkan allocation fails; 0095 has none either: it only changes the Vulkan timing logger (GGML_VK_PERF_LOGGER). With no switch set the server answers as the official build.%b' "$NL"
   printf 'To use the official build instead, download it from https://github.com/ggml-org/llama.cpp/releases/tag/%s and point LLAMA_SERVER at its llama-server. moe-cache finds this one here otherwise.%b' "$TAG" "$NL"
   if [ "$P" = linux ]; then printf 'The Vulkan build needs the system Vulkan loader and a driver: sudo apt install libvulkan1 mesa-vulkan-drivers (Ubuntu / Debian). Without a GPU it runs on the CPU.\n'; fi

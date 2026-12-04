@@ -31,6 +31,11 @@ src = os.path.join(TMP, "lin_src")
 write(os.path.join(src, "llama-server"), b"#!/bin/sh\necho 'version: 12064 (51fe42c5d)'\n"); os.chmod(os.path.join(src, "llama-server"), 0o644)
 write(os.path.join(src, "llama-fit-params"), b"#!/bin/sh\nexit 0\n"); os.chmod(os.path.join(src, "llama-fit-params"), 0o644)
 write(os.path.join(src, "libggml-base.so.0.28.0"))
+SHADERC = bool(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "0096-*.patch")))
+if SHADERC:   # patch 0096 links shaderc statically: a build without its licence is refused
+    r0 = subprocess.run(["bash", script, os.path.join(TMP, "nolic_dest"), src, "linux"], capture_output=True, text=True, env=env)
+    check(r0.returncode != 0 and "LICENSE-shaderc.txt" in r0.stdout, "linux bundle without LICENSE-shaderc.txt is refused (patch 0096)")
+    write(os.path.join(src, "LICENSE-shaderc.txt"), b"Shaderc and SPIRV-Tools\n")
 os.symlink("libggml-base.so.0.28.0", os.path.join(src, "libggml-base.so.0"))
 dest = os.path.join(TMP, "lin_dest")
 r = subprocess.run(["bash", script, dest, src, "linux"], capture_output=True, text=True, env=env)
@@ -43,18 +48,27 @@ check(open(os.path.join(L, "PATCHES-moe-cache.txt")).read() == want + "\n", "PAT
 readme = open(os.path.join(L, "README-moe-cache.txt")).read()
 check("OFF" in readme and "LLAMA_SERVER" in readme and "official" in readme.lower(), "README says patches are off and how to use the official build")
 check(os.path.isfile(os.path.join(L, "LICENSE-llama.cpp.txt")), "licence is next to the server")
+if SHADERC:
+    check(os.path.isfile(os.path.join(L, "LICENSE-shaderc.txt")), "linux: the shaderc licence ships next to the server (patch 0096)")
+    check("LICENSE-shaderc.txt" in readme and "statically" in readme, "README names the statically linked Shaderc / glslang / SPIRV-Tools and their licence file")
 
 # ---- Windows: needs ggml-vulkan.dll ----
 wsrc = os.path.join(TMP, "win_src"); write(os.path.join(wsrc, "llama-server.exe")); write(os.path.join(wsrc, "llama-fit-params.exe")); write(os.path.join(wsrc, "ggml-base.dll"))
 r = subprocess.run(["bash", script, os.path.join(TMP, "win_dest"), wsrc, "win"], capture_output=True, text=True, env=env)
 check(r.returncode != 0 and "ggml-vulkan.dll" in r.stdout, "windows bundle without ggml-vulkan.dll is refused")
 write(os.path.join(wsrc, "ggml-vulkan.dll"))
+if SHADERC:
+    r0 = subprocess.run(["bash", script, os.path.join(TMP, "win_nolic_dest"), wsrc, "win"], capture_output=True, text=True, env=env)
+    check(r0.returncode != 0 and "LICENSE-shaderc.txt" in r0.stdout, "windows bundle without LICENSE-shaderc.txt is refused (patch 0096)")
+    write(os.path.join(wsrc, "LICENSE-shaderc.txt"), b"Shaderc and SPIRV-Tools\r\n")
 wdest = os.path.join(TMP, "win_dest")
 r = subprocess.run(["bash", script, wdest, wsrc, "win"], capture_output=True, text=True, env=env)
 check(r.returncode == 0, "windows bundle succeeds: " + (r.stderr or r.stdout)[-200:])
 check(open(os.path.join(wdest, "llama", "PATCHES-moe-cache.txt"), "rb").read() == (want + "\r\n").encode(), "windows note ends in CRLF")
 check(os.path.isfile(os.path.join(wdest, "llama", "ggml-vulkan.dll")), "ggml-vulkan.dll is in llama\\")
 check(os.path.isfile(os.path.join(wdest, "llama", "llama-fit-params.exe")), "llama-fit-params.exe is in llama\\")
+if SHADERC:
+    check(os.path.isfile(os.path.join(wdest, "llama", "LICENSE-shaderc.txt")), "windows: the shaderc licence ships in llama\\ (patch 0096)")
 
 # ---- a src without llama-fit-params is refused (the planner measures the compute buffer with it; LAUNCHER-1236) ----
 for p in ("linux", "win"):

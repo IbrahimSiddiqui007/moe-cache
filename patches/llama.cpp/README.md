@@ -133,7 +133,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Switch:** `GGML_VK_CODEGEN=1` turns it on; unset = the stock fused paths (the PR's own default is on; ours is off until a paired run wins). `GGML_VK_DISABLE_CODEGEN` wins over it. A build without shaderc compiles it out with a CMake warning; the CI fails the patched Vulkan jobs on that warning, so a kit always has it built in.
 
-**Soundness:** same maths, different summation order and fewer round trips through memory, so not bit-identical. `test-backend-ops` Vulkan vs CPU passes with the switch on and off (laptop RTX 4060; numbers in the DECODE-969 notes). Same-meaning gate (laptop, n=1, forecast): KLD vs the switch off is under the `-ub 256` batch-noise floor on granite 1B (0.00076 vs 0.00093) and the Qwen3.6-35B (0.00475 vs 0.00624, 40 x 512 tokens). Greedy decode can flip at near-ties (margins 0.001-0.02 seen).
+**Soundness:** same maths, different summation order and fewer round trips through memory, so not bit-identical. `test-backend-ops` Vulkan vs CPU passes with the switch on and off on b12969 (laptop RTX 4060, 26006 of 26006 each). Same-meaning gate (laptop, n=1, forecast; measured on the b12931 port with the PR head, not re-run on b12969): KLD vs the switch off is under the `-ub 256` batch-noise floor on granite 1B (0.00076 vs 0.00093) and the Qwen3.6-35B (0.00475 vs 0.00624, 40 x 512 tokens). Greedy decode can flip at near-ties (margins 0.001-0.02 seen).
 
 **Measured:** laptop only (forecast): see the DECODE-969 notes. The PC A B B A (RX 9070 XT, 35B all-GPU 64k) decides; until it passes the switch stays off and nothing in the launcher sets it.
 

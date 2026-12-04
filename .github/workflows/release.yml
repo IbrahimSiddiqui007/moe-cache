@@ -143,6 +143,7 @@ jobs:
             NUMS=$(cd patches/llama.cpp && ls -1 [0-9]*.patch | sed 's/-.*//' | paste -sd, -)   # the patch folder is the one list
             echo "$out" | grep -Fq "llama.cpp b12969 + moe-cache patches $NUMS built in, switches all off" || { echo "FAIL: check did not print the patched-build line"; exit 1; }
             grep -Fq "patches ($NUMS)" "$r/llama/README-moe-cache.txt" || { echo "FAIL: the bundled README does not name the patches"; exit 1; }
+            if ls patches/llama.cpp/0096-*.patch >/dev/null 2>&1; then test -f "$r/llama/LICENSE-shaderc.txt" || { echo "FAIL: patch 0096 links shaderc statically but the tarball has no llama/LICENSE-shaderc.txt"; exit 1; }; fi
           elif [ -f "$r/llama/PATCHES-moe-cache.txt" ]; then echo "FAIL: an official-build tarball carries a patch note"; exit 1; fi
           if echo "$out" | grep -Eq '\[FAIL\] +(llama-server|ggml version|shared ggml)'; then echo "FAIL: check rejects the bundled llama.cpp"; exit 1; fi
           for t2 in dist/moe-cache-v*-linux-x86_64.tar.gz; do

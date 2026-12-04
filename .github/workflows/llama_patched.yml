@@ -132,6 +132,10 @@ jobs:
             exit 1
           fi
           grep "Vulkan shader codegen:.*shaderc_combined" cmake_configure.log || { echo "::error::no 'Vulkan shader codegen:' line with the static shaderc_combined"; exit 1; }
+          # the glslc extension probe must still detect what the plain build detects (kit run 47024450962: same set in plain and patched)
+          for e in GL_KHR_cooperative_matrix GL_NV_cooperative_matrix2 GL_NV_cooperative_matrix_decode_vector GL_EXT_integer_dot_product GL_EXT_bfloat16 GL_EXT_float_e2m1 GL_EXT_float_e4m3; do
+            grep -q -- "-- $e supported by glslc" cmake_configure.log || { echo "::error::$e not detected by the glslc probe in the patched build"; exit 1; }
+          done
           cp licenses/LICENSE-shaderc build/bin/Release/LICENSE-shaderc.txt   # patch 0096 links shaderc statically: its licence ships with the build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -267,6 +271,11 @@ jobs:
           if [ '${{ matrix.variant }}' = patched ]; then   # patch 0096: runtime shader generation must be built in
             if grep -q "runtime shader generation (GGML_VULKAN_CODEGEN) is disabled" cmake_configure.log; then echo "::error::GGML_VULKAN_CODEGEN is disabled in this build"; exit 1; fi
             grep "Vulkan shader codegen:.*shaderc_combined" cmake_configure.log || { echo "::error::no 'Vulkan shader codegen:' line with the static shaderc_combined (a shared libshaderc would be a runtime dependency of the kit)"; exit 1; }
+            # 0096 changes the glslc extension probe to "any non-zero exit = unsupported": a probe that fails for another reason must not silently drop these
+            # (the plain and patched builds of kit run 47024450962 detected the same set on both OSes)
+            for e in GL_KHR_cooperative_matrix GL_NV_cooperative_matrix2 GL_EXT_integer_dot_product GL_EXT_bfloat16; do
+              grep -q -- "-- $e supported by glslc" cmake_configure.log || { echo "::error::$e not detected by the glslc probe in the patched build"; exit 1; }
+            done
           fi
           T='llama-server llama-fit-params test-backend-ops'; if [ '${{ matrix.variant }}' = patched ]; then T="$T test-cpu-gpu-split"; fi
           cmake --build build --config Release --target $T -j $(nproc)
