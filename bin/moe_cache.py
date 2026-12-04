@@ -1975,6 +1975,16 @@ def mtp_sidecar_planned(want, model, extra, exact):
     return mtp_sidecar(model)
 
 
+def mtp_held(model):
+    """The reason this model's own MTP head is not on by default (MTP_QWEN4_WHY), or None."""
+    try:
+        planner_path()
+        from gguf_plan import model_key
+        return MTP_QWEN4_WHY if (model_key(model) or "").startswith("qwen4exp") else None
+    except Exception:
+        return None
+
+
 def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense):
     """The one MTP rule of the launcher and the control page: mtp_decide() plus a separate head file (MODELS-1364). `head`/`declared` from the model's own
     file; server_has() -> llama-server has draft-mtp (asked only when it matters). A separate file counts as the head only on an explicit --mtp (want True,
@@ -1985,7 +1995,7 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense)
         found = mtp_sidecar(model)
         if found and want:
             side, head = found, found[1]
-    held = MTP_QWEN4_WHY if (model_key(model) or "").startswith("qwen4exp") else None
+    held = mtp_held(model)
     on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held)
     if found and not side:
         why = (why + "; " if why else "moe-cache: MTP off: ") + (f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it "

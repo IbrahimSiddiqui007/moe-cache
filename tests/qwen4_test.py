@@ -108,6 +108,12 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.mtp_args(None, False, "ls", emb, [], dense=False) == [] and not said, "qwen4exp head: quiet outside agent mode")
     other = model(os.path.join(tmp, "c", "Other-35B-Q4_K_M.gguf"), "Other-35B", arch="qwen35moe", head=True)
     check(mc.mtp_args(None, True, "ls", other, [], dense=False) == mc.MTP_ARGS, "another architecture's head: still on by default in agent mode")
+    import moe_cache_ui as ui
+    check(ui.mtp_info(emb)["held"] is True and ui.mtp_info(other)["held"] is False, f"qwen4exp head: the page marks it held back [{ui.mtp_info(emb)} {ui.mtp_info(other)}]")
+    has, ui.server_has_mtp = ui.server_has_mtp, lambda ls: True
+    auto, forced = ui.mtp_reason(emb, None, True, "ls"), ui.mtp_reason(emb, True, False, "ls")
+    ui.server_has_mtp = has
+    check(auto.startswith("MTP off: a qwen4exp model") and forced.startswith("MTP on"), f"qwen4exp head: the page's plan line [{auto}] [{forced}]")
     sub = model(os.path.join(tmp, "b", "UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00001.gguf"), "Qwen4-35B-A3B")
     up = model(os.path.join(tmp, "b", "MTP", "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True)
     check((mc.mtp_sidecar(sub) or [None])[0] == up, "sidecar: found in the MTP/ folder of the Hugging Face layout")

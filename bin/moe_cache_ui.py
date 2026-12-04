@@ -82,7 +82,7 @@ def mtp_info(path):
             head, declared = mtp_layers(path)
             side = None if head else mc.mtp_sidecar(path)
             _MTP_INFO[k] = {"head": head, "declared": declared, "beside": os.path.basename(side[0]) if side else None,
-                            "held": bool((mc.model_key(path) or "").startswith("qwen4exp"))}
+                            "held": bool(mc.mtp_held(path))}
         return _MTP_INFO[k]
     except Exception:
         return None
