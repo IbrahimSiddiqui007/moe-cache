@@ -9,7 +9,7 @@ moe-cache is a plugin that runs inside <code>llama-server</code>; it also works 
 <a href="https://ko-fi.com/ibrumm"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/Ko--fi-support%20this%20project-ff5e5b?logo=ko-fi&logoColor=white"></a>
 </p>
 
-<p align="center">Test settings and every caveat are in <a href="#results">Results</a> below (Windows desktop, 32 GB RAM + 16 GB graphics card). This release ships without speed figures: no stock-against-moe-cache table and no headline speed claim against plain llama.cpp; speed numbers for this release follow in a later release. Full history: <a href="docs/results/archive/results-windows-desktop.md">docs/results/archive/results-windows-desktop.md</a>; the older Linux laptop results: <a href="docs/results/archive/results-old-laptop.md">docs/results/archive/results-old-laptop.md</a>.</p>
+<p align="center">Test settings and every caveat are in <a href="#results">Results</a> below (Windows desktop, 32 GB RAM + 16 GB graphics card). This release makes no speed claims: no stock-against-moe-cache table and no headline speed claim against plain llama.cpp; speed numbers for this release follow in a later release. Full history: <a href="docs/results/archive/results-windows-desktop.md">docs/results/archive/results-windows-desktop.md</a>; the older Linux laptop results: <a href="docs/results/archive/results-old-laptop.md">docs/results/archive/results-old-laptop.md</a>.</p>
 
 ## What it is
 
@@ -28,7 +28,7 @@ MoE models (Qwen3, GLM, gpt-oss, DeepSeek) use only a few "experts" per token. W
 
 **Privacy:** no telemetry, no account; the plugin opens no network connections. The few times the launcher or installer uses the internet (downloads you ask for, the update check) are listed in [docs/reference/security.md](docs/reference/security.md#privacy-what-moe-cache-sends-and-stores).
 
-> **This release carries no speed figures.** The bundled llama.cpp build moved to b12969 (ggml 1.1) and the speed measurements are not yet redone on it; speed numbers follow in a later release. The plugin is CI-tested on b12969 (Windows, Linux identity).
+> **This release makes no speed claims.** The bundled llama.cpp build moved to b12969 (ggml 1.1) and the speed measurements are not yet redone on it; speed numbers follow in a later release. The plugin is CI-tested on b12969 (Windows, Linux identity).
 
 **What's new in v0.3.9.2.** **Qwen4-35B-A3B** loads and runs (it needs the bundled **llama.cpp b12969**; MTP is off by default for it, `--mtp` turns it on; built, little measured: see [CHANGELOG.md](CHANGELOG.md)). **The KV cache is f16 (full precision) at every context** and q8_0 only when f16 cannot fit; the first start after the update plans and tunes again, and at 128k answers may be slower (not measured). **Fixed:** CUDA users whose long-prompt blocks run in parts got wrong output or a crash. Also launcher fixes and several opt-in experiments (off by default). **The default is not token-identical to plain llama.cpp's**; **`--exact` gives plain llama.cpp's answers** (on the control page: **Exact**). Earlier versions: [CHANGELOG.md](CHANGELOG.md). Release notes: [docs/releases/RELEASE_NOTES_v0.3.9.2.md](docs/releases/RELEASE_NOTES_v0.3.9.2.md).
 
