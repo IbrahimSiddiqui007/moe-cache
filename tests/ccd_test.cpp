@@ -85,6 +85,9 @@ int main() {
     bad[3].l3 = "";
     CHECK(from_linux(bad).empty());
     CHECK(from_linux({}).empty());
+    bad = linux_7950x();
+    bad[5].level = "2\n";                                 // index3 is not the L3 here
+    CHECK(from_linux(bad).empty());
 
     // Windows
     const std::vector<uint8_t> w2 = win_7950x(true), w1 = win_7950x(false);
@@ -112,7 +115,7 @@ int main() {
     const plan_t p = make_plan(t2, 16);
     CHECK(p.n_groups() == 2);
     CHECK((p.threads == std::vector<int>{ 8, 8 }));
-    CHECK(p.group[0] == 0 && p.caller_cpus.size() == 16);
+    CHECK(p.group[0] == 0 && (p.caller_cpus == core_t{ 0, 1 }));
     for (size_t i = 0; i < p.cpu.size(); i++) {
         CHECK(p.cpu[i] % 2 == 0);                       // first hardware thread of each core
         CHECK(p.group[i] == (p.cpu[i] < 16 ? 0 : 1));
@@ -126,6 +129,21 @@ int main() {
     CHECK(make_plan(l2, 1).n_groups() == 0);
     CHECK((make_plan(l2, 2).threads == std::vector<int>{ 1, 1 }));
     CHECK(describe(make_plan(l2, 4)) == "group 0 CPUs 0 1 | group 1 CPUs 8 9");
+
+    // setup: when the split is used and when today's placement stays
+    {
+        plan_t q;
+        const std::vector<int> before = { -1, -1, -1 };
+        std::vector<int> cpus = before;
+        CHECK(setup(t2, true, 0, nullptr, 16, q, cpus) != nullptr && cpus == before && !q.n_groups());
+        CHECK(setup(t2, false, 4, nullptr, 16, q, cpus) != nullptr && cpus == before && !q.n_groups());
+        CHECK(setup(t2, false, 0, "off", 16, q, cpus) != nullptr && cpus == before);
+        CHECK(std::string(setup(t1, false, 0, nullptr, 16, q, cpus)) == "this process sees one L3 cache group" && cpus == before);
+        CHECK(std::string(setup(topo_t(), false, 0, nullptr, 16, q, cpus)) == "the L3 cache groups could not be read");
+        CHECK(std::string(setup(t2, false, 0, nullptr, 40, q, cpus)) == "the thread count does not fit the L3 groups");
+        CHECK(setup(t2, false, 0, "on", 16, q, cpus) == nullptr && q.n_groups() == 2);
+        CHECK((cpus == std::vector<int>(q.cpu.begin() + 1, q.cpu.end())) && cpus.size() == 15);
+    }
 
     // split: every task exactly once, balanced by weight per thread, deterministic
     std::vector<int> out[MAXG];

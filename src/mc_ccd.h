@@ -48,13 +48,13 @@ inline std::vector<int> parse_list(const std::string & s) {
 }
 
 // one entry per usable logical CPU: the L3 and sibling lists as sysfs prints them
-struct linux_cpu_t { int cpu; std::string l3; std::string siblings; };
+struct linux_cpu_t { int cpu; std::string l3; std::string siblings; std::string level = "3"; };   // level: cache/index3/level
 
 inline topo_t from_linux(const std::vector<linux_cpu_t> & cpus) {
     std::map<std::string, std::map<int, core_t>> g;      // L3 list -> first sibling -> usable CPUs of that core
     for (const auto & c : cpus) {
         const std::vector<int> l3 = parse_list(c.l3);
-        if (l3.empty()) {
+        if (l3.empty() || atoi(c.level.c_str()) != 3) {
             return topo_t();                             // a CPU with no L3 information: do not guess
         }
         std::string key;
@@ -131,7 +131,7 @@ struct plan_t {
     std::vector<int> cpu;          // per thread: the logical CPU it is pinned to
     std::vector<int> group;        // per thread: its L3 group
     std::vector<int> threads;      // per group: how many threads
-    std::vector<int> caller_cpus;  // all CPUs of the caller's group (the caller is bound to the group, not to one CPU)
+    std::vector<int> caller_cpus;  // the hardware threads of the caller's own core (the first core of its group; no worker is put there before the second pass)
     int n_groups() const { return (int) threads.size(); }
 };
 
@@ -167,10 +167,22 @@ inline plan_t make_plan(const topo_t & t, int n) {
     for (int x : p.threads) {
         if (x == 0) { return plan_t(); }
     }
-    for (const auto & core : t[(size_t) group[0]].cores) {
-        p.caller_cpus.insert(p.caller_cpus.end(), core.begin(), core.end());
-    }
+    p.caller_cpus = t[(size_t) group[0]].cores[0];
     return p;
+}
+
+// the decision at pool creation. nullptr: split on (plan filled, `cpus` replaced by the workers' CPUs); otherwise why today's placement stays (`cpus` untouched)
+inline const char * setup(const topo_t & topo, bool have_cpu_mask, int ecore_workers, const char * cpu_pin_env, int n, plan_t & plan, std::vector<int> & cpus) {
+    plan = plan_t();
+    if (have_cpu_mask) { return "the threads already have a CPU mask"; }
+    if (ecore_workers > 0) { return "efficiency cores are in use"; }
+    if (cpu_pin_env && strcmp(cpu_pin_env, "off") == 0) { return "MOE_CACHE_CPU_PIN=off"; }
+    plan = make_plan(topo, n);
+    if (!plan.n_groups()) {
+        return topo.empty() ? "the L3 cache groups could not be read" : topo.size() < 2 ? "this process sees one L3 cache group" : "the thread count does not fit the L3 groups";
+    }
+    cpus.assign(plan.cpu.begin() + 1, plan.cpu.end());
+    return nullptr;
 }
 
 // which group computes each task: in task order (ready experts come first), the group that would finish it first by weight per thread.
@@ -274,7 +286,7 @@ inline topo_t read_topology() {
     for (int c = 0; c < CPU_SETSIZE && c < MAXCPU; c++) {
         if (!CPU_ISSET(c, &set)) { continue; }
         const std::string d = "/sys/devices/system/cpu/cpu" + std::to_string(c) + "/";
-        cpus.push_back({ c, slurp(d + "cache/index3/shared_cpu_list"), slurp(d + "topology/thread_siblings_list") });
+        cpus.push_back({ c, slurp(d + "cache/index3/shared_cpu_list"), slurp(d + "topology/thread_siblings_list"), slurp(d + "cache/index3/level") });
     }
     return from_linux(cpus);
 }
