@@ -376,7 +376,7 @@ def server_has_mtp(ls):
 
 
 def mtp_reason(path, want, agent, ls):
-    """The launcher's MTP line for this model and setting (its own mtp_decide(); the head from gguf_plan.mtp_layers), without the prefix; None
+    """The launcher's MTP line for this model and setting (its own mtp_choice(): the head in the file, or a separate one), without the prefix; None
     when the launcher would say nothing. want: None (auto), True (--mtp), False (--no-mtp)."""
     try:
         mc.planner_path()
@@ -385,7 +385,7 @@ def mtp_reason(path, want, agent, ls):
     except Exception:
         return None
     try:
-        on, why = mc.mtp_decide(want, agent, head, declared, bool(head and want is not False and ls and server_has_mtp(ls)), False, dense=mc.is_dense_model(path))
+        why = mc.mtp_choice(want, agent, path, head, declared, lambda: bool(ls and server_has_mtp(ls)), False, mc.is_dense_model(path))[1]
     except SystemExit as e:                     # --mtp the launcher would refuse: say so before Start
         return f"MTP: Start would stop with: {e}"
     return why.replace("moe-cache: ", "", 1) if why else None

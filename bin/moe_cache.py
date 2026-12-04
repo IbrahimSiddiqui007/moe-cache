@@ -1968,6 +1968,25 @@ def mtp_sidecar_planned(want, model, extra, exact):
     return mtp_sidecar(model)
 
 
+def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense):
+    """The one MTP rule of the launcher and the control page: mtp_decide() plus a separate head file (MODELS-1364). `head`/`declared` from the model's own
+    file; server_has() -> llama-server has draft-mtp (asked only when it matters). A separate file counts as the head only on an explicit --mtp (want True,
+    DECODE-170); in agent mode the line says it is there. -> (on, one-line reason or None, the separate head used (path, layers, bytes) or None).
+    Raises SystemExit like mtp_decide()."""
+    side = found = None
+    if not head and want is not False and not user_spec and (want or agent):
+        found = mtp_sidecar(model)
+        if found and want:
+            side, head = found, found[1]
+    on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense)
+    if found and not side:
+        why = (why + "; " if why else "moe-cache: MTP off: ") + (f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it "
+                                                                  "(a separate head measured slower on our test machines with a model bigger than RAM)")
+    if why and side:
+        why += f" (the head is the separate file {os.path.basename(side[0])}{', loaded with -md' if on else ''})"
+    return on, why, side
+
+
 def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
     has a head, llama-server --help."""
@@ -1984,22 +2003,14 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
         if want:
             raise SystemExit(f"--mtp: could not read the model header ({e})")
         return []
-    side, found = None, None
-    if not head and want is not False and not user_spec and (want or agent):
-        found = mtp_sidecar(model)
-        if found and want:                  # a separate head file only on an explicit --mtp (DECODE-170)
-            side, head = found, found[1]
-    server_has = False
-    if head and want is not False and not user_spec:
+    def server_has():
         try:
-            server_has = "draft-mtp" in ls_help(ls)
+            return "draft-mtp" in ls_help(ls)
         except Exception:
-            pass
-    on, why = mtp_decide(want, agent, head, declared, server_has, user_spec, dense=is_dense_model(model) if dense is None else dense)
-    if found and not side:
-        why = (why + "; " if why else "moe-cache: MTP off: ") + f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it (a separate head measured slower on our test machines with a model bigger than RAM)"
+            return False
+    on, why, side = mtp_choice(want, agent, model, head, declared, server_has, user_spec, is_dense_model(model) if dense is None else dense)
     if why:
-        say(why + (f" (the head is the separate file {os.path.basename(side[0])}{', loaded with -md' if on else ''})" if side else ""))
+        say(why)
     if not on:
         return []
     return (MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
