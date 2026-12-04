@@ -427,6 +427,102 @@
    }
   },
   {
+   "id": "qwen4-35b",
+   "name": "Qwen4-35B-A3B Q4_K_M",
+   "family": "Qwen4, 35B total / 3B active",
+   "quant": "Q4_K_M (unsloth UD)",
+   "license": "apache-2.0",
+   "bytes": 35184587040,
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+     "path": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+     "bytes": 23664328800,
+     "sha256": "e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76"
+    },
+    {
+     "name": "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+     "path": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+     "bytes": 11520258240,
+     "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+    }
+   ],
+   "hf": {
+    "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "include": "UD-Q4_K_M/*",
+    "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+    "revision_date": "2026-12-04"
+   },
+   "local_pattern": "(?i)qwen4-35b-a3b[-_.].*Q4_K_M.*\\.gguf$",
+   "mtp": "in-file",
+   "uses": [
+    "agents",
+    "chat",
+    "docs"
+   ],
+   "avoid_uses": [],
+   "fit": {
+    "min_build": 12969
+   },
+   "measured": [],
+   "notes": [
+    "New 2026-12-04: loads and answers on our test laptop; no speed figure yet.",
+    "Part of the file (a per-layer lookup table, about 11.5 GB) is read from the drive when needed and never goes to the GPU.",
+    "The file carries an MTP head (--mtp; on by default in agent mode)."
+   ],
+   "warnings": [
+    "Needs llama.cpp b12969 or newer (older builds stop with: unknown pre-tokenizer type 'qwen4')."
+   ]
+  },
+  {
+   "id": "qwen4-35b-iq3_xxs",
+   "name": "Qwen4-35B-A3B IQ3_XXS",
+   "family": "Qwen4, 35B total / 3B active",
+   "quant": "IQ3_XXS (unsloth UD)",
+   "license": "apache-2.0",
+   "bytes": 28735222048,
+   "files": [
+    {
+     "name": "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+     "path": "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+     "bytes": 17214963808,
+     "sha256": "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb"
+    },
+    {
+     "name": "Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+     "path": "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+     "bytes": 11520258240,
+     "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+    }
+   ],
+   "hf": {
+    "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "include": "UD-IQ3_XXS/*",
+    "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+    "revision_date": "2026-12-04"
+   },
+   "local_pattern": "(?i)qwen4-35b-a3b[-_.].*IQ3_XXS.*\\.gguf$",
+   "mtp": "in-file",
+   "uses": [
+    "agents",
+    "chat",
+    "docs"
+   ],
+   "avoid_uses": [],
+   "fit": {
+    "min_build": 12969
+   },
+   "measured": [],
+   "notes": [
+    "New 2026-12-04: loads and answers on our test laptop; no speed figure yet.",
+    "Part of the file (a per-layer lookup table, about 11.5 GB) is read from the drive when needed and never goes to the GPU.",
+    "The file carries an MTP head (--mtp; on by default in agent mode)."
+   ],
+   "warnings": [
+    "Needs llama.cpp b12969 or newer (older builds stop with: unknown pre-tokenizer type 'qwen4')."
+   ]
+  },
+  {
    "id": "qwen3.5-122b",
    "name": "Qwen3.5-122B-A10B UD-IQ2_XXS",
    "family": "Qwen3.5, 122B total / 10B active",

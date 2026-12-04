@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""MODELS-1364 (Qwen4 and later Qwen4 sizes): the sampling card's label, a separate mtp-*.gguf head (found, passed with -md, counted in the memory plan),
+the AMD checkpoint rule and the catalogue entries. Model-free: sparse GGUF headers. Standard library only."""
+import contextlib, io, json, os, re, struct, sys, tempfile, types
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(HERE, "bin"), os.path.join(HERE, "planner")]
+import moe_cache as mc
+
+fails = 0
+
+
+def check(ok, what):
+    global fails
+    print(("ok    " if ok else "FAIL  ") + what)
+    fails += 0 if ok else 1
+
+
+def write_gguf(path, meta, tensors):
+    def s(x):
+        b = x.encode()
+        return struct.pack("<Q", len(b)) + b
+    kv = [s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<I", 4) + struct.pack("<I", v)) for k, v in meta.items()]
+    infos, off = [], 0
+    for name, size in tensors:
+        infos.append(s(name) + struct.pack("<I", 1) + struct.pack("<Q", size) + struct.pack("<IQ", 24, off))       # type 24 = I8: one byte per element
+        off += size + (-size % 32)
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv)) + b"".join(kv) + b"".join(infos)
+    head += b"\0" * (-len(head) % 32)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(head)
+        f.truncate(len(head) + off)
+
+
+def model(path, name, arch="qwen4exp", head=False, sidecar=False):
+    meta = {"general.architecture": arch, "general.name": name, f"{arch}.block_count": 4, f"{arch}.expert_count": 8}
+    t = [] if sidecar else [("token_embd.weight", 64), ("per_layer_token_embd.weight", 4096), ("blk.0.ffn_up_exps.weight", 1024)]
+    if head or sidecar:
+        t.append(("blk.3.nextn.eh_proj.weight", 512))
+    write_gguf(path, meta, t)
+    return path
+
+
+said = []
+mc.say = lambda *a, **k: said.append(" ".join(str(x) for x in a))
+mc.ls_help = lambda ls: "--spec-type TYPE  draft-mtp"
+
+with tempfile.TemporaryDirectory() as tmp:
+    # ---- sampling card: the label follows the model's name, the values stay ----
+    def card(name, extra=(), agent=False):
+        return mc.sampling_decide({"arch": "qwen4exp", "name": name}, name + "-Q4_K_M.gguf", list(extra), agent)
+    a, why = card("Qwen4-35B-A3B")
+    check("from the Qwen4 model card" in why and "3.8" not in why and a[a.index("--temp") + 1] == "1" and a[a.index("--top-p") + 1] == "0.95", f"sampling: Qwen4-35B says Qwen4 [{why}]")
+    check("from the Qwen4 model card" in card("Qwen4-27B")[1], "sampling: a later Qwen4 size needs no new entry")
+    check("from the Qwen3.8 model card" in card("Qwen3.8-Flash-Next")[1], "sampling: Flash-Next still says Qwen3.8")
+    check("from the Qwen3.8 / Qwen4 model card" in mc.sampling_decide({"arch": "qwen4exp"}, "model.gguf", [], False)[1], "sampling: a nameless qwen4exp file claims neither")
+    a, why = card("Qwen4-35B-A3B", ["--reasoning", "off"])
+    check(a[a.index("--temp") + 1] == "0.7" and a[a.index("--presence-penalty") + 1] == "1.5", "sampling: non-thinking values unchanged")
+
+    # ---- a separate MTP head file ----
+    d = os.path.join(tmp, "a")
+    main = model(os.path.join(d, "Qwen4-35B-A3B-UD-Q4_K_M.gguf"), "Qwen4-35B-A3B")
+    check(mc.mtp_sidecar(main) is None, "sidecar: none without a head file")
+    model(os.path.join(d, "mtp-Qwen4-27B-Q8_0.gguf"), "Qwen4-27B", sidecar=True)
+    model(os.path.join(d, "mtp-Qwen4-35B-A3B-F16.gguf"), "Qwen4-35B-A3B", arch="qwen35moe", sidecar=True)
+    check(mc.mtp_sidecar(main) is None, "sidecar: another size's head and another architecture's head are not taken")
+    side = model(os.path.join(d, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True)
+    got = mc.mtp_sidecar(main)
+    check(got and got[0] == side and got[1] == 1 and got[2] == os.path.getsize(side), f"sidecar: found next to the model [{got}]")
+    args = mc.mtp_args(True, False, "ls", main, [], dense=False)
+    check(args == mc.MTP_ARGS + ["-md", side], f"sidecar: --mtp adds -md, draft length stays 2 [{args}]")
+    check(mc.mtp_args(None, True, "ls", main, [], dense=False)[-2:] == ["-md", side], "sidecar: on by default in agent mode, as an embedded head")
+    check(mc.mtp_args(None, False, "ls", main, [], dense=False) == [] and "separate file" in said[-1], "sidecar: off by default outside agent mode, and the line names the file")
+    check(mc.mtp_args(False, True, "ls", main, [], dense=False) == [], "sidecar: --no-mtp")
+    check(mc.mtp_args(True, False, "ls", main, ["-md", "x.gguf"], dense=False) == [], "sidecar: your own -md is left as given")
+    check(mc.mtp_args(None, True, "ls", main, [], exact=True) == [], "sidecar: --exact")
+    check(mc.mtp_args(None, True, "ls", main, ["--spec-draft-n-max", "3"], dense=False) == ["--spec-type", "draft-mtp", "-md", side], "sidecar: your draft length wins")
+    A = lambda **k: types.SimpleNamespace(**dict(dict(mmproj=None, mtp=True, agent=False, approx_spec=False, exact=False, stock=False, fast=False, hybrid=False, always_plugin=False), **k))
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, mmb, _, _, size = mc.vision_dense_start(A(), [], main, False, 10**9, 0)
+        _, mmb0, _, _, size0 = mc.vision_dense_start(A(mtp=None), [], main, False, 10**9, 0)
+    check(mmb == os.path.getsize(side) and size == 10**9 + mmb, "sidecar: its bytes are counted in the plan (GPU side and RAM floor)")
+    check(mmb0 == 0 and size0 == 10**9, "sidecar: nothing counted when MTP stays off")
+    emb = model(os.path.join(d, "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"), "Qwen4-35B-A3B", head=True)
+    check(mc.mtp_args(True, False, "ls", emb, [], dense=False) == mc.MTP_ARGS and mc.mtp_sidecar_planned(True, False, emb, [], False, False) is None,
+          "sidecar: the head inside the model file wins")
+    sub = model(os.path.join(tmp, "b", "UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00001.gguf"), "Qwen4-35B-A3B")
+    up = model(os.path.join(tmp, "b", "MTP", "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True)
+    check((mc.mtp_sidecar(sub) or [None])[0] == up, "sidecar: found in the MTP/ folder of the Hugging Face layout")
+
+    # ---- the AMD Windows checkpoint rule stays on the architecture ----
+    mc.WINDOWS, mc.win_driver_version = True, lambda name: None
+    said.clear()
+    r = mc.amd_windows_checkpoint_args(("Vulkan0", "AMD Radeon RX 9070 XT"), main, [])
+    check(r == ["--ctx-checkpoints", "0"] and "seen on Qwen3.8-Flash-Next" in said[-1], "AMD checkpoints: Qwen4 (same architecture, untried) keeps the safe side and says so")
+
+# ---- the catalogue ----
+cat = {m["id"]: m for m in json.load(open(os.path.join(HERE, "models.json"), encoding="utf-8"))["models"]}
+q = [cat.get("qwen4-35b"), cat.get("qwen4-35b-iq3_xxs")]
+check(all(q) and all(not m["measured"] and m["fit"]["min_build"] == 12969 for m in q), "catalogue: both Qwen4-35B files, no speed record, needs b12969")
+for m, other in (q, q[::-1]):
+    f = m["files"][0]["name"]
+    check(re.search(m["local_pattern"], f) and not re.search(other["local_pattern"], f) and not re.search(m["local_pattern"], "mtp-Qwen4-35B-A3B-Q8_0.gguf"),
+          f"catalogue: {m['id']} matches its own file only")
+print("FAILED" if fails else "all ok")
+sys.exit(1 if fails else 0)
