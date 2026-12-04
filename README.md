@@ -1,11 +1,11 @@
 <h1 align="center">moe-cache: run Mixture-of-Experts LLMs bigger than your RAM with llama.cpp</h1>
 <p align="center"><b>Run big MoE models (Qwen3, GLM, gpt-oss and more) that do not fit in your RAM on a normal PC with llama.cpp: the experts you use stay in RAM, the rest is read from your SSD.</b><br>
-moe-cache is a plugin that runs inside <code>llama-server</code>; it also works on the unmodified official one. No fork: the Windows kit and the Linux `-ggml0.26` tarball (file name kept) bundle our build of llama.cpp b12931 (ggml 1.1; b12651 in v0.3.9) built from the official source plus a small patch set (<code>patches/llama.cpp</code>). Every patch is built in but off until you set its own switch, so by default the build behaves as the official one (checked at temperature 0 in CI). To use the official build instead, point <code>LLAMA_SERVER</code> at it.</p>
+moe-cache is a plugin that runs inside <code>llama-server</code>; it also works on the unmodified official one. No fork: the Windows kit and the Linux `-ggml0.26` tarball (file name kept) bundle our build of llama.cpp b12969 (ggml 1.1; b12651 in v0.3.9) built from the official source plus a small patch set (<code>patches/llama.cpp</code>). Every patch is built in but off until you set its own switch, so by default the build behaves as the official one (checked at temperature 0 in CI). To use the official build instead, point <code>LLAMA_SERVER</code> at it.</p>
 <p align="center">
 <img alt="status" src="https://img.shields.io/badge/status-v0.3.9.1-blue">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows%20(experimental)-lightgrey">
-<img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b12931%20(ggml%201.1)%20bundled%2C%20CI%20tested-green">
+<img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b12969%20(ggml%201.1)%20bundled%2C%20CI%20tested-green">
 <a href="https://ko-fi.com/ibrumm"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/Ko--fi-support%20this%20project-ff5e5b?logo=ko-fi&logoColor=white"></a>
 </p>
 
@@ -80,7 +80,7 @@ If something is off, `python bin\moe_cache.py check D:\models\model.gguf` says w
 
 | Step | What to do |
 |---|---|
-| 1. Download | From [Releases](https://github.com/IbrahimSiddiqui007/moe-cache/releases): `moe-cache-vX-ggml0.26-linux-x86_64.tar.gz` (our llama.cpp build included: b12931 from the next release, b12651 in v0.3.9; Vulkan + CPU), or `moe-cache-vX-linux-x86_64.tar.gz` for an older llama.cpp of your own (ggml 0.24 / 0.25). `tar xzf` it and `cd` into the folder |
+| 1. Download | From [Releases](https://github.com/IbrahimSiddiqui007/moe-cache/releases): `moe-cache-vX-ggml0.26-linux-x86_64.tar.gz` (our llama.cpp build included: b12969 from the next release, b12651 in v0.3.9; Vulkan + CPU), or `moe-cache-vX-linux-x86_64.tar.gz` for an older llama.cpp of your own (ggml 0.24 / 0.25). `tar xzf` it and `cd` into the folder |
 | 2. A model | `python3 bin/moe_cache.py pick` |
 | 3. Check | `bin/moe-cache-check /path/to/model.gguf --run` ("cache runs: yes" means it works on your machine) |
 | 4. Run | `bin/moe-cache-server /path/to/model.gguf --open` (chat page and an OpenAI-compatible API at http://localhost:8080), or `bin/moe-cache-server --ui` for the control page |
@@ -89,8 +89,8 @@ Which file on the Releases page:
 
 | Your PC | File | Contains |
 |---|---|---|
-| Windows | `moe-cache-vX-windows-x64.zip` | the kit: plugin, launcher, our llama.cpp build (Vulkan; b12931 from the next release, b12651 in v0.3.9) |
-| Linux, no llama.cpp of your own, or ggml 0.26 or newer | `moe-cache-vX-ggml0.26-linux-x86_64.tar.gz` | plugin, launcher, our llama.cpp build (Vulkan + CPU; b12931 from the next release, b12651 in v0.3.9) |
+| Windows | `moe-cache-vX-windows-x64.zip` | the kit: plugin, launcher, our llama.cpp build (Vulkan; b12969 from the next release, b12651 in v0.3.9) |
+| Linux, no llama.cpp of your own, or ggml 0.26 or newer | `moe-cache-vX-ggml0.26-linux-x86_64.tar.gz` | plugin, launcher, our llama.cpp build (Vulkan + CPU; b12969 from the next release, b12651 in v0.3.9) |
 | Linux, your own older llama.cpp (ggml 0.24 / 0.25) | `moe-cache-vX-linux-x86_64.tar.gz` | plugin and launcher only |
 
 Your own llama.cpp (CUDA, ROCm), `install.sh`, building from source, the speed options (`--fast`, `--hybrid`) and proving the output yourself: [docs/guides/install.md](docs/guides/install.md).

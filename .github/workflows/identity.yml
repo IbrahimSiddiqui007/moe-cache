@@ -33,13 +33,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # release b12207 = ggml 0.29.0, the identity reference pin; the kits bundled b12651 in v0.3.9 and b12931 from PATCH-1336 (the build the Windows kit and the Linux tarball bundle; upstream's own moe-cache cache, PRs 30966 / 31233 / 31888, is in it)
+          # release b12207 = ggml 0.29.0, the identity reference pin; the kits bundled b12651 in v0.3.9 and b12969 from MODELS-1364 (the build the Windows kit and the Linux tarball bundle; upstream's own moe-cache cache, PRs 30966 / 31233 / 31888, is in it)
           - { name: "ggml-0.29-b12207-api3", sha: "998200491327347eed85f007e4de7a1a7c871453", api: "3", tested: "yes", blocking: "yes" }
           # current: master after #32807 (ggml 1.0.0, API 4), the Inkling 2 pin and the build the kits bundle (TOOLS-1305: rows = current + previous + the non-blocking master row)
           - { name: "ggml-1.0-b12651-api4", sha: "f5e6915c28f10330885fcb9243a93ae98d3115ab", api: "4", tested: "yes", blocking: "yes" }
-          # PATCH-1336 (2026-12-03): the new pin b12931 (ggml 1.1.1, compact attention bias), the build the kits bundle; tested "no" until its PC canary + pair, then "yes" and
+          # PATCH-1336 / MODELS-1364 (2026-12-04): the pin b12969 (ggml 1.1.1, compact attention bias, Qwen4; b12931 before it was never released), the build the kits bundle; tested "no" until its PC canary + pair, then "yes" and
           # in TESTED_COMMITS / MOE_CACHE_TESTED_GGML (as c135da0f did for b12651). BLOCKING now: it is the build the kits ship, so a byte-identity failure on it fails the run (critic 945089f8 #2)
-          - { name: "ggml-1.1-b12931-api4", sha: "cdaf1d9e8741c7e859ff88ed99d737737d3e2a64", api: "4", tested: "no", blocking: "yes" }
+          - { name: "ggml-1.1-b12969-api4", sha: "74e7f44650e264c311e777cd894e24f9847dc050", api: "4", tested: "no", blocking: "yes" }
           # NON-BLOCKING (blocking "no" -> continue-on-error): an early warning when upstream master moves; a failure here never blocks a release
           - { name: "master-api3", sha: "master", api: "3", tested: "no", blocking: "no" }
     steps:

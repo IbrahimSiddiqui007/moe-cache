@@ -105,7 +105,7 @@ static FILE * fopen_private(const char * path) {
 }
 
 // ggml builds CI runs this build against (comma-separated, src/mc_tested.h; TOOLS-1305): the identity.yml rows with tested "yes", named by commit because a ggml
-// version number covers many llama.cpp builds. API 4 = release b12651 (1.0.0@f5e6915c2) and the new pin b12931 (1.1.1@cdaf1d9e8, PATCH-1336: listed here only after its PC run); API 3 = release b12207 (0.29.0@998200491, previous). API 2 (ggml 0.25) has
+// version number covers many llama.cpp builds. API 4 = release b12651 (1.0.0@f5e6915c2) and the new pin b12969 (1.1.1@74e7f4465, MODELS-1364: listed here only after its PC run); API 3 = release b12207 (0.29.0@998200491, previous). API 2 (ggml 0.25) has
 // no CI row and no tested claim any more (owner 2026-11-26): the plugin still builds for it, an API 2 llama-server gets the "not tested" note.
 #ifndef MOE_CACHE_TESTED_GGML
 #if defined(MC_API_TAG) && MC_API_TAG == 4
