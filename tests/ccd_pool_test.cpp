@@ -1,0 +1,78 @@
+// DECODE-923: the real executor pool with the CCD split: every output value is written exactly once per column and equals the unsplit pool's,
+// with late experts (flag still set), many jobs back to back and more groups than a job has tasks. The plugin is included whole; no model.
+//   g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/ccd_pool_test.cpp -o /tmp/ccd_pool_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/ccd_pool_test
+#include "../src/moe_cache_plugin.cpp"
+#include <cstdio>
+#include <random>
+
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
+
+extern "C" const char * ggml_version(void) { return "test"; }
+extern "C" const char * ggml_commit(void) { return "test"; }
+
+static void fake_dot(int n, float * s, size_t, const void * x, size_t, const void * y, size_t, int) {
+    float v = 0;
+    for (int i = 0; i < n; i++) { v += (float) ((const uint8_t *) x)[i] * (float) ((const uint8_t *) y)[i]; }
+    *s += v;      // adds: a row computed twice would show
+}
+
+static mcccd::topo_t topo(int groups, int cores) {
+    mcccd::topo_t t;
+    for (int g = 0; g < groups; g++) {
+        mcccd::group_t gr;
+        for (int c = 0; c < cores; c++) { gr.cores.push_back({ g * cores + c }); }
+        t.push_back(gr);
+    }
+    return t;
+}
+
+int main() {
+    const int NE = 16, ROWS = 300, N00 = 64;
+    std::mt19937 rng(5);
+    std::vector<uint8_t> weights((size_t) NE * ROWS * N00), cols((size_t) EXEC_MAXCOL * N00);
+    for (auto & b : weights) { b = (uint8_t) (rng() % 7); }
+    for (auto & b : cols) { b = (uint8_t) (rng() % 7); }
+    for (int groups : { 2, 3 }) {
+        exec_pool_t plain, split;
+        split.ccd = mcccd::make_plan(topo(groups, 4), 6);
+        CHECK(split.ccd.n_groups() == groups);
+        std::vector<int> cpus(split.ccd.cpu.begin() + 1, split.ccd.cpu.end());
+        plain.start(std::vector<int>(5, -1), 5);
+        split.start(cpus, 5);      // CPUs this machine lacks stay unpinned
+        for (int it = 0; it < 600; it++) {
+            const int ntask = 1 + (int) (rng() % NE), ncol = 1 + (int) (rng() % EXEC_MAXCOL), chunk = it % 2 ? 32 : 128;
+            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a;
+            std::vector<uint8_t> flag((size_t) ntask, 0);
+            auto build = [&](std::vector<float> & out, bool late) {
+                std::vector<exec_task_t> v((size_t) ntask);
+                for (int i = 0; i < ntask; i++) {
+                    exec_task_t & t = v[(size_t) i];
+                    t.w = (const char *) weights.data() + (size_t) i * ROWS * N00;
+                    t.ncol = ncol;
+                    t.rows = ROWS;
+                    for (int k = 0; k < ncol; k++) {
+                        t.cols[k] = (const char *) cols.data() + k * N00;
+                        t.dsts[k] = out.data() + ((size_t) i * ncol + k) * ROWS;
+                    }
+                    t.flag = late && i == ntask - 1 ? &flag[(size_t) i] : nullptr;
+                }
+                return v;
+            };
+            const auto ta = build(a, false), tb = build(b, it % 50 == 0);
+            std::thread loader;
+            if (it % 50 == 0) {
+                __atomic_store_n(&flag[(size_t) ntask - 1], 1, __ATOMIC_RELEASE);
+                loader = std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(2)); __atomic_store_n(&flag[(size_t) ntask - 1], 0, __ATOMIC_RELEASE); });
+            }
+            plain.run(ta.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "plain");
+            split.run(tb.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "split");
+            if (loader.joinable()) { loader.join(); }
+            CHECK(a == b);
+            if (fails) { break; }
+        }
+        printf("%d groups: %llu chunks taken from another group\n", groups, (unsigned long long) split.ccd_stolen.load());
+    }
+    if (!fails) { printf("ccd_pool_test OK\n"); }
+    return fails ? 1 : 0;
+}

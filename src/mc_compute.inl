@@ -166,8 +166,32 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         }
 #endif
         s.pool.reset(new exec_pool_t());
+        if (s.exec_ccd) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
+            const char * off = getenv("MOE_CACHE_CPU_PIN");
+            const char * why = !pins.empty() ? "the threads already have a CPU mask" : extra > 0 ? "efficiency cores are in use"
+                             : off && strcmp(off, "off") == 0 ? "MOE_CACHE_CPU_PIN=off" : nullptr;
+            if (!why) {
+                const mcccd::topo_t topo = mcccd::read_topology();
+                s.pool->ccd = mcccd::make_plan(topo, n);
+                if (!s.pool->ccd.n_groups()) {
+                    why = topo.empty() ? "the L3 cache groups could not be read" : topo.size() < 2 ? "this process sees one L3 cache group"
+                                       : "the thread count does not fit the L3 groups";
+                } else {
+                    cpus.assign(s.pool->ccd.cpu.begin() + 1, s.pool->ccd.cpu.end());
+                }
+            }
+            if (why) {
+                fprintf(stderr, "moe-cache: CCD split not used: %s\n", why);
+            } else {
+                fprintf(stderr, "moe-cache: CCD split on: %d L3 groups, %s\n", s.pool->ccd.n_groups(), mcccd::describe(s.pool->ccd).c_str());
+            }
+        }
         s.pool->start(cpus, (int) cpus.size());
         fprintf(stderr, "moe-cache: executor pool: %d compute threads (%d on efficiency cores)\n", (int) cpus.size() + 1, extra);
+    }
+    mcccd::thread_mask_t ccd_caller;      // DECODE-923: the calling thread works inside its group during this graph; its old mask comes back at the end
+    if (s.pool->ccd.n_groups()) {
+        ccd_caller.bind(s.pool->ccd.caller_cpus);
     }
     if (CPU().set_n_threads) {
         CPU().set_n_threads(c->cpu, 1);       // the small nodes between the matrix products need no pool

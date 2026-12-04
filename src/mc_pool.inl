@@ -53,6 +53,11 @@ struct exec_job_t {
     alignas(64) std::atomic<int> next{0};
     alignas(64) std::atomic<int> done{0};
     alignas(64) uint64_t t_pub_ns = 0;     // MOE_CACHE_EXEC_TIMES: when run() published the job
+    // DECODE-923 (MOE_CACHE_CCD_SPLIT): ngroups > 0 gives every L3 group its own tasks and chunk counter (next is then unused)
+    int      ngroups = 0;
+    const int * gtask[mcccd::MAXG] = {};   // per group: indices into tasks
+    int      gtotal[mcccd::MAXG] = {};     // per group: chunks
+    struct alignas(64) counter_t { std::atomic<int> v{0}; } gnext[mcccd::MAXG];
 };
 
 inline uint64_t exec_now_ns() { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -73,8 +78,12 @@ struct exec_pool_t {
     std::condition_variable cv;
     exec_job_t jobs[2];
     int which = 0;
+    mcccd::plan_t ccd;                              // DECODE-923: empty unless the CCD split is on (then thread 0 = the caller, thread i = worker i - 1)
+    std::vector<int> gtasks[2][mcccd::MAXG];        // per job slot, per group: the group's task indices (reused, rewritten only when no worker is inside)
+    std::vector<int> gweight;
+    std::atomic<uint64_t> ccd_stolen{0};            // chunks a thread took from another group after its own ran out
 
-    static void work(exec_job_t * j, exec_pool_t * pool = nullptr, bool worker = false) {
+    static void work(exec_job_t * j, exec_pool_t * pool = nullptr, bool worker = false, int home = 0) {
         exec_where_t & wh = g_exec_where;
         wh.op = j->name;
         const bool tm = pool && pool->times;
@@ -85,9 +94,17 @@ struct exec_pool_t {
             pool->wake_ns += exec_now_ns() - j->t_pub_ns;
             pool->n_wake++;
         }
+        const int ng = j->ngroups;
+        int g = ng ? home % ng : 0, g_empty = 0;       // DECODE-923: own group first, then help the others (a late expert must not leave a CCD idle)
         for (;;) {
-            const int c0 = j->next.fetch_add(claim_n, std::memory_order_relaxed);      // idea D09 (MOE_CACHE_POOL_CLAIM=N, default 1): N chunks per claim
-            if (c0 >= j->total) {
+            std::atomic<int> & counter = ng ? j->gnext[g].v : j->next;
+            const int limit = ng ? j->gtotal[g] : j->total;
+            const int c0 = counter.fetch_add(claim_n, std::memory_order_relaxed);      // idea D09 (MOE_CACHE_POOL_CLAIM=N, default 1): N chunks per claim
+            if (c0 >= limit) {
+                if (ng && ++g_empty < ng) {
+                    g = (g + 1) % ng;
+                    continue;
+                }
                 if (fin) {
                     j->done.fetch_add(fin, std::memory_order_release);
                 }
@@ -97,9 +114,12 @@ struct exec_pool_t {
                 }
                 return;
             }
-            const int c1 = std::min(c0 + claim_n, j->total);
+            const int c1 = std::min(c0 + claim_n, limit);
+            if (ng && g_empty && pool) {
+                pool->ccd_stolen.fetch_add((uint64_t) (c1 - c0), std::memory_order_relaxed);
+            }
             for (int c = c0; c < c1; c++) {
-                const exec_task_t & t = j->tasks[c / j->nch];
+                const exec_task_t & t = j->tasks[ng ? j->gtask[g][c / j->nch] : c / j->nch];
                 const int64_t r0 = (int64_t) (c % j->nch) * j->chunk;
                 const int64_t r1 = std::min<int64_t>(r0 + j->chunk, t.rows);
                 if (mcabort::stop_requested(mcabort::global())) {   // SERVER-012: cancelled request: skip the chunk (counted as done so the barrier ends); the graph returns ABORTED
@@ -148,7 +168,8 @@ struct exec_pool_t {
 #endif
         for (int i = 0; i < n_workers; i++) {
             const int cpu = i < (int) cpus.size() ? cpus[(size_t) i] : -1;
-            th.emplace_back([this, cpu] {
+            const int home = i + 1 < (int) ccd.group.size() ? ccd.group[(size_t) i + 1] : 0;
+            th.emplace_back([this, cpu, home] {
 #if defined(__linux__)
                 if (cpu >= 0 && cpu < CPU_SETSIZE) {
                     cpu_set_t set;
@@ -189,7 +210,7 @@ struct exec_pool_t {
                     inside.fetch_add(1);
                     exec_job_t * j = cur.load(std::memory_order_acquire);
                     if (j) {
-                        work(j, this, true);
+                        work(j, this, true, home);
                     }
                     inside.fetch_sub(1);
                 }
@@ -235,6 +256,20 @@ struct exec_pool_t {
         j->dot = dot;
         j->next.store(0, std::memory_order_relaxed);
         j->done.store(0, std::memory_order_relaxed);
+        j->ngroups = ccd.n_groups();
+        if (j->ngroups) {
+            const int slot = (int) (j - jobs);
+            gweight.resize((size_t) n_tasks);
+            for (int i = 0; i < n_tasks; i++) {
+                gweight[(size_t) i] = tasks[i].ncol;
+            }
+            mcccd::split_tasks(gweight.data(), n_tasks, ccd.threads, gtasks[slot]);
+            for (int g = 0; g < j->ngroups; g++) {
+                j->gtask[g] = gtasks[slot][g].data();
+                j->gtotal[g] = (int) gtasks[slot][g].size() * j->nch;
+                j->gnext[g].v.store(0, std::memory_order_relaxed);
+            }
+        }
         j->t_pub_ns = times ? exec_now_ns() : 0;
         cur.store(j, std::memory_order_release);
         gen.fetch_add(1);              // sequentially consistent, as the parked count: see the worker's idle wait
@@ -246,7 +281,7 @@ struct exec_pool_t {
         if (times) {
             n_runs.fetch_add(1, std::memory_order_relaxed);     // idea D14: no atomic read-modify-write when timing is off
         }
-        work(j, this);
+        work(j, this, false, ccd.n_groups() ? ccd.group[0] : 0);
         const uint64_t w1 = times ? exec_now_ns() : 0;
         while (j->done.load(std::memory_order_acquire) < j->total || inside.load() > 0) {
             cpu_relax();
