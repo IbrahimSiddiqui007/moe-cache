@@ -468,6 +468,7 @@
    "notes": [
     "New 2026-12-04: loads and answers on our test laptop; no speed figure yet.",
     "Part of the file (a per-layer lookup table, about 11.5 GB) is read from the drive when needed and never goes to the GPU.",
+    "Both quants share that second file (the table). The repository also has vision projector files (--mmproj, prototype; not tried with Qwen4).",
     "The file carries an MTP head (--mtp; on by default in agent mode)."
    ],
    "warnings": [
@@ -516,6 +517,7 @@
    "notes": [
     "New 2026-12-04: loads and answers on our test laptop; no speed figure yet.",
     "Part of the file (a per-layer lookup table, about 11.5 GB) is read from the drive when needed and never goes to the GPU.",
+    "Both quants share that second file (the table). The repository also has vision projector files (--mmproj, prototype; not tried with Qwen4).",
     "The file carries an MTP head (--mtp; on by default in agent mode)."
    ],
    "warnings": [

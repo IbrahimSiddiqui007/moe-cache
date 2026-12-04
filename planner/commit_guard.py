@@ -113,10 +113,10 @@ def estimate(f, L, windows=True):
         "prompt_cache": L.get("cache_ram_mib", DEFAULT_CACHE_RAM_MIB) * MiB,
         "plugin_cache": L.get("plugin_private_gib", 0.0) * GiB,
         "process": (PROCESS_GIB + HOST_COMPUTE_GIB) * GiB + L.get("extra_host", 0.0),
-        "mm_projector": L.get("mm_bytes", 0.0),
+        "side_files": L.get("mm_bytes", 0.0),       # vision projector and/or a separate MTP head file
         "spill_private": spill_private,
     }
-    host = parts["copied_weights"] + parts["host_kv"] + parts["prompt_cache"] + parts["plugin_cache"] + parts["process"] + parts["mm_projector"] + parts["spill_private"]
+    host = parts["copied_weights"] + parts["host_kv"] + parts["prompt_cache"] + parts["plugin_cache"] + parts["process"] + parts["side_files"] + parts["spill_private"]
     parts["total"] = (gpu if windows else 0.0) + host
     return parts
 
@@ -125,7 +125,7 @@ def parts_words(p):
     """The estimate in one line, in GB: what the commit is made of."""
     g = lambda k: p[k] / 1e9
     bits = [("GPU buffers", p["gpu_total"] if p.get("total") and p["total"] >= p["gpu_total"] else 0.0), ("copied weights", p["copied_weights"]), ("KV in RAM", p["host_kv"]),
-            ("prompt cache", p["prompt_cache"]), ("plugin cache", p["plugin_cache"]), ("KV/compute spilled to RAM", p.get("spill_private", 0.0)), ("process + buffers", p["process"] + p["mm_projector"])]
+            ("prompt cache", p["prompt_cache"]), ("plugin cache", p["plugin_cache"]), ("KV/compute spilled to RAM", p.get("spill_private", 0.0)), ("process + buffers", p["process"] + p["side_files"])]
     return " + ".join(f"{b / 1e9:.1f} {n}" for n, b in bits if b >= 0.05e9) + f" = {g('total'):.1f} GB"
 
 

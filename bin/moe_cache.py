@@ -496,7 +496,7 @@ def load_env(ls, lib, method="auto"):
     raise SystemExit(f"unknown load method: {method} (use auto, preload or path)")
 
 
-GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4", (1, 1): "4"}   # "4" = plugin build with the ggml 1.x headers (GGML_API=4; backend API is still 3, but op numbers moved at 1.0; 1.1 = b12931 only appends an op, PATCH-1336)
+GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4", (1, 1): "4"}   # "4" = plugin build with the ggml 1.x headers (GGML_API=4; backend API is still 3, but op numbers moved at 1.0; 1.1 = b12931, b12969: only appends an op, PATCH-1336)
 
 
 def ggml_api_of(major, minor):
@@ -1858,7 +1858,7 @@ def sampling_decide(meta, filename, extra, agent):
     label, modes = fam
     names = " ".join([meta.get("name") or "", meta.get("basename") or "", os.path.basename(filename)])
     if arch == "qwen4exp":          # one architecture, several generations (Qwen3.8-Flash-Next, Qwen4): say the one the model's name gives
-        gen = re.search(r"qwen[-_ ]?(\d+(?:\.\d+)?)(?!\d|exp)", names, re.I)
+        gen = re.search(r"qwen[-_ ]?(3\.8|4)(?![.\d]*\d|exp)", names, re.I)     # only the two cards that were read
         label = f"Qwen{gen.group(1)}" if gen else "Qwen3.8 / Qwen4"
     kw = (arg_after(extra, "--chat-template-kwargs") or "").replace(" ", "")
     off = (arg_after(extra, "-rea", "--reasoning") == "off" or arg_after(extra, "--reasoning-budget") == "0" or '"enable_thinking":false' in kw
@@ -1912,13 +1912,15 @@ def _name_tokens(filename):
 
 def mtp_sidecar(model):
     """A separate MTP head file for `model` (MODELS-1364: Qwen4 publishers ship mtp-*.gguf too): `mtp-<model name>[-quant].gguf` next to the model, or in
-    an MTP/ folder beside it or one level up (the Hugging Face layout), with the same architecture and blk.N.nextn.* tensors. Its name part must begin the
-    model's own file name, so another size's head (27B beside 35B) is not taken. Several fit: the smallest. -> (path, head layers, bytes) or None."""
+    an MTP/ folder beside it or one level up (the Hugging Face layout), with the same architecture, embedding width (and hyper-connection count and vocabulary
+    size where both files give them; llama-server asserts on a width mismatch) and blk.N.nextn.* tensors. Its name part must begin the model's own file
+    name. Several fit: the smallest. -> (path, head layers, bytes) or None."""
     here = os.path.dirname(os.path.abspath(model))
     try:
         planner_path()
-        from gguf_plan import mtp_layers, sampling_meta, shards
+        from gguf_plan import mtp_layers, sampling_meta, shards, head_shape
         mine, arch = _name_tokens(model), sampling_meta(model).get("arch")
+        shape = head_shape(model)
     except Exception:
         return None
     found = []
@@ -1937,7 +1939,10 @@ def mtp_sidecar(model):
             p = os.path.join(d, f)
             try:
                 head = mtp_layers(p)[0]
-                if head and arch and sampling_meta(p).get("arch") == arch:
+                theirs_shape = head_shape(p)
+                same = bool(shape.get("width")) and shape.get("width") == theirs_shape.get("width") \
+                    and all(shape[k] == theirs_shape[k] for k in ("hc", "vocab") if k in shape and k in theirs_shape)
+                if head and arch and same and sampling_meta(p).get("arch") == arch:
                     found.append((sum(os.path.getsize(x) for x in shards(p)), p, head))
             except Exception:       # not a readable GGUF: not a head we can use
                 continue
@@ -1947,10 +1952,11 @@ def mtp_sidecar(model):
     return p, head, size
 
 
-def mtp_sidecar_planned(want, agent, model, extra, exact, dense):
-    """The separate head file this start will load with the model (so the memory plan can count it), else None: the same conditions as mtp_args(),
-    except llama-server's own support (a server without draft-mtp only makes the plan leave room it does not need)."""
-    if exact or want is False or arg_after(extra, "--spec-type", "--model-draft", "-md") is not None:
+def mtp_sidecar_planned(want, model, extra, exact):
+    """The separate head file this start will load with the model (so the memory plan can count it), else None. Only an explicit --mtp takes a separate
+    file (never a default: a separate head measured much slower on a model bigger than RAM, DECODE-170, and the owner dropped it); llama-server's own
+    support is not checked here (a server without draft-mtp only makes the plan leave room it does not need)."""
+    if exact or not want or arg_after(extra, "--spec-type", "--model-draft", "-md") is not None:
         return None
     try:
         planner_path()
@@ -1958,9 +1964,6 @@ def mtp_sidecar_planned(want, agent, model, extra, exact, dense):
         if mtp_layers(model)[0]:
             return None                     # the head inside the model file is used
     except Exception:
-        return None
-    import moe_cache_approx as ax
-    if not (want or (agent and ax.default_on("mtp") and not dense)):
         return None
     return mtp_sidecar(model)
 
@@ -1981,11 +1984,11 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
         if want:
             raise SystemExit(f"--mtp: could not read the model header ({e})")
         return []
-    side = None
-    if not head and want is not False and not user_spec:
-        side = mtp_sidecar(model)
-        if side:
-            head = side[1]
+    side, found = None, None
+    if not head and want is not False and not user_spec and (want or agent):
+        found = mtp_sidecar(model)
+        if found and want:                  # a separate head file only on an explicit --mtp (DECODE-170)
+            side, head = found, found[1]
     server_has = False
     if head and want is not False and not user_spec:
         try:
@@ -1993,6 +1996,8 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
         except Exception:
             pass
     on, why = mtp_decide(want, agent, head, declared, server_has, user_spec, dense=is_dense_model(model) if dense is None else dense)
+    if found and not side:
+        why = (why + "; " if why else "moe-cache: MTP off: ") + f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it"
     if why:
         say(why + (f" (the head is the separate file {os.path.basename(side[0])}{', loaded with -md' if on else ''})" if side else ""))
     if not on:
@@ -3483,7 +3488,7 @@ def vision_dense_start(a, extra, model, stock, size, avail):
     if mt:
         say(mt["line"])
     dense = bool(mt and mt["dense"])
-    side = mtp_sidecar_planned(a.mtp, a.agent or getattr(a, "approx_spec", False), model, extra, a.exact, dense)
+    side = mtp_sidecar_planned(a.mtp, model, extra, a.exact)
     if side:                                # MODELS-1364: a separate head file takes memory of its own; counted like the projector (weights + a compute buffer)
         mmb += side[2]
         size = (size or 0) + side[2]
@@ -5257,7 +5262,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
          once-used layers first (0..start-1, end..n-1), then loop layers from the front: same GPU bytes, bench decode 27.9 vs 20.0 tok/s (laptop RTX 4060, Q2_K_XL, 1.40x,
          5 valid runs vs 7, forecast). A dense looped model gets the same order for its FFN weights in dense_ffn_override (built, not measured: no such model yet).
       2. op-offload (prompt batches of CPU-held weights computed on the GPU): the old rule stands by default (--no-op-offload when anything is on the CPU). With
-         MOE_CACHE_LOOP_FIT=1 (opt-in until the PC run): ON when llama-server contains PR 32807 (build >= 12642; the bundled b12931 does), OFF for an older or unknown build, where it gives NaN. Without it the CPU computes the prompt for every CPU-held expert layer: laptop 64k
+         MOE_CACHE_LOOP_FIT=1 (opt-in until the PC run): ON when llama-server contains PR 32807 (build >= 12642; the bundled b12969 does), OFF for an older or unknown build, where it gives NaN. Without it the CPU computes the prompt for every CPU-held expert layer: laptop 64k
          prefill 77.7 tok/s off (-ub 128) vs 328 on (-ub 256, 1 loop layer on the CPU; Q2_K_XL, n=1, forecast, a build with the compact bias). NOT YET MEASURED ON THE PC
          (item P1, loop-speed-1). MOE_CACHE_INKLING_OP_OFFLOAD=1 / =0 forces it on / off. Not decided when nothing is on the CPU (--n-cpu-moe 0).
       3. micro-batch, at ANY placement (all on the GPU too): the relative-position bias is dense on Vulkan (PC buffer lines); on CUDA it was not seen dense in one laptop run
@@ -5286,7 +5291,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     arch, n_l, ls_, le_, cnt, n_head = lm
     a.loop_locked = fit_on                        # autotune lock only with MOE_CACHE_LOOP_FIT=1: with no env set the start is exactly 9114606's (critic 3)
     assumed = "" if arch in LOOP_KNOWN_ARCHS else f" (assumed from Inkling 2: {arch} was never run here)"
-    say("moe-cache: note: this model needs a llama.cpp that contains PR 32704 (commit 690b87d; the bundled build b12931 has it); a llama-server from before it answers '!!!!', then use one built with it (LLAMA_SERVER=...)" + assumed)
+    say("moe-cache: note: this model needs a llama.cpp that contains PR 32704 (commit 690b87d; the bundled build b12969 has it); a llama-server from before it answers '!!!!', then use one built with it (LLAMA_SERVER=...)" + assumed)
     own_ot = any(x in ("-ot", "--override-tensor", "--cpu-moe", "-cmoe") or x.startswith("--override-tensor=") for x in extra)
     own_nc = ncmoe_user is not None or a.n_cpu_moe is not None or any(x in ("--n-cpu-moe", "-ncmoe") for x in extra)
     nc = ncmoe if (ncmoe or "").isdigit() else ""

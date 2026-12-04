@@ -19,7 +19,13 @@ def write_gguf(path, meta, tensors):
     def s(x):
         b = x.encode()
         return struct.pack("<Q", len(b)) + b
-    kv = [s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<I", 4) + struct.pack("<I", v)) for k, v in meta.items()]
+    def val(v):
+        if isinstance(v, str):
+            return struct.pack("<I", 8) + s(v)
+        if isinstance(v, list):
+            return struct.pack("<IIQ", 9, 8, len(v)) + b"".join(s(x) for x in v)
+        return struct.pack("<I", 4) + struct.pack("<I", v)
+    kv = [s(k) + val(v) for k, v in meta.items()]
     infos, off = [], 0
     for name, size in tensors:
         infos.append(s(name) + struct.pack("<I", 1) + struct.pack("<Q", size) + struct.pack("<IQ", 24, off))       # type 24 = I8: one byte per element
@@ -32,8 +38,9 @@ def write_gguf(path, meta, tensors):
         f.truncate(len(head) + off)
 
 
-def model(path, name, arch="qwen4exp", head=False, sidecar=False):
-    meta = {"general.architecture": arch, "general.name": name, f"{arch}.block_count": 4, f"{arch}.expert_count": 8}
+def model(path, name, arch="qwen4exp", head=False, sidecar=False, width=2048, vocab=3):
+    meta = {"general.architecture": arch, "general.name": name, f"{arch}.block_count": 4, f"{arch}.expert_count": 8, f"{arch}.embedding_length": width,
+            "tokenizer.ggml.tokens": ["t"] * vocab}
     t = [] if sidecar else [("token_embd.weight", 64), ("per_layer_token_embd.weight", 4096), ("blk.0.ffn_up_exps.weight", 1024)]
     if head or sidecar:
         t.append(("blk.3.nextn.eh_proj.weight", 512))
@@ -54,6 +61,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("from the Qwen4 model card" in card("Qwen4-27B")[1], "sampling: a later Qwen4 size needs no new entry")
     check("from the Qwen3.8 model card" in card("Qwen3.8-Flash-Next")[1], "sampling: Flash-Next still says Qwen3.8")
     check("from the Qwen3.8 / Qwen4 model card" in mc.sampling_decide({"arch": "qwen4exp"}, "model.gguf", [], False)[1], "sampling: a nameless qwen4exp file claims neither")
+    check(all("Qwen3.8 / Qwen4 model card" in card(n)[1] for n in ("Qwen5-Next", "Qwen4.5-40B")), "sampling: a generation whose card was not read claims none")
     a, why = card("Qwen4-35B-A3B", ["--reasoning", "off"])
     check(a[a.index("--temp") + 1] == "0.7" and a[a.index("--presence-penalty") + 1] == "1.5", "sampling: non-thinking values unchanged")
 
@@ -64,25 +72,30 @@ with tempfile.TemporaryDirectory() as tmp:
     model(os.path.join(d, "mtp-Qwen4-27B-Q8_0.gguf"), "Qwen4-27B", sidecar=True)
     model(os.path.join(d, "mtp-Qwen4-35B-A3B-F16.gguf"), "Qwen4-35B-A3B", arch="qwen35moe", sidecar=True)
     check(mc.mtp_sidecar(main) is None, "sidecar: another size's head and another architecture's head are not taken")
+    model(os.path.join(d, "mtp-Qwen4-35B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True, width=3072)
+    model(os.path.join(d, "mtp-Qwen4-35B-F32.gguf"), "Qwen4-35B-A3B", sidecar=True, vocab=4)
+    check(mc.mtp_sidecar(main) is None, "sidecar: a same-name head of another width or vocabulary is not taken (llama-server would abort)")
     side = model(os.path.join(d, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True)
     got = mc.mtp_sidecar(main)
     check(got and got[0] == side and got[1] == 1 and got[2] == os.path.getsize(side), f"sidecar: found next to the model [{got}]")
     args = mc.mtp_args(True, False, "ls", main, [], dense=False)
     check(args == mc.MTP_ARGS + ["-md", side], f"sidecar: --mtp adds -md, draft length stays 2 [{args}]")
-    check(mc.mtp_args(None, True, "ls", main, [], dense=False)[-2:] == ["-md", side], "sidecar: on by default in agent mode, as an embedded head")
-    check(mc.mtp_args(None, False, "ls", main, [], dense=False) == [] and "separate file" in said[-1], "sidecar: off by default outside agent mode, and the line names the file")
+    said.clear()
+    check(mc.mtp_args(None, True, "ls", main, [], dense=False) == [] and "--mtp uses it" in said[-1] and os.path.basename(side) in said[-1], "sidecar: never on by default; agent mode says the file is there")
+    said.clear()
+    check(mc.mtp_args(None, False, "ls", main, [], dense=False) == [] and not said, "sidecar: off by default outside agent mode, quietly")
     check(mc.mtp_args(False, True, "ls", main, [], dense=False) == [], "sidecar: --no-mtp")
     check(mc.mtp_args(True, False, "ls", main, ["-md", "x.gguf"], dense=False) == [], "sidecar: your own -md is left as given")
     check(mc.mtp_args(None, True, "ls", main, [], exact=True) == [], "sidecar: --exact")
-    check(mc.mtp_args(None, True, "ls", main, ["--spec-draft-n-max", "3"], dense=False) == ["--spec-type", "draft-mtp", "-md", side], "sidecar: your draft length wins")
+    check(mc.mtp_args(True, False, "ls", main, ["--spec-draft-n-max", "3"], dense=False) == ["--spec-type", "draft-mtp", "-md", side], "sidecar: your draft length wins")
     A = lambda **k: types.SimpleNamespace(**dict(dict(mmproj=None, mtp=True, agent=False, approx_spec=False, exact=False, stock=False, fast=False, hybrid=False, always_plugin=False), **k))
     with contextlib.redirect_stdout(io.StringIO()):
         _, mmb, _, _, size = mc.vision_dense_start(A(), [], main, False, 10**9, 0)
-        _, mmb0, _, _, size0 = mc.vision_dense_start(A(mtp=None), [], main, False, 10**9, 0)
+        _, mmb0, _, _, size0 = mc.vision_dense_start(A(mtp=None, agent=True), [], main, False, 10**9, 0)
     check(mmb == os.path.getsize(side) and size == 10**9 + mmb, "sidecar: its bytes are counted in the plan (GPU side and RAM floor)")
     check(mmb0 == 0 and size0 == 10**9, "sidecar: nothing counted when MTP stays off")
     emb = model(os.path.join(d, "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"), "Qwen4-35B-A3B", head=True)
-    check(mc.mtp_args(True, False, "ls", emb, [], dense=False) == mc.MTP_ARGS and mc.mtp_sidecar_planned(True, False, emb, [], False, False) is None,
+    check(mc.mtp_args(True, False, "ls", emb, [], dense=False) == mc.MTP_ARGS and mc.mtp_sidecar_planned(True, emb, [], False) is None,
           "sidecar: the head inside the model file wins")
     sub = model(os.path.join(tmp, "b", "UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00001.gguf"), "Qwen4-35B-A3B")
     up = model(os.path.join(tmp, "b", "MTP", "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True)
