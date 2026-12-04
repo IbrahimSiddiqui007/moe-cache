@@ -235,21 +235,34 @@ def gguf(path, names, kv=()):
     """A tiny GGUF: header, string metadata, and tensor names (no tensor data)."""
     b = b"GGUF" + struct.pack("<IQQ", 3, len(names), len(kv))
     for k, v in kv:
-        b += struct.pack("<Q", len(k)) + k.encode() + struct.pack("<II", 4, v)
+        b += struct.pack("<Q", len(k)) + k.encode() + (struct.pack("<IQ", 8, len(v)) + v.encode() if isinstance(v, str) else struct.pack("<II", 4, v))
     for n in names:
         b += struct.pack("<Q", len(n)) + n.encode() + struct.pack("<I", 1) + struct.pack("<Q", 8) + struct.pack("<IQ", 0, 0)
     open(path, "wb").write(b + b"\0" * 64)
 mt = fresh("mtp")
 gguf(os.path.join(mt, "With-Head-Q4.gguf"), ["blk.0.attn_q.weight", "blk.1.attn_q.weight", "blk.2.nextn.eh_proj.weight"], [("x.nextn_predict_layers", 1)])
 gguf(os.path.join(mt, "Plain-Q4.gguf"), ["blk.0.attn_q.weight", "blk.1.attn_q.weight"])
-os.makedirs(os.path.join(mt, "other")); gguf(os.path.join(mt, "other", "Beside-Q4.gguf"), ["blk.0.attn_q.weight"]); open(os.path.join(mt, "other", "mtp-Beside.gguf"), "wb").write(b"GGUF" + b"\0" * 100)
+_x = [("general.architecture", "x"), ("x.embedding_length", 8)]
+os.makedirs(os.path.join(mt, "other")); gguf(os.path.join(mt, "other", "Beside-Q4.gguf"), ["blk.0.attn_q.weight"], _x); gguf(os.path.join(mt, "other", "mtp-Beside.gguf"), ["blk.1.nextn.eh_proj.weight"], _x)
+os.makedirs(os.path.join(mt, "odd")); gguf(os.path.join(mt, "odd", "Odd-Q4.gguf"), ["blk.0.attn_q.weight"], _x)
+gguf(os.path.join(mt, "odd", "mtp-Odd.gguf"), ["blk.1.nextn.eh_proj.weight"], [("general.architecture", "x"), ("x.embedding_length", 16)])      # same name, another width
 ms = {m["name"]: m for m in ui.find_models([mt])}
 check(ms["With-Head-Q4"]["mtp"] and ms["With-Head-Q4"]["mtp"]["head"] == 1 and ms["With-Head-Q4"]["mtp"]["declared"] == 1, f"MTP: a head inside the file is found ({ms['With-Head-Q4']['mtp']})")
 check(ms["Plain-Q4"]["mtp"] and ms["Plain-Q4"]["mtp"]["head"] == 0 and ms["Plain-Q4"]["mtp"]["beside"] is None, "MTP: a plain model has none")
+check(ms["Odd-Q4"]["mtp"]["beside"] is None, "MTP: a head file that does not fit the model is not reported")
 check(ms["Beside-Q4"]["mtp"]["head"] == 0 and ms["Beside-Q4"]["mtp"]["beside"] == "mtp-Beside.gguf" and "mtp-Beside" not in ms, "MTP: a separate mtp-*.gguf beside is reported, and is not listed as a model")
 
+_b, _has = os.path.join(mt, "other", "Beside-Q4.gguf"), ui.server_has_mtp
+ui.server_has_mtp = lambda ls: True
+_on, _ag, _odd = ui.mtp_reason(_b, True, False, "ls"), ui.mtp_reason(_b, None, True, "ls"), ui.mtp_reason(os.path.join(mt, "odd", "Odd-Q4.gguf"), True, False, "ls")
+ui.server_has_mtp = _has
+check(_on and _on.startswith("MTP on") and "separate file mtp-Beside.gguf, loaded with -md" in _on, f"MTP: the page's plan line with MTP on takes the separate head, as the launcher does ({_on})")
+check(_ag and _ag.startswith("MTP off") and "--mtp uses it" in _ag, f"MTP: the page's agent line says the separate head is there ({_ag})")
+check(_odd and "Start would stop" in _odd, f"MTP: a head of another width is not taken by the page either ({_odd})")
+
 page = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
-check("function mtpChip" in page and "mtpChip(m.mtp)" in page and "MTP head" in page and "not used" in page, "MTP: the page labels the models in its list")
+check("MTP head: off by default" in page, "MTP: the page labels a held-back head")
+check("function mtpChip" in page and "mtpChip(m.mtp)" in page and "MTP head" in page and "separate MTP head: off by default" in page, "MTP: the page labels the models in its list")
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("\nFAILED: " + "; ".join(fails) if fails else "\nall download tests passed")

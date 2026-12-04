@@ -71,8 +71,8 @@ _MTP_INFO = {}
 
 def mtp_info(path):
     """GUI-011: does this model have an MTP head? {"head": layers with blk.N.nextn.* tensors in the model's own files, "declared": the header's
-    nextn_predict_layers, "beside": the name of a separate mtp-*.gguf in the same folder or None}. The launcher (moe_cache.mtp_args) reads only the
-    model's own file, so "beside" is shown but is not used. Kept per file, size and time (reads the GGUF header); None when unreadable."""
+    nextn_predict_layers, "beside": the name of a separate head file the launcher would take (moe_cache.mtp_sidecar: name, architecture and shape match) or
+    None}. The launcher loads it only with MTP switched on (--mtp), never by default. Kept per file, size and time (reads the GGUF header); None when unreadable."""
     try:
         st = os.stat(path)
         k = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
@@ -80,9 +80,9 @@ def mtp_info(path):
             mc.planner_path()
             from gguf_plan import mtp_layers
             head, declared = mtp_layers(path)
-            d = os.path.dirname(path)
-            beside = next((f for f in sorted(os.listdir(d)) if f.lower().startswith("mtp-") and f.lower().endswith(".gguf")), None) if os.path.isdir(d) else None
-            _MTP_INFO[k] = {"head": head, "declared": declared, "beside": beside}
+            side = None if head else mc.mtp_sidecar(path)
+            _MTP_INFO[k] = {"head": head, "declared": declared, "beside": os.path.basename(side[0]) if side else None,
+                            "held": bool(mc.mtp_held(path))}
         return _MTP_INFO[k]
     except Exception:
         return None
@@ -377,7 +377,7 @@ def server_has_mtp(ls):
 
 
 def mtp_reason(path, want, agent, ls):
-    """The launcher's MTP line for this model and setting (its own mtp_decide(); the head from gguf_plan.mtp_layers), without the prefix; None
+    """The launcher's MTP line for this model and setting (its own mtp_choice(): the head in the file, or a separate one), without the prefix; None
     when the launcher would say nothing. want: None (auto), True (--mtp), False (--no-mtp)."""
     try:
         mc.planner_path()
@@ -386,7 +386,7 @@ def mtp_reason(path, want, agent, ls):
     except Exception:
         return None
     try:
-        on, why = mc.mtp_decide(want, agent, head, declared, bool(head and want is not False and ls and server_has_mtp(ls)), False, dense=mc.is_dense_model(path))
+        why = mc.mtp_choice(want, agent, path, head, declared, lambda: bool(ls and server_has_mtp(ls)), False, mc.is_dense_model(path))[1]
     except SystemExit as e:                     # --mtp the launcher would refuse: say so before Start
         return f"MTP: Start would stop with: {e}"
     return why.replace("moe-cache: ", "", 1) if why else None
@@ -657,7 +657,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
         elif mode == "exact":
             R.append("exact (--exact): same output as plain llama.cpp, so no long-prompt mode and no MTP unless you set it (the KV cache is f16 anyway); experts that are not in RAM are read from the SSD")
         else:
-            R.append("default: the launcher's own settings (long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, not measured; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting in agent mode where the model has the head); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
+            R.append("default: the launcher's own settings (long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, not measured; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting in agent mode where the model has the head; not for dense or qwen4exp models); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
     if gpu_layers:
         R.append(f"{gpu_layers} of {layers} layers keep their experts on the GPU ({plan['free_vram_GiB']:.1f} GiB free VRAM)")
     elif out["kind"] != "stock" or plan["free_vram_GiB"] == 0:

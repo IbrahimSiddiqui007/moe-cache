@@ -1,12 +1,12 @@
 #!/bin/bash
 # Apply patches/llama.cpp/*.patch, in name order, to a llama.cpp checkout pinned at the base commit.
 #   tools/apply_llama_patches.sh LLAMA_CPP_DIR
-# Env: LLAMA_PATCH_DIR (default patches/llama.cpp), LLAMA_BASE_COMMIT (default b12931).
+# Env: LLAMA_PATCH_DIR (default patches/llama.cpp), LLAMA_BASE_COMMIT (default b12969).
 set -e
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="${1:?usage: apply_llama_patches.sh LLAMA_CPP_DIR}"
 PDIR="${LLAMA_PATCH_DIR:-$HERE/patches/llama.cpp}"
-BASE="${LLAMA_BASE_COMMIT:-cdaf1d9e8741c7e859ff88ed99d737737d3e2a64}"
+BASE="${LLAMA_BASE_COMMIT:-74e7f44650e264c311e777cd894e24f9847dc050}"
 git -C "$DIR" rev-parse --git-dir >/dev/null 2>&1 || { echo "FAIL: $DIR is not a git checkout"; exit 1; }
 HEAD_SHA="$(git -C "$DIR" rev-parse HEAD)"
 [ "$HEAD_SHA" = "$BASE" ] || { echo "FAIL: $DIR is at $HEAD_SHA, the patches need $BASE"; exit 1; }

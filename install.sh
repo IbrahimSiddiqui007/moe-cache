@@ -7,7 +7,7 @@
 #     --no-apt   do not install packages (you already have cmake, g++, git, python3-venv)
 #     --own-llama  build llama.cpp even when this folder has the official one in llama/ (the -ggml0.26 release tarball does)
 #     --dry-run  print what it would do and stop
-# In a release tarball with llama/ (llama.cpp b12931: the official source plus moe-cache's patches, all off, since v0.3.9) it builds nothing: no compiler, no apt, about a minute. LLAMA_SHA=... or --own-llama builds instead.
+# In a release tarball with llama/ (llama.cpp b12969: the official source plus moe-cache's patches, all off, since v0.3.9) it builds nothing: no compiler, no apt, about a minute. LLAMA_SHA=... or --own-llama builds instead.
 # Takes about 10-20 minutes, almost all of it compiling llama.cpp. Needs about 3 GB of disk. Run it as a normal user (it asks for sudo only for apt).
 # Downloaded on its own (the release's install.sh, not inside a checkout or tarball) it installs the release instead of building: it fetches the
 # ggml0.26 tarball (official llama.cpp inside), checks it against SHA256SUMS (refuses on a mismatch; that catches a damaged download, not a tampered release: see the attestation below), unpacks it under --prefix (default
@@ -19,11 +19,11 @@
 #     --yes-unverified  install even though the build attestation could not be checked (gh missing / not logged in / GitHub unreachable; a verification that ran and FAILED is never overridden); same as MOE_CACHE_ALLOW_UNVERIFIED=1. The sha256 check is never skipped.
 [ -n "$BASH_VERSION" ] || { command -v bash >/dev/null && exec bash "$0" "$@"; echo "install.sh needs bash"; exit 1; }   # `sh install.sh` is the documented way
 set -e
-# The llama.cpp commit moe-cache was built and tested against. Default: b12931 (cdaf1d9e8, ggml 1.1, our API 4 tag).
+# The llama.cpp commit moe-cache was built and tested against. Default: b12969 (74e7f4465, ggml 1.1, our API 4 tag).
 # LLAMA_SHA=... selects another: 7fe450e19 (ggml 0.25.1, API 2; GGML_API stays unset) or 23b0202a1 (ggml 0.26.0, API 3: GLM-5.3-Flash and MTP support).
 LLAMA_SHA_GIVEN="${LLAMA_SHA:-}"                     # set by the user: build that commit, never the bundled build
-LLAMA_SHA="${LLAMA_SHA:-cdaf1d9e8741c7e859ff88ed99d737737d3e2a64}"
-case "$LLAMA_SHA" in 23b0202a1*) export GGML_API=3;; f5e6915c2*|cdaf1d9e8*) export GGML_API=4;; esac
+LLAMA_SHA="${LLAMA_SHA:-74e7f44650e264c311e777cd894e24f9847dc050}"
+case "$LLAMA_SHA" in 23b0202a1*) export GGML_API=3;; f5e6915c2*|cdaf1d9e8*|74e7f4465*) export GGML_API=4;; esac
 MOE_CACHE_REF="${MOE_CACHE_REF:-v0.3.9.1}"            # tag of moe-cache used without a checkout (newest release; the release workflow checks it matches the tag)
 GGUF_PY_VERSION=0.19.0                                # python 'gguf' package version the planner was tested with
 GGUF_PY_SHA256=70bcd10edfe697fb2dad6e40af2234b9d8ece9a41a99761405121ebda1c3c1cd   # sha256 of gguf-$GGUF_PY_VERSION-py3-none-any.whl (RELEASE-008); pip is refused to install anything else
