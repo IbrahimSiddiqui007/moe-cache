@@ -71,8 +71,8 @@ _MTP_INFO = {}
 
 def mtp_info(path):
     """GUI-011: does this model have an MTP head? {"head": layers with blk.N.nextn.* tensors in the model's own files, "declared": the header's
-    nextn_predict_layers, "beside": the name of a separate mtp-*.gguf in the same folder or None}. The launcher (moe_cache.mtp_args) reads only the
-    model's own file, so "beside" is shown but is not used. Kept per file, size and time (reads the GGUF header); None when unreadable."""
+    nextn_predict_layers, "beside": the name of a separate head file the launcher would take (moe_cache.mtp_sidecar: name, architecture and shape match) or
+    None}. The launcher loads it only with MTP switched on (--mtp), never by default. Kept per file, size and time (reads the GGUF header); None when unreadable."""
     try:
         st = os.stat(path)
         k = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
@@ -80,9 +80,8 @@ def mtp_info(path):
             mc.planner_path()
             from gguf_plan import mtp_layers
             head, declared = mtp_layers(path)
-            d = os.path.dirname(path)
-            beside = next((f for f in sorted(os.listdir(d)) if f.lower().startswith("mtp-") and f.lower().endswith(".gguf")), None) if os.path.isdir(d) else None
-            _MTP_INFO[k] = {"head": head, "declared": declared, "beside": beside}
+            side = None if head else mc.mtp_sidecar(path)
+            _MTP_INFO[k] = {"head": head, "declared": declared, "beside": os.path.basename(side[0]) if side else None}
         return _MTP_INFO[k]
     except Exception:
         return None

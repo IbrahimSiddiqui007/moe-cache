@@ -466,10 +466,10 @@
    },
    "measured": [],
    "notes": [
-    "New 2026-12-04: loads and answers on our test laptop; no speed figure yet.",
+    "New 2026-12-04: loads and answers on our test laptop (agent mode tried on the IQ3_XXS file only); no speed figure yet.",
     "Part of the file (a per-layer lookup table, about 11.5 GB) is read from the drive when needed and never goes to the GPU.",
     "Both quants share that second file (the table). The repository also has vision projector files (--mmproj, prototype; not tried with Qwen4).",
-    "The file carries an MTP head (--mtp; on by default in agent mode)."
+    "The file carries an MTP head (--mtp; the launcher turns it on in agent mode)."
    ],
    "warnings": [
     "Needs llama.cpp b12969 or newer (older builds stop with: unknown pre-tokenizer type 'qwen4')."
@@ -515,10 +515,10 @@
    },
    "measured": [],
    "notes": [
-    "New 2026-12-04: loads and answers on our test laptop; no speed figure yet.",
+    "New 2026-12-04: loads and answers on our test laptop (agent mode tried on the IQ3_XXS file only); no speed figure yet.",
     "Part of the file (a per-layer lookup table, about 11.5 GB) is read from the drive when needed and never goes to the GPU.",
     "Both quants share that second file (the table). The repository also has vision projector files (--mmproj, prototype; not tried with Qwen4).",
-    "The file carries an MTP head (--mtp; on by default in agent mode)."
+    "The file carries an MTP head (--mtp; the launcher turns it on in agent mode)."
    ],
    "warnings": [
     "Needs llama.cpp b12969 or newer (older builds stop with: unknown pre-tokenizer type 'qwen4')."

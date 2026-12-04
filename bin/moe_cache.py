@@ -1997,7 +1997,7 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
             pass
     on, why = mtp_decide(want, agent, head, declared, server_has, user_spec, dense=is_dense_model(model) if dense is None else dense)
     if found and not side:
-        why = (why + "; " if why else "moe-cache: MTP off: ") + f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it"
+        why = (why + "; " if why else "moe-cache: MTP off: ") + f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it (a separate head measured slower on our test machines with a model bigger than RAM)"
     if why:
         say(why + (f" (the head is the separate file {os.path.basename(side[0])}{', loaded with -md' if on else ''})" if side else ""))
     if not on:
@@ -3490,7 +3490,7 @@ def vision_dense_start(a, extra, model, stock, size, avail):
     dense = bool(mt and mt["dense"])
     side = mtp_sidecar_planned(a.mtp, model, extra, a.exact)
     if side:                                # MODELS-1364: a separate head file takes memory of its own; counted like the projector (weights + a compute buffer)
-        mmb += side[2]
+        mmb += side[2] + (MMPROJ_VRAM_HEADROOM if mm else 0)      # a compute buffer for each side file (the users of mm_bytes add one headroom)
         size = (size or 0) + side[2]
         if not a.stock and not (a.fast or a.hybrid or a.always_plugin) and size and avail:
             stock = size + STOCK_HEADROOM <= avail

@@ -93,6 +93,10 @@ with tempfile.TemporaryDirectory() as tmp:
         _, mmb, _, _, size = mc.vision_dense_start(A(), [], main, False, 10**9, 0)
         _, mmb0, _, _, size0 = mc.vision_dense_start(A(mtp=None, agent=True), [], main, False, 10**9, 0)
     check(mmb == os.path.getsize(side) and size == 10**9 + mmb, "sidecar: its bytes are counted in the plan (GPU side and RAM floor)")
+    proj = os.path.join(d, "mmproj-x.gguf"); open(proj, "wb").write(b"p" * 100)
+    with contextlib.redirect_stdout(io.StringIO()):
+        _, mm2, _, _, _ = mc.vision_dense_start(A(mmproj=proj), [], main, False, 10**9, 0)
+    check(mm2 == 100 + os.path.getsize(side) + mc.MMPROJ_VRAM_HEADROOM, "sidecar beside a projector: a compute buffer for each")
     check(mmb0 == 0 and size0 == 10**9, "sidecar: nothing counted when MTP stays off")
     emb = model(os.path.join(d, "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"), "Qwen4-35B-A3B", head=True)
     check(mc.mtp_args(True, False, "ls", emb, [], dense=False) == mc.MTP_ARGS and mc.mtp_sidecar_planned(True, emb, [], False) is None,

@@ -741,10 +741,10 @@ function verdictBadge(p) {
   if (!p) return `<span class="badge wait">planning…</span>`;
   return `<span class="badge ${p.kind || "error"}">${esc(p.verdict || "?")}</span>`;
 }
-function mtpChip(i) {      // the model's own file has an MTP head (the launcher uses it in Agent mode); a separate mtp-*.gguf beside it is not used
+function mtpChip(i) {      // the model's own file has an MTP head (the launcher uses it in Agent mode); a separate head file that fits the model is used only with MTP switched on
   if (!i) return "";
   if (i.head > 0) return ` · <span class="chip mtp" title="This model has an MTP head (${i.head} layer) in its own file. Agent mode uses it when llama-server supports it (Settings → MTP).">MTP head</span>`;
-  if (i.beside) return ` · <span class="chip" title="A separate head file (${esc(i.beside)}) lies in the same folder. The launcher reads only the head inside the model's own file, so this one is not used.">MTP file beside, not used</span>`;
+  if (i.beside) return ` · <span class="chip" title="A separate head file (${esc(i.beside)}) fits this model. It is used only when MTP is switched on (Settings → MTP), never by default. A separate head measured slower on our test machines with a model bigger than RAM.">separate MTP head: off by default</span>`;
   return "";
 }
 function paintModels() {
