@@ -166,8 +166,22 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         }
 #endif
         s.pool.reset(new exec_pool_t());
+        if (s.exec_ccd) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
+            const char * off = getenv("MOE_CACHE_CPU_PIN");
+            const bool try_read = pins.empty() && extra == 0 && !(off && strcmp(off, "off") == 0);
+            const char * why = mcccd::setup(try_read ? mcccd::read_topology() : mcccd::topo_t(), !pins.empty(), extra, off, n, s.pool->ccd, cpus);
+            if (why) {
+                fprintf(stderr, "moe-cache: CCD split not used: %s\n", why);
+            } else {
+                fprintf(stderr, "moe-cache: CCD split on: %d L3 groups, %s\n", s.pool->ccd.n_groups(), mcccd::describe(s.pool->ccd).c_str());
+            }
+        }
         s.pool->start(cpus, (int) cpus.size());
         fprintf(stderr, "moe-cache: executor pool: %d compute threads (%d on efficiency cores)\n", (int) cpus.size() + 1, extra);
+    }
+    mcccd::thread_mask_t ccd_caller;      // DECODE-923: the calling thread stays on its own core of group 0 during this graph; its old mask comes back at the end
+    if (s.pool->ccd.n_groups()) {
+        ccd_caller.bind(s.pool->ccd.caller_cpus);
     }
     if (CPU().set_n_threads) {
         CPU().set_n_threads(c->cpu, 1);       // the small nodes between the matrix products need no pool

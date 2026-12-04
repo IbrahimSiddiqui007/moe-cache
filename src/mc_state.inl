@@ -721,6 +721,9 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         if (const char * v = getenv("MOE_CACHE_EXEC_READERS")) {
             exec_readers = std::max(1, std::min(16, atoi(v)));
         }
+        if (const char * v = getenv("MOE_CACHE_CCD_SPLIT")) {       // DECODE-923: default off until a PC A/B shows the gain
+            exec_ccd = mcenv::flag_value(v, false);
+        }
         if (const char * v = getenv("MOE_CACHE_DEFER_EVICT")) {     // DECODE-123: default off until a PC A/B shows the gain
             defer_evict = mcenv::flag_value(v, false);
         }
