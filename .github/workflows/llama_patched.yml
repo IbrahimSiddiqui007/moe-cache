@@ -272,7 +272,8 @@ jobs:
             if grep -q "runtime shader generation (GGML_VULKAN_CODEGEN) is disabled" cmake_configure.log; then echo "::error::GGML_VULKAN_CODEGEN is disabled in this build"; exit 1; fi
             grep "Vulkan shader codegen:.*shaderc_combined" cmake_configure.log || { echo "::error::no 'Vulkan shader codegen:' line with the static shaderc_combined (a shared libshaderc would be a runtime dependency of the kit)"; exit 1; }
             # 0096 changes the glslc extension probe to "any non-zero exit = unsupported": a probe that fails for another reason must not silently drop these
-            # (the plain and patched builds of kit run 47024450962 detected the same set on both OSes)
+            # (in kit run 47024450962 the plain and patched builds detected the same set on each OS; Linux's lunarg glslc lacks the
+            # decode_vector and fp8/fp4 extensions that the Windows SDK has, so this list is the four Linux detects; Windows checks seven)
             for e in GL_KHR_cooperative_matrix GL_NV_cooperative_matrix2 GL_EXT_integer_dot_product GL_EXT_bfloat16; do
               grep -q -- "-- $e supported by glslc" cmake_configure.log || { echo "::error::$e not detected by the glslc probe in the patched build"; exit 1; }
             done
