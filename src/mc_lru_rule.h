@@ -6,6 +6,13 @@
 #pragma once
 namespace mclru {
 
+// CACHE-1304: is a batch of n_tok tokens a "scan" (its hits do not move, its misses load at the evict-first end, so the experts decode uses survive it)?
+// scan_tokens = MOE_CACHE_SCAN_TOKENS (default 512, 0 = never). Prompt batches under the threshold are promoted like decode steps; setting it low
+// (the PC test uses 32, above speculative-decoding verify batches) protects the decode set from short prompts as well.
+inline bool is_scan_batch(long long n_tok, int scan_tokens) {
+    return scan_tokens > 0 && n_tok >= scan_tokens;
+}
+
 inline bool refresh_recency_of_resident(bool scan) {
     return !scan;
 }

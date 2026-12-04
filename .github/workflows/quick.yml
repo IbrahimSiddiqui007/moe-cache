@@ -50,6 +50,8 @@ jobs:
           g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/unload_state_test.cpp -o /tmp/unload_state_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/unload_state_test
           # DECODE-123: deferred release in evict (a whole state_t, real lock and reader threads; reload before the drain skips the drop)
           g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/evict_defer_test.cpp -o /tmp/evict_defer_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/evict_defer_test
+          # CACHE-1304: a short prompt batch with MOE_CACHE_SCAN_TOKENS low leaves the experts decode uses in the cache (whole state_t, real load path)
+          g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/scan_protect_test.cpp -o /tmp/scan_protect_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/scan_protect_test
           for t in wake_pipe reserve_msg; do      # these two include platform.h without -Wextra
             g++ -std=c++17 -Wall -Werror -Wno-unused-function -Isrc tests/${t}_test.cpp -o /tmp/${t}_test -lpthread && /tmp/${t}_test
           done
