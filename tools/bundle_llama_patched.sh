@@ -29,7 +29,7 @@ printf '%s%b' "$LINE" "$NL" > "$D/llama/PATCHES-moe-cache.txt"
 {
   printf 'llama.cpp %s with moe-cache patches (%s), built from the official source by GitHub Actions (.github/workflows/llama_patched.yml).%b' "$TAG" "$NUMS" "$NL"
   printf 'The patches are in patches/llama.cpp/ of the moe-cache repository; the build is otherwise unmodified. Licence: MIT (LICENSE-llama.cpp.txt).%b' "$NL"
-  printf 'Every patch that changes behaviour is built in but OFF: each has its own environment switch and does nothing until it is set (patches/llama.cpp/README.md). Two error-path fixes (0093, 0094) have no switch: they only act when a Vulkan allocation fails. With no switch set the server answers as the official build.%b' "$NL"
+  printf 'Every patch that changes behaviour is built in but OFF: each has its own environment switch and does nothing until it is set (patches/llama.cpp/README.md). Two error-path fixes (0093, 0094) have no switch: they only act when a Vulkan allocation fails; 0095 has none either: it only changes the Vulkan timing logger (GGML_VK_PERF_LOGGER). With no switch set the server answers as the official build.%b' "$NL"
   printf 'To use the official build instead, download it from https://github.com/ggml-org/llama.cpp/releases/tag/%s and point LLAMA_SERVER at its llama-server. moe-cache finds this one here otherwise.%b' "$TAG" "$NL"
   if [ "$P" = linux ]; then printf 'The Vulkan build needs the system Vulkan loader and a driver: sudo apt install libvulkan1 mesa-vulkan-drivers (Ubuntu / Debian). Without a GPU it runs on the CPU.\n'; fi
 } > "$D/llama/README-moe-cache.txt"

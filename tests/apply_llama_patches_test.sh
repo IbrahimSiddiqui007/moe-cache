@@ -45,4 +45,11 @@ g++ -std=c++17 -Wall -DVK_OOM_BODY="\"$T/vk_oom_body.inc\"" -o "$T/vk_oom_wrappe
 grep -q 'device->device.freeMemory(buf->device_memory);' "$P94" || fail "0094: failure path must free the device memory"
 grep -q 'device->device.destroyBuffer(buf->buffer);' "$P94" || fail "0094: failure path must destroy the buffer"
 grep -q '^+        throw;' "$P94" || fail "0094: failure path must rethrow"
+# 0095: the perf-logger assert on an open compute context is gone (an async copy before the graph aborted llama-server)
+P95="$HERE/patches/llama.cpp/0095-vulkan-perf-logger-open-ctx.patch"
+grep -q '^-        GGML_ASSERT(ctx->compute_ctx.expired());' "$P95" || fail "0095: must drop the compute_ctx assert"
+# 0096 (DECODE-969): codegen stays OFF unless GGML_VK_CODEGEN is set, and a run that has it on says so on stderr (the PC arm check reads that line)
+P96="$HERE/patches/llama.cpp/0096-vulkan-generated-epilogue-fusion.patch"
+grep -q 'getenv("GGML_VK_CODEGEN") != nullptr && getenv("GGML_VK_DISABLE_CODEGEN") == nullptr' "$P96" || fail "0096: codegen must be off unless GGML_VK_CODEGEN is set"
+grep -q 'codegen ON (GGML_VK_CODEGEN=1)' "$P96" || fail "0096: the runtime codegen ON line is missing"
 echo "apply_llama_patches_test: PASS"

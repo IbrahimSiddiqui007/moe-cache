@@ -118,12 +118,27 @@ jobs:
       - name: Build
         working-directory: llama.cpp
         run: |
-          cmake -S . -B build -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON
+          cmake -S . -B build -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON -DCMAKE_TRY_COMPILE_CONFIGURATION=Release 2>&1 | Tee-Object -FilePath cmake_configure.log   # patch 0096: the VS generator try-compiles in Debug (/MDd) and the SDK ships only the Release shaderc_combined (/MD)
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           cmake --build build --config Release --target ggml-vulkan
+      - name: "Patch 0096: runtime shader generation must be built in (patched variant)"
+        if: matrix.variant == 'patched'
+        working-directory: llama.cpp
+        shell: bash
+        run: |
+          if grep -q "runtime shader generation (GGML_VULKAN_CODEGEN) is disabled" cmake_configure.log; then
+            echo "::error::GGML_VULKAN_CODEGEN is disabled in this build"
+            grep -n -A60 "_ggml_vk_shaderc_links" build/CMakeFiles/CMakeConfigureLog.yaml | grep -iE "error|LNK|unresolved|mismatch|cannot|fatal" | head -40 || true
+            exit 1
+          fi
+          grep "Vulkan shader codegen:.*shaderc_combined" cmake_configure.log || { echo "::error::no 'Vulkan shader codegen:' line with the static shaderc_combined"; exit 1; }
+          cp licenses/LICENSE-shaderc build/bin/Release/LICENSE-shaderc.txt   # patch 0096 links shaderc statically: its licence ships with the build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: llama-${{ matrix.variant }}-win-vulkan-x64
-          path: llama.cpp/build/bin/Release/ggml-vulkan.dll
+          path: |
+            llama.cpp/build/bin/Release/ggml-vulkan.dll
+            llama.cpp/build/bin/Release/LICENSE-shaderc.txt
 
   # One zip for the Windows PC: the server + CPU backends from windows-server and ggml-vulkan.dll from windows-vulkan in one folder, with its sha256, after a
   # smoke test: the server starts and answers a short greedy completion with text. A CI runner has no GPU; the PC tests decide whether a patch stays.
@@ -247,10 +262,16 @@ jobs:
       - name: Build
         working-directory: llama.cpp
         run: |
-          cmake -B build -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON $CMAKE_ARGS -DLLAMA_BUILD_TESTS=ON
+          set -o pipefail
+          cmake -B build -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON $CMAKE_ARGS -DLLAMA_BUILD_TESTS=ON 2>&1 | tee cmake_configure.log
+          if [ '${{ matrix.variant }}' = patched ]; then   # patch 0096: runtime shader generation must be built in
+            if grep -q "runtime shader generation (GGML_VULKAN_CODEGEN) is disabled" cmake_configure.log; then echo "::error::GGML_VULKAN_CODEGEN is disabled in this build"; exit 1; fi
+            grep "Vulkan shader codegen:.*shaderc_combined" cmake_configure.log || { echo "::error::no 'Vulkan shader codegen:' line with the static shaderc_combined (a shared libshaderc would be a runtime dependency of the kit)"; exit 1; }
+          fi
           T='llama-server llama-fit-params test-backend-ops'; if [ '${{ matrix.variant }}' = patched ]; then T="$T test-cpu-gpu-split"; fi
           cmake --build build --config Release --target $T -j $(nproc)
           build/bin/llama-server --version
+          if [ -f licenses/LICENSE-shaderc ]; then cp licenses/LICENSE-shaderc build/bin/LICENSE-shaderc.txt; fi   # patch 0096 links shaderc statically: its licence ships with the build
       - name: "IQ3_XXS mat-vec kernel (patch 0090) against the CPU result, switch off and on (Vulkan on the CPU via mesa lavapipe, no GPU on the runner)"
         if: matrix.variant == 'patched'
         working-directory: llama.cpp
@@ -264,6 +285,23 @@ jobs:
             grep -q "Vulkan" ../mmv_$v.log || { echo "FAIL: no Vulkan device was tested (lavapipe missing?)"; exit 1; }
           done
           grep -q "restructured kernel" ../mmv_1.log || { echo "FAIL: the 0090 switch did not take effect"; exit 1; }
+      - name: "Generated epilogue fusion (patch 0096) against the CPU result, switch off and on (lavapipe): the PR's fusion tests and MUL_MAT_ID"
+        if: matrix.variant == 'patched'
+        working-directory: llama.cpp
+        run: |
+          set -e
+          for v in off on; do
+            echo "== codegen $v"
+            if [ $v = on ]; then export GGML_VK_CODEGEN=1; else unset GGML_VK_CODEGEN; fi
+            for o in MUL_MAT_EPILOGUE MUL_MAT_BRANCHES EPILOGUE_ALIAS MUL_MAT_ID; do
+              P=""; [ $o = MUL_MAT_ID ] && P="-p iq2_s"   # MUL_MAT_ID: the routed-expert type of our 35B only (the full op list is long on lavapipe)
+              GGML_VK_VISIBLE_DEVICES=0 build/bin/test-backend-ops test -o $o $P 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > ../cg_${v}_$o.log || true
+              tail -3 ../cg_${v}_$o.log
+              grep -q "tests passed" ../cg_${v}_$o.log && ! grep -q "FAIL" ../cg_${v}_$o.log || { echo "FAIL: $o with codegen $v"; tail -30 ../cg_${v}_$o.log; exit 1; }
+            done
+          done
+          grep -q "codegen ON (GGML_VK_CODEGEN=1)" ../cg_on_MUL_MAT_EPILOGUE.log || { echo "FAIL: the 0096 switch did not take effect"; exit 1; }
+          if grep -q "codegen ON" ../cg_off_MUL_MAT_EPILOGUE.log; then echo "FAIL: codegen ran with the switch unset"; exit 1; fi
       - name: "CPU + GPU row split (patch 0091): split result against a float reference for every row, share changes, weight buffer freed and replaced (a second CPU backend plays the GPU)"
         if: matrix.variant == 'patched'
         working-directory: llama.cpp/build/bin
@@ -278,10 +316,12 @@ jobs:
             llama.cpp/build/bin/llama-server
             llama.cpp/build/bin/llama-fit-params
             llama.cpp/build/bin/*.so
+            llama.cpp/build/bin/LICENSE-shaderc.txt
       - name: Pack with the library symlinks kept (the tarball the Linux release bundles)
         run: |
           mkdir pkg
           cp -a llama.cpp/build/bin/llama-server llama.cpp/build/bin/llama-fit-params llama.cpp/build/bin/*.so* pkg/
+          if [ -f llama.cpp/build/bin/LICENSE-shaderc.txt ]; then cp llama.cpp/build/bin/LICENSE-shaderc.txt pkg/; fi
           tar -C pkg -czf llama-${{ matrix.variant }}-linux-x64.tar.gz .
           sha256sum llama-${{ matrix.variant }}-linux-x64.tar.gz | tee llama-${{ matrix.variant }}-linux-x64.tar.gz.sha256
           ls -l pkg | head -40
