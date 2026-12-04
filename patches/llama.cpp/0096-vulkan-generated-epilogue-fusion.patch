@@ -282,10 +282,10 @@ index 000000000..698ef86c4
 +")
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-codegen.cpp b/ggml/src/ggml-vulkan/ggml-vulkan-codegen.cpp
 new file mode 100644
-index 000000000..67e17d18e
+index 000000000..e59a275c7
 --- /dev/null
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-codegen.cpp
-@@ -0,0 +1,1485 @@
+@@ -0,0 +1,1486 @@
 +#include "ggml-vulkan-codegen.h"
 +#include "ggml-vulkan-common.h"
 +#include "ggml-impl.h"
@@ -295,6 +295,7 @@ index 000000000..67e17d18e
 +#include <algorithm>
 +#include <chrono>
 +#include <cmath>
++#include <cstdlib>
 +#include <cstring>
 +#include <memory>
 +#include <mutex>
@@ -307,10 +308,10 @@ index 000000000..67e17d18e
 +
 +bool ggml_vk_codegen_enabled(const vk_device & device) {
 +    GGML_UNUSED(device);
-+    // fork: off by default until a paired run wins; GGML_VK_CODEGEN set to a value other than "" or "0" turns it on
++    // fork: off by default until a paired run wins; GGML_VK_CODEGEN=<non-zero number> turns it on (parsed with atoi like the fork's other switches)
 +    static const bool env = [] {
 +        const char * v = getenv("GGML_VK_CODEGEN");
-+        return v != nullptr && v[0] != '\0' && strcmp(v, "0") != 0 && getenv("GGML_VK_DISABLE_CODEGEN") == nullptr;
++        return v != nullptr && atoi(v) != 0 && getenv("GGML_VK_DISABLE_CODEGEN") == nullptr;
 +    }();
 +    static bool said = false;
 +    if (env && !said) {
@@ -1773,7 +1774,7 @@ index 000000000..67e17d18e
 +}
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-codegen.h b/ggml/src/ggml-vulkan/ggml-vulkan-codegen.h
 new file mode 100644
-index 000000000..2b3e2eb92
+index 000000000..f998b6a0c
 --- /dev/null
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-codegen.h
 @@ -0,0 +1,259 @@
@@ -1972,7 +1973,7 @@ index 000000000..2b3e2eb92
 +    std::vector<vk_epilogue> & get(uint64_t uid, int n_nodes);
 +};
 +
-+// fork: codegen is on only when GGML_VK_CODEGEN is set to a value other than "" or "0" (and GGML_VK_DISABLE_CODEGEN is not set).
++// fork: codegen is on only when GGML_VK_CODEGEN is a non-zero number (atoi; and GGML_VK_DISABLE_CODEGEN is not set).
 +bool ggml_vk_codegen_enabled(const vk_device & device);
 +
 +// Limits for the epilogue search, set by the caller.
