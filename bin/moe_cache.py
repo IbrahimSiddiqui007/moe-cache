@@ -1800,10 +1800,15 @@ def is_dense_model(path):
         return False
 
 
-def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False):
+# MODELS-1364: no MTP by default on qwen4exp (an --mtp still turns it on). Evidence: Qwen4-35B Q4_K_M only, our test laptop; other models of the architecture not tried.
+MTP_QWEN4_WHY = ("a qwen4exp model (Qwen4): in our test laptop runs of Qwen4-35B at 32k, greedy answers with MTP differed from answers without it and "
+                 "some MTP runs ran out of GPU memory")
+
+
+def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, held=None):
     """Multi-token prediction (I43): the model's own draft head (blk.N.nextn.*) guesses the next 2 tokens, the model checks them in one step; the
     output can differ slightly for some models (GLM-5.3 code text did). want: True (--mtp), False (--no-mtp), None (default: on in --agent mode, EXCEPT for a dense
-    model: LAUNCHER-1133, it measured slower there; --mtp still turns it on). -> (on, one-line reason or None)."""
+    model: LAUNCHER-1133, it measured slower there; and EXCEPT where `held` gives a reason (MTP_QWEN4_WHY); --mtp still turns it on). -> (on, one-line reason or None)."""
     if user_spec:
         return False, "moe-cache: MTP: speculative decoding set by your own arguments (--spec-type / --model-draft): left as given"
     if want is False:
@@ -1821,6 +1826,8 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False):
                        if agent else None)
     if dense and not want:
         return False, f"moe-cache: MTP off: {MTP_DENSE_WHY}; --mtp turns it on"
+    if held and not want:
+        return False, (f"moe-cache: MTP off: {held}; --mtp turns it on" if agent else None)
     if want or agent:
         return True, (f"moe-cache: MTP on: the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(MTP_ARGS)} "
                       f"(the output can differ slightly for some models; {MTP_GAIN}){'' if want else '; --no-mtp turns it off'}")
@@ -1978,7 +1985,8 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense)
         found = mtp_sidecar(model)
         if found and want:
             side, head = found, found[1]
-    on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense)
+    held = MTP_QWEN4_WHY if (model_key(model) or "").startswith("qwen4exp") else None
+    on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held)
     if found and not side:
         why = (why + "; " if why else "moe-cache: MTP off: ") + (f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it "
                                                                   "(a separate head measured slower on our test machines with a model bigger than RAM)")
@@ -2832,7 +2840,7 @@ SERVER_HELP = """\
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012, docs/results/archive/results-old-laptop.md section 31).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
 --exact    turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
-           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: not measured) and MTP in agent mode; the KV cache stays f16 unless it cannot fit the GPU at all
+           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: not measured) and MTP in agent mode (not for dense or qwen4exp models); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
            it under <cache>/autotune/. Later starts use the stored pick. --retune measures again. --exact and every flag of yours win (a dimension you set is left alone); --dry-run and --plan-json only show the stored pick

@@ -81,7 +81,8 @@ def mtp_info(path):
             from gguf_plan import mtp_layers
             head, declared = mtp_layers(path)
             side = None if head else mc.mtp_sidecar(path)
-            _MTP_INFO[k] = {"head": head, "declared": declared, "beside": os.path.basename(side[0]) if side else None}
+            _MTP_INFO[k] = {"head": head, "declared": declared, "beside": os.path.basename(side[0]) if side else None,
+                            "held": bool((mc.model_key(path) or "").startswith("qwen4exp"))}
         return _MTP_INFO[k]
     except Exception:
         return None
@@ -656,7 +657,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
         elif mode == "exact":
             R.append("exact (--exact): same output as plain llama.cpp, so no long-prompt mode and no MTP unless you set it (the KV cache is f16 anyway); experts that are not in RAM are read from the SSD")
         else:
-            R.append("default: the launcher's own settings (long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, not measured; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting in agent mode where the model has the head); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
+            R.append("default: the launcher's own settings (long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, not measured; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting in agent mode where the model has the head; not for dense or qwen4exp models); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
     if gpu_layers:
         R.append(f"{gpu_layers} of {layers} layers keep their experts on the GPU ({plan['free_vram_GiB']:.1f} GiB free VRAM)")
     elif out["kind"] != "stock" or plan["free_vram_GiB"] == 0:

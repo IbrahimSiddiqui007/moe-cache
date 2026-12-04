@@ -101,6 +101,13 @@ with tempfile.TemporaryDirectory() as tmp:
     emb = model(os.path.join(d, "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"), "Qwen4-35B-A3B", head=True)
     check(mc.mtp_args(True, False, "ls", emb, [], dense=False) == mc.MTP_ARGS and mc.mtp_sidecar_planned(True, emb, [], False) is None,
           "sidecar: the head inside the model file wins")
+    # ---- the head inside a qwen4exp file: not on by default, --mtp still takes it ----
+    said.clear()
+    check(mc.mtp_args(None, True, "ls", emb, [], dense=False) == [] and "MTP off: a qwen4exp model" in said[-1] and "--mtp turns it on" in said[-1], f"qwen4exp head: off by default in agent mode, says why [{said[-1:]}]")
+    said.clear()
+    check(mc.mtp_args(None, False, "ls", emb, [], dense=False) == [] and not said, "qwen4exp head: quiet outside agent mode")
+    other = model(os.path.join(tmp, "c", "Other-35B-Q4_K_M.gguf"), "Other-35B", arch="qwen35moe", head=True)
+    check(mc.mtp_args(None, True, "ls", other, [], dense=False) == mc.MTP_ARGS, "another architecture's head: still on by default in agent mode")
     sub = model(os.path.join(tmp, "b", "UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00001.gguf"), "Qwen4-35B-A3B")
     up = model(os.path.join(tmp, "b", "MTP", "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True)
     check((mc.mtp_sidecar(sub) or [None])[0] == up, "sidecar: found in the MTP/ folder of the Hugging Face layout")

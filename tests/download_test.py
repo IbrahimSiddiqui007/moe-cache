@@ -261,6 +261,7 @@ check(_ag and _ag.startswith("MTP off") and "--mtp uses it" in _ag, f"MTP: the p
 check(_odd and "Start would stop" in _odd, f"MTP: a head of another width is not taken by the page either ({_odd})")
 
 page = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
+check("MTP head: off by default" in page, "MTP: the page labels a held-back head")
 check("function mtpChip" in page and "mtpChip(m.mtp)" in page and "MTP head" in page and "separate MTP head: off by default" in page, "MTP: the page labels the models in its list")
 
 shutil.rmtree(TMP, ignore_errors=True)
