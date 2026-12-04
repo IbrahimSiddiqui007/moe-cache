@@ -420,13 +420,61 @@ struct exec_prep_t {
     size_t                 stride_i11 = 0, stride_tok = 0;
 };
 
+// CACHE-1271 (MOE_CACHE_TEST_SKIP_SET): the static set, built once at the first executor op (all expert tensors are known by then).
+// Only layers whose experts the plugin holds count against the MiB budget (a layer on the GPU has nothing to skip).
+void test_skip_set_build(state_t & s) {
+    std::call_once(s.test_skip_set_once, [&s] {
+        int nl = 0, ne = 0;
+        std::vector<float> cnt;
+        std::string err;
+        if (!mctestskip::read_xuse(s.test_skip_set_path, nl, ne, cnt, err)) {
+            fprintf(stderr, "moe-cache: MOE_CACHE_TEST_SKIP_SET: %s: nothing is skipped (arm invalid)\n", err.c_str());
+            return;
+        }
+        std::vector<size_t> lb((size_t) nl, 0);
+        int n_layers = 0;
+        {
+            std::lock_guard<std::mutex> lk(s.mu);
+            for (const auto & lt : s.layer_tensors) {
+                if (lt.first < 0 || lt.first >= nl) {
+                    continue;
+                }
+                size_t b = 0;
+                for (int ti : lt.second) {
+                    const tinfo_t & t = *s.tensors[(size_t) ti];
+                    if (t.n_expert == ne) {
+                        b += t.nb2;
+                    }
+                }
+                lb[(size_t) lt.first] = b;
+                n_layers += b > 0;
+            }
+        }
+        double used = 0.0, covered = 0.0;
+        size_t n = 0;
+        s.test_skip_set = mctestskip::choose(nl, ne, cnt, lb, s.test_skip_set_mib * 1048576.0, used, n, covered);
+        s.test_skip_set_ne = ne;
+        fprintf(stderr, "moe-cache: MOE_CACHE_TEST_SKIP_SET: %zu experts of %d CPU layers (%.1f %% of those layers' experts), %.0f MiB of %.0f, %.1f %% of the profile's "
+                "picks in those layers (forecast hit share; the measured one is printed at exit)\n", n, n_layers, n_layers ? 100.0 * (double) n / ((double) n_layers * ne) : 0.0,
+                used / 1048576.0, s.test_skip_set_mib, 100.0 * covered);
+    });
+}
+
+inline bool test_skip_set_has(const state_t & s, int layer, int e) {
+    if (layer < 0 || e < 0 || e >= s.test_skip_set_ne) {
+        return false;
+    }
+    const size_t i = (size_t) layer * (size_t) s.test_skip_set_ne + (size_t) e;
+    return i < s.test_skip_set.size() && s.test_skip_set[i];
+}
+
 // TEST-1170: running counts (and a progress line about every 20000 expert ops, i.e. roughly every 140 decoded tokens on a 48-layer model)
 void test_skip_count(state_t & s, uint64_t skipped, uint64_t computed) {
     s.test_skipped += skipped;
     s.test_computed += computed;
     static thread_local uint64_t ops = 0;
     if (++ops % 20000 == 0) {
-        fprintf(stderr, "moe-cache: TEST_SKIP_PCT=%d so far: %llu picks skipped, %llu computed (timing test, output not valid)\n", s.test_skip_pct,
+        fprintf(stderr, "moe-cache: TEST_SKIP_%s=%d so far: %llu picks skipped, %llu computed (timing test, output not valid)\n", s.test_skip_set_path.empty() ? "PCT" : "SET", s.test_skip_pct,
                 (unsigned long long) s.test_skipped.load(), (unsigned long long) s.test_computed.load());
     }
 }
@@ -533,6 +581,10 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     // get a zeroed output row and no task (see src/mc_test_skip.h for exactly what is and is not skipped)
     const int tskip_pct = s.test_skip_pct;
     const int tskip_layer = tskip_pct >= 0 ? mctestskip::layer_of(w->name) : 0;
+    const bool tskip_set = tskip_pct >= 0 && !s.test_skip_set_path.empty();
+    if (tskip_set) {
+        test_skip_set_build(s);
+    }
     uint64_t tskip_n = 0, tcomp_n = 0;
     for (int t = 0; t < n_tok; t++) {
         for (int slot = 0; slot < n_ids; slot++) {
@@ -541,7 +593,7 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
             }
             int32_t e = *(const int32_t *) ((const char *) ids->data + (size_t) slot * ids->nb[0] + (size_t) t * ids->nb[1]);
             if (tskip_pct >= 0) {
-                if (e >= 0 && e < w->ne[2] && mctestskip::skip_pick(tskip_layer, e, tskip_pct)) {
+                if (e >= 0 && e < w->ne[2] && (tskip_set ? test_skip_set_has(s, tskip_layer, e) : mctestskip::skip_pick(tskip_layer, e, tskip_pct))) {
                     memset((char *) nd->data + (size_t) slot * nd->nb[1] + (size_t) t * nd->nb[2], 0, (size_t) w->ne[1] * sizeof(float));
                     tskip_n++;
                     continue;

@@ -649,6 +649,22 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 fprintf(stderr, "moe-cache: MOE_CACHE_TEST_SKIP_PCT='%s' is not a number from 0 to 100: ignored, switch is OFF\n", v);
             }
         }
+        if (const char * v = getenv("MOE_CACHE_TEST_SKIP_SET")) {     // CACHE-1271: static tier ceiling, timing only (src/mc_test_skip.h)
+            mctestskip::set_spec sp;
+            if (mctestskip::parse_set(v, sp)) {
+                if (test_skip_pct > 0) {
+                    fprintf(stderr, "moe-cache: MOE_CACHE_TEST_SKIP_SET replaces MOE_CACHE_TEST_SKIP_PCT=%d: only the profile's set is skipped\n", test_skip_pct);
+                }
+                test_skip_pct = 0;       // the same executor path; the set decides, the hash share is 0
+                test_skip_set_path = sp.path;
+                test_skip_set_mib = sp.mib;
+                exec_force = true;
+                fprintf(stderr, "moe-cache: WARNING: MOE_CACHE_TEST_SKIP_SET is ON: the CPU expert picks of the hottest experts of %s that fit in %.0f MiB are NOT computed, "
+                        "output is not valid, timing test only (executor forced)%s\n", sp.path.c_str(), sp.mib, exec_on ? "" : "; MOE_CACHE_EXEC=0: the executor is off, so NOTHING is skipped");
+            } else if (*v) {
+                fprintf(stderr, "moe-cache: MOE_CACHE_TEST_SKIP_SET='%s' is not <usage profile>:<MiB>: ignored, switch is OFF\n", v);
+            }
+        }
         if (const char * v = getenv("MOE_CACHE_EXEC_FUSE")) {
             exec_fuse = mcenv::flag_value(v, true);
         }

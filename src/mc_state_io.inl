@@ -380,6 +380,10 @@
         }
         if (test_skip_pct >= 0) {       // TEST-1170: always printed (not only with MOE_CACHE_STATS): a timing run must say what it skipped
             const uint64_t sk = test_skipped, co = test_computed;
+            if (!test_skip_set_path.empty()) {     // CACHE-1271: the skipped share below is the measured hit share of a static tier of this size
+                fprintf(stderr, "moe-cache: TEST_SKIP_SET %s:%.0f MiB: %.1f%% of the CPU expert picks were in the static set (measured hit share)\n", test_skip_set_path.c_str(),
+                        test_skip_set_mib, sk + co ? 100.0 * sk / (double) (sk + co) : 0.0);
+            }
             fprintf(stderr, "moe-cache: TEST_SKIP_PCT=%d (timing test, output not valid): executor expert picks skipped %llu, computed %llu (%.1f%% skipped); "
                     "executor ran %llu ops; CPU path %.2fs of %.2fs backend time (%.1f%%; backend only, not the whole token: the CPU expert share f is 1 - decode time at 100 %% / decode time at 0 %% across the arms)%s\n", test_skip_pct, (unsigned long long) sk,
                     (unsigned long long) co, sk + co ? 100.0 * sk / (double) (sk + co) : 0.0, (unsigned long long) exec_ops.load(), ns_cpu / 1e9, ns_total / 1e9,
