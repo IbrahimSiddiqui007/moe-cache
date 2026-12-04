@@ -188,6 +188,26 @@ def sampling_meta(path):
     return out
 
 
+def head_shape(path):
+    """-> dict with 'width' (<arch>.embedding_length), 'hc' (<arch>.hyper_connection.count) and 'vocab' (entries of tokenizer.ggml.tokens), each only when the
+    header of the first file has it: what a separate MTP head file must share with its model (MODELS-1364)."""
+    files = shards(path)
+    idx = _kv_index(files[0])
+    out = {}
+    if idx is None:
+        return out
+    with open(files[0], "rb") as f:
+        for key, t, off in idx[1]:
+            name = "width" if key.endswith(".embedding_length") else "hc" if key.endswith(".hyper_connection.count") else None
+            if name and t in (4, 5, 10, 11):
+                f.seek(off)
+                out[name] = struct.unpack(_FMT[t], f.read(struct.calcsize(_FMT[t])))[0]
+            elif key == "tokenizer.ggml.tokens" and t == 9:
+                f.seek(off + 4)                 # element type, then the count
+                out["vocab"] = struct.unpack("<Q", f.read(8))[0]
+    return out
+
+
 def mtp_layers(path):
     """-> (head, declared): head = number of layers with multi-token-prediction tensors (blk.N.nextn.*) in the files, declared =
     <arch>.nextn_predict_layers from the header (0 when absent). A quant can keep the key but drop the tensors; only `head` says the head is there."""

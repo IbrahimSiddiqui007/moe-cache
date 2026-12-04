@@ -239,7 +239,7 @@ def ls_build(ls):
 
 def llama_patch_line(ls):
     """The one-line note the kit's patched llama.cpp carries next to llama-server (PATCHES-moe-cache.txt, written by tools/bundle_llama_patched.sh), e.g.
-    'llama.cpp b12931 + moe-cache patches 0004,0020,0030,0040,0090,0091,0092,0093,0094 built in, switches all off'. None for an official or any other build (no such file)."""
+    'llama.cpp b12969 + moe-cache patches 0004,0020,0030,0040,0090,0091,0092,0093,0094 built in, switches all off'. None for an official or any other build (no such file)."""
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(ls)), "PATCHES-moe-cache.txt"), encoding="utf-8", errors="replace") as f:
             line = f.readline().strip()
@@ -496,7 +496,7 @@ def load_env(ls, lib, method="auto"):
     raise SystemExit(f"unknown load method: {method} (use auto, preload or path)")
 
 
-GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4", (1, 1): "4"}   # "4" = plugin build with the ggml 1.x headers (GGML_API=4; backend API is still 3, but op numbers moved at 1.0; 1.1 = b12931 only appends an op, PATCH-1336)
+GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4", (1, 1): "4"}   # "4" = plugin build with the ggml 1.x headers (GGML_API=4; backend API is still 3, but op numbers moved at 1.0; 1.1 = b12931, b12969: only appends an op, PATCH-1336)
 
 
 def ggml_api_of(major, minor):
@@ -1755,7 +1755,9 @@ def driver_older(ver, fixed=AMD_CHECKPOINT_FIXED):
 def amd_windows_checkpoint_args(gpu, model, extra, agent=False):
     """["--ctx-checkpoints", "0"] for Flash-Next (qwen4exp) on an AMD GPU through Vulkan on Windows, else []. Desktop PC 2026-10-26: llama-server
     (stock too) crashes in AMD's Windows Vulkan driver (amdvlk64.dll, access violation) when it saves a context checkpoint at the end of a Flash-Next
-    prompt; --ctx-checkpoints 0 avoids it (Qwen3.6 / 3.5-122B are not affected, nor is Linux/RADV). Driver 32.0.32015.7029 (2026-10-27) does not crash: the
+    prompt; --ctx-checkpoints 0 avoids it (Qwen3.6 / 3.5-122B are not affected, nor is Linux/RADV). The rule is keyed on the architecture on purpose
+    (MODELS-1364): Qwen4 is qwen4exp too, with the same recurrent state in the checkpoint, but it was NOT tried on an affected driver, so it keeps the
+    safe side there. Driver 32.0.32015.7029 (2026-10-27) does not crash: the
     workaround applies only to older drivers, and to an unknown version (safe side)."""
     if not (WINDOWS and gpu and gpu[0].startswith("Vulkan") and re.search(r"AMD|Radeon", gpu[1])):
         return []
@@ -1772,7 +1774,7 @@ def amd_windows_checkpoint_args(gpu, model, extra, agent=False):
     if ver and not driver_older(ver):
         say(f"moe-cache: AMD driver {ver} is {AMD_CHECKPOINT_FIXED} or newer: context checkpoints stay on (older drivers crash when saving one for this model)")
         return []
-    say("moe-cache: AMD GPU on Windows + this model: context checkpoints off (--ctx-checkpoints 0; they crash AMD's Vulkan driver"
+    say("moe-cache: AMD GPU on Windows + a qwen4exp model (crash seen on Qwen3.8-Flash-Next; others of this architecture not tried): context checkpoints off (--ctx-checkpoints 0; they crash AMD's Vulkan driver"
         + (f" {ver}" if ver else " (version unknown)") + f" here; AMD driver {AMD_CHECKPOINT_FIXED} or newer fixes it)"
         + ("; agents: the model cannot go back to an earlier point of a conversation, so edited history is processed again (Qwen3.6 keeps checkpoints)"
            if agent else ""))
@@ -1798,10 +1800,15 @@ def is_dense_model(path):
         return False
 
 
-def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False):
+# MODELS-1364: no MTP by default on qwen4exp (an --mtp still turns it on). Evidence: Qwen4-35B Q4_K_M only, our test laptop; other models of the architecture not tried.
+MTP_QWEN4_WHY = ("a qwen4exp model (Qwen4): in our test laptop runs of Qwen4-35B at 32k, greedy answers with MTP differed from answers without it and "
+                 "some MTP runs ran out of GPU memory")
+
+
+def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, held=None):
     """Multi-token prediction (I43): the model's own draft head (blk.N.nextn.*) guesses the next 2 tokens, the model checks them in one step; the
     output can differ slightly for some models (GLM-5.3 code text did). want: True (--mtp), False (--no-mtp), None (default: on in --agent mode, EXCEPT for a dense
-    model: LAUNCHER-1133, it measured slower there; --mtp still turns it on). -> (on, one-line reason or None)."""
+    model: LAUNCHER-1133, it measured slower there; and EXCEPT where `held` gives a reason (MTP_QWEN4_WHY); --mtp still turns it on). -> (on, one-line reason or None)."""
     if user_spec:
         return False, "moe-cache: MTP: speculative decoding set by your own arguments (--spec-type / --model-draft): left as given"
     if want is False:
@@ -1819,6 +1826,8 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False):
                        if agent else None)
     if dense and not want:
         return False, f"moe-cache: MTP off: {MTP_DENSE_WHY}; --mtp turns it on"
+    if held and not want:
+        return False, (f"moe-cache: MTP off: {held}; --mtp turns it on" if agent else None)
     if want or agent:
         return True, (f"moe-cache: MTP on: the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(MTP_ARGS)} "
                       f"(the output can differ slightly for some models; {MTP_GAIN}){'' if want else '; --no-mtp turns it off'}")
@@ -1830,12 +1839,13 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False):
 #   qwen35moe  huggingface.co/Qwen/Qwen3.6-35B-A3B and Qwen/Qwen3.5-122B-A10B (same numbers): thinking general 1.0/0.95/20/0/1.5;
 #              thinking precise coding 0.6/0.95/20/0/0.0 (used for --agent); non-thinking 0.7/0.8/20/0/1.5
 #   qwen4exp   huggingface.co/Qwen/Qwen3.8-Flash-Next: thinking 1.0/0.95/20/0/0.0; non-thinking 0.7/0.8/20/0/1.5
+#              huggingface.co/Qwen/Qwen4-35B-A3B (read 2026-12-04, same architecture): the same numbers; the label follows the model's name
 #   qwen3moe, qwen3next  huggingface.co/Qwen/Qwen3-30B-A3B, Qwen3-Next-80B-A3B-*: thinking 0.6/0.95/20/0, non-thinking 0.7/0.8/20/0, presence
 #              "between 0 and 2"; huggingface.co/Qwen/Qwen3-30B-A3B-GGUF: "presence_penalty to 1.5 for quantized models"
 #   glm*       huggingface.co/zai-org/GLM-5.3-Flash: temperature 1.0, top_p 0.95 in its evaluation notes; nothing else stated
 SAMPLING_CARDS = {
     "qwen35moe": ("Qwen3.5/3.6", {"think": (1.0, 0.95, 20, 0.0, 1.5), "code": (0.6, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
-    "qwen4exp": ("Qwen3.8", {"think": (1.0, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
+    "qwen4exp": ("Qwen3.8 / Qwen4", {"think": (1.0, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
     "qwen3moe": ("Qwen3", {"think": (0.6, 0.95, 20, 0.0, 1.5), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
     "qwen3next": ("Qwen3-Next", {"think": (0.6, 0.95, 20, 0.0, 1.5), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
     "glm": ("GLM", {"think": (1.0, 0.95, None, None, None)}),
@@ -1854,6 +1864,9 @@ def sampling_decide(meta, filename, extra, agent):
         return [], None
     label, modes = fam
     names = " ".join([meta.get("name") or "", meta.get("basename") or "", os.path.basename(filename)])
+    if arch == "qwen4exp":          # one architecture, several generations (Qwen3.8-Flash-Next, Qwen4): say the one the model's name gives
+        gen = re.search(r"qwen[-_ ]?(3\.8|4)(?![.\d]*\d|exp)", names, re.I)     # only the two cards that were read
+        label = f"Qwen{gen.group(1)}" if gen else "Qwen3.8 / Qwen4"
     kw = (arg_after(extra, "--chat-template-kwargs") or "").replace(" ", "")
     off = (arg_after(extra, "-rea", "--reasoning") == "off" or arg_after(extra, "--reasoning-budget") == "0" or '"enable_thinking":false' in kw
            or re.search(r"Instruct", names) is not None)
@@ -1890,6 +1903,108 @@ def sampling_args(off, agent, model, extra):
     return args
 
 
+_QUANT_TOKEN = re.compile(r"(ud|gsq|i?q\d+|tq\d+|f16|f32|bf16|fp16)")
+
+
+def _name_tokens(filename):
+    """The model part of a GGUF file name as lower-case tokens: no shard suffix, no `mtp-` prefix, nothing from the quant on."""
+    s = re.sub(r"(-\d{5}-of-\d{5})?\.gguf$", "", os.path.basename(filename).lower())
+    out = []
+    for t in re.split(r"[-_. ]+", re.sub(r"^mtp-", "", s)):
+        if _QUANT_TOKEN.fullmatch(t):
+            break
+        out.append(t)
+    return out
+
+
+def mtp_sidecar(model):
+    """A separate MTP head file for `model` (MODELS-1364: Qwen4 publishers ship mtp-*.gguf too): `mtp-<model name>[-quant].gguf` next to the model, or in
+    an MTP/ folder beside it or one level up (the Hugging Face layout), with the same architecture, embedding width (and hyper-connection count and vocabulary
+    size where both files give them; llama-server asserts on a width mismatch) and blk.N.nextn.* tensors. Its name part must begin the model's own file
+    name. Several fit: the smallest. -> (path, head layers, bytes) or None."""
+    here = os.path.dirname(os.path.abspath(model))
+    try:
+        planner_path()
+        from gguf_plan import mtp_layers, sampling_meta, shards, head_shape
+        mine, arch = _name_tokens(model), sampling_meta(model).get("arch")
+        shape = head_shape(model)
+    except Exception:
+        return None
+    found = []
+    for d in (here, os.path.join(here, "MTP"), os.path.join(os.path.dirname(here), "MTP")):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for f in names:
+            low = f.lower()
+            if not (low.startswith("mtp-") and low.endswith(".gguf")) or re.search(r"-(?!00001)\d{5}-of-\d{5}\.gguf$", low):
+                continue
+            theirs = _name_tokens(f)
+            if not theirs or mine[:len(theirs)] != theirs:
+                continue
+            p = os.path.join(d, f)
+            try:
+                head = mtp_layers(p)[0]
+                theirs_shape = head_shape(p)
+                same = bool(shape.get("width")) and shape.get("width") == theirs_shape.get("width") \
+                    and all(shape[k] == theirs_shape[k] for k in ("hc", "vocab") if k in shape and k in theirs_shape)
+                if head and arch and same and sampling_meta(p).get("arch") == arch:
+                    found.append((sum(os.path.getsize(x) for x in shards(p)), p, head))
+            except Exception:       # not a readable GGUF: not a head we can use
+                continue
+    if not found:
+        return None
+    size, p, head = min(found)
+    return p, head, size
+
+
+def mtp_sidecar_planned(want, model, extra, exact):
+    """The separate head file this start will load with the model (so the memory plan can count it), else None. Only an explicit --mtp takes a separate
+    file (never a default: a separate head measured much slower on a model bigger than RAM, DECODE-170, and the owner dropped it); llama-server's own
+    support is not checked here (a server without draft-mtp only makes the plan leave room it does not need)."""
+    if exact or not want or arg_after(extra, "--spec-type", "--model-draft", "-md") is not None:
+        return None
+    try:
+        planner_path()
+        from gguf_plan import mtp_layers
+        if mtp_layers(model)[0]:
+            return None                     # the head inside the model file is used
+    except Exception:
+        return None
+    return mtp_sidecar(model)
+
+
+def mtp_held(model):
+    """The reason this model's own MTP head is not on by default (MTP_QWEN4_WHY), or None."""
+    try:
+        planner_path()
+        from gguf_plan import model_key
+        return MTP_QWEN4_WHY if (model_key(model) or "").startswith("qwen4exp") else None
+    except Exception:
+        return None
+
+
+def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense):
+    """The one MTP rule of the launcher and the control page: mtp_decide() plus a separate head file (MODELS-1364). `head`/`declared` from the model's own
+    file; server_has() -> llama-server has draft-mtp (asked only when it matters). A separate file counts as the head only on an explicit --mtp (want True,
+    DECODE-170); in agent mode the line says it is there. -> (on, one-line reason or None, the separate head used (path, layers, bytes) or None).
+    Raises SystemExit like mtp_decide()."""
+    side = found = None
+    if not head and want is not False and not user_spec and (want or agent):
+        found = mtp_sidecar(model)
+        if found and want:
+            side, head = found, found[1]
+    held = mtp_held(model)
+    on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held)
+    if found and not side:
+        why = (why + "; " if why else "moe-cache: MTP off: ") + (f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it "
+                                                                  "(a separate head measured slower on our test machines with a model bigger than RAM)")
+    if why and side:
+        why += f" (the head is the separate file {os.path.basename(side[0])}{', loaded with -md' if on else ''})"
+    return on, why, side
+
+
 def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
     has a head, llama-server --help."""
@@ -1906,18 +2021,18 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
         if want:
             raise SystemExit(f"--mtp: could not read the model header ({e})")
         return []
-    server_has = False
-    if head and want is not False and not user_spec:
+    def server_has():
         try:
-            server_has = "draft-mtp" in ls_help(ls)
+            return "draft-mtp" in ls_help(ls)
         except Exception:
-            pass
-    on, why = mtp_decide(want, agent, head, declared, server_has, user_spec, dense=is_dense_model(model) if dense is None else dense)
+            return False
+    on, why, side = mtp_choice(want, agent, model, head, declared, server_has, user_spec, is_dense_model(model) if dense is None else dense)
     if why:
         say(why)
     if not on:
         return []
-    return MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
+    return (MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
+            + (["-md", side[0]] if side else []))
 
 def win_request_save(pid, path, timeout=60.0, proc=None):
     """Windows: ask the plugin inside llama-server `pid` to save its usage profile now (named event Local\\moe-cache-save-<pid>; a server on
@@ -2735,7 +2850,7 @@ SERVER_HELP = """\
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012, docs/results/archive/results-old-laptop.md section 31).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
 --exact    turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
-           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: not measured) and MTP in agent mode; the KV cache stays f16 unless it cannot fit the GPU at all
+           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: not measured) and MTP in agent mode (not for dense or qwen4exp models); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
            it under <cache>/autotune/. Later starts use the stored pick. --retune measures again. --exact and every flag of yours win (a dimension you set is left alone); --dry-run and --plan-json only show the stored pick
@@ -3402,6 +3517,14 @@ def vision_dense_start(a, extra, model, stock, size, avail):
     if mt:
         say(mt["line"])
     dense = bool(mt and mt["dense"])
+    side = mtp_sidecar_planned(a.mtp, model, extra, a.exact)
+    if side:                                # MODELS-1364: a separate head file takes memory of its own; counted like the projector (weights + a compute buffer)
+        mmb += side[2] + (MMPROJ_VRAM_HEADROOM if mm else 0)      # a compute buffer for each side file (the users of mm_bytes add one headroom)
+        size = (size or 0) + side[2]
+        if not a.stock and not (a.fast or a.hybrid or a.always_plugin) and size and avail:
+            stock = size + STOCK_HEADROOM <= avail
+        say(f"moe-cache: MTP head file {os.path.basename(side[0])} ({side[2] / 1e9:.2f} GB) counted in the RAM floor and, with {MMPROJ_VRAM_HEADROOM / 1e9:.1f} GB "
+            "for compute (an estimate), taken off the GPU memory the planner may use; not measured")
     return mm, mmb, dense, stock, size
 
 
@@ -5168,7 +5291,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
          once-used layers first (0..start-1, end..n-1), then loop layers from the front: same GPU bytes, bench decode 27.9 vs 20.0 tok/s (laptop RTX 4060, Q2_K_XL, 1.40x,
          5 valid runs vs 7, forecast). A dense looped model gets the same order for its FFN weights in dense_ffn_override (built, not measured: no such model yet).
       2. op-offload (prompt batches of CPU-held weights computed on the GPU): the old rule stands by default (--no-op-offload when anything is on the CPU). With
-         MOE_CACHE_LOOP_FIT=1 (opt-in until the PC run): ON when llama-server contains PR 32807 (build >= 12642; the bundled b12931 does), OFF for an older or unknown build, where it gives NaN. Without it the CPU computes the prompt for every CPU-held expert layer: laptop 64k
+         MOE_CACHE_LOOP_FIT=1 (opt-in until the PC run): ON when llama-server contains PR 32807 (build >= 12642; the bundled b12969 does), OFF for an older or unknown build, where it gives NaN. Without it the CPU computes the prompt for every CPU-held expert layer: laptop 64k
          prefill 77.7 tok/s off (-ub 128) vs 328 on (-ub 256, 1 loop layer on the CPU; Q2_K_XL, n=1, forecast, a build with the compact bias). NOT YET MEASURED ON THE PC
          (item P1, loop-speed-1). MOE_CACHE_INKLING_OP_OFFLOAD=1 / =0 forces it on / off. Not decided when nothing is on the CPU (--n-cpu-moe 0).
       3. micro-batch, at ANY placement (all on the GPU too): the relative-position bias is dense on Vulkan (PC buffer lines); on CUDA it was not seen dense in one laptop run
@@ -5197,7 +5320,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     arch, n_l, ls_, le_, cnt, n_head = lm
     a.loop_locked = fit_on                        # autotune lock only with MOE_CACHE_LOOP_FIT=1: with no env set the start is exactly 9114606's (critic 3)
     assumed = "" if arch in LOOP_KNOWN_ARCHS else f" (assumed from Inkling 2: {arch} was never run here)"
-    say("moe-cache: note: this model needs a llama.cpp that contains PR 32704 (commit 690b87d; the bundled build b12931 has it); a llama-server from before it answers '!!!!', then use one built with it (LLAMA_SERVER=...)" + assumed)
+    say("moe-cache: note: this model needs a llama.cpp that contains PR 32704 (commit 690b87d; the bundled build b12969 has it); a llama-server from before it answers '!!!!', then use one built with it (LLAMA_SERVER=...)" + assumed)
     own_ot = any(x in ("-ot", "--override-tensor", "--cpu-moe", "-cmoe") or x.startswith("--override-tensor=") for x in extra)
     own_nc = ncmoe_user is not None or a.n_cpu_moe is not None or any(x in ("--n-cpu-moe", "-ncmoe") for x in extra)
     nc = ncmoe if (ncmoe or "").isdigit() else ""
@@ -6792,7 +6915,7 @@ def run_launch_plan(plan):
             if not new:
                 say(f"moe-cache: llama-server ran out of GPU memory while loading ({what}): free some GPU memory (a game or browser may have taken it), or use a smaller --ctx / -ub / --gpu-margin", err=True)
                 return None
-            say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what}")
+            say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what}")
             return new
         if ncmoe_user is not None or "--n-cpu-moe" not in cmd:
             say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin", err=True)

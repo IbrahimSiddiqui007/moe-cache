@@ -39,7 +39,7 @@ def v(spec, k, ctx, use):
 doc = cat.load()
 check(cat.problems(doc) == [], "models.json: every entry complete, bytes = sum of the shards, every number has machine, date and source (" + "; ".join(cat.problems(doc)) + ")")
 ids = [m["id"] for m in doc["models"]]
-check(ids == list(pk.MODELS) and len(ids) == 8, f"the picker's MODELS are the catalogue's ({len(ids)} models)")
+check(ids == list(pk.MODELS) and len(ids) == 10, f"the picker's MODELS are the catalogue's ({len(ids)} models)")
 check(all(f["sha256"] and re.fullmatch(r"[0-9a-f]{64}", f["sha256"]) for m in doc["models"] for f in m["files"]), "every shard has its sha256 (the HF LFS oid)")
 check(all(m["hf"]["revision"] and m["license"] for m in doc["models"]), "every model has an HF revision and a licence")
 check(all(re.search(r"RESULTS \d|claim |benchmarks/|docs/", r["source"]) for m in doc["models"] for r in m["measured"]), "every measured number names its RESULTS section, claim or file")

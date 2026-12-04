@@ -1,4 +1,4 @@
 Third-party code in this repository (name, version, source, sha256 of the release archive, licence)
 
 ggml          0.25.1 (backend API 2) headers only   llama.cpp commit 7fe450e19                                                MIT   third_party/ggml/LICENSE
-ggml-v4       1.1.1 (backend API 3, op numbers moved at 1.0) headers only   llama.cpp commit cdaf1d9e8 (b12931)                    MIT   third_party/ggml-v4/LICENSE
+ggml-v4       1.1.1 (backend API 3, op numbers moved at 1.0) headers only   llama.cpp commit 74e7f4465 (b12969)                    MIT   third_party/ggml-v4/LICENSE
