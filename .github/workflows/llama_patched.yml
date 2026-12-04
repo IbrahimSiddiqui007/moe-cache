@@ -300,9 +300,9 @@ jobs:
         working-directory: llama.cpp
         run: |
           set -e
-          for v in off on; do
+          for v in off zero on; do
             echo "== codegen $v"
-            if [ $v = on ]; then export GGML_VK_CODEGEN=1; else unset GGML_VK_CODEGEN; fi
+            case $v in on) export GGML_VK_CODEGEN=1;; zero) export GGML_VK_CODEGEN=0;; *) unset GGML_VK_CODEGEN;; esac
             for o in MUL_MAT_EPILOGUE MUL_MAT_BRANCHES EPILOGUE_ALIAS MUL_MAT_ID; do
               P=""; [ $o = MUL_MAT_ID ] && P="-p iq2_s"   # MUL_MAT_ID: the routed-expert type of our 35B only (the full op list is long on lavapipe)
               GGML_VK_VISIBLE_DEVICES=0 build/bin/test-backend-ops test -o $o $P 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > ../cg_${v}_$o.log || true
@@ -312,6 +312,7 @@ jobs:
           done
           grep -Eq "codegen ON: [0-9]+ epilogue pipelines generated" ../cg_on_MUL_MAT_EPILOGUE.log || { echo "FAIL: the 0096 switch did not take effect (no generated epilogue pipeline)"; exit 1; }
           if grep -q "codegen ON" ../cg_off_MUL_MAT_EPILOGUE.log; then echo "FAIL: codegen ran with the switch unset"; exit 1; fi
+          if grep -q "codegen ON" ../cg_zero_MUL_MAT_EPILOGUE.log; then echo "FAIL: codegen ran with GGML_VK_CODEGEN=0"; exit 1; fi
       - name: "CPU + GPU row split (patch 0091): split result against a float reference for every row, share changes, weight buffer freed and replaced (a second CPU backend plays the GPU)"
         if: matrix.variant == 'patched'
         working-directory: llama.cpp/build/bin
