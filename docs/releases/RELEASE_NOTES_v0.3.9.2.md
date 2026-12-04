@@ -20,9 +20,11 @@
 
 No speed figure is claimed in this release.
 
-On our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, Windows, Vulkan) the release candidate without the CUDA fix above ran a six-turn conversation at 64k context with the launcher's default settings on Qwen3.8-Flash-Next IQ3_XXS, Qwen4-35B-A3B Q4_K_M and Qwen3.6-35B (two quantisations), with no crash and no out-of-memory in the counted runs (a forecast: one machine, one or two counted runs per model).
+On our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, Windows, Vulkan) the release candidate without the CUDA fix above ran six-turn conversations with the launcher's own plans: at 64k context on Qwen3.8-Flash-Next IQ3_XXS, Qwen4-35B-A3B Q4_K_M and Qwen3.6-35B (two quantisations), and once at 128k on Qwen3.8-Flash-Next. There was no crash and no out-of-memory in any of the nine runs, including the 128k run. Four runs, the 128k one among them, were first set aside by a harness check that misread the server log; the plugin was on in all of them. The harness set `MOE_CACHE_LIB` (the launcher swapped in the library a user gets) and `MOE_CACHE_STATS_SIGNAL=1` (a statistics dump on request). All of this is a forecast: one machine, one or two runs per model.
 
-**The f16 KV default costs prompt speed on Qwen3.8-Flash-Next.** On our test PC at 64k it read long prompts slower than an earlier build that stored the KV cache as q8_0 (forecast, one machine; the llama.cpp build changed too, so the two causes were not separated).
+**128k, Qwen3.8-Flash-Next, on our test PC:** one run, prompt 208.3 tok/s, decode 18.24 tok/s. There is no reference to compare it with.
+
+**Prompts were slower on Qwen3.8-Flash-Next at 64k.** On our test PC it read long prompts slower than the previous kit with a q8_0 KV cache; decode was level. The KV cache type (q8_0 to f16), the llama.cpp build, the kit and the CPU split (`--n-cpu-moe` 45 before, 47 and 46 now) changed together, so the cause is not separated (a forecast, one machine).
 
 ## Qwen4-35B-A3B
 
