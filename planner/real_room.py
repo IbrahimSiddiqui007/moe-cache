@@ -132,7 +132,7 @@ def learned_text(cache_dir, now=None):
     for dev, d in sorted(_read_json(_store_file(cache_dir)).items()):
         info = room_ceiling_info(cache_dir, dev, now) if isinstance(d, dict) else None
         if info:
-            out.append(f"GPU {dev}: planning ceiling {info[0] / 1024:.2f} GiB of dedicated memory, learned {_age_text(info[1])} ago (the card paged; kept {ROOM_KEEP_S // 86400} days unless a later start sees the room back or the other programs' use moves by {OTHERS_MOVED_MIB} MiB; {const_label("ROOM_KEEP_S", "OTHERS_MOVED_MIB")})")
+            out.append(f"GPU {dev}: planning ceiling {info[0] / 1024:.2f} GiB of dedicated memory, learned {_age_text(info[1])} ago (the card paged; kept {ROOM_KEEP_S // 86400} days unless a later start sees the room back or the other programs' use moves by {OTHERS_MOVED_MIB} MiB; {const_label('ROOM_KEEP_S', 'OTHERS_MOVED_MIB')})")
     md = os.path.join(cache_dir, "measured")
     n = 0
     try:
