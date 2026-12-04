@@ -51,5 +51,5 @@ grep -q '^-        GGML_ASSERT(ctx->compute_ctx.expired());' "$P95" || fail "009
 # 0096 (DECODE-969): codegen stays OFF unless GGML_VK_CODEGEN is set, and a run that has it on says so on stderr (the PC arm check reads that line)
 P96="$HERE/patches/llama.cpp/0096-vulkan-generated-epilogue-fusion.patch"
 grep -q 'getenv("GGML_VK_CODEGEN") != nullptr && getenv("GGML_VK_DISABLE_CODEGEN") == nullptr' "$P96" || fail "0096: codegen must be off unless GGML_VK_CODEGEN is set"
-grep -q 'codegen ON (GGML_VK_CODEGEN=1)' "$P96" || fail "0096: the runtime codegen ON line is missing"
+grep -q 'codegen ON: %zu epilogue pipelines generated' "$P96" || fail "0096: the runtime line the arm checks read (codegen ON: N epilogue pipelines generated) is missing"
 echo "apply_llama_patches_test: PASS"

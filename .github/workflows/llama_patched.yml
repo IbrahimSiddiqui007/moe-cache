@@ -309,7 +309,7 @@ jobs:
               grep -q "tests passed" ../cg_${v}_$o.log && ! grep -q "FAIL" ../cg_${v}_$o.log || { echo "FAIL: $o with codegen $v"; tail -30 ../cg_${v}_$o.log; exit 1; }
             done
           done
-          grep -q "codegen ON (GGML_VK_CODEGEN=1)" ../cg_on_MUL_MAT_EPILOGUE.log || { echo "FAIL: the 0096 switch did not take effect"; exit 1; }
+          grep -Eq "codegen ON: [0-9]+ epilogue pipelines generated" ../cg_on_MUL_MAT_EPILOGUE.log || { echo "FAIL: the 0096 switch did not take effect (no generated epilogue pipeline)"; exit 1; }
           if grep -q "codegen ON" ../cg_off_MUL_MAT_EPILOGUE.log; then echo "FAIL: codegen ran with the switch unset"; exit 1; fi
       - name: "CPU + GPU row split (patch 0091): split result against a float reference for every row, share changes, weight buffer freed and replaced (a second CPU backend plays the GPU)"
         if: matrix.variant == 'patched'
