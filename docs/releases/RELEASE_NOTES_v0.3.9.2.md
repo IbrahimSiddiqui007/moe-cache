@@ -18,7 +18,7 @@
 
 ## Measured
 
-No speed figure is claimed in this release.
+No speed claim is made (no comparison with stock, no gain claimed); the figures below are single-run records.
 
 On our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, Windows, Vulkan) the release candidate without the CUDA fix above ran six-turn conversations with the launcher's own plans: at 64k context on Qwen3.8-Flash-Next IQ3_XXS, Qwen4-35B-A3B Q4_K_M and Qwen3.6-35B (two quantisations), and once at 128k on Qwen3.8-Flash-Next. There was no crash and no out-of-memory in any of the nine runs, including the 128k run. Four runs, the 128k one among them, were first set aside by a harness check that misread the server log; the plugin was on in all of them. The harness set `MOE_CACHE_LIB` (the launcher swapped in the library a user gets) and `MOE_CACHE_STATS_SIGNAL=1` (a statistics dump on request). All of this is a forecast: one machine, one or two runs per model.
 
