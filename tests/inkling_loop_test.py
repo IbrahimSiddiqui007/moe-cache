@@ -22,7 +22,7 @@ gguf_plan.model_layout = lambda p: {"expert_bytes_by_layer": {i: (668 if i in (2
 mc.ls_build = lambda ls: None; mc._LS_BUILD.clear()
 mc.model_parts = lambda m: [m]
 mc.say = lambda *a, **k: None
-A = lambda **kw: types.SimpleNamespace(**{"exact": False, "cpu_only": False, "n_cpu_moe": None, "ub": "auto", **kw})
+A = lambda **kw: types.SimpleNamespace(**{"exact": False, "cpu_only": False, "n_cpu_moe": None, "ub": "auto", "loop_armed": True, **kw})
 
 extra = ["-ub", "2048", "-b", "2048"]
 ub, nc = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "12", None, False)
@@ -339,6 +339,11 @@ check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), None) is False, "
 check(mc.loop_keeps_stock(A(loop_no_switch=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "loop_no_switch (the first plan was outside the measured case): the old engine choice")
 _a = A(); mc.loop_keeps_stock(_a, [], "m.gguf", "ls", None, _M(), 65536)
 check(getattr(_a, "loop_switched", False) is True, "a switch is flagged for _loop_switch_plan")
+check(mc.loop_keeps_stock(A(loop_armed=False), [], "m.gguf", "ls", None, _M(), 65536) is False, "not armed by _loop_switch_plan: the old engine choice (fails closed)")
+check(mc.loop_keeps_stock(A(long_prompt=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --long-prompt: the old engine choice")
+os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = "1"
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "MOE_CACHE_PROMPT_OFFLOAD set: the old engine choice")
+del os.environ["MOE_CACHE_PROMPT_OFFLOAD"]
 mc.ls_build = lambda ls: 12930; mc._LS_BUILD.clear()
 check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "build below b12931: the old engine choice")
 mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()

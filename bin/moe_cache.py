@@ -3681,7 +3681,9 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     and no loop-layer experts on the CPU, at a context up to LOOP_SWITCH_MAX_CTX. A looped model is planned once without printing; when the switch holds, the lines are
     printed and the switch line follows; when it does not (op-offload off, a loop layer on the CPU, or a -ub other than the measured LOOP_DEFAULT_UB), the plan is made again from the same inputs with the old engine choice (printed live).
     Every other model: one plan, printed live, as before."""
+    planner_path()                                # loop_meta reads the header through planner/gguf_plan (critic c6755b25: without this the check was skipped on a real launch)
     mdl = str(getattr(a, "model", "") or "")
+    a.loop_armed = False
     looped = bool(mdl) and os.path.isfile(mdl) and bool(loop_meta(mdl)) and not getattr(a, "loop_no_switch", False)
     if not looped:
         a.loop_no_switch = True if mdl and not os.path.isfile(mdl) else getattr(a, "loop_no_switch", False)     # a model not yet on disk: no switch (nothing to read)
@@ -3694,6 +3696,7 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         return _launch_plan(a, extra, argv, machine)
     said0 = set(_SAID_ONCE)
     a.loop_switched, a.loop_opo, a.loop_cpu_loop = False, None, None
+    a.loop_armed = True                           # loop_keeps_stock switches only under this pass (fails closed everywhere else)
     _TL.quiet = outer_quiet + 1
     try:
         plan = _launch_plan(a, extra, argv, machine)
@@ -5386,6 +5389,10 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
     386.5 / 31.62 tok/s. Plain llama-server with the default: -ub 512, op-offload, 10 CPU layers, 763.9 / 36.20 (prompt +97.7 %, decode +14.5 %). So a looped model whose
     default applies on the stock engine stays on the stock engine. Only reached when the model fits in RAM (the caller's stock decision); --always-plugin, --exact,
     MOE_CACHE_LOOP_UB and every other case outside loop_default_on keep the old engine choice."""
+    if not getattr(a, "loop_armed", False):
+        return False                               # only inside _loop_switch_plan's checked pass (fail closed: a direct call or an unchecked path keeps the old choice)
+    if getattr(a, "long_prompt", False) or os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "").strip():
+        return False                               # your --long-prompt / prompt offload asks for the plugin's prompt paths: the old engine choice
     if not loop_meta(model) or getattr(a, "multi_gpu", False) or getattr(a, "loop_no_switch", False):
         return False                               # --multi-gpu: not the measured scope (one GPU); loop_no_switch: _loop_switch_plan found the stock plan outside it
     if not str(ctx or "").isdigit() or int(ctx) > LOOP_SWITCH_MAX_CTX:
