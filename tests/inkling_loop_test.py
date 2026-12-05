@@ -319,34 +319,91 @@ class _M:
 for k in ("MOE_CACHE_LOOP_UB", "MOE_CACHE_LOOP_FIT"):
     os.environ.pop(k, None)
 mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is True, "looped model, Vulkan, b12969: stays on the stock engine")
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", "  Vulkan0: X", _M("  CUDA0: Y")) is True, "the listing passed in wins over a new device read")
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M("  CUDA0: NVIDIA")) is False, "CUDA server: the old engine choice")
-check(mc.loop_keeps_stock(A(exact=True), [], "m.gguf", "ls", None, _M()) is False, "--exact: the old engine choice")
-check(mc.loop_keeps_stock(A(), ["-fa", "off"], "m.gguf", "ls", None, _M()) is False, "flash attention off: the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is True, "looped model, Vulkan, b12969: stays on the stock engine")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", "  Vulkan0: X", _M("  CUDA0: Y"), 65536) is True, "the listing passed in wins over a new device read")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M("  CUDA0: NVIDIA"), 65536) is False, "CUDA server: the old engine choice")
+check(mc.loop_keeps_stock(A(exact=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "--exact: the old engine choice")
+check(mc.loop_keeps_stock(A(), ["-fa", "off"], "m.gguf", "ls", None, _M(), 65536) is False, "flash attention off: the old engine choice")
 os.environ["MOE_CACHE_LOOP_UB"] = "dense"
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "MOE_CACHE_LOOP_UB=dense: the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "MOE_CACHE_LOOP_UB=dense: the old engine choice")
 del os.environ["MOE_CACHE_LOOP_UB"]
-check(mc.loop_keeps_stock(A(), ["-ub", "2048"], "m.gguf", "ls", None, _M()) is False, "your -ub 2048 after --: above the compact range, the old engine choice")
-check(mc.loop_keeps_stock(A(ub="2048"), [], "m.gguf", "ls", None, _M()) is False, "your --ub 2048: the old engine choice")
-check(mc.loop_keeps_stock(A(), ["-ub", "512"], "m.gguf", "ls", None, _M()) is True, "your -ub 512 after --: inside the range, stock engine")
-check(mc.loop_keeps_stock(A(loop_ub_over=True), [], "m.gguf", "ls", None, _M()) is True, "a stale loop_ub_over from an earlier plan is recomputed")
-check(mc.loop_keeps_stock(A(multi_gpu=True), [], "m.gguf", "ls", None, _M()) is False, "--multi-gpu: not the measured scope, the old engine choice")
-check(mc.loop_keeps_stock(A(model_type={"loop": mc.loop_meta("m.gguf"), "dense": False}), [], "m.gguf", "ls", None, _M()) is True, "model_type dict path (as _launch_plan sets it)")
-check(mc.loop_keeps_stock(A(model_type={"loop": mc.loop_meta("m.gguf"), "dense": True}), [], "m.gguf", "ls", None, _M()) is False, "model_type says dense: the old engine choice")
+check(mc.loop_keeps_stock(A(), ["-ub", "2048"], "m.gguf", "ls", None, _M(), 65536) is False, "your -ub 2048 after --: above the compact range, the old engine choice")
+check(mc.loop_keeps_stock(A(ub="2048"), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --ub 2048: the old engine choice")
+check(mc.loop_keeps_stock(A(), ["-ub", "512"], "m.gguf", "ls", None, _M(), 65536) is True, "your -ub 512 after --: inside the range, stock engine")
+check(mc.loop_keeps_stock(A(loop_ub_over=True), [], "m.gguf", "ls", None, _M(), 65536) is True, "a stale loop_ub_over from an earlier plan is recomputed")
+check(mc.loop_keeps_stock(A(multi_gpu=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "--multi-gpu: not the measured scope, the old engine choice")
+check(mc.loop_keeps_stock(A(model_type={"loop": mc.loop_meta("m.gguf"), "dense": False}), [], "m.gguf", "ls", None, _M(), 65536) is True, "model_type dict path (as _launch_plan sets it)")
+check(mc.loop_keeps_stock(A(model_type={"loop": mc.loop_meta("m.gguf"), "dense": True}), [], "m.gguf", "ls", None, _M(), 65536) is False, "model_type says dense: the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 131072) is False, "128k: above the measured context, the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), None) is False, "context unknown: the old engine choice")
+check(mc.loop_keeps_stock(A(loop_no_switch=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "loop_no_switch (the first plan was outside the measured case): the old engine choice")
+_a = A(); mc.loop_keeps_stock(_a, [], "m.gguf", "ls", None, _M(), 65536)
+check(getattr(_a, "loop_switched", False) is True, "a switch is flagged for _loop_switch_plan")
 mc.ls_build = lambda ls: 12930; mc._LS_BUILD.clear()
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "build below b12931: the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "build below b12931: the old engine choice")
 mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
 rename("future_looped")
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "another looped arch: the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "another looped arch: the old engine choice")
 rename("inkling2_loop")
 _lm = mc.loop_meta; mc.loop_meta = lambda m: None
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "not a looped model: the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "not a looped model: the old engine choice")
 mc.loop_meta = _lm
 class _Bad:
     def list_devices(s, ls): raise OSError("no server")
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _Bad()) is False, "device list unreadable: the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _Bad(), 65536) is False, "device list unreadable: the old engine choice")
 mc.ls_build = lambda ls: None; mc._LS_BUILD.clear()
+
+# INKLING-1250 (Sonnet critic of 438f6399): _loop_switch_plan keeps the engine switch only when the final plan has op-offload on, no loop layer on the CPU and -ub 512;
+# otherwise it plans again with the old engine choice from the same inputs. A fake _launch_plan stands in for the planner (the inputs it sees and the flags it sets).
+import io, contextlib, tempfile
+_mf = tempfile.NamedTemporaryFile(suffix=".gguf", delete=False); _mf.close()
+_real_lp = mc._launch_plan
+def _fake(opo, loop_cpu, ub, switch=True):
+    calls = []
+    def lp(a, extra, argv, machine):
+        calls.append((dict(a.__dict__), list(extra)))
+        mc.say("moe-cache: plan line " + str(len(calls)))
+        extra.append("--mutated")
+        a.mutated = True
+        sw = switch and not getattr(a, "loop_no_switch", False)
+        a.loop_switched = sw
+        a.loop_opo, a.loop_cpu_loop = (opo, loop_cpu) if sw else (False, None)
+        return types.SimpleNamespace(cmd=["llama-server", "-ub", ub if sw else "128"])
+    return lp, calls
+def _run(opo, loop_cpu, ub, switch=True, quiet=False):
+    lp, calls = _fake(opo, loop_cpu, ub, switch)
+    mc._launch_plan = lp
+    a = types.SimpleNamespace(model=_mf.name, x=1); ex = ["-c", "65536"]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        plan = mc.launch_plan(a, ex, [], machine=object(), quiet=quiet)
+    mc._launch_plan = _real_lp
+    return plan, calls, out.getvalue(), a, ex
+def _say(msg, err=False):          # the real say (muted at the top of this file): notes recorders + print unless quiet
+    for rec in getattr(mc._TL, "notes", ()):
+        rec.append((str(msg), bool(err)))
+    if not getattr(mc._TL, "quiet", 0):
+        print(msg, file=sys.stderr if err else sys.stdout, flush=True)
+_muted = mc.say; mc.say = _say
+mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
+plan, calls, out, a, ex = _run(True, 0, "512")
+check(len(calls) == 1 and "plain llama-server runs it" in out and "plan line 1" in out and "-ub 512" in out, f"kept: one plan, its lines printed, then the switch line [{out!r}]")
+check(any("plain llama-server runs it" in t for t, e in plan.notes), "kept: the switch line is in plan.notes")
+for label, args in (("op-offload off", (False, 0, "512")), ("a loop layer on the CPU", (True, 3, "512")), ("placement unknown", (True, None, "512")), ("-ub 256", (True, 0, "256"))):
+    plan, calls, out, a, ex = _run(*args)
+    check(len(calls) == 2 and calls[1][0].get("loop_no_switch") is True and "mutated" not in calls[1][0] and calls[1][1] == ["-c", "65536"]
+          and "plain llama-server runs it" not in out and out.count("plan line 1") == 0 and "plan line 2" in out,
+          f"{label}: planned again from the same inputs with the old engine choice, the first plan's lines not shown [{out!r}]")
+plan, calls, out, a, ex = _run(True, 0, "512", switch=False)
+check(len(calls) == 1 and "plan line 1" in out and "plain llama-server runs it" not in out, "no switch: one plan, lines shown, no switch line")
+plan, calls, out, a, ex = _run(True, 0, "512", quiet=True)
+check(out == "" and any("plain llama-server runs it" in t for t, e in plan.notes), "quiet (control page): nothing printed, the line is in plan.notes")
+mc.loop_meta = lambda m: None
+plan, calls, out, a, ex = _run(True, 0, "512")
+check(len(calls) == 1 and "plan line 1" in out, "not a looped model: one plan printed live, as before")
+mc.loop_meta = _lm
+mc.say = _muted
+os.unlink(_mf.name)
 
 print("inkling_loop_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)

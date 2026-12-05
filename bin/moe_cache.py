@@ -3665,7 +3665,7 @@ def launch_plan(a, extra, argv, machine=None, quiet=False):
         lock.acquire()
         old_umask = os.umask(0o077)       # the plan builder sets 0077 for the files a launch writes; a caller that only describes a launch keeps its own
     try:
-        plan = _launch_plan(a, extra, argv, machine)
+        plan = _loop_switch_plan(a, extra, argv, machine, notes, _TL.quiet)
     finally:
         recorders.remove(notes)
         _TL.quiet, _TL.max_ram = old_quiet, old_max_ram
@@ -3674,6 +3674,57 @@ def launch_plan(a, extra, argv, machine=None, quiet=False):
             lock.release()
     plan.notes = notes
     return plan
+
+
+def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
+    """INKLING-1250 (critic c6bcca23 / 438f6399, Sonnet 12-05): the engine switch of loop_keeps_stock is kept only when the FINAL stock plan has what the PC measured: op-offload on
+    and no loop-layer experts on the CPU, at a context up to LOOP_SWITCH_MAX_CTX. A looped model is planned once without printing; when the switch holds, the lines are
+    printed and the switch line follows; when it does not (op-offload off, a loop layer on the CPU, or a -ub other than the measured LOOP_DEFAULT_UB), the plan is made again from the same inputs with the old engine choice (printed live).
+    Every other model: one plan, printed live, as before."""
+    mdl = str(getattr(a, "model", "") or "")
+    looped = bool(mdl) and os.path.isfile(mdl) and bool(loop_meta(mdl)) and not getattr(a, "loop_no_switch", False)
+    if not looped:
+        a.loop_no_switch = True if mdl and not os.path.isfile(mdl) else getattr(a, "loop_no_switch", False)     # a model not yet on disk: no switch (nothing to read)
+        return _launch_plan(a, extra, argv, machine)
+    import copy
+    try:
+        a0, x0 = copy.deepcopy(a), list(extra)
+    except Exception:
+        a.loop_no_switch = True                   # cannot plan twice from the same inputs: keep the old engine choice
+        return _launch_plan(a, extra, argv, machine)
+    said0 = set(_SAID_ONCE)
+    a.loop_switched, a.loop_opo, a.loop_cpu_loop = False, None, None
+    _TL.quiet = outer_quiet + 1
+    try:
+        plan = _launch_plan(a, extra, argv, machine)
+    except BaseException:
+        _TL.quiet = outer_quiet
+        for t, e in notes:                         # a plan that stops (SystemExit, error) shows what it said before stopping, as when printed live
+            if not outer_quiet:
+                print(t, file=sys.stderr if e else sys.stdout, flush=True)
+        raise
+    finally:
+        _TL.quiet = outer_quiet
+    if not a.loop_switched:
+        for t, e in notes:
+            if not outer_quiet:
+                print(t, file=sys.stderr if e else sys.stdout, flush=True)
+        return plan
+    ub = arg_after(getattr(plan, "cmd", None) or [], "-ub", "--ubatch-size")
+    if a.loop_opo is True and a.loop_cpu_loop == 0 and str(ub) == str(LOOP_DEFAULT_UB):
+        for t, e in notes:
+            if not outer_quiet:
+                print(t, file=sys.stderr if e else sys.stdout, flush=True)
+        say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
+            "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs, a forecast; "
+            "--always-plugin keeps the plugin)")
+        return plan
+    del notes[:]
+    _SAID_ONCE.clear(); _SAID_ONCE.update(said0)
+    a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
+    extra[:] = x0
+    a.loop_no_switch = True                       # the stock plan would run without op-offload or with loop layers on the CPU: not the measured case
+    return _launch_plan(a, extra, argv, machine)
 
 
 _PLAN_MODULE = []
@@ -5326,14 +5377,19 @@ def loop_default_on(a, extra, model, ls, stock):
     return bool(build and build >= LOOP_COMPACT_BIAS_BUILD)
 
 
-def loop_keeps_stock(a, extra, model, ls, listing, machine):
+LOOP_SWITCH_MAX_CTX = 65536   # INKLING-1250: the engine switch only up to the measured context (PC 64k); 128k+ keep the old choice until measured
+
+
+def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
     """INKLING-1250 (PC 2026-12-05, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS, 64k 6-turn, patched kit 4953f51f, warm start then A B B A, n=2 = forecast): a looped model that fits
     in RAM went to the plugin's executor (plugin_for_partial_offload), where the compact-bias default (loop_default_on) never applies: -ub 256, 13 CPU layers, no op-offload,
     386.5 / 31.62 tok/s. Plain llama-server with the default: -ub 512, op-offload, 10 CPU layers, 763.9 / 36.20 (prompt +97.7 %, decode +14.5 %). So a looped model whose
     default applies on the stock engine stays on the stock engine. Only reached when the model fits in RAM (the caller's stock decision); --always-plugin, --exact,
     MOE_CACHE_LOOP_UB and every other case outside loop_default_on keep the old engine choice."""
-    if not loop_meta(model) or getattr(a, "multi_gpu", False):
-        return False                               # --multi-gpu: not the measured scope (one GPU)
+    if not loop_meta(model) or getattr(a, "multi_gpu", False) or getattr(a, "loop_no_switch", False):
+        return False                               # --multi-gpu: not the measured scope (one GPU); loop_no_switch: _loop_switch_plan found the stock plan outside it
+    if not str(ctx or "").isdigit() or int(ctx) > LOOP_SWITCH_MAX_CTX:
+        return False
     ub_asked = a.ub if str(getattr(a, "ub", "auto")) != "auto" else arg_after(extra, "-ub", "--ubatch-size")
     a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # the same rule tune_launch applies later (critic c6bcca23: stale here before)
     try:
@@ -5343,8 +5399,7 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine):
     a.vulkan_listing = vulkan_listing(dl)          # set again after the memory stage from the same listing
     if not loop_default_on(a, extra, model, ls, True):
         return False
-    say("moe-cache: looped model with the compact-bias default (-ub 512, op-offload): plain llama-server runs it, not the plugin's expert executor, because the default exists "
-        "only there (on our test PC, RX 9070 XT, Inkling 2 Mini IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs each, a forecast; --always-plugin keeps the plugin)")
+    a.loop_switched = True                     # the line is printed by _loop_switch_plan after the plan, with the real -ub, only when the switch is kept
     return True
 
 
@@ -5490,6 +5545,8 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
             why = f"op-offload would stage {staged / 2**20:.0f} MiB of experts and the compute buffer the planner kept ({budget or '?'} MiB) has no room for it at -ub 128"
         else:
             opo, why = True, f"llama-server b{build} contains PR 32807{assumed}"
+    a.loop_opo = bool(opo) and not user_nopo
+    a.loop_cpu_loop = len(loop_cpu) if cpu is not None else None      # INKLING-1250: read by _loop_switch_plan
     if why and not opo and not user_nopo:
         extra.append("--no-op-offload")
     if why and not user_nopo:
@@ -6746,7 +6803,9 @@ def _launch_plan(a, extra, argv, machine):
         except Exception as e:
             say(f"moe-cache: could not read the GPU driver version ({type(e).__name__}: {e}): the plan keeps no driver tag", err=True)      # the version was lost silently
     if stock and not dense and not a.stock:
-        why = None if loop_keeps_stock(a, extra, model, ls, listing, machine) else plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes)
+        why = plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes)
+        if why and loop_keeps_stock(a, extra, model, ls, listing, machine, ctx):
+            why = None                    # INKLING-1250: only where the plugin would have run; _loop_switch_plan keeps it only inside the measured case
         if why:
             say(why); stock = False
             a.partial_offload = True          # LAUNCHER-1236: the model fits in RAM; the long-prompt default (measured only on a model bigger than RAM) stays off here
