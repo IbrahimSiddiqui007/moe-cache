@@ -4,7 +4,7 @@
 
 | Area | Change |
 |---|---|
-| Launcher / Windows load | **Default change (owner 2026-12-05, MEM-1387): on Windows the launcher sets `LLAMA_NO_MMAP_PREFETCH=1` for the server, so the bundled llama.cpp (patch 0097) no longer prefetches the whole model file when it maps it.** Lower RAM peak while loading: PC A/B on one big MoE model (Flash-Next, 75.8 GB), load peak 30.9 / 27.9 GB without vs 19.6 / 19.4 GB with, answers identical 4/4, prompt and decode speed equal, load time 22-26 s vs 20 s (n=2 each, forecast; records `handover/sessions/chain31/files/records/mem1387_20261205/`). No speed claim. Your own `LLAMA_NO_MMAP_PREFETCH` wins (`0` turns it off); `--exact` leaves it unset; Linux is unchanged. |
+| Launcher / Windows load | **Default change (owner 2026-12-05, MEM-1387): on Windows the launcher sets `LLAMA_NO_MMAP_PREFETCH=1` for the server, so the bundled llama.cpp (patch 0097) no longer prefetches the whole model file when it maps it.** Lower RAM peak while loading: PC A/B on one big MoE model (Flash-Next, 75.8 GB), load peak 30.9 / 27.9 GB without vs 19.6 / 19.4 GB with, answers identical 4/4, prompt and decode speed equal, load time 22-26 s vs 20 s (n=2 each, forecast; the first off run was a prompt-speed outlier, 219 vs 333-342 tok/s in the other three runs, and it ran with `--n-cpu-moe 47` where the other three used 46; records `handover/sessions/chain31/files/records/mem1387_20261205/`). No speed claim. The plan line is printed only when the server carries patch 0097; an official llama.cpp ignores the variable. Your own `LLAMA_NO_MMAP_PREFETCH` wins (`0` turns it off); `--exact` leaves it unset; Linux is unchanged. |
 
 ## 0.3.9.2 (2026-12-04)
 
