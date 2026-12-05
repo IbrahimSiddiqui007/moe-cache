@@ -378,6 +378,7 @@
   },
   "linux/plain_ram12": {
    "calls": [
+    "<TMP>/llama-server --version",
     "<TMP>/llama-server --help"
    ],
    "rc": 0,
