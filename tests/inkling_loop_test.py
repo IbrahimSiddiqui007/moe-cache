@@ -327,6 +327,13 @@ check(mc.loop_keeps_stock(A(), ["-fa", "off"], "m.gguf", "ls", None, _M()) is Fa
 os.environ["MOE_CACHE_LOOP_UB"] = "dense"
 check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "MOE_CACHE_LOOP_UB=dense: the old engine choice")
 del os.environ["MOE_CACHE_LOOP_UB"]
+check(mc.loop_keeps_stock(A(), ["-ub", "2048"], "m.gguf", "ls", None, _M()) is False, "your -ub 2048 after --: above the compact range, the old engine choice")
+check(mc.loop_keeps_stock(A(ub="2048"), [], "m.gguf", "ls", None, _M()) is False, "your --ub 2048: the old engine choice")
+check(mc.loop_keeps_stock(A(), ["-ub", "512"], "m.gguf", "ls", None, _M()) is True, "your -ub 512 after --: inside the range, stock engine")
+check(mc.loop_keeps_stock(A(loop_ub_over=True), [], "m.gguf", "ls", None, _M()) is True, "a stale loop_ub_over from an earlier plan is recomputed")
+check(mc.loop_keeps_stock(A(multi_gpu=True), [], "m.gguf", "ls", None, _M()) is False, "--multi-gpu: not the measured scope, the old engine choice")
+check(mc.loop_keeps_stock(A(model_type={"loop": mc.loop_meta("m.gguf"), "dense": False}), [], "m.gguf", "ls", None, _M()) is True, "model_type dict path (as _launch_plan sets it)")
+check(mc.loop_keeps_stock(A(model_type={"loop": mc.loop_meta("m.gguf"), "dense": True}), [], "m.gguf", "ls", None, _M()) is False, "model_type says dense: the old engine choice")
 mc.ls_build = lambda ls: 12930; mc._LS_BUILD.clear()
 check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "build below b12931: the old engine choice")
 mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()

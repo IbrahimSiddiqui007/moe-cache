@@ -5332,8 +5332,10 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine):
     386.5 / 31.62 tok/s. Plain llama-server with the default: -ub 512, op-offload, 10 CPU layers, 763.9 / 36.20 (prompt +97.7 %, decode +14.5 %). So a looped model whose
     default applies on the stock engine stays on the stock engine. Only reached when the model fits in RAM (the caller's stock decision); --always-plugin, --exact,
     MOE_CACHE_LOOP_UB and every other case outside loop_default_on keep the old engine choice."""
-    if not loop_meta(model):
-        return False
+    if not loop_meta(model) or getattr(a, "multi_gpu", False):
+        return False                               # --multi-gpu: not the measured scope (one GPU)
+    ub_asked = a.ub if str(getattr(a, "ub", "auto")) != "auto" else arg_after(extra, "-ub", "--ubatch-size")
+    a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # the same rule tune_launch applies later (critic c6bcca23: stale here before)
     try:
         dl = listing if listing is not None else machine.list_devices(ls)
     except Exception:
@@ -5341,8 +5343,8 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine):
     a.vulkan_listing = vulkan_listing(dl)          # set again after the memory stage from the same listing
     if not loop_default_on(a, extra, model, ls, True):
         return False
-    say("moe-cache: looped model with the compact-bias default: plain llama-server runs it, not the plugin's expert executor (on our test PC, RX 9070 XT, Inkling 2 Mini "
-        "IQ4_XS at 64k: prompt about 2x, decode +14 %, two runs each; --always-plugin keeps the plugin)")
+    say("moe-cache: looped model with the compact-bias default (-ub 512, op-offload): plain llama-server runs it, not the plugin's expert executor, because the default exists "
+        "only there (on our test PC, RX 9070 XT, Inkling 2 Mini IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs each, a forecast; --always-plugin keeps the plugin)")
     return True
 
 
