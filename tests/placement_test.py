@@ -600,7 +600,7 @@ mc.plugin_for_partial_offload(_a9w, LS, TWIN, 32768, _PM2(), gpu_w, 0)
 check(abs(seen_t["free"] / 2**30 - 12.9) < 0.01 and seen_t.get("free_source") == "room" and "reserve_gb" not in seen_t, "engine check on Windows AMD: the room figure, not llama-server's 14.65 GiB")
 gguf_plan.tune = real_tune
 src_order = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
-i_g, i_p = src_order.index("vram_user, listing, gpu = gpu_stage(a, ls, win, machine)"), src_order.index("why = plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes)")
+i_g, i_p = src_order.index("vram_user, listing, gpu = gpu_stage(a, ls, win, machine)"), src_order.index("plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes)")
 check(i_g < i_p, "launch order: the GPU facts (room) come before the engine choice")
 
 # 8. multigpu.py and tune() share the placement arithmetic

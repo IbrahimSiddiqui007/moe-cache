@@ -5326,6 +5326,26 @@ def loop_default_on(a, extra, model, ls, stock):
     return bool(build and build >= LOOP_COMPACT_BIAS_BUILD)
 
 
+def loop_keeps_stock(a, extra, model, ls, listing, machine):
+    """INKLING-1250 (PC 2026-12-05, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS, 64k 6-turn, patched kit 4953f51f, warm start then A B B A, n=2 = forecast): a looped model that fits
+    in RAM went to the plugin's executor (plugin_for_partial_offload), where the compact-bias default (loop_default_on) never applies: -ub 256, 13 CPU layers, no op-offload,
+    386.5 / 31.62 tok/s. Plain llama-server with the default: -ub 512, op-offload, 10 CPU layers, 763.9 / 36.20 (prompt +97.7 %, decode +14.5 %). So a looped model whose
+    default applies on the stock engine stays on the stock engine. Only reached when the model fits in RAM (the caller's stock decision); --always-plugin, --exact,
+    MOE_CACHE_LOOP_UB and every other case outside loop_default_on keep the old engine choice."""
+    if not loop_meta(model):
+        return False
+    try:
+        dl = listing if listing is not None else machine.list_devices(ls)
+    except Exception:
+        return False
+    a.vulkan_listing = vulkan_listing(dl)          # set again after the memory stage from the same listing
+    if not loop_default_on(a, extra, model, ls, True):
+        return False
+    say("moe-cache: looped model with the compact-bias default: plain llama-server runs it, not the plugin's expert executor (on our test PC, RX 9070 XT, Inkling 2 Mini "
+        "IQ4_XS at 64k: prompt about 2x, decode +14 %, two runs each; --always-plugin keeps the plugin)")
+    return True
+
+
 def loop_stage_bytes(model):
     """The bytes op-offload copies to the GPU while only once-used layers are on the CPU: the largest once-used layer's experts (file header). 0 when unreadable."""
     lm = loop_meta(model)
@@ -6724,7 +6744,7 @@ def _launch_plan(a, extra, argv, machine):
         except Exception as e:
             say(f"moe-cache: could not read the GPU driver version ({type(e).__name__}: {e}): the plan keeps no driver tag", err=True)      # the version was lost silently
     if stock and not dense and not a.stock:
-        why = plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes)
+        why = None if loop_keeps_stock(a, extra, model, ls, listing, machine) else plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes)
         if why:
             say(why); stock = False
             a.partial_offload = True          # LAUNCHER-1236: the model fits in RAM; the long-prompt default (measured only on a model bigger than RAM) stays off here

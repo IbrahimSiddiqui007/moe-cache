@@ -312,5 +312,34 @@ rename("inkling2_loop")
 check(mc.loop_stage_bytes("m.gguf") == 668 * MiB, "op-offload room = the largest once-used layer's experts")
 mc.ls_build = lambda ls: None; mc._LS_BUILD.clear()
 
+# INKLING-1250 (PC 12-05): a looped model where the default applies stays on the stock engine (loop_keeps_stock), instead of the plugin's executor
+class _M:
+    def __init__(s, listing="  Vulkan0: AMD Radeon RX 9070 XT"): s.listing = listing
+    def list_devices(s, ls): return s.listing
+for k in ("MOE_CACHE_LOOP_UB", "MOE_CACHE_LOOP_FIT"):
+    os.environ.pop(k, None)
+mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is True, "looped model, Vulkan, b12969: stays on the stock engine")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", "  Vulkan0: X", _M("  CUDA0: Y")) is True, "the listing passed in wins over a new device read")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M("  CUDA0: NVIDIA")) is False, "CUDA server: the old engine choice")
+check(mc.loop_keeps_stock(A(exact=True), [], "m.gguf", "ls", None, _M()) is False, "--exact: the old engine choice")
+check(mc.loop_keeps_stock(A(), ["-fa", "off"], "m.gguf", "ls", None, _M()) is False, "flash attention off: the old engine choice")
+os.environ["MOE_CACHE_LOOP_UB"] = "dense"
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "MOE_CACHE_LOOP_UB=dense: the old engine choice")
+del os.environ["MOE_CACHE_LOOP_UB"]
+mc.ls_build = lambda ls: 12930; mc._LS_BUILD.clear()
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "build below b12931: the old engine choice")
+mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
+rename("future_looped")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "another looped arch: the old engine choice")
+rename("inkling2_loop")
+_lm = mc.loop_meta; mc.loop_meta = lambda m: None
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M()) is False, "not a looped model: the old engine choice")
+mc.loop_meta = _lm
+class _Bad:
+    def list_devices(s, ls): raise OSError("no server")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _Bad()) is False, "device list unreadable: the old engine choice")
+mc.ls_build = lambda ls: None; mc._LS_BUILD.clear()
+
 print("inkling_loop_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)
