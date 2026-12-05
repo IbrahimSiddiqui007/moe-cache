@@ -3732,7 +3732,7 @@ def loop_final_ok(cmd, model):
     ls_, le_ = lm[2], lm[3]
     ctx = arg_after(cmd, "-c", "--ctx-size")
     wide = loop_wide_ctx(ctx)
-    if str(ctx or "").isdigit() and int(ctx) > LOOP_SWITCH_WIDE_CTX or wide and lm[0] not in LOOP_WIDE_ARCHS:
+    if (str(ctx or "").isdigit() and int(ctx) > LOOP_SWITCH_WIDE_CTX) or (wide and lm[0] not in LOOP_WIDE_ARCHS):
         return False
     loop_cpu = set()
     if str(arg_after(cmd, "-ub", "--ubatch-size")) != str(LOOP_DEFAULT_UB) or "--no-op-offload" in cmd or "-nopo" in cmd:
@@ -3796,7 +3796,8 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         if _loop_case_ok(a, getattr(plan, "cmd", None) or [], mdl):
             if loop_wide_ctx(arg_after(plan.cmd, "-c", "--ctx-size")):
                 say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (one loop layer on the CPU) "
-                    "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini IQ4_XS at 128k: prompt about 3.6x, decode +38 %; one run, a forecast); op-offload's copy has "
+                    "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k: prompt about 3.6x, decode +38 %; one run against two of the old default, a forecast; "
+                    "other contexts above 64k use the same rule and were not run); op-offload's copy has "
                     "no room reserved in this plan (see the op-offload line); --always-plugin keeps the plugin")
                 return plan
             say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
@@ -5479,11 +5480,12 @@ def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, stage
     keys = ("gpu_weights_mib", "gpu_kv_mib", "gpu_compute_mib", "gpu_overhead_mib")
     if not free_mib or not expert_bytes or not staged_bytes or any(not isinstance(rows.get(k), (int, float)) for k in keys):
         return False, "the planner's free GPU figure or the plan's GPU sizes are not known"
-    total = sum(rows[k] for k in keys) + sum(b for i, b in expert_bytes.items() if i not in cpu_layers) / 2**20
+    draft = rows.get("mtp_draft_mib") if isinstance(rows.get("mtp_draft_mib"), (int, float)) else 0      # not on today's looped model; counted if a plan ever has it
+    total = sum(rows[k] for k in keys) + draft + sum(b for i, b in expert_bytes.items() if i not in cpu_layers) / 2**20
     copy = staged_bytes / 2**20
     left = free_mib - total
     text = (f"free GPU figure {free_mib:.0f} MiB ({source or 'source not recorded'}) minus the plan's GPU total {total:.0f} MiB (planner: weights, KV, compute buffer, "
-            f"overhead, experts on the GPU) leaves {left:.0f} MiB; the copy is {copy:.0f} MiB (file header), {LOOP_STAGE_HEADROOM:g} x that is {LOOP_STAGE_HEADROOM * copy:.0f} MiB")
+            f"overhead, experts on the GPU) leaves {left:.0f} MiB (the memory the plan keeps free for other programs is inside that); the copy is {copy:.0f} MiB (file header), {LOOP_STAGE_HEADROOM:g} x that is {LOOP_STAGE_HEADROOM * copy:.0f} MiB")
     return left >= LOOP_STAGE_HEADROOM * copy, text
 
 

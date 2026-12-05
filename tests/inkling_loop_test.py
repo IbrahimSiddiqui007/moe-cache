@@ -490,6 +490,9 @@ for _c, _e, _l in ((_cmd(131072, _ONCE + [6]), True, "128k, layer 6"), (_cmd(131
                    (_cmd(262144, _ONCE + [6]), False, "256k"), (_cmd(131072, _ONCE + [6], "--no-op-offload"), False, "128k, op-offload off"),
                    (["-c", "131072", "-ub", "512"], False, "128k without an -ot")):
     check(mc.loop_final_ok(_c, "m") is _e, f"final command: {_l} -> {_e}")
+mc.loop_meta = lambda m: ("future_looped", 24, 6, 18, 3, 24)
+check(mc.loop_final_ok(_cmd(131072, _ONCE + [6]), "m") is False, "final command: another architecture at 128k -> False")
+mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
 _sw = lambda n, ok, opo=True: types.SimpleNamespace(loop_switched=True, loop_opo=opo, loop_cpu_loop=n, loop_wide_ok=ok)
 for _a, _c, _e, _l in ((_sw(1, True), _cmd(131072, _ONCE + [6]), True, "128k measured case"), (_sw(1, False), _cmd(131072, _ONCE + [6]), False, "128k without the headroom check (a forced env)"),
                        (_sw(0, False), _cmd(65536, _ONCE), True, "64k as before"), (_sw(1, True), _cmd(65536, _ONCE), False, "64k with a loop layer counted"),
