@@ -4,7 +4,6 @@
 
 | Area | Change |
 |---|---|
-| Launcher / Qwen4-35B first start | **Placement change (LAUNCHER-1323): a first start of a Qwen4-35B-shaped model on a current llama.cpp now plans the GPU compute buffer from a measured row (f16 KV, up to 128k; +25 %) instead of the older table** (4660 MiB at `-ub 4096`, 64k, where 2776 was measured), so fewer expert layers start on the CPU. Estimated from loads on our test laptop and PC; the first-start speed after this change is not measured yet. |
 | Launcher / out-of-memory retry | A dense model started with `--no-auto-fit` that ran out of GPU memory at load now gets the dense retry (it took the expert-model retry and failed again). |
 | Launcher / plan table | When the plan used another GPU memory figure than the driver's (the room figure on Windows AMD / Intel, or the vision projector taken off), the table's `free_gpu_gib` and the control page now show the figure planned with, and name the driver's. |
 | Launcher / `--ram` | A `--ram` you type is now checked against the process's memory limit (cgroup, Linux) and against the RAM available at the start; when it is more than that, one warning line says so. The plan itself is unchanged. |
