@@ -3647,6 +3647,35 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     return str(res["n_cpu_moe"]), extra + res["args"]
 
 
+def ram_flag_notes(ram_gb, avail, cgroup_limit=None):
+    """LAUNCHER-1382: warning lines for the user's own --ram (GB, 1e9 bytes), which was never checked against what the machine can give: above the process's cgroup memory
+    limit (Linux; the kernel stops the server there), or above the RAM available at the start (bytes; None: unknown). The --ram stays as given: nothing in the plan changes.
+    One line at most: the cgroup limit when it is passed (it is the hard one), else the available RAM. Pure: no probes."""
+    if not ram_gb:
+        return []
+    want = float(ram_gb) * 1e9
+    if cgroup_limit and want > cgroup_limit:
+        return [f"moe-cache: warning: --ram {ram_gb} GB is above this process's memory limit of {cgroup_limit / 1e9:.1f} GB (cgroup): the system can stop the server "
+                "when it passes the limit; give a smaller --ram or raise the limit (a warning only: the plan is not changed)"]
+    if avail and want > avail:
+        return [f"moe-cache: warning: --ram {ram_gb} GB is more than the {avail / 1e9:.1f} GB of RAM available now (your other programs hold the rest): the machine can "
+                "run out of memory, swap or stop programs; close programs or give a smaller --ram (a warning only: the plan is not changed)"]
+    return []
+
+
+def ram_flag_check(a, machine):
+    """LAUNCHER-1382: say ram_flag_notes for a --ram the user typed. Call before the launcher fills a.ram itself (--leave-room, --share-ram)."""
+    if not a.ram:
+        return
+    try:
+        limit = None if machine.windows else machine.cgroup_limit()
+        avail = None if limit else machine.mem_available()          # with a cgroup limit mem_available() IS that limit, not the free RAM
+        for line in ram_flag_notes(a.ram, avail, limit):
+            say(line, err=True)
+    except Exception:
+        pass          # a warning never stops a start
+
+
 def launch_plan(a, extra, argv, machine=None, quiet=False):
     """Every launch decision in one place (XA-2): stock or plugin, GPU layers, micro-batch, KV type, cache and prompt-cache sizes, environment and the final
     llama-server command line, from the parsed options `a`, the arguments for llama-server after `--` (`extra`, changed in place), the launcher's own
@@ -6784,6 +6813,7 @@ def _launch_plan(a, extra, argv, machine):
             "(moe_cache.py key) keep it private", err=True)
     if not win:
         os.umask(0o077)       # the usage profile is private to this user
+    ram_flag_check(a, machine)       # LAUNCHER-1382: only the user's own --ram is there at this point
     if a.leave_room:
         if a.ram:
             say(f"moe-cache: --leave-room: --ram {a.ram} GB as given")

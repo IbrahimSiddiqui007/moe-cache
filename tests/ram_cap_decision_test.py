@@ -145,5 +145,35 @@ _i = _init.index("if (!mclive::follows(win_view, plat::is_windows)) {"); _blk = 
 check(_blk.index("live RAM follow is OFF") < _blk.index("live_keep = k") if "live_keep = k" in _blk else False, "start-up: live_keep is set only in the branch where it follows (off branch leaves it 0)")
 check(_init.count("live_keep = k") == 1, "live_keep is assigned once, from the launcher's value")
 
+# LAUNCHER-1382: the user's own --ram is checked against the cgroup limit and the available RAM: warned, never changed
+N = mc.ram_flag_notes
+check(N("25", 19e9) and "more than the 19.0 GB" in N("25", 19e9)[0] and "plan is not changed" in N("25", 19e9)[0], "--ram above the available RAM: warned")
+check(N("25", 26e9) == [] and N("25", None) == [] and N(None, 1e9) == [], "--ram that fits, unknown RAM or no --ram: silent")
+check(len(N("25", 19e9, 16e9)) == 1 and "cgroup" in N("25", 19e9, 16e9)[0] and "16.0 GB" in N("25", 19e9, 16e9)[0], "--ram above the cgroup limit: that line only")
+
+
+class _M:
+    def __init__(self, windows, cg, av):
+        self.windows, self.cg, self.av = windows, cg, av
+
+    def cgroup_limit(self): return self.cg
+
+    def mem_available(self): return self.av
+
+
+class _A:
+    ram = "25"
+
+
+_said, _say = [], mc.say
+mc.say = lambda m, **k: _said.append(m)
+try:
+    mc.ram_flag_check(_A(), _M(False, 30e9, 30e9))      # inside the limit; mem_available() is the limit on Linux with a cgroup
+    check(_said == [], "inside the cgroup limit: silent")
+    mc.ram_flag_check(_A(), _M(True, 8e9, 19e9))        # Windows: no cgroup is read, the available RAM decides
+    check(len(_said) == 1 and "19.0 GB" in _said[0] and _A.ram == "25", "Windows: available RAM, --ram unchanged")
+finally:
+    mc.say = _say
+
 print("ram cap decision test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)
