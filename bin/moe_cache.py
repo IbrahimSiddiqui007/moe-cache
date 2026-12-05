@@ -1159,6 +1159,19 @@ def mem_for_server(ram_gb):
     return min(v, cap) if v and cap else (v or cap)
 
 
+def mem_available_now():
+    """Bytes of RAM the system has free now (Windows: ullAvailPhys; Linux: MemAvailable), never the cgroup limit; None when unknown."""
+    if WINDOWS:
+        return win_memory()[1]
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable"):
+                return int(line.split()[1]) * 1024.0
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def cgroup_mem_limit(proc_cgroup="/proc/self/cgroup", root="/sys/fs/cgroup"):
     """Smallest memory limit in bytes of this process's cgroup AND its parents (a limit set on a systemd slice or a docker parent applies to a leaf that
     says "max"), cgroup v2 memory.max and memory.high (systemd's MemoryMax and MemoryHigh; SERVER-005: the cache is sized to stay below the soft limit too, or
@@ -2989,6 +3002,7 @@ class Machine:
     def mem_cap(self): return mem_cap()
     def mem_for_server(self, ram_gb): return mem_for_server(ram_gb)
     def cgroup_limit(self): return cgroup_mem_limit()
+    def mem_free(self): return mem_available_now()           # the system's free RAM, whatever the cgroup limit says (LAUNCHER-1382)
     def mem_available(self): return _mem_for_server(None)      # the RAM available now, not clipped at mem_cap() (the reserve is taken once, in ram_cap_decision)
     def win_memory(self): return win_memory()
     def win_commit(self): return win_commit()
@@ -3648,20 +3662,23 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     return str(res["n_cpu_moe"]), extra + res["args"]
 
 
-def ram_flag_notes(ram_gb, avail, cgroup_limit=None):
+def ram_flag_notes(ram_gb, avail, cgroup_limit=None, cap=None):
     """LAUNCHER-1382: warning lines for the user's own --ram (GB, 1e9 bytes), which was never checked against what the machine can give: above the process's cgroup memory
-    limit (Linux; the kernel stops the server there), or above the RAM available at the start (bytes; None: unknown). The --ram stays as given: nothing in the plan changes.
-    One line at most: the cgroup limit when it is passed (it is the hard one), else the available RAM. Pure: no probes."""
+    limit (Linux), and above the RAM available at the start (bytes; None: unknown). cap: the launcher's memory cap in bytes; a --ram above it is clamped to it elsewhere,
+    so the RAM check uses the smaller of the two and says so when even the cap is more than what is free. A warning only: nothing in the plan changes. Pure: no probes."""
     if not ram_gb:
         return []
     want = float(ram_gb) * 1e9
+    out = []
     if cgroup_limit and want > cgroup_limit:
-        return [f"moe-cache: warning: --ram {ram_gb} GB is above this process's memory limit of {cgroup_limit / 1e9:.1f} GB (cgroup): the system can stop the server "
-                "when it passes the limit; give a smaller --ram or raise the limit (a warning only: the plan is not changed)"]
-    if avail and want > avail:
-        return [f"moe-cache: warning: --ram {ram_gb} GB is more than the {avail / 1e9:.1f} GB of RAM available now (your other programs hold the rest): the machine can "
-                "run out of memory, swap or stop programs; close programs or give a smaller --ram (a warning only: the plan is not changed)"]
-    return []
+        out.append(f"moe-cache: warning: --ram {ram_gb} GB is above this process's cgroup memory limit of {cgroup_limit / 1e9:.1f} GB: past it the system slows the server "
+                   "or stops it; give a smaller --ram or raise the limit (a warning only: the plan is not changed)")
+    use = min(want, cap) if cap else want
+    if avail and use > avail:
+        what = f"--ram {ram_gb} GB is" if use == want else f"--ram {ram_gb} GB, and even the memory cap of {use / 1e9:.1f} GB it is cut to, is"
+        out.append(f"moe-cache: warning: {what} more than the {avail / 1e9:.1f} GB of RAM available now: the machine can run out of memory, swap or stop programs; "
+                   "close programs or give a smaller --ram (a warning only: the plan is not changed)")
+    return out
 
 
 def ram_flag_check(a, machine):
@@ -3670,11 +3687,11 @@ def ram_flag_check(a, machine):
         return
     try:
         limit = None if machine.windows else machine.cgroup_limit()
-        avail = None if limit else machine.mem_available()          # with a cgroup limit mem_available() IS that limit, not the free RAM
-        for line in ram_flag_notes(a.ram, avail, limit):
+        avail = machine.mem_free() if limit else machine.mem_available()          # with a cgroup limit mem_available() IS that limit, not the free RAM
+        for line in ram_flag_notes(a.ram, avail, limit, machine.mem_cap()):
             say(line, err=True)
-    except Exception:
-        pass          # a warning never stops a start
+    except (OSError, ValueError, TypeError):
+        pass          # an unreadable figure never stops a start
 
 
 def launch_plan(a, extra, argv, machine=None, quiet=False):

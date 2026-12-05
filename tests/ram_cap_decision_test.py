@@ -149,16 +149,24 @@ check(_init.count("live_keep = k") == 1, "live_keep is assigned once, from the l
 N = mc.ram_flag_notes
 check(N("25", 19e9) and "more than the 19.0 GB" in N("25", 19e9)[0] and "plan is not changed" in N("25", 19e9)[0], "--ram above the available RAM: warned")
 check(N("25", 26e9) == [] and N("25", None) == [] and N(None, 1e9) == [], "--ram that fits, unknown RAM or no --ram: silent")
-check(len(N("25", 19e9, 16e9)) == 1 and "cgroup" in N("25", 19e9, 16e9)[0] and "16.0 GB" in N("25", 19e9, 16e9)[0], "--ram above the cgroup limit: that line only")
+check(len(N("25", 30e9, 16e9)) == 1 and "cgroup" in N("25", 30e9, 16e9)[0] and "16.0 GB" in N("25", 30e9, 16e9)[0], "--ram above the cgroup limit, RAM free: that line only")
+check(len(N("25", 19e9, 16e9)) == 2, "--ram above the cgroup limit and above the free RAM: both")
+r = N("32", 24e9, None, 30.1e9)
+check(len(r) == 1 and "even the memory cap of 30.1 GB" in r[0], "--ram above the cap, and the cap above the free RAM: one line that says both")
+check(N("32", 31e9, None, 30.1e9) == [], "--ram above the cap but the cap fits the free RAM: silent here (the cap line says it)")
 
 
 class _M:
-    def __init__(self, windows, cg, av):
-        self.windows, self.cg, self.av = windows, cg, av
+    def __init__(self, windows, cg, av, free=None):
+        self.windows, self.cg, self.av, self.free = windows, cg, av, free
 
     def cgroup_limit(self): return self.cg
 
     def mem_available(self): return self.av
+
+    def mem_free(self): return self.free
+
+    def mem_cap(self): return None
 
 
 class _A:
@@ -168,8 +176,11 @@ class _A:
 _said, _say = [], mc.say
 mc.say = lambda m, **k: _said.append(m)
 try:
-    mc.ram_flag_check(_A(), _M(False, 30e9, 30e9))      # inside the limit; mem_available() is the limit on Linux with a cgroup
-    check(_said == [], "inside the cgroup limit: silent")
+    mc.ram_flag_check(_A(), _M(False, 30e9, 30e9, 28e9))      # inside the limit and the free RAM
+    check(_said == [], "inside the cgroup limit and the free RAM: silent")
+    mc.ram_flag_check(_A(), _M(False, 64e9, 64e9, 14e9))      # a limit above physical RAM: the free RAM still counts
+    check(len(_said) == 1 and "14.0 GB" in _said[0], "cgroup limit above the free RAM: warned from the free RAM")
+    _said.clear()
     mc.ram_flag_check(_A(), _M(True, 8e9, 19e9))        # Windows: no cgroup is read, the available RAM decides
     check(len(_said) == 1 and "19.0 GB" in _said[0] and _A.ram == "25", "Windows: available RAM, --ram unchanged")
 finally:
