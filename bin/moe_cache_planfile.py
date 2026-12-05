@@ -67,7 +67,9 @@ def planned_free_gib(plan):
     less the vision projector's share), when it differs from the figure the planner's first answer carries; None when they agree or no placement was tuned."""
     mib = getattr(getattr(plan, "a", None), "plan_free_mib", None)
     driver = (plan.planner_info or {}).get("free_vram_GiB")
-    if not getattr(plan, "tuned", None) or not mib or driver is None or abs(mib / 1024 - driver) < 0.05:
+    # only with a real cause (the room figure, or a projector / MTP head file taken off): else a difference is just a second driver reading a moment later
+    cause = getattr(getattr(plan, "a", None), "plan_free_source", None) == "room" or getattr(plan, "mm_bytes", 0)
+    if not getattr(plan, "tuned", None) or not mib or not cause or driver is None or abs(mib / 1024 - driver) < 0.05:
         return None
     return round(mib / 1024, 2)
 
@@ -112,8 +114,8 @@ def build(plan):
         if planned is not None:
             room = getattr(a, "plan_free_source", None) == "room"
             why = ("the GPU memory the placement planned with: " + ("the room figure (what the card really gives beside the other programs, less a growth reserve)" if room else
-                   "after what is taken off first (the vision projector)") + f"; the figure before that was {driver_free:.2f} GiB" + ("" if uv else ", read from the driver at start"))
-        rows.append(_row("free_gpu_gib", free, "user" if uv and planned is None else "probe", why))
+                   "after the vision projector or MTP head file is taken off") + f"; the figure before that was {driver_free:.2f} GiB" + ("" if uv else ", read from the driver at start"))
+        rows.append(_row("free_gpu_gib", free, "user" if uv and (planned is None or getattr(a, "plan_free_source", None) != "room") else "probe", why))
     if plan.avail:
         rows.append(_row("ram_for_server_gib", round(plan.avail / 2**30, 1), "user" if getattr(a, "ram", None) else "probe",
                          "your --ram" if getattr(a, "ram", None) else "RAM available at start, capped by our rule (total minus max(4 GiB, 12.5 %))"))

@@ -660,8 +660,9 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
             lp_text = ("long-prompt mode off: the model fits in RAM; --long-prompt asks for it" if stock_fits else          # LAUNCHER-1382: as the launcher, also with --always-plugin
                        "long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, not measured")
             R.append(f"default: the launcher's own settings ({lp_text}; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting in agent mode where the model has the head; not for dense or qwen4exp models); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
+    shown_free = out["numbers"].get("free_vram_GiB", plan["free_vram_GiB"])        # LAUNCHER-1152: the figure the placement planned with (the room), not the driver's
     if gpu_layers:
-        R.append(f"{gpu_layers} of {layers} layers keep their experts on the GPU ({plan['free_vram_GiB']:.1f} GiB free VRAM)")
+        R.append(f"{gpu_layers} of {layers} layers keep their experts on the GPU ({shown_free:.1f} GiB free VRAM)")
     elif out["kind"] != "stock" or plan["free_vram_GiB"] == 0:
         R.append("no layer of experts fits on the GPU" if plan["free_vram_GiB"] else "no GPU with its own memory found: all experts on the CPU")
     if out["kind"] == "cache":
