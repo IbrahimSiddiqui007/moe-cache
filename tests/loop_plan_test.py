@@ -201,6 +201,17 @@ o, n = gguf_plan.tune(INK, 32768, free=11 * GiB, want_cache=False, loop_n_head=0
 check(n["compute_mib"] > 770 and o["compute_mib"] <= 990, f"32k: the compact plan counts {n['compute_mib']:.0f} MiB at -ub {n['ub']} where the generic table said {o['compute_mib']:.0f} at -ub {o['ub']} (real 1585 at 1024)")
 check('kw["loop_compact"] = True' in src, "the launcher passes loop_compact when the opt-in compact rule is on")
 
+# 8. INKLING-1250: the compact-bias default plans at -ub <= 512 and keeps room for op-offload's copies only when layers are on the CPU
+for f in (11.0, 13.74, 15.06):
+    kw = dict(free=f * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)
+    n, c = gguf_plan.tune(INK, 65536, **kw), gguf_plan.tune(INK, 65536, loop_stage_mib=668, **kw)
+    once = gguf_plan.loop_once_layers(INK)
+    ok = c["ub"] <= 512 and n["ub"] <= 512 and ((n["n_cpu_moe"] == 0 and c == n) or (c.get("loop_stage_dropped") and c["n_cpu_moe"] == n["n_cpu_moe"])
+        or (abs(c["compute_mib"] - gguf_plan.loop_compact_mib(65536, c["ub"]) - 668) < 1.5 and n["n_cpu_moe"] <= c["n_cpu_moe"] <= once))
+    m = gguf_plan.tune(INK, 65536, loop_stage_mib=668, measured={"buffers": {512: {"compute_mib": 600.0}}}, **kw)
+    check(m.get("loop_stage_dropped") or m["n_cpu_moe"] == 0 or m["compute_mib"] >= gguf_plan.loop_compact_mib(65536, 512) + 668 - 1, f"a smaller recorded buffer never removes the room for op-offload's copies ({m['compute_mib']:.0f} MiB)")
+    check(ok, f"compact default at {f} GiB free: -ub {c['ub']}, {c['n_cpu_moe']} CPU layers, compute {c['compute_mib']:.0f} MiB (without staging {n['n_cpu_moe']} layers, {n['compute_mib']:.0f})")
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("loop plan checks: " + (f"{fails} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

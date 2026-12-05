@@ -3786,6 +3786,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     desk_kw = None
     a.walk_floor = None
     ub_asked = a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")
+    a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # your -ub above the measured compact range: see loop_default_on
     if a.ub == "auto" or gcache == "auto" or (ub_asked or "").isdigit():
         try:
             planner_path()
@@ -3816,7 +3817,14 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             # the planner plans at that -ub (loop_ubs, loop_plan) and counts the model's dense bias buffer there. Only on a Vulkan llama-server, where the bias is a dense buffer
             # (PC buffer lines); on CUDA it is not (laptop 4060, -ub 2048, 4k: 547 MiB of compute in all), so other backends keep the old plan, as do --exact / --cpu-only.
             lm_ = loop_meta(model)
-            if a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:      # PATCH-1336: compact bias = no dense buffer to count
+            ld_ = bool(lm_) and loop_default_on(a, extra, model, ls, not a.plan_plugin and not getattr(a, "prompt_offload", False))      # INKLING-1250: the compact-bias default
+            if ld_:
+                kw["loop_n_head"] = 0
+                kw["loop_compact"] = True
+                kw["loop_ub_max"] = LOOP_DEFAULT_UB
+                if "--no-op-offload" not in extra and "-nopo" not in extra and os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip().lower() not in ("0", "false", "no", "off"):
+                    kw["loop_stage_mib"] = loop_stage_bytes(model) / 1048576
+            elif a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:      # PATCH-1336: compact bias = no dense buffer to count
                 kw["loop_n_head"] = 0
                 if lm_ and not (a.exact or a.cpu_only) and loop_compact_ub(a, ls)[0]:
                     kw["loop_compact"] = True       # PATCH-1336: plan at -ub <= LOOP_COMPACT_MAX_UB with the measured compact-bias buffer (gguf_plan.loop_compact_mib)
@@ -5276,6 +5284,54 @@ def loop_compact_ub(a, ls):
     return r
 
 
+LOOP_DEFAULT_UB = 512             # INKLING-1250 (2026-12-05): the micro-batch of the compact-bias default. PC RX 9070 XT, Inkling 2 Mini UD-IQ4_XS 64k, b12969, screen: -ub 1024 +
+                                  # op-offload prompt 3.3x, decode -3.25 % (one more CPU layer), forecast; 512 keeps the compute buffer under the old plan's
+
+
+def flash_attn_off(extra):
+    """Your own flags after `--` that switch flash attention off (the compact bias exists only inside llama.cpp's flash attention)."""
+    for i, x in enumerate(extra):
+        k, _, v = x.partition("=")
+        if k == "--no-flash-attn":
+            return True
+        if k in ("-fa", "--flash-attn") and (v or (extra[i + 1] if i + 1 < len(extra) else "")).strip().lower() in ("off", "0", "false", "disabled"):
+            return True
+    return False
+
+
+def loop_default_on(a, extra, model, ls, stock):
+    """INKLING-1250 (2026-12-05): the default for a looped model of a known architecture on the stock engine, a Vulkan llama-server of build >= LOOP_COMPACT_BIAS_BUILD with flash
+    attention on: llama.cpp builds the compact relative-position bias there, so the plan is made for it (-ub LOOP_DEFAULT_UB), op-offload is on with room for its copies, and the
+    auto-tuner leaves -ub and the placement alone. R19: only the measured scope. Off: --exact, --cpu-only, MOE_CACHE_LOOP_UB (dense = the old rule, compact = the earlier
+    opt-in), MOE_CACHE_LOOP_FIT, your own -ub above LOOP_COMPACT_MAX_UB (the plan reserves no room for op-offload's copies there), any other backend, engine, architecture or build."""
+    if getattr(a, "exact", False) or getattr(a, "cpu_only", False) or not stock or loop_fit_on() or os.environ.get("MOE_CACHE_LOOP_UB", "").strip() or flash_attn_off(extra):
+        return False
+    mine = str(getattr(a, "ub", "auto"))
+    if getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB):
+        return False
+    if not getattr(a, "vulkan_listing", False):
+        return False
+    mt = getattr(a, "model_type", None)
+    lm = mt.get("loop") if isinstance(mt, dict) else loop_meta(model)
+    if not lm or lm[0] not in LOOP_KNOWN_ARCHS or (isinstance(mt, dict) and mt.get("dense")):
+        return False
+    build = ls_build_cached(ls) if ls else None
+    return bool(build and build >= LOOP_COMPACT_BIAS_BUILD)
+
+
+def loop_stage_bytes(model):
+    """The bytes op-offload copies to the GPU while only once-used layers are on the CPU: the largest once-used layer's experts (file header). 0 when unreadable."""
+    lm = loop_meta(model)
+    if not lm:
+        return 0
+    try:
+        from gguf_plan import model_layout
+        by = model_layout(model_parts(model)[0]).get("expert_bytes_by_layer") or {}
+    except Exception:
+        return 0
+    return max((b for i, b in by.items() if not lm[2] <= i < lm[3]), default=0)
+
+
 def loop_fit_on():
     """MOE_CACHE_LOOP_FIT=1/true/yes/on: the opt-in looped-model fit (op-offload by build, -ub sized to the budget, decisions at nothing-on-the-CPU and dense placements)."""
     return os.environ.get("MOE_CACHE_LOOP_FIT", "").strip().lower() in ("1", "true", "yes", "on")
@@ -5323,10 +5379,13 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         if os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip().lower() in ("0", "false", "no", "off") and not any(x in ("--no-op-offload", "-nopo") for x in extra):
             extra.append("--no-op-offload")       # a forced off is honoured here too (documented: 0 = always add it)
         return ub, ncmoe                          # loop-speed-2 critic: 999 is the placeholder the GPU-cache stage (gpu_cache_stage) still resolves (after this stage unless MOE_CACHE_LOOP_FIT=1); deciding here changed unmeasured picks (CUDA cache path: -ub 2048 + op-offload on -> 128 + off). Old behaviour kept until measured.
+    dflt = not dense and loop_default_on(a, extra, model, ls, stock)      # INKLING-1250: compact bias, -ub LOOP_DEFAULT_UB, op-offload on
+    if dflt:
+        a.loop_locked = True                      # -ub and placement come from the plan's buffer sizes; the tuner's short probe changed nothing here and cost 139 s (PC 12-05)
     if not fit_on and (dense or not (ncmoe or "").isdigit() or ncmoe == "0"):
         return ub, ncmoe                          # owner 2026-11-23 (main24): with no env set the plan is exactly 9114606's; nothing on the CPU / dense is decided only with MOE_CACHE_LOOP_FIT=1 (the PC window decides it)
     arch, n_l, ls_, le_, cnt, n_head = lm
-    a.loop_locked = fit_on                        # autotune lock only with MOE_CACHE_LOOP_FIT=1: with no env set the start is exactly 9114606's (critic 3)
+    a.loop_locked = fit_on or dflt                # autotune lock: MOE_CACHE_LOOP_FIT=1 or the compact-bias default
     assumed = "" if arch in LOOP_KNOWN_ARCHS else f" (assumed from Inkling 2: {arch} was never run here)"
     say("moe-cache: note: this model needs a llama.cpp that contains PR 32704 (commit 690b87d; the bundled build b12969 has it); a llama-server from before it answers '!!!!', then use one built with it (LLAMA_SERVER=...)" + assumed)
     own_ot = any(x in ("-ot", "--override-tensor", "--cpu-moe", "-cmoe") or x.startswith("--override-tensor=") for x in extra)
@@ -5377,6 +5436,17 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         opo, why = force.lower() not in ("0", "false", "no", "off"), f"MOE_CACHE_INKLING_OP_OFFLOAD={force}"
     elif not on_cpu:
         why = None                                # nothing on the CPU: op-offload has nothing to do, llama.cpp's default stands
+    elif dflt:
+        room = loop_stage_bytes(model)
+        if not by or not room:
+            why = "the model's expert sizes could not be read, so op-offload's copies cannot be sized"
+        elif isinstance(tuned, dict) and tuned.get("loop_stage_dropped"):
+            why = "the plan kept no room for op-offload's copies (a loop layer would be on the CPU)"
+        elif staged > room:
+            why = f"loop layers are on the CPU: op-offload would copy {staged / 2**20:.0f} MiB of experts, more than the {room / 2**20:.0f} MiB the plan kept free"
+        else:
+            opo, why = True, (f"compact-bias default: llama.cpp b{ls_build_cached(ls)} copies the prompt batches of the CPU-held layers to the GPU; {room / 2**20:.0f} MiB kept free "
+                              "for the copy; answers differ from the CPU's: quality checks on our test PC and one laptop are not exact, see MOE_CACHE_LOOP_UB in docs/reference/configuration.md")
     elif not fit_on:
         why = "looped-model rule: the staging copy of the shared loop-layer experts can take 4-8 GB and op-offload gave NaN before PR 32807; MOE_CACHE_LOOP_FIT=1 tries it on llama.cpp b12642+ (PC test pending)"
     else:
@@ -5400,7 +5470,15 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     compact, compact_why = loop_compact_ub(a, ls)
     if compact_why and not compact:
         say(f"moe-cache: MOE_CACHE_LOOP_UB=compact not used ({compact_why})")
-    if compact and a.ub == "auto" and ub and str(ub).isdigit():
+    if dflt and a.ub == "auto" and ub and str(ub).isdigit():
+        pick = min(int(ub), LOOP_DEFAULT_UB)
+        for i, x in enumerate(extra):
+            if x == "-ub" and i + 1 < len(extra):
+                extra[i + 1] = str(pick)
+        say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: compact-bias default, llama.cpp b{ls_build_cached(ls)} on Vulkan builds no dense relative-position "
+            f"bias; at most {LOOP_DEFAULT_UB}; --ub N to change, MOE_CACHE_LOOP_UB=dense for the old -ub {LOOP_RULE_UB} rule)")
+        ub = str(pick)
+    elif compact and a.ub == "auto" and ub and str(ub).isdigit():
         pick = min(int(ub), LOOP_COMPACT_MAX_UB)
         for i, x in enumerate(extra):
             if x == "-ub" and i + 1 < len(extra):
