@@ -1287,17 +1287,19 @@ def room_bytes(free, compute_mib, reserve_gb, block=0):
 # LAUNCHER-1382 (2026-12-05): on current llama.cpp, llama-server reserves graph outputs for its slots, not for the whole micro-batch (src/llama-context.cpp n_outputs_max; inferred,
 # not bisected: that the older rows of _COMPUTE_MIB held an output buffer of the whole batch), and for the two 35B shapes below the table is far too high. Measured plugin loads,
 # f16 KV, MiB: Qwen3.6-35B IQ3_XXS -ub 2048 at 32k / 64k / 128k = 361 / 489 / 746 on our test laptop (RTX 4060, Vulkan, b12969), 676 / 816 at 64k / 128k on our test PC
-# (RX 9070 XT, b12651, 2026-11-28); linear in -ub (1024 / 4096 at 64k: 249 / 969). Qwen4-35B Q4_K_M, laptop only: 812 / 1420 / 2541, 4096 at 64k 2776.
+# (RX 9070 XT, b12651, 2026-11-28); linear in -ub (1024 / 4096 at 64k: 249 / 969). Qwen4-35B Q4_K_M: 812 / 1420 / 2541, 4096 at 32k / 64k 1559 / 2776, the same on the laptop and
+# the PC (2026-12-05, b12969; 1420 at 28 and at 36 CPU layers). The PC's 128k -ub 4096 load asked for less (2264, after a failed pinned-memory allocation): not used.
 SMALL_OUTPUTS_BUILD = 12651                              # the oldest llama.cpp build these figures were measured on
 QWEN35B_SHAPE = ("qwen35moe", 40, 2048, 256, 8)          # (arch, block_count, embedding_length, expert_count, expert_used_count)
 QWEN4_35B_SHAPE = ("qwen4exp", 41, 2048, 256, 8)         # Qwen3.8-Flash-Next is qwen4exp too, with another shape: not covered
 SCALABLE_SHAPES = (QWEN35B_SHAPE, QWEN4_35B_SHAPE)       # shapes whose buffer was measured linear in -ub
-# MiB at -ub 2048 by context, each +25 %: 32k = the laptop's 361 times the PC / laptop ratio at 64k (676 / 489; no PC figure at 32k), 64k and 128k = the PC's figure (676, 816).
-# No row past 128k (nothing measured there: our table as before) and no Qwen4 row (no figure from our PC yet).
+# MiB at -ub 2048 by context, each +25 %. Qwen3.6: 32k = the laptop's 361 times the PC / laptop ratio at 64k (676 / 489; no PC figure at 32k), 64k and 128k = the PC's figure (676, 816).
+# Qwen4: the measured 812 / 1420 / 2541. A row only ever lowers the reserve: where it is not below our table (Qwen4 at -ub 2048), the table stays. No row past 128k (nothing measured there).
 # Scaling a recorded load linearly in -ub (+10 %) is not below any measured figure of either model from any other measured -ub (tests/compute_shape_test.py).
 # The load record has no engine in its buffer key: a stock llama-server load needed more than the plugin's on the laptop (64k, -ub 2048: Qwen3.6 714 against 489,
 # Qwen4 1436 against 1420, 2026-12-05), so a stock record scaled into a plugin plan reserves too much, not too little.
-_SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020))}
+_SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020)),
+                       QWEN4_35B_SHAPE: ((32768, 1015), (65536, 1776), (131072, 3177))}
 _SHAPE_FLOOR_MIB = 256
 SCALE_MARGIN = 1.10                                      # on a buffer scaled from a load recorded at another -ub
 
@@ -1437,7 +1439,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         if v is not None:
             return v, "probe", f"compute buffer at -ub {u}: scaled from the load recorded at -ub {m} on this machine (+{SCALE_MARGIN - 1:.0%}; this model's buffer grows with the micro-batch)"
         v = shape_compute_mib(shape, ctx, u) if own_table else None
-        if v is not None:
+        if v is not None and v < (compute_buffer_mib(ctx, u) or compute_buffer_guess_mib(ctx, u)):
             return v, "constant", f"compute buffer at -ub {u}: our table for this model's shape (estimated from loads on our test laptop and PC, +25 %); a real start records this machine's own figure"
         return None
 
