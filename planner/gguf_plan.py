@@ -1294,6 +1294,9 @@ QWEN4_35B_SHAPE = ("qwen4exp", 41, 2048, 256, 8)         # Qwen3.8-Flash-Next is
 SCALABLE_SHAPES = (QWEN35B_SHAPE, QWEN4_35B_SHAPE)       # shapes whose buffer was measured linear in -ub
 # MiB at -ub 2048 by context, each +25 %: 32k = the laptop's 361 times the PC / laptop ratio at 64k (676 / 489; no PC figure at 32k), 64k and 128k = the PC's figure (676, 816).
 # No row past 128k (nothing measured there: our table as before) and no Qwen4 row (no figure from our PC yet).
+# Scaling a recorded load linearly in -ub (+10 %) is not below any measured figure of either model from any other measured -ub (tests/compute_shape_test.py).
+# The load record has no engine in its buffer key: a stock llama-server load needed more than the plugin's on the laptop (64k, -ub 2048: Qwen3.6 714 against 489,
+# Qwen4 1436 against 1420, 2026-12-05), so a stock record scaled into a plugin plan reserves too much, not too little.
 _SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020))}
 _SHAPE_FLOOR_MIB = 256
 SCALE_MARGIN = 1.10                                      # on a buffer scaled from a load recorded at another -ub
@@ -1435,7 +1438,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             return v, "probe", f"compute buffer at -ub {u}: scaled from the load recorded at -ub {m} on this machine (+{SCALE_MARGIN - 1:.0%}; this model's buffer grows with the micro-batch)"
         v = shape_compute_mib(shape, ctx, u) if own_table else None
         if v is not None:
-            return v, "constant", f"compute buffer at -ub {u}: our table for this model's shape (measured on our test laptop and PC, +25 %); a real start records this machine's own figure"
+            return v, "constant", f"compute buffer at -ub {u}: our table for this model's shape (estimated from loads on our test laptop and PC, +25 %); a real start records this machine's own figure"
         return None
 
     def cbm(u, guess):

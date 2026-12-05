@@ -55,6 +55,12 @@ check(m == 2048 and v >= 2776, f"2048 recorded -> 4096 covers the measured 2776 
 check(gguf_plan.scaled_compute_mib({}, 2048) == (None, None) and gguf_plan.scaled_compute_mib({2048: {"context_mib": 5}}, 4096) == (None, None), "nothing recorded: nothing scaled")
 check(gguf_plan.scaled_compute_mib({1024: {"compute_mib": 249}, 3072: {"compute_mib": 729}}, 2048)[1] == 3072, "equally near: the larger recorded micro-batch")
 
+# every measured plugin load, scaled from every other measured -ub of the same model and context, never comes out below the measurement (critic round 2)
+MEASURED = {("Qwen3.6", 32768): {2048: 361, 4096: 713}, ("Qwen3.6", 65536): {1024: 249, 2048: 489, 4096: 969}, ("Qwen3.6", 131072): {2048: 746, 4096: 1482},
+            ("Qwen4", 32768): {2048: 812, 4096: 1559}, ("Qwen4", 65536): {2048: 1420, 4096: 2776}, ("Qwen4", 131072): {1024: 1224, 2048: 2541}}
+under = [(k, a, b) for k, pts in MEASURED.items() for a in pts for b in pts if a != b and gguf_plan.scaled_compute_mib({a: {"compute_mib": pts[a]}}, b)[0] < pts[b]]
+check(not under, f"scaled from any measured -ub covers every other measured one ({under})")
+
 # in tune(): only for a measured shape, with a plugin, an f16 KV cache and a new enough llama.cpp (the synthetic header IS the Qwen3.6-35B shape)
 orig = gguf_plan.model_shape
 base = dict(free=12 * GIB, want_cache=False)
