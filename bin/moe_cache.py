@@ -3100,8 +3100,9 @@ class LaunchPlan:
             return None
         ncmoe = int(self.n_cpu_moe) if str(self.n_cpu_moe).isdigit() else pl["n_cpu_moe"]
         layers = pl["layers"]
+        import moe_cache_planfile
         return {"layers": layers, "gpu_expert_layers": max(0, layers - min(ncmoe, layers)), "n_cpu_moe": ncmoe, "cache_GiB": pl["cache_GiB"],
-                "cpu_experts_GiB": pl["cpu_experts_GiB"], "free_vram_GiB": pl["free_vram_GiB"],
+                "cpu_experts_GiB": pl["cpu_experts_GiB"], "free_vram_GiB": moe_cache_planfile.planned_free_gib(self) or pl["free_vram_GiB"],   # LAUNCHER-1152
                 "ub": int(self.ub) if str(self.ub).isdigit() else (tuned["ub"] if tuned else None), "kv_cache": self.kv,
                 "experts": pl["experts"], "used": pl["used"], "arch": pl["arch"]}
 

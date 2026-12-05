@@ -68,6 +68,20 @@ def main():
         check(row(rec2, "n_cpu_moe")["source"] == "measured", "an ncmoe pick makes --n-cpu-moe 'measured'")
         rec2 = pf.build(stub(base, None, {"ub": ("2048", "1024"), "n_cpu_moe": ("25", "27")}))
         check(row(rec2, "ub")["source"] == "probe" and "commit" in row(rec2, "ub")["why"] and "commit" in row(rec2, "n_cpu_moe")["why"], "a value the commit check changed says so")
+        # LAUNCHER-1152: the table and the control page's figures show the GPU memory the placement planned with (the room), not the driver's figure
+        st = stub(base)
+        st.a.plan_free_mib, st.a.plan_free_source = 13.66 * 1024, "room"
+        st.planner_info = {"free_vram_GiB": 15.06}
+        rec4 = pf.build(st)
+        r4 = row(rec4, "free_gpu_gib")
+        check(r4["value"] == 13.66 and "room figure" in r4["why"] and "15.06" in r4["why"] and r4["source"] == "probe", "1152: free_gpu_gib is the room figure, with the driver's named")
+        st.a.plan_free_mib = 15.06 * 1024
+        check(pf.planned_free_gib(st) is None and row(pf.build(st), "free_gpu_gib")["value"] == 15.06, "1152: figures that agree change nothing")
+        st.a.plan_free_mib, st.tuned = 13.66 * 1024, None
+        check(pf.planned_free_gib(st) is None, "1152: no tuned placement, no override")
+        n = lp.mc.LaunchPlan.numbers(types.SimpleNamespace(planner_info={"layers": 48, "n_cpu_moe": 40, "cache_GiB": 1, "cpu_experts_GiB": 1, "free_vram_GiB": 15.06, "experts": 1, "used": 1, "arch": "x"},
+                                                          tuned={"ub": 512}, n_cpu_moe="46", ub="512", kv="f16", kv_q8=False, a=types.SimpleNamespace(plan_free_mib=13.66 * 1024)))
+        check(n["free_vram_GiB"] == 13.66, "1152: the control page's free VRAM is the planned figure")
         # LAUNCHER-1312 (critic): build() with the launcher's own -ot placement shows the real CPU layers, labelled probe / measured, never constant
         inkling = ["llama-server", "--n-cpu-moe", "0", "-ot", ot, "-ub", "128", "-c", "131072"]
         rec3 = pf.build(stub(inkling))

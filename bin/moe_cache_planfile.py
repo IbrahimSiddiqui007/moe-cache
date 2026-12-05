@@ -62,6 +62,16 @@ def _class(name):
         return "unknown"
 
 
+def planned_free_gib(plan):
+    """LAUNCHER-1152: the GPU memory the placement really planned with (a.plan_free_mib, set by the tuner stage: the Windows AMD / Intel room figure, or the driver's figure
+    less the vision projector's share), when it differs from the figure the planner's first answer carries; None when they agree or no placement was tuned."""
+    mib = getattr(getattr(plan, "a", None), "plan_free_mib", None)
+    driver = (plan.planner_info or {}).get("free_vram_GiB")
+    if not getattr(plan, "tuned", None) or not mib or driver is None or abs(mib / 1024 - driver) < 0.05:
+        return None
+    return round(mib / 1024, 2)
+
+
 def build(plan):
     """The plan file's content for a finished LaunchPlan (a plain dict, JSON-ready). Describes the plan at start: a load retry may change it later."""
     a, cmd = plan.a, list(plan.cmd)
@@ -75,6 +85,9 @@ def build(plan):
     pick = str(tune.get("picked") or "")
     picked = bool(tune.get("changed")) and tune.get("state") in ("cached", "tuned")
     free = pl.get("free_vram_GiB")
+    driver_free, planned = free, planned_free_gib(plan)          # LAUNCHER-1152: the table showed the driver's figure while the plan used the room
+    if planned is not None:
+        free = planned
     env = dict(plan.env)
     rows = []
 
@@ -95,8 +108,12 @@ def build(plan):
     # memory figures the plan used
     if free is not None:
         uv = getattr(a, "vram_user", getattr(a, "vram", None))
-        rows.append(_row("free_gpu_gib", free, "user" if uv else "probe",
-                         "your --vram" if uv else "free GPU memory read from the driver at start (before the reserves of the plan)"))
+        why = "your --vram" if uv else "free GPU memory read from the driver at start (before the reserves of the plan)"
+        if planned is not None:
+            room = getattr(a, "plan_free_source", None) == "room"
+            why = ("the GPU memory the placement planned with: " + ("the room figure (what the card really gives beside the other programs, less a growth reserve)" if room else
+                   "after what is taken off first (the vision projector)") + f"; the figure before that was {driver_free:.2f} GiB" + ("" if uv else ", read from the driver at start"))
+        rows.append(_row("free_gpu_gib", free, "user" if uv and planned is None else "probe", why))
     if plan.avail:
         rows.append(_row("ram_for_server_gib", round(plan.avail / 2**30, 1), "user" if getattr(a, "ram", None) else "probe",
                          "your --ram" if getattr(a, "ram", None) else "RAM available at start, capped by our rule (total minus max(4 GiB, 12.5 %))"))
