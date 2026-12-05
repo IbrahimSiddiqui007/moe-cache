@@ -479,6 +479,10 @@ for _kw, _l in (({"free": 13900}, "646 MiB left is under 1.25 x 547"), ({"free":
     check(not a.loop_wide_ok and (not a.loop_opo or _kw.get("tuned") is not None), f"old choice: {_l} [opo {a.loop_opo}, {ex}]")      # a plan with its room kept: the old op-offload rule decides, never the 128k switch
 a, ex, r = _stage(user_n="13", extra=["-ub", "512"])
 check(not a.loop_wide_ok and "--no-op-offload" in ex, "old choice: your own --n-cpu-moe")
+_td = _t(); _td["inputs"].append({"setting": "mtp_draft_mib", "value": 200})
+a, ex, r = _stage(tuned=_td)
+line = next((x for x in _said if "op-offload" in x), "")
+check(not a.loop_wide_ok and "13454 MiB" in line and "200 MiB MTP draft" in line and "leaves 626 MiB" in line, f"a plan with an MTP draft counts it in the GPU total [{line[:500]}]")
 rename("future_looped"); mc.loop_meta = lambda m: ("future_looped", 24, 6, 18, 3, 24)
 a, ex, r = _stage()
 check(not a.loop_wide_ok and "--no-op-offload" in ex, "old choice: another looped architecture at 128k (assumed ones keep it)")

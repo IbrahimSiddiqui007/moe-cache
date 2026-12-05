@@ -3797,11 +3797,11 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
             if loop_wide_ctx(arg_after(plan.cmd, "-c", "--ctx-size")):
                 say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (one loop layer on the CPU) "
                     "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k: prompt about 3.6x, decode +38 %; one run against two of the old default, a forecast; "
-                    "other contexts above 64k use the same rule and were not run); op-offload's copy has "
+                    "other contexts between 64k and 128k use the same rule and were not run); op-offload's copy has "
                     "no room reserved in this plan (see the op-offload line); --always-plugin keeps the plugin")
                 return plan
             say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
-                "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs, a forecast; "
+                "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs, a forecast; "
                 "--always-plugin keeps the plugin)")
             return plan
         del notes[n0:]                            # the real plan left the measured case after all: plan again with the old choice
@@ -5485,7 +5485,7 @@ def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, stage
     copy = staged_bytes / 2**20
     left = free_mib - total
     text = (f"free GPU figure {free_mib:.0f} MiB ({source or 'source not recorded'}) minus the plan's GPU total {total:.0f} MiB (planner: weights, KV, compute buffer, "
-            f"overhead, experts on the GPU) leaves {left:.0f} MiB (the memory the plan keeps free for other programs is inside that); the copy is {copy:.0f} MiB (file header), {LOOP_STAGE_HEADROOM:g} x that is {LOOP_STAGE_HEADROOM * copy:.0f} MiB")
+            f"overhead, experts on the GPU" + (f", a {draft:.0f} MiB MTP draft" if draft else "") + f") leaves {left:.0f} MiB (the memory the plan keeps free for other programs is inside that); the copy is {copy:.0f} MiB (file header), {LOOP_STAGE_HEADROOM:g} x that is {LOOP_STAGE_HEADROOM * copy:.0f} MiB")
     return left >= LOOP_STAGE_HEADROOM * copy, text
 
 
