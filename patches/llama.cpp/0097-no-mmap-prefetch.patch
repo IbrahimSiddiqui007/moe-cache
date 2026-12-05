@@ -16,7 +16,7 @@ index ca75d5830..74315a665 100644
  
 -            const size_t prefetch_size = prefetch && use_mmap ? -1 : 0;
 +            // moe-cache patch 0097: LLAMA_NO_MMAP_PREFETCH=1 maps the file without the whole-file prefetch
-+            // (Windows: PrefetchVirtualMemory over the whole non-lazy file; Linux: madvise WILLNEED). Unset or 0: stock.
++            // (Windows: PrefetchVirtualMemory over the whole non-lazy file; Linux: madvise WILLNEED and, with no lazy ranges, MAP_POPULATE). Unset or 0: stock.
 +            const char * no_prefetch_env = getenv("LLAMA_NO_MMAP_PREFETCH");
 +            const bool   no_prefetch     = no_prefetch_env != nullptr && atoi(no_prefetch_env) != 0;
 +            const size_t prefetch_size   = prefetch && use_mmap && !no_prefetch ? -1 : 0;
