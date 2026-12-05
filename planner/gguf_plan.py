@@ -1284,8 +1284,57 @@ def room_bytes(free, compute_mib, reserve_gb, block=0):
     return free - compute_mib * 1048576 - reserve_gb * 1e9 - block
 
 
+# LAUNCHER-1382 (2026-12-05): on current llama.cpp, llama-server reserves graph outputs for its slots, not for the whole micro-batch (src/llama-context.cpp n_outputs_max; inferred,
+# not bisected: that the older rows of _COMPUTE_MIB held an output buffer of the whole batch), and for the two 35B shapes below the table is far too high. Measured plugin loads,
+# f16 KV, MiB: Qwen3.6-35B IQ3_XXS -ub 2048 at 32k / 64k / 128k = 361 / 489 / 746 on our test laptop (RTX 4060, Vulkan, b12969), 676 / 816 at 64k / 128k on our test PC
+# (RX 9070 XT, b12651, 2026-11-28); linear in -ub (1024 / 4096 at 64k: 249 / 969). Qwen4-35B Q4_K_M, laptop only: 812 / 1420 / 2541, 4096 at 64k 2776.
+SMALL_OUTPUTS_BUILD = 12651                              # the oldest llama.cpp build these figures were measured on
+QWEN35B_SHAPE = ("qwen35moe", 40, 2048, 256, 8)          # (arch, block_count, embedding_length, expert_count, expert_used_count)
+QWEN4_35B_SHAPE = ("qwen4exp", 41, 2048, 256, 8)         # Qwen3.8-Flash-Next is qwen4exp too, with another shape: not covered
+SCALABLE_SHAPES = (QWEN35B_SHAPE, QWEN4_35B_SHAPE)       # shapes whose buffer was measured linear in -ub
+# MiB at -ub 2048 by context: the larger of the PC figure and the laptop figure times the PC / laptop ratio at 64k (676 / 489), +25 %. No Qwen4 row: no figure from our PC yet.
+_SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020))}
+_SHAPE_SLOPE_PER_64K = 321                               # past 128k: the laptop's 64k -> 128k growth (257), +25 %
+_SHAPE_FLOOR_MIB = 256
+SCALE_MARGIN = 1.10                                      # on a buffer scaled from a load recorded at another -ub
+
+
+def model_shape(path):
+    """(arch, block_count, embedding_length, expert_count, expert_used_count) from the header; None when unreadable."""
+    try:
+        m = read_meta(shards(path)[0])
+        a = m.get("general.architecture")
+        return (a,) + tuple(m.get(f"{a}.{k}") for k in ("block_count", "embedding_length", "expert_count", "expert_used_count"))
+    except Exception:
+        return None
+
+
+def shape_compute_mib(shape, ctx, ub):
+    """Compute buffer (MiB) from the measured table of a model shape; None for a shape without a row."""
+    pts = _SHAPE_COMPUTE_2048.get(shape)
+    if not pts:
+        return None
+    if ctx <= pts[0][0]:
+        v = pts[0][1]
+    elif ctx >= pts[-1][0]:
+        v = pts[-1][1] + _SHAPE_SLOPE_PER_64K * (ctx - pts[-1][0]) / 65536
+    else:
+        (c0, v0), (c1, v1) = next((a, b) for a, b in zip(pts, pts[1:]) if a[0] <= ctx <= b[0])
+        v = v0 + (v1 - v0) * (ctx - c0) / (c1 - c0)
+    return max(_SHAPE_FLOOR_MIB, v * ub / 2048)
+
+
+def scaled_compute_mib(mbuf, ub):
+    """(MiB, the measured -ub) scaled from a load recorded at another micro-batch (same context and KV type; the nearest -ub, the larger one first), or (None, None)."""
+    known = [u for u, v in mbuf.items() if v.get("compute_mib")]
+    if not known:
+        return None, None
+    m = min(known, key=lambda u: (abs(u - ub), -u))
+    return max(_SHAPE_FLOOR_MIB, mbuf[m]["compute_mib"] * ub / m * SCALE_MARGIN), m
+
+
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
-         free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False):
+         free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1308,6 +1357,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     the plan is made at the -ub that will really run (loop_plan), not at a -ub the rule then replaces.
     cut_block: below BLOCK_FULL_CTX the long-prompt block's room may be cut (LAUNCHER-1303/1236); False (--exact, MOE_CACHE_GPU_CHUNKS=0) keeps the full room at every
     context, as before. Even when True the cut is kept only when it frees an expert layer: else the full-room plan is returned (no block_cap_mib).
+    llama_build: llama-server's build number (LAUNCHER-1382). For the model shapes in SCALABLE_SHAPES, plugin plans only: a load recorded at another -ub scales to this one,
+    and with a build >= SMALL_OUTPUTS_BUILD and an f16 KV cache the shape's own measured table replaces the Flash-Next one. None (the default): the shape table is not used.
     """
     args = dict(locals())
     if loop_n_head is None:
@@ -1373,6 +1424,20 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         # a buffer measured on this model already holds the bias: a recorded load at this -ub, or llama-fit-params under MOE_CACHE_PLAN_RULE (LAUNCHER-1284: was counted twice)
         return bool(mbuf.get(u, {}).get("compute_mib")) or bool(rule and fit_params and rule_buffer_mib(path, lay, ctx, u, kv_q8, fit_params)[1] == "llama-fit-params")
 
+    shape = model_shape(path) if plugin and not rule and not loop_n_head and not loop_compact else None      # LAUNCHER-1382: measured on plugin loads only
+    shape = shape if shape in SCALABLE_SHAPES else None
+    own_table = bool(shape and kv_q8 in (False, "f16") and llama_build and llama_build >= SMALL_OUTPUTS_BUILD)
+
+    def shape_buffer(u):
+        """LAUNCHER-1382: (MiB, source, why) for a -ub with no load recorded at it, or None (our table)."""
+        v, m = scaled_compute_mib(mbuf, u) if shape else (None, None)
+        if v is not None:
+            return v, "probe", f"compute buffer at -ub {u}: scaled from the load recorded at -ub {m} on this machine (+{SCALE_MARGIN - 1:.0%}; this model's buffer grows with the micro-batch)"
+        v = shape_compute_mib(shape, ctx, u) if own_table else None
+        if v is not None:
+            return v, "constant", f"compute buffer at -ub {u}: our table for this model's shape (measured on our test laptop and PC, +25 %); a real start records this machine's own figure"
+        return None
+
     def cbm(u, guess):
         v = cbm0(u, guess)
         return v if v is None or has_bias(u) else v + loop_bias_mib(u)
@@ -1388,7 +1453,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             return loop_compact_mib(ctx, u)         # PATCH-1336: compact bias (MOE_CACHE_LOOP_UB=compact on b12931+): measured line, no dense term
         if loop_n_head and u <= 512:
             return loop_base_mib(ctx, u)            # a looped model at the rule's -ub 128..512: the part besides the bias (loop_base_mib; the Flash-Next table was 13x too high)
-        return compute_buffer_guess_mib(ctx, u) if guess else compute_buffer_mib(ctx, u)
+        table = compute_buffer_guess_mib(ctx, u) if guess else compute_buffer_mib(ctx, u)       # also says whether u is a candidate at this context
+        own = shape_buffer(u) if table is not None else None
+        return own[0] if own else table
     # long prompts run their expert block on the GPU and upload one whole layer of experts for it: the micro-batch, the cache and static layers must
     # all leave that room (measured on Flash-Next: without it the block failed to allocate and prompt processing fell back to the CPU, 18-24 tok/s instead
     # of 50-60). The block needs 923 MiB for a 704 MiB layer at -ub 1024 (weights plus the batch's intermediate results), so 1.35x plus headroom
@@ -1463,11 +1530,16 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                    + (")" if not want_cache else "; a cache would be under 1.5 GiB or under 4 % of the experts)"))
     why.append(f"micro-batch {ub} (long-prompt mode: the memory plan leaves room for it)" if ub == 4096 else f"micro-batch {ub} (about {_PROMPT_GAIN.get(ub, 1.0):.2f}x the prompt speed of 512)")
     comp = cbm(ub, True) if fixed_ub or not best or ub == 4096 else cbm(ub, False)
+    compute_note = None
     if mbuf.get(ub, {}).get("compute_mib"):
         note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
     elif loop_compact and ub <= LOOP_COMPACT_MAX_UB:
         note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: looped model with the compact bias, {LOOP_COMPACT_MIB128} MiB per 128 of -ub "
              "(laptop 4060 Vulkan, b12931, n=1) or the PC fit, the larger, +15 %")
+    elif not rule and shape_buffer(ub):
+        own = shape_buffer(ub)
+        compute_note = own[2]
+        note("gpu_compute_mib", comp or 0, own[1], own[2])
     elif rule:
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
@@ -1500,7 +1572,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
             # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick
             # q8_0 KV by itself (kv-fit row). The same inputs as the plan, no second estimate.
-            "room_mib": int(room // MiB), "hard_room_mib": int(hard_room // MiB)}
+            "room_mib": int(room // MiB), "hard_room_mib": int(hard_room // MiB), **({"compute_note": compute_note} if compute_note else {})}
 
 
 def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):
