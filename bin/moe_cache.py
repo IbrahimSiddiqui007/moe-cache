@@ -3676,6 +3676,31 @@ def launch_plan(a, extra, argv, machine=None, quiet=False):
     return plan
 
 
+def loop_final_ok(cmd, model):
+    """INKLING-1250 (critic d608376c B1): the measured case judged on the FINAL llama-server command (after the commit check and every later stage): -ub LOOP_DEFAULT_UB,
+    no --no-op-offload, no GPU-cache placement (999), and no loop-layer expert on the CPU by --n-cpu-moe N (layers 0..N-1) or by an -ot ...=CPU pattern."""
+    lm = loop_meta(model)
+    if not lm or not cmd:
+        return False
+    ls_, le_ = lm[2], lm[3]
+    if str(arg_after(cmd, "-ub", "--ubatch-size")) != str(LOOP_DEFAULT_UB) or "--no-op-offload" in cmd or "-nopo" in cmd:
+        return False
+    nc = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
+    if nc is not None and (not str(nc).isdigit() or int(nc) > ls_):
+        return False                              # 999 (GPU cache) or layers 0..N-1 reaching into the loop range
+    for i, x in enumerate(cmd):
+        if x in ("-ot", "--override-tensor") and i + 1 < len(cmd):
+            for part in str(cmd[i + 1]).split(","):
+                if not part.endswith("=CPU"):
+                    continue
+                m = re.match(r"^blk\\\.\(([0-9|]+)\)\\\.", part)
+                if not m:
+                    return False                  # an -ot the check cannot read: not the measured case
+                if any(ls_ <= int(n) < le_ for n in m.group(1).split("|")):
+                    return False
+    return True
+
+
 def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     """INKLING-1250 (critics of c6bcca23, 438f6399, c6755b25, 12-05): the engine switch of loop_keeps_stock is used only when the stock plan has what the PC measured: op-offload
     on, no loop-layer experts on the CPU and -ub LOOP_DEFAULT_UB, at a context up to LOOP_SWITCH_MAX_CTX. A looped model is first planned quietly with the switch armed and no
@@ -3698,9 +3723,7 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     n0 = len(notes)
     try:
         tplan = _launch_plan(t, tx, argv, machine)
-        tc = getattr(tplan, "cmd", None) or []
-        ok = bool(t.loop_switched) and t.loop_opo is True and t.loop_cpu_loop == 0 and str(arg_after(tc, "-ub", "--ubatch-size")) == str(LOOP_DEFAULT_UB) and \
-            arg_after(tc, "--n-cpu-moe", "-ncmoe") != "999"      # 999 = a GPU expert cache placement (N3): not the measured case
+        ok = bool(t.loop_switched) and t.loop_opo is True and t.loop_cpu_loop == 0 and loop_final_ok(getattr(tplan, "cmd", None) or [], mdl)
     except Exception:
         ok = False                                # a failing check pass: the real plan below shows the error with the old engine choice
     finally:
@@ -3712,8 +3735,7 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         a.loop_armed = True
         plan = _launch_plan(a, extra, argv, machine)
         ub = arg_after(getattr(plan, "cmd", None) or [], "-ub", "--ubatch-size")
-        if a.loop_switched and a.loop_opo is True and a.loop_cpu_loop == 0 and str(ub) == str(LOOP_DEFAULT_UB) and \
-                arg_after(getattr(plan, "cmd", None) or [], "--n-cpu-moe", "-ncmoe") != "999":
+        if a.loop_switched and a.loop_opo is True and a.loop_cpu_loop == 0 and loop_final_ok(getattr(plan, "cmd", None) or [], mdl):
             say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
                 "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs, a forecast; "
                 "--always-plugin keeps the plugin)")

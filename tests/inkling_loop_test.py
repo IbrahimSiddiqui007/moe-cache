@@ -377,7 +377,7 @@ def _fake(opo, loop_cpu, ub, switch=True):
         sw = switch and getattr(a, "loop_armed", False) and not getattr(a, "loop_no_switch", False)
         a.loop_switched = sw
         a.loop_opo, a.loop_cpu_loop = (opo, loop_cpu) if sw else (False, None)
-        return types.SimpleNamespace(cmd=["llama-server", "-ub", ub if sw else "128"])
+        return types.SimpleNamespace(cmd=["llama-server", "-ub", ub if sw else "128"] + ([] if loop_cpu == 0 else ["--n-cpu-moe", "9"]))
     return lp, calls
 def _run(opo, loop_cpu, ub, switch=True, quiet=False):
     lp, calls = _fake(opo, loop_cpu, ub, switch)
@@ -434,6 +434,17 @@ check(len(calls) == 1 and calls[0][0].get("loop_armed") is False, "a model picke
 mc.loop_meta = _lm
 mc.say = _muted
 os.unlink(_mf.name)
+
+# INKLING-1250 (critic d608376c B1): the measured case is judged on the FINAL command (the commit check may move loop layers to the CPU after the loop stage)
+_ot = lambda L: "blk\\.(" + "|".join(map(str, L)) + ")\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
+mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
+for _c, _e, _l in ((["-ub", "512", "--n-cpu-moe", "0", "-ot", _ot([0, 1, 2, 3, 4, 5, 18, 19, 20, 21])], True, "once-used layers only"),
+                   (["-ub", "512", "--n-cpu-moe", "9", "-ot", _ot([0, 1, 2, 3, 4, 5, 18, 19, 20, 21])], False, "--n-cpu-moe 9 from the commit check: loop layers 6-8 on the CPU"),
+                   (["-ub", "512", "-ot", _ot([0, 5, 6])], False, "-ot with loop layer 6"), (["-ub", "256"], False, "-ub 256"),
+                   (["-ub", "512", "--no-op-offload"], False, "--no-op-offload"), (["-ub", "512", "--n-cpu-moe", "999"], False, "GPU cache 999"),
+                   (["-ub", "512", "-ot", "weird=CPU"], False, "an -ot it cannot read"), (["-ub", "512", "--n-cpu-moe", "6"], True, "--n-cpu-moe 6 (layers 0-5)")):
+    check(mc.loop_final_ok(_c, "m") is _e, f"final command: {_l} -> {_e}")
+mc.loop_meta = _lm
 
 print("inkling_loop_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)
