@@ -7,8 +7,9 @@
 namespace mclru {
 
 // CACHE-1304: is a batch of n_tok tokens a "scan" (its hits do not move, its misses load at the evict-first end, so the experts decode uses survive it)?
-// scan_tokens = MOE_CACHE_SCAN_TOKENS (default 512, 0 = never). n_tok is the micro-batch, so at -ub under the threshold no prompt batch is a scan.
-// The experts of a prompt batch under the threshold are promoted like a decode step's; a lower threshold keeps short prompts from displacing experts too.
+// scan_tokens = MOE_CACHE_SCAN_TOKENS (default 32; 512 was the default before CACHE-1304; 0 = never). n_tok is the micro-batch, so at -ub under the threshold
+// no prompt batch is a scan. The experts of a batch under the threshold are promoted like a decode step's. A decode batch that reaches the threshold (32+ slots
+// answering at once, or a speculative verify batch that long) counts as a scan too.
 inline bool is_scan_batch(long long n_tok, int scan_tokens) {
     return scan_tokens > 0 && n_tok >= scan_tokens;
 }

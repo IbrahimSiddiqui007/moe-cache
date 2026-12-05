@@ -20,7 +20,7 @@ static void sibling_touch(std::list<int> & lru, int e, bool scan) {
 
 int main() {
     CHECK(mclru::refresh_recency_of_resident(false) && !mclru::refresh_recency_of_resident(true));
-    // CACHE-1304: the threshold (MOE_CACHE_SCAN_TOKENS): default 512; 32 also covers short prompts but not a decode step or a speculative verify batch of 17; 0 = off
+    // CACHE-1304: the threshold (MOE_CACHE_SCAN_TOKENS): default 32 covers short prompts but not a decode step or a speculative verify batch of 17; 512 = the earlier default; 0 = off
     CHECK(!mclru::is_scan_batch(1, 512) && !mclru::is_scan_batch(511, 512) && mclru::is_scan_batch(512, 512));
     CHECK(!mclru::is_scan_batch(1, 32) && !mclru::is_scan_batch(17, 32) && mclru::is_scan_batch(32, 32));
     CHECK(!mclru::is_scan_batch(1 << 20, 0));
