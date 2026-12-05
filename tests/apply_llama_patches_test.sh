@@ -52,4 +52,13 @@ grep -q '^-        GGML_ASSERT(ctx->compute_ctx.expired());' "$P95" || fail "009
 P96="$HERE/patches/llama.cpp/0096-vulkan-generated-epilogue-fusion.patch"
 grep -q 'return v != nullptr && atoi(v) != 0 && getenv("GGML_VK_DISABLE_CODEGEN") == nullptr;' "$P96" || fail "0096: codegen must be off unless GGML_VK_CODEGEN is a non-zero number (atoi, like 0004)"
 grep -q 'codegen ON: %zu epilogue pipelines generated' "$P96" || fail "0096: the runtime line the arm checks read (codegen ON: N epilogue pipelines generated) is missing"
+# 0097 (MEM-1387): the whole-file mmap prefetch is dropped only when LLAMA_NO_MMAP_PREFETCH is a non-zero number (unset, empty, 0 = stock -1)
+P97="$HERE/patches/llama.cpp/0097-no-mmap-prefetch.patch"
+grep -q 'no_prefetch_env != nullptr && atoi(no_prefetch_env) != 0;' "$P97" || fail "0097: the switch must be off unless LLAMA_NO_MMAP_PREFETCH is a non-zero number"
+grep -q 'prefetch && use_mmap && !no_prefetch ? -1 : 0' "$P97" || fail "0097: prefetch_size must stay stock (-1) when the switch is off"
+# 0097 applies on its own to the pinned base (0004-0096 touch other files; the full-series apply is llama_patched.yml)
+if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
+  W="$T/pin"; git clone -q -s "$LLAMA_PIN_TREE" "$W"; git -C "$W" checkout -q 74e7f44650e264c311e777cd894e24f9847dc050 || fail "0097: cannot check out the pin"
+  git -C "$W" apply --check "$P97" || fail "0097 does not apply to the pinned b12969 tree"
+fi
 echo "apply_llama_patches_test: PASS"

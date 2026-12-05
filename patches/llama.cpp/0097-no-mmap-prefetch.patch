@@ -1,0 +1,25 @@
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index ca75d5830..74315a665 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -10,6 +10,7 @@
+ #include <array>
+ #include <cinttypes>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <future>
+ #include <regex>
+@@ -1607,7 +1608,11 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
+                 }
+             }
+ 
+-            const size_t prefetch_size = prefetch && use_mmap ? -1 : 0;
++            // moe-cache patch 0097: LLAMA_NO_MMAP_PREFETCH=1 maps the file without the whole-file prefetch
++            // (Windows: PrefetchVirtualMemory over the whole non-lazy file; Linux: madvise WILLNEED). Unset or 0: stock.
++            const char * no_prefetch_env = getenv("LLAMA_NO_MMAP_PREFETCH");
++            const bool   no_prefetch     = no_prefetch_env != nullptr && atoi(no_prefetch_env) != 0;
++            const size_t prefetch_size   = prefetch && use_mmap && !no_prefetch ? -1 : 0;
+ 
+             std::unique_ptr<llama_mmap> mapping = std::make_unique<llama_mmap>(file.get(), prefetch_size, is_numa,
+                     lazy.for_file(idx));
