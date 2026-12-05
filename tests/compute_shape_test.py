@@ -41,10 +41,11 @@ for c, measured in ((32768, 361), (65536, 489), (131072, 746)):
 for c, measured in ((32768, 713), (65536, 969), (131072, 1482)):
     check(gguf_plan.shape_compute_mib(S, c, 4096) >= measured * 1.25, f"{c} -ub 4096 covers the laptop's {measured} MiB at +25 %")
 check(gguf_plan.shape_compute_mib(S, 65536, 1024) >= 249 * 1.25, "64k -ub 1024 covers the laptop's 249 MiB at +25 %")
-vals = [gguf_plan.shape_compute_mib(S, c, 2048) for c in (8192, 32768, 49152, 65536, 131072, 262144)]
+vals = [gguf_plan.shape_compute_mib(S, c, 2048) for c in (8192, 32768, 49152, 65536, 98304, 131072)]
 check(vals == sorted(vals), f"the table never falls with the context ({[round(v) for v in vals]})")
 check(gguf_plan.shape_compute_mib(S, 8192, 128) >= 256, "a floor for tiny micro-batches")
 check(gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, 2048) is None, "no Qwen4 table row")
+check(gguf_plan.shape_compute_mib(S, 262144, 2048) is None, "past 128k nothing is measured: our table as before")
 
 # scaling from a recorded load
 v, m = gguf_plan.scaled_compute_mib({4096: {"compute_mib": 2776}}, 2048)
@@ -67,7 +68,7 @@ try:
     new = gguf_plan.tune(MODEL, 65536, llama_build=12969, **base)
     check(new["ub"] == 2048 and abs(new["compute_mib"] - 845) < 1 and "shape" in new.get("compute_note", ""), f"measured shape on b12969: the shape's table ({new['compute_mib']}), said")
     check(new["n_cpu_moe"] < old["n_cpu_moe"], f"fewer CPU expert layers ({new['n_cpu_moe']} < {old['n_cpu_moe']})")
-    for kw, why in ((dict(), "build unknown"), (dict(llama_build=11966), "an older build"), (dict(llama_build=12969, plugin=False), "stock llama-server"),
+    for kw, why in ((dict(), "build unknown"), (dict(llama_build=11966), "an older build"), (dict(llama_build=11966, measured={"buffers": {4096: {"compute_mib": 969}}}), "an older build with a recorded -ub 4096 load (no scaling either)"), (dict(llama_build=12969, plugin=False), "stock llama-server"),
                     (dict(llama_build=12969, kv_q8=True), "a q8_0 KV cache")):
         t = gguf_plan.tune(MODEL, 65536, **base, **kw)
         check(t["compute_mib"] != new["compute_mib"] and "compute_note" not in t, f"{why}: not the shape's table")
@@ -75,6 +76,8 @@ try:
     check(lp["ub"] == 4096 and abs(lp["compute_mib"] - 1690) < 1, f"long-prompt: -ub 4096 from the shape's table ({lp['compute_mib']})")
     rec = gguf_plan.tune(MODEL, 65536, llama_build=12969, measured={"buffers": {2048: {"compute_mib": 500}}}, long_prompt=True, **base)
     check(rec["ub"] == 4096 and abs(rec["compute_mib"] - 1100) < 1 and "scaled" in rec.get("compute_note", ""), f"a recorded -ub 2048 load scales to 4096 ({rec['compute_mib']})")
+    big = gguf_plan.tune(MODEL, 262144, llama_build=12969, **base)
+    check("compute_note" not in big, "256k: not the shape's table")
     own = gguf_plan.tune(MODEL, 65536, llama_build=12969, measured={"buffers": {2048: {"compute_mib": 500}}}, **base)
     check(own["compute_mib"] == 500 and comp(own)["source"] == "measured" and "compute_note" not in own, "the recorded -ub itself stays the measured figure")
     gguf_plan.model_shape = lambda p: gguf_plan.QWEN4_35B_SHAPE

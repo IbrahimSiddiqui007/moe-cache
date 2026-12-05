@@ -1292,9 +1292,9 @@ SMALL_OUTPUTS_BUILD = 12651                              # the oldest llama.cpp 
 QWEN35B_SHAPE = ("qwen35moe", 40, 2048, 256, 8)          # (arch, block_count, embedding_length, expert_count, expert_used_count)
 QWEN4_35B_SHAPE = ("qwen4exp", 41, 2048, 256, 8)         # Qwen3.8-Flash-Next is qwen4exp too, with another shape: not covered
 SCALABLE_SHAPES = (QWEN35B_SHAPE, QWEN4_35B_SHAPE)       # shapes whose buffer was measured linear in -ub
-# MiB at -ub 2048 by context: the larger of the PC figure and the laptop figure times the PC / laptop ratio at 64k (676 / 489), +25 %. No Qwen4 row: no figure from our PC yet.
+# MiB at -ub 2048 by context, each +25 %: 32k = the laptop's 361 times the PC / laptop ratio at 64k (676 / 489; no PC figure at 32k), 64k and 128k = the PC's figure (676, 816).
+# No row past 128k (nothing measured there: our table as before) and no Qwen4 row (no figure from our PC yet).
 _SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020))}
-_SHAPE_SLOPE_PER_64K = 321                               # past 128k: the laptop's 64k -> 128k growth (257), +25 %
 _SHAPE_FLOOR_MIB = 256
 SCALE_MARGIN = 1.10                                      # on a buffer scaled from a load recorded at another -ub
 
@@ -1310,14 +1310,12 @@ def model_shape(path):
 
 
 def shape_compute_mib(shape, ctx, ub):
-    """Compute buffer (MiB) from the measured table of a model shape; None for a shape without a row."""
+    """Compute buffer (MiB) from the measured table of a model shape; None for a shape without a row and past the largest measured context."""
     pts = _SHAPE_COMPUTE_2048.get(shape)
-    if not pts:
+    if not pts or ctx > pts[-1][0]:
         return None
     if ctx <= pts[0][0]:
         v = pts[0][1]
-    elif ctx >= pts[-1][0]:
-        v = pts[-1][1] + _SHAPE_SLOPE_PER_64K * (ctx - pts[-1][0]) / 65536
     else:
         (c0, v0), (c1, v1) = next((a, b) for a, b in zip(pts, pts[1:]) if a[0] <= ctx <= b[0])
         v = v0 + (v1 - v0) * (ctx - c0) / (c1 - c0)
@@ -1357,8 +1355,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     the plan is made at the -ub that will really run (loop_plan), not at a -ub the rule then replaces.
     cut_block: below BLOCK_FULL_CTX the long-prompt block's room may be cut (LAUNCHER-1303/1236); False (--exact, MOE_CACHE_GPU_CHUNKS=0) keeps the full room at every
     context, as before. Even when True the cut is kept only when it frees an expert layer: else the full-room plan is returned (no block_cap_mib).
-    llama_build: llama-server's build number (LAUNCHER-1382). For the model shapes in SCALABLE_SHAPES, plugin plans only: a load recorded at another -ub scales to this one,
-    and with a build >= SMALL_OUTPUTS_BUILD and an f16 KV cache the shape's own measured table replaces the Flash-Next one. None (the default): the shape table is not used.
+    llama_build: llama-server's build number (LAUNCHER-1382). For the model shapes in SCALABLE_SHAPES, plugin plans on a build >= SMALL_OUTPUTS_BUILD only: a load recorded at
+    another -ub scales to this one, and with an f16 KV cache the shape's own measured table (up to 128k) replaces the Flash-Next one. None (the default): neither.
     """
     args = dict(locals())
     if loop_n_head is None:
@@ -1424,9 +1422,11 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         # a buffer measured on this model already holds the bias: a recorded load at this -ub, or llama-fit-params under MOE_CACHE_PLAN_RULE (LAUNCHER-1284: was counted twice)
         return bool(mbuf.get(u, {}).get("compute_mib")) or bool(rule and fit_params and rule_buffer_mib(path, lay, ctx, u, kv_q8, fit_params)[1] == "llama-fit-params")
 
-    shape = model_shape(path) if plugin and not rule and not loop_n_head and not loop_compact else None      # LAUNCHER-1382: measured on plugin loads only
+    # LAUNCHER-1382: measured on plugin loads of llama.cpp builds >= SMALL_OUTPUTS_BUILD only (older builds sized the buffer otherwise: no scaling there either)
+    new_build = bool(llama_build and llama_build >= SMALL_OUTPUTS_BUILD)
+    shape = model_shape(path) if new_build and plugin and not rule and not loop_n_head and not loop_compact else None
     shape = shape if shape in SCALABLE_SHAPES else None
-    own_table = bool(shape and kv_q8 in (False, "f16") and llama_build and llama_build >= SMALL_OUTPUTS_BUILD)
+    own_table = bool(shape and kv_q8 in (False, "f16"))
 
     def shape_buffer(u):
         """LAUNCHER-1382: (MiB, source, why) for a -ub with no load recorded at it, or None (our table)."""
