@@ -334,7 +334,8 @@ check(mc.loop_keeps_stock(A(loop_ub_over=True), [], "m.gguf", "ls", None, _M(), 
 check(mc.loop_keeps_stock(A(multi_gpu=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "--multi-gpu: not the measured scope, the old engine choice")
 check(mc.loop_keeps_stock(A(model_type={"loop": mc.loop_meta("m.gguf"), "dense": False}), [], "m.gguf", "ls", None, _M(), 65536) is True, "model_type dict path (as _launch_plan sets it)")
 check(mc.loop_keeps_stock(A(model_type={"loop": mc.loop_meta("m.gguf"), "dense": True}), [], "m.gguf", "ls", None, _M(), 65536) is False, "model_type says dense: the old engine choice")
-check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 131072) is False, "128k: above the measured context, the old engine choice")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 131072) is True, "128k: armed for the checked pass (which keeps it only for the measured placement)")
+check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 131073) is False, "above 128k: not measured, the old engine choice")
 check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), None) is False, "context unknown: the old engine choice")
 check(mc.loop_keeps_stock(A(loop_no_switch=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "loop_no_switch (the first plan was outside the measured case): the old engine choice")
 _a = A(); mc.loop_keeps_stock(_a, [], "m.gguf", "ls", None, _M(), 65536)
@@ -445,6 +446,56 @@ for _c, _e, _l in ((["-ub", "512", "--n-cpu-moe", "0", "-ot", _ot([0, 1, 2, 3, 4
                    (["-ub", "512", "-ot", "weird=CPU"], False, "an -ot it cannot read"), (["-ub", "512", "--n-cpu-moe", "6"], True, "--n-cpu-moe 6 (layers 0-5)")):
     check(mc.loop_final_ok(_c, "m") is _e, f"final command: {_l} -> {_e}")
 mc.loop_meta = _lm
+
+# INKLING-1250, 128k scope (R21 review of plan_ink128, 2026-12-06): above 64k only the measured placement, exactly the first loop layer (6) on the CPU, with run-time headroom for
+# op-offload's unreserved copy. The figures are the 128k plan's of the planner on this header (weights 1139, KV 4831, compute 1267 MiB; 13 CPU layers).
+mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
+_ld, _lb = mc.loop_default_on, mc.ls_build_cached
+mc.loop_default_on = lambda *a, **k: True
+mc.ls_build_cached = lambda ls: 12969
+rename("inkling2_loop")
+_said = []
+mc.say = lambda m, *a, **k: _said.append(str(m))
+def _t(dropped=True):
+    return {"compute_mib": 1267, "loop_stage_dropped": dropped, "inputs": [{"setting": k, "value": v} for k, v in
+            (("gpu_weights_mib", 1139), ("gpu_kv_mib", 4831), ("gpu_compute_mib", 1267), ("gpu_overhead_mib", 0))]}
+def _stage(free=14080, ctx=131072, n="13", user_n=None, ub="512", extra=None, tuned="t", **kw):
+    a = A(**dict({"plan_free_mib": free, "plan_free_source": "room", "vulkan_listing": True}, **kw))
+    ex = ["-ub", "512", "-b", "2048"] if extra is None else extra
+    del _said[:]
+    r = mc.inkling_loop_stage(a, ex, "m.gguf", ub, n, user_n, True, ctx=ctx, tuned=_t() if tuned == "t" else tuned, ls="ls")
+    return a, ex, r
+_B = "blk\\.(0|1|2|3|4|5|6|18|19|20|21|22|23)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"      # arm B's -ot, run2_B/cmd-1-mc.txt
+a, ex, r = _stage()
+line = next((x for x in _said if "op-offload" in x), "")
+check(r == ("512", "0") and "--no-op-offload" not in ex and ex[ex.index("-ot") + 1] == _B and a.loop_wide_ok and a.loop_opo and a.loop_cpu_loop == 1,
+      f"128k, 13 CPU layers: arm B's -ot and -ub 512, op-offload on [got {r}, {ex}]")
+check("14080 MiB (room)" in line and "13254 MiB" in line and "leaves 826 MiB" in line and "684 MiB" in line and "no room for the copy" in line and "not measured" in line, f"the line prints the sum and its source [{line[:600]}]")
+for _kw, _l in (({"free": 13900}, "646 MiB left is under 1.25 x 547"), ({"free": None}, "no free GPU figure"), ({"n": "14"}, "loop layers 6 and 7 on the CPU"),
+                ({"ctx": 65536}, "64k keeps the old rule"), ({"ctx": 262144}, "above 128k"), ({"ub": "256", "extra": ["-ub", "256"]}, "-ub 256"),
+                ({"extra": ["-ub", "512", "-ub", "256"]}, "your -ub 256 after --"), ({"tuned": _t(False)}, "a plan that did not drop the staging room"),
+                ({"extra": ["-ub", "512", "-ot", _B]}, "your own -ot")):
+    a, ex, r = _stage(**_kw)
+    check(not a.loop_wide_ok and (not a.loop_opo or _kw.get("tuned") is not None), f"old choice: {_l} [opo {a.loop_opo}, {ex}]")      # a plan with its room kept: the old op-offload rule decides, never the 128k switch
+a, ex, r = _stage(user_n="13", extra=["-ub", "512"])
+check(not a.loop_wide_ok and "--no-op-offload" in ex, "old choice: your own --n-cpu-moe")
+rename("future_looped"); mc.loop_meta = lambda m: ("future_looped", 24, 6, 18, 3, 24)
+a, ex, r = _stage()
+check(not a.loop_wide_ok and "--no-op-offload" in ex, "old choice: another looped architecture at 128k (assumed ones keep it)")
+rename("inkling2_loop"); mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
+_cmd = lambda c, L, *more: ["-c", str(c), "-ub", "512", "--n-cpu-moe", "0", "-ot", _ot(L)] + list(more)
+_ONCE = [0, 1, 2, 3, 4, 5, 18, 19, 20, 21, 22, 23]
+for _c, _e, _l in ((_cmd(131072, _ONCE + [6]), True, "128k, layer 6"), (_cmd(131072, _ONCE + [6, 7]), False, "128k, layers 6-7"), (_cmd(131072, _ONCE + [7]), False, "128k, layer 7 only"),
+                   (_cmd(131072, _ONCE), False, "128k, no loop layer (not measured)"), (_cmd(65536, _ONCE + [6]), False, "64k, layer 6"), (_cmd(65536, _ONCE), True, "64k, none"),
+                   (_cmd(262144, _ONCE + [6]), False, "256k"), (_cmd(131072, _ONCE + [6], "--no-op-offload"), False, "128k, op-offload off"),
+                   (["-c", "131072", "-ub", "512"], False, "128k without an -ot")):
+    check(mc.loop_final_ok(_c, "m") is _e, f"final command: {_l} -> {_e}")
+_sw = lambda n, ok, opo=True: types.SimpleNamespace(loop_switched=True, loop_opo=opo, loop_cpu_loop=n, loop_wide_ok=ok)
+for _a, _c, _e, _l in ((_sw(1, True), _cmd(131072, _ONCE + [6]), True, "128k measured case"), (_sw(1, False), _cmd(131072, _ONCE + [6]), False, "128k without the headroom check (a forced env)"),
+                       (_sw(0, False), _cmd(65536, _ONCE), True, "64k as before"), (_sw(1, True), _cmd(65536, _ONCE), False, "64k with a loop layer counted"),
+                       (_sw(1, True, False), _cmd(131072, _ONCE + [6]), False, "op-offload off")):
+    check(mc._loop_case_ok(_a, _c, "m") is _e, f"switch: {_l} -> {_e}")
+mc.loop_meta, mc.loop_default_on, mc.ls_build_cached, mc.say = _lm, _ld, _lb, _muted
 
 print("inkling_loop_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)

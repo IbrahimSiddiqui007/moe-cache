@@ -4,6 +4,7 @@
 
 | Area | Change |
 |---|---|
+| Launcher / looped models | **Default change (INKLING-1250, 128k): above 64k and up to 128k, Inkling 2 also runs on plain llama-server with the compact-bias default when exactly the first loop layer's experts are on the CPU** (`-ub` 512, op offload on). The plan keeps no room for op offload's copy of that layer, so it is used only when the planner's free GPU figure minus the plan's GPU total leaves at least 1.25 x the copy; the plan prints the sum. PC screen (RX 9070 XT 16 GB, Inkling 2 Mini IQ4_XS at 128k, one run against two of the old default, a forecast): prompt 146 to 533 tok/s, decode 19.4 to 26.8. Answer quality at this setting: not measured. A card where more or no loop layers land on the CPU keeps the old choice, as does 64k and below (unchanged) and anything above 128k. |
 | Launcher / out-of-memory retry | A dense model started with `--no-auto-fit` that ran out of GPU memory at load now gets the dense retry (it took the expert-model retry and failed again). |
 | Launcher / plan table | When the plan used another GPU memory figure than the driver's (the room figure on Windows AMD / Intel, or the vision projector taken off), the table's `free_gpu_gib` and the control page now show the figure planned with, and name the driver's. |
 | Launcher / `--ram` | A `--ram` you type is now checked against the process's memory limit (cgroup, Linux) and against the RAM available at the start; when it is more than that, one warning line says so. The plan itself is unchanged. |
