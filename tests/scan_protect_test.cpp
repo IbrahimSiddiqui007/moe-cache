@@ -52,7 +52,7 @@ static int kept(int scan_tokens, int n_tok) {
     if (fails != fails_before) { return -1; }     // this case's registration failed (earlier cases' failures do not stop it)
     s.auto_mode = false;
     s.budget = NB2 * 16;                             // room for 16 of 48 experts
-    s.scan_tokens = scan_tokens;
+    if (scan_tokens >= 0) { s.scan_tokens = scan_tokens; }     // -1 = the state's own default
     std::vector<int> half(NEXP, 0);
     for (int e = 0; e < 8; e++) { half[(size_t) e] = 1; }
     auto graph = [&](int tensor, int tokens) {
@@ -74,9 +74,12 @@ static int kept(int scan_tokens, int n_tok) {
 int main() {
     g_file.resize(NB2 * NEXP * NT);
     for (size_t i = 0; i < g_file.size(); i++) { g_file[i] = (char) (1 + (i / 64 * 7 + i / NB2 * 13) % 250); }
-    CHECK(kept(512, 4096) == 8);                     // our default protects the decode set from long prompt batches
-    CHECK(kept(512, 300) == 0);                      // ... but not from a short one: it pushes decode's experts out
-    CHECK(kept(32, 300) == 8);                       // MOE_CACHE_SCAN_TOKENS=32 protects them from it too
+    CHECK(kept(-1, 4096) == 8);                      // our default (nothing set) protects the decode set from long prompt batches
+    CHECK(kept(-1, 300) == 8);                       // ... and from short ones (default 32, CACHE-1304)
+    CHECK(kept(-1, 32) == 8);                        // the edge: 32 tokens count
+    CHECK(kept(-1, 31) == 0);                        // ... 31 do not
+    CHECK(kept(512, 4096) == 8);                     // MOE_CACHE_SCAN_TOKENS=512, the earlier default
+    CHECK(kept(512, 300) == 0);                      // ... lets a short prompt batch push decode's experts out
     CHECK(kept(0, 4096) == 0);                       // off = plain LRU
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("scan-protect checks passed\n");

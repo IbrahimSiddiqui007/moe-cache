@@ -4968,12 +4968,12 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     if a.lp_explicit and (a.exact or a.stock):           # checked before anything else, so --ub / --fast / -ctk cannot hide the conflict
         raise SystemExit("--long-prompt does not go with --exact or --stock (it changes the micro-batch to 4096, which is not what plain llama.cpp runs)")
     a.long_prompt = a.lp_explicit or (ax.default_on("long-prompt") and not getattr(a, "no_long_prompt", False) and not a.exact and not a.stock and not stock and not dense and ctx >= LONG_PROMPT_MIN_CTX
-                                         and not getattr(a, "partial_offload", False))
+                                         and not getattr(a, "partial_offload", False) and not getattr(a, "forced_plugin_fits", False))
     # LAUNCHER-1244b (R19): say where the OFF pick comes from. A model that fits in RAM (stock path, or the plugin for a partial offload) does not get the long-prompt default:
     # PC 2026-11-21, Qwen3.6-35B IQ3_XXS 64k, 6-turn, A B B A, one run each = forecast (item 351, LAUNCHER-1236 row): -ub 4096 + q8_0 KV prompt 1523/1534 vs 2650/2645 tok/s (-42 %), decode -4.5 %.
     # The mode is ON by default only for a model bigger than the memory it may use (Flash-Next 64k, item 361: prompt +50.7 %, decode +5.3 %, forecast, one A B B A, with q8_0 KV).
     if (not a.long_prompt and ax.default_on("long-prompt") and not getattr(a, "no_long_prompt", False) and not a.exact and not a.stock and not dense and ctx >= LONG_PROMPT_MIN_CTX
-            and (stock or getattr(a, "partial_offload", False))):
+            and (stock or getattr(a, "partial_offload", False) or getattr(a, "forced_plugin_fits", False))):
         say("moe-cache: long-prompt mode: off by default for a model that fits in RAM (35B at 64k on our test PC: -ub 4096 + q8_0 KV read prompts slower, one A B B A, forecast; "
             "it stays on for a model bigger than RAM; with the f16 KV cache nothing is measured); --long-prompt asks for it")
     # LAUNCHER-985: a token mode given by the user (--fast, --fast=2, --fast=fewer, --fast=kv, --approx) only adds its own settings (plugin environment, the q8_0 KV cache it implies) on top of the
@@ -6702,6 +6702,8 @@ def _launch_plan(a, extra, argv, machine):
     stock, size, avail = decide(model, a.ram, plugin_wanted=bool(a.fast or a.hybrid or a.always_plugin), stock_wanted=a.stock, machine=machine)
     mm_file, mm_bytes, dense = None, 0, False
     mm_file, mm_bytes, dense, stock, size = vision_dense_start(a, extra, model, stock, size, avail)
+    # LAUNCHER-1382: --always-plugin only forces the engine; whether the model fits in RAM still decides the long-prompt default (it was switched on for a fitting model)
+    a.forced_plugin_fits = bool(a.always_plugin and size and avail and size + STOCK_HEADROOM <= avail)
     vram_user, listing, gpu = gpu_stage(a, ls, win, machine)         # the GPU facts first: the engine below is chosen with the memory the plan will have (follow-up 5)
     a.vram_user = vram_user           # a.vram may now be the launcher's own reading (Windows --list-devices, --multi-gpu): only this one is the user's
     a.plan_gpu_ident = f"listdev:{gpu[1]}:{int(gpu[3])}" if gpu and len(gpu) > 3 and gpu[3] else ""        # Windows AMD / Intel: no nvidia-smi, no sysfs

@@ -34,7 +34,7 @@ None of these runs a GPU: a CPU-only runner cannot exercise GPU kernels or the G
 | Check | What it catches |
 |---|---|
 | Identity with the cache forced to evict (0.2 GiB) | experts read back from the SSD wrongly, or a stale expert used |
-| Identity on long prompts (512+ token batches) | the long-prompt GPU block and scan-resistant loading |
+| Identity on long prompts (batches far above the 32-token scan threshold) | the long-prompt GPU block and scan-resistant loading |
 | Executor forced on, every expert op **byte-checked** against llama.cpp's own result | any arithmetic difference in the plugin's CPU kernels (`mismatches 0` required) |
 | Logits at batch 8, KL divergence against stock | differences that greedy tokens would hide |
 | Different thread counts for prompts and decode | the switch between two thread pools |
