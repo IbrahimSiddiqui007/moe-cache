@@ -4,7 +4,7 @@
 
 | Area | Change |
 |---|---|
-| Plugin / expert cache | **Default change (owner 2026-12-05, CACHE-1304): short prompts no longer push out the experts that answering uses.** The scan threshold `MOE_CACHE_SCAN_TOKENS` is 32 (was 512): prompt batches of 32 tokens or more load experts at the evict-first end of the RAM cache. Only the order of eviction changes, not the output. `MOE_CACHE_SCAN_TOKENS=512` restores the earlier behaviour, 0 turns it off. With a micro-batch (`-ub`) of 32 to 511, every prompt batch of 32 tokens or more now counts, where before none did; a decode batch of 32 or more tokens (that many parallel slots, or drafts that long) counts too. Speed in those two cases is not measured. |
+| Plugin / expert cache | **Default change (owner 2026-12-05, CACHE-1304): short prompts no longer push out the experts that answering uses.** The scan threshold `MOE_CACHE_SCAN_TOKENS` is 32 (was 512): prompt batches of 32 tokens or more load experts at the evict-first end of the RAM cache. Only the order of eviction changes, not the output (in the default exact mode). The last, partial micro-batch of a long prompt counts too if it has 32 tokens or more. `MOE_CACHE_SCAN_TOKENS=512` restores the earlier behaviour, 0 turns it off. With a micro-batch (`-ub`) of 32 to 511, every prompt batch of 32 tokens or more now counts, where before none did; a decode batch of 32 or more tokens (that many parallel slots, or drafts that long) counts too. Speed in those two cases is not measured. |
 
 ## 0.3.9.2 (2026-12-04)
 
