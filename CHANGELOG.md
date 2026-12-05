@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+| Area | Change |
+|---|---|
+| Launcher / Windows load | **Default change (owner 2026-12-05, MEM-1387): on Windows the launcher sets `LLAMA_NO_MMAP_PREFETCH=1` for the server, so the bundled llama.cpp (patch 0097) no longer prefetches the whole model file when it maps it.** Lower RAM peak while loading: PC A/B on one big MoE model (Flash-Next, 75.8 GB), load peak 30.9 / 27.9 GB without vs 19.6 / 19.4 GB with, answers identical 4/4, prompt and decode speed equal, load time 22-26 s vs 20 s (n=2 each, forecast; records `handover/sessions/chain31/files/records/mem1387_20261205/`). No speed claim. Your own `LLAMA_NO_MMAP_PREFETCH` wins (`0` turns it off); `--exact` leaves it unset; Linux is unchanged. |
+
 ## 0.3.9.2 (2026-12-04)
 
 | Area | Change |

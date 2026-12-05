@@ -143,6 +143,6 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **What:** stock `llama_model_loader::init_mappings` passes `prefetch_size = -1` for every mmap load, so on Windows `llama_mmap` calls `PrefetchVirtualMemory` over the whole non-lazy file (Linux: `POSIX_MADV_WILLNEED`, asynchronous, and `MAP_POPULATE` when the file has no lazy ranges; the patch drops both on Linux too, not measured there). On Flash-Next (75.8 GB) the probe saw used RAM jump by about 22 GB for a few seconds at load. The patch passes 0 instead.
 
-**Switch:** `LLAMA_NO_MMAP_PREFETCH=1` (a non-zero number, read with `atoi`); unset, empty or `0` = stock. Nothing in the launcher sets it.
+**Switch:** `LLAMA_NO_MMAP_PREFETCH=1` (a non-zero number, read with `atoi`); unset, empty or `0` = stock. Since 2026-12-05 the launcher sets it on Windows unless you set it yourself (`0` = off) or pass `--exact`; Linux does not set it.
 
-**Evidence:** none yet, not measured. The cause is read from source (handover MEM-1386, inferred). The PC A/B (switch off vs on: peak used RAM, load time, prompt tok/s) decides; until then it stays off.
+**Evidence:** PC A/B 2026-12-05 (Flash-Next, 75.8 GB; records `handover/sessions/chain31/files/records/mem1387_20261205/`, n=2 per arm, forecast): load peak used RAM off 30.9 / 27.9 GB, on 19.6 / 19.4 GB; load time 22-26 s vs 20 s; prompt and decode equal; answers identical 4/4. The cause was read from source (MEM-1386, inferred). Linux is not measured.

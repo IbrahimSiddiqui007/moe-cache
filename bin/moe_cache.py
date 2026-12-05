@@ -4841,6 +4841,11 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         else:
             say(f"moe-cache: live RAM follow: while the server runs the cache gives experts back when the system's available RAM falls under {lk:.1f} GiB and takes them back slowly above it "
                 "(about 1 GiB over the line, 256 MiB a second); it can only give back the cache's own memory; MOE_CACHE_LIVE_FOLLOW=0 turns it off" + ("" if not getattr(machine, "windows", False) else " (switched on here by MOE_CACHE_LIVE_FOLLOW=1)"))
+    # MEM-1387 (owner 2026-12-05, PC A/B mem1387_20261205: load peak 30.9/27.9 -> 19.6/19.4 GB, prompt and decode equal, answers identical 4/4): on Windows the kit's
+    # llama.cpp (patch 0097) maps the model without the whole-file PrefetchVirtualMemory. Your own LLAMA_NO_MMAP_PREFETCH (0 = off) wins; --exact leaves it unset; Linux unchanged.
+    if getattr(machine, "windows", False) and not getattr(a, "exact", False) and "LLAMA_NO_MMAP_PREFETCH" not in os.environ:
+        env.append(("LLAMA_NO_MMAP_PREFETCH", "1"))
+        say("moe-cache: model load: no whole-file prefetch (LLAMA_NO_MMAP_PREFETCH=1, default on Windows: lower RAM peak while loading; LLAMA_NO_MMAP_PREFETCH=0 or --exact keeps llama.cpp's)")
     cap = machine.mem_cap()
     if a.max_ram:
         env.append(("MOE_CACHE_MAX_RAM_GB", a.max_ram))
