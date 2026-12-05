@@ -7156,7 +7156,7 @@ def run_launch_plan(plan):
             except Exception as e:
                 say(f"moe-cache: llama-server could not load with the GPU expert cache; the retry without it could not be planned ({e})", err=True)
             return None
-        if "--n-cpu-moe" not in cmd and ncmoe_user is None:       # LAUNCHER-850: a dense model
+        if ncmoe_user is None and ("--n-cpu-moe" not in cmd or is_dense_model(model)):       # LAUNCHER-850: a dense model (with --no-auto-fit its command keeps --n-cpu-moe, LAUNCHER-1324)
             raw = []
             free = dense_retry_free(a, machine, ls, plan.mm_bytes, raw)
             margin = a.gpu_margin if a.gpu_margin is not None else 0.25

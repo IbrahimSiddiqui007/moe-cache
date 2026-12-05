@@ -32,7 +32,7 @@ real = gguf_plan.model_shape(MODEL)
 check(bool(real) and real[0] == "qwen35moe", f"model_shape reads the header ({real})")
 check(gguf_plan.QWEN4_35B_SHAPE != ("qwen4exp", 48, 2560, 512, 10) and ("qwen4exp", 48, 2560, 512, 10) not in gguf_plan.SCALABLE_SHAPES, "Qwen3.8-Flash-Next's shape is not covered")
 
-# the table itself: it covers the PC measurement at +25 % (main38 condition), grows with context and micro-batch, and has no Qwen4 row
+# the table itself: it covers the PC measurement at +25 % (main38 condition), grows with context and micro-batch
 S = gguf_plan.QWEN35B_SHAPE
 check(gguf_plan.shape_compute_mib(S, 65536, 2048) >= 676 * 1.25, "64k -ub 2048 covers the PC's 676 MiB at +25 %")
 check(gguf_plan.shape_compute_mib(S, 131072, 2048) >= 816 * 1.25, "128k -ub 2048 covers the PC's 816 MiB at +25 %")
@@ -44,7 +44,12 @@ check(gguf_plan.shape_compute_mib(S, 65536, 1024) >= 249 * 1.25, "64k -ub 1024 c
 vals = [gguf_plan.shape_compute_mib(S, c, 2048) for c in (8192, 32768, 49152, 65536, 98304, 131072)]
 check(vals == sorted(vals), f"the table never falls with the context ({[round(v) for v in vals]})")
 check(gguf_plan.shape_compute_mib(S, 8192, 128) >= 256, "a floor for tiny micro-batches")
-check(gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, 2048) is None, "no Qwen4 table row")
+Q = gguf_plan.QWEN4_35B_SHAPE
+check(gguf_plan.shape_compute_mib(Q, 65536, 4096) >= 2776 * 1.25, "LAUNCHER-1323: Qwen4 64k -ub 4096 covers the PC's and laptop's 2776 MiB at +25 %")
+for c, ub, measured in ((32768, 2048, 812), (32768, 4096, 1559), (65536, 2048, 1420), (131072, 2048, 2541), (131072, 1024, 1224)):
+    check(gguf_plan.shape_compute_mib(Q, c, ub) >= measured * 1.25, f"Qwen4 {c} -ub {ub} covers the laptop's {measured} MiB at +25 %")
+check(gguf_plan.shape_compute_mib(Q, 65536, 4096) < 4660, "and is under the Flash-Next table's 4660 MiB at -ub 4096")
+check(gguf_plan.shape_compute_mib(Q, 262144, 2048) is None, "Qwen4 past 128k: our table as before")
 check(gguf_plan.shape_compute_mib(S, 262144, 2048) is None, "past 128k nothing is measured: our table as before")
 
 # scaling from a recorded load
@@ -88,7 +93,14 @@ try:
     check(own["compute_mib"] == 500 and comp(own)["source"] == "measured" and "compute_note" not in own, "the recorded -ub itself stays the measured figure")
     gguf_plan.model_shape = lambda p: gguf_plan.QWEN4_35B_SHAPE
     q4 = gguf_plan.tune(MODEL, 65536, llama_build=12969, **base)
-    check(q4["compute_mib"] == old["compute_mib"] and "compute_note" not in q4, "Qwen4 with nothing recorded: our table as before")
+    check(abs(q4["compute_mib"] - gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, q4["ub"])) < 1 and "compute_note" in q4, f"LAUNCHER-1323: Qwen4 with nothing recorded uses its own table row, and says so ({q4['compute_mib']})")
+    q4l = gguf_plan.tune(MODEL, 65536, llama_build=12969, long_prompt=True, **base)
+    gguf_plan.model_shape = orig
+    gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 4096, 256, 8)
+    old_l = gguf_plan.tune(MODEL, 65536, llama_build=12969, long_prompt=True, **base)
+    gguf_plan.model_shape = lambda p: gguf_plan.QWEN4_35B_SHAPE
+    check(q4l["ub"] == 4096 and abs(q4l["compute_mib"] - 3550) < 1 and old_l["compute_mib"] == 4660 and q4l["n_cpu_moe"] < old_l["n_cpu_moe"],
+          f"LAUNCHER-1323: Qwen4 first start in long-prompt mode: 3550 MiB instead of 4660, fewer CPU layers ({q4l['n_cpu_moe']} < {old_l['n_cpu_moe']})")
     q4r = gguf_plan.tune(MODEL, 65536, llama_build=12969, measured={"buffers": {4096: {"compute_mib": 2776}}}, **base)
     check(q4r["ub"] == 2048 and abs(q4r["compute_mib"] - 2776 / 2 * 1.1) < 1, f"Qwen4: a recorded -ub 4096 load scales to 2048 ({q4r['compute_mib']})")
 finally:

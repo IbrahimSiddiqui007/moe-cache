@@ -348,7 +348,7 @@ import threading  # noqa: E402
 _MiB = 2**20
 
 
-def _drive(cmd, *, mm_bytes, vram, vram_user, windows, free_mib=10 * 1024, src="nvidia-smi-free", tf=(16 * _G, 10 * _G), ncmoe_user=None):
+def _drive(cmd, *, mm_bytes, vram, vram_user, windows, free_mib=10 * 1024, src="nvidia-smi-free", tf=(16 * _G, 10 * _G), ncmoe_user=None, dense_file=False):
     """run run_launch_plan on a fake plan up to run_child (stubbed: it hands back oom_retry), call oom_retry() once. -> dict(said, dense (free, free_source) or None, tune (free, free_source) or None, new)"""
     out = {"said": [], "dense": None, "tune": None, "new": None}
     a = types.SimpleNamespace(dry_run=False, project=None, agent=False, open=False, no_warm=True, exact=False, vram=vram, vram_user=vram_user, gpu_margin=None, leave_room=False,
@@ -359,7 +359,7 @@ def _drive(cmd, *, mm_bytes, vram, vram_user, windows, free_mib=10 * 1024, src="
     pl.model, pl.ls, pl.port, pl.ctx, pl.host, pl.cmd, pl.env, pl.key_env = "m.gguf", "ls", 8099, 8192, "127.0.0.1", list(cmd), [], []
     pl.method, pl.win_limit, pl.api_key, pl.alias, pl.slotdir, pl.kv_q8, pl.ncmoe_user = "none (stock)", None, "k", "al", None, False, ncmoe_user
     pl.engine, pl.tuned, pl.autotune, pl.tune_fallback, pl.mm_bytes = "stock", None, None, None, mm_bytes
-    saved = {n: getattr(mc, n) for n in ("WINDOWS", "port_busy", "loading_line", "llama_patch_line", "run_child", "list_devices", "pick_gpu_full", "dense_oom_replan", "say", "plan_fit_params", "kv_plan_type", "make_load_recorder", "_LOAD_RECORDER")}
+    saved = {n: getattr(mc, n) for n in ("WINDOWS", "port_busy", "loading_line", "llama_patch_line", "run_child", "list_devices", "pick_gpu_full", "dense_oom_replan", "say", "plan_fit_params", "kv_plan_type", "make_load_recorder", "_LOAD_RECORDER", "is_dense_model")}
     gsave = {n: getattr(gguf_plan, n) for n in ("tune", "gpu_total_free_bytes", "model_layout")}
     def fake_dense(c, model, ctx, kvq, free, margin, user_ot, free_source=None):
         out["dense"] = (free, free_source); return list(c) + ["-ot", "x"], "FFN in RAM"
@@ -369,6 +369,7 @@ def _drive(cmd, *, mm_bytes, vram, vram_user, windows, free_mib=10 * 1024, src="
     mc.list_devices, mc.pick_gpu_full = (lambda ls, ttl=None: "x"), (lambda listing: ("Vulkan0", "AMD Radeon", free_mib, 16 * 1024))
     mc.dense_oom_replan, mc.plan_fit_params, mc.kv_plan_type, mc.make_load_recorder = fake_dense, (lambda ls: None), (lambda extra, kv: None), (lambda p: None)
     mc.say = lambda msg, err=False: out["said"].append(msg)
+    mc.is_dense_model = lambda p: dense_file
     mc.run_child = lambda c, e, **kw: out.__setitem__("new", kw["oom_retry"]()) or 0
     gguf_plan.tune, gguf_plan.gpu_total_free_bytes, gguf_plan.model_layout = fake_tune, (lambda: tf), (lambda m: {"n_layers": 40})
     try:
@@ -402,5 +403,12 @@ r6 = _drive(_moe_cmd, mm_bytes=_proj, vram=None, vram_user=None, windows=True, t
 check(r6["tune"] and r6["tune"][1] == "llama-server", f"driven MoE re-plan on Windows: free_source llama-server ({r6['tune']})")
 check(r5["new"] and "--n-cpu-moe" in r5["new"] and r5["new"][r5["new"].index("--n-cpu-moe") + 1] == "30", "driven MoE re-plan: the new command has the tuner's layer count")
 
+# LAUNCHER-1324 (real laptop out-of-memory, 2026-12-05): with --no-auto-fit a dense model's command keeps --n-cpu-moe; the retry took the expert-model path, moved
+# "999 -> 1000 layers of experts" and ran out of memory again
+_nofit = ["llama-server", "-m", "m.gguf", "-ngl", "99", "--n-cpu-moe", "999", "-c", "8192", "-ub", "512"]
+r7 = _drive(_nofit, mm_bytes=0, vram=None, vram_user=None, windows=False, dense_file=True)
+check(r7["dense"] is not None and r7["tune"] is None and r7["new"] and "-ot" in r7["new"], f"dense model with --n-cpu-moe in its command (--no-auto-fit): the dense retry, not the expert re-plan ({r7['dense']}, {r7['tune']})")
+r8 = _drive(_nofit, mm_bytes=0, vram=None, vram_user=None, windows=False, dense_file=True, ncmoe_user="5")
+check(r8["new"] is None, "your own --n-cpu-moe: no retry, as before")
 
 sys.exit(1 if fails else 0)
