@@ -205,7 +205,11 @@ check('kw["loop_compact"] = True' in src, "the launcher passes loop_compact when
 for f in (11.0, 13.74, 15.06):
     kw = dict(free=f * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)
     n, c = gguf_plan.tune(INK, 65536, **kw), gguf_plan.tune(INK, 65536, loop_stage_mib=668, **kw)
-    ok = c["ub"] <= 512 and n["ub"] <= 512 and ((n["n_cpu_moe"] == 0 and c == n) or (abs(c["compute_mib"] - gguf_plan.loop_compact_mib(65536, c["ub"]) - 668) < 1.5 and c["n_cpu_moe"] >= n["n_cpu_moe"]))
+    once = gguf_plan.loop_once_layers(INK)
+    ok = c["ub"] <= 512 and n["ub"] <= 512 and ((n["n_cpu_moe"] == 0 and c == n) or (c.get("loop_stage_dropped") and c["n_cpu_moe"] == n["n_cpu_moe"])
+        or (abs(c["compute_mib"] - gguf_plan.loop_compact_mib(65536, c["ub"]) - 668) < 1.5 and n["n_cpu_moe"] <= c["n_cpu_moe"] <= once))
+    m = gguf_plan.tune(INK, 65536, loop_stage_mib=668, measured={"buffers": {512: {"compute_mib": 600.0}}}, **kw)
+    check(m.get("loop_stage_dropped") or m["n_cpu_moe"] == 0 or m["compute_mib"] >= gguf_plan.loop_compact_mib(65536, 512) + 668 - 1, f"a smaller recorded buffer never removes the room for op-offload's copies ({m['compute_mib']:.0f} MiB)")
     check(ok, f"compact default at {f} GiB free: -ub {c['ub']}, {c['n_cpu_moe']} CPU layers, compute {c['compute_mib']:.0f} MiB (without staging {n['n_cpu_moe']} layers, {n['compute_mib']:.0f})")
 
 shutil.rmtree(tmp, ignore_errors=True)

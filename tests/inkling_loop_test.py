@@ -289,6 +289,10 @@ for label, kw in (("older build", {"build": 12930}), ("build unknown", {"build":
                   ("your -fa off", {"user": ("-fa", "off")}), ("your --flash-attn=0", {"user": ("--flash-attn=0",)})):
     (r, x, a) = dflt(**kw)
     check(r[0] == "128" and "--no-op-offload" in x and not a.loop_locked, f"{label}: the old rule (-ub 128, no op-offload, tuner free) [got {r}, {x}]")
+mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
+_a = A(vulkan_listing=True); _x = ["-ub", "512"]
+mc.inkling_loop_stage(_a, _x, "m.gguf", "512", "12", None, True, ctx=65536, tuned={"compute_mib": 911, "loop_stage_dropped": True}, ls="ls")
+check("--no-op-offload" in _x, f"a plan without room for the copies keeps op-offload off [got {_x}]")
 (r, x, a) = dflt(user=("--no-op-offload",))
 check(x.count("--no-op-offload") == 1 and r[0] == "512", f"your --no-op-offload stands under the default [got {r}, {x}]")
 (r, x, a) = dflt(env={"MOE_CACHE_INKLING_OP_OFFLOAD": "0"})

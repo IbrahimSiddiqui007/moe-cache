@@ -1227,6 +1227,17 @@ LOOP_COMPACT_MIB128 = 198.1          # MiB at -ub 128, compact (indexed) bias: l
 LOOP_COMPACT_MAX_UB = 1024           # the largest -ub measured with the compact bias (R19: no plan above it)
 
 
+def loop_once_layers(path):
+    """How many layers of a looped model run once per token (outside <arch>.loop.start..end); None when the header does not say."""
+    try:
+        m = read_meta(shards(path)[0])
+        a = m.get("general.architecture")
+        n, s, e = (int(m[f"{a}.{k}"]) for k in ("block_count", "loop.start", "loop.end"))
+        return n - (e - s) if 0 <= s < e <= n else None
+    except Exception:
+        return None
+
+
 def loop_compact_mib(ctx, ub):
     """PATCH-1336: a looped model's GPU compute buffer when llama.cpp builds the compact (indexed) relative-position bias (b12931+, Vulkan/CUDA flash attention): no
     dense n_kv x n_tokens x n_head term. Linear in -ub and flat in the context on the laptop (LOOP_COMPACT_MIB128); the PC fit (loop_base_mib, also grown with -ub) is
@@ -1336,7 +1347,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1363,12 +1374,19 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     another -ub scales to this one, and with an f16 KV cache the shape's own measured table (up to 128k) replaces the Flash-Next one. None (the default): neither.
     """
     args = dict(locals())
-    if loop_compact and loop_stage_mib and not (ub and ub > LOOP_COMPACT_MAX_UB):
+    if loop_compact and loop_stage_mib and not loop_stage_checked and not (ub and ub > LOOP_COMPACT_MAX_UB):
         # INKLING-1250 (2026-12-05): op-offload copies the experts of a CPU-held layer into the GPU compute buffer. Room for them is only needed when layers are on the
         # CPU: a plan that keeps every expert on the GPU without it stands.
         base = tune(**dict(args, loop_stage_mib=0))
         if int(base.get("n_cpu_moe", 999)) == 0:
             return base
+        once = loop_once_layers(path)
+        if once is not None:
+            full = tune(**dict(args, loop_stage_mib=0 if int(base["n_cpu_moe"]) > once else loop_stage_mib, loop_stage_checked=True))
+            if int(base["n_cpu_moe"]) > once or int(full["n_cpu_moe"]) > once:
+                # a loop layer would be on the CPU: op-offload cannot run there (it would copy every CPU-held loop layer), so no room is kept for it
+                return dict(base, loop_stage_dropped=True)
+            return full
     if loop_n_head is None:
         loop_n_head = loop_heads(path) if loop_ubs else 0          # LAUNCHER-1303 critic: counted only in loop_plan's plans (see the docstring)
     if loop_n_head and loop_ubs and not ub:
@@ -1458,7 +1476,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                 return None
             return rule_buffer_mib(path, lay, ctx, u, kv_q8, fit_params)[0]
         if mbuf.get(u, {}).get("compute_mib"):
-            return mbuf[u]["compute_mib"]           # measured at the last load with this context, micro-batch and KV type
+            # measured at the last load with this context, micro-batch and KV type. The record does not say whether op-offload ran then, so with room asked for its copies
+            # the estimate is the floor (INKLING-1250: never under-reserve)
+            return max(mbuf[u]["compute_mib"], loop_compact_mib(ctx, u) + loop_stage_mib) if loop_stage_mib else mbuf[u]["compute_mib"]
         if loop_compact and u <= LOOP_COMPACT_MAX_UB:
             return loop_compact_mib(ctx, u) + loop_stage_mib         # PATCH-1336: compact bias (b12931+): measured line, no dense term; + op-offload's staging (INKLING-1250)
         if loop_n_head and u <= 512:

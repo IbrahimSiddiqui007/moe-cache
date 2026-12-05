@@ -5436,11 +5436,13 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         room = loop_stage_bytes(model)
         if not by or not room:
             why = "the model's expert sizes could not be read, so op-offload's copies cannot be sized"
+        elif isinstance(tuned, dict) and tuned.get("loop_stage_dropped"):
+            why = "the plan kept no room for op-offload's copies (a loop layer would be on the CPU)"
         elif staged > room:
             why = f"loop layers are on the CPU: op-offload would copy {staged / 2**20:.0f} MiB of experts, more than the {room / 2**20:.0f} MiB the plan kept free"
         else:
             opo, why = True, (f"compact-bias default: llama.cpp b{ls_build_cached(ls)} copies the prompt batches of the CPU-held layers to the GPU; {room / 2**20:.0f} MiB kept free "
-                              "for the copy; PC screen prompt 3.3x with -ub 1024, forecast; answers differ from the CPU's, same-meaning check on one laptop")
+                              "for the copy; PC screen prompt 3.3x with -ub 1024, forecast; answers differ from the CPU's; one laptop quality check: not exact, same task score")
     elif not fit_on:
         why = "looped-model rule: the staging copy of the shared loop-layer experts can take 4-8 GB and op-offload gave NaN before PR 32807; MOE_CACHE_LOOP_FIT=1 tries it on llama.cpp b12642+ (PC test pending)"
     else:
