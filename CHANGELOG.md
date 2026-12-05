@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+| Area | Change |
+|---|---|
+| Launcher / looped models | **Default change (INKLING-1250; PC comparison of old and new default not run yet): Inkling 2 on a Vulkan llama-server b12931 or newer, without the plugin, is planned for llama.cpp's compact attention bias.** `-ub` at most 512 (was 128), op offload on while only once-used layers are on the CPU (was off), room for its copy kept in the plan, and no auto-tune of `-ub` or placement. Answers can differ from the old default (the GPU computes the prompt of CPU-held layers); same-meaning check on one laptop (UD-Q2_K_XL, b12969): KL over the micro-batch floor 0.010 (limit 0.015), 148 of 202 tasks both. `MOE_CACHE_LOOP_UB=dense` gives the old rule; CUDA, older builds, the plugin engine, other architectures and `--exact` are unchanged. Tests: `tests/inkling_loop_test.py`, `tests/loop_plan_test.py`. |
+
 ## 0.3.9.2 (2026-12-04)
 
 | Area | Change |

@@ -263,5 +263,44 @@ os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "32"
 check(mc.plugin_no_op_offload_stage(Ah(), [], ["--no-op-offload"], False) == [], "your own MOE_CACHE_GPU_MIN_TOKENS wins")
 del os.environ["MOE_CACHE_GPU_MIN_TOKENS"]
 
+# INKLING-1250 (2026-12-05): the compact-bias default: known looped arch, stock engine, Vulkan, b12931+, flash attention on -> -ub <= 512, op-offload on, tuner locked
+def dflt(build=12969, ub="2048", nc="10", stock=True, user=(), env=None, **kw):
+    for k in ("MOE_CACHE_LOOP_UB", "MOE_CACHE_LOOP_FIT", "MOE_CACHE_INKLING_OP_OFFLOAD"):
+        os.environ.pop(k, None)
+    os.environ.update(env or {})
+    mc.ls_build = lambda ls: build; mc._LS_BUILD.clear()
+    a = A(**{"vulkan_listing": True, **kw})
+    ex = ["-ub", ub] + list(user)
+    r = mc.inkling_loop_stage(a, ex, "m.gguf", ub, nc, None, stock, ctx=65536, tuned={"compute_mib": 1579}, ls="ls")
+    for k in (env or {}):
+        os.environ.pop(k, None)
+    return r, ex, a
+
+rename("inkling2_loop")
+(r, x, a) = dflt()
+check(r == ("512", "0") and x[1] == "512" and "--no-op-offload" not in x and a.loop_locked and a.loop_min_batch == 512 and "-ot" in x,
+      f"default on b12969 Vulkan stock: -ub 512, op-offload on, tuner locked, loop-aware -ot [got {r}, {x}]")
+(r, x, a) = dflt(ub="512", nc="0")
+check(r == ("512", "0") and "--no-op-offload" not in x and a.loop_locked, f"default, nothing on the CPU: plan's -ub kept, tuner locked [got {r}, {x}]")
+(r, x, a) = dflt(nc="19")
+check(r[0] == "512" and "--no-op-offload" in x, f"default with loop layers on the CPU (19): op-offload's copies would not fit the room kept -> off [got {r}, {x}]")
+for label, kw in (("older build", {"build": 12930}), ("build unknown", {"build": None}), ("CUDA listing", {"vulkan_listing": False, "cuda_listing": True}),
+                  ("plugin engine", {"stock": False}), ("MOE_CACHE_LOOP_UB=dense", {"env": {"MOE_CACHE_LOOP_UB": "dense"}}),
+                  ("your -fa off", {"user": ("-fa", "off")}), ("your --flash-attn=0", {"user": ("--flash-attn=0",)})):
+    (r, x, a) = dflt(**kw)
+    check(r[0] == "128" and "--no-op-offload" in x and not a.loop_locked, f"{label}: the old rule (-ub 128, no op-offload, tuner free) [got {r}, {x}]")
+(r, x, a) = dflt(user=("--no-op-offload",))
+check(x.count("--no-op-offload") == 1 and r[0] == "512", f"your --no-op-offload stands under the default [got {r}, {x}]")
+(r, x, a) = dflt(env={"MOE_CACHE_INKLING_OP_OFFLOAD": "0"})
+check("--no-op-offload" in x and r[0] == "512", f"MOE_CACHE_INKLING_OP_OFFLOAD=0 stands under the default [got {r}, {x}]")
+(r, x, a) = dflt(exact=True)
+check(r == ("2048", "10") and x == ["-ub", "2048"], f"default: --exact untouched [got {r}, {x}]")
+rename("future_looped")
+(r, x, a) = dflt()
+check(r[0] == "128" and "--no-op-offload" in x, f"another looped arch: not the measured scope, old rule [got {r}, {x}]")
+rename("inkling2_loop")
+check(mc.loop_stage_bytes("m.gguf") == 668 * MiB, "op-offload room = the largest once-used layer's experts")
+mc.ls_build = lambda ls: None; mc._LS_BUILD.clear()
+
 print("inkling_loop_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)
