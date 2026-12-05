@@ -1278,6 +1278,9 @@ p = ui.plan_model(small["path"], ram="0.1", engine="stock")
 check(p["kind"] == "stock" and "as asked" in p["verdict"] and any("--stock" in r for r in p["reasons"]), f"Run as Stock, model bigger than RAM: said plainly ({p['verdict']})")
 p = ui.plan_model(small["path"], ram="64", engine="plugin")
 check(p["kind"] == "cache" and "--always-plugin" in p["verdict"], f"Run as moe-cache, model fits: the plugin, and why ({p['verdict']})")
+_r = " ".join(p["reasons"])
+check("long-prompt mode off: the model fits in RAM" in _r and "long-prompt mode from 32k" not in _r,
+      f"--always-plugin on a model that fits in RAM: the page says long-prompt is off ({_r[:200]})")
 base = {"model": "/m.gguf", "port": 8080}
 check("--stock" in ui.server_args(dict(base, engine="stock", mode="fast")) and "--fast" not in ui.server_args(dict(base, engine="stock", mode="fast")),
       "server args: Stock wins over Fast (they cannot go together)")
