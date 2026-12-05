@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+| Area | Change |
+|---|---|
+| Plugin / expert cache | **Default change (owner 2026-12-05, CACHE-1304): short prompts no longer push out the experts that answering uses.** The scan threshold `MOE_CACHE_SCAN_TOKENS` is 32 (was 512): prompt batches of 32 tokens or more load experts at the evict-first end of the RAM cache. Only the order of eviction changes, not the output. `MOE_CACHE_SCAN_TOKENS=512` restores the earlier behaviour, 0 turns it off. With a micro-batch (`-ub`) of 32 to 511, long prompts now count as scans too, where before none did. |
+
 ## 0.3.9.2 (2026-12-04)
 
 | Area | Change |
