@@ -3677,56 +3677,51 @@ def launch_plan(a, extra, argv, machine=None, quiet=False):
 
 
 def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
-    """INKLING-1250 (critic c6bcca23 / 438f6399, Sonnet 12-05): the engine switch of loop_keeps_stock is kept only when the FINAL stock plan has what the PC measured: op-offload on
-    and no loop-layer experts on the CPU, at a context up to LOOP_SWITCH_MAX_CTX. A looped model is planned once without printing; when the switch holds, the lines are
-    printed and the switch line follows; when it does not (op-offload off, a loop layer on the CPU, or a -ub other than the measured LOOP_DEFAULT_UB), the plan is made again from the same inputs with the old engine choice (printed live).
-    Every other model: one plan, printed live, as before."""
+    """INKLING-1250 (critics of c6bcca23, 438f6399, c6755b25, 12-05): the engine switch of loop_keeps_stock is used only when the stock plan has what the PC measured: op-offload
+    on, no loop-layer experts on the CPU and -ub LOOP_DEFAULT_UB, at a context up to LOOP_SWITCH_MAX_CTX. A looped model is first planned quietly with the switch armed and no
+    auto-tune measurement (a plan, not a start); then the real plan is made from the same inputs, printed live: with the switch armed when the check held (and the switch line
+    after it), else with the old engine choice (a.loop_no_switch). Every other model, and a model picked by the launcher (no MODEL given): one plan, as before."""
+    import copy
     planner_path()                                # loop_meta reads the header through planner/gguf_plan (critic c6755b25: without this the check was skipped on a real launch)
     mdl = str(getattr(a, "model", "") or "")
     a.loop_armed = False
-    looped = bool(mdl) and os.path.isfile(mdl) and bool(loop_meta(mdl)) and not getattr(a, "loop_no_switch", False)
-    if not looped:
-        a.loop_no_switch = True if mdl and not os.path.isfile(mdl) else getattr(a, "loop_no_switch", False)     # a model not yet on disk: no switch (nothing to read)
+    if not (mdl and os.path.isfile(mdl) and loop_meta(mdl)) or getattr(a, "loop_no_switch", False):
         return _launch_plan(a, extra, argv, machine)
-    import copy
     try:
         a0, x0 = copy.deepcopy(a), list(extra)
+        t, tx = copy.deepcopy(a), list(extra)
     except Exception:
-        a.loop_no_switch = True                   # cannot plan twice from the same inputs: keep the old engine choice
-        return _launch_plan(a, extra, argv, machine)
-    said0 = set(_SAID_ONCE)
-    a.loop_switched, a.loop_opo, a.loop_cpu_loop = False, None, None
-    a.loop_armed = True                           # loop_keeps_stock switches only under this pass (fails closed everywhere else)
+        return _launch_plan(a, extra, argv, machine)      # cannot plan twice from the same inputs: the old engine choice (not armed)
+    t.loop_armed, t.loop_switched, t.loop_opo, t.loop_cpu_loop = True, False, None, None
+    t.autotune_probe = False                      # critic c6755b25 N1: the check pass must not measure
     _TL.quiet = outer_quiet + 1
+    n0 = len(notes)
     try:
-        plan = _launch_plan(a, extra, argv, machine)
-    except BaseException:
-        _TL.quiet = outer_quiet
-        for t, e in notes:                         # a plan that stops (SystemExit, error) shows what it said before stopping, as when printed live
-            if not outer_quiet:
-                print(t, file=sys.stderr if e else sys.stdout, flush=True)
-        raise
+        tplan = _launch_plan(t, tx, argv, machine)
+        tc = getattr(tplan, "cmd", None) or []
+        ok = bool(t.loop_switched) and t.loop_opo is True and t.loop_cpu_loop == 0 and str(arg_after(tc, "-ub", "--ubatch-size")) == str(LOOP_DEFAULT_UB) and \
+            arg_after(tc, "--n-cpu-moe", "-ncmoe") != "999"      # 999 = a GPU expert cache placement (N3): not the measured case
+    except Exception:
+        ok = False                                # a failing check pass: the real plan below shows the error with the old engine choice
     finally:
         _TL.quiet = outer_quiet
-    if not a.loop_switched:
-        for t, e in notes:
-            if not outer_quiet:
-                print(t, file=sys.stderr if e else sys.stdout, flush=True)
-        return plan
-    ub = arg_after(getattr(plan, "cmd", None) or [], "-ub", "--ubatch-size")
-    if a.loop_opo is True and a.loop_cpu_loop == 0 and str(ub) == str(LOOP_DEFAULT_UB):
-        for t, e in notes:
-            if not outer_quiet:
-                print(t, file=sys.stderr if e else sys.stdout, flush=True)
-        say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
-            "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs, a forecast; "
-            "--always-plugin keeps the plugin)")
-        return plan
-    del notes[:]
-    _SAID_ONCE.clear(); _SAID_ONCE.update(said0)
-    a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
+        del notes[n0:]                            # the check pass says nothing
+    a.__dict__.clear(); a.__dict__.update(a0.__dict__)
     extra[:] = x0
-    a.loop_no_switch = True                       # the stock plan would run without op-offload or with loop layers on the CPU: not the measured case
+    if ok:
+        a.loop_armed = True
+        plan = _launch_plan(a, extra, argv, machine)
+        ub = arg_after(getattr(plan, "cmd", None) or [], "-ub", "--ubatch-size")
+        if a.loop_switched and a.loop_opo is True and a.loop_cpu_loop == 0 and str(ub) == str(LOOP_DEFAULT_UB) and \
+                arg_after(getattr(plan, "cmd", None) or [], "--n-cpu-moe", "-ncmoe") != "999":
+            say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
+                "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs, a forecast; "
+                "--always-plugin keeps the plugin)")
+            return plan
+        del notes[n0:]                            # the real plan left the measured case after all: plan again with the old choice
+        a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
+        extra[:] = x0
+    a.loop_no_switch = True
     return _launch_plan(a, extra, argv, machine)
 
 
@@ -5393,6 +5388,9 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
         return False                               # only inside _loop_switch_plan's checked pass (fail closed: a direct call or an unchecked path keeps the old choice)
     if getattr(a, "long_prompt", False) or os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "").strip():
         return False                               # your --long-prompt / prompt offload asks for the plugin's prompt paths: the old engine choice
+    own = ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe", "-ot", "--override-tensor")
+    if str(getattr(a, "gpu_cache", "") or "") not in ("", "auto") or getattr(a, "n_cpu_moe", None) or any(x in own or x.startswith(tuple(o + "=" for o in own)) for x in extra):
+        return False                               # critic c6755b25 N3/N4: your --gpu-cache, --n-cpu-moe or -ot: not the measured placement, the old engine choice
     if not loop_meta(model) or getattr(a, "multi_gpu", False) or getattr(a, "loop_no_switch", False):
         return False                               # --multi-gpu: not the measured scope (one GPU); loop_no_switch: _loop_switch_plan found the stock plan outside it
     if not str(ctx or "").isdigit() or int(ctx) > LOOP_SWITCH_MAX_CTX:

@@ -344,6 +344,10 @@ check(mc.loop_keeps_stock(A(long_prompt=True), [], "m.gguf", "ls", None, _M(), 6
 os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = "1"
 check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "MOE_CACHE_PROMPT_OFFLOAD set: the old engine choice")
 del os.environ["MOE_CACHE_PROMPT_OFFLOAD"]
+check(mc.loop_keeps_stock(A(gpu_cache="4"), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --gpu-cache: the old engine choice")
+check(mc.loop_keeps_stock(A(n_cpu_moe="5"), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --n-cpu-moe: the old engine choice")
+check(mc.loop_keeps_stock(A(), ["-ot", "x=CPU"], "m.gguf", "ls", None, _M(), 65536) is False, "your -ot: the old engine choice")
+check(mc.loop_keeps_stock(A(), ["--n-cpu-moe=5"], "m.gguf", "ls", None, _M(), 65536) is False, "your --n-cpu-moe=5 after --: the old engine choice")
 mc.ls_build = lambda ls: 12930; mc._LS_BUILD.clear()
 check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "build below b12931: the old engine choice")
 mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
@@ -370,7 +374,7 @@ def _fake(opo, loop_cpu, ub, switch=True):
         mc.say("moe-cache: plan line " + str(len(calls)))
         extra.append("--mutated")
         a.mutated = True
-        sw = switch and not getattr(a, "loop_no_switch", False)
+        sw = switch and getattr(a, "loop_armed", False) and not getattr(a, "loop_no_switch", False)
         a.loop_switched = sw
         a.loop_opo, a.loop_cpu_loop = (opo, loop_cpu) if sw else (False, None)
         return types.SimpleNamespace(cmd=["llama-server", "-ub", ub if sw else "128"])
@@ -378,7 +382,7 @@ def _fake(opo, loop_cpu, ub, switch=True):
 def _run(opo, loop_cpu, ub, switch=True, quiet=False):
     lp, calls = _fake(opo, loop_cpu, ub, switch)
     mc._launch_plan = lp
-    a = types.SimpleNamespace(model=_mf.name, x=1); ex = ["-c", "65536"]
+    a = types.SimpleNamespace(model=_mf.name, x=1, autotune_probe=True); ex = ["-c", "65536"]
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         plan = mc.launch_plan(a, ex, [], machine=object(), quiet=quiet)
@@ -392,20 +396,41 @@ def _say(msg, err=False):          # the real say (muted at the top of this file
 _muted = mc.say; mc.say = _say
 mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
 plan, calls, out, a, ex = _run(True, 0, "512")
-check(len(calls) == 1 and "plain llama-server runs it" in out and "plan line 1" in out and "-ub 512" in out, f"kept: one plan, its lines printed, then the switch line [{out!r}]")
-check(any("plain llama-server runs it" in t for t, e in plan.notes), "kept: the switch line is in plan.notes")
-for label, args in (("op-offload off", (False, 0, "512")), ("a loop layer on the CPU", (True, 3, "512")), ("placement unknown", (True, None, "512")), ("-ub 256", (True, 0, "256"))):
-    plan, calls, out, a, ex = _run(*args)
-    check(len(calls) == 2 and calls[1][0].get("loop_no_switch") is True and "mutated" not in calls[1][0] and calls[1][1] == ["-c", "65536"]
-          and "plain llama-server runs it" not in out and out.count("plan line 1") == 0 and "plan line 2" in out,
-          f"{label}: planned again from the same inputs with the old engine choice, the first plan's lines not shown [{out!r}]")
+check(len(calls) == 2 and calls[0][0]["autotune_probe"] is False and calls[0][0]["loop_armed"] is True and calls[1][0]["autotune_probe"] is True
+      and calls[1][0]["loop_armed"] is True and "mutated" not in calls[1][0] and calls[1][1] == ["-c", "65536"],
+      "kept: a quiet check pass without auto-tune, then the real plan from the same inputs, armed, auto-tune as asked")
+check("plan line 1" not in out and "plan line 2" in out and "plain llama-server runs it" in out and "-ub 512" in out, f"kept: only the real plan's lines, then the switch line [{out!r}]")
+check(any("plain llama-server runs it" in t for t, e in plan.notes) and not any("plan line 1" in t for t, e in plan.notes), "kept: plan.notes hold the real plan and the line, not the check pass")
+for label, args in (("op-offload off", (False, 0, "512")), ("a loop layer on the CPU", (True, 3, "512")), ("placement unknown", (True, None, "512")), ("-ub 256", (True, 0, "256")),
+                    ("a GPU cache placement (999)", (True, 0, "512"))):
+    if label.startswith("a GPU cache"):
+        lp, calls = _fake(*args); _orig = lp
+        def lp2(a_, e_, v_, m_, _o=_orig):
+            r = _o(a_, e_, v_, m_); r.cmd += ["--n-cpu-moe", "999"]; return r
+        mc._launch_plan = lp2
+        a_ = types.SimpleNamespace(model=_mf.name, autotune_probe=True); ex_ = ["-c", "65536"]; o_ = io.StringIO()
+        with contextlib.redirect_stdout(o_):
+            plan = mc.launch_plan(a_, ex_, [], machine=object())
+        mc._launch_plan = _real_lp; out = o_.getvalue()
+    else:
+        plan, calls, out, a, ex = _run(*args)
+    check(len(calls) == 2 and calls[1][0].get("loop_no_switch") is True and calls[1][0].get("loop_armed") is False and "mutated" not in calls[1][0]
+          and calls[1][1] == ["-c", "65536"] and "plain llama-server runs it" not in out and "plan line 1" not in out and "plan line 2" in out,
+          f"{label}: the real plan uses the old engine choice, from the same inputs; the check pass not shown [{out!r}]")
 plan, calls, out, a, ex = _run(True, 0, "512", switch=False)
-check(len(calls) == 1 and "plan line 1" in out and "plain llama-server runs it" not in out, "no switch: one plan, lines shown, no switch line")
+check(len(calls) == 2 and "plan line 2" in out and "plain llama-server runs it" not in out and calls[1][0].get("loop_no_switch") is True, "no switch in the check pass: old engine choice")
 plan, calls, out, a, ex = _run(True, 0, "512", quiet=True)
 check(out == "" and any("plain llama-server runs it" in t for t, e in plan.notes), "quiet (control page): nothing printed, the line is in plan.notes")
 mc.loop_meta = lambda m: None
 plan, calls, out, a, ex = _run(True, 0, "512")
-check(len(calls) == 1 and "plan line 1" in out, "not a looped model: one plan printed live, as before")
+check(len(calls) == 1 and "plan line 1" in out and calls[0][0].get("loop_armed") is False, "not a looped model: one plan printed live, never armed")
+_a = types.SimpleNamespace(model=None, autotune_probe=True)
+mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
+lp, calls = _fake(True, 0, "512"); mc._launch_plan = lp
+with contextlib.redirect_stdout(io.StringIO()):
+    mc.launch_plan(_a, [], [], machine=object())
+mc._launch_plan = _real_lp
+check(len(calls) == 1 and calls[0][0].get("loop_armed") is False, "a model picked by the launcher (no MODEL): one plan, never armed (old engine choice)")
 mc.loop_meta = _lm
 mc.say = _muted
 os.unlink(_mf.name)
