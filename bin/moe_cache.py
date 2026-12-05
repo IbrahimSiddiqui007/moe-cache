@@ -3786,6 +3786,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     desk_kw = None
     a.walk_floor = None
     ub_asked = a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")
+    a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # your -ub above the measured compact range: see loop_default_on
     if a.ub == "auto" or gcache == "auto" or (ub_asked or "").isdigit():
         try:
             planner_path()
@@ -5302,8 +5303,11 @@ def loop_default_on(a, extra, model, ls, stock):
     """INKLING-1250 (2026-12-05): the default for a looped model of a known architecture on the stock engine, a Vulkan llama-server of build >= LOOP_COMPACT_BIAS_BUILD with flash
     attention on: llama.cpp builds the compact relative-position bias there, so the plan is made for it (-ub LOOP_DEFAULT_UB), op-offload is on with room for its copies, and the
     auto-tuner leaves -ub and the placement alone. R19: only the measured scope. Off: --exact, --cpu-only, MOE_CACHE_LOOP_UB (dense = the old rule, compact = the earlier
-    opt-in), MOE_CACHE_LOOP_FIT, any other backend, engine, architecture or build."""
+    opt-in), MOE_CACHE_LOOP_FIT, your own -ub above LOOP_COMPACT_MAX_UB (the plan reserves no room for op-offload's copies there), any other backend, engine, architecture or build."""
     if getattr(a, "exact", False) or getattr(a, "cpu_only", False) or not stock or loop_fit_on() or os.environ.get("MOE_CACHE_LOOP_UB", "").strip() or flash_attn_off(extra):
+        return False
+    mine = str(getattr(a, "ub", "auto"))
+    if getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB):
         return False
     if not getattr(a, "vulkan_listing", False):
         return False
@@ -5442,7 +5446,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
             why = f"loop layers are on the CPU: op-offload would copy {staged / 2**20:.0f} MiB of experts, more than the {room / 2**20:.0f} MiB the plan kept free"
         else:
             opo, why = True, (f"compact-bias default: llama.cpp b{ls_build_cached(ls)} copies the prompt batches of the CPU-held layers to the GPU; {room / 2**20:.0f} MiB kept free "
-                              "for the copy; PC screen prompt 3.3x with -ub 1024, forecast; answers differ from the CPU's; one laptop quality check: not exact, same task score")
+                              "for the copy; answers differ from the CPU's: quality checks on our test PC and one laptop are not exact, see MOE_CACHE_LOOP_UB in docs/reference/configuration.md")
     elif not fit_on:
         why = "looped-model rule: the staging copy of the shared loop-layer experts can take 4-8 GB and op-offload gave NaN before PR 32807; MOE_CACHE_LOOP_FIT=1 tries it on llama.cpp b12642+ (PC test pending)"
     else:

@@ -286,9 +286,15 @@ check(r == ("512", "0") and "--no-op-offload" not in x and a.loop_locked, f"defa
 check(r[0] == "512" and "--no-op-offload" in x, f"default with loop layers on the CPU (19): op-offload's copies would not fit the room kept -> off [got {r}, {x}]")
 for label, kw in (("older build", {"build": 12930}), ("build unknown", {"build": None}), ("CUDA listing", {"vulkan_listing": False, "cuda_listing": True}),
                   ("plugin engine", {"stock": False}), ("MOE_CACHE_LOOP_UB=dense", {"env": {"MOE_CACHE_LOOP_UB": "dense"}}),
-                  ("your -fa off", {"user": ("-fa", "off")}), ("your --flash-attn=0", {"user": ("--flash-attn=0",)})):
+                  ("your -fa off", {"user": ("-fa", "off")}), ("your --flash-attn=0", {"user": ("--flash-attn=0",)}),
+                  ("your -ub above 1024 after --", {"loop_ub_over": True})):
     (r, x, a) = dflt(**kw)
     check(r[0] == "128" and "--no-op-offload" in x and not a.loop_locked, f"{label}: the old rule (-ub 128, no op-offload, tuner free) [got {r}, {x}]")
+for _ub, _on in (("1024", True), ("2048", False)):
+    mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
+    _a = A(vulkan_listing=True, ub=_ub); _x = ["-ub", _ub]
+    mc.inkling_loop_stage(_a, _x, "m.gguf", _ub, "10", None, True, ctx=65536, tuned={"compute_mib": 2500}, ls="ls")
+    check(("--no-op-offload" not in _x) is _on and _x[1] == _ub, f"your --ub {_ub}: default {'on' if _on else 'off (no room planned above 1024)'}, -ub stands [got {_x}]")
 mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
 _a = A(vulkan_listing=True); _x = ["-ub", "512"]
 mc.inkling_loop_stage(_a, _x, "m.gguf", "512", "12", None, True, ctx=65536, tuned={"compute_mib": 911, "loop_stage_dropped": True}, ls="ls")
