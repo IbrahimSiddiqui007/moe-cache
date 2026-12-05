@@ -50,6 +50,16 @@ with tempfile.TemporaryDirectory() as tmp:
     p = plan("linux", twin, ["--vram", "15", "--exact"])
     check(p["ub"] == "2048" and p["ctk"] is None and not p["off_line"], "35B: --exact keeps it off without that line")
     check(plan("linux", twin, ["--vram", "15"])["ub"] == "2048", "35B again: the pick is stable")
+    # LAUNCHER-1382: --always-plugin forces the engine only; a model that fits in RAM keeps the default's micro-batch and placement
+    d, p = plan("linux", twin, ["--vram", "8"]), plan("linux", twin, ["--vram", "8", "--always-plugin"])
+    cl = lambda r: next((ln for ln in r["out"].splitlines() if "llama-server -m" in ln), "")                   # noqa: E731
+    n = lambda r: cl(r).split("--n-cpu-moe ", 1)[1].split()[0] if "--n-cpu-moe " in cl(r) else None            # noqa: E731
+    check(not p["on"] and p["off_line"] and p["ub"] == d["ub"] == "2048" and n(p) == n(d) and n(p) is not None,
+          f"35B fits in RAM, --always-plugin: long-prompt OFF, same -ub and CPU expert layers as the default ({p['ub']} / {n(p)}, default {d['ub']} / {n(d)})")
+    p = plan("linux", twin, ["--vram", "15", "--always-plugin", "--long-prompt"])
+    check(p["ub"] == "4096", "35B, --always-plugin --long-prompt: still asked for")
+    p = plan("linux", twin, ["--vram", "15", "--always-plugin", "--ram", "12"])
+    check(p["on"] and p["ub"] == "4096", f"--always-plugin on a model bigger than RAM: long-prompt stays ON (-ub {p['ub']})")
     # model bigger than the memory it may use: ON
     p = plan("linux", twin, ["--vram", "15", "--ram", "12"])
     check(p["on"] and p["ub"] == "4096" and p["ctk"] is None and "NOT MEASURED" in p["out"],
