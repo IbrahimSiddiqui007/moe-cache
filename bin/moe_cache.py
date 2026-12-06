@@ -5485,7 +5485,7 @@ def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, loop_
     the plan's GPU total (weights, KV, compute buffer, overhead from the plan's own inputs, plus the experts of every layer not on the CPU) must be at least the largest
     CPU-held layer's experts (the copy, sized as the planner sizes it) plus the memory the plan keeps free for other programs: what the measured run had. The launcher's other
     staging estimate (inkling_loop_stage) counts every CPU-held loop layer's experts together; in the measured layout the bar above is larger than that sum too (668 + 477 =
-    1145 MiB against 547 + 547 = 1094 MiB on Inkling 2 Mini), and the line says which way it is. The copy's real size was not measured. Returns
+    1145 MiB against 547 + 547 = 1094 MiB on Inkling 2 Mini), and the line says which way it is. Evidence for the copy's size (owner-approved decision, main38 12-06): measured on our test PC (A B B A records): the GPU held 13251 MiB (adapter peak 14380 minus 1129 idle) against the plan's 12708 MiB, i.e. about 543 MiB beyond the plan, copies and any estimate error together, under the 668 MiB this bar reserves; the 1094 MiB figure counts both loop layers, errs high and was never measured. Returns
     (ok, the sum in words); a missing figure is a no."""
     rows = {r.get("setting"): r.get("value") for r in (tuned or {}).get("inputs", [])}
     keys = ("gpu_weights_mib", "gpu_kv_mib", "gpu_compute_mib", "gpu_overhead_mib", "gpu_reserve_mib")
@@ -5499,7 +5499,8 @@ def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, loop_
             f"overhead, experts on the GPU" + (f", a {draft:.0f} MiB MTP draft" if draft else "") + f") leaves {left:.0f} MiB; needed: {copy:.0f} MiB (the largest CPU-held "
             f"layer's experts, file header) + {keep:.0f} MiB (the plan's reserve for other programs) = {copy + keep:.0f} MiB")
     both = sum(expert_bytes[i] for i in cpu_layers if loop_range[0] <= i < loop_range[1]) / 2**20
-    text += f", {'which also covers' if copy + keep >= both else 'which is less than'} the experts of both CPU-held loop layers together ({both:.0f} MiB)"
+    text += (f", {'which also covers' if copy + keep >= both else 'which is less than'} the experts of both CPU-held loop layers together ({both:.0f} MiB, an estimate that errs high, never measured); "
+             "on our test PC the GPU held about 543 MiB more than the plan during the measured run (copies and estimate error together; 13251 against 12708 MiB), under the " + f"{copy:.0f} MiB reserved here")
     return left >= copy + keep, text
 
 

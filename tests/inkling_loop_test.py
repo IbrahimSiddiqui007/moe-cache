@@ -472,7 +472,7 @@ for _kw, _bumped, _l in (({}, False, "the PC's case: 13.66 GiB, 14 CPU layers"),
     check(r == ("512", "0") and "--no-op-offload" not in ex and ex[ex.index("-ot") + 1] == _B and a.loop_wide_ok and a.loop_opo and a.loop_cpu_loop == 2,
           f"128k, {_l}: the measured -ot and -ub 512, op-offload on [got {r}, {ex}]")
     check("layout measured on our test PC" in place and ("1 layer more on the CPU than needed here" in place) is _bumped, f"the placement line names the measured layout [{place[:300]}]")
-    check("minus the plan's GPU total 12707 MiB" in line and "668 MiB" in line and "477 MiB" in line and "= 1145 MiB" in line and "which also covers the experts of both CPU-held loop layers together (1094 MiB)" in line and "128k context quality not measured" in line,
+    check("minus the plan's GPU total 12707 MiB" in line and "668 MiB" in line and "477 MiB" in line and "= 1145 MiB" in line and "which also covers the experts of both CPU-held loop layers together (1094 MiB, an estimate that errs high, never measured)" in line and "about 543 MiB more than the plan" in line and "128k context quality not measured" in line,
           f"the line prints the sum and its source [{line[:600]}]")
 _bytes = mc.__dict__["loop_stage_headroom"]
 _by = sys.modules["gguf_plan"].model_layout("m.gguf")["expert_bytes_by_layer"]
