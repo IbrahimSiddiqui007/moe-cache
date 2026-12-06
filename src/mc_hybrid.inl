@@ -344,7 +344,15 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     if (!c->hb_buf) {
         continue;
     }
-    hybrid_upload(c, s);
+    try {
+        hybrid_upload(c, s);
+    } catch (...) {                     // PLUGIN-1404: a throw midway leaves a half-filled bank: never offer it, and do not try the bank again
+        hybrid_drop(c, s);
+        c->hb_dropped = false;
+        c->hybrid_failed = true;
+        fprintf(stderr, "moe-cache: hybrid: the bank upload threw: the bank is dropped and not used any more\n");
+        return false;
+    }
     hybrid_adapt_setup(c, s);
     fprintf(stderr, "moe-cache: hybrid: GPU bank of %zu experts in %zu layers (%.0f MiB), chosen from the usage profile\n", n_exp, chosen.size(), used / 1048576.0);
     return true;

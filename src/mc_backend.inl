@@ -1279,6 +1279,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
         if (c->up_buf && ggml_backend_buffer_get_size(c->up_buf) < total) {
             ggml_backend_buffer_free(c->up_buf);
+            c->up_buf = nullptr;        // PLUGIN-1404: a throw from the allocation below must not leave a freed pointer for the retry or the teardown
             ggml_backend_buffer_type_t hbt = ggml_backend_dev_host_buffer_type(gdev);
             c->up_buf = hbt ? ggml_backend_buft_alloc_buffer(hbt, total + ((size_t) 64 << 20)) : nullptr;
         }
