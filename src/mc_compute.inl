@@ -725,10 +725,20 @@ bool async_in_on(ggml_backend_t src) {
 }
 
 static inline uint64_t cnt_now_ns() { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+// a refused offer of a GPU-buffer input (device type GPU or IGPU only; null-safe) to our async hook: a count of hook offers, not of blocking copies
+static inline void cnt_refused(ggml_backend_t backend_src, const ggml_tensor * src, const ggml_tensor * dst) {
+    if (!src->buffer || !dst->buffer || ggml_backend_buffer_is_host(src->buffer) || !is_our_buft(ggml_backend_buffer_get_type(dst->buffer))) {
+        return;
+    }
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend_src);
+    if (dev && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
+        S().async_in_refused++;
+    }
+}
 static const bool g_cnt_seg_times = mcenv::env_on("MOE_CACHE_SEG_TIMES");     // read once at library load, so no environment parsing runs inside the drain path
 static inline bool cnt_seg_times() { return g_cnt_seg_times; }
 
-// in_compute: the call inside our own compute (the one drain that is needed); every other call comes from the scheduler (before each extra input copy, DECODE-1402)
+// in_compute: the call inside our own compute (the one drain that is needed); every other call (the scheduler before each extra input copy, DECODE-1402, but also its backend-wide syncs and direct ggml callers) is counted as "outside our compute"
 void be_sync_impl(ggml_backend_t backend, bool in_compute) {
     auto * c = (moe_cache_backend_ctx *) backend->context;
     const bool drain = !c->async_src.empty();
@@ -753,15 +763,12 @@ bool be_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst,
     auto * c = (moe_cache_backend_ctx *) backend_dst->context;
     if (!src->buffer || !dst->buffer || ggml_backend_buffer_is_host(src->buffer) || !is_our_buft(ggml_backend_buffer_get_type(dst->buffer)) ||
         ggml_backend_buffer_get_type(src->buffer) != ggml_backend_get_default_buffer_type(backend_src) || !async_in_on(backend_src)) {
-        if (src->buffer && dst->buffer && !ggml_backend_buffer_is_host(src->buffer) && is_our_buft(ggml_backend_buffer_get_type(dst->buffer)) &&
-            ggml_backend_dev_type(ggml_backend_get_device(backend_src)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
-            S().async_in_refused++;     // counts the scheduler's offers of a non-host buffer from a non-CPU backend that this hook turned down (an offer can repeat; INPUT-flagged tensors never reach the hook)
-        }
+        cnt_refused(backend_src, src, dst);     // an offer can repeat; INPUT-flagged tensors never reach the hook
         return false;
     }
     const size_t n = ggml_nbytes(src);
     if (n != ggml_nbytes(dst) || !ggml_is_contiguous(src) || !ggml_is_contiguous(dst) || mcname::is_expert_tensor(dst->name, dst->ne[2])) {
-        S().async_in_refused++;
+        cnt_refused(backend_src, src, dst);
         return false;   // expert weights go through buf_set (cache registration)
     }
     if (n == 0) {
