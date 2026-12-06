@@ -2826,7 +2826,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         a server that ignores the signal can always be stopped from here."""
         if p.poll() is not None or not first_int[0]:
             return
-        waited = time.time() - first_int[0]
+        waited = time.monotonic() - first_int[0]
         try:
             if first_int[1] >= 3 or waited > STOP_KILL_S:
                 p.kill()
@@ -2844,7 +2844,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         except subprocess.TimeoutExpired:
             escalate()
         except KeyboardInterrupt:      # the child got the same Ctrl-C; wait for it to finish
-            first_int[0] = first_int[0] or time.time()
+            first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
             if WINDOWS and env.get("MOE_CACHE_PROFILE") and not saved and p.poll() is None:
                 saved = True           # Windows may end the server without its save at exit: ask for the save first (at most 30 s)
@@ -4423,7 +4423,7 @@ def load_mode_cache_none(a, cmd, extra, machine, model, cram):
     if a.exact or a.stock or ("-ot" in cmd or "--override-tensor" in cmd) or any(x in ("--load-mode", "-lm", "--mmap", "--no-mmap", "--mlock") or x.startswith(("--load-mode=", "-lm=")) for x in extra):
         return None
     try:
-        size = model_file_bytes(model)
+        size = model_file_bytes(model, strict=True)
         avail = machine.mem_for_server(a.ram)
         total, cap = machine.mem_total(), machine.mem_cap()
     except (OSError, TypeError):
@@ -4494,13 +4494,20 @@ def mmap_spike_on():
     return os.environ.get(MMAP_SPIKE_ENV, "") == "1"
 
 
-def model_file_bytes(model):
-    """Bytes of the whole model: every shard of a split GGUF, else the file."""
+def model_file_bytes(model, strict=False):
+    """Bytes of the whole model: every shard of a split GGUF, else the file. strict (audit 2026-12-06, critic): a split model with a missing shard, or a shard that cannot be read,
+    raises OSError instead of falling back to the first file's size (a rule that decides by the size must not decide on an undercount)."""
     try:
         planner_path()
         from gguf_plan import shards
-        return sum(os.path.getsize(p) for p in shards(model))
+        paths = shards(model)
+        m = re.search(r"-(\d+)-of-(\d+)\.gguf$", model)
+        if strict and m and len(paths) != int(m.group(2)):
+            raise OSError(f"split GGUF: {len(paths)} of {int(m.group(2))} shards found next to {os.path.basename(model)}")
+        return sum(os.path.getsize(p) for p in paths)
     except Exception:
+        if strict:
+            raise OSError(f"cannot size every shard of {os.path.basename(model)}")
         return os.path.getsize(model)
 
 
@@ -6986,9 +6993,6 @@ def _launch_plan(a, extra, argv, machine):
     if a.stock and (a.fast or a.hybrid or a.always_plugin):
         raise SystemExit("--stock runs without the plugin: it cannot go with --fast, --hybrid or --always-plugin")
     stock, size, avail = decide(model, a.ram, plugin_wanted=bool(a.fast or a.hybrid or a.always_plugin), stock_wanted=a.stock, machine=machine)
-    if not a.stock and size and avail:
-        say(f"moe-cache: engine: {'stock llama-server' if stock else 'the plugin'}. Rule: stock when the model plus a {STOCK_HEADROOM / 1e9:.1f} GB headroom (a fixed figure from our test PC, not measured on this machine) "
-            f"fits the memory the server may use: {size / 1e9:.1f} + {STOCK_HEADROOM / 1e9:.1f} GB against {avail / 1e9:.1f} GB (--stock / --always-plugin / --fast / --hybrid override)")
     mm_file, mm_bytes, dense = None, 0, False
     mm_file, mm_bytes, dense, stock, size = vision_dense_start(a, extra, model, stock, size, avail)
     # LAUNCHER-1382: --always-plugin only forces the engine; whether the model fits in RAM still decides the long-prompt default (it was switched on for a fitting model)
@@ -7170,6 +7174,9 @@ def _launch_plan(a, extra, argv, machine):
     plan.a, plan.extra, plan.argv_in = a, extra, argv
     plan.model, plan.ls, plan.lib, plan.port, plan.ctx = model, ls, lib, port, ctx
     plan.stock, plan.size, plan.avail, plan.method = stock, size, avail, method
+    if not plan.a.stock and size and avail:       # the final pick (after the sidecar sizing and the plugin checks), not the first one
+        say(f"moe-cache: engine: {'stock llama-server' if stock else 'the plugin'}. Rule: stock when the model plus a {STOCK_HEADROOM / 1e9:.1f} GB headroom (a fixed figure from our test PC, not measured on this machine) "
+            f"fits the memory the server may use: {size / 1e9:.1f} + {STOCK_HEADROOM / 1e9:.1f} GB against {avail / 1e9:.1f} GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)")
     plan.engine = "stock" if method == "none (stock)" else "plugin"
     plan.n_cpu_moe, plan.ncmoe_user, plan.ub, plan.kv_q8 = ncmoe, ncmoe_user, ub, kv_q8
     plan.cache_ram, plan.profile, plan.alias, plan.slotdir, plan.host = cram, profile, alias, slotdir, host
@@ -7294,7 +7301,7 @@ def run_launch_plan(plan):
             if not new:
                 say(f"moe-cache: llama-server ran out of GPU memory while loading ({what}): free some GPU memory (a game or browser may have taken it), or use a smaller --ctx / -ub / --gpu-margin", err=True)
                 return None
-            say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} (the retry waits 2 s for the memory to be given back and keeps a fixed {margin:.2f} GiB margin unless --gpu-margin is set: values from our test PC, not measured on this machine)")
+            say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} (it keeps a fixed {margin:.2f} GiB margin unless --gpu-margin is set: a value from our test PC, not measured on this machine)")
             return new
         if ncmoe_user is not None or "--n-cpu-moe" not in cmd:
             say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin", err=True)

@@ -33,7 +33,15 @@ with tempfile.TemporaryDirectory() as d:
     check(mc.model_file_bytes(os.path.join(d, "m-00001-of-00002.gguf")) == 3000, "model_file_bytes sums every shard")
     src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
     body = src[src.index("def load_mode_cache_none"):src.index("def load_mode_fit_none")]
-    check("os.path.getsize(model)" not in body and "model_file_bytes(model)" in body, "load_mode_cache_none sizes the model with model_file_bytes")
+    with open(os.path.join(d, "m-00001-of-00003.gguf"), "wb") as f:
+        f.truncate(1000)
+    try:
+        mc.model_file_bytes(os.path.join(d, "m-00001-of-00003.gguf"), strict=True); strict_ok = False
+    except OSError:
+        strict_ok = True
+    check(strict_ok, "strict: a split model with a missing shard is an error, not the first shard's size")
+    check(mc.model_file_bytes(os.path.join(d, "m-00001-of-00003.gguf")) == 1000, "non-strict keeps the old fallback for the other callers")
+    check("os.path.getsize(model)" not in body and "model_file_bytes(model, strict=True)" in body, "load_mode_cache_none sizes the model with model_file_bytes")
 
 # 1409: --dry-run with a refusal exits non-zero and prints the plan and the refusal
 class P:
@@ -71,31 +79,45 @@ finally:
 
 # row 9: a server that ignores signals can be stopped
 if sys.platform.startswith("linux"):
-    child = "import signal,time; signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); print('UP', flush=True); time.sleep(120)"
+    child = "import signal,time; signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); import os; print('PID', os.getpid(), flush=True); time.sleep(120)"
     drv = ("import sys,os,signal,importlib.util as u; signal.signal(signal.SIGINT, signal.default_int_handler);  s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
            "m.STOP_TERM_S, m.STOP_KILL_S = float(os.environ['T1']), float(os.environ['T2']); "
            "m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-DONE', flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child)
     def launch(env_extra):
-        return subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, **env_extra))
+        l = subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, **env_extra))
+        while True:
+            ln = l.stdout.readline()
+            if ln.startswith("PID "):
+                break
+        l.child = int(ln.split()[1])          # the hung server's own pid: the assertions and the cleanup name it, nothing else
+        return l
+    def alive(pid):
+        try:
+            return open(f"/proc/{pid}/stat").read().split()[2] != "Z"
+        except OSError:
+            return False
+    def stopped(l, label):
+        t0 = time.time()
+        try:
+            l.wait(timeout=8); ok = True
+        except subprocess.TimeoutExpired:
+            ok = False
+        time.sleep(0.5)
+        gone = not alive(l.child)
+        if alive(l.child):
+            os.kill(l.child, 9)
+        if l.poll() is None:
+            l.kill()
+        check(ok and gone, f"{label}: the launcher exits and the hung server (pid {l.child}) is gone ({time.time() - t0:.1f} s)")
     # three Ctrl-C: terminate (ignored), then kill
-    l = launch({"T1": "100", "T2": "200"}); time.sleep(1.5)
-    t0 = time.time()
+    l = launch({"T1": "100", "T2": "200"}); time.sleep(0.5)
     for _ in range(3):
         l.send_signal(signal.SIGINT); time.sleep(0.4)
-    try:
-        l.wait(timeout=8); ok = True
-    except subprocess.TimeoutExpired:
-        l.kill(); ok = False
-    check(ok, f"three Ctrl-C stop a server that ignores signals ({time.time() - t0:.1f} s)")
+    stopped(l, "three Ctrl-C")
     # one Ctrl-C: the time limits act
-    l = launch({"T1": "1", "T2": "2"}); time.sleep(1.5)
-    t0 = time.time(); l.send_signal(signal.SIGINT)
-    try:
-        l.wait(timeout=8); ok = True
-    except subprocess.TimeoutExpired:
-        l.kill(); ok = False
-    check(ok, f"one Ctrl-C: the launcher kills the hung server after the limit ({time.time() - t0:.1f} s)")
-    subprocess.run(["pkill", "-f", "time.sleep(120)"])
+    l = launch({"T1": "1", "T2": "2"}); time.sleep(0.5)
+    l.send_signal(signal.SIGINT)
+    stopped(l, "one Ctrl-C, then the 1 s / 2 s limits")
 
 # row 10: our-PC constants are labelled in the plan lines
 M = types.SimpleNamespace
@@ -117,7 +139,7 @@ with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
     mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", Mach())
 check("guesses from our test PC" in out.getvalue(), "the RAM line labels the 3.0 + 3.5 GiB constants as our test PC's")
 src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
-for key in ("rule from our test PC, RESULTS 44", "context checkpoints: 8 per conversation (our default", "a fixed figure from our test PC", "values from our test PC, not measured"):
+for key in ("rule from our test PC, RESULTS 44", "context checkpoints: 8 per conversation (our default", "a fixed figure from our test PC", "a value from our test PC, not measured on this machine"):
     check(key in src, f"label present: {key[:40]}")
 print("launcher audit fixes test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)
