@@ -151,8 +151,9 @@ inline size_t run(const std::vector<range_t> & rs, size_t batch_bytes, const std
 // that (Flash-Next IQ3_XXS, about 47 GB on a 32 GB PC: turn 1 7 % slower with it, one run) cannot stay in the file cache.
 // The limit is the smallest of: the plugin's cap (MOE_CACHE_MAX_RAM_GB / the launcher's limit; unset or 0 = none), physical RAM minus the plugin's own margin
 // (max(4 GiB, 12.5 %), the rule ram_cap() uses by default; an explicit cap above physical RAM cannot admit a larger file), and the limit the cache is sized under
-// (limit_bytes: --ram, cgroup or job limit, available RAM at the start; 0 = fixed-size mode, none). 0 returned = no figure known: no objection.
-inline size_t eligible_limit(size_t cap, size_t phys, size_t sized_under) {
+// (limit_bytes: --ram, cgroup or job limit, available RAM at the start; 0 = fixed-size mode, none), and the process limit read afresh (read_mem_limit(): job / cgroup limit,
+// capped by the cap and the RAM available now), which MOE_CACHE_RAM_GIB cannot raise and fixed-size mode does not drop. 0 returned = no figure known: no objection.
+inline size_t eligible_limit(size_t cap, size_t phys, size_t sized_under, size_t process_limit = 0) {
     size_t lim = 0;
     auto take = [&](size_t v) { if (v && v != (size_t) -1) { lim = lim ? std::min(lim, v) : v; } };
     take(cap);
@@ -161,6 +162,7 @@ inline size_t eligible_limit(size_t cap, size_t phys, size_t sized_under) {
         take(phys > keep ? phys - keep : phys / 2);
     }
     take(sized_under);
+    take(process_limit);      // read_mem_limit(): the job / cgroup limit and the RAM available now, whatever MOE_CACHE_RAM_GIB (which replaces sized_under) or fixed-size mode (sized_under 0) says
     return lim;
 }
 inline bool file_fits(size_t file_bytes, size_t limit) {
