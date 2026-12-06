@@ -221,7 +221,15 @@ bool hybrid_reload(moe_cache_backend_ctx * c, state_t & s) {
         c->hb_tried = false;
         return hybrid_init(c, s);
     }
-    hybrid_upload(c, s);
+    try {
+        hybrid_upload(c, s);
+    } catch (...) {                     // PLUGIN-1404: a throw midway leaves a half-filled bank: never offer it, and do not try the bank again
+        hybrid_drop(c, s);
+        c->hb_dropped = false;
+        c->hybrid_failed = true;
+        fprintf(stderr, "moe-cache: hybrid: the bank upload threw: the bank is dropped and not used any more\n");
+        return false;
+    }
     s.hyb_reloads++;
     s.hyb_reload_ns += (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     return true;

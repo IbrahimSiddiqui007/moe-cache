@@ -30,7 +30,10 @@ void gpu_release_block_buffer(moe_cache_backend_ctx * c) {
 // PLUGIN-1404: the GPU blocks are not off for good: they wait a growing number of graphs (mcguard::throw_backoff_graphs) and are tried again; the hybrid
 // bank (its allocator may be in an unknown state) stays off. After too many throws the GPU blocks stay off.
 void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
-    const unsigned long long wait = mcguard::throw_backoff_graphs(++c->gpu_throw_fails);
+    unsigned long long wait = mcguard::throw_backoff_graphs(++c->gpu_throw_fails);
+    if (c->galloc_in_alloc) {
+        wait = 0;                       // an allocation-time throw ends the GPU blocks (see below)
+    }
     if (wait == 0) {
         c->gpu_failed = true;
         fprintf(stderr, "moe-cache: the GPU block threw %d times: GPU blocks stay off for the rest of this run\n", c->gpu_throw_fails);
