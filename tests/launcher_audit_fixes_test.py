@@ -166,7 +166,7 @@ with tempfile.TemporaryDirectory() as d3:
     check(mc.model_file_bytes(os.path.join(d3, "m-00001-of-00002.gguf"), strict=True) == 2000, "strict: a complete set plus a stray `-backup-of-` file is 2 canonical shards")
 err = io.StringIO()
 with contextlib.redirect_stderr(err):
-    mc.say_exit(-9, {"user_stop": True, "ready": False, "last": "", "guard": None}, False)
+    mc.say_exit(-9, {"user_stop": True, "user_escalated": True, "ready": False, "last": "", "guard": None}, False)
 check("out of memory" not in err.getvalue() and "after Ctrl-C" in err.getvalue(), "an exit after Ctrl-C says the launcher stopped it, not 'out of memory'")
 mc.busy_programs, mc.win_tool, mc.subprocess.run = (lambda timeout=30: [{"name": "x.exe", "kind": "gpu", "value": 9, "what": "9 %"}]), (lambda n: n), (lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0))
 try:
@@ -184,6 +184,10 @@ finally:
     mc._TL.quiet = 0
     mc.busy_programs, mc.win_tool, mc.subprocess.run = mc_busy, mc_tool, mc_run
 
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    mc.say_exit(0, {"user_stop": True, "user_escalated": False, "ready": True, "last": "", "guard": None}, False)
+check("did not exit by itself" not in err.getvalue(), "a graceful exit (rc 0) after Ctrl-C is not called a forced stop")
 # row 10: our-PC constants are labelled in the plan lines
 M = types.SimpleNamespace
 GIB = 2 ** 30
@@ -204,7 +208,7 @@ with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
     mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", Mach())
 check("guesses from our test PC" in out.getvalue(), "the RAM line labels the 3.0 + 3.5 GiB constants as our test PC's")
 src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
-for key in ("rule from our test PC, RESULTS 44", "context checkpoints: 8 per conversation (our default", "a fixed figure from our test PC", "a value from our test PC, not measured on this machine"):
+for key in ("our-PC rule, not measured: 0 when the server may use under 16 GB", "context checkpoints: 8 per conversation (our default", "our-PC rule, not measured: a fixed figure", "a value from our test PC, not measured on this machine"):
     check(key in src, f"label present: {key[:40]}")
 print("launcher audit fixes test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)
