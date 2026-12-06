@@ -314,23 +314,21 @@
             }
             return;
         }
+        plat::file_prefetch_init();      // resolve the Windows API here, on this thread, not in the worker (loader lock; see platform.h)
         if (!win_view || views.empty()) {
             fprintf(stderr, "moe-cache: expert read-ahead: not started (the cache holds its experts in private memory, not in file views)\n");
             return;
         }
         {
-            // only when the whole model file fits the RAM the server may use: the same cap the cache is sized under (ram_cap(): physical RAM minus max(4 GiB, 12.5 %),
-            // lowered by MOE_CACHE_MAX_RAM_GB / the launcher's limit). A file over it cannot stay in the file cache; reading ahead there only pushed other pages out
+            // only when the whole model file fits the RAM the server may use: the smallest of the plugin's cap (ram_cap(): MOE_CACHE_MAX_RAM_GB / the launcher's limit),
+            // physical RAM minus the plugin's margin, and the limit the cache is sized under (limit_bytes: --ram, cgroup / job limit, RAM available at the start)
             size_t file_total = 0;
             for (size_t vs : view_sizes) {
                 file_total += vs;
             }
-            size_t cap = pf_ram_cap ? pf_ram_cap : ram_cap();
-            if (cap == (size_t) -1) {
-                cap = plat::mem_total();
-            }
+            const size_t cap = pf_ram_cap ? pf_ram_cap : mcwarm::eligible_limit(ram_cap(), plat::mem_total(), limit_bytes);
             if (!mcwarm::file_fits(file_total, cap)) {
-                fprintf(stderr, "moe-cache: expert read-ahead: model file %.1f GiB larger than RAM %.1f GiB (the server's RAM cap): read-ahead off\n",
+                fprintf(stderr, "moe-cache: expert read-ahead: model file %.1f GiB larger than RAM %.1f GiB (the server's RAM limit): read-ahead off\n",
                         file_total / 1073741824.0, cap / 1073741824.0);
                 return;
             }

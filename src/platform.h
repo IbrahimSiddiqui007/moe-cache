@@ -481,14 +481,27 @@ inline const char * file_view_map(const char * path, size_t * size) {
 }
 // LAUNCHER-1396: only ask the system to read [p, p + n) of a file view into the file cache (no copy, no touch, no working set, no wait): Windows
 // PrefetchVirtualMemory, Linux MADV_WILLNEED. A hint: failure is ignored, the pages are read on first use as before. Safe from any thread.
+// Windows: PrefetchVirtualMemory is looked up (GetModuleHandleW + GetProcAddress, which can need the loader lock) by file_prefetch_init(), called once on the thread
+// that starts the read-ahead, never in the worker: the worker only calls the resolved pointer, so it never waits for the loader lock and a join under the lock
+// (explicit DLL unload) cannot deadlock on it.
+#ifdef _WIN32
+typedef BOOL (WINAPI * prefetch_virtual_fn)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+inline prefetch_virtual_fn file_prefetch_fn() {
+    static const prefetch_virtual_fn f = (prefetch_virtual_fn) (void *) GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory");
+    return f;
+}
+#endif
+inline void file_prefetch_init() {
+#ifdef _WIN32
+    (void) file_prefetch_fn();
+#endif
+}
 inline void file_prefetch(const char * p, size_t n) {
     if (n == 0) {
         return;
     }
 #ifdef _WIN32
-    typedef BOOL (WINAPI * prefetch_fn)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
-    static const prefetch_fn prefetch = (prefetch_fn) (void *) GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory");
-    if (prefetch) {
+    if (prefetch_virtual_fn prefetch = file_prefetch_fn()) {
         const uintptr_t a = (uintptr_t) p / 4096 * 4096;
         WIN32_MEMORY_RANGE_ENTRY r = { (void *) a, (size_t) ((uintptr_t) p + n - a) };
         prefetch(GetCurrentProcess(), 1, &r, 0);

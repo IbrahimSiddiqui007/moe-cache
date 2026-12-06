@@ -194,13 +194,32 @@ int main() {
         CHECK(done == (size_t) calls.load() * 256 * MIB);
     }
 
-    // the file-size gate (owner 2026-12-06): 35B-like file in a 27 GiB cap runs, a 47 GB two-shard file does not, unknown cap does not object
+    // the file-size gate (owner 2026-12-06): 35B-like file under a 27 GiB limit runs, a 47 GB two-shard file does not, unknown limit does not object
     {
         const size_t G = (size_t) 1 << 30;
         CHECK(mcwarm::file_fits((size_t) (20.2 * (double) G), 27 * G));
         CHECK(!mcwarm::file_fits(47 * G, 27 * G));
         CHECK(mcwarm::file_fits(27 * G, 27 * G) && !mcwarm::file_fits(27 * G + 1, 27 * G));
         CHECK(mcwarm::file_fits(47 * G, 0) && mcwarm::file_fits(47 * G, (size_t) -1));
+        // the limit: smallest of cap, physical RAM minus margin (max(4 GiB, 12.5 %)), and what the cache is sized under
+        const size_t none = (size_t) -1;
+        CHECK(mcwarm::eligible_limit(none, 32 * G, 0) == 28 * G);                    // --max-ram 0 / no cap: the default margin rule (same as ram_cap() and the launcher's mem_cap())
+        CHECK(mcwarm::eligible_limit(0, 32 * G, 0) == 28 * G);
+        CHECK(mcwarm::eligible_limit(100 * G, 32 * G, 0) == 28 * G);                 // an explicit cap above physical RAM admits nothing larger
+        CHECK(mcwarm::eligible_limit(20 * G, 32 * G, 0) == 20 * G);                  // a lower explicit cap wins
+        CHECK(mcwarm::eligible_limit(none, 32 * G, 16 * G) == 16 * G);               // a lower sized-under limit (--ram, cgroup) wins
+        CHECK(mcwarm::eligible_limit(none, 32 * G, 40 * G) == 28 * G);               // a higher one does not raise it
+        CHECK(mcwarm::eligible_limit(none, 8 * G, 0) == 4 * G);                      // small machine: 8 GiB - max(4, 1) = 4 GiB
+        CHECK(mcwarm::eligible_limit(none, 0, 0) == 0 && mcwarm::eligible_limit(none, 0, 0) == 0);   // nothing known: no limit, no objection
+        CHECK(mcwarm::eligible_limit(none, 0, 12 * G) == 12 * G && mcwarm::eligible_limit(9 * G, 0, 12 * G) == 9 * G);
+        CHECK(!mcwarm::file_fits(47 * G, mcwarm::eligible_limit(none, 32 * G, 0)) && mcwarm::file_fits((size_t) (20.2 * (double) G), mcwarm::eligible_limit(none, 32 * G, 0)));
+        // stop granularity: a range that would push the batch over its size closes it first, so the stop check never lies more than one batch apart
+        std::vector<mcwarm::range_t> rs;
+        for (int i = 0; i < 6; i++) { rs.push_back({ 0, (size_t) i * 300 * MIB, 200 * MIB }); }
+        int asks = 0;
+        size_t issued = 0;
+        mcwarm::run(rs, 256 * MIB, [&] { return ++asks > 2; }, [&](const mcwarm::range_t & r) { issued += r.len; });
+        CHECK(issued == 2 * 200 * MIB);      // 200 + 200 would be 400 > 256: each range is its own batch; stopped before the third
     }
 
     // the switch
@@ -208,6 +227,8 @@ int main() {
     CHECK(mcwarm::switch_value("", true) && !mcwarm::switch_value("", false));
     CHECK(!mcwarm::switch_value("0", true) && !mcwarm::switch_value("off", true) && !mcwarm::switch_value("no", true) && !mcwarm::switch_value("false", true));
     CHECK(mcwarm::switch_value("1", false) && mcwarm::switch_value("on", false));
+    CHECK(!mcwarm::switch_value(" OFF ", true) && !mcwarm::switch_value("False", true) && !mcwarm::switch_value("No", true) && !mcwarm::switch_value(" 0 ", true));   // the launcher's words: trimmed, any case
+    CHECK(mcwarm::switch_value("ON", false) && mcwarm::switch_value("Yes", false) && mcwarm::switch_value(" true", false));
 
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("warm plan checks passed (%d golden cases)\n", cases);
