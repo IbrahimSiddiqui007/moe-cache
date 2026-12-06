@@ -2835,9 +2835,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         waited = time.monotonic() - first_int[0]
         try:
             if first_int[1] >= 3 or waited > STOP_KILL_S:
-                escalated[0] = True; p.kill()
-            elif first_int[1] >= 2 or waited > STOP_TERM_S:
-                escalated[0] = True; p.terminate()
+                p.kill(); escalated[0] = True
+            elif (first_int[1] >= 2 or waited > STOP_TERM_S) and not escalated[0]:
+                p.terminate(); escalated[0] = True          # once: a server that handles SIGTERM gets its cleanup time until the kill threshold
         except OSError:
             pass
     while True:
@@ -4514,9 +4514,10 @@ def model_file_bytes(model, strict=False):
             n = int(m.group(2))
             if n > 10000:
                 raise OSError(f"split GGUF: {n} shards is not a real count")
-            want = {model[:m.start()] + f"-{i:05d}-of-{m.group(2)}.gguf" for i in range(1, n + 1)}        # exactly shards 1..N by name: a stray `-copy-of-` file or a gap does not count
-            if not want <= set(paths):
-                raise OSError(f"split GGUF: shards {sorted(os.path.basename(x) for x in want - set(paths))} not found next to {os.path.basename(model)}")
+            want = {os.path.normpath(model[:m.start()] + f"-{i:05d}-of-{m.group(2)}.gguf") for i in range(1, n + 1)}        # exactly shards 1..N by name: a stray `-copy-of-` file or a gap does not count
+            have = {os.path.normpath(x) for x in paths}                  # glob keeps the user's spelling (`bin//m-...`): compare normalised
+            if not want <= have:
+                raise OSError(f"split GGUF: shards {sorted(os.path.basename(x) for x in want - have)} not found next to {os.path.basename(model)}")
         if strict and m:
             paths = sorted(want)          # the canonical shards only: a stray backup beside a complete set is not counted
         return sum(os.path.getsize(p) for p in paths)

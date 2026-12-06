@@ -128,6 +128,7 @@ if sys.platform.startswith("linux"):
     for _ in range(3):
         l.send_signal(signal.SIGINT); time.sleep(0.4)
     stopped(l, "three Ctrl-C")
+    check("LAUNCHER-DONE" in (l.stdout.read() or ""), "the launcher itself ran to its end (not a crash)")
     # one Ctrl-C: the time limits act
     l = launch({"T1": "1", "T2": "2"}); time.sleep(0.5)
     l.send_signal(signal.SIGINT)
@@ -188,6 +189,15 @@ err = io.StringIO()
 with contextlib.redirect_stderr(err):
     mc.say_exit(0, {"user_stop": True, "user_escalated": False, "ready": True, "last": "", "guard": None}, False)
 check("did not exit by itself" not in err.getvalue(), "a graceful exit (rc 0) after Ctrl-C is not called a forced stop")
+# critic 6: a model path with a doubled slash sizes like the normal one
+with tempfile.TemporaryDirectory() as d4:
+    for i in (1, 2):
+        with open(os.path.join(d4, f"m-0000{i}-of-00002.gguf"), "wb") as f:
+            f.truncate(1000)
+    check(mc.model_file_bytes(d4 + "//m-00001-of-00002.gguf", strict=True) == 2000, "strict: `dir//m-00001-of-00002.gguf` sizes both shards")
+mix = ("  Vulkan0: Intel(R) Arc(TM) Graphics (20000 MiB, 19000 MiB free)\n  Vulkan1: Intel(R) Arc(TM) A770 Graphics (16000 MiB, 15000 MiB free)\n")
+agm = mc.auto_gpu_device([], mix)
+check(agm is not None and agm[0] == "Vulkan1", "Core Ultra iGPU beside an Arc A770 card: the card is used")
 # row 10: our-PC constants are labelled in the plan lines
 M = types.SimpleNamespace
 GIB = 2 ** 30
