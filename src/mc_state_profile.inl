@@ -360,6 +360,7 @@
         }
         fprintf(stderr, "moe-cache: expert read-ahead: %.2f GiB of the warm start (%s, %zu ranges) are asked for in the background while the model loads (a hint) (MOE_CACHE_PREFETCH_EXPERTS=0 turns it off)\n",
                 bytes / 1073741824.0, preload_on ? "from the usage profile" : "every expert, no profile yet", rs.size());
+        try {                // an advisory helper: if the system refuses another thread, the load goes on without it (Codex 0d29a820)
         pf_th = std::thread([this, rs, bytes] {
             const auto t0 = std::chrono::steady_clock::now();
             const size_t keep = live_keep;
@@ -380,6 +381,9 @@
             fprintf(stderr, "moe-cache: expert read-ahead: asked the system for %.2f of %.2f GiB in %.1f s%s\n", done / 1073741824.0, bytes / 1073741824.0,
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), done < bytes ? " (stopped early: shutdown, or the RAM line)" : "");
         });
+        } catch (const std::exception & e) {
+            fprintf(stderr, "moe-cache: expert read-ahead: not started (no thread: %s)\n", e.what());
+        }
     }
 
     // CACHE-058 (MOE_CACHE_DROP_READAHEAD=1, default off): when the cache holds its own copy in private memory, the page cache copy of the model

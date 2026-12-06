@@ -507,7 +507,8 @@ inline void file_prefetch(const char * p, size_t n) {
         prefetch(GetCurrentProcess(), 1, &r, 0);
     }
 #elif defined(__linux__)
-    const uintptr_t a = (uintptr_t) p / 4096 * 4096, b = ((uintptr_t) p + n + 4095) / 4096 * 4096;
+    static const uintptr_t pg = [] { const long v = sysconf(_SC_PAGESIZE); return (uintptr_t) (v > 0 ? v : 4096); }();   // madvise needs the system page size (Codex 0d29a820)
+    const uintptr_t a = (uintptr_t) p / pg * pg, b = ((uintptr_t) p + n + pg - 1) / pg * pg;
     madvise((void *) a, b - a, MADV_WILLNEED);
 #else
     (void) p;
