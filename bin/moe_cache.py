@@ -5009,6 +5009,22 @@ def live_follow_off_path(machine, stock=False):
             and not os.environ.get("MOE_CACHE_PACK"))
 
 
+def _prefetch_switch_on(v):
+    """MOE_CACHE_PREFETCH_EXPERTS as the plugin reads it (src/mc_env.h flag_value, default on here): unset or blank = on; 0 / off / no / false = off; 1 / on / yes / true = on;
+    a whole number is on when it is above 0 (so 00 and -1 are off); any other text = on."""
+    s = (v or "").strip().lower()
+    if not s:
+        return True
+    if s in ("off", "false", "no"):
+        return False
+    if s in ("on", "true", "yes"):
+        return True
+    try:
+        return int(s, 10) > 0
+    except ValueError:
+        return True
+
+
 def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
     """ENGINE-029, stage "plugin environment": how the plugin is loaded (preload or backend path), the cache and memory settings of the plugin in environment form (RAM, cap, peers) and the memory cap the plan prints. --gpu-cache falls back to static layers when the plugin can only be loaded as a file. Returns (load settings, load method, gpu cache setting, environment, memory cap or None)."""
     load, method = ([], "none (stock)") if stock else machine.load_env(ls, lib, a.load_method)
@@ -5070,10 +5086,10 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         if getattr(a, "exact", False):
             if _pf_user is None:
                 env.append(("MOE_CACHE_PREFETCH_EXPERTS", "0"))
-        elif getattr(machine, "windows", False) and (_pf_user or "").strip().lower() not in ("0", "off", "no", "false") and profile and os.path.exists(profile):
+        elif getattr(machine, "windows", False) and _prefetch_switch_on(_pf_user) and profile and os.path.exists(profile):
             # owner 2026-12-06 "only when the file fits RAM": the plugin decides (the smallest of its RAM cap, physical RAM minus its margin and the limit the cache is sized under),
             # so the launcher does not predict it: the two could disagree (critic 2026-12-06, --max-ram 0, caps above physical RAM)
-            say(f"moe-cache: expert read-ahead: the cache's warm-start experts (from the usage profile {profile}) are read in the background while the model loads when the model file fits "
+            say(f"moe-cache: expert read-ahead: the cache's warm-start experts (from the usage profile {profile}) are asked for from the system in the background while the model loads (a hint) when the model file fits "
                 "the RAM limit; the plugin prints its decision (built, not measured at this version: LAUNCHER-1396); MOE_CACHE_PREFETCH_EXPERTS=0 turns it off; --exact passes 0 unless you set "
                 "MOE_CACHE_PREFETCH_EXPERTS yourself (your value wins)")
     cap = machine.mem_cap()

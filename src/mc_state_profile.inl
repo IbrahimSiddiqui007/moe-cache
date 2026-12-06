@@ -48,7 +48,7 @@
         // LAUNCHER-1396: the read-ahead belongs to the model that was loaded: stop and join its thread (it takes no lock, so joining under mu is safe), and
         // forget what it planned from, so a model loaded again in this process is announced and read ahead again
         pf_stop = true;
-        if (pf_th.joinable()) {
+        if (pf_th.joinable()) {      // follows the existing threads' shutdown contract (reader, stats, save, idle threads are joined the same way, also from the static guard); tracked as a separate row
             pf_th.join();
         }
         {
@@ -321,12 +321,12 @@
         }
         {
             // only when the whole model file fits the RAM the server may use: the smallest of the plugin's cap (ram_cap(): MOE_CACHE_MAX_RAM_GB / the launcher's limit),
-            // physical RAM minus the plugin's margin, and the limit the cache is sized under (limit_bytes: --ram, cgroup / job limit, RAM available at the start)
+            // physical RAM minus the plugin's margin, the limit the cache is sized under (limit_bytes: --ram, MOE_CACHE_RAM_GIB; 0 in fixed-size mode) and the job / cgroup limit read afresh (read_mem_limit(), which neither the override nor fixed-size mode can lift)
             size_t file_total = 0;
             for (size_t vs : view_sizes) {
                 file_total += vs;
             }
-            const size_t cap = pf_ram_cap ? pf_ram_cap : mcwarm::eligible_limit(ram_cap(), plat::mem_total(), limit_bytes);
+            const size_t cap = pf_ram_cap ? pf_ram_cap : mcwarm::eligible_limit(ram_cap(), plat::mem_total(), limit_bytes, read_mem_limit());
             if (!mcwarm::file_fits(file_total, cap)) {
                 fprintf(stderr, "moe-cache: expert read-ahead: model file %.1f GiB larger than RAM %.1f GiB (the server's RAM limit): read-ahead off\n",
                         file_total / 1073741824.0, cap / 1073741824.0);
@@ -358,7 +358,7 @@
                     ts.empty() ? "no expert tensors in the cache" : preload_on ? "the warm start plan is empty" : "no usage profile yet, and the experts do not all fit the cache");
             return;
         }
-        fprintf(stderr, "moe-cache: expert read-ahead: %.2f GiB of the warm start (%s, %zu ranges) are read in the background while the model loads (MOE_CACHE_PREFETCH_EXPERTS=0 turns it off)\n",
+        fprintf(stderr, "moe-cache: expert read-ahead: %.2f GiB of the warm start (%s, %zu ranges) are asked for in the background while the model loads (a hint) (MOE_CACHE_PREFETCH_EXPERTS=0 turns it off)\n",
                 bytes / 1073741824.0, preload_on ? "from the usage profile" : "every expert, no profile yet", rs.size());
         pf_th = std::thread([this, rs, bytes] {
             const auto t0 = std::chrono::steady_clock::now();
@@ -368,7 +368,7 @@
                     if (pf_stop.load()) {
                         return true;      // shutting down
                     }
-                    if (keep) {           // RAM-LIVE line: never push the system's available RAM under it
+                    if (keep) {           // RAM-LIVE line: checked between 256 MiB batches; a batch already asked for is not taken back
                         const size_t av = plat::mem_available();
                         if (av && av < keep) {
                             return true;

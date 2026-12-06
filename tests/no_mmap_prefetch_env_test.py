@@ -76,4 +76,9 @@ M35 = sparse("m35.gguf", 20.2); M47 = sparse("m47.gguf", 47)
 for nm, mdl, extra in (("35B-like file", M35, ["--max-ram", "29"]), ("47 GiB file", M47, ["--max-ram", "29"]), ("47 GiB file, --max-ram 0", M47, ["--max-ram", "0"]), ("47 GiB file, --max-ram 100", M47, ["--max-ram", "100"])):
     get_pf(extra, True, profile=PROF, model=mdl)
     check("when the model file fits the RAM limit" in OUT[0] and "plugin prints its decision" in OUT[0] and "read-ahead: off" not in OUT[0] and "does not wait" not in OUT[0], nm + ": one line, no prediction")
+for val, on in (("0", False), ("00", False), ("-1", False), (" OFF ", False), ("No", False), ("false", False), ("1", True), ("2", True), ("on", True), ("TRUE", True), ("junk", True), ("", True)):
+    os.environ["MOE_CACHE_PREFETCH_EXPERTS"] = val
+    get_pf([], True, profile=PROF)
+    check(("expert read-ahead" in OUT[0]) == on, "launcher line for MOE_CACHE_PREFETCH_EXPERTS=%r is %s (as the plugin reads it)" % (val, "shown" if on else "not shown"))
+os.environ.pop("MOE_CACHE_PREFETCH_EXPERTS", None)
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)

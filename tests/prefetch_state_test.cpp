@@ -68,6 +68,8 @@ int main() {
     for (size_t i = 0; i < file.size(); i++) { file[i] = (char) (i * 7 + 3); }
     { FILE * f = fopen(path.c_str(), "wb"); if (!f) { fprintf(stderr, "cannot write %s\n", path.c_str()); return 2; } fwrite(file.data(), 1, file.size(), f); fclose(f); }
 
+    // the production limit: ram_cap() reads this once; 300 000 bytes is above one 256 KiB shard and below two
+    setenv("MOE_CACHE_MAX_RAM_GB", "0.0003", 1);
     unsetenv("MOE_CACHE_PREFETCH_EXPERTS");
     unsetenv("MOE_CACHE_PRELOAD_ALL");
 
@@ -181,6 +183,33 @@ int main() {
         s.prefetch_start();
         CHECK(!s.pf_th.joinable());
         setenv("MOE_CACHE_PREFETCH_EXPERTS", "1", 1);
+    }
+    // 5d. production calculation (no pf_ram_cap): the plugin cap 300 000 bytes. One shard (262144 bytes) runs; two shards whose sum (524288) crosses it do not, with the
+    // cache sized under a huge override (limit_bytes 1 TiB: MOE_CACHE_RAM_GIB) and in fixed-size mode (limit_bytes 0) alike; a lower sized-under limit rejects one shard too
+    {
+        state_t & s1 = *fresh(path, true);
+        announce_all(s1);
+        s1.limit_bytes = (size_t) 1 << 40;
+        s1.prefetch_start();
+        CHECK(s1.pf_th.joinable());
+        s1.pf_th.join();
+        for (size_t lb : { (size_t) 1 << 40, (size_t) 0 }) {
+            state_t & s2 = *fresh(path, true);
+            size_t n = 0;
+            const char * v2 = plat::file_view_map(path.c_str(), &n);
+            s2.views.push_back(v2);
+            s2.view_sizes.push_back(n);
+            s2.shard_paths.push_back(path);
+            announce_all(s2);
+            s2.limit_bytes = lb;
+            s2.prefetch_start();
+            CHECK(!s2.pf_th.joinable());
+        }
+        state_t & s3 = *fresh(path, true);
+        announce_all(s3);
+        s3.limit_bytes = (size_t) 100 << 10;
+        s3.prefetch_start();
+        CHECK(!s3.pf_th.joinable());
     }
     // 6. unload and reload in one process (forget_range): the old thread is joined, the announced set and the once-flag are reset, and the next model is read ahead again
     {

@@ -213,6 +213,13 @@ int main() {
         CHECK(mcwarm::eligible_limit(none, 0, 0) == 0 && mcwarm::eligible_limit(none, 0, 0) == 0);   // nothing known: no limit, no objection
         CHECK(mcwarm::eligible_limit(none, 0, 12 * G) == 12 * G && mcwarm::eligible_limit(9 * G, 0, 12 * G) == 9 * G);
         CHECK(!mcwarm::file_fits(47 * G, mcwarm::eligible_limit(none, 32 * G, 0)) && mcwarm::file_fits((size_t) (20.2 * (double) G), mcwarm::eligible_limit(none, 32 * G, 0)));
+        // the process limit (job / cgroup, read afresh) cannot be lifted by an override (MOE_CACHE_RAM_GIB 24 G replaces sized_under) or dropped by fixed-size mode (sized_under 0)
+        CHECK(mcwarm::eligible_limit(none, 32 * G, 24 * G, 16 * G) == 16 * G);
+        CHECK(mcwarm::eligible_limit(none, 32 * G, 0, 16 * G) == 16 * G);
+        CHECK(!mcwarm::file_fits((size_t) (20.2 * (double) G), mcwarm::eligible_limit(none, 32 * G, 24 * G, 16 * G)));
+        CHECK(mcwarm::eligible_limit(none, 32 * G, 12 * G, 16 * G) == 12 * G && mcwarm::eligible_limit(none, 32 * G, 0, 40 * G) == 28 * G);
+        // two shards whose sum crosses the limit
+        CHECK(mcwarm::file_fits(14 * G, 16 * G) && !mcwarm::file_fits(14 * G + 14 * G, 16 * G));
         // stop granularity: a range that would push the batch over its size closes it first, so the stop check never lies more than one batch apart
         std::vector<mcwarm::range_t> rs;
         for (int i = 0; i < 6; i++) { rs.push_back({ 0, (size_t) i * 300 * MIB, 200 * MIB }); }

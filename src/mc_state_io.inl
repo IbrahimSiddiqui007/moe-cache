@@ -253,7 +253,7 @@
 
     void stop_threads() {
         pf_stop = true;                  // LAUNCHER-1396: the read-ahead thread checks it between 256 MiB batches; joined here, before anything it reads goes away
-        if (pf_th.joinable()) {
+        if (pf_th.joinable()) {      // follows the existing threads' shutdown contract (reader, stats, save, idle threads are joined the same way); tracked as a separate row
             pf_th.join();
         }
         {
