@@ -130,6 +130,7 @@ void buf_memset(ggml_backend_buffer_t, ggml_tensor * t, uint8_t v, size_t off, s
 void buf_set(ggml_backend_buffer_t, ggml_tensor * t, const void * data, size_t off, size_t size) {
     state_t & s = S();
     if (s.cache_on && mcname::is_expert_tensor(t->name, t->ne[2]) && off == 0 && size == ggml_nbytes(t)) {
+        s.prefetch_start();      // LAUNCHER-1396: once, at the first expert weight (every buffer is allocated by now); no-op after
         std::lock_guard<std::mutex> lk(s.mu);
         if (s.register_tensor(t, data) >= 0) {
             return;
@@ -167,6 +168,9 @@ bool is_expert_tensor(const ggml_tensor * t) {
 ggml_status buf_init_tensor(ggml_backend_buffer_t buffer, ggml_tensor * t) {
     if (S().cache_on && !(mcname::is_expert_tensor(t->name, t->ne[2]))) {
         buf_commit_once(buf_ctx(buffer), t->data, ggml_nbytes(t));
+    }
+    if (S().cache_on && mcname::is_expert_tensor(t->name, t->ne[2])) {
+        S().prefetch_announce(t);       // LAUNCHER-1396: the expert set the background read-ahead plans from
     }
     if (is_expert_tensor(t)) {
         auto ft = S().file_tensors.find(t->name);

@@ -14,4 +14,11 @@ struct state_profile_t {
     usage_t learned;
     std::vector<std::vector<double>> session;   // [layer][expert] picks of this run
     uint64_t groups_since_save = 0;
+    // LAUNCHER-1396: background read-ahead of the warm start's file ranges (prefetch_start in mc_state_profile.inl)
+    std::mutex pf_mu;                         // guards pf_tens / pf_names (announced while llama.cpp allocates its buffers)
+    std::vector<mcwarm::tens_t> pf_tens;      // every expert tensor llama.cpp put into our buffers, known before the first weight is loaded
+    std::set<std::string> pf_names;
+    std::atomic<bool> pf_started{false};               // the thread was started (or the reason it was not was printed): once per load
+    std::atomic<bool> pf_stop{false};
+    std::thread pf_th;
 };

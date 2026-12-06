@@ -36,6 +36,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <set>
 #include <unordered_set>
 #include "platform.h"
 #include "mc_e1_sample.h"
@@ -60,6 +61,7 @@
 #include "mc_abort.h"
 #include "mc_lru_rule.h"
 #include "mc_names.h"
+#include "mc_warm_plan.h"
 #include "mc_prompt_offload.h"
 #include "mc_devpick.h"
 #include "mc_release_rule.h"

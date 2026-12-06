@@ -5061,6 +5061,18 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         _pm = re.search(r"patches ([0-9,]+)", llama_patch_line(ls) or "")
         if _pm and "0097" in _pm.group(1).split(","):
             say("moe-cache: model load: no whole-file prefetch (LLAMA_NO_MMAP_PREFETCH=1, default on Windows: lower RAM peak while loading; LLAMA_NO_MMAP_PREFETCH=0 or --exact keeps llama.cpp's)")
+    # LAUNCHER-1396 (owner 2026-12-06, "Preload in background"): patch 0097 leaves the model file cold, so the plugin's warm start read about 12.6 GiB from disk inside turn 1
+    # (35B at 128k, Windows: prompt -12 %). The plugin now asks the system to read exactly the warm start's file ranges in the background while llama.cpp loads
+    # (MOE_CACHE_PREFETCH_EXPERTS; default on Windows, off on Linux, where llama.cpp keeps its own read-ahead; needs a plugin newer than v0.3.9.2, an older one ignores it).
+    # R19: --exact turns it off explicitly (not left to the plugin's default), unless you set the variable yourself; the plan line says where the pick comes from.
+    if not stock:
+        _pf_user = os.environ.get("MOE_CACHE_PREFETCH_EXPERTS")
+        if getattr(a, "exact", False):
+            if _pf_user is None:
+                env.append(("MOE_CACHE_PREFETCH_EXPERTS", "0"))
+        elif getattr(machine, "windows", False) and (_pf_user or "").strip().lower() not in ("0", "off", "no", "false") and profile and os.path.exists(profile):
+            say(f"moe-cache: expert read-ahead: the cache's warm-start experts (from the usage profile {profile}; the plugin prints their size) are read in the background while the model "
+                "loads, so the first prompt does not wait for the disk; MOE_CACHE_PREFETCH_EXPERTS=0 or --exact turns it off")
     cap = machine.mem_cap()
     if a.max_ram:
         env.append(("MOE_CACHE_MAX_RAM_GB", a.max_ram))
