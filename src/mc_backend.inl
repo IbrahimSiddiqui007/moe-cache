@@ -103,6 +103,7 @@ struct moe_cache_backend_ctx {
     unsigned           abort_sent_gpu = ~0u;
     uint64_t           gpu_retry_at = 0;     // a GPU allocation failed: long-prompt blocks stay on the CPU until this many graphs have run
     int                gpu_alloc_fails = 0;
+    bool               galloc_in_alloc = false;   // PLUGIN-1404: set while ggml_gallocr_alloc_graph runs; still set after a throw out of it
     int                gpu_throw_fails = 0;  // PLUGIN-1404: GPU blocks that threw (per-call fallback with back-off; gpu_failed only when the GPU never started or after too many throws)
     bool               pin_reported = false;
     // MOE_CACHE_HYBRID=MiB: a bank of the most used experts in GPU memory (from the usage profile); per weight tensor: bank tensor and slot of each expert
@@ -179,6 +180,17 @@ struct moe_cache_backend_ctx {
     };
     std::unordered_map<int, hb_pg_t> hpg;    // by layer
 };
+
+// PLUGIN-1404: ggml_gallocr_alloc_graph frees the old buffer before it allocates the bigger one; a throw from the allocation (Vulkan) leaves a dangling pointer
+// inside the allocator. in_alloc says the throw came from there, so gpu_failed_cleanup replaces the allocator without freeing it (a block that failed anywhere
+// else keeps its allocator and its buffer).
+static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
+    c->galloc_in_alloc = true;
+    const bool ok = ggml_gallocr_alloc_graph(c->galloc, g);
+    c->galloc_in_alloc = false;
+    return ok;
+}
+
 
 void hybrid_pg_clear(moe_cache_backend_ctx * c) {
     for (auto & e : c->hpg) {
@@ -884,7 +896,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 ggml_tensor * pout = pc[out];
                 ggml_set_output(pout);
                 ggml_build_forward_expand(pg, pout);
-                if (!gpu_graph_supported(c, pg) || !ggml_gallocr_alloc_graph(c->galloc, pg)) {
+                if (!gpu_graph_supported(c, pg) || !galloc_alloc_graph(c, pg)) {
                     ctx_free(c, pctx);
                     ctx_free(c, ctx);
                     return false;
@@ -1209,7 +1221,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
     }
 #endif
-    if (!ggml_gallocr_alloc_graph(c->galloc, g)) {
+    if (!galloc_alloc_graph(c, g)) {
         // not for good (it was for the rest of the process): another program may hold the GPU memory for a while (Windows). Try again later.
         ctx_free(c, ctx);
         c->gpu_retry_at = s.graphs.load() + 64;

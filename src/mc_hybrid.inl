@@ -574,7 +574,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         if (use_pg) {
             own_ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
         }
-        if (!gpu_graph_supported(c, g) || !(own_ga ? ggml_gallocr_alloc_graph(own_ga, g) : ggml_gallocr_alloc_graph(c->galloc, g))) {
+        if (!gpu_graph_supported(c, g) || !(own_ga ? ggml_gallocr_alloc_graph(own_ga, g) : galloc_alloc_graph(c, g))) {
             if (own_ga) { ggml_gallocr_free(own_ga); }
             ctx_free(c, ctx);
             return false;

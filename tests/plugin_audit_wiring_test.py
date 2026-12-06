@@ -10,16 +10,17 @@ def chk(ok, msg):
 
 io = rd("src/mc_state_io.inl")
 rj = io[io.index("void read_job("):io.index("// read the jobs (and the pack jobs")]
-chk("abort()" not in rj.replace("MOE_CACHE_TEST", ""), "CACHE-271: read_job must not call abort() (a failed read fails the request)") if "#ifndef MOE_CACHE_TEST_MUTANT" not in rj else None
+chk(rj.count("abort()") == 1 and "if (got <= 0) { abort(); }" in rj, "CACHE-271: read_job keeps only the CI-mutant abort(); a failed read must not call abort()")
 # the poisoned-reads mutant block keeps one abort(); the production reads must note the failure instead
 chk(rj.count("note_read_failed(j)") >= 4, "CACHE-271: every failed read in read_job must call note_read_failed(j)")
 cp = rd("src/mc_compute.inl")
 chk("be_compute_run(backend, cg)" in cp and "read_fails.take(bad)" in cp and "return GGML_STATUS_FAILED;" in cp, "CACHE-271: be_compute must return GGML_STATUS_FAILED when a read failed")
-chk("s.evict_failed_reads(bad);" in cp and "hybrid_drop(c, s);" in cp, "CACHE-271: be_compute must evict the experts of a failed read and drop the GPU copies")
+chk(cp.index("s.evict_failed_reads(bad);") < cp.index("return GGML_STATUS_FAILED;", cp.index("s.evict_failed_reads(bad);")) and "s.evict_failed_reads(bad);" in cp and "hybrid_drop(c, s);" in cp, "CACHE-271: be_compute must evict the experts of a failed read and drop the GPU copies")
 st = rd("src/mc_state_io.inl")
 chk("evict((int) n, false);" in st and "load_cv.wait(lk)" in st, "CACHE-271: evict_failed_reads must wait for loading and evict")
 chk("read_fails.note((uintptr_t) j.dst, j.nb2)" in st, "CACHE-271: a failed read notes its destination range")
 chk("s.graphs.load() < c->gpu_retry_at" in cp, "PLUGIN-1404: later groups of the throwing graph respect the retry time")
+chk("c->galloc_in_alloc" in cp and "galloc_alloc_graph(c, g)" in rd("src/mc_backend.inl"), "PLUGIN-1404: a throw out of the allocator replaces it without freeing")
 chk(".graph_compute      = */ be_compute," in cp.replace("  ", " ") or "be_compute," in cp, "be_compute stays the registered compute function")
 chk("gpu_failed_cleanup(c, s);" in cp and "throw_backoff_graphs(++c->gpu_throw_fails)" in cp, "PLUGIN-1404: a GPU throw sets a retry time (back-off), not gpu_failed for good")
 body = cp[cp.index("void gpu_failed_cleanup("):cp.index("bool gpu_segment_guarded(")]
