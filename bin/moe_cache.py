@@ -3725,7 +3725,7 @@ def launch_plan(a, extra, argv, machine=None, quiet=False):
 
 def loop_final_ok(cmd, model):
     """INKLING-1250 (critic d608376c B1): the measured case judged on the FINAL llama-server command (after the commit check and every later stage): -ub LOOP_DEFAULT_UB,
-    no --no-op-offload, no GPU-cache placement (999), and no loop-layer expert on the CPU by --n-cpu-moe N (layers 0..N-1) or by an -ot ...=CPU pattern. The final -c picks the tier: up to 64k (or none) no loop layer on the CPU; above it, up to 128k, exactly the first loop layer by -ot; above 128k never."""
+    no --no-op-offload, no GPU-cache placement (999), and no loop-layer expert on the CPU by --n-cpu-moe N (layers 0..N-1) or by an -ot ...=CPU pattern. The final -c picks the tier: up to 64k (or none) no loop layer on the CPU; above it, up to 128k, exactly the CPU layers of loop_wide_layout; above 128k never."""
     lm = loop_meta(model)
     if not lm or not cmd:
         return False
@@ -3734,7 +3734,7 @@ def loop_final_ok(cmd, model):
     wide = loop_wide_ctx(ctx)
     if (str(ctx or "").isdigit() and int(ctx) > LOOP_SWITCH_WIDE_CTX) or (wide and lm[0] not in LOOP_WIDE_ARCHS):
         return False
-    loop_cpu = set()
+    loop_cpu, all_cpu = set(), set()
     if str(arg_after(cmd, "-ub", "--ubatch-size")) != str(LOOP_DEFAULT_UB) or "--no-op-offload" in cmd or "-nopo" in cmd:
         return False
     nc = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
@@ -3748,14 +3748,18 @@ def loop_final_ok(cmd, model):
                 m = re.match(r"^blk\\\.\(([0-9|]+)\)\\\.", part)
                 if not m:
                     return False                  # an -ot the check cannot read: not the measured case
-                loop_cpu.update(int(n) for n in m.group(1).split("|") if ls_ <= int(n) < le_)
-    return loop_cpu == ({ls_} if wide else set())
+                got = {int(n) for n in m.group(1).split("|")}
+                all_cpu |= got
+                loop_cpu.update(n for n in got if ls_ <= n < le_)
+    if wide:
+        return all_cpu | set(range(int(nc or 0))) == set(loop_wide_layout(lm[1], ls_, le_))
+    return not loop_cpu
 
 
 def _loop_case_ok(a, cmd, model):
-    """The loop stage's facts and the final command together are a measured case: up to 64k no loop layer on the CPU; above it exactly one, with its headroom check passed."""
+    """The loop stage's facts and the final command together are a measured case: up to 64k no loop layer on the CPU; above it the measured layout (two loop layers), with its headroom check passed."""
     wide = loop_wide_ctx(arg_after(cmd, "-c", "--ctx-size"))
-    layers = a.loop_cpu_loop == 1 and getattr(a, "loop_wide_ok", False) if wide else a.loop_cpu_loop == 0
+    layers = a.loop_cpu_loop == 2 and getattr(a, "loop_wide_ok", False) if wide else a.loop_cpu_loop == 0
     return bool(a.loop_switched and a.loop_opo is True and layers and loop_final_ok(cmd, model))
 
 
@@ -3795,9 +3799,9 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         ub = arg_after(getattr(plan, "cmd", None) or [], "-ub", "--ubatch-size")
         if _loop_case_ok(a, getattr(plan, "cmd", None) or [], mdl):
             if loop_wide_ctx(arg_after(plan.cmd, "-c", "--ctx-size")):
-                say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (one loop layer on the CPU) "
-                    "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k: prompt about 3.6x, decode +38 %; one run against two of the old default, a forecast; "
-                    "other contexts between 64k and 128k use the same rule and were not run); op-offload's copy has "
+                say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (two loop layers on the CPU) "
+                    "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k, two runs of each, A B B A: prompt about 3.6x, decode +38 %; "
+                    "other contexts between 64k and 128k use the same rule and were not run; 128k context quality not measured); op-offload's copies have "
                     "no room reserved in this plan (see the op-offload line); --always-plugin keeps the plugin")
                 return plan
             say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
@@ -5462,8 +5466,7 @@ def loop_default_on(a, extra, model, ls, stock):
 
 
 LOOP_SWITCH_MAX_CTX = 65536   # INKLING-1250: up to the context measured at PC 64k: no loop layer on the CPU
-LOOP_SWITCH_WIDE_CTX = 131072     # INKLING-1250, 128k scope (PC screen 2026-12-06): above 64k and up to here only the measured placement: exactly the FIRST loop layer on the CPU
-LOOP_STAGE_HEADROOM = 1.25        # free GPU memory left beside the plan, as a multiple of the copy op-offload makes without reserved room (rule of ours, R21 review of the 128k plan)
+LOOP_SWITCH_WIDE_CTX = 131072     # INKLING-1250, 128k scope (PC A B B A 2026-12-06): above 64k and up to here only the measured layout (loop_wide_layout)
 LOOP_WIDE_ARCHS = ("inkling2_loop",)   # the only architecture the wide tier was run on: no "assumed" ones here (R19)
 
 
@@ -5472,21 +5475,28 @@ def loop_wide_ctx(ctx):
     return str(ctx or "").isdigit() and LOOP_SWITCH_MAX_CTX < int(ctx) <= LOOP_SWITCH_WIDE_CTX
 
 
-def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, staged_bytes):
-    """INKLING-1250 (128k): may op-offload copy a CPU-held loop layer's experts to the GPU although the plan kept no room for the copy? Run-time figures only (R19): the planner's
-    free GPU figure minus the plan's GPU total (weights, KV, compute buffer, overhead from the plan's own inputs, plus the experts of every layer not on the CPU) must be
-    at least LOOP_STAGE_HEADROOM x the copy. Returns (ok, the sum in words); a missing figure is a no."""
+def loop_wide_layout(n_layers, loop_start, loop_end):
+    """INKLING-1250 (128k): the CPU expert layers of the measured run (PC, Inkling 2 Mini at 131072: 0-7,18-23): every once-used layer and the first two loop layers."""
+    return sorted([i for i in range(n_layers) if not loop_start <= i < loop_end] + [loop_start, loop_start + 1])
+
+
+def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers):
+    """INKLING-1250 (128k): may op-offload run on this layout although the plan kept no room for its copies? Run-time figures only (R19): the planner's free GPU figure minus
+    the plan's GPU total (weights, KV, compute buffer, overhead from the plan's own inputs, plus the experts of every layer not on the CPU) must be at least the largest
+    CPU-held layer's experts (the copy, sized as the planner sizes it) plus the memory the plan keeps free for other programs: what the measured run had. Returns
+    (ok, the sum in words); a missing figure is a no."""
     rows = {r.get("setting"): r.get("value") for r in (tuned or {}).get("inputs", [])}
-    keys = ("gpu_weights_mib", "gpu_kv_mib", "gpu_compute_mib", "gpu_overhead_mib")
-    if not free_mib or not expert_bytes or not staged_bytes or any(not isinstance(rows.get(k), (int, float)) for k in keys):
+    keys = ("gpu_weights_mib", "gpu_kv_mib", "gpu_compute_mib", "gpu_overhead_mib", "gpu_reserve_mib")
+    if not free_mib or not expert_bytes or not cpu_layers or any(i not in expert_bytes for i in cpu_layers) or any(not isinstance(rows.get(k), (int, float)) for k in keys):
         return False, "the planner's free GPU figure or the plan's GPU sizes are not known"
     draft = rows.get("mtp_draft_mib") if isinstance(rows.get("mtp_draft_mib"), (int, float)) else 0      # not on today's looped model; counted if a plan ever has it
-    total = sum(rows[k] for k in keys) + draft + sum(b for i, b in expert_bytes.items() if i not in cpu_layers) / 2**20
-    copy = staged_bytes / 2**20
+    total = sum(rows[k] for k in keys[:4]) + draft + sum(b for i, b in expert_bytes.items() if i not in cpu_layers) / 2**20
+    copy, keep = max(expert_bytes[i] for i in cpu_layers) / 2**20, rows["gpu_reserve_mib"]
     left = free_mib - total
     text = (f"free GPU figure {free_mib:.0f} MiB ({source or 'source not recorded'}) minus the plan's GPU total {total:.0f} MiB (planner: weights, KV, compute buffer, "
-            f"overhead, experts on the GPU" + (f", a {draft:.0f} MiB MTP draft" if draft else "") + f") leaves {left:.0f} MiB (the memory the plan keeps free for other programs is inside that); the copy is {copy:.0f} MiB (file header), {LOOP_STAGE_HEADROOM:g} x that is {LOOP_STAGE_HEADROOM * copy:.0f} MiB")
-    return left >= LOOP_STAGE_HEADROOM * copy, text
+            f"overhead, experts on the GPU" + (f", a {draft:.0f} MiB MTP draft" if draft else "") + f") leaves {left:.0f} MiB; needed: {copy:.0f} MiB (the largest CPU-held "
+            f"layer's experts, file header) + {keep:.0f} MiB (the plan's reserve for other programs) = {copy + keep:.0f} MiB")
+    return left >= copy + keep, text
 
 
 def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
@@ -5594,6 +5604,21 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     n = int(nc) if nc else -1
     say(f"moe-cache: arch {arch}: layers {ls_}-{le_ - 1} of {n_l} run {cnt} times with the same weights (read from the GGUF: {arch}.loop.start/end/count)")
     cpu = None                                    # the CPU-held expert layers, when we know them ([] = none)
+    try:
+        from gguf_plan import model_layout
+        by = model_layout(model_parts(model)[0]).get("expert_bytes_by_layer") or {}
+    except Exception:
+        by = {}
+    user_nopo = any(x in ("--no-op-offload", "-nopo") for x in extra)
+    force = os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip()
+    # INKLING-1250 (128k): may the measured layout be used? Above 64k, our own placement, -ub LOOP_DEFAULT_UB, a plan that kept no staging room, op-offload not decided by you
+    ubs = [str(extra[i + 1]) for i, x in enumerate(extra[:-1]) if x in ("-ub", "--ubatch-size")]
+    asked = str(getattr(a, "ub", "auto"))
+    eff = asked if asked.isdigit() else str(min(int(ub), LOOP_DEFAULT_UB)) if str(ub or "").isdigit() else ""
+    a.loop_wide_ok, wide_sums = False, None
+    wide = bool(dflt and loop_wide_ctx(ctx) and arch in LOOP_WIDE_ARCHS and not (own_ot or own_nc or user_nopo or force)
+                and eff == str(LOOP_DEFAULT_UB) and all(u.isdigit() and int(u) >= LOOP_DEFAULT_UB for u in ubs)
+                and isinstance(tuned, dict) and tuned.get("loop_stage_dropped"))
     if dense:
         cpu = []                                  # dense: the FFN placement is dense_ffn_override's (loop-aware); op-offload of RAM-held FFN weights: build rule below
     elif n == 0:
@@ -5603,9 +5628,17 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     elif not (own_ot or own_nc) and 0 < n <= n_l:
         order = [i for i in range(n_l) if not ls_ <= i < le_] + list(range(ls_, le_))
         cpu = sorted(order[:n])
+        src = f"the planner's {n} CPU layers, re-ordered"
+        if wide:
+            measured = loop_wide_layout(n_l, ls_, le_)
+            if len(measured) - 1 <= n <= len(measured):  # the planner puts the first one or two loop layers on the CPU
+                a.loop_wide_ok, wide_sums = loop_stage_headroom(tuned, getattr(a, "plan_free_mib", None), getattr(a, "plan_free_source", None), by, measured)
+                if a.loop_wide_ok:
+                    cpu = measured
+                    src += "; the layout measured on our test PC" + (f": {len(measured) - n} layer more on the CPU than needed here" if n < len(measured) else "")
         rx = "blk\\.(" + "|".join(str(i) for i in cpu) + ")\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
         extra += ["-ot", rx]
-        say(f"moe-cache: expert placement by use count (source: the planner's {n} CPU layers, re-ordered): experts of layers {','.join(str(i) for i in cpu)} on the CPU, "
+        say(f"moe-cache: expert placement by use count (source: {src}): experts of layers {','.join(str(i) for i in cpu)} on the CPU, "
             f"the loop layers' experts stay on the GPU as long as they fit (a loop layer is read {cnt}x per token; --n-cpu-moe N or -ot after -- overrides)")
         ncmoe = "0"
     elif not own_ot and 0 < n <= n_l:
@@ -5613,11 +5646,6 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     # what op-offload keeps on the GPU while it runs: every expert of the CPU-held LOOP layers (PR 32807 copies all experts of a host weight shared by several nodes); with
     # none, one once-used layer's experts (the largest). Unknown placement (your own -ot): all loop layers counted, which errs high. A guess: the laptop's compute-buffer
     # lines (inkling-speed-1 run_c/run_e) showed far less than this, so it can only make the micro-batch smaller than needed, never bigger.
-    try:
-        from gguf_plan import model_layout
-        by = model_layout(model_parts(model)[0]).get("expert_bytes_by_layer") or {}
-    except Exception:
-        by = {}
     loop_cpu = [i for i in (cpu if cpu is not None else range(ls_, le_)) if ls_ <= i < le_]
     staged = sum(by.get(i, 0) for i in loop_cpu) or max([by.get(i, 0) for i in (cpu or []) if not ls_ <= i < le_] or [0])
     budget = tuned.get("compute_mib") if isinstance(tuned, dict) else None
@@ -5626,16 +5654,6 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     ctx_n = int(ctx) if str(ctx or "").isdigit() else 0
     # n_head unknown (0) = nothing to size the bias from = no fit (loop-speed-2 critic); cap=False checks the budget only (the per-tensor cap says nothing about op-offload's staging)
     fits = (lambda u, st, cap=True: n_head > 0 and bool(budget and ctx_n) and (dense or bool(by)) and loop_compute_mib(ctx_n, u, n_head, st) <= budget and (not cap or loop_tensor_ok(ctx_n, u, n_head)))
-    user_nopo = any(x in ("--no-op-offload", "-nopo") for x in extra)
-    force = os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip()
-    # INKLING-1250 (128k): the measured case above 64k: our own placement with exactly the first loop layer on the CPU, -ub LOOP_DEFAULT_UB, a plan that kept no staging room
-    ubs = [str(extra[i + 1]) for i, x in enumerate(extra[:-1]) if x in ("-ub", "--ubatch-size")]
-    asked = str(getattr(a, "ub", "auto"))
-    eff = asked if asked.isdigit() else str(min(int(ub), LOOP_DEFAULT_UB)) if str(ub or "").isdigit() else ""
-    a.loop_wide_ok = False
-    wide = bool(dflt and loop_wide_ctx(ctx) and arch in LOOP_WIDE_ARCHS and not (own_ot or own_nc) and cpu is not None and loop_cpu == [ls_]
-                and eff == str(LOOP_DEFAULT_UB) and all(u.isdigit() and int(u) >= LOOP_DEFAULT_UB for u in ubs)
-                and isinstance(tuned, dict) and tuned.get("loop_stage_dropped"))
     on_cpu = fit_on if dense else (cpu is None or bool(cpu))    # anything op-offload could act on; a dense looped model (never run) keeps llama.cpp's default unless MOE_CACHE_LOOP_FIT=1
     opo = False
     if user_nopo:
@@ -5644,14 +5662,12 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         opo, why = force.lower() not in ("0", "false", "no", "off"), f"MOE_CACHE_INKLING_OP_OFFLOAD={force}"
     elif not on_cpu:
         why = None                                # nothing on the CPU: op-offload has nothing to do, llama.cpp's default stands
-    elif dflt and wide:
-        ok, sums = loop_stage_headroom(tuned, getattr(a, "plan_free_mib", None), getattr(a, "plan_free_source", None), by, cpu, staged)
-        if ok:
-            opo, a.loop_wide_ok = True, True
-            why = (f"compact-bias default above {LOOP_SWITCH_MAX_CTX} context with the first loop layer on the CPU: op-offload copies that layer's experts to the GPU and the plan "
-                   f"keeps no room for the copy; {sums}; seen to fit on our test PC at {LOOP_SWITCH_WIDE_CTX}; answer quality at this setting: not measured")
-        else:
-            why = f"the first loop layer is on the CPU and there is no room for op-offload's copy: {sums}"
+    elif a.loop_wide_ok:
+        opo, why = True, (f"compact-bias default above {LOOP_SWITCH_MAX_CTX} context in the measured layout: op-offload copies CPU-held experts to the GPU and the plan "
+                          f"keeps no room for the copies; {wide_sums}; the measured run on our test PC (RX 9070 XT 16 GB, {LOOP_SWITCH_WIDE_CTX} context) fitted; "
+                          "128k context quality not measured")
+    elif wide_sums:
+        why = f"no room for op-offload's copies in the layout measured above {LOOP_SWITCH_MAX_CTX} context: {wide_sums}"
     elif dflt:
         room = loop_stage_bytes(model)
         if not by or not room:
