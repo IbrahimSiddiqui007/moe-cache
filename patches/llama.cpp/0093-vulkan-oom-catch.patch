@@ -11,7 +11,7 @@ index dc183b7..e712a0c 100644
      VK_LOG_DEBUG("ggml_backend_vk_graph_compute(" << cgraph->n_nodes << " nodes)");
      ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
  
-@@ -16019,6 +16019,54 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -16019,6 +16019,69 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
      UNUSED(backend);
  }
  
@@ -43,6 +43,21 @@ index dc183b7..e712a0c 100644
 +        } catch (...) {}
 +        // 4. the same reset a normal synchronize does: tensor contexts, semaphores, events, pools, sync flags
 +        try { ggml_vk_graph_cleanup(ctx); } catch (...) {}
++        // 5. a scratch buffer that was destroyed for a bigger one and not created again (the create threw) is empty, but the wanted size was already raised,
++        //    so the next request would skip the create and use the empty buffer. Make the wanted size match what exists: the next request creates it again
++        //    (or fails again with a status, never a crash). The add/rms partials buffer is created again at the start of every graph, so it needs no reset.
++        if (ctx->prealloc_x == nullptr || ctx->prealloc_x->size < ctx->prealloc_size_x) {
++            ctx->prealloc_size_x = ctx->prealloc_x ? ctx->prealloc_x->size : 0;
++        }
++        if (ctx->prealloc_y == nullptr || ctx->prealloc_y->size < ctx->prealloc_size_y) {
++            ctx->prealloc_size_y = ctx->prealloc_y ? ctx->prealloc_y->size : 0;
++            ctx->prealloc_y_last_pipeline_used = nullptr;
++            ctx->prealloc_y_last_tensor_used = nullptr;
++            ctx->prealloc_y_last_k_padded = false;
++        }
++        if (ctx->prealloc_split_k == nullptr || ctx->prealloc_split_k->size < ctx->prealloc_size_split_k) {
++            ctx->prealloc_size_split_k = ctx->prealloc_split_k ? ctx->prealloc_split_k->size : 0;
++        }
 +    }
 +    return status;
 +}

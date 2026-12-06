@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Source wiring of the 12-06 plugin-audit fixes (PLUGIN-1404, CACHE-271, PLUGIN-1405, PLUGIN-1397, PLUGIN-1398). Model-free: reads the sources."""
+import re, sys
+from pathlib import Path
+R = Path(__file__).resolve().parent.parent
+def rd(p): return (R / p).read_text()
+fails = []
+def chk(ok, msg):
+    if not ok: fails.append(msg)
+
+io = rd("src/mc_state_io.inl")
+rj = io[io.index("void read_job("):io.index("// read the jobs (and the pack jobs")]
+chk("abort()" not in rj.replace("MOE_CACHE_TEST", ""), "CACHE-271: read_job must not call abort() (a failed read fails the request)") if "#ifndef MOE_CACHE_TEST_MUTANT" not in rj else None
+# the poisoned-reads mutant block keeps one abort(); the production reads must note the failure instead
+chk(rj.count("note_read_failed(j)") >= 4, "CACHE-271: every failed read in read_job must call note_read_failed(j)")
+cp = rd("src/mc_compute.inl")
+chk("be_compute_run(backend, cg)" in cp and "read_fails.take(bad)" in cp and "return GGML_STATUS_FAILED;" in cp, "CACHE-271: be_compute must return GGML_STATUS_FAILED when a read failed")
+chk(".graph_compute      = */ be_compute," in cp.replace("  ", " ") or "be_compute," in cp, "be_compute stays the registered compute function")
+chk("gpu_failed_cleanup(c, s);" in cp and "throw_backoff_graphs(++c->gpu_throw_fails)" in cp, "PLUGIN-1404: a GPU throw sets a retry time (back-off), not gpu_failed for good")
+body = cp[cp.index("void gpu_failed_cleanup("):cp.index("bool gpu_segment_guarded(")]
+chk(not re.search(r"^\s*c->gpu_failed = true;\s*$", body.split("if (wait == 0)")[0]), "PLUGIN-1404: gpu_failed is set only after too many throws")
+lru = rd("src/mc_state_lru.inl")
+chk("batch_scale(cur_ntok" in lru, "PLUGIN-1405: the usage profile must weigh prompt batches")
+p93 = rd("patches/llama.cpp/0093-vulkan-oom-catch.patch")
+chk("prealloc_size_y = ctx->prealloc_y ? ctx->prealloc_y->size : 0;" in p93, "PLUGIN-1397: 0093 failure path must reset the wanted scratch size")
+p96 = rd("patches/llama.cpp/0096-vulkan-generated-epilogue-fusion.patch")
+chk("std::max<size_t>(128, ctx->device->properties.limits.minStorageBufferOffsetAlignment)" not in p96, "PLUGIN-1398: 0096 must not change the alignment unconditionally")
+chk("if (ggml_vk_codegen_enabled(ctx->device)) {\n+        align = std::max<size_t>(128, align);" in p96, "PLUGIN-1398: the 128-byte alignment only with the codegen switch on")
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
+print("plugin audit wiring: all checks passed")

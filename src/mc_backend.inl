@@ -103,6 +103,7 @@ struct moe_cache_backend_ctx {
     unsigned           abort_sent_gpu = ~0u;
     uint64_t           gpu_retry_at = 0;     // a GPU allocation failed: long-prompt blocks stay on the CPU until this many graphs have run
     int                gpu_alloc_fails = 0;
+    int                gpu_throw_fails = 0;  // PLUGIN-1404: GPU blocks that threw (per-call fallback with back-off; gpu_failed only when the GPU never started or after too many throws)
     bool               pin_reported = false;
     // MOE_CACHE_HYBRID=MiB: a bank of the most used experts in GPU memory (from the usage profile); per weight tensor: bank tensor and slot of each expert
     bool               hb_tried = false;

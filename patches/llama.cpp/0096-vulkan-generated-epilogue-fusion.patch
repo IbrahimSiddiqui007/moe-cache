@@ -2931,19 +2931,25 @@ index 59284ef84..f441caf03 100644
      ctx->unsynced_nodes_read.clear();
      ctx->prealloc_x_need_sync = ctx->prealloc_y_need_sync = ctx->prealloc_split_k_need_sync = false;
  
-@@ -15278,7 +15430,10 @@ ggml_backend_buffer_t ggml_backend_vk_buffer_type_alloc_buffer(ggml_backend_buff
+@@ -15278,7 +15430,16 @@ ggml_backend_buffer_t ggml_backend_vk_buffer_type_alloc_buffer(ggml_backend_buff
  
  size_t ggml_backend_vk_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
      ggml_backend_vk_buffer_type_context * ctx = (ggml_backend_vk_buffer_type_context *) buft->context;
 -    return ctx->device->properties.limits.minStorageBufferOffsetAlignment;
-+    // Tensors start on a 128-byte boundary at least. With the device minimum (16 bytes on NVIDIA), a
-+    // large tensor can start in the middle of a 32-byte memory sector, and a mat-mul that reads it as
-+    // its activations was up to 15% slower.
-+    return std::max<size_t>(128, ctx->device->properties.limits.minStorageBufferOffsetAlignment);
++    size_t align = ctx->device->properties.limits.minStorageBufferOffsetAlignment;
++#ifdef GGML_VULKAN_CODEGEN
++    // Only with generated epilogues on (GGML_VK_CODEGEN): tensors start on a 128-byte boundary at least. With the device minimum
++    // (16 bytes on NVIDIA), a large tensor can start in the middle of a 32-byte memory sector, and a mat-mul that reads it as its
++    // activations was up to 15% slower. With the switch off the alignment stays the device minimum, as in the official build.
++    if (ggml_vk_codegen_enabled(ctx->device)) {
++        align = std::max<size_t>(128, align);
++    }
++#endif
++    return align;
  }
  
  size_t ggml_backend_vk_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {
-@@ -15702,6 +15857,10 @@ static bool ggml_vk_can_fuse_unary_mul_pair(const struct ggml_cgraph * cgraph, i
+@@ -15702,6 +15863,10 @@ static bool ggml_vk_can_fuse_unary_mul_pair(const struct ggml_cgraph * cgraph, i
  }
  
  static bool ggml_vk_can_fuse_hc_post_gate(const struct ggml_cgraph * cgraph, int node_idx) {
@@ -2954,7 +2960,7 @@ index 59284ef84..f441caf03 100644
      const ggml_tensor * scale_in  = cgraph->nodes[node_idx];
      const ggml_tensor * sigmoid   = cgraph->nodes[node_idx + 1];
      const ggml_tensor * scale_out = cgraph->nodes[node_idx + 2];
-@@ -15984,14 +16143,14 @@ bool ggml_vk_can_fuse_ssm_conv(const ggml_backend_vk_context * ctx, const struct
+@@ -15984,14 +16149,14 @@ bool ggml_vk_can_fuse_ssm_conv(const ggml_backend_vk_context * ctx, const struct
  }
  
  static const std::initializer_list<ggml_op> & ggml_vk_topk_moe_norm_pattern(
@@ -2971,7 +2977,7 @@ index 59284ef84..f441caf03 100644
      };
  
      switch (mode) {
-@@ -16120,6 +16279,19 @@ bool ggml_vk_can_fuse_topk_moe(ggml_backend_vk_context * ctx, const struct ggml_
+@@ -16120,6 +16285,19 @@ bool ggml_vk_can_fuse_topk_moe(ggml_backend_vk_context * ctx, const struct ggml_
      return true;
  }
  
@@ -2991,7 +2997,7 @@ index 59284ef84..f441caf03 100644
  static bool ggml_vk_match_ops(const struct ggml_cgraph * cgraph, int node_idx,
                                const std::initializer_list<ggml_op> & ops) {
      if (node_idx + (int) ops.size() > cgraph->n_nodes) {
-@@ -16449,6 +16621,289 @@ static int32_t find_first_set(uint32_t x) {
+@@ -16449,6 +16627,289 @@ static int32_t find_first_set(uint32_t x) {
      return ret;
  }
  
@@ -3281,7 +3287,7 @@ index 59284ef84..f441caf03 100644
  static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, ggml_cgraph * cgraph) {
      VK_LOG_DEBUG("ggml_backend_vk_graph_compute(" << cgraph->n_nodes << " nodes)");
      ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
-@@ -16471,6 +16926,15 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -16471,6 +16932,15 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
  
      int last_node = cgraph->n_nodes - 1;
  
@@ -3297,7 +3303,7 @@ index 59284ef84..f441caf03 100644
      // If the last op in the cgraph isn't backend GPU, the command buffer doesn't get closed properly
      while (last_node > 0 && (ggml_vk_is_empty(cgraph->nodes[last_node]) || ((cgraph->nodes[last_node]->flags & GGML_TENSOR_FLAG_COMPUTE) == 0))) {
          last_node -= 1;
-@@ -16607,7 +17071,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -16607,7 +17077,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
          // the fused result in an elementwise-way. This affects whether the memory for
          // the src is allowed to overlap the memory for the destination.
          // The array is sized to handle the largest fusion (asserted later).
@@ -3306,7 +3312,7 @@ index 59284ef84..f441caf03 100644
  
          ctx->fused_topk_moe_mode = TOPK_MOE_COUNT;
          ctx->fused_topk_moe_scale = false;
-@@ -16615,9 +17079,26 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -16615,9 +17085,26 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
          ctx->fused_hc_post_gate = false;
          ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
          const char *fusion_string {};
@@ -3335,7 +3341,7 @@ index 59284ef84..f441caf03 100644
                  ctx->num_additional_fused_ops = num_adds - 1;
                  fusion_string = "MULTI_ADD";
                  std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
-@@ -16669,9 +17150,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -16669,9 +17156,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
                  op_srcs_fused_elementwise[0] = false;
                  op_srcs_fused_elementwise[1] = true;
                  op_srcs_fused_elementwise[2] = true;
@@ -3346,7 +3352,7 @@ index 59284ef84..f441caf03 100644
                  ctx->num_additional_fused_ops = hc_post_gate_pattern.size() - 1;
                  ctx->fused_hc_post_gate = true;
                  fusion_string = "HC_POST_GATE";
-@@ -16754,18 +17233,14 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -16754,18 +17239,14 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
                  ctx->fused_topk_moe_mode = TOPK_MOE_EARLY_SOFTMAX_NORM;
                  fusion_string = "TOPK_MOE_EARLY_SOFTMAX_NORM";
                  std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
@@ -3367,7 +3373,7 @@ index 59284ef84..f441caf03 100644
                  ctx->num_additional_fused_ops = topk_moe_sqrt_softplus_norm_bias<GGML_OP_CLAMP>.size() - 1;
                  // view of argsort writes to memory
                  ctx->fused_ops_write_mask |= 1 << 5;
-@@ -16806,7 +17281,8 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -16806,7 +17287,8 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
  
          // Check whether fusion would overwrite src operands while they're still in use.
          // If so, disable fusion.
@@ -3377,7 +3383,7 @@ index 59284ef84..f441caf03 100644
              // There are up to two output nodes - topk_moe has two.
              uint32_t bits = ctx->fused_ops_write_mask & ~(1 << ctx->num_additional_fused_ops);
              ggml_tensor *output_nodes[2] {};
-@@ -16909,6 +17385,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -16909,6 +17391,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
          }
          i += ctx->num_additional_fused_ops;
          ctx->num_additional_fused_ops = 0;
@@ -3385,7 +3391,7 @@ index 59284ef84..f441caf03 100644
          ctx->fused_ops_write_mask = 0;
      }
  
-@@ -17056,6 +17533,14 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17056,6 +17539,14 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
  
      std::vector<ggml_tensor *> new_order;
      std::vector<bool> used(graph->n_nodes, false);
@@ -3400,7 +3406,7 @@ index 59284ef84..f441caf03 100644
      std::set<ggml_tensor *> used_node_set;
  
      int first_unused = 0;
-@@ -17132,13 +17617,13 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17132,13 +17623,13 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
              return keep_pattern(pattern);
          };
  
@@ -3417,7 +3423,7 @@ index 59284ef84..f441caf03 100644
              continue;
          }
          if (keep_topk_moe_pattern(topk_moe_early_softmax)) {
-@@ -17185,6 +17670,150 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17185,6 +17676,150 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
          // This first pass only grabs "real" (non-view nodes). Second pass grabs view nodes.
          // The goal is to not interleave real and view nodes in a way that breaks fusion.
          const int NUM_TO_CHECK = 20;
@@ -3568,7 +3574,7 @@ index 59284ef84..f441caf03 100644
          for (int j = first_unused+1; j < std::min(first_unused + NUM_TO_CHECK, graph->n_nodes); ++j) {
              if (used[j]) {
                  continue;
-@@ -17202,9 +17831,9 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17202,9 +17837,9 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
                  }
                  return false;
              };
@@ -3581,7 +3587,7 @@ index 59284ef84..f441caf03 100644
                  match_pattern(topk_moe_early_softmax, j) ||
                  match_pattern(topk_moe_late_softmax, j) ||
                  match_pattern(snake_pattern, j) ||
-@@ -17235,6 +17864,12 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17235,6 +17870,12 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
              }
              if (ok) {
                  current_set.push_back(j);
@@ -3594,7 +3600,7 @@ index 59284ef84..f441caf03 100644
  
                  int rope_idx = j;
  
-@@ -17243,7 +17878,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17243,7 +17884,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
                      graph->nodes[j]->op == GGML_OP_MUL &&
                      graph->nodes[j-1]->op == GGML_OP_RMS_NORM) {
                      for (int k = j + 1; k < std::min(j + 15, graph->n_nodes); ++k) {
@@ -3603,7 +3609,7 @@ index 59284ef84..f441caf03 100644
                              graph->nodes[k]->src[0] == graph->nodes[j] &&
                              // Check that other srcs are already valid
                              graph->nodes[k]->src[1]->op == GGML_OP_NONE &&
-@@ -17297,7 +17932,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17297,7 +17938,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
                      graph->nodes[j]->op == GGML_OP_ADD_ID &&
                      graph->nodes[j-1]->op == GGML_OP_MUL_MAT_ID) {
                      for (int k = j + 1; k < std::min(j + 15, graph->n_nodes); ++k) {
@@ -3612,7 +3618,7 @@ index 59284ef84..f441caf03 100644
                              graph->nodes[k]->src[0] == graph->nodes[j] &&
                              // src1 must either be weights or already processed
                              (graph->nodes[k]->src[1]->op == GGML_OP_NONE || used_node_set.find(graph->nodes[k]->src[1]) != used_node_set.end())) {
-@@ -17312,7 +17947,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17312,7 +17953,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
                      graph->nodes[j]->op == GGML_OP_ADD &&
                      graph->nodes[j-1]->op == GGML_OP_MUL_MAT) {
                      for (int k = j + 1; k < std::min(j + 15, graph->n_nodes); ++k) {
@@ -3621,7 +3627,7 @@ index 59284ef84..f441caf03 100644
                              graph->nodes[k]->src[0] == graph->nodes[j] &&
                              // src1 must either be weights or already processed
                              (graph->nodes[k]->src[1]->op == GGML_OP_NONE || used_node_set.find(graph->nodes[k]->src[1]) != used_node_set.end())) {
-@@ -17327,7 +17962,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17327,7 +17968,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
                      graph->nodes[j]->op == GGML_OP_ADD &&
                      graph->nodes[j-1]->op == GGML_OP_SSM_CONV) {
                      for (int k = j + 1; k < std::min(j + 15, graph->n_nodes); ++k) {
@@ -3630,7 +3636,7 @@ index 59284ef84..f441caf03 100644
                              graph->nodes[k]->src[0] == graph->nodes[j]) {
                              current_set.push_back(k);
                              used[k] = true;
-@@ -17340,7 +17975,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17340,7 +17981,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
                      graph->nodes[j]->op == GGML_OP_UNARY) {
                      for (int k = j + 1; k < std::min(j + 15, graph->n_nodes); ++k) {
                          ggml_tensor * mul = graph->nodes[k];
@@ -3639,7 +3645,7 @@ index 59284ef84..f441caf03 100644
                              continue;
                          }
                          ggml_tensor * other = (mul->src[0] == graph->nodes[j]) ? mul->src[1] : mul->src[0];
-@@ -17395,7 +18030,8 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+@@ -17395,7 +18036,8 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
              first_unused++;
          }
      }

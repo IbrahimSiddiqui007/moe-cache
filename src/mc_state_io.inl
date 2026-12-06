@@ -543,7 +543,17 @@
         }
     }
 
-    // read one expert slice into place (or through the bounce buffer); retries, then falls back to a buffered read, then stops
+    // CACHE-271: a read that failed for good (after the retries and the buffered fallback): note its nodes; be_compute fails the graph and evicts them
+    void note_read_failed(const io_job_t & j) {
+        read_fails.note(j.node);
+        if (j.more) {
+            for (int nd : *j.more) {
+                read_fails.note(nd);
+            }
+        }
+    }
+
+    // read one expert slice into place (or through the bounce buffer); retries, then falls back to a buffered read, then fails the request (no abort)
     void read_job(const io_job_t & j, char * bounce) {
         // idea I08: a job's expert lives in the view of its own file (ti->data = views[ti->fdi] + offset), so test that one view instead of searching all
         if ((size_t) j.fdi < views.size() && j.dst >= views[(size_t) j.fdi] && j.dst < views[(size_t) j.fdi] + view_sizes[(size_t) j.fdi]) {
@@ -552,7 +562,8 @@
                 // there is no buffered fallback; stop with the reason like a failed buffered read does, instead of a SIGBUS in the next touch.
                 fprintf(stderr, "moe-cache: read failed at offset %llu of %s: the model file is cut short or cannot be read (disk error, or the file changed after loading)\n",
                         (unsigned long long) j.off, shard_paths[(size_t) j.fdi].c_str());
-                abort();
+                note_read_failed(j);            // CACHE-271: this request fails, the server keeps running
+                return;
             }
             direct_jobs++;
             bytes += j.nb2;
@@ -609,11 +620,11 @@
             }, plat::sleep_ms, need, mcretry::kRetries, mcretry::kDelayMs, inject, unsupported);
         };
         // want: aligned length asked for; need: bytes that must arrive (the end of the file can cut the last aligned page short)
-        auto read_piece = [&](char * buf, size_t want, size_t need, uint64_t foff) {
+        auto read_piece = [&](char * buf, size_t want, size_t need, uint64_t foff) -> bool {
             if (!direct_broken[(size_t) j.fdi].load(std::memory_order_relaxed)) {
                 bool unsupported = false;
                 if (read_all(fds[j.fdi], true, buf, want, need, foff, &unsupported)) {
-                    return;
+                    return true;
                 }
                 if (unsupported) {      // the file system accepted open(O_DIRECT) but refuses the read: do not pay the failed read for every piece
                     direct_broken[(size_t) j.fdi].store(true, std::memory_order_relaxed);
@@ -628,29 +639,30 @@
                 bfd = fds_buf[j.fdi];
             }
             bool unsupported_unused = false;
-            // FUTURE (CACHE-271 option c): fail only the current request here instead of abort() (needs a way to unwind the graph); not built, abort stays
+            // CACHE-271 option c: the graph that needs this expert fails (be_compute returns GGML_STATUS_FAILED, llama.cpp fails the request); never wrong data
             if (!bfd.ok() || !read_all(bfd, false, buf, need, need, foff, &unsupported_unused)) {
-                fprintf(stderr, "moe-cache: read failed at offset %llu of %s: %s (disk error, or the model file changed after loading)\n",
+                fprintf(stderr, "moe-cache: read failed at offset %llu of %s: %s (disk error, or the model file changed after loading): this request fails, the server keeps running\n",
                         (unsigned long long) foff, shard_paths[j.fdi].c_str(), plat::last_error().c_str());
-                abort();
+                return false;
             }
             if (read_fallbacks++ == 0) {
                 fprintf(stderr, "moe-cache: direct read failed, used a buffered read instead (output stays correct; this may be slower)\n");
             }
+            return true;
         };
         if (direct) {
             if (in0 > lo) {                 // first partial page: aligned read into the bounce buffer, copy this expert's part
-                read_piece(bounce, PAGE, PAGE, aoff);
+                if (!read_piece(bounce, PAGE, PAGE, aoff)) { note_read_failed(j); return; }
                 memcpy(lo, bounce + shift, (size_t) (in0 - lo));
             }
-            read_piece(in0, (size_t) (in1 - in0), (size_t) (in1 - in0), (uint64_t) (j.off + (size_t) (in0 - lo)));
+            if (!read_piece(in0, (size_t) (in1 - in0), (size_t) (in1 - in0), (uint64_t) (j.off + (size_t) (in0 - lo)))) { note_read_failed(j); return; }
             if (hi > in1) {                 // last partial page
-                read_piece(bounce, PAGE, (size_t) (hi - in1), (uint64_t) (j.off + (size_t) (in1 - lo)));
+                if (!read_piece(bounce, PAGE, (size_t) (hi - in1), (uint64_t) (j.off + (size_t) (in1 - lo)))) { note_read_failed(j); return; }
                 memcpy(in1, bounce, (size_t) (hi - in1));
             }
             direct_jobs++;
         } else {
-            read_piece(bounce, len, shift + j.nb2, aoff);
+            if (!read_piece(bounce, len, shift + j.nb2, aoff)) { note_read_failed(j); return; }
             if (j.rtensor) {
                 // repack this one expert into its place: use a copy of the tensor that describes a single expert
                 ggml_tensor v = *j.rtensor;

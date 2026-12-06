@@ -26,6 +26,16 @@ inline int catch_mode(const char * v) {
     return (end != v && n >= 2) ? 2 : 1;
 }
 
+// PLUGIN-1404: after a GPU block threw, blocks stay on the CPU for a number of graphs that doubles with each throw (64, 128, ... 4096), then the GPU is tried
+// again; after max_throws throws the GPU blocks stay off for the life of the process (a GPU that keeps failing). Returns the number of graphs to wait,
+// or 0 = off for good. `fails` counts this throw too (first throw = 1).
+inline unsigned long long throw_backoff_graphs(int fails) {
+    const int max_throws = 5;
+    if (fails < 1) fails = 1;
+    if (fails > max_throws) return 0;
+    return 64ull << (fails - 1);
+}
+
 // Runs `run()` (returns bool: block done on the GPU). mode 0: no guard. Otherwise a std::exception out of it (or the injected one, once, in mode 2)
 // is caught: `failed(what)` is called and the result is false. `injected` is the caller's once-only flag for mode 2.
 template <class Failed>

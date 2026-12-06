@@ -3,6 +3,7 @@
 #pragma once
 
 struct state_io_t {
+    mcreadfail::registry_t read_fails;                  // CACHE-271: experts whose read failed for good (the graph that needs them fails, the server keeps running)
     size_t coalesce_bytes = (size_t) 16 << 20;          // MOE_CACHE_COALESCE_MIB=N (default 16, 0 = off): neighbouring expert reads merged up to N MiB
                                                         // (synchronous reads; Flash-Next prompts: 2.5 -> 3.4 GB/s, prefill +14-24 %)
     std::atomic<uint64_t> coalesced{0};                 // expert reads merged into the previous one

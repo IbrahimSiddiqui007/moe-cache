@@ -6,7 +6,7 @@ namespace {
 // MOE_CACHE_GPU_CATCH (audit A2-03, AUD-002; default ON since 0.3.6, =0 opts out; the guard is in mc_guard.h, tests/gpu_guard_test.cpp; it has not met a real
 // Vulkan failure yet: to verify on the PC by taking VRAM away between the free-memory read and the upload): ggml-vulkan reports a failed allocation or a lost
 // device by throwing a C++ exception, and nothing in the GPU block caught it, so llama_decode ended the process. Now a throw out of the block is caught:
-// the block stays on the CPU (its nodes were not silenced yet), no further GPU blocks are tried, one line says why. It only helps when the GPU is still
+// the block stays on the CPU (its nodes were not silenced yet), GPU blocks wait a growing number of graphs before the next try (PLUGIN-1404: 64, 128 ... 1024; off after the 5th throw), one line says why. It only helps when the GPU is still
 // usable (an allocation that failed); after a lost device llama.cpp's own GPU layers throw too, outside this code. MOE_CACHE_GPU_CATCH=2 throws once at
 // the first block (fault injection for a test run: the prompt must finish on the CPU with the same text).
 // PATCH-086: free the long-prompt block's GPU buffer. Kept graphs (MOE_CACHE_GPU_TMPL) were allocated from it, so they go too; held uploads (GPU_KEEP) are
@@ -27,8 +27,17 @@ void gpu_release_block_buffer(moe_cache_backend_ctx * c) {
 }
 
 // After a GPU call threw: no more GPU blocks or hybrid groups, and wait (without throwing) for anything the GPU may still be doing with our buffers.
-void gpu_failed_cleanup(moe_cache_backend_ctx * c) {
-    c->gpu_failed = true;
+// PLUGIN-1404: the GPU blocks are not off for good: they wait a growing number of graphs (mcguard::throw_backoff_graphs) and are tried again; the hybrid
+// bank (its allocator may be in an unknown state) stays off. After too many throws the GPU blocks stay off.
+void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
+    const unsigned long long wait = mcguard::throw_backoff_graphs(++c->gpu_throw_fails);
+    if (wait == 0) {
+        c->gpu_failed = true;
+        fprintf(stderr, "moe-cache: the GPU block threw %d times: GPU blocks stay off for the rest of this run\n", c->gpu_throw_fails);
+    } else {
+        c->gpu_retry_at = s.graphs.load() + wait;
+        fprintf(stderr, "moe-cache: GPU block throw %d: blocks stay on the CPU for %llu graphs, then the GPU is tried again\n", c->gpu_throw_fails, wait);
+    }
     c->hybrid_failed = true;
     if (c->gpu) {
         try {
@@ -50,8 +59,8 @@ bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * c
         shared_gpu_account(c, s);       // CACHE-149: no-op unless the GPU shares system RAM
         return ok;
     }, [&](const char * what) {
-        fprintf(stderr, "moe-cache: the GPU block threw (%s): long-prompt blocks stay on the CPU from now on (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
-        gpu_failed_cleanup(c);
+        fprintf(stderr, "moe-cache: the GPU block threw (%s): this block runs on the CPU (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
+        gpu_failed_cleanup(c, s);
         seg.clear();
     });
 }
@@ -65,7 +74,7 @@ bool hybrid_group_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * 
     int last = last_out;
     const bool ok = mcguard::guarded(catch_mode, injected, [&] { return hybrid_group(c, s, cg, first, last); }, [&](const char * what) {
         fprintf(stderr, "moe-cache: the hybrid GPU block threw (%s): this and later groups run on the CPU (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
-        gpu_failed_cleanup(c);
+        gpu_failed_cleanup(c, s);
     });
     if (ok) {
         last_out = last;
@@ -299,7 +308,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
 void be_sync(ggml_backend_t backend);
 void be_forward_abort(moe_cache_backend_ctx * c);
 
-enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
+enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     auto * c = (moe_cache_backend_ctx *) backend->context;
     state_t & s = S();
     static const bool seg_times = mcenv::env_on("MOE_CACHE_SEG_TIMES");
@@ -494,6 +503,7 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
             }
             const auto p0 = std::chrono::steady_clock::now();
             s.cur_decode = n_tok == 1;
+            s.cur_ntok = n_tok;
             if (n_tok == 1 && g_vram_watch.on) {
                 g_vram_watch.end_prompt();
             }
@@ -704,6 +714,27 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
     s.ns_cpu += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - c0).count();
 
     return st;
+}
+
+// CACHE-271 / audit row 10: a read that failed for good (after the retries) no longer ends the server. The experts it could not fill are evicted (they must
+// never be served as resident) and this graph returns GGML_STATUS_FAILED: llama.cpp fails the request, the next request reads the experts again.
+enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
+    const enum ggml_status st = be_compute_run(backend, cg);
+    state_t & s = S();
+    std::vector<int> bad;
+    if (!s.read_fails.take(bad)) {
+        return st;
+    }
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        for (int n : bad) {
+            if (n >= 0 && (size_t) n < s.nodes.size() && s.nodes[(size_t) n].resident && !s.nodes[(size_t) n].loading) {
+                s.evict(n, false);
+            }
+        }
+    }
+    fprintf(stderr, "moe-cache: %zu expert read(s) failed for good: this graph is failed (the request ends with an error), the server keeps running; the experts are read again next time\n", bad.size());
+    return GGML_STATUS_FAILED;
 }
 
 // N15: without cpy_tensor_async the scheduler copies each input of our split from the GPU with its own blocking read (one GPU round trip per tensor,

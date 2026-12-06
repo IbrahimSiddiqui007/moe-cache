@@ -41,6 +41,8 @@
 #include "mc_e1_sample.h"
 #include "mc_args.h"
 #include "mc_retry.h"
+#include "mc_readfail.h"
+#include "mc_profweight.h"
 #include "mc_exit.h"
 #include "mc_msg.h"
 #include "mc_pack_check.h"

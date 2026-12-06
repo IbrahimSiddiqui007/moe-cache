@@ -336,8 +336,12 @@
                 if (row.size() < cnt.size()) {
                     row.resize(cnt.size(), 0.0);
                 }
-                for (size_t e = 0; e < cnt.size(); e++) {
-                    row[e] += cnt[e];
+                static const double prompt_w = mcprofweight::prompt_weight_from_env(getenv("MOE_CACHE_PROFILE_PROMPT_WEIGHT"));
+                const double scale = mcprofweight::batch_scale(cur_ntok, prompt_w);     // PLUGIN-1405: a long prompt must not swamp the decode picks
+                if (scale > 0.0) {
+                    for (size_t e = 0; e < cnt.size(); e++) {
+                        row[e] += cnt[e] * scale;
+                    }
                 }
             }
         }

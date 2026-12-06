@@ -22,7 +22,12 @@ struct fake_vk_device { void waitIdle() { n_wait_idle++; if (idle_throws) throw 
 struct vk_device_struct { fake_vk_device device; bool async_use_transfer_queue = true; };
 struct vk_ctx_struct {};
 struct fake_sem { vk::Semaphore s; uint64_t value; };
+struct vk_buffer_struct { size_t size; };
+typedef std::shared_ptr<vk_buffer_struct> vk_buffer;
 struct ggml_backend_vk_context {
+    vk_buffer prealloc_x, prealloc_y, prealloc_split_k;          // PLUGIN-1397: the scratch buffers and the sizes the code wants
+    size_t prealloc_size_x = 0, prealloc_size_y = 0, prealloc_size_split_k = 0;
+    const void * prealloc_y_last_pipeline_used = nullptr, * prealloc_y_last_tensor_used = nullptr; bool prealloc_y_last_k_padded = false;
     std::shared_ptr<vk_device_struct> device = std::make_shared<vk_device_struct>();
     std::weak_ptr<vk_ctx_struct> compute_ctx, transfer_ctx;
     bool submit_pending = true;
@@ -66,6 +71,18 @@ int main() {
         mode = 4; ggml_backend_vk_context c; c.device->device.idle_throws = true; ggml_backend b{ &c }; ggml_cgraph g; n_cleanup = 0;
         CHECK(ggml_backend_vk_graph_compute(&b, &g) == GGML_STATUS_FAILED, "device lost: FAILED");
         CHECK(n_cleanup == 1 && !c.submit_pending, "reset runs even when waitIdle throws");
+    }
+    { // PLUGIN-1397: a scratch buffer destroyed for a bigger one and not created again (the create threw): the wanted size must not stay raised
+        mode = 1; ggml_backend_vk_context c; ggml_backend b{ &c }; ggml_cgraph g;
+        c.prealloc_y.reset(); c.prealloc_size_y = 4096;                                   // destroyed, create threw
+        c.prealloc_x = std::make_shared<vk_buffer_struct>(vk_buffer_struct{ 64 }); c.prealloc_size_x = 64;       // healthy: untouched
+        c.prealloc_split_k = std::make_shared<vk_buffer_struct>(vk_buffer_struct{ 16 }); c.prealloc_size_split_k = 32;   // smaller than wanted: wanted comes down
+        c.prealloc_y_last_tensor_used = &c;
+        CHECK(ggml_backend_vk_graph_compute(&b, &g) == GGML_STATUS_ALLOC_FAILED, "oom status");
+        CHECK(c.prealloc_size_y == 0, "empty scratch buffer: wanted size back to 0, so the next request creates it again");
+        CHECK(c.prealloc_size_x == 64, "healthy scratch buffer untouched");
+        CHECK(c.prealloc_size_split_k == 16, "too-small scratch buffer: wanted size matches what exists");
+        CHECK(c.prealloc_y_last_tensor_used == nullptr, "y reuse cache cleared");
     }
     std::puts(fails ? "vk_oom_wrapper: FAIL" : "vk_oom_wrapper: PASS");
     return fails ? 1 : 0;

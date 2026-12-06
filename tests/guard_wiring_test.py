@@ -36,7 +36,7 @@ def check_gpu_catch(compute, backend, hybrid):
             p.append(f"{name} no longer goes through mcguard::guarded()")
         if inner not in b:
             p.append(f"{name} no longer calls {inner[:-1]}")
-        if "gpu_failed_cleanup(c)" not in b:
+        if "gpu_failed_cleanup(c, s)" not in b:
             p.append(f"{name} no longer cleans up after a throw (gpu_failed_cleanup)")
         if "MOE_CACHE_GPU_CATCH" not in b:
             p.append(f"{name} no longer reads MOE_CACHE_GPU_CATCH")
@@ -112,7 +112,7 @@ m = mutate(backend, "mcseg::inner_nodes_private(", "mcseg_removed(", "CACHE-1230
 if m: check(check_gpu_catch(compute, m, hybrid), "mutation: removing the CACHE-1230 outside-reader check is caught")
 m = mutate(compute, "hybrid_group_guarded(c, s, cg, i, last)", "hybrid_group(c, s, cg, i, last)", "decode path calls hybrid_group directly")
 if m: check(check_gpu_catch(m, backend, hybrid), "mutation: the decode path calls hybrid_group() directly is caught")
-m = mutate(compute, "        gpu_failed_cleanup(c);\n        seg.clear();", "        seg.clear();", "no cleanup after the throw")
+m = mutate(compute, "        gpu_failed_cleanup(c, s);\n        seg.clear();", "        seg.clear();", "no cleanup after the throw")
 if m: check(check_gpu_catch(m, backend, hybrid), "mutation: no cleanup after a caught throw is caught")
 m = mutate(lru, "if (mclru::refresh_recency_of_resident(cur_scan)) {", "if (true) {", "LRU rule bypassed")
 if m: check(check_lru(m), "mutation: the LRU rule bypassed (always refresh) is caught")
