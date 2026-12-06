@@ -103,7 +103,7 @@ struct moe_cache_backend_ctx {
     unsigned           abort_sent_gpu = ~0u;
     uint64_t           gpu_retry_at = 0;     // a GPU allocation failed: long-prompt blocks stay on the CPU until this many graphs have run
     int                gpu_alloc_fails = 0;
-    bool               galloc_in_alloc = false;   // PLUGIN-1404: set while ggml_gallocr_alloc_graph runs; still set after a throw out of it
+    ggml_gallocr_t     galloc_in_alloc = nullptr;   // PLUGIN-1404: the allocator ggml_gallocr_alloc_graph is running on; still set after a throw out of it (the card guard may have swapped the cards by then)
     int                gpu_throw_fails = 0;  // PLUGIN-1404: GPU blocks that threw (per-call fallback with back-off; gpu_failed only when the GPU never started or after too many throws)
     bool               pin_reported = false;
     // MOE_CACHE_HYBRID=MiB: a bank of the most used experts in GPU memory (from the usage profile); per weight tensor: bank tensor and slot of each expert
@@ -185,9 +185,9 @@ struct moe_cache_backend_ctx {
 // inside the allocator. in_alloc says the throw came from there, so gpu_failed_cleanup replaces the allocator without freeing it (a block that failed anywhere
 // else keeps its allocator and its buffer).
 static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
-    c->galloc_in_alloc = true;
+    c->galloc_in_alloc = c->galloc;
     const bool ok = ggml_gallocr_alloc_graph(c->galloc, g);
-    c->galloc_in_alloc = false;
+    c->galloc_in_alloc = nullptr;
     return ok;
 }
 

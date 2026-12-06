@@ -50,14 +50,24 @@ void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
             ggml_backend_synchronize(c->gpu);
         } catch (...) {
         }
-        if (c->galloc_in_alloc) {       // the throw came out of the allocator's buffer growth: its old buffer is already freed, so the allocator is not freed or reused
-            for (auto & tm : c->tmpls) {    // kept graphs were allocated from the freed buffer
-                ggml_free(tm.ctx);
+        if (c->galloc_in_alloc) {       // the throw came out of the allocator's buffer growth: its old buffer is already freed, so that allocator is not freed or reused
+            // (the old one is leaked: a few bytes, never its freed buffer). The card guard has put the first card back by now: find the card the allocator belongs to.
+            ggml_gallocr_t bad = c->galloc_in_alloc;
+            c->galloc_in_alloc = nullptr;
+            if (bad == c->galloc) {
+                c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+                for (auto & tm : c->tmpls) {    // kept graphs were allocated from the freed buffer
+                    ggml_free(tm.ctx);
+                }
+                c->tmpls.clear();
+                c->blocks_ran = false;
+            } else if (bad == c->alt.galloc && c->alt.gpu) {
+                c->alt.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->alt.gpu));
+                for (auto & tm : c->alt.tmpls) {
+                    ggml_free(tm.ctx);
+                }
+                c->alt.tmpls.clear();
             }
-            c->tmpls.clear();
-            c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));      // (the old one is leaked: a few bytes, never its freed buffer)
-            c->galloc_in_alloc = false;
-            c->blocks_ran = false;
         }
     }
     for (ggml_context * x : c->inflight) {      // PREFILL-622: the contexts the throw left behind (after the sync: the GPU graphs that used them are done)
