@@ -851,7 +851,7 @@ def pick_gpu_full(listing):
         m = re.search(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+)$", listing, re.M)     # a device line without memory figures
         return (m.group(1), m.group(2).strip(), 0, 0) if m else None
     ded = win_dedicated_vram()
-    d = max(devs, key=lambda x: (not IGPU_NAME_RE.search(x[1].strip()), dedicated_for(x[1].strip(), ded), int(x[3])))      # LAUNCHER-983: a card that is not integrated (by name) first, then dedicated memory, then free memory
+    d = max(devs, key=lambda x: (not is_igpu_name(x[1].strip()), dedicated_for(x[1].strip(), ded), int(x[3])))      # LAUNCHER-983: a card that is not integrated (by name) first, then dedicated memory, then free memory
     return d[0], d[1].strip(), int(d[3]), int(d[2])
 
 
@@ -2402,6 +2402,7 @@ foreach ($k in $e.Keys) { $p = $k.Split('|'); if ($e[$k] -ge 0.5) { "gpu`t$($n[$
 (Get-Counter '\GPU Process Memory(*)\Dedicated Usage').CounterSamples | ForEach-Object { if ($_.CookedValue -ge 100MB -and $_.InstanceName -match 'pid_(\d+)_') { "mem`t$($n[$Matches[1]])`t$([int]($_.CookedValue/1MB))" } }
 Get-Process | ForEach-Object { $d = $_.TotalProcessorTime.TotalSeconds - $c1[[string]$_.Id]; if ($c1.ContainsKey([string]$_.Id) -and $d -ge 0.3) { "cpu`t$($_.ProcessName)`t$([math]::Round($d / 3 * 100))" } }
 """
+STOP_TERM_S, STOP_KILL_S = 30.0, 45.0          # row 9: seconds after the first Ctrl-C before the launcher terminates / kills a server that did not exit
 BUSY_SKIP = {"idle", "system", "dwm", "csrss", "llama-server", "python", "pythonw", "powershell", "pwsh", "conhost", "moe-cache", "memory compression", "registry"}
 BUSY_LIMITS = {"gpu": 5.0, "mem": 1000.0, "cpu": 50.0}     # % of the engine, MB of GPU memory, % of one core: below these nothing is said
 
@@ -2462,8 +2463,15 @@ def warn_heavy_background():
             say(f"moe-cache: {name} is open: if speed is low, close it (not measured for this program; on our test PC the EA app cost up to 23 %)", err=True)
     if "EA app" in named:
         return
-    for item in busy_programs()[:3]:       # not the EA app (already named): programs busy on the GPU or CPU in the last seconds
-        say("moe-cache: " + busy_note(item), err=True)
+    # audit 2026-12-06 row 8: the busy-programs sample takes 3 s or more (PowerShell start + a 3 s counter); it ran in line before every real Windows start. Now a daemon thread
+    # says its lines when the sample is done (a hint while the model loads); the start does not wait for it.
+    def _busy_hint():
+        try:
+            for item in busy_programs()[:3]:       # not the EA app (already named): programs busy on the GPU or CPU in the last seconds
+                say("moe-cache: " + busy_note(item), err=True)
+        except Exception:
+            pass
+    threading.Thread(target=_busy_hint, daemon=True, name="busy-hint").start()
 
 
 def say_exit(rc, seen, with_ready):
@@ -2812,17 +2820,39 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     if not WINDOWS:
         signal.signal(signal.SIGTERM, stop)
     saved = False
+    first_int = [None, 0]              # audit 2026-12-06 row 9: time of the first Ctrl-C, and how many came
+    def escalate():
+        """After a Ctrl-C the child got the same signal and may still be saving: it gets time. A second Ctrl-C (or 30 s after the first) terminates it, a third (or 45 s) kills it:
+        a server that ignores the signal can always be stopped from here."""
+        if p.poll() is not None or not first_int[0]:
+            return
+        waited = time.time() - first_int[0]
+        try:
+            if first_int[1] >= 3 or waited > STOP_KILL_S:
+                p.kill()
+            elif first_int[1] >= 2 or waited > STOP_TERM_S:
+                p.terminate()
+        except OSError:
+            pass
     while True:
         try:
-            rc = p.wait()
+            if first_int[0] is None:
+                rc = p.wait()
+            else:
+                rc = p.wait(timeout=1)         # after a Ctrl-C: look again every second so the time limits above can act
             break
+        except subprocess.TimeoutExpired:
+            escalate()
         except KeyboardInterrupt:      # the child got the same Ctrl-C; wait for it to finish
+            first_int[0] = first_int[0] or time.time()
+            first_int[1] += 1
             if WINDOWS and env.get("MOE_CACHE_PROFILE") and not saved and p.poll() is None:
                 saved = True           # Windows may end the server without its save at exit: ask for the save first (at most 30 s)
                 try:
                     win_request_save(p.pid, env["MOE_CACHE_PROFILE"], timeout=30, proc=p)
                 except KeyboardInterrupt:   # a second Ctrl-C: stop waiting for the save
-                    pass
+                    first_int[1] += 1
+            escalate()
             continue
     release_awake()
     pump_t.join(timeout=5)             # the last lines llama-server printed (why it stopped) come before the launcher's own verdict
@@ -4114,6 +4144,8 @@ def agent_stage(a, extra, model):
             # idea S03 (MOE_CACHE_CKPT=N, default 8): how many recurrent checkpoints each conversation keeps; more cost host RAM, fewer cost reprocessing
             ck = os.environ.get("MOE_CACHE_CKPT", "8")
             extra += ["--ctx-checkpoints", ck if ck.isdigit() else "8"]
+            if not os.environ.get("MOE_CACHE_CKPT", "").isdigit():
+                say("moe-cache: context checkpoints: 8 per conversation (our default from tests on our test PC, not measured on this machine; MOE_CACHE_CKPT=N or -- --ctx-checkpoints N changes it)")
         # idea S02 (MOE_CACHE_SLOT_SIMILARITY=0..1, default unset = the server's own): a request takes a busy conversation's slot only if its prompt is at least
         # this similar to what the slot holds, so a short request from another agent goes to a free slot instead of displacing a long conversation
         sps = os.environ.get("MOE_CACHE_SLOT_SIMILARITY")
@@ -4391,7 +4423,7 @@ def load_mode_cache_none(a, cmd, extra, machine, model, cram):
     if a.exact or a.stock or ("-ot" in cmd or "--override-tensor" in cmd) or any(x in ("--load-mode", "-lm", "--mmap", "--no-mmap", "--mlock") or x.startswith(("--load-mode=", "-lm=")) for x in extra):
         return None
     try:
-        size = os.path.getsize(model)
+        size = model_file_bytes(model)
         avail = machine.mem_for_server(a.ram)
         total, cap = machine.mem_total(), machine.mem_cap()
     except (OSError, TypeError):
@@ -4550,7 +4582,14 @@ def cpu_placement_note(line, cpu_run=False):
     return None
 
 
-IGPU_NAME_RE = re.compile(r"(Radeon\(TM\) Graphics|Radeon\s+\d{3}M|UHD Graphics|Iris|Intel\(R\) Graphics|Graphics$)", re.I)
+IGPU_NAME_RE = re.compile(r"(Radeon(?:\(TM\))? Graphics|Radeon\s+\d{3}M|UHD Graphics|Iris|Intel\(R\) Graphics|Graphics(?: \(.*\))?$)", re.I)
+ARC_NAME_RE = re.compile(r"\bArc(?:\(TM\))?\s+(?:Pro\s+)?[AB]\d{2,3}", re.I)       # a discrete card: Arc A770, Arc B580, Arc Pro A60; `Intel(R) Arc(TM) Graphics` (Core Ultra) stays integrated
+
+
+def is_igpu_name(name):
+    """Audit 2026-12-06 row 6: integrated by name. Mesa/RADV names a Ryzen iGPU `AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)` (no `(TM)`, a codename after it: a card is
+    `AMD Radeon RX 9070 XT (RADV GFX1201)`), and a discrete Intel Arc is `Intel(R) Arc(TM) A770 Graphics`, which the trailing `Graphics` would flag: an Arc with a model letter+number is a card (the Core Ultra iGPU is plain `Intel(R) Arc(TM) Graphics`)."""
+    return not ARC_NAME_RE.search(name) and bool(IGPU_NAME_RE.search(name))
 
 
 def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
@@ -4563,8 +4602,8 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
     if any(x in ("--device", "-dev", "-ts", "--tensor-split", "-sm", "--split-mode", "--main-gpu", "-mg") or x.startswith(("--device=", "--tensor-split=", "--split-mode=", "--main-gpu=")) for x in extra):
         return None
     devs = re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL)\d*): (.+?) \((\d+) MiB, (\d+) MiB free\)", listing, re.M)
-    igpu = [d for d in devs if IGPU_NAME_RE.search(d[1].strip())]
-    real = [d for d in devs if not IGPU_NAME_RE.search(d[1].strip())]
+    igpu = [d for d in devs if is_igpu_name(d[1].strip())]
+    real = [d for d in devs if not is_igpu_name(d[1].strip())]
     if not igpu or not real:
         return None
     return ",".join(d[0] for d in real), ", ".join(d[1].strip() for d in real), [d[0] for d in devs]
@@ -4963,7 +5002,8 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         # (with the variable set the plugin does not read the available RAM again after the upload)
         expect = gib - 3.0 - 3.5
         say(f"moe-cache: RAM: {dec['why']}: the cache plans with "
-            f"{gib:.1f} GiB, about {max(expect, 0.5):.1f} GiB of expert cache after the margin and the rest of the server; fixed at the start (--ram GB sets it by hand)")
+            f"{gib:.1f} GiB, about {max(expect, 0.5):.1f} GiB of expert cache after the margin and the rest of the server; fixed at the start (--ram GB sets it by hand). "
+            "Source: the 3.0 GiB margin and the 3.5 GiB for the rest of the server are guesses from our test PC, not measured on this machine")
         if expect < 2.0:
             say("moe-cache: warning: very little RAM is available for the expert cache (under 2 GiB): the server will be slow; close programs, or pass --ram GB to give it more", err=True)
         # LAUNCHER-1249: the whole-server limit this plan computed (available RAM at the start minus the reserve) goes to the plugin too, so its own cap (physical RAM minus
@@ -5931,6 +5971,8 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
                     cram = pcm
                 extra += ["--cache-ram", cram]
                 cram_auto = True
+                if not pcm:
+                    say(f"moe-cache: prompt cache: {cram} MiB (rule from our test PC, RESULTS 44: 0 when the server may use under 16 GB, else 2048 MiB; not measured on this machine; -- --cache-ram MiB sets it)")
         except Exception:
             pass
     if win:     # XA-3: llama-server's own buffers and Vulkan's GPU memory need Windows commit (RAM + page file), not only free RAM
@@ -6944,6 +6986,9 @@ def _launch_plan(a, extra, argv, machine):
     if a.stock and (a.fast or a.hybrid or a.always_plugin):
         raise SystemExit("--stock runs without the plugin: it cannot go with --fast, --hybrid or --always-plugin")
     stock, size, avail = decide(model, a.ram, plugin_wanted=bool(a.fast or a.hybrid or a.always_plugin), stock_wanted=a.stock, machine=machine)
+    if not a.stock and size and avail:
+        say(f"moe-cache: engine: {'stock llama-server' if stock else 'the plugin'}. Rule: stock when the model plus a {STOCK_HEADROOM / 1e9:.1f} GB headroom (a fixed figure from our test PC, not measured on this machine) "
+            f"fits the memory the server may use: {size / 1e9:.1f} + {STOCK_HEADROOM / 1e9:.1f} GB against {avail / 1e9:.1f} GB (--stock / --always-plugin / --fast / --hybrid override)")
     mm_file, mm_bytes, dense = None, 0, False
     mm_file, mm_bytes, dense, stock, size = vision_dense_start(a, extra, model, stock, size, avail)
     # LAUNCHER-1382: --always-plugin only forces the engine; whether the model fits in RAM still decides the long-prompt default (it was switched on for a fitting model)
@@ -7153,6 +7198,10 @@ def run_launch_plan(plan):
         if plan.job_limit_note():
             say(plan.job_limit_note())
         say(plan.command_line())
+        if plan.commit_refusal:
+            # LAUNCHER-1409: the plan is printed (it describes the launch), but a real start would refuse: say so and exit non-zero (chainkit's plan check reports it as a problem)
+            say("moe-cache: --dry-run: a real start would REFUSE this plan: " + str(plan.commit_refusal), err=True)
+            return 1
         return 0
     # audit 2026-10-29 L2: checked before any helper thread starts, as learn and check do: with another server on the port the restore thread
     # sent it our project state (with the stored key) and the plugin check called it ours (a missing llama-server is refused further up)
@@ -7245,7 +7294,7 @@ def run_launch_plan(plan):
             if not new:
                 say(f"moe-cache: llama-server ran out of GPU memory while loading ({what}): free some GPU memory (a game or browser may have taken it), or use a smaller --ctx / -ub / --gpu-margin", err=True)
                 return None
-            say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what}")
+            say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} (the retry waits 2 s for the memory to be given back and keeps a fixed {margin:.2f} GiB margin unless --gpu-margin is set: values from our test PC, not measured on this machine)")
             return new
         if ncmoe_user is not None or "--n-cpu-moe" not in cmd:
             say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin", err=True)

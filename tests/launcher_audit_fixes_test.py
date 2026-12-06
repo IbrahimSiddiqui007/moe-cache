@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""launcher_audit_fixes_test: the launcher audit of 2026-12-06 (LAUNCHER-1408, LAUNCHER-1409, rows 6, 8, 9, 10). Model-free: fake files, fake plan, a child that ignores signals."""
+import contextlib, io, os, signal, subprocess, sys, tempfile, threading, time, types
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "bin"))
+sys.path.insert(0, os.path.join(HERE, "..", "planner"))
+import moe_cache as mc  # noqa: E402
+FAILS = []
+def check(c, w):
+    print(("  ok   " if c else "  FAIL ") + w)
+    if not c:
+        FAILS.append(w)
+
+# row 6: integrated-GPU names
+for n, want in (("AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", True), ("AMD Radeon RX 9070 XT (RADV GFX1201)", False), ("Intel(R) Arc(TM) A770 Graphics", False),
+                ("Intel(R) Arc(TM) B580 Graphics", False), ("Intel(R) Arc(TM) Graphics", True), ("Intel(R) Arc(TM) Pro A60 Graphics", False), ("AMD Radeon(TM) Graphics", True), ("AMD Radeon 780M Graphics (RADV PHOENIX)", True), ("Intel(R) UHD Graphics 770", True),
+                ("NVIDIA GeForce RTX 4060 Laptop GPU", False)):
+    check(mc.is_igpu_name(n) is want, f"is_igpu_name({n!r}) is {want}")
+listing = ("ggml_vulkan: Found 2 Vulkan devices:\n  Vulkan0: AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO) (30000 MiB, 29000 MiB free)\n"
+           "  Vulkan1: AMD Radeon RX 9070 XT (RADV GFX1201) (16304 MiB, 15000 MiB free)\n")
+ag = mc.auto_gpu_device([], listing)
+check(ag is not None and ag[0] == "Vulkan1", f"Ryzen iGPU with more free MiB than the card: the card is used ({ag and ag[0]})")
+pick = mc.pick_gpu_full(listing)
+check(pick is not None and pick[0] == "Vulkan1", f"pick_gpu_full takes the discrete card ({pick and pick[:2]})")
+arc = "  Vulkan0: Intel(R) Arc(TM) A770 Graphics (16000 MiB, 15000 MiB free)\n"
+check(mc.auto_gpu_device([], arc) is None, "an Intel Arc alone is not 'integrated' (nothing is left out)")
+
+# 1408: split GGUF sized by every shard
+with tempfile.TemporaryDirectory() as d:
+    for i in (1, 2):
+        with open(os.path.join(d, f"m-0000{i}-of-00002.gguf"), "wb") as f:
+            f.truncate(1000 * i)
+    check(mc.model_file_bytes(os.path.join(d, "m-00001-of-00002.gguf")) == 3000, "model_file_bytes sums every shard")
+    src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
+    body = src[src.index("def load_mode_cache_none"):src.index("def load_mode_fit_none")]
+    check("os.path.getsize(model)" not in body and "model_file_bytes(model)" in body, "load_mode_cache_none sizes the model with model_file_bytes")
+
+# 1409: --dry-run with a refusal exits non-zero and prints the plan and the refusal
+class P:
+    def __init__(s, refusal):
+        s.a = types.SimpleNamespace(dry_run=True); s.extra = []; s.machine = None
+        s.model = "m.gguf"; s.ls = "ls"; s.port = 1; s.ctx = 1; s.host = "h"; s.cmd = ["x"]; s.env = []; s.key_env = None; s.method = "m"; s.win_limit = None
+        s.api_key = None; s.alias = None; s.slotdir = None; s.kv_q8 = False; s.ncmoe_user = None; s.commit_refusal = refusal
+    def job_limit_note(s): return None
+    def command_line(s): return "CMD-LINE"
+for refusal, want in (("not enough commit", 1), (None, 0)):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = mc.run_launch_plan(P(refusal))
+    check(rc == want and "CMD-LINE" in out.getvalue(), f"dry run, refusal={refusal!r}: exit {rc} (want {want}), plan printed")
+    if refusal:
+        check("REFUSE" in err.getvalue() and refusal in err.getvalue(), "the refusal is printed on stderr")
+
+# row 8: the busy-programs sample does not block warn_heavy_background
+mc_busy, mc_tool, mc_run = mc.busy_programs, mc.win_tool, mc.subprocess.run
+try:
+    started = threading.Event()
+    def slow_busy(timeout=30):
+        started.set(); time.sleep(3); return []
+    mc.busy_programs = slow_busy
+    mc.win_tool = lambda n: n
+    mc.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0)
+    t0 = time.time()
+    with contextlib.redirect_stderr(io.StringIO()):
+        mc.warn_heavy_background()
+    dt = time.time() - t0
+    check(dt < 1.0, f"warn_heavy_background returns at once while the sample runs ({dt:.2f} s)")
+    check(started.wait(2), "the busy sample still runs (in its own thread)")
+finally:
+    mc.busy_programs, mc.win_tool, mc.subprocess.run = mc_busy, mc_tool, mc_run
+
+# row 9: a server that ignores signals can be stopped
+if sys.platform.startswith("linux"):
+    child = "import signal,time; signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); print('UP', flush=True); time.sleep(120)"
+    drv = ("import sys,os,signal,importlib.util as u; signal.signal(signal.SIGINT, signal.default_int_handler);  s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+           "m.STOP_TERM_S, m.STOP_KILL_S = float(os.environ['T1']), float(os.environ['T2']); "
+           "m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-DONE', flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child)
+    def launch(env_extra):
+        return subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, **env_extra))
+    # three Ctrl-C: terminate (ignored), then kill
+    l = launch({"T1": "100", "T2": "200"}); time.sleep(1.5)
+    t0 = time.time()
+    for _ in range(3):
+        l.send_signal(signal.SIGINT); time.sleep(0.4)
+    try:
+        l.wait(timeout=8); ok = True
+    except subprocess.TimeoutExpired:
+        l.kill(); ok = False
+    check(ok, f"three Ctrl-C stop a server that ignores signals ({time.time() - t0:.1f} s)")
+    # one Ctrl-C: the time limits act
+    l = launch({"T1": "1", "T2": "2"}); time.sleep(1.5)
+    t0 = time.time(); l.send_signal(signal.SIGINT)
+    try:
+        l.wait(timeout=8); ok = True
+    except subprocess.TimeoutExpired:
+        l.kill(); ok = False
+    check(ok, f"one Ctrl-C: the launcher kills the hung server after the limit ({time.time() - t0:.1f} s)")
+    subprocess.run(["pkill", "-f", "time.sleep(120)"])
+
+# row 10: our-PC constants are labelled in the plan lines
+M = types.SimpleNamespace
+GIB = 2 ** 30
+class Mach(mc.Machine):
+    def __init__(self): self.total = 31.1 * GIB
+    @property
+    def windows(self): return True
+    def load_env(self, ls, lib, method="auto"): return [("LD_PRELOAD", lib)], "preload"
+    def mem_for_server(self, ram_gb): return 20 * GIB
+    def mem_available(self): return 20 * GIB
+    def mem_total(self): return self.total
+    def mem_cap(self): return self.total - 4 * GIB
+    def cgroup_limit(self): return None
+a, _, _ = mc.parse_server(["m.gguf", "--no-pin"])
+out = io.StringIO()
+os.environ.pop("MOE_CACHE_RAM_GIB", None)
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", Mach())
+check("guesses from our test PC" in out.getvalue(), "the RAM line labels the 3.0 + 3.5 GiB constants as our test PC's")
+src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
+for key in ("rule from our test PC, RESULTS 44", "context checkpoints: 8 per conversation (our default", "a fixed figure from our test PC", "values from our test PC, not measured"):
+    check(key in src, f"label present: {key[:40]}")
+print("launcher audit fixes test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
+sys.exit(1 if FAILS else 0)
