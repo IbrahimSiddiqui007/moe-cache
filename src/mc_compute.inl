@@ -51,7 +51,11 @@ void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
         } catch (...) {
         }
         if (c->galloc_in_alloc) {       // the throw came out of the allocator's buffer growth: its old buffer is already freed, so that allocator is not freed or reused
-            // (the old one is leaked: a few bytes, never its freed buffer). The card guard has put the first card back by now: find the card the allocator belongs to.
+            // The old allocator is leaked on purpose (its freed buffer must not be freed again). If the throw came after an earlier chunk of the same growth
+            // was allocated, that chunk is lost too (ggml drops the pointer): VRAM leak, not repairable here, not tested (needs a host allocation failure
+            // inside the Vulkan buffer allocator). So an allocation-time throw ends the GPU blocks for the run: the leak can happen once.
+            c->gpu_failed = true;
+            // The card guard has put the first card back by now: find the card the allocator belongs to.
             ggml_gallocr_t bad = c->galloc_in_alloc;
             c->galloc_in_alloc = nullptr;
             if (bad == c->galloc) {

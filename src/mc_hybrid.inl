@@ -209,6 +209,10 @@ void hybrid_adapt(moe_cache_backend_ctx * c, state_t & s) {
 bool hybrid_reload(moe_cache_backend_ctx * c, state_t & s) {
     const auto t0 = std::chrono::steady_clock::now();
     c->hb_dropped = false;
+    for (auto & tm : c->tmpls) {        // PLUGIN-1404: kept block graphs were allocated from the allocator buffer freed next
+        ggml_free(tm.ctx);
+    }
+    c->tmpls.clear();
     ggml_gallocr_free(c->galloc);
     c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
     c->hb_buf = ggml_backend_alloc_ctx_tensors(c->hb_ctx, c->gpu);
