@@ -543,12 +543,31 @@
         }
     }
 
-    // CACHE-271: a read that failed for good (after the retries and the buffered fallback): note its nodes; be_compute fails the graph and evicts them
+    // CACHE-271: a read that failed for good (after the retries and the buffered fallback): note the destination range (a merged read, a rebalance read
+    // and a single expert alike); be_compute fails the graph and evict_failed_reads() throws the experts out of the cache
     void note_read_failed(const io_job_t & j) {
-        read_fails.note(j.node);
-        if (j.more) {
-            for (int nd : *j.more) {
-                read_fails.note(nd);
+        read_fails.note((uintptr_t) j.dst, j.nb2);
+    }
+
+    // Called by be_compute (compute thread, no graph running) with the ranges take() returned. Every expert whose bytes overlap a failed range leaves the
+    // cache (it must never be served as resident); one whose reader has not yet cleared `loading` is waited for first (the reader always clears it).
+    void evict_failed_reads(const std::vector<mcreadfail::registry_t::range_t> & bad) {
+        std::unique_lock<std::mutex> lk(mu);
+        for (size_t n = 0; n < node_owner.size(); n++) {
+            const tinfo_t & ti = *tensors[node_owner[n]];
+            const uintptr_t start = (uintptr_t) ti.data + (size_t) ((int) n - ti.node0) * ti.nb2;
+            bool hit = false;
+            for (const auto & r : bad) {
+                hit = hit || mcreadfail::registry_t::overlaps(r, start, ti.nb2);
+            }
+            if (!hit) {
+                continue;
+            }
+            while (nodes[n].loading) {
+                load_cv.wait(lk);
+            }
+            if (nodes[n].resident) {
+                evict((int) n, false);
             }
         }
     }

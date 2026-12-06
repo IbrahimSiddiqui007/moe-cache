@@ -34,9 +34,9 @@ int main() {
     calls = 0; failures = 0; injected = false;
     CHECK(!mcguard::guarded(2, injected, ok_block, failed) && calls == 0 && failures == 1 && why == "injected by MOE_CACHE_GPU_CATCH=2");   // first block: injected
     CHECK(mcguard::guarded(2, injected, ok_block, failed) && calls == 1 && failures == 1);                          // only once
-    // PLUGIN-1404: bounded back-off after a throw (64, 128, 256, 512, 1024 graphs), off for good only after the 5th throw
-    CHECK(mcguard::throw_backoff_graphs(1) == 64 && mcguard::throw_backoff_graphs(2) == 128 && mcguard::throw_backoff_graphs(5) == 1024);
-    CHECK(mcguard::throw_backoff_graphs(6) == 0 && mcguard::throw_backoff_graphs(100) == 0);
+    // PLUGIN-1404: bounded back-off after a throw (64, 128, 256, 512 graphs), off for good with the 5th throw
+    CHECK(mcguard::throw_backoff_graphs(1) == 64 && mcguard::throw_backoff_graphs(2) == 128 && mcguard::throw_backoff_graphs(4) == 512);
+    CHECK(mcguard::throw_backoff_graphs(5) == 0 && mcguard::throw_backoff_graphs(6) == 0 && mcguard::throw_backoff_graphs(100) == 0);
     CHECK(mcguard::throw_backoff_graphs(0) == 64);
     if (fails) {
         fprintf(stderr, "%d checks failed\n", fails);

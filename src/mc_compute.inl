@@ -6,7 +6,7 @@ namespace {
 // MOE_CACHE_GPU_CATCH (audit A2-03, AUD-002; default ON since 0.3.6, =0 opts out; the guard is in mc_guard.h, tests/gpu_guard_test.cpp; it has not met a real
 // Vulkan failure yet: to verify on the PC by taking VRAM away between the free-memory read and the upload): ggml-vulkan reports a failed allocation or a lost
 // device by throwing a C++ exception, and nothing in the GPU block caught it, so llama_decode ended the process. Now a throw out of the block is caught:
-// the block stays on the CPU (its nodes were not silenced yet), GPU blocks wait a growing number of graphs before the next try (PLUGIN-1404: 64, 128 ... 1024; off after the 5th throw), one line says why. It only helps when the GPU is still
+// the block stays on the CPU (its nodes were not silenced yet), GPU blocks wait a growing number of graphs before the next try (PLUGIN-1404: 64, 128 ... 512; off with the 5th throw), one line says why. It only helps when the GPU is still
 // usable (an allocation that failed); after a lost device llama.cpp's own GPU layers throw too, outside this code. MOE_CACHE_GPU_CATCH=2 throws once at
 // the first block (fault injection for a test run: the prompt must finish on the CPU with the same text).
 // PATCH-086: free the long-prompt block's GPU buffer. Kept graphs (MOE_CACHE_GPU_TMPL) were allocated from it, so they go too; held uploads (GPU_KEEP) are
@@ -636,7 +636,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     be_forward_abort(c);          // the GPU backend may have been started by an earlier graph
     if (s.cache_on && s.gpu_dev && !c->gpu_failed && s.graphs.load() >= c->gpu_retry_at) {
         for (const auto & gr : groups_found) {
-            if (c->gpu_failed) {
+            if (c->gpu_failed || s.graphs.load() < c->gpu_retry_at) {
                 break;      // PREFILL-622: a throw in an earlier group of this graph ended the GPU blocks: the rest go to the CPU without another try (and another log line)
             }
             if (gr.n_tok < s.gpu_min_tokens) {
@@ -721,19 +721,20 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
 enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
     const enum ggml_status st = be_compute_run(backend, cg);
     state_t & s = S();
-    std::vector<int> bad;
+    std::vector<mcreadfail::registry_t::range_t> bad;
     if (!s.read_fails.take(bad)) {
         return st;
     }
-    {
-        std::lock_guard<std::mutex> lk(s.mu);
-        for (int n : bad) {
-            if (n >= 0 && (size_t) n < s.nodes.size() && s.nodes[(size_t) n].resident && !s.nodes[(size_t) n].loading) {
-                s.evict(n, false);
-            }
-        }
+    s.evict_failed_reads(bad);
+    // GPU copies made from the bytes that did not arrive: the hybrid bank is dropped (it loads again at the next decode step) and held block uploads are marked empty
+    auto * c = (moe_cache_backend_ctx *) backend->context;
+    if (c->hb_buf) {
+        hybrid_drop(c, s);
     }
-    fprintf(stderr, "moe-cache: %zu expert read(s) failed for good: this graph is failed (the request ends with an error), the server keeps running; the experts are read again next time\n", bad.size());
+    for (auto & h : c->held) {
+        h.filled = false;
+    }
+    fprintf(stderr, "moe-cache: %zu expert read(s) failed for good: this graph is failed (llama.cpp answers the requests in this batch with an error), the server keeps running; the experts are read again next time\n", bad.size());
     return GGML_STATUS_FAILED;
 }
 

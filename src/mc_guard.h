@@ -26,13 +26,13 @@ inline int catch_mode(const char * v) {
     return (end != v && n >= 2) ? 2 : 1;
 }
 
-// PLUGIN-1404: after a GPU block threw, blocks stay on the CPU for a number of graphs that doubles with each throw (64, 128, ... 4096), then the GPU is tried
-// again; after max_throws throws the GPU blocks stay off for the life of the process (a GPU that keeps failing). Returns the number of graphs to wait,
+// PLUGIN-1404: after a GPU block threw, blocks stay on the CPU for a number of graphs that doubles with each throw (64, 128, 256, 512), then the GPU is tried
+// again; the fifth throw switches the GPU blocks off for the life of the process (a GPU that keeps failing). Returns the number of graphs to wait,
 // or 0 = off for good. `fails` counts this throw too (first throw = 1).
 inline unsigned long long throw_backoff_graphs(int fails) {
-    const int max_throws = 5;
+    const int max_throws = 5;      // the 5th throw: off for good
     if (fails < 1) fails = 1;
-    if (fails > max_throws) return 0;
+    if (fails >= max_throws) return 0;
     return 64ull << (fails - 1);
 }
 
