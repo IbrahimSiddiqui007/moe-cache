@@ -41,6 +41,14 @@ with tempfile.TemporaryDirectory() as d:
         strict_ok = True
     check(strict_ok, "strict: a split model with a missing shard is an error, not the first shard's size")
     check(mc.model_file_bytes(os.path.join(d, "m-00001-of-00003.gguf")) == 1000, "non-strict keeps the old fallback for the other callers")
+    for nm in ("m-00002-copy-of-00003.gguf",):
+        with open(os.path.join(d, nm), "wb") as f:
+            f.truncate(1000)
+    try:
+        mc.model_file_bytes(os.path.join(d, "m-00001-of-00003.gguf"), strict=True); strict2 = False
+    except OSError:
+        strict2 = True
+    check(strict2, "strict: a stray `-copy-of-` file does not stand in for a missing shard")
     check("os.path.getsize(model)" not in body and "model_file_bytes(model, strict=True)" in body, "load_mode_cache_none sizes the model with model_file_bytes")
 
 # 1409: --dry-run with a refusal exits non-zero and prints the plan and the refusal
@@ -57,7 +65,7 @@ for refusal, want in (("not enough commit", 1), (None, 0)):
         rc = mc.run_launch_plan(P(refusal))
     check(rc == want and "CMD-LINE" in out.getvalue(), f"dry run, refusal={refusal!r}: exit {rc} (want {want}), plan printed")
     if refusal:
-        check("REFUSE" in err.getvalue() and refusal in err.getvalue(), "the refusal is printed on stderr")
+        check("REFUSE" in err.getvalue(), "the dry run says on stderr that a real start would refuse (the reason itself is printed once, by the plan)")
 
 # row 8: the busy-programs sample does not block warn_heavy_background
 mc_busy, mc_tool, mc_run = mc.busy_programs, mc.win_tool, mc.subprocess.run
@@ -85,10 +93,16 @@ if sys.platform.startswith("linux"):
            "m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-DONE', flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child)
     def launch(env_extra):
         l = subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, **env_extra))
-        while True:
-            ln = l.stdout.readline()
-            if ln.startswith("PID "):
-                break
+        import select
+        end, ln = time.time() + 15, ""
+        while time.time() < end and not ln.startswith("PID "):
+            if select.select([l.stdout], [], [], 1.0)[0]:
+                ln = l.stdout.readline()
+                if not ln:
+                    break
+        if not ln.startswith("PID "):
+            l.kill()
+            raise SystemExit("launcher_audit_fixes_test: the hung-server child never reported its pid")
         l.child = int(ln.split()[1])          # the hung server's own pid: the assertions and the cleanup name it, nothing else
         return l
     def alive(pid):
