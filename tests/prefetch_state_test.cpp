@@ -159,6 +159,20 @@ int main() {
         s.pf_th.join();
     }
 
+    // 5b. the file must fit the RAM cap: a cap below the file's size (here 100 KiB under a 256 KiB file) = off with the reason; at or above it = runs
+    {
+        state_t & s = *fresh(path, true);
+        announce_all(s);
+        s.pf_ram_cap = (size_t) 100 << 10;
+        s.prefetch_start();
+        CHECK(!s.pf_th.joinable());
+        state_t & s2 = *fresh(path, true);
+        announce_all(s2);
+        s2.pf_ram_cap = (size_t) 1 << 30;
+        s2.prefetch_start();
+        CHECK(s2.pf_th.joinable());
+        s2.pf_th.join();
+    }
     // 6. unload and reload in one process (forget_range): the old thread is joined, the announced set and the once-flag are reset, and the next model is read ahead again
     {
         state_t & s = *fresh(path, true);

@@ -19,6 +19,7 @@ struct state_profile_t {
     std::vector<mcwarm::tens_t> pf_tens;      // every expert tensor llama.cpp put into our buffers, known before the first weight is loaded
     std::set<std::string> pf_names;
     std::atomic<bool> pf_started{false};               // the thread was started (or the reason it was not was printed): once per loaded model (forget_range resets it when the model is unloaded)
+    size_t pf_ram_cap = 0;                    // tests: the RAM cap the file-size check uses (0 = ram_cap(), else physical RAM)
     std::atomic<bool> pf_stop{false};
     std::thread pf_th;
 };

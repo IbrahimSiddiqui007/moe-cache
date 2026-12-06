@@ -194,6 +194,15 @@ int main() {
         CHECK(done == (size_t) calls.load() * 256 * MIB);
     }
 
+    // the file-size gate (owner 2026-12-06): 35B-like file in a 27 GiB cap runs, a 47 GB two-shard file does not, unknown cap does not object
+    {
+        const size_t G = (size_t) 1 << 30;
+        CHECK(mcwarm::file_fits((size_t) (20.2 * (double) G), 27 * G));
+        CHECK(!mcwarm::file_fits(47 * G, 27 * G));
+        CHECK(mcwarm::file_fits(27 * G, 27 * G) && !mcwarm::file_fits(27 * G + 1, 27 * G));
+        CHECK(mcwarm::file_fits(47 * G, 0) && mcwarm::file_fits(47 * G, (size_t) -1));
+    }
+
     // the switch
     CHECK(mcwarm::switch_value(nullptr, true) && !mcwarm::switch_value(nullptr, false));
     CHECK(mcwarm::switch_value("", true) && !mcwarm::switch_value("", false));
