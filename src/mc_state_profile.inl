@@ -196,51 +196,28 @@
         }
         preload_done = true;
         std::map<int, std::vector<int>> by_layer;
-        size_t total = 0;
+        std::vector<mcwarm::tens_t> wt;
         for (size_t i = 0; i < tensors.size(); i++) {
+            wt.push_back({ tensors[i]->layer, tensors[i]->nb2, (int64_t) tensors[i]->n_expert, tensors[i]->fdi, tensors[i]->file_off });
             if (tensors[i]->layer >= 0) {
                 by_layer[tensors[i]->layer].push_back((int) i);
-                total += tensors[i]->nb2 * (size_t) tensors[i]->n_expert;
             }
         }
         if (by_layer.empty()) {
             return;
         }
-        // no profile: if every CPU expert fits in the cache, load them all in layer order (a cache filled expert by expert on demand
+        // LAUNCHER-1396: the plan (which experts, in which order) is src/mc_warm_plan.h, shared with the background read-ahead (prefetch_start).
+        // No profile: if every CPU expert fits in the cache, load them all in layer order (a cache filled expert by expert on demand
         // decodes about 15 % slower than one filled in order; MOE_CACHE_PRELOAD_ALL=0 turns this off)
-        if (!preload_on) {
-            const char * pa = getenv("MOE_CACHE_PRELOAD_ALL");
-            if ((pa && strcmp(pa, "0") == 0) || total > budget * 0.97) {
-                return;
-            }
-        }
-        double frac = preload_frac;
-        if (frac < 0) {
-            frac = total <= budget * 0.97 ? 1.0 : 0.7;
-        }
-        const double limit = frac * (double) budget * 0.97;
-        struct cand_t { int l, e; double c; };
-        std::vector<cand_t> cand;
-        for (auto & kv : by_layer) {
-            const int ne = (int) tensors[kv.second[0]]->n_expert;
-            for (int e = 0; e < ne; e++) {
-                cand.push_back({ kv.first, e, learned.at(kv.first, e) });
-            }
-        }
-        std::stable_sort(cand.begin(), cand.end(), [](const cand_t & a, const cand_t & b) { return a.c > b.c; });
+        const char * pa = getenv("MOE_CACHE_PRELOAD_ALL");
+        const mcwarm::plan_t wp = mcwarm::plan(wt, [this](int l, int e) { return learned.at(l, e); }, preload_on, pa && strcmp(pa, "0") == 0, preload_frac, budget);
+        const size_t acc = wp.acc;
+        size_t max_nb2 = 0, n_taken = 0;
         std::vector<io_job_t> jobs;
-        size_t acc = 0, max_nb2 = 0, n_taken = 0;
+        struct cand_t { int l, e; };
         std::vector<cand_t> take;
-        for (const auto & c : cand) {
-            size_t bytes = 0;
-            for (int ti : by_layer[c.l]) {
-                bytes += tensors[ti]->nb2;
-            }
-            if ((double) (acc + bytes) > limit) {
-                break;
-            }
-            acc += bytes;
-            take.push_back(c);
+        for (const auto & k : wp.take) {
+            take.push_back({ k.layer, k.expert });
         }
         bool refused = false;
         for (size_t i = take.size(); i-- > 0 && !refused;) {
@@ -272,6 +249,107 @@
         do_reads(jobs, max_nb2, &pjs);
         fprintf(stderr, "moe-cache: warm start loaded %zu expert tensors (%.2f GiB, %.0f%% of the cache) in %.1f s\n", n_taken, acc / (double) (1u << 30),
                 100.0 * acc / (double) budget, std::chrono::duration<double>(std::chrono::steady_clock::now() - r0).count());
+    }
+
+    // LAUNCHER-1396: background read-ahead of the warm start. Windows kits run llama.cpp without its whole-file PrefetchVirtualMemory (patch 0097,
+    // lower RAM peak while loading), so the file is cold when the warm start runs at the first graph (turn 1) and reads the cache's most used experts
+    // (12.6 GiB for the 35B at 128k) from disk: about 2.3 s on turn 1 (prompt -12 %). A thread asks the system to read exactly those ranges, in the
+    // background, while llama.cpp is still loading. A hint only (no copy, no working set): the warm start's own reads are unchanged and find the pages cached.
+    // Windows: default on. Linux: default off (the kits' llama.cpp keeps its stock MADV_WILLNEED there, 0097 is not set, so the file is not cold; nothing to fix).
+    // MOE_CACHE_PREFETCH_EXPERTS=0/1 overrides; the launcher passes 0 under --exact.
+    //
+    // prefetch_announce: called by buf_init_tensor for every expert tensor llama.cpp puts into our buffer. llama.cpp allocates every buffer before it loads the first
+    // weight (memory-fit pass: dummy buffers, no init_tensor), so when the first weight arrives the whole expert set, the profile and the start budget are known.
+    void prefetch_announce(const ggml_tensor * t) {
+        auto ft = file_tensors.find(t->name);
+        if (ft == file_tensors.end() || ft->second.second != t->nb[2] * (size_t) t->ne[2]) {
+            return;
+        }
+        std::lock_guard<std::mutex> lk(pf_mu);
+        if (!pf_names.insert(t->name).second) {
+            return;
+        }
+        mcwarm::tens_t w;
+        sscanf(t->name, "blk.%d.", &w.layer);
+        w.nb2 = t->nb[2];
+        w.n_expert = t->ne[2];
+        auto sh = file_shard.find(t->name);
+        w.fdi = sh != file_shard.end() ? sh->second : 0;
+        w.file_off = ft->second.first;
+        pf_tens.push_back(w);
+    }
+
+    // called once, at the first expert weight (buf_set): plan, then start the thread
+    void prefetch_start() {
+        if (pf_started.exchange(true)) {
+            return;
+        }
+        std::vector<mcwarm::tens_t> ts;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (preload_done) {
+                return;
+            }
+        }
+        const bool def_on = plat::is_windows;
+        const char * ev = getenv("MOE_CACHE_PREFETCH_EXPERTS");
+        if (!mcwarm::switch_value(ev, def_on)) {
+            if (ev && *ev) {
+                fprintf(stderr, "moe-cache: expert read-ahead: off (MOE_CACHE_PREFETCH_EXPERTS=%s)\n", ev);
+            }
+            return;
+        }
+        if (!win_view || views.empty()) {
+            fprintf(stderr, "moe-cache: expert read-ahead: not started (the cache holds its experts in private memory, not in file views)\n");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(pf_mu);
+            ts = pf_tens;
+        }
+        size_t bud = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            bud = budget;
+        }
+        const char * pa = getenv("MOE_CACHE_PRELOAD_ALL");
+        const mcwarm::plan_t wp = mcwarm::plan(ts, [this](int l, int e) { return learned.at(l, e); }, preload_on, pa && strcmp(pa, "0") == 0, preload_frac, bud);
+        std::vector<mcwarm::range_t> rs = mcwarm::ranges(ts, wp);
+        // only what lies inside the mapped file
+        rs.erase(std::remove_if(rs.begin(), rs.end(), [this](const mcwarm::range_t & r) {
+            return (size_t) r.fdi >= views.size() || r.off + r.len > view_sizes[(size_t) r.fdi];
+        }), rs.end());
+        size_t bytes = 0;
+        for (const auto & r : rs) {
+            bytes += r.len;
+        }
+        if (rs.empty()) {
+            fprintf(stderr, "moe-cache: expert read-ahead: nothing to read ahead (%s)\n",
+                    ts.empty() ? "no expert tensors in the cache" : preload_on ? "the warm start plan is empty" : "no usage profile yet, and the experts do not all fit the cache");
+            return;
+        }
+        fprintf(stderr, "moe-cache: expert read-ahead: %.2f GiB of the warm start (%s, %zu ranges) are read in the background while the model loads (MOE_CACHE_PREFETCH_EXPERTS=0 turns it off)\n",
+                bytes / 1073741824.0, preload_on ? "from the usage profile" : "every expert, no profile yet", rs.size());
+        pf_th = std::thread([this, rs, bytes] {
+            const auto t0 = std::chrono::steady_clock::now();
+            const size_t keep = live_keep;
+            const size_t done = mcwarm::run(rs, (size_t) 256 << 20,
+                [this, keep] {
+                    if (pf_stop.load()) {
+                        return true;      // shutting down
+                    }
+                    if (keep) {           // RAM-LIVE line: never push the system's available RAM under it
+                        const size_t av = plat::mem_available();
+                        if (av && av < keep) {
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+                [this](const mcwarm::range_t & r) { plat::file_prefetch(views[(size_t) r.fdi] + r.off, r.len); });
+            fprintf(stderr, "moe-cache: expert read-ahead: asked the system for %.2f of %.2f GiB in %.1f s%s\n", done / 1073741824.0, bytes / 1073741824.0,
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), done < bytes ? " (stopped early: shutdown, or the RAM line)" : "");
+        });
     }
 
     // CACHE-058 (MOE_CACHE_DROP_READAHEAD=1, default off): when the cache holds its own copy in private memory, the page cache copy of the model

@@ -479,6 +479,27 @@ inline const char * file_view_map(const char * path, size_t * size) {
     return nullptr;
 #endif
 }
+// LAUNCHER-1396: only ask the system to read [p, p + n) of a file view into the file cache (no copy, no touch, no working set, no wait): Windows
+// PrefetchVirtualMemory, Linux MADV_WILLNEED. A hint: failure is ignored, the pages are read on first use as before. Safe from any thread.
+inline void file_prefetch(const char * p, size_t n) {
+    if (n == 0) {
+        return;
+    }
+#ifdef _WIN32
+    typedef BOOL (WINAPI * prefetch_fn)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+    static const prefetch_fn prefetch = (prefetch_fn) (void *) GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory");
+    if (prefetch) {
+        const uintptr_t a = (uintptr_t) p / 4096 * 4096;
+        WIN32_MEMORY_RANGE_ENTRY r = { (void *) a, (size_t) ((uintptr_t) p + n - a) };
+        prefetch(GetCurrentProcess(), 1, &r, 0);
+    }
+#elif defined(__linux__)
+    const uintptr_t a = (uintptr_t) p / 4096 * 4096, b = ((uintptr_t) p + n + 4095) / 4096 * 4096;
+    madvise((void *) a, b - a, MADV_WILLNEED);
+#else
+    (void) p;
+#endif
+}
 #ifdef _WIN32
 // the jump buffer of the file_view_load running on this thread (null: none), for its in-page-error handler
 inline void **& inpage_guard_buf() {

@@ -43,4 +43,28 @@ os.environ["LLAMA_NO_MMAP_PREFETCH"] = "0"
 check(get([], True) == [], "Windows, user set 0: the launcher adds nothing (the 0 reaches the server from the environment)")
 os.environ["LLAMA_NO_MMAP_PREFETCH"] = "1"
 check(get([], True) == [], "Windows, user set 1: not added twice")
+
+# LAUNCHER-1396: MOE_CACHE_PREFETCH_EXPERTS. --exact passes 0 explicitly (all platforms, plugin engines only), the user's own value wins, the plan line needs Windows + a profile file.
+def get_pf(args, win, stock=False, profile="p"):
+    a, _, _ = mc.parse_server(["m.gguf", "--no-pin"] + args)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        e = mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", profile, stock, "off", M(win))[3]
+    OUT[0] = buf.getvalue()
+    return [v for k, v in e if k == "MOE_CACHE_PREFETCH_EXPERTS"]
+os.environ.pop("LLAMA_NO_MMAP_PREFETCH", None); os.environ.pop("MOE_CACHE_PREFETCH_EXPERTS", None)
+PROF = os.path.join(T, "usage.xuse"); open(PROF, "wb").write(b"XUSE")
+check(get_pf(["--exact"], True, profile=PROF) == ["0"] and "expert read-ahead" not in OUT[0], "Windows --exact: MOE_CACHE_PREFETCH_EXPERTS=0 passed, no plan line")
+check(get_pf(["--exact"], False, profile=PROF) == ["0"], "Linux --exact: passed too (explicit, not left to the plugin default)")
+check(get_pf(["--exact"], True, stock=True, profile=PROF) == [], "stock engine (no plugin): nothing passed")
+check(get_pf([], True, profile=PROF) == [] and "expert read-ahead" in OUT[0] and PROF in OUT[0], "Windows default with a profile: the variable is left to the plugin's default (on), the plan line names the profile")
+check(get_pf([], True, profile=os.path.join(T, "nope.xuse")) == [] and "expert read-ahead" not in OUT[0], "Windows, no profile yet: no plan line (nothing is planned)")
+check(get_pf([], False, profile=PROF) == [] and "expert read-ahead" not in OUT[0], "Linux default: nothing passed, no plan line (off by default there)")
+check(get_pf([], True, stock=True, profile=PROF) == [] and "expert read-ahead" not in OUT[0], "Windows stock engine: no plan line")
+os.environ["MOE_CACHE_PREFETCH_EXPERTS"] = "0"
+check(get_pf([], True, profile=PROF) == [] and "expert read-ahead" not in OUT[0], "Windows, user set 0: no plan line")
+check(get_pf(["--exact"], True, profile=PROF) == [], "--exact, user set the variable: not added twice (the user's value reaches the server)")
+os.environ["MOE_CACHE_PREFETCH_EXPERTS"] = "1"
+check(get_pf(["--exact"], True, profile=PROF) == [], "--exact, user set 1: the user's word wins")
+os.environ.pop("MOE_CACHE_PREFETCH_EXPERTS", None)
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)

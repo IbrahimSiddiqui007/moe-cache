@@ -252,6 +252,10 @@
     }
 
     void stop_threads() {
+        pf_stop = true;                  // LAUNCHER-1396: the read-ahead thread checks it between 256 MiB batches; joined here, before anything it reads goes away
+        if (pf_th.joinable()) {
+            pf_th.join();
+        }
         {
             std::lock_guard<std::mutex> lk(mu);
             rb_stop = true;
