@@ -93,13 +93,17 @@ if sys.platform.startswith("linux"):
            "m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-DONE', flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child)
     def launch(env_extra):
         l = subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, **env_extra))
-        import select
-        end, ln = time.time() + 15, ""
-        while time.time() < end and not ln.startswith("PID "):
-            if select.select([l.stdout], [], [], 1.0)[0]:
-                ln = l.stdout.readline()
-                if not ln:
-                    break
+        l.lines = []
+        def pump(l=l):
+            for ln in l.stdout:                # a thread reads every line (no select on a buffered stream); the test only looks at the list
+                l.lines.append(ln)
+        threading.Thread(target=pump, daemon=True).start()
+        end = time.monotonic() + 15
+        ln = ""
+        while time.monotonic() < end and not ln.startswith("PID "):
+            ln = next((x for x in list(l.lines) if x.startswith("PID ")), "")
+            if not ln:
+                time.sleep(0.05)
         if not ln.startswith("PID "):
             l.kill()
             raise SystemExit("launcher_audit_fixes_test: the hung-server child never reported its pid")
@@ -128,7 +132,8 @@ if sys.platform.startswith("linux"):
     for _ in range(3):
         l.send_signal(signal.SIGINT); time.sleep(0.4)
     stopped(l, "three Ctrl-C")
-    check("LAUNCHER-DONE" in (l.stdout.read() or ""), "the launcher itself ran to its end (not a crash)")
+    time.sleep(0.3)
+    check(any("LAUNCHER-DONE" in x for x in l.lines), "the launcher itself ran to its end (not a crash)")
     # one Ctrl-C: the time limits act
     l = launch({"T1": "1", "T2": "2"}); time.sleep(0.5)
     l.send_signal(signal.SIGINT)
