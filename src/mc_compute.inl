@@ -39,6 +39,12 @@ void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
         fprintf(stderr, "moe-cache: GPU block throw %d: blocks stay on the CPU for %llu graphs, then the GPU is tried again\n", c->gpu_throw_fails, wait);
     }
     c->hybrid_failed = true;
+    for (auto & h : c->held) {          // PLUGIN-1404: the keeper marks an upload filled before the copy runs; after a throw it may be half done
+        h.filled = false;
+    }
+    for (auto & h : c->alt.held) {
+        h.filled = false;
+    }
     if (c->gpu) {
         try {
             ggml_backend_synchronize(c->gpu);
@@ -734,7 +740,10 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
     for (auto & h : c->held) {
         h.filled = false;
     }
-    fprintf(stderr, "moe-cache: %zu expert read(s) failed for good: this graph is failed (llama.cpp answers the requests in this batch with an error), the server keeps running; the experts are read again next time\n", bad.size());
+    for (auto & h : c->alt.held) {      // the other card's held uploads (card guard)
+        h.filled = false;
+    }
+    fprintf(stderr, "moe-cache: %zu read range(s) failed for good: this graph is failed (llama.cpp answers every request being processed with an error), the server keeps running; the experts are read again next time\n", bad.size());
     return GGML_STATUS_FAILED;
 }
 
