@@ -472,8 +472,11 @@ for _kw, _bumped, _l in (({}, False, "the PC's case: 13.66 GiB, 14 CPU layers"),
     check(r == ("512", "0") and "--no-op-offload" not in ex and ex[ex.index("-ot") + 1] == _B and a.loop_wide_ok and a.loop_opo and a.loop_cpu_loop == 2,
           f"128k, {_l}: the measured -ot and -ub 512, op-offload on [got {r}, {ex}]")
     check("layout measured on our test PC" in place and ("1 layer more on the CPU than needed here" in place) is _bumped, f"the placement line names the measured layout [{place[:300]}]")
-    check("minus the plan's GPU total 12707 MiB" in line and "668 MiB" in line and "477 MiB" in line and "= 1145 MiB" in line and "128k context quality not measured" in line,
+    check("minus the plan's GPU total 12707 MiB" in line and "668 MiB" in line and "477 MiB" in line and "= 1145 MiB" in line and "which also covers the experts of both CPU-held loop layers together (1094 MiB)" in line and "128k context quality not measured" in line,
           f"the line prints the sum and its source [{line[:600]}]")
+_bytes = mc.__dict__["loop_stage_headroom"]
+_by = sys.modules["gguf_plan"].model_layout("m.gguf")["expert_bytes_by_layer"]
+check(max(_by[i] for i in mc.loop_wide_layout(24, 6, 18)) / MiB + 477 >= (_by[6] + _by[7]) / MiB, "the bar (largest layer + reserve) is not below both CPU-held loop layers together")
 a, ex, r = _stage(free=13853)
 check(a.loop_wide_ok, "1146 MiB left: enough")
 for _kw, _l in (({"free": 13851}, "1144 MiB left is under 668 + 477"), ({"free": None}, "no free GPU figure"), ({"n": "15"}, "three loop layers on the CPU"),

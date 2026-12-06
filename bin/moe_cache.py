@@ -3800,7 +3800,7 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         if _loop_case_ok(a, getattr(plan, "cmd", None) or [], mdl):
             if loop_wide_ctx(arg_after(plan.cmd, "-c", "--ctx-size")):
                 say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (two loop layers on the CPU) "
-                    "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k, two runs of each, A B B A: prompt about 3.6x, decode +38 %; "
+                    "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k, two runs of each, A B B A: prompt about 3.6x, decode +38 %; those runs forced this setup, and this default was checked by a plan on that PC only; "
                     "other contexts between 64k and 128k use the same rule and were not run; 128k context quality not measured); op-offload's copies have "
                     "no room reserved in this plan (see the op-offload line); --always-plugin keeps the plugin")
                 return plan
@@ -5480,10 +5480,12 @@ def loop_wide_layout(n_layers, loop_start, loop_end):
     return sorted([i for i in range(n_layers) if not loop_start <= i < loop_end] + [loop_start, loop_start + 1])
 
 
-def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers):
+def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, loop_range):
     """INKLING-1250 (128k): may op-offload run on this layout although the plan kept no room for its copies? Run-time figures only (R19): the planner's free GPU figure minus
     the plan's GPU total (weights, KV, compute buffer, overhead from the plan's own inputs, plus the experts of every layer not on the CPU) must be at least the largest
-    CPU-held layer's experts (the copy, sized as the planner sizes it) plus the memory the plan keeps free for other programs: what the measured run had. Returns
+    CPU-held layer's experts (the copy, sized as the planner sizes it) plus the memory the plan keeps free for other programs: what the measured run had. The launcher's other
+    staging estimate (inkling_loop_stage) counts every CPU-held loop layer's experts together; in the measured layout the bar above is larger than that sum too (668 + 477 =
+    1145 MiB against 547 + 547 = 1094 MiB on Inkling 2 Mini), and the line says which way it is. The copy's real size was not measured. Returns
     (ok, the sum in words); a missing figure is a no."""
     rows = {r.get("setting"): r.get("value") for r in (tuned or {}).get("inputs", [])}
     keys = ("gpu_weights_mib", "gpu_kv_mib", "gpu_compute_mib", "gpu_overhead_mib", "gpu_reserve_mib")
@@ -5496,6 +5498,8 @@ def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers):
     text = (f"free GPU figure {free_mib:.0f} MiB ({source or 'source not recorded'}) minus the plan's GPU total {total:.0f} MiB (planner: weights, KV, compute buffer, "
             f"overhead, experts on the GPU" + (f", a {draft:.0f} MiB MTP draft" if draft else "") + f") leaves {left:.0f} MiB; needed: {copy:.0f} MiB (the largest CPU-held "
             f"layer's experts, file header) + {keep:.0f} MiB (the plan's reserve for other programs) = {copy + keep:.0f} MiB")
+    both = sum(expert_bytes[i] for i in cpu_layers if loop_range[0] <= i < loop_range[1]) / 2**20
+    text += f", {'which also covers' if copy + keep >= both else 'which is less than'} the experts of both CPU-held loop layers together ({both:.0f} MiB)"
     return left >= copy + keep, text
 
 
@@ -5632,7 +5636,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         if wide:
             measured = loop_wide_layout(n_l, ls_, le_)
             if len(measured) - 1 <= n <= len(measured):  # the planner puts the first one or two loop layers on the CPU
-                a.loop_wide_ok, wide_sums = loop_stage_headroom(tuned, getattr(a, "plan_free_mib", None), getattr(a, "plan_free_source", None), by, measured)
+                a.loop_wide_ok, wide_sums = loop_stage_headroom(tuned, getattr(a, "plan_free_mib", None), getattr(a, "plan_free_source", None), by, measured, (ls_, le_))
                 if a.loop_wide_ok:
                     cpu = measured
                     src += "; the layout measured on our test PC" + (f": {len(measured) - n} layer more on the CPU than needed here" if n < len(measured) else "")
