@@ -2840,12 +2840,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 p.terminate(); escalated[0] = True          # once: a server that handles SIGTERM gets its cleanup time until the kill threshold
         except OSError:
             pass
+        except KeyboardInterrupt:          # another Ctrl-C while signalling: counted, and the next look escalates further
+            first_int[1] += 1
     while True:
         try:
-            if first_int[0] is None:
-                rc = p.wait()
-            else:
-                rc = p.wait(timeout=1)         # after a Ctrl-C: look again every second so the time limits above can act
+            rc = p.wait(timeout=1)             # never an unbounded wait: on Windows Ctrl-C cannot interrupt WaitForSingleObject, and after a first Ctrl-C the time limits above must act
             break
         except subprocess.TimeoutExpired:
             escalate()
