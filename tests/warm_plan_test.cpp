@@ -135,7 +135,23 @@ int main() {
         CHECK(sum == p.acc);
         CHECK(sum <= (size_t) (20.0 * MIB * 0.97));
         const auto full = mcwarm::ranges(ts, mcwarm::plan(ts, prof, true, false, -1, 100 * MIB));
-        CHECK(full.size() == 1 && full[0].len == total && full[0].off == 4096);   // everything planned: one range over the whole expert area
+        size_t fs = 0;
+        for (size_t i = 0; i < full.size(); i++) { fs += full[i].len; CHECK(i == 0 || full[i].off == full[i - 1].off + full[i - 1].len); }
+        CHECK(fs == total && full[0].off == 4096 && full.size() == 1);   // everything planned: one touching run (36 MiB, under the batch size)
+        // a big merged area is cut: 6 layers x 16 experts of 64 MiB-scale slices = several GiB in one touching run, no issued range over the batch size
+        const auto big = model(6, 16, 16 * MIB);
+        size_t bt = 0;
+        for (auto & t : big) { bt += t.nb2 * (size_t) t.n_expert; }
+        const auto bp = mcwarm::plan(big, prof, true, false, 1.0, bt * 2);
+        const auto br = mcwarm::ranges(big, bp);
+        size_t bsum = 0, bmax = 0;
+        for (const auto & r : br) { bsum += r.len; bmax = std::max(bmax, r.len); }
+        CHECK(bsum == bp.acc && bsum > (size_t) 4096 * MIB && bmax <= 256 * MIB && br.size() >= 16);
+        // stop is honoured inside the large merged area: after the first ask says stop, at most one batch more was issued
+        int asks = 0;
+        size_t issued_max = 0, issued_sum = 0;
+        const size_t dd = mcwarm::run(br, 256 * MIB, [&] { return ++asks > 3; }, [&](const mcwarm::range_t & r) { issued_max = std::max(issued_max, r.len); issued_sum += r.len; });
+        CHECK(dd == issued_sum && issued_max <= 256 * MIB && dd <= 3 * 256 * MIB && dd < bsum / 4);
         CHECK(mcwarm::ranges(ts, mcwarm::plan(ts, prof, true, false, 0.0, 100 * MIB)).empty());
         // an expert index past the tensor's count is skipped, not read
         mcwarm::plan_t bad;

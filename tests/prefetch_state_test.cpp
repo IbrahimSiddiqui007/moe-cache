@@ -159,6 +159,22 @@ int main() {
         s.pf_th.join();
     }
 
+    // 6. unload and reload in one process (forget_range): the old thread is joined, the announced set and the once-flag are reset, and the next model is read ahead again
+    {
+        state_t & s = *fresh(path, true);
+        announce_all(s);
+        s.prefetch_start();
+        CHECK(s.pf_th.joinable());
+        s.forget_range(nullptr, 0);          // nothing registered: the whole model counts as unloaded
+        CHECK(!s.pf_th.joinable());
+        CHECK(s.pf_tens.empty() && s.pf_names.empty() && !s.pf_started.load() && !s.pf_stop.load());
+        announce_all(s);
+        CHECK(s.pf_tens.size() == 4);
+        s.prefetch_start();
+        CHECK(s.pf_th.joinable());           // started again for the reloaded model
+        s.pf_th.join();
+    }
+
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); remove(path.c_str()); return 1; }
     printf("prefetch-state checks passed\n");
     fflush(stdout);
