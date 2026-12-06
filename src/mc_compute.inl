@@ -299,6 +299,8 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
 void be_sync(ggml_backend_t backend);
 void be_forward_abort(moe_cache_backend_ctx * c);
 
+void be_sync_impl(ggml_backend_t backend, bool in_compute);   // defined below (DECODE-1402 counters)
+
 enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
     auto * c = (moe_cache_backend_ctx *) backend->context;
     state_t & s = S();
@@ -326,7 +328,7 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
     const uint64_t sy0 = seg_times ? now_ns() : 0;
-    be_sync(backend);   // N15: inputs read asynchronously from the GPU (be_cpy_tensor_async) must have arrived
+    be_sync_impl(backend, true);   // N15: inputs read asynchronously from the GPU (be_cpy_tensor_async) must have arrived
     if (seg_times) {
         s.ns_sync += now_ns() - sy0;
     }
@@ -722,22 +724,42 @@ bool async_in_on(ggml_backend_t src) {
     return strncmp(ggml_backend_name(src), "Vulkan", 6) == 0 && desc && (strstr(desc, "AMD") || strstr(desc, "Radeon"));
 }
 
-void be_sync(ggml_backend_t backend) {
+static inline uint64_t cnt_now_ns() { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+static inline bool cnt_seg_times() { static const bool on = mcenv::env_on("MOE_CACHE_SEG_TIMES"); return on; }
+
+// in_compute: the call inside our own compute (the one drain that is needed); every other call comes from the scheduler (before each extra input copy, DECODE-1402)
+void be_sync_impl(ggml_backend_t backend, bool in_compute) {
     auto * c = (moe_cache_backend_ctx *) backend->context;
+    const bool drain = !c->async_src.empty();
+    const uint64_t t0 = (drain && !in_compute && cnt_seg_times()) ? cnt_now_ns() : 0;
     for (ggml_backend_t b : c->async_src) {
         ggml_backend_synchronize(b);
     }
     c->async_src.clear();
+    if (drain && !in_compute) {
+        S().sched_sync_drains++;
+        if (t0) {
+            S().sched_sync_ns += cnt_now_ns() - t0;
+        }
+    }
+}
+
+void be_sync(ggml_backend_t backend) {
+    be_sync_impl(backend, false);
 }
 
 bool be_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst, const ggml_tensor * src, ggml_tensor * dst) {
     auto * c = (moe_cache_backend_ctx *) backend_dst->context;
     if (!src->buffer || !dst->buffer || ggml_backend_buffer_is_host(src->buffer) || !is_our_buft(ggml_backend_buffer_get_type(dst->buffer)) ||
         ggml_backend_buffer_get_type(src->buffer) != ggml_backend_get_default_buffer_type(backend_src) || !async_in_on(backend_src)) {
+        if (src->buffer && dst->buffer && !ggml_backend_buffer_is_host(src->buffer) && is_our_buft(ggml_backend_buffer_get_type(dst->buffer))) {
+            S().async_in_refused++;     // a GPU input of our split that goes the blocking way
+        }
         return false;
     }
     const size_t n = ggml_nbytes(src);
     if (n != ggml_nbytes(dst) || !ggml_is_contiguous(src) || !ggml_is_contiguous(dst) || mcname::is_expert_tensor(dst->name, dst->ne[2])) {
+        S().async_in_refused++;
         return false;   // expert weights go through buf_set (cache registration)
     }
     if (n == 0) {

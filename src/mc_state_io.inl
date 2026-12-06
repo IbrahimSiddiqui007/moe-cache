@@ -157,7 +157,7 @@
                  ",\"exec_mismatch\":" + std::to_string(exec_mismatch.load()) + ",\"idle_releases\":" + std::to_string(idle_releases) +
                  ",\"pool_parks\":" + std::to_string(pool ? pool->parks.load() : 0) + ",\"async_in\":" + std::to_string(async_in.load()) +
                  ",\"gpu_up_saved\":" + std::to_string(gpu_up_saved.load()) + ",\"ns_ssd_wait\":" + std::to_string(ns_ssd_wait.load()) + ",\"n_ssd_wait\":" + std::to_string(n_ssd_wait.load()) +
-                 ",\"ns_gap\":" + std::to_string(ns_gap.load()) + ",\"ns_sync\":" + std::to_string(ns_sync.load()) + ",\"ns_gpu_seg\":" + std::to_string(ns_gpu_seg.load()) +
+                 ",\"ns_gap\":" + std::to_string(ns_gap.load()) + ",\"ns_sync\":" + std::to_string(ns_sync.load()) + ",\"sched_sync_drains\":" + std::to_string(sched_sync_drains.load()) + ",\"sched_sync_ns\":" + std::to_string(sched_sync_ns.load()) + ",\"async_in_refused\":" + std::to_string(async_in_refused.load()) + ",\"flush_calls\":" + std::to_string(flush_calls.load()) + ",\"flush_ns\":" + std::to_string(flush_ns.load()) + ",\"ns_gpu_seg\":" + std::to_string(ns_gpu_seg.load()) +
                  ",\"defer_evict\":" + std::to_string(defer_evict ? 1 : 0) + ",\"rel_deferred\":" + std::to_string(defer_st.deferred.load()) +
                  ",\"rel_inline_full\":" + std::to_string(defer_st.inline_full.load()) + ",\"rel_cancelled\":" + std::to_string(defer_st.cancelled.load()) +
                  ",\"rel_done\":" + std::to_string(defer_st.done.load()) + ",\"ns_release\":" + std::to_string(defer_st.ns_release.load()) +
@@ -448,6 +448,10 @@
             fprintf(stderr, "moe-cache: reads straight into place %llu, via bounce buffer %llu, repacked %llu\n", (unsigned long long) direct_jobs, (unsigned long long) bounce_jobs, (unsigned long long) repack_jobs);
             if (async_in) {
                 fprintf(stderr, "moe-cache: inputs read from the GPU asynchronously: %llu\n", (unsigned long long) async_in);
+            }
+            if (async_in || async_in_refused || flush_calls) {    // DECODE-1402 / audit row 8 counters: per CPU layer per token = value / (graphs x CPU layers)
+                fprintf(stderr, "moe-cache: sync counters: scheduler-called syncs that drained GPU reads %llu (%.3fs, needs MOE_CACHE_SEG_TIMES), GPU inputs refused by the async path %llu, small-node flushes %llu (%.3fs, needs MOE_CACHE_SEG_TIMES), graphs %llu\n",
+                        (unsigned long long) sched_sync_drains.load(), sched_sync_ns / 1e9, (unsigned long long) async_in_refused.load(), (unsigned long long) flush_calls.load(), flush_ns / 1e9, (unsigned long long) graphs.load());
             }
             fprintf(stderr, "moe-cache: time evict=%.3fs (decode %.3fs, %llu decode calls) of prep %.2fs\n",
                     evict_t.ns.load() / 1e9, evict_t.ns_dec.load() / 1e9, (unsigned long long) evict_t.calls_dec.load(), ns_prep / 1e9);
