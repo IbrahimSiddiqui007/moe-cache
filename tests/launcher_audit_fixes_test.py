@@ -135,7 +135,7 @@ if sys.platform.startswith("linux"):
 
 # row 9 (critic): a server ended after Ctrl-C is never retried
 calls = []
-_once = mc.run_child_once
+_once, _sayexit = mc.run_child_once, mc.say_exit
 try:
     def fake_once(cmd, env, *a, **k):
         calls.append(cmd)
@@ -146,7 +146,7 @@ try:
         mc._run_child(["x"], {}, None, False, None, False, lambda: ["again"], lambda: ["again"], lambda rc, seen: (["again"], {}))
     check(len(calls) == 1, f"a server killed after Ctrl-C starts nothing again ({len(calls)} start)")
 finally:
-    mc.run_child_once = _once
+    mc.run_child_once, mc.say_exit = _once, _sayexit
 with tempfile.TemporaryDirectory() as d2:
     with open(os.path.join(d2, "m-00001-of-99999999.gguf"), "wb") as f:
         f.write(b"x")
@@ -155,6 +155,34 @@ with tempfile.TemporaryDirectory() as d2:
     except OSError:
         big = True
     check(big, "strict: a huge shard count in the name is refused at once (no huge set)")
+
+# critic 4: a complete set plus a stray backup still sizes (canonical shards only); an exit after Ctrl-C is not called an out-of-memory kill; the busy thread honours quiet planning
+with tempfile.TemporaryDirectory() as d3:
+    for i in (1, 2):
+        with open(os.path.join(d3, f"m-0000{i}-of-00002.gguf"), "wb") as f:
+            f.truncate(1000)
+    with open(os.path.join(d3, "m-00001-backup-of-00002.gguf"), "wb") as f:
+        f.truncate(5000)
+    check(mc.model_file_bytes(os.path.join(d3, "m-00001-of-00002.gguf"), strict=True) == 2000, "strict: a complete set plus a stray `-backup-of-` file is 2 canonical shards")
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    mc.say_exit(-9, {"user_stop": True, "ready": False, "last": "", "guard": None}, False)
+check("out of memory" not in err.getvalue() and "after Ctrl-C" in err.getvalue(), "an exit after Ctrl-C says the launcher stopped it, not 'out of memory'")
+mc.busy_programs, mc.win_tool, mc.subprocess.run = (lambda timeout=30: [{"name": "x.exe", "kind": "gpu", "value": 9, "what": "9 %"}]), (lambda n: n), (lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0))
+try:
+    mc._TL.quiet = 1
+    e2 = io.StringIO()
+    with contextlib.redirect_stderr(e2):
+        mc.warn_heavy_background(); time.sleep(0.5)
+    check("x.exe" not in e2.getvalue(), "quiet planning: the busy hint is not printed by a thread")
+    mc._TL.quiet = 0
+    e3 = io.StringIO()
+    with contextlib.redirect_stderr(e3):
+        mc.warn_heavy_background(); time.sleep(0.5)
+    check("x.exe" in e3.getvalue(), "normal start: a qualifying busy program is still said")
+finally:
+    mc._TL.quiet = 0
+    mc.busy_programs, mc.win_tool, mc.subprocess.run = mc_busy, mc_tool, mc_run
 
 # row 10: our-PC constants are labelled in the plan lines
 M = types.SimpleNamespace
