@@ -449,8 +449,8 @@
             if (async_in) {
                 fprintf(stderr, "moe-cache: inputs read from the GPU asynchronously: %llu\n", (unsigned long long) async_in);
             }
-            if (async_in || async_in_refused || flush_calls) {    // DECODE-1402 / audit row 8 counters: per CPU layer per token = value / (graphs x CPU layers)
-                fprintf(stderr, "moe-cache: sync counters: scheduler-called syncs that drained GPU reads %llu (%.3fs, needs MOE_CACHE_SEG_TIMES), GPU inputs refused by the async path %llu, small-node flushes %llu (%.3fs, needs MOE_CACHE_SEG_TIMES), graphs %llu\n",
+            if (async_in || async_in_refused || flush_calls) {    // DECODE-1402 / audit row 8 counters (process-wide totals: prompt and decode together; for a per-token figure take the difference between two stats lines around a decode window and divide by the server's own token count)
+                fprintf(stderr, "moe-cache: sync counters: synchronize calls outside our compute that drained queued GPU reads (any caller, scheduler copy path included) %llu (%.3fs elapsed, needs MOE_CACHE_SEG_TIMES), non-host GPU inputs offered to our async hook and turned down %llu, small-node flush attempts %llu (%.3fs elapsed incl. the CPU work, needs MOE_CACHE_SEG_TIMES), our compute calls %llu\n",
                         (unsigned long long) sched_sync_drains.load(), sched_sync_ns / 1e9, (unsigned long long) async_in_refused.load(), (unsigned long long) flush_calls.load(), flush_ns / 1e9, (unsigned long long) graphs.load());
             }
             fprintf(stderr, "moe-cache: time evict=%.3fs (decode %.3fs, %llu decode calls) of prep %.2fs\n",
