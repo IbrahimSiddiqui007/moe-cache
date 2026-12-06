@@ -67,16 +67,13 @@ check(get_pf(["--exact"], True, profile=PROF) == [], "--exact, user set the vari
 os.environ["MOE_CACHE_PREFETCH_EXPERTS"] = "1"
 check(get_pf(["--exact"], True, profile=PROF) == [], "--exact, user set 1: the user's word wins")
 os.environ.pop("MOE_CACHE_PREFETCH_EXPERTS", None)
-# owner 2026-12-06 "only when the file fits RAM": the line says off for a model file larger than the RAM cap (mocked machine: 27 GiB), on for a 35B-like one
+# owner 2026-12-06 "only when the file fits RAM": the plugin decides, the launcher does not predict (critic 2026-12-06): the same one line for a small and a huge model file, no "off" line
 def sparse(name, gib):
     pth = os.path.join(T, name)
     with open(pth, "wb") as f: f.truncate(int(gib * GIB))
     return pth
 M35 = sparse("m35.gguf", 20.2); M47 = sparse("m47.gguf", 47)
-get_pf(["--max-ram", "29"], True, profile=PROF, model=M35)
-check("expert read-ahead: the cache" in OUT[0] and "only when the model file fits" in OUT[0] and "read-ahead: off" not in OUT[0], "35B-like file (20.2 GiB) under a 29 GB cap (27 GiB): the line says it runs")
-get_pf(["--max-ram", "29"], True, profile=PROF, model=M47)
-check("expert read-ahead: off (model file 47.0 GiB larger than the server's RAM cap 27.0 GiB" in OUT[0] and "are read in the background" not in OUT[0], "47 GiB file under the same cap: the line says off, with the reason")
-get_pf(["--max-ram", "60"], True, profile=PROF, model=M47)
-check("read-ahead: off" not in OUT[0], "--max-ram 60: the cap is the user's, 47 GiB fits, no off line")
+for nm, mdl, extra in (("35B-like file", M35, ["--max-ram", "29"]), ("47 GiB file", M47, ["--max-ram", "29"]), ("47 GiB file, --max-ram 0", M47, ["--max-ram", "0"]), ("47 GiB file, --max-ram 100", M47, ["--max-ram", "100"])):
+    get_pf(extra, True, profile=PROF, model=mdl)
+    check("when the model file fits the RAM limit" in OUT[0] and "plugin prints its decision" in OUT[0] and "read-ahead: off" not in OUT[0] and "does not wait" not in OUT[0], nm + ": one line, no prediction")
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)

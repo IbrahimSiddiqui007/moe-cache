@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <vector>
+#include "mc_env.h"
 
 namespace mcwarm {
 
@@ -126,16 +127,16 @@ inline std::vector<range_t> ranges(const std::vector<tens_t> & ts, const plan_t 
 inline size_t run(const std::vector<range_t> & rs, size_t batch_bytes, const std::function<bool()> & stop, const std::function<void(const range_t &)> & issue, size_t * batches = nullptr) {
     size_t done = 0, in_batch = 0, nb = 0;
     for (const range_t & r : rs) {
+        if (in_batch > 0 && in_batch + r.len > batch_bytes) {      // this range would push the batch over its size: close it, so at most one batch lies between two stop checks
+            in_batch = 0;
+            nb++;
+        }
         if (in_batch == 0 && stop()) {
             break;
         }
         issue(r);
         done += r.len;
         in_batch += r.len;
-        if (in_batch >= batch_bytes) {
-            in_batch = 0;
-            nb++;
-        }
     }
     if (in_batch) {
         nb++;
@@ -147,18 +148,29 @@ inline size_t run(const std::vector<range_t> & rs, size_t batch_bytes, const std
 }
 
 // Owner 2026-12-06 ("only when the file fits RAM"): the read-ahead runs only when the whole model file (every shard) fits in the RAM the server may use. A file larger than
-// that (Flash-Next IQ3_XXS, about 47 GB on a 32 GB PC: turn 1 -7 % with it, one run) cannot stay in the file cache, so the pages read ahead only push out others. cap: the
-// plugin's whole-server RAM cap (physical RAM minus max(4 GiB, 12.5 %), or MOE_CACHE_MAX_RAM_GB / the launcher's lower limit); 0 or (size_t) -1 = unknown: no objection.
-inline bool file_fits(size_t file_bytes, size_t cap) {
-    return cap == 0 || cap == (size_t) -1 || file_bytes <= cap;
+// that (Flash-Next IQ3_XXS, about 47 GB on a 32 GB PC: turn 1 7 % slower with it, one run) cannot stay in the file cache.
+// The limit is the smallest of: the plugin's cap (MOE_CACHE_MAX_RAM_GB / the launcher's limit; unset or 0 = none), physical RAM minus the plugin's own margin
+// (max(4 GiB, 12.5 %), the rule ram_cap() uses by default; an explicit cap above physical RAM cannot admit a larger file), and the limit the cache is sized under
+// (limit_bytes: --ram, cgroup or job limit, available RAM at the start; 0 = fixed-size mode, none). 0 returned = no figure known: no objection.
+inline size_t eligible_limit(size_t cap, size_t phys, size_t sized_under) {
+    size_t lim = 0;
+    auto take = [&](size_t v) { if (v && v != (size_t) -1) { lim = lim ? std::min(lim, v) : v; } };
+    take(cap);
+    if (phys) {
+        const size_t keep = std::max<size_t>((size_t) 4 << 30, phys / 8);
+        take(phys > keep ? phys - keep : phys / 2);
+    }
+    take(sized_under);
+    return lim;
+}
+inline bool file_fits(size_t file_bytes, size_t limit) {
+    return limit == 0 || limit == (size_t) -1 || file_bytes <= limit;
 }
 
-// the switch: MOE_CACHE_PREFETCH_EXPERTS (unset: on where the kit's llama.cpp skips its own whole-file prefetch, i.e. Windows; off elsewhere)
+// the switch: MOE_CACHE_PREFETCH_EXPERTS (unset: on where the kit's llama.cpp skips its own whole-file prefetch, i.e. Windows; off elsewhere). The same words as the
+// launcher reads and every other MOE_CACHE_ switch: trimmed, any case; 0 / off / no / false = off, 1 / on / yes / true = on (src/mc_env.h)
 inline bool switch_value(const char * v, bool def) {
-    if (!v || !*v) {
-        return def;
-    }
-    return !(strcmp(v, "0") == 0 || strcmp(v, "off") == 0 || strcmp(v, "false") == 0 || strcmp(v, "no") == 0);
+    return mcenv::flag_value(v, def);
 }
 
 }   // namespace mcwarm

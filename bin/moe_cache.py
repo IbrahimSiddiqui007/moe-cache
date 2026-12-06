@@ -5071,20 +5071,11 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
             if _pf_user is None:
                 env.append(("MOE_CACHE_PREFETCH_EXPERTS", "0"))
         elif getattr(machine, "windows", False) and (_pf_user or "").strip().lower() not in ("0", "off", "no", "false") and profile and os.path.exists(profile):
-            # owner 2026-12-06 "only when the file fits RAM": the plugin reads ahead only when the whole model file fits the server's RAM cap (the plugin prints its own reason too)
-            try:
-                _pf_cap = float(a.max_ram) * 1e9 if a.max_ram else (limit_env[0] * 1e9 if limit_env[0] is not None else machine.mem_cap())
-            except Exception:
-                _pf_cap = None
-            try:
-                _pf_size = model_file_bytes(model)
-            except Exception:
-                _pf_size = None
-            if _pf_cap and _pf_size and _pf_size > _pf_cap:
-                say(f"moe-cache: expert read-ahead: off (model file {_pf_size / 2**30:.1f} GiB larger than the server's RAM cap {_pf_cap / 2**30:.1f} GiB: the pages could not stay in the file cache)")
-            else:
-                say(f"moe-cache: expert read-ahead: the cache's warm-start experts (from the usage profile {profile}; the plugin prints their size) are read in the background while the model "
-                    "loads (built, not measured: LAUNCHER-1396); only when the model file fits the RAM cap; MOE_CACHE_PREFETCH_EXPERTS=0 or --exact turns it off")
+            # owner 2026-12-06 "only when the file fits RAM": the plugin decides (the smallest of its RAM cap, physical RAM minus its margin and the limit the cache is sized under),
+            # so the launcher does not predict it: the two could disagree (critic 2026-12-06, --max-ram 0, caps above physical RAM)
+            say(f"moe-cache: expert read-ahead: the cache's warm-start experts (from the usage profile {profile}) are read in the background while the model loads when the model file fits "
+                "the RAM limit; the plugin prints its decision (built, not measured at this version: LAUNCHER-1396); MOE_CACHE_PREFETCH_EXPERTS=0 turns it off; --exact passes 0 unless you set "
+                "MOE_CACHE_PREFETCH_EXPERTS yourself (your value wins)")
     cap = machine.mem_cap()
     if a.max_ram:
         env.append(("MOE_CACHE_MAX_RAM_GB", a.max_ram))

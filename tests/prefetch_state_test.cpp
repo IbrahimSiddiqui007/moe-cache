@@ -173,6 +173,15 @@ int main() {
         CHECK(s2.pf_th.joinable());
         s2.pf_th.join();
     }
+    // 5c. the switch reads the launcher's words: " OFF " is off (trimmed, any case)
+    {
+        setenv("MOE_CACHE_PREFETCH_EXPERTS", " OFF ", 1);
+        state_t & s = *fresh(path, true);
+        announce_all(s);
+        s.prefetch_start();
+        CHECK(!s.pf_th.joinable());
+        setenv("MOE_CACHE_PREFETCH_EXPERTS", "1", 1);
+    }
     // 6. unload and reload in one process (forget_range): the old thread is joined, the announced set and the once-flag are reset, and the next model is read ahead again
     {
         state_t & s = *fresh(path, true);
