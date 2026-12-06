@@ -5006,7 +5006,7 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
                 env.append(("MOE_CACHE_PREFETCH_EXPERTS", "0"))
         elif getattr(machine, "windows", False) and (_pf_user or "").strip().lower() not in ("0", "off", "no", "false") and profile and os.path.exists(profile):
             say(f"moe-cache: expert read-ahead: the cache's warm-start experts (from the usage profile {profile}; the plugin prints their size) are read in the background while the model "
-                "loads, so the first prompt does not wait for the disk; MOE_CACHE_PREFETCH_EXPERTS=0 or --exact turns it off")
+                "loads (built, not measured: LAUNCHER-1396); MOE_CACHE_PREFETCH_EXPERTS=0 or --exact turns it off")
     cap = machine.mem_cap()
     if a.max_ram:
         env.append(("MOE_CACHE_MAX_RAM_GB", a.max_ram))

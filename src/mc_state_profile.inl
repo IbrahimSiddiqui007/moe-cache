@@ -45,6 +45,19 @@
         max_budget = 0;
         min_budget = 0;
         preload_done = false;
+        // LAUNCHER-1396: the read-ahead belongs to the model that was loaded: stop and join its thread (it takes no lock, so joining under mu is safe), and
+        // forget what it planned from, so a model loaded again in this process is announced and read ahead again
+        pf_stop = true;
+        if (pf_th.joinable()) {
+            pf_th.join();
+        }
+        {
+            std::lock_guard<std::mutex> pl(pf_mu);
+            pf_tens.clear();
+            pf_names.clear();
+        }
+        pf_stop = false;
+        pf_started = false;
     }
 
     // data: the bytes llama.cpp is loading for this tensor (its own copy of the model). Name and size alone do not prove that MOE_CACHE_GGUF is the
@@ -260,6 +273,8 @@
     //
     // prefetch_announce: called by buf_init_tensor for every expert tensor llama.cpp puts into our buffer. llama.cpp allocates every buffer before it loads the first
     // weight (memory-fit pass: dummy buffers, no init_tensor), so when the first weight arrives the whole expert set, the profile and the start budget are known.
+    // It checks only the tensor's name and size against the GGUF table, not register_tensor's same-bytes and layout checks (those need the weights, which are not
+    // loaded yet): for a model that is not the one MOE_CACHE_GGUF describes the read-ahead may therefore differ from the warm start. It is a hint only; no data is used from it.
     void prefetch_announce(const ggml_tensor * t) {
         auto ft = file_tensors.find(t->name);
         if (ft == file_tensors.end() || ft->second.second != t->nb[2] * (size_t) t->ne[2]) {

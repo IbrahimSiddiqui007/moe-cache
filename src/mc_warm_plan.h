@@ -77,9 +77,11 @@ inline plan_t plan(const std::vector<tens_t> & ts, const std::function<double(in
 
 struct range_t { int fdi; size_t off; size_t len; };
 
-// the file ranges of a plan (one per expert slice), then sorted by file and offset with touching ranges merged (fewer, longer reads for the disk).
-// An expert slice past the tensor's own end cannot be asked for: the caller checks the file size.
-inline std::vector<range_t> ranges(const std::vector<tens_t> & ts, const plan_t & p) {
+// the file ranges of a plan (one per expert slice), then sorted by file and offset with touching ranges merged (fewer, longer reads for the disk), and
+// the merged ranges cut into pieces of at most max_len bytes, so that run()'s stop check (between batches) is never more than one batch away even when
+// the whole expert area is one touching run of many GiB. An expert slice past the tensor's own end cannot be asked for: the caller checks the file size.
+constexpr size_t BATCH_BYTES = (size_t) 256 << 20;
+inline std::vector<range_t> ranges(const std::vector<tens_t> & ts, const plan_t & p, size_t max_len = BATCH_BYTES) {
     std::map<int, std::vector<int>> by_layer;
     for (size_t i = 0; i < ts.size(); i++) {
         if (ts[i].layer >= 0) {
@@ -109,12 +111,18 @@ inline std::vector<range_t> ranges(const std::vector<tens_t> & ts, const plan_t 
             m.push_back(x);
         }
     }
-    return m;
+    std::vector<range_t> out;
+    for (const range_t & x : m) {
+        for (size_t o = 0; o < x.len; o += std::max<size_t>(max_len, 1)) {
+            out.push_back({ x.fdi, x.off + o, std::min(std::max<size_t>(max_len, 1), x.len - o) });
+        }
+    }
+    return out;
 }
 
 // The read-ahead loop. issue(range) asks the system to read one range (a hint: PrefetchVirtualMemory / MADV_WILLNEED); it is called for every range of a batch
 // of about batch_bytes, then stop() is asked before the next batch (the stop flag, and the live RAM line). Returns the bytes asked for.
-// A batch never splits a range, so one issue call is at most one range (an expert tensor slice run, a few hundred MiB at the most).
+// A batch never splits a range; ranges() has cut every range to at most the batch size, so one issue call (and one batch) is at most about batch_bytes.
 inline size_t run(const std::vector<range_t> & rs, size_t batch_bytes, const std::function<bool()> & stop, const std::function<void(const range_t &)> & issue, size_t * batches = nullptr) {
     size_t done = 0, in_batch = 0, nb = 0;
     for (const range_t & r : rs) {
