@@ -2484,7 +2484,7 @@ def say_exit(rc, seen, with_ready):
         say("moe-cache: llama-server was stopped by the memory guard (see the WARNING above); it did not crash", err=True)
         return
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)   # Ctrl-C / terminate
-    if seen.get("user_stop") and not quiet:
+    if seen.get("user_escalated") and not quiet:
         say("moe-cache: llama-server was stopped by the launcher after Ctrl-C (it did not exit by itself)", err=True)
         return
     if rc not in (0, None) and not quiet:
@@ -2825,6 +2825,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     if not WINDOWS:
         signal.signal(signal.SIGTERM, stop)
     saved = False
+    escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C stays silent)
     first_int = [None, 0]              # audit 2026-12-06 row 9: time of the first Ctrl-C, and how many came
     def escalate():
         """After a Ctrl-C the child got the same signal and may still be saving: it gets time. A second Ctrl-C (or 30 s after the first) terminates it, a third (or 45 s) kills it:
@@ -2834,9 +2835,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         waited = time.monotonic() - first_int[0]
         try:
             if first_int[1] >= 3 or waited > STOP_KILL_S:
-                p.kill()
+                escalated[0] = True; p.kill()
             elif first_int[1] >= 2 or waited > STOP_TERM_S:
-                p.terminate()
+                escalated[0] = True; p.terminate()
         except OSError:
             pass
     while True:
@@ -2860,6 +2861,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             escalate()
             continue
     seen["user_stop"] = bool(first_int[1])
+    seen["user_escalated"] = escalated[0]
     release_awake()
     pump_t.join(timeout=5)             # the last lines llama-server printed (why it stopped) come before the launcher's own verdict
     if rec is not None:
@@ -5992,7 +5994,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
                 extra += ["--cache-ram", cram]
                 cram_auto = True
                 if not re.fullmatch(r"[0-9]+", pcm):
-                    say(f"moe-cache: prompt cache: {cram} MiB (rule from our test PC, RESULTS 44: 0 when the server may use under 16 GB, else 2048 MiB; not measured on this machine; -- --cache-ram MiB sets it)")
+                    say(f"moe-cache: prompt cache: {cram} MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)")
         except Exception:
             pass
     if win:     # XA-3: llama-server's own buffers and Vulkan's GPU memory need Windows commit (RAM + page file), not only free RAM
@@ -7188,7 +7190,7 @@ def _launch_plan(a, extra, argv, machine):
     plan.model, plan.ls, plan.lib, plan.port, plan.ctx = model, ls, lib, port, ctx
     plan.stock, plan.size, plan.avail, plan.method = stock, size, avail, method
     if not plan.a.stock and size and avail:       # the final pick (after the sidecar sizing and the plugin checks), not the first one
-        say(f"moe-cache: engine: {'stock llama-server' if stock else 'the plugin'}. Rule: stock when the model plus a {STOCK_HEADROOM / 1e9:.1f} GB headroom (a fixed figure from our test PC, not measured on this machine) "
+        say(f"moe-cache: engine: {'stock llama-server' if stock else 'the plugin'}. Rule: stock when the model plus a {STOCK_HEADROOM / 1e9:.1f} GB headroom (our-PC rule, not measured: a fixed figure) "
             f"fits the memory the server may use: {size / 1e9:.1f} + {STOCK_HEADROOM / 1e9:.1f} GB against {avail / 1e9:.1f} GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)")
     plan.engine = "stock" if method == "none (stock)" else "plugin"
     plan.n_cpu_moe, plan.ncmoe_user, plan.ub, plan.kv_q8 = ncmoe, ncmoe_user, ub, kv_q8
