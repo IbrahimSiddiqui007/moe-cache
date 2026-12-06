@@ -4502,8 +4502,11 @@ def model_file_bytes(model, strict=False):
         from gguf_plan import shards
         paths = shards(model)
         m = re.search(r"-(\d+)-of-(\d+)\.gguf$", model)
-        if strict and m and len(paths) != int(m.group(2)):
-            raise OSError(f"split GGUF: {len(paths)} of {int(m.group(2))} shards found next to {os.path.basename(model)}")
+        if strict and m:
+            n = int(m.group(2))
+            want = {model[:m.start()] + f"-{i:05d}-of-{m.group(2)}.gguf" for i in range(1, n + 1)}        # exactly shards 1..N by name: a stray `-copy-of-` file or a gap does not count
+            if set(paths) != want:
+                raise OSError(f"split GGUF: shards {sorted(os.path.basename(x) for x in want - set(paths))} not found next to {os.path.basename(model)}")
         return sum(os.path.getsize(p) for p in paths)
     except Exception:
         if strict:
@@ -7207,7 +7210,7 @@ def run_launch_plan(plan):
         say(plan.command_line())
         if plan.commit_refusal:
             # LAUNCHER-1409: the plan is printed (it describes the launch), but a real start would refuse: say so and exit non-zero (chainkit's plan check reports it as a problem)
-            say("moe-cache: --dry-run: a real start would REFUSE this plan: " + str(plan.commit_refusal), err=True)
+            say("moe-cache: --dry-run: a real start would REFUSE this plan (the reason is printed above); exit code 1", err=True)
             return 1
         return 0
     # audit 2026-10-29 L2: checked before any helper thread starts, as learn and check do: with another server on the port the restore thread
@@ -7301,7 +7304,7 @@ def run_launch_plan(plan):
             if not new:
                 say(f"moe-cache: llama-server ran out of GPU memory while loading ({what}): free some GPU memory (a game or browser may have taken it), or use a smaller --ctx / -ub / --gpu-margin", err=True)
                 return None
-            say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} (it keeps a fixed {margin:.2f} GiB margin unless --gpu-margin is set: a value from our test PC, not measured on this machine)")
+            say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} " + ("" if a.gpu_margin is not None else f" (it keeps a fixed {margin:.2f} GiB margin: a value from our test PC, not measured on this machine; --gpu-margin sets it)"))
             return new
         if ncmoe_user is not None or "--n-cpu-moe" not in cmd:
             say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin", err=True)
