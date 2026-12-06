@@ -31,7 +31,8 @@ void hybrid_drop(moe_cache_backend_ctx * c, state_t & s, bool quiet = false) {
         h.second.first->data = nullptr;
         h.second.first->buffer = nullptr;
     }
-    if (!quiet && s.hyb_drops++ == 0) {
+    const bool first = s.hyb_drops++ == 0;
+    if (!quiet && first) {
         fprintf(stderr, "moe-cache: hybrid: bank freed so a long prompt can use the GPU; it is loaded again when decoding starts\n");
     }
 }

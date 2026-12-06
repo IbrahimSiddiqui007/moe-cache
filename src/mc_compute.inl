@@ -68,14 +68,14 @@ void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
             ggml_gallocr_t bad = c->galloc_in_alloc;
             c->galloc_in_alloc = nullptr;
             if (bad == c->galloc) {
-                c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+                c->galloc = nullptr;        // no replacement: GPU blocks are off now, and ggml_gallocr_new asserts when the host is out of memory
                 for (auto & tm : c->tmpls) {    // kept graphs were allocated from the freed buffer
                     ggml_free(tm.ctx);
                 }
                 c->tmpls.clear();
                 c->blocks_ran = false;
             } else if (bad == c->alt.galloc && c->alt.gpu) {
-                c->alt.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->alt.gpu));
+                c->alt.galloc = nullptr;
                 for (auto & tm : c->alt.tmpls) {
                     ggml_free(tm.ctx);
                 }
