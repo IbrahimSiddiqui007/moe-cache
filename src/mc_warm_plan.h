@@ -146,6 +146,13 @@ inline size_t run(const std::vector<range_t> & rs, size_t batch_bytes, const std
     return done;
 }
 
+// Owner 2026-12-06 ("only when the file fits RAM"): the read-ahead runs only when the whole model file (every shard) fits in the RAM the server may use. A file larger than
+// that (Flash-Next IQ3_XXS, about 47 GB on a 32 GB PC: turn 1 -7 % with it, one run) cannot stay in the file cache, so the pages read ahead only push out others. cap: the
+// plugin's whole-server RAM cap (physical RAM minus max(4 GiB, 12.5 %), or MOE_CACHE_MAX_RAM_GB / the launcher's lower limit); 0 or (size_t) -1 = unknown: no objection.
+inline bool file_fits(size_t file_bytes, size_t cap) {
+    return cap == 0 || cap == (size_t) -1 || file_bytes <= cap;
+}
+
 // the switch: MOE_CACHE_PREFETCH_EXPERTS (unset: on where the kit's llama.cpp skips its own whole-file prefetch, i.e. Windows; off elsewhere)
 inline bool switch_value(const char * v, bool def) {
     if (!v || !*v) {

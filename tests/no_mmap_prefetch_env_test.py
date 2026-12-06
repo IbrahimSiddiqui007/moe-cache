@@ -45,11 +45,11 @@ os.environ["LLAMA_NO_MMAP_PREFETCH"] = "1"
 check(get([], True) == [], "Windows, user set 1: not added twice")
 
 # LAUNCHER-1396: MOE_CACHE_PREFETCH_EXPERTS. --exact passes 0 explicitly (all platforms, plugin engines only), the user's own value wins, the plan line needs Windows + a profile file.
-def get_pf(args, win, stock=False, profile="p"):
+def get_pf(args, win, stock=False, profile="p", model="m.gguf"):
     a, _, _ = mc.parse_server(["m.gguf", "--no-pin"] + args)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        e = mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", profile, stock, "off", M(win))[3]
+        e = mc.memory_env_stage(a, "llama-server", "lib.so", model, profile, stock, "off", M(win))[3]
     OUT[0] = buf.getvalue()
     return [v for k, v in e if k == "MOE_CACHE_PREFETCH_EXPERTS"]
 os.environ.pop("LLAMA_NO_MMAP_PREFETCH", None); os.environ.pop("MOE_CACHE_PREFETCH_EXPERTS", None)
@@ -67,4 +67,16 @@ check(get_pf(["--exact"], True, profile=PROF) == [], "--exact, user set the vari
 os.environ["MOE_CACHE_PREFETCH_EXPERTS"] = "1"
 check(get_pf(["--exact"], True, profile=PROF) == [], "--exact, user set 1: the user's word wins")
 os.environ.pop("MOE_CACHE_PREFETCH_EXPERTS", None)
+# owner 2026-12-06 "only when the file fits RAM": the line says off for a model file larger than the RAM cap (mocked machine: 27 GiB), on for a 35B-like one
+def sparse(name, gib):
+    pth = os.path.join(T, name)
+    with open(pth, "wb") as f: f.truncate(int(gib * GIB))
+    return pth
+M35 = sparse("m35.gguf", 20.2); M47 = sparse("m47.gguf", 47)
+get_pf(["--max-ram", "29"], True, profile=PROF, model=M35)
+check("expert read-ahead: the cache" in OUT[0] and "only when the model file fits" in OUT[0] and "read-ahead: off" not in OUT[0], "35B-like file (20.2 GiB) under a 29 GB cap (27 GiB): the line says it runs")
+get_pf(["--max-ram", "29"], True, profile=PROF, model=M47)
+check("expert read-ahead: off (model file 47.0 GiB larger than the server's RAM cap 27.0 GiB" in OUT[0] and "are read in the background" not in OUT[0], "47 GiB file under the same cap: the line says off, with the reason")
+get_pf(["--max-ram", "60"], True, profile=PROF, model=M47)
+check("read-ahead: off" not in OUT[0], "--max-ram 60: the cap is the user's, 47 GiB fits, no off line")
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)
