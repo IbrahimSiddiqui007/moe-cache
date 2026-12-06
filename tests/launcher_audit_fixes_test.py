@@ -133,6 +133,29 @@ if sys.platform.startswith("linux"):
     l.send_signal(signal.SIGINT)
     stopped(l, "one Ctrl-C, then the 1 s / 2 s limits")
 
+# row 9 (critic): a server ended after Ctrl-C is never retried
+calls = []
+_once = mc.run_child_once
+try:
+    def fake_once(cmd, env, *a, **k):
+        calls.append(cmd)
+        return -9, {"ready": False, "oom": True, "kvabort": "x", "user_stop": True, "guard": None}
+    mc.run_child_once = fake_once
+    mc.say_exit = lambda *a, **k: None
+    with contextlib.redirect_stderr(io.StringIO()):
+        mc._run_child(["x"], {}, None, False, None, False, lambda: ["again"], lambda: ["again"], lambda rc, seen: (["again"], {}))
+    check(len(calls) == 1, f"a server killed after Ctrl-C starts nothing again ({len(calls)} start)")
+finally:
+    mc.run_child_once = _once
+with tempfile.TemporaryDirectory() as d2:
+    with open(os.path.join(d2, "m-00001-of-99999999.gguf"), "wb") as f:
+        f.write(b"x")
+    try:
+        mc.model_file_bytes(os.path.join(d2, "m-00001-of-99999999.gguf"), strict=True); big = False
+    except OSError:
+        big = True
+    check(big, "strict: a huge shard count in the name is refused at once (no huge set)")
+
 # row 10: our-PC constants are labelled in the plan lines
 M = types.SimpleNamespace
 GIB = 2 ** 30

@@ -2350,6 +2350,7 @@ def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sl
 def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry=None, tune_retry=None):
     rc, seen = run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep)
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)
+    quiet = quiet or bool(seen.get("user_stop"))       # audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
     if getattr(seen.get("guard"), "stopped", None):
         # LAUNCHER-1029: the commit guard ended llama-server because free commit ran out. TerminateProcess gives exit code 1 (not "quiet"), and a log with an out-of-memory
         # line would then start a second load from the same low commit: the thing the guard exists to prevent. No retry; the guard's reason is already said.
@@ -2854,6 +2855,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     first_int[1] += 1
             escalate()
             continue
+    seen["user_stop"] = bool(first_int[1])
     release_awake()
     pump_t.join(timeout=5)             # the last lines llama-server printed (why it stopped) come before the launcher's own verdict
     if rec is not None:
@@ -4504,6 +4506,8 @@ def model_file_bytes(model, strict=False):
         m = re.search(r"-(\d+)-of-(\d+)\.gguf$", model)
         if strict and m:
             n = int(m.group(2))
+            if n > 10000:
+                raise OSError(f"split GGUF: {n} shards is not a real count")
             want = {model[:m.start()] + f"-{i:05d}-of-{m.group(2)}.gguf" for i in range(1, n + 1)}        # exactly shards 1..N by name: a stray `-copy-of-` file or a gap does not count
             if set(paths) != want:
                 raise OSError(f"split GGUF: shards {sorted(os.path.basename(x) for x in want - set(paths))} not found next to {os.path.basename(model)}")
@@ -5981,7 +5985,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
                     cram = pcm
                 extra += ["--cache-ram", cram]
                 cram_auto = True
-                if not pcm:
+                if not re.fullmatch(r"[0-9]+", pcm):
                     say(f"moe-cache: prompt cache: {cram} MiB (rule from our test PC, RESULTS 44: 0 when the server may use under 16 GB, else 2048 MiB; not measured on this machine; -- --cache-ram MiB sets it)")
         except Exception:
             pass
