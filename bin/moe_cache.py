@@ -2830,10 +2830,10 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     def escalate():
         """After a Ctrl-C the child got the same signal and may still be saving: it gets time. A second Ctrl-C (or 30 s after the first) terminates it, a third (or 45 s) kills it:
         a server that ignores the signal can always be stopped from here."""
-        if p.poll() is not None or not first_int[0]:
-            return
-        waited = time.monotonic() - first_int[0]
         try:
+            if p.poll() is not None or not first_int[0]:
+                return
+            waited = time.monotonic() - first_int[0]
             if first_int[1] >= 3 or waited > STOP_KILL_S:
                 p.kill(); escalated[0] = True
             elif (first_int[1] >= 2 or waited > STOP_TERM_S) and not escalated[0]:
@@ -4514,11 +4514,11 @@ def model_file_bytes(model, strict=False):
             if n > 10000:
                 raise OSError(f"split GGUF: {n} shards is not a real count")
             want = {os.path.normpath(model[:m.start()] + f"-{i:05d}-of-{m.group(2)}.gguf") for i in range(1, n + 1)}        # exactly shards 1..N by name: a stray `-copy-of-` file or a gap does not count
-            have = {os.path.normpath(x) for x in paths}                  # glob keeps the user's spelling (`bin//m-...`): compare normalised
-            if not want <= have:
-                raise OSError(f"split GGUF: shards {sorted(os.path.basename(x) for x in want - have)} not found next to {os.path.basename(model)}")
+            have = {os.path.normpath(x): x for x in paths}               # glob keeps the user's spelling (`bin//m-...`): compare normalised, but stat the real path (`link/../` is not `./`)
+            if not want <= set(have):
+                raise OSError(f"split GGUF: shards {sorted(os.path.basename(x) for x in want - set(have))} not found next to {os.path.basename(model)}")
         if strict and m:
-            paths = sorted(want)          # the canonical shards only: a stray backup beside a complete set is not counted
+            paths = [have[w] for w in sorted(want)]          # the canonical shards only: a stray backup beside a complete set is not counted
         return sum(os.path.getsize(p) for p in paths)
     except Exception:
         if strict:
