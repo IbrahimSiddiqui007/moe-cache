@@ -2472,7 +2472,8 @@ def warn_heavy_background():
                 say("moe-cache: " + busy_note(item), err=True)
         except Exception:
             pass
-    threading.Thread(target=_busy_hint, daemon=True, name="busy-hint").start()
+    if not getattr(_TL, "quiet", 0):          # a caller that wants the plan as data (--plan-json, a re-plan) gets no thread that prints on its own
+        threading.Thread(target=_busy_hint, daemon=True, name="busy-hint").start()
 
 
 def say_exit(rc, seen, with_ready):
@@ -2483,6 +2484,9 @@ def say_exit(rc, seen, with_ready):
         say("moe-cache: llama-server was stopped by the memory guard (see the WARNING above); it did not crash", err=True)
         return
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)   # Ctrl-C / terminate
+    if seen.get("user_stop") and not quiet:
+        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C (it did not exit by itself)", err=True)
+        return
     if rc not in (0, None) and not quiet:
         say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
 
@@ -4509,8 +4513,10 @@ def model_file_bytes(model, strict=False):
             if n > 10000:
                 raise OSError(f"split GGUF: {n} shards is not a real count")
             want = {model[:m.start()] + f"-{i:05d}-of-{m.group(2)}.gguf" for i in range(1, n + 1)}        # exactly shards 1..N by name: a stray `-copy-of-` file or a gap does not count
-            if set(paths) != want:
+            if not want <= set(paths):
                 raise OSError(f"split GGUF: shards {sorted(os.path.basename(x) for x in want - set(paths))} not found next to {os.path.basename(model)}")
+        if strict and m:
+            paths = sorted(want)          # the canonical shards only: a stray backup beside a complete set is not counted
         return sum(os.path.getsize(p) for p in paths)
     except Exception:
         if strict:
