@@ -22,7 +22,7 @@ void hybrid_upload(moe_cache_backend_ctx * c, state_t & s) {
     }
 }
 
-void hybrid_drop(moe_cache_backend_ctx * c, state_t & s) {
+void hybrid_drop(moe_cache_backend_ctx * c, state_t & s, bool quiet = false) {
     hybrid_pg_clear(c);                // persistent graphs point into the bank
     ggml_backend_buffer_free(c->hb_buf);
     c->hb_buf = nullptr;
@@ -31,7 +31,7 @@ void hybrid_drop(moe_cache_backend_ctx * c, state_t & s) {
         h.second.first->data = nullptr;
         h.second.first->buffer = nullptr;
     }
-    if (s.hyb_drops++ == 0) {
+    if (!quiet && s.hyb_drops++ == 0) {
         fprintf(stderr, "moe-cache: hybrid: bank freed so a long prompt can use the GPU; it is loaded again when decoding starts\n");
     }
 }
@@ -224,7 +224,7 @@ bool hybrid_reload(moe_cache_backend_ctx * c, state_t & s) {
     try {
         hybrid_upload(c, s);
     } catch (...) {                     // PLUGIN-1404: a throw midway leaves a half-filled bank: never offer it, and do not try the bank again
-        hybrid_drop(c, s);
+        hybrid_drop(c, s, true);         // quiet: its "loaded again" line would say the opposite
         c->hb_dropped = false;
         c->hybrid_failed = true;
         fprintf(stderr, "moe-cache: hybrid: the bank upload threw: the bank is dropped and not used any more\n");
@@ -347,7 +347,7 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     try {
         hybrid_upload(c, s);
     } catch (...) {                     // PLUGIN-1404: a throw midway leaves a half-filled bank: never offer it, and do not try the bank again
-        hybrid_drop(c, s);
+        hybrid_drop(c, s, true);         // quiet: its "loaded again" line would say the opposite
         c->hb_dropped = false;
         c->hybrid_failed = true;
         fprintf(stderr, "moe-cache: hybrid: the bank upload threw: the bank is dropped and not used any more\n");

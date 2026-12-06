@@ -48,6 +48,12 @@ void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
     for (auto & h : c->alt.held) {
         h.filled = false;
     }
+    if (c->alt.gpu) {                   // a throw on the second card: the card guard has put the first card back, the second may still be working with our buffers
+        try {
+            ggml_backend_synchronize(c->alt.gpu);
+        } catch (...) {
+        }
+    }
     if (c->gpu) {
         try {
             ggml_backend_synchronize(c->gpu);
