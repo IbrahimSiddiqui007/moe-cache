@@ -2851,12 +2851,12 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         except KeyboardInterrupt:      # the child got the same Ctrl-C; wait for it to finish
             first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
-            if WINDOWS and env.get("MOE_CACHE_PROFILE") and not saved and p.poll() is None:
-                saved = True           # Windows may end the server without its save at exit: ask for the save first (at most 30 s)
-                try:
+            try:
+                if WINDOWS and env.get("MOE_CACHE_PROFILE") and not saved and p.poll() is None:
+                    saved = True           # Windows may end the server without its save at exit: ask for the save first (at most 30 s)
                     win_request_save(p.pid, env["MOE_CACHE_PROFILE"], timeout=30, proc=p)
-                except KeyboardInterrupt:   # a second Ctrl-C: stop waiting for the save
-                    first_int[1] += 1
+            except KeyboardInterrupt:      # a second Ctrl-C (also inside poll()): stop waiting for the save, count it
+                first_int[1] += 1
             escalate()
             continue
     seen["user_stop"] = bool(first_int[1])
