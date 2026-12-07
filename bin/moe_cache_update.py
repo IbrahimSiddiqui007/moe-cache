@@ -98,7 +98,7 @@ def installer_command(layout, script, tag, env=None, base=None):
     return [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Root", layout["root"]] + (["-BaseUrl", base] if base else []) + ([] if on_path(os.path.join(layout["root"], "bin"), env) else ["-NoPath"]), env
 
 
-KIT_MODULES = "moe_cache, moe_cache_logclass, moe_cache_ui, moe_cache_on_demand, moe_cache_pick, moe_cache_pack, moe_cache_model, moe_cache_launch"
+KIT_MODULES = "moe_cache, moe_cache_ui, moe_cache_on_demand, moe_cache_pick, moe_cache_pack, moe_cache_model, moe_cache_launch"
 
 
 def new_bin_dir(layout):

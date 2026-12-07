@@ -74,5 +74,9 @@ for f in glob.glob(os.path.join(HERE, "bin", "moe_cache*.py")):
         if not os.path.isfile(os.path.join(HERE, "bin", mod + ".py")):
             check(False, f"{os.path.basename(f)} imports {mod}, which is not in bin/")
 kit = open(os.path.join(HERE, "tools", "make_windows_kit.sh"), encoding="utf-8").read()
-check('"$X"/bin/*.py' in kit and "moe_cache_logclass" in kit and "moe_cache_logclass" in up.KIT_MODULES, "the Windows kit copies every bin/*.py; kit and updater import checks name the classifier")
+ui_src = open(os.path.join(HERE, "bin", "moe_cache_ui.py"), encoding="utf-8").read()
+check('"$X"/bin/*.py' in kit and "moe_cache_logclass" in kit, "the Windows kit copies every bin/*.py and its import check names the classifier")
+# the updater's list is also run against an OLDER kit (--allow-downgrade): newer modules are reached through the imports of the listed ones
+check("import moe_cache_logclass" in ui_src and "moe_cache_ui" in up.KIT_MODULES and "moe_cache_logclass" not in up.KIT_MODULES,
+      "the updater reaches the classifier through moe_cache_ui, so a downgrade to a version without it is not rolled back")
 sys.exit(1 if fails else 0)
