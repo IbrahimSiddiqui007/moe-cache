@@ -94,7 +94,7 @@ def installer_command(layout, script, tag, env=None, base=None):
         if layout.get("command"):
             argv += ["--bin-dir", os.path.dirname(layout["command"])]
         return argv, env
-    ps = win_tool("powershell", windows=True, env=env)
+    ps = win_tool("powershell", windows=True)       # reads os.environ, whose names ignore case on Windows (the `env` copy's do not)
     return [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Root", layout["root"]] + (["-BaseUrl", base] if base else []) + ([] if on_path(os.path.join(layout["root"], "bin"), env) else ["-NoPath"]), env
 
 
