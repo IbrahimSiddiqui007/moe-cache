@@ -51,6 +51,18 @@ with tempfile.TemporaryDirectory() as d:
     check(strict2, "strict: a stray `-copy-of-` file does not stand in for a missing shard")
     check("os.path.getsize(model)" not in body and "model_file_bytes(model, strict=True)" in body, "load_mode_cache_none sizes the model with model_file_bytes")
 
+# LAUNCHER-1431: strict sizing counts regular files only
+with tempfile.TemporaryDirectory() as d:
+    with open(os.path.join(d, "m-00001-of-00002.gguf"), "wb") as f:
+        f.truncate(1000)
+    os.mkdir(os.path.join(d, "m-00002-of-00002.gguf"))
+    for name, what in (("m-00001-of-00002.gguf", "a folder with a shard's name"), ("m-00001-of-00000.gguf", "a shard count of zero")):
+        try:
+            mc.model_file_bytes(os.path.join(d, name), strict=True); refused = False
+        except OSError:
+            refused = True
+        check(refused, f"strict: {what} is an error, not a size")
+
 # 1409: --dry-run with a refusal exits non-zero and prints the plan and the refusal
 class P:
     def __init__(s, refusal):
@@ -138,6 +150,20 @@ if sys.platform.startswith("linux"):
     l = launch({"T1": "1", "T2": "2"}); time.sleep(0.5)
     l.send_signal(signal.SIGINT)
     stopped(l, "one Ctrl-C, then the 1 s / 2 s limits")
+    # LAUNCHER-1431: a Ctrl-C after the spawn but before the wait loop (here: inside the RAM note's setup) is held, not lost with the server left running
+    slow = "m.start_ram_note = lambda p, env: (time.sleep(1), print('IN-SETUP', flush=True), time.sleep(1.5)); "
+    plain_drv, drv = drv, drv.replace("m.run_child_once(", slow.replace("%", "%%") + "m.run_child_once(").replace("import sys,os,signal,", "import sys,os,signal,time,")
+    for presses, label in ((1, "one Ctrl-C during startup"), (3, "three Ctrl-C during startup")):
+        l = launch({"T1": "1", "T2": "2"})
+        end = time.monotonic() + 10
+        while time.monotonic() < end and not any("IN-SETUP" in x for x in list(l.lines)):
+            time.sleep(0.05)
+        for _ in range(presses):
+            l.send_signal(signal.SIGINT); time.sleep(0.2)
+        stopped(l, label)
+        time.sleep(0.3)
+        check(any("LAUNCHER-DONE" in x for x in l.lines), f"{label}: the launcher ran to its end (no traceback)")
+    drv = plain_drv
 
 # row 9 (critic): a server ended after Ctrl-C is never retried
 calls = []
@@ -225,5 +251,28 @@ check("guesses from our test PC" in out.getvalue(), "the RAM line labels the 3.0
 src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
 for key in ("our-PC rule, not measured: 0 when the server may use under 16 GB", "context checkpoints: 8 per conversation (our default", "our-PC rule, not measured: a fixed figure", "a value from our test PC, not measured on this machine"):
     check(key in src, f"label present: {key[:40]}")
+# LAUNCHER-1431: 1408 and 1409 through the whole `server --dry-run` path (the fake machines of launch_plan_test), not a source search or a hand-made plan
+import struct  # noqa: E402
+sys.path.insert(0, HERE)
+import launch_plan_test as lp, sparsefile  # noqa: E402,E401
+def stock_env():
+    os.environ["MOE_CACHE_STOCK_WHEN_FITS"] = "1"
+with tempfile.TemporaryDirectory() as d:
+    first = os.path.join(d, "m-00001-of-00002.gguf")
+    lp.make_synthetic_model(first, n_layers=40, ne1=256)          # about 8.7 GiB: alone it fits the RAM
+    for gib, want in ((0.1, "none"), (10, "mmap")):          # 10 GiB more still fits the engine rule (stock), but not a private copy
+        with open(os.path.join(d, "m-00002-of-00002.gguf"), "wb") as f:
+            f.write(b"GGUF" + struct.pack("<IQQ", 3, 0, 0)); sparsefile.truncate(f, int(gib * 2**30))
+        r = lp.run_case("linux", ["--vram", "8", "--gpu-cache", "auto"], [], first, d, call=stock_env)
+        line = next((x for x in r["stdout"].splitlines() if "llama-server" in x and " -m " in x), "")
+        check(r["rc"] == 0 and "--moe-cache-mib" in line and "LD_PRELOAD" not in line and f"--load-mode {want}" in line, f"full dry run, second shard {gib} GiB: stock engine, --load-mode {want}")
+    one = os.path.join(d, "one.gguf")
+    lp.make_synthetic_model(one)
+    lp.MACHINES["win_no_commit"] = dict(lp.MACHINES["win"], commit=(40e9, 0.0))
+    for name, want in (("win_no_commit", 1), ("win", 0)):
+        r = lp.run_case(name, ["--ctx", "131072"], [], one, d)
+        n = r["stderr"].count("not starting: this model at this context needs")
+        check(r["rc"] == want and n == want and r["stderr"].count("would REFUSE") == want and "llama-server" in r["stdout"],
+              f"full dry run on {name}: exit {r['rc']} (want {want}), the reason printed {n} time(s), the plan printed")
 print("launcher audit fixes test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)

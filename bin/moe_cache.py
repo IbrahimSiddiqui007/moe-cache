@@ -2717,7 +2717,18 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         kw["preexec_fn"] = _child_low_linux if low else _die_with_parent_linux
     elif low and WINDOWS:
         kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
-    p = subprocess.Popen(cmd, **kw)
+    held = [0]                         # LAUNCHER-1431: a Ctrl-C between the spawn and the wait loop below is only counted here and handled in the loop, or the launcher would leave the server behind
+    hold = threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    if hold:
+        def hold_int(sig, frame):
+            held[0] += 1
+        signal.signal(signal.SIGINT, hold_int)
+    try:
+        p = subprocess.Popen(cmd, **kw)
+    except BaseException:
+        if hold:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+        raise
     if env.get("MOE_CACHE_GPU_MEM_LOG", "") not in ("", "0"):         # R2-06, default off: dedicated / shared GPU memory of llama-server, once a second
         try:
             planner_path()
@@ -2845,6 +2856,12 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     while True:
         try:
             try:
+                if hold:                           # from here a Ctrl-C raises inside this try again; the ones held during setup are raised now
+                    hold = False
+                    signal.signal(signal.SIGINT, signal.default_int_handler)
+                    if held[0]:
+                        first_int[1] += held[0] - 1
+                        raise KeyboardInterrupt
                 rc = p.wait(timeout=1)             # never an unbounded wait: on Windows Ctrl-C cannot interrupt WaitForSingleObject, and after a first Ctrl-C the time limits above must act
                 break
             except subprocess.TimeoutExpired:
@@ -4523,6 +4540,8 @@ def model_file_bytes(model, strict=False):
                 raise OSError(f"split GGUF: shards {sorted(os.path.basename(x) for x in want - set(have))} not found next to {os.path.basename(model)}")
         if strict and m:
             paths = [have[w] for w in sorted(want)]          # the canonical shards only: a stray backup beside a complete set is not counted
+        if strict and not (paths and all(os.path.isfile(p) for p in paths)):
+            raise OSError("not every shard is a file")       # LAUNCHER-1431: a folder with a shard's name has a size too
         return sum(os.path.getsize(p) for p in paths)
     except Exception:
         if strict:
