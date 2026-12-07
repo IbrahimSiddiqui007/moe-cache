@@ -66,11 +66,12 @@ def check_token_clock(lru):
     m = re.search(r"if \(mclru::starts_new_decode_token\(dl, last_dec_layer, loop_start, loop_end, loop_count, loop_pass\)\) \{\s*tok\+\+;\s*\}", c)
     return [] if m else ["the decode-token clock no longer asks mclru::starts_new_decode_token(...) before tok++ (a loop pass would count as a token)"]
 
-def check_rebalance(state, rebal):
+def check_rebalance(state, rebal, config):
     p = []
     if not re.search(r"bool\s+rb_on\s*=\s*true;", state):
         p.append("idle rebalance is no longer on by default (rb_on)")
-    if not re.search(r'getenv\("MOE_CACHE_IDLE_REBALANCE"\)\)\s*\{\s*rb_on = strcmp\(v, "0"\) != 0;', state):
+    # the switch is parsed in src/mc_config.h (read_tuning), which the constructor calls
+    if not re.search(r'env\("MOE_CACHE_IDLE_REBALANCE"\)\)\s*\{\s*c\.rb_on = strcmp\(v, "0"\) != 0;', config) or "mccfg::read_tuning(*this," not in strip_comments(state):
         p.append("MOE_CACHE_IDLE_REBALANCE=0 no longer turns it off")
     if "rb_choose(" not in strip_comments(rebal):
         p.append("the idle thread no longer calls rb_choose()")
@@ -86,13 +87,14 @@ def check(ok, what):
 
 compute, backend, hybrid = read("src/mc_compute.inl"), read("src/mc_backend.inl"), read("src/mc_hybrid.inl")
 lru, rebal = read("src/mc_state_lru.inl"), read("src/mc_state_rebalance.inl")
+config = read("src/mc_config.h")
 # the state struct's members live in src/mc_state_*.h since cleanup-002; read them together with mc_state.inl
 state = read("src/mc_state.inl") + "".join("\n" + read("src/" + h) for h in sorted(os.listdir(os.path.join(HERE, "src"))) if h.startswith("mc_state_") and h.endswith(".h"))
 
 check(check_gpu_catch(compute, backend, hybrid) == [], f"GPU_CATCH: both GPU blocks run inside mcguard::guarded() ({check_gpu_catch(compute, backend, hybrid)})")
 check(check_lru(lru) == [], f"LRU rule: the sibling path asks the rule ({check_lru(lru)})")
 check(check_token_clock(lru) == [], f"token clock: tok++ asks the loop rule ({check_token_clock(lru)})")
-check(check_rebalance(state, rebal) == [], f"idle rebalance: on by default, rb_choose() called, stops when a graph starts ({check_rebalance(state, rebal)})")
+check(check_rebalance(state, rebal, config) == [], f"idle rebalance: on by default, rb_choose() called, stops when a graph starts ({check_rebalance(state, rebal, config)})")
 
 def mutate(text, old, new, what):
     if old not in text:
@@ -119,9 +121,11 @@ if m: check(check_lru(m), "mutation: the LRU rule bypassed (always refresh) is c
 m = mutate(lru, "if (mclru::starts_new_decode_token(dl, last_dec_layer, loop_start, loop_end, loop_count, loop_pass)) { tok++; }", "if (dl < last_dec_layer) { tok++; }", "token clock bypassed")
 if m: check(check_token_clock(m), "mutation: the token clock bypassing the loop rule is caught")
 m = mutate(rebal, "rb_choose(units, free_b, rb_cap_bytes, rb_gain, rb_min_score)", "std::vector<rb_pick>()", "rb_choose removed")
-if m: check(check_rebalance(state, m), "mutation: rb_choose() removed from the idle thread is caught")
+if m: check(check_rebalance(state, m, config), "mutation: rb_choose() removed from the idle thread is caught")
 m = mutate(state, "bool   rb_on = true;", "bool   rb_on = false;", "rebalance off by default")
-if m: check(check_rebalance(m, rebal), "mutation: idle rebalance off by default is caught")
+if m: check(check_rebalance(m, rebal, config), "mutation: idle rebalance off by default is caught")
+m = mutate(config, "c.rb_on = strcmp(v, \"0\") != 0;", "c.rb_on = true;", "MOE_CACHE_IDLE_REBALANCE=0 ignored")
+if m: check(check_rebalance(state, rebal, m), "mutation: MOE_CACHE_IDLE_REBALANCE=0 ignored is caught")
 
 print("FAIL: " + "; ".join(fails) if fails else "guard wiring: all checks passed")
 sys.exit(1 if fails else 0)
