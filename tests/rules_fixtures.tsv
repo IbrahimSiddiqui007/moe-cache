@@ -75,6 +75,8 @@ prefetch	0_0	on	on
 prefetch	1	on	on
 prefetch	yes	on	on
 prefetch	junk	on	on
+prefetch	 0 	on	on
+prefetch	　off	on	on
 # MOE_CACHE_PROMPT_OFFLOAD
 offload	<unset>	off	off
 offload	<empty>	off	off

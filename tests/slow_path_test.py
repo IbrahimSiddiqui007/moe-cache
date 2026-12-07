@@ -59,6 +59,8 @@ for name in sorted(n for n in dir(logs) if n.startswith("PHRASE_") and n != "PHR
     check(text in launcher, f"the launcher still prints logs.{name} ('{text[:50]}')")
 check("'all experts'} fit in your GPU memory" in launcher, "the launcher still prints logs.PHRASE_ALL_GPU (built from two parts)")
 
+check(logs.PHRASE_ALL_GPU not in logs.PHRASE_PLACED_CPU and logs.PHRASE_CACHED_LAYERS not in logs.PHRASE_PLACED_CPU, "the -ot variant of the all-on-GPU line has its own phrase")
+
 # one classifier: whatever the page lifts as a warning, the Monitor does not call plain info
 for l in ("moe-cache: llama-server exited with code -9", "moe-cache: llama-server was stopped by signal 9", "llama-server: invalid argument: --foo",
           "moe-cache: MOE_CACHE_WIN_VIEW: Windows refused a working-set minimum of 21.97 GiB (error 1314): resident experts may be trimmed"):
@@ -72,5 +74,8 @@ for f in glob.glob(os.path.join(HERE, "bin", "moe_cache*.py")):
         if not os.path.isfile(os.path.join(HERE, "bin", mod + ".py")):
             check(False, f"{os.path.basename(f)} imports {mod}, which is not in bin/")
 kit = open(os.path.join(HERE, "tools", "make_windows_kit.sh"), encoding="utf-8").read()
-check('"$X"/bin/*.py' in kit and "moe_cache_logclass" in kit and "moe_cache_logclass" in up.KIT_MODULES, "the Windows kit copies every bin/*.py; kit and updater import checks name the classifier")
+ui_src = open(os.path.join(HERE, "bin", "moe_cache_ui.py"), encoding="utf-8").read()
+check('"$X"/bin/*.py' in kit and "moe_cache_logclass" in kit, "the Windows kit copies every bin/*.py and its import check names the classifier")
+check("import moe_cache_logclass" in ui_src and "moe_cache_ui" in up.KIT_MODULES and "moe_cache_logclass" not in up.KIT_MODULES,
+      "the updater reaches the classifier through moe_cache_ui, so a downgrade to a version without it is not rolled back")
 sys.exit(1 if fails else 0)

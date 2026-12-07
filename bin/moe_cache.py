@@ -5659,7 +5659,7 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
     MOE_CACHE_LOOP_UB and every other case outside loop_default_on keep the old engine choice."""
     if not getattr(a, "loop_armed", False):
         return False                               # only inside _loop_switch_plan's checked pass (fail closed: a direct call or an unchecked path keeps the old choice)
-    if getattr(a, "long_prompt", False) or os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "").strip():
+    if getattr(a, "long_prompt", False) or prompt_offload_wanted(os.environ.get("MOE_CACHE_PROMPT_OFFLOAD")):
         return False                               # your --long-prompt / prompt offload asks for the plugin's prompt paths: the old engine choice
     own = ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe", "-ot", "--override-tensor")
     if str(getattr(a, "gpu_cache", "") or "") not in ("", "auto") or getattr(a, "n_cpu_moe", None) or any(x in own or x.startswith(tuple(o + "=" for o in own)) for x in extra):

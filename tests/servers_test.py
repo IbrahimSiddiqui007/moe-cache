@@ -257,6 +257,33 @@ srv3.RequestHandlerClass.runner.state = "idle"
 ui.Runner.start = _orig_start
 srv3.shutdown()
 base = base_main
+
+# TOOLS-1419 F1: a status poll while start() is still running must not drop the server, and "start another server" does not hold its lock meanwhile
+class _Slow(ui.Handler):
+    extra, store = {}, srv.RequestHandlerClass.store
+    runner = ui.Runner()
+    def __init__(self): pass
+    def settings(self, body): return dict(body)
+_h, _seen = _Slow(), []
+def _polling_start(self, s, on_demand=False):
+    self.reset(s)                                     # as the real start: idle for a moment
+    _seen.append((_h.live_extra(), _h.extra_get(s["port"]) is self, ui.Handler.start_lock.locked()))
+    if s.get("boom"):
+        raise ValueError("boom")
+    self.state = "ready"
+ui.Runner.start = _polling_start
+_h.reserve_extra(7001, {"port": 7001, "model": alpha}, _r := ui.Runner())
+_h.start_reserved(_r, {"port": 7001, "model": alpha})
+check(_seen[-1][:2] == ([7001], True) and not _r.pending and _h.live_extra() == [7001], f"F1: a poll during start() keeps the server in the list ({_seen[-1]})")
+_h.extra.clear(); _h.fits_next_to_running = lambda s: None; _h.managed = lambda: []
+_h.start_extra({"port": 7002, "model": beta})
+check(_seen[-1] == ([7002], True, False), f"start another server: port reserved, lock free while it starts ({_seen[-1]})")
+try:
+    _h.start_extra({"port": 7003, "model": gamma, "boom": True}); _err = None
+except ValueError as e:
+    _err = str(e)
+check(_err == "boom" and _h.extra_get(7003) is None and _h.live_extra() == [7002], "a start that fails leaves no entry behind")
+ui.Runner.start = _orig_start
 page2 = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
 check("/api/servers/plan" in page2 and "/api/servers/group" in page2, "page: the split panel calls plan and group")
 

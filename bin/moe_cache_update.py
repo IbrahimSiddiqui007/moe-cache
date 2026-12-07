@@ -7,7 +7,7 @@ failure. On Linux the previous version stays in versions/ (MOE_CACHE_KEEP_PREVIO
 kit stays as kit.prev. After the swap it runs the new command's --version and imports the launcher modules from the new folder (no model); a failure
 puts the previous version back.
 A copy that was not put there by the installer (a git checkout, an unpacked tarball or kit) is not touched: the command says so and stops.
-Standard library only."""
+Standard library and the kit's own moe_cache_wintool only."""
 import json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -98,7 +98,8 @@ def installer_command(layout, script, tag, env=None, base=None):
     return [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Root", layout["root"]] + (["-BaseUrl", base] if base else []) + ([] if on_path(os.path.join(layout["root"], "bin"), env) else ["-NoPath"]), env
 
 
-KIT_MODULES = "moe_cache, moe_cache_logclass, moe_cache_ui, moe_cache_on_demand, moe_cache_pick, moe_cache_pack, moe_cache_model, moe_cache_launch"
+# only modules every installable version has: this list is also run against an OLDER kit (--allow-downgrade). Newer ones are reached through these imports.
+KIT_MODULES = "moe_cache, moe_cache_ui, moe_cache_on_demand, moe_cache_pick, moe_cache_pack, moe_cache_model, moe_cache_launch"
 
 
 def new_bin_dir(layout):

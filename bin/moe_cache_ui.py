@@ -1304,6 +1304,7 @@ class Runner:
         self.p = None
         self.share = {"state": "idle"}      # "Share my numbers": bench-report as a child process (survives a server Start / Stop)
         self.share_p = None
+        self.pending = False                # in the page's server list but start() has not returned: not a finished server
         self.reset({})
 
     def reset(self, s):
@@ -1562,9 +1563,10 @@ class Runner:
                 self.mode = "stock llama-server (the model fits in RAM)"
             elif logs.PHRASE_FITS_PARTIAL in line:
                 self.fit_partial = True                  # the launcher's plugin_for_partial_offload line
-            elif logs.PHRASE_CACHED_LAYERS in line:
+            elif logs.PHRASE_CACHED_LAYERS in line or logs.PHRASE_PLACED_CPU in line:
                 self.mode = "moe-cache " + {"fast": "--fast", "hybrid": "--hybrid"}.get(self.settings.get("mode"), "exact" if self.settings.get("mode") == "exact" else "default") \
-                    + (" (the model fits in RAM, some experts on the CPU)" if getattr(self, "fit_partial", False) else "")
+                    + (" (the experts you placed on the CPU)" if logs.PHRASE_PLACED_CPU in line
+                       else " (the model fits in RAM, some experts on the CPU)" if getattr(self, "fit_partial", False) else "")
             elif logs.PHRASE_ALL_GPU in line:
                 self.mode = "all experts on the GPU"
             if line.startswith(logs.PHRASE_MTP):
@@ -2483,7 +2485,7 @@ class Handler(BaseHTTPRequestHandler):
     fails = {}                  # remote address -> times of wrong tokens
     fails_lock = threading.Lock()          # TOOLS-1419: requests run in threads; `fails` and `extra` are only changed or walked under their lock
     extra_lock = threading.RLock()
-    start_lock = threading.Lock()          # one "start another server" at a time: its port and count checks and the insert belong together
+    start_lock = threading.Lock()          # one "start another server" at a time checks port and count and reserves; not held while it starts
     extra = None                # GUI-013: {port: Runner} of the further servers this page started (the main one is `runner`)
     token = ""                  # random per run: the URL the launcher opens carries it once, the page keeps it in memory
     server_version = "moe-cache-ui"
@@ -2811,7 +2813,7 @@ class Handler(BaseHTTPRequestHandler):
                 agent = body.get("agent")
                 if agent not in ("opencode", "hermes"):
                     raise ValueError("agents: opencode, hermes")
-                r = self.runner if body.get("port") in (None, "") else self.extra.get(number(body.get("port"), 1, 65535, int, "port"))
+                r = self.runner if body.get("port") in (None, "") else self.extra_get(number(body.get("port"), 1, 65535, int, "port"))
                 if r is None:
                     raise ValueError("port: a server this page started")
                 if r.state not in ("ready", "waiting"):
@@ -2892,7 +2894,7 @@ class Handler(BaseHTTPRequestHandler):
         port = number(port, 1, 65535, int, "port")
         if port == int(self.runner.settings.get("port") or 8080) and self.runner.state in ("ready", "waiting"):
             return self.runner
-        r = self.extra.get(port)
+        r = self.extra_get(port)
         if r is not None:
             return r
         if port not in PEEK_PORTS:
@@ -2909,13 +2911,29 @@ class Handler(BaseHTTPRequestHandler):
         with self.extra_lock:
             return dict(self.extra)
 
+    def extra_get(self, port):
+        with self.extra_lock:
+            return self.extra.get(port)
+
+    def reserve_extra(self, port, s, r):
+        """Puts a server that is about to start into the list, so its port and model count as taken and no status poll drops it. start_reserved() must follow."""
+        r.settings, r.pending = s, True
+        with self.extra_lock:
+            self.extra[port] = r
+
+    def start_reserved(self, r, s):
+        try:
+            r.start(s)
+        finally:
+            r.pending = False
+
     def live_pairs(self):
         """(port, Runner) of the further servers that are starting or running; finished ones are dropped."""
         with self.extra_lock:
             for port, r in list(self.extra.items()):
-                if r.state in ("exited", "stopped", "idle", "failed") and not (r.p and r.p.poll() is None):
+                if r.state in ("exited", "stopped", "idle", "failed") and not r.pending and not (r.p and r.p.poll() is None):
                     del self.extra[port]
-            return [(p, r) for p, r in self.extra.items() if r.state in ("starting", "ready", "waiting", "stopping")]
+            return [(p, r) for p, r in self.extra.items() if r.pending or r.state in ("starting", "ready", "waiting", "stopping")]
 
     def live_extra(self):
         """Ports of the further servers that are starting or running."""
@@ -2932,11 +2950,19 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def start_extra(self, body):
-        with self.start_lock:
-            return self._start_extra(body)
+        with self.start_lock:                  # the checks and the reservation belong together; the start itself runs without the lock
+            port, s, r = self._reserve_new(body)
+        try:
+            self.start_reserved(r, s)
+        except BaseException:
+            with self.extra_lock:
+                if self.extra.get(port) is r:
+                    del self.extra[port]
+            raise
+        return {"port": port, "managed": self.managed(), "share_ram": bool(s.get("share_ram"))}
 
-    def _start_extra(self, body):
-        """GUI-013: starts one more server. The port must be free and differ from every server of this page; at most MAX_EXTRA more run at once
+    def _reserve_new(self, body):
+        """GUI-013: checks and reserves one more server (start_extra starts it): (port, settings, Runner). The port must be free and differ from every server of this page; at most MAX_EXTRA more run at once
         (each model takes its own RAM: the planner's numbers are for one model alone, the page says so)."""
         s = self.settings(body)
         port = int(s.get("port") or 8080)
@@ -2951,10 +2977,8 @@ class Handler(BaseHTTPRequestHandler):
         if used and not s.get("ram"):
             s["share_ram"] = True                  # next to a running server: count the RAM it holds before sizing this one (the running one keeps its plan)
         r = Runner()
-        r.start(s)
-        with self.extra_lock:
-            self.extra[port] = r
-        return {"port": port, "managed": self.managed(), "share_ram": bool(s.get("share_ram"))}
+        self.reserve_extra(port, s, r)
+        return port, s, r
 
     def running(self):
         """Runners of this page that are starting or running: the main one and the further ones."""
@@ -3066,10 +3090,9 @@ class Handler(BaseHTTPRequestHandler):
             for i, s in enumerate(runs):
                 r = self.runner if i == 0 else Runner()
                 if i:
-                    with self.extra_lock:
-                        self.extra[s["port"]] = r
+                    self.reserve_extra(s["port"], s, r)
                 try:
-                    r.start(s)
+                    self.start_reserved(r, s)
                 except ValueError as e:
                     r.add_line("ui: could not start: " + str(e))
                     self.set_group_error(f"{shortname(s['model'])} on port {s['port']} could not start: {e}" + (" (the servers started before it keep running)" if i else ""))
@@ -3081,7 +3104,7 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, "plan": view, "ports": [s["port"] for s in runs]}
 
     def stop_extra(self, port):
-        r = self.extra.get(port) if isinstance(port, int) else None
+        r = self.extra_get(port) if isinstance(port, int) else None
         if r is None:
             raise ValueError("no such server of this page (the main server has its own Stop button)")
         threading.Thread(target=r.stop, daemon=True).start()
