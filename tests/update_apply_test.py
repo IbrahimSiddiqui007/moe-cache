@@ -3,7 +3,7 @@
 installer did not put there is refused, same version is a no-op, --dry-run downloads nothing, a good update installs the new version and keeps
 the previous one in versions/, a damaged package makes the installer refuse and leaves the old install working. Linux only.
    python3 tests/update_apply_test.py"""
-import hashlib, io, os, shutil, subprocess, sys, tarfile, tempfile
+import hashlib, io, os, re, shutil, subprocess, sys, tarfile, tempfile
 if not sys.platform.startswith("linux"):
     print("update --apply test: Linux only, skipped"); sys.exit(0)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -197,6 +197,45 @@ check(sorted(os.listdir(os.path.join(prefix, "versions"))) == ["moe-cache-v9.9.1
 check("ln -sfn versions/moe-cache-v9.9.1-ggml0.26-linux-x86_64" in out, "...and the roll-back command is printed")
 subprocess.run(["ln", "-sfn", "versions/moe-cache-v9.9.1-ggml0.26-linux-x86_64", os.path.join(prefix, "current")], check=True)
 check(subprocess.run([os.path.join(bindir, "moe-cache"), "--version"], capture_output=True, text=True).stdout.strip() == "moe-cache 9.9.1", "...and that command really rolls back")
+
+# RELEASE-1381: the release's REAL launcher (its --version print, with a BUILD_COMMIT as a release kit has) passes the check after the swap. Updaters
+# installed with 0.3.8 - 0.3.9.2 compare line 1 of --version with 'moe-cache X.Y.Z' exactly, so line 1 must stay bare; the commit goes on line 2.
+def real_release(ver, commit="abc123456"):
+    d = os.path.join(T, "rel-real-" + ver); os.makedirs(d, exist_ok=True)
+    n = f"moe-cache-v{ver}-ggml0.26-linux-x86_64"
+    with tarfile.open(os.path.join(d, n + ".tar.gz"), "w:gz") as tf:
+        def put(name, data, mode=0o644):
+            ti = tarfile.TarInfo(f"{n}/{name}"); ti.size = len(data); ti.mode = mode; tf.addfile(ti, io.BytesIO(data))
+        for f in sorted(os.listdir(os.path.join(HERE, "bin"))):
+            if f.endswith(".py"):
+                data = open(os.path.join(HERE, "bin", f), "rb").read()
+                if f == "moe_cache.py":
+                    data, hit = re.subn(rb'(?m)^VERSION = "[^"]*"', b'VERSION = "' + ver.encode() + b'"', data)
+                    assert hit == 1
+                put("bin/" + f, data, 0o755)
+        for f in sorted(os.listdir(os.path.join(HERE, "planner"))):
+            if f.endswith(".py"):
+                put("planner/" + f, open(os.path.join(HERE, "planner", f), "rb").read())
+        put("BUILD_COMMIT", (commit + "\n").encode())
+        put("models.json", open(os.path.join(HERE, "models.json"), "rb").read())      # the launcher reads it at import
+    h = hashlib.sha256(open(os.path.join(d, n + ".tar.gz"), "rb").read()).hexdigest()
+    open(os.path.join(d, "SHA256SUMS"), "w").write(h + f"  {n}.tar.gz\n")
+    open(os.path.join(d, "install.sh"), "w").write(open(os.path.join(HERE, "install.sh")).read())
+    return d
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.3", yes=True, env=env, base_url="file://" + real_release("9.9.3")))
+check(rc == 0, f"a release with the real launcher and a commit label passes the check ({out.strip()[-200:]})")
+shown = subprocess.run([os.path.join(bindir, "moe-cache"), "--version"], capture_output=True, text=True, env=env).stdout.splitlines()
+check(shown == ["moe-cache 9.9.3", "commit abc123456"], f"...its --version: line 1 bare (what installed updaters compare), line 2 the commit ({shown})")
+subprocess.run(["ln", "-sfn", "versions/moe-cache-v9.9.1-ggml0.26-linux-x86_64", os.path.join(prefix, "current")], check=True)
+
+# ...and the check itself accepts what published releases print: bare (up to 0.3.7), labelled (0.3.8 - 0.3.9.2) and two lines; nothing else
+class R:
+    def __init__(self, out): self.returncode, self.stdout, self.stderr = 0, out, ""
+for printed, ok in (("moe-cache 9.9.2\n", True), ("moe-cache 9.9.2 (commit abc123456)\n", True), ("moe-cache 9.9.2 (commit abc123456-dirty)\n", True),
+                    ("moe-cache 9.9.2\ncommit abc123456\n", True), ("moe-cache 9.9.20\n", False), ("moe-cache 9.9.1 (commit abc123456)\n", False),
+                    ("moe-cache 9.9.2 (something else)\n", False), ("", False)):
+    bad = up.verify_new({"kind": "linux", "prefix": prefix}, "v9.9.2", "x", run=lambda cmd, **k: R(printed if cmd[-1] == "--version" else ""))
+    check((bad == "") == ok, f"after the swap, {printed!r} is {'accepted' if ok else 'refused'}")
 
 print("FAIL: " + "; ".join(fails) if fails else "update --apply: all checks passed")
 sys.exit(1 if fails else 0)

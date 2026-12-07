@@ -9434,7 +9434,10 @@ def main():
         from moe_cache_record import main as record_main
         return record_main(sys.argv[2:]) or 0
     if sys.argv[1:2] in (["--version"], ["-V"], ["version"]):
-        say(f"moe-cache {version_label()}")
+        say(f"moe-cache {VERSION}")      # RELEASE-1381: line 1 stays bare: installed updaters (0.3.8 - 0.3.9.2) compare it exactly, so the commit has its own line
+        commit = build_commit()
+        if commit:
+            say(f"commit {commit}")
         return 0
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         say(__doc__.strip())

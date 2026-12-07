@@ -109,7 +109,8 @@ def verify_new(layout, tag, command, run=subprocess.run):
     try:
         r = run([command, "--version"], capture_output=True, text=True, timeout=60, shell=False)
         got = (r.stdout or "").strip().splitlines()[:1]
-        if r.returncode or not got or got[0] != want:
+        # RELEASE-1381: line 1 is 'moe-cache X.Y.Z'; 0.3.8 - 0.3.9.2 put the commit on that line, as ' (commit abc123456)'
+        if r.returncode or not got or not re.fullmatch(re.escape(want) + r"( \(commit [0-9a-f]{7,40}(-dirty)?\))?", got[0]):
             return f"`{command} --version` printed {got or r.stderr.strip()[-120:]}, expected '{want}'"
         r = run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, sys.argv[1]); import {KIT_MODULES}", new_bin_dir(layout)],
                 capture_output=True, text=True, timeout=120)
