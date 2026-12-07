@@ -619,108 +619,22 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             }
         }
         int n_io = 5;   // helper threads; the calling thread reads too, so MOE_CACHE_IO_THREADS=N means N parallel readers in total
-        if (const char * v = getenv("MOE_CACHE_IO_THREADS")) {
-            n_io = std::max(0, std::min(63, atoi(v) - 1));
-        }
+        const auto env = [](const char * n) -> const char * { return getenv(n); };      // for the parsers of mc_config.h
+        mccfg::read_io_threads(n_io, env);
         for (int i = 0; i < n_io; i++) {
             workers.emplace_back([this, i] { worker_main(i + 1); });
         }
         fprintf(stderr, "moe-cache: cache mode, %.2f GiB, %zu tensors in %s, layers %s\n", budget / 1073741824.0, file_tensors.size(), file, layer_range().c_str());
-        if (const char * ex = getenv("MOE_CACHE_EXEC")) {
-            exec_on = strcmp(ex, "0") != 0;
-            exec_force = strcmp(ex, "2") == 0;        // tests: never step aside, even when everything is resident and bandwidth-bound
-        }
-        if (const char * v = getenv("MOE_CACHE_TEST_SKIP_PCT")) {     // TEST-1170: timing only
-            test_skip_pct = mctestskip::parse_pct(v);
-            if (test_skip_pct >= 0) {
-                exec_force = true;       // the executor must run every step (no step-aside), or nothing would be skipped when the experts are resident
-                fprintf(stderr, "moe-cache: WARNING: MOE_CACHE_TEST_SKIP_PCT=%d is ON: %d %% of the CPU expert picks are NOT computed, output is not valid, timing test only "
-                        "(executor forced)%s\n", test_skip_pct, test_skip_pct, exec_on ? "" : "; MOE_CACHE_EXEC=0: the executor is off, so NOTHING is skipped");
-            } else if (*v) {
-                fprintf(stderr, "moe-cache: MOE_CACHE_TEST_SKIP_PCT='%s' is not a number from 0 to 100: ignored, switch is OFF\n", v);
-            }
-        }
-        if (const char * v = getenv("MOE_CACHE_EXEC_FUSE")) {
-            exec_fuse = mcenv::flag_value(v, true);
-        }
-        if (const char * v = getenv("MOE_CACHE_EXEC_CHUNK")) {
-            exec_chunk = std::max(1, std::min(4096, atoi(v)));
-        }
+        mccfg::read_exec(*this, env);
         {
-            bool cl = false;
-            if (const char * v = getenv("MOE_CACHE_POLICY")) {
-                if (strcmp(v, "classlru") == 0) {
-                    cl = true;
-                } else if (*v && strcmp(v, "lru") != 0) {
-                    fprintf(stderr, "moe-cache: warning: MOE_CACHE_POLICY=%s is not known (lru, classlru): using lru\n", v);
-                }
-            }
-            if (const char * v = getenv("MOE_CACHE_IDLE_REBALANCE")) {
-                rb_on = strcmp(v, "0") != 0;
-            }
-            if (const char * v = getenv("MOE_CACHE_IDLE_REBALANCE_MS")) {
-                rb_idle_ms = std::max(0, atoi(v));
-                rb_on = rb_on && rb_idle_ms > 0;      // 0 = off
-            }
-            if (const char * v = getenv("MOE_CACHE_IDLE_REBALANCE_MB")) {
-                rb_cap_bytes = (size_t) std::max(1, atoi(v)) << 20;
-            }
-            if (const char * v = getenv("MOE_CACHE_IDLE_REBALANCE_GAIN")) {
-                rb_gain = std::max(1.0, atof(v));
-            }
-            const char * kc = getenv("MOE_CACHE_CLASSES");
-            const char * hl = getenv("MOE_CACHE_HALFLIFE");
-            set_policy(cl, kc ? atoi(kc) : 4, hl ? atof(hl) : 128.0);
+            const mccfg::policy_t p = mccfg::read_policy(*this, env);
+            set_policy(p.classlru, p.classes, p.half_life);
             if (rb_on) {
                 rb_th = std::thread([this] { rb_main(); });
                 fprintf(stderr, "moe-cache: idle rebalance on (after %d ms without a graph, at most %zu MB per idle period)\n", rb_idle_ms, rb_cap_bytes >> 20);
             }
         }
-        if (const char * v = getenv("MOE_CACHE_ROUTE")) {
-            route_mode = strcmp(v, "skip") == 0 ? 1 : 0;
-            if (strcmp(v, "subst") == 0) {      // removed (owner 2026-11-20): it put a different expert's weights in place of the picked one, with no quality gate
-                fprintf(stderr, "moe-cache: MOE_CACHE_ROUTE=subst was removed (it replaced a picked expert by a different one); routing stays exact. MOE_CACHE_ROUTE=skip is the remaining approximate mode\n");
-            }
-        }
-        if (const char * v = getenv("MOE_CACHE_FEWER")) {
-            fewer = std::max(0, std::min(64, atoi(v)));
-        }
-        if (const char * v = getenv("MOE_CACHE_ROUTE_KEEP")) {
-            route_keep = atoi(v);
-        }
-        if (const char * v = getenv("MOE_CACHE_ROUTE_DROP")) {
-            route_drop = std::max(0, atoi(v));
-        }
-        if (const char * v = getenv("MOE_CACHE_SCAN_TOKENS")) {
-            scan_tokens = std::max(0, atoi(v));
-        }
-        if (const char * v = getenv("MOE_CACHE_TILED_CACHE")) {
-            tiled_cache = strcmp(v, "0") != 0;
-        }
-        if (const char * v = getenv("MOE_CACHE_EXEC_CHECK")) {
-            exec_check = strcmp(v, "0") != 0;
-        }
-        if (const char * v = getenv("MOE_CACHE_EXEC_MAXCOL")) {
-            exec_maxcol = std::max(1, std::min(EXEC_MAXCOL, atoi(v)));
-        }
-        if (const char * v = getenv("MOE_CACHE_EXEC_THREADS")) {
-            exec_threads = std::max(0, std::min(64, atoi(v)));
-        }
-        if (const char * v = getenv("MOE_CACHE_EXEC_ECORES")) {
-            exec_ecores = std::max(0, std::min(32, atoi(v)));
-        }
-        if (const char * v = getenv("MOE_CACHE_EXEC_READERS")) {
-            exec_readers = std::max(1, std::min(16, atoi(v)));
-        }
-        if (const char * v = getenv("MOE_CACHE_CCD_SPLIT")) {       // DECODE-923: default off until a PC A/B shows the gain
-            exec_ccd = mcenv::flag_value(v, false);
-        }
-        if (const char * v = getenv("MOE_CACHE_DEFER_EVICT")) {     // DECODE-123: default off until a PC A/B shows the gain
-            defer_evict = mcenv::flag_value(v, false);
-        }
-        if (const char * v = getenv("MOE_CACHE_DEFER_EVICT_MB")) {
-            defer_cap = (size_t) std::max(1, std::min(65536, atoi(v))) << 20;
-        }
+        mccfg::read_tuning(*this, EXEC_MAXCOL, env);
         if (exec_on) {
             for (int i = 0; i < exec_readers; i++) {
                 readers.emplace_back([this] { reader_main(); });
