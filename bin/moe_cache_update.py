@@ -7,7 +7,7 @@ failure. On Linux the previous version stays in versions/ (MOE_CACHE_KEEP_PREVIO
 kit stays as kit.prev. After the swap it runs the new command's --version and imports the launcher modules from the new folder (no model); a failure
 puts the previous version back.
 A copy that was not put there by the installer (a git checkout, an unpacked tarball or kit) is not touched: the command says so and stops.
-Standard library only."""
+Standard library and the kit's own moe_cache_wintool only."""
 import json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
