@@ -347,26 +347,25 @@ void be_sync(ggml_backend_t backend);
 void be_forward_abort(moe_cache_backend_ctx * c);
 
 void be_sync_impl(ggml_backend_t backend, bool in_compute);   // defined below (DECODE-1402 counters)
-static const bool g_cnt_seg_times = mcenv::env_on("MOE_CACHE_SEG_TIMES");     // read once at library load: no environment parsing inside the drain path
 
-// DECODE-1402: the distinct scheduler input copies this split reads. The scheduler names a copy "<destination backend>#<tensor>#<n>". This is the denominator
-// the buffer hooks cannot give: copies the scheduler makes without calling us (user inputs, prefetched reads, blocking writes into a host buffer) are in it.
-static void count_split_inputs(ggml_backend_t backend, const ggml_cgraph * cg) {
+// DECODE-1402: the scheduler input copies named by this split's nodes, distinct per call. The scheduler names a copy "<destination backend>#<tensor>#<n>".
+// Fixed storage, nothing can throw; a call with more than 256 distinct inputs counts 256.
+static void count_split_inputs(ggml_backend_t backend, ggml_cgraph * cg) noexcept {
     const char * me = ggml_backend_name(backend);
     const size_t len = strlen(me);
-    static thread_local std::vector<const ggml_tensor *> seen;
-    seen.clear();
-    const int n = ggml_graph_n_nodes(const_cast<ggml_cgraph *>(cg));
+    const ggml_tensor * seen[256];
+    size_t n_seen = 0;
+    const int n = ggml_graph_n_nodes(cg);
     for (int i = 0; i < n; i++) {
-        const ggml_tensor * node = ggml_graph_node(const_cast<ggml_cgraph *>(cg), i);
+        const ggml_tensor * node = ggml_graph_node(cg, i);
         for (int k = 0; k < GGML_MAX_SRC; k++) {
             const ggml_tensor * src = node->src[k];
-            if (src && strncmp(src->name, me, len) == 0 && src->name[len] == '#' && std::find(seen.begin(), seen.end(), src) == seen.end()) {
-                seen.push_back(src);
+            if (src && n_seen < 256 && strncmp(src->name, me, len) == 0 && src->name[len] == '#' && std::find(seen, seen + n_seen, src) == seen + n_seen) {
+                seen[n_seen++] = src;
             }
         }
     }
-    S().split_inputs_read.fetch_add(seen.size(), std::memory_order_relaxed);
+    S().split_inputs_read.fetch_add(n_seen, std::memory_order_relaxed);
 }
 
 enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
@@ -396,9 +395,6 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
     const uint64_t sy0 = seg_times ? now_ns() : 0;
-    if (g_cnt_seg_times) {
-        count_split_inputs(backend, cg);
-    }
     be_sync_impl(backend, true);   // N15: inputs read asynchronously from the GPU (be_cpy_tensor_async) must have arrived
     if (seg_times) {
         s.ns_sync += now_ns() - sy0;
@@ -415,6 +411,9 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     }
     mcabort::begin_graph(mcabort::global());
     be_forward_abort(c);
+    if (g_cnt_seg_times) {
+        count_split_inputs(backend, cg);     // after the drain and the abort forwarding, outside the ns_sync timer
+    }
     if (c->tp_n != c->n_threads && c->tp2 && c->tp2_n == c->n_threads && CPU().set_tp) {
         // back to the other thread count (-t for decode, -tb for prompts): reuse its threadpool instead of joining and starting all threads again
         std::swap(c->tp, c->tp2);
