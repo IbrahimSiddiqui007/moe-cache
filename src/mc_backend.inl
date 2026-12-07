@@ -1068,12 +1068,13 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                     if (it != pc.end()) {
                         return it->second;
                     }
-                    int64_t ne[GGML_MAX_DIMS] = { t->ne[0], 1, R, 1 };
+                    int64_t ne[GGML_MAX_DIMS];
+                    mccompact::row_ne(t->ne[0], R, ne);
                     if (pack_weights.count(t)) {
                         ne[1] = t->ne[1];
                         ne[2] = (int64_t) (hi - lo);
                     } else if (t == pack_ids) {
-                        ne[0] = 1;
+                        mccompact::ids_ne(R, ne);           // PLUGIN-1383: ids are {1, R}, not {1, 1, R}
                     }
                     ggml_tensor * nt = ggml_new_tensor(pctx, t->type, GGML_MAX_DIMS, ne);
                     if (!nt) {
@@ -1086,7 +1087,8 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                     return nt;
                 };
                 for (ggml_tensor * n : seg) {
-                    int64_t ne[GGML_MAX_DIMS] = { n->ne[0], 1, R, 1 };
+                    int64_t ne[GGML_MAX_DIMS];
+                    mccompact::row_ne(n->ne[0], R, ne);
                     ggml_tensor * nn = ggml_new_tensor(pctx, n->type, GGML_MAX_DIMS, ne);
                     if (!nn || pack_alloc_bad) {
                         pack_alloc_bad = true;
