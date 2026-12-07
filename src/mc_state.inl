@@ -753,6 +753,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         if (const char * v = getenv("MOE_CACHE_COALESCE_MIB")) {
             coalesce_bytes = (size_t) std::max(0, atoi(v)) << 20;
         }
+        rd_wait.on = getenv("MOE_CACHE_STATS_SIGNAL") != nullptr;      // DECODE-1436: timed only when the stats line was asked for
 #ifdef __linux__
         if (getenv("MOE_CACHE_STATS_SIGNAL")) {
             if (plat::wake_pipe_create(g_stats_pipe)) {

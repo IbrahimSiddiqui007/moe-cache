@@ -109,5 +109,10 @@ check(body.index("steady_clock::now()") > body.index("if (__atomic_load_n(f"), "
 
 
 
+# ---- DECODE-1436: decode-only read wait in the same line
+check(all(k in snap for k in ('\\"ns_read_wait_dec\\":', '\\"n_read_wait_dec\\":')), "moe-cache-stats prints ns_read_wait_dec and n_read_wait_dec")
+st = open(os.path.join(HERE, "src", "mc_state.inl")).read()
+check('rd_wait.on = getenv("MOE_CACHE_STATS_SIGNAL") != nullptr;' in st, "the decode read-wait timer is off unless the stats line was asked for")
+
 print("stage 0 records test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

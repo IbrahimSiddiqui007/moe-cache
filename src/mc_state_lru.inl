@@ -492,8 +492,15 @@
         }
         flush_reads(jobs, max_nb2);
         for (int s : wait_list) {
+            if (!nodes[s].loading) {
+                continue;
+            }
+            const uint64_t w0 = cur_decode && rd_wait.on ? mcrdw::now_ns() : 0;
             while (nodes[s].loading) {
                 load_cv.wait(lk);
+            }
+            if (w0) {
+                rd_wait.add(mcrdw::now_ns() - w0, 1);
             }
         }
         return 0;
@@ -502,6 +509,7 @@
     // read the queued experts, then (auto mode) look at the real memory use again
     void flush_reads(std::vector<io_job_t> & jobs, size_t max_nb2) {
         const bool did_reads = !jobs.empty();
+        const size_t n_slices = jobs.size();      // DECODE-1436: before the pack and the merge below fold them into fewer reads
         std::vector<pack_job_t *> pjs;
         pack_extract(jobs, pjs);       // expert pack: experts with two or more slices to read come from the pack, one read each
         if (coalesce_bytes && jobs.size() > 1) {
@@ -530,7 +538,11 @@
         if (!jobs.empty() || !pjs.empty()) {
             const auto r0 = std::chrono::steady_clock::now();
             do_reads(jobs, max_nb2, &pjs);
-            ns_read += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - r0).count();
+            const uint64_t d = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - r0).count();
+            ns_read += d;
+            if (cur_decode && rd_wait.on) {      // DECODE-1436: the compute thread read these itself, so it waited for the whole read
+                rd_wait.add(d, n_slices);
+            }
             jobs.clear();
         }
         pending_bytes = 0;

@@ -221,6 +221,8 @@ class Monitor:
                      "ssd_gbs": max(0, s.get("read_bytes", 0) - p.get("read_bytes", 0)) / dt / 1e9,
                      "ssd_wait": max(0, s.get("ns_ssd_wait", 0) - p.get("ns_ssd_wait", 0)) / 1e9 / dt,       # seconds waiting for the SSD per second
                      "ssd_waits": max(0, s.get("n_ssd_wait", 0) - p.get("n_ssd_wait", 0)),
+                     "read_wait_dec": max(0, s.get("ns_read_wait_dec", 0) - p.get("ns_read_wait_dec", 0)) / 1e9 / dt,   # DECODE-1436: the same, decode steps only
+                     "read_waits_dec": max(0, s.get("n_read_wait_dec", 0) - p.get("n_read_wait_dec", 0)),
                      "cpu": min(1.0, max(0, s.get("ns_cpu", 0) - p.get("ns_cpu", 0)) / dns_total) if dns_total > 0 else None,    # share of the cache's time spent in the CPU expert executor
                      "evict": max(0, s.get("evictions", 0) - p.get("evictions", 0)) / dt,
                      "gpu_up_gbs": max(0, s.get("gpu_up_bytes", 0) - p.get("gpu_up_bytes", 0)) / dt / 1e9}

@@ -408,6 +408,8 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                "gpu_blocks": delta(s0, s1, "gpu_segments"),
                "gpu_up_saved_gb": (lambda d: round(d / 1e9, 3) if d is not None else None)(delta(s0, s1, "gpu_up_saved")),
                "ssd_wait_s": (lambda d: round(d / 1e9, 3) if d is not None else None)(delta(s0, s1, "ns_ssd_wait")),
+               "read_wait_dec_s": (lambda d: round(d / 1e9, 4) if d is not None else None)(delta(s0, s1, "ns_read_wait_dec")),   # DECODE-1436: decode steps only
+               "read_waits_dec": delta(s0, s1, "n_read_wait_dec"),
                "evict_dec_s": (lambda d: round(d / 1e9, 4) if d is not None else None)(delta(s0, s1, "ns_evict_dec")),   # DECODE-123: seconds inside evict() during this turn's decode steps
                "evict_s": (lambda d: round(d / 1e9, 4) if d is not None else None)(delta(s0, s1, "ns_evict")),
                "evict_calls_dec": delta(s0, s1, "evict_calls_dec"),
@@ -447,10 +449,10 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     io1 = proc_read_bytes(monitor_pid) if monitor_pid else None
     dr1 = drive_read_bytes(drive) if drive else None
     # the plugin's own counters, run total = the sum over the turns (the same rule as the disk reads: time between turns is not counted)
-    for field in ("gpu_blocks", "gpu_up_saved_gb", "ssd_wait_s"):
+    for field in ("gpu_blocks", "gpu_up_saved_gb", "ssd_wait_s", "read_wait_dec_s", "read_waits_dec"):
         vals = [t[field] for t in turns if t.get(field) is not None]
         if vals:
-            run[field] = round(sum(vals), 3) if field != "gpu_blocks" else int(sum(vals))
+            run[field] = int(sum(vals)) if field in ("gpu_blocks", "read_waits_dec") else round(sum(vals), 3)
     run.update(disk_read_facts(rb, os.name == "nt", io0, io1, dr0, dr1, drive))
     return run
 
@@ -690,7 +692,7 @@ def build_record(runs, a):
                                                            "text_sha256": run["user_turns_sha256"]}, run.get("monitor"))
         e["hit_rate_dec_pct"] = rr.rnd(o["hit_rate_dec_pct"], 1) if o["hit_rate_dec_pct"] is not None else ("n/a (no cache)" if run["arm"] == "stock" else rr.NR)
         e["disk_read_source"] = run.get("disk_read_source", rr.NR)
-        for k in ("disk_read_process_gb", "disk_read_process_source", "gpu_up_saved_gb", "ssd_wait_s"):
+        for k in ("disk_read_process_gb", "disk_read_process_source", "gpu_up_saved_gb", "ssd_wait_s", "read_wait_dec_s", "read_waits_dec"):
             e[k] = run.get(k, rr.NR)
         e["settings"] = run.get("settings") or rr.NR
         e["server_log_facts"] = run.get("server_log_facts") or rr.NR

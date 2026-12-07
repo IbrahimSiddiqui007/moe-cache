@@ -1,6 +1,8 @@
 // moe-cache plugin part: compute pool of the executor.
 // Included by moe_cache_plugin.cpp (one translation unit); not compiled on its own.
 
+#include "mc_read_wait.h"
+
 namespace {
 
 // ---- compute pool for decode-time expert matrix products (MOE_CACHE_EXEC=1) ----
@@ -48,6 +50,7 @@ struct exec_job_t {
     int64_t  ne00 = 0;
     size_t   nb01 = 0;
     ggml_vec_dot_t dot = nullptr;
+    mcrdw::stat_t * rw = nullptr;          // DECODE-1436: set for a decode step: its waits for expert reads are counted
     // DECODE-148: the two counters every worker writes sit on their own cache lines, away from the read-only fields above and from each other,
     // so a claim (next) does not make the others' reads of chunk/nch/tasks miss (false sharing). Same results; speed to be confirmed by a paired run.
     alignas(64) std::atomic<int> next{0};
@@ -127,10 +130,16 @@ struct exec_pool_t {
                     continue;
                 }
     #ifndef MOE_CACHE_TEST_MUTANT_NO_EXEC_WAIT     // CI only: a build without this wait must fail the delayed-read Q2_0 gpt-oss step
-                if (t.flag) {
-                    const uint64_t f0 = tm && __atomic_load_n(t.flag, __ATOMIC_ACQUIRE) ? exec_now_ns() : 0;
+                if (t.flag && __atomic_load_n(t.flag, __ATOMIC_ACQUIRE)) {
+                    const uint64_t f0 = tm ? exec_now_ns() : 0;
+                    if (j->rw) {
+                        j->rw->enter(c % j->nch == 0);     // counted once per expert: at its first chunk
+                    }
                     while (__atomic_load_n(t.flag, __ATOMIC_ACQUIRE)) {
                         cpu_relax();
+                    }
+                    if (j->rw) {
+                        j->rw->leave();
                     }
                     if (f0) {
                         fw += exec_now_ns() - f0;
@@ -220,7 +229,7 @@ struct exec_pool_t {
 
     // runs the job on the pool and the calling thread; returns when every chunk is done and no worker is inside the job any more.
     // One caller only (the backend's compute thread).
-    void run(const exec_task_t * tasks, int n_tasks, int64_t rows, int64_t ne00, size_t nb01, ggml_vec_dot_t dot, int chunk, const char * name) {
+    void run(const exec_task_t * tasks, int n_tasks, int64_t rows, int64_t ne00, size_t nb01, ggml_vec_dot_t dot, int chunk, const char * name, mcrdw::stat_t * rw = nullptr) {
         if (n_tasks <= 0 || rows <= 0) {     // idea D17: no chunks, so no publish, no wake-up, no barrier
             return;
         }
@@ -236,6 +245,7 @@ struct exec_pool_t {
             lj.ne00 = ne00;
             lj.nb01 = nb01;
             lj.dot = dot;
+            lj.rw = rw;
             work(&lj, nullptr, false);
             return;
         }
@@ -254,6 +264,7 @@ struct exec_pool_t {
         j->ne00 = ne00;
         j->nb01 = nb01;
         j->dot = dot;
+        j->rw = rw;
         j->next.store(0, std::memory_order_relaxed);
         j->done.store(0, std::memory_order_relaxed);
         j->ngroups = ccd.n_groups();

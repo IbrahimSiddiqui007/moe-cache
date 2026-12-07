@@ -367,8 +367,12 @@ static void wait_experts(state_t & s, const ggml_tensor * t, int64_t e0, int64_t
             while (__atomic_load_n(f, __ATOMIC_ACQUIRE)) {
                 std::this_thread::yield();
             }
-            s.ns_ssd_wait += (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
+            const uint64_t d = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
+            s.ns_ssd_wait += d;
             s.n_ssd_wait++;
+            if (s.cur_decode && s.rd_wait.on) {      // DECODE-1436
+                s.rd_wait.add(d, 1);
+            }
         }
     }
 }

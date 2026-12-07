@@ -235,17 +235,18 @@ if os.name != "nt":
     def on4(sig, frm):
         n4["n"] += 1
         open(log4, "a").write("moe-cache-stats " + json.dumps({"hits_dec": 10 * n4["n"], "misses_dec": 2 * n4["n"], "read_bytes": 1_000_000_000 * n4["n"], "gpu_segments": 100 * n4["n"],
-                                                               "gpu_up_saved": 3_000_000_000 * n4["n"], "ns_ssd_wait": 1_500_000_000 * n4["n"]}) + "\n")
+                                                               "gpu_up_saved": 3_000_000_000 * n4["n"], "ns_ssd_wait": 1_500_000_000 * n4["n"], "ns_read_wait_dec": 250_000_000 * n4["n"], "n_read_wait_dec": 7 * n4["n"]}) + "\n")
     open(log4, "w").close(); old4 = signal.signal(signal.SIGUSR1, on4)
     try:
         G, ug = start("G", 4096, 100.0, 10.0)
         r4 = cb.run_conversation(ug, "moe-cache", 4096, 32, 42, "", "m", 30, cb.Stats(os.getpid(), log4), 4, None, False, False, quiet)
         check(all(t["gpu_blocks"] == 100 and t["gpu_up_saved_gb"] == 3.0 and t["ssd_wait_s"] == 1.5 for t in r4["turns"]), "per turn: GPU blocks, upload GB avoided and SSD wait seconds are snapshot differences (100, 3.0, 1.5)")
         check(r4["gpu_blocks"] == 400 and r4["gpu_up_saved_gb"] == 12.0 and r4["ssd_wait_s"] == 6.0, "per run: 4 turns give 400 GPU blocks, 12 GB avoided, 6 s SSD wait")
+        check(all(t["read_wait_dec_s"] == 0.25 and t["read_waits_dec"] == 7 for t in r4["turns"]) and r4["read_wait_dec_s"] == 1.0 and r4["read_waits_dec"] == 28, "decode-only read wait: per turn 0.25 s over 7 reads, per run 1.0 s over 28")
         ns6 = type("A", (), dict(model=None, llama_server=None, backend=None, model_url=None, command_line=None, server_cmd=None, baseline=None, other_programs=None, cache=None))()
         rec7 = cb.build_record([dict(r4), dict(r4)], ns6)
         e7 = rec7["runs"][0]
-        check(e7["gpu_blocks"] == 400 and e7["gpu_up_saved_gb"] == 12.0 and e7["ssd_wait_s"] == 6.0 and rr.validate(rec7, rr.load_schema()) == [], "the record carries gpu_blocks, gpu_up_saved_gb and ssd_wait_s and still validates")
+        check(e7["gpu_blocks"] == 400 and e7["gpu_up_saved_gb"] == 12.0 and e7["ssd_wait_s"] == 6.0 and e7["read_wait_dec_s"] == 1.0 and e7["read_waits_dec"] == 28 and rr.validate(rec7, rr.load_schema()) == [], "the record carries gpu_blocks, gpu_up_saved_gb and ssd_wait_s and still validates")
     finally:
         signal.signal(signal.SIGUSR1, old4)
 no2 = cb.run_conversation(ua, "stock", 4096, 32, 42, "", "m", 30, None, 2, None, False, False, quiet)

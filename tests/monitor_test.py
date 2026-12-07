@@ -98,14 +98,15 @@ check(tm2["kv-fit"]["active"] is True and tm2["kv8"]["active"] is False, "token 
 check(ui.token_mode_status({"ub": "512"}, False, {})[4]["active"] is None, "token modes: unknown (not off) when the environment cannot be read")
 
 # ---- snapshots -> rates and layer columns ----
-s1 = {"hits": 100, "misses": 10, "hits_dec": 50, "misses_dec": 5, "read_bytes": 1_000_000_000, "ns_ssd_wait": 100_000_000, "n_ssd_wait": 4, "ns_cpu": 400_000_000, "ns_total": 1_000_000_000,
+s1 = {"hits": 100, "misses": 10, "hits_dec": 50, "misses_dec": 5, "read_bytes": 1_000_000_000, "ns_ssd_wait": 100_000_000, "n_ssd_wait": 4, "ns_read_wait_dec": 100_000_000, "n_read_wait_dec": 3, "ns_cpu": 400_000_000, "ns_total": 1_000_000_000,
       "evictions": 10, "layer_hits": [10, 20, 0], "layer_misses": [0, 5, 0]}
-s2 = dict(s1, hits=190, misses=20, hits_dec=90, misses_dec=10, read_bytes=3_000_000_000, ns_ssd_wait=600_000_000, n_ssd_wait=9, ns_cpu=900_000_000, ns_total=2_000_000_000, evictions=30,
+s2 = dict(s1, hits=190, misses=20, hits_dec=90, misses_dec=10, read_bytes=3_000_000_000, ns_ssd_wait=600_000_000, n_ssd_wait=9, ns_read_wait_dec=300_000_000, n_read_wait_dec=10, ns_cpu=900_000_000, ns_total=2_000_000_000, evictions=30,
           layer_hits=[20, 20, 0], layer_misses=[0, 15, 0])
 m.add_snapshot(200.0, s1); m.add_snapshot(202.0, s2)
 r = m.rates
 check(abs(r["hit"] - 90 / 100) < 1e-9 and abs(r["hit_dec"] - 40 / 45) < 1e-9, f"interval hit rates ({r['hit']}, {r['hit_dec']})")
 check(abs(r["ssd_gbs"] - 1.0) < 1e-9 and abs(r["ssd_wait"] - 0.25) < 1e-9 and r["ssd_waits"] == 5, f"SSD GB/s and wait over the interval ({r['ssd_gbs']}, {r['ssd_wait']})")
+check(abs(r["read_wait_dec"] - 0.1) < 1e-9 and r["read_waits_dec"] == 7, f"decode-only read wait over the interval ({r['read_wait_dec']}, {r['read_waits_dec']})")
 check(abs(r["cpu"] - 0.5) < 1e-9 and abs(r["evict"] - 10.0) < 1e-9, "executor share and evictions per second")
 check(len(m.layer_cols) == 1 and m.layer_cols[0]["rate"] == [1.0, 0.0, None], f"per-layer column: layer 0 all hits, layer 1 all misses, layer 2 no lookups ({m.layer_cols[0]['rate']})")
 

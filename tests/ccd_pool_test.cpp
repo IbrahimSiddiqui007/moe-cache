@@ -73,6 +73,36 @@ int main() {
         }
         printf("%d groups: %llu chunks taken from another group\n", groups, (unsigned long long) split.ccd_stolen.load());
     }
+    {   // DECODE-1436: a job with one late expert books one read and the time it was waited for; without the pointer nothing is booked
+        exec_pool_t p;
+        p.start(std::vector<int>(5, -1), 5);
+        std::vector<float> out(2 * ROWS, 0.f);
+        std::vector<uint8_t> flag(1, 0);
+        std::vector<exec_task_t> v(2);
+        for (int i = 0; i < 2; i++) {
+            v[(size_t) i].w = (const char *) weights.data() + (size_t) i * ROWS * N00;
+            v[(size_t) i].ncol = 1;
+            v[(size_t) i].rows = ROWS;
+            v[(size_t) i].cols[0] = (const char *) cols.data();
+            v[(size_t) i].dsts[0] = out.data() + (size_t) i * ROWS;
+            v[(size_t) i].flag = i == 1 ? flag.data() : nullptr;
+        }
+        mcrdw::stat_t rw;
+        for (mcrdw::stat_t * use : { &rw, (mcrdw::stat_t *) nullptr }) {
+            __atomic_store_n(flag.data(), 1, __ATOMIC_RELEASE);
+            const uint64_t t0 = mcrdw::now_ns();
+            std::thread loader([&] { std::this_thread::sleep_for(std::chrono::milliseconds(30)); __atomic_store_n(flag.data(), 0, __ATOMIC_RELEASE); });
+            p.run(v.data(), 2, ROWS, N00, N00, fake_dot, 32, "late", use);
+            const uint64_t wall = mcrdw::now_ns() - t0;
+            loader.join();
+            if (use) {
+                printf("late expert: %.1f ms waited of %.1f ms wall, %llu read(s)\n", rw.ns / 1e6, wall / 1e6, (unsigned long long) rw.n.load());
+                CHECK(rw.n == 1);
+                CHECK(rw.ns > 5000000 && rw.ns <= wall);
+            }
+        }
+        CHECK(rw.n == 1);
+    }
     if (!fails) { printf("ccd_pool_test OK\n"); }
     return fails ? 1 : 0;
 }
