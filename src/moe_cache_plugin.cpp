@@ -42,6 +42,7 @@
 #include "mc_e1_sample.h"
 #include "mc_args.h"
 #include "mc_ramcap.h"
+#include "mc_budget_rule.h"
 #include "mc_retry.h"
 #include "mc_readfail.h"
 #include "mc_profweight.h"

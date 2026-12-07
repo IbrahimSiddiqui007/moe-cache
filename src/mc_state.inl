@@ -92,16 +92,9 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             limit_bytes = read_mem_limit(view_bytes);
         }
         const size_t rss = read_rss_anon() + view_bytes;
-        const size_t other = rss > resident_bytes ? rss - resident_bytes : 0;
-        const size_t floor_b = (size_t) 512 << 20;
-        size_t nb = limit_bytes > margin + other + floor_b ? limit_bytes - margin - other : floor_b;
+        const size_t other = mcbudget::other_bytes(rss, resident_bytes);
         const size_t ca = plat::commit_available(), keep = plat::commit_keep();
-        const size_t by_commit = (ca > keep ? ca - keep : 0) + resident_bytes;
-        nb = std::max(floor_b, win_view ? nb : std::min(nb, by_commit));     // file-view experts use no commit
-        if (max_budget) {
-            nb = std::min(nb, max_budget);
-        }
-        budget = nb;
+        budget = mcbudget::refit(limit_bytes, margin, other, ca, keep, resident_bytes, win_view, max_budget);
         fprintf(stderr, "moe-cache: memory limit now %.2f GiB, rest of llama-server %.2f GiB, free commit %.2f GiB (keeping %.2f GiB): start budget %.2f GiB "
                 "(was %.2f)\n", limit_bytes / 1073741824.0, other / 1073741824.0, ca / 1073741824.0, keep / 1073741824.0, budget / 1073741824.0,
                 old / 1073741824.0);
@@ -558,8 +551,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                     }
                 }
                 if (cram > 0) {
-                    const size_t extra = std::min<size_t>((size_t) cram << 20, limit_bytes / 3);
-                    margin += extra;
+                    margin += mcbudget::prompt_reserve(cram, limit_bytes);
                     fprintf(stderr, "moe-cache: llama-server's prompt cache (--cache-ram %ld MiB, from %s) is kept free: margin now %.2f GiB\n", cram, from, margin / 1073741824.0);
                 }
             }
@@ -576,8 +568,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 }
                 direct_ok = total > limit_bytes * 0.85;
             }
-            const size_t guess = (size_t) 7 << 29;   // 3.5 GiB for everything that is not expert cache, until measured
-            budget = limit_bytes > margin + guess + ((size_t) 1 << 30) ? limit_bytes - margin - guess : (size_t) 1 << 30;
+            budget = mcbudget::start(limit_bytes, margin);     // 3.5 GiB for everything that is not expert cache, until measured
             fprintf(stderr, "moe-cache: auto cache size, memory limit %.2f GiB, margin %.2f GiB, start budget %.2f GiB\n", limit_bytes / 1073741824.0, margin / 1073741824.0, budget / 1073741824.0);
         } else {
             if (!parse_gib("MOE_CACHE_SIZE_GIB", gib, budget) || budget == 0) {
