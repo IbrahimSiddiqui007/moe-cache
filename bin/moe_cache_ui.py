@@ -1215,8 +1215,8 @@ WIN_FLUSH = os.path.join(HERE, "tools", "win_flush_cache.ps1")
 
 def cold_start_support():
     if WINDOWS:
-        ps = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-        ok = os.path.isfile(WIN_FLUSH) and os.path.isfile(ps)
+        ps = win_tool("powershell", windows=True)
+        ok = os.path.isfile(WIN_FLUSH) and os.path.isabs(ps) and os.path.isfile(ps)     # the bare-name fallback is not "found" here
         return {"available": ok, "method": "reads other big files (tools\\win_flush_cache.ps1) so Windows' file cache drops the model; nothing is written",
                 "needs_other": True, "why": "" if ok else "tools\\win_flush_cache.ps1 or PowerShell not found"}
     if hasattr(os, "posix_fadvise") and sys.platform.startswith("linux"):
@@ -1266,7 +1266,7 @@ def flush_model_cache(model, other):
     """Push the model (all its parts) out of the OS file cache. Returns (ok, one line on what happened)."""
     parts = mc.model_parts(model)
     if WINDOWS:
-        ps = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        ps = win_tool("powershell", windows=True)
         folders = [o for o in other if o and os.path.exists(o)]
         if not folders:
             return False, "no folder with other big files to read (set one under Cold start)"
@@ -2488,6 +2488,9 @@ class Handler(BaseHTTPRequestHandler):
     downloads = None
     lan_hosts = ()              # GUI-012: the exact "ip:port" names this page answers to besides 127.0.0.1 and localhost (only with --ui-lan)
     fails = {}                  # remote address -> times of wrong tokens
+    fails_lock = threading.Lock()          # TOOLS-1419: requests run in threads; `fails` and `extra` are only changed or walked under their lock
+    extra_lock = threading.RLock()
+    start_lock = threading.Lock()          # one "start another server" at a time: its port and count checks and the insert belong together
     extra = None                # GUI-013: {port: Runner} of the further servers this page started (the main one is `runner`)
     token = ""                  # random per run: the URL the launcher opens carries it once, the page keeps it in memory
     server_version = "moe-cache-ui"
@@ -2519,15 +2522,17 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if self.remote():
             now = time.time()
-            fails = Handler.fails.setdefault(self.client_address[0], [])
-            fails[:] = [t for t in fails if now - t < TOKEN_WINDOW] + [now]
+            with Handler.fails_lock:
+                fails = Handler.fails.setdefault(self.client_address[0], [])
+                fails[:] = [t for t in fails if now - t < TOKEN_WINDOW] + [now]
         return False
 
     def locked_out(self):
         if not self.remote():
             return False
         now = time.time()
-        return len([t for t in Handler.fails.get(self.client_address[0], []) if now - t < TOKEN_WINDOW]) >= TOKEN_FAILS
+        with Handler.fails_lock:
+            return len([t for t in Handler.fails.get(self.client_address[0], []) if now - t < TOKEN_WINDOW]) >= TOKEN_FAILS
 
     def has_token(self):
         """The per-run token, from the X-MoeCache-Token header only (the page sends it from memory on every request, scripts and tests too; there is
@@ -2617,7 +2622,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, agents_state(self.runner.status()["url"] if self.runner.state in ("ready", "waiting") else None))
             if u.path == "/api/status":
                 _GPU["watched"] = time.time()
-                return self.send(200, dict(self.runner.status(), servers=server_rows(self.runner, self.extra, on_demand_port())))     # LAUNCHER-1217: "servers" is new; the main server's own fields stay
+                return self.send(200, dict(self.runner.status(), servers=server_rows(self.runner, self.extra_copy(), on_demand_port())))     # LAUNCHER-1217: "servers" is new; the main server's own fields stay
             if u.path == "/api/results":                    # the Results view: which records exist, and one of them
                 if q.get("id"):
                     return self.send(200, {"id": q["id"], "record": read_result(q["id"])})
@@ -2894,8 +2899,9 @@ class Handler(BaseHTTPRequestHandler):
         port = number(port, 1, 65535, int, "port")
         if port == int(self.runner.settings.get("port") or 8080) and self.runner.state in ("ready", "waiting"):
             return self.runner
-        if port in self.extra:
-            return self.extra[port]
+        r = self.extra.get(port)
+        if r is not None:
+            return r
         if port not in PEEK_PORTS:
             raise ValueError(f"port {port}: only servers on 127.0.0.1 ports {PEEK_PORTS[0]}-{PEEK_PORTS[-1]} can be chatted with")
         info = peek_server(port)
@@ -2905,17 +2911,27 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError(f"the server on port {port} wants an API key: the page does not send its key to servers it did not start")
         return Foreign(port)
 
+    def extra_copy(self):
+        """{port: Runner} as it is now, to walk without the lock."""
+        with self.extra_lock:
+            return dict(self.extra)
+
+    def live_pairs(self):
+        """(port, Runner) of the further servers that are starting or running; finished ones are dropped."""
+        with self.extra_lock:
+            for port, r in list(self.extra.items()):
+                if r.state in ("exited", "stopped", "idle", "failed") and not (r.p and r.p.poll() is None):
+                    del self.extra[port]
+            return [(p, r) for p, r in self.extra.items() if r.state in ("starting", "ready", "waiting", "stopping")]
+
     def live_extra(self):
-        """Ports of the further servers that are starting or running; finished ones are dropped."""
-        for port, r in list(self.extra.items()):
-            if r.state in ("exited", "stopped", "idle", "failed") and not (r.p and r.p.poll() is None):
-                del self.extra[port]
-        return [p for p, r in self.extra.items() if r.state in ("starting", "ready", "waiting", "stopping")]
+        """Ports of the further servers that are starting or running."""
+        return [p for p, _ in self.live_pairs()]
 
     def managed(self):
         """The servers this page started, main one first: [{port, main, state, model, mode, live_tps, agent, uptime}]."""
         out = []
-        for port, r in [(int(self.runner.settings.get("port") or 8080), self.runner)] + [(p, self.extra[p]) for p in self.live_extra()]:
+        for port, r in [(int(self.runner.settings.get("port") or 8080), self.runner)] + self.live_pairs():
             if r.state in ("starting", "ready", "waiting", "stopping"):
                 st = r.status()
                 out.append({"port": port, "main": r is self.runner, "state": st["state"], "model": st["model"], "mode": st["mode"], "live_tps": st["live_tps"],
@@ -2923,6 +2939,10 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def start_extra(self, body):
+        with self.start_lock:
+            return self._start_extra(body)
+
+    def _start_extra(self, body):
         """GUI-013: starts one more server. The port must be free and differ from every server of this page; at most MAX_EXTRA more run at once
         (each model takes its own RAM: the planner's numbers are for one model alone, the page says so)."""
         s = self.settings(body)
@@ -2939,13 +2959,14 @@ class Handler(BaseHTTPRequestHandler):
             s["share_ram"] = True                  # next to a running server: count the RAM it holds before sizing this one (the running one keeps its plan)
         r = Runner()
         r.start(s)
-        self.extra[port] = r
+        with self.extra_lock:
+            self.extra[port] = r
         return {"port": port, "managed": self.managed(), "share_ram": bool(s.get("share_ram"))}
 
     def running(self):
         """Runners of this page that are starting or running: the main one and the further ones."""
         out = [self.runner] if self.runner.state in ("starting", "ready", "waiting", "stopping") else []
-        return out + [self.extra[p] for p in self.live_extra()]
+        return out + [r for _, r in self.live_pairs()]
 
     def model_size(self, path):
         """Bytes of the model files behind `path` (all parts), or None."""
@@ -3052,7 +3073,8 @@ class Handler(BaseHTTPRequestHandler):
             for i, s in enumerate(runs):
                 r = self.runner if i == 0 else Runner()
                 if i:
-                    self.extra[s["port"]] = r
+                    with self.extra_lock:
+                        self.extra[s["port"]] = r
                 try:
                     r.start(s)
                 except ValueError as e:
@@ -3320,7 +3342,9 @@ def ui(argv):
         pass
     finally:
         remove_launch_files()
-        for r in list(srv.RequestHandlerClass.extra.values()):
+        with Handler.extra_lock:
+            further = list(srv.RequestHandlerClass.extra.values())
+        for r in further:
             r.stop()
         srv.RequestHandlerClass.runner.stop()
         srv.server_close()

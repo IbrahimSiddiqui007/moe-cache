@@ -10,6 +10,9 @@ A copy that was not put there by the installer (a git checkout, an unpacked tarb
 Standard library only."""
 import json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from moe_cache_wintool import win_tool  # noqa: E402
+
 REPO = "IbrahimSiddiqui007/moe-cache"
 LIST_API = f"https://api.github.com/repos/{REPO}/releases?per_page=10"
 WINDOWS = sys.platform == "win32"
@@ -91,7 +94,7 @@ def installer_command(layout, script, tag, env=None, base=None):
         if layout.get("command"):
             argv += ["--bin-dir", os.path.dirname(layout["command"])]
         return argv, env
-    ps = os.path.join(env.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    ps = win_tool("powershell", windows=True, env=env)
     return [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Root", layout["root"]] + (["-BaseUrl", base] if base else []) + ([] if on_path(os.path.join(layout["root"], "bin"), env) else ["-NoPath"]), env
 
 

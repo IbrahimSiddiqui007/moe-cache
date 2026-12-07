@@ -17,6 +17,8 @@ Branches that lost or were only for a test are kept as tags so the commits stay 
 | `archive/workflows/patch067_shader.yml` | (a workflow file, not a branch) | one-off CI for branch `claude/patch067-b12207` on the old b12207 pin; the branch is gone from the remote | one-off finished; kept out of `.github/workflows/` so it no longer counts as a workflow (TOOLS-1305). Restore: `git mv` it back |
 
 ## What is here
+`llama.cpp/patch067/` (0101-0104): Vulkan shader patches for the old pin b12207, a re-check kit used only by `workflows/patch067_shader.yml`. They do not apply to the current pin: do not copy them into `patches/llama.cpp/`.
+
 Results: Flash-Next Q2_0, 34k prompt, -ub 1024, RX 9070 XT + 7950X, Windows, 2026-11-01, one baseline against each arm in mirrored order. Baseline 252.1 / 251.9 tok/s prompt, decode about 27.7. Keep-or-drop runs, not chart numbers.
 
 | File | Switch | What it did | Prompt tok/s | Decode | Why archived | Retest if |

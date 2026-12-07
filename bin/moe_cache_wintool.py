@@ -6,10 +6,11 @@ On Windows this returns the file under %SystemRoot%\\System32 (powershell: Windo
 import os, sys
 
 
-def win_tool(name, windows=None):
+def win_tool(name, windows=None, env=None):
     if not (sys.platform == "win32" if windows is None else windows):
         return name
-    root = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
+    env = os.environ if env is None else env
+    root = env.get("SystemRoot") or env.get("windir") or r"C:\Windows"
     sysdir = os.path.join(root, "System32")
     if name.lower() in ("powershell", "powershell.exe"):
         p = os.path.join(sysdir, "WindowsPowerShell", "v1.0", "powershell.exe")

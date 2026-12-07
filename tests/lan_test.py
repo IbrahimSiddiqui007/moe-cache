@@ -152,6 +152,20 @@ H.fails.clear()
 codes = [req("/api/status", token="guess%d" % i)[0] for i in range(25)]
 check(set(codes) == {403}, "this PC: wrong tokens are never locked out (only remote addresses are)")
 
+# TOOLS-1419: wrong tokens arriving on many request threads at once are all counted (the list used to be read and rewritten without a lock)
+class _Guesser:
+    client_address = ("10.0.0.9", 1)
+    def has_token(self): return False
+    def remote(self): return True
+H.fails.clear()
+_old_switch = sys.getswitchinterval(); sys.setswitchinterval(1e-6)
+_ts = [threading.Thread(target=lambda: [ui.Handler.token_ok(_Guesser()) for _ in range(150)]) for _ in range(16)]
+for t in _ts: t.start()
+for t in _ts: t.join()
+sys.setswitchinterval(_old_switch)
+check(len(ui.Handler.fails["10.0.0.9"]) == 2400, f"remote: 2400 wrong tokens from 16 threads are all counted ({len(ui.Handler.fails['10.0.0.9'])})")
+H.fails.clear()
+
 # ---- --ui-lan itself ----
 def ui_lan(addrs, *args):
     os.environ["MOE_CACHE_LAN_ADDRS"] = addrs
