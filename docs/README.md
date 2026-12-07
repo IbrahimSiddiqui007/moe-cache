@@ -5,7 +5,7 @@ One naming rule (DOCS-1003): files are `lowercase-kebab-case.md`; `README.md` an
 | Folder | What is in it | For |
 |---|---|---|
 | [`guides/`](guides/) | how to do something: install, quick start, Windows, coding agents, the control page, LAN access, FAQ, troubleshooting, sharing your numbers | people who use moe-cache |
-| [`reference/`](reference/) | what it is and how it is set: configuration, models, backends, platforms and compatibility, quality gate, exactness, how it works, techniques, security, roadmap, the benchmark record | people who look something up |
+| [`reference/`](reference/) | what it is and how it is set: configuration, models, backends, platforms and compatibility, quality gate, exactness, how it works, techniques, security, roadmap, the benchmark record, the order of the locks | people who look something up |
 | [`results/`](results/) | the current numbers ([results-current.md](results/results-current.md), [benchmark-card.html](results/benchmark-card.html)) and every older measurement in [`results/archive/`](results/archive/) | people who want the evidence |
 | [`releases/`](releases/) | one `RELEASE_NOTES_vX.Y.Z.md` per version (the release workflow publishes the file of the tag) | everyone, per version |
 
