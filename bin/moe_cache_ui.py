@@ -658,7 +658,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
             R.append("exact (--exact): same output as plain llama.cpp, so no long-prompt mode and no MTP unless you set it (the KV cache is f16 anyway); experts that are not in RAM are read from the SSD")
         else:
             lp_text = ("long-prompt mode off: the model fits in RAM; --long-prompt asks for it" if stock_fits else          # LAUNCHER-1382: as the launcher, also with --always-plugin
-                       "long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, not measured")
+                       "long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, quality not measured")
             R.append(f"default: the launcher's own settings ({lp_text}; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting in agent mode where the model has the head; not for dense or qwen4exp models); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
     shown_free = out["numbers"].get("free_vram_GiB", plan["free_vram_GiB"])        # LAUNCHER-1152: the figure the placement planned with (the room), not the driver's
     if gpu_layers:
@@ -714,7 +714,7 @@ def server_args(s):
     if s.get("leave_room"):
         a.append("--leave-room")
     if s.get("no_long_prompt"):
-        a.append("--no-long-prompt")       # the long-prompt mode (-ub 4096 with the f16 KV cache when the memory plan allows; not measured) is the default since 2026-11-08; unticking it opts out
+        a.append("--no-long-prompt")       # the long-prompt mode (-ub 4096 with the f16 KV cache when the memory plan allows; quality not measured) is the default since 2026-11-08; unticking it opts out
     if s.get("peers"):
         a.append("--peers")                # MULTIMODEL-010: plugin servers of one group trade memory at run time (the maintainers' private note TWO_MODELS_DESIGN)
     if s.get("share_ram"):

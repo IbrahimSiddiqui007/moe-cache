@@ -2904,13 +2904,13 @@ SERVER_HELP = """\
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012, docs/results/archive/results-old-laptop.md section 31).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
 --exact    turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
-           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: not measured) and MTP in agent mode (not for dense or qwen4exp models); the KV cache stays f16 unless it cannot fit the GPU at all
+           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured) and MTP in agent mode (not for dense or qwen4exp models); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
            it under <cache>/autotune/. Later starts use the stored pick. --retune measures again. --exact and every flag of yours win (a dimension you set is left alone); --dry-run and --plan-json only show the stored pick
 --plan-file PATH  write the launch plan as JSON there: every setting the launcher decided, its value, where it came from (probe / measured / constant / user / llama) and a plain reason. A real start writes it to <cache>/plans/port-PORT.json and prints a short summary; --plan-json shows the same under "settings"
 --long-prompt  the long-prompt mode: a prompt chunk of 4096 tokens (-ub 4096) with the f16 KV cache, only when the memory plan of this card leaves room for it (otherwise nothing
-           changes). It is ON BY DEFAULT from 32k up to 128k context (--long-prompt asks for it at any context). NOT MEASURED with the f16 KV cache (answers may be slower; a PC A B B A is queued). Answers
+           changes). It is ON BY DEFAULT from 32k up to 128k context (--long-prompt asks for it at any context). With the f16 KV cache its speed was measured on one model only and its quality is NOT MEASURED (answers may be slower). Answers
            differ from plain llama.cpp's only through the bigger batch (docs/reference/exactness.md). Not with --exact, --stock or your own --ub
 --kv-4bit        dense models: when the q8_0 KV cache would still spill the GPU, also try K q8_0 / V q4_0 and then q4_0 / q4_0 before moving layers to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
 --no-long-prompt  turn the long-prompt mode off: -ub 2048 and the f16 KV cache, as before v0.3.8 (also switches the plugin's 64-token GPU threshold off)
@@ -5205,9 +5205,9 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     a.lp_kv = False
     # the long-prompt mode is the default (owner 2026-11-08) for a GPU plan of a big model at agent-sized contexts; --long-prompt asks for it at any context. Not with --no-long-prompt, --exact, --stock,
     # a model that runs on plain llama.cpp or a dense model, and below LONG_PROMPT_MIN_CTX (the prompts of a short chat are shorter than one chunk). LAUNCHER-1354 (owner 2026-12-03, "big batch,
-    # unmeasured"): it stays on by default, but with the f16 KV cache: -ub 4096 only. That combination is NOT MEASURED. The one old PC record of f16 + -ub 4096 against f16 + -ub 2048
+    # unmeasured"): it stays on by default, but with the f16 KV cache: -ub 4096 only. Its quality is NOT MEASURED; its speed was measured once (2026-12-04 PC A B B A, Flash-Next IQ3_XXS 64k). The older PC record of f16 + -ub 4096 against f16 + -ub 2048
     # (2026-11-07 stage 2, Flash-Next IQ3_XXS 64k, ledger TEST-752, not checked at the raw log; the figures live in the ledger only, not in user text) is a forecast; the +77 % of claim v038-longprompt-default was -ub 4096 WITH
-    # q8_0 and 45 layers, a different plan. A PC A B B A (f16 -ub 2048 vs f16 -ub 4096) is queued. The default mode does not apply from 128k unless --fast / --fast=kv was given (as before); an explicit --long-prompt now also tries -ub 4096 from 128k (before, the 128k q8_0 default set a.fast and it did nothing).
+    # q8_0 and 45 layers, a different plan. The default mode does not apply from 128k unless --fast / --fast=kv was given (as before); an explicit --long-prompt now also tries -ub 4096 from 128k (before, the 128k q8_0 default set a.fast and it did nothing).
     a.lp_explicit = bool(getattr(a, "long_prompt", False)) and not getattr(a, "no_long_prompt", False)
     if a.lp_explicit and (a.exact or a.stock):           # checked before anything else, so --ub / --fast / -ctk cannot hide the conflict
         raise SystemExit("--long-prompt does not go with --exact or --stock (it changes the micro-batch to 4096, which is not what plain llama.cpp runs)")
@@ -5267,7 +5267,7 @@ def kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes
 
 def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked):
     """The long-prompt mode (--long-prompt; the default for a GPU plan of a big model at 32k to 128k context, owner 2026-11-08): -ub 4096 (the tuner tried it first). LAUNCHER-1354 (owner
-    2026-12-03, "big batch, unmeasured"): with the f16 KV cache, not q8_0, and that combination is NOT MEASURED. It applies only when the memory plan of this card leaves room for -ub 4096;
+    2026-12-03, "big batch, unmeasured"): with the f16 KV cache, not q8_0, and its quality is NOT MEASURED (speed: one PC A B B A, 2026-12-04). It applies only when the memory plan of this card leaves room for -ub 4096;
     when it does not, the tuner has already planned the usual -ub (the KV type is f16 either way, so nothing is planned again) and only the mode's flags are undone. Returns kv_q8, tuned, desk_kw, ub_asked."""
     if not getattr(a, "long_prompt", False):
         return kv_q8, tuned, desk_kw, ub_asked
@@ -5282,8 +5282,8 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
     kvn = "q8_0" if kv_q8 else "f16"                          # the KV type the plan really has (no-fit step or --fast may have made it q8_0)
     if tuned and tuned.get("ub") == 4096:
         say("moe-cache: long-prompt mode" + ("" if loud else " (the default; --no-long-prompt or --exact turns it off)") + f": a prompt chunk of 4096 tokens with the {kvn} KV cache (long prompts are read in "
-            + ("bigger chunks; NOT MEASURED with the f16 KV cache: answers may be slower; " if not kv_q8 else "bigger chunks; this batch is measured with q8_0 (claim v038-longprompt-default), not with the f16 KV cache: answers may be slower there; ")
-            + "a PC A B B A is queued; --no-long-prompt gives -ub 2048)")
+            + ("bigger chunks; with the f16 KV cache the speed was checked on one model at 64k only and the quality is NOT MEASURED; answers may be slower; " if not kv_q8 else "bigger chunks; this batch is measured with q8_0 (claim v038-longprompt-default), not with the f16 KV cache: answers may be slower there; ")
+            + "--no-long-prompt gives -ub 2048)")
         return kv_q8, tuned, desk_kw, ub_asked
     if getattr(a, "approx_kv", False) or getattr(a, "lp_with_fast", False):         # --approx safe / --fast asked for the 8-bit KV cache itself: it stays, the micro-batch is the usual one
         a.lp_kv = False
@@ -6095,7 +6095,7 @@ def prompt_offload_stage(a, env, stock, gcache="off"):
     env.append(("MOE_CACHE_PROMPT_OFFLOAD", want))
     if not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH"):
         env.append(("GGML_OP_OFFLOAD_MIN_BATCH", str(STOCK_OFFLOAD_MIN_BATCH)))
-    say(f"moe-cache: hybrid (MOE_CACHE_PROMPT_OFFLOAD={want}, from your environment; PROTOTYPE, not measured): long prompts run through llama.cpp's own GPU offload, decode through the "
+    say(f"moe-cache: hybrid (MOE_CACHE_PROMPT_OFFLOAD={want}, from your environment; PROTOTYPE; read prompts slower than the default in our one Windows test): long prompts run through llama.cpp's own GPU offload, decode through the "
         f"plugin's executor; layers planned as for stock llama-server, GGML_OP_OFFLOAD_MIN_BATCH="
         f"{os.environ.get('GGML_OP_OFFLOAD_MIN_BATCH') or STOCK_OFFLOAD_MIN_BATCH} ({'yours' if os.environ.get('GGML_OP_OFFLOAD_MIN_BATCH') else 'the stock setting'})")
     return env
