@@ -34,4 +34,43 @@ for kind, text in (("no-mem", "a long-prompt block needs %.0f MiB of GPU memory 
                    ("no-ram", "would upload whole expert tensors with experts not in RAM: it stays on the CPU"),
                    ("alloc", "could not allocate GPU memory for a long-prompt block: blocks stay on the CPU for 64 graphs"), ("no-pin", "no pinned host buffer for the long-prompt block")):
     check(text in src, f"src/mc_backend.inl still prints the {kind} line")
+
+# TOOLS-1419: every other plugin line the launcher or the page reads is still printed by the plugin, in the words the reader looks for
+import glob  # noqa: E402
+import moe_cache_logclass as logs  # noqa: E402
+import moe_cache_monitor as mm  # noqa: E402
+
+def joined(*patterns):
+    """The files' text with string literals split over lines glued back together."""
+    return "".join(re.sub(r'"[ \t]*\n[ \t]*f?"', "", open(p, encoding="utf-8").read()) for pat in patterns for p in sorted(glob.glob(os.path.join(HERE, *pat.split("/")))))
+
+plugin = joined("src/*.inl", "src/*.h", "src/*.cpp")
+launcher = joined("bin/moe_cache.py")
+for text, reader in (("plugin disabled", "plugin_off_line"), ("not loaded, the model loads the normal way", "plugin_off_line"), ("moe-cache: cache mode", "check --run"),
+                     (logs.STATS_PREFIX, "the page's counters"), ("moe-cache: approximate routing (skip): %llu low-ranked picks looked at, %llu given up", "the Monitor"),
+                     ("moe-cache: approximate: fewer experts (MOE_CACHE_FEWER=%d): %llu of the lowest-ranked picks", "the Monitor")):
+    check(text in plugin, f"the plugin still prints '{text[:60]}' (read by {reader})")
+check(mm.APPROX_RE.search("moe-cache: approximate routing (skip): 10 low-ranked picks looked at, 3 given up") is not None, "the Monitor reads the approximate-routing line")
+check(mm.FEWER_RE.search("moe-cache: approximate: fewer experts (MOE_CACHE_FEWER=2): 10 of the lowest-ranked picks on executor layers dropped") is not None, "the Monitor reads the fewer-experts line")
+check(mc.plugin_off_line(b"moe-cache: x - plugin disabled") and mc.plugin_off_line(b"moe-cache: x: not loaded, the model loads the normal way"), "plugin_off_line reads both of those")
+for name in sorted(n for n in dir(logs) if n.startswith("PHRASE_") and n != "PHRASE_ALL_GPU"):
+    text = getattr(logs, name)
+    text = text[len("moe-cache: "):] if text.startswith("moe-cache: ") else text
+    check(text in launcher, f"the launcher still prints logs.{name} ('{text[:50]}')")
+check("'all experts'} fit in your GPU memory" in launcher, "the launcher still prints logs.PHRASE_ALL_GPU (built from two parts)")
+
+# one classifier: whatever the page lifts as a warning, the Monitor does not call plain info
+for l in ("moe-cache: llama-server exited with code -9", "moe-cache: llama-server was stopped by signal 9", "llama-server: invalid argument: --foo",
+          "moe-cache: MOE_CACHE_WIN_VIEW: Windows refused a working-set minimum of 21.97 GiB (error 1314): resident experts may be trimmed"):
+    check(logs.is_warning(l) and mm.classify(l, False)[1] == "warn", f"page and Monitor both warn: {l[:60]}")
+check(not logs.is_warning("warning: no usable GPU found, --gpu-layers option will be ignored"), "'no usable GPU found' stays out of the page's warnings")
+
+# every bin module the launcher and the page import is in the kits (they copy bin/*.py) and the post-update import check names the shared classifier
+import moe_cache_update as up  # noqa: E402
+for f in glob.glob(os.path.join(HERE, "bin", "moe_cache*.py")):
+    for mod in re.findall(r"^[ \t]*(?:import|from) (moe_cache\w*)", open(f, encoding="utf-8").read(), re.M):
+        if not os.path.isfile(os.path.join(HERE, "bin", mod + ".py")):
+            check(False, f"{os.path.basename(f)} imports {mod}, which is not in bin/")
+kit = open(os.path.join(HERE, "tools", "make_windows_kit.sh"), encoding="utf-8").read()
+check('"$X"/bin/*.py' in kit and "moe_cache_logclass" in kit and "moe_cache_logclass" in up.KIT_MODULES, "the Windows kit copies every bin/*.py; kit and updater import checks name the classifier")
 sys.exit(1 if fails else 0)

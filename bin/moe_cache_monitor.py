@@ -8,7 +8,10 @@ One Monitor per server run (Runner.reset makes a new one). It keeps, in memory o
 Everything is derived from what already exists: the plugin's "moe-cache-stats {json}" line (cumulative counters), llama-server's /metrics
 (--metrics is always on) and its log lines. Nothing here touches the plugin or llama-server; MOE_CACHE_MONITOR=0 turns the sampling off.
 """
-import bisect, collections, json, os, re, shlex, threading, time
+import bisect, collections, json, os, re, shlex, sys, threading, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from moe_cache_logclass import PHRASE_READY_URL, classify  # noqa: E402
 
 GIB = 2**30
 MAX_SAMPLES = 3600          # about two hours at one row per 2 s
@@ -32,10 +35,6 @@ TOTAL_RE = re.compile(r"\btotal time =\s*([\d.]+) ms /\s*(\d+) tokens")
 MTP_RE = re.compile(r"draft acceptance rate = ([\d.]+)\s*\(\s*(\d+) accepted /\s*(\d+) generated")
 APPROX_RE = re.compile(r"moe-cache: approximate routing \((skip|subst)\): (\d+) low-ranked picks looked at, (\d+) given up(?:, (\d+) replaced)?")      # "subst" / "replaced": logs of plugins before 2026-11-20
 FEWER_RE = re.compile(r"moe-cache: approximate: fewer experts \(MOE_CACHE_FEWER=(\d+)\): (\d+) of the lowest-ranked picks")
-LLAMA_RE = re.compile(r"^(?:[\d.]+ [A-Z] |srv |slot |llama_|load_tensors|print_info|main:|common_|ggml_|sched|clip_|build:|system info|init:|prompt eval|eval time|total time|request:|que |set_|update_slots|Device |[a-z_]+: )")
-LEVEL_RE = re.compile(r"^[\d.]+ ([A-Z]) ")
-ERR_RE = re.compile(r"(?i)\b(error|failed|exception|fatal|abort|cannot|bad alloc)")
-WARN_RE = re.compile(r"(?i)\b(warn|warning|refus|disabled|fallback|stall|slow|low memory|out of memory)\b")
 
 
 def enabled():
@@ -54,27 +53,6 @@ def parse_prom(text):
         except (ValueError, IndexError):
             continue
     return out
-
-
-def classify(line, starting):
-    """(source, level) of a log line. starting: the launcher is still deciding (before its 'web UI and API will be at' line)."""
-    if line.startswith("ui:"):
-        src = "ui"
-    elif line.startswith("moe-cache:") or line.startswith("moe-cache "):
-        src = "launcher" if starting else "plugin"
-    elif LLAMA_RE.match(line):
-        src = "llama"
-    else:
-        src = "llama" if not starting else "launcher"
-    level = "error" if ERR_RE.search(line) and not line.startswith("moe-cache: ") else "warn" if WARN_RE.search(line) else "info"
-    if line.startswith("moe-cache: warning") or line.startswith("WARNING"):
-        level = "warn"
-    m = LEVEL_RE.match(line)            # llama-server's own level letter after its clock: W / E
-    if m and m.group(1) == "E" or line.startswith("error:"):
-        level = "error"
-    elif m and m.group(1) == "W":
-        level = "warn"
-    return src, level
 
 
 def plan_from_args(argv):
@@ -147,7 +125,7 @@ class Monitor:
     # ---- input ----
     def add_line(self, seq, t, line):
         src, level = classify(line, self.starting)
-        if self.starting and "web UI and API will be at" in line:
+        if self.starting and PHRASE_READY_URL in line:
             self.starting = False
         with self.lock:
             self.log.append((seq, round(t, 2), src, level, line[:2000]))

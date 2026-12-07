@@ -21,6 +21,8 @@ import moe_cache_download as dl  # noqa: E402
 import moe_cache_lan as lan  # noqa: E402
 import moe_cache_concurrent as cc  # noqa: E402
 import moe_cache_monitor as monitor  # noqa: E402
+import moe_cache_logclass as logs  # noqa: E402
+from moe_cache_logclass import is_warning  # noqa: E402,F401
 import moe_cache_hw as hw  # noqa: E402
 from moe_cache_wintool import win_tool  # noqa: E402
 
@@ -988,15 +990,6 @@ def proc_rss(pid):
     return None
 
 
-# lines the page lifts out of the log: the launcher's and the plugin's warnings (e.g. the cache shrank because llama-server grew), the plugin
-# disabling itself, and why llama-server stopped
-WARN_RE = re.compile(r"(?i)moe-cache: (warning|.*plugin disabled|.*refus|llama-server (exited|was stopped))|^WARNING|^error: |\binvalid argument\b")
-# llama-server's own warnings that only repeat what the plan already says (a CPU-only machine: "no usable GPU found, --gpu-layers ... ignored")
-NOT_WARN_RE = re.compile(r"(?i)no usable GPU found")
-
-
-def is_warning(line):
-    return bool(WARN_RE.search(line)) and not NOT_WARN_RE.search(line)
 # ---- agent sessions: the conversations the launcher's warm keeper saved (moe_cache.warm_keeper) ----
 # One file per slot: slots/agent/<model alias>-c<ctx>[-<K type>-<V type>]-s<slot>.bin, written by llama-server's slot save (state file: 'ggsq' magic,
 # version, token count, tokens, KV state) with the context checkpoints appended to the same file. The launcher restores the two largest files of
@@ -1543,19 +1536,19 @@ class Runner:
             k = self.key()
             if k and k in line:
                 line = line.replace(k, "KEY")                  # e.g. the launcher's agent snippets print it
-            if line.startswith("moe-cache-stats "):
+            if line.startswith(logs.STATS_PREFIX):
                 try:
-                    self.take_snapshot(json.loads(line[len("moe-cache-stats "):]))
+                    self.take_snapshot(json.loads(line[len(logs.STATS_PREFIX):]))
                 except ValueError:
                     pass
                 continue
             self.add_line(line)
             if self.deciding and line.startswith("moe-cache: "):
-                if "web UI and API will be at" in line:
+                if logs.PHRASE_READY_URL in line:
                     self.deciding = False
-                elif not WARN_RE.search(line):
+                elif not logs.PAGE_WARN_RE.search(line):
                     self.decisions.append(line[len("moe-cache: "):])
-            if "moe-cache: warm session:" in line:
+            if logs.PHRASE_WARM in line:
                 self.warm = (self.warm + [{"t": time.time(), "line": line.split("warm session:", 1)[1].strip()}])[-8:]
             if is_warning(line):
                 self.add_warning(line)
@@ -1563,18 +1556,18 @@ class Runner:
             if m:
                 key = "prefill" if m.group(1) == "prompt eval" else "decode"
                 self.last[key + "_tps"] = float(m.group(4)); self.last[key + "_tokens"] = int(m.group(3))
-            if "--stock: running stock llama-server" in line:
+            if logs.PHRASE_STOCK_ASKED in line:
                 self.mode = "stock llama-server (--stock, to compare)"
-            elif "running stock llama-server" in line:
+            elif logs.PHRASE_STOCK in line:
                 self.mode = "stock llama-server (the model fits in RAM)"
-            elif "the model fits in memory but some layers keep their experts on the CPU" in line:
+            elif logs.PHRASE_FITS_PARTIAL in line:
                 self.fit_partial = True                  # the launcher's plugin_for_partial_offload line
-            elif "stay on the CPU and are managed by the cache" in line:
+            elif logs.PHRASE_CACHED_LAYERS in line:
                 self.mode = "moe-cache " + {"fast": "--fast", "hybrid": "--hybrid"}.get(self.settings.get("mode"), "exact" if self.settings.get("mode") == "exact" else "default") \
                     + (" (the model fits in RAM, some experts on the CPU)" if getattr(self, "fit_partial", False) else "")
-            elif "all experts fit in your GPU memory" in line:
+            elif logs.PHRASE_ALL_GPU in line:
                 self.mode = "all experts on the GPU"
-            if line.startswith("moe-cache: MTP on:"):
+            if line.startswith(logs.PHRASE_MTP):
                 self.mtp = True
             m = re.search(r"profile (\S+\.usage)", line)
             if m:
