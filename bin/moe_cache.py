@@ -3874,7 +3874,7 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     finally:
         _TL.quiet = outer_quiet
         del notes[n0:]                            # the check pass says nothing
-    a.__dict__.clear(); a.__dict__.update(a0.__dict__)
+    a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)     # a copy: a0 keeps its own plan state for the fallback below
     extra[:] = x0
     if ok:
         plan_state(a).loop_armed = True

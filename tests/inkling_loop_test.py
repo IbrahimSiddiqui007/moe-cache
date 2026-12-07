@@ -427,6 +427,22 @@ plan, calls, out, a, ex = _run(True, 0, "512", switch=False)
 check(len(calls) == 2 and "plan line 2" in out and "plain llama-server runs it" not in out and calls[1][0].get("loop_no_switch") is True, "no switch in the check pass: old engine choice")
 plan, calls, out, a, ex = _run(True, 0, "512", quiet=True)
 check(out == "" and any("plain llama-server runs it" in t for t, e in plan.notes), "quiet (control page): nothing printed, the line is in plan.notes")
+# TOOLS-1419 F1: the check pass holds but the real plan leaves the measured case: the third pass starts from the first inputs, without what the second one worked out
+_lp3, calls = _fake(True, 0, "512")
+def _leaves(a_, e_, v_, m_):
+    r = _lp3(a_, e_, v_, m_)
+    plan_state(a_).lp_kv = True                      # any value a stage works out
+    if len(calls) == 2:
+        plan_state(a_).loop_opo = False              # the real plan is not the measured case after all
+    return r
+mc._launch_plan = _leaves
+a_ = with_state(types.SimpleNamespace(model=_mf.name, autotune_probe=True)); o_ = io.StringIO()
+with contextlib.redirect_stdout(o_):
+    plan = mc.launch_plan(a_, ["-c", "65536"], [], machine=object())
+mc._launch_plan = _real_lp
+third = calls[2][0] if len(calls) == 3 else {}
+check(len(calls) == 3 and third.get("loop_no_switch") is True and not third.get("loop_armed") and not third.get("lp_kv") and not third.get("loop_switched")
+      and "mutated" not in third, f"left the case after all: the third pass has no plan value from the second [{ {k: third.get(k) for k in ('loop_armed', 'lp_kv', 'loop_switched')} }]")
 mc.loop_meta = lambda m: None
 plan, calls, out, a, ex = _run(True, 0, "512")
 check(len(calls) == 1 and "plan line 1" in out and calls[0][0].get("loop_armed") is False, "not a looped model: one plan printed live, never armed")
