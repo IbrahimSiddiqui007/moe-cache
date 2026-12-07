@@ -9,6 +9,8 @@ TMP = tempfile.mkdtemp(prefix="moe-room-test-")
 os.environ["XDG_CACHE_HOME"] = os.path.join(TMP, "cache")
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "tests"))
 import moe_cache as mc   # noqa: E402
+from moe_cache_planstate import plan_state  # noqa: E402
+from planfake import with_state  # noqa: E402
 import gguf_plan as gp   # noqa: E402
 
 GIB = 2**30
@@ -100,35 +102,35 @@ def stage(vram=None, m=None):
         mc.say = sv
     return a, said
 a, said = stage()
-check(a.vram == "15.04" and abs(a.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and any("GPU room: planning with 12.40 GiB" in x and "free figure minus that" in x for x in said), f"gpu_stage: a.vram {a.vram}, room {getattr(a, 'room_gib', None)}, line: {[x for x in said if 'room' in x]}")
-check(abs(a.room_used_gib - 2400 / 1024) < 1e-6, "gpu_stage: the other programs' use is kept for the desk reserve")
+check(a.vram == "15.04" and abs(plan_state(a).room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and any("GPU room: planning with 12.40 GiB" in x and "free figure minus that" in x for x in said), f"gpu_stage: a.vram {a.vram}, room {plan_state(a).room_gib}, line: {[x for x in said if 'room' in x]}")
+check(abs(plan_state(a).room_used_gib - 2400 / 1024) < 1e-6, "gpu_stage: the other programs' use is kept for the desk reserve")
 # critic R1: the room is the smaller of (card - others - reserve) and (llama-server's free figure - others): 16304 - 2400 - 300 = 13604 vs 15400 - 2400 = 13000 -> 13000
-check(abs(a.room_gib * 1024 - 12700) < 1, "room = the smaller of the two readings (13000 MiB, not 13604) minus the 300 MiB reserve (critic N1)")
+check(abs(plan_state(a).room_gib * 1024 - 12700) < 1, "room = the smaller of the two readings (13000 MiB, not 13604) minus the 300 MiB reserve (critic N1)")
 m4 = M(); m4.gpu_process_text = lambda: _real_p + ";" + _real_a
 m4.total_mib = 16304
 c4, said4 = stage(m=m4)
-check(abs(c4.room_gib - (15.04 * 1024 - 2060398592 / 1048576 - 300) / 1024) < 0.01, f"the real PC capture through gpu_stage: room {c4.room_gib:.2f} GiB (driver 15.04 minus the adapter's 1.92 minus the 300 MiB reserve), not 11.75 and not 13.69")
+check(abs(plan_state(c4).room_gib - (15.04 * 1024 - 2060398592 / 1048576 - 300) / 1024) < 0.01, f"the real PC capture through gpu_stage: room {plan_state(c4).room_gib:.2f} GiB (driver 15.04 minus the adapter's 1.92 minus the 300 MiB reserve), not 11.75 and not 13.69")
 f, gap = mc.dense_fit_free(a, M())
-check(abs(f / GIB - a.room_gib) < 1e-6 and gap == 0.0, "dense_fit_free: min(driver figure, real room)")
+check(abs(f / GIB - plan_state(a).room_gib) < 1e-6 and gap == 0.0, "dense_fit_free: min(driver figure, real room)")
 b, said = stage(vram="15.4")
-check(not hasattr(b, "room_gib") and mc.dense_fit_free(b, M())[0] == 15.4 * GIB and not any("GPU room" in x for x in said), "the user's own --vram is taken as given: no room line, no cap")
+check(plan_state(b).room_gib is None and mc.dense_fit_free(b, M())[0] == 15.4 * GIB and not any("GPU room" in x for x in said), "the user's own --vram is taken as given: no room line, no cap")
 m2 = M(); m2.others = 300
 c, said = stage(m=m2)
-check(abs(c.room_gib - (15400 - 300) / 1024) < 0.01 and not any("GPU room" in x for x in said), f"a nearly empty card: the room is applied (critic N3: {c.room_gib:.2f} GiB), nothing is said")
+check(abs(plan_state(c).room_gib - (15400 - 300) / 1024) < 0.01 and not any("GPU room" in x for x in said), f"a nearly empty card: the room is applied (critic N3: {plan_state(c).room_gib:.2f} GiB), nothing is said")
 # critic N2: a driver figure that already counts the others (here 12000 MiB free of 16304 with others 2400: below card - others = 13904) is taken as it is, not reduced again
 class M5(M):
     def list_devices(self, ls): return "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 12000 MiB free)\n"
     def pick_gpu_full(self, listing): return ("Vulkan0", "AMD Radeon RX 9070 XT", 12000, 16304)
 c5, said5 = stage(m=M5())
-check(abs(c5.room_gib - (12000 - 300) / 1024) < 0.01, f"N2: the driver's figure already below card - others: room = driver - reserve ({c5.room_gib:.2f} GiB), the others are not subtracted twice")
+check(abs(plan_state(c5).room_gib - (12000 - 300) / 1024) < 0.01, f"N2: the driver's figure already below card - others: room = driver - reserve ({plan_state(c5).room_gib:.2f} GiB), the others are not subtracted twice")
 m3 = M(); m3.gpu_process_text = lambda: ""
 c, said = stage(m=m3)
-check(getattr(c, "room_gib", None) is None and sum("GPU room: the other programs' GPU memory use could not be read" in x and "free figure as before" in x for x in said) == 1,
+check(plan_state(c).room_gib is None and sum("GPU room: the other programs' GPU memory use could not be read" in x and "free figure as before" in x for x in said) == 1,
       f"no counters: the driver figure stands and one line says so ({[x for x in said if 'room' in x]})")
 m4 = M(); m4.gpu_process_text = lambda: 1 / 0
 c, said = stage(m=m4)
-check(c.vram == "15.04" and getattr(c, "room_gib", None) is None, "a counter read that raises never stops the plan")
-check(mc.dense_fit_free(types.SimpleNamespace(vram="15.04", room_gib=13.27, gpu_margin=None), M())[0] == 13.27 * GIB, "dense_fit_free takes the smaller room")
+check(c.vram == "15.04" and plan_state(c).room_gib is None, "a counter read that raises never stops the plan")
+check(mc.dense_fit_free(with_state(types.SimpleNamespace(vram="15.04", room_gib=13.27, gpu_margin=None)), M())[0] == 13.27 * GIB, "dense_fit_free takes the smaller room")
 
 # --- the ladder: q8_0 fits the driver's figure but not the real room -> the planner steps down ---
 model = os.path.join(TMP, "dense-7b-Q4.gguf"); make_dense(model)
@@ -137,10 +139,10 @@ need8 = gp.dense_gpu_fit(model, ctx, 64 * GIB, True, 0.0, 0.0, 0.20)["need_gib"]
 need4 = gp.dense_gpu_fit(model, ctx, 64 * GIB, "q4_0", 0.0, 0.0, 0.20)["need_gib"]
 check(need4 < need8, f"synthetic model: q4_0 needs {need4:.2f} GiB, q8_0 {need8:.2f}")
 drv, room = need8 + 0.3, (need8 + need4) / 2
-x = types.SimpleNamespace(vram=f"{drv:.3f}", room_gib=None, gpu_margin=None)
+x = with_state(types.SimpleNamespace(vram=f"{drv:.3f}", room_gib=None, gpu_margin=None))
 t = mc.dense_gpu_fit_pair(x, model, ctx, M(), with_q4=True)
 check(t and t[1]["fits"], "driver figure alone: q8_0 KV fits (the old default)")
-x.room_gib = room
+plan_state(x).room_gib = room
 t = mc.dense_gpu_fit_pair(x, model, ctx, M(), with_q4=True)
 check(t and not t[1]["fits"] and t[3]["fits"], "real room: q8_0 does not fit, q4_0 does -> the ladder steps down")
 # --- the counter read is kept for a few seconds (the page plans a whole model list) ---

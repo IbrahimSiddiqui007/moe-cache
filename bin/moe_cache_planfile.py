@@ -13,6 +13,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None
+from moe_cache_planstate import plan_state, user_vram  # noqa: E402
+
 SCHEMA = 1
 SOURCES = ("probe", "measured", "constant", "user", "llama")
 
@@ -65,10 +68,10 @@ def _class(name):
 def planned_free_gib(plan):
     """LAUNCHER-1152: the GPU memory the placement really planned with (a.plan_free_mib, set by the tuner stage: the Windows AMD / Intel room figure, or the driver's figure
     less the vision projector's share), when it differs from the figure the planner's first answer carries; None when they agree or no placement was tuned."""
-    mib = getattr(getattr(plan, "a", None), "plan_free_mib", None)
+    mib = plan_state(getattr(plan, "a", None)).plan_free_mib
     driver = (plan.planner_info or {}).get("free_vram_GiB")
     # only with a real cause (the room figure, or a projector / MTP head file taken off): else a difference is just a second driver reading a moment later
-    cause = getattr(getattr(plan, "a", None), "plan_free_source", None) == "room" or getattr(plan, "mm_bytes", 0)
+    cause = plan_state(getattr(plan, "a", None)).plan_free_source == "room" or getattr(plan, "mm_bytes", 0)
     if not getattr(plan, "tuned", None) or not mib or not cause or driver is None or abs(mib / 1024 - driver) < 0.05:
         return None
     return round(mib / 1024, 2)
@@ -109,13 +112,13 @@ def build(plan):
 
     # memory figures the plan used
     if free is not None:
-        uv = getattr(a, "vram_user", getattr(a, "vram", None))
+        uv = user_vram(a)
         why = "your --vram" if uv else "free GPU memory read from the driver at start (before the reserves of the plan)"
         if planned is not None:
-            room = getattr(a, "plan_free_source", None) == "room"
+            room = plan_state(a).plan_free_source == "room"
             why = ("the GPU memory the placement planned with: " + ("the room figure (what the card really gives beside the other programs, less a growth reserve)" if room else
                    "after the vision projector or MTP head file is taken off") + f"; the figure before that was {driver_free:.2f} GiB" + ("" if uv else ", read from the driver at start"))
-        rows.append(_row("free_gpu_gib", free, "user" if uv and (planned is None or getattr(a, "plan_free_source", None) != "room") else "probe", why))
+        rows.append(_row("free_gpu_gib", free, "user" if uv and (planned is None or plan_state(a).plan_free_source != "room") else "probe", why))
     if plan.avail:
         rows.append(_row("ram_for_server_gib", round(plan.avail / 2**30, 1), "user" if getattr(a, "ram", None) else "probe",
                          "your --ram" if getattr(a, "ram", None) else "RAM available at start, capped by our rule (total minus max(4 GiB, 12.5 %))"))
@@ -152,7 +155,7 @@ def build(plan):
             rows.append(_row(r["setting"], r["value"], r["source"], r["why"]))
     if n is not None:
         rec_on = os.environ.get("MOE_CACHE_LOAD_RECORD", "1") != "0"
-        uv = getattr(a, "vram_user", getattr(a, "vram", None))
+        uv = user_vram(a)
         rows.append(_row("load_record", rec_on and not uv, "user" if not rec_on or uv else "constant",
                          "MOE_CACHE_LOAD_RECORD=0" if not rec_on else "your --vram: the plan does not learn against a figure you set" if uv else
                          "every load (a real start or an auto-tune probe, with MTP too) stores llama-server's buffer sizes (its log at verbosity 4, extra lines hidden) and a failed GPU allocation for the next plan on this machine, driver and llama.cpp build"))
@@ -188,10 +191,10 @@ def build(plan):
         rows.append(_row("kv_type", f"{ctk or 'f16'}/{ctv or 'f16'}", "user", "your -ctk / -ctv"))
     elif "kv_type" in cc:
         rows.append(commit_row("kv_type", f"{ctk}/{ctv}"))
-    elif getattr(a, "dense_kv", False):
+    elif plan_state(a).dense_kv:
         rows.append(_row("kv_type", f"{ctk}/{ctv}", "probe", "f16 KV did not fit the free GPU memory next to the model: the next smaller KV type that fits (kv-fit row, owner 2026-12-03)"))
-    elif getattr(a, "kv_nofit", None):
-        n = a.kv_nofit
+    elif plan_state(a).kv_nofit:
+        n = plan_state(a).kv_nofit
         rows.append(_row("kv_type", f"{ctk}/{ctv}", "probe", f"the f16 KV cache does not fit the GPU at all ({n['f16_short_mib']} MiB short with every expert on the CPU: weights besides the experts + KV + compute buffer + reserve, "
                                                           "same inputs as the plan); q8_0 is the smallest step that helps (kv-fit row, owner 2026-12-03; approximate)"))
     elif _has(own, "--fast", "--approx"):
@@ -240,7 +243,7 @@ def build(plan):
         rows.append(_row("mtp", mtp, "user", asked if mtp == bool(a.mtp) else f"{asked} was asked but not applied (the model has no MTP head, llama-server lacks it, or --exact): see the notes"))
     elif _has(uextra, "--spec-type"):
         rows.append(_row("mtp", mtp, "user", "your --spec-type after --"))
-    elif mtp and getattr(a, "approx_spec", False):
+    elif mtp and plan_state(a).approx_spec:
         rows.append(_row("mtp", True, "user", "from your --approx tier"))
     elif mtp:
         rows.append(_row("mtp", True, "constant", "on in --agent mode when the model has an MTP head and llama-server supports it (rule of ours, measured on one model)"))

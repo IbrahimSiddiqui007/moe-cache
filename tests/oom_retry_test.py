@@ -6,6 +6,8 @@ import os, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "bin"))
 import moe_cache as mc  # noqa: E402
+from moe_cache_planstate import plan_state  # noqa: E402
+from planfake import with_state  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="oom-test-")
 fails = []
@@ -198,7 +200,7 @@ check(not lr.save_cache_ok(cd, "gpu", "b9", "m1", 65536, kvf, "stock", 3000), "n
 class M:
     def gpu_identity(self): return "gpu"
 class A: pass
-a = A(); a.vram = None; a.vram_user = None; a.plan_free_mib = 7600
+a = A(); a.vram = None; plan_state(a).vram_user = None; plan_state(a).plan_free_mib = 7600
 mc.load_record_on = lambda: True
 mc.CACHE_DIR = os.path.join(TMP, "apply"); mc.LAUNCHER_CACHE[0] = True
 mc_lr = lr; mc_lr.build_id = lambda ls: "bX"; mc_lr.model_id = lambda m: "mX"
@@ -261,7 +263,7 @@ finally:
 import types  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "planner"))
 import gguf_plan  # noqa: E402
-_A = lambda room=None, **kw: types.SimpleNamespace(**dict(dict(gpu_margin=None, leave_room=False, room_gib=room), **kw))
+_A = lambda room=None, **kw: with_state(types.SimpleNamespace(**dict(dict(gpu_margin=None, leave_room=False, room_gib=room), **kw)))
 _G = 2**30
 _TF = (16 * _G, 14.65 * _G)          # (total, free) as llama-server reports them after the failed load
 f, r = mc.oom_replan_free(_A(), _TF)
@@ -281,10 +283,10 @@ _real = (mc.WINDOWS, mc.list_devices, mc.pick_gpu_full)
 mc.WINDOWS, mc.list_devices, mc.pick_gpu_full = True, (lambda ls, ttl=None: "x"), (lambda listing: ("Vulkan0", "AMD Radeon", _lsfree["mib"][0], _lsfree["mib"][1]))
 try:
     _M = types.SimpleNamespace(free_vram_bytes=lambda: None)
-    _a = types.SimpleNamespace(vram=14.0, vram_user=None)     # Windows auto-detection set a.vram = 14 GiB at plan time; the user gave no --vram
+    _a = with_state(types.SimpleNamespace(vram=14.0, vram_user=None))     # Windows auto-detection set a.vram = 14 GiB at plan time; the user gave no --vram
     got = mc.dense_retry_free(_a, _M, "ls")
     check(got == 2 * _G, f"dense retry: stale 14 GiB at plan time, 2 GiB free now, 16 GiB total: the fresh free figure ({None if got is None else got / _G} GiB)")
-    got = mc.dense_retry_free(types.SimpleNamespace(vram=14.0, vram_user=14.0), _M, "ls")
+    got = mc.dense_retry_free(with_state(types.SimpleNamespace(vram=14.0, vram_user=14.0)), _M, "ls")
     check(got == 14.0 * _G, "dense retry: the user's own --vram wins")
     got = mc.dense_retry_free(_a, _M, "ls", 2 * _G)
     check(got == max(2 * _G - (2 * _G + mc.MMPROJ_VRAM_HEADROOM), 0.0) == 0.0, "dense retry: a 2 GiB projector comes off the fresh figure (floor 0)")
@@ -309,7 +311,7 @@ check("free_source=retry_free_source(machine)" in _src and _src.count("retry_fre
       "run_launch_plan: all three re-plans name the source of the fresh reading (the gap matches the plan's)")
 # the gap follows the reading's label
 _gp_run = gguf_plan.subprocess.run
-gguf_plan.subprocess.run = lambda cmd, **k: types.SimpleNamespace(stdout="8188, 7742\n")
+gguf_plan.subprocess.run = lambda cmd, **k: with_state(types.SimpleNamespace(stdout="8188, 7742\n"))
 try:
     gguf_plan.gpu_total_free_bytes()
     check(gguf_plan.LAST_FREE_SOURCE[0] == "nvidia-smi-free", "gpu_total_free_bytes labels its reading (the re-plan's gap source)")
@@ -338,7 +340,7 @@ check(_seen_src == ["nvidia-smi-free"], f"dense_oom_replan hands the free_source
 _raw = []
 mc.WINDOWS, mc.list_devices, mc.pick_gpu_full = True, (lambda ls, ttl=None: "x"), (lambda listing: ("Vulkan0", "AMD Radeon", 10 * 1024, 16 * 1024))
 try:
-    _fr = mc.dense_retry_free(types.SimpleNamespace(vram=None, vram_user=None), types.SimpleNamespace(free_vram_bytes=lambda: None), "ls", 2 * _G, _raw)
+    _fr = mc.dense_retry_free(with_state(types.SimpleNamespace(vram=None, vram_user=None)), types.SimpleNamespace(free_vram_bytes=lambda: None), "ls", 2 * _G, _raw)
 finally:
     mc.WINDOWS, mc.list_devices, mc.pick_gpu_full = _real
 check(_raw == [10 * _G] and _fr < _raw[0], "dense retry: the raw free figure (10 GiB) is kept for the retry line, before the projector's share")
@@ -351,8 +353,8 @@ _MiB = 2**20
 def _drive(cmd, *, mm_bytes, vram, vram_user, windows, free_mib=10 * 1024, src="nvidia-smi-free", tf=(16 * _G, 10 * _G), ncmoe_user=None, dense_file=False):
     """run run_launch_plan on a fake plan up to run_child (stubbed: it hands back oom_retry), call oom_retry() once. -> dict(said, dense (free, free_source) or None, tune (free, free_source) or None, new)"""
     out = {"said": [], "dense": None, "tune": None, "new": None}
-    a = types.SimpleNamespace(dry_run=False, project=None, agent=False, open=False, no_warm=True, exact=False, vram=vram, vram_user=vram_user, gpu_margin=None, leave_room=False,
-                              room_gib=None, allow_sleep=False, cpu_gpu_split=None)
+    a = with_state(types.SimpleNamespace(dry_run=False, project=None, agent=False, open=False, no_warm=True, exact=False, vram=vram, vram_user=vram_user, gpu_margin=None, leave_room=False,
+                              room_gib=None, allow_sleep=False, cpu_gpu_split=None))
     machine = types.SimpleNamespace(free_vram_bytes=lambda: None if windows else free_mib * _MiB, free_vram_source=lambda: src)
     pl = mc.LaunchPlan()
     pl.a, pl.extra, pl.machine, pl.commit_refusal = a, [], machine, None

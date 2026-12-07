@@ -14,6 +14,8 @@ atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in _tmp_dirs
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
 import moe_cache as mc  # noqa: E402
+from moe_cache_planstate import plan_state  # noqa: E402
+from planfake import with_state  # noqa: E402
 import moe_cache_autotune as at  # noqa: E402
 import launch_plan_test as lpt  # noqa: E402
 
@@ -58,7 +60,7 @@ cmd, env, sk = at.apply_edits(BASE_CMD, BASE_ENV, at.Candidate("r", "r", [{"dim"
 check(dict(env).get("MOE_CACHE_RAM_LOCK") == "1" and dict(env).get("MOE_CACHE_PRELOAD") == "1", "env edits add to the environment")
 
 # --- locked_dims ---
-A = lambda **k: types.SimpleNamespace(**dict(dict(ub="auto", exact=False, n_cpu_moe=None, hybrid=False), **k))
+A = lambda **k: with_state(types.SimpleNamespace(**dict(dict(ub="auto", exact=False, n_cpu_moe=None, hybrid=False), **k)))
 check(at.locked_dims(A(), ["m.gguf"], {}) == {}, "no user flags: nothing locked")
 l = at.locked_dims(A(), ["m.gguf", "--", "-ub", "512", "-np", "2", "--n-cpu-moe", "8", "-ctk", "f16"], {"MOE_CACHE_RAM_LOCK": "1"})
 check(set(l) == {"ub", "np", "ncmoe", "kv", "ramlock"}, f"user flags and env lock their dimensions ({sorted(l)})")
@@ -230,7 +232,7 @@ def fake_runner(cmd, env, left, n):
     fast = (nc == "18")                                   # fewer CPU expert layers is the fast one in this fake
     return dict(ok=True, load_s=5, prompt_tps=400 if fast else 300, decode_tps=22 if fast else 20, decode_n=n)
 def stage(argv=("--dry",), probe=True, retune=False, exact=False, stock=False, runner=fake_runner, machine=None, **k):
-    a = types.SimpleNamespace(exact=exact, stock=stock, retune=retune, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=probe, **k)
+    a = with_state(types.SimpleNamespace(exact=exact, stock=stock, retune=retune, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=probe, **k))
     out = []
     r = mc.autotune_stage(a, list(argv), list(BASE_CMD), list(BASE_ENV), [], model, 65536, ls, machine or M(tmp), "plugin", 40, say_fn=lambda t, err=False: out.append(t), runner=runner)
     return r + (out,)
@@ -341,7 +343,7 @@ tmp2 = _mkdtemp_clean(prefix="autotune-b-")
 saved2 = (mc.CACHE_DIR, mc.port_busy)
 mc.CACHE_DIR = os.path.join(tmp2, "cache"); mc.port_busy = lambda port: False
 def stage2(runner, probe=True, machine=None, size=None, avail=None, fits=None, **k):
-    a = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=probe, **k)
+    a = with_state(types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=probe, **k))
     out = []
     r = mc.autotune_stage(a, ["--dry"], list(BASE_CMD), list(BASE_ENV), [], model, 65536, ls, machine or M(tmp), "plugin", 40, say_fn=lambda t, err=False: out.append(t),
                           runner=runner, size=size, avail=avail, fits=fits)
@@ -494,7 +496,7 @@ tmp3 = _mkdtemp_clean(prefix="autotune-c-")
 saved3 = (mc.CACHE_DIR, mc.port_busy)
 mc.CACHE_DIR = os.path.join(tmp3, "cache"); mc.port_busy = lambda port: False
 def stage3(runner, probe=True, retune=False, **k):
-    a = types.SimpleNamespace(exact=False, stock=False, retune=retune, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=probe, **k)
+    a = with_state(types.SimpleNamespace(exact=False, stock=False, retune=retune, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=probe, **k))
     out = []
     r = mc.autotune_stage(a, ["--dry"], list(BASE_CMD), list(BASE_ENV), [], model, 65536, ls, M(tmp), "plugin", 40, say_fn=lambda t, err=False: out.append(t), runner=runner)
     return r + (out,)
@@ -536,12 +538,12 @@ try:
     # the key covers --cache-ram / --mtp / --fast / the KV type of the plan
     files0 = set(os.listdir(os.path.join(mc.CACHE_DIR, "autotune")))
     def keyed(cmd_, **k):
-        a = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True, **k)
+        a = with_state(types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True, **k))
         mc.autotune_stage(a, ["--dry"], cmd_, list(BASE_ENV), [], model, 65536, ls, M(tmp), "plugin", 40, say_fn=lambda *x, **y: None, runner=fake_runner)
         return set(os.listdir(os.path.join(mc.CACHE_DIR, "autotune"))) - files0
     new0 = keyed(BASE_CMD + ["--cache-ram", "1536"])
     check(len(new0) == 0, "the planner's own --cache-ram (it follows the free commit on Windows) does not change the key")
-    a_user = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True)
+    a_user = with_state(types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True))
     before_n = len(os.listdir(os.path.join(mc.CACHE_DIR, "autotune")))
     mc.autotune_stage(a_user, ["--dry", "--cache-ram", "512"], list(BASE_CMD), list(BASE_ENV), [], model, 65536, ls, M(tmp), "plugin", 40, say_fn=lambda *x, **y: None, runner=fake_runner)
     check(len(os.listdir(os.path.join(mc.CACHE_DIR, "autotune"))) == before_n + 1, "a --cache-ram the user gave: another stored pick")
@@ -631,7 +633,7 @@ try:
     def make_plan():
         ref["n"] = None
         a, ex, argv = mc.parse_server([model, "--llama-server", ls, "--ram", "40", "--no-pin", "--always-plugin", "--ctx", "65536"])
-        a.autotune_probe = True
+        plan_state(a).autotune_probe = True
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return mc.launch_plan(a, ex, argv, machine=Big(tmp), quiet=True)
     plan = make_plan()
@@ -670,7 +672,7 @@ try:
         (list(cmd_), ncmoe_, ub_, kv_, None) if getattr(mc._TL, "quiet", 0) > 0 else (at.set_flag(list(cmd_), "--n-cpu-moe", "25"), "25", ub_, kv_, None))
     try:
         a, ex, argv = mc.parse_server([model, "--llama-server", ls, "--ram", "40", "--no-pin", "--always-plugin", "--ctx", "65536"])
-        a.autotune_probe = True
+        plan_state(a).autotune_probe = True
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
             plan4 = mc.launch_plan(a, ex, argv, machine=Big(tmp), quiet=False)
@@ -717,7 +719,7 @@ finally:
 dead = os.path.join(tmp, "dead-llama-server.py")
 open(dead, "w").write("import sys, time\ntime.sleep(0.3)\nsys.exit(1)\n")
 orig_guard = mc.start_commit_guard
-mc.start_commit_guard = lambda p, env, *a, **k: types.SimpleNamespace(stopped="memory guard: free commit 1.0 GB", min_free=1e9, soft=6e9, label="commit")
+mc.start_commit_guard = lambda p, env, *a, **k: with_state(types.SimpleNamespace(stopped="memory guard: free commit 1.0 GB", min_free=1e9, soft=6e9, label="commit"))
 try:
     r = mc.autotune_probe([sys.executable, dead, "--port", "1"], dict(os.environ), 20, 512)
     check(not r["ok"] and "memory guard" in r.get("guard_stop", ""), f"the real probe carries the guard's stop text ({r.get('guard_stop')!r})")
@@ -789,7 +791,7 @@ with tempfile.TemporaryDirectory() as tmp_k:
         def physical_cores(self): return 8
         def free_vram_bytes(self): return None
     def info_for(vram, **kw):
-        a_k = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, vram=vram, autotune_probe=False)
+        a_k = with_state(types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, vram=vram, autotune_probe=False))
         saved_dir, mc.CACHE_DIR = mc.CACHE_DIR, tmp_k
         try:
             return mc.autotune_stage(a_k, [], list(BASE_CMD), list(BASE_ENV), [], model_k, 65536, "llama-server", MK(), "plugin", 40, say_fn=lambda *x, **y: None, **kw)[2]
@@ -830,7 +832,7 @@ tmp4 = _mkdtemp_clean(prefix="autotune-d-")
 saved4 = (mc.CACHE_DIR, mc.port_busy)
 mc.CACHE_DIR = os.path.join(tmp4, "cache"); mc.port_busy = lambda port: False
 def stage4(runner, exact=False, argv=("--dry",), fits=None):
-    a = types.SimpleNamespace(exact=exact, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True)
+    a = with_state(types.SimpleNamespace(exact=exact, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True))
     out = []
     r = mc.autotune_stage(a, list(argv), list(BASE_CMD), list(BASE_ENV), [], model, 65536, ls, M(tmp), "plugin", 40, say_fn=lambda t, err=False: out.append(t), runner=runner, fits=fits)
     return r + (out,)
@@ -906,11 +908,11 @@ check("mtp" not in [c.id for c in _k] and any("LAUNCHER-1133" in x for x in _o),
 _k, _o = mc.never_filter(_c, {"backend": "vulkan", "model": "dense", "ctx": 65536})
 check("mtp" in [c.id for c in _k], "dense at 64k: the MTP candidate stays")
 _saved = {k: os.environ.pop(k, None) for k in ("MOE_CACHE_TUNE_MTP", "MOE_CACHE_TUNE_THREADS")}
-check(mc.tune_threads_of(["x", "-t", "8"]) is None and mc.tune_mtp_ok(_ty.SimpleNamespace(plan_facts={"model": "dense"}, model="m"), ["x"]) is False, "switches off: no thread count, no MTP")
+check(mc.tune_threads_of(["x", "-t", "8"]) is None and mc.tune_mtp_ok(with_state(_ty.SimpleNamespace(plan_facts={"model": "dense"}, model="m")), ["x"]) is False, "switches off: no thread count, no MTP")
 os.environ["MOE_CACHE_TUNE_THREADS"] = "1"; os.environ["MOE_CACHE_TUNE_MTP"] = "1"
 check(mc.tune_threads_of(["x", "-t", "8"]) == 8 and mc.tune_threads_of(["x"]) == mc.physical_cores(), "MOE_CACHE_TUNE_THREADS=1: the plan's -t, else the physical cores")
-check(mc.tune_mtp_ok(_ty.SimpleNamespace(plan_facts={"model": "moe"}, model="m"), ["x"]) is False, "MOE_CACHE_TUNE_MTP=1 on a MoE model: no candidate (dense only)")
-check(mc.tune_mtp_ok(_ty.SimpleNamespace(plan_facts={"model": "dense"}, model="/no/such.gguf"), ["x"]) is False, "...unreadable model: no candidate")
+check(mc.tune_mtp_ok(with_state(_ty.SimpleNamespace(plan_facts={"model": "moe"}, model="m")), ["x"]) is False, "MOE_CACHE_TUNE_MTP=1 on a MoE model: no candidate (dense only)")
+check(mc.tune_mtp_ok(with_state(_ty.SimpleNamespace(plan_facts={"model": "dense"}, model="/no/such.gguf")), ["x"]) is False, "...unreadable model: no candidate")
 for _k2, _v2 in _saved.items():
     os.environ.pop(_k2, None)
     if _v2 is not None:
@@ -961,7 +963,7 @@ mc.walk_floor = lambda *a_, **k_: None
 argv5 = [model5, "--llama-server", ls5, "--ram", "40", "--no-pin", "--always-plugin", "--no-long-prompt", "--ctx", "65536"]
 def plan5(extra_args=(), probe=True):
     a_, ex_, ar_ = mc.parse_server(argv5 + list(extra_args))
-    a_.autotune_probe = probe
+    plan_state(a_).autotune_probe = probe
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         return mc.launch_plan(a_, ex_, ar_, machine=Big(tmp5), quiet=True)
 try:
@@ -1017,7 +1019,7 @@ try:
         _ml_small = ({"buffers": {u: {"compute_mib": 100} for u in (512, 1024, 2048, 3072, 4096)}} if measured_small else {})
         mc.measured_loads = lambda *a_, **k_: (_ml_small if recorded["on"] else {})
         DriftM.avail = 24.0e9
-        a_, ex_, ar_ = mc.parse_server(argv6); a_.autotune_probe = True
+        a_, ex_, ar_ = mc.parse_server(argv6); plan_state(a_).autotune_probe = True
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             q1 = mc.launch_plan(a_, ex_, ar_, machine=DriftM(tmp6), quiet=True)
         ram1 = dict(q1.env).get("MOE_CACHE_RAM_GIB")

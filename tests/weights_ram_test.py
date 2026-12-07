@@ -36,9 +36,13 @@ gguf_plan.model_layout = lambda path: dict(LAY)
 gguf_plan.kv_bytes = lambda path, ctx, kv_q8=False, n_seq=4: ctx * KV_PER_TOKEN
 
 
+from planfake import with_state  # noqa: E402
+
+
 class A:
     def __init__(self, ctx=None, exact=False, from_pick=False):
         self.ctx, self.exact, self.ctx_from_pick = ctx, exact, from_pick
+        with_state(self)
 
 
 def stage(avail, cmd, ctx=65536, user_ctx=None, exact=False, stock=True, windows=True, total=31.1 * GIB, from_pick=False):

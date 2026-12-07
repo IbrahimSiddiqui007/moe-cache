@@ -6,6 +6,8 @@ import os, sys, types
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
 import moe_cache as mc  # noqa: E402
+from moe_cache_planstate import plan_state  # noqa: E402
+from planfake import with_state  # noqa: E402
 import gguf_plan  # noqa: E402
 
 fails = []
@@ -22,7 +24,7 @@ gguf_plan.model_layout = lambda p: {"expert_bytes_by_layer": {i: (668 if i in (2
 mc.ls_build = lambda ls: None; mc._LS_BUILD.clear()
 mc.model_parts = lambda m: [m]
 mc.say = lambda *a, **k: None
-A = lambda **kw: types.SimpleNamespace(**{"exact": False, "cpu_only": False, "n_cpu_moe": None, "ub": "auto", "loop_armed": True, **kw})
+A = lambda **kw: with_state(types.SimpleNamespace(**{"exact": False, "cpu_only": False, "n_cpu_moe": None, "ub": "auto", "loop_armed": True, **kw}))
 
 extra = ["-ub", "2048", "-b", "2048"]
 ub, nc = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "12", None, False)
@@ -141,7 +143,7 @@ check("--no-op-offload" not in extra and ub == "128", f"256k, budget 40000: the 
 mc.ls_build = lambda ls: 12651; mc._LS_BUILD.clear()
 a13 = A(); extra = ["-ub", "4096"]
 mc.inkling_loop_stage(a13, extra, "m.gguf", "4096", "13", None, False, ctx=65536, tuned=T64, ls="ls")
-check("--no-op-offload" not in extra and getattr(a13, "loop_min_batch", None) == int(extra[extra.index("-ub") + 1]), "op-offload on: loop_min_batch = -ub (stock_env_stage lowers GGML_OP_OFFLOAD_MIN_BATCH to it)")
+check("--no-op-offload" not in extra and plan_state(a13).loop_min_batch == int(extra[extra.index("-ub") + 1]), "op-offload on: loop_min_batch = -ub (stock_env_stage lowers GGML_OP_OFFLOAD_MIN_BATCH to it)")
 META["inkling2_loop.attention.head_count"] = 0
 extra = ["-ub", "4096"]
 ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "4096", "13", None, False, ctx=65536, tuned=T64, ls="ls")
@@ -176,11 +178,11 @@ ub, _ = mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "13", None, False, c
 check(ub == "128" and "--no-op-offload" in extra, "default, experts on the CPU: old rule, -ub 128 + --no-op-offload (unchanged)")
 os.environ["MOE_CACHE_LOOP_FIT"] = "1"
 # stock_env_stage: the 512 threshold goes down to the looped model's -ub
-env, _m = mc.stock_env_stage(types.SimpleNamespace(stock=False, api_stock=None, loop_min_batch=256), [], True, "13", 10e9, 40e9, "x")
+env, _m = mc.stock_env_stage(with_state(types.SimpleNamespace(stock=False, api_stock=None, loop_min_batch=256)), [], True, "13", 10e9, 40e9, "x")
 check(("GGML_OP_OFFLOAD_MIN_BATCH", "256") in env, f"stock_env_stage: GGML_OP_OFFLOAD_MIN_BATCH <= the looped -ub [{env}]")
-env, _m = mc.stock_env_stage(types.SimpleNamespace(stock=False, api_stock=None, loop_min_batch=256), [], True, "0", 10e9, 40e9, "x")
+env, _m = mc.stock_env_stage(with_state(types.SimpleNamespace(stock=False, api_stock=None, loop_min_batch=256)), [], True, "0", 10e9, 40e9, "x")
 check(("GGML_OP_OFFLOAD_MIN_BATCH", "256") in env, "stock_env_stage through the ncmoe '0' placement path: threshold follows the looped -ub")
-env, _m = mc.stock_env_stage(types.SimpleNamespace(stock=False, api_stock=None), [], True, "0", 10e9, 40e9, "x")
+env, _m = mc.stock_env_stage(with_state(types.SimpleNamespace(stock=False, api_stock=None)), [], True, "0", 10e9, 40e9, "x")
 check(not any(k == "GGML_OP_OFFLOAD_MIN_BATCH" for k, v in env), "stock_env_stage, other models at ncmoe 0: unchanged (no threshold)")
 os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"] = "0"; extra = ["-ub", "2048"]
 mc.inkling_loop_stage(A(), extra, "m.gguf", "2048", "999", None, False, ctx=65536, tuned=T64, ls="ls")
@@ -195,11 +197,11 @@ check(mt and mt["dense"] and mt["loop"][2:5] == (6, 18, 3) and "dense (24 layers
 # dense_ffn_override: a dense looped model sends once-used FFN layers to RAM first
 mc.planner_path = lambda: None
 gguf_plan.dense_ffn_split = lambda *a, **k: {"n_layers": 24, "first_layer": 10, "n_off": 14, "ffn_gib": 0.3, "need_gib": 20, "free_gib": 15, "kv_gib": 2, "fits_all": False}
-a = A(vram="16", gpu_margin=None, no_ffn_ram=False, cpu_gpu_split=None); a.model_type = mt
+a = A(vram="16", gpu_margin=None, no_ffn_ram=False, cpu_gpu_split=None); plan_state(a).model_type = mt
 ot = mc.dense_ffn_override(a, "m.gguf", 65536, False, None, types.SimpleNamespace(free_vram_bytes=lambda: 16 * 2**30), [])
 check(ot == "blk\\.(0|1|2|3|4|5|16|17|18|19|20|21|22|23)\\.ffn_(up|down|gate|gate_up)\\.weight=CPU",
       f"dense looped spill: 12 once-used layers + loop layers 16,17 (from the back) in RAM [{ot}]")
-a.model_type = dict(mt, loop=None)
+plan_state(a).model_type = dict(mt, loop=None)
 ot = mc.dense_ffn_override(a, "m.gguf", 65536, False, None, types.SimpleNamespace(free_vram_bytes=lambda: 16 * 2**30), [])
 check(ot and ot.startswith("blk\\.(10|11|"), f"dense, not looped: unchanged (the last 14 layers) [{ot}]")
 META.update({"inkling2_loop.loop.count": 1})
@@ -254,7 +256,7 @@ check(mc.loop_compact_ub(a0, "ls")[0] and not mc.loop_compact_ub(A(vulkan_listin
 os.environ.pop("MOE_CACHE_LOOP_UB", None)
 mc.ls_build = lambda ls: None; mc._LS_BUILD.clear()
 # plugin long-prompt block and --no-op-offload (LOOP-SPEED-2)
-Ah = lambda **kw: types.SimpleNamespace(**{"hybrid": False, **kw})
+Ah = lambda **kw: with_state(types.SimpleNamespace(**{"hybrid": False, **kw}))
 check(mc.plugin_no_op_offload_stage(Ah(), [], ["--no-op-offload"], False) == [("MOE_CACHE_GPU_MIN_TOKENS", "0")], "your --no-op-offload: plugin block off (MIN_TOKENS=0)")
 check(mc.plugin_no_op_offload_stage(Ah(), [("MOE_CACHE_GPU_MIN_TOKENS", "64")], ["-nopo"], False) == [("MOE_CACHE_GPU_MIN_TOKENS", "0")], "-nopo replaces the 64 set by --fast")
 check(mc.plugin_no_op_offload_stage(Ah(), [], ["-ub", "512"], False) == [], "no flag: env untouched (our own looped-model --no-op-offload never reaches user_extra)")
@@ -278,10 +280,10 @@ def dflt(build=12969, ub="2048", nc="10", stock=True, user=(), env=None, **kw):
 
 rename("inkling2_loop")
 (r, x, a) = dflt()
-check(r == ("512", "0") and x[1] == "512" and "--no-op-offload" not in x and a.loop_locked and a.loop_min_batch == 512 and "-ot" in x,
+check(r == ("512", "0") and x[1] == "512" and "--no-op-offload" not in x and plan_state(a).loop_locked and plan_state(a).loop_min_batch == 512 and "-ot" in x,
       f"default on b12969 Vulkan stock: -ub 512, op-offload on, tuner locked, loop-aware -ot [got {r}, {x}]")
 (r, x, a) = dflt(ub="512", nc="0")
-check(r == ("512", "0") and "--no-op-offload" not in x and a.loop_locked, f"default, nothing on the CPU: plan's -ub kept, tuner locked [got {r}, {x}]")
+check(r == ("512", "0") and "--no-op-offload" not in x and plan_state(a).loop_locked, f"default, nothing on the CPU: plan's -ub kept, tuner locked [got {r}, {x}]")
 (r, x, a) = dflt(nc="19")
 check(r[0] == "512" and "--no-op-offload" in x, f"default with loop layers on the CPU (19): op-offload's copies would not fit the room kept -> off [got {r}, {x}]")
 for label, kw in (("older build", {"build": 12930}), ("build unknown", {"build": None}), ("CUDA listing", {"vulkan_listing": False, "cuda_listing": True}),
@@ -289,7 +291,7 @@ for label, kw in (("older build", {"build": 12930}), ("build unknown", {"build":
                   ("your -fa off", {"user": ("-fa", "off")}), ("your --flash-attn=0", {"user": ("--flash-attn=0",)}),
                   ("your -ub above 1024 after --", {"loop_ub_over": True})):
     (r, x, a) = dflt(**kw)
-    check(r[0] == "128" and "--no-op-offload" in x and not a.loop_locked, f"{label}: the old rule (-ub 128, no op-offload, tuner free) [got {r}, {x}]")
+    check(r[0] == "128" and "--no-op-offload" in x and not plan_state(a).loop_locked, f"{label}: the old rule (-ub 128, no op-offload, tuner free) [got {r}, {x}]")
 for _ub, _on in (("1024", True), ("2048", False)):
     mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
     _a = A(vulkan_listing=True, ub=_ub); _x = ["-ub", _ub]
@@ -339,7 +341,7 @@ check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 131073) is False,
 check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), None) is False, "context unknown: the old engine choice")
 check(mc.loop_keeps_stock(A(loop_no_switch=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "loop_no_switch (the first plan was outside the measured case): the old engine choice")
 _a = A(); mc.loop_keeps_stock(_a, [], "m.gguf", "ls", None, _M(), 65536)
-check(getattr(_a, "loop_switched", False) is True, "a switch is flagged for _loop_switch_plan")
+check(plan_state(_a).loop_switched is True, "a switch is flagged for _loop_switch_plan")
 check(mc.loop_keeps_stock(A(loop_armed=False), [], "m.gguf", "ls", None, _M(), 65536) is False, "not armed by _loop_switch_plan: the old engine choice (fails closed)")
 check(mc.loop_keeps_stock(A(long_prompt=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --long-prompt: the old engine choice")
 os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = "1"
@@ -374,19 +376,19 @@ _real_lp = mc._launch_plan
 def _fake(opo, loop_cpu, ub, switch=True):
     calls = []
     def lp(a, extra, argv, machine):
-        calls.append((dict(a.__dict__), list(extra)))
+        calls.append(({**a.__dict__, **plan_state(a).__dict__}, list(extra)))
         mc.say("moe-cache: plan line " + str(len(calls)))
         extra.append("--mutated")
         a.mutated = True
-        sw = switch and getattr(a, "loop_armed", False) and not getattr(a, "loop_no_switch", False)
-        a.loop_switched = sw
-        a.loop_opo, a.loop_cpu_loop = (opo, loop_cpu) if sw else (False, None)
+        sw = switch and plan_state(a).loop_armed and not plan_state(a).loop_no_switch
+        plan_state(a).loop_switched = sw
+        plan_state(a).loop_opo, plan_state(a).loop_cpu_loop = (opo, loop_cpu) if sw else (False, None)
         return types.SimpleNamespace(cmd=["llama-server", "-ub", ub if sw else "128"] + ([] if loop_cpu == 0 else ["--n-cpu-moe", "9"]))
     return lp, calls
 def _run(opo, loop_cpu, ub, switch=True, quiet=False):
     lp, calls = _fake(opo, loop_cpu, ub, switch)
     mc._launch_plan = lp
-    a = types.SimpleNamespace(model=_mf.name, x=1, autotune_probe=True); ex = ["-c", "65536"]
+    a = with_state(types.SimpleNamespace(model=_mf.name, x=1, autotune_probe=True)); ex = ["-c", "65536"]
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         plan = mc.launch_plan(a, ex, [], machine=object(), quiet=quiet)
@@ -412,7 +414,7 @@ for label, args in (("op-offload off", (False, 0, "512")), ("a loop layer on the
         def lp2(a_, e_, v_, m_, _o=_orig):
             r = _o(a_, e_, v_, m_); r.cmd += ["--n-cpu-moe", "999"]; return r
         mc._launch_plan = lp2
-        a_ = types.SimpleNamespace(model=_mf.name, autotune_probe=True); ex_ = ["-c", "65536"]; o_ = io.StringIO()
+        a_ = with_state(types.SimpleNamespace(model=_mf.name, autotune_probe=True)); ex_ = ["-c", "65536"]; o_ = io.StringIO()
         with contextlib.redirect_stdout(o_):
             plan = mc.launch_plan(a_, ex_, [], machine=object())
         mc._launch_plan = _real_lp; out = o_.getvalue()
@@ -428,7 +430,7 @@ check(out == "" and any("plain llama-server runs it" in t for t, e in plan.notes
 mc.loop_meta = lambda m: None
 plan, calls, out, a, ex = _run(True, 0, "512")
 check(len(calls) == 1 and "plan line 1" in out and calls[0][0].get("loop_armed") is False, "not a looped model: one plan printed live, never armed")
-_a = types.SimpleNamespace(model=None, autotune_probe=True)
+_a = with_state(types.SimpleNamespace(model=None, autotune_probe=True))
 mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
 lp, calls = _fake(True, 0, "512"); mc._launch_plan = lp
 with contextlib.redirect_stdout(io.StringIO()):
@@ -472,7 +474,7 @@ _B = "blk\\.(0|1|2|3|4|5|6|7|18|19|20|21|22|23)\\.ffn_(gate_up|gate|up|down)_exp
 for _kw, _bumped, _l in (({}, False, "the PC's case: 13.66 GiB, 14 CPU layers"), ({"free": 14080, "n": "13"}, True, "13.75 GiB, the planner's 13 CPU layers: one more taken")):
     a, ex, r = _stage(**_kw)
     line, place = next((x for x in _said if "op-offload" in x), ""), next((x for x in _said if "expert placement" in x), "")
-    check(r == ("512", "0") and "--no-op-offload" not in ex and ex[ex.index("-ot") + 1] == _B and a.loop_wide_ok and a.loop_opo and a.loop_cpu_loop == 2,
+    check(r == ("512", "0") and "--no-op-offload" not in ex and ex[ex.index("-ot") + 1] == _B and plan_state(a).loop_wide_ok and plan_state(a).loop_opo and plan_state(a).loop_cpu_loop == 2,
           f"128k, {_l}: the measured -ot and -ub 512, op-offload on [got {r}, {ex}]")
     check("layout measured on our test PC" in place and ("1 layer more on the CPU than needed here" in place) is _bumped, f"the placement line names the measured layout [{place[:300]}]")
     check("minus the plan's GPU total 12707 MiB" in line and "668 MiB" in line and "477 MiB" in line and "= 1145 MiB" in line and "which also covers the experts of both CPU-held loop layers together (1094 MiB, an estimate that errs high, never measured)" in line and "about 543 MiB more than the plan" in line and "128k context quality not measured" in line,
@@ -481,30 +483,30 @@ _bytes = mc.__dict__["loop_stage_headroom"]
 _by = sys.modules["gguf_plan"].model_layout("m.gguf")["expert_bytes_by_layer"]
 check(max(_by[i] for i in mc.loop_wide_layout(24, 6, 18)) / MiB + 477 >= (_by[6] + _by[7]) / MiB, "the bar (largest layer + reserve) is not below both CPU-held loop layers together")
 a, ex, r = _stage(free=13853)
-check(a.loop_wide_ok, "1146 MiB left: enough")
+check(plan_state(a).loop_wide_ok, "1146 MiB left: enough")
 for _kw, _l in (({"free": 13851}, "1144 MiB left is under 668 + 477"), ({"free": None}, "no free GPU figure"), ({"n": "15"}, "three loop layers on the CPU"),
                 ({"n": "12", "free": 14700}, "no loop layer on the CPU: a bigger card, not measured"),
                 ({"ctx": 65536}, "64k keeps the old rule"), ({"ctx": 262144}, "above 128k"), ({"ub": "256", "extra": ["-ub", "256"]}, "-ub 256"),
                 ({"extra": ["-ub", "512", "-ub", "256"]}, "your -ub 256 after --"), ({"tuned": _t(False)}, "a plan that did not drop the staging room"),
                 ({"extra": ["-ub", "512", "-ot", _B]}, "your own -ot"), ({"extra": ["-ub", "512", "--no-op-offload"], "n": "13", "free": 14080}, "your --no-op-offload: the planner's own layout")):
     a, ex, r = _stage(**_kw)
-    check(not a.loop_wide_ok and (not a.loop_opo or _kw.get("tuned") is not None), f"old choice: {_l} [opo {a.loop_opo}, {ex}]")      # a plan with its room kept: the old op-offload rule decides, never the 128k switch
+    check(not plan_state(a).loop_wide_ok and (not plan_state(a).loop_opo or _kw.get("tuned") is not None), f"old choice: {_l} [opo {plan_state(a).loop_opo}, {ex}]")      # a plan with its room kept: the old op-offload rule decides, never the 128k switch
     if _kw.get("n") == "13" or _kw.get("free") == 13851:
         _n = int(_kw.get("n", "14"))
-        check(a.loop_cpu_loop == _n - 12, f"old choice keeps the planner's own layer count [{a.loop_cpu_loop} for n {_n}]")
+        check(plan_state(a).loop_cpu_loop == _n - 12, f"old choice keeps the planner's own layer count [{plan_state(a).loop_cpu_loop} for n {_n}]")
 os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"] = "1"
 a, ex, r = _stage(free=14080, n="13")
-check(not a.loop_wide_ok and a.loop_cpu_loop == 1, "a forced MOE_CACHE_INKLING_OP_OFFLOAD: the planner's own layout, not the switch")
+check(not plan_state(a).loop_wide_ok and plan_state(a).loop_cpu_loop == 1, "a forced MOE_CACHE_INKLING_OP_OFFLOAD: the planner's own layout, not the switch")
 del os.environ["MOE_CACHE_INKLING_OP_OFFLOAD"]
 a, ex, r = _stage(user_n="13", extra=["-ub", "512"])
-check(not a.loop_wide_ok and "--no-op-offload" in ex, "old choice: your own --n-cpu-moe")
+check(not plan_state(a).loop_wide_ok and "--no-op-offload" in ex, "old choice: your own --n-cpu-moe")
 _td = _t(); _td["inputs"].append({"setting": "mtp_draft_mib", "value": 200})
 a, ex, r = _stage(tuned=_td)
 line = next((x for x in _said if "op-offload" in x), "")
-check(not a.loop_wide_ok and "12907 MiB" in line and "200 MiB MTP draft" in line and "leaves 1081 MiB" in line, f"a plan with an MTP draft counts it in the GPU total [{line[:500]}]")
+check(not plan_state(a).loop_wide_ok and "12907 MiB" in line and "200 MiB MTP draft" in line and "leaves 1081 MiB" in line, f"a plan with an MTP draft counts it in the GPU total [{line[:500]}]")
 rename("future_looped"); mc.loop_meta = lambda m: ("future_looped", 24, 6, 18, 3, 24)
 a, ex, r = _stage()
-check(not a.loop_wide_ok and "--no-op-offload" in ex, "old choice: another looped architecture at 128k (assumed ones keep it)")
+check(not plan_state(a).loop_wide_ok and "--no-op-offload" in ex, "old choice: another looped architecture at 128k (assumed ones keep it)")
 rename("inkling2_loop"); mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
 _cmd = lambda c, L, *more: ["-c", str(c), "-ub", "512", "--n-cpu-moe", "0", "-ot", _ot(L)] + list(more)
 _ONCE = [0, 1, 2, 3, 4, 5, 18, 19, 20, 21, 22, 23]
@@ -516,7 +518,7 @@ for _c, _e, _l in ((_cmd(131072, _ONCE + [6, 7]), True, "128k, layers 6-7"), (_c
 mc.loop_meta = lambda m: ("future_looped", 24, 6, 18, 3, 24)
 check(mc.loop_final_ok(_cmd(131072, _ONCE + [6, 7]), "m") is False, "final command: another architecture at 128k -> False")
 mc.loop_meta = lambda m: ("inkling2_loop", 24, 6, 18, 3, 24)
-_sw = lambda n, ok, opo=True: types.SimpleNamespace(loop_switched=True, loop_opo=opo, loop_cpu_loop=n, loop_wide_ok=ok)
+_sw = lambda n, ok, opo=True: with_state(types.SimpleNamespace(loop_switched=True, loop_opo=opo, loop_cpu_loop=n, loop_wide_ok=ok))
 for _a, _c, _e, _l in ((_sw(2, True), _cmd(131072, _ONCE + [6, 7]), True, "128k measured case"), (_sw(2, False), _cmd(131072, _ONCE + [6, 7]), False, "128k without the headroom check (a forced env)"),
                        (_sw(0, False), _cmd(65536, _ONCE), True, "64k as before"), (_sw(1, True), _cmd(65536, _ONCE), False, "64k with a loop layer counted"),
                        (_sw(2, True, False), _cmd(131072, _ONCE + [6, 7]), False, "op-offload off")):

@@ -7,6 +7,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "tools")); sys.path.insert(0, os.path.join(HERE, "planner"))
 import moe_cache_approx as ax  # noqa: E402
 import launch_plan_test as lp  # noqa: E402
+from moe_cache_planstate import plan_state  # noqa: E402
 import quality_gate as qg  # noqa: E402
 mc = lp.mc
 
@@ -130,12 +131,12 @@ with tempfile.TemporaryDirectory() as t:
         class P: pass
         def stage(tier, kl, top1, fast="default"):
             fake_perp(kl, top1)
-            a = A(); a.approx = tier; a.no_approx_canary = False; a.fast = {"safe": "kv", "careful": "1", "aggressive": "2"}[tier] if fast == "default" else fast; a.approx_info = {"tier": tier, "canary": None}
+            a = A(); a.approx = tier; a.no_approx_canary = False; a.fast = {"safe": "kv", "careful": "1", "aggressive": "2"}[tier] if fast == "default" else fast; plan_state(a).approx_info = {"tier": tier, "canary": None}
             plan = P(); plan.a = a; plan.ls = ls; plan.lib = ""; plan.model = m; plan.cmd = [ls, "-m", m, "-ngl", "99"]; plan.env = [("MOE_CACHE_ROUTE", "skip")]
             old = mc.CACHE_DIR; mc.CACHE_DIR = os.path.join(t, "cache" + tier + str(kl)); out = []
             mc.say = lambda s, err=False: out.append(s)
             try:
-                return mc.approx_canary(plan), a.approx_info, out
+                return mc.approx_canary(plan), plan_state(a).approx_info, out
             finally:
                 mc.CACHE_DIR = old
         final, info, out = stage("aggressive", (0.0, 0.03, 0.09), 90.0)

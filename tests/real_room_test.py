@@ -9,6 +9,8 @@ os.environ["XDG_CACHE_HOME"] = os.path.join(TMP, "cache")
 os.environ["MOE_CACHE_REAL_ROOM"] = "1"       # LAUNCHER-1131 is opt-in (owner 2026-11-25): the tests below run with it on; the default-off check is after the F4 block
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "tests"))
 import moe_cache as mc   # noqa: E402
+from moe_cache_planstate import plan_state  # noqa: E402
+from planfake import with_state  # noqa: E402
 import gguf_plan as gp   # noqa: E402
 import real_room as rr   # noqa: E402
 
@@ -134,7 +136,7 @@ check(not f_tab.get("measured") and f_mea["measured"] and abs(f_mea["need_gib"] 
       "dense_gpu_fit: measured_gib replaces the table sum")
 mc.CACHE_DIR = os.path.join(TMP, "launcher_cache")
 mc.REAL_ROOM.clear()
-a = types.SimpleNamespace(vram="15.04", room_gib=None, gpu_margin=None)
+a = with_state(types.SimpleNamespace(vram="15.04", room_gib=None, gpu_margin=None))
 class M:
     windows = True
     def free_vram_bytes(self): return None
@@ -164,13 +166,13 @@ def stage(m):
         mc.say = sv
     return a, said
 a1, s1 = stage(SM())
-check(abs(a1.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and mc.REAL_ROOM.get("room_mib") == 15400 - 2400 - 300, f"gpu_stage: the pre-load room as before; the watcher gets room_mib {mc.REAL_ROOM.get('room_mib')}")
+check(abs(plan_state(a1).room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and mc.REAL_ROOM.get("room_mib") == 15400 - 2400 - 300, f"gpu_stage: the pre-load room as before; the watcher gets room_mib {mc.REAL_ROOM.get('room_mib')}")
 rr.room_learn(mc.CACHE_DIR, "AMD Radeon RX 9070 XT", 12000, 2000)
 a2, s2 = stage(SM())
-check(abs(a2.room_gib - 12000 / 1024) < 0.01 and any("before the card paged" in x for x in s2), f"gpu_stage: a learned ceiling below the pre-load room wins ({getattr(a2, 'room_gib', None)})")
+check(abs(plan_state(a2).room_gib - 12000 / 1024) < 0.01 and any("before the card paged" in x for x in s2), f"gpu_stage: a learned ceiling below the pre-load room wins ({plan_state(a2).room_gib})")
 m0 = SM(); m0.others = 0
 a3, s3 = stage(m0)
-check(abs(a3.room_gib - 12000 / 1024) < 0.01 and any("could not be read" in x for x in s3), "gpu_stage: counters unreadable -> the ceiling still applies")
+check(abs(plan_state(a3).room_gib - 12000 / 1024) < 0.01 and any("could not be read" in x for x in s3), "gpu_stage: counters unreadable -> the ceiling still applies")
 
 # --- critic F1: the plan's -ub reaches the stored measurement (the wiring, not only the function) ---
 mc.CACHE_DIR = os.path.join(TMP, "f1_cache"); mc.REAL_ROOM.clear(); mc.REAL_ROOM["device"] = "AMD Radeon RX 9070 XT"
@@ -179,7 +181,7 @@ rr.measure_save(mc.CACHE_DIR, cmd512, "AMD Radeon RX 9070 XT", {"gpu": {"model":
 n512 = mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512); n4096 = mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 4096)
 check(abs(n512 - (9000 + 700 + 100 + 500) / 1024) < 1e-6, "F1: a plan at the measured -ub (512) uses the stored compute buffer")
 check(abs(n4096 - ((9000 + 700 + 100) / 1024 + 0.20 + 0.15 * 7)) < 1e-6 and n4096 > n512, f"F1: a plan at -ub 4096 does NOT use the compute buffer measured at 512 (table figure for 4096: {n4096:.2f} GiB, not {n512:.2f})")
-mk = lambda **kw: types.SimpleNamespace(vram="15.04", room_gib=None, gpu_margin=None, **kw)
+mk = lambda **kw: with_state(types.SimpleNamespace(vram="15.04", room_gib=None, gpu_margin=None, **kw))
 tt = mc.dense_gpu_fit_pair(mk(ub="4096"), mdl, ctx, M(), with_q4=True); t5 = mc.dense_gpu_fit_pair(mk(ub="auto"), mdl, ctx, M(), with_q4=True)
 check(tt and t5 and tt[3]["need_gib"] > t5[3]["need_gib"] + 0.5, f"F1: dense_gpu_fit_pair passes the plan's ub (4096: {tt[3]['need_gib']:.2f} GiB, default 512: {t5[3]['need_gib']:.2f} GiB)")
 tu = mc.dense_gpu_fit_pair(mk(ub="auto", plan_ub=4096), mdl, ctx, M(), with_q4=True)
@@ -190,7 +192,7 @@ os.environ["MOE_CACHE_LEARN_ROOM"] = "0"
 check(mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512) is None, "F4: MOE_CACHE_LEARN_ROOM=0: a stored measurement is not used")
 mc.CACHE_DIR = os.path.join(TMP, "f4_cache"); rr.room_learn(mc.CACHE_DIR, "AMD Radeon RX 9070 XT", 12000, 2000)
 a4, s4 = stage(SM())
-check(abs(a4.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not mc.REAL_ROOM.get("device") and not any("before the card paged" in x for x in s4), "F4: MOE_CACHE_LEARN_ROOM=0: the learned ceiling is ignored, no watcher device (the pre-load room stays)")
+check(abs(plan_state(a4).room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not mc.REAL_ROOM.get("device") and not any("before the card paged" in x for x in s4), "F4: MOE_CACHE_LEARN_ROOM=0: the learned ceiling is ignored, no watcher device (the pre-load room stays)")
 del os.environ["MOE_CACHE_LEARN_ROOM"]
 
 # --- default off (owner 2026-11-25): without MOE_CACHE_REAL_ROOM=1 nothing learned or measured is used; the plan's room is the pre-load room ---
@@ -199,16 +201,16 @@ check(not rr.enabled(), "default: real-room learning is off")
 check(mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512) is None, "default off: a stored measurement is not used")
 mc.CACHE_DIR = os.path.join(TMP, "f4_cache")      # holds a learned ceiling of 12000 MiB (stored above)
 a4b, s4b = stage(SM())
-check(abs(a4b.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not mc.REAL_ROOM.get("device") and not any("before the card paged" in x for x in s4b), "default off: the learned ceiling is ignored, no watcher device (the pre-load room stays)")
+check(abs(plan_state(a4b).room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not mc.REAL_ROOM.get("device") and not any("before the card paged" in x for x in s4b), "default off: the learned ceiling is ignored, no watcher device (the pre-load room stays)")
 os.environ["MOE_CACHE_REAL_ROOM"] = "1"
 
 # --- critic F2: a stale ceiling is dropped at the start when the room is back ---
 mc.CACHE_DIR = os.path.join(TMP, "f2_cache"); rr.room_learn(mc.CACHE_DIR, "AMD Radeon RX 9070 XT", 10000, 2000)
 a5, s5 = stage(SM())              # pre-load room 12700 MiB > 10000 + 1024: the ceiling is stale
-check(abs(a5.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and rr.room_ceiling(mc.CACHE_DIR, "AMD Radeon RX 9070 XT") is None and any("ceiling is dropped" in x for x in s5), "F2: room 13.3 GiB against a learned 9.8 GiB: planned with the room, the ceiling is gone at once")
+check(abs(plan_state(a5).room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and rr.room_ceiling(mc.CACHE_DIR, "AMD Radeon RX 9070 XT") is None and any("ceiling is dropped" in x for x in s5), "F2: room 13.3 GiB against a learned 9.8 GiB: planned with the room, the ceiling is gone at once")
 rr.room_learn(mc.CACHE_DIR, "AMD Radeon RX 9070 XT", 12000, 2000)
 a6, s6 = stage(SM())              # ceiling 12000 is within 1024 of the room 12700: it stands
-check(abs(a6.room_gib - 12000 / 1024) < 0.01 and any("learned" in x and "ago" in x for x in s6) and rr.room_ceiling(mc.CACHE_DIR, "AMD Radeon RX 9070 XT") == 12000, "F2: a ceiling within 1 GiB of the room stands, and the line says how old it is")
+check(abs(plan_state(a6).room_gib - 12000 / 1024) < 0.01 and any("learned" in x and "ago" in x for x in s6) and rr.room_ceiling(mc.CACHE_DIR, "AMD Radeon RX 9070 XT") == 12000, "F2: a ceiling within 1 GiB of the room stands, and the line says how old it is")
 
 # --- critic F4: see and reset ---
 mc.CACHE_DIR = os.path.join(TMP, "f4b_cache"); rr.room_learn(mc.CACHE_DIR, "AMD Radeon RX 9070 XT", 12000, 2000)
@@ -239,10 +241,10 @@ check(rr.others_moved(mc.CACHE_DIR, DEV, 9000) is None, "1154: a ceiling stored 
 # through gpu_stage: others held 2400 (SM default); a ceiling stored when they held 400 is dropped, one stored at 2000 stands
 mc.CACHE_DIR = os.path.join(TMP, "m3_cache"); rr.room_learn(mc.CACHE_DIR, DEV, 12000, 2000, others_mib=400)
 a7, s7 = stage(SM())
-check(rr.room_ceiling(mc.CACHE_DIR, DEV) is None and abs(a7.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and any("held 0.4 GiB" in x and "now" in x and "dropped" in x and "our-PC constants: OTHERS_MOVED_MIB 1024 MiB" in x for x in s7), f"1154: gpu_stage drops a ceiling when the others' use moved (400 -> 2400 MiB), plans with the room, says why and labels the constant ({[x for x in s7 if 'dropped' in x]})")
+check(rr.room_ceiling(mc.CACHE_DIR, DEV) is None and abs(plan_state(a7).room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and any("held 0.4 GiB" in x and "now" in x and "dropped" in x and "our-PC constants: OTHERS_MOVED_MIB 1024 MiB" in x for x in s7), f"1154: gpu_stage drops a ceiling when the others' use moved (400 -> 2400 MiB), plans with the room, says why and labels the constant ({[x for x in s7 if 'dropped' in x]})")
 mc.CACHE_DIR = os.path.join(TMP, "m4_cache"); rr.room_learn(mc.CACHE_DIR, DEV, 12000, 2000, others_mib=2000)
 a8, s8 = stage(SM())
-check(rr.room_ceiling(mc.CACHE_DIR, DEV) == 12000 and abs(a8.room_gib - 12000 / 1024) < 0.01 and any("our-PC constants: ROOM_KEEP_S 30 d" in x for x in s8), "1154: others 2000 -> 2400 MiB: the ceiling stands, and the plan line labels the 30 days as our-PC constant")
+check(rr.room_ceiling(mc.CACHE_DIR, DEV) == 12000 and abs(plan_state(a8).room_gib - 12000 / 1024) < 0.01 and any("our-PC constants: ROOM_KEEP_S 30 d" in x for x in s8), "1154: others 2000 -> 2400 MiB: the ceiling stands, and the plan line labels the 30 days as our-PC constant")
 check(mc.REAL_ROOM.get("others_mib") == 2400, "1154: the start remembers the others' use for the watcher")
 # the watcher stores the others' figure with a new ceiling and drops it with the ceiling
 mc.CACHE_DIR = os.path.join(TMP, "m5_cache"); rr.room_learn(mc.CACHE_DIR, DEV, 12000, 2000, others_mib=2400)

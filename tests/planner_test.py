@@ -107,7 +107,8 @@ check("GGML_OP_OFFLOAD_MIN_BATCH" not in dry("--vram", "0.3"), "launcher plugin 
 # DECODE-1168: the threshold was measured for MoE stock runs with CPU expert layers only; a dense layer split (Qwen3.8-27B, laptop, 8.9k-token prompt: 173 tok/s with 512, 300 unset) never gets it
 sys.path.insert(0, os.path.join(HERE, "bin"))   # identity.yml runs this file alone (python3 tests/planner_test.py MODEL): bin/ must be on the path before this import (c78f61c imported first)
 import types, moe_cache as _mc
-_a = types.SimpleNamespace(stock=True, api_stock=None)
+from planfake import with_state  # noqa: E402
+_a = with_state(types.SimpleNamespace(stock=True, api_stock=None))
 _env, _ = _mc.stock_env_stage(_a, [], True, "28", 10e9, 30e9, "plugin", dense=False)
 check(("GGML_OP_OFFLOAD_MIN_BATCH", "512") in _env, "stock_env_stage: MoE with CPU expert layers -> GGML_OP_OFFLOAD_MIN_BATCH=512 (where it was measured)")
 _env, _ = _mc.stock_env_stage(_a, [], True, "28", 10e9, 30e9, "plugin", dense=True)
@@ -157,7 +158,7 @@ class _M:
     def free_vram_source(self): return None
     def free_vram_bytes(self):          # since the planner map fix 1 the placement is gguf_plan.tune's (as stock runs it): a big card -> 0 on the CPU, a tiny one -> some
         return (64 if self.n == 0 else 0.3) * GIB
-_A = lambda **kw: __import__("types").SimpleNamespace(**{**dict(stock=False, cpu_only=False, ram="32", vram=None, gpu_margin=None, leave_room=False), **kw})
+_A = lambda **kw: with_state(__import__("types").SimpleNamespace(**{**dict(stock=False, cpu_only=False, ram="32", vram=None, gpu_margin=None, leave_room=False), **kw}))
 _old_env = {k: os.environ.pop(k, None) for k in ("MOE_CACHE_STOCK_WHEN_FITS", "MOE_CACHE_LIB")}
 try:
     f = lambda a, m: _mc.plugin_for_partial_offload(a, "llama-server", model, 8192, m)
@@ -470,7 +471,7 @@ check(gguf_plan.compute_buffer_mib(65536, 4096) is None and _g4[65536] == 4660 a
 check(_g4[131072] == 7958 and _g4[262144] == 7958 and _g4[524288] == 15916 and _g4[131072] >= _g4[65536],
       f"-ub 4096 guess: 128k/256k scale the 2048 rows x2 (7958), above 256k it grows with the context (15916) ({_g4})")
 _run = gguf_plan.subprocess.run      # audit 2026-10-29 L4: two NVIDIA GPUs print two lines; the tuner read none
-gguf_plan.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout="24564, 24264\n12288, 12188\n")
+gguf_plan.subprocess.run = lambda *a, **k: with_state(types.SimpleNamespace(stdout="24564, 24264\n12288, 12188\n"))
 try:
     check(gguf_plan.free_vram_bytes() == (24564 - 300) * 1048576, "free VRAM with two NVIDIA GPUs: the first GPU's line")
 finally:
@@ -478,9 +479,9 @@ finally:
 # LAUNCHER-1313: the driver's own memory.free, not total - used (RTX 4060 laptop 2026-11-28: total 8188, used 117, reserved 331, memory.free 7742 MiB)
 def _smi(_cmd_out):
     def run(cmd, **k):
-        if "memory.free" in cmd[1]: return types.SimpleNamespace(stdout=_cmd_out[0])
+        if "memory.free" in cmd[1]: return with_state(types.SimpleNamespace(stdout=_cmd_out[0]))
         if _cmd_out[1] is None: raise OSError("no")
-        return types.SimpleNamespace(stdout=_cmd_out[1])
+        return with_state(types.SimpleNamespace(stdout=_cmd_out[1]))
     return run
 gguf_plan.subprocess.run = _smi(("8188, 7742\n", "8188, 117\n"))
 try:
@@ -539,7 +540,7 @@ check(_cm is None or _cm > 0, f"gpu_cache_cap_mib on the test model: {_cm}")
 _lim = L.vk_tensor_limits()
 check(isinstance(_lim, list) and all(isinstance(n, str) and b > 0 for n, b in _lim), f"vk_tensor_limits runs: {_lim}")
 _run = L.subprocess.run
-L.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout=json.dumps([["AMD Radeon(TM) Graphics", 4 << 30], ["AMD Radeon RX 9070 XT", 2 << 30]]) + "\n")
+L.subprocess.run = lambda *a, **k: with_state(types.SimpleNamespace(stdout=json.dumps([["AMD Radeon(TM) Graphics", 4 << 30], ["AMD Radeon RX 9070 XT", 2 << 30]]) + "\n"))
 _vk = "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (24000 MiB, 20000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15600 MiB free)\n"
 _cu = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7000 MiB free)\n"
 _a, _b = L.vk_cache_cap("ls", _p, _vk), L.vk_cache_cap("ls", _p, _cu)

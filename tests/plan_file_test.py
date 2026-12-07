@@ -7,6 +7,8 @@ import json, os, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests"))
 import launch_plan_test as lp   # noqa: E402
+from moe_cache_planstate import plan_state  # noqa: E402
+from planfake import with_state  # noqa: E402
 
 
 def row(rec, name):
@@ -58,9 +60,9 @@ def main():
         # stubs for paths the fake machines do not reach: a stored auto-tune pick, the Windows commit check
         import types
         def stub(cmd, tune=None, changed=None, **kw):
-            a = types.SimpleNamespace(stock=False, ub="auto", ctx=None, vram=None, ram=None, mtp=None, leave_room=False, dense_kv=False, lp_kv=False, fast=None, approx_spec=False)
-            return types.SimpleNamespace(a=a, cmd=cmd, env=[], plan_env=[], argv_in=[], user_flags={}, user_extra=[], commit_changed=changed or {}, autotune=tune, tuned={"why": []},
-                                         planner_info={"free_vram_GiB": 7.5}, ncmoe_user=None, engine="plugin", model="m.gguf", port=8080, ctx=8192, avail=None)
+            a = with_state(types.SimpleNamespace(stock=False, ub="auto", ctx=None, vram=None, ram=None, mtp=None, leave_room=False, dense_kv=False, lp_kv=False, fast=None, approx_spec=False))
+            return with_state(types.SimpleNamespace(a=a, cmd=cmd, env=[], plan_env=[], argv_in=[], user_flags={}, user_extra=[], commit_changed=changed or {}, autotune=tune, tuned={"why": []},
+                                         planner_info={"free_vram_GiB": 7.5}, ncmoe_user=None, engine="plugin", model="m.gguf", port=8080, ctx=8192, avail=None))
         base = ["llama-server", "--n-cpu-moe", "27", "-ub", "1024", "-c", "8192"]
         rec2 = pf.build(stub(base, {"changed": True, "state": "tuned", "picked": "ramlock"}))
         check(row(rec2, "n_cpu_moe")["source"] == "probe", "a ramlock pick does not make --n-cpu-moe 'measured'")
@@ -70,22 +72,22 @@ def main():
         check(row(rec2, "ub")["source"] == "probe" and "commit" in row(rec2, "ub")["why"] and "commit" in row(rec2, "n_cpu_moe")["why"], "a value the commit check changed says so")
         # LAUNCHER-1152: the table and the control page's figures show the GPU memory the placement planned with (the room), not the driver's figure
         st = stub(base)
-        st.a.plan_free_mib, st.a.plan_free_source = 13.66 * 1024, "room"
+        plan_state(st.a).plan_free_mib, plan_state(st.a).plan_free_source = 13.66 * 1024, "room"
         st.planner_info = {"free_vram_GiB": 15.06}
         rec4 = pf.build(st)
         r4 = row(rec4, "free_gpu_gib")
         check(r4["value"] == 13.66 and "room figure" in r4["why"] and "15.06" in r4["why"] and r4["source"] == "probe", "1152: free_gpu_gib is the room figure, with the driver's named")
-        st.a.plan_free_mib = 15.06 * 1024
+        plan_state(st.a).plan_free_mib = 15.06 * 1024
         check(pf.planned_free_gib(st) is None and row(pf.build(st), "free_gpu_gib")["value"] == 15.06, "1152: figures that agree change nothing")
-        st.a.plan_free_mib, st.a.plan_free_source = 13.66 * 1024, "nvidia-smi-free"
+        plan_state(st.a).plan_free_mib, plan_state(st.a).plan_free_source = 13.66 * 1024, "nvidia-smi-free"
         check(pf.planned_free_gib(st) is None, "1152: a second driver reading that differs, with nothing taken off, is no override")
         st.mm_bytes = 600 * 2**20
         check(pf.planned_free_gib(st) == 13.66 and "vision projector or MTP head" in row(pf.build(st), "free_gpu_gib")["why"], "1152: a projector / MTP head file taken off is named")
-        st.mm_bytes, st.a.plan_free_source = 0, "room"
-        st.a.plan_free_mib, st.tuned = 13.66 * 1024, None
+        st.mm_bytes, plan_state(st.a).plan_free_source = 0, "room"
+        plan_state(st.a).plan_free_mib, st.tuned = 13.66 * 1024, None
         check(pf.planned_free_gib(st) is None, "1152: no tuned placement, no override")
         n = lp.mc.LaunchPlan.numbers(types.SimpleNamespace(planner_info={"layers": 48, "n_cpu_moe": 40, "cache_GiB": 1, "cpu_experts_GiB": 1, "free_vram_GiB": 15.06, "experts": 1, "used": 1, "arch": "x"},
-                                                          tuned={"ub": 512}, n_cpu_moe="46", ub="512", kv="f16", kv_q8=False, a=types.SimpleNamespace(plan_free_mib=13.66 * 1024, plan_free_source="room")))
+                                                          tuned={"ub": 512}, n_cpu_moe="46", ub="512", kv="f16", kv_q8=False, a=with_state(types.SimpleNamespace(plan_free_mib=13.66 * 1024, plan_free_source="room"))))
         check(n["free_vram_GiB"] == 13.66, "1152: the control page's free VRAM is the planned figure")
         # LAUNCHER-1312 (critic): build() with the launcher's own -ot placement shows the real CPU layers, labelled probe / measured, never constant
         inkling = ["llama-server", "--n-cpu-moe", "0", "-ot", ot, "-ub", "128", "-c", "131072"]

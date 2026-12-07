@@ -5,6 +5,7 @@ import argparse, os, sys, types
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache as mc  # noqa: E402
+from planfake import with_state  # noqa: E402
 
 fails = []
 def check(ok, what):
@@ -63,7 +64,7 @@ check(mc.load_mode_cache_none(a_, ["ls", "-ot", "x=CPU"], [], M(), mp, 0) is Non
 
 # finding 8: the long-prompt fallback removes the KV pair the launcher added, whatever its types
 def lp(types_):
-    a = types.SimpleNamespace(long_prompt=True, lp_explicit=False, lp_kv=True, ub="auto", approx_kv=False, lp_with_fast=False, fast="kv", dense_kv_types=types_)
+    a = with_state(types.SimpleNamespace(long_prompt=True, lp_explicit=False, lp_kv=True, ub="auto", approx_kv=False, lp_with_fast=False, fast="kv", dense_kv_types=types_))
     extra = ["-t", "8", "-ctk", types_[0] if types_ else "q8_0", "-ctv", types_[1] if types_ else "q8_0"]
     old = mc.tune_launch
     mc.tune_launch = lambda *args, **kw: ({"ub": 2048}, {}, None)

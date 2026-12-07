@@ -190,10 +190,12 @@ old_pc = plan_mod.plan_info(TWIN, ctx=32768, vram_gib=PC_DRIVER / 1024, ram_gib=
 need0 = weights + gguf_plan.gpu_expert_bytes(lay, 0) / MIB + 891.25 + PC_COMPUTE
 check(old_pc == 0 and need0 > PC_TOTAL - PC_OTHERS - 300, f"old first placement (plan.py) on the PC: --n-cpu-moe {old_pc}, needing {need0:.0f} MiB of the {PC_TOTAL - PC_OTHERS} the card leaves: the spill")
 import moe_cache as mc   # noqa: E402
+from moe_cache_planstate import plan_state  # noqa: E402
+from planfake import with_state  # noqa: E402
 mc.say = lambda *a, **k: None
 _ra = types.SimpleNamespace()
 mc.real_room_stage(_ra, (0, "Vulkan0", PC_DRIVER, PC_TOTAL), types.SimpleNamespace(gpu_process_text=lambda: "\\\\pc\\gpu process memory(pid_4_luid_0x0_0x1_phys_0)\\dedicated usage|%d" % (PC_OTHERS * MIB)))
-room = getattr(_ra, "room_gib", 0) * 1024
+room = plan_state(_ra).room_gib * 1024
 check(10 * 1024 < room < PC_TOTAL - PC_OTHERS, f"the launcher's room stage on the PC figures: {room:.0f} MiB (the MoE plan uses it since fix 1; it was the dense plan's only)")
 pc = plan(32768, {"buffers": {2048: {"compute_mib": PC_COMPUTE}}}, free=room, source="room")
 need = weights + gguf_plan.gpu_expert_bytes(lay, pc["n_cpu_moe"]) / MIB + 891.25 + PC_COMPUTE
@@ -406,7 +408,7 @@ check(F.show("ggml_abort: something went wrong\n") and F.show("CUDA error: out o
 check(mc.user_set_log_verbosity(["x", "--log-timestamps", "off"], {}) and mc.user_set_log_verbosity(["x"], {"LLAMA_ARG_LOG_PREFIX": "0"})
       and mc.user_set_log_verbosity(["x", "--no-log-prefix"], {}) and not mc.user_set_log_verbosity(["x", "--log-timestamps", "on"], {}), "log prefix or timestamps off: verbosity not raised")
 # M4: the user's own tensor placement is not recorded
-_plan = types.SimpleNamespace(a=types.SimpleNamespace(vram=None, plan_free_mib=FREE_PLAN, plan_free_source="nvidia-smi"), cmd=["x", "--n-cpu-moe", "28"], machine=_M2(), ls=LS,
+_plan = types.SimpleNamespace(a=with_state(types.SimpleNamespace(vram=None, plan_free_mib=FREE_PLAN, plan_free_source="nvidia-smi")), cmd=["x", "--n-cpu-moe", "28"], machine=_M2(), ls=LS,
                               model=TWIN, ctx=65536, engine="stock")
 mk = mc.make_load_recorder(_plan)
 check(mk is not None and mk(["x", "--n-cpu-moe", "28", "-c", "65536"]) is not None, "recorder: the plan's own load is recorded")
@@ -503,7 +505,7 @@ mc.CACHE_DIR = cache2
 mc.load_record_on = lambda: True
 class _M4(_M2):
     pass
-_a4 = types.SimpleNamespace(vram=None, vram_user=None, plan_free_mib=FREE_PLAN)
+_a4 = with_state(types.SimpleNamespace(vram=None, vram_user=None, plan_free_mib=FREE_PLAN))
 build_real = lr.build_id(LS)
 lr.save(cache2, GID, build_real, MID, 65536, 2048, ("f16", "f16"), "stock", False, ent_f, free_source="nvidia-smi")
 check(mc.known_failed_edge(_a4, _M4(), LS, TWIN, 65536, ["x", "-c", "65536", "-ub", "2048", "--n-cpu-moe", "32"], "stock") == 25, "launcher: the failed edge of this command is found")
@@ -538,7 +540,7 @@ atexit.register(shutil.rmtree, cache3, True)
 mc.CACHE_DIR = cache3
 class _M5(_M2):
     def free_vram_bytes(self): return FREE_PLAN * MIB
-a5 = types.SimpleNamespace(vram=None, vram_user=None, plan_free_mib=FREE_PLAN, plan_free_source="nvidia-smi")
+a5 = with_state(types.SimpleNamespace(vram=None, vram_user=None, plan_free_mib=FREE_PLAN, plan_free_source="nvidia-smi"))
 maker = mc.load_recorder_for(a5, ["x", "--n-cpu-moe", "32"], _M5(), LS, TWIN, 32768, "stock")
 check(maker is not None, "launcher: a recorder for the auto-tune's probes can be made from the plan's command")
 open(logf, "w").write("\n".join(L))
@@ -560,7 +562,7 @@ class _PMach:
     def gpu_total_free_bytes(self): return self.tf
     def free_vram_source(self): return self.src
 mc.say = lambda *a_, **k_: None
-def room_a(**kw): return types.SimpleNamespace(**{**dict(vram="14.65", vram_user=None, room_gib=12.9, room_used_gib=2.4, gpu_margin=None, leave_room=False), **kw})
+def room_a(**kw): return with_state(types.SimpleNamespace(**{**dict(vram="14.65", vram_user=None, room_gib=12.9, room_used_gib=2.4, gpu_margin=None, leave_room=False), **kw}))
 gpu_w = (0, "Vulkan0", 15000, 16304)
 i0 = mc.gpu_room_inputs(room_a(), _PMach(), gpu_w, 0)
 check(i0["use_room"] and "reserve_gb" not in i0["kw"] and i0["kw"]["free_source"] == "room" and abs(i0["free"] / 2**30 - 12.9) < 0.01,
@@ -569,9 +571,9 @@ i1 = mc.gpu_room_inputs(room_a(leave_room=True), _PMach(), gpu_w, 0)
 check(abs(i1["kw"]["reserve_gb"] - (mc.LEAVE_ROOM_VRAM_GB - 300 * MIB / 1e9)) < 1e-6 and i1["desk_kw"] == i1["kw"]["reserve_gb"], f"room path with --leave-room: 2 GB kept free in all, the room's 300 MiB counting toward them ({i1['kw']['reserve_gb']:.2f} GB), not 0.5 GB")
 i2 = mc.gpu_room_inputs(room_a(gpu_margin=1.0), _PMach(), gpu_w, 0)
 check(abs(i2["kw"]["reserve_gb"] - 2**30 / 1e9) < 1e-6, "room path with --gpu-margin: the user's number as given")
-i3 = mc.gpu_room_inputs(types.SimpleNamespace(vram=None, vram_user=None, gpu_margin=None, leave_room=False), _PMach(free=5 * 2**30, tf=(8 * 2**30, 5 * 2**30), src="nvidia-smi"), None, 0)
+i3 = mc.gpu_room_inputs(with_state(types.SimpleNamespace(vram=None, vram_user=None, gpu_margin=None, leave_room=False)), _PMach(free=5 * 2**30, tf=(8 * 2**30, 5 * 2**30), src="nvidia-smi"), None, 0)
 check(not i3["use_room"] and i3["kw"]["reserve_gb"] > 0.5 and i3["kw"]["free_source"] == "nvidia-smi", f"no room figure: the desk reserve for what other programs hold is kept ({i3['kw']['reserve_gb']:.2f} GB)")
-i4 = mc.gpu_room_inputs(types.SimpleNamespace(vram=None, vram_user=None, gpu_margin=None, leave_room=False), _PMach(free=7.5 * 2**30, tf=(8 * 2**30, 7.5 * 2**30), src="nvidia-smi"), None, 0)
+i4 = mc.gpu_room_inputs(with_state(types.SimpleNamespace(vram=None, vram_user=None, gpu_margin=None, leave_room=False)), _PMach(free=7.5 * 2**30, tf=(8 * 2**30, 7.5 * 2**30), src="nvidia-smi"), None, 0)
 check("reserve_gb" not in i4["kw"], "an idle card: the tuner's own 0.5 GB (no reserve argument)")
 
 # 5 + 9. the engine check plans with the same room and desk reserve as the plan (and runs after the GPU facts)
@@ -589,13 +591,13 @@ class _PM2(_PMach):
     def pick_lib(self, ls): return "/x/lib.so"
     def lib_exists(self, lib): return True
     def planner_answer(self, model, ctx, ram, vram): return {"layers": lay["n_layers"]}
-_a9 = types.SimpleNamespace(stock=False, cpu_only=False, ram="64", vram=None, vram_user=None, gpu_margin=None, leave_room=False)
+_a9 = with_state(types.SimpleNamespace(stock=False, cpu_only=False, ram="64", vram=None, vram_user=None, gpu_margin=None, leave_room=False))
 os.environ.pop("MOE_CACHE_STOCK_WHEN_FITS", None); os.environ.pop("MOE_CACHE_LIB", None)
 mc.CACHE_DIR = cache2
 mc.plugin_for_partial_offload(_a9, LS, TWIN, 32768, _PM2(free=4 * 2**30, tf=(8 * 2**30, 4 * 2**30), src="nvidia-smi"), None, 0)
 check(seen_t.get("reserve_gb", 0.5) > 0.5 and seen_t.get("free_source") == "nvidia-smi", f"engine check: the desk reserve is counted ({seen_t.get('reserve_gb')} GB: other programs hold 4 GiB), like the plan")
 seen_t.clear()
-_a9w = types.SimpleNamespace(**{**vars(_a9), "vram": "14.65", "room_gib": 12.9, "room_used_gib": 2.4})
+_a9w = with_state(types.SimpleNamespace(**{**vars(_a9), "vram": "14.65", "room_gib": 12.9, "room_used_gib": 2.4}))
 mc.plugin_for_partial_offload(_a9w, LS, TWIN, 32768, _PM2(), gpu_w, 0)
 check(abs(seen_t["free"] / 2**30 - 12.9) < 0.01 and seen_t.get("free_source") == "room" and "reserve_gb" not in seen_t, "engine check on Windows AMD: the room figure, not llama-server's 14.65 GiB")
 gguf_plan.tune = real_tune

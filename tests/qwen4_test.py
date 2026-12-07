@@ -5,6 +5,7 @@ import contextlib, io, json, os, re, struct, sys, tempfile, types
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(HERE, "bin"), os.path.join(HERE, "planner")]
 import moe_cache as mc
+from planfake import with_state  # noqa: E402
 
 fails = 0
 
@@ -88,7 +89,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.mtp_args(True, False, "ls", main, ["-md", "x.gguf"], dense=False) == [], "sidecar: your own -md is left as given")
     check(mc.mtp_args(None, True, "ls", main, [], exact=True) == [], "sidecar: --exact")
     check(mc.mtp_args(True, False, "ls", main, ["--spec-draft-n-max", "3"], dense=False) == ["--spec-type", "draft-mtp", "-md", side], "sidecar: your draft length wins")
-    A = lambda **k: types.SimpleNamespace(**dict(dict(mmproj=None, mtp=True, agent=False, approx_spec=False, exact=False, stock=False, fast=False, hybrid=False, always_plugin=False), **k))
+    A = lambda **k: with_state(types.SimpleNamespace(**dict(dict(mmproj=None, mtp=True, agent=False, approx_spec=False, exact=False, stock=False, fast=False, hybrid=False, always_plugin=False), **k)))
     with contextlib.redirect_stdout(io.StringIO()):
         _, mmb, _, _, size = mc.vision_dense_start(A(), [], main, False, 10**9, 0)
         _, mmb0, _, _, size0 = mc.vision_dense_start(A(mtp=None, agent=True), [], main, False, 10**9, 0)
