@@ -347,6 +347,27 @@ void be_sync(ggml_backend_t backend);
 void be_forward_abort(moe_cache_backend_ctx * c);
 
 void be_sync_impl(ggml_backend_t backend, bool in_compute);   // defined below (DECODE-1402 counters)
+static const bool g_cnt_seg_times = mcenv::env_on("MOE_CACHE_SEG_TIMES");     // read once at library load: no environment parsing inside the drain path
+
+// DECODE-1402: the distinct scheduler input copies this split reads. The scheduler names a copy "<destination backend>#<tensor>#<n>". This is the denominator
+// the buffer hooks cannot give: copies the scheduler makes without calling us (user inputs, prefetched reads, blocking writes into a host buffer) are in it.
+static void count_split_inputs(ggml_backend_t backend, const ggml_cgraph * cg) {
+    const char * me = ggml_backend_name(backend);
+    const size_t len = strlen(me);
+    static thread_local std::vector<const ggml_tensor *> seen;
+    seen.clear();
+    const int n = ggml_graph_n_nodes(const_cast<ggml_cgraph *>(cg));
+    for (int i = 0; i < n; i++) {
+        const ggml_tensor * node = ggml_graph_node(const_cast<ggml_cgraph *>(cg), i);
+        for (int k = 0; k < GGML_MAX_SRC; k++) {
+            const ggml_tensor * src = node->src[k];
+            if (src && strncmp(src->name, me, len) == 0 && src->name[len] == '#' && std::find(seen.begin(), seen.end(), src) == seen.end()) {
+                seen.push_back(src);
+            }
+        }
+    }
+    S().split_inputs_read.fetch_add(seen.size(), std::memory_order_relaxed);
+}
 
 enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     auto * c = (moe_cache_backend_ctx *) backend->context;
@@ -375,6 +396,9 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
     const uint64_t sy0 = seg_times ? now_ns() : 0;
+    if (g_cnt_seg_times) {
+        count_split_inputs(backend, cg);
+    }
     be_sync_impl(backend, true);   // N15: inputs read asynchronously from the GPU (be_cpy_tensor_async) must have arrived
     if (seg_times) {
         s.ns_sync += now_ns() - sy0;
@@ -797,33 +821,19 @@ bool async_in_on(ggml_backend_t src) {
     return strncmp(ggml_backend_name(src), "Vulkan", 6) == 0 && desc && (strstr(desc, "AMD") || strstr(desc, "Radeon"));
 }
 
-static inline uint64_t cnt_now_ns() { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-// a refused offer of a GPU-buffer input (device type GPU or IGPU only; null-safe) to our async hook: a count of hook offers, not of blocking copies
-static inline void cnt_refused(ggml_backend_t backend_src, const ggml_tensor * src, const ggml_tensor * dst) {
-    if (!src->buffer || !dst->buffer || ggml_backend_buffer_is_host(src->buffer) || !is_our_buft(ggml_backend_buffer_get_type(dst->buffer))) {
-        return;
-    }
-    ggml_backend_dev_t dev = ggml_backend_get_device(backend_src);
-    if (dev && (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
-        S().async_in_refused++;
-    }
-}
-static const bool g_cnt_seg_times = mcenv::env_on("MOE_CACHE_SEG_TIMES");     // read once at library load, so no environment parsing runs inside the drain path
-static inline bool cnt_seg_times() { return g_cnt_seg_times; }
-
-// in_compute: the call inside our own compute (the one drain that is needed); every other call (the scheduler before each extra input copy, DECODE-1402, but also its backend-wide syncs and direct ggml callers) is counted as "outside our compute"
+// in_compute: the call inside our own compute (the one drain that is needed); every other caller is counted as "from outside our compute" (DECODE-1402)
 void be_sync_impl(ggml_backend_t backend, bool in_compute) {
     auto * c = (moe_cache_backend_ctx *) backend->context;
-    const bool drain = !c->async_src.empty();
-    const uint64_t t0 = (drain && !in_compute && cnt_seg_times()) ? cnt_now_ns() : 0;
+    const bool count = !in_compute && !c->async_src.empty();
+    const auto t0 = count && g_cnt_seg_times ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     for (ggml_backend_t b : c->async_src) {
         ggml_backend_synchronize(b);
     }
     c->async_src.clear();
-    if (drain && !in_compute) {
-        S().sched_sync_drains++;
-        if (t0) {
-            S().sched_sync_ns += cnt_now_ns() - t0;
+    if (count) {
+        S().ext_sync_drains.fetch_add(1, std::memory_order_relaxed);
+        if (g_cnt_seg_times) {
+            S().ns_ext_sync_drains.fetch_add((uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
         }
     }
 }
@@ -836,12 +846,10 @@ bool be_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst,
     auto * c = (moe_cache_backend_ctx *) backend_dst->context;
     if (!src->buffer || !dst->buffer || ggml_backend_buffer_is_host(src->buffer) || !is_our_buft(ggml_backend_buffer_get_type(dst->buffer)) ||
         ggml_backend_buffer_get_type(src->buffer) != ggml_backend_get_default_buffer_type(backend_src) || !async_in_on(backend_src)) {
-        cnt_refused(backend_src, src, dst);     // an offer can repeat; INPUT-flagged tensors never reach the hook
         return false;
     }
     const size_t n = ggml_nbytes(src);
     if (n != ggml_nbytes(dst) || !ggml_is_contiguous(src) || !ggml_is_contiguous(dst) || mcname::is_expert_tensor(dst->name, dst->ne[2])) {
-        cnt_refused(backend_src, src, dst);
         return false;   // expert weights go through buf_set (cache registration)
     }
     if (n == 0) {

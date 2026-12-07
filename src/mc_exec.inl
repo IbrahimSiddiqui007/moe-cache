@@ -265,11 +265,11 @@ enum ggml_status exec_run_nodes(moe_cache_backend_ctx * c, ggml_cgraph * cg, con
         return GGML_STATUS_SUCCESS;
     }
     const int n = ggml_graph_n_nodes(cg);
-    S().flush_calls++;       // plugin audit row 8: one small-node flush = one full CPU graph call
+    S().flush_attempts.fetch_add(1, std::memory_order_relaxed);       // plugin audit row 8: one small-node flush = one full CPU graph call
     const auto fl0 = flush_times ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     auto fl_done = mcguard::make_undo([&] {
         if (flush_times) {
-            S().flush_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - fl0).count();
+            S().ns_flush_attempts.fetch_add((uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - fl0).count(), std::memory_order_relaxed);
         }
     });
     // idea D18 (MOE_CACHE_EXEC_SCRATCH=0 turns it off): the keep list and the saved-op list are per-thread scratch, not allocated for every small CPU batch
