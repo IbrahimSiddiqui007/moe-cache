@@ -5,13 +5,30 @@
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <cctype>
+#include <string>
 
 namespace mcpo {
 
-// MOE_CACHE_PROMPT_OFFLOAD: unset or "0" = off (0); "1" / "on" = on, batches of more than exec_maxcol tokens leave the plugin; a number N >= 2
+// off: unset, blank, 0 / off / false / no (any case, blanks around it ignored): the words mc_env.h and the launcher (prompt_offload_wanted) read as off
+inline bool off_word(const char * v) {
+    if (!v) {
+        return true;
+    }
+    std::string s(v);
+    const size_t b = s.find_first_not_of(" \t\n\v\f\r");
+    if (b == std::string::npos) {
+        return true;
+    }
+    s = s.substr(b, s.find_last_not_of(" \t\n\v\f\r") - b + 1);
+    for (char & ch : s) ch = (char) tolower((unsigned char) ch);
+    return s == "0" || s == "off" || s == "false" || s == "no";
+}
+
+// MOE_CACHE_PROMPT_OFFLOAD: off_word() = off (0); "1" / "on" = on, batches of more than exec_maxcol tokens leave the plugin; a number N >= 2
 // = batches of N tokens or more leave it (never below 2: the executor's single-token path stays ours). Returns the threshold in tokens, 0 = off.
 inline int threshold(const char * v, int exec_maxcol) {
-    if (!v || !*v || strcmp(v, "0") == 0 || strcmp(v, "off") == 0 || strcmp(v, "false") == 0) {
+    if (off_word(v)) {
         return 0;
     }
     const int dflt = (exec_maxcol < 1 ? 1 : exec_maxcol) + 1;

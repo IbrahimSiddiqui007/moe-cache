@@ -65,6 +65,14 @@ inline size_t hybrid_mib(const char * v) {
     return (!s.empty() && end != s.c_str() && n > 0) ? (size_t) n : 0;
 }
 
+// Switches the launcher reads too (bin/moe_cache.py); both sides are checked against tests/rules_fixtures.tsv (TOOLS-1419).
+// MOE_CACHE_WIN_VIEW / MOE_CACHE_LINUX_VIEW: on unless the value is exactly "0"
+inline bool view_value(const char * v) { return !v || strcmp(v, "0") != 0; }
+// MOE_CACHE_PACK: unset, empty or "0" = no pack ("1" / "auto" = the default pack path, anything else = a path)
+inline bool pack_value(const char * v) { return v && *v && strcmp(v, "0") != 0; }
+// MOE_CACHE_GPU_CHUNKS: -1 unset (automatic), 0 = never split, N = always N parts
+inline int gpu_chunks_value(const char * v) { return v ? atoi(v) : -1; }
+
 // DECODE-104: MOE_CACHE_GPU_MIN_TOKENS (the smallest batch the GPU takes). 1 is not allowed: 1-token batches on the GPU produce one repeated token
 // (Granite 3.1, T25; 2 and more are fine), so 1 becomes 2 and *clamped says so (the caller prints the warning). Unset keeps `dflt`.
 inline int gpu_min_tokens_value(const char * v, int dflt, bool * clamped = nullptr) {

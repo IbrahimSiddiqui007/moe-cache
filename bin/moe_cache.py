@@ -1104,11 +1104,49 @@ def ram_gib(ram_gb):
     return f"{float(ram_gb) * 1e9 / 2**30:.3f}"
 
 
-def leading_number(v):
+C_SPACE = " \t\n\v\f\r"      # C isspace(): what the plugin trims
+
+
+def c_atoi(v):
+    """C atoi(), as the plugin reads a count: leading blanks, a sign, the digits there are; no digits = 0."""
+    m = re.match(r"[ \t\n\v\f\r]*([+-]?[0-9]+)", str(v))
+    return int(m.group(1)) if m else 0
+
+
+def view_switch_on(v):
+    """MOE_CACHE_WIN_VIEW / MOE_CACHE_LINUX_VIEW as the plugin reads them (src/mc_env.h view_value): on unless exactly "0"."""
+    return v is None or v != "0"
+
+
+def pack_wanted(v):
+    """MOE_CACHE_PACK as the plugin reads it (src/mc_env.h pack_value): unset, empty or "0" = no pack."""
+    return bool(v) and v != "0"
+
+
+def prompt_offload_wanted(v):
+    """MOE_CACHE_PROMPT_OFFLOAD as the plugin reads it (src/mc_prompt_offload.h off_word): unset, blank, 0 / off / false / no (any case) = off."""
+    return (v or "").strip(C_SPACE).lower() not in ("", "0", "off", "false", "no")
+
+
+def env_ram_gib(env=None):
+    """The user's MOE_CACHE_RAM_GIB when the plugin can read it (a number of GiB, 0 to 1048576; src/mc_common.inl parse_gib), else None with one warning:
+    a typo must not switch the launcher's RAM sizing off while the plugin ignores the value too (TOOLS-1419)."""
+    v = (os.environ if env is None else env).get("MOE_CACHE_RAM_GIB")
+    if v is None or v == "":
+        return None
+    try:
+        leading_number(v, 1048576)
+        return v
+    except ValueError:
+        say_once("ram_gib_typo", f"moe-cache: MOE_CACHE_RAM_GIB={v!r} is not a number of GiB: ignored (as the plugin ignores it)")
+        return None
+
+
+def leading_number(v, hi=1e9):
     """LAUNCHER-005 (A3-22, redone 2026-11-16): the number a MOE_CACHE_MAX_RAM_GB text means, the way the plugin's mcargs::parse_number reads it: ALL of the text
     (white space around it allowed), a finite decimal, 0..1e9. "20GB", hex, inf, nan, "1_0" are typos here and there (the default cap is used). Raises ValueError."""
     t = str(v).strip(" \t\n\v\f\r")
-    if not re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", t) or not 0 <= float(t) <= 1e9:
+    if not re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", t) or not 0 <= float(t) <= hi:
         raise ValueError(v)
     return t
 
@@ -4980,7 +5018,7 @@ def avail_reserve_gib(a, machine, stock=False, model=None):
         sg = RAM_STREAM_GIB
     if getattr(a, "exact", False):
         size = None                       # --exact: exactly the figure of before the stream term
-    d = ram_cap_decision(avail, total, windows=windows, ram_flag=a.ram, env_ram=os.environ.get("MOE_CACHE_RAM_GIB"), stock=stock, cgroup_limit=limit, model_bytes=size, stream_gib=sg)
+    d = ram_cap_decision(avail, total, windows=windows, ram_flag=a.ram, env_ram=env_ram_gib(), stock=stock, cgroup_limit=limit, model_bytes=size, stream_gib=sg)
     return (d["gib"], d["avail"], d["keep"], d) if d else None
 
 
@@ -5005,24 +5043,21 @@ def avail_limit_gb(decision, cap):
 def live_follow_off_path(machine, stock=False):
     """LAUNCHER-1277: True when the plugin will NOT follow the system's RAM while running because it keeps its experts as file mappings: Linux's default path (MOE_CACHE_LINUX_VIEW
     not 0; the plugin's mclive::follows(file_view, is_windows) is the same rule). The plugin's own start-up line is the final word (a pack or a failed mapping uses private memory)."""
-    return (not stock and not bool(getattr(machine, "windows", False)) and sys.platform.startswith("linux") and os.environ.get("MOE_CACHE_LINUX_VIEW", "") != "0"
-            and not os.environ.get("MOE_CACHE_PACK"))
+    return (not stock and not bool(getattr(machine, "windows", False)) and sys.platform.startswith("linux") and view_switch_on(os.environ.get("MOE_CACHE_LINUX_VIEW"))
+            and not pack_wanted(os.environ.get("MOE_CACHE_PACK")))
 
 
 def _prefetch_switch_on(v):
     """MOE_CACHE_PREFETCH_EXPERTS as the plugin reads it (src/mc_env.h flag_value, default on here): unset or blank = on; 0 / off / no / false = off; 1 / on / yes / true = on;
     a whole number is on when it is above 0 (so 00 and -1 are off); any other text = on."""
-    s = (v or "").strip().lower()
+    s = (v or "").strip(C_SPACE).lower()
     if not s:
         return True
     if s in ("off", "false", "no"):
         return False
     if s in ("on", "true", "yes"):
         return True
-    try:
-        return int(s, 10) > 0
-    except ValueError:
-        return True
+    return int(s, 10) > 0 if re.fullmatch(r"[+-]?[0-9]+", s) else True      # strtoll over all of it: "0_0" is a word, not the number 0
 
 
 def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
@@ -5856,7 +5891,7 @@ def gpu_chunks_off(env=()):
     for k, x in env or ():
         if k == "MOE_CACHE_GPU_CHUNKS":
             v = x
-    return v is not None and str(v).strip() == "0"
+    return v is not None and c_atoi(v) == 0                  # the plugin reads it with atoi (src/mc_env.h gpu_chunks_value): any text without a number is 0 = never split
 
 
 def block_cut_on(a, env=()):
@@ -6081,7 +6116,7 @@ def prompt_offload_stage(a, env, stock, gcache="off"):
     Not with --exact (R19: everything off), --stock, --hybrid, --fast or a GPU expert cache. Sets a.prompt_offload; appends to env."""
     a.prompt_offload = False
     want = os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "")
-    if not want or want.lower() in ("0", "off", "false", "no"):
+    if not prompt_offload_wanted(want):
         return env
     why = ("--stock or a model that runs stock" if stock else "--exact" if a.exact else ("it needs the launcher's own partial-offload path for a model that fits in RAM, which --always-plugin does not take" if getattr(a, "always_plugin", False) else "it is only for the launcher's partial-offload path (a model that fits in RAM and runs the plugin for its own reasons)")
            if not getattr(a, "partial_offload", False) else "--hybrid" if a.hybrid else "--fast" if a.fast else "a GPU expert cache" if gcache != "off" else None)
@@ -7216,7 +7251,7 @@ def _launch_plan(a, extra, argv, machine):
     # longer bounds the cache at all, only llama.cpp's own GPU memory (--ram 16 on the PC: "ggml_vulkan: Device memory allocation ... failed",
     # RESULTS 60). A Linux cgroup does not count GPU memory either. So the job limit is set only for the private-memory cache
     # (MOE_CACHE_WIN_VIEW=0); --ram still sizes the cache (MOE_CACHE_RAM_GIB).
-    win_view = os.environ.get("MOE_CACHE_WIN_VIEW", "1") != "0"
+    win_view = view_switch_on(os.environ.get("MOE_CACHE_WIN_VIEW"))
     win_limit = float(a.ram) * 1e9 if (win and a.ram and method != "none (stock)" and not win_view) else None
     if a.project and not dry:
         write_server_id(slotdir, model, ctx, cmd)        # after the long-prompt stage: the KV types in cmd are final

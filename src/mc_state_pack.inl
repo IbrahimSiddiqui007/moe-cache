@@ -9,7 +9,7 @@
         // not used on its own: in CI a leftover pack silently replaced the file-view cache in a later step (tokens stayed identical, 4/4), so a user
         // who did not ask for the pack gets the tested default path
         const char * env = getenv("MOE_CACHE_PACK");
-        if (shard_paths.empty() || !env || !*env || strcmp(env, "0") == 0) {
+        if (shard_paths.empty() || !mcenv::pack_value(env)) {
             return;
         }
         const bool named = env && *env && strcmp(env, "1") != 0 && strcmp(env, "auto") != 0;

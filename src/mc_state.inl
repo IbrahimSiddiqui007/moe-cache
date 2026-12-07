@@ -295,7 +295,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // (drop the pages from the working set; they stay in the file cache) differ.
         win_view = true;
         if (const char * v = getenv("MOE_CACHE_WIN_VIEW")) {
-            win_view = strcmp(v, "0") != 0;
+            win_view = mcenv::view_value(v);
         }
         if (pack_on) {
             win_view = false;       // the pack's reads fill private memory
@@ -362,7 +362,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // identical (RESULTS 66); kept under the owner's rule of 2026-10-28 (every repeatable exact gain).
         win_view = true;
         if (const char * v = getenv("MOE_CACHE_LINUX_VIEW")) {
-            win_view = strcmp(v, "0") != 0;
+            win_view = mcenv::view_value(v);
         }
         if (pack_on) {
             win_view = false;       // the pack's reads fill private memory
