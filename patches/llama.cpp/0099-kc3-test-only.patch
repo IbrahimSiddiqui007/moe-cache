@@ -1,0 +1,70 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index 9b5c48cd4..ba86d3876 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1724,6 +1724,39 @@ static void ggml_compute_forward_mul_mat_id_scale(
+     }
+ }
+ 
++// K-C3 throwaway (hot-experts-1, CACHE-1421): GGML_CPU_SKIP_IDS=<file> with lines "layer expert": those picks are skipped
++// (their output rows are zero; the answer is wrong, this measures CPU time only). Not part of any patch.
++#define KC3_MAX_L 256
++#define KC3_MAX_E 1024
++static int kc3_state = -1; // -1 unread, 0 off, 1 on
++static unsigned char kc3_skip[KC3_MAX_L][KC3_MAX_E];
++static long long kc3_n_all = 0, kc3_n_skip = 0; // decode-sized calls only (ids->ne[1] == 1), counted by thread 0
++static void kc3_report(void) { fprintf(stderr, "K-C3: decode picks %lld, skipped %lld (%.1f %%)\n", kc3_n_all, kc3_n_skip, kc3_n_all ? 100.0*kc3_n_skip/kc3_n_all : 0.0); }
++static int kc3_count_only = 0; // GGML_CPU_SKIP_COUNT_ONLY=1: count hits of the set, skip nothing (clean run)
++static FILE * kc3_trace = NULL;  // GGML_CPU_TRACE_IDS=<file>: decode routing ids, int16 layer, int16 n, int16 ids[n] (ffn_down_exps calls)
++static void kc3_load(void) {
++    const char * t = getenv("GGML_CPU_TRACE_IDS");
++    if (t && *t) { kc3_trace = fopen(t, "wb"); fprintf(stderr, "K-C3: tracing decode ids to %s (%s)\n", t, kc3_trace ? "ok" : "open failed"); }
++    const char * c = getenv("GGML_CPU_SKIP_COUNT_ONLY");
++    kc3_count_only = c && *c == '1';
++    const char * f = getenv("GGML_CPU_SKIP_IDS");
++    kc3_state = kc3_trace ? 1 : 0;
++    if (!f || !*f) { return; }
++    FILE * fp = fopen(f, "r");
++    if (!fp) { fprintf(stderr, "K-C3: cannot open %s\n", f); return; }
++    int l, e, n = 0;
++    while (fscanf(fp, "%d %d", &l, &e) == 2) { if (l >= 0 && l < KC3_MAX_L && e >= 0 && e < KC3_MAX_E) { kc3_skip[l][e] = 1; n++; } }
++    fclose(fp);
++    fprintf(stderr, "K-C3: %s %d (layer, expert) pairs from %s\n", kc3_count_only ? "COUNT ONLY (no skip)" : "skipping", n, f);
++    kc3_state = 1;
++    atexit(kc3_report);
++}
++static int kc3_layer(const struct ggml_tensor * t) {
++    int l = -1;
++    if (sscanf(t->name, "blk.%d.", &l) == 1 && l >= 0 && l < KC3_MAX_L) return l;
++    return -1;
++}
++
+ static void ggml_compute_forward_mul_mat_id(
+         const struct ggml_compute_params * params,
+               struct ggml_tensor * dst) {
+@@ -1824,6 +1857,14 @@ static void ggml_compute_forward_mul_mat_id(
+     }
+ 
+     if (ith == 0) {
++        if (kc3_state < 0) { kc3_load(); }
++        const int kc3_l = kc3_state == 1 ? kc3_layer(src0) : -1;
++        if (kc3_trace && kc3_l >= 0 && ids->ne[1] == 1 && strstr(src0->name, "ffn_down_exps")) {
++            int16_t hdr[2] = { (int16_t) kc3_l, (int16_t) n_ids };
++            fwrite(hdr, sizeof(hdr), 1, kc3_trace);
++            for (int id = 0; id < n_ids; ++id) { int16_t v = (int16_t) *(const int32_t *) ((const char *) ids->data + id*ids->nb[0]); fwrite(&v, 2, 1, kc3_trace); }
++            fflush(kc3_trace);
++        }
+         // initialize matrix_row_counts
+         memset(matrix_row_counts, 0, n_as*sizeof(int64_t));
+ 
+@@ -1834,7 +1875,9 @@ static void ggml_compute_forward_mul_mat_id(
+ 
+                 assert(i02 == -1 || (i02 >= 0 && i02 < n_as));
+ 
+-                if (i02 == -1) {
++                const int kc3_hit = kc3_l >= 0 && i02 >= 0 && i02 < KC3_MAX_E && kc3_skip[kc3_l][i02];
++                if (kc3_l >= 0 && ids->ne[1] == 1 && i02 >= 0) { kc3_n_all++; kc3_n_skip += kc3_hit; }
++                if (i02 == -1 || (kc3_hit && !kc3_count_only)) {
+                     memset((char *) dst->data + id*nb1 + iid1*nb2, 0, ne0*sizeof(float));
+                     continue;
+                 }
