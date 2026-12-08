@@ -56,6 +56,10 @@ grep -q 'codegen ON: %zu epilogue pipelines generated' "$P96" || fail "0096: the
 P97="$HERE/patches/llama.cpp/0097-no-mmap-prefetch.patch"
 grep -q 'no_prefetch_env != nullptr && atoi(no_prefetch_env) != 0;' "$P97" || fail "0097: the switch must be off unless LLAMA_NO_MMAP_PREFETCH is a non-zero number"
 grep -q 'prefetch && use_mmap && !no_prefetch ? -1 : 0' "$P97" || fail "0097: prefetch_size must stay stock (-1) when the switch is off"
+# 0099 (DECODE-1437): the concurrent perf logger adds nothing unless the logger and CONCURRENT are both set, and the extra barrier after its timestamp is gone
+P99="$HERE/patches/llama.cpp/0099-vulkan-perf-logger-concurrent.patch"
+grep -q '^+        if (vk_perf_logger_concurrent) {' "$P99" || fail "0099: the new state must be made only in the concurrent mode"
+grep -q '^-                ggml_vk_sync_buffers(ctx, compute_ctx);' "$P99" || fail "0099: must drop the extra barrier of the concurrent mode"
 # 0097 applies on its own to the pinned base (0004-0096 touch other files; the full-series apply is llama_patched.yml)
 if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
   W="$T/pin"; git clone -q -s "$LLAMA_PIN_TREE" "$W"; git -C "$W" checkout -q 74e7f44650e264c311e777cd894e24f9847dc050 || fail "0097: cannot check out the pin"
