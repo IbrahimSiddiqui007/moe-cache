@@ -1,0 +1,502 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index e8d0d5088..2574b9aef 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1331,24 +1331,21 @@ class vk_perf_logger {
+         timings[name].push_back(time);
+     }
+ 
+-    void log_timing(const std::vector<ggml_tensor *> &nodes, const std::vector<const char *> &names, uint64_t time) {
+-        uint64_t total_flops = 0;
+-        std::string name;
+-        for (size_t n = 0; n < nodes.size(); ++n) {
+-            uint64_t n_flops = 0;
+-            name += get_node_fusion_name(nodes[n], names[n], &n_flops);
+-            total_flops += n_flops;
+-
+-            if (n != nodes.size() - 1) {
+-                name += ", ";
+-            }
+-        }
+-        if (total_flops) {
+-            flops[name].push_back(total_flops);
++    // one group of the concurrent mode
++    void log_group(const std::string & name, uint64_t n_flops, uint64_t time) {
++        if (n_flops) {
++            flops[name].push_back(n_flops);
+         }
+         timings[name].push_back(time);
+     }
+ 
++    // what the next printed block covers (concurrent mode)
++    uint32_t block_graphs {};
++    uint32_t block_outputs {};  // graphs with logits
++    int32_t block_rows {};      // rows of those graphs' tokens: 1 while one sequence decodes
++    uint64_t block_gpu_ns {};
++    uint64_t block_idle_ns {};
++
+   private:
+     vk_device device;
+     std::map<std::string, std::vector<uint64_t>> timings;
+@@ -1356,6 +1353,35 @@ class vk_perf_logger {
+     uint32_t print_count {};
+ };
+ 
++// GGML_VK_PERF_LOGGER_CONCURRENT: a timestamp after each barrier the graph has anyway, so one time per group of nodes
++// that may run together. No barrier, submit or wait is added; the results are read when they are ready.
++struct vk_perf_graph {
++    vk::QueryPool pool;
++    uint32_t capacity {};
++    std::vector<const std::pair<const std::string, uint64_t> *> groups; // (name, flops) of the group ending at query i + 1
++    int32_t rows {};   // rows of the graph's first matrix multiplication
++    bool output {};    // the graph computes the logits
++    bool cut {};       // ran out of queries
++};
++
++struct vk_perf_groups {
++    std::unique_ptr<vk_perf_graph> cur;
++    std::deque<std::unique_ptr<vk_perf_graph>> pending;
++    std::vector<std::unique_ptr<vk_perf_graph>> unused;
++
++    std::vector<std::pair<int, const char *>> nodes; // node index and fusion name since the last timestamp
++    const char * fusion {};                          // fusion name of the node being recorded
++    bool new_cmdbuf {};                              // the next command buffer starts with a timestamp
++
++    // group names are built once per graph: uid -> ((first, last) node -> name). A split run has many graphs.
++    std::unordered_map<uint64_t, std::unordered_map<uint64_t, const std::pair<const std::string, uint64_t> *>> uid_names;
++    std::unordered_map<uint64_t, const std::pair<const std::string, uint64_t> *> * cur_names {}; // of the graph being recorded
++    std::unordered_map<std::string, uint64_t> names; // name -> flops
++
++    int32_t token_rows {};  // most rows seen since the last graph with logits
++    uint64_t last_end {};   // last timestamp of the previous graph, in ticks
++};
++
+ struct vk_epilogue;
+ struct vk_epilogue_cache;
+ 
+@@ -1450,11 +1476,10 @@ struct ggml_backend_vk_context {
+ 
+     // for GGML_VK_PERF_LOGGER
+     std::unique_ptr<vk_perf_logger> perf_logger;
++    std::unique_ptr<vk_perf_groups> perf_groups; // only with GGML_VK_PERF_LOGGER_CONCURRENT
+     vk::QueryPool query_pool;
+     std::vector<const char *> query_fusion_names;
+-    std::vector<int> query_fusion_node_count;
+     std::vector<ggml_tensor *> query_nodes;
+-    std::vector<int> query_node_idx;
+     int32_t num_queries {};
+     int32_t query_idx {};
+ };
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 23cf2ddc1..c3585cafe 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -6379,6 +6379,8 @@ void ggml_vk_instance_init() {
+ 
+     if (GGML_VK_PERF_LOGGER_FREQUENCY != nullptr) {
+         vk_perf_logger_frequency = std::stoul(GGML_VK_PERF_LOGGER_FREQUENCY);
++    } else if (vk_perf_logger_concurrent) {
++        vk_perf_logger_frequency = 64; // printing after every graph would slow what is measured
+     }
+ 
+     // See https://github.com/KhronosGroup/Vulkan-Hpp?tab=readme-ov-file#extensions--per-device-function-pointers-
+@@ -6605,6 +6607,9 @@ void ggml_vk_init(ggml_backend_vk_context * ctx, size_t idx) {
+ 
+     if (vk_perf_logger_enabled) {
+         ctx->perf_logger = std::unique_ptr<vk_perf_logger>(new vk_perf_logger(ctx->device));
++        if (vk_perf_logger_concurrent) {
++            ctx->perf_groups = std::unique_ptr<vk_perf_groups>(new vk_perf_groups());
++        }
+     }
+ 
+ #ifdef GGML_VULKAN_CHECK_RESULTS
+@@ -14512,6 +14517,188 @@ static bool ggml_vk_add_rms_partials(ggml_backend_vk_context * ctx, const ggml_c
+     return true;
+ }
+ 
++// ---- GGML_VK_PERF_LOGGER_CONCURRENT ----------------------------------------------------------------------------------
++
++// Passes every finished graph to the logger, oldest first. Never waits.
++static void ggml_vk_perf_collect(ggml_backend_vk_context * ctx) {
++    vk_perf_groups & p = *ctx->perf_groups;
++    vk_perf_logger & log = *ctx->perf_logger;
++    const double ns_per_tick = ctx->device->properties.limits.timestampPeriod;
++    while (!p.pending.empty()) {
++        vk_perf_graph & g = *p.pending.front();
++        const uint32_t n = (uint32_t) g.groups.size() + 1;
++        std::vector<uint64_t> ts(n);
++        const vk::Result res = ctx->device->device.getQueryPoolResults(g.pool, 0, n, n * sizeof(uint64_t), ts.data(), sizeof(uint64_t), vk::QueryResultFlagBits::e64);
++        if (res != vk::Result::eSuccess) {
++            break;
++        }
++        // a block holds graphs of one kind, so that prompt and decode times are not added together
++        p.token_rows = std::max(p.token_rows, g.rows);
++        if (log.block_graphs > 0 && log.block_rows != p.token_rows) {
++            log.print_timings(true);
++        }
++        // whole nanoseconds from the first timestamp, so that the groups add up to the graph's span
++        auto ns = [&](uint32_t i) { return (uint64_t) ((double) (ts[i] - ts[0]) * ns_per_tick); };
++        for (uint32_t i = 1; i < n; i++) {
++            static const std::string gap = "(between command buffers)";
++            const auto * group = g.groups[i - 1];
++            log.log_group(group ? group->first : gap, group ? group->second : 0, ns(i) - ns(i - 1));
++        }
++        log.block_rows = p.token_rows;
++        log.block_graphs++;
++        log.block_outputs += g.output;
++        log.block_gpu_ns += ns(n - 1);
++        if (p.last_end != 0 && ts[0] > p.last_end) {
++            log.block_idle_ns += (uint64_t) ((double) (ts[0] - p.last_end) * ns_per_tick);
++        }
++        p.last_end = ts[n - 1];
++        if (g.output) {
++            p.token_rows = 0;
++        }
++        if (g.cut) {
++            GGML_LOG_WARN("ggml_vulkan: perf logger: a graph ran out of queries, its end is not timed\n");
++        }
++        p.unused.push_back(std::move(p.pending.front()));
++        p.pending.pop_front();
++        if (log.block_graphs >= vk_perf_logger_frequency) {
++            log.print_timings(true);
++        }
++    }
++}
++
++// Name and flops of the nodes gathered since the last timestamp, as the logger prints a group: "name, name"
++static const std::pair<const std::string, uint64_t> * ggml_vk_perf_group_name(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph) {
++    vk_perf_groups & p = *ctx->perf_groups;
++    const uint64_t key = ((uint64_t) p.nodes.front().first << 32) | (uint32_t) p.nodes.back().first;
++    if (p.cur_names) {
++        auto it = p.cur_names->find(key);
++        if (it != p.cur_names->end()) {
++            return it->second;
++        }
++    }
++    std::string name;
++    uint64_t flops = 0;
++    for (const auto & node : p.nodes) {
++        uint64_t n_flops = 0;
++        const std::string item = ctx->perf_logger->get_node_fusion_name(cgraph->nodes[node.first], node.second, &n_flops);
++        name += name.empty() ? item : ", " + item;
++        flops += n_flops;
++    }
++    const auto * entry = &*p.names.emplace(std::move(name), flops).first;
++    if (p.cur_names) {
++        (*p.cur_names)[key] = entry;
++    }
++    return entry;
++}
++
++// Timestamp that ends the group of the nodes gathered so far (none: the time between two command buffers).
++static void ggml_vk_perf_mark(ggml_backend_vk_context * ctx, vk_context & compute_ctx, const ggml_cgraph * cgraph) {
++    vk_perf_groups & p = *ctx->perf_groups;
++    vk_perf_graph & g = *p.cur;
++    if (g.groups.size() + 1 >= g.capacity) {
++        g.cut = true;
++        return;
++    }
++    g.groups.push_back(p.nodes.empty() ? nullptr : ggml_vk_perf_group_name(ctx, cgraph));
++    p.nodes.clear();
++    compute_ctx->s->buffer->buf.writeTimestamp(vk::PipelineStageFlagBits::eAllCommands, g.pool, (uint32_t) g.groups.size());
++}
++
++// Before a command buffer of the graph is ended.
++static void ggml_vk_perf_cmdbuf_end(ggml_backend_vk_context * ctx, vk_context & compute_ctx, const ggml_cgraph * cgraph) {
++    vk_perf_groups & p = *ctx->perf_groups;
++    if (!p.nodes.empty()) {
++        ggml_vk_perf_mark(ctx, compute_ctx, cgraph);
++        p.new_cmdbuf = true;
++    }
++}
++
++// Before the first node recorded into a command buffer: query 0, or the end of the gap since the previous one.
++static void ggml_vk_perf_cmdbuf_begin(ggml_backend_vk_context * ctx, vk_context & compute_ctx, const ggml_cgraph * cgraph) {
++    vk_perf_groups & p = *ctx->perf_groups;
++    if (!p.new_cmdbuf) {
++        return;
++    }
++    p.new_cmdbuf = false;
++    if (p.cur->groups.empty()) {
++        compute_ctx->s->buffer->buf.writeTimestamp(vk::PipelineStageFlagBits::eAllCommands, p.cur->pool, 0);
++    } else {
++        ggml_vk_perf_mark(ctx, compute_ctx, cgraph);
++    }
++}
++
++static void ggml_vk_perf_graph_begin(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph) {
++    vk_perf_groups & p = *ctx->perf_groups;
++    if (p.cur) {
++        p.unused.push_back(std::move(p.cur)); // left over from a failed graph
++    }
++    p.nodes.clear();
++    ggml_vk_perf_collect(ctx);
++
++    const uint32_t need = 2 * (uint32_t) cgraph->n_nodes + 16;
++    std::unique_ptr<vk_perf_graph> g;
++    if (!p.unused.empty()) {
++        g = std::move(p.unused.back());
++        p.unused.pop_back();
++    } else {
++        g = std::unique_ptr<vk_perf_graph>(new vk_perf_graph());
++    }
++    if (g->capacity < need) {
++        if (g->pool) {
++            ctx->device->device.destroyQueryPool(g->pool);
++        }
++        vk::QueryPoolCreateInfo info;
++        info.queryType  = vk::QueryType::eTimestamp;
++        info.queryCount = need;
++        g->pool     = ctx->device->device.createQueryPool(info);
++        g->capacity = need;
++    }
++    ctx->device->device.resetQueryPool(g->pool, 0, g->capacity);
++    g->groups.clear();
++    g->rows   = 0;
++    g->output = false;
++    g->cut    = false;
++    for (int i = 0; i < cgraph->n_nodes; i++) {
++        const ggml_tensor * node = cgraph->nodes[i];
++        if (g->rows == 0 && (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID)) {
++            g->rows = (int32_t) node->src[1]->ne[1];
++        }
++        // llama.cpp names the logits "result_output"
++        g->output = g->output || strstr(node->name, "result_output") != nullptr;
++    }
++    if (p.uid_names.size() >= 4096) {
++        p.uid_names.clear(); // graphs that are not reused would add up forever
++    }
++    p.cur_names = cgraph->uid != 0 ? &p.uid_names[cgraph->uid] : nullptr;
++    p.cur        = std::move(g);
++    p.new_cmdbuf = true;
++}
++
++static void ggml_vk_perf_graph_end(ggml_backend_vk_context * ctx) {
++    vk_perf_groups & p = *ctx->perf_groups;
++    if (p.cur->groups.empty()) {
++        p.unused.push_back(std::move(p.cur)); // nothing ran
++    } else {
++        p.pending.push_back(std::move(p.cur));
++    }
++}
++
++// The context is idle when this is called, so everything that was submitted can be read.
++static void ggml_vk_perf_free(ggml_backend_vk_context * ctx) {
++    vk_perf_groups & p = *ctx->perf_groups;
++    ggml_vk_perf_collect(ctx);
++    if (p.cur) {
++        p.unused.push_back(std::move(p.cur));
++    }
++    for (auto & g : p.pending) {
++        ctx->device->device.destroyQueryPool(g->pool);
++    }
++    for (auto & g : p.unused) {
++        ctx->device->device.destroyQueryPool(g->pool);
++    }
++    ctx->perf_groups.reset();
++}
++
+ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, int node_idx, ggml_tensor *node_begin, int node_idx_begin, bool last_node, bool almost_ready, bool submit){
+     ggml_tensor * node = cgraph->nodes[node_idx];
+     if (ggml_is_empty(node) || ggml_op_is_empty(node->op) || !node->buffer) {
+@@ -14539,6 +14726,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+     }
+ 
+     vk_context compute_ctx = ggml_vk_get_compute_ctx(ctx);
++    if (ctx->perf_groups) {
++        ggml_vk_perf_cmdbuf_begin(ctx, compute_ctx, cgraph);
++    }
+ 
+     {
+         // This logic detects dependencies between modes in the graph and calls ggml_vk_sync_buffers
+@@ -14594,10 +14784,8 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+             ctx->unsynced_nodes_read.clear();
+             ggml_vk_sync_buffers(ctx, compute_ctx);
+ 
+-            if (vk_perf_logger_enabled && vk_perf_logger_concurrent) {
+-                ctx->query_node_idx[ctx->query_idx] = node_idx;
+-                compute_ctx->s->buffer->buf.writeTimestamp(vk::PipelineStageFlagBits::eAllCommands, ctx->query_pool, ctx->query_idx++);
+-                ggml_vk_sync_buffers(ctx, compute_ctx);
++            if (ctx->perf_groups && !ctx->perf_groups->nodes.empty()) {
++                ggml_vk_perf_mark(ctx, compute_ctx, cgraph);
+             }
+         }
+         // Add all fused nodes to the unsynchronized lists.
+@@ -15058,7 +15246,14 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+     last_node = true;
+ #endif
+ 
++    if (ctx->perf_groups) {
++        ctx->perf_groups->nodes.emplace_back(node_idx, ctx->perf_groups->fusion);
++    }
++
+     if (submit || last_node) {
++        if (ctx->perf_groups) {
++            ggml_vk_perf_cmdbuf_end(ctx, compute_ctx, cgraph);
++        }
+         ggml_vk_ctx_end(compute_ctx);
+ 
+         // TODO probably it'd be better to pass a exit_node flag to ggml_vk_compute_forward
+@@ -15215,6 +15410,9 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
+ 
+         ctx->transfer_cmd_pool.destroy(ctx->device->device);
+     }
++    if (ctx->perf_groups) {
++        ggml_vk_perf_free(ctx);
++    }
+     if (vk_perf_logger_enabled) {
+         ctx->perf_logger->print_timings(true);
+     }
+@@ -15819,6 +16017,10 @@ static void ggml_backend_vk_synchronize(ggml_backend_t backend) {
+     ggml_vk_synchronize(ctx);
+ 
+     ggml_vk_graph_cleanup(ctx);
++
++    if (ctx->perf_groups) {
++        ggml_vk_perf_collect(ctx);
++    }
+ }
+ 
+ bool ggml_vk_is_empty(ggml_tensor * node) {
+@@ -16955,7 +17157,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+     ggml_vk_submit_transfer_ctx(ctx);
+ 
+     vk_context compute_ctx;
+-    if (vk_perf_logger_enabled) {
++    if (vk_perf_logger_enabled && !vk_perf_logger_concurrent) {
+         // allocate/resize the query pool
+         if (ctx->num_queries < cgraph->n_nodes + 1) {
+             if (ctx->query_pool) {
+@@ -16967,16 +17169,12 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+             ctx->query_pool = ctx->device->device.createQueryPool(query_create_info);
+             ctx->num_queries = query_create_info.queryCount;
+             ctx->query_fusion_names.resize(ctx->num_queries);
+-            ctx->query_fusion_node_count.resize(ctx->num_queries);
+             ctx->query_nodes.resize(ctx->num_queries);
+-            ctx->query_node_idx.resize(ctx->num_queries);
+         }
+ 
+         ctx->device->device.resetQueryPool(ctx->query_pool, 0, cgraph->n_nodes+1);
+         std::fill(ctx->query_fusion_names.begin(), ctx->query_fusion_names.end(), nullptr);
+-        std::fill(ctx->query_fusion_node_count.begin(), ctx->query_fusion_node_count.end(), 0);
+         std::fill(ctx->query_nodes.begin(), ctx->query_nodes.end(), nullptr);
+-        std::fill(ctx->query_node_idx.begin(), ctx->query_node_idx.end(), 0);
+ 
+         // An async tensor copy or read (set/get/cpy_tensor_async) may have left a compute context open; reuse it.
+         // Its commands come before the first timestamp, so they are not counted in any node's time.
+@@ -16990,6 +17188,10 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+     ctx->prealloc_y_last_tensor_used = nullptr;
+     ctx->prealloc_y_last_k_padded = false;
+ 
++    if (ctx->perf_groups) {
++        ggml_vk_perf_graph_begin(ctx, cgraph);
++    }
++
+     if (ctx->prealloc_size_add_rms_partials) {
+         ggml_vk_preallocate_buffers(ctx, nullptr);
+         compute_ctx = ggml_vk_get_compute_ctx(ctx);
+@@ -17062,6 +17264,9 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+             // Flush the current batch before recording a node that would push it over the flop threshold
+             if (flops_per_submit != 0 && submitted_nodes > 0 && batch_flops + node_flops >= flops_per_submit) {
+                 vk_context flush_ctx = ggml_vk_get_compute_ctx(ctx);
++                if (ctx->perf_groups) {
++                    ggml_vk_perf_cmdbuf_end(ctx, flush_ctx, cgraph);
++                }
+                 ggml_vk_ctx_end(flush_ctx);
+                 flush_ctx->exit_tensor_idx = -1;
+                 ctx->compute_ctx.reset();
+@@ -17349,21 +17554,18 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+                       (i + ctx->num_additional_fused_ops >= last_node) ||
+                       (almost_ready && !ctx->almost_ready_fence_pending);
+ 
++        if (ctx->perf_groups) {
++            ctx->perf_groups->fusion = fusion_string;
++        }
+         bool enqueued = ggml_vk_build_graph(ctx, cgraph, i, cgraph->nodes[submit_node_idx], submit_node_idx, i + ctx->num_additional_fused_ops >= last_node, almost_ready, submit);
+ 
+-        if (vk_perf_logger_enabled && enqueued) {
++        if (vk_perf_logger_enabled && !vk_perf_logger_concurrent && enqueued) {
++            // track a single node/fusion for the current query
+             compute_ctx = ggml_vk_get_compute_ctx(ctx);
+-            if (!vk_perf_logger_concurrent) {
+-                // track a single node/fusion for the current query
+-                ctx->query_nodes[ctx->query_idx] = cgraph->nodes[i];
+-                ctx->query_fusion_names[ctx->query_idx] = fusion_string;
+-                compute_ctx->s->buffer->buf.writeTimestamp(vk::PipelineStageFlagBits::eAllCommands, ctx->query_pool, ctx->query_idx++);
+-                ggml_vk_sync_buffers(ctx, compute_ctx);
+-            } else {
+-                // track a fusion string and number of fused ops for the current node_idx
+-                ctx->query_fusion_names[i] = fusion_string;
+-                ctx->query_fusion_node_count[i] = ctx->num_additional_fused_ops;
+-            }
++            ctx->query_nodes[ctx->query_idx] = cgraph->nodes[i];
++            ctx->query_fusion_names[ctx->query_idx] = fusion_string;
++            compute_ctx->s->buffer->buf.writeTimestamp(vk::PipelineStageFlagBits::eAllCommands, ctx->query_pool, ctx->query_idx++);
++            ggml_vk_sync_buffers(ctx, compute_ctx);
+         }
+ 
+         if (enqueued) {
+@@ -17397,7 +17599,11 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+ 
+     ctx->last_total_flops = total_flops;
+ 
+-    if (vk_perf_logger_enabled) {
++    if (ctx->perf_groups) {
++        ggml_vk_perf_graph_end(ctx);
++    }
++
++    if (vk_perf_logger_enabled && !vk_perf_logger_concurrent) {
+         // End the command buffer and submit/wait
+         GGML_ASSERT(!ctx->compute_ctx.expired());
+         compute_ctx = ctx->compute_ctx.lock();
+@@ -17411,31 +17617,11 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+         // Get the results and pass them to the logger
+         std::vector<uint64_t> timestamps(cgraph->n_nodes + 1);
+         VK_CHECK(ctx->device->device.getQueryPoolResults(ctx->query_pool, 0, ctx->query_idx, (cgraph->n_nodes + 1)*sizeof(uint64_t), timestamps.data(), sizeof(uint64_t), vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait), "get timestamp results", ctx->device);
+-        if (!vk_perf_logger_concurrent) {
+-            // Log each op separately
+-            for (int i = 1; i < ctx->query_idx; i++) {
+-                auto node = ctx->query_nodes[i];
+-                auto name = ctx->query_fusion_names[i];
+-                ctx->perf_logger->log_timing(node, name, uint64_t((timestamps[i] - timestamps[i-1]) * ctx->device->properties.limits.timestampPeriod));
+-            }
+-        } else {
+-            // Log each group of nodes
+-            int prev_node_idx = 0;
+-            for (int i = 1; i < ctx->query_idx; i++) {
+-                auto cur_node_idx = ctx->query_node_idx[i];
+-                std::vector<ggml_tensor *> nodes;
+-                std::vector<const char *> names;
+-                for (int node_idx = prev_node_idx; node_idx < cur_node_idx; ++node_idx) {
+-                    if (ggml_op_is_empty(cgraph->nodes[node_idx]->op)) {
+-                        continue;
+-                    }
+-                    nodes.push_back(cgraph->nodes[node_idx]);
+-                    names.push_back(ctx->query_fusion_names[node_idx]);
+-                    node_idx += ctx->query_fusion_node_count[node_idx];
+-                }
+-                prev_node_idx = cur_node_idx;
+-                ctx->perf_logger->log_timing(nodes, names, uint64_t((timestamps[i] - timestamps[i-1]) * ctx->device->properties.limits.timestampPeriod));
+-            }
++        // Log each op separately
++        for (int i = 1; i < ctx->query_idx; i++) {
++            auto node = ctx->query_nodes[i];
++            auto name = ctx->query_fusion_names[i];
++            ctx->perf_logger->log_timing(node, name, uint64_t((timestamps[i] - timestamps[i-1]) * ctx->device->properties.limits.timestampPeriod));
+         }
+         ctx->perf_logger->print_timings();
+     }
+@@ -19520,6 +19706,13 @@ void vk_perf_logger::print_timings(bool force) {
+     print_count = 0;
+     uint64_t total_all_op_times = 0;
+     std::cerr << "----------------\nVulkan Timings:" << std::endl;
++    if (block_graphs > 0) {
++        std::cerr << "Graphs: " << block_graphs << ", with logits: " << block_outputs << ", rows: " << block_rows
++                  << ", GPU time: " << block_gpu_ns / 1000.0 << " us, GPU idle between graphs: " << block_idle_ns / 1000.0
++                  << " us" << std::endl;
++        block_graphs = block_outputs = 0;
++        block_gpu_ns = block_idle_ns = 0;
++    }
+     for (const auto & t : timings) {
+         uint64_t total_op_times = 0;
+         for (const auto & time : t.second) {

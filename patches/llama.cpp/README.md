@@ -148,3 +148,21 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 **Turn-1 cost and the plugin's fix (LAUNCHER-1396):** without the whole-file prefetch the model file is cold when the plugin's warm start runs at the first graph, so on the 35B at 128k (Windows) the warm start read 12.6 GiB from disk inside turn 1 (3.2 s against 0.9 s in server logs). The plugin now asks the system to read the warm start's file ranges ahead in the background while llama.cpp loads, only when the whole model file fits the RAM limit (`MOE_CACHE_PREFETCH_EXPERTS`, default on Windows, off on Linux; `docs/reference/configuration.md`); this patch is unchanged. Measured on build f81328b6 (before the RAM-limit rule), Windows PC 2026-12-06, 35B 128k first-prompt tok/s: 1310 / 1236 with it, 1071 / 1085 without, 1231 / 1234 with the whole-file read-ahead (n=2, forecast); Flash-Next IQ3_XXS 64k turn 1 340 against 367 (one run), so a model larger than the RAM limit reads nothing ahead. The effect on the load RAM peak is not measured. A hint the system may drop. The first start with no usage profile (and experts that do not all fit) still reads cold.
 
 **Evidence:** PC A/B 2026-12-05 (Flash-Next, 75.8 GB; records `handover/sessions/chain31/files/records/mem1387_20261205/`, n=2 per arm, forecast): load peak used RAM off 30.9 / 27.9 GB, on 19.6 / 19.4 GB; load time 22-26 s vs 20 s; prompt and decode equal; answers identical 4/4. The cause was read from source (MEM-1386, inferred). Linux is not measured.
+
+## 0099-vulkan-perf-logger-concurrent (DECODE-1437)
+
+**What:** a fix of llama.cpp's own `GGML_VK_PERF_LOGGER_CONCURRENT` mode so that its per-op profile does not slow decoding much. The mode times each group of nodes between two barriers the graph already has. Stock also added a second barrier at each of those points, an extra submit and fence wait per graph, rebuilt the group names and printed after every graph, and never timed the last group of a graph. The patch drops the extra barrier, submit and wait (results are read when they are ready, at the next graph or at synchronize), builds each group's name once per graph id, prints every 64 graphs, and adds the missing end timestamp.
+
+**Switch:** `GGML_VK_PERF_LOGGER=1 GGML_VK_PERF_LOGGER_CONCURRENT=1`, as before. Without them the logger code does not run. The per-node mode (no `CONCURRENT`) is unchanged.
+
+**Output:** blocks of up to `GGML_VK_PERF_LOGGER_FREQUENCY` graphs (default 64 in this mode), a new block when the row count changes, with a header `Graphs: n, with logits: m, rows: r, GPU time: x us, GPU idle between graphs: y us`. The time between two command buffers of one graph is its own entry. `tools/gpu_prof_parse.py LOG` prints GPU milliseconds per token by op type. A group that holds more than one op type cannot be split and is shown as `mixed`. "With logits" relies on llama.cpp's node name `result_output`.
+
+**Evidence** (one laptop, RTX 4060 Vulkan, b12969 + the patches before it, `llama-bench` decode, 2026-12-08, forecast):
+
+| Model | Logger off | Concurrent logger on | Cost |
+|---|---|---|---|
+| granite-3.1-1b-a400m Q4_K_M, all on the GPU, before the patch (one run each) | 415.6 / 407.8 tok/s | 334.4 | about 19 % |
+| same, with the patch (off, on, on, off) | 404.8 / 414.3 | 397.2 / 398.3 | 2.9 % |
+| Qwen3.6-35B-A3B UD-IQ3_XXS, experts on the CPU (about 41 graphs per token), with the patch: 10 off/on pairs, order alternating, 6 pinned threads | median 28.5 | median 27.8 | 2.8 % (pairs 0 to 5.4 %) |
+
+Three shorter Qwen series before that (unpinned or on a busy laptop) read from 2 % faster to 9.8 % slower; neighbouring off runs in the 10-pair series differ by 0.4 to 2.7 %. Timers placed in the logger code for one run (not part of the patch) gave 0.88 ms of host time per token. Mixed groups held 27-28 % of GPU time on the Qwen model and 3 % on granite. Answers at temperature 0 were identical with the logger on and off on both models. Not measured on AMD or Intel, on Windows, or at long context.
