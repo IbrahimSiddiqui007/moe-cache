@@ -319,10 +319,10 @@ index e8d0d5088..513e09dc8 100644
      std::vector<vk_context_ref> tensor_ctxs;
  
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 23cf2ddc1..72d1aff28 100644
+index 23cf2ddc1..bcbb55f3d 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -6930,6 +6930,14 @@ void ggml_vk_ctx_begin(vk_device& device, vk_context& subctx) {
+@@ -6930,6 +6930,15 @@ void ggml_vk_ctx_begin(vk_device& device, vk_context& subctx) {
      }
  }
  
@@ -330,14 +330,15 @@ index 23cf2ddc1..72d1aff28 100644
 +// (CPU split outputs in pinned memory) visible to the copies and shaders that follow.
 +static void ggml_vk_handover_gate_begin(vk_context & subctx, const vk_semaphore & wait) {
 +    subctx->s->wait_semaphores.push_back(wait);
-+    vk::MemoryBarrier mb{ vk::AccessFlagBits::eHostWrite, vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite };
-+    subctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eHost, vk::PipelineStageFlagBits::eAllCommands, {}, { mb }, {}, {});
++    // the barrier type is not named: <windows.h> defines MemoryBarrier as a macro (MSVC), as upstream's ggml_vk_sync_buffers avoids it
++    subctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eHost, vk::PipelineStageFlagBits::eAllCommands, {},
++        { { { vk::AccessFlagBits::eHostWrite }, { vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite } } }, {}, {});
 +}
 +
  vk_context ggml_vk_get_compute_ctx(ggml_backend_vk_context * ctx) {
      vk_context result;
      if (!ctx->compute_ctx.expired()) {
-@@ -6939,6 +6947,9 @@ vk_context ggml_vk_get_compute_ctx(ggml_backend_vk_context * ctx) {
+@@ -6939,6 +6948,9 @@ vk_context ggml_vk_get_compute_ctx(ggml_backend_vk_context * ctx) {
  
          ctx->compute_ctx = result;
          ggml_vk_ctx_begin(ctx->device, result);
@@ -347,7 +348,7 @@ index 23cf2ddc1..72d1aff28 100644
      }
  
      if (ctx->device->async_use_transfer_queue && ctx->transfer_semaphore_last_submitted < ctx->transfer_semaphore.value) {
-@@ -6958,6 +6969,9 @@ vk_context ggml_vk_get_transfer_ctx(ggml_backend_vk_context * ctx) {
+@@ -6958,6 +6970,9 @@ vk_context ggml_vk_get_transfer_ctx(ggml_backend_vk_context * ctx) {
  
          ctx->transfer_ctx = result;
          ggml_vk_ctx_begin(ctx->device, result);
@@ -357,7 +358,7 @@ index 23cf2ddc1..72d1aff28 100644
      }
  
      return result;
-@@ -14419,7 +14433,25 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14419,7 +14434,25 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
      GGML_ABORT("fatal error");
  #endif
  
@@ -384,7 +385,7 @@ index 23cf2ddc1..72d1aff28 100644
          // Submit and wait for any pending work before reallocating the buffers
          ggml_vk_ctx_end(subctx);
          ggml_vk_submit(subctx, {});
-@@ -14434,6 +14466,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14434,6 +14467,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
          VK_LOG_MEMORY("ggml_vk_preallocate_buffers(x_size: " << ctx->prealloc_size_x << ")");
          // Resize buffer
          if (ctx->prealloc_x != nullptr) {
@@ -394,7 +395,7 @@ index 23cf2ddc1..72d1aff28 100644
              ggml_vk_destroy_buffer(ctx->prealloc_x);
          }
          ctx->prealloc_x = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_x);
-@@ -14442,6 +14477,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14442,6 +14478,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
          VK_LOG_MEMORY("ggml_vk_preallocate_buffers(y_size: " << ctx->prealloc_size_y << ")");
          // Resize buffer
          if (ctx->prealloc_y != nullptr) {
@@ -404,7 +405,7 @@ index 23cf2ddc1..72d1aff28 100644
              ggml_vk_destroy_buffer(ctx->prealloc_y);
          }
          ctx->prealloc_y = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_y);
-@@ -14453,6 +14491,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14453,6 +14492,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
          VK_LOG_MEMORY("ggml_vk_preallocate_buffers(split_k_size: " << ctx->prealloc_size_split_k << ")");
          // Resize buffer
          if (ctx->prealloc_split_k != nullptr) {
@@ -414,7 +415,7 @@ index 23cf2ddc1..72d1aff28 100644
              ggml_vk_destroy_buffer(ctx->prealloc_split_k);
          }
          ctx->prealloc_split_k = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_split_k);
-@@ -14461,6 +14502,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14461,6 +14503,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
          VK_LOG_MEMORY("ggml_vk_preallocate_buffers(add_partials_size: " << ctx->prealloc_add_rms_partials << ")");
          // Resize buffer
          if (ctx->prealloc_add_rms_partials != nullptr) {
@@ -424,7 +425,7 @@ index 23cf2ddc1..72d1aff28 100644
              ggml_vk_destroy_buffer(ctx->prealloc_add_rms_partials);
          }
          ctx->prealloc_add_rms_partials = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_add_rms_partials);
-@@ -15128,6 +15172,7 @@ void ggml_vk_compute_forward(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph
+@@ -15128,6 +15173,7 @@ void ggml_vk_compute_forward(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph
  
  void ggml_vk_graph_cleanup(ggml_backend_vk_context * ctx) {
      VK_LOG_DEBUG("ggml_vk_graph_cleanup()");
@@ -432,7 +433,7 @@ index 23cf2ddc1..72d1aff28 100644
      ctx->prealloc_y_last_pipeline_used = {};
      ctx->prealloc_y_last_tensor_used = nullptr;
      ctx->prealloc_y_last_k_padded = false;
-@@ -15716,7 +15761,8 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
+@@ -15716,7 +15762,8 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
          const bool transfer_idle = !ctx->device->async_use_transfer_queue ||
                                     ctx->transfer_semaphore_last_submitted == ctx->transfer_semaphore.value;
          const bool backend_idle = ctx->compute_ctx.expired() && ctx->transfer_ctx.expired() &&
@@ -442,7 +443,7 @@ index 23cf2ddc1..72d1aff28 100644
          const bool dst_host_coherent =
              (dst_buf->memory_property_flags & (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) ==
              (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-@@ -17459,6 +17505,15 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
+@@ -17459,6 +17506,15 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
  
      ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
      if (ctx != nullptr && ctx->device) {
@@ -458,7 +459,7 @@ index 23cf2ddc1..72d1aff28 100644
          // 1. drain the device: nothing of the half-built graph may still run when its state is dropped
          try { ctx->device->device.waitIdle(); } catch (...) {}
          try {
-@@ -18114,6 +18169,62 @@ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_even
+@@ -18114,6 +18170,62 @@ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_even
      }
  }
  
@@ -505,8 +506,8 @@ index 23cf2ddc1..72d1aff28 100644
 +static void ggml_backend_vk_handover_host_read_barrier(ggml_backend_t backend) {
 +    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
 +    vk_context compute_ctx = ggml_vk_get_compute_ctx(ctx);
-+    vk::MemoryBarrier mb{ vk::AccessFlagBits::eMemoryWrite, vk::AccessFlagBits::eHostRead };
-+    compute_ctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eHost, {}, { mb }, {}, {});
++    compute_ctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eHost, {},
++        { { { vk::AccessFlagBits::eMemoryWrite }, { vk::AccessFlagBits::eHostRead } } }, {}, {});
 +}
 +
 +// 0098: whether the GPU can copy to or from this host range directly (no staging copy, which would synchronize)
@@ -521,7 +522,7 @@ index 23cf2ddc1..72d1aff28 100644
  static ggml_backend_i ggml_backend_vk_interface = {
      /* .get_name                = */ ggml_backend_vk_name,
      /* .free                    = */ ggml_backend_vk_free,
-@@ -19240,6 +19351,18 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+@@ -19240,6 +19352,18 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
          return (void *) ggml_backend_vk_comm_allreduce_tensor;
      }
  #endif
