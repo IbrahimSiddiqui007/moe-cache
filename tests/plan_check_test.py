@@ -2,7 +2,7 @@
 """tools/plan_check.py and conversation_bench_pair.sh --plan-check (test-fixes 2026-11-17): two arms must run the same plan apart from what they declare. Fake launchers that print
 a recorded plan (tests/plan_check_linux_stock.txt = a real laptop --dry-run of 2026-11-17); no model, no server.
    python3 tests/plan_check_test.py"""
-import os, shutil, subprocess, sys, tempfile
+import os, shutil, socket, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tools"))
 import plan_check as pc
@@ -94,8 +94,9 @@ check("TUNED plans" in buf.getvalue() and "PRE-TUNE" not in buf.getvalue(), "wit
 
 if os.name != "nt" and shutil.which("bash"):
     out = os.path.join(tmp, "out")
+    k = socket.socket(); k.bind(("127.0.0.1", 0)); free_port = k.getsockname()[1]; k.close()
     drv = ["bash", os.path.join(HERE, "tools", "conversation_bench_pair.sh"), "--out", out, "--model", os.path.join(tmp, "m.gguf"), "--llama-server", os.path.join(tmp, "ls"), "--ctx", "4096",
-           "--no-evict", "--no-cool", "--plan-check", "--root-a", RA, "--root-b", RC, "--port", "8097"]
+           "--no-evict", "--no-cool", "--plan-check", "--root-a", RA, "--root-b", RC, "--port", str(free_port)]
     open(os.path.join(tmp, "m.gguf"), "wb").write(b"x"); open(os.path.join(tmp, "ls"), "w").write("#!/bin/sh\n"); os.chmod(os.path.join(tmp, "ls"), 0o755)
     r = subprocess.run(drv, capture_output=True, text=True, timeout=120)
     check(r.returncode == 1 and "plan check (pre-tune) FAILED" in r.stdout and "nothing was run further" in r.stdout and "PLAN-FAIL load_mode" in r.stdout, "pair driver --plan-check stops before any arm when the plans differ")

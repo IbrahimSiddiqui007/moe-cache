@@ -269,7 +269,7 @@ srv.shutdown(); srv.server_close()
 # 5
 env = dict(os.environ)
 open(choice["model"], "wb").close()
-r = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "moe_cache.py"), "on-demand", choice["model"], "--agent"], capture_output=True, text=True, env=env)
+r = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "moe_cache.py"), "on-demand", choice["model"], "--port", str(free_port()), "--agent"], capture_output=True, text=True, env=env)
 check("on-demand refuses launcher options it sets itself", r.returncode != 0 and "--agent" in r.stderr, r.stderr[-300:])
 check("model alias drops the shard suffix", od.model_alias("/m/Q-00001-of-00003.gguf", []) == "Q")
 check("model alias follows --alias after --", od.model_alias("/m/Q.gguf", ["--ram", "4", "--", "--alias", "mine"]) == "mine")
