@@ -24,7 +24,7 @@
 
 `moe_cache.py server --help` (and so on) lists the options. The bash scripts bin/moe-cache-server, -check, -learn and -project call this file.
 """
-import argparse, glob, json, math, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import argparse, functools, glob, json, math, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
@@ -3278,6 +3278,34 @@ STOP_ASKED = False        # a SIGTERM reached the launcher during this run_child
 SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
 
 
+
+_CHILD = threading.local()
+
+
+def guard_child(f):
+    """LAUNCHER-1431: an exception out of run_child_once (a thread that cannot start, say) leaves neither llama-server running nor the Ctrl-C hold handler installed."""
+    @functools.wraps(f)
+    def run(*args, **kwargs):
+        before = signal.getsignal(signal.SIGINT)
+        _CHILD.p = None
+        try:
+            return f(*args, **kwargs)
+        except BaseException:
+            p = _CHILD.p
+            if p is not None and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            raise
+        finally:
+            if threading.current_thread() is threading.main_thread() and before is signal.default_int_handler:
+                signal.signal(signal.SIGINT, before)
+    return run
+
+
+@guard_child
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False, mtp_added=None):
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
     The child dies with the launcher. Its log is passed through; when the plugin was meant to load and the server becomes ready without a single
@@ -3309,7 +3337,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             held[0] += 1
         signal.signal(signal.SIGINT, hold_int)
     try:
-        p = subprocess.Popen(cmd, **kw)
+        p = _CHILD.p = subprocess.Popen(cmd, **kw)
     except BaseException:
         if hold:
             signal.signal(signal.SIGINT, signal.default_int_handler)
