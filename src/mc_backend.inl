@@ -830,6 +830,18 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     size_t gpu_free = 0, gpu_tot = 0;
     ggml_backend_dev_memory(gdev, &gpu_free, &gpu_tot);
     const shared_plan_t shp = shared_gpu_plan(s, gdev);      // CACHE-149: on a shared-memory GPU the copy lives in RAM, so its size is capped
+    // PLUGIN-1383 b: the card is nearly full (llama.cpp's own memory grew during the prompt): the held buffer is given back and the block is sized
+    // again from what is free, so it splits into smaller parts or stays on the CPU instead of leaving llama.cpp's next allocation to fail
+    size_t given_back = 0;
+    const size_t free_low = gpu_free;
+    if (mcgiveback::drop_held(gpu_free, gpu_tot, held, headroom, shp.shared)) {
+        ggml_backend_synchronize(c->gpu);
+        ggml_gallocr_free(c->galloc);
+        c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+        given_back = held;
+        held = 0;
+        ggml_backend_dev_memory(gdev, &gpu_free, &gpu_tot);
+    }
     if (shp.shared) {
         gpu_free = mcshared::free_for_block(gpu_free, held, shp.cap);
     }
@@ -985,6 +997,14 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 fprintf(stderr, "moe-cache: long-prompt block split into %zu parts of %zu experts to fit in GPU memory (%.0f MiB free, %.0f MiB held)\n",
                         n_chunk, (pack_used.size() + n_chunk - 1) / n_chunk, gpu_free / 1048576.0, held / 1048576.0);
             }
+        }
+    }
+    if (given_back) {
+        static std::atomic<int> said_gb{0};
+        if (said_gb++ < 3) {
+            fprintf(stderr, "moe-cache: GPU memory ran low during a long prompt (%.0f MiB free): released the %.0f MiB long-prompt buffer; this block now "
+                            "runs in %zu part(s) if they fit, else on the CPU (slower, but the server keeps running)\n",
+                    free_low / 1048576.0, given_back / 1048576.0, n_chunk);
         }
     }
     const size_t per_chunk = n_chunk > 1 ? (pack_used.size() + n_chunk - 1) / n_chunk : pack_used.size();
