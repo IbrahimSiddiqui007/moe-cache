@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 6bb6137b9..60c035266 100644
+index 6bb6137b9..c38088697 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1289,6 +1289,18 @@ struct ggml_backend_sched {
+@@ -1289,6 +1289,19 @@ struct ggml_backend_sched {
  
      // backends that take host inputs with set_tensor_async, see ggml_backend_dev_caps
      bool fast_async_host_input[GGML_SCHED_MAX_BACKENDS];
@@ -18,10 +18,11 @@ index 6bb6137b9..60c035266 100644
 +    bool (*ho_gate_wait)(ggml_backend_t, ggml_backend_event_t, uint64_t);
 +    void (*ho_gate_signal)(ggml_backend_t, ggml_backend_event_t, uint64_t);
 +    void (*ho_read_barrier)(ggml_backend_t);
++    bool (*ho_host_ptr_ok)(ggml_backend_t, const void *, size_t);
      struct ggml_tensor * prefetched[GGML_SCHED_MAX_SPLIT_INPUTS];
      int n_prefetched;
      int prefetch_split;     // the split that reads the prefetched inputs
-@@ -2304,8 +2316,250 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+@@ -2304,8 +2317,262 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
      }
  }
  
@@ -101,7 +102,8 @@ index 6bb6137b9..60c035266 100644
 +        sched->ho_gate_wait    = (bool (*)(ggml_backend_t, ggml_backend_event_t, uint64_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_gate_wait");
 +        sched->ho_gate_signal  = (void (*)(ggml_backend_t, ggml_backend_event_t, uint64_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_gate_signal");
 +        sched->ho_read_barrier = (void (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_host_read_barrier");
-+        if (!sched->ho_gate_wait || !sched->ho_gate_signal || !sched->ho_read_barrier) {
++        sched->ho_host_ptr_ok  = (bool (*)(ggml_backend_t, const void *, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_host_ptr_ok");
++        if (!sched->ho_gate_wait || !sched->ho_gate_signal || !sched->ho_read_barrier || !sched->ho_host_ptr_ok) {
 +            ggml_backend_sched_ho_off(sched, "the GPU backend has no handover gate functions");
 +            { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 6); } return false; }
 +        }
@@ -137,6 +139,17 @@ index 6bb6137b9..60c035266 100644
 +            const struct ggml_tensor * host = split->backend_id == gpu ? input : tensor_copy(input, split->backend_id, 0);
 +            if (!ggml_backend_sched_ho_is_mapped(sched, host)) {
 +                { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 11); } return false; }
++            }
++            // the GPU must reach that host memory without a staging copy: a staging read or a failed async copy would wait
++            // for (or fail) a submission that is gated behind the host (e.g. several GPUs where host memory import is missing)
++            if (!sched->ho_host_ptr_ok(gb, host->data, ggml_nbytes(host))) {
++                { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 12); } return false; }
++            }
++            // the GPU-side tensor must be in the GPU backend's own buffer type (the async copy refuses others)
++            const struct ggml_tensor * dev_t = split->backend_id == gpu ? tensor_copy(input, split->backend_id, 0) : input;
++            ggml_backend_buffer_t dev_buf = dev_t->view_src ? dev_t->view_src->buffer : dev_t->buffer;
++            if (dev_buf == NULL || ggml_backend_buffer_get_type(dev_buf) != ggml_backend_get_default_buffer_type(gb)) {
++                { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 13); } return false; }
 +            }
 +        }
 +    }
@@ -272,7 +285,7 @@ index 6bb6137b9..60c035266 100644
      struct ggml_backend_sched_split * splits = sched->splits;
  
      int prev_backend_id = -1;
-@@ -2410,6 +2664,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -2410,6 +2677,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
      GGML_ASSERT(ggml_backend_dev_type(ggml_backend_get_device(backends[n_backends - 1])) == GGML_BACKEND_DEVICE_TYPE_CPU);
  
      struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
@@ -280,7 +293,7 @@ index 6bb6137b9..60c035266 100644
  
      const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
      sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
-@@ -2485,6 +2740,9 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2485,6 +2753,9 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
          }
          ggml_backend_event_free(sched->prefetch_events[b]);
      }
@@ -306,7 +319,7 @@ index e8d0d5088..513e09dc8 100644
      std::vector<vk_context_ref> tensor_ctxs;
  
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 23cf2ddc1..49dbb87ba 100644
+index 23cf2ddc1..72d1aff28 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -6930,6 +6930,14 @@ void ggml_vk_ctx_begin(vk_device& device, vk_context& subctx) {
@@ -344,7 +357,7 @@ index 23cf2ddc1..49dbb87ba 100644
      }
  
      return result;
-@@ -14419,7 +14433,21 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14419,7 +14433,25 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
      GGML_ABORT("fatal error");
  #endif
  
@@ -353,6 +366,10 @@ index 23cf2ddc1..49dbb87ba 100644
 +    // Submit what is recorded, keep the old buffers alive until the next synchronize, and carry on in a new gated submission.
 +    const bool retire = subctx && ctx->handover_wait.s;
 +    if (retire) {
++        static const bool ho_debug = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) >= 2; }();
++        if (ho_debug) {
++            fprintf(stderr, "HO vk: scratch buffers grow while gated: old buffers retired until the graph ends\n");
++        }
 +        ggml_vk_ctx_end(subctx);
 +        for (auto& cpy : subctx->in_memcpys) {
 +            memcpy(cpy.dst, cpy.src, cpy.n);
@@ -367,7 +384,7 @@ index 23cf2ddc1..49dbb87ba 100644
          // Submit and wait for any pending work before reallocating the buffers
          ggml_vk_ctx_end(subctx);
          ggml_vk_submit(subctx, {});
-@@ -14434,6 +14462,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14434,6 +14466,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
          VK_LOG_MEMORY("ggml_vk_preallocate_buffers(x_size: " << ctx->prealloc_size_x << ")");
          // Resize buffer
          if (ctx->prealloc_x != nullptr) {
@@ -377,7 +394,7 @@ index 23cf2ddc1..49dbb87ba 100644
              ggml_vk_destroy_buffer(ctx->prealloc_x);
          }
          ctx->prealloc_x = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_x);
-@@ -14442,6 +14473,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14442,6 +14477,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
          VK_LOG_MEMORY("ggml_vk_preallocate_buffers(y_size: " << ctx->prealloc_size_y << ")");
          // Resize buffer
          if (ctx->prealloc_y != nullptr) {
@@ -387,7 +404,7 @@ index 23cf2ddc1..49dbb87ba 100644
              ggml_vk_destroy_buffer(ctx->prealloc_y);
          }
          ctx->prealloc_y = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_y);
-@@ -14453,6 +14487,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14453,6 +14491,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
          VK_LOG_MEMORY("ggml_vk_preallocate_buffers(split_k_size: " << ctx->prealloc_size_split_k << ")");
          // Resize buffer
          if (ctx->prealloc_split_k != nullptr) {
@@ -397,7 +414,7 @@ index 23cf2ddc1..49dbb87ba 100644
              ggml_vk_destroy_buffer(ctx->prealloc_split_k);
          }
          ctx->prealloc_split_k = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_split_k);
-@@ -14461,6 +14498,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -14461,6 +14502,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
          VK_LOG_MEMORY("ggml_vk_preallocate_buffers(add_partials_size: " << ctx->prealloc_add_rms_partials << ")");
          // Resize buffer
          if (ctx->prealloc_add_rms_partials != nullptr) {
@@ -407,7 +424,7 @@ index 23cf2ddc1..49dbb87ba 100644
              ggml_vk_destroy_buffer(ctx->prealloc_add_rms_partials);
          }
          ctx->prealloc_add_rms_partials = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_add_rms_partials);
-@@ -15128,6 +15168,7 @@ void ggml_vk_compute_forward(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph
+@@ -15128,6 +15172,7 @@ void ggml_vk_compute_forward(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph
  
  void ggml_vk_graph_cleanup(ggml_backend_vk_context * ctx) {
      VK_LOG_DEBUG("ggml_vk_graph_cleanup()");
@@ -415,7 +432,7 @@ index 23cf2ddc1..49dbb87ba 100644
      ctx->prealloc_y_last_pipeline_used = {};
      ctx->prealloc_y_last_tensor_used = nullptr;
      ctx->prealloc_y_last_k_padded = false;
-@@ -15716,7 +15757,8 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
+@@ -15716,7 +15761,8 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
          const bool transfer_idle = !ctx->device->async_use_transfer_queue ||
                                     ctx->transfer_semaphore_last_submitted == ctx->transfer_semaphore.value;
          const bool backend_idle = ctx->compute_ctx.expired() && ctx->transfer_ctx.expired() &&
@@ -425,7 +442,7 @@ index 23cf2ddc1..49dbb87ba 100644
          const bool dst_host_coherent =
              (dst_buf->memory_property_flags & (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) ==
              (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-@@ -17459,6 +17501,15 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
+@@ -17459,6 +17505,15 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
  
      ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
      if (ctx != nullptr && ctx->device) {
@@ -441,7 +458,7 @@ index 23cf2ddc1..49dbb87ba 100644
          // 1. drain the device: nothing of the half-built graph may still run when its state is dropped
          try { ctx->device->device.waitIdle(); } catch (...) {}
          try {
-@@ -18114,6 +18165,53 @@ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_even
+@@ -18114,6 +18169,62 @@ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_even
      }
  }
  
@@ -492,10 +509,19 @@ index 23cf2ddc1..49dbb87ba 100644
 +    compute_ctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eHost, {}, { mb }, {}, {});
 +}
 +
++// 0098: whether the GPU can copy to or from this host range directly (no staging copy, which would synchronize)
++static bool ggml_backend_vk_handover_host_ptr_ok(ggml_backend_t backend, const void * ptr, size_t size) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++    vk_buffer buf = nullptr;
++    size_t off = 0;
++    ggml_vk_host_get(ctx->device, ptr, buf, off);
++    return buf != nullptr && off + size <= buf->size;
++}
++
  static ggml_backend_i ggml_backend_vk_interface = {
      /* .get_name                = */ ggml_backend_vk_name,
      /* .free                    = */ ggml_backend_vk_free,
-@@ -19240,6 +19338,15 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+@@ -19240,6 +19351,18 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
          return (void *) ggml_backend_vk_comm_allreduce_tensor;
      }
  #endif
@@ -507,6 +533,9 @@ index 23cf2ddc1..49dbb87ba 100644
 +    }
 +    if (strcmp(name, "ggml_backend_handover_host_read_barrier") == 0) {
 +        return (void *) ggml_backend_vk_handover_host_read_barrier;
++    }
++    if (strcmp(name, "ggml_backend_handover_host_ptr_ok") == 0) {
++        return (void *) ggml_backend_vk_handover_host_ptr_ok;
 +    }
      if (strcmp(name, "ggml_backend_fusion_get") == 0) {
          return (void *) ggml_backend_vk_fusion_get;

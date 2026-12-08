@@ -61,6 +61,7 @@ P98="$HERE/patches/llama.cpp/0098-sched-handover.patch"
 grep -q 'sched->ho_env = (e && atoi(e) != 0) ? 1 : 0;' "$P98" || fail "0098: the hand-over must be off unless GGML_SCHED_HANDOVER is a non-zero number"
 grep -q 'const bool retire = subctx && ctx->handover_wait.s;' "$P98" || fail "0098: the prealloc resize must keep its synchronize when no gate is set"
 grep -q '!ctx->handover_wait.s; // 0098' "$P98" || fail "0098: the idle CPU-copy fast path must be unchanged when no gate is set"
+grep -q 'ho_host_ptr_ok(gb, host->data, ggml_nbytes(host))' "$P98" || fail "0098: a crossing host range the GPU cannot reach without staging must keep the stock path (a staging read would wait on a gated submission)"
 # 0097 applies on its own to the pinned base (0004-0096 touch other files; the full-series apply is llama_patched.yml)
 if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
   W="$T/pin"; git clone -q -s "$LLAMA_PIN_TREE" "$W"; git -C "$W" checkout -q 74e7f44650e264c311e777cd894e24f9847dc050 || fail "0097: cannot check out the pin"
