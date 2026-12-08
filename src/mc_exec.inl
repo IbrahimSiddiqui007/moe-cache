@@ -450,6 +450,11 @@ void test_skip_set_build(state_t & s) {
                 n_layers += b > 0;
             }
         }
+        if (n_layers == 0) {
+            fprintf(stderr, "moe-cache: MOE_CACHE_TEST_SKIP_SET: %s has %d experts per layer (%d layers); no expert layer the plugin runs has %d experts: "
+                    "a profile of another model, nothing is skipped (arm invalid)\n", s.test_skip_set_path.c_str(), ne, nl, ne);
+            return;
+        }
         double used = 0.0, covered = 0.0;
         size_t n = 0;
         s.test_skip_set = mctestskip::choose(nl, ne, cnt, lb, s.test_skip_set_mib * 1048576.0, used, n, covered);
@@ -474,8 +479,13 @@ void test_skip_count(state_t & s, uint64_t skipped, uint64_t computed) {
     s.test_computed += computed;
     static thread_local uint64_t ops = 0;
     if (++ops % 20000 == 0) {
-        fprintf(stderr, "moe-cache: TEST_SKIP_%s=%d so far: %llu picks skipped, %llu computed (timing test, output not valid)\n", s.test_skip_set_path.empty() ? "PCT" : "SET", s.test_skip_pct,
-                (unsigned long long) s.test_skipped.load(), (unsigned long long) s.test_computed.load());
+        if (s.test_skip_set_path.empty()) {
+            fprintf(stderr, "moe-cache: TEST_SKIP_PCT=%d so far: %llu picks skipped, %llu computed (timing test, output not valid)\n", s.test_skip_pct,
+                    (unsigned long long) s.test_skipped.load(), (unsigned long long) s.test_computed.load());
+        } else {
+            fprintf(stderr, "moe-cache: TEST_SKIP_SET %.0f MiB so far: %llu picks skipped, %llu computed (timing test, output not valid)\n", s.test_skip_set_mib,
+                    (unsigned long long) s.test_skipped.load(), (unsigned long long) s.test_computed.load());
+        }
     }
 }
 
