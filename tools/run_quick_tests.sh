@@ -19,6 +19,11 @@ NOT_QUICK="require_node_test"      # run below only when CI or REQUIRE_NODE is s
 
 if [ "$1" = "--list" ]; then echo $PY_TESTS $SH_TESTS $CPP_TESTS; exit 0; fi
 
+# every test's temporary files go into one folder that is removed when this script ends, pass or fail (TOOLS-1440: left-over test folders had filled /tmp)
+QT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/moe-quick.XXXXXX")" || exit 1
+trap 'rm -rf "$QT_TMP"' EXIT
+export TMPDIR="$QT_TMP"
+
 fail=0
 for f in tests/*_test.py tests/*_test.sh; do
   n="$(basename "${f%.*}")"
