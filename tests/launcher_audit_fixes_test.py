@@ -165,6 +165,36 @@ if sys.platform.startswith("linux"):
         check(any("LAUNCHER-DONE" in x for x in l.lines), f"{label}: the launcher ran to its end (no traceback)")
     drv = plain_drv
 
+# LAUNCHER-1431: an exception in the setup after the spawn (here: the log thread cannot start) stops the server and gives Ctrl-C back
+real_start, real_popen, real_handler, spawned = threading.Thread.start, mc.subprocess.Popen, signal.getsignal(signal.SIGINT), []
+def no_pump(self):
+    if getattr(getattr(self, "_target", None), "__name__", "") == "pump":
+        raise RuntimeError("can't start new thread")
+    real_start(self)
+def keep_popen(*a, **k):
+    spawned.append(real_popen(*a, **k))
+    return spawned[-1]
+try:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    threading.Thread.start, mc.subprocess.Popen = no_pump, keep_popen
+    try:
+        mc.run_child_once([sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ), allow_sleep=True)
+        raised = False
+    except RuntimeError:
+        raised = True
+    handler = signal.getsignal(signal.SIGINT)
+finally:
+    threading.Thread.start, mc.subprocess.Popen = real_start, real_popen
+    signal.signal(signal.SIGINT, real_handler)
+child_proc = spawned[-1]
+try:
+    child_proc.wait(timeout=5); gone = True
+except subprocess.TimeoutExpired:
+    gone = False
+    child_proc.kill()
+check(raised and gone, "a setup exception after the spawn: it reaches the caller and the server is stopped")
+check(handler is signal.default_int_handler, "a setup exception after the spawn: Ctrl-C works again (the hold handler is not left installed)")
+
 # row 9 (critic): a server ended after Ctrl-C is never retried
 calls = []
 _once, _sayexit = mc.run_child_once, mc.say_exit
@@ -251,7 +281,8 @@ check("guesses from our test PC" in out.getvalue(), "the RAM line labels the 3.0
 src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
 for key in ("our-PC rule, not measured: 0 when the server may use under 16 GB", "context checkpoints: 8 per conversation (our default", "our-PC rule, not measured: a fixed figure", "a value from our test PC, not measured on this machine"):
     check(key in src, f"label present: {key[:40]}")
-# LAUNCHER-1431: 1408 and 1409 through the whole `server --dry-run` path (the fake machines of launch_plan_test), not a source search or a hand-made plan
+# LAUNCHER-1431: regression tests for the earlier 1408 and 1409 fixes through the whole `server --dry-run` path (the fake machines of launch_plan_test). They add coverage, not a fix:
+# they already pass on 43f6ad10 and fail only when those two fixes are taken out.
 import struct  # noqa: E402
 sys.path.insert(0, HERE)
 import launch_plan_test as lp, sparsefile  # noqa: E402,E401
