@@ -50,6 +50,8 @@ jobs:
           g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/unload_state_test.cpp -o /tmp/unload_state_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/unload_state_test
           # DECODE-123: deferred release in evict (a whole state_t, real lock and reader threads; reload before the drain skips the drop)
           g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/evict_defer_test.cpp -o /tmp/evict_defer_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/evict_defer_test
+          # DECODE-1436: the decode read wait is booked in decode steps only, at each wait site
+          g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/read_wait_gate_test.cpp -o /tmp/read_wait_gate_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/read_wait_gate_test
           # DECODE-923: the executor pool with the L3 group split writes the same values as without it
           g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/ccd_pool_test.cpp -o /tmp/ccd_pool_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/ccd_pool_test
           for t in wake_pipe reserve_msg; do      # these two include platform.h without -Wextra

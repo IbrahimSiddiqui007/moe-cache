@@ -352,6 +352,8 @@ bool gpu_graph_supported(moe_cache_backend_ctx * c, ggml_cgraph * g) {
 }
 
 // N23-F3: experts e0..e0+n of weight t may still be filled by the reader threads (cache fill queued, not waited for): wait for their flags
+// Only gpu_segment() calls this, for batches of gpu_min_tokens (2 or more) tokens: never a decode step, so it is not part of the decode read wait
+// (DECODE-1436); decode waits are booked in the executor pool, exec_wait_loaded, flush_reads, prepare_group's wait list and map_from_file.
 static void wait_experts(state_t & s, const ggml_tensor * t, int64_t e0, int64_t n) {
     const auto it = s.by_tensor.find(t);
     if (it == s.by_tensor.end()) {
@@ -370,9 +372,6 @@ static void wait_experts(state_t & s, const ggml_tensor * t, int64_t e0, int64_t
             const uint64_t d = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
             s.ns_ssd_wait += d;
             s.n_ssd_wait++;
-            if (s.cur_decode && s.rd_wait.on) {      // DECODE-1436
-                s.rd_wait.add(d, 1);
-            }
         }
     }
 }

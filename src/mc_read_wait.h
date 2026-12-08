@@ -2,7 +2,8 @@
 // ns is wall time of the compute side: while several pool threads spin for experts at once it is counted once (the executor takes the experts
 // already in RAM first, so a thread spins only when the ready work is handed out). n counts expert slices, the unit of hits_dec / misses_dec.
 // Off unless the stats line was asked for (MOE_CACHE_STATS_SIGNAL); callers pass only decode (single-token) steps; clocks are read only where
-// the compute side already blocks. Not seen here: page faults taken inside the arithmetic (mapped or trimmed pages).
+// the compute side already blocks. Not seen here, so the figure is a lower bound: page faults taken inside the arithmetic or in a copy (mapped or
+// trimmed pages). A read started by the prompt that the first decode step still has to wait for counts as decode wait.
 #pragma once
 
 #include <atomic>
@@ -24,7 +25,7 @@ struct stat_t {
         n += reads;
     }
 
-    // pool threads, which wait side by side: the time during which at least one of them waits. first: this wait is the first for its expert
+    // pool threads, which wait side by side: the time during which at least one of them waits. first: no thread has counted this expert yet
     void enter(bool first, uint64_t (*clock)() = now_ns) {
         if (first) {
             n++;

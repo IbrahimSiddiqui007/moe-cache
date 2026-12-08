@@ -17,6 +17,16 @@ static void fake_dot(int n, float * s, size_t, const void * x, size_t, const voi
     *s += v;      // adds: a row computed twice would show
 }
 
+static uint8_t g_flag = 0;
+static std::thread g_loader;
+static void flag_dot(int n, float * s, size_t a, const void * x, size_t b, const void * y, size_t c, int d) {
+    if (!g_loader.joinable()) {      // during the first row of the first chunk: the expert becomes "loading" for the chunks after it
+        __atomic_store_n(&g_flag, 1, __ATOMIC_RELEASE);
+        g_loader = std::thread([] { std::this_thread::sleep_for(std::chrono::milliseconds(10)); __atomic_store_n(&g_flag, 0, __ATOMIC_RELEASE); });
+    }
+    fake_dot(n, s, a, x, b, y, c, d);
+}
+
 static mcccd::topo_t topo(int groups, int cores) {
     mcccd::topo_t t;
     for (int g = 0; g < groups; g++) {
@@ -102,6 +112,21 @@ int main() {
             }
         }
         CHECK(rw.n == 1);
+    }
+    {   // DECODE-1436: the count does not depend on which chunk waits: here the first chunk finds the expert ready and a later one has to wait
+        exec_pool_t p;                                // no workers: the chunks run in order on this thread
+        std::vector<float> out(ROWS, 0.f);
+        std::vector<exec_task_t> v(1);
+        v[0].w = (const char *) weights.data();
+        v[0].ncol = 1;
+        v[0].rows = ROWS;
+        v[0].cols[0] = (const char *) cols.data();
+        v[0].dsts[0] = out.data();
+        v[0].flag = &g_flag;
+        mcrdw::stat_t rw;
+        p.run(v.data(), 1, ROWS, N00, N00, flag_dot, 32, "late chunk", &rw);
+        if (g_loader.joinable()) { g_loader.join(); }
+        CHECK(rw.n == 1 && rw.ns > 0);
     }
     if (!fails) { printf("ccd_pool_test OK\n"); }
     return fails ? 1 : 0;

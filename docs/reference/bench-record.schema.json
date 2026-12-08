@@ -503,6 +503,12 @@
      "gpu_blocks": {
       "$ref": "#/$defs/num"
      },
+     "read_wait_dec_s": {
+      "$ref": "#/$defs/num"
+     },
+     "read_waits_dec": {
+      "$ref": "#/$defs/num"
+     },
      "process_private_peak_mib": {
       "$ref": "#/$defs/num"
      },

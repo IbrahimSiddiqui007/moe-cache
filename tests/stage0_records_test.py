@@ -113,6 +113,13 @@ check(body.index("steady_clock::now()") > body.index("if (__atomic_load_n(f"), "
 check(all(k in snap for k in ('\\"ns_read_wait_dec\\":', '\\"n_read_wait_dec\\":')), "moe-cache-stats prints ns_read_wait_dec and n_read_wait_dec")
 st = open(os.path.join(HERE, "src", "mc_state.inl")).read()
 check('rd_wait.on = getenv("MOE_CACHE_STATS_SIGNAL") != nullptr;' in st, "the decode read-wait timer is off unless the stats line was asked for")
+# every wait site goes through the one gate rd_timed(); the behaviour is tests/read_wait_gate_test.cpp, this catches a site that goes round it
+src = os.path.join(HERE, "src")
+allowed = ("rd_wait.on = getenv(", "rd_wait.ns.load()", "rd_wait.add(mcrdw::now_ns() - w0, 0)")
+round_it = [f"{f}: {l.strip()}" for f in sorted(os.listdir(src)) if f.endswith((".inl", ".cpp"))
+            for l in open(os.path.join(src, f)) if re.search(r"\brd_wait\b", l) and not any(a in l for a in allowed)]
+check(not round_it, f"no wait site books the decode read wait past rd_timed() ({round_it})")
+check("                s.rd_timed());" in open(os.path.join(src, "mc_exec.inl")).read(), "the executor pool is handed the gated pointer")
 
 print("stage 0 records test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

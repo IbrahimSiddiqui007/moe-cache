@@ -11,6 +11,7 @@ struct state_livestats_t {
     mcevict::timer_t evict_t;                           // DECODE-123: time spent inside evict()
     mcrdw::stat_t rd_wait;                              // DECODE-1436: decode steps waiting for expert reads (on only with the stats line)
     bool cur_decode = false;                            // the group being prepared is a single-token (decode) step
+    mcrdw::stat_t * rd_timed() { return cur_decode && rd_wait.on ? &rd_wait : nullptr; }      // DECODE-1436: the one gate; every wait site asks here
     FILE * trace_f = nullptr;                           // MOE_CACHE_TRACE_IDS=file: record the experts picked in every decode step (int16 layer, int16 n, n x int16 expert)
     std::vector<uint64_t> layer_hits, layer_misses;     // per layer, updated under mu
 };

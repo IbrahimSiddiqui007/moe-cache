@@ -388,12 +388,13 @@ bool exec_wait_loaded(state_t & s, const ggml_tensor * nd) {
             const bool * f = &s.nodes[(size_t) (ti.node0 + e)].loading;
             if (__atomic_load_n(f, __ATOMIC_ACQUIRE)) {
                 waited = true;
-                const uint64_t w0 = s.cur_decode && s.rd_wait.on ? mcrdw::now_ns() : 0;
+                mcrdw::stat_t * rw = s.rd_timed();
+                const uint64_t w0 = rw ? mcrdw::now_ns() : 0;
                 while (__atomic_load_n(f, __ATOMIC_ACQUIRE)) {
                     std::this_thread::yield();
                 }
-                if (w0) {
-                    s.rd_wait.add(mcrdw::now_ns() - w0, 1);
+                if (rw) {
+                    rw->add(mcrdw::now_ns() - w0, 1);
                 }
             }
         }
@@ -667,7 +668,7 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
     }
     const uint64_t tp0 = etimes ? exec_now_ns() : 0;       // idea D13: the per-type time is kept only with MOE_CACHE_EXEC_TIMES (two clock reads less per op)
     s.pool->run(single->data(), (int) single->size(), w->ne[1], w->ne[0], w->nb[1], p[0].dot, s.exec_chunk, p[0].nd->name,
-                s.cur_decode && s.rd_wait.on ? &s.rd_wait : nullptr);
+                s.rd_timed());
     const uint64_t rn = etimes ? exec_now_ns() - tp0 : 0;
     if (etimes && s.stats) {     // the summary used to print only at a clean shutdown, which a stopped server (PC runs) never reaches: print it as the run goes
         static std::atomic<uint64_t> et_runs{0};

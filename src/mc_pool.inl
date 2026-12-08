@@ -28,6 +28,7 @@ struct exec_task_t {
     int64_t      rows;
     ggml_vec_dot_t dot = nullptr;   // idea D04: this task's own kernel and row stride (the job's when null / 0), so ops of different weight types can share one job
     size_t       nb01 = 0;
+    mutable uint8_t rw_counted = 0;  // DECODE-1436: set by the first thread that waits for this expert, whichever chunk it holds
 };
 
 // what this thread's executor work is computing right now: the Windows crash report prints it (a fault inside a pool worker otherwise says only
@@ -133,7 +134,7 @@ struct exec_pool_t {
                 if (t.flag && __atomic_load_n(t.flag, __ATOMIC_ACQUIRE)) {
                     const uint64_t f0 = tm ? exec_now_ns() : 0;
                     if (j->rw) {
-                        j->rw->enter(c % j->nch == 0);     // counted once per expert: at its first chunk
+                        j->rw->enter(__atomic_exchange_n(&t.rw_counted, 1, __ATOMIC_RELAXED) == 0);     // counted once per expert
                     }
                     while (__atomic_load_n(t.flag, __ATOMIC_ACQUIRE)) {
                         cpu_relax();

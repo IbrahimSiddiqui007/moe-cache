@@ -247,6 +247,7 @@
             return false;
         }
         // the pages at both ends are shared with the neighbour experts: no background read may be filling them while the mapping replaces them
+        uint64_t w0 = 0;
         for (;;) {
             bool busy = false;
             for (int64_t k = std::max<int64_t>(0, e - 1); k <= std::min<int64_t>(ti.n_expert - 1, e + 1); k++) {
@@ -255,7 +256,13 @@
             if (!busy) {
                 break;
             }
+            if (!w0 && rd_timed()) {
+                w0 = mcrdw::now_ns();
+            }
             load_cv.wait(lk);
+        }
+        if (w0) {
+            rd_wait.add(mcrdw::now_ns() - w0, 0);      // DECODE-1436: time only, the wait is for a neighbour's read, not for a slice of this step
         }
         const uintptr_t start = (uintptr_t) ti.data + (size_t) e * ti.nb2;
         const uintptr_t a = start / PAGE * PAGE;
@@ -495,12 +502,13 @@
             if (!nodes[s].loading) {
                 continue;
             }
-            const uint64_t w0 = cur_decode && rd_wait.on ? mcrdw::now_ns() : 0;
+            mcrdw::stat_t * rw = rd_timed();
+            const uint64_t w0 = rw ? mcrdw::now_ns() : 0;
             while (nodes[s].loading) {
                 load_cv.wait(lk);
             }
-            if (w0) {
-                rd_wait.add(mcrdw::now_ns() - w0, 1);
+            if (rw) {
+                rw->add(mcrdw::now_ns() - w0, 1);
             }
         }
         return 0;
@@ -540,8 +548,8 @@
             do_reads(jobs, max_nb2, &pjs);
             const uint64_t d = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - r0).count();
             ns_read += d;
-            if (cur_decode && rd_wait.on) {      // DECODE-1436: the compute thread read these itself, so it waited for the whole read
-                rd_wait.add(d, n_slices);
+            if (mcrdw::stat_t * rw = rd_timed()) {      // DECODE-1436: the compute thread read these itself, so it waited for the whole read
+                rw->add(d, n_slices);
             }
             jobs.clear();
         }
