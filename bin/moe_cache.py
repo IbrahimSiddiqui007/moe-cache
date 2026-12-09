@@ -971,7 +971,8 @@ _LIST_DEVICES_CACHE = {}    # ls -> (time, output) — every plan stage asked fo
 def list_devices(ls, ttl=60.0):
     """ the `--list-devices` text of this llama-server, memoized for `ttl` seconds: one spawn per launch instead of one per stage.
     A failed or empty run is not cached: a server still unpacking may answer nothing once and fine the next time."""
-    hit = _LIST_DEVICES_CACHE.get(ls)
+    key = (ls, os.environ.get("GGML_VK_VISIBLE_DEVICES"))      # the listing depends on the Vulkan mask in the environment (an empty value counts)
+    hit = _LIST_DEVICES_CACHE.get(key)
     now = time.time()
     if hit and now - hit[0] < ttl:
         return hit[1]
@@ -982,7 +983,7 @@ def list_devices(ls, ttl=60.0):
     except Exception:
         return ""
     if text:
-        _LIST_DEVICES_CACHE[ls] = (now, text)
+        _LIST_DEVICES_CACHE[key] = (now, text)
     return text
 
 def parse_core_records(buf, groups=None):
@@ -3052,6 +3053,7 @@ class Machine:
     def win_cores(self): return win_cores()
     def win_core_groups(self): return getattr(win_cores, "groups", 1)      # set by win_cores() on its last call
     def list_devices(self, ls): return list_devices(ls)
+    def list_devices_masked(self, ls, mask): return list_devices_masked(ls, mask)
     def pick_gpu(self, listing): return pick_gpu(listing)
     def pick_gpu_full(self, listing): return pick_gpu_full(listing)
     def nvidia_reports(self): return nvidia_reports()
@@ -4635,19 +4637,81 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
     return ",".join(d[0] for d in real), ", ".join(d[1].strip() for d in real), [d[0] for d in devs]
 
 
-def vk_device_order(ag, exact=False, environ=None):
-    """Device order (owner 2026-12-09 "Launcher fix in v0.3.10", R19): when the GPU auto_gpu_device picked is a single Vulkan device that is not Vulkan0 (an iGPU listed
-    first), llama-server is started with GGML_VK_VISIBLE_DEVICES=<its index> and --device Vulkan0. Why: llama.cpp's Vulkan backend pins every host buffer on device 0
-    when host-memory import is off (it is off on every AMD device), so with the iGPU at 0 the chosen GPU could not reach the pinned memory: copies went through
-    staging and the hand-over (patch 0098) refused every graph (check 12). PC 4k A B B A (forecast): prompt +11.8 %, decode about +1.6 %, same answers.
-    Returns (env pairs, device for --device, index) or None: not Vulkan, several cards, already Vulkan0, --exact, or GGML_VK_VISIBLE_DEVICES set by the user."""
+VK_LIST_RE = r"^\s+(Vulkan\d+): (.+?) \((\d+) MiB, (\d+) MiB free\)"
+# llama-server flags and environment settings that name devices or buffers in llama.cpp's own device numbering: with any of them set, the order is left alone
+VK_ORDER_FLAGS = ("--spec-draft-device", "-devd", "--device-draft")
+VK_ORDER_OT_FLAGS = ("-ot", "--override-tensor", "--spec-draft-override-tensor", "-otd", "--override-tensor-draft")
+VK_ORDER_ENV = ("LLAMA_ARG_DEVICE", "LLAMA_ARG_OVERRIDE_TENSOR", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU")
+
+
+def vk_order_blockers(extra, env=(), environ=None):
+    """The explicit references to llama.cpp's device numbering that a device mask would break (Codex critic of 452c4198, finding 2): a draft device, a
+    tensor override that names a Vulkan buffer, the LLAMA_ARG_* device / split settings, a named MOE_CACHE_GPU_DEV2. Returns the list of reasons (empty: none)."""
     environ = os.environ if environ is None else environ
-    if exact or not ag or environ.get("GGML_VK_VISIBLE_DEVICES"):
+    why = []
+    for i, x in enumerate(extra):
+        flag, _, val = x.partition("=")
+        if flag in VK_ORDER_FLAGS:
+            why.append(flag)
+        elif flag in VK_ORDER_OT_FLAGS:
+            v = val if _ else (extra[i + 1] if i + 1 < len(extra) else "")
+            if re.search(r"vulkan\d", v, re.I):
+                why.append(f"{flag} names a Vulkan buffer")
+    envd = dict(env)
+    for name in VK_ORDER_ENV:
+        if name in environ or name in envd:
+            why.append(name)
+    dev2 = envd.get("MOE_CACHE_GPU_DEV2", environ.get("MOE_CACHE_GPU_DEV2"))
+    if dev2 and dev2 not in ("0", "1", "auto"):
+        why.append("MOE_CACHE_GPU_DEV2 names a device")
+    return why
+
+
+def vk_device_order(ag, exact=False, environ=None, listing="", extra=(), env=()):
+    """Device order (owner 2026-12-09 "Launcher fix in v0.3.10", R19): the candidate for starting llama-server with only the GPU auto_gpu_device picked visible
+    (GGML_VK_VISIBLE_DEVICES) and --device Vulkan0, when that GPU is a single Vulkan device that is not Vulkan0 (an iGPU listed first). Why: llama.cpp's Vulkan
+    backend pins its host buffers on device 0 when host-memory import is off (it is off on every AMD device), so with the iGPU at 0 the chosen GPU could not
+    reach the pinned memory: copies went through staging and the hand-over (patch 0098) refused every graph (check 12). PC 4k A B B A (forecast): prompt
+    +11.8 %, decode about +1.6 %, same answers. The mask indexes the RAW physical-device list, not the VulkanN names (those skip filtered and duplicate
+    devices), so the index here is only a first guess: vk_mask_verify checks it. Returns {"probe": "VulkanN", "name", "mib", "first": N} or None: not Vulkan,
+    several cards, already Vulkan0, --exact, GGML_VK_VISIBLE_DEVICES in the environment (an empty value counts: ggml reads it as an empty set), or an explicit
+    reference to the old numbering (vk_order_blockers)."""
+    environ = os.environ if environ is None else environ
+    if exact or not ag or "GGML_VK_VISIBLE_DEVICES" in environ:
         return None
     m = re.fullmatch(r"Vulkan(\d+)", ag[0])
-    if not m or m.group(1) == "0":
+    if not m or m.group(1) == "0" or vk_order_blockers(extra, env, environ):
         return None
-    return [("GGML_VK_VISIBLE_DEVICES", m.group(1))], "Vulkan0", m.group(1)
+    row = next((d for d in re.findall(VK_LIST_RE, listing or "", re.M) if d[0] == ag[0]), None)
+    if not row:
+        return None
+    return {"probe": ag[0], "name": row[1].strip(), "mib": row[2], "first": int(m.group(1)), "n_listed": len(re.findall(VK_LIST_RE, listing, re.M))}
+
+
+def vk_mask_verify(cand, probe):
+    """Finds the raw index of the chosen GPU (Codex critic of 452c4198, blocker): probe(mask) is `llama-server --list-devices` run with
+    GGML_VK_VISIBLE_DEVICES=mask; an index is accepted only when the listing then shows exactly one Vulkan device, Vulkan0, with the same name and total
+    MiB. Filtering and de-duplication only remove devices, so the raw index is at or above the VulkanN number: those are tried in order (up to the number of
+    listed devices + 2 more). Returns (mask, None) or (None, why)."""
+    seen = []
+    for i in range(cand["first"], cand["first"] + cand["n_listed"] + 2):
+        devs = re.findall(VK_LIST_RE, probe(str(i)) or "", re.M)
+        if len(devs) == 1 and devs[0][0] == "Vulkan0" and devs[0][1].strip() == cand["name"] and devs[0][2] == cand["mib"]:
+            return str(i), None
+        seen.append(f"{i}: " + (", ".join(d[1].strip() for d in devs) or "nothing"))
+        if len(devs) == 1 and devs[0][1].strip() == cand["name"] and devs[0][2] != cand["mib"]:
+            break                                       # the same name with another size: do not guess further
+    return None, "no index lists only " + cand["name"] + " (" + "; ".join(seen) + ")"
+
+
+def list_devices_masked(ls, mask):
+    """`llama-server --list-devices` with only the raw Vulkan device `mask` visible (not cached: the plan's own listing stays the unmasked one)."""
+    try:
+        out = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                             env=dict(os.environ, **dict(sycl_sysman_env(ls)), GGML_VK_VISIBLE_DEVICES=mask))
+        return out.stdout + out.stderr
+    except Exception:
+        return ""
 
 
 def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0):
@@ -6582,6 +6646,9 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         build = build_id(ls)
     except Exception:
         build = ""
+    vkvis = next((v for k, v in env if k == "GGML_VK_VISIBLE_DEVICES"), os.environ.get("GGML_VK_VISIBLE_DEVICES"))
+    if vkvis is not None:
+        limits["vk_visible"] = vkvis          # a masked and an unmasked plan are different placements (an empty value counts as set)
     parts = at.key_parts(autotune_model_id(model), ctx, autotune_machine_sig(machine, ls), locked, a.agent, engine, limits, launcher=VERSION, build=build)
     def apply_stored(stored):
         if stored.get("state") == "too_slow":
@@ -7099,13 +7166,25 @@ def _launch_plan(a, extra, argv, machine):
         ag = None
     vk_env = []
     if ag:
-        vo = vk_device_order(ag, a.exact)
-        extra += ["--device", vo[1] if vo else ag[0]]
+        dev_flag = ag[0]
         say(f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); --device after -- chooses otherwise")
-        if vo:
-            vk_env = vo[0]
-            say(f"moe-cache: device order: {ag[1]} first (GGML_VK_VISIBLE_DEVICES={vo[2]}, so llama-server sees it as Vulkan0 and pins host memory on it; "
-                "source: llama-server --list-devices at run time); --exact keeps the default order")
+        try:
+            cand = vk_device_order(ag, a.exact, listing=listing if listing is not None else machine.list_devices(ls), extra=extra)
+        except Exception:
+            cand = None
+        if cand:
+            try:
+                mask, why = vk_mask_verify(cand, lambda m: machine.list_devices_masked(ls, m))
+            except Exception as e:
+                mask, why = None, f"the check could not run ({e.__class__.__name__})"
+            if mask is not None:
+                vk_env, dev_flag = [("GGML_VK_VISIBLE_DEVICES", mask)], "Vulkan0"
+                say(f"moe-cache: device order: {cand['name']} (probe {cand['probe']}) is started as Vulkan0 with GGML_VK_VISIBLE_DEVICES={mask}: the other Vulkan "
+                    "devices are hidden from llama-server, so its host buffers are made for this GPU, not the integrated one (source: llama-server --list-devices "
+                    "with that mask lists only this GPU); --exact keeps the default order")
+            else:
+                say(f"moe-cache: device order: left as it is ({ag[0]}): {why}")
+        extra += ["--device", dev_flag]
     ncmoe_user = a.n_cpu_moe
     mg = multi_gpu_start(a, extra, machine, ls, listing, vram_user, win) if a.multi_gpu else None       # PROTOTYPE (--multi-gpu); None = off
     ncmoe = a.n_cpu_moe
