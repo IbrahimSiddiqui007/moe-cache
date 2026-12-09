@@ -100,6 +100,8 @@ MTP_DRAFT_RE = re.compile(r"creating MTP draft context")
 # compute buffer is reserved again at the first request, which the old parse (draft section never ended, compute = max per device) counted as the draft's:
 # 891.7 MiB = 64 + 16 + the target's 811.7, for a draft of 370.5 MiB at a 512 draft micro-batch (our laptop, Qwen4-35B-A3B Q4_K_M, 32k)
 DRAFT_PARSE = 2          # drafts entries parsed with the draft section ended at the speculative-implementation line (LAUNCHER-1433, 2026-12-09)
+# after the end line the draft's compute is reserved once more (same size) and lands in the target's compute, which keeps the per-device max: harmless while
+# the target's -ub is at least the draft's (the launcher's 512 draft vs -ub 512-2048)
 DRAFT_END_RE = re.compile(r"adding speculative implementation|load_model: initializing")
 HNEXTN_RE = re.compile(r"(\S+) h_nextn buffer size =\s*([\d.]+) MiB")       # the MTP path's hidden-state rows on the device: the draft's memory
 OOM_ALLOC_RE = re.compile(r"allocating " + _NUM + r" MiB on device ([0-9]+): \w+ failed")
@@ -172,9 +174,11 @@ def parse_log(lines):
             continue
         if draft and DRAFT_END_RE.search(line):
             draft = False                                    # the target's lines again
+            out["draft_ended"] = True
             continue
         m = HNEXTN_RE.search(line)
         if m:
+            out["mtp_draft"] = True                          # the MTP path's rows: only an MTP load prints them
             d_kv[m.group(1)] = d_kv.get(m.group(1), 0.0) + float(m.group(2))
             continue
         mm, mk, mr, mc = (d_models, d_kv, d_rs, d_comp) if draft else (models, kv, rs, comp)
@@ -238,7 +242,9 @@ def parse_log(lines):
     if dev in kv or dev in rs:
         out["context_mib"] = round(kv.get(dev, 0.0) + rs.get(dev, 0.0), 2)
     dsum = sum(x.get(dev, 0.0) for x in (d_models, d_kv, d_rs, d_comp))
-    if dsum > 0:
+    # critic 47a21bb3: a draft section that never reached its end line (another build or model logging in another order, or a load that failed first)
+    # may hold the target's later lines (the old 891.7 MiB bug): no draft figure then; entries() also keeps no buffers for such an MTP log
+    if dsum > 0 and out.get("draft_ended"):
         out["draft_mib"] = round(dsum, 2)
     mine = [b for b in bds if b["device"] == dev]
     if mine:
