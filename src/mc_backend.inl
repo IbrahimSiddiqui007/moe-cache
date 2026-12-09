@@ -193,8 +193,7 @@ static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
             ggml_backend_synchronize(c->gpu);
         } catch (...) {
         }
-        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, ggml_backend_get_default_buffer_type(c->gpu), c->tmpls);
-        c->blocks_ran = false;
+        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, ggml_backend_get_default_buffer_type(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);
     }
     return ok;
 }

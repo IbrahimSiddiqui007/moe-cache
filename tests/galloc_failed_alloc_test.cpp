@@ -2,12 +2,16 @@
 // graphs kept for reuse (MOE_CACHE_GPU_TMPL). Runs src/mc_galloc.h against the real ggml allocator with a buffer type whose allocation can be made to fail
 // (the Vulkan out-of-memory: the backend returns null). Needs the pinned llama.cpp's ggml, so it is not in tools/run_quick_tests.sh; run it with
 //   LL=/path/to/llama.cpp-with-build  (a tree that has ggml/include, ggml/src/ggml-backend-impl.h and build*/bin/libggml-base.so)
-//   g++ -std=c++17 -Wall -Wextra -Werror -Isrc -I$LL/ggml/include -I$LL/ggml/src tests/galloc_failed_alloc_test.cpp -o /tmp/galloc_test -L$LL/build-vk/bin -lggml-base -Wl,-rpath,$LL/build-vk/bin && /tmp/galloc_test
+//   g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address -g -Isrc -I$LL/ggml/include -I$LL/ggml/src tests/galloc_failed_alloc_test.cpp -o /tmp/galloc_test -L$LL/build-vk/bin -lggml-base -Wl,-rpath,$LL/build-vk/bin && /tmp/galloc_test
+// Build it with -fsanitize=address (add it to the g++ line above): LeakSanitizer then fails the run if the helper only clears the kept vector and does not free the contexts
+// in it (nothing else in ggml says whether a ggml_context was freed). Every scenario frees what it made, so a leak report means the helper leaked.
 // The old way (keep the allocator, keep the graphs) is run too, in a child process, and reported; the checks are on the state it leaves and on the new way.
 #include "mc_galloc.h"
+#include "mc_release_rule.h"
 #include "ggml-backend-impl.h"
 #include <cstdio>
 #include <cstdlib>
+#include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -82,6 +86,8 @@ int main() {
         CHECK(s.kept[0].out->data != nullptr && s.kept[0].out->buffer != nullptr);
         CHECK(g_freed[0]);
         CHECK(ggml_gallocr_get_buffer_size(s.galloc, 0) == 0);
+        for (auto & k : s.kept) ggml_free(k.ctx);
+        ggml_gallocr_free(s.galloc);
     }
     // the old way: keep the allocator, retry a graph of the same shape; reported, not required to crash
     {
@@ -90,6 +96,7 @@ int main() {
         fflush(stdout); fflush(stderr);
         pid_t pid = fork();
         if (pid == 0) {
+            signal(SIGSEGV, SIG_DFL);                                   // under AddressSanitizer: die by the signal itself, no report
             ggml_context * cb = new_ctx(); ggml_tensor * ob = nullptr;
             ggml_cgraph * gb = build(cb, 256, &ob);
             const bool ok = ggml_gallocr_alloc_graph(s.galloc, gb);
@@ -98,13 +105,17 @@ int main() {
         int st = 0;
         waitpid(pid, &st, 0);
         printf("old way (keep the allocator): the retry %s\n", WIFSIGNALED(st) ? "died by a signal" : (WEXITSTATUS(st) == 0 ? "returned true" : "returned false"));
+        for (auto & k : s.kept) ggml_free(k.ctx);
+        ggml_gallocr_free(s.galloc);
     }
     // the new way: kept graphs freed, allocator replaced, the retry works
     {
         g_made = 0; for (bool & f : g_freed) f = false;
         state_t s = failed_growth();
-        s.galloc = mcalloc::replace_after_failed_alloc(s.galloc, &bt, s.kept);
+        bool ran = true;
+        s.galloc = mcalloc::replace_after_failed_alloc(s.galloc, &bt, s.kept, ran, false);
         CHECK(s.kept.empty());
+        CHECK(!ran);                                                    // the first card's buffer is empty now: nothing to release
         CHECK(s.galloc != nullptr && ggml_gallocr_get_buffer_size(s.galloc, 0) == 0);
         ggml_context * cb = new_ctx(); ggml_tensor * ob = nullptr;
         ggml_cgraph * gb = build(cb, 256, &ob);
@@ -112,6 +123,22 @@ int main() {
         CHECK(ob->buffer != nullptr && ob->data != nullptr && ggml_gallocr_get_buffer_size(s.galloc, 0) > 0);
         ggml_free(cb);
         ggml_gallocr_free(s.galloc);
+    }
+    // a failure on the SECOND card (MOE_CACHE_GPU_DEV2) must leave the first card's release marker alone: the first card's block buffer is still full, and with
+    // MOE_CACHE_GPU_FREE_AFTER_PROMPT the next decode graph must release it (mc_release_rule.h: the rule the plugin asks)
+    {
+        g_made = 0; for (bool & f : g_freed) f = false;
+        state_t s = failed_growth();
+        bool first_card_ran = true;                                     // the first card ran a block successfully
+        s.galloc = mcalloc::replace_after_failed_alloc(s.galloc, &bt, s.kept, first_card_ran, true);
+        CHECK(first_card_ran);
+        CHECK(mcrelease::should_release(true, first_card_ran, false));  // decode: released
+        bool alone = true;                                              // the same failure on the first card clears its marker (nothing left to release)
+        state_t t = failed_growth();
+        t.galloc = mcalloc::replace_after_failed_alloc(t.galloc, &bt, t.kept, alone, false);
+        CHECK(!alone && !mcrelease::should_release(true, alone, false));
+        ggml_gallocr_free(s.galloc);
+        ggml_gallocr_free(t.galloc);
     }
     printf("galloc failed alloc test: %s\n", fails ? "FAIL" : "PASS");
     return fails ? 1 : 0;

@@ -15,13 +15,18 @@ namespace mcalloc {
 //   * graphs kept for reuse (MOE_CACHE_GPU_TMPL, opt-in) still point at the freed buffer: tensors keep `data` and `buffer` once they have been allocated.
 // So the kept graphs are freed and the allocator is replaced by a new, empty one. `kept` is any vector of structs with a `ggml_context * ctx` member. Does not throw
 // (ggml_gallocr_new aborts if the host is out of memory, as everywhere else in the plugin).
+// `blocks_ran` is the first card's "a block ran since the buffer was released" marker (PATCH-086, MOE_CACHE_GPU_FREE_AFTER_PROMPT): the first card's buffer is empty after
+// the replacement, so its marker is cleared; a failure on the second card (on_second_card) leaves the first card's buffer alone, so its marker must stay.
 template <class Kept>
-inline ggml_gallocr_t replace_after_failed_alloc(ggml_gallocr_t galloc, ggml_backend_buffer_type_t buft, std::vector<Kept> & kept) {
+inline ggml_gallocr_t replace_after_failed_alloc(ggml_gallocr_t galloc, ggml_backend_buffer_type_t buft, std::vector<Kept> & kept, bool & blocks_ran, bool on_second_card) {
     for (auto & k : kept) {
         ggml_free(k.ctx);
     }
     kept.clear();
     ggml_gallocr_free(galloc);
+    if (!on_second_card) {
+        blocks_ran = false;
+    }
     return ggml_gallocr_new(buft);
 }
 
