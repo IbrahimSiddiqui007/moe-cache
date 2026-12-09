@@ -112,25 +112,31 @@ def _conn(url, timeout):
     return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout), u.path.rstrip("/")
 
 
-def template_reads_effort(url, api_key, timeout=10):
-    """INKLING-1250: True when the server's chat template reads reasoning_effort and not enable_thinking (Inkling 2: enable_thinking is ignored and the effort
-    defaults to 0.9, so "thinking off" never was off). The template text comes from /props; any failure -> False (nothing extra is sent)."""
+def template_effort_info(url, api_key, timeout=10):
+    """INKLING-1250: (reads_effort, levels) from /props: reads_effort is True when the chat template text reads reasoning_effort and not enable_thinking (Inkling 2:
+    enable_thinking is ignored and the effort defaults to 0.9, so "thinking off" never was off); levels = chat_template_caps.reasoning_effort_levels, the words the
+    template accepts (llama-server fills it). Any failure -> (False, [])."""
     try:
         c, base = _conn(url, timeout)
         c.request("GET", base + "/props", headers={"Authorization": "Bearer " + api_key} if api_key else {})
         r = c.getresponse(); body = r.read(); c.close()
-        t = json.loads(body).get("chat_template") or ""
-        return "reasoning_effort" in t and "enable_thinking" not in t
+        j = json.loads(body)
+        t = j.get("chat_template") or ""
+        lv = (j.get("chat_template_caps") or {}).get("reasoning_effort_levels") or []
+        return ("reasoning_effort" in t and "enable_thinking" not in t), [str(x) for x in lv]
     except Exception:
-        return False
+        return False, []
 
 
 def effort_value(v):
     """--reasoning-effort text -> what goes in chat_template_kwargs: a number if it is one ("0", "0.2"), else the word ("none", "low")."""
     try:
-        return float(v)
+        f = float(v)
     except (TypeError, ValueError):
         return v
+    if f != f or f in (float("inf"), float("-inf")):
+        raise ValueError(f"--reasoning-effort {v!r} is not a usable number")
+    return f
 
 
 def server_ctx(url, api_key, timeout=10):
@@ -355,11 +361,20 @@ def delta(s0, s1, key):
 
 def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="conversation-bench", timeout=1800, stats=None, max_turns=None,
                      script=None, no_think=False, ignore_eos=False, log=print, monitor_pid=None, drive=None, answer_hint=False, min_median=MIN_MEDIAN_ANSWER,
-                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort="none"):
+                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None):
     """Play the conversation; returns the run dict (turns, bands, stop reason). monitor_pid: llama-server's pid, sampled during the whole run for VRAM, process
     RAM, free RAM and CPU peaks (the same Sampler as bench-report, bin/moe_cache_record.py). ignore_eos_from_depth: from this many tokens of depth on every
     answer is forced to max_tokens with ignore_eos, so the deep bands have decode turns (TEST-1184)."""
-    effort_on = bool(no_think and reasoning_effort not in (None, "") and template_reads_effort(url, api_key))
+    # reasoning_effort None = auto: send "none" only when the server lists it among the template's levels (Hy3 and K2-Horizon raise on it, gpt-oss and Solar do not
+    # mean it). A value given with --reasoning-effort is the operator's choice: sent whenever the template reads reasoning_effort.
+    reads_eff, eff_levels = template_effort_info(url, api_key) if (no_think and reasoning_effort != "") else (False, [])
+    if reasoning_effort is None:
+        reasoning_effort = "none"
+        effort_on = bool(no_think and reads_eff and "none" in eff_levels)
+    else:
+        effort_on = bool(no_think and reasoning_effort != "" and reads_eff)
+    if effort_on:
+        effort_value(reasoning_effort)          # a bad number fails here, before the first turn
     smp = None
     if monitor_pid:
         try:
@@ -733,7 +748,7 @@ def build_record(runs, a):
     depths = [r["final_depth"] for r in runs if r["final_depth"] is not None]
     proto = {"arms": sorted(counts), "order": order, "runs_per_arm": max(counts.values()), "prompt_set": f"conversation script, seed {r0['seed']}, filled to a {r0['ctx']}-token context",
              "prompt_sha256": r0["user_turns_sha256"], "prompt_tokens": max(depths) if depths else rr.NR,
-             "n_predict": r0["max_tokens"], "temperature": 0, "seed": 42, "sampler": "greedy, cache_prompt on, chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
+             "n_predict": r0["max_tokens"], "temperature": 0, "seed": 42, "sampler": "greedy, cache_prompt on, chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else (", reasoning_effort not sent" if not r0["thinking"] else "")) + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
     given = getattr(a, "command_line", None) or getattr(a, "server_cmd", None)
     if given:
         st = rr.settings_from(given, env={}, log_lines=None)
@@ -779,7 +794,7 @@ def _run_args(p):
     p.add_argument("--model", default="conversation-bench", help="model name sent in the request (the server ignores it unless --alias is used)")
     p.add_argument("--timeout", type=int, default=1800)
     p.add_argument("--no-think", action="store_true", help="thinking off (the default now; kept so old command lines still work)")
-    p.add_argument("--reasoning-effort", default="none", help="with thinking off: the reasoning_effort sent when the server's chat template reads it (Inkling 2; default none; '' = never send it)")
+    p.add_argument("--reasoning-effort", default=None, help="with thinking off: the reasoning_effort sent when the chat template reads it (Inkling 2). Default: 'none', only when the server lists 'none' among the template's levels; any value given is sent as it is; '' = never send it")
     p.add_argument("--think", action="store_true", help="leave thinking to the server's default (the old behaviour; the thinking block uses the answer length)")
     p.add_argument("--no-answer-hint", action="store_true", help="do not end every user message with 'Please answer in at least three full sentences.'")
     p.add_argument("--legacy", action="store_true", help="the v0.3.7 settings: --think, --no-answer-hint and --max-tokens 128 (comparable with the old records)")
@@ -841,7 +856,7 @@ def _one(a, url, arm, log=print):
         cmd = ""
     run = run_conversation(url, arm, ctx, a.max_tokens, a.seed, key, a.model, a.timeout, stats, a.max_turns, script, no_think, a.ignore_eos, log, a.monitor_pid,
                            model_drive(cmd) if os.name == "nt" else None, hint, a.min_median_answer,
-                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", "none"))
+                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None))
     try:
         import moe_cache_record as rr
         lines = []
