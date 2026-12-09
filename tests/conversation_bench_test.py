@@ -30,7 +30,10 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/props":
-            b = json.dumps({"default_generation_settings": {"n_ctx": self.server.n_ctx}}).encode()
+            pr = {"default_generation_settings": {"n_ctx": self.server.n_ctx}}
+            if getattr(self.server, "template", None) is not None:
+                pr["chat_template"] = self.server.template
+            b = json.dumps(pr).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
         else:
             self.send_response(404); self.end_headers()
@@ -70,8 +73,12 @@ class Fake(http.server.BaseHTTPRequestHandler):
         elif short_from is not None and total >= short_from:
             pred = 4
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
-        for piece in (answer[:20], answer[20:]):
-            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}).encode() + b"\n\n"); self.wfile.flush()
+        pieces = [{"content": answer[:20]}, {"content": answer[20:]}]
+        if getattr(s, "effort_think", False) and "reasoning_effort" not in (body.get("chat_template_kwargs") or {}):
+            pieces = [{"reasoning_content": "thinking " * 20}] * 2       # INKLING-1250: the model thinks until the cap and never answers
+            pred = body["max_tokens"]
+        for piece in pieces:
+            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": piece}]}).encode() + b"\n\n"); self.wfile.flush()
         tm = {"prompt_n": pn, "cache_n": common, "prompt_ms": pn / s.p_tps * 1000, "prompt_per_second": s.p_tps, "predicted_n": pred,
               "predicted_ms": pred / s.d_tps * 1000, "predicted_per_second": s.d_tps}
         self.wfile.write(b"data: " + json.dumps({"choices": [], "timings": tm, "usage": {"prompt_tokens": total, "completion_tokens": pred}}).encode() + b"\n\n")
@@ -367,4 +374,32 @@ rc = cb.main(["run", "--url", us11, "--arm", "stock", "--ctx", "8192", "--max-tu
               "--out", os.path.join(tempfile.mkdtemp(), "r11.json")])
 check(rc == 0 and S11.requests and all(r.get("ignore_eos") for r in S11.requests), "--ignore-eos-from-depth parses and sets ignore_eos in every request body")
 check(r10["ignore_eos_from_depth"] == 2048 and r9["ignore_eos_from_depth"] is None, "the run records ignore_eos_from_depth (protocol label, R17)")
+
+# ---- INKLING-1250: a template that reads reasoning_effort (not enable_thinking) gets the effort; turns that only think are counted
+INK = "{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}"
+S12, u12 = start("S12", 8192, 100.0, 10.0); S12.template = INK; S12.effort_think = True
+r12 = cb.run_conversation(u12, "stock", 8192, 32, 42, "", "m", 30, None, 3, None, True, False, quiet)
+check(all(q["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "none"} for q in S12.requests) and r12["reasoning_effort_sent"] == "none",
+      "a template that reads reasoning_effort gets reasoning_effort 'none' with thinking off, and the run records it")
+check(r12["answer_stats"]["empty_turns"] == 0 and r12["answer_stats"]["thinking_only_turns"] == 0, "with the effort sent the fake answers: no empty and no thinking-only turns")
+S13, u13 = start("S13", 8192, 100.0, 10.0); S13.template = INK; S13.effort_think = True
+r13 = cb.run_conversation(u13, "stock", 8192, 32, 42, "", "m", 30, None, 3, None, True, False, quiet, reasoning_effort="")
+st13 = r13["answer_stats"]
+check(st13["thinking_only_turns"] == 3 and st13["empty_turns"] == 3 and r13["reasoning_effort_sent"] is None and any("thinking-only" in w for w in st13["warnings"]),
+      "without the effort every turn only thinks: counted as thinking_only_turns (3 of 3), named in the warning, nothing sent")
+S14, u14 = start("S14", 8192, 100.0, 10.0); S14.template = "{% if enable_thinking %}x{% endif %}{{ reasoning_effort }}"
+r14 = cb.run_conversation(u14, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet)
+check(all(q["chat_template_kwargs"] == {"enable_thinking": False} for q in S14.requests) and r14["reasoning_effort_sent"] is None,
+      "a template that reads enable_thinking (Qwen style) is unchanged: no reasoning_effort sent")
+S15, u15 = start("S15", 8192, 100.0, 10.0)
+r15 = cb.run_conversation(u15, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet)
+check(all(q["chat_template_kwargs"] == {"enable_thinking": False} for q in S15.requests), "a server with no template in /props is unchanged")
+S16, u16 = start("S16", 8192, 100.0, 10.0); S16.template = INK
+r16 = cb.run_conversation(u16, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, False, False, quiet)
+check(all("chat_template_kwargs" not in q for q in S16.requests) and r16["reasoning_effort_sent"] is None, "with thinking on (--think) nothing is sent")
+S17, u17 = start("S17", 8192, 100.0, 10.0); S17.template = INK
+o17 = os.path.join(tempfile.mkdtemp(), "r17.json")
+rc = cb.main(["run", "--url", u17, "--arm", "stock", "--ctx", "8192", "--max-turns", "2", "--reasoning-effort", "0.2", "--out", o17])
+check(rc == 0 and S17.requests and all(q["chat_template_kwargs"]["reasoning_effort"] == 0.2 for q in S17.requests), "--reasoning-effort 0.2 is sent as the number 0.2")
+tbl = cb.table(json.load(open(o17))) if hasattr(cb, "table") else ""
 sys.exit(1 if fails else 0)
