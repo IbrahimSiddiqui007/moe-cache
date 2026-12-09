@@ -6929,6 +6929,32 @@ def _max_floor(*floors):
     return max(f) if f else None
 
 
+def mtp_served_edge_stage(a, cmd, ncmoe, user_args, machine, ls, model, ctx, engine, n_layers):
+    """LAUNCHER-1433: an MTP plan at or below a --n-cpu-moe that ran out of GPU memory here before (a failed load, or a server that failed while serving:
+    load_record.save_served_oom) takes one layer more than that value. Only with MTP on, only when the user did not set --n-cpu-moe, and also when auto-tune
+    did not run (a model bigger than the memory the server may use is never tuned, so the walk's own edge floor never applies to it). -> (cmd, ncmoe)."""
+    try:
+        if "draft-mtp" not in cmd or arg_after(user_args, "--n-cpu-moe", "-ncmoe") is not None:
+            return cmd, ncmoe
+        cur = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
+        if cur is None or not str(cur).isdigit():
+            return cmd, ncmoe
+        failed = known_failed_edge(a, machine, ls, model, ctx, cmd, engine)
+        if failed is None or int(cur) > failed:
+            return cmd, ncmoe
+        new = failed + 1 if not n_layers else min(failed + 1, int(n_layers))
+        if new <= int(cur):
+            return cmd, ncmoe
+        out = list(cmd)
+        for i, x in enumerate(out[:-1]):
+            if x in ("--n-cpu-moe", "-ncmoe"):
+                out[i + 1] = str(new)
+        say(f"moe-cache: MTP: --n-cpu-moe {new} instead of {cur}: an MTP server ran out of GPU memory here at {failed} (recorded on this machine)", err=True)
+        return out, str(new)
+    except Exception:
+        return cmd, ncmoe
+
+
 def known_failed_edge(a, machine, ls, model, ctx, cmd, engine):
     """Follow-up 7: the highest --n-cpu-moe a load of this model failed at here (the recorded failed edge, planner/load_record.lookup_edge), or None. The auto-tune walk
     does not load it again: it stops one step above, as at a failed load. Never raises."""
@@ -7207,6 +7233,8 @@ def _launch_plan(a, extra, argv, machine):
         n_ = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
         ncmoe = n_ if n_ is not None else ncmoe
         kv_q8 = kv_quantized(cmd)        # q8_0, the dense ladder's K q8_0 / V q4_0 and q4_0/q4_0 all count (a plain == "q8_0" read q4_0 as f16 and let the commit check put q8_0 back)
+    cmd, ncmoe = mtp_served_edge_stage(a, cmd, ncmoe, list(argv) + user_extra, machine, ls, model, ctx, "stock" if method == "none (stock)" else "plugin",
+                                       (planner_info or {}).get("layers"))
     cmd_picked = list(cmd)
     for line in never_user_notes(cmd, env, a.plan_facts):
         say(line, err=True)
