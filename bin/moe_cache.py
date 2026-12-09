@@ -4635,6 +4635,21 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
     return ",".join(d[0] for d in real), ", ".join(d[1].strip() for d in real), [d[0] for d in devs]
 
 
+def vk_device_order(ag, exact=False, environ=None):
+    """Device order (owner 2026-12-09 "Launcher fix in v0.3.10", R19): when the GPU auto_gpu_device picked is a single Vulkan device that is not Vulkan0 (an iGPU listed
+    first), llama-server is started with GGML_VK_VISIBLE_DEVICES=<its index> and --device Vulkan0. Why: llama.cpp's Vulkan backend pins every host buffer on device 0
+    when host-memory import is off (it is off on every AMD device), so with the iGPU at 0 the chosen GPU could not reach the pinned memory: copies went through
+    staging and the hand-over (patch 0098) refused every graph (check 12). PC 4k A B B A (forecast): prompt +11.8 %, decode about +1.6 %, same answers.
+    Returns (env pairs, device for --device, index) or None: not Vulkan, several cards, already Vulkan0, --exact, or GGML_VK_VISIBLE_DEVICES set by the user."""
+    environ = os.environ if environ is None else environ
+    if exact or not ag or environ.get("GGML_VK_VISIBLE_DEVICES"):
+        return None
+    m = re.fullmatch(r"Vulkan(\d+)", ag[0])
+    if not m or m.group(1) == "0":
+        return None
+    return [("GGML_VK_VISIBLE_DEVICES", m.group(1))], "Vulkan0", m.group(1)
+
+
 def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0):
     """v0.3.8, laptop evidence (RTX 4060 8 GB, Qwen3.6-35B-A3B IQ3_XXS, 30 expert layers on the CPU, 32k chat, A B B A): a model that fits in RAM but not in VRAM decodes
     faster through the plugin's executor than through stock llama-server: +10 to +29 % in all six paired band comparisons (mean +15 %; 8k probe +26 %), prompt speed about 10 %
@@ -7082,9 +7097,15 @@ def _launch_plan(a, extra, argv, machine):
         ag = auto_gpu_device(extra, listing if listing is not None else machine.list_devices(ls), a.cpu_only, a.multi_gpu)
     except Exception:
         ag = None
+    vk_env = []
     if ag:
-        extra += ["--device", ag[0]]
+        vo = vk_device_order(ag, a.exact)
+        extra += ["--device", vo[1] if vo else ag[0]]
         say(f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); --device after -- chooses otherwise")
+        if vo:
+            vk_env = vo[0]
+            say(f"moe-cache: device order: {ag[1]} first (GGML_VK_VISIBLE_DEVICES={vo[2]}, so llama-server sees it as Vulkan0 and pins host memory on it; "
+                "source: llama-server --list-devices at run time); --exact keeps the default order")
     ncmoe_user = a.n_cpu_moe
     mg = multi_gpu_start(a, extra, machine, ls, listing, vram_user, win) if a.multi_gpu else None       # PROTOTYPE (--multi-gpu); None = off
     ncmoe = a.n_cpu_moe
@@ -7159,6 +7180,7 @@ def _launch_plan(a, extra, argv, machine):
     env, method = stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=dense)
     if not env_has(env, "ZES_ENABLE_SYSMAN"):
         env += sycl_sysman_env(ls, listing)
+    env += [kv for kv in vk_env if not env_has(env, kv[0])]          # device order (owner 2026-12-09): the chosen Vulkan GPU first
     extra = leave_room_stage(a, env, extra, pinargs, machine)
     ncmoe, extra = multi_gpu_stage(a, env, extra, mg, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, stock, machine, win)
     cmd, extra = command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8, mm_bytes)

@@ -197,6 +197,21 @@ with tempfile.TemporaryDirectory() as tmp:
     cc = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n  CUDA1: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n"
     check(mc.auto_gpu_device([], cc) is None, "auto GPU: two real cards, no integrated GPU -> nothing added (llama.cpp splits)")
     check(mc.pick_gpu_full(listing)[0] == "Vulkan1", "pick_gpu_full (plan and control page): a card that is not integrated comes first even on Linux")
+    # --- device order (owner 2026-12-09): the chosen Vulkan GPU becomes Vulkan0, so llama.cpp pins host memory on it (PC: an AMD iGPU at Vulkan0 got the pins) ---
+    vo = mc.vk_device_order(ag, environ={})
+    check(vo == ([("GGML_VK_VISIBLE_DEVICES", "1")], "Vulkan0", "1"), "device order: iGPU at Vulkan0 + the 9070 XT at Vulkan1 -> GGML_VK_VISIBLE_DEVICES=1 and --device Vulkan0")
+    d0 = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (24000 MiB, 23000 MiB free)\n"
+    ag0 = mc.auto_gpu_device([], d0)
+    check(ag0 and ag0[0] == "Vulkan0" and mc.vk_device_order(ag0, environ={}) is None, "device order: the card already at Vulkan0 -> no change")
+    check(mc.vk_device_order(mc.auto_gpu_device([], "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"), environ={}) is None, "device order: a single GPU -> no change")
+    check(mc.vk_device_order(mc.auto_gpu_device([], two), environ={}) is None, "device order: two real cards (Vulkan1,Vulkan2) -> no change (they split as llama.cpp does)")
+    check(mc.vk_device_order(ag, exact=True, environ={}) is None, "device order: --exact keeps the default order")
+    check(mc.vk_device_order(ag, environ={"GGML_VK_VISIBLE_DEVICES": "0,1"}) is None, "device order: GGML_VK_VISIBLE_DEVICES set by the user stands")
+    check(mc.vk_device_order(("CUDA1", "NVIDIA GeForce RTX 4060", ["CUDA0", "CUDA1"]), environ={}) is None, "device order: not Vulkan -> no change")
+    check(mc.vk_device_order(None, environ={}) is None, "device order: nothing picked -> no change")
+    _vsrc = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+    check('extra += ["--device", vo[1] if vo else ag[0]]' in _vsrc and "env += [kv for kv in vk_env if not env_has(env, kv[0])]" in _vsrc,
+          "device order: the server gets --device Vulkan0 and the env pair on the normal launch path")
     # --- the log scan ---
     line = b"llama_context: layer 41 is assigned to device Vulkan1 but Flash Attention over K/V rows is assigned to device CPU\n"
     n = mc.cpu_placement_note(line)
