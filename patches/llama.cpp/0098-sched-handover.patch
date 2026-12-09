@@ -1,8 +1,19 @@
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 6bb6137b9..b94218dd8 100644
+index 6bb6137b9..02ef1f315 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1289,6 +1289,24 @@ struct ggml_backend_sched {
+@@ -23,6 +23,10 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <vector>
++#include <atomic>
++#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
++#include <immintrin.h>   // _mm_pause (0098 part D)
++#endif
+ 
+ #ifdef __APPLE__
+ #include <sys/types.h>
+@@ -1289,6 +1293,31 @@ struct ggml_backend_sched {
  
      // backends that take host inputs with set_tensor_async, see ggml_backend_dev_caps
      bool fast_async_host_input[GGML_SCHED_MAX_BACKENDS];
@@ -22,12 +33,19 @@ index 6bb6137b9..b94218dd8 100644
 +    // host-side backends other than the CPU backend (the moe-cache plugin): looked up by name, per backend; NULL = not host-side
 +    bool (*ho_host_ok[GGML_SCHED_MAX_BACKENDS])(ggml_backend_t, struct ggml_cgraph *);
 +    bool     ho_host_ok_read;
++    // part D (GGML_SCHED_HANDOVER_DOORBELL=1, off by default): the host spins on a word the GPU fills after each GPU split's reads
++    const volatile uint32_t * (*ho_doorbell)(ggml_backend_t, uint32_t);
++    int      ho_door_env;        // -1 = not read yet
++    uint32_t ho_door_seq;
++    uint32_t ho_door_want[2];    // per ho_done slot: the sequence number its event_record rings (0 = no doorbell)
++    const volatile uint32_t * ho_door_ptr;
++    uint64_t ho_door_spins, ho_door_falls;
 +    char *   ho_host;       // per split of the current graph: 1 = runs on the host side (the CPU backend or such a backend)
 +    int      ho_host_cap;
      struct ggml_tensor * prefetched[GGML_SCHED_MAX_SPLIT_INPUTS];
      int n_prefetched;
      int prefetch_split;     // the split that reads the prefetched inputs
-@@ -2304,8 +2322,332 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+@@ -2304,8 +2333,396 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
      }
  }
  
@@ -77,6 +95,41 @@ index 6bb6137b9..b94218dd8 100644
 +static bool ggml_backend_sched_ho_src_is_host(const struct ggml_tensor * t) {
 +    ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
 +    return buf != NULL && ggml_backend_buffer_is_host(buf);
++}
++
++static inline void ggml_backend_sched_ho_relax(void) {
++#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
++    _mm_pause();
++#elif defined(__aarch64__)
++    __asm__ __volatile__("yield");
++#endif
++}
++
++// part D: wait for GPU split's event `ev` (slot of ho_done) by spinning on the doorbell for up to 2 ms, else the event wait.
++// Returns true when the doorbell answered: the event must still be synchronized later (it returns at once then) so that the
++// Vulkan backend recycles its event and command buffer.
++static bool ggml_backend_sched_ho_wait_door(ggml_backend_sched_t sched, ggml_backend_event_t ev) {
++    const int slot = ev == sched->ho_done[0] ? 0 : 1;
++    const uint32_t want = sched->ho_door_want[slot];
++    if (want == 0 || sched->ho_door_ptr == NULL) {
++        return false;
++    }
++    const int64_t t_end = ggml_time_us() + 2000;
++    for (uint32_t k = 1;; k++) {
++        if (*sched->ho_door_ptr == want) {
++            std::atomic_thread_fence(std::memory_order_acquire);
++            sched->ho_door_spins++;
++            if (sched->ho_debug && ((sched->ho_door_spins + sched->ho_door_falls) & 1023) == 0) {
++                fprintf(stderr, "HO doorbell: %llu answered, %llu fell back\n", (unsigned long long) sched->ho_door_spins, (unsigned long long) sched->ho_door_falls);
++            }
++            return true;
++        }
++        ggml_backend_sched_ho_relax();
++        if ((k & 255) == 0 && ggml_time_us() > t_end) {
++            sched->ho_door_falls++;
++            return false;
++        }
++    }
 +}
 +
 +// copy the inputs of host-side split r whose data is already in host memory (an earlier host-side split made them)
@@ -153,6 +206,14 @@ index 6bb6137b9..b94218dd8 100644
 +        sched->ho_gate_signal  = (void (*)(ggml_backend_t, ggml_backend_event_t, uint64_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_gate_signal");
 +        sched->ho_read_barrier = (void (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_host_read_barrier");
 +        sched->ho_host_ptr_ok  = (bool (*)(ggml_backend_t, const void *, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_host_ptr_ok");
++        sched->ho_doorbell     = (const volatile uint32_t * (*)(ggml_backend_t, uint32_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_doorbell");
++        if (sched->ho_door_env < 0) {
++            const char * e = getenv("GGML_SCHED_HANDOVER_DOORBELL");
++            sched->ho_door_env = (e && atoi(e) != 0 && sched->ho_doorbell) ? 1 : 0;
++            if (sched->ho_door_env == 1) {
++                GGML_LOG_INFO("%s: GGML_SCHED_HANDOVER_DOORBELL=1: the host spins on a GPU-written word instead of an event wait (patch 0098 part D)\n", __func__);
++            }
++        }
 +        if (!sched->ho_gate_wait || !sched->ho_gate_signal || !sched->ho_read_barrier || !sched->ho_host_ptr_ok) {
 +            ggml_backend_sched_ho_off(sched, "the GPU backend has no handover gate functions");
 +            { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 6); } return false; }
@@ -251,7 +312,19 @@ index 6bb6137b9..b94218dd8 100644
 +        }
 +    }
 +    sched->ho_read_barrier(gb);
-+    ggml_backend_event_t ev = sched->ho_done[(*n_done)++ & 1];
++    const int slot = (*n_done)++ & 1;
++    ggml_backend_event_t ev = sched->ho_done[slot];
++    sched->ho_door_want[slot] = 0;
++    if (sched->ho_door_env == 1 && sched->ho_doorbell) {
++        if (++sched->ho_door_seq == 0) {
++            sched->ho_door_seq = 1;   // 0 means "nothing"; equality compare, so wrapping is harmless
++        }
++        const volatile uint32_t * p = sched->ho_doorbell(gb, sched->ho_door_seq);
++        if (p) {
++            sched->ho_door_ptr = p;
++            sched->ho_door_want[slot] = sched->ho_door_seq;
++        }
++    }
 +    ggml_backend_event_record(ev, gb);
 +    return ev;
 +}
@@ -263,6 +336,7 @@ index 6bb6137b9..b94218dd8 100644
 +    ggml_backend_event_t ev_prev = NULL;   // recorded after the GPU split before the current host run
 +    bool pre_issued = false;               // the current GPU split was already submitted
 +    enum ggml_status ec = GGML_STATUS_SUCCESS;
++    ggml_backend_event_t door_pending = NULL;   // part D: event answered by the doorbell, still to be synchronized
 +
 +    for (int k = 0; k < sched->n_splits; k++) {
 +        struct ggml_backend_sched_split * split = &sched->splits[k];
@@ -325,7 +399,11 @@ index 6bb6137b9..b94218dd8 100644
 +        if (ec == GGML_STATUS_SUCCESS) {
 +            if (ev_prev) {
 +                if (sched->ho_debug) { fprintf(stderr, "HO host run %d..%d: wait event\n", k, m); }
-+                ggml_backend_event_synchronize(ev_prev);   // the GPU split before this run and its reads are done
++                if (ggml_backend_sched_ho_wait_door(sched, ev_prev)) {
++                    door_pending = ev_prev;   // synchronized after the run, for the event's recycling (returns at once then)
++                } else {
++                    ggml_backend_event_synchronize(ev_prev);   // the GPU split before this run and its reads are done
++                }
 +            }
 +            for (int r = k; r <= m && ec == GGML_STATUS_SUCCESS; r++) {
 +                struct ggml_backend_sched_split * sr = &sched->splits[r];
@@ -335,6 +413,10 @@ index 6bb6137b9..b94218dd8 100644
 +                // the plugin's synchronize would wait for its queued GPU reads, which a gated graph must not have (host_split_ok)
 +                ec = ggml_backend_graph_compute_async(sched->backends[sr->backend_id], &sr->graph);
 +            }
++        }
++        if (door_pending) {
++            ggml_backend_event_synchronize(door_pending);
++            door_pending = NULL;
 +        }
 +        if (gated) {
 +            // always signal, also on an error: the pre-submitted GPU split must not wait forever
@@ -360,15 +442,16 @@ index 6bb6137b9..b94218dd8 100644
      struct ggml_backend_sched_split * splits = sched->splits;
  
      int prev_backend_id = -1;
-@@ -2410,6 +2752,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -2410,6 +2827,8 @@ ggml_backend_sched_t ggml_backend_sched_new(
      GGML_ASSERT(ggml_backend_dev_type(ggml_backend_get_device(backends[n_backends - 1])) == GGML_BACKEND_DEVICE_TYPE_CPU);
  
      struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
 +    sched->ho_env = -1;
++    sched->ho_door_env = -1;
  
      const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
      sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
-@@ -2485,6 +2828,10 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2485,6 +2904,14 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
          }
          ggml_backend_event_free(sched->prefetch_events[b]);
      }
@@ -376,14 +459,18 @@ index 6bb6137b9..b94218dd8 100644
 +    ggml_backend_event_free(sched->ho_done[0]);
 +    ggml_backend_event_free(sched->ho_done[1]);
 +    free(sched->ho_host);
++    if (sched->ho_door_spins + sched->ho_door_falls > 0) {
++        fprintf(stderr, "HO doorbell: %llu waits answered by the doorbell, %llu fell back to the event wait (2 ms)\n",
++            (unsigned long long) sched->ho_door_spins, (unsigned long long) sched->ho_door_falls);
++    }
      ggml_gallocr_free(sched->galloc);
      ggml_free(sched->ctx);
      ggml_hash_set_free(&sched->hash_set);
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
-index e8d0d5088..513e09dc8 100644
+index e8d0d5088..52c341e9a 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
-@@ -1413,6 +1413,10 @@ struct ggml_backend_vk_context {
+@@ -1413,6 +1413,14 @@ struct ggml_backend_vk_context {
      vk_context_ref transfer_ctx;
      vk_semaphore transfer_semaphore;
      uint64_t transfer_semaphore_last_submitted {};
@@ -391,11 +478,15 @@ index e8d0d5088..513e09dc8 100644
 +    vk_semaphore handover_wait {};
 +    // 0098: scratch buffers replaced while a submission waits for the host; freed at the next synchronize
 +    std::vector<vk_buffer> handover_retired;
++    // 0098 part D (GGML_SCHED_HANDOVER_DOORBELL): a host-visible coherent word the next event_record fills with a sequence number after its
++    // reads, so the host can spin on it instead of a semaphore wait; 0 = nothing pending
++    vk_buffer handover_door;
++    uint32_t handover_door_pending {};
  
      std::vector<vk_context_ref> tensor_ctxs;
  
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 23cf2ddc1..78ea947e6 100644
+index 23cf2ddc1..abdf20f84 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -6930,6 +6930,15 @@ void ggml_vk_ctx_begin(vk_device& device, vk_context& subctx) {
@@ -535,7 +626,26 @@ index 23cf2ddc1..78ea947e6 100644
          // 1. drain the device: nothing of the half-built graph may still run when its state is dropped
          try { ctx->device->device.waitIdle(); } catch (...) {}
          try {
-@@ -18114,6 +18170,66 @@ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_even
+@@ -18083,6 +18139,18 @@ static void ggml_backend_vk_event_record(ggml_backend_t backend, ggml_backend_ev
+ 
+     vkev->has_event = true;
+ 
++    // 0098 part D: ring the doorbell after everything recorded so far (the reads into host memory included): a fill of the
++    // sequence number into a host-coherent word, then made available to host reads. Recorded on the compute context, after its
++    // wait for the transfer queue (that wait covers the transfer stage, so the fill cannot pass the copies).
++    if (ctx->handover_door_pending && ctx->handover_door) {
++        compute_ctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eTransfer, {},
++            { { { vk::AccessFlagBits::eMemoryWrite }, { vk::AccessFlagBits::eTransferWrite } } }, {}, {});
++        compute_ctx->s->buffer->buf.fillBuffer(ctx->handover_door->buffer, 0, 4, ctx->handover_door_pending);
++        compute_ctx->s->buffer->buf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {},
++            { { { vk::AccessFlagBits::eTransferWrite }, { vk::AccessFlagBits::eHostRead } } }, {}, {});
++    }
++    ctx->handover_door_pending = 0;
++
+     ggml_vk_set_event(compute_ctx, vkev->event);
+ 
+     vkev->tl_semaphore.value++;
+@@ -18114,6 +18182,90 @@ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_even
      }
  }
  
@@ -590,6 +700,30 @@ index 23cf2ddc1..78ea947e6 100644
 +        { { { vk::AccessFlagBits::eMemoryWrite }, { vk::AccessFlagBits::eHostRead } } }, {}, {});
 +}
 +
++// 0098 part D: arm the doorbell for the next event_record of this backend with `seq` (non-zero); returns the mapped word the host spins on,
++// or NULL (no host-coherent memory, or the perf logger, whose fence wait inside graph_compute would not mix with the gate anyway)
++static const volatile uint32_t * ggml_backend_vk_handover_doorbell(ggml_backend_t backend, uint32_t seq) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++    if (seq == 0 || vk_perf_logger_enabled) {
++        return nullptr;
++    }
++    if (!ctx->handover_door) {
++        try {
++            ctx->handover_door = ggml_vk_create_buffer_check(ctx->device, 4096,
++                vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
++        } catch (...) {
++            ctx->handover_door = nullptr;
++        }
++        if (!ctx->handover_door || !ctx->handover_door->ptr) {
++            ctx->handover_door = nullptr;
++            return nullptr;
++        }
++        memset(ctx->handover_door->ptr, 0, 4096);
++    }
++    ctx->handover_door_pending = seq;
++    return (const volatile uint32_t *) ctx->handover_door->ptr;
++}
++
 +// 0098: whether the GPU can copy to or from this host range directly (no staging copy, which would synchronize)
 +static bool ggml_backend_vk_handover_host_ptr_ok(ggml_backend_t backend, const void * ptr, size_t size) {
 +    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
@@ -602,7 +736,7 @@ index 23cf2ddc1..78ea947e6 100644
  static ggml_backend_i ggml_backend_vk_interface = {
      /* .get_name                = */ ggml_backend_vk_name,
      /* .free                    = */ ggml_backend_vk_free,
-@@ -19240,6 +19356,18 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+@@ -19240,6 +19392,21 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
          return (void *) ggml_backend_vk_comm_allreduce_tensor;
      }
  #endif
@@ -617,6 +751,9 @@ index 23cf2ddc1..78ea947e6 100644
 +    }
 +    if (strcmp(name, "ggml_backend_handover_host_ptr_ok") == 0) {
 +        return (void *) ggml_backend_vk_handover_host_ptr_ok;
++    }
++    if (strcmp(name, "ggml_backend_handover_doorbell") == 0) {
++        return (void *) ggml_backend_vk_handover_doorbell;
 +    }
      if (strcmp(name, "ggml_backend_fusion_get") == 0) {
          return (void *) ggml_backend_vk_fusion_get;
