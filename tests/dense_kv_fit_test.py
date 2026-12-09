@@ -197,46 +197,45 @@ with tempfile.TemporaryDirectory() as tmp:
     cc = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n  CUDA1: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n"
     check(mc.auto_gpu_device([], cc) is None, "auto GPU: two real cards, no integrated GPU -> nothing added (llama.cpp splits)")
     check(mc.pick_gpu_full(listing)[0] == "Vulkan1", "pick_gpu_full (plan and control page): a card that is not integrated comes first even on Linux")
-    # --- device order (owner 2026-12-09; Codex critic of 452c4198): the chosen Vulkan GPU alone visible, as Vulkan0; the mask index is checked against the RAW list ---
+    # --- device order (owner 2026-12-09; narrowed after the Codex critics of 452c4198 and f509047d): only iGPU Vulkan0 + discrete Vulkan1, one check ---
     nine = ("Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (24000 MiB, 23000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n")
     ag = mc.auto_gpu_device([], nine)
-    cand = mc.vk_device_order(ag, environ={}, listing=nine)
-    check(cand and cand["probe"] == "Vulkan1" and cand["name"] == "AMD Radeon RX 9070 XT" and cand["mib"] == "16304" and cand["first"] == 1,
-          "device order: iGPU at Vulkan0 + the 9070 XT at Vulkan1 -> a candidate (probe Vulkan1, name and size from the listing)")
+    cand, why = mc.vk_device_order(ag, environ={}, listing=nine)
+    check(cand == {"probe": "Vulkan1", "mask": "1", "name": "AMD Radeon RX 9070 XT", "mib": "16304"} and why is None,
+          "device order: iGPU at Vulkan0 + the 9070 XT at Vulkan1 -> candidate mask 1, name and size from the listing")
     one = lambda name, mib: f"Available devices:\n  Vulkan0: {name} ({mib} MiB, 1 MiB free)\n"
-    raw_same = {"1": one("AMD Radeon RX 9070 XT", 16304)}
-    check(mc.vk_mask_verify(cand, lambda m: raw_same.get(m, "")) == ("1", None), "device order: raw list = logical list -> mask 1 (checked: the masked listing shows only the 9070 XT)")
-    raw_skip = {"1": "Available devices:\n", "2": one("AMD Radeon RX 9070 XT", 16304)}          # a filtered adapter (e.g. a software device) sits at raw index 1
-    check(mc.vk_mask_verify(cand, lambda m: raw_skip.get(m, "")) == ("2", None), "device order: a filtered device before the target -> mask 2 (the raw index), not 1")
-    raw_dup = {"1": one("AMD Radeon(TM) Graphics", 24000), "2": one("AMD Radeon RX 9070 XT", 16304)}   # a duplicate of the iGPU (second driver) at raw 1
-    check(mc.vk_mask_verify(cand, lambda m: raw_dup.get(m, "")) == ("2", None), "device order: a de-duplicated entry before the target -> mask 2")
-    mask, why = mc.vk_mask_verify(cand, lambda m: one("Some Other GPU", 8000))
-    check(mask is None and "no index lists only AMD Radeon RX 9070 XT" in why, "device order: no masked listing matches -> no mask, with the reason")
-    check(mc.vk_mask_verify(cand, lambda m: one("AMD Radeon RX 9070 XT", 8000))[0] is None, "device order: same name, other size -> no mask (no guessing)")
+    check(mc.vk_mask_verify(cand, (0, one("AMD Radeon RX 9070 XT", 16304))) == (True, None), "device order check: exit 0 and only the 9070 XT listed -> accepted")
+    for pout, label in (((0, one("AMD Radeon RX 9070 XT", 8000)), "same name, other size"), ((0, one("Some Software Device", 0)), "another device (raw list longer than the logical one)"),
+                       ((0, "Available devices:\n"), "no device"), ((0, nine), "two devices listed"), ((1, one("AMD Radeon RX 9070 XT", 16304)), "exit code 1"),
+                       ((None, ""), "timed out")):
+        ok, w = mc.vk_mask_verify(cand, pout)
+        check(not ok and w, f"device order check: {label} -> refused, with the reason ({w})")
+    three = nine + "  Vulkan2: AMD Radeon RX 7900 XT (20000 MiB, 19000 MiB free)\n"
     d0 = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (24000 MiB, 23000 MiB free)\n"
-    check(mc.vk_device_order(mc.auto_gpu_device([], d0), environ={}, listing=d0) is None, "device order: the card already at Vulkan0 -> no change")
     single = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
-    check(mc.vk_device_order(mc.auto_gpu_device([], single), environ={}, listing=single) is None, "device order: a single GPU -> no change")
-    check(mc.vk_device_order(mc.auto_gpu_device([], two), environ={}, listing=two) is None, "device order: two real cards (Vulkan1,Vulkan2) -> no change")
-    check(mc.vk_device_order(ag, exact=True, environ={}, listing=nine) is None, "device order: --exact keeps the default order")
-    check(mc.vk_device_order(ag, environ={"GGML_VK_VISIBLE_DEVICES": "0,1"}, listing=nine) is None, "device order: GGML_VK_VISIBLE_DEVICES set by the user stands")
-    check(mc.vk_device_order(ag, environ={"GGML_VK_VISIBLE_DEVICES": ""}, listing=nine) is None, "device order: an EMPTY GGML_VK_VISIBLE_DEVICES counts as set (ggml reads it as an empty set)")
-    check(mc.vk_device_order(("CUDA1", "NVIDIA GeForce RTX 4060", ["CUDA0", "CUDA1"]), environ={}, listing=nine) is None, "device order: not Vulkan -> no change")
-    check(mc.vk_device_order(None, environ={}) is None, "device order: nothing picked -> no change")
-    for ex, label in ((["--device-draft", "Vulkan1"], "--device-draft"), (["-devd", "Vulkan1"], "-devd"), (["--spec-draft-device=Vulkan1"], "--spec-draft-device="),
-                      (["-ot", "blk\\.1\\.ffn=Vulkan1"], "-ot naming a Vulkan buffer"), (["--override-tensor=exps=Vulkan1"], "--override-tensor="),
-                      (["-otd", "x=Vulkan1"], "-otd")):
-        check(mc.vk_device_order(ag, environ={}, listing=nine, extra=ex) is None, f"device order: {label} uses the old numbering -> no mask")
-    check(mc.vk_device_order(ag, environ={}, listing=nine, extra=["-ot", "exps=CPU"]) is not None, "device order: an -ot that names only the CPU does not block it")
+    mixed = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7000 MiB free)\n  Vulkan0: AMD Radeon(TM) Graphics (24000 MiB, 23000 MiB free)\n  Vulkan1: NVIDIA GeForce RTX 4060 (8188 MiB, 7000 MiB free)\n"
+    for lst, label in ((three, "three devices"), (d0, "the card already at Vulkan0"), (single, "a single GPU"), (mixed, "CUDA and Vulkan devices together")):
+        check(mc.vk_device_order(mc.auto_gpu_device([], lst), environ={}, listing=lst) == (None, None), f"device order: {label} -> no mask (not the one case it handles)")
+    check(mc.vk_device_order(ag, exact=True, environ={}, listing=nine) == (None, None), "device order: --exact -> no mask")
+    check(mc.vk_device_order(ag, environ={"GGML_VK_VISIBLE_DEVICES": "0,1"}, listing=nine) == (None, None), "device order: GGML_VK_VISIBLE_DEVICES set by the user stands")
+    check(mc.vk_device_order(ag, environ={"GGML_VK_VISIBLE_DEVICES": ""}, listing=nine) == (None, None), "device order: an EMPTY GGML_VK_VISIBLE_DEVICES counts as set")
+    check(mc.vk_device_order(("CUDA1", "x", ["CUDA0", "CUDA1"]), environ={}, listing=nine) == (None, None), "device order: not Vulkan -> no mask")
+    for ex in (["--device-draft", "Vulkan1"], ["--device_draft", "Vulkan1"], ["-devd", "Vulkan1"], ["--spec-draft-device=Vulkan1"], ["--spec_draft_device=Vulkan1"],
+               ["-ot", "blk=Vulkan1"], ["--override_tensor=exps=Vulkan1"], ["-otd", "x=Vulkan1"], ["--tensor_split", "1,1"], ["-ts", "1,1"], ["--split_mode", "none"],
+               ["-sm", "row"], ["--main_gpu", "1"], ["-mg", "1"], ["--device_draft=Vulkan0"]):
+        c2, w2 = mc.vk_device_order(ag, environ={}, listing=nine, extra=ex)
+        check(c2 is None and w2 and "device numbering" in w2, f"device order: {' '.join(ex)} after -- -> no mask, reason printed")
+    check(mc.vk_device_order(ag, environ={}, listing=nine, extra=["-ot", "exps=CPU"])[0] is not None, "device order: an -ot that names only the CPU does not block it")
     for name in ("LLAMA_ARG_DEVICE", "LLAMA_ARG_OVERRIDE_TENSOR", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU"):
-        check(mc.vk_device_order(ag, environ={name: "x"}, listing=nine) is None, f"device order: {name} in the environment -> no mask")
-    check(mc.vk_device_order(ag, environ={"MOE_CACHE_GPU_DEV2": "Vulkan2"}, listing=nine) is None and mc.vk_device_order(ag, environ={"MOE_CACHE_GPU_DEV2": "auto"}, listing=nine) is not None,
+        check(mc.vk_device_order(ag, environ={name: "x"}, listing=nine)[0] is None, f"device order: {name} in the environment -> no mask")
+    check(mc.vk_device_order(ag, environ={"MOE_CACHE_GPU_DEV2": "Vulkan2"}, listing=nine)[0] is None and mc.vk_device_order(ag, environ={"MOE_CACHE_GPU_DEV2": "auto"}, listing=nine)[0] is not None,
           "device order: a named MOE_CACHE_GPU_DEV2 blocks it, 'auto' does not")
-    # the final command + env pair through the whole dry-run plan (Windows machine of launch_plan_test, iGPU listed first)
+    # the final command + env pair through the whole dry-run plan (Windows machine of launch_plan_test, iGPU listed first); the one check sees the launch env
     lp.MACHINES["win_igpu0"] = dict(lp.MACHINES["win"], listing=nine)
-    def plan(masked, opts=(), extra_after=None, environ=None):
+    def plan(answer, opts=(), extra_after=None, environ=None):
+        seen = []
         saved_m, saved_env = mc.list_devices_masked, os.environ.copy()
-        mc.list_devices_masked = lambda ls_, m: masked.get(m, "")
+        mc.list_devices_masked = lambda ls_, m, e=None: (seen.append((m, dict(e or {}))), answer)[1]
         os.environ.update(environ or {})
         try:
             r = lp.run_case("win_igpu0", ["--ram", "12", *opts], extra_after or [], model, tmp)
@@ -244,21 +243,26 @@ with tempfile.TemporaryDirectory() as tmp:
             mc.list_devices_masked = saved_m; os.environ.clear(); os.environ.update(saved_env)
         o = r["stdout"] + r["stderr"]
         c = next((l for l in r["stdout"].splitlines() if "llama-server" in l and " -m " in l), "")
-        return o, c
-    o, c = plan(raw_skip)
-    check(__import__("re").search(r'GGML_VK_VISIBLE_DEVICES="?2"?[ ;]', c) and "--device Vulkan0" in c and "--device Vulkan1" not in c, "final plan: filtered device before the target -> env GGML_VK_VISIBLE_DEVICES=2 and --device Vulkan0 in the command")
-    check("(probe Vulkan1) is started as Vulkan0 with GGML_VK_VISIBLE_DEVICES=2" in o and "hidden from llama-server" in o, "final plan: the plan line names both IDs and says the others are hidden")
-    o, c = plan({})
-    check("GGML_VK_VISIBLE_DEVICES" not in c and "--device Vulkan1" in c and "device order: left as it is (Vulkan1): no index lists only" in o, "final plan: the check fails -> today's --device Vulkan1, no mask, the reason printed")
-    o, c = plan(raw_same, opts=["--exact"])
-    check("GGML_VK_VISIBLE_DEVICES" not in c and "--device Vulkan1" in c, "final plan: --exact -> no mask")
-    o, c = plan(raw_same, extra_after=["--device-draft", "Vulkan1"])
-    check("GGML_VK_VISIBLE_DEVICES" not in c, "final plan: a draft device after -- -> no mask")
-    o, c = plan(raw_same, environ={"LLAMA_ARG_MAIN_GPU": "1"})
-    check("GGML_VK_VISIBLE_DEVICES" not in c, "final plan: LLAMA_ARG_MAIN_GPU in the environment -> no mask")
+        return o, c, seen
+    rx = __import__("re")
+    o, c, seen = plan((0, one("AMD Radeon RX 9070 XT", 16304)))
+    check(rx.search(r'GGML_VK_VISIBLE_DEVICES="?1"?[ ;]', c) and "--device Vulkan0" in c and "--device Vulkan1" not in c, "final plan: check passes -> mask 1 in the env and --device Vulkan0 in the command")
+    check("probe Vulkan1 -> launch Vulkan0 (mask GGML_VK_VISIBLE_DEVICES=1" in o and "pinned host memory follows the GPU in use if the allocator pins" in o, "final plan: the plan line says probe -> launch, the mask, and no unchecked pinning promise")
+    check(len(seen) == 1 and seen[0][0] == "1" and "LLAMA_ARG_CORS_ORIGINS" in seen[0][1], "final plan: exactly one check, run with the launch environment (the server's own env settings are in it)")
+    for ans, label in (((None, ""), "timed out"), ((3, ""), "exit code 3"), ((0, one("Other GPU", 1)), "another device listed")):
+        o, c, seen = plan(ans)
+        check("GGML_VK_VISIBLE_DEVICES" not in c and "--device Vulkan1" in c and "device order: left as it is (Vulkan1)" in o and len(seen) == 1,
+              f"final plan: check {label} -> today's --device Vulkan1, no mask, the reason printed")
+    o, c, seen = plan((0, one("AMD Radeon RX 9070 XT", 16304)), opts=["--exact"])
+    check("GGML_VK_VISIBLE_DEVICES" not in c and "--device Vulkan1" in c and not seen, "final plan: --exact -> no mask, no check")
+    o, c, seen = plan((0, one("AMD Radeon RX 9070 XT", 16304)), extra_after=["--device_draft", "Vulkan1"])
+    check("GGML_VK_VISIBLE_DEVICES" not in c and not seen and "device order: left as it is" in o, "final plan: --device_draft after -- -> no mask, no check, the reason printed")
+    o, c, seen = plan((0, one("AMD Radeon RX 9070 XT", 16304)), environ={"LLAMA_ARG_MAIN_GPU": "1"})
+    check("GGML_VK_VISIBLE_DEVICES" not in c and not seen, "final plan: LLAMA_ARG_MAIN_GPU in the environment -> no mask, no check")
     _vsrc = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
-    check('key = (ls, os.environ.get("GGML_VK_VISIBLE_DEVICES"))' in _vsrc and 'limits["vk_visible"] = vkvis' in _vsrc,
-          "device order: the device-list cache and the autotune key include the effective Vulkan mask")
+    check('key = (ls, os.environ.get("GGML_VK_VISIBLE_DEVICES"))' in _vsrc and 'limits["vk_visible"] = vkvis' in _vsrc and 'limits["device"] = arg_after(cmd, "--device", "-dev")' in _vsrc,
+          "device order: the device-list cache and the autotune key include the effective mask and the final --device")
+    check("timeout=timeout" in _vsrc and "VK_PROBE_TIMEOUT_S = 20" in _vsrc, "device order: the one check has a 20 s timeout")
     # --- the log scan ---
     line = b"llama_context: layer 41 is assigned to device Vulkan1 but Flash Attention over K/V rows is assigned to device CPU\n"
     n = mc.cpu_placement_note(line)
