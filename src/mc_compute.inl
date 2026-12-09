@@ -401,7 +401,9 @@ bool ho_host_split_ok(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
     if (why) {
-        c->ho_ok_nodes.erase((const void *) cg);
+        // a refusal sends the whole graph to the stock path; split graphs live at fixed addresses inside the scheduler, so entries from an
+        // earlier accepted graph would flag this one's GPU calls: forget them all
+        c->ho_ok_nodes.clear();
         if (g_ho_refused.fetch_add(1) == 0 || ho_debug_on()) {
             fprintf(stderr, "moe-cache: HO split refused: %s\n", why);
         }
@@ -411,7 +413,11 @@ bool ho_host_split_ok(ggml_backend_t backend, ggml_cgraph * cg) {
         c->ho_ok_nodes.clear();
     }
     c->ho_ok_nodes.insert((const void *) cg);
-    g_ho_accepted.fetch_add(1);
+    const uint64_t n_ok = g_ho_accepted.fetch_add(1) + 1;
+    if (ho_debug_on() && (n_ok & 4095) == 0) {
+        fprintf(stderr, "moe-cache: HO splits accepted %llu, refused %llu, GPU calls from accepted splits %llu\n", (unsigned long long) n_ok,
+                (unsigned long long) g_ho_refused.load(), (unsigned long long) g_ho_gpu_touch.load());
+    }
     return true;
 }
 

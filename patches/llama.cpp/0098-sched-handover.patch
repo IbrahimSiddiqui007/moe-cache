@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 6bb6137b9..02ef1f315 100644
+index 6bb6137b9..d03c10541 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -23,6 +23,10 @@
@@ -45,7 +45,7 @@ index 6bb6137b9..02ef1f315 100644
      struct ggml_tensor * prefetched[GGML_SCHED_MAX_SPLIT_INPUTS];
      int n_prefetched;
      int prefetch_split;     // the split that reads the prefetched inputs
-@@ -2304,8 +2333,396 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+@@ -2304,8 +2333,401 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
      }
  }
  
@@ -174,10 +174,7 @@ index 6bb6137b9..02ef1f315 100644
 +            continue;
 +        }
 +        if (sched->ho_host_ok[b]) {
-+            // a host-side backend: it says per graph whether it can run behind the gate (no GPU call of its own in this split)
-+            if (!sched->ho_host_ok[b](sched->backends[b], &sched->splits[i].graph)) {
-+                { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 14); } return false; }
-+            }
++            // a host-side backend: asked last (check 14, below), so that a backend that accepts knows the graph will run behind the gate
 +            sched->ho_host[i] = 1;
 +            continue;
 +        }
@@ -268,6 +265,14 @@ index 6bb6137b9..02ef1f315 100644
 +            if (dev_buf == NULL || ggml_backend_buffer_get_type(dev_buf) != ggml_backend_get_default_buffer_type(gb)) {
 +                { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 13); } return false; }
 +            }
++        }
++    }
++    // check 14, last: each host-side backend other than the CPU says per split whether it can run behind the gate (no GPU call of its own);
++    // every other check has passed, so an answer of true means the split will run gated unless a later backend refuses
++    for (int i = 0; i < sched->n_splits; i++) {
++        const int b = sched->splits[i].backend_id;
++        if (b != cpu_id && sched->ho_host_ok[b] && !sched->ho_host_ok[b](sched->backends[b], &sched->splits[i].graph)) {
++            { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 14); } return false; }
 +        }
 +    }
 +    return true;
@@ -442,7 +447,7 @@ index 6bb6137b9..02ef1f315 100644
      struct ggml_backend_sched_split * splits = sched->splits;
  
      int prev_backend_id = -1;
-@@ -2410,6 +2827,8 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -2410,6 +2832,8 @@ ggml_backend_sched_t ggml_backend_sched_new(
      GGML_ASSERT(ggml_backend_dev_type(ggml_backend_get_device(backends[n_backends - 1])) == GGML_BACKEND_DEVICE_TYPE_CPU);
  
      struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
@@ -451,7 +456,7 @@ index 6bb6137b9..02ef1f315 100644
  
      const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
      sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
-@@ -2485,6 +2904,14 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2485,6 +2909,14 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
          }
          ggml_backend_event_free(sched->prefetch_events[b]);
      }
