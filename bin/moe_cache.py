@@ -6949,7 +6949,17 @@ def mtp_served_edge_stage(a, cmd, ncmoe, user_args, machine, ls, model, ctx, eng
         failed = known_failed_edge(a, machine, ls, model, ctx, cmd, engine)
         if failed is None or int(cur) > failed:
             return cmd, ncmoe
-        new = failed + 1 if not n_layers else min(failed + 1, int(n_layers))
+        cap = None
+        if n_layers:
+            cap = int(n_layers)
+            if arg_after(cmd, "-md", "--model-draft") is None:       # the head inside the model file adds its block(s): --n-cpu-moe 41 is real on a 40-layer Qwen4 + 1 MTP block
+                try:
+                    planner_path()
+                    from gguf_plan import mtp_layers
+                    cap += int(mtp_layers(model)[0] or 0)
+                except Exception:
+                    pass
+        new = failed + 1 if cap is None else min(failed + 1, cap)
         if new <= int(cur):
             return cmd, ncmoe
         out = list(cmd)

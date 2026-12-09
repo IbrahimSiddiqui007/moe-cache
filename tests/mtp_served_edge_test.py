@@ -16,6 +16,11 @@ said = []
 mc.say = lambda s, err=False: said.append(s)
 edge = [40]
 mc.known_failed_edge = lambda a, machine, ls, model, ctx, cmd, engine: edge[0]
+sys.path.insert(0, os.path.join(ROOT, "planner"))
+import gguf_plan  # noqa: E402
+heads = [0]
+gguf_plan.mtp_layers = lambda model: (heads[0], heads[0])
+mc.planner_path = lambda: None
 MTP = ["llama-server", "-m", "x.gguf", "--n-cpu-moe", "40", "--spec-type", "draft-mtp"]
 st = lambda cmd, user=(), n=40, layers=41: mc.mtp_served_edge_stage(None, list(cmd), str(n), list(user), None, "ls", "x.gguf", 32768, "plugin", layers)
 cmd, n = st(MTP)
@@ -44,5 +49,13 @@ REAL = b"1.05.072.851 E ggml_vulkan: graph compute failed (vk::Device::allocateM
 check(mc.served_oom_line(REAL) and mc.served_oom_line(REAL.decode()), "served_oom_line: the real Vulkan line (bytes and text)")
 check(not mc.served_oom_line(b"ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n") and not mc.served_oom_line(b"graph compute failed: aborted\n"),
       "served_oom_line: neither half alone")
+# a 40-layer model with its MTP block inside (Qwen4): the block counts, so 40 -> 41 is allowed (the laptop dry run stayed at 40 before this)
+heads[0] = 1
+edge[0] = 40
+cmd, n = st(MTP, layers=40)
+check(n == "41", f"40 expert layers + 1 MTP block: failed at 40 -> 41 [{n}]")
+cmd, n = st(MTP + ["-md", "head.gguf"], layers=40)
+check(n == "40", f"a separate head file adds no block to the model: capped at 40 [{n}]")
+heads[0] = 0
 print("FAILED: " + "; ".join(fails) if fails else "mtp_served_edge_test: all passed")
 sys.exit(1 if fails else 0)
