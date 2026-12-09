@@ -10,14 +10,37 @@ struct moe_cache_buffer_ctx {
     size_t size;
     std::vector<uint8_t> committed;   // Windows, cache mode: one flag per 64 KiB chunk already committed (see buf_init_tensor)
     std::mutex cmu;
+    ggml_backend_buffer_t pin = nullptr;   // CACHE-1421 P (GGML_SCHED_HANDOVER): the memory is this pinned buffer of the GPU device (committed, owned here)
 };
+
+// CACHE-1421 redesign B, part P: with llama.cpp's patch 0098 hand-over on (GGML_SCHED_HANDOVER=1/2), our compute buffers (split inputs and outputs)
+// must be memory the GPU has mapped, so the scheduler can copy to and from them inside its gated GPU submissions without a staging copy.
+bool ho_switch_on() {
+    static const bool on = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) >= 1; }();
+    return on;
+}
+
+// the GPU device whose pinned memory our compute buffers use: the long-prompt device, else the first GPU (the scheduler's GPU in a one-GPU setup;
+// with another device the scheduler's check 12 fails and every graph keeps the normal path)
+ggml_backend_dev_t ho_pin_dev() {
+    if (S().gpu_dev) {
+        return S().gpu_dev;
+    }
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        if (ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+            return d;
+        }
+    }
+    return nullptr;
+}
 
 // In cache mode the buffer is reserved address space only. On Linux untouched pages appear zero-filled on first touch; on Windows a reserved page
 // faults on any access until it is committed. Expert tensors get their pages from the reads; every other tensor in the buffer (the scheduler's
 // compute buffer: node outputs that ggml's kernels write through tensor->data, with no buffer call) is committed here, once per 64 KiB chunk.
 // Found on the MSI Claw (RESULTS 50): cache mode crashed in the first graph with an access violation inside the compute buffer.
 void buf_commit_once(moe_cache_buffer_ctx * c, const void * p, size_t size) {
-    if (!plat::is_windows || size == 0) {
+    if (!plat::is_windows || size == 0 || c->pin) {
         return;
     }
     constexpr size_t CH = 64 * 1024;
@@ -112,7 +135,11 @@ void buf_free(ggml_backend_buffer_t buffer) {
     if (S().cache_on) {
         S().forget_range((const char *) c->base, c->size);
     }
-    plat::mem_release(c->base, c->size);
+    if (c->pin) {
+        ggml_backend_buffer_free(c->pin);
+    } else {
+        plat::mem_release(c->base, c->size);
+    }
     delete c;
 }
 
@@ -120,8 +147,8 @@ void * buf_base(ggml_backend_buffer_t buffer) {
     return buf_ctx(buffer)->base;
 }
 
-void buf_memset(ggml_backend_buffer_t, ggml_tensor * t, uint8_t v, size_t off, size_t size) {
-    if (!plat::mem_commit((char *) t->data + off, size)) {
+void buf_memset(ggml_backend_buffer_t buffer, ggml_tensor * t, uint8_t v, size_t off, size_t size) {
+    if (!buf_ctx(buffer)->pin && !plat::mem_commit((char *) t->data + off, size)) {
         commit_fatal(t->name, size);
     }
     memset((char *) t->data + off, v, size);
@@ -205,18 +232,38 @@ ggml_backend_buffer_type_t get_buft_host();
 
 ggml_backend_buffer_t buft_alloc(ggml_backend_buffer_type_t buft, size_t size) {
     size = round_up(std::max<size_t>(size, 1));
-    void * p = plat::mem_reserve(size);
+    // compute buffers (allocated after the weights registered) under the hand-over switch: pinned GPU-device memory, else as before
+    ggml_backend_buffer_t pin = nullptr;
+    if (ho_switch_on() && S().cache_on && !S().by_tensor.empty()) {
+        ggml_backend_dev_t d = ho_pin_dev();
+        ggml_backend_buffer_type_t hb = d ? ggml_backend_dev_host_buffer_type(d) : nullptr;
+        pin = hb ? ggml_backend_buft_alloc_buffer(hb, size) : nullptr;
+        if (!pin || !ggml_backend_buffer_get_base(pin)) {
+            if (pin) {
+                ggml_backend_buffer_free(pin);
+                pin = nullptr;
+            }
+            static bool warned = false;
+            if (!warned) {
+                warned = true;
+                fprintf(stderr, "moe-cache: GGML_SCHED_HANDOVER: no pinned GPU memory for a %.1f MiB compute buffer: plain memory, so the hand-over keeps the normal path\n", size / 1048576.0);
+            }
+        } else if (getenv("GGML_SCHED_HANDOVER") && atoi(getenv("GGML_SCHED_HANDOVER")) >= 2) {
+            fprintf(stderr, "moe-cache: GGML_SCHED_HANDOVER: compute buffer %.1f MiB in pinned memory of %s\n", size / 1048576.0, ggml_backend_dev_name(d));
+        }
+    }
+    void * p = pin ? ggml_backend_buffer_get_base(pin) : plat::mem_reserve(size);
     if (!p) {
         fprintf(stderr, "%s\n", mcmsg::reserve_failed(size).c_str());      // AUD-014: llama.cpp's own error names nothing
         return nullptr;
     }
-    if (!S().cache_on) {
+    if (!S().cache_on && !pin) {
         if (!plat::mem_commit(p, size)) {   // pass-through mode: the weights are copied in, all pages are needed
             plat::mem_release(p, size);
             return nullptr;              // llama.cpp reports the failed allocation
         }
     }
-    auto * c = new moe_cache_buffer_ctx{ p, size, {}, {} };
+    auto * c = new moe_cache_buffer_ctx{ p, size, {}, {}, pin };
     // E1 (on by default, MOE_CACHE_HOST_OUT=0 off; RESULTS 76): our compute buffers are plain memory, but a type that is not host sends every output through
     // ggml_backend_tensor_copy's slowest path: malloc, get, tensor_set, free (a 34k prompt: 35 % of the time between our graphs, plus the page faults of each fresh malloc).
     // Weights are registered before any compute buffer is allocated and keep the plain type: their bytes may not be loaded. Same bytes either way.

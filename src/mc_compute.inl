@@ -355,6 +355,66 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
 void be_sync(ggml_backend_t backend);
 void be_forward_abort(moe_cache_backend_ctx * c);
 
+// ---- CACHE-1421 redesign B, part P: llama.cpp patch 0098 (GGML_SCHED_HANDOVER) asks per split whether our split can run behind its GPU gate ----
+// While gated, llama.cpp's next GPU submission waits for the host to finish our split, and the GPU queue is shared: any GPU call of ours that waits
+// for the GPU would wait for itself. So a split is accepted only when it makes no GPU call; the scheduler then reads our GPU-side inputs itself.
+std::atomic<uint64_t> g_ho_accepted{0}, g_ho_refused{0}, g_ho_gpu_touch{0};
+
+bool ho_debug_on() {
+    static const bool on = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) >= 2; }();
+    return on;
+}
+
+// a GPU call is about to be made for graph cg: counted (and printed once) when cg was accepted to run behind the gate
+void ho_note_gpu(moe_cache_backend_ctx * c, const ggml_cgraph * cg, const char * site) {
+    if (c->ho_ok_nodes.empty() || !c->ho_ok_nodes.count((const void *) cg)) {
+        return;
+    }
+    if (g_ho_gpu_touch.fetch_add(1) == 0 || ho_debug_on()) {
+        fprintf(stderr, "moe-cache: HO gated graph made a GPU call (%s): this must not happen (CACHE-1421 P)\n", site);
+    }
+}
+
+bool ho_host_split_ok(ggml_backend_t backend, ggml_cgraph * cg) {
+    auto * c = (moe_cache_backend_ctx *) backend->context;
+    state_t & s = S();
+    static const bool free_after = mcenv::env_on("MOE_CACHE_GPU_FREE_AFTER_PROMPT");
+    const char * why = nullptr;
+    if (!c->async_src.empty()) {
+        why = "GPU reads still queued";
+    } else if (hybrid_requested() || c->hb_buf) {
+        why = "hybrid bank";
+    } else if (gpu_cache_mode()) {
+        why = "GPU_CACHE mode";
+    } else if (po_active()) {
+        why = "prompt offload";
+    } else if (s.gpu_dev2) {
+        why = "second GPU";
+    } else if (free_after && c->blocks_ran) {
+        why = "block buffer release pending";
+    } else if (s.cache_on && s.gpu_dev && !c->gpu_failed && s.gpu_min_tokens > 0) {
+        for (int i = 0; i < ggml_graph_n_nodes(cg) && !why; i++) {
+            const ggml_tensor * nd = ggml_graph_node(cg, i);
+            if (nd->op == GGML_OP_MUL_MAT_ID && nd->src[1] && nd->src[1]->ne[2] >= s.gpu_min_tokens) {
+                why = "long batch (GPU block)";
+            }
+        }
+    }
+    if (why) {
+        c->ho_ok_nodes.erase((const void *) cg);
+        if (g_ho_refused.fetch_add(1) == 0 || ho_debug_on()) {
+            fprintf(stderr, "moe-cache: HO split refused: %s\n", why);
+        }
+        return false;
+    }
+    if (c->ho_ok_nodes.size() > 4096) {
+        c->ho_ok_nodes.clear();
+    }
+    c->ho_ok_nodes.insert((const void *) cg);
+    g_ho_accepted.fetch_add(1);
+    return true;
+}
+
 enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     auto * c = (moe_cache_backend_ctx *) backend->context;
     state_t & s = S();
@@ -382,6 +442,9 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
     const uint64_t sy0 = seg_times ? now_ns() : 0;
+    if (!c->async_src.empty()) {
+        ho_note_gpu(c, cg, "queued reads");
+    }
     be_sync(backend);   // N15: inputs read asynchronously from the GPU (be_cpy_tensor_async) must have arrived
     if (seg_times) {
         s.ns_sync += now_ns() - sy0;
@@ -685,6 +748,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             any_long = any_long || gr.n_tok >= s.gpu_min_tokens;
         }
         if (mcrelease::should_release(free_after, c->blocks_ran, any_long) && c->gpu && c->galloc) {
+            ho_note_gpu(c, cg, "block buffer release");
             gpu_release_block_buffer(c);
         }
     }
@@ -725,6 +789,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             c->seg_nomem = false;
             c->seg_why = nullptr;
             const uint64_t gs0 = seg_times ? now_ns() : 0;
+            ho_note_gpu(c, cg, "long-prompt GPU block");
             bool ok = gpu_segment_guarded(c, s, cg, gr.first, gr.last, seg);
             if (!ok && c->seg_nomem && c->hb_buf) {
                 hybrid_drop(c, s);         // the hybrid bank holds the memory the long-prompt block needs: free it now, load it again at the next decode step

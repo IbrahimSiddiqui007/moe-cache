@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 6bb6137b9..c38088697 100644
+index 6bb6137b9..b94218dd8 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1289,6 +1289,19 @@ struct ggml_backend_sched {
+@@ -1289,6 +1289,24 @@ struct ggml_backend_sched {
  
      // backends that take host inputs with set_tensor_async, see ggml_backend_dev_caps
      bool fast_async_host_input[GGML_SCHED_MAX_BACKENDS];
@@ -19,10 +19,15 @@ index 6bb6137b9..c38088697 100644
 +    void (*ho_gate_signal)(ggml_backend_t, ggml_backend_event_t, uint64_t);
 +    void (*ho_read_barrier)(ggml_backend_t);
 +    bool (*ho_host_ptr_ok)(ggml_backend_t, const void *, size_t);
++    // host-side backends other than the CPU backend (the moe-cache plugin): looked up by name, per backend; NULL = not host-side
++    bool (*ho_host_ok[GGML_SCHED_MAX_BACKENDS])(ggml_backend_t, struct ggml_cgraph *);
++    bool     ho_host_ok_read;
++    char *   ho_host;       // per split of the current graph: 1 = runs on the host side (the CPU backend or such a backend)
++    int      ho_host_cap;
      struct ggml_tensor * prefetched[GGML_SCHED_MAX_SPLIT_INPUTS];
      int n_prefetched;
      int prefetch_split;     // the split that reads the prefetched inputs
-@@ -2304,8 +2317,262 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+@@ -2304,8 +2322,332 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
      }
  }
  
@@ -35,7 +40,9 @@ index 6bb6137b9..c38088697 100644
 +//   - before the CPU split runs, the next GPU split is recorded and submitted behind a wait on a host-signaled timeline value,
 +//     so its recording overlaps GPU and CPU work and the GPU starts as soon as the host signals;
 +//   - the host waits for the event (no fence), runs the CPU split, and signals the value.
-+// It applies only to graphs whose splits alternate between one GPU backend and the CPU backend, without pipeline parallelism
++// Host side means the CPU backend, or a backend whose registry has "ggml_backend_handover_host_split_ok" and returns true for that
++// split (the moe-cache plugin, DECODE-1402); several host-side splits in a row form one host run: one wait before it, one signal after.
++// It applies only to graphs whose splits alternate between one GPU backend and the host side, without pipeline parallelism
 +// or an eval callback, when every host tensor crossing a boundary is in memory the GPU backend has mapped (else that graph
 +// takes the normal path). The GPU backend provides the gate functions by name (ggml-vulkan does).
 +
@@ -66,16 +73,59 @@ index 6bb6137b9..c38088697 100644
 +    return host != NULL && ggml_backend_buffer_get_type(buf) == host;
 +}
 +
++// whether a split input's data lives in host memory (a host-side split produced it, or a host buffer holds it)
++static bool ggml_backend_sched_ho_src_is_host(const struct ggml_tensor * t) {
++    ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
++    return buf != NULL && ggml_backend_buffer_is_host(buf);
++}
++
++// copy the inputs of host-side split r whose data is already in host memory (an earlier host-side split made them)
++static void ggml_backend_sched_ho_copy_host_inputs(ggml_backend_sched_t sched, int r) {
++    struct ggml_backend_sched_split * split = &sched->splits[r];
++    for (int j = 0; j < split->n_inputs; j++) {
++        struct ggml_tensor * input = split->inputs[j];
++        if (sched->hv_tensor_requires_copy[hash_id(input)] && ggml_nbytes(input) > 0 && ggml_backend_sched_ho_src_is_host(input)) {
++            ggml_backend_tensor_copy(input, tensor_copy(input, split->backend_id, 0));
++        }
++    }
++}
++
 +// whether this graph can take the handover path; sets up the backend functions and events on first use
 +static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
 +    if (sched->n_copies != 1 || sched->callback_eval != NULL || sched->n_splits < 3) {
 +        { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 1); } return false; }
 +    }
 +    const int cpu_id = sched->n_backends - 1;
++    if (!sched->ho_host_ok_read) {
++        sched->ho_host_ok_read = true;
++        for (int b = 0; b < cpu_id; b++) {
++            ggml_backend_dev_t d = ggml_backend_get_device(sched->backends[b]);
++            ggml_backend_reg_t r = d ? ggml_backend_dev_backend_reg(d) : NULL;
++            sched->ho_host_ok[b] = r ? (bool (*)(ggml_backend_t, struct ggml_cgraph *)) ggml_backend_reg_get_proc_address(r, "ggml_backend_handover_host_split_ok") : NULL;
++        }
++    }
++    if (sched->ho_host_cap < sched->n_splits) {
++        char * h = (char *) realloc(sched->ho_host, (size_t) sched->n_splits);
++        if (h == NULL) {
++            { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 15); } return false; }
++        }
++        sched->ho_host = h;
++        sched->ho_host_cap = sched->n_splits;
++    }
 +    int gpu = -1;
 +    for (int i = 0; i < sched->n_splits; i++) {
 +        const int b = sched->splits[i].backend_id;
++        sched->ho_host[i] = 0;
 +        if (b == cpu_id) {
++            sched->ho_host[i] = 1;
++            continue;
++        }
++        if (sched->ho_host_ok[b]) {
++            // a host-side backend: it says per graph whether it can run behind the gate (no GPU call of its own in this split)
++            if (!sched->ho_host_ok[b](sched->backends[b], &sched->splits[i].graph)) {
++                { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 14); } return false; }
++            }
++            sched->ho_host[i] = 1;
 +            continue;
 +        }
 +        if (gpu >= 0 && gpu != b) {
@@ -136,8 +186,14 @@ index 6bb6137b9..c38088697 100644
 +            if (ggml_backend_sched_is_host_weight(input)) {
 +                { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 10); } return false; } // weight uploads (op offload) keep the normal path
 +            }
++            if (sched->ho_host[i] && ggml_backend_sched_ho_src_is_host(input)) {
++                continue;   // host -> host (e.g. CPU split -> plugin split): a plain copy on the host, the GPU is not involved
++            }
 +            const struct ggml_tensor * host = split->backend_id == gpu ? input : tensor_copy(input, split->backend_id, 0);
-+            if (!ggml_backend_sched_ho_is_mapped(sched, host)) {
++            const ggml_backend_buffer_t hbuf = host->view_src ? host->view_src->buffer : host->buffer;
++            // the GPU device's own host buffer type, or any host buffer whose range the GPU has mapped (checked next, check 12):
++            // a host-side backend's compute buffers carved from the GPU's pinned memory
++            if (!ggml_backend_sched_ho_is_mapped(sched, host) && !(hbuf && ggml_backend_buffer_is_host(hbuf))) {
 +                { if (sched->ho_debug) { fprintf(stderr, "HO graph keeps the normal path (check %d)\n", 11); } return false; }
 +            }
 +            // the GPU must reach that host memory without a staging copy: a staging read or a failed async copy would wait
@@ -170,7 +226,10 @@ index 6bb6137b9..c38088697 100644
 +            continue;
 +        }
 +        struct ggml_tensor * input_cpy = tensor_copy(input, split->backend_id, 0);
-+        if (!gb->iface.cpy_tensor_async(sched->backends[sched->n_backends - 1], gb, input, input_cpy)) {
++        // source backend: the host-side backend the input was assigned to (only the CPU-copy shortcut reads it; off while gated)
++        const int src_id = tensor_backend_id(input);
++        ggml_backend_t src_backend = src_id >= 0 && src_id < sched->n_backends ? sched->backends[src_id] : sched->backends[sched->n_backends - 1];
++        if (!gb->iface.cpy_tensor_async(src_backend, gb, input, input_cpy)) {
 +            *ec = GGML_STATUS_FAILED;
 +            return NULL;
 +        }
@@ -179,14 +238,17 @@ index 6bb6137b9..c38088697 100644
 +    if (*ec != GGML_STATUS_SUCCESS || k + 1 >= sched->n_splits) {
 +        return NULL;
 +    }
-+    struct ggml_backend_sched_split * next = &sched->splits[k + 1];
-+    for (int j = 0; j < next->n_inputs; j++) {
-+        struct ggml_tensor * input = next->inputs[j];
-+        if (!sched->hv_tensor_requires_copy[hash_id(input)] || ggml_nbytes(input) == 0) {
-+            continue;
++    // the reads of every split of the host run that follows: inputs whose data is on the GPU (host -> host inputs are copied on the host)
++    for (int r = k + 1; r < sched->n_splits && sched->ho_host[r]; r++) {
++        struct ggml_backend_sched_split * next = &sched->splits[r];
++        for (int j = 0; j < next->n_inputs; j++) {
++            struct ggml_tensor * input = next->inputs[j];
++            if (!sched->hv_tensor_requires_copy[hash_id(input)] || ggml_nbytes(input) == 0 || ggml_backend_sched_ho_src_is_host(input)) {
++                continue;
++            }
++            struct ggml_tensor * input_cpy = tensor_copy(input, next->backend_id, 0);
++            gb->iface.get_tensor_async(gb, input, input_cpy->data, 0, ggml_nbytes(input));
 +        }
-+        struct ggml_tensor * input_cpy = tensor_copy(input, next->backend_id, 0);
-+        gb->iface.get_tensor_async(gb, input, input_cpy->data, 0, ggml_nbytes(input));
 +    }
 +    sched->ho_read_barrier(gb);
 +    ggml_backend_event_t ev = sched->ho_done[(*n_done)++ & 1];
@@ -198,13 +260,13 @@ index 6bb6137b9..c38088697 100644
 +    const int gpu = sched->ho_gpu;
 +    ggml_backend_t gb = sched->backends[gpu];
 +    int n_done = 0;
-+    ggml_backend_event_t ev_prev = NULL;   // recorded after the GPU split before the current CPU split
++    ggml_backend_event_t ev_prev = NULL;   // recorded after the GPU split before the current host run
 +    bool pre_issued = false;               // the current GPU split was already submitted
 +    enum ggml_status ec = GGML_STATUS_SUCCESS;
 +
 +    for (int k = 0; k < sched->n_splits; k++) {
 +        struct ggml_backend_sched_split * split = &sched->splits[k];
-+        if (split->backend_id == gpu) {
++        if (!sched->ho_host[k]) {
 +            if (!pre_issued) {
 +                ev_prev = ggml_backend_sched_ho_issue_gpu(sched, k, &n_done, &ec);
 +                if (ec != GGML_STATUS_SUCCESS) {
@@ -214,10 +276,15 @@ index 6bb6137b9..c38088697 100644
 +            pre_issued = false;
 +            continue;
 +        }
-+        // CPU split k: submit GPU split k+1 behind the gate first, so it is recorded while the GPU and the CPU work
++        // host run k..m (the CPU backend and/or a host-side backend such as the moe-cache plugin)
++        int m = k;
++        while (m + 1 < sched->n_splits && sched->ho_host[m + 1]) {
++            m++;
++        }
++        // submit GPU split m+1 behind the gate first, so it is recorded while the GPU and the host work
 +        bool gated = false;
 +        ggml_backend_event_t ev_next = NULL;
-+        if (k + 1 < sched->n_splits) {
++        if (m + 1 < sched->n_splits) {
 +            const uint64_t v = sched->ho_gate_val + 1;
 +            if (!sched->ho_gate_wait(gb, sched->ho_gate, v)) {
 +                ggml_backend_sched_ho_off(sched, "the GPU backend cannot wait for the host on this device");
@@ -225,6 +292,7 @@ index 6bb6137b9..c38088697 100644
 +                if (ev_prev) {
 +                    ggml_backend_event_synchronize(ev_prev);
 +                }
++                ggml_backend_sched_ho_copy_host_inputs(sched, k);
 +                ec = ggml_backend_graph_compute_async(sched->backends[split->backend_id], &split->graph);
 +                if (ec != GGML_STATUS_SUCCESS) {
 +                    return ec;
@@ -249,28 +317,35 @@ index 6bb6137b9..c38088697 100644
 +            sched->ho_gate_val = v;
 +            gated = true;
 +            if (sched->ho_debug) {
-+                fprintf(stderr, "HO cpu split %d: gate wait %llu\n", k, (unsigned long long) v);
++                fprintf(stderr, "HO host run %d..%d: gate wait %llu\n", k, m, (unsigned long long) v);
 +            }
-+            ev_next = ggml_backend_sched_ho_issue_gpu(sched, k + 1, &n_done, &ec);
++            ev_next = ggml_backend_sched_ho_issue_gpu(sched, m + 1, &n_done, &ec);
 +            pre_issued = true;
 +        }
 +        if (ec == GGML_STATUS_SUCCESS) {
 +            if (ev_prev) {
-+                if (sched->ho_debug) { fprintf(stderr, "HO cpu split %d: wait event\n", k); }
-+                ggml_backend_event_synchronize(ev_prev);   // the GPU split before this one and its reads are done
++                if (sched->ho_debug) { fprintf(stderr, "HO host run %d..%d: wait event\n", k, m); }
++                ggml_backend_event_synchronize(ev_prev);   // the GPU split before this run and its reads are done
 +            }
-+            if (sched->ho_debug) { fprintf(stderr, "HO cpu split %d: compute (%d nodes)\n", k, split->graph.n_nodes); }
-+            ec = ggml_backend_graph_compute_async(sched->backends[split->backend_id], &split->graph);
++            for (int r = k; r <= m && ec == GGML_STATUS_SUCCESS; r++) {
++                struct ggml_backend_sched_split * sr = &sched->splits[r];
++                ggml_backend_sched_ho_copy_host_inputs(sched, r);
++                if (sched->ho_debug) { fprintf(stderr, "HO host split %d (%s): compute (%d nodes)\n", r, ggml_backend_name(sched->backends[sr->backend_id]), sr->graph.n_nodes); }
++                // host-side backends compute synchronously (CPU backend; the plugin reports no async), so no synchronize here:
++                // the plugin's synchronize would wait for its queued GPU reads, which a gated graph must not have (host_split_ok)
++                ec = ggml_backend_graph_compute_async(sched->backends[sr->backend_id], &sr->graph);
++            }
 +        }
 +        if (gated) {
 +            // always signal, also on an error: the pre-submitted GPU split must not wait forever
 +            sched->ho_gate_signal(gb, sched->ho_gate, sched->ho_gate_val);
-+            if (sched->ho_debug) { fprintf(stderr, "HO cpu split %d: signaled %llu\n", k, (unsigned long long) sched->ho_gate_val); }
++            if (sched->ho_debug) { fprintf(stderr, "HO host run %d..%d: signaled %llu\n", k, m, (unsigned long long) sched->ho_gate_val); }
 +        }
 +        if (ec != GGML_STATUS_SUCCESS) {
 +            return ec;
 +        }
 +        ev_prev = ev_next;
++        k = m;
 +    }
 +    return GGML_STATUS_SUCCESS;
 +}
@@ -285,7 +360,7 @@ index 6bb6137b9..c38088697 100644
      struct ggml_backend_sched_split * splits = sched->splits;
  
      int prev_backend_id = -1;
-@@ -2410,6 +2677,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -2410,6 +2752,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
      GGML_ASSERT(ggml_backend_dev_type(ggml_backend_get_device(backends[n_backends - 1])) == GGML_BACKEND_DEVICE_TYPE_CPU);
  
      struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
@@ -293,13 +368,14 @@ index 6bb6137b9..c38088697 100644
  
      const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
      sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
-@@ -2485,6 +2753,9 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2485,6 +2828,10 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
          }
          ggml_backend_event_free(sched->prefetch_events[b]);
      }
 +    ggml_backend_event_free(sched->ho_gate);
 +    ggml_backend_event_free(sched->ho_done[0]);
 +    ggml_backend_event_free(sched->ho_done[1]);
++    free(sched->ho_host);
      ggml_gallocr_free(sched->galloc);
      ggml_free(sched->ctx);
      ggml_hash_set_free(&sched->hash_set);
@@ -319,7 +395,7 @@ index e8d0d5088..513e09dc8 100644
      std::vector<vk_context_ref> tensor_ctxs;
  
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 23cf2ddc1..bcbb55f3d 100644
+index 23cf2ddc1..78ea947e6 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -6930,6 +6930,15 @@ void ggml_vk_ctx_begin(vk_device& device, vk_context& subctx) {
@@ -459,7 +535,7 @@ index 23cf2ddc1..bcbb55f3d 100644
          // 1. drain the device: nothing of the half-built graph may still run when its state is dropped
          try { ctx->device->device.waitIdle(); } catch (...) {}
          try {
-@@ -18114,6 +18170,62 @@ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_even
+@@ -18114,6 +18170,66 @@ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_even
      }
  }
  
@@ -471,6 +547,10 @@ index 23cf2ddc1..bcbb55f3d 100644
 +    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
 +    vk_event * vkev = (vk_event *)event->context;
 +    if (ctx->device->serialize_submissions || !ctx->device->support_async) {
++        return false;
++    }
++    // GGML_VK_PERF_LOGGER submits and waits for a fence inside graph_compute: behind the gate that wait never ends (hang seen 12-09)
++    if (vk_perf_logger_enabled) {
 +        return false;
 +    }
 +    ctx->handover_wait = { vkev->tl_semaphore.s, value };
@@ -522,7 +602,7 @@ index 23cf2ddc1..bcbb55f3d 100644
  static ggml_backend_i ggml_backend_vk_interface = {
      /* .get_name                = */ ggml_backend_vk_name,
      /* .free                    = */ ggml_backend_vk_free,
-@@ -19240,6 +19352,18 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+@@ -19240,6 +19356,18 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
          return (void *) ggml_backend_vk_comm_allreduce_tensor;
      }
  #endif
