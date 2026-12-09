@@ -188,6 +188,14 @@ static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
     c->galloc_in_alloc = c->galloc;
     const bool ok = ggml_gallocr_alloc_graph(c->galloc, g);
     c->galloc_in_alloc = nullptr;
+    if (!ok) {              // PLUGIN-1454: false = the growth failed after the old buffer was freed (ordinary Vulkan out-of-memory): see mc_galloc.h
+        try {
+            ggml_backend_synchronize(c->gpu);
+        } catch (...) {
+        }
+        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, ggml_backend_get_default_buffer_type(c->gpu), c->tmpls);
+        c->blocks_ran = false;
+    }
     return ok;
 }
 

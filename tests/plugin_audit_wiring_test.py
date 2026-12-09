@@ -41,6 +41,15 @@ chk("prealloc_size_y = ctx->prealloc_y ? ctx->prealloc_y->size : 0;" in p93, "PL
 p96 = rd("patches/llama.cpp/0096-vulkan-generated-epilogue-fusion.patch")
 chk("std::max<size_t>(128, ctx->device->properties.limits.minStorageBufferOffsetAlignment)" not in p96, "PLUGIN-1398: 0096 must not change the alignment unconditionally")
 chk("if (ggml_vk_codegen_enabled(ctx->device)) {\n+        align = std::max<size_t>(128, align);" in p96, "PLUGIN-1398: the 128-byte alignment only with the codegen switch on")
+# PLUGIN-1454: a false return of the graph allocator (ordinary Vulkan out-of-memory) frees the kept graphs and replaces the allocator (behaviour: tests/galloc_failed_alloc_test.cpp)
+be = rd("src/mc_backend.inl"); ga = be[be.index("static bool galloc_alloc_graph("):be.index("void hybrid_pg_clear(")]
+call, after = ga.find("ggml_gallocr_alloc_graph(c->galloc, g)"), ga.find("if (!ok) {")
+chk(0 <= call < after < ga.find("mcalloc::replace_after_failed_alloc(c->galloc,", after) < ga.rindex("return ok;"), "PLUGIN-1454: galloc_alloc_graph replaces the allocator when ggml_gallocr_alloc_graph returned false")
+chk("ggml_backend_get_default_buffer_type(c->gpu), c->tmpls);" in ga, "PLUGIN-1454: the replacement is built on the card's buffer type and takes the kept graphs (c->tmpls) with it")
+chk(be.count("ggml_gallocr_alloc_graph(") == 1 and be.count("galloc_alloc_graph(c, ") == 2, "PLUGIN-1454: every GPU-block allocation goes through galloc_alloc_graph (no direct ggml_gallocr_alloc_graph)")
+mg = rd("src/mc_galloc.h"); fn = mg[mg.index("replace_after_failed_alloc("):]
+chk(fn.index("ggml_free(k.ctx)") < fn.index("kept.clear()") < fn.index("ggml_gallocr_free(galloc)") < fn.index("ggml_gallocr_new(buft)"), "PLUGIN-1454: kept graphs are freed before the old allocator, then a new one is made")
+chk('#include "mc_galloc.h"' in rd("src/moe_cache_plugin.cpp"), "PLUGIN-1454: the plugin includes mc_galloc.h")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")

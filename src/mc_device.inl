@@ -292,6 +292,16 @@ extern "C" MOE_CACHE_EXPORT void moe_cache_register(void) {
 // LD_PRELOAD loading (Linux builds that link their backends directly); on Windows the library is loaded through GGML_BACKEND_PATH
 __attribute__((constructor)) static void moe_cache_autoload() {
     if (mcenv::env_on("MOE_CACHE_PRELOAD") && !(getenv("MOE_CACHE_DISABLE") && *getenv("MOE_CACHE_DISABLE") && strcmp(getenv("MOE_CACHE_DISABLE"), "0") != 0)) {
+        Dl_info self;       // PLUGIN-1455: the loader has read LD_PRELOAD; children (llama.cpp's crash handler starts gdb) must not preload the plugin too
+        const char * pre = getenv("LD_PRELOAD");
+        if (pre && dladdr((void *) &moe_cache_autoload, &self) && self.dli_fname) {
+            const std::string rest = mcpreload::without_entry(pre, self.dli_fname);
+            if (rest.empty()) {
+                unsetenv("LD_PRELOAD");
+            } else {
+                setenv("LD_PRELOAD", rest.c_str(), 1);
+            }
+        }
         const int api = moe_cache_api_of_ggml(ggml_version());
         if (api > 0 && api != GGML_BACKEND_API_VERSION) {   // registering would hand the server a struct of the wrong layout
             fprintf(stderr, "moe-cache: this plugin was built for ggml backend API %d but the server uses ggml %s (API %d): not loaded, the model loads the normal way. "
