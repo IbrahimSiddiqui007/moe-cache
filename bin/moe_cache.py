@@ -4991,7 +4991,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                     say(f"moe-cache: looped model: compute buffer of the compact bias sized by {_lcf_why}")
                     a.loop_compact_fit_said = True
             kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the full long-prompt block room at every context (LAUNCHER-1303/1236)
-            kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"])
+            kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"], draft_ub=kw["mtp_draft_ub"])
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
             tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
@@ -5092,7 +5092,7 @@ def load_record_on():
     return os.environ.get("MOE_CACHE_LOAD_RECORD", "1") != "0"
 
 
-def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None):
+def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None, draft_ub=None):
     """What the last real loads of this model on this machine and llama.cpp build measured (planner/load_record.py), in the form gguf_plan.tune takes. Nothing measured
     (the record is off with MOE_CACHE_LOAD_RECORD=0, --vram was given, the GPU is unknown, nothing recorded): no sizes, and LAUNCHER-1480 (R22) "miss" says why; "miss_by_ub"
     says it per micro-batch that found no buffers (a plan at -ub 4096 with a record only at 2048 names it), "miss_weights" for the weights."""
@@ -5116,7 +5116,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
         ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
         for u in ubs:
-            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=MTP_DRAFT_UB if mtp else None)
+            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=(draft_ub or MTP_DRAFT_UB) if mtp else None)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
                 if k in m:
                     out[k] = m[k]
