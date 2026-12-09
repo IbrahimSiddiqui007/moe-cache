@@ -1,19 +1,22 @@
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 6bb6137b9..d03c10541 100644
+index 6bb6137b9..950e7c573 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -23,6 +23,10 @@
+@@ -23,6 +23,13 @@
  #include <unordered_map>
  #include <unordered_set>
  #include <vector>
 +#include <atomic>
 +#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 +#include <immintrin.h>   // _mm_pause (0098 part D)
++#elif defined(_M_ARM64)
++#include <intrin.h>      // __yield (0098 part D)
 +#endif
++static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t) && std::atomic<uint32_t>::is_always_lock_free, "0098 doorbell reads a mapped 32-bit word as an atomic");
  
  #ifdef __APPLE__
  #include <sys/types.h>
-@@ -1289,6 +1293,31 @@ struct ggml_backend_sched {
+@@ -1289,6 +1296,31 @@ struct ggml_backend_sched {
  
      // backends that take host inputs with set_tensor_async, see ggml_backend_dev_caps
      bool fast_async_host_input[GGML_SCHED_MAX_BACKENDS];
@@ -45,7 +48,7 @@ index 6bb6137b9..d03c10541 100644
      struct ggml_tensor * prefetched[GGML_SCHED_MAX_SPLIT_INPUTS];
      int n_prefetched;
      int prefetch_split;     // the split that reads the prefetched inputs
-@@ -2304,8 +2333,401 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+@@ -2304,8 +2336,403 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
      }
  }
  
@@ -100,8 +103,10 @@ index 6bb6137b9..d03c10541 100644
 +static inline void ggml_backend_sched_ho_relax(void) {
 +#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 +    _mm_pause();
-+#elif defined(__aarch64__)
++#elif defined(__aarch64__) && !defined(_MSC_VER)
 +    __asm__ __volatile__("yield");
++#elif defined(_M_ARM64)
++    __yield();
 +#endif
 +}
 +
@@ -116,8 +121,8 @@ index 6bb6137b9..d03c10541 100644
 +    }
 +    const int64_t t_end = ggml_time_us() + 2000;
 +    for (uint32_t k = 1;; k++) {
-+        if (*sched->ho_door_ptr == want) {
-+            std::atomic_thread_fence(std::memory_order_acquire);
++        // acquire load: the GPU's fill is made visible to the host by the Transfer->Host barrier; the acquire keeps the host run's reads after it
++        if (reinterpret_cast<const std::atomic<uint32_t> *>(const_cast<const uint32_t *>(sched->ho_door_ptr))->load(std::memory_order_acquire) == want) {
 +            sched->ho_door_spins++;
 +            if (sched->ho_debug && ((sched->ho_door_spins + sched->ho_door_falls) & 1023) == 0) {
 +                fprintf(stderr, "HO doorbell: %llu answered, %llu fell back\n", (unsigned long long) sched->ho_door_spins, (unsigned long long) sched->ho_door_falls);
@@ -447,7 +452,7 @@ index 6bb6137b9..d03c10541 100644
      struct ggml_backend_sched_split * splits = sched->splits;
  
      int prev_backend_id = -1;
-@@ -2410,6 +2832,8 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -2410,6 +2837,8 @@ ggml_backend_sched_t ggml_backend_sched_new(
      GGML_ASSERT(ggml_backend_dev_type(ggml_backend_get_device(backends[n_backends - 1])) == GGML_BACKEND_DEVICE_TYPE_CPU);
  
      struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
@@ -456,7 +461,7 @@ index 6bb6137b9..d03c10541 100644
  
      const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
      sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
-@@ -2485,6 +2909,14 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2485,6 +2914,14 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
          }
          ggml_backend_event_free(sched->prefetch_events[b]);
      }
