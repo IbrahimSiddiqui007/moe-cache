@@ -38,7 +38,7 @@ GROWTH_CAP_MIB = 512        # growth after load counted at most (laptop 35B: 79 
 EDGE_MAX_AGE_DAYS = 30
 FILE_NAME = "loads.json"
 SCHEMA = 1
-KINDS = ("weights", "buffers", "overhead", "drafts", "edges", "cachefail")
+KINDS = ("weights", "buffers", "overhead", "drafts", "edges", "cachefail", "served")
 _LOCK = threading.Lock()
 
 
@@ -367,17 +367,53 @@ def lookup_edge(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free
     recorded with less free GPU memory than there is now (more than drift_mib less) is not trusted: the memory it ran out of may be there now."""
     if not (machine and build and model):
         return None
-    e = _read(cache_dir)["edges"].get(_key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv), engine, bool(mtp)))
+    d = _read(cache_dir)
+    ekey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv), engine, bool(mtp))
+    e, sv = d["edges"].get(ekey), _served_fail(d["served"].get(ekey))
     if not e or not isinstance(e.get("fail_ncmoe"), int):
-        return None
+        return sv
     if free_now_mib is not None and e.get("free_mib") is not None and free_now_mib > e["free_mib"] + drift_mib:
         return None
     try:
         if time.time() - time.mktime(time.strptime(e.get("at", ""), "%Y-%m-%d %H:%M")) > EDGE_MAX_AGE_DAYS * 86400:
             return None                              # a failure from long ago (other programs, a driver update that kept the key): measured again
     except (ValueError, OverflowError):
+        return sv
+    return max(e["fail_ncmoe"], sv) if sv is not None else e["fail_ncmoe"]
+
+
+def _served_fail(sv):
+    """LAUNCHER-1433: the --n-cpu-moe of an MTP server that came up and then ran out of GPU memory while serving (save_served_oom), or None (none, or too old).
+    Kept apart from the load edges: a later load that comes up at the same value (edge_ok) does not clear it, because that server failed after it came up."""
+    if not sv or not isinstance(sv.get("fail_ncmoe"), int):
         return None
-    return e["fail_ncmoe"]
+    try:
+        if time.time() - time.mktime(time.strptime(sv.get("at", ""), "%Y-%m-%d %H:%M")) > EDGE_MAX_AGE_DAYS * 86400:
+            return None
+    except (ValueError, OverflowError):
+        return None
+    return sv["fail_ncmoe"]
+
+
+def save_served_oom(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, n_cpu_moe):
+    """LAUNCHER-1433: an MTP server at --n-cpu-moe n_cpu_moe ran out of GPU memory while serving (after "model loaded"): the next plan with this key takes at least
+    one more CPU layer (lookup_edge). Keeps the highest such value. Returns True when written; never raises."""
+    if not (machine and build and model) or n_cpu_moe is None:
+        return False
+    try:
+        with _store_lock(cache_dir):
+            d = _read(cache_dir)
+            ekey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv), engine, bool(mtp))
+            old = d["served"].get(ekey) or {}
+            n = max(int(n_cpu_moe), old["fail_ncmoe"]) if isinstance(old.get("fail_ncmoe"), int) else int(n_cpu_moe)
+            d["served"].pop(ekey, None)
+            d["served"][ekey] = {"fail_ncmoe": n, "at": time.strftime("%Y-%m-%d %H:%M")}
+            for k in list(d["served"])[:-KEEP]:
+                del d["served"][k]
+            _write(cache_dir, d)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def _write(cache_dir, d):
@@ -528,6 +564,14 @@ class Recorder:
     kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_source. Writes at most twice: when the server is ready (load figures) and at exit (the exit table)."""
     def __init__(self, ctx):
         self.ctx, self.lines, self.saved, self.loaded = ctx, [], 0, False
+
+    def served_oom(self):
+        """LAUNCHER-1433: this MTP server ran out of GPU memory while serving: store it for the next plan (save_served_oom). True when written."""
+        c = self.ctx
+        if not c.get("mtp"):
+            return False
+        return save_served_oom(c.get("cache_dir"), c.get("machine"), c.get("build"), c.get("model"), c.get("ctx"), c.get("ub"), c.get("kv"), c.get("engine"),
+                               True, c.get("n_cpu_moe"))
 
     def feed(self, line):
         if isinstance(line, bytes):

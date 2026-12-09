@@ -54,6 +54,20 @@ CO = tempfile.mkdtemp(prefix="loadrec-draft-old-")
 lr.save(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, old)
 check(lr.lookup(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") == 940.0, "lookup: an older record (draft at the target's 2048) still serves a 512 plan (overcounts until re-recorded)")
 
+# 1c. LAUNCHER-1433: an MTP server that ran out of GPU memory while serving is stored apart from the load edges; a load that comes up at the same value does not clear it
+CS = tempfile.mkdtemp(prefix="loadrec-served-")
+sctx = dict(ctx, cache_dir=CS, mtp=True, n_cpu_moe=40, ub=2048, ctx=32768, engine="plugin")
+r = lr.Recorder(dict(sctx)); r.feed("srv  load_model: model loaded")
+check(r.served_oom() is True, "served_oom: stored for an MTP server")
+edge = lambda: lr.lookup_edge(CS, "m", "b", "mod", 32768, 2048, True, "plugin", True)
+check(edge() == 40, f"lookup_edge: the served failure at 40 counts as an edge (next plan >= 41) [{edge()}]")
+lr.save(CS, "m", "b", "mod", 32768, 2048, True, "plugin", True, {"edge_ok": 40})
+check(edge() == 40, "lookup_edge: a later load that came up at 40 (edge_ok) does not clear the served failure")
+lr.save_served_oom(CS, "m", "b", "mod", 32768, 2048, True, "plugin", True, 38)
+check(edge() == 40, "save_served_oom keeps the highest failing value")
+check(lr.lookup_edge(CS, "m", "b", "mod", 32768, 2048, True, "plugin", False) is None, "the served failure of an MTP plan does not touch the plan without MTP")
+check(lr.Recorder(dict(sctx, mtp=False)).served_oom() is False, "served_oom: nothing stored without MTP")
+
 # 2. two processes saving different entries at the same time: nothing is lost
 def worker(args):
     cache, i = args

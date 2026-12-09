@@ -2783,6 +2783,19 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     out = None          # our own stderr is gone (closed pipe, no console): keep draining, or llama-server blocks in its next log write
             if GPU_OOM_RE.search(line.decode(errors="replace")):
                 seen["oom"] = True
+            # LAUNCHER-1433: an MTP server that came up and then runs out of GPU memory in a request keeps running but fails that request (and often the next
+            # ones). Said once; stored so the next start with this plan takes one more CPU layer (load_record.save_served_oom). No restart from here.
+            if (seen["ready"] and not seen.get("served_oom") and b"graph compute failed" in line and b"OutOfDeviceMemory" in line
+                    and "draft-mtp" in " ".join(cmd)):
+                seen["served_oom"] = True
+                saved = False
+                if rec is not None:
+                    try:
+                        saved = rec.served_oom()
+                    except Exception:
+                        saved = False
+                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. Restart with --no-mtp, or restart as is"
+                    + ("; the next start keeps one more expert layer on the CPU" if saved else ""), err=True)
             if b"buffer size" in line or b"offloaded " in line:           # LAUNCHER-1131: the load's own buffer lines (a measurement of this plan)
                 seen.setdefault("buf", []).append(line.decode(errors="replace").strip()) if len(seen.get("buf", ())) < 400 else None
             cpn = None if EXPECT_CPU_WORK[0] else cpu_placement_note(line, cpu_run=("--device none" in " ".join(cmd) or " -ngl 0 " in " ".join(cmd) + " "))
