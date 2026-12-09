@@ -1795,6 +1795,7 @@ def amd_windows_checkpoint_args(gpu, model, extra, agent=False):
 
 
 MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
+# draft length 2 (DECODE-1427, drafting-1 2026-12-09): best of 1 / 2 / 3 on Qwen4-35B Q4_K_M, laptop forecast, one run each (handover drafting-1 step1_results.md s6)
 # LAUNCHER-1433 / DECODE-1427 (drafting-1, 2026-12-09): the MTP draft context takes the target's -ub by default, and its compute buffer is sized for it
 # (Qwen4-35B on our laptop: 660 MiB at -ub 2048, 226 MiB at 512, decode unchanged; the draft KV itself is 80 MiB). A smaller draft micro-batch only
 # splits the draft's prompt pass; the target verifies every token, so the output does not depend on it. Added when llama-server knows the flag and
