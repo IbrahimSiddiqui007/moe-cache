@@ -36,5 +36,13 @@ cmd, n = st(MTP, layers=41)
 check(n == "41", f"failed at 41 of 41 layers, plan 40 -> 41 (capped at the layer count) [{n}]")
 cmd, n = st(MTP[:4] + ["41"] + MTP[5:], n=41, layers=41)
 check(n == "41", f"already every layer on the CPU: unchanged [{n}]")
+edge[0] = 40
+cmd, n = st(MTP, user=["--n-cpu-moe=40"])
+check(n == "40", "the user's --n-cpu-moe=N form is left as given too")
+# the real line from the laptop run (handover drafting-1 files/abba/r1/mtp_2.server.log)
+REAL = b"1.05.072.851 E ggml_vulkan: graph compute failed (vk::Device::allocateMemory: ErrorOutOfDeviceMemory); returning status -1\n"
+check(mc.served_oom_line(REAL) and mc.served_oom_line(REAL.decode()), "served_oom_line: the real Vulkan line (bytes and text)")
+check(not mc.served_oom_line(b"ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n") and not mc.served_oom_line(b"graph compute failed: aborted\n"),
+      "served_oom_line: neither half alone")
 print("FAILED: " + "; ".join(fails) if fails else "mtp_served_edge_test: all passed")
 sys.exit(1 if fails else 0)
