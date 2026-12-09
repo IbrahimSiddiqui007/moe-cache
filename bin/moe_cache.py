@@ -1799,7 +1799,7 @@ MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 # LAUNCHER-1433 / DECODE-1427 (drafting-1, 2026-12-09): the MTP draft context takes the target's -ub by default, and its compute buffer is sized for it
 # (Qwen4-35B Q4_K_M 32k on our laptop, forecast: 660 MiB at -ub 2048, 226 MiB at 512, decode within run-to-run noise; the draft KV itself is 80 MiB;
 # at a fixed --n-cpu-moe 40 the 2048 draft ran out of GPU memory 2 of 2, 512 finished 2 of 2). A smaller draft micro-batch only splits the draft's
-# prompt pass and the target verifies every token (3 greedy prompts gave the same text with it). Added when llama-server knows the flag and the user did not set it.
+# prompt pass and the target verifies every token (3 greedy prompts gave the same text with it as MTP without it; MTP itself differs from no MTP on 2 of 3). Added when llama-server knows the flag and the user did not set it.
 MTP_DRAFT_UB = 512
 MTP_GAIN = "faster decode on Qwen3.6, slower prompt processing; speed figures follow in a later release"
 
@@ -2046,12 +2046,14 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
         except Exception:
             return False
     on, why, side = mtp_choice(want, agent, model, head, declared, server_has, user_spec, is_dense_model(model) if dense is None else dense)
+    dub = mtp_draft_ub_args(ls, extra) if on else []
     if why:
-        say(why)
+        # the MTP-on line names MTP_ARGS; the draft micro-batch is added after it, so say it too (the line must match what runs; critic b0566eb2 #4)
+        say(why + (f"; plus {' '.join(dub)} (the draft context's micro-batch: less GPU memory)" if dub else ""))
     if not on:
         return []
     return (MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
-            + mtp_draft_ub_args(ls, extra)
+            + dub
             + (["-md", side[0]] if side else []))
 
 def mtp_draft_ub_args(ls, extra):
@@ -2698,7 +2700,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
         return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
                             "ub": int(ub) if (ub or "").isdigit() else 0,
                             "kv": kv_key(cmd),
-                            "engine": engine, "mtp": mtp, "draft_ub": int(arg_after(cmd, "--spec-draft-n-ubatch") or 0) or None if mtp else None, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
+                            "engine": engine, "mtp": mtp, "draft_ub": draft_ub_of(cmd) if mtp else None, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
                             "gpu_expert_mib": gpu_expert_bytes(lay, min(int(n), lay["n_layers"])) / 2**20,
                             # a load that runs out of GPU memory is a failed edge at this value (follow-up 7): with the free memory read just before this load, not the plan's
                             # (a plan with a GPU cache does not walk --n-cpu-moe: no edge from it)
@@ -2786,7 +2788,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 seen["oom"] = True
             # LAUNCHER-1433: an MTP server that came up and then runs out of GPU memory in a request keeps running but fails that request (and often the next
             # ones). Said once; stored so the next start with this plan takes one more CPU layer (load_record.save_served_oom). No restart from here.
-            # Vulkan's text only (served_oom_line); CUDA / ROCm say it differently and are not caught here (untested there, and on Windows).
+            # Vulkan's text only (served_oom_line); CUDA / ROCm say it differently and are not caught here (untested there, and on Windows). Any graph's failure
+            # counts, the target's own too (conservative: one more CPU layer). Limits: one served entry per plan key (a failure with another draft micro-batch
+            # replaces it); it does not expire on free-memory change, only after EDGE_MAX_AGE_DAYS or with the user's own --n-cpu-moe.
             if seen["ready"] and not seen.get("served_oom") and served_oom_line(line) and "draft-mtp" in " ".join(cmd):
                 seen["served_oom"] = True
                 saved = False
@@ -6929,6 +6933,15 @@ def _max_floor(*floors):
     return max(f) if f else None
 
 
+def draft_ub_of(cmd):
+    """The MTP draft's micro-batch the command sets (--spec-draft-n-ubatch N or =N), or None (not set, or not a number): the same reading for the load record
+    and the edge lookup, so a served failure is found again under the key it was stored with."""
+    v = arg_after(cmd, "--spec-draft-n-ubatch")
+    if v is None:
+        v = next((str(x).split("=", 1)[1] for x in cmd if str(x).startswith("--spec-draft-n-ubatch=")), None)
+    return int(v) if (v or "").isdigit() and int(v) > 0 else None
+
+
 def served_oom_line(line):
     """LAUNCHER-1433: llama-server's Vulkan line for a request whose graph ran out of GPU memory (bytes or str)."""
     t = line if isinstance(line, bytes) else str(line).encode("utf-8", "replace")
@@ -6985,9 +6998,8 @@ def known_failed_edge(a, machine, ls, model, ctx, cmd, engine):
         ub = arg_after(cmd, "-ub", "--ubatch-size")
         kv = (arg_after(cmd, "-ctk", "--cache-type-k") or "f16", arg_after(cmd, "-ctv", "--cache-type-v") or "f16")
         free = free_before_load(machine, getattr(a, "plan_free_mib", None))        # the same kind of reading as the one stored with the edge
-        dub = arg_after(cmd, "--spec-draft-n-ubatch")
         return lr.lookup_edge(CACHE_DIR, gid, build, mid, int(arg_after(cmd, "-c", "--ctx-size") or ctx), int(ub) if (ub or "").isdigit() else 0, kv, engine,
-                              "draft-mtp" in cmd, free_now_mib=free, draft_ub=int(dub) if (dub or "").isdigit() else None)
+                              "draft-mtp" in cmd, free_now_mib=free, draft_ub=draft_ub_of(cmd))
     except Exception:
         return None
 

@@ -15,6 +15,7 @@ def check(ok, what):
 said = []
 mc.say = lambda s, err=False: said.append(s)
 edge = [40]
+real_known_failed_edge = mc.known_failed_edge
 mc.known_failed_edge = lambda a, machine, ls, model, ctx, cmd, engine: edge[0]
 sys.path.insert(0, os.path.join(ROOT, "planner"))
 import gguf_plan  # noqa: E402
@@ -57,5 +58,31 @@ check(n == "41", f"40 expert layers + 1 MTP block: failed at 40 -> 41 [{n}]")
 cmd, n = st(MTP + ["-md", "head.gguf"], layers=40)
 check(n == "40", f"a separate head file adds no block to the model: capped at 40 [{n}]")
 heads[0] = 0
+# critic b0566eb2 #1: the real chain, recorder factory -> Recorder.served_oom -> known_failed_edge, with the same command (only machine, build and model ids stubbed)
+import tempfile, types  # noqa: E402
+import load_record as lr  # noqa: E402
+mc.known_failed_edge = real_known_failed_edge
+mc.CACHE_DIR = tempfile.mkdtemp(prefix="served-e2e-")
+mc.load_record_on = lambda: True
+lr.build_id = lambda ls: "build1"
+lr.model_id = lambda model: "model1"
+gguf_plan.model_layout = lambda model: {"n_layers": 40}
+gguf_plan.gpu_expert_bytes = lambda lay, n: 0
+mach = types.SimpleNamespace(gpu_identity=lambda: "gpu1", free_vram_bytes=lambda: None)
+A = types.SimpleNamespace(vram=None, vram_user=None, plan_free_mib=None, plan_free_source=None, plan_gpu_ident="gpu1")
+def chain(dub_args, look_args=None):
+    lr_dir = tempfile.mkdtemp(prefix="served-e2e-"); mc.CACHE_DIR = lr_dir
+    run = ["llama-server", "-m", "x.gguf", "--n-cpu-moe", "40", "-c", "32768", "-ub", "2048", "--spec-type", "draft-mtp"] + dub_args
+    make = mc.load_recorder_for(A, run, mach, "ls", "x.gguf", 32768, "plugin")
+    rec = make(run)
+    rec.feed("srv  load_model: model loaded")
+    stored = rec.served_oom()
+    look = run if look_args is None else run[:-len(dub_args)] + look_args if dub_args else run + look_args
+    return stored, mc.known_failed_edge(A, mach, "ls", "x.gguf", 32768, look, "plugin")
+check(chain(["--spec-draft-n-ubatch", "512"]) == (True, 40), f"e2e: stored at draft 512, found again for the same command [{chain(['--spec-draft-n-ubatch', '512'])}]")
+check(chain(["--spec-draft-n-ubatch=512"]) == (True, 40), "e2e: the =N form is read the same on both sides")
+check(chain(["--spec-draft-n-ubatch", "2048"], ["--spec-draft-n-ubatch", "512"])[1] is None, "e2e: a failure at draft 2048 is not found for a 512-draft plan")
+check(chain(["--spec-draft-n-ubatch", "x"])[0] is True, "e2e: a non-number draft value still records (draft taken as the target's)")
+check(mc.draft_ub_of(["--spec-draft-n-ubatch", "x"]) is None and mc.draft_ub_of(["--spec-draft-n-ubatch=256"]) == 256, "draft_ub_of: number, =N, garbage")
 print("FAILED: " + "; ".join(fails) if fails else "mtp_served_edge_test: all passed")
 sys.exit(1 if fails else 0)
