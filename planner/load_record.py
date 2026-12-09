@@ -333,7 +333,7 @@ def kv_name(kv):
     return f"{kv}/{kv}"
 
 
-def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None):
+def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None):
     """The measured parts for this plan: {"non_expert_mib", "compute_mib", "context_mib", "gap_mib", "draft_mib"} (any may be missing), each with its record time
     under "<name>_at". {} when nothing was recorded, or the machine, build or model is unknown. free_source: where the plan's free GPU figure comes from; the gap is
     only taken from loads planned against the same kind of figure. draft_mib is looked up when mtp is on."""
@@ -354,7 +354,10 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")
     if mtp:
         dr = d["drafts"].get(bkey)
-        if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0 and dr.get("draft_ub") == int(ub or 0):      # older entries: no draft_ub, ignored
+        # LAUNCHER-1433/1480: the draft is recorded with its own micro-batch (draft_ub, from its log line). A draft recorded at a smaller micro-batch than this plan gives it
+        # would undercount (its compute buffer follows the micro-batch); a larger one overcounts, which only costs layers until the next load re-records it. Older entries: no draft_ub, ignored
+        want = int(draft_ub or ub or 0)
+        if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0 and dr.get("draft_ub") and int(dr["draft_ub"]) >= want:
             out["draft_mib"], out["draft_mib_at"] = float(dr["draft_mib"]), dr.get("at")
     return out
 

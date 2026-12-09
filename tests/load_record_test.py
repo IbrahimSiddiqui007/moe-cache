@@ -34,6 +34,26 @@ r = lr.Recorder(dict(ctx))                                  # the running server
 r.feed("srv  load_model: model loaded"); r.feed(OOM_LINES[0])
 check("edges" not in r.finish(), "Recorder: an out-of-memory line after 'model loaded' records no edge")
 
+# 1b. LAUNCHER-1433: the MTP draft's own micro-batch is recorded with its buffers, and a draft recorded at a smaller micro-batch is not used for a larger one
+MTP_LOG = ["llama_context: n_ctx         = 32768", "llama_context: n_ubatch      = 2048",
+           "llama_kv_cache:    Vulkan1 KV buffer size =   640.00 MiB", "sched_reserve:    Vulkan1 compute buffer size =   811.70 MiB",
+           "common_speculative_init_result: creating MTP draft context against the target model 'x.gguf'",
+           "llama_context: n_ubatch              = 512",
+           "llama_kv_cache:    Vulkan1 KV buffer size =    64.00 MiB", "sched_reserve:    Vulkan1 compute buffer size =   226.41 MiB"]
+rec = lr.parse_log(MTP_LOG)
+check(rec.get("draft_ubatch") == 512 and rec.get("n_ubatch") == 2048, f"parse_log: draft micro-batch 512 told apart from the target's 2048 [{rec.get('draft_ubatch')} {rec.get('n_ubatch')}]")
+ent = lr.entries(rec, 32768, 2048, False, "plugin", True, 0, 7000, "nvidia-smi")
+check(ent.get("drafts", {}).get("draft_ub") == 512 and abs(ent["drafts"]["draft_mib"] - 290.4) < 0.5, f"entries: drafts carry draft_ub 512 and 64+226 MiB [{ent.get('drafts')}]")
+CD = tempfile.mkdtemp(prefix="loadrec-draft-")
+lr.save(CD, "m", "b", "mod", 32768, 2048, False, "plugin", True, ent)
+look = lambda dub: lr.lookup(CD, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=dub).get("draft_mib")
+check(look(512) and look(None) and abs(look(512) - 290.4) < 0.5, "lookup: a 512 draft record serves a 512 plan (and a plan that names none)")
+check(look(1024) is None, "lookup: a 512 draft record is not used for a 1024 draft plan (it would undercount)")
+old = {"drafts": {"draft_mib": 940.0, "at": "2026-12-09 12:00"}}      # an older record: no draft_ub, the draft then took the target's -ub
+CO = tempfile.mkdtemp(prefix="loadrec-draft-old-")
+lr.save(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, old)
+check(lr.lookup(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") == 940.0, "lookup: an older record (draft at the target's 2048) still serves a 512 plan (overcounts until re-recorded)")
+
 # 2. two processes saving different entries at the same time: nothing is lost
 def worker(args):
     cache, i = args
