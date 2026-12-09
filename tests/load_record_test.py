@@ -39,7 +39,8 @@ MTP_LOG = ["llama_context: n_ctx         = 32768", "llama_context: n_ubatch     
            "llama_kv_cache:    Vulkan1 KV buffer size =   640.00 MiB", "sched_reserve:    Vulkan1 compute buffer size =   811.70 MiB",
            "common_speculative_init_result: creating MTP draft context against the target model 'x.gguf'",
            "llama_context: n_ubatch              = 512",
-           "llama_kv_cache:    Vulkan1 KV buffer size =    64.00 MiB", "sched_reserve:    Vulkan1 compute buffer size =   226.41 MiB"]
+           "llama_kv_cache:    Vulkan1 KV buffer size =    64.00 MiB", "sched_reserve:    Vulkan1 compute buffer size =   226.41 MiB",
+           "srv    load_model: initializing, n_slots = 4, n_ctx_slot = 32768, kv_unified = 'true'"]
 rec = lr.parse_log(MTP_LOG)
 check(rec.get("draft_ubatch") == 512 and rec.get("n_ubatch") == 2048, f"parse_log: draft micro-batch 512 told apart from the target's 2048 [{rec.get('draft_ubatch')} {rec.get('n_ubatch')}]")
 ent = lr.entries(rec, 32768, 2048, False, "plugin", True, 0, 7000, "nvidia-smi")
@@ -86,6 +87,10 @@ for dub, dcomp, want in ((512, 226.41, 370.53), (2048, 659.82, 803.94)):
     dr = ent.get("drafts") or {}
     check(abs((dr.get("draft_mib") or 0) - want) < 0.1 and dr.get("parse") == lr.DRAFT_PARSE and dr.get("draft_ub") == dub,
           f"Recorder (real lines, draft ub {dub}): drafts entry {want} MiB with the parse mark [{dr}]")
+
+nd = lr.parse_log(MTP_LOG[:-1])          # critic 47a21bb3: no end line (another build's order, or a failed load): the draft section may hold target lines
+check(nd.get("mtp_draft") and "draft_mib" not in nd and "drafts" not in lr.entries(nd, 32768, 2048, False, "plugin", True, 0, 7000, "nvidia-smi"),
+      "parse_log: a draft section with no end line gives no draft figure (and no drafts entry)")
 
 # 1c. LAUNCHER-1433: an MTP server that ran out of GPU memory while serving is stored apart from the load edges; a load that comes up at the same value does not clear it
 CS = tempfile.mkdtemp(prefix="loadrec-served-")
