@@ -1795,6 +1795,11 @@ def amd_windows_checkpoint_args(gpu, model, extra, agent=False):
 
 
 MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
+# LAUNCHER-1433 / DECODE-1427 (drafting-1, 2026-12-09): the MTP draft context takes the target's -ub by default, and its compute buffer is sized for it
+# (Qwen4-35B on our laptop: 660 MiB at -ub 2048, 226 MiB at 512, decode unchanged; the draft KV itself is 80 MiB). A smaller draft micro-batch only
+# splits the draft's prompt pass; the target verifies every token, so the output does not depend on it. Added when llama-server knows the flag and
+# the user did not set it.
+MTP_DRAFT_UB = 512
 MTP_GAIN = "faster decode on Qwen3.6, slower prompt processing; speed figures follow in a later release"
 
 
@@ -2045,7 +2050,18 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
     if not on:
         return []
     return (MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
+            + mtp_draft_ub_args(ls, extra)
             + (["-md", side[0]] if side else []))
+
+def mtp_draft_ub_args(ls, extra):
+    """["--spec-draft-n-ubatch", "512"] when llama-server has the flag and the user gave neither it nor its `=` form, else []."""
+    if arg_after(extra, "--spec-draft-n-ubatch") is not None or any(str(x).startswith("--spec-draft-n-ubatch=") for x in extra):
+        return []
+    try:
+        has = "--spec-draft-n-ubatch" in ls_help(ls)
+    except Exception:
+        has = False
+    return ["--spec-draft-n-ubatch", str(MTP_DRAFT_UB)] if has else []
 
 def win_request_save(pid, path, timeout=60.0, proc=None):
     """Windows: ask the plugin inside llama-server `pid` to save its usage profile now (named event Local\\moe-cache-save-<pid>; a server on

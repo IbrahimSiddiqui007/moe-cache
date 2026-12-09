@@ -110,6 +110,17 @@ try:
     check(mc.mtp_args(None, False, "ls", "m.gguf", []) == [], "no agent mode: MTP stays off by default")
     ax.token_mode("mtp")["status"] = "lost"
     check(mc.mtp_args(None, True, "ls", "m.gguf", []) == [] and mc.mtp_args(True, False, "ls", "m.gguf", []) == mc.MTP_ARGS, "mtp marked lost: off by default, --mtp still asks for it")
+    ax.token_mode("mtp")["status"] = "won"
+    # LAUNCHER-1433: a server that knows --spec-draft-n-ubatch gets a 512 draft micro-batch, unless the user set it (either form)
+    mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
+    check(mc.mtp_args(True, False, "ls", "m.gguf", []) == mc.MTP_ARGS + ["--spec-draft-n-ubatch", "512"], "draft micro-batch 512 added when the server has the flag")
+    check(mc.mtp_args(True, False, "ls", "m.gguf", ["--spec-draft-n-ubatch", "256"]) == mc.MTP_ARGS, "user's --spec-draft-n-ubatch N is left as given")
+    check(mc.mtp_args(True, False, "ls", "m.gguf", ["--spec-draft-n-ubatch=256"]) == mc.MTP_ARGS, "user's --spec-draft-n-ubatch=N is left as given")
+    check(mc.mtp_args(False, False, "ls", "m.gguf", []) == [], "--no-mtp: no draft micro-batch either")
+    def boom(ls):
+        raise OSError("no server")
+    mc.ls_help = boom
+    check(mc.mtp_draft_ub_args("ls", []) == [], "help text unreadable: flag not added")
 finally:
     ax.token_mode("mtp")["status"] = "won"
     gguf_plan.mtp_layers, mc.ls_help = gguf_plan_mtp, mc_ls_help
