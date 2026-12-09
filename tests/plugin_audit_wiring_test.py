@@ -43,17 +43,35 @@ chk("std::max<size_t>(128, ctx->device->properties.limits.minStorageBufferOffset
 chk("if (ggml_vk_codegen_enabled(ctx->device)) {\n+        align = std::max<size_t>(128, align);" in p96, "PLUGIN-1398: the 128-byte alignment only with the codegen switch on")
 # PLUGIN-1454: a false return of the graph allocator (ordinary Vulkan out-of-memory) frees the kept graphs and replaces the allocator (behaviour: tests/galloc_failed_alloc_test.cpp)
 be = rd("src/mc_backend.inl"); ga = be[be.index("static bool galloc_alloc_graph("):be.index("void hybrid_pg_clear(")]
-gl = ga.rstrip().splitlines()
-try:
-    i_ok = next(i for i, l in enumerate(gl) if re.match(r"^    if \(!ok\) \{( +//.*)?$", l))
-except StopIteration:
-    i_ok = -1
-CALL = r"^        c->galloc = mcalloc::replace_after_failed_alloc\(c->galloc, ggml_backend_get_default_buffer_type\(c->gpu\), c->tmpls, c->blocks_ran, c->on_alt\);$"
-body = gl[i_ok + 1:gl.index("    }", i_ok)] if i_ok >= 0 and "    }" in gl[i_ok:] else []
-chk(i_ok > 1 and gl[i_ok - 1] == "    c->galloc_in_alloc = nullptr;" and "ggml_gallocr_alloc_graph(c->galloc, g)" in gl[i_ok - 2], "PLUGIN-1454: the failure branch is `if (!ok)` right after the allocator call (not conditioned away, not behind an early return)")
-chk(sum(1 for l in body if re.match(CALL, l)) == 1, "PLUGIN-1454: the replaced allocator is assigned back to c->galloc, the call sits directly in that branch, with the kept graphs, the first card's marker and the second-card flag")
-chk(not any(re.match(r"^\s*(return|goto|break|continue|else|#|if \(|while|for)\b", l) for l in body) and gl[-2:] == ["    return ok;", "}"] and not any(l.lstrip().startswith("#") for l in gl), "PLUGIN-1454: nothing in the failure branch can skip the replacement, and the function ends by returning ok")
-chk(be.count("ggml_gallocr_alloc_graph(") == 1 and be.count("galloc_alloc_graph(c, ") == 2, "PLUGIN-1454: every GPU-block allocation goes through galloc_alloc_graph (no direct ggml_gallocr_alloc_graph)")
+gl = [re.sub(r"\s+//.*$", "", l) for l in ga.rstrip().splitlines()]       # the whole function, comments off: any extra line (an early return before the call, a guard around it) fails
+GOLDEN = ["static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {",
+          "    c->galloc_in_alloc = c->galloc;",
+          "    const bool ok = ggml_gallocr_alloc_graph(c->galloc, g);",
+          "    c->galloc_in_alloc = nullptr;",
+          "    if (!ok) {",
+          "        try {",
+          "            ggml_backend_synchronize(c->gpu);",
+          "        } catch (...) {",
+          "        }",
+          "        c->galloc = mcalloc::replace_after_failed_alloc(c->galloc, ggml_backend_get_default_buffer_type(c->gpu), c->tmpls, c->blocks_ran, c->on_alt);",
+          "    }",
+          "    return ok;",
+          "}"]
+chk(gl == GOLDEN, "PLUGIN-1454: galloc_alloc_graph is exactly: allocator call, then on false the replaced allocator is assigned back (kept graphs, first card's marker, second-card flag), then return ok; no early return, guard or condition around it")
+# every allocation of a GPU-block graph goes through the wrapper: the only direct ggml_gallocr_alloc_graph calls are the wrapper's own and the persistent hybrid layer's private allocator
+direct, wrapped = {}, {}
+for f in sorted((R / "src").glob("*")):
+    if f.suffix not in (".inl", ".cpp", ".h"): continue
+    t = f.read_text()
+    direct[f.name] = re.findall(r"(?<![\w])ggml_gallocr_alloc_graph\(([^)]*)\)", t)
+    wrapped[f.name] = re.findall(r"(?<![\w])(?<!bool )galloc_alloc_graph\(([^)]*)\)", t)      # the definition is not a call
+direct = {k: v for k, v in direct.items() if v}; wrapped = {k: v for k, v in wrapped.items() if v}
+chk(direct == {"mc_backend.inl": ["c->galloc, g"], "mc_hybrid.inl": ["own_ga, g"], "mc_galloc.h": []} or direct == {"mc_backend.inl": ["c->galloc, g"], "mc_hybrid.inl": ["own_ga, g"]}, "PLUGIN-1454: the only direct ggml_gallocr_alloc_graph calls are the wrapper's (c->galloc) and the persistent hybrid layer's private allocator (own_ga): " + str(direct))
+chk(wrapped == {"mc_backend.inl": ["c, pg", "c, g"], "mc_hybrid.inl": ["c, g"]}, "PLUGIN-1454: the packed, main and non-persistent hybrid graphs all go through galloc_alloc_graph(c, ...): " + str(wrapped))
+hy = rd("src/mc_hybrid.inl")
+chk("own_ga = ggml_gallocr_new(" in hy and "(own_ga ? ggml_gallocr_alloc_graph(own_ga, g) : galloc_alloc_graph(c, g))" in hy and "if (own_ga) { ggml_gallocr_free(own_ga); }" in hy, "PLUGIN-1454: the hybrid path uses either its own private allocator (freed on failure) or the wrapper, never c->galloc directly")
+sw = be[be.index("void card_swap("):be.index("// gives the first card's state back")]
+chk("c->on_alt = !c->on_alt;" in sw and "blocks_ran" not in sw, "PLUGIN-1454: card_swap toggles on_alt (the second-card flag the replacement reads) and leaves blocks_ran outside the swap")
 mg = rd("src/mc_galloc.h"); fn = mg[mg.index("replace_after_failed_alloc("):]
 chk(fn.index("ggml_free(k.ctx)") < fn.index("kept.clear()") < fn.index("ggml_gallocr_free(galloc)") < fn.index("ggml_gallocr_new(buft)"), "PLUGIN-1454: kept graphs are freed before the old allocator, then a new one is made")
 chk('#include "mc_galloc.h"' in rd("src/moe_cache_plugin.cpp"), "PLUGIN-1454: the plugin includes mc_galloc.h")

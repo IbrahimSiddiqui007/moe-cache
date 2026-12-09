@@ -3,8 +3,8 @@
 // (the Vulkan out-of-memory: the backend returns null). Needs the pinned llama.cpp's ggml, so it is not in tools/run_quick_tests.sh; run it with
 //   LL=/path/to/llama.cpp-with-build  (a tree that has ggml/include, ggml/src/ggml-backend-impl.h and build*/bin/libggml-base.so)
 //   g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address -g -Isrc -I$LL/ggml/include -I$LL/ggml/src tests/galloc_failed_alloc_test.cpp -o /tmp/galloc_test -L$LL/build-vk/bin -lggml-base -Wl,-rpath,$LL/build-vk/bin && /tmp/galloc_test
-// Build it with -fsanitize=address (add it to the g++ line above): LeakSanitizer then fails the run if the helper only clears the kept vector and does not free the contexts
-// in it (nothing else in ggml says whether a ggml_context was freed). Every scenario frees what it made, so a leak report means the helper leaked.
+// The test counts the ggml_free calls itself (its own ggml_free forwards to the real one), so "the kept contexts were freed" is asserted with or without a leak detector.
+// With -fsanitize=address (as in the g++ line above) LeakSanitizer is a second check: every scenario frees what it made, so a leak report means the helper leaked.
 // The old way (keep the allocator, keep the graphs) is run too, in a child process, and reported; the checks are on the state it leaves and on the new way.
 #include "mc_galloc.h"
 #include "mc_release_rule.h"
@@ -12,10 +12,21 @@
 #include <cstdio>
 #include <cstdlib>
 #include <csignal>
+#include <dlfcn.h>
+#include <set>
 #include <sys/wait.h>
 #include <unistd.h>
 
 static int fails = 0;
+
+// A counting ggml_free: this executable's own definition wins for the calls made from mc_galloc.h (compiled into this program), notes the context, then calls the real one.
+// So the test sees whether the helper frees the kept contexts, with no leak detector involved.
+static std::set<const void *> g_ctx_freed;
+extern "C" void ggml_free(struct ggml_context * ctx) {
+    static void (*real)(struct ggml_context *) = (void (*)(struct ggml_context *)) dlsym(RTLD_NEXT, "ggml_free");
+    g_ctx_freed.insert(ctx);
+    real(ctx);
+}
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 
 static bool g_fail = false;            // the next buffer allocation returns null
@@ -113,8 +124,11 @@ int main() {
         g_made = 0; for (bool & f : g_freed) f = false;
         state_t s = failed_growth();
         bool ran = true;
+        const ggml_context * kept_ctx = s.kept[0].ctx;
+        g_ctx_freed.clear();
         s.galloc = mcalloc::replace_after_failed_alloc(s.galloc, &bt, s.kept, ran, false);
         CHECK(s.kept.empty());
+        CHECK(g_ctx_freed.count(kept_ctx) == 1);                        // the kept graph's context was freed, not only dropped from the list
         CHECK(!ran);                                                    // the first card's buffer is empty now: nothing to release
         CHECK(s.galloc != nullptr && ggml_gallocr_get_buffer_size(s.galloc, 0) == 0);
         ggml_context * cb = new_ctx(); ggml_tensor * ob = nullptr;
@@ -130,7 +144,10 @@ int main() {
         g_made = 0; for (bool & f : g_freed) f = false;
         state_t s = failed_growth();
         bool first_card_ran = true;                                     // the first card ran a block successfully
+        const ggml_context * kept_ctx2 = s.kept[0].ctx;
+        g_ctx_freed.clear();
         s.galloc = mcalloc::replace_after_failed_alloc(s.galloc, &bt, s.kept, first_card_ran, true);
+        CHECK(g_ctx_freed.count(kept_ctx2) == 1);                       // also on the second card
         CHECK(first_card_ran);
         CHECK(mcrelease::should_release(true, first_card_ran, false));  // decode: released
         bool alone = true;                                              // the same failure on the first card clears its marker (nothing left to release)
