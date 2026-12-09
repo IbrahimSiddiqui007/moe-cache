@@ -4027,6 +4027,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                     kw["llama_build"] = ls_build_cached(ls)
             kw["keep_ub"] = bool(getattr(a, "cuda_listing", False))        # CUDA llama-server: a stock cache keeps -ub 2048 (CACHE-1187); other backends keep the old 1024 rule
             kw["mtp"] = "draft-mtp" in extra
+            kw["mtp_draft_ub"] = draft_ub_of(extra) if kw["mtp"] else None       # LAUNCHER-1433: the draft is planned at the micro-batch it will run
             # LAUNCHER-1284/1303 (2026-11-25, default for looped models; was opt-in with MOE_CACHE_LOOP_FIT=1): when the looped-model rule will run a small -ub (inkling_loop_stage),
             # the planner plans at that -ub (loop_ubs, loop_plan) and counts the model's dense bias buffer there. Only on a Vulkan llama-server, where the bias is a dense buffer
             # (PC buffer lines); on CUDA it is not (laptop 4060, -ub 2048, 4k: 547 MiB of compute in all), so other backends keep the old plan, as do --exact / --cpu-only.
@@ -4047,7 +4048,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 if a.ub == "auto" and not (ub_asked or "").isdigit():
                     kw["loop_ubs"] = LOOP_UBS if loop_fit_on() else (LOOP_RULE_UB,)
             kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the full long-prompt block room at every context (LAUNCHER-1303/1236)
-            kw["measured"] = measured_loads(a, ls, model, ctx, kv_q8, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"])
+            kw["measured"] = measured_loads(a, ls, model, ctx, kv_q8, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"], draft_ub=kw["mtp_draft_ub"])
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
             tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **kw)
@@ -4102,7 +4103,7 @@ def load_record_on():
     return os.environ.get("MOE_CACHE_LOAD_RECORD", "1") != "0"
 
 
-def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None):
+def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None, draft_ub=None):
     """What the last real loads of this model on this machine and llama.cpp build measured (planner/load_record.py), in the form gguf_plan.tune takes; {} when
     nothing was recorded, the record is off (MOE_CACHE_LOAD_RECORD=0), --vram was given (another figure than the one measured against) or the GPU is unknown."""
     if not load_record_on() or getattr(a, "vram_user", a.vram):
@@ -4121,7 +4122,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         # LAUNCHER-1303: also the looped-model rule's small micro-batches (LOOP_UBS, 128 is what runs): a load recorded at -ub 128 was never looked up, so the plan
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
         for u in sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set())):
-            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=MTP_DRAFT_UB if mtp else None)
+            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=(draft_ub or MTP_DRAFT_UB) if mtp else None)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
                 if k in m:
                     out[k] = m[k]
@@ -7417,7 +7418,7 @@ def run_launch_plan(plan):
                 tf = free_now()
                 def tune_free(tf_):
                     free_b, reserve = oom_replan_free(a, tf_, plan.mm_bytes)
-                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_q8, reserve_gb=reserve, plugin=False, mtp="draft-mtp" in cmd, fit_params=plan_fit_params(ls),
+                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_q8, reserve_gb=reserve, plugin=False, mtp="draft-mtp" in cmd, mtp_draft_ub=draft_ub_of(cmd) if "draft-mtp" in cmd else None, fit_params=plan_fit_params(ls),
                              free_source=retry_free_source(machine))
                     return t["n_cpu_moe"], t["ub"]
                 def record_fail(mib, free_mib):
@@ -7456,7 +7457,7 @@ def run_launch_plan(plan):
                 return None
             free_b, reserve = oom_replan_free(a, tf, plan.mm_bytes)
             # the tables, not the load records, after an out-of-memory load (a record may be what was too tight); the same engine, free-figure and MTP terms as the plan
-            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_q8, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp="draft-mtp" in cmd, fit_params=plan_fit_params(ls),
+            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_q8, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp="draft-mtp" in cmd, mtp_draft_ub=draft_ub_of(cmd) if "draft-mtp" in cmd else None, fit_params=plan_fit_params(ls),
                      free_source=retry_free_source(machine), cut_block=block_cut_on(a))
             lay = model_layout(model)
             old_n = int(cmd[cmd.index("--n-cpu-moe") + 1])

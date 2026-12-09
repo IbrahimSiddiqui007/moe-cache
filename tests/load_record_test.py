@@ -52,7 +52,40 @@ check(look(1024) is None, "lookup: a 512 draft record is not used for a 1024 dra
 old = {"drafts": {"draft_mib": 940.0, "at": "2026-12-09 12:00"}}      # an older record: no draft_ub, the draft then took the target's -ub
 CO = tempfile.mkdtemp(prefix="loadrec-draft-old-")
 lr.save(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, old)
-check(lr.lookup(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") == 940.0, "lookup: an older record (draft at the target's 2048) still serves a 512 plan (overcounts until re-recorded)")
+check(lr.lookup(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") is None, "lookup: a record parsed before DRAFT_PARSE (inflated by the target's compute) is skipped")
+old2 = {"drafts": {"draft_mib": 891.7, "draft_ub": 512, "at": "2026-12-09 12:00"}}       # the old parse at a 512 draft: has draft_ub, no parse mark
+CO2 = tempfile.mkdtemp(prefix="loadrec-draft-old2-")
+lr.save(CO2, "m", "b", "mod", 32768, 2048, False, "plugin", True, old2)
+check(lr.lookup(CO2, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") is None, "lookup: an old-parse 512 record (891.7) is skipped too")
+
+# 1e. LAUNCHER-1433: real llama-server lines (b12969 Vulkan, our laptop, Qwen4-35B-A3B Q4_K_M, 32k; drafting-1 files/prof p1 p_mtp and p2 n1): the draft
+# section ends at the slot set-up, the h_nextn rows count as draft memory, and the target's later compute reserve is not the draft's
+def real_log(draft_ub, draft_comp):
+    return ["I llama_context: n_ctx                 = 32768", "I llama_context: n_ubatch              = 2048",
+            "I llama_kv_cache:    Vulkan1 KV buffer size =   640.00 MiB", "I llama_memory_recurrent:    Vulkan1 RS buffer size =   265.81 MiB",
+            "I llama_kv_cache:    Vulkan1 KV buffer size =   160.00 MiB", "I sched_reserve:    Vulkan1 compute buffer size =   811.70 MiB",
+            "I sched_reserve:  MOE_CACHE compute buffer size =   242.06 MiB", "I sched_reserve: Vulkan_Host compute buffer size =   210.41 MiB",
+            "I common_speculative_init_result: creating MTP draft context against the target model '/m/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'",
+            "I llama_context: n_ctx                 = 32768", f"I llama_context: n_ubatch              = {draft_ub}",
+            "I llama_kv_cache:    Vulkan1 KV buffer size =    64.00 MiB", "I llama_kv_cache:    Vulkan1 KV buffer size =    16.00 MiB",
+            f"I sched_reserve:    Vulkan1 compute buffer size =   {draft_comp:.2f} MiB", "I sched_reserve: Vulkan_Host compute buffer size =    53.98 MiB",
+            "I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 32768, kv_unified = 'true'",
+            "I spec common_specu: adding speculative implementation 'draft-mtp'",
+            "I h_nextn_dev_alloc:    Vulkan1 h_nextn buffer size =    64.12 MiB",
+            f"I sched_reserve:    Vulkan1 compute buffer size =   {draft_comp:.2f} MiB",
+            "I srv  server_run_i: model loaded",
+            "I sched_reserve:    Vulkan1 compute buffer size =   811.70 MiB"]
+for dub, dcomp, want in ((512, 226.41, 370.53), (2048, 659.82, 803.94)):
+    rec = lr.parse_log(real_log(dub, dcomp))
+    check(abs((rec.get("draft_mib") or 0) - want) < 0.1 and rec.get("draft_ubatch") == dub, f"parse_log (real lines, draft ub {dub}): draft {want} MiB [{rec.get('draft_mib')}]")
+    r = lr.Recorder({"cache_dir": tempfile.mkdtemp(prefix="loadrec-real-"), "machine": "m", "build": "b", "model": "mod", "ctx": 32768, "ub": 2048, "kv": False,
+                     "engine": "plugin", "mtp": True, "gpu_expert_mib": 3000, "free_plan_mib": 7000, "free_source": "nvidia-smi", "n_cpu_moe": 38, "free_now_mib": 6900})
+    for line in real_log(dub, dcomp):
+        r.feed(line)
+    ent = r.finish()
+    dr = ent.get("drafts") or {}
+    check(abs((dr.get("draft_mib") or 0) - want) < 0.1 and dr.get("parse") == lr.DRAFT_PARSE and dr.get("draft_ub") == dub,
+          f"Recorder (real lines, draft ub {dub}): drafts entry {want} MiB with the parse mark [{dr}]")
 
 # 1c. LAUNCHER-1433: an MTP server that ran out of GPU memory while serving is stored apart from the load edges; a load that comes up at the same value does not clear it
 CS = tempfile.mkdtemp(prefix="loadrec-served-")

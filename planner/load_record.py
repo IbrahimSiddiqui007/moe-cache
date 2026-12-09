@@ -96,6 +96,12 @@ COMPUTE_RE = re.compile(r"sched_reserve:\s+" + _DEV + r" compute buffer size\s*=
 # | - CUDA0 (RTX 4060 Laptop GPU) |  7857 = 983 + (6668 =  5116 +     891 +     660) +         205 |
 BREAKDOWN_RE = re.compile(r"memory_breakdown_print: \|\s+- " + _DEV + r"[^|]*\|\s*([0-9]+)\s*=\s*([0-9]+)\s*\+\s*\(\s*([0-9]+)\s*=\s*([0-9]+)\s*\+\s*([0-9]+)\s*\+\s*([0-9]+)\s*\)\s*\+\s*(-?[0-9]+)\s*\|")
 MTP_DRAFT_RE = re.compile(r"creating MTP draft context")
+# LAUNCHER-1433 (drafting-1 2026-12-09): the draft context's own lines end where llama-server sets up the slots and the speculative driver; the target's
+# compute buffer is reserved again at the first request, which the old parse (draft section never ended, compute = max per device) counted as the draft's:
+# 891.7 MiB = 64 + 16 + the target's 811.7, for a draft of 370.5 MiB at a 512 draft micro-batch (our laptop, Qwen4-35B-A3B Q4_K_M, 32k)
+DRAFT_PARSE = 2          # drafts entries parsed with the draft section ended at the speculative-implementation line (LAUNCHER-1433, 2026-12-09)
+DRAFT_END_RE = re.compile(r"adding speculative implementation|load_model: initializing")
+HNEXTN_RE = re.compile(r"(\S+) h_nextn buffer size =\s*([\d.]+) MiB")       # the MTP path's hidden-state rows on the device: the draft's memory
 OOM_ALLOC_RE = re.compile(r"allocating " + _NUM + r" MiB on device ([0-9]+): \w+ failed")
 # Vulkan / HIP / CUDA-style out-of-memory lines that do not match OOM_ALLOC_RE (Vulkan and HIP errors, and CUDA's plain "out of memory")
 VK_OOM_RE = re.compile(r"ggml_vulkan: (?:Device memory allocation of size [0-9]+ failed|vk::Device::allocateMemory: ErrorOutOfDeviceMemory)"
@@ -163,6 +169,13 @@ def parse_log(lines):
         if MTP_DRAFT_RE.search(line):
             draft = True
             out["mtp_draft"] = True
+            continue
+        if draft and DRAFT_END_RE.search(line):
+            draft = False                                    # the target's lines again
+            continue
+        m = HNEXTN_RE.search(line)
+        if m:
+            d_kv[m.group(1)] = d_kv.get(m.group(1), 0.0) + float(m.group(2))
             continue
         mm, mk, mr, mc = (d_models, d_kv, d_rs, d_comp) if draft else (models, kv, rs, comp)
         m = MODEL_RE.search(line)
@@ -357,7 +370,9 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         # LAUNCHER-1433: a draft recorded at a smaller micro-batch than this plan's would undercount it (its compute buffer follows the micro-batch); one
         # recorded at a larger one (an older load, which gave the draft the target's -ub) overcounts, which only costs layers until the next load re-records it
         rec_ub = (dr or {}).get("draft_ub") or int(ub or 0)
-        if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0 and not (draft_ub and rec_ub and rec_ub < int(draft_ub)):
+        # a draft recorded before DRAFT_PARSE counted the target's second compute reserve as the draft's (891.7 MiB at both micro-batches on our laptop): skipped
+        if dr and (dr.get("parse") or 1) >= DRAFT_PARSE and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0 \
+                and not (draft_ub and rec_ub and rec_ub < int(draft_ub)):
             out["draft_mib"], out["draft_mib_at"] = float(dr["draft_mib"]), dr.get("at")
     return out
 
@@ -524,7 +539,7 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
                 b["context_mib"] = round(float(rec["context_mib"]), 1)
             out["buffers"] = b
             if mtp and rec.get("draft_mib"):
-                out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "at": now}
+                out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "at": now, "parse": DRAFT_PARSE}
                 if rec.get("draft_ubatch"):
                     out["drafts"]["draft_ub"] = int(rec["draft_ubatch"])
     if not mtp and free_plan_mib and rec.get("free_start_mib") is not None and rec.get("total_mib"):
@@ -588,6 +603,7 @@ class Recorder:
         if self.loaded and (oom_line or "MiB on device" in line or "failed to allocate" in line):
             return
         if (oom_line or "buffer size" in line or "memory_breakdown" in line or "creating MTP draft context" in line or "llama_context: n_" in line or "llama_kv_cache: size" in line
+                or "adding speculative implementation" in line or "load_model: initializing" in line
                 or "MiB on device" in line or "failed to allocate" in line):
             self.lines.append(line)
 

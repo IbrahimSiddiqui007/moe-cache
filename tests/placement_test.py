@@ -179,6 +179,17 @@ mtm = plan(32768, as_measured(m32), mtp=True)
 mtr = {r["setting"]: r for r in mtm["inputs"]}
 check(mtr.get("mtp_draft_mib", {}).get("source") == "constant" and mtr["gpu_overhead_mib"]["source"] == "measured" and mtm["n_cpu_moe"] > plan(32768, as_measured(m32))["n_cpu_moe"],
       "MTP on with a measured overhead (measured on a load without MTP): the draft constant is still added on top (critic M2)")
+# LAUNCHER-1433: with the launcher's 512 draft micro-batch and no MTP load recorded, the draft is planned at its 512 size (KV scaled to the context +
+# compute + h_nextn rows: 370.5 MiB at 32k on our laptop), not the 0.85 GiB constant; a larger or unknown draft micro-batch keeps the constant
+m512 = plan(32768, mtp=True, mtp_draft_ub=512)
+r512 = {r["setting"]: r for r in m512["inputs"]}["mtp_draft_mib"]
+r512_64 = {r["setting"]: r for r in plan(65536, mtp=True, mtp_draft_ub=512)["inputs"]}["mtp_draft_mib"]
+check(abs(r512["value"] - 370.5) < 1 and r512["source"] == "constant" and m512["n_cpu_moe"] <= mt["n_cpu_moe"] and abs(r512_64["value"] - 450.5) < 1,
+      f"MTP at a 512 draft micro-batch: {r512['value']} MiB at 32k, {r512_64['value']} at 64k (KV scales); {m512['n_cpu_moe']} CPU layers vs {mt['n_cpu_moe']} with the constant")
+r2048 = {r["setting"]: r for r in plan(32768, mtp=True, mtp_draft_ub=2048)["inputs"]}["mtp_draft_mib"]
+check(abs(r2048["value"] - mrow["value"]) < 1e-6, "MTP at a 2048 draft micro-batch: the old constant (not the 512 estimate)")
+mm512 = {r["setting"]: r for r in plan(32768, {"draft_mib": 803.9}, mtp=True, mtp_draft_ub=512)["inputs"]}["mtp_draft_mib"]
+check(mm512["source"] == "measured" and abs(mm512["value"] - 803.9) < 1, f"a recorded draft still wins over the 512 estimate [{mm512}]")
 
 # ---- 5. PC 35B 32k spill (LAUNCHER-1152): the old first placement said 0 and its shortcut kept it ----
 import importlib.util   # noqa: E402

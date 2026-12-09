@@ -1159,6 +1159,12 @@ def plan_table_lines(rows, ctx):
 
 
 MTP_DRAFT_GIB = 0.85          # MTP's draft context on the GPU (planner/plan.py's figure, GLM on the PC, RESULTS 62); used until a load with MTP on was measured
+# LAUNCHER-1433 (drafting-1 2026-12-09): with the launcher's --spec-draft-n-ubatch 512 the draft is much smaller than MTP_DRAFT_GIB. First-load estimate until a load is
+# recorded: KV of the MTP block (scales with context) + the draft's compute buffer at 512 + the MTP path's hidden-state rows. Our laptop, Qwen4-35B-A3B Q4_K_M at 32k
+# (one model): KV 64 + 16 MiB, compute 226.4 MiB, h_nextn 64.1 MiB = 370.5 MiB. Other models' MTP blocks differ; the next load measures the real figure.
+MTP_DRAFT_512_KV_MIB_32K = 80.0
+MTP_DRAFT_512_COMPUTE_MIB = 226.4
+MTP_DRAFT_HNEXTN_MIB = 64.1
 GAP_SOURCES = ("nvidia-smi", "nvidia-smi-free")  # free figures that overstate what llama.cpp can fill: nvidia-smi's (total - used) is ~0.4 GiB above CUDA's free on the RTX 4060 laptop
 
 
@@ -1347,7 +1353,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1432,6 +1438,10 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         if measured.get("draft_mib"):
             draft = measured["draft_mib"] * MiB
             note("mtp_draft_mib", draft / MiB, "measured", "MTP's draft context on the GPU (KV, recurrent state and compute buffer), from llama-server's buffer lines at the last load with MTP on")
+        elif mtp_draft_ub and int(mtp_draft_ub) <= 512:
+            draft = (MTP_DRAFT_512_KV_MIB_32K * ctx / 32768 + MTP_DRAFT_512_COMPUTE_MIB + MTP_DRAFT_HNEXTN_MIB) * MiB
+            note("mtp_draft_mib", draft / MiB, "constant", f"MTP's draft context on the GPU at a {int(mtp_draft_ub)}-token draft micro-batch: KV of the MTP block scaled to this "
+                 "context + compute buffer + hidden-state rows (Qwen4-35B on our laptop, one model); no load with MTP on was recorded here")
         else:
             draft = MTP_DRAFT_GIB * 2**30
             note("mtp_draft_mib", draft / MiB, "constant", "MTP's draft context on the GPU (one model on our PC); no load with MTP on was recorded here")
