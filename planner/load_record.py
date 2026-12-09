@@ -362,31 +362,34 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
     return out
 
 
-def lookup_edge(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_now_mib=None, drift_mib=256):
+def lookup_edge(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_now_mib=None, drift_mib=256, draft_ub=None):
     """The highest --n-cpu-moe whose load failed for lack of GPU memory with this plan (a lower value needs more GPU memory and fails too), or None. An edge
     recorded with less free GPU memory than there is now (more than drift_mib less) is not trusted: the memory it ran out of may be there now."""
     if not (machine and build and model):
         return None
     d = _read(cache_dir)
     ekey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv), engine, bool(mtp))
-    e, sv = d["edges"].get(ekey), _served_fail(d["served"].get(ekey))
+    e, sv = d["edges"].get(ekey), _served_fail(d["served"].get(ekey), draft_ub, int(ub or 0))
     if not e or not isinstance(e.get("fail_ncmoe"), int):
         return sv
     if free_now_mib is not None and e.get("free_mib") is not None and free_now_mib > e["free_mib"] + drift_mib:
-        return None
+        return sv                                    # the load edge is not trusted; a served failure still counts (it is not about the free memory at start)
     try:
         if time.time() - time.mktime(time.strptime(e.get("at", ""), "%Y-%m-%d %H:%M")) > EDGE_MAX_AGE_DAYS * 86400:
-            return None                              # a failure from long ago (other programs, a driver update that kept the key): measured again
+            return sv                                # a failure from long ago (other programs, a driver update that kept the key): measured again
     except (ValueError, OverflowError):
         return sv
     return max(e["fail_ncmoe"], sv) if sv is not None else e["fail_ncmoe"]
 
 
-def _served_fail(sv):
+def _served_fail(sv, draft_ub=None, ub=0):
     """LAUNCHER-1433: the --n-cpu-moe of an MTP server that came up and then ran out of GPU memory while serving (save_served_oom), or None (none, or too old).
     Kept apart from the load edges: a later load that comes up at the same value (edge_ok) does not clear it, because that server failed after it came up."""
     if not sv or not isinstance(sv.get("fail_ncmoe"), int):
         return None
+    rec_dub = sv.get("draft_ub") or ub                # an entry without one: the draft then took the target's -ub
+    if draft_ub and rec_dub and int(rec_dub) > int(draft_ub):
+        return None                                   # failed with a larger draft micro-batch than this plan's (more draft memory): says nothing about this plan
     try:
         if time.time() - time.mktime(time.strptime(sv.get("at", ""), "%Y-%m-%d %H:%M")) > EDGE_MAX_AGE_DAYS * 86400:
             return None
@@ -395,7 +398,7 @@ def _served_fail(sv):
     return sv["fail_ncmoe"]
 
 
-def save_served_oom(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, n_cpu_moe):
+def save_served_oom(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, n_cpu_moe, draft_ub=None):
     """LAUNCHER-1433: an MTP server at --n-cpu-moe n_cpu_moe ran out of GPU memory while serving (after "model loaded"): the next plan with this key takes at least
     one more CPU layer (lookup_edge). Keeps the highest such value. Returns True when written; never raises."""
     if not (machine and build and model) or n_cpu_moe is None:
@@ -405,9 +408,12 @@ def save_served_oom(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, 
             d = _read(cache_dir)
             ekey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv), engine, bool(mtp))
             old = d["served"].get(ekey) or {}
-            n = max(int(n_cpu_moe), old["fail_ncmoe"]) if isinstance(old.get("fail_ncmoe"), int) else int(n_cpu_moe)
+            same_draft = (old.get("draft_ub") or None) == (int(draft_ub) if draft_ub else None)
+            n = max(int(n_cpu_moe), old["fail_ncmoe"]) if (same_draft and isinstance(old.get("fail_ncmoe"), int)) else int(n_cpu_moe)
             d["served"].pop(ekey, None)
             d["served"][ekey] = {"fail_ncmoe": n, "at": time.strftime("%Y-%m-%d %H:%M")}
+            if draft_ub:
+                d["served"][ekey]["draft_ub"] = int(draft_ub)
             for k in list(d["served"])[:-KEEP]:
                 del d["served"][k]
             _write(cache_dir, d)
@@ -571,7 +577,7 @@ class Recorder:
         if not c.get("mtp"):
             return False
         return save_served_oom(c.get("cache_dir"), c.get("machine"), c.get("build"), c.get("model"), c.get("ctx"), c.get("ub"), c.get("kv"), c.get("engine"),
-                               True, c.get("n_cpu_moe"))
+                               True, c.get("n_cpu_moe"), draft_ub=c.get("draft_ub"))
 
     def feed(self, line):
         if isinstance(line, bytes):

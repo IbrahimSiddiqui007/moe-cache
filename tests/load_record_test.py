@@ -2,7 +2,7 @@
 """planner-fixes-3 (LAUNCHER-1182 known limits): Vulkan / HIP out-of-memory lines are seen as failed edges, and two launcher PROCESSES writing loads.json at
 the same time do not lose each other's entries. Model-free.
    python3 tests/load_record_test.py"""
-import json, multiprocessing, os, sys, tempfile
+import json, multiprocessing, os, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "planner"))
 import load_record as lr  # noqa: E402
@@ -67,6 +67,19 @@ lr.save_served_oom(CS, "m", "b", "mod", 32768, 2048, True, "plugin", True, 38)
 check(edge() == 40, "save_served_oom keeps the highest failing value")
 check(lr.lookup_edge(CS, "m", "b", "mod", 32768, 2048, True, "plugin", False) is None, "the served failure of an MTP plan does not touch the plan without MTP")
 check(lr.Recorder(dict(sctx, mtp=False)).served_oom() is False, "served_oom: nothing stored without MTP")
+
+# 1d. critic 832d5aa3: a served failure still counts when the load edge is not trusted (free memory drift), and one recorded with a larger draft micro-batch
+# than the plan's says nothing about it (an older entry without draft_ub took the target's -ub)
+CE = tempfile.mkdtemp(prefix="loadrec-served2-")
+lr.save(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, {"edges": {"fail_ncmoe": 30, "free_mib": 5000, "at": time.strftime("%Y-%m-%d %H:%M")}})
+lr.save_served_oom(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, 40, draft_ub=512)
+check(lr.lookup_edge(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, free_now_mib=7000, draft_ub=512) == 40, "served failure counts when the load edge drifted")
+lr.save_served_oom(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, 40, draft_ub=2048)
+check(lr.lookup_edge(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, draft_ub=512) == 30, "served failure at a 2048 draft is not used for a 512-draft plan (the load edge 30 remains)")
+check(lr.lookup_edge(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, draft_ub=2048) == 40, "... and is used for a 2048-draft plan")
+CF = tempfile.mkdtemp(prefix="loadrec-served3-")
+lr.save_served_oom(CF, "m", "b", "mod", 32768, 2048, True, "plugin", True, 40)       # an entry without draft_ub (the draft took the target's 2048)
+check(lr.lookup_edge(CF, "m", "b", "mod", 32768, 2048, True, "plugin", True, draft_ub=512) is None, "an entry without draft_ub (target -ub 2048) is not used for a 512-draft plan")
 
 # 2. two processes saving different entries at the same time: nothing is lost
 def worker(args):

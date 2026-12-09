@@ -1797,9 +1797,9 @@ def amd_windows_checkpoint_args(gpu, model, extra, agent=False):
 MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 # draft length 2 (DECODE-1427, drafting-1 2026-12-09): best of 1 / 2 / 3 on Qwen4-35B Q4_K_M, laptop forecast, one run each (handover drafting-1 step1_results.md s6)
 # LAUNCHER-1433 / DECODE-1427 (drafting-1, 2026-12-09): the MTP draft context takes the target's -ub by default, and its compute buffer is sized for it
-# (Qwen4-35B on our laptop: 660 MiB at -ub 2048, 226 MiB at 512, decode unchanged; the draft KV itself is 80 MiB). A smaller draft micro-batch only
-# splits the draft's prompt pass; the target verifies every token, so the output does not depend on it. Added when llama-server knows the flag and
-# the user did not set it.
+# (Qwen4-35B Q4_K_M 32k on our laptop, forecast: 660 MiB at -ub 2048, 226 MiB at 512, decode within run-to-run noise; the draft KV itself is 80 MiB;
+# at a fixed --n-cpu-moe 40 the 2048 draft ran out of GPU memory 2 of 2, 512 finished 2 of 2). A smaller draft micro-batch only splits the draft's
+# prompt pass and the target verifies every token (3 greedy prompts gave the same text with it). Added when llama-server knows the flag and the user did not set it.
 MTP_DRAFT_UB = 512
 MTP_GAIN = "faster decode on Qwen3.6, slower prompt processing; speed figures follow in a later release"
 
@@ -2698,7 +2698,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
         return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
                             "ub": int(ub) if (ub or "").isdigit() else 0,
                             "kv": kv_key(cmd),
-                            "engine": engine, "mtp": mtp, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
+                            "engine": engine, "mtp": mtp, "draft_ub": int(arg_after(cmd, "--spec-draft-n-ubatch") or 0) or None if mtp else None, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
                             "gpu_expert_mib": gpu_expert_bytes(lay, min(int(n), lay["n_layers"])) / 2**20,
                             # a load that runs out of GPU memory is a failed edge at this value (follow-up 7): with the free memory read just before this load, not the plan's
                             # (a plan with a GPU cache does not walk --n-cpu-moe: no edge from it)
@@ -2786,8 +2786,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 seen["oom"] = True
             # LAUNCHER-1433: an MTP server that came up and then runs out of GPU memory in a request keeps running but fails that request (and often the next
             # ones). Said once; stored so the next start with this plan takes one more CPU layer (load_record.save_served_oom). No restart from here.
-            if (seen["ready"] and not seen.get("served_oom") and b"graph compute failed" in line and b"OutOfDeviceMemory" in line
-                    and "draft-mtp" in " ".join(cmd)):
+            # Vulkan's text only (served_oom_line); CUDA / ROCm say it differently and are not caught here (untested there, and on Windows).
+            if seen["ready"] and not seen.get("served_oom") and served_oom_line(line) and "draft-mtp" in " ".join(cmd):
                 seen["served_oom"] = True
                 saved = False
                 if rec is not None:
@@ -2795,8 +2795,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                         saved = rec.served_oom()
                     except Exception:
                         saved = False
-                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. Restart with --no-mtp, or restart as is"
-                    + ("; the next start keeps one more expert layer on the CPU" if saved else ""), err=True)
+                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. Restart with --no-mtp"
+                    + (", or restart: the next start with this plan takes one more expert layer on the CPU unless you set --n-cpu-moe" if saved else ""), err=True)
             if b"buffer size" in line or b"offloaded " in line:           # LAUNCHER-1131: the load's own buffer lines (a measurement of this plan)
                 seen.setdefault("buf", []).append(line.decode(errors="replace").strip()) if len(seen.get("buf", ())) < 400 else None
             cpn = None if EXPECT_CPU_WORK[0] else cpu_placement_note(line, cpu_run=("--device none" in " ".join(cmd) or " -ngl 0 " in " ".join(cmd) + " "))
@@ -6929,12 +6929,19 @@ def _max_floor(*floors):
     return max(f) if f else None
 
 
+def served_oom_line(line):
+    """LAUNCHER-1433: llama-server's Vulkan line for a request whose graph ran out of GPU memory (bytes or str)."""
+    t = line if isinstance(line, bytes) else str(line).encode("utf-8", "replace")
+    return b"graph compute failed" in t and b"OutOfDeviceMemory" in t
+
+
 def mtp_served_edge_stage(a, cmd, ncmoe, user_args, machine, ls, model, ctx, engine, n_layers):
     """LAUNCHER-1433: an MTP plan at or below a --n-cpu-moe that ran out of GPU memory here before (a failed load, or a server that failed while serving:
     load_record.save_served_oom) takes one layer more than that value. Only with MTP on, only when the user did not set --n-cpu-moe, and also when auto-tune
     did not run (a model bigger than the memory the server may use is never tuned, so the walk's own edge floor never applies to it). -> (cmd, ncmoe)."""
     try:
-        if "draft-mtp" not in cmd or arg_after(user_args, "--n-cpu-moe", "-ncmoe") is not None:
+        if ("draft-mtp" not in cmd or arg_after(user_args, "--n-cpu-moe", "-ncmoe") is not None
+                or any(str(x).startswith(("--n-cpu-moe=", "-ncmoe=")) for x in user_args)):
             return cmd, ncmoe
         cur = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
         if cur is None or not str(cur).isdigit():
@@ -6968,8 +6975,9 @@ def known_failed_edge(a, machine, ls, model, ctx, cmd, engine):
         ub = arg_after(cmd, "-ub", "--ubatch-size")
         kv = (arg_after(cmd, "-ctk", "--cache-type-k") or "f16", arg_after(cmd, "-ctv", "--cache-type-v") or "f16")
         free = free_before_load(machine, getattr(a, "plan_free_mib", None))        # the same kind of reading as the one stored with the edge
+        dub = arg_after(cmd, "--spec-draft-n-ubatch")
         return lr.lookup_edge(CACHE_DIR, gid, build, mid, int(arg_after(cmd, "-c", "--ctx-size") or ctx), int(ub) if (ub or "").isdigit() else 0, kv, engine,
-                              "draft-mtp" in cmd, free_now_mib=free)
+                              "draft-mtp" in cmd, free_now_mib=free, draft_ub=int(dub) if (dub or "").isdigit() else None)
     except Exception:
         return None
 
