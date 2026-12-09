@@ -106,6 +106,9 @@ struct moe_cache_backend_ctx {
     ggml_gallocr_t     galloc_in_alloc = nullptr;   // PLUGIN-1404: the allocator ggml_gallocr_alloc_graph is running on; still set after a throw out of it (the card guard may have swapped the cards by then)
     int                gpu_throw_fails = 0;  // PLUGIN-1404: GPU blocks that threw (per-call fallback with back-off; gpu_failed only when the GPU never started or after too many throws)
     bool               pin_reported = false;
+    // CACHE-1421 P: split graphs (by address: the scheduler passes the same &split->graph to both calls) that ho_host_split_ok let run behind llama.cpp's hand-over gate; be_compute counts any
+    // GPU call it makes for one of them (there must be none: the GPU queue is held until our split ends)
+    std::unordered_set<const void *> ho_ok_nodes;
     // MOE_CACHE_HYBRID=MiB: a bank of the most used experts in GPU memory (from the usage profile); per weight tensor: bank tensor and slot of each expert
     bool               hb_tried = false;
     ggml_context *     hb_ctx = nullptr;

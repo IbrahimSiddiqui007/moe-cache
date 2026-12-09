@@ -208,6 +208,9 @@ void * reg_proc(ggml_backend_reg_t, const char * name) {
     if (strcmp(name, "ggml_backend_set_abort_callback") == 0) {      // SERVER-012: llama.cpp looks it up for every backend it runs
         return (void *) set_abort_callback;
     }
+    if (strcmp(name, "ggml_backend_handover_host_split_ok") == 0) {  // CACHE-1421 P: llama.cpp patch 0098 (GGML_SCHED_HANDOVER), optional
+        return (void *) ho_host_split_ok;
+    }
     return nullptr;
 }
 
