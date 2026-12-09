@@ -198,6 +198,9 @@ def parse_log(lines):
             pending_oom = None
             continue
         if draft:
+            m = NUB_RE.search(line)
+            if m:
+                out["draft_ubatch"] = int(m.group(1))         # the draft's own micro-batch (--spec-draft-n-ubatch; LAUNCHER-1433): its compute buffer follows it
             continue                                         # the draft context's own n_ctx / n_ubatch / KV type are not the target's
         for rx, key in ((NCTX_RE, "n_ctx"), (NUB_RE, "n_ubatch")):
             m = rx.search(line)
@@ -330,7 +333,7 @@ def kv_name(kv):
     return f"{kv}/{kv}"
 
 
-def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None):
+def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None):
     """The measured parts for this plan: {"non_expert_mib", "compute_mib", "context_mib", "gap_mib", "draft_mib"} (any may be missing), each with its record time
     under "<name>_at". {} when nothing was recorded, or the machine, build or model is unknown. free_source: where the plan's free GPU figure comes from; the gap is
     only taken from loads planned against the same kind of figure. draft_mib is looked up when mtp is on."""
@@ -351,7 +354,10 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")
     if mtp:
         dr = d["drafts"].get(bkey)
-        if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0:
+        # LAUNCHER-1433: a draft recorded at a smaller micro-batch than this plan's would undercount it (its compute buffer follows the micro-batch); one
+        # recorded at a larger one (an older load, which gave the draft the target's -ub) overcounts, which only costs layers until the next load re-records it
+        rec_ub = (dr or {}).get("draft_ub") or int(ub or 0)
+        if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0 and not (draft_ub and rec_ub and rec_ub < int(draft_ub)):
             out["draft_mib"], out["draft_mib_at"] = float(dr["draft_mib"]), dr.get("at")
     return out
 
@@ -477,6 +483,8 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
             out["buffers"] = b
             if mtp and rec.get("draft_mib"):
                 out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "at": now}
+                if rec.get("draft_ubatch"):
+                    out["drafts"]["draft_ub"] = int(rec["draft_ubatch"])
     if not mtp and free_plan_mib and rec.get("free_start_mib") is not None and rec.get("total_mib"):
         # what the plan's free figure overstates: the plan's figure minus what the device really had free when this process started loading, plus what was
         # held at exit beyond the context made at start and llama's own buffers (CUDA work buffers, the plugin's block)
