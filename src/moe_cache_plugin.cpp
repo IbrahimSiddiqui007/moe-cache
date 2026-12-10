@@ -67,6 +67,7 @@
 #include "mc_release_rule.h"
 #include "mc_pack_rule.h"
 #include "mc_split_ids.h"
+#include "mc_block_check.h"
 #include "mc_ctx_size.h"
 #include "mc_cat.h"
 #include "mc_ccd.h"

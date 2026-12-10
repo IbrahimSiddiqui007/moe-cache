@@ -16,4 +16,9 @@ struct state_gpu_t {
     std::atomic<uint64_t> hyb_ph_ns[7] = {};            // hybrid_group phase time: scan, build graph, input copies, launch, CPU misses, GPU wait, read-back (ns, summed over layer steps)
     std::atomic<uint64_t> gpu_segments{0}, gpu_fallbacks{0}, gpu_nomem{0}, gpu_split_blocks{0};   // gpu_nomem: blocks kept on the CPU because the GPU had too little free memory; gpu_split_blocks: blocks run in parts (N23)
     std::atomic<uint64_t> gpu_up_bytes{0}, gpu_up_saved{0};     // gpu_up_saved: idea P11, bytes whose upload a held GPU copy made unnecessary
+    // LAUNCHER-1462 (mc_block_check.h): the result of every GPU long-prompt block is checked for NaN / inf; a bad one is computed again on the CPU
+    bool   gpu_check = true;                            // MOE_CACHE_GPU_CHECK=0 turns the check off
+    int    test_poison_gpu = 0;                         // MOE_CACHE_TEST_POISON_GPU_BLOCK=N: test switch, the Nth checked block's result gets a NaN before the check (-1: every block)
+    std::atomic<uint64_t> gpu_checked{0}, gpu_bad_blocks{0}, gpu_same_experts{0};   // blocks checked / thrown away for a non-finite result / flagged "all tokens picked the same experts"
+    std::atomic<bool> gpu_blocks_off{false};            // set after the second bad block: no more GPU blocks in this process
 };

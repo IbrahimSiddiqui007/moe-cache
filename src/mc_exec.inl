@@ -753,6 +753,9 @@ void print_capabilities(state_t & s) {
         o += std::string(" prompt_offload=") + mcpo::state_word(po_threshold(), po_layout_ok()) + "(>=" + std::to_string(po_threshold()) + " tokens to llama.cpp)";
     }
     o += s.gpu_dev ? " long_prompt_gpu=on(>=" + std::to_string(s.gpu_min_tokens) + " tokens)" : " long_prompt_gpu=off(no GPU device)";
+    if (s.gpu_dev) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start
+        o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
+    }
     if (s.gpu_dev) {
         const shared_plan_t sp = shared_gpu_plan(s, s.gpu_dev);
         if (sp.shared) {

@@ -672,9 +672,9 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         return GGML_STATUS_ABORTED;
     }
     be_forward_abort(c);          // the GPU backend may have been started by an earlier graph
-    if (s.cache_on && s.gpu_dev && !c->gpu_failed && s.graphs.load() >= c->gpu_retry_at) {
+    if (s.cache_on && s.gpu_dev && !c->gpu_failed && !s.gpu_blocks_off && s.graphs.load() >= c->gpu_retry_at) {
         for (const auto & gr : groups_found) {
-            if (c->gpu_failed || s.graphs.load() < c->gpu_retry_at) {
+            if (c->gpu_failed || s.gpu_blocks_off || s.graphs.load() < c->gpu_retry_at) {
                 break;      // PREFILL-622: a throw in an earlier group of this graph ended the GPU blocks: the rest go to the CPU without another try (and another log line)
             }
             if (gr.n_tok < s.gpu_min_tokens) {

@@ -582,6 +582,14 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 full_ids = pack_ids;      // N23: a split block packs even when every expert is used
                 full_used = pack_used;
             }
+            // LAUNCHER-1462: every token of a long block picked the same few experts: what a NaN / inf or constant input does to a router. Said, never acted
+            // on here: the wrong values were made in the layer before (mc_block_check.h)
+            if (ok && mcblock::same_experts_suspect(pack_ids->ne[1], pack_ids->ne[0], pack_used.size(), n_as) && s.gpu_same_experts++ == 0) {
+                fprintf(stderr, "moe-cache: warning: all %lld tokens of a prompt block picked the same %zu of %lld experts. Unless the prompt repeats one token, the values "
+                                "reaching this layer are broken (NaN, inf or one constant) and the answer will be wrong. If the answer is garbage, run once with "
+                                "MOE_CACHE_GPU_MIN_TOKENS=0 (prompt blocks on the CPU) and report which GPU build you use (shown once)\n",
+                        (long long) pack_ids->ne[1], pack_used.size(), (long long) n_as);
+            }
             // pack unless every expert is used: the whole-tensor upload also reads the experts this block does not use, which may be evicted
             // (desktop PC 2026-10-26, GLM-5.3-Flash with a 4.6 GiB cache: on Windows an evicted expert is decommitted memory and the upload's copy
             // crashed with an access violation). Linux used a 90 % rule while evicted experts read as zeros; with the file view (its default since
@@ -1559,6 +1567,31 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         up_ns += std::chrono::duration<double, std::nano>(t_c0 - t_up0).count();
         comp_ns += std::chrono::duration<double, std::nano>(t_g0 - t_c0).count();
         get_ns += std::chrono::duration<double, std::nano>(t_end - t_g0).count();
+    }
+    // LAUNCHER-1462: the block's result is checked before anything uses it. A NaN or inf in it (a user's CUDA build: garbage answers, silently) means the GPU
+    // computed this block wrongly: the result is thrown away and the caller computes the block on the CPU, as for any block that could not run on the GPU
+    // (the CPU nodes write every row of `out` again). Measured: 11.5 ms for a 134 MB result (2048 tokens of a 35B, laptop), about 0.5 % of such a block.
+    if (s.gpu_check && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out)) {
+        const uint64_t nth = ++s.gpu_checked;
+        if (s.test_poison_gpu != 0 && (s.test_poison_gpu < 0 || nth == (uint64_t) s.test_poison_gpu) && out_bytes >= sizeof(float)) {
+            ((float *) out->data)[out_bytes / sizeof(float) / 2] = std::numeric_limits<float>::quiet_NaN();      // test switch (MOE_CACHE_TEST_POISON_GPU_BLOCK)
+        }
+        if (!mcblock::all_finite_f32(out->data, out_bytes / sizeof(float))) {
+            const uint64_t n_bad = ++s.gpu_bad_blocks;
+            const bool off = mcblock::turn_gpu_blocks_off(n_bad);
+            if (n_bad <= 2) {
+                fprintf(stderr, "moe-cache: WARNING: a long-prompt block computed on %s returned NaN or inf (%lld tokens): its result is thrown away and the block is "
+                                "computed again on the CPU%s. The answer stays right, prompts get slower. Please report it with your GPU, driver and llama.cpp build "
+                                "(MOE_CACHE_GPU_CHECK=0 turns this check off)\n",
+                        ggml_backend_dev_name(gdev), (long long) (pack_ids ? pack_ids->ne[1] : out->ne[2]),
+                        off ? "; this was the second such block, so prompt blocks stay on the CPU for the rest of this run" : "");
+            }
+            if (off) {
+                s.gpu_blocks_off = true;
+            }
+            ctx_free(c, ctx);
+            return false;
+        }
     }
     if (g_vram_watch.on) {
         g_vram_watch.block(gpu_free, gpu_tot, comp_ns / 1e6);

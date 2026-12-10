@@ -402,6 +402,10 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         }
         const char * direct_env = getenv("MOE_CACHE_DIRECT");   // 1 / 0 forces it; unset = on when the model does not fit (decided below)
         direct_ok = direct_env && strcmp(direct_env, "0") != 0;
+        gpu_check = mcenv::env_flag("MOE_CACHE_GPU_CHECK", true);
+        if (const char * v = getenv("MOE_CACHE_TEST_POISON_GPU_BLOCK")) {
+            test_poison_gpu = atoi(v);
+        }
         if (const char * v = getenv("MOE_CACHE_GPU_MIN_TOKENS")) {
             bool clamped = false;
             gpu_min_tokens = mcenv::gpu_min_tokens_value(v, gpu_min_tokens, &clamped);      // DECODE-104: 1 is not allowed (see mc_env.h)
