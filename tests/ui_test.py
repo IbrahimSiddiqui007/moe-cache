@@ -1650,12 +1650,19 @@ check(mc.commit_plan(40 * GiB, 15.5, 2048) == (2048, False), "commit plan: plent
 check(mc.commit_plan((15.5 + 2) * GiB + 1000 * 2**20, 15.5, 2048) == (1000, False), "commit plan: tight commit shrinks the prompt cache to what fits (1000 MiB)")
 check(mc.commit_plan(15 * GiB, 15.5, 2048) == (0, True), "commit plan: not even the GPU allocations fit: prompt cache off and a warning")
 check(mc.commit_plan(10 * GiB, None, 2048) == (2048, False), "commit plan: no GPU figure: only the margin counts")
-# LAUNCHER-1473: a cache that fits but is below one conversation's saved state is 0 (the server would skip the state and drop the conversation silently)
-check(mc.commit_plan((15.5 + 2) * GiB + 1000 * 2**20, 15.5, 2048, state_mib=1500) == (0, False), "commit plan: room for 1000 MiB, one conversation needs 1500: cache off (LAUNCHER-1473)")
-check(mc.commit_plan((15.5 + 2) * GiB + 1000 * 2**20, 15.5, 2048, state_mib=900) == (1000, False), "commit plan: room for 1000 MiB, one conversation needs 900: 1000 kept")
-check(mc.commit_plan(40 * GiB, 15.5, 2048, state_mib=None) == (2048, False), "commit plan: state unknown: no floor")
-check(mc.cache_floor_mib(512, 516) == 0 and mc.cache_floor_mib(2048, 516) == 2048 and mc.cache_floor_mib(0, 516) == 0 and mc.cache_floor_mib(512, None) == 512,
-      "cache floor: 512 below a 516 MiB state is 0 (laptop C512 drop, 12-10); 2048 kept; 0 stays 0; unknown state keeps the size")
+# LAUNCHER-1473: a cache that cannot hold even a small (4k-token) conversation is 0; a cache that holds small ones but not long ones is kept and says its reach
+check(mc.commit_plan((15.5 + 2) * GiB + 100 * 2**20, 15.5, 2048, min_state_mib=150) == (0, False), "commit plan: room for 100 MiB, a 4k conversation needs 150: cache off (LAUNCHER-1473)")
+check(mc.commit_plan((15.5 + 2) * GiB + 1000 * 2**20, 15.5, 2048, min_state_mib=150) == (1000, False), "commit plan: room for 1000 MiB, a 4k conversation needs 150: 1000 kept")
+check(mc.commit_plan(40 * GiB, 15.5, 2048, min_state_mib=None) == (2048, False), "commit plan: state unknown: no floor")
+check(mc.cache_floor_mib(100, 150) == 0 and mc.cache_floor_mib(2048, 150) == 2048 and mc.cache_floor_mib(0, 150) == 0 and mc.cache_floor_mib(100, None) == 100,
+      "cache floor: below a small conversation is 0; 2048 kept; 0 stays 0; unknown state keeps the size")
+parts = (62.8, (389.4 - 62.8) / 31477)     # Qwen3.6-35B-A3B q8_0 (gguf_plan.kv_bytes, n_seq=1): recurrent state + MiB per token
+check(abs(mc.conv_state_mib(parts, 31477) - 389.4) < 0.1 and mc.conv_state_mib(None, 100) is None, "conversation state: fixed + per token")
+rl = mc.cache_reach_line("2048", parts, 208896)
+check(rl is not None and "holds a conversation up to about 191k tokens" in rl and "an estimate, at most" in rl and "longer ones are not kept" in rl,
+      f"reach line at 208k with 2048 MiB: about 191k tokens, said as an upper estimate ({rl})")
+check(mc.cache_reach_line("2048", parts, 52224) is None and mc.cache_reach_line("0", parts, 208896) is None and mc.cache_reach_line("2048", None, 208896) is None,
+      "no reach line when the cache holds the whole context, when it is off, or when the state size is unknown")
 check(mc.win_commit() == (None, None) or mc.WINDOWS, "win_commit: (None, None) off Windows")
 check(mc.vram_for_commit(15.5, 40 * GiB) == 15.5 and mc.vram_for_commit(15.5, None) == 15.5, "GPU plan: full when commit is plentiful or unknown")
 check(abs(mc.vram_for_commit(15.5, 12 * GiB) - 8.0) < 1e-9 and mc.vram_for_commit(15.5, 3 * GiB) == 0.0, "GPU plan: capped to free commit minus 4 GiB (8 GiB), never below 0")
