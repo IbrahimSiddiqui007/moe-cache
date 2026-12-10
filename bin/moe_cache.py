@@ -4792,8 +4792,14 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
         elif machine.lib_exists(lib):
             # LAUNCHER-1462 (reporter's side bug 1): say which DLL is used; the plugin's own start line printed only "ggml backend API 3", which the api4
             # build prints too, so MOE_CACHE_LIB=...api4.dll looked ignored
-            fits = (f"fits {ls} (build api{want})" if want and have == want else f"NOT the build {ls} needs (api{want}): the plugin will refuse to load"
-                    if want and have else "not checked: the ggml version of " + str(ls) + " could not be read" if not want else "not checked: no build tag in the file")
+            if not want:
+                fits = f"not checked: the ggml version of {ls} could not be read"
+            elif not have:
+                fits = "not checked: no build tag in the file (a build from before 0.2.3)"
+            elif have == want:
+                fits = f"fits {ls} (build api{want})"
+            else:
+                fits = f"NOT the build {ls} needs (api{want}): the plugin will refuse to load"
             say(f"moe-cache: plugin: MOE_CACHE_LIB {lib} (build api{have or '?'}) is used as set: {fits}")
     else:
         lib = machine.pick_lib(ls)
