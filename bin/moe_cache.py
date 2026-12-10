@@ -2143,6 +2143,23 @@ SLOW_PATH_LINES = [
 ]
 
 
+SLOT_PURGE_RE = re.compile(r"purging slot (\d+) with (\d+) tokens")
+
+
+def slot_purge_note(line):
+    """One plain sentence (once per server) when llama-server pushed an idle conversation out of the context (LAUNCHER-1462 side bug 3), else None.
+    llama-server's slots (4 by default) share ONE pool of --ctx cells; when a new conversation lands on another slot while an idle one still holds its tokens
+    (idle slots are cleared at the start of a new task only with a prompt cache; --cache-ram 0 turns that off), the pool runs out part way through the new
+    prompt: llama-server prints "failed to prepare attention ubatches / failed to find a memory slot", purges the idle slot and retries the same batch.
+    Laptop repro 2026-12-10 (Qwen3.6-35B-A3B, ctx 52224, --cache-ram 0, two different 31k prompts): exactly those lines, and every request finished normally."""
+    m = SLOT_PURGE_RE.search(line)
+    if not m:
+        return None
+    return ("moe-cache: note: the 'failed to find a memory slot' / 'purging slot' lines above are llama-server's normal recovery, not a crash: its slots "
+            f"share the one --ctx pool, so it dropped an idle conversation (slot {m.group(1)}, {m.group(2)} tokens) to make room and carried on with this "
+            "request. That conversation is processed again if it comes back. One conversation at a time: -- -np 1 gives it the whole context")
+
+
 def slow_path_note(line):
     """(kind, one plain sentence) when a server output line says a long-prompt block took the slow way, else None."""
     for kind, rx in SLOW_PATH_LINES:
@@ -2788,6 +2805,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 say(cpn[1], err=True)
             if GGML_ABORT_RE.search(line.decode(errors="replace")):
                 seen["kvabort"] = line.decode(errors="replace").strip()[-200:] or True       # the matched line, so the retry can say which abort it answered
+            if b"purging slot" in line and not seen.get("purge"):
+                pn = slot_purge_note(line.decode(errors="replace"))
+                if pn:
+                    seen["purge"] = True
+                    say(pn, err=True)
             if b"moe-cache:" in line:
                 seen["plugin"] = True
                 seen["last"] = line.decode(errors="replace").strip()
@@ -3026,7 +3048,12 @@ def prompt_cache_note(cram, extra, agent):
     slots = f"{np_} slot{'s' if str(np_) != '1' else ''} (-np)" if np_ else "llama-server's default number of slots"
     cp = arg_after(extra, "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
     cps = f", {cp} checkpoint{'s' if str(cp) != '1' else ''} per slot" if cp is not None and agent else ""
-    return f"moe-cache: prompt cache: {mem}; {slots}{cps}. To change it: moe-cache-server ... -- --cache-ram MiB"
+    pool = ""
+    if re.fullmatch(r"-?\d+", str(cram)) and int(cram) == 0 and str(np_) != "1":
+        # LAUNCHER-1462 side bug 3: without a prompt cache llama-server does not clear idle slots, and its slots share the one --ctx pool
+        pool = ("; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then "
+                "drops the idle one (it prints 'failed to find a memory slot', its normal recovery)")
+    return f"moe-cache: prompt cache: {mem}; {slots}{cps}{pool}. To change it: moe-cache-server ... -- --cache-ram MiB"
 
 
 def default_alias(model):
