@@ -173,7 +173,7 @@ _ii = os.environ.pop("INVOCATION_ID", None)
 check(mc.systemd_kills_group() is False, "not under systemd (no INVOCATION_ID): the launcher passes the stop on")
 if _ii is not None:
     os.environ["INVOCATION_ID"] = _ii
-if sys.platform.startswith("linux"):
+for _st, _label in ((True, "systemd's own stop (unit deactivating)"), (False, "a manual kill <pid> or the idle stop (unit active)"), (None, "unit state unreadable")) if sys.platform.startswith("linux") else ():
     child3 = ("import signal,time,os,sys; n=[0]\n"
               "def h(sig, f):\n n[0]+=1; print('GOT', n[0], flush=True)\n"
               "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
@@ -181,7 +181,8 @@ if sys.platform.startswith("linux"):
               "while time.time()-t < 4: time.sleep(0.05)\n"
               "sys.exit(0)")
     drv3 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
-            "m.systemd_kills_group=lambda: True; rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child3)
+            "m.systemd_kills_group=lambda: ('moe-cache-server.service', True); m.systemd_stopping=lambda unit: %r; m.SYSD_GRACE_S=1.0; "
+            "rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), _st, child3)
     l3 = subprocess.Popen([sys.executable, "-c", drv3], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     lines3 = []
     threading.Thread(target=lambda: [lines3.append(x) for x in l3.stdout], daemon=True).start()
@@ -195,8 +196,12 @@ if sys.platform.startswith("linux"):
     except subprocess.TimeoutExpired:
         os.killpg(l3.pid, 9)
     err3 = l3.stderr.read()
-    check(not any(x.startswith("GOT") for x in lines3) and "KillMode=control-group" in err3,
-          f"systemd control-group unit: the launcher does not pass a second SIGTERM on and says why ({[x.strip() for x in lines3 if x.startswith('GOT')]})")
+    got3 = [x.strip() for x in lines3 if x.startswith("GOT")]
+    if _st is True:
+        check(not got3 and "KillMode=control-group" in err3, f"control-group unit, {_label}: the launcher does not pass a second SIGTERM on and says why ({got3})")
+    else:
+        check(len(got3) == 1 and any(x.strip() == "LAUNCHER-RC 0" for x in lines3),
+              f"control-group unit, {_label}: the server gets the SIGTERM once and ends with code 0 ({got3}, {[x.strip() for x in lines3 if x.startswith('LAUNCHER-RC')]})")
 
 # SERVER-1465: the other children (run_plain_child here; the autotune probe, check, measure and the bench use the same _own_group_child) get a group signal once
 if sys.platform.startswith("linux"):
@@ -237,10 +242,17 @@ if sys.platform.startswith("linux"):
         os.environ["INVOCATION_ID"] = "x"
         mc._systemd_unit = lambda t: ("moe-cache-server.service", True)
         res = []
-        for mp in (os.getpid(), os.getppid(), 1):
+        for mp in (os.getpid(), os.getppid(), mc._ancestors()[2] if len(mc._ancestors()) > 3 else os.getppid(), 1):
             mc.subprocess.run = lambda *a, mp=mp, **k: subprocess.CompletedProcess(a, 0, stdout=f"KillMode=control-group\nMainPID={mp}\n", stderr="")
-            res.append(mc.systemd_kills_group())
-        check(res == [True, True, False], f"control-group seen only when the launcher (or its parent) is the unit's main process ({res})")
+            res.append(bool(mc.systemd_kills_group()))
+        check(res == [True, True, True, False], f"control-group seen only when the unit's main process is the launcher or an ancestor (a wrapper's grandchild too), not pid 1 ({res})")
+        mc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="deactivating\n", stderr="")
+        s1 = mc.systemd_stopping(("u.service", True))
+        mc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="active\n", stderr="")
+        s2 = mc.systemd_stopping(("u.service", True))
+        mc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr="")
+        s3 = mc.systemd_stopping(("u.service", True))
+        check((s1, s2, s3) == (True, False, None), f"systemd_stopping: deactivating = systemd's stop, active = another SIGTERM, unreadable = None ({(s1, s2, s3)})")
     finally:
         mc.subprocess.run, mc._systemd_unit = _run, _unit
         if _env is None:

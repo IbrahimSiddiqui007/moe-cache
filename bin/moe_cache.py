@@ -1747,8 +1747,8 @@ def _own_group_linux(low):
     SIGTERM / SIGINT sent to the launcher's whole process group (a service stop, kill -- -PGID, Ctrl-C) reaches the server once, through the launcher,
     and never twice (the server exits with code 1 on a second interrupt). The server's stdin is not the terminal any more (a new session has no
     controlling terminal); llama-server does not read it. Known limits: Ctrl-Z and Ctrl-\\ reach only the launcher; a Ctrl-C before the wait loop
-    starts is not passed on (the server then ends through PR_SET_PDEATHSIG when the launcher exits); the autotune probe and the bench start their servers in the
-    launcher's group as before."""
+    starts is not passed on (the server then ends through PR_SET_PDEATHSIG when the launcher exits). The other children (autotune probe, check, measure,
+    run_plain_child, the bench's servers) use it too, through _own_group_child (SERVER-1465)."""
     try:
         os.setsid()
     except OSError:
@@ -1767,10 +1767,36 @@ def _systemd_unit(cgroup_text):
     return None, False
 
 
+def _ancestors(pid=None, limit=64):
+    """This process and its parents up to pid 1, read from /proc/<pid>/stat (Linux)."""
+    out, pid = [], pid or os.getpid()
+    while pid and pid not in out and len(out) < limit:
+        out.append(pid)
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return out
+
+
+def systemd_stopping(unit):
+    """True when systemd is stopping this unit (ActiveState=deactivating: `systemctl stop`, shutdown), False when it is not (a manual kill <pid>, the
+    on-demand listener's idle stop), None when that could not be read. unit = (name, user) from systemd_kills_group."""
+    try:
+        r = subprocess.run(["systemctl", "--user" if unit[1] else "--system", "show", "-p", "ActiveState", "--value", unit[0]],
+                           capture_output=True, text=True, timeout=3)
+        st = r.stdout.strip()
+        return None if r.returncode or not st else st == "deactivating"
+    except Exception:
+        return None
+
+
 def systemd_kills_group():
-    """SERVER-1375 / DeepSeek ab0493e3 item 2: True when this launcher runs as a systemd service whose unit still has the default KillMode=control-group
-    (installed before KillMode=mixed): systemd then sends SIGTERM to every process of the unit itself, llama-server included, so the launcher must not
-    pass a second one on. Read from INVOCATION_ID (set by systemd), /proc/self/cgroup (the unit's name) and `systemctl show -p KillMode`."""
+    """SERVER-1375 / DeepSeek ab0493e3 item 2: (unit, user) when this launcher runs as a systemd service whose unit still has the default
+    KillMode=control-group (installed before KillMode=mixed): a `systemctl stop` then sends SIGTERM to every process of the unit itself, llama-server
+    included, so the launcher must not pass that one on (systemd_stopping tells it apart from other SIGTERMs). Else False. Read from INVOCATION_ID (set by
+    systemd), /proc/self/cgroup (the unit's name) and `systemctl show -p KillMode -p MainPID`."""
     if not sys.platform.startswith("linux") or not os.environ.get("INVOCATION_ID"):
         return False
     try:
@@ -1781,10 +1807,10 @@ def systemd_kills_group():
         r = subprocess.run(["systemctl", "--user" if user else "--system", "show", "-p", "KillMode", "-p", "MainPID", unit],
                            capture_output=True, text=True, timeout=3)
         props = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
-        # only when this launcher (or the on-demand listener that started it) IS the service: a terminal or an app started as a service passes
-        # INVOCATION_ID on to everything run inside it, and a stop sent there does not come from systemd
+        # only when the unit's main process is this launcher or one of its ancestors (the on-demand listener, a Type=simple wrapper script): a terminal or
+        # an app started as a service passes INVOCATION_ID on to everything run inside it, and a stop sent there does not come from systemd
         main = int(props.get("MainPID") or 0)
-        return props.get("KillMode") == "control-group" and main in (os.getpid(), os.getppid())
+        return (unit, user) if props.get("KillMode") == "control-group" and main > 1 and main in _ancestors() else False
     except Exception:
         return False
 
@@ -2764,6 +2790,9 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
     return make
 
 
+SYSD_GRACE_S = 2.0        # DeepSeek d290e818 item 1: a SIGTERM whose source is unknown waits this long for systemd's own stop of the server
+
+
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False):
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
     The child dies with the launcher. Its log is passed through; when the plugin was meant to load and the server becomes ready without a single
@@ -2789,6 +2818,30 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     elif low and WINDOWS:
         kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
     p = subprocess.Popen(cmd, **kw)
+    def stop(sig, frame):
+        if not sysd_group:
+            p.terminate()
+            return
+        def decide():
+            """DeepSeek d290e818 item 1: only systemd's own stop of a KillMode=control-group unit also signals llama-server; any other SIGTERM (kill <pid>,
+            the on-demand idle stop) is passed on. Unknown state: the server gets SYSD_GRACE_S to end on systemd's signal, then it is passed on."""
+            st = systemd_stopping(sysd_group)
+            if st is True:
+                return
+            if st is None:
+                try:
+                    p.wait(timeout=SYSD_GRACE_S)
+                    return
+                except subprocess.TimeoutExpired:
+                    pass
+            try:
+                if p.poll() is None:
+                    p.terminate()
+            except OSError:
+                pass
+        threading.Thread(target=decide, daemon=True).start()
+    if not WINDOWS:
+        signal.signal(signal.SIGTERM, stop)        # at once after the start (DeepSeek d290e818 item 4): a SIGTERM from here on reaches the server
     def fwd_int():
         """SERVER-1375: on Linux the server is in its own session, so the terminal's Ctrl-C does not reach it: the launcher passes each one on."""
         if own_group:
@@ -2901,12 +2954,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         threading.Thread(target=check, daemon=True).start()
     if sysd_group:
         say("moe-cache: this systemd unit has KillMode=control-group (installed before v0.3.10): systemd stops llama-server itself, so the launcher does not "
-            "pass the stop on. Install the unit again (on-demand --install-autostart, or add KillMode=mixed to your own unit) for a clean stop", err=True)
-    def stop(sig, frame):
-        if not sysd_group:            # systemd's own SIGTERM already reached llama-server: a second one makes it exit with code 1
-            p.terminate()
-    if not WINDOWS:
-        signal.signal(signal.SIGTERM, stop)
+            "pass systemd's stop on (other SIGTERMs still are). Install the unit again (on-demand --install-autostart, or add KillMode=mixed to your own unit) for a clean stop", err=True)
     saved = False
     escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C stays silent)
     first_int = [None, 0]              # audit 2026-12-06 row 9: time of the first Ctrl-C, and how many came
