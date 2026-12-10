@@ -775,6 +775,21 @@ s_ = mc.user_draft_spec(_mca, ["-md", "d.gguf", "-ngld", "10", "-ctkd", "q8_0", 
 check(s_ == {"path": "d.gguf", "ngl": 10, "kv": ("q8_0", "f16"), "ub": 256, "weights_only": False}, f"user_draft_spec reads -md, -ngld, -ctkd, the draft micro-batch ({s_})")
 check(mc.user_draft_spec(_mca, ["--model-draft=d.gguf", "-devd", "none"], TWIN)["ngl"] == 0 and mc.user_draft_spec(_mca, [], TWIN) is None
       and mc.user_draft_spec(_mca, ["-md", "h.gguf", "--spec-type", "draft-mtp"], TWIN)["weights_only"] is True, "user_draft_spec: = form, -devd none, no -md, a head file with MTP")
+# DeepSeek critic of 9348c4f1: a stored auto-tune pick never turns MTP on; -md=foo is read; the start line names the planned draft memory
+_st = {"picked": "mtp", "rows": [{"id": "C0", "edits": []}, {"id": "mtp", "edits": [{"dim": "mtp", "flag": "--spec-type", "value": "draft-mtp"},
+                                                                                {"dim": "mtp", "flag": "--spec-draft-n-max", "value": "2"}, {"dim": "ub", "flag": "-ub", "value": "1024"}]}]}
+_pe = at.pick_edits(_st)
+check(not any(e.get("dim") == "mtp" for e in _pe) and any(e.get("flag") == "-ub" for e in _pe), f"a stored pick with the MTP edit: MTP dropped, the rest kept ({_pe})")
+_re, _ = at.replay_edits(["x", "-ub", "512"], _st, None)
+check(not any(e.get("flag") == "--spec-type" for e in _re), "replay of that pick gives no --spec-type")
+check(at.VERSION >= 5, "autotune VERSION bumped (older stored picks are ignored)")
+check(mc.user_draft_spec(types.SimpleNamespace(mtp=None), ["-md=d.gguf"], TWIN)["path"] == "d.gguf", "user_draft_spec reads -md=FILE")
+_said813 = []; _say813 = mc.say; mc.say = lambda m, err=False: _said813.append(m)
+try:
+    mc.draft_memory_line(plan(32768, mtp=True))
+finally:
+    mc.say = _say813
+check(len(_said813) == 1 and "draft memory planned: 870 MiB (constant)" in _said813[0], f"the start line names the planned draft memory ({_said813})")
 # (4) draft records saved before the draft micro-batch was stored are ignored
 cache813 = tempfile.mkdtemp(); atexit.register(shutil.rmtree, cache813, True)
 ent813 = lr.entries(mtp_rec, 32768, 2048, ("f16", "f16"), "stock", True, gguf_plan.gpu_expert_bytes(lay, 27) / MIB, FREE_PLAN, "nvidia-smi", n_cpu_moe=27)

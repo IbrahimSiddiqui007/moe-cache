@@ -1266,12 +1266,19 @@ def draft_ub_of(args):
         return None
 
 
+def draft_memory_line(tuned):
+    """LAUNCHER-813 / R22: say at start how much GPU memory the plan keeps for drafting (MTP's draft context, a draft model you gave) and where the figure comes from."""
+    for r in (tuned or {}).get("inputs") or []:
+        if r.get("setting") in ("mtp_draft_mib", "draft_model_mib"):
+            say(f"moe-cache: draft memory planned: {r['value']} MiB ({r['source']}): {r['why']}")
+
+
 def user_draft_spec(a, extra, model):
     """LAUNCHER-813: the draft model you gave with -md / --model-draft / --spec-draft-model (gguf_plan.user_draft_mib's spec), or None. The separate MTP head file the
     launcher itself adds with --mtp is not yours: its bytes are counted with the projector (mtp_sidecar_planned)."""
     md = arg_after(extra, "-md", "--model-draft", "--spec-draft-model")
     for x in extra:
-        for f in ("--model-draft=", "--spec-draft-model="):
+        for f in ("--model-draft=", "--spec-draft-model=", "-md="):
             if x.startswith(f):
                 md = x[len(f):]
     if not md:
@@ -7200,6 +7207,7 @@ def _launch_plan(a, extra, argv, machine):
     tuned, desk_kw, ub_asked = tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     kv_q8, tuned, desk_kw, ub_asked = kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, dense)
     kv_q8, tuned, desk_kw, ub_asked = long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked)
+    draft_memory_line(tuned)
     ub, ncmoe, no_vram = layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls)
     # LAUNCHER-1285 (loop-speed-2): the looped-model stage runs on the ncmoe the GPU-cache stage resolved (a cache too small to keep becomes the planner's static N, a normal spilled
     # placement that gets the use-count order; a real cache plan, 999, stays untouched). That order changes the CUDA auto-cache fallback command (-ub 2048 + op-offload -> -ub 128 +
