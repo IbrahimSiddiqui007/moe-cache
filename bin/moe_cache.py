@@ -2581,7 +2581,7 @@ def say_exit(rc, seen, with_ready):
         return
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)   # Ctrl-C / terminate
     if seen.get("user_escalated") and not quiet:
-        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself)", err=True)
+        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
     if rc not in (0, None) and not quiet:
         say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
@@ -2820,8 +2820,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
     p = subprocess.Popen(cmd, **kw)
     # term["at"]: monotonic time at which a SIGTERM is passed on; "sent": when it was (at most one forward per run, DeepSeek b0d5c451 item 4); "asked": a
-    # SIGTERM came; "kill": a later SIGTERM asked for the kill (DeepSeek 73a87bcd item 2). Only the main thread signals or polls here (b0d5c451 item 1)
-    term = {"at": None, "sent": None, "asked": False, "kill": False}
+    # SIGTERM came; "kill": a later SIGTERM asked for the kill (DeepSeek 73a87bcd item 2); "why": why the launcher killed it (said once, by say_exit).
+    # Only the main thread signals or polls the server (b0d5c451 item 1); the decide thread only sets "at"
+    term = {"at": None, "sent": None, "asked": False, "kill": False, "why": None}
     escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C or SIGTERM stays silent)
     def note(msg):
         try:
@@ -2837,11 +2838,10 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 if p.poll() is None:
                     p.terminate()
             elif term["sent"] is not None and p.poll() is None and (term["kill"] or time.monotonic() - term["sent"] > STOP_KILL_S):
-                why = "a second SIGTERM came" if term["kill"] else f"it did not exit {STOP_KILL_S:g} s after the SIGTERM"
+                term["why"] = "a second SIGTERM came" if term["kill"] else f"it did not exit {STOP_KILL_S:g} s after the SIGTERM"
                 p.kill()
                 escalated[0] = True
-                term["sent"], term["kill"] = float("inf"), False        # once
-                note(f"moe-cache: llama-server killed ({why})")
+                term["sent"], term["kill"] = float("inf"), False        # once; the line comes from say_exit (DeepSeek aaef9082 item 2)
         except OSError:
             pass
     def stop(sig, frame):
@@ -3026,7 +3026,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
             fwd_int()
-    seen["user_stop"] = bool(first_int[1])
+    seen["user_stop"] = bool(first_int[1]) or term["asked"]      # DeepSeek aaef9082 item 1: any SIGTERM (passed on or systemd's own) is a stop, never a failure to retry
+    seen["stop_why"] = term["why"]
     seen["user_escalated"] = escalated[0]
     release_awake()
     pump_t.join(timeout=5)             # the last lines llama-server printed (why it stopped) come before the launcher's own verdict

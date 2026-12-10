@@ -245,7 +245,7 @@ def term_run(setup, child_ignores, sends, child_s=20, extra_env=None):
              f"while time.time()-t < {child_s} and (n[0] == 0 or {child_ignores!r}): time.sleep(0.05)\n"
              "sys.exit(0)")
     drv = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); %s; "
-           "rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), setup, child)
+           "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, None); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), setup, child)
     env = dict(os.environ, **(extra_env or {}))
     lp = subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
     lines = []
@@ -272,7 +272,7 @@ if sys.platform.startswith("linux"):
     got, rcs, err, _, _ = term_run("m.systemd_kills_group=lambda: False", False, (0, 0.2))
     check(len(got) == 1 and rcs == ["LAUNCHER-RC 0"], f"plain path: two SIGTERMs, the server gets exactly one and ends with code 0 ({len(got)}, {rcs})")
     got, rcs, err, _, took = term_run("m.systemd_kills_group=lambda: False; m.STOP_KILL_S=2.0", True, (0,))
-    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "did not exit 2 s after the SIGTERM" in err and took < 8,
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "did not exit 2 s after the SIGTERM" in err and took < 8 and err.count("did not exit 2 s") == 1,
           f"a server that ignores the SIGTERM is killed STOP_KILL_S later and the launcher says so ({len(got)}, {rcs}, {took:.1f} s)")
     got, rcs, err, _, took = term_run("m.systemd_kills_group=lambda: False; m.STOP_KILL_S=60.0; m.STOP_REPEAT_S=1.0", True, (0, 1.5))
     check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "a second SIGTERM came" in err and took < 6,
@@ -301,6 +301,40 @@ if sys.platform.startswith("linux"):
     lag = float(got[0][2]) - first if got else None
     check(len(got) == 1 and rcs == ["LAUNCHER-RC 0"] and lag is not None and 9.5 <= lag <= 12.5 and "could not be read" in err,
           f"unit state unreadable (real systemctl call, stub fails): the SIGTERM is passed on after the real {mc.SYSD_GRACE_S:g} s grace ({lag})")
+
+# DeepSeek aaef9082 item 1: a SIGTERM is a stop on every path: a not-ready server that printed an out-of-memory line and ignores the SIGTERM (killed, rc -9)
+# starts nothing again
+if sys.platform.startswith("linux"):
+    child5 = ("import signal,time,os,sys\n"
+              "signal.signal(signal.SIGTERM, lambda s, f: print('GOT', flush=True)); print('PID', os.getpid(), flush=True)\n"
+              "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 20: time.sleep(0.05)\n")
+    for _sd, _lbl in (("lambda: False", "plain"), ("lambda: ('moe-cache-server.service', True)", "systemd's own stop")):
+        drv5 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+                "m.systemd_kills_group=%s; m.systemd_stopping=lambda u: True; m.STOP_KILL_S=2.0; "
+                "again=lambda *a: (print('RETRY', flush=True), [sys.executable,'-c','print(\\'SECOND-START\\', flush=True)'])[1]; "
+                "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, again, again, lambda rc, seen: (again(), dict(os.environ))); "
+                "print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), _sd, child5)
+        l5 = subprocess.Popen([sys.executable, "-c", drv5], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        lines5 = []
+        threading.Thread(target=lambda: [lines5.append(x) for x in l5.stdout], daemon=True).start()
+        end = time.monotonic() + 15
+        while time.monotonic() < end and not any(x.startswith("PID ") for x in lines5):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        os.kill(l5.pid, signal.SIGTERM)
+        if "systemd" in _lbl:
+            time.sleep(3.0)
+            os.killpg(os.getpgid(int([x for x in lines5 if x.startswith("PID ")][0].split()[1])), 9)    # systemd's own SIGTERM (ignored), then its SIGKILL
+        try:
+            l5.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            os.killpg(l5.pid, 9)
+        time.sleep(0.2)
+        o5 = [x.strip() for x in lines5]
+        check(not any(x in ("RETRY", "SECOND-START") for x in o5) and sum(x.startswith("PID ") for x in o5) == 1 and any(x.startswith("LAUNCHER-RC") for x in o5),
+              f"{_lbl}: a not-ready server with an out-of-memory line that ignores a SIGTERM is not started again ({[x for x in o5 if not x.startswith('GOT')]})")
 
 # systemd_kills_group only for our own service: a terminal or app scope (INVOCATION_ID set) or the user manager above it is not one
 check(mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-x-2470.scope") == (None, False)
