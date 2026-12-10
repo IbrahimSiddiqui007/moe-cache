@@ -1756,6 +1756,17 @@ def _own_group_linux(low):
     (_child_low_linux if low else _die_with_parent_linux)()
 
 
+def _systemd_unit(cgroup_text):
+    """(unit, user) of the cgroup this process sits in: its own leaf only when that leaf is a .service (a .scope, such as a terminal or an app, is not a
+    service; the user@1000.service higher up is the user manager, not ours)."""
+    for ln in cgroup_text.splitlines():
+        path = ln.split(":", 2)[-1].strip()
+        leaf = path.rsplit("/", 1)[-1]
+        if leaf.endswith(".service"):
+            return leaf, "/user@" in path
+    return None, False
+
+
 def systemd_kills_group():
     """SERVER-1375 / DeepSeek ab0493e3 item 2: True when this launcher runs as a systemd service whose unit still has the default KillMode=control-group
     (installed before KillMode=mixed): systemd then sends SIGTERM to every process of the unit itself, llama-server included, so the launcher must not
@@ -1763,16 +1774,17 @@ def systemd_kills_group():
     if not sys.platform.startswith("linux") or not os.environ.get("INVOCATION_ID"):
         return False
     try:
-        unit = None
-        for ln in open("/proc/self/cgroup", encoding="utf-8", errors="replace"):
-            for part in ln.strip().split("/"):
-                if part.endswith(".service"):
-                    unit = part
+        cg = open("/proc/self/cgroup", encoding="utf-8", errors="replace").read()
+        unit, user = _systemd_unit(cg)
         if not unit:
             return False
-        r = subprocess.run(["systemctl", "--user" if "/user@" in open("/proc/self/cgroup").read() else "--system", "show", "-p", "KillMode", "--value", unit],
+        r = subprocess.run(["systemctl", "--user" if user else "--system", "show", "-p", "KillMode", "-p", "MainPID", unit],
                            capture_output=True, text=True, timeout=3)
-        return r.stdout.strip() == "control-group"
+        props = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+        # only when this launcher (or the on-demand listener that started it) IS the service: a terminal or an app started as a service passes
+        # INVOCATION_ID on to everything run inside it, and a stop sent there does not come from systemd
+        main = int(props.get("MainPID") or 0)
+        return props.get("KillMode") == "control-group" and main in (os.getpid(), os.getppid())
     except Exception:
         return False
 
@@ -2771,6 +2783,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     kw = {"env": env, "stderr": subprocess.PIPE}
     low = env.get("MOE_CACHE_LEAVE_ROOM", "0") not in ("", "0")       # --leave-room: the user's own programs come first
     own_group = sys.platform.startswith("linux")
+    sysd_group = own_group and systemd_kills_group()      # read before the server starts: the SIGTERM handler below must be in place at once
     if own_group:
         kw["preexec_fn"] = (lambda: _own_group_linux(low))
     elif low and WINDOWS:
@@ -2886,7 +2899,6 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     return
                 time.sleep(1)
         threading.Thread(target=check, daemon=True).start()
-    sysd_group = own_group and systemd_kills_group()
     if sysd_group:
         say("moe-cache: this systemd unit has KillMode=control-group (installed before v0.3.10): systemd stops llama-server itself, so the launcher does not "
             "pass the stop on. Install the unit again (on-demand --install-autostart, or add KillMode=mixed to your own unit) for a clean stop", err=True)

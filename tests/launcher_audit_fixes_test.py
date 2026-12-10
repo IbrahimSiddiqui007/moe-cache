@@ -226,6 +226,28 @@ if sys.platform.startswith("linux"):
     check(len(got4) == 1 and any(x.strip() == "PLAIN-RC 0" for x in lines4), f"SERVER-1465: run_plain_child's child gets a group SIGTERM once ({got4}, {[x.strip() for x in lines4 if x.startswith('PLAIN-RC')]})")
 check(all("_own_group_child" in open(os.path.join(HERE, "..", "bin", f)).read() for f in ("moe_cache.py", "moe_cache_bench.py")), "SERVER-1465: the probe, check, measure and bench children use _own_group_child")
 
+# systemd_kills_group only for our own service: a terminal or app scope (INVOCATION_ID set) or the user manager above it is not one
+check(mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-x-2470.scope") == (None, False)
+      and mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/moe-cache-server.service") == ("moe-cache-server.service", True)
+      and mc._systemd_unit("0::/system.slice/moe-cache-server.service") == ("moe-cache-server.service", False),
+      "systemd unit read from the cgroup leaf only (a scope or user@.service higher up is not our service)")
+if sys.platform.startswith("linux"):
+    _env, _run, _unit = os.environ.get("INVOCATION_ID"), mc.subprocess.run, mc._systemd_unit
+    try:
+        os.environ["INVOCATION_ID"] = "x"
+        mc._systemd_unit = lambda t: ("moe-cache-server.service", True)
+        res = []
+        for mp in (os.getpid(), os.getppid(), 1):
+            mc.subprocess.run = lambda *a, mp=mp, **k: subprocess.CompletedProcess(a, 0, stdout=f"KillMode=control-group\nMainPID={mp}\n", stderr="")
+            res.append(mc.systemd_kills_group())
+        check(res == [True, True, False], f"control-group seen only when the launcher (or its parent) is the unit's main process ({res})")
+    finally:
+        mc.subprocess.run, mc._systemd_unit = _run, _unit
+        if _env is None:
+            os.environ.pop("INVOCATION_ID", None)
+        else:
+            os.environ["INVOCATION_ID"] = _env
+
 # row 9 (critic): a server ended after Ctrl-C is never retried
 calls = []
 _once, _sayexit = mc.run_child_once, mc.say_exit
