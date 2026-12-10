@@ -6360,8 +6360,8 @@ def model_train_ctx(model):
     """The model's own training context (<arch>.context_length in the GGUF header), or None when it cannot be read."""
     try:
         planner_path()
-        from gguf_plan import read_meta
-        m = read_meta(model_parts(model)[0])
+        from gguf_plan import read_meta, shards
+        m = read_meta(shards(model)[0])              # the planner's own shard rule (fourth critic F3)
         v = m.get(f"{m.get('general.architecture')}.context_length")
         return int(v) if v else None
     except Exception:
@@ -7165,19 +7165,24 @@ def _launch_plan(a, extra, argv, machine):
                 "(the GPU memory and CPU cores it leaves free are reported below when they were applied)")
     if a.share_ram:
         share_ram_start(a, machine)
+    last_c = str(arg_after(extra, "-c", "--ctx-size") or "").strip()      # llama-server takes the LAST -c (fourth critic F1: -c 0 -c 8192 is 8192)
     user_flags, extra = adopt_user_flags(extra)
     if "-nopo" in extra:        # LAUNCHER-1464 second critic, finding 2: llama.cpp has no -nopo (common/arg.cpp: --no-op-offload only) and would refuse to start
         extra = ["--no-op-offload" if x == "-nopo" else x for x in extra]
         say("moe-cache: -nopo is not a llama.cpp flag (llama-server would refuse to start): passed as --no-op-offload")
-    if str(arg_after(extra, "-c", "--ctx-size") or "").strip() == "0":
+    if last_c.isdigit() and int(last_c) > 0:
+        # adopted: an earlier -c of yours that adopt_user_flags left (-c 0) would follow the launcher's own -c in the command and win there (fourth critic F1)
+        extra = [x for i, x in enumerate(extra) if x not in ("-c", "--ctx-size") and (i == 0 or extra[i - 1] not in ("-c", "--ctx-size"))]
+    if last_c == "0":
         # LAUNCHER-1464 third critic, finding 4: llama-server runs -c 0 at the model's own training context, so the plan must use that length too
         own = model_train_ctx(a.model)
         if own:
             extra = [x for i, x in enumerate(extra) if x not in ("-c", "--ctx-size") and (i == 0 or extra[i - 1] not in ("-c", "--ctx-size"))]
-            user_flags["ctx"] = own
+            user_flags.pop("ctx", None)            # an earlier -c N of yours loses to the later -c 0, as in llama-server
+            a.ctx, a.ctx_from_pick = own, False    # set here, so the generic "context N from the flags after '--'" line is not said too (fourth critic F2)
             say(f"moe-cache: -c 0 = the model's own context: {own} tokens (read from the GGUF header); the plan and the command use that number")
         else:
-            say(f"moe-cache: WARNING: -c 0 asks for the model's own context, which could not be read from the GGUF header: the memory plan uses "
+            say(f"moe-cache: WARNING: -c 0 asks for the model's own context, which could not be read from the GGUF header (or is 0): the memory plan uses "
                 f"{a.ctx or (65536 if a.agent else 8192)} tokens while llama-server runs the model's own length; pass --ctx N instead", err=True)
     _ub = a.ub if str(a.ub).isdigit() else arg_after(extra, "-ub", "--ubatch-size")
     a.plan_ub = int(_ub) if _ub and str(_ub).isdigit() else None          # LAUNCHER-1131 F1: the user's own -ub (None: the dense plan runs at llama.cpp's default 512)

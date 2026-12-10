@@ -84,6 +84,19 @@ with tempfile.TemporaryDirectory() as t:
     check("the launcher's default" not in r["stdout"] + r["stderr"], "2nd critic 3: your -c 0 (the model's own context): not called the launcher's default")
     check(_own and f"-c 0 = the model's own context: {_own} tokens" in r["stdout"] + r["stderr"] and f"-c {_own}" in cmd_of(r) and " -c 0" not in cmd_of(r),
           f"third critic 4: -c 0 is planned and passed at the GGUF's own context ({_own})")
+    r = lp.run_case("linux", ["--ram", "12"], ["-c", "0", "-c", "8192"], m, t)
+    check("own context" not in r["stdout"] + r["stderr"] and "-c 8192" in cmd_of(r) and " -c 0" not in cmd_of(r) and f"-c {_own}" not in cmd_of(r),
+          "fourth critic F1: -c 0 -c 8192 is 8192 (llama-server takes the last -c)")
+    r = lp.run_case("linux", ["--ram", "12"], ["-c", "8192", "-c", "0"], m, t)
+    check(f"-c {_own}" in cmd_of(r) and "-c 8192" not in cmd_of(r) and "from the flags after '--'" not in r["stdout"] + r["stderr"],
+          "fourth critic F1/F2: -c 8192 -c 0 is the model's own context, said once")
+    _mtc = mc.model_train_ctx
+    try:
+        mc.model_train_ctx = lambda model: None
+        r = lp.run_case("linux", ["--ram", "12"], ["-c", "0"], m, t)
+    finally:
+        mc.model_train_ctx = _mtc
+    check("WARNING: -c 0 asks for the model's own context, which could not be read" in r["stdout"] + r["stderr"], "fourth critic gap: unreadable context -> WARNING")
     r = lp.run_case("linux", ["--ram", "12", "--ctx", "8192"], ["-nopo"], m, t)
     check(r["rc"] == 0 and "-nopo" not in cmd_of(r).split() and "--no-op-offload" in cmd_of(r) and "-nopo is not a llama.cpp flag" in r["stdout"] + r["stderr"],
           "2nd critic 2: -nopo (not a llama.cpp flag) is passed as --no-op-offload and said")
