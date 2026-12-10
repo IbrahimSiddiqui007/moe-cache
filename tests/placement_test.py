@@ -750,5 +750,42 @@ check(lp["ub"] <= base["ub"] and lp["n_cpu_moe"] >= base["n_cpu_moe"], "with the
 mm = as_measured({"compute_mib": 3000, "context_mib": 500}, ub=2048)
 check(plan(65536, measured=mm, loop_n_head=24)["loop_bias_mib"] == 0 or plan(65536, measured=mm, loop_n_head=24)["ub"] != 2048, "a measured load at that -ub already holds the bias: not added twice")
 
+# ---- LAUNCHER-813 follow-ups (main38, R22) ----
+# (3) the old planner (plan.py) uses the same draft estimate, not a fixed 0.85 GiB
+_est = gguf_plan.mtp_draft_estimate_mib
+try:
+    base_mtp = plan_mod.plan_info(TWIN, ctx=32768, vram_gib=12, ram_gib=48, mtp=True)["n_cpu_moe"]
+    gguf_plan.mtp_draft_estimate_mib = lambda path, ctx, ub: (4096.0, "test")
+    big_mtp = plan_mod.plan_info(TWIN, ctx=32768, vram_gib=12, ram_gib=48, mtp=True)["n_cpu_moe"]
+    check(big_mtp > base_mtp, f"plan.py: the MTP draft comes from gguf_plan's estimate ({base_mtp} CPU layers with it, {big_mtp} with a 4 GiB draft)")
+finally:
+    gguf_plan.mtp_draft_estimate_mib = _est
+# (2) a draft model you gave with -md is counted
+spec_all = {"path": TWIN, "ngl": -1, "kv": False, "ub": None, "weights_only": False}
+dm, dparts = gguf_plan.user_draft_mib(spec_all, 32768, 512)
+check(dm > os.path.getsize(TWIN) / MIB and "forecast" in dparts, f"user draft model: weights + KV + compute ({dm:.0f} MiB: {dparts})")
+check(gguf_plan.user_draft_mib(dict(spec_all, ngl=0), 32768, 512)[0] == 0, "-ngld 0 / -devd none: the draft model takes no GPU memory")
+check(abs(gguf_plan.user_draft_mib(dict(spec_all, weights_only=True), 32768, 512)[0] - os.path.getsize(TWIN) / MIB) < 1, "a head file you gave with MTP: only its weights (the MTP estimate holds its KV and compute)")
+small_draft = {"path": TWIN, "ngl": 2, "kv": False, "ub": None, "weights_only": False}
+pd, p0 = plan(32768, draft_model=small_draft), plan(32768)
+drow = {r["setting"]: r for r in pd["inputs"]}.get("draft_model_mib")
+check(drow and pd["ub"] == p0["ub"] and abs((p0["room_mib"] - pd["room_mib"]) - drow["value"]) <= 2, f"tune(): a draft model's memory is taken from the room ({p0['room_mib']} -> {pd['room_mib']} MiB, row {drow and drow['value']})")
+_mca = types.SimpleNamespace(mtp=None)
+s_ = mc.user_draft_spec(_mca, ["-md", "d.gguf", "-ngld", "10", "-ctkd", "q8_0", "--spec-draft-n-ubatch", "256"], TWIN)
+check(s_ == {"path": "d.gguf", "ngl": 10, "kv": ("q8_0", "f16"), "ub": 256, "weights_only": False}, f"user_draft_spec reads -md, -ngld, -ctkd, the draft micro-batch ({s_})")
+check(mc.user_draft_spec(_mca, ["--model-draft=d.gguf", "-devd", "none"], TWIN)["ngl"] == 0 and mc.user_draft_spec(_mca, [], TWIN) is None
+      and mc.user_draft_spec(_mca, ["-md", "h.gguf", "--spec-type", "draft-mtp"], TWIN)["weights_only"] is True, "user_draft_spec: = form, -devd none, no -md, a head file with MTP")
+# (4) draft records saved before the draft micro-batch was stored are ignored
+cache813 = tempfile.mkdtemp(); atexit.register(shutil.rmtree, cache813, True)
+ent813 = lr.entries(mtp_rec, 32768, 2048, ("f16", "f16"), "stock", True, gguf_plan.gpu_expert_bytes(lay, 27) / MIB, FREE_PLAN, "nvidia-smi", n_cpu_moe=27)
+check(ent813["drafts"].get("draft_ub") == 2048, "a new draft record stores its micro-batch")
+lr.save(cache813, GID, "e" * 16, MID, 32768, 2048, ("f16", "f16"), "stock", True, ent813, "nvidia-smi")
+check(lr.lookup(cache813, GID, "e" * 16, MID, 32768, 2048, ("f16", "f16"), "stock", True).get("draft_mib") == 224.0, "...and lookup returns it")
+st = json.load(open(lr.store_path(cache813)))
+for k in st["drafts"]:
+    st["drafts"][k].pop("draft_ub", None)
+json.dump(st, open(lr.store_path(cache813), "w"))
+check("draft_mib" not in lr.lookup(cache813, GID, "e" * 16, MID, 32768, 2048, ("f16", "f16"), "stock", True), "a draft record without its micro-batch (saved before the fix) is ignored")
+
 print("placement checks: " + (f"{len(fails)} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

@@ -1213,6 +1213,35 @@ def mtp_draft_kv_bytes(path, ctx):
     return ctx * per_tok
 
 
+def user_draft_mib(spec, ctx, u):
+    """LAUNCHER-813: GPU memory (MiB) of a draft MODEL you gave with -md (not MTP): -> (MiB, the parts in words). spec: {"path", "ngl" (None/-1/-2 = auto/all, a
+    number of layers, 0 = none), "kv" (the -ctkd/-ctvd pair, f16 by default), "ub" (--spec-draft-n-ubatch or None), "weights_only" (MTP with a head file you gave:
+    its KV and compute are the MTP estimate's)}. llama.cpp (b12969 common/arg.cpp): the draft context has the target's context size, its own KV type (f16 unless
+    -ctkd/-ctvd), -ngld auto by default (counted as all: errs high), -devd none keeps it on the CPU. The compute buffer is the MTP line (one model: a forecast)."""
+    path = spec["path"]
+    try:
+        size = sum(os.path.getsize(p) for p in shards(path))
+    except Exception:
+        size = os.path.getsize(path) if os.path.exists(path) else 0
+    ngl = spec.get("ngl")
+    try:
+        blocks = int(read_meta(shards(path)[0]).get(f"{read_meta(shards(path)[0]).get('general.architecture')}.block_count") or 0)
+    except Exception:
+        blocks = 0
+    share = 1.0 if ngl is None or ngl < 0 or not blocks or ngl > blocks else ngl / (blocks + 1)
+    w = size * share / 1048576
+    if spec.get("weights_only"):
+        return w, f"your draft head file {os.path.basename(path)}: {w:.0f} MiB of weights on the GPU (its KV and compute are the MTP draft's)"
+    if share == 0:
+        return 0.0, f"your draft model {os.path.basename(path)} stays on the CPU (-ngld 0 / -devd none)"
+    kv = (_kv_or_flat(path, ctx, spec.get("kv") or False) or 0) / 1048576 * share
+    du = int(spec.get("ub") or u)
+    comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * du
+    tot = w + kv + comp
+    return tot, (f"your draft model {os.path.basename(path)}: weights {w:.0f} MiB ({'all layers' if share >= 1 else f'{ngl} layers'}, -ngld auto counted as all) + KV cache "
+                 f"{kv:.0f} MiB at this context (header) + compute {comp:.0f} at micro-batch {du} (the MTP draft's line, one model: a forecast) = {tot:.0f} MiB")
+
+
 def mtp_has_indexer(path):
     try:
         m = read_meta(shards(path)[0])
@@ -1431,7 +1460,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1445,7 +1474,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     loads on this machine measured (planner/load_record.py lookup): {"non_expert_mib", "gap_mib", "draft_mib", "buffers": {ub: {"compute_mib", "context_mib"}}}; a missing part
     falls back to the header (weights, KV) or our tables (compute buffer, gap). free_source: where `free` came from ("nvidia-smi" overstates it by the CUDA
     reserve and context, SMI_GAP_GIB until measured). mtp: MTP drafting is on (its draft context needs GPU memory: a recorded load with MTP on, else mtp_draft_estimate_mib(),
-    LAUNCHER-813). mtp_draft_ub: the draft micro-batch you set (--spec-draft-n-ubatch); None = llama-server's default, the target's -ub.
+    LAUNCHER-813). mtp_draft_ub: the draft micro-batch you set (--spec-draft-n-ubatch); None = llama-server's default, the target's -ub. draft_model: a draft model you
+    gave with -md (user_draft_mib's spec): its weights, KV and compute are counted too (LAUNCHER-813).
     keep_ub: a stock cache on a CUDA llama-server keeps -ub 2048 (CACHE-1187; measured on one NVIDIA laptop only), see the cache branch below.
     loop_n_head: a looped model's head count for its dense relative-position bias buffer (LAUNCHER-1284/1303). None (the default) = read from the header (loop_heads:
     <arch>.loop.count > 1) only when loop_ubs is given (loop_plan's plans at the rule's small -ub), else 0 = not counted, as before 2026-11-25: on CUDA the bias is not a
@@ -1527,13 +1557,16 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         return float(v) if isinstance(v, (int, float)) and v > 0 else None
 
     def draft_for(u):
-        """LAUNCHER-813: bytes of the MTP draft context at the target micro-batch u (0 without MTP): the recorded figure at u, else the estimate."""
+        """LAUNCHER-813: bytes of the MTP draft context at the target micro-batch u (0 without MTP): the recorded figure at u, else the estimate; plus a draft model you gave."""
+        own = user_draft_mib(draft_model, ctx, u)[0] * MiB if draft_model else 0.0
         if not mtp:
-            return 0.0
+            return own
         m = draft_measured(u)
+        if m is not None and own:
+            return m * MiB + own
         if m is not None:
             return m * MiB
-        return mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u))[0] * MiB
+        return mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u))[0] * MiB + own
     free = free - gap
 
     rule = plan_rule_active(fit_params)
@@ -1692,6 +1725,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # does not fit, is a speed question; only weights + KV + the smallest compute buffer + reserve beyond the free memory means the KV type does not fit (LAUNCHER-1354, D1)
     buf_min = min([v for v in (cbm(512, True), comp) if v is not None] or [0])
     hard_room = room_bytes(free, buf_min, reserve_gb, 0) - fixed - draft_for(min(512, ub))
+    if draft_model:
+        dm, dparts = user_draft_mib(draft_model, ctx, ub)
+        inputs.insert(draft_at, {"setting": "draft_model_mib", "value": round(dm), "source": "probe", "why": dparts})
     if mtp:
         if draft_measured(ub) is not None:
             inputs.insert(draft_at, {"setting": "mtp_draft_mib", "value": round(draft_measured(ub)), "source": "measured",
