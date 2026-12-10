@@ -615,7 +615,7 @@ def walk_cut_tries(res, prev):
 def walk_cut_retry(stored):
     """LAUNCHER-1185: True when a stored pick came from a walk the time budget cut and fewer than WALK_CUT_TRIES tunes were made: the next real start measures
     again (its loads come from the page cache, so the walk usually reaches its own end), so the pick no longer depends on how fast the first loads were."""
-    return bool(stored and stored.get("walk_cut") and int(stored.get("walk_cut_tries") or 1) < WALK_CUT_TRIES)
+    return bool(stored and stored.get("walk_cut") and not stored.get("bad") and int(stored.get("walk_cut_tries") or 1) < WALK_CUT_TRIES)
 
 
 def row_line(r):

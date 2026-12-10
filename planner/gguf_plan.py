@@ -1531,7 +1531,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed)
     block = block_for(ub)
     ub_fit = None
-    if fixed_ub and plugin and block and room <= 0:
+    if fixed_ub and plugin and block and room <= 0 < room + block and not loop_compact and not loop_n_head:
         # LAUNCHER-1378: your -ub leaves no room for the plugin's long-prompt GPU block, so every block of a long prompt stays on the CPU (laptop 8 GB card, -ub 4096:
         # 33.5 tok/s prompt). The largest smaller micro-batch whose block fits is offered (the launcher uses it unless --exact).
         for u in (2048, 1024, 512):

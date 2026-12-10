@@ -815,7 +815,7 @@ def rec_lines(r):
         d = r["download"]
         out.append(f"  not on this machine: {d['size'] / 1e9:.1f} GB from {d['source']}")
         first, *more = d["steps"]
-        out.append(f"  download (you run it, or answer yes below): {first}" + "")
+        out.append(f"  download (you run it, or answer yes below): {first}")
         out += [f"  then: {step}" for step in more]
         if d.get("ollama"):
             out.append(f"  ({d['ollama']})")

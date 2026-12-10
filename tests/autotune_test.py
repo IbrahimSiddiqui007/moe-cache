@@ -1122,6 +1122,7 @@ check(at.walk_cut_tries(rc, None) == 1 and at.walk_cut_tries(rc, {"walk_cut": Tr
 check(at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": 1}) and at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": 2})
       and not at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": at.WALK_CUT_TRIES}) and not at.walk_cut_retry({"state": "tuned"}) and not at.walk_cut_retry(None),
       f"a cut pick is measured again until {at.WALK_CUT_TRIES} tunes were cut, then it stays")
+check(not at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": 1, "bad": {"at": "x"}}), "a cut pick that failed to load (bad) is not measured again by this rule (--retune does it)")
 check(not hasattr(mc, "_without_port"), "_without_port is gone (unused)")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

@@ -1742,7 +1742,9 @@ def _child_low_linux():
 def _own_group_linux(low):
     """preexec_fn for the server run by run_child_once (SERVER-1375): as _die_with_parent_linux (or _child_low_linux), in a session of its own, so a
     SIGTERM / SIGINT sent to the launcher's whole process group (a service stop, kill -- -PGID, Ctrl-C) reaches the server once, through the launcher,
-    and never twice (the server exits with code 1 on a second interrupt)."""
+    and never twice (the server exits with code 1 on a second interrupt). Known limits: Ctrl-Z and Ctrl-\\ reach only the launcher; a Ctrl-C before the wait loop
+    starts is not passed on (the server then ends through PR_SET_PDEATHSIG when the launcher exits); the autotune probe and the bench start their servers in the
+    launcher's group as before."""
     try:
         os.setsid()
     except OSError:
@@ -4056,7 +4058,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
             tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **kw)
-            if tuned.get("ub_fit"):
+            if tuned.get("ub_fit") and not lm_:          # a looped model keeps its own -ub rules (its loop decisions were made from the asked -ub)
                 tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
                 say(f"moe-cache: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
@@ -6655,12 +6657,19 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
             info["changed"] = bool(edits)       # nothing of the pick applied: a failed load is then not the pick's fault (tune_retry leaves the file alone)
         return new_cmd, new_env, info
     expired = []
+    cut_hold = [None]          # LAUNCHER-1185 (critic a8748470): a cut pick held while it is measured again; used as it is when this start cannot measure
     def fresh(stored):
         """None for a stored pick older than PICK_MAX_AGE_DAYS (said once; the plan as it is runs and the next real start measures again)."""
         age = at.pick_age_days(stored) if stored else None
-        if at.walk_cut_retry(stored) and stored.get("state") != "too_slow":
-            expired.append(f"moe-cache: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (try {int(stored.get('walk_cut_tries') or 1)} of {at.WALK_CUT_TRIES}): "
-                           "measured again at this real start, so the pick does not depend on how fast the first loads were")
+        if at.walk_cut_retry(stored) and stored.get("state") != "too_slow" and getattr(a, "autotune_probe", False) and cut_hold[0] is None:
+            cut_hold[0] = stored
+            tries = int(stored.get("walk_cut_tries") or 1)
+            try:
+                at.save(CACHE_DIR, parts, dict(stored, walk_cut_tries=tries + 1))     # the try counts when it starts: an aborted or skipped measure cannot retry for ever
+            except OSError:
+                pass
+            say_fn(f"moe-cache: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (tune {tries + 1} of at most {at.WALK_CUT_TRIES}): "
+                   "measured again now, so the pick does not depend on how fast the first loads were")
             return None
         if age is not None and age > at.PICK_MAX_AGE_DAYS and stored.get("state") != "too_slow":
             expired.append(f"moe-cache: auto-tune: the stored pick is {age:.0f} days old (tuned {stored.get('tuned_at')}; picks expire after {at.PICK_MAX_AGE_DAYS} days): measured again at the next real start")
@@ -6703,12 +6712,16 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     if why_not:
         line = f"moe-cache: auto-tune: not measured now: {why_not}; it is tried again at the next start"
         say_fn(line)
+        if cut_hold[0]:
+            return apply_stored(cut_hold[0])          # the cut pick runs as before; it is measured again at a later start
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     got, holder = at.acquire_lock(CACHE_DIR)             # LAUNCHER-1041: one tuning at a time
     if not got:
         line = (f"moe-cache: auto-tune: another start (pid {holder}) is measuring right now: the plan as it is runs untuned this time and the pick is looked up again at the next start"
                 if holder else "moe-cache: auto-tune: the tuning lock could not be taken: the plan as it is runs untuned this time")
         say_fn(line)
+        if cut_hold[0]:
+            return apply_stored(cut_hold[0])
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     try:
         if not a.retune:                                  # the other start may have finished while this one waited for its turn
