@@ -28,6 +28,7 @@ import argparse, glob, json, math, os, re, shutil, signal, socket, subprocess, s
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
+from moe_cache_llama_flags import LLAMA_VALUE_FLAGS  # noqa: E402  (bin/: llama-server flags that take a value, LAUNCHER-1464 follow-up)
 
 VERSION = "0.3.10"                    # tools/set_version.sh fills this in with the release's version
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1246,10 +1247,24 @@ def split_equals_flags(extra):
     return out
 
 
+def flag_positions(args):
+    """The indexes of args that are flags or words, not the value of a llama-server flag before them (LAUNCHER-1464 follow-up, R22): in
+    `--alias -c 8192` the -c is --alias's value. A flag of LLAMA_VALUE_FLAGS takes the next token whatever it looks like, as llama.cpp does."""
+    out, skip = set(), False
+    for i, a in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        out.add(i)
+        skip = a in LLAMA_VALUE_FLAGS
+    return out
+
+
 def arg_after(args, *names):
     v = None
+    pos = flag_positions(args)
     for i, a in enumerate(args):
-        if a in names and i + 1 < len(args):
+        if a in names and i + 1 < len(args) and i in pos:
             v = args[i + 1]
     return v
 
@@ -1270,8 +1285,9 @@ def adopt_user_flags(extra):
     them: the launcher puts the value back itself). A value that is not a plain positive number (-c 0 = the model's own length) is left alone."""
     found, keep, i = {}, [], 0
     names = {"--port": "port", "-c": "ctx", "--ctx-size": "ctx", "--n-cpu-moe": "ncmoe", "-ncmoe": "ncmoe"}
+    pos = flag_positions(extra)             # a -c that is another flag's value (--alias -c) is not adopted (LAUNCHER-1464 follow-up)
     while i < len(extra):
-        key = names.get(extra[i])
+        key = names.get(extra[i]) if i in pos else None
         if key and i + 1 < len(extra) and re.fullmatch(r"[0-9]+", extra[i + 1]) and (int(extra[i + 1]) > 0 or key == "ncmoe"):
             found[key] = int(extra[i + 1]) if key != "ncmoe" else str(int(extra[i + 1]))
             i += 2
@@ -7167,12 +7183,15 @@ def _launch_plan(a, extra, argv, machine):
         share_ram_start(a, machine)
     last_c = str(arg_after(extra, "-c", "--ctx-size") or "").strip()      # llama-server takes the LAST -c (fourth critic F1: -c 0 -c 8192 is 8192)
     user_flags, extra = adopt_user_flags(extra)
-    if "-nopo" in extra:        # LAUNCHER-1464 second critic, finding 2: llama.cpp has no -nopo (common/arg.cpp: --no-op-offload only) and would refuse to start
-        extra = ["--no-op-offload" if x == "-nopo" else x for x in extra]
+    _fp = flag_positions(extra)
+    if any(x == "-nopo" and i in _fp for i, x in enumerate(extra)):        # LAUNCHER-1464 second critic, finding 2: llama.cpp has no -nopo and would refuse to start
+        extra = ["--no-op-offload" if x == "-nopo" and i in _fp else x for i, x in enumerate(extra)]
         say("moe-cache: -nopo is not a llama.cpp flag (llama-server would refuse to start): passed as --no-op-offload")
     def _drop_c(xs):        # every "-c NUMBER" / "--ctx-size NUMBER" pair; a -c with no value or a non-number (-c foo) stays, so llama-server still reports it
         num = lambda i: i < len(xs) and re.fullmatch(r"[+-]?[0-9]+", xs[i]) is not None            # (fifth critic F4, sixth critic F3)
-        return [x for i, x in enumerate(xs) if not (x in ("-c", "--ctx-size") and num(i + 1)) and not (i > 0 and xs[i - 1] in ("-c", "--ctx-size") and num(i))]
+        fp = flag_positions(xs)                # a -c that is another flag's value (--alias -c 8192) is kept (LAUNCHER-1464 follow-up)
+        pair = {j for i, x in enumerate(xs) if x in ("-c", "--ctx-size") and i in fp and num(i + 1) for j in (i, i + 1)}
+        return [x for i, x in enumerate(xs) if i not in pair]
     if re.fullmatch(r"[0-9]+", last_c) and int(last_c) > 0:      # the same test adopt_user_flags uses (fifth critic F3: ASCII digits only)
         # adopted: an earlier -c of yours that adopt_user_flags left (-c 0) would follow the launcher's own -c in the command and win there (fourth critic F1)
         extra = _drop_c(extra)

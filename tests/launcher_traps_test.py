@@ -60,6 +60,18 @@ with tempfile.TemporaryDirectory() as t:
         missing = sorted(flags - known)
         check(r["rc"] == 0 and toks and not missing, f"{' '.join(opts)}: every flag of the command has a LLAMA_ARG_* name or is listed without one (missing: {missing})")
 
+    # LAUNCHER-1464 follow-up (R22): every flag of the launcher's own commands that is followed by a value is in LLAMA_VALUE_FLAGS (llama-server
+    # has no positional words), so arg_after's flag/value split cannot rot when a flag is added
+    for opts in (["--ctx", "65536"], ["--agent"], ["--ctx", "65536", "--exact"], ["--ctx", "65536", "--stock"]):
+        toks = cmd_of(lp.run_case("linux", ["--ram", "12"] + opts, [], m, t)).split()
+        toks = toks[next((k for k, x in enumerate(toks) if x.endswith("llama-server")), 0) + 1:]
+        bad = sorted({x for k, x in enumerate(toks[:-1]) if x.startswith("-") and not x.lstrip("-").replace(".", "").isdigit()
+                      and not (toks[k + 1].startswith("-") and not toks[k + 1].lstrip("-").replace(".", "").isdigit()) and x not in mc.LLAMA_VALUE_FLAGS})
+        check(toks and not bad, f"{' '.join(opts)}: every flag with a value is in LLAMA_VALUE_FLAGS (missing: {bad})")
+    r = lp.run_case("linux", ["--ram", "12"], ["--alias", "-c", "-c", "4096"], m, t)
+    check("--alias -c" in cmd_of(r) and "-c 4096" in cmd_of(r) and "context 4096 from the flags" in r["stdout"] + r["stderr"],
+          "follow-up: --alias -c -c 4096: the alias '-c' is kept and the real -c 4096 is adopted")
+
     # a setting in the environment that the launcher overrides is said, at the real start path's dry run
     os_env = dict(os.environ)
     try:
@@ -120,6 +132,12 @@ with tempfile.TemporaryDirectory() as t:
           "2nd critic 2: -nopo (not a llama.cpp flag) is passed as --no-op-offload and said")
     r = lp.run_case("linux", ["--ram", "12", "--ctx", "16384"], ["-fa", "off"], m, t)
     check("flash attention on" not in r["stdout"] + r["stderr"] and "-fa off" in cmd_of(r), "your own -fa off: kept, and no -fa on line")
+
+# --- LAUNCHER-1464 follow-up (R22): a flag that is another flag's value ---
+check(mc.arg_after(["--alias", "-c", "8192"], "-c") is None and mc.arg_after(["--alias", "x", "-c", "8192"], "-c") == "8192", "arg_after: --alias -c is a value, not -c")
+check(mc.arg_after(["--alias", "--alias", "-c", "5"], "-c") == "5", "arg_after: --alias --alias -c 5: the second --alias is the value, -c is a flag")
+check(mc.adopt_user_flags(["--alias", "-c", "8192"]) == ({}, ["--alias", "-c", "8192"]), "adopt_user_flags: --alias -c 8192 is not a context")
+check(mc.flag_positions(["--jinja", "-c", "1"]) == {0, 1}, "flag_positions: a switch (--jinja) takes no value")
 
 # --- trap 15: agent configs ---
 rows = mc.model_rows("http://127.0.0.1:8080/v1", ["m"], 65536, "k", reasoning=True)
