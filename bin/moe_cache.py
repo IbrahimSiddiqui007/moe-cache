@@ -7657,6 +7657,26 @@ def server_info(url, api_key=None):
     return name, ctx
 
 
+def server_thinks(url, api_key=None):
+    """LAUNCHER-1464 (trap 15): True when the running server's chat template can think (Qwen's enable_thinking switch or a <think> block), so an agent
+    config does not tell the client the model never reasons. None when /props cannot be read."""
+    st, body = http(url.rstrip("/") + "/props", api_key=api_key)
+    if st != 200:
+        return None
+    try:
+        t = json.loads(body).get("chat_template") or ""
+    except ValueError:
+        return None
+    return "enable_thinking" in t or "<think>" in t
+
+
+def agent_limits_line(ctx):
+    """LAUNCHER-1464 (trap 15): the limits the agent settings set, said once (they cut a long answer without the user setting anything)."""
+    return (f"moe-cache: the agent settings give the client a {agent_window(ctx)}-token window (the server's {ctx} minus 12.5 %, so it compacts before "
+            f"llama-server refuses) and cap one answer at {agent_output(ctx)} tokens (a quarter of the context, at most 32768): a longer answer is cut; "
+            "raise the client's output limit if a thinking model needs more")
+
+
 def server_models(url, api_key=None):
     """Every model id /v1/models lists (one for llama-server; all of them for an on-demand endpoint with several models)."""
     st, body = http(url.rstrip("/") + "/v1/models", api_key=api_key)
@@ -8125,11 +8145,11 @@ def want_dict(data, path, cfg, agent):
     return cur
 
 
-def model_rows(base, names, ctx, key):
+def model_rows(base, names, ctx, key, reasoning=False):
     """Pi's models.json and OpenClaw's models.providers entry share this shape (pi.dev models docs; docs.openclaw.ai custom providers):
     baseUrl, api, apiKey, models[{id, name, reasoning, input, contextWindow, maxTokens}]."""
     return {"baseUrl": base, "api": "openai-completions", "apiKey": key or "none",
-            "models": [{"id": n, "name": n, "reasoning": False, "input": ["text"], "contextWindow": agent_window(ctx), "maxTokens": agent_output(ctx)} for n in names]}
+            "models": [{"id": n, "name": n, "reasoning": bool(reasoning), "input": ["text"], "contextWindow": agent_window(ctx), "maxTokens": agent_output(ctx)} for n in names]}
 
 
 def qwen_entries(base, names, ctx):
@@ -8237,7 +8257,7 @@ def connect_extra(a, name, ctx, base, names):
         d = os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(home, ".pi", "agent")
         cfg = a.config or os.path.join(d, "models.json")
         settings = os.path.join(os.path.dirname(cfg), "settings.json")
-        prov = model_rows(base, names, ctx, shown)
+        prov = model_rows(base, names, ctx, shown, reasoning=getattr(a, "thinks", False))
         if not a.write:
             say(block(f"Pi, {cfg}:", {"providers": {"moe-cache": prov}}))
             say(block(f"Pi, {settings} (default model):", {"defaultProvider": "moe-cache", "defaultModel": name}))
@@ -8285,7 +8305,7 @@ def connect_extra(a, name, ctx, base, names):
         return 0
     if a.agent == "openclaw":
         cfg = a.config or os.path.join(home, ".openclaw", "openclaw.json")
-        prov = model_rows(base, names, ctx, shown)
+        prov = model_rows(base, names, ctx, shown, reasoning=getattr(a, "thinks", False))
         if not a.write:
             say(block(f"OpenClaw, {cfg} (JSON5 file; plain JSON is written):", {"models": {"providers": {"moe-cache": prov}},
                                                                                 "agents": {"defaults": {"model": {"primary": f"moe-cache/{name}"}}}}))
@@ -8627,6 +8647,8 @@ def connect_apply(a):
                          + (f"; or `moe_cache.py server --agent` / `on-demand` for your picked model, {os.path.basename(p[0])}" if p else
                             "; `moe_cache.py pick` recommends a model for this machine") + ")")
     ctx = ctx or 65536
+    a.thinks = bool(server_thinks(a.url, a.api_key))        # LAUNCHER-1464 (trap 15): "reasoning" in the configs follows the model's template
+    say(agent_limits_line(ctx))
     base = a.url.rstrip("/") + "/v1"
     if a.agent in ("codex", "pi", "openclaw", "aider", "qwen"):
         return connect_extra(a, name, ctx, base, [name] + [n for n in server_models(a.url, a.api_key) if n != name])      # on-demand with several models: all of them

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""LAUNCHER-1464 (owner R22: silent defaults are bugs): the launcher says what it sets where plain llama-server would do otherwise.
+  trap 13: a LLAMA_ARG_* variable that a launcher flag overrides, or that the plan does not count, gets a WARNING; every flag of a default command is
+           mapped to its LLAMA_ARG_* name or listed as having none (so the mapping cannot rot when a flag is added).
+  trap 14: the default context (8192, 65536 with --agent) and -fa on are said at start; a context of yours is not repeated as a default.
+  trap 15: agent configs say "reasoning" from the model's template and the output cap is said.
+Model-free: the synthetic GGUF and fake machines of launch_plan_test, dry-runs only."""
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(HERE, "tests"), os.path.join(HERE, "planner"), os.path.join(HERE, "bin")]
+import launch_plan_test as lp   # noqa: E402
+import moe_cache as mc          # noqa: E402
+
+fails = []
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+def cmd_of(r):
+    return next((l for l in (r["stdout"] + r["stderr"]).split("\n") if " -m " in l and "llama-server" in l), "")
+
+
+# --- trap 13: the line builder ---
+lines = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf", "-c", "8192", "-ctk", "f16"],
+                               {"LLAMA_ARG_CACHE_TYPE_K": "q8_0", "LLAMA_ARG_REPACK": "1", "LLAMA_ARG_HOST": "0.0.0.0", "PATH": "/bin"})
+check(len(lines) == 2 and "LLAMA_ARG_CACHE_TYPE_K=q8_0" in lines[0] and "-ctk f16" in lines[0] and "NOT used" in lines[0],
+      "an env setting a launcher flag overrides: named with the flag that wins")
+check("LLAMA_ARG_REPACK=1" in lines[1] and "do not count it" in lines[1], "an env setting the plan does not see: said")
+check(mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {"LLAMA_ARG_HOST": "0.0.0.0", "LLAMA_ARG_LOG_VERBOSITY": "3"}) == [], "host and logging settings: no warning")
+check(mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {}) == [], "nothing set: no line")
+
+with tempfile.TemporaryDirectory() as t:
+    m = os.path.join(t, "synthetic-moe.gguf")
+    lp.make_synthetic_model(m)
+
+    # every flag of the default commands is mapped (or listed as having no environment name)
+    known = {f for fl in mc.LLAMA_ARG_ENV for f in fl} | mc.LLAMA_ARG_NO_ENV
+    for opts in (["--ctx", "65536"], ["--ctx", "8192"], ["--agent"], ["--ctx", "65536", "--exact"], ["--ctx", "65536", "--stock"]):
+        r = lp.run_case("linux", ["--ram", "12"] + opts, [], m, t)
+        toks = cmd_of(r).split()
+        flags = {x.split("=", 1)[0] for x in toks if x.startswith("-") and not x.lstrip("-").replace(".", "").isdigit()}
+        missing = sorted(flags - known)
+        check(r["rc"] == 0 and toks and not missing, f"{' '.join(opts)}: every flag of the command has a LLAMA_ARG_* name or is listed without one (missing: {missing})")
+
+    # a setting in the environment that the launcher overrides is said, at the real start path's dry run
+    os_env = dict(os.environ)
+    try:
+        os.environ["LLAMA_ARG_CTX_SIZE"] = "4096"
+        r = lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], m, t, call=lambda: os.environ.__setitem__("LLAMA_ARG_CTX_SIZE", "4096"))
+        out = r["stdout"] + r["stderr"]
+        check("LLAMA_ARG_CTX_SIZE=4096 is set" in out and "NOT used" in out, "LLAMA_ARG_CTX_SIZE set: the dry run warns that -c wins")
+    finally:
+        os.environ.clear(); os.environ.update(os_env)
+
+    # --- trap 14: the default context and -fa are said ---
+    r = lp.run_case("linux", ["--ram", "12"], [], m, t)
+    out = r["stdout"] + r["stderr"]
+    check("context 8192 tokens (the launcher's default;" in out, "no --ctx: the 8192 default is said")
+    check("flash attention on (-fa on;" in out, "-fa on is said")
+    r = lp.run_case("linux", ["--ram", "12", "--agent"], [], m, t)
+    check("context 65536 tokens (the launcher's default for --agent" in r["stdout"] + r["stderr"], "--agent without --ctx: the 65536 default is said")
+    r = lp.run_case("linux", ["--ram", "12", "--ctx", "16384"], [], m, t)
+    check("the launcher's default" not in r["stdout"] + r["stderr"], "your own --ctx: not called a default")
+    r = lp.run_case("linux", ["--ram", "12", "--ctx", "16384"], ["-fa", "off"], m, t)
+    check("flash attention on" not in r["stdout"] + r["stderr"] and "-fa off" in cmd_of(r), "your own -fa off: kept, and no -fa on line")
+
+# --- trap 15: agent configs ---
+rows = mc.model_rows("http://127.0.0.1:8080/v1", ["m"], 65536, "k", reasoning=True)
+check(rows["models"][0]["reasoning"] is True and rows["models"][0]["maxTokens"] == 16384, "a thinking model: reasoning true; the cap is a quarter of the context")
+check(mc.model_rows("u", ["m"], 65536, "k")["models"][0]["reasoning"] is False, "default (template unknown or not thinking): reasoning false")
+ln = mc.agent_limits_line(65536)
+check("16384 tokens" in ln and "57344-token window" in ln and "is cut" in ln, f"the limits line names the cap and the window [{ln[:80]}...]")
+_http = mc.http
+try:
+    mc.http = lambda url, api_key=None, **k: (200, '{"chat_template": "{% if enable_thinking %}<think>{% endif %}"}')
+    check(mc.server_thinks("http://x") is True, "a template with enable_thinking: thinks")
+    mc.http = lambda url, api_key=None, **k: (200, '{"chat_template": "{{ messages }}"}')
+    check(mc.server_thinks("http://x") is False, "a plain template: does not think")
+    mc.http = lambda url, api_key=None, **k: (500, "")
+    check(mc.server_thinks("http://x") is None, "no /props: unknown")
+finally:
+    mc.http = _http
+
+print(f"\n{len(fails)} failed" if fails else "\nlauncher traps: all passed")
+sys.exit(1 if fails else 0)
