@@ -344,7 +344,7 @@ button.danger { border-color:var(--ink); }
     <button class="icon" id="tglLeft" title="Chats, agent sessions, models">☰</button>
     <img class="logo only-wide" alt="" width="16" height="16" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAA3ElEQVR42mNkYGBgyJ65+T8DGWBqui8jIz7NvWFiDAwMDAxGOt4MjnXzsaphwaeJIWwrVkORDcQw4EJoIlY2Mjh3ZSvcEAwDDFZDnarjjcLe35QI13juCsJlKGEAcz4x4EJoIkPS9VcIFyBrxhVo+5tQvQT3Ai6bY1eXw9mLQzuxGsqCL7DwRS9KIMIDCwZ0vBl6w8QYLqxG1VS86hVGTLDA/IwcshgxgiecmGCBYaTjjWI6rrSBDlCiERbX+ADMIqwpEd0l2AB6TDCSmxNhgGlqui8juZqnpvsyAgC+smIzN+7F6wAAAABJRU5ErkJggg=="><span class="brand only-wide" id="sys" title="">moe-cache</span>
     <div class="modelpick" id="modelpick" title="The model Start uses (pick one in the list on the left)"><b id="topmodel">scanning…</b><span class="badge wait" id="topverdict"></span></div>
-    <div class="seg only-wide" data-seg="mode" title="Default: the launcher's own settings (long-prompt mode from 32k to 128k, f16 KV cache, MTP in agent mode except dense and Qwen4 models; can differ slightly from plain llama.cpp) · Exact: same output as plain llama.cpp, all of that off · Fast: skips rarely needed experts, about 1 token in 40-50 comes out different (faster only in a laptop test, no win on the PC) · Hybrid: experimental"><button data-v="default">Default</button><button data-v="exact">Exact</button><button data-v="fast">Fast</button><button data-v="hybrid">Hybrid</button></div>
+    <div class="seg only-wide" data-seg="mode" title="Default: the launcher's own settings (long-prompt mode from 32k to 128k, f16 KV cache; MTP only when switched on; can differ slightly from plain llama.cpp) · Exact: same output as plain llama.cpp, all of that off · Fast: skips rarely needed experts, about 1 token in 40-50 comes out different (faster only in a laptop test, no win on the PC) · Hybrid: experimental"><button data-v="default">Default</button><button data-v="exact">Exact</button><button data-v="fast">Fast</button><button data-v="hybrid">Hybrid</button></div>
     <span class="grow"></span>
     <span class="state"><span class="dot" id="statedot"></span><b id="state">idle</b> <span class="small only-wide" id="statemodel"></span></span>
     <span class="startgrp"><button class="primary" id="start">Start</button><button class="primary" id="switch" hidden title="Stop the running model and start the selected one with the settings shown">Switch</button><button class="danger" id="stop" hidden>Stop</button><button class="primary" id="startmenu" title="More ways to start">▾</button></span>
@@ -666,7 +666,7 @@ function settings() {
   return { model: S.sel, ram: $("ram").value > 0 ? $("ram").value : "", vram: $("vram").value > 0 ? $("vram").value : "", ctx: S.ctx, mode: S.engine == "stock" ? "exact" : S.mode,
            engine: S.engine, mtp: S.mtp, agent: $("agent").checked, no_warm: $("agent").checked && $("nowarm").checked, leave_room: $("leaveroom").checked, no_long_prompt: !$("longprompt").checked, approx: $("approx").value, port: $("port").value, api_key: $("apikey").value };
 }
-function planKey(m) { const s = settings(); return [m, s.ram, s.vram, s.ctx, s.mode, s.agent, s.engine, s.mtp, s.leave_room, s.no_long_prompt].join("|"); }
+function planKey(m) { const s = settings(); return [m, s.ram, s.vram, s.ctx, s.mode, s.agent, s.engine, s.mtp, s.leave_room, s.no_long_prompt, s.approx].join("|"); }
 const segPainters = [];
 function seg(sel, key, cb) {
   const els = [...document.querySelectorAll(sel)];
@@ -674,14 +674,14 @@ function seg(sel, key, cb) {
   els.forEach(el => el.addEventListener("click", e => { const b = e.target.closest("button"); if (b && b.dataset.v != null && !b.disabled) { S[key] = isNaN(+b.dataset.v) || b.dataset.v === "" ? b.dataset.v : +b.dataset.v; paint(); cb && cb(); } }));
   paint(); segPainters.push(paint); return paint;
 }
-const MODEHINT = { default: "Default (no flag): the launcher's own settings: long-prompt mode from 32k to 128k context when the card has room (f16 KV cache, quality not measured), MTP where the model has it. The KV cache is f16; q8_0 only when f16 cannot fit. Exact turns all of that off.",
+const MODEHINT = { default: "Default (no flag): the launcher's own settings: long-prompt mode from 32k to 128k context when the card has room (f16 KV cache, quality not measured); MTP only when switched on. The KV cache is f16; q8_0 only when f16 cannot fit. Exact turns all of that off.",
                    exact: "Exact (--exact): same output as plain llama.cpp. Turns off the long-prompt mode and MTP.", fast: "Fast (--fast): skips experts that are rarely needed and not in RAM. About 1 token in 40-50 comes out different; faster only in a laptop test with memory far below the model, no win on the PC.",
                    hybrid: "Hybrid (--hybrid, experimental): the most used experts run on the GPU, the rest on the CPU; some tokens come out different from stock." };
 const APPROXHINT = { "": "Off. Every tier below changes some answers: they are NOT identical to plain llama.cpp's. Each mode has a quality limit (docs/reference/quality-gate.md) and runs only for models it was measured on; at the start a short check against the exact setting steps the tier down when the answers drift too far. The plan above does not show a tier.",
   safe: "Safe: answers are NOT identical to stock. The KV cache is stored in 8 bit (mean KL 0.0045-0.015 against stock) and, if the model has the head, it drafts 2 tokens ahead and checks them. Every expert is still computed. Limit: KL 0.015, same top token 95 %.",
   careful: "Careful: answers are NOT identical to stock. Rarely picked experts that are not in RAM are skipped (about 1 token in 40-50 differs; faster only in a laptop test, no win on the PC), 8-bit KV cache, own drafting. Limit: KL 0.040, same top token 90 %.",
   aggressive: "Aggressive: answers are NOT identical to stock. Up to 4 low-ranked experts per token are skipped (about 1 token in 28 differs); for memory much smaller than the model. Fastest, least faithful. Limit: KL 0.060, same top token 88 %." };
-const MTPHINT = { auto: "On in Agent mode when the model has an MTP head and llama-server supports it, except dense and Qwen4 models (speculative decoding; the output can differ slightly for some models); the plan's Why list says what it will do.",
+const MTPHINT = { auto: "Off: MTP drafting is opt-in, in Agent mode too. On uses the model's MTP head when llama-server supports it (speculative decoding; faster decode, the output can differ slightly for some models); the plan's Why list says what it will do.",
                   on: "--mtp: always use the model's MTP head (Start stops with a message when the model or llama-server cannot).",
                   off: "--no-mtp: never." };
 const ENGINEHINT = { auto: "Stock llama-server when the model fits in RAM and all its experts fit on the card; moe-cache when it does not fit, or when some expert layers stay on the CPU (recommended).",
@@ -741,10 +741,10 @@ function verdictBadge(p) {
   if (!p) return `<span class="badge wait">planning…</span>`;
   return `<span class="badge ${p.kind || "error"}">${esc(p.verdict || "?")}</span>`;
 }
-function mtpChip(i) {      // the model's own file has an MTP head (the launcher uses it in Agent mode); a separate head file that fits the model is used only with MTP switched on
+function mtpChip(i) {      // the model's own file has an MTP head (used only when MTP is switched on: opt-in); a separate head file that fits the model is used only with MTP switched on
   if (!i) return "";
   if (i.head > 0 && i.held) return ` · <span class="chip" title="This model has an MTP head (${i.head} layer) in its own file. It is used only when MTP is switched on (Settings → MTP): in our test laptop runs of Qwen4-35B the answers differed with MTP and some runs ran out of GPU memory.">MTP head: off by default</span>`;
-  if (i.head > 0) return ` · <span class="chip mtp" title="This model has an MTP head (${i.head} layer) in its own file. Agent mode uses it when llama-server supports it (Settings → MTP).">MTP head</span>`;
+  if (i.head > 0) return ` · <span class="chip mtp" title="This model has an MTP head (${i.head} layer) in its own file. Settings → MTP → On uses it when llama-server supports it (off by default, in Agent mode too).">MTP head</span>`;
   if (i.beside) return ` · <span class="chip" title="A separate head file (${esc(i.beside)}) fits this model. It is used only when MTP is switched on (Settings → MTP), never by default. A separate head measured slower on our test machines with a model bigger than RAM.">separate MTP head: off by default</span>`;
   return "";
 }
@@ -780,7 +780,7 @@ async function planAll() {
       const k = planKey(path);
       if (S.plans[k]) continue;
       const s = settings();
-      try { S.plans[k] = await api(`/api/plan?model=${encodeURIComponent(path)}&ram=${s.ram}&vram=${s.vram}&ctx=${s.ctx}&mode=${s.mode}&engine=${s.engine}&mtp=${s.mtp}&agent=${s.agent ? 1 : 0}&leave_room=${s.leave_room ? 1 : 0}&no_long_prompt=${s.no_long_prompt ? 1 : 0}`); }
+      try { S.plans[k] = await api(`/api/plan?model=${encodeURIComponent(path)}&ram=${s.ram}&vram=${s.vram}&ctx=${s.ctx}&mode=${s.mode}&engine=${s.engine}&mtp=${s.mtp}&agent=${s.agent ? 1 : 0}&leave_room=${s.leave_room ? 1 : 0}&no_long_prompt=${s.no_long_prompt ? 1 : 0}&approx=${encodeURIComponent(s.approx || "")}`); }
       catch (e) { S.plans[k] = { kind: "error", verdict: "error", reasons: [e.message] }; }
       paintModels();
     }

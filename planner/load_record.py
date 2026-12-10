@@ -351,7 +351,7 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")
     if mtp:
         dr = d["drafts"].get(bkey)
-        if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0:
+        if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0 and dr.get("draft_ub") == int(ub or 0):      # older entries: no draft_ub, ignored
             out["draft_mib"], out["draft_mib_at"] = float(dr["draft_mib"]), dr.get("at")
     return out
 
@@ -476,7 +476,9 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
                 b["context_mib"] = round(float(rec["context_mib"]), 1)
             out["buffers"] = b
             if mtp and rec.get("draft_mib"):
-                out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "at": now}
+                # LAUNCHER-813: the draft's micro-batch is stored (the launcher records an MTP load only when the draft ran at the target's -ub); lookup ignores
+                # entries without it: they were saved before this field and may come from a draft that ran at its own --spec-draft-n-ubatch
+                out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "draft_ub": int(ub or 0), "at": now}
     if not mtp and free_plan_mib and rec.get("free_start_mib") is not None and rec.get("total_mib"):
         # what the plan's free figure overstates: the plan's figure minus what the device really had free when this process started loading, plus what was
         # held at exit beyond the context made at start and llama's own buffers (CUDA work buffers, the plugin's block)

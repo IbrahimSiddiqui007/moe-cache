@@ -104,11 +104,16 @@ with tempfile.TemporaryDirectory() as tmp:
           "sidecar: the head inside the model file wins")
     # ---- the head inside a qwen4exp file: not on by default, --mtp still takes it ----
     said.clear()
-    check(mc.mtp_args(None, True, "ls", emb, [], dense=False) == [] and "MTP off: a qwen4exp model" in said[-1] and "--mtp turns it on" in said[-1], f"qwen4exp head: off by default in agent mode, says why [{said[-1:]}]")
+    check(mc.mtp_args(None, True, "ls", emb, [], dense=False) == [], f"qwen4exp head: off by default in agent mode [{said[-1:]}]")
+    said.clear()
+    check(mc.mtp_args(None, True, "ls", emb, [], dense=False, tier=True) == [] and "MTP off: a qwen4exp model" in said[-1] and "--mtp turns it on" in said[-1], f"qwen4exp head: an --approx tier does not take it either, says why [{said[-1:]}]")
     said.clear()
     check(mc.mtp_args(None, False, "ls", emb, [], dense=False) == [] and not said, "qwen4exp head: quiet outside agent mode")
     other = model(os.path.join(tmp, "c", "Other-35B-Q4_K_M.gguf"), "Other-35B", arch="qwen35moe", head=True)
-    check(mc.mtp_args(None, True, "ls", other, [], dense=False) == mc.MTP_ARGS, "another architecture's head: still on by default in agent mode")
+    said.clear()
+    check(mc.mtp_args(None, True, "ls", other, [], dense=False) == [] and "MTP off (drafting is opt-in" in said[-1], "another architecture's head: off by default in agent mode too (owner 2026-12-07), says --mtp")
+    check(mc.mtp_args(None, False, "ls", other, [], dense=False, tier=True) == mc.MTP_ARGS, "another architecture's head: an --approx tier with its own drafting turns it on (an explicit ask)")
+    check(mc.mtp_args(True, True, "ls", other, [], dense=False) == mc.MTP_ARGS, "another architecture's head: --mtp turns it on")
     import moe_cache_ui as ui
     check(ui.mtp_info(emb)["held"] is True and ui.mtp_info(other)["held"] is False, f"qwen4exp head: the page marks it held back [{ui.mtp_info(emb)} {ui.mtp_info(other)}]")
     has, ui.server_has_mtp = ui.server_has_mtp, lambda ls: True

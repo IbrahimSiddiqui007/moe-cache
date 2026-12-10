@@ -10,8 +10,9 @@
 # -Ram: GB for the launcher (the plugin run also gets a Windows job memory limit of that size); -FlushOther: OTHER model files/folders totalling more than
 # the machine's RAM (never the model under test). Environment: none needed (the plugin DLL is -Lib). Windows has no cgroup for the stock run: use a
 # model bigger than the RAM (the comparison is then memory-limited on both sides by the machine itself).
-# -Mtp auto|on|off: the launcher's MTP choice (I43), for both kinds (stock gets the same arguments): auto = on with --agent when the model has an
-# MTP head and llama-server has draft-mtp; on = --mtp (stops if not possible); off = --no-mtp. Use a separate -OutDir per setting.
+# -Mtp auto|on|off: the launcher's MTP choice (I43), for both kinds (stock gets the same arguments): auto = the launcher's default, which is OFF since
+# 0.3.10 (drafting is opt-in, in agent mode too; up to 0.3.9.2 auto was on with --agent: runs from then are MTP-on runs, compare them with -Mtp on);
+# on = --mtp (stops if not possible); off = --no-mtp. Use a separate -OutDir per setting.
 param([Parameter(Mandatory = $true)][string]$OutDir, [Parameter(Mandatory = $true)][string]$Model, [Parameter(Mandatory = $true)][string]$Alias,
       [Parameter(Mandatory = $true)][int]$Ram, [Parameter(Mandatory = $true)][string]$FlushOther, [string]$Order = "stock,mc,mc,stock", [int]$Port = 8099,
       [string]$LlamaServer = "C:\llama-vk\llama-server.exe", [string]$Lib = "C:\moe-cache-kit\ggml-moe-cache-api3.dll", [string]$Repo = "C:\moe-cache",

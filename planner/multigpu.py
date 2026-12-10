@@ -38,11 +38,28 @@ def fill(n_layers, n_cpu_moe, light, heavy, caps):
     return counts
 
 
-def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv=None, compute_mib=None, cut_block=True):
+def fill_with_draft(n_layers, n_cpu_moe, light, heavy, caps, draft):
+    """fill() with `draft` bytes (MTP's draft context, LAUNCHER-813) kept on the card that ends up holding the last slot (the MTP layer and the output layer
+    are last, so the draft's KV and compute sit there): tried from the last card down; None when no card can take it."""
+    if not draft:
+        return fill(n_layers, n_cpu_moe, light, heavy, caps)
+    for k in range(len(caps) - 1, -1, -1):
+        c2 = list(caps)
+        c2[k] -= draft
+        counts = fill(n_layers, n_cpu_moe, light, heavy, c2)
+        if counts is not None and max(i for i, c in enumerate(counts) if c) == k:
+            return counts
+    return None
+
+
+def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv=None, compute_mib=None, cut_block=True, mtp=False, mtp_draft_ub=None,
+         draft_model=None, draft_mib=None):
     """frees: free bytes per card in the order llama.cpp will list them (pass --device in this order). Returns a dict like gguf_plan.tune() with
     n_cpu_moe, ub, plus tensor_split ("a,b", counts of slots), per_card_gib (planned use per card), ub; or None when no card has memory information.
     layout/kv/compute_mib: for tests (a layout dict as gguf_plan.model_layout returns, KV bytes, the compute buffer in MiB).
-    cut_block: tune()'s switch (LAUNCHER-1303/1236): False (--exact, MOE_CACHE_GPU_CHUNKS=0) keeps the first card's full long-prompt block room at every context, as before."""
+    cut_block: tune()'s switch (LAUNCHER-1303/1236): False (--exact, MOE_CACHE_GPU_CHUNKS=0) keeps the first card's full long-prompt block room at every context, as before.
+    mtp / mtp_draft_ub / draft_model: MTP drafting and a draft model you gave (LAUNCHER-813): their memory is kept on the card with the last slot (fill_with_draft).
+    draft_mib: that memory in MiB (tests)."""
     if not frees:
         return None
     lay = layout or gguf_plan.model_layout(path)
@@ -51,7 +68,8 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
         return None                                   # dense model: nothing to split by experts (llama.cpp's --fit / llama-fit-params does layers)
     kv = kv if kv is not None else gguf_plan._kv_or_flat(path, ctx, kv_q8)
     # 1) the answer for one pool of memory: what tune() gives for the sum, with each extra card paying its own compute buffer + reserve
-    probe = gguf_plan.tune(path, ctx, free=max(frees), kv_q8=kv_q8, want_cache=False, reserve_gb=reserve_gb, ub=ub, cut_block=cut_block) if layout is None else {"ub": ub or 1024, "compute_mib": compute_mib or 400}
+    probe = gguf_plan.tune(path, ctx, free=max(frees), kv_q8=kv_q8, want_cache=False, reserve_gb=reserve_gb, ub=ub, cut_block=cut_block, mtp=mtp, mtp_draft_ub=mtp_draft_ub,
+                           draft_model=draft_model) if layout is None else {"ub": ub or 1024, "compute_mib": compute_mib or 400}
     buf = (compute_mib if compute_mib is not None else probe["compute_mib"]) * MIB      # bytes
     u = probe["ub"]
     # the plugin's long-prompt block: tune()'s own function; on the first card only. cut_block False: the full room (ctx None), as tune() keeps it
@@ -61,8 +79,12 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
     by = lay.get("expert_bytes_by_layer") or {}
     expert = [by.get(i, e) for i in range(L)]                              # the real size of each layer's experts, as tune() counts them (gpu_expert_bytes)
     heavy = [light + x for x in expert]
+    if draft_mib is None:
+        draft_mib = ((gguf_plan.mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u))[0] if mtp else 0)
+                     + (gguf_plan.user_draft_mib(draft_model, ctx, u)[0] if draft_model else 0))
+    draft = draft_mib * MIB
     for n in range(0, L + 1):
-        counts = fill(L, n, light, heavy, caps)
+        counts = fill_with_draft(L, n, light, heavy, caps, draft)
         if counts is not None:
             break
     else:
@@ -77,7 +99,11 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
         per.append(round((c * light + sum(expert[i] for i in range(s, s + c) if n <= i < L)) / 2**30, 2))
         s += c
     used = [k for k, c in enumerate(counts) if c]
-    why.append(f"{L - n} of {L} layers of experts on the GPUs; layers per card (of {L + 1} slots incl. the output layer): {counts}; planned use per card GiB: {per}")
+    if draft:
+        last = max(k for k, c in enumerate(counts) if c)
+        per[last] = round(per[last] + draft / 2**30, 2)
+    why.append(f"{L - n} of {L} layers of experts on the GPUs; layers per card (of {L + 1} slots incl. the output layer): {counts}; planned use per card GiB: {per}"
+               + (f" (incl. {draft_mib:.0f} MiB of draft memory on the last card)" if draft else ""))
     return {"n_cpu_moe": n, "ub": u, "tensor_split": ",".join(str(c) for c in counts), "per_card_gib": per, "cards_used": used, "gpu_cache_mib": 0, "why": why}
 
 
@@ -122,11 +148,12 @@ def user_split_flags(extra):
     return [x for x in extra if x in USER_SPLIT_FLAGS or any(x.startswith(f + "=") for f in USER_SPLIT_FLAGS if f.startswith("--"))]
 
 
-def launch_args(cards, path, ctx, kv_q8=False, ub=None, reserve_gb=0.5, cut_block=True):
+def launch_args(cards, path, ctx, kv_q8=False, ub=None, reserve_gb=0.5, cut_block=True, mtp=False, mtp_draft_ub=None, draft_model=None):
     """What the launcher adds for 2+ cards: {"n_cpu_moe": N, "args": ["--device", "A,B", "-ts", "a,b"], "line": str}, or {"skip": reason}."""
     if len(cards) < 2:
         return {"skip": "fewer than two usable cards"}
-    p = plan(path, ctx, [c["free_mib"] * MIB for c in cards], kv_q8=kv_q8, ub=ub, reserve_gb=reserve_gb, cut_block=cut_block)
+    p = plan(path, ctx, [c["free_mib"] * MIB for c in cards], kv_q8=kv_q8, ub=ub, reserve_gb=reserve_gb, cut_block=cut_block, mtp=mtp, mtp_draft_ub=mtp_draft_ub,
+             draft_model=draft_model)
     if p is None:
         return {"skip": "no expert layers to place (dense model or unreadable header): llama.cpp splits the layers itself"}
     if not p["tensor_split"]:

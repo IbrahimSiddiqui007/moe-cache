@@ -376,9 +376,10 @@ def server_has_mtp(ls):
     return _MTP_SERVER[ls]
 
 
-def mtp_reason(path, want, agent, ls):
+def mtp_reason(path, want, agent, ls, approx="", engine="auto"):
     """The launcher's MTP line for this model and setting (its own mtp_choice(): the head in the file, or a separate one), without the prefix; None
-    when the launcher would say nothing. want: None (auto), True (--mtp), False (--no-mtp)."""
+    when the launcher would say nothing. want: None (auto), True (--mtp), False (--no-mtp). approx: the page's --approx tier; a tier with the model's own
+    drafting turns MTP on as the launcher does (mtp_choice tier=)."""
     try:
         mc.planner_path()
         from gguf_plan import mtp_layers
@@ -386,7 +387,9 @@ def mtp_reason(path, want, agent, ls):
     except Exception:
         return None
     try:
-        why = mc.mtp_choice(want, agent, path, head, declared, lambda: bool(ls and server_has_mtp(ls)), False, mc.is_dense_model(path))[1]
+        import moe_cache_approx as ax
+        tier = "spec-exact" in (ax.TIERS.get(approx or "") or {}).get("modes", []) and engine != "stock"      # Start refuses --approx with --stock (approx_stage)
+        why = mc.mtp_choice(want, agent, path, head, declared, lambda: bool(ls and server_has_mtp(ls)), False, mc.is_dense_model(path), tier=tier)[1]
     except SystemExit as e:                     # --mtp the launcher would refuse: say so before Start
         return f"MTP: Start would stop with: {e}"
     return why.replace("moe-cache: ", "", 1) if why else None
@@ -588,7 +591,7 @@ def windows_amd_rules(gpu, path, agent=False, windows=WINDOWS):
     return reasons
 
 
-def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False, engine="auto", mtp=None, ls=None, leave_room=False, no_long_prompt=False):
+def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False, engine="auto", mtp=None, ls=None, leave_room=False, no_long_prompt=False, approx=""):
     """Verdict, mode and the reasons for one model under these settings. ram in GB, vram in GiB (the launcher's units).
     engine: auto (the launcher decides), plugin (--always-plugin) or stock (--stock). mtp: None (auto), True, False; ls: llama-server for its MTP check."""
     if engine == "stock":
@@ -659,7 +662,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
         else:
             lp_text = ("long-prompt mode off: the model fits in RAM; --long-prompt asks for it" if stock_fits else          # LAUNCHER-1382: as the launcher, also with --always-plugin
                        "long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, quality not measured")
-            R.append(f"default: the launcher's own settings ({lp_text}; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting in agent mode where the model has the head; not for dense or qwen4exp models); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
+            R.append(f"default: the launcher's own settings ({lp_text}; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting only when you switch it on: it is opt-in, in agent mode too); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
     shown_free = out["numbers"].get("free_vram_GiB", plan["free_vram_GiB"])        # LAUNCHER-1152: the figure the placement planned with (the room), not the driver's
     if gpu_layers:
         R.append(f"{gpu_layers} of {layers} layers keep their experts on the GPU ({shown_free:.1f} GiB free VRAM)")
@@ -679,7 +682,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
             R.append("tuner: " + w)
     if plan.get("note"):
         R.append("planner: " + plan["note"])
-    m = mtp_reason(path, mtp, agent, ls)
+    m = mtp_reason(path, mtp, agent, ls, approx, engine)
     if m:
         R.append(m)
     out["summary"] = summary(out, mode, engine)
@@ -2606,12 +2609,12 @@ class Handler(BaseHTTPRequestHandler):
                 m = self.known(q.get("model"))
                 ps = self.settings(dict(q, model=m))             # the same checks as Start (numbers in range, no nan / inf)
                 q = {"ram": str(ps["ram"]) if "ram" in ps else "", "vram": str(ps["vram"]) if "vram" in ps else "", "ctx": str(ps.get("ctx", 8192)),
-                     "mode": ps["mode"], "agent": "1" if ps["agent"] else "", "engine": ps["engine"], "mtp": ps["mtp"], "leave_room": ps["leave_room"], "no_long_prompt": ps["no_long_prompt"]}
-                key = (m, q.get("ram"), q.get("vram"), q.get("ctx"), q.get("mode"), q.get("agent"), q["engine"], q["mtp"], q["leave_room"], q["no_long_prompt"])
+                     "mode": ps["mode"], "agent": "1" if ps["agent"] else "", "engine": ps["engine"], "mtp": ps["mtp"], "leave_room": ps["leave_room"], "no_long_prompt": ps["no_long_prompt"], "approx": ps.get("approx") or ""}
+                key = (m, q.get("ram"), q.get("vram"), q.get("ctx"), q.get("mode"), q.get("agent"), q["engine"], q["mtp"], q["leave_room"], q["no_long_prompt"], q["approx"])
                 hit = self.store.plans.get(key)
                 if not hit or time.time() - hit[0] > 60:          # free RAM and VRAM change: a plan is kept for a minute
                     hit = self.store.plans[key] = (time.time(), plan_model(m, q.get("ram") or None, q.get("vram") or None, int(q.get("ctx") or 8192), q.get("mode") or "default",
-                                                                             q.get("agent") in ("1", "true"), q["engine"], q["mtp"], self.store.ls, q["leave_room"], q["no_long_prompt"]))
+                                                                             q.get("agent") in ("1", "true"), q["engine"], q["mtp"], self.store.ls, q["leave_room"], q["no_long_prompt"], q["approx"]))
                 return self.send(200, dict(hit[1], here=measured_here(m)))       # the benchmark lines are fresh even when the plan is cached
             if u.path == "/api/agents":                     # GUI-025: the agents' config files, read back
                 return self.send(200, agents_state(self.runner.status()["url"] if self.runner.state in ("ready", "waiting") else None))

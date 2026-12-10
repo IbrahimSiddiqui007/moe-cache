@@ -285,7 +285,7 @@ for want in ("-c 65536", "--jinja", "--ctx-checkpoints 8", "--alias ", "--slot-s
 check("-c 32768" in dry("--agent", "--ctx", "32768"), "--agent --ctx 32768 keeps the given context")
 check("--slot-save-path" not in dry("--agent", "--no-warm"), "--agent --no-warm: no warm-session slot directory")
 if gguf_plan.mtp_layers(model)[0] == 0:
-    check("--spec-type" not in ag and "MTP off: the model has no MTP head" in ag, "--agent on a model without an MTP head: no --spec-type, one line why")
+    check("--spec-type" not in ag and "MTP off: the model has no MTP head" not in ag, "--agent on a model without an MTP head: no --spec-type, and no MTP line (MTP is opt-in: nothing to say)")
 else:
     check(("MTP on:" in ag) == ("--spec-type draft-mtp --spec-draft-n-max 2" in ag) and "MTP o" in ag, "--agent on a model with an MTP head: one line, args only when on")
 check("--jinja" not in dry(), "no --agent: the command is unchanged (no --jinja added)")
@@ -407,7 +407,8 @@ for args in [(True, True, 0, 0, True, False), (True, True, 1, 1, False, False)]:
     except SystemExit as e:
         check("--mtp:" in str(e), f"mtp: --mtp stops with a reason ({str(e)[:60]}...)")
 _said = []; _say = L.say; L.say = lambda m, err=False: _said.append(m)
-check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "none.gguf"), []) == [] and len(_said) == 1, "mtp_args: no head -> no args, one line")
+check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "none.gguf"), []) == [] and len(_said) == 0, "mtp_args: no head, agent mode -> no args, no line (MTP is opt-in)")
+check(L.mtp_args(None, False, "llama-server", os.path.join(_md, "none.gguf"), [], tier=True) == [] and len(_said) == 1, "mtp_args: no head, an --approx tier asked -> no args, one line why")
 check(L.mtp_args(True, False, "llama-server", os.path.join(_md, "head.gguf"), ["--spec-type", "ngram-simple"]) == [], "mtp_args: --mtp keeps your own --spec-type")
 check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True) == [], "mtp_args: dense + --agent -> no --spec-type args (LAUNCHER-1133)")
 L.say = _say

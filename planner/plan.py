@@ -181,7 +181,14 @@ def _compute(a):
     kv_bytes = n_attn * a.ctx * kv_heads * (key_len + val_len) * kv_elem
     rs_bytes = 0.2 * GIB if ssm else 0
     fixed = 0.65 * GIB; margin = 1.0 * GIB
-    mtp_vram = (0.85 * GIB) if a.mtp else 0
+    # LAUNCHER-813: the draft context at this context and micro-batch (gguf_plan.mtp_draft_estimate_mib: header KV + h_nextn + compute, never under the old 0.85 GiB)
+    mtp_vram = 0
+    if a.mtp:
+        try:
+            import gguf_plan as _gp
+            mtp_vram = _gp.mtp_draft_estimate_mib(a.model, a.ctx, int(getattr(a, "ub", None) or 512))[0] * 2**20      # this command passes no -ub: the server default 512
+        except Exception:
+            mtp_vram = 0.85 * GIB
     gpu_fixed = core + kv_bytes + rs_bytes + fixed + mtp_vram + (mtp_experts + mtp_core if a.mtp else 0)
     def predicted_vram(n_gpu_layers): return gpu_fixed + n_gpu_layers * per_layer
 

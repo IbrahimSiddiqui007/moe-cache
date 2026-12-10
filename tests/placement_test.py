@@ -180,6 +180,66 @@ mtr = {r["setting"]: r for r in mtm["inputs"]}
 check(mtr.get("mtp_draft_mib", {}).get("source") == "constant" and mtr["gpu_overhead_mib"]["source"] == "measured" and mtm["n_cpu_moe"] > plan(32768, as_measured(m32))["n_cpu_moe"],
       "MTP on with a measured overhead (measured on a load without MTP): the draft constant is still added on top (critic M2)")
 
+# LAUNCHER-813: --spec-draft-n-ubatch is read in both forms
+import moe_cache as _mc  # noqa: E402
+check(_mc.draft_ub_of(["--spec-draft-n-ubatch", "512"]) == 512 and _mc.draft_ub_of(["--spec-draft-n-ubatch=256"]) == 256 and _mc.draft_ub_of([]) is None
+      and _mc.draft_ub_of(["--spec-draft-n-ubatch", "x"]) is None and _mc.draft_ub_of(["--spec-draft-n-ubatch", "0"]) is None, "draft_ub_of: N, =N, missing, bad, 0")
+# LAUNCHER-813: the draft context's KV cache follows the context and its compute buffer the draft micro-batch (never under the old 0.85 GiB floor)
+_rm, _sh = gguf_plan.read_meta, gguf_plan.shards
+QW4 = {"general.architecture": "qwen4exp", "qwen4exp.block_count": 41, "qwen4exp.nextn_predict_layers": 1, "qwen4exp.attention.head_count": 16,
+       "qwen4exp.attention.head_count_kv": 2, "qwen4exp.attention.key_length": 256, "qwen4exp.attention.value_length": 256, "qwen4exp.attention.indexer.key_length": 128}
+try:
+    gguf_plan.shards = lambda p: [p]
+    gguf_plan.read_meta = lambda p: QW4
+    kv32 = gguf_plan.mtp_draft_kv_bytes("q4.gguf", 32768) / MIB
+    check(abs(kv32 - 80.0) < 0.01, f"draft KV of a Qwen4-35B-A3B-like header at 32k: 64 MiB KV + 16 MiB indexer, as llama-server printed ({kv32:.2f})")
+    check(abs(gguf_plan.mtp_draft_kv_bytes("q4.gguf", 262144) / MIB - 640.0) < 0.01, "draft KV grows with the context (256k: 640 MiB)")
+    e32 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 2048)[0]
+    e256 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 262144, 2048)[0]
+    e4096 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 4096)[0]
+    e512 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 512)
+    check(e32 == 0.85 * 1024 and abs(e256 - (640 + 64.1 + 81.7 + 0.2826 * 2048 + 2048 * (262144 - 32768) * 4 / MIB)) < 0.5 and abs(e4096 - (80 + 64.1 + 81.7 + 0.2826 * 4096)) < 0.5,
+          f"draft estimate: the 870 MiB floor at 32k -ub 2048 (real 804), {e256:.0f} at 256k, {e4096:.0f} at -ub 4096 (both were 870 before)")
+    check(e512[0] == 0.85 * 1024 and "floor" in e512[1] and "forecast" in e512[1], f"a small draft estimate keeps the floor and says it is a forecast ({e512[1]})")
+    check("past the measured points" in gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 4096)[1] and "indexer scores" in gguf_plan.mtp_draft_estimate_mib("q4.gguf", 262144, 512)[1],
+          "the estimate says when -ub 4096 is past the measured points and when the context term (indexer scores, assumed) is added")
+    GLM = {"general.architecture": "glm", "glm.block_count": 48, "glm.nextn_predict_layers": 1, "glm.attention.head_count": 32, "glm.attention.kv_lora_rank": 512,
+           "glm.attention.key_length_mla": 192, "glm.rope.dimension_count": 64}
+    gguf_plan.read_meta = lambda p: GLM
+    gk = gguf_plan.mtp_draft_kv_bytes("g.gguf", 262144) / MIB
+    ge = gguf_plan.mtp_draft_estimate_mib("g.gguf", 262144, 2048)
+    gguf_plan.read_meta = lambda p: dict(GLM, **{"glm.attention.indexer.key_length": 128})
+    check(abs(gguf_plan.mtp_draft_kv_bytes("g.gguf", 262144) / MIB - (288.0 + 128.0)) < 0.01, "MLA with an indexer: its keys are counted too (128 MiB at 256k)")
+    gguf_plan.read_meta = lambda p: GLM
+    check(abs(gk - 288.0) < 0.01 and "MLA layout" in ge[1] and "assumed" in ge[1] and ge[0] > 870, f"MLA (GLM-like) header: draft KV = (latent 512 + rope 64) x 2 B per token, 288 MiB at 256k, labelled assumed ({ge[1]})")
+    gguf_plan.read_meta = lambda p: dict(GLM, **{"glm.rope.dimension_count": None})
+    check(gguf_plan.mtp_draft_kv_bytes("g.gguf", 262144) == 0 and "not modelled" in gguf_plan.mtp_draft_estimate_mib("g.gguf", 262144, 2048)[1],
+          "an MLA header without the rope size: not modelled, and the plan text says so (never 'KV cache 0 MiB')")
+    gguf_plan.read_meta = lambda p: {"general.architecture": "x", "x.block_count": 4, "x.attention.head_count": 4}
+    check(gguf_plan.mtp_draft_kv_bytes("x.gguf", 32768) == 0, "no NextN layers in the header: no draft KV (the floor holds)")
+finally:
+    gguf_plan.read_meta, gguf_plan.shards = _rm, _sh
+_kv = gguf_plan.mtp_draft_kv_bytes
+try:
+    gguf_plan.mtp_draft_kv_bytes = lambda path, ctx: ctx * 2560.0           # a long-context draft KV (2.5 KiB per token: 640 MiB at 256k)
+    lo, hi = plan(32768, mtp=True), plan(262144, mtp=True)
+    nm = lambda t: {r["setting"]: r for r in t["inputs"]}["mtp_draft_mib"]
+    check(nm(lo)["value"] == 870 and abs(nm(hi)["value"] - (640 + 64.1 + 81.7 + 0.2826 * hi["ub"])) < 1 and nm(hi)["value"] > 870 and "KV cache 640 MiB" in nm(hi)["why"],
+          f"the plan counts the draft's KV at the context: {nm(lo)['value']} MiB at 32k, {nm(hi)['value']} MiB at 256k ({nm(hi)['why']})")
+    off256 = plan(262144)
+    check(hi["ub"] == off256["ub"] and abs((off256["room_mib"] - hi["room_mib"]) - nm(hi)["value"]) <= 2 and hi["n_cpu_moe"] >= off256["n_cpu_moe"],
+          f"256k: the room left for experts shrinks by the draft ({off256['room_mib']} -> {hi['room_mib']} MiB; {hi['n_cpu_moe']} CPU layers with MTP, {off256['n_cpu_moe']} without)")
+    u4, u4s = plan(32768, mtp=True, ub=4096), plan(32768, mtp=True, ub=4096, mtp_draft_ub=512)
+    check(nm(u4)["value"] > 1300 and nm(u4s)["value"] == 870, f"-ub 4096: the draft's compute follows the draft micro-batch ({nm(u4)['value']} MiB; with --spec-draft-n-ubatch 512: {nm(u4s)['value']})")
+    mdu = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=2048, mtp_draft_ub=512)
+    check(nm(mdu)["source"] == "constant", "a recorded draft is not used when this start drafts at its own --spec-draft-n-ubatch (the record has no draft micro-batch)")
+    md = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=2048)
+    md4 = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=4096)
+    check(nm(md)["source"] == "measured" and nm(md)["value"] == 400 and nm(md4)["source"] == "constant" and nm(md4)["value"] > 1300,
+          "a draft recorded at -ub 2048 is used at 2048 only; at -ub 4096 the estimate stands (it would under-count there)")
+finally:
+    gguf_plan.mtp_draft_kv_bytes = _kv
+
 # ---- 5. PC 35B 32k spill (LAUNCHER-1152): the old first placement said 0 and its shortcut kept it ----
 import importlib.util   # noqa: E402
 spec = importlib.util.spec_from_file_location("plan_mod", os.path.join(HERE, "planner", "plan.py"))
@@ -541,6 +601,12 @@ class _M5(_M2):
 a5 = types.SimpleNamespace(vram=None, vram_user=None, plan_free_mib=FREE_PLAN, plan_free_source="nvidia-smi")
 maker = mc.load_recorder_for(a5, ["x", "--n-cpu-moe", "32"], _M5(), LS, TWIN, 32768, "stock")
 check(maker is not None, "launcher: a recorder for the auto-tune's probes can be made from the plan's command")
+_mt = ["x", "-ub", "2048", "--n-cpu-moe", "32", "--spec-type", "draft-mtp"]
+_mk = mc.load_recorder_for(a5, ["x", "--n-cpu-moe", "32"], _M5(), LS, TWIN, 32768, "stock")      # its own maker: one that made a recorder counts it as a run (the gap is learned once)
+check(_mk(_mt + ["--spec-draft-n-ubatch", "512"]) is None and _mk(_mt + ["--spec-draft-n-ubatch=512"]) is None,
+      "LAUNCHER-813: a load whose draft runs at its own micro-batch is not recorded at all (the key has no draft -ub; never filed as a non-MTP load)")
+_rm1, _rm2 = _mk(_mt), _mk(_mt + ["--spec-draft-n-ubatch", "2048"])
+check(_rm1 is not None and _rm2 is not None and _rm1.ctx["mtp"] is True and _rm2.ctx["mtp"] is True, "an MTP load at the target -ub (no flag, or the same size) is recorded as an MTP load")
 open(logf, "w").write("\n".join(L))
 probe_cmd = [sys.executable, fakesrv, "-c", "32768", "-ub", "2048", "--n-cpu-moe", "27", "--port", "1"]
 r5 = mc._autotune_probe(probe_cmd, dict(os.environ), 30, 8, {}, maker)
@@ -683,6 +749,58 @@ check(True,
 check(lp["ub"] <= base["ub"] and lp["n_cpu_moe"] >= base["n_cpu_moe"], "with the bias the planner never plans a bigger -ub or fewer CPU layers than without")
 mm = as_measured({"compute_mib": 3000, "context_mib": 500}, ub=2048)
 check(plan(65536, measured=mm, loop_n_head=24)["loop_bias_mib"] == 0 or plan(65536, measured=mm, loop_n_head=24)["ub"] != 2048, "a measured load at that -ub already holds the bias: not added twice")
+
+# ---- LAUNCHER-813 follow-ups (main38, R22) ----
+# (3) the old planner (plan.py) uses the same draft estimate, not a fixed 0.85 GiB
+_est = gguf_plan.mtp_draft_estimate_mib
+try:
+    base_mtp = plan_mod.plan_info(TWIN, ctx=32768, vram_gib=12, ram_gib=48, mtp=True)["n_cpu_moe"]
+    gguf_plan.mtp_draft_estimate_mib = lambda path, ctx, ub: (4096.0, "test")
+    big_mtp = plan_mod.plan_info(TWIN, ctx=32768, vram_gib=12, ram_gib=48, mtp=True)["n_cpu_moe"]
+    check(big_mtp > base_mtp, f"plan.py: the MTP draft comes from gguf_plan's estimate ({base_mtp} CPU layers with it, {big_mtp} with a 4 GiB draft)")
+finally:
+    gguf_plan.mtp_draft_estimate_mib = _est
+# (2) a draft model you gave with -md is counted
+spec_all = {"path": TWIN, "ngl": -1, "kv": False, "ub": None, "weights_only": False}
+dm, dparts = gguf_plan.user_draft_mib(spec_all, 32768, 512)
+check(dm > os.path.getsize(TWIN) / MIB and "forecast" in dparts, f"user draft model: weights + KV + compute ({dm:.0f} MiB: {dparts})")
+check(gguf_plan.user_draft_mib(dict(spec_all, ngl=0), 32768, 512)[0] == 0, "-ngld 0 / -devd none: the draft model takes no GPU memory")
+check(abs(gguf_plan.user_draft_mib(dict(spec_all, weights_only=True), 32768, 512)[0] - os.path.getsize(TWIN) / MIB) < 1, "a head file you gave with MTP: only its weights (the MTP estimate holds its KV and compute)")
+small_draft = {"path": TWIN, "ngl": 2, "kv": False, "ub": None, "weights_only": False}
+pd, p0 = plan(32768, draft_model=small_draft), plan(32768)
+drow = {r["setting"]: r for r in pd["inputs"]}.get("draft_model_mib")
+check(drow and pd["ub"] == p0["ub"] and abs((p0["room_mib"] - pd["room_mib"]) - drow["value"]) <= 2, f"tune(): a draft model's memory is taken from the room ({p0['room_mib']} -> {pd['room_mib']} MiB, row {drow and drow['value']})")
+_mca = types.SimpleNamespace(mtp=None)
+s_ = mc.user_draft_spec(_mca, ["-md", "d.gguf", "-ngld", "10", "-ctkd", "q8_0", "--spec-draft-n-ubatch", "256"], TWIN)
+check(s_ == {"path": "d.gguf", "ngl": 10, "kv": ("q8_0", "f16"), "ub": 256, "weights_only": False}, f"user_draft_spec reads -md, -ngld, -ctkd, the draft micro-batch ({s_})")
+check(mc.user_draft_spec(_mca, ["--model-draft=d.gguf", "-devd", "none"], TWIN)["ngl"] == 0 and mc.user_draft_spec(_mca, [], TWIN) is None
+      and mc.user_draft_spec(_mca, ["-md", "h.gguf", "--spec-type", "draft-mtp"], TWIN)["weights_only"] is True, "user_draft_spec: = form, -devd none, no -md, a head file with MTP")
+# DeepSeek critic of 9348c4f1: a stored auto-tune pick never turns MTP on; -md=foo is read; the start line names the planned draft memory
+_st = {"picked": "mtp", "rows": [{"id": "C0", "edits": []}, {"id": "mtp", "edits": [{"dim": "mtp", "flag": "--spec-type", "value": "draft-mtp"},
+                                                                                {"dim": "mtp", "flag": "--spec-draft-n-max", "value": "2"}, {"dim": "ub", "flag": "-ub", "value": "1024"}]}]}
+_pe = at.pick_edits(_st)
+check(not any(e.get("dim") == "mtp" for e in _pe) and any(e.get("flag") == "-ub" for e in _pe), f"a stored pick with the MTP edit: MTP dropped, the rest kept ({_pe})")
+_re, _ = at.replay_edits(["x", "-ub", "512"], _st, None)
+check(not any(e.get("flag") == "--spec-type" for e in _re), "replay of that pick gives no --spec-type")
+check(at.VERSION >= 5, "autotune VERSION bumped (older stored picks are ignored)")
+check(mc.user_draft_spec(types.SimpleNamespace(mtp=None), ["-md=d.gguf"], TWIN)["path"] == "d.gguf", "user_draft_spec reads -md=FILE")
+_said813 = []; _say813 = mc.say; mc.say = lambda m, err=False: _said813.append(m)
+try:
+    mc.draft_memory_line(plan(32768, mtp=True))
+finally:
+    mc.say = _say813
+check(len(_said813) == 1 and "draft memory planned: 870 MiB (constant)" in _said813[0], f"the start line names the planned draft memory ({_said813})")
+# (4) draft records saved before the draft micro-batch was stored are ignored
+cache813 = tempfile.mkdtemp(); atexit.register(shutil.rmtree, cache813, True)
+ent813 = lr.entries(mtp_rec, 32768, 2048, ("f16", "f16"), "stock", True, gguf_plan.gpu_expert_bytes(lay, 27) / MIB, FREE_PLAN, "nvidia-smi", n_cpu_moe=27)
+check(ent813["drafts"].get("draft_ub") == 2048, "a new draft record stores its micro-batch")
+lr.save(cache813, GID, "e" * 16, MID, 32768, 2048, ("f16", "f16"), "stock", True, ent813, "nvidia-smi")
+check(lr.lookup(cache813, GID, "e" * 16, MID, 32768, 2048, ("f16", "f16"), "stock", True).get("draft_mib") == 224.0, "...and lookup returns it")
+st = json.load(open(lr.store_path(cache813)))
+for k in st["drafts"]:
+    st["drafts"][k].pop("draft_ub", None)
+json.dump(st, open(lr.store_path(cache813), "w"))
+check("draft_mib" not in lr.lookup(cache813, GID, "e" * 16, MID, 32768, 2048, ("f16", "f16"), "stock", True), "a draft record without its micro-batch (saved before the fix) is ignored")
 
 print("placement checks: " + (f"{len(fails)} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

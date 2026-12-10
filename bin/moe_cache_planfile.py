@@ -243,9 +243,9 @@ def build(plan):
     elif mtp and getattr(a, "approx_spec", False):
         rows.append(_row("mtp", True, "user", "from your --approx tier"))
     elif mtp:
-        rows.append(_row("mtp", True, "constant", "on in --agent mode when the model has an MTP head and llama-server supports it (rule of ours, measured on one model)"))
+        rows.append(_row("mtp", True, "constant", "on, by a rule not named here (MTP is opt-in: --mtp, an --approx tier or your --spec-type; report this as a bug)"))
     else:
-        rows.append(_row("mtp", False, "constant", "off by default (on only in --agent mode for a model with an MTP head; never for dense models)"))
+        rows.append(_row("mtp", False, "constant", "off by default: drafting is opt-in, in --agent mode too (owner 2026-12-07); --mtp turns it on"))
 
     # prompt cache
     cr = _after(cmd, "--cache-ram")

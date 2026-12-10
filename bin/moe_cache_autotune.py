@@ -14,7 +14,7 @@ import os
 import tempfile
 import time
 
-VERSION = 4                 # bump when the meaning of a stored pick changes: old files are then ignored (3: the edge walk, the chat score and the launcher / llama.cpp build in the key; 4: the confirm run, the 2-layer stride, answer classes, the 60 s load gate)
+VERSION = 5                 # 5: stored picks with an MTP edit are never replayed (MTP is opt-in, owner 2026-12-07; DeepSeek critic of 9348c4f1). bump when the meaning of a stored pick changes: old files are then ignored (3: the edge walk, the chat score and the launcher / llama.cpp build in the key; 4: the confirm run, the 2-layer stride, answer classes, the 60 s load gate)
 BUDGET_S = 180.0            # the owner's limit for the whole first start tuning, loads included
 MARGIN = 0.05               # a candidate must beat the plan as it is by this much (run-to-run noise on one probe is about this big)
 PROMPT_TOKENS = 1500        # the probe prompt (a prompt speed at this length ranks plans; it is not a 64k number)
@@ -685,6 +685,8 @@ def pick_edits(result, cmd=None, floor=None):
         if r["id"] == result.get("picked"):
             edits = r.get("edits") or []
             break
+    # MTP is opt-in (owner 2026-12-07, DEFAULTS-1148): a stored pick never turns it on (replay_edits goes through here too)
+    edits = [e for e in edits if e.get("dim") != "mtp" and e.get("flag") not in ("--spec-type", "--spec-draft-n-max", "-md", "--model-draft", "--spec-draft-model")]
     base = result.get("base_ncmoe")
     cur = flag_value(cmd or [], "--n-cpu-moe", "-ncmoe")
     if base is None or cur is None or not str(cur).isdigit():
