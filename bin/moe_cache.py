@@ -6678,9 +6678,11 @@ def leave_room_stage(a, env, extra, pinargs, machine):
 
 def multi_gpu_stage(a, env, extra, mg, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, stock, machine, win):
     """ENGINE-029, stage "--multi-gpu" (PROTOTYPE): the split across the cards and the second card for the long-prompt block. Returns (n_cpu_moe, arguments for llama-server)."""
+    a.mg_placed = False
     if mg:
         extra_before = extra
         ncmoe, extra = multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, machine, win)
+        a.mg_placed = extra is not extra_before          # the model is split across the cards (multi_gpu_apply returns the arguments unchanged when it does not split)
         if extra is not extra_before and not stock and not os.environ.get("MOE_CACHE_GPU_DEV2"):
             # N3/MG5 (PROTOTYPE): the plugin's long-prompt block may also use the second card of the --device list when it does not fit on the first
             env.append(("MOE_CACHE_GPU_DEV2", "auto"))
@@ -6890,10 +6892,16 @@ def llama_arg_env_lines(cmd, environ=None):
         elif name in KV_ENV_DRAFT and environ[name] and arg_after(cmd, *KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)]) is not None:
             out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but {KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)][0]} is on the command line and wins in llama-server: "
                        "your setting is NOT used")
-        elif name in KV_ENV_DRAFT:
-            out.append(f"moe-cache: {name}={environ[name]} is set: the draft's KV type; llama-server uses it. The launcher's memory plan sizes it for a draft model you give "
-                       "(-md); the MTP draft estimate still counts f16 (Codex aa551d2b note 6)"
-                       if environ[name] else f"moe-cache: {name} is set but empty: ignored")
+        elif name in KV_ENV_DRAFT and not environ[name]:
+            out.append(f"moe-cache: {name} is set but empty: ignored")
+        elif name in KV_ENV_DRAFT:            # exact per path (Codex aa551d2b note 6, 3a3f83f4 note 3)
+            md = arg_after(cmd, "-md", "--model-draft", "--spec-draft-model") or next((x for x in cmd if x.startswith(("-md=", "--model-draft=", "--spec-draft-model="))), None)
+            mtp = any("draft-mtp" in str(x) for x in cmd)
+            how = ("the memory plan counts the draft model's weights and the MTP draft estimate, which sizes the draft KV cache as f16, not as this type" if md and mtp
+                   else "the memory plan sizes the draft model's KV cache (-md) with it" if md
+                   else "the MTP draft estimate sizes the draft KV cache as f16, not as this type" if mtp
+                   else "no draft in this command, so it has no effect")
+            out.append(f"moe-cache: {name}={environ[name]} is set: the draft's KV type; llama-server uses it; {how}")
         elif name in KV_ENV and not environ[name]:      # DeepSeek c203654e note 5: an empty value is no type (llama-server and the plan both ignore it)
             out.append(f"moe-cache: {name} is set but empty: ignored (llama-server and the launcher's memory plan use f16 or the -ctk / -ctv given)")
         elif name in KV_ENV:                 # DeepSeek 7ad814bb: your KV type from the environment is planned and kept (no -ctk / -ctv of the launcher's)
@@ -7857,8 +7865,6 @@ def _launch_plan(a, extra, argv, machine):
     kv_q8, tuned, desk_kw, ub_asked = kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, dense)
     kv_q8, tuned, desk_kw, ub_asked = long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked)
     draft_memory_line(tuned)
-    if getattr(a, "ub_over_line", None):          # the final plan's over-full warning (a kv-fit retune that fits has cleared it; Codex aa551d2b note 3)
-        say(a.ub_over_line, err=True)
     ub, ncmoe, no_vram = layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls)
     # LAUNCHER-1285 (loop-speed-2): the looped-model stage runs on the ncmoe the GPU-cache stage resolved (a cache too small to keep becomes the planner's static N, a normal spilled
     # placement that gets the use-count order; a real cache plan, 999, stays untouched). That order changes the CUDA auto-cache fallback command (-ub 2048 + op-offload -> -ub 128 +
@@ -7886,6 +7892,10 @@ def _launch_plan(a, extra, argv, machine):
         env += sycl_sysman_env(ls, listing)
     extra = leave_room_stage(a, env, extra, pinargs, machine)
     ncmoe, extra = multi_gpu_stage(a, env, extra, mg, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, stock, machine, win)
+    if getattr(a, "ub_over_line", None) and not getattr(a, "mg_placed", False):
+        # the final plan's over-full warning: after the kv-fit retune (a q8_0 plan that fits cleared it; Codex aa551d2b note 3) and after the multi-GPU placement
+        # (a split across the cards is judged by its own fit check, not by one card's estimate; Codex 3a3f83f4 note 1)
+        say(a.ub_over_line, err=True)
     cmd, extra = command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8, mm_bytes)
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)

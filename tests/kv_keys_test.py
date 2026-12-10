@@ -103,7 +103,13 @@ finally:
     for n, x in old.items():
         os.environ.pop(n, None) if x is None else os.environ.__setitem__(n, x)
 check(d0 == (None, None) and d1 == ("q8_0", None) and d2 == ("q4_0", None), f"draft KV: the environment's q8_0, a -ctkd flag wins ({d0}, {d1}, {d2})")
-check(len(ln) == 1 and "sizes it" in ln[0] and len(lw) == 1 and "NOT used" in lw[0], f"trap 13, draft KV: planned when used; NOT used under -ctkd ({ln}, {lw})")
+check(len(ln) == 1 and "no draft in this command" in ln[0] and len(lw) == 1 and "NOT used" in lw[0], f"trap 13, draft KV: no draft -> no effect; NOT used under -ctkd ({ln}, {lw})")
+# Codex 3a3f83f4 note 3: the draft line is exact for each path
+E = {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "q8_0"}
+dl = [mc.llama_arg_env_lines([LS, "-m", "m.gguf"] + x, E)[0] for x in (["-md", "d.gguf"], ["--spec-type", "draft-mtp"], ["-md", "d.gguf", "--spec-type", "draft-mtp"])]
+check("sizes the draft model's KV cache (-md)" in dl[0] and "MTP draft estimate sizes the draft KV cache as f16" in dl[1]
+      and "weights and the MTP draft estimate" in dl[2] and "f16, not as this type" in dl[2] and "sizes the draft model's KV cache" not in dl[2],
+      f"trap 13, draft KV: -md sized with it; MTP says f16; -md with draft-mtp says weights + the f16 MTP estimate ({dl})")
 # --- notes 4-6: the labels: record Settings, bench plan summary, monitor ---
 import moe_cache_record as rec, moe_cache_monitor as mon, moe_cache_bench as bench
 st = rec.settings_from(LS + " -m m.gguf -c 8192", env={"LLAMA_ARG_CACHE_TYPE_K": "q4_0", "LLAMA_ARG_CACHE_TYPE_V": "q4_0"})
@@ -115,6 +121,8 @@ with env_kv("q4_0", "q4_0"):
 with env_kv():
     b0 = bench.plan_summary(LS + " -m m.gguf -c 8192 -ub 512")
 check("-ctk q4_0 (from LLAMA_ARG_CACHE_TYPE_K)" in b4 and "ctk" not in b0, f"bench plan summary names the environment's KV type ({b4})")
+pq = mon.plan_from_args([LS, "-m", "m.gguf", "-ctk", "q8_0"], kv_env=None)
+check("V not known" in (pq.get("kv_approx") or "") and "V f16" not in (pq.get("kv_approx") or ""), f"monitor: -ctk q8_0 alone, environment not known -> 'approximate: K q8_0 / V not known' ({pq.get('kv_approx')})")
 pm = [mon.plan_from_args([LS, "-m", "m.gguf"], kv_env=e) for e in (None, {}, {"LLAMA_ARG_CACHE_TYPE_K": "q4_0", "LLAMA_ARG_CACHE_TYPE_V": "q4_0"})]
 check("not known" in pm[0].get("kv_source", "") and "kv_k" not in pm[0] and "kv_source" not in pm[1] and pm[2].get("kv_k") == "q4_0" and "environment" in pm[2].get("kv_source", "")
       and pm[2].get("kv_approx"), f"monitor: environment not known -> said so (not f16); read and empty -> f16; read with q4_0 -> q4_0, approximate ({pm})")
@@ -183,6 +191,23 @@ with tempfile.TemporaryDirectory() as tmp:
     check(not w1 and "-ctk q8_0" in o1, f"over-full: the provisional f16 plan's warning is not said when the kv-fit retune (q8_0) fits ({w1})")
     check(len(w2) == 1 and "with the block" in w2[0], f"over-full: said once for the final plan when it stays over-full ({w2})")
     check(len(w3) == 1 and "block" not in w3[0], f"over-full: a plan without a long-prompt block promises no block ({w3})")
+    # Codex 3a3f83f4 note 1: --multi-gpu that splits the model across the cards: one card's over-full estimate is not said (the split's own fit check judges it)
+    import copy, re
+    lp.MACHINES["linux2"] = dict(copy.deepcopy(lp.MACHINES["linux"]), listing="Available devices:\n  CUDA0: NVIDIA RTX A (8188 MiB, 7600 MiB free)\n  CUDA1: NVIDIA RTX B (8188 MiB, 7600 MiB free)\n")
+    real_tune, real_fc, real_ffp = gp.tune, multigpu.fit_check, gp.find_fit_params
+    def fake_tune(*a_, **k_):
+        r = dict(real_tune(*a_, **k_)); r["ub_over"] = {"over_mib": 300, "fit": 512, "draft_mib": 0, "block_mib": 1024}; r["hard_room_mib"] = -200
+        return r
+    gp.tune, gp.find_fit_params = fake_tune, (lambda ls=None: "fp")
+    multigpu.fit_check = lambda *a_, **k_: real_fc(*a_, **dict(k_, runner=lambda c: "CUDA0 3000 1000 500\nCUDA1 3000 1000 500\n"))
+    try:
+        with env_kv():
+            rm = lp.run_case("linux2", ["--ram", "12", "--ctx", "65536", "--ub", "4096", "--always-plugin", "--multi-gpu"], [], model, tmp)
+    finally:
+        gp.tune, multigpu.fit_check, gp.find_fit_params = real_tune, real_fc, real_ffp
+    lm = next((l for l in rm["stdout"].splitlines() if re.search(r"llama-server\S* -m ", l)), "")
+    check("--device CUDA0,CUDA1" in lm and "does not fit on the GPU by this plan" not in rm["stderr"],
+          f"over-full: not said when --multi-gpu splits the model across the cards (split: {'--device CUDA0,CUDA1' in lm})")
     ls = os.path.join(tmp, LS); open(ls, "w").close()
 
     # --- auto-tune stored-pick key: K and V; the same limits as before when no type is set, or when K == V ---

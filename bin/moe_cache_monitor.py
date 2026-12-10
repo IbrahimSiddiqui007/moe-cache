@@ -103,6 +103,9 @@ def plan_from_args(argv, kv_env=None):
                 out["kv_k"], out["kv_v"] = out["kv_k"] or ek, out["kv_v"] or ev
                 out["kv_source"] = "LLAMA_ARG_CACHE_TYPE_K / _V (environment)"
     out["kv_approx"] = kv_approx_text(out["kv_k"], out["kv_v"])
+    if "not known" in (out.get("kv_source") or "") and out["kv_approx"]:          # Codex 3a3f83f4 note 2: the side the command does not give is not known, not f16
+        k_, v_ = (out["kv_k"] or "not known").lower(), (out["kv_v"] or "not known").lower()
+        out["kv_approx"] = f"approximate: K {k_} / V {v_} (not identical to an f16 KV cache)"
     return {k: v for k, v in out.items() if v not in (None, False)}
 
 
