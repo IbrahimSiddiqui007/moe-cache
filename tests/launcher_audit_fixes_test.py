@@ -369,6 +369,29 @@ if sys.platform.startswith("linux"):
     check(not any(x in ("RETRY", "SECOND-START") for x in o6) and "LAUNCHER-RC -11" in o6 and "SIGSEGV" in e6,
           f"a server that crashes (SIGSEGV) while stopping after a SIGTERM, with an out-of-memory line: no retry, the crash is said ({o6[-1:]}, {[x for x in e6.splitlines() if 'SIGSEGV' in x]})")
 
+# DeepSeek c3fbbc69: a SIGTERM while a retry is being planned stops it (read again right before the start); a stop from an earlier run_child call
+# in the same process does not block a later call's retry; the exit line after such a stop is not "out of memory?"
+_once2, _say2 = mc.run_child_once, mc.say
+try:
+    starts, said = [], []
+    mc.say = lambda m, err=False: said.append(str(m))
+    def once_oom(cmd, env, *a, **k):
+        starts.append(cmd)
+        return -9, {"ready": False, "oom": True, "kvabort": None, "user_stop": False, "guard": None, "last": ""}
+    mc.run_child_once = once_oom
+    def plan_then_stop():
+        mc.STOP_ASKED = True               # as the SIGTERM handler does, while the retry is being planned
+        return ["again"]
+    mc.run_child(["first"], {}, None, False, None, False, plan_then_stop)
+    check(starts == [["first"]] and not any("out of memory?" in x for x in said),
+          f"a SIGTERM during the retry's planning: no retry starts, and the exit line does not say out of memory ({starts}, {said})")
+    starts.clear()
+    mc.run_child(["second"], {}, None, False, None, False, lambda: ["again"])
+    check(starts == [["second"], ["again"]], f"a later run_child call in the same process (a real out-of-memory exit) still retries: the old stop is reset ({starts})")
+finally:
+    mc.run_child_once, mc.say = _once2, _say2
+    mc.STOP_ASKED = False
+
 # systemd_kills_group only for our own service: a terminal or app scope (INVOCATION_ID set) or the user manager above it is not one
 check(mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-x-2470.scope") == (None, False)
       and mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/moe-cache-server.service") == ("moe-cache-server.service", True)

@@ -2438,6 +2438,8 @@ def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sl
     """run_child_once, and when llama-server stops before it is ready because the GPU ran out of memory at load (another program took the memory
     after the plan was made: desktop PC 2026-10-30, the control page planned with 13.4 GiB free), ask `oom_retry()` for a new command (it measures the
     free GPU memory again and plans again) and start once more. One retry only."""
+    global STOP_ASKED
+    STOP_ASKED = False        # DeepSeek c3fbbc69 F1: a stop from an earlier call in this process does not block this one's retries
     with OwnsPort(port):
         return _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry, tune_retry)
 
@@ -2445,30 +2447,36 @@ def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sl
 def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry=None, tune_retry=None):
     rc, seen = run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep)
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)
-    quiet = quiet or bool(seen.get("user_stop")) or STOP_ASKED[0]       # STOP_ASKED: a SIGTERM that came after this server ended (DeepSeek 62d202bd item 2); audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
+    quiet = quiet or bool(seen.get("user_stop"))       # audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
+    def stopped():
+        """A stop came: this server's own (quiet), or a SIGTERM after it ended (STOP_ASKED). Read again at each retry gate and right before a retry starts
+        (DeepSeek 62d202bd item 2, c3fbbc69 C3): a stop that lands while the retry is being planned still wins."""
+        return quiet or STOP_ASKED
     if getattr(seen.get("guard"), "stopped", None):
         # LAUNCHER-1029: the commit guard ended llama-server because free commit ran out. TerminateProcess gives exit code 1 (not "quiet"), and a log with an out-of-memory
         # line would then start a second load from the same low commit: the thing the guard exists to prevent. No retry; the guard's reason is already said.
         say_exit(rc, seen, expect_plugin and port)
         return rc
-    if rc not in (0, None) and not quiet and tune_retry and not seen["ready"]:
+    if rc not in (0, None) and not stopped() and tune_retry and not seen["ready"]:
         # LAUNCHER-1045: the server did not come up with a plan the auto-tune picked: the pick is marked bad and the plan as it is starts once. The other retries still apply to that
         # load (a start without the GPU cache keeps the out-of-memory and KV retries as before); a plan WITH the cache keeps only the out-of-memory retry, which is the cache fallback
         # (LAUNCHER-1200: so a cache plan can make three loads in the worst case: picked plan, plan as it is, no cache)
         new = tune_retry(rc, seen)
-        if new:
+        if new and not stopped():
             return _run_child(new[0], new[1], port, expect_plugin, mem_limit, allow_sleep, oom_retry, None if "--moe-cache-mib" in new[0] else kv_retry, None)
-    if rc not in (0, None) and not quiet and kv_retry and seen.get("kvabort") and not seen["ready"]:
+    if rc not in (0, None) and not stopped() and kv_retry and seen.get("kvabort") and not seen["ready"]:
         # The known abort (Granite 1B, 63a07fa) prints only "ggml-impl.h:NNN: fatal error", nothing about the KV type, so the text cannot be narrowed further; the retry is
         # limited instead to: an abort before the server was ready, a q8_0 KV cache this launcher chose (kv_retry is None otherwise), and ONE retry. The matched line is logged.
         new = kv_retry()
-        if new:
+        if new and not stopped():
             say(f"moe-cache: abort line that triggered the f16 KV retry: {seen['kvabort']}", err=True)
             return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True)[0]
-    if rc not in (0, None) and not quiet and oom_retry and seen["oom"] and not seen["ready"]:
+    if rc not in (0, None) and not stopped() and oom_retry and seen["oom"] and not seen["ready"]:
         new = oom_retry()
-        if new:
+        if new and not stopped():
             return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True)[0]
+    if STOP_ASKED:
+        seen = dict(seen, user_stop=True)       # DeepSeek c3fbbc69 F3: the exit line knows a stop came
     say_exit(rc, seen, expect_plugin and port)
     return rc
 
@@ -2791,7 +2799,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
     return make
 
 
-STOP_ASKED = [False]      # a SIGTERM reached the launcher (any run): no retry starts after it
+STOP_ASKED = False        # a SIGTERM reached the launcher during this run_child call (reset at its start): no retry starts after it
 SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
 
 
@@ -2846,7 +2854,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         except OSError:
             pass
     def stop(sig, frame):
-        STOP_ASKED[0] = True
+        global STOP_ASKED
+        STOP_ASKED = True
         if term["asked"]:
             if term["sent"] is not None and time.monotonic() - term["sent"] >= STOP_REPEAT_S:
                 term["kill"] = True                                    # the main loop kills it within a second and says so
