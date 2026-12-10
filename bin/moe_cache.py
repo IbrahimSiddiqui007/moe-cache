@@ -4843,7 +4843,9 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False):
 
 def kv_quantized(cmd):
     """True when the command stores the KV cache in a quantized type (-ctk / -ctv: q8_0, q4_0 or a mix; LAUNCHER-1063 review: callers compared -ctk with "q8_0" only)."""
-    return bool(kv_plan_type(cmd, False))
+    kv = kv_plan_type(cmd, False)
+    q = lambda t: t is True or (isinstance(t, str) and t in KV_QUANT)
+    return any(q(t) for t in kv) if isinstance(kv, (tuple, list)) else q(kv)       # bf16 / f32 are not quantized (DeepSeek 7ad814bb note 2)
 
 
 KV_4BIT_COST = ("floor-corrected on Qwen3-30B-A3B MoE, a different model, laptop, one run each: K q8_0 / V q4_0 +0.003 to +0.006 KL, q4_0 / q4_0 +0.022 to +0.040 KL (limit 0.015), same top token up to 5.8 points under f16; "
@@ -4851,6 +4853,7 @@ KV_4BIT_COST = ("floor-corrected on Qwen3-30B-A3B MoE, a different model, laptop
 KV_K8V4 = ("q8_0", "q4_0")          # LAUNCHER-1063: K q8_0 / V q4_0 (laptop, 27B, against f16: top-1 94.6 % between q8/q8 96.5 % and q4/q4 92.9 %: K matters more than V)
 
 
+KV_QUANT = ("q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl")      # the quantized KV types of llama.cpp (kv_quantized)
 KV_ENV = ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")      # llama-server reads these when -ctk / -ctv are not on its command line
 
 
@@ -4869,16 +4872,12 @@ def kv_user_set(extra):
 
 
 def kv_plan_type(extra, kv_q8=False):
-    """The KV type the memory planner sizes: your -ctk / -ctv (after --), else the launcher's own q8_0 flag (it adds -ctk / -ctv itself, which win over the environment),
-    else LLAMA_ARG_CACHE_TYPE_K / _V from the environment llama-server inherits (DeepSeek e76491fe note 4), else f16. -> False (f16 both), True (q8_0 both), a type name
+    """The KV type the memory planner sizes: your -ctk / -ctv (after --), else LLAMA_ARG_CACHE_TYPE_K / _V from the environment llama-server inherits (your types too:
+    the launcher then adds no -ctk / -ctv of its own, DeepSeek 7ad814bb), else the launcher's own q8_0 flag, else f16. -> False (f16 both), True (q8_0 both), a type name
     (q4_0, q5_1, bf16, f32 ...), or a (K, V) pair (gguf_plan.kv_type_of). A type the planner does not know is sized as f16, with one line (note 3)."""
-    k, v = arg_after(extra, "-ctk", "--cache-type-k"), arg_after(extra, "-ctv", "--cache-type-v")
+    k, v = kv_given(extra)                   # your flags, else LLAMA_ARG_CACHE_TYPE_K / _V (yours too: the launcher then adds no -ctk / -ctv of its own)
     if k is None and v is None:
-        if kv_q8:
-            return True
-        k, v = (os.environ.get(n) or None for n in KV_ENV)
-        if k is None and v is None:
-            return False
+        return bool(kv_q8)
     planner_path()
     from gguf_plan import kv_type_of
     kv, unknown = kv_type_of(k, v)
@@ -5641,7 +5640,8 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     Sets a.fast = "kv" only for the dense fallback and adds -ctk/-ctv to extra when it does. a.min_tokens_64 keeps the plugin's 64-token GPU threshold exactly where the old
     defaults set it (128k+ and the long-prompt mode) now that a.fast no longer carries it (review F3). Returns whether the KV cache is q8_0."""
     import moe_cache_approx as ax          # LAUNCHER-984: the defaults below follow the status rows of TOKEN_MODES ("won" / "kept" = on by default)
-    own_kv = any(x in ("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") for x in extra)
+    own_kv = kv_user_set(extra)         # -ctk / -ctv after --, or LLAMA_ARG_CACHE_TYPE_K / _V: your KV types (DeepSeek 7ad814bb: the environment counts the same)
+    a.kv_user = own_kv                  # kept before the launcher adds -ctk / -ctv of its own below (kv_retry asks it; extra then holds the launcher's flags too)
     has_gpu = lambda: bool(a.vram or machine.pick_gpu(listing if listing is not None else machine.list_devices(ls)))        # a GPU: listed, or --vram given (asked only where a default needs it)
     a.min_tokens_64 = False
     a.kv_nofit = None
@@ -5649,7 +5649,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     if not a.fast and not a.exact and not a.stock and not getattr(a, "no_long_prompt", False) and ctx >= 131072 and not own_kv and has_gpu():
         a.min_tokens_64 = True
     if (dense and ax.default_on("kv-fit") and not a.fast and not a.exact and not a.stock and not getattr(a, "approx_kv", False)
-            and not any(x in ("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") for x in extra)):
+            and not own_kv):
         # LAUNCHER-1354: gated on the kv-fit row (not kv8), and it now runs at every context (the 128k default used to skip it). LAUNCHER-982 (PC 2026-11-08: Qwen3.8-27B UD-Q3_K_XL at --agent --ctx 65536 ran 18.9 tok/s against 35 at 24k: the f16 KV cache did not fit beside the model, llama.cpp's --fit
         # moved the attention over the KV cache to the CPU): estimate model + KV + compute against the free GPU memory; f16 if it fits, else the 8-bit cache when that fits (or at least
         # spills less); --exact keeps f16 and the 'all on GPU' line says what it costs
@@ -5715,7 +5715,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
             a.min_tokens_64 = True          # the plugin's 64-token threshold, as the old default set it with a.fast (undone in long_prompt_stage when -ub 4096 does not fit)
     if getattr(a, "approx_kv", False) and not a.fast and not own_kv and has_gpu():
         a.fast = "kv"                       # --approx safe: the 8-bit KV cache at any context (where the long-prompt mode did not already switch it on)
-    kv_q8 = bool(a.fast) and not any(x in ("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") for x in extra)
+    kv_q8 = bool(a.fast) and not own_kv          # your types (flags or environment) win over --fast / --fast=kv
     if kv_q8:
         tk, tv = getattr(a, "dense_kv_types", None) or ("q8_0", "q8_0")
         extra += ["-ctk", tk, "-ctv", tv]
@@ -5730,7 +5730,7 @@ def kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes
     Returns kv_q8, tuned, desk_kw, ub_asked."""
     import moe_cache_approx as ax
     if (kv_q8 or dense or a.exact or a.stock or getattr(a, "multi_gpu", False) or not tuned or not ax.default_on("kv-fit")      # --multi-gpu (prototype): the cards' own plan decides, one card's no-fit says nothing
-            or any(x in ("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") for x in extra)):
+            or kv_user_set(extra)):          # your KV types, flags or environment (DeepSeek 7ad814bb)
         return kv_q8, tuned, desk_kw, ub_asked
     hr = tuned.get("hard_room_mib")
     if hr is None or hr >= 0:
@@ -6853,6 +6853,8 @@ def llama_arg_env_lines(cmd, environ=None):
             flag = ("--no-" + passed[pos].lstrip("-")) if pos != name else (f"{passed[pos]} VALUE" if v else passed[pos])     # a switch takes no value (third critic, finding 2)
             out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {v}".rstrip()
                        + f", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- {flag})")
+        elif name in KV_ENV:                 # DeepSeek 7ad814bb: your KV type from the environment is planned and kept (no -ctk / -ctv of the launcher's)
+            out.append(f"moe-cache: {name}={environ[name]} is set: llama-server uses it, and the launcher's memory plan sizes it (your KV type, as -ctk / -ctv after -- would be)")
         elif name not in LLAMA_ARG_READ:     # third critic, finding 1: the sampling and thinking variables ARE read (sampling_args), so no warning for them
             out.append(f"moe-cache: WARNING: {name}={environ[name]} is set: if llama-server reads it, the launcher's memory plan and its start lines do not "
                        "count it; pass the flag after -- instead so the plan sees it")
@@ -7599,7 +7601,7 @@ def commit_stage(a, cmd, env, argv, model, ctx, ncmoe, ub, kv_q8, gpu, machine, 
     locked = set()
     if LOAD_NONE_BY_RULE[0]: locked.add("loadmode")      # critic L2: the commit check may not undo the launcher's own --load-mode none (it would bring back the mmap staging spike)
     if a.ub != "auto" or flags("-ub", "--ubatch-size", "-b", "--batch-size"): locked.add("ub")
-    if a.exact or flags("-ctk", "--cache-type-k", "-ctv", "--cache-type-v"): locked.add("kv")
+    if a.exact or flags("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") or any(os.environ.get(n) for n in KV_ENV): locked.add("kv")      # env types are yours too
     if flags("--cache-ram", "-cram") or arg_after(cmd, "--cache-ram") is None: locked.add("cache")      # no --cache-ram in the command: this llama-server may not have the option
     if ev.get("GGML_CPU_GPU_SPLIT") or flags("-ot", "--override-tensor", "-ngl", "--n-gpu-layers", "--gpu-layers", "--n-cpu-moe") or a.n_cpu_moe is not None or a.hybrid:
         locked.add("weights")
@@ -8065,7 +8067,7 @@ def run_launch_plan(plan):
     def kv_retry():
         """llama.cpp aborted at load (the scheduler's hash set is full) with the quantized K and V cache this launcher chose (--fast, the MoE no-fit step, or the dense KV ladder:
         q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0): start once more with the f16 cache. Not when -ctk / -ctv came from the user (kv_q8 is False then)."""
-        if not kv_q8:
+        if not kv_q8 or getattr(a, "kv_user", False):          # your own types (flags or environment) are never dropped, even after the auto-tune set kv_q8 from the command
             return None
         new, was = kv_retry_cmd(cmd)
         if not was:

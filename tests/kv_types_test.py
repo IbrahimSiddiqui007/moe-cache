@@ -77,7 +77,7 @@ try:
     os.environ["LLAMA_ARG_CACHE_TYPE_K"], os.environ["LLAMA_ARG_CACHE_TYPE_V"] = "q4_0", "q4_0"
     check(mc.kv_plan_type([]) == "q4_0" and mc.kv_user_set([]), "LLAMA_ARG_CACHE_TYPE_K / _V with no -ctk / -ctv: planned as q4_0, and counted as your choice")
     check(mc.kv_plan_type(["-ctk", "q8_0", "-ctv", "q8_0"]) is True, "your -ctk / -ctv win over the environment")
-    check(mc.kv_plan_type([], True) is True, "the launcher's own q8_0 (it adds -ctk / -ctv itself) wins over the environment")
+    check(mc.kv_plan_type([], True) == "q4_0", "the environment's type is yours: it wins over the launcher's own q8_0 and is planned (DeepSeek 7ad814bb)")
     os.environ["LLAMA_ARG_CACHE_TYPE_V"] = ""
     check(mc.kv_plan_type([]) == ("q4_0", "f16"), "only LLAMA_ARG_CACHE_TYPE_K set: V stays f16")
     for n in mc.KV_ENV:
@@ -160,4 +160,80 @@ with tempfile.TemporaryDirectory() as t:
     check(L["q4_0"]["kv_type"] == "q4_0" and L["k8v4"]["kv_type"] == ("q8_0", "q4_0") and L["f16"]["kv_type"] is False and L["q8_0"]["kv_q8"],
           "commit check layout: the exact K / V types (q4_0 was q8_0, -ctv was not read)")
     check(est["f16"] > est["q8_0"] > est["k8v4"] > est["q4_0"], f"commit estimate falls with the KV type: f16 > q8_0 > K q8_0 / V q4_0 > q4_0 ({ {k: round(v / 2**30, 2) for k, v in est.items()} } GiB)")
+# --- DeepSeek 7ad814bb note 2: kv_quantized is True only for quantized types ---
+check([mc.kv_quantized(["x", "-ctk", t, "-ctv", t]) for t in ("bf16", "f32", "f16", "q8_0", "q4_0", "q5_1", "iq4_nl")] == [False, False, False, True, True, True, True]
+      and mc.kv_quantized(["x", "-ctk", "bf16", "-ctv", "q4_0"]) is True, "kv_quantized: bf16 / f32 / f16 are not quantized; q8_0, q4_0, q5_1, iq4_nl and a pair with one are")
+# --- DeepSeek 7ad814bb note 1, trap 13: the KV variables get an accurate line (planned and used), not 'NOT used' ---
+ln = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {"LLAMA_ARG_CACHE_TYPE_K": "q4_0", "LLAMA_ARG_CACHE_TYPE_V": "q4_0"})
+check(len(ln) == 2 and all("llama-server uses it, and the launcher's memory plan sizes it" in x and "NOT used" not in x and "WARNING" not in x for x in ln),
+      f"trap 13: LLAMA_ARG_CACHE_TYPE_K / _V say they are used and planned ({ln})")
+ln2 = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf", "-ctk", "q8_0", "-ctv", "q8_0"], {"LLAMA_ARG_CACHE_TYPE_K": "q4_0"})
+check(len(ln2) == 1 and "NOT used" in ln2[0], "with -ctk on the command line (your own after --) the variable is not used, and the line still says so")
+
+with tempfile.TemporaryDirectory() as t:
+    model = os.path.join(t, "synthetic-moe.gguf"); lp.make_synthetic_model(model)
+    def with_env(kv, fn):
+        for n in mc.KV_ENV:
+            if kv is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = kv
+        try:
+            return fn()
+        finally:
+            for n in mc.KV_ENV:
+                os.environ.pop(n, None)
+    def line_of(r):
+        return next((l for l in r["stdout"].splitlines() if " -m " in l and "llama-server" in l), "")
+    # --fast=kv with LLAMA_ARG_CACHE_TYPE q4_0: the launcher adds no q8_0 of its own; the plan sizes q4_0
+    seen = []
+    real_tune = gp.tune
+    gp.tune = lambda *a_, **k_: (seen.append(k_.get("kv_q8")), real_tune(*a_, **k_))[1]
+    try:
+        r = with_env("q4_0", lambda: lp.run_case("linux", ["--ram", "12", "--ctx", "131072", "--fast=kv"], [], model, t))
+    finally:
+        gp.tune = real_tune
+    check(r["rc"] == 0 and "-ctk" not in line_of(r) and seen and seen[0] == "q4_0", f"--fast=kv with env q4_0: no -ctk q8_0 added, planned as q4_0 ({seen[:2]})")
+    # the MoE kv-fit step (f16 cannot fit the card at all -> q8_0) does not override your env f16; the stage itself, with a plan that cannot fit (hard_room_mib < 0)
+    def kvfit(env_kv):
+        ex, a_ = [], types.SimpleNamespace(exact=False, stock=False, multi_gpu=False)
+        real_tl = mc.tune_launch
+        mc.tune_launch = lambda *a2, **k2: ({"hard_room_mib": 100, "why": []}, None, None)
+        try:
+            with_env(env_kv, lambda: mc.kv_fit_stage(a_, ex, "ls", model, 262144, None, None, "off", False, 0, {"hard_room_mib": -500, "why": []}, None, None))
+        finally:
+            mc.tune_launch = real_tl
+        return ex
+    e0, e16 = kvfit(None), kvfit("f16")
+    check(e0 == ["-ctk", "q8_0", "-ctv", "q8_0"] and e16 == [], f"kv-fit: f16 that cannot fit becomes q8_0 when nothing is set ({e0}); your env f16 is kept, no -ctk added ({e16})")
+    # the Windows commit check locks the KV type when the environment sets it
+    import commit_guard as cgm
+    real_decide, locks = cgm.decide, []
+    cgm.decide = lambda f_, L_, free_, limit_, locked=(), **kw_: (locks.append(set(locked)), real_decide(f_, L_, free_, limit_, locked=locked, **kw_))[1]
+    try:
+        locks.clear(); lp.run_case("win", ["--ram", "12", "--ctx", "65536"], [], model, t); l_none = list(locks)
+        locks.clear(); with_env("q4_0", lambda: lp.run_case("win", ["--ram", "12", "--ctx", "65536"], [], model, t)); l_env = list(locks)
+    finally:
+        cgm.decide = real_decide
+    check(l_none and l_env and "kv" not in l_none[0] and all("kv" in x for x in l_env), f"commit check: the KV type is locked when LLAMA_ARG_CACHE_TYPE is set ({l_none[:1]} / {l_env[:1]})")
+    # kv_retry (llama.cpp refused the KV cache at load): your own bf16 is never dropped, even when kv_q8 was set from the command (the auto-tune path); the launcher's q8_0 is
+    def retry(opts, extra, force_q8=False):
+        out = {}
+        def fake_run_child(cmd, env, **kw):
+            out["new"] = kw["kv_retry"]() if kw.get("kv_retry") else "no kv_retry"
+            return 1
+        saved = (mc.run_child, mc.port_busy, mc.kv_quantized)
+        mc.run_child, mc.port_busy = fake_run_child, (lambda port: False)
+        if force_q8:
+            mc.kv_quantized = lambda c: True
+        try:
+            lp.run_case("linux", ["--ram", "12", "--ctx", "65536"] + opts, extra, model, t, flag="--no-warm")
+        finally:
+            mc.run_child, mc.port_busy, mc.kv_quantized = saved
+        return out.get("new")
+    nb = retry(["--always-plugin"], ["-ctk", "bf16", "-ctv", "bf16"])
+    nf = retry(["--always-plugin", "--n-cpu-moe", "30"], ["-ctk", "f32", "-ctv", "f32"], force_q8=True)
+    nq = retry(["--always-plugin", "--fast=kv"], [])
+    check(nb is None and nf is None, f"kv_retry: your own bf16 / f32 are kept (no f16 retry), also with kv_q8 forced ({nb!r}, {nf!r})")
+    check(isinstance(nq, list) and "q8_0" not in " ".join(map(str, nq)), f"kv_retry: the launcher's own q8_0 is retried with f16 (no q8_0 left: {str(nq)[:120]})")
 sys.exit(1 if fails else 0)
