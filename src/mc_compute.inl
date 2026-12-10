@@ -413,38 +413,46 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         ggml_threadpool_params tpp;
         memset(&tpp, 0, sizeof(tpp));
         tpp.n_threads = c->n_threads;
-        {   // LAUNCHER-1464 follow-up (R22): llama.cpp's --prio / --poll apply to the expert threads too (they were fixed at normal / 50); MOE_CACHE_POLL still wins
+        {   // LAUNCHER-1464 follow-up (R22): the expert threads follow llama.cpp's thread settings of the pool this thread count belongs to (decode: -C -Cr
+            // --cpu-strict --prio --poll; prompt batches with their own -tb: the -batch forms; mc_args.h role_params). They were fixed at normal / 50 / auto pin.
             const mcargs::server_args & sa = server_args();
-            tpp.prio = sa.prio_set ? (enum ggml_sched_priority) sa.prio : GGML_SCHED_PRIO_NORMAL;
-            tpp.poll = (uint32_t) (sa.poll_set ? std::min(sa.poll, 100) : 50);
-            static bool said = false;
-            if (!said && (sa.prio_set || sa.poll_set)) {
-                said = true;
-                fprintf(stderr, "moe-cache: expert threads follow llama.cpp's%s%s\n", sa.prio_set ? (" --prio " + std::to_string(sa.prio)).c_str() : "",
-                        sa.poll_set ? (" --poll " + std::to_string(sa.poll)).c_str() : "");
-            }
-        }
-        static const std::vector<int> pins = pin_cpus();
-        if (!pins.empty() && !strcmp(g_pin_src, "CPUs of llama.cpp's -C / -Cr")) {
-            // llama.cpp's -C / -Cr with its default --cpu-strict 0: every thread may run on any CPU of the mask (not one CPU each), whatever the count
-            for (int p : pins) {
-                tpp.cpumask[p] = true;
-            }
-            tpp.strict_cpu = false;
-            if (!c->pin_reported) {
-                c->pin_reported = true;
-                fprintf(stderr, "moe-cache: compute threads (%d) run on the %zu %s (MOE_CACHE_CPU_MASK overrides)\n", c->n_threads, pins.size(), g_pin_src);
-            }
-        } else if (!pins.empty() && (size_t) c->n_threads <= pins.size()) {
-            for (int i = 0; i < c->n_threads; i++) {
-                if (pins[(size_t) i] >= 0 && pins[(size_t) i] < GGML_MAX_N_THREADS) {
-                    tpp.cpumask[pins[(size_t) i]] = true;
+            bool same_count = false;
+            const mcargs::server_args::cpu_params_t & cp = mcargs::role_params(sa, c->n_threads, &same_count);
+            const bool batch = &cp == &sa.cpu_batch;
+            tpp.prio = cp.prio_set ? (enum ggml_sched_priority) cp.prio : GGML_SCHED_PRIO_NORMAL;
+            tpp.poll = cp.poll_set ? cp.poll : 50;
+            static const std::vector<int> pins = pin_cpus();        // MOE_CACHE_CPU_MASK or the automatic performance-core pin; g_pin_off: MOE_CACHE_CPU_PIN=off
+            const std::vector<int> llama_cpus = (g_pin_off || g_pin_env) ? std::vector<int>() : mcargs::cpus_from_llama(cp.mask, cp.range, GGML_MAX_N_THREADS);
+            std::string how;
+            if (!llama_cpus.empty()) {
+                // llama.cpp's own mask with its own --cpu-strict: ggml spreads the threads over the mask (strict: one CPU each, in turn), as for llama.cpp's threads
+                for (int p : llama_cpus) {
+                    tpp.cpumask[p] = true;
                 }
+                tpp.strict_cpu = cp.strict;
+                how = "on the " + std::to_string(llama_cpus.size()) + " CPUs of llama.cpp's " + (batch ? "-Cb / -Crb" : "-C / -Cr") +
+                      (cp.strict ? ", one CPU per thread (--cpu-strict 1)" : ", any of them per thread");
+            } else if (!pins.empty() && (size_t) c->n_threads <= pins.size()) {
+                for (int i = 0; i < c->n_threads; i++) {
+                    if (pins[(size_t) i] >= 0 && pins[(size_t) i] < GGML_MAX_N_THREADS) {
+                        tpp.cpumask[pins[(size_t) i]] = true;
+                    }
+                }
+                tpp.strict_cpu = true;
+                how = std::string("pinned to ") + std::to_string(c->n_threads) + " " + g_pin_src;
             }
-            tpp.strict_cpu = true;
-            if (!c->pin_reported) {
-                c->pin_reported = true;
-                fprintf(stderr, "moe-cache: compute threads pinned to %d %s (MOE_CACHE_CPU_PIN=off to disable)\n", c->n_threads, g_pin_src);
+            // said once per pool (at most a decode and a batch pool)
+            static int said_n[2] = { -1, -1 };
+            if (said_n[batch] != c->n_threads) {
+                said_n[batch] = c->n_threads;
+                fprintf(stderr, "moe-cache: %s expert threads (%d)%s%s%s; MOE_CACHE_CPU_MASK / MOE_CACHE_POLL / MOE_CACHE_CPU_PIN=off override\n",
+                        batch ? "prompt-batch" : "compute", c->n_threads, how.empty() ? " not pinned" : (" " + how).c_str(),
+                        cp.prio_set ? (", priority " + std::to_string(cp.prio) + " (--prio" + (batch ? "-batch)" : ")")).c_str() : "",
+                        cp.poll_set ? (", poll " + std::to_string(cp.poll) + " (--poll" + (batch ? "-batch)" : ")")).c_str() : "");
+                if (same_count && (sa.cpu_batch.has_mask() || sa.cpu_batch.prio_set || sa.cpu_batch.poll_set || sa.cpu_batch.strict_set)) {
+                    fprintf(stderr, "moe-cache: -t and -tb are the same number, so the expert threads cannot tell prompt batches from decode: they follow the "
+                                    "decode settings (-C / --prio / --poll), not the -batch ones\n");
+                }
             }
         }
         if (const char * v = getenv("MOE_CACHE_POLL")) {

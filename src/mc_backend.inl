@@ -40,10 +40,18 @@ cpu_api_t & CPU() {
 // CPUs for the executor's threads, best first. MOE_CACHE_CPU_MASK (hex) wins; the launcher sets it on Windows from the cores' efficiency class
 // (Claw finding 5: Windows had no pinning); on Linux the performance cores of a hybrid Intel CPU come from sysfs.
 static const char * g_pin_src = "performance cores";      // what the pin line names (LAUNCHER-1464 follow-up: it said "performance cores" for every source)
+static bool g_pin_off = false;      // MOE_CACHE_CPU_PIN=off: no pinning at all, llama.cpp's -C / -Cr not followed either (mc_compute.inl)
+static bool g_pin_env = false;      // MOE_CACHE_CPU_MASK set: it wins over llama.cpp's -C / -Cr
 std::vector<int> pin_cpus() {
     std::vector<int> out;
     const char * off = getenv("MOE_CACHE_CPU_PIN");
     if (mcenv::is_off(off)) {        // TRAPS-D: 0 / false / no as "off"
+        g_pin_off = true;
+        const mcargs::server_args & sa = server_args();
+        if (sa.cpu.has_mask() || sa.cpu_batch.has_mask()) {        // LAUNCHER-1464 follow-up (critic 6, R22): said, not silent
+            fprintf(stderr, "moe-cache: MOE_CACHE_CPU_PIN=off: the expert threads are not pinned and do not follow llama.cpp's -C / -Cr either "
+                            "(llama.cpp's own threads still do); unset it to follow them\n");
+        }
         return out;
     }
     if (const char * m = getenv("MOE_CACHE_CPU_MASK")) {
@@ -51,17 +59,8 @@ std::vector<int> pin_cpus() {
             return out;             // TRAPS-D: =off / false / no read as hex digits ("off" pinned to CPUs 0-7); now no pinning, as =0 always gave
         }
         g_pin_src = "CPUs of MOE_CACHE_CPU_MASK";
+        g_pin_env = true;
         return mask_cpus(m);
-    }
-    {   // LAUNCHER-1464 follow-up (R22): llama.cpp's own -C / -Cr place its threads; the expert threads used to ignore them. MOE_CACHE_CPU_MASK still wins.
-        const mcargs::server_args & sa = server_args();
-        if (!sa.cpu_mask.empty() || !sa.cpu_range.empty()) {
-            std::vector<int> v = mcargs::cpus_from_llama(sa.cpu_mask, sa.cpu_range, GGML_MAX_N_THREADS);
-            if (!v.empty()) {
-                g_pin_src = "CPUs of llama.cpp's -C / -Cr";
-                return v;
-            }
-        }
     }
 #ifdef __linux__
     auto parse = [](const std::string & txt) {
