@@ -312,14 +312,20 @@ def lib_env_test(model):
             else:
                 os.environ.pop("MOE_CACHE_LIB", None)
             a, extra, argv = mc.parse_server([model, "--llama-server", os.path.join(tmp, "llama-server"), "--ram", "12", "--no-pin", "--always-plugin", "--plan-json"])
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                return mc.launch_plan(a, extra, argv, machine=M(tmp), quiet=True).lib
+            o, e = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+                lib = mc.launch_plan(a, extra, argv, machine=M(tmp), quiet=False).lib
+            return lib, o.getvalue() + e.getvalue()
         try:
-            for name, env_lib, want in (("env lib of another API gives way", os.path.join(tmp, "api3.so"), os.path.join(tmp, "api2.so")),
-                                        ("env lib of the right API is kept", os.path.join(tmp, "libggml-moe-cache.so"), os.path.join(tmp, "libggml-moe-cache.so")),
-                                        ("no env lib: the launcher's pick", None, os.path.join(tmp, "api2.so"))):
-                got = lib_used(env_lib)
-                ok = got == want
+            # LAUNCHER-1462 side bug 1: every MOE_CACHE_LIB outcome prints one line that names the file used and its build (the plugin's own line said
+            # "ggml backend API 3" for the api4 build too, so the reporter read MOE_CACHE_LIB=...api4.dll as ignored)
+            for name, env_lib, want, said in (("env lib of another API gives way", os.path.join(tmp, "api3.so"), os.path.join(tmp, "api2.so"),
+                                               "is build api3 but " ),
+                                              ("env lib of the right API is kept", os.path.join(tmp, "libggml-moe-cache.so"), os.path.join(tmp, "libggml-moe-cache.so"),
+                                               "(build api2) is used as set: fits"),
+                                              ("no env lib: the launcher's pick", None, os.path.join(tmp, "api2.so"), None)):
+                got, text = lib_used(env_lib)
+                ok = got == want and (said is None and "MOE_CACHE_LIB" not in text or said is not None and said in text)
                 print("  " + ("ok  " if ok else "FAIL") + f" MOE_CACHE_LIB: {name} ({os.path.basename(got or '')})")
                 bad += not ok
         finally:

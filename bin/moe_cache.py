@@ -4784,11 +4784,17 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
         # moe-cache.bat sets MOE_CACHE_LIB to the first DLL it finds (the api3 one); for an older llama-server (ggml 0.24 / 0.25) that build refuses to load.
         # An env value built for another API than the server uses gives way to the matching build the launcher finds itself (audit A4-01)
         want, have = machine.ls_api(ls), machine.lib_api(lib)
-        if want and have and want != have:
-            alt = machine.pick_lib(ls)
-            if alt != lib and machine.lib_exists(alt) and machine.lib_api(alt) == want:
-                say(f"moe-cache: MOE_CACHE_LIB {lib} was built for ggml backend API {have}, {ls} uses API {want}: using {alt} instead", err=True)
-                lib = alt
+        alt = machine.pick_lib(ls) if want and have and want != have else None
+        if alt and alt != lib and machine.lib_exists(alt) and machine.lib_api(alt) == want:
+            say(f"moe-cache: MOE_CACHE_LIB {lib} is build api{have} but {ls} needs build api{want}: using {alt} instead (build api{have} would refuse "
+                "to load into this server)", err=True)
+            lib = alt
+        elif machine.lib_exists(lib):
+            # LAUNCHER-1462 (reporter's side bug 1): say which DLL is used; the plugin's own start line printed only "ggml backend API 3", which the api4
+            # build prints too, so MOE_CACHE_LIB=...api4.dll looked ignored
+            fits = (f"fits {ls} (build api{want})" if want and have == want else f"NOT the build {ls} needs (api{want}): the plugin will refuse to load"
+                    if want and have else "not checked: the ggml version of " + str(ls) + " could not be read" if not want else "not checked: no build tag in the file")
+            say(f"moe-cache: plugin: MOE_CACHE_LIB {lib} (build api{have or '?'}) is used as set: {fits}")
     else:
         lib = machine.pick_lib(ls)
     if not dry and not (os.path.isfile(ls) or shutil.which(ls)):
@@ -5303,7 +5309,14 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
     loud = getattr(a, "lp_explicit", False)                  # the default mode stays quiet when it does not apply; the flag says why
     user_ub = a.ub != "auto" or any(x in ("-ub", "--ubatch-size") for x in extra)
     if user_ub:
-        loud and say("moe-cache: --long-prompt: your own --ub wins, so the long-prompt mode changes nothing")
+        # LAUNCHER-1462 (reporter's side bug 2): the old line ("your own --ub wins, so the long-prompt mode changes nothing") read as if long prompts lost the plugin's
+        # GPU path too. The mode is only the 4096-token chunk; the plugin's long-prompt GPU block works at any -ub and is not touched. Said for the default mode too.
+        uba = a.ub if a.ub != "auto" else (arg_after(extra, "-ub", "--ubatch-size") or "?")
+        if not loud and not (ctx < 131072 or getattr(a, "lp_with_fast", False)):
+            return kv_q8, tuned, desk_kw, ub_asked             # the default mode would not have applied here (128k+ without --fast): nothing to say
+        say(f"moe-cache: long-prompt mode: OFF because you set the micro-batch yourself (-ub {uba}): the mode is only -ub 4096, so prompts are read in chunks of {uba} tokens; "
+            "the plugin's long-prompt GPU block (prompt batches on the GPU, where the plugin runs) does not depend on it; leave out --ub to get the mode"
+            + ("" if loud else " (it is on by default for this plan)"))
         return kv_q8, tuned, desk_kw, ub_asked
     if not getattr(a, "lp_kv", False):
         loud and say("moe-cache: --long-prompt: no GPU found, or your own -ctk/-ctv is set (or a --fast mode runs): the long-prompt mode changes nothing")
