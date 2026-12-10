@@ -262,6 +262,21 @@ check(mc.plugin_no_op_offload_stage(Ah(hybrid=True), [], ["--no-op-offload"], Fa
 os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "32"
 check(mc.plugin_no_op_offload_stage(Ah(), [], ["--no-op-offload"], False) == [], "your own MOE_CACHE_GPU_MIN_TOKENS wins")
 del os.environ["MOE_CACHE_GPU_MIN_TOKENS"]
+# LAUNCHER-1464 critic finding 1: the plugin reads --no-op-offload from argv now, so the launcher's own one comes with the plugin's default threshold (the block stays on)
+check(mc.plugin_no_op_offload_stage(Ah(), [], ["-ub", "512"], False, ["-ub", "512", "--no-op-offload"]) == [("MOE_CACHE_GPU_MIN_TOKENS", str(mc.PLUGIN_GPU_MIN_TOKENS))],
+      "our own looped-model --no-op-offload: MOE_CACHE_GPU_MIN_TOKENS at the plugin default keeps the block on")
+check(mc.plugin_no_op_offload_stage(Ah(), [("MOE_CACHE_GPU_MIN_TOKENS", "64")], [], False, ["--no-op-offload"]) == [("MOE_CACHE_GPU_MIN_TOKENS", "64")],
+      "our own --no-op-offload with a threshold already set (--fast / long-prompt 64): kept")
+check(mc.plugin_no_op_offload_stage(Ah(), [("GGML_OP_OFFLOAD_MIN_BATCH", "512")], [], False, []) == [("GGML_OP_OFFLOAD_MIN_BATCH", "512"), ("MOE_CACHE_GPU_MIN_TOKENS", str(mc.PLUGIN_GPU_MIN_TOKENS))],
+      "our own GGML_OP_OFFLOAD_MIN_BATCH (prompt-offload prototype): the plugin keeps its default threshold")
+os.environ["GGML_OP_OFFLOAD_MIN_BATCH"] = "128"
+check(mc.plugin_no_op_offload_stage(Ah(), [], [], False, []) == [], "your own GGML_OP_OFFLOAD_MIN_BATCH: the plugin follows it (nothing added)")
+del os.environ["GGML_OP_OFFLOAD_MIN_BATCH"]
+check(mc.plugin_no_op_offload_stage(Ah(), [], [], True, ["--no-op-offload"]) == [], "stock: nothing added")
+import re as _re
+_hdr = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "mc_state_gpu.h")).read()
+_m = _re.search(r"int\s+gpu_min_tokens\s*=\s*(\d+)", _hdr)
+check(_m and int(_m.group(1)) == mc.PLUGIN_GPU_MIN_TOKENS, f"PLUGIN_GPU_MIN_TOKENS ({mc.PLUGIN_GPU_MIN_TOKENS}) is the plugin's own default in src/mc_state_gpu.h")
 
 # INKLING-1250 (2026-12-05): the compact-bias default: known looped arch, stock engine, Vulkan, b12931+, flash attention on -> -ub <= 512, op-offload on, tuner locked
 def dflt(build=12969, ub="2048", nc="10", stock=True, user=(), env=None, **kw):

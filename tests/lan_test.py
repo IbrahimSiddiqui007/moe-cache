@@ -36,12 +36,14 @@ check(not any("KEYVALUE" in l for l in lan.risk_lines("http://192.168.1.20:8080"
 # ---- the launcher's --lan on a dry run ----
 model = os.path.join(TMP, "m.gguf"); open(model, "wb").write(b"GGUF" + b"\0" * 64)
 def launcher(addrs, *args, host_env=None):
+    # --stock: the LAN gates do not depend on the engine, and without it the stock-or-plugin pick follows this machine's memory (under a 1 GB
+    # cgroup, cool_run -B, the 68-byte model no longer "fits" with the 1.5 GB headroom, the plugin path asks for build/ and every check failed)
     env = dict(os.environ, MOE_CACHE_LAN_ADDRS=addrs, LLAMA_API_KEY="")
     env.pop("LLAMA_API_KEY")
     env.pop("LLAMA_ARG_HOST", None)
     if host_env is not None:
         env["LLAMA_ARG_HOST"] = host_env
-    r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "server", model, "--dry-run", "--llama-server", sys.executable, *args],
+    r = subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache.py"), "server", model, "--dry-run", "--llama-server", sys.executable, "--stock", *args],
                        capture_output=True, text=True, timeout=120, env=env, encoding="utf-8", errors="replace")
     return r.returncode, r.stdout + r.stderr
 rc, out = launcher("192.168.1.20", "--lan")

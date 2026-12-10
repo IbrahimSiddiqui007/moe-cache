@@ -9,6 +9,8 @@ struct state_gpu_t {
     std::atomic<bool> po_armed{false};                  // PROMPT-1362: the hybrid is armed (model loaded; set by dev_supports_op, cleared when a weight buffer is freed)
     std::atomic<int>  po_ok{-1};                        // PROMPT-1362: layout check taken under mu at arming (1 ok, 0 not, -1 not yet)
     int    gpu_min_tokens = 32;                         // batches of at least this many tokens run their expert block on the GPU (0 = never)
+    const char * gpu_min_src = "default";               // TRAPS-B: where gpu_min_tokens came from (mcenv::gpu_min_tokens_rule), for the active: line
+    std::string gpu_pick_why;                           // TRAPS-B: how the block device was picked when --main-gpu / --split-mode none decided it ("" otherwise)
     std::atomic<uint64_t> hyb_groups{0}, hyb_picks{0}, hyb_hits{0};   // MOE_CACHE_HYBRID: layers split between GPU bank and CPU, picks, picks served by the bank
     std::atomic<uint64_t> hyb_drops{0}, hyb_reloads{0}, hyb_reload_ns{0};
     std::atomic<uint64_t> hyb_swaps{0}, hyb_swap_ns{0}, hyb_reverts{0};   // MOE_CACHE_HYBRID_ADAPT: experts swapped into the bank, time spent uploading them   // bank freed for a long prompt's GPU block, loaded again at the next decode step

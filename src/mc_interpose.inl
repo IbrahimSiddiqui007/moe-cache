@@ -26,7 +26,7 @@ extern "C" MOE_CACHE_EXPORT void ggml_vec_dot_q2_0_q8_0(int n, float * s, size_t
     static fn_t orig = (fn_t) dlsym(RTLD_NEXT, "ggml_vec_dot_q2_0_q8_0");
     static const bool fast = [] {
         const char * e = getenv("MOE_CACHE_FAST_KERNELS");
-        return !(e && strcmp(e, "0") == 0) && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && q2_0_library_is_plain();
+        return !mcenv::is_off(e) && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && q2_0_library_is_plain();
     }();
     if (!orig) {
         interpose_no_orig("ggml_vec_dot_q2_0_q8_0");

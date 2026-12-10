@@ -73,6 +73,60 @@ int main() {
         CHECK(!parse_number(nullptr, 0, 1, x));
         CHECK(x == 0);                                    // untouched by every failure above
     }
+    {   // TRAPS-B: llama.cpp's op offload switches and the main GPU
+        const auto a = parse_server_args(V{ "s" }, nullptr, nullptr, nullptr);
+        CHECK(!a.no_op_offload && a.main_gpu == 0 && !a.main_gpu_set && a.split_mode == "layer");
+        CHECK(parse_server_args(V{ "s", "--no-op-offload" }, nullptr, nullptr, nullptr).no_op_offload);
+        CHECK(!parse_server_args(V{ "s", "-nopo" }, nullptr, nullptr, nullptr).no_op_offload);       // not a llama.cpp flag (common/arg.cpp: --no-op-offload only)
+        CHECK(parse_server_args(V{ "s", "--no_op_offload" }, nullptr, nullptr, nullptr).no_op_offload);      // "_" read as "-"
+        CHECK(!parse_server_args(V{ "s", "--no-op-offload", "--op-offload" }, nullptr, nullptr, nullptr).no_op_offload);   // last one wins
+    }
+    {   // LAUNCHER-1464 follow-up: llama.cpp's thread flags (the expert threads follow them; common/arg.cpp + common.cpp, b12969)
+        const auto d = parse_server_args(V{ "s" }, nullptr, nullptr, nullptr);
+        CHECK(!d.cpu.has_mask() && !d.cpu.strict && !d.cpu.prio_set && d.cpu.prio == 0 && !d.cpu.poll_set && d.cpu.poll == 50 && d.threads == -1 && d.threads_batch == -1);
+        const auto a = parse_server_args(V{ "s", "-C", "0xF0", "-Cr", "8-9", "--cpu-strict", "1", "--prio", "2", "--poll", "0" }, nullptr, nullptr, nullptr);
+        CHECK(a.cpu.mask == "0xF0" && a.cpu.range == "8-9" && a.cpu.strict && a.cpu.prio_set && a.cpu.prio == 2 && a.cpu.poll_set && a.cpu.poll == 0);
+        // no -tb: the batch threads take every decode setting (postprocess_cpu_params), even when -Cb is given
+        const auto nb = parse_server_args(V{ "s", "-C", "3", "--cpu-strict", "1", "-Cb", "C" }, nullptr, nullptr, nullptr);
+        CHECK(nb.cpu_batch.mask == "3" && nb.cpu_batch.strict && &role_params(nb, 8) == &nb.cpu);
+        // -tb: the batch pool has its own settings, defaults when not given
+        const auto tb = parse_server_args(V{ "s", "-t", "6", "-tb", "8", "-C", "3", "--cpu-strict", "1", "-Cb", "C", "--prio-batch", "1", "--poll-batch", "7" },
+                                          nullptr, nullptr, nullptr);
+        CHECK(tb.cpu_batch.mask == "C" && !tb.cpu_batch.strict && tb.cpu_batch.prio == 1 && tb.cpu_batch.poll == 7 && tb.cpu.mask == "3" && tb.cpu.strict);
+        CHECK(&role_params(tb, 8) == &tb.cpu_batch && &role_params(tb, 6) == &tb.cpu);
+        bool amb = false;
+        const auto same = parse_server_args(V{ "s", "-t", "8", "-tb", "8", "-Cb", "C" }, nullptr, nullptr, nullptr);
+        CHECK(&role_params(same, 8, &amb) == &same.cpu && amb);              // the same count: not told apart, decode settings, said
+        // std::stoi / std::stoul semantics: trailing characters ignored, base 10 (0x10 is 0), no clamp, -1 wraps
+        CHECK(parse_server_args(V{ "s", "--prio", "2x" }, nullptr, nullptr, nullptr).cpu.prio == 2);
+        CHECK(!parse_server_args(V{ "s", "--prio", "7" }, nullptr, nullptr, nullptr).cpu.prio_set);         // llama.cpp refuses it: not used
+        CHECK(parse_server_args(V{ "s", "--poll", "150" }, nullptr, nullptr, nullptr).cpu.poll == 150);
+        CHECK(parse_server_args(V{ "s", "--poll", "0x10" }, nullptr, nullptr, nullptr).cpu.poll == 0);
+        CHECK(parse_server_args(V{ "s", "--poll", "-1" }, nullptr, nullptr, nullptr).cpu.poll == 0xFFFFFFFFu);
+        CHECK(!parse_server_args(V{ "s", "--poll", "x" }, nullptr, nullptr, nullptr).cpu.poll_set);
+        CHECK(!parse_server_args(V{ "s", "--cpu-strict", "0" }, nullptr, nullptr, nullptr).cpu.strict);
+        CHECK(mcargs::cpus_from_llama("0xF0", "", 64) == (std::vector<int>{ 4, 5, 6, 7 }));
+        CHECK(mcargs::cpus_from_llama("3", "8-9", 64) == (std::vector<int>{ 0, 1, 8, 9 }));                  // -C and -Cr complement each other
+        CHECK(mcargs::cpus_from_llama("1|0x4", "", 64) == (std::vector<int>{ 0, 2 }));                        // two -C masks are OR-ed
+        CHECK(mcargs::cpus_from_llama("", "0-1|4-4", 64) == (std::vector<int>{ 0, 1, 4 }));                  // two -Cr ranges are OR-ed
+        CHECK(mcargs::cpus_from_llama("", "-2", 64) == (std::vector<int>{ 0, 1, 2 }) && mcargs::cpus_from_llama("", "62-", 64) == (std::vector<int>{ 62, 63 }));
+        CHECK(mcargs::cpus_from_llama("0xG", "", 64).empty() && mcargs::cpus_from_llama("", "5", 64).empty());       // invalid: llama.cpp does not start
+        CHECK(mcargs::cpus_from_llama("", "", 64).empty());
+        const auto two = parse_server_args(V{ "s", "-C", "1", "--cpu-mask", "2", "-Cr", "4-4", "-Cr", "6-6" }, nullptr, nullptr, nullptr);
+        CHECK(mcargs::cpus_from_llama(two.cpu.mask, two.cpu.range, 64) == (std::vector<int>{ 0, 1, 4, 6 }));
+        const auto m = parse_server_args(V{ "s", "-mg", "1" }, nullptr, nullptr, nullptr);
+        CHECK(m.main_gpu == 1 && m.main_gpu_set);
+        const auto m2 = parse_server_args(V{ "s", "--main-gpu", "2", "-sm", "none" }, nullptr, nullptr, nullptr);
+        CHECK(m2.main_gpu == 2 && m2.main_gpu_set && m2.split_mode == "none");
+        const auto m3 = parse_server_args(V{ "s" }, nullptr, nullptr, nullptr, "3", "none");                // LLAMA_ARG_MAIN_GPU, LLAMA_ARG_SPLIT_MODE
+        CHECK(m3.main_gpu == 3 && m3.main_gpu_set && m3.split_mode == "none");
+        const auto m4 = parse_server_args(V{ "s", "-mg", "0", "--split-mode", "row" }, nullptr, nullptr, nullptr, "3", "none");   // command line after the environment
+        CHECK(m4.main_gpu == 0 && m4.split_mode == "row");
+        const auto m5 = parse_server_args(V{ "s", "-mg", "x1" }, nullptr, nullptr, nullptr);                // not a number: ignored
+        CHECK(m5.main_gpu == 0 && !m5.main_gpu_set);
+        CHECK(!parse_server_args(V{ "s", "-mg" }, nullptr, nullptr, nullptr).main_gpu_set);                 // value missing
+        CHECK(parse_server_args(V{ "s", "-mg", "-1" }, nullptr, nullptr, nullptr).main_gpu == -1);
+    }
     if (fails) {
         fprintf(stderr, "args_test: %d failure(s)\n", fails);
         return 1;

@@ -355,7 +355,8 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
         return false;
     }
     hybrid_adapt_setup(c, s);
-    fprintf(stderr, "moe-cache: hybrid: GPU bank of %zu experts in %zu layers (%.0f MiB), chosen from the usage profile\n", n_exp, chosen.size(), used / 1048576.0);
+    fprintf(stderr, "moe-cache: hybrid: GPU bank of %zu experts in %zu layers (%.0f MiB), chosen from the usage profile (approximate: not token-identical with stock)\n",
+            n_exp, chosen.size(), used / 1048576.0);
     return true;
     }
 }

@@ -3,6 +3,7 @@
 #include "mc_env.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -33,6 +34,43 @@ int main() {
         CHECK(mcenv::gpu_min_tokens_value("0", 8, &cl) == 0 && !cl);
         CHECK(mcenv::gpu_min_tokens_value(nullptr, 8, &cl) == 8 && !cl);
         CHECK(mcenv::gpu_min_tokens_value("1", 8) == 2);
+    }
+    CHECK(mcenv::gpu_min_tokens_value("", 8) == 8 && mcenv::gpu_min_tokens_value("  ", 8) == 8);   // blank = unset (was atoi("") = 0 = no GPU block)
+    // TRAPS-D: non-boolean switches (a mode, a path, a device name) read "off" like a boolean
+    CHECK(!mcenv::is_set(nullptr) && !mcenv::is_set("") && !mcenv::is_set("  ") && mcenv::is_set("x"));
+    for (const char * v : { "0", "off", "OFF", "false", "no", " 0 ", "-1" }) {
+        CHECK(mcenv::is_off(v) && !mcenv::is_on(v));
+    }
+    for (const char * v : { "1", "2", "auto", "Vulkan1", "/path/x.moepack", "pageout" }) {
+        CHECK(mcenv::is_on(v) && !mcenv::is_off(v));
+    }
+    CHECK(!mcenv::is_off(nullptr) && !mcenv::is_on(nullptr) && !mcenv::is_off("") && !mcenv::is_on(""));
+    CHECK(mcenv::trimmed(" 2 ") == "2" && mcenv::trimmed(nullptr).empty());
+    CHECK(mcenv::is_off_word(" Off ") && mcenv::is_off_word("0") && mcenv::is_off_word("no") && !mcenv::is_off_word("-1") && !mcenv::is_off_word(nullptr));
+    CHECK(mcenv::is_yes_word(" ON ") && mcenv::is_yes_word("1") && mcenv::is_yes_word("yes") && !mcenv::is_yes_word("2") && !mcenv::is_yes_word("auto"));
+    // TRAPS-B: the long-prompt GPU block threshold follows llama.cpp's op offload settings unless MOE_CACHE_GPU_MIN_TOKENS is set
+    {
+        using mcenv::gpu_min_tokens_rule;
+        auto r = gpu_min_tokens_rule(nullptr, false, nullptr);
+        CHECK(r.tokens == 32 && !strcmp(r.source, "default") && !r.clamped);
+        r = gpu_min_tokens_rule("64", true, "128");                  // MOE_CACHE_GPU_MIN_TOKENS wins over both
+        CHECK(r.tokens == 64 && !strcmp(r.source, "MOE_CACHE_GPU_MIN_TOKENS"));
+        r = gpu_min_tokens_rule("1", false, nullptr);                // 1 -> 2 stays
+        CHECK(r.tokens == 2 && r.clamped);
+        r = gpu_min_tokens_rule("0", false, nullptr);
+        CHECK(r.tokens == 0 && !strcmp(r.source, "MOE_CACHE_GPU_MIN_TOKENS"));
+        r = gpu_min_tokens_rule("", true, nullptr);                  // blank MOE_CACHE_GPU_MIN_TOKENS = unset
+        CHECK(r.tokens == 0 && !strcmp(r.source, "--no-op-offload"));
+        r = gpu_min_tokens_rule(nullptr, true, "128");               // --no-op-offload: no block, whatever the batch size says
+        CHECK(r.tokens == 0 && !strcmp(r.source, "--no-op-offload"));
+        r = gpu_min_tokens_rule(nullptr, false, "128");
+        CHECK(r.tokens == 128 && !strcmp(r.source, "GGML_OP_OFFLOAD_MIN_BATCH"));
+        r = gpu_min_tokens_rule(nullptr, false, "1");                // never a 1-token block
+        CHECK(r.tokens == 2 && !strcmp(r.source, "GGML_OP_OFFLOAD_MIN_BATCH"));
+        for (const char * v : { "0", "-4", "junk", "" }) {           // as ggml reads it (atoi: <= 0 = every batch): the smallest block, 2 tokens
+            r = gpu_min_tokens_rule(nullptr, false, v);
+            CHECK(r.tokens == 2 && !strcmp(r.source, "GGML_OP_OFFLOAD_MIN_BATCH"));
+        }
     }
     // through the environment
     setenv("MOE_CACHE_LOOKAHEAD", "", 1);

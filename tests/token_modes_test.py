@@ -22,7 +22,7 @@ check(len(ids) == len(set(ids)), "mode ids are unique")
 check(all(m["status"] in ("won", "kept", "lost", "unmeasured") and m["reason"] and m["what"] and m["switch"] for m in ax.TOKEN_MODES), "every row has a status (won / kept / lost / unmeasured), a reason, a description and its switch")
 check(all("owner" in m["reason"] and ("approximate" in m["reason"] or "not measured" in m["reason"]) for m in ax.TOKEN_MODES if m["status"] == "kept"),
       "a 'kept' row says the owner kept it, and that it is approximate or not measured")
-check(ax.default_ids() == ["kv-fit", "long-prompt", "mtp"], f"today's rows on by default (2026-12-03): 8-bit KV only when f16 cannot fit, long-prompt (f16, not measured) from 32k, MTP in agent mode; the q8_0 KV default from 128k (kv8) and the dense 4-bit KV steps are off ({ax.default_ids()})")
+check(ax.default_ids() == ["kv-fit", "long-prompt", "mtp", "tune-ub"], f"today's rows on by default (2026-12-03): 8-bit KV only when f16 cannot fit, long-prompt (f16, not measured) from 32k, MTP in agent mode; the q8_0 KV default from 128k (kv8) and the dense 4-bit KV steps are off ({ax.default_ids()})")
 check(all(m["status"] == "lost" and "2026-11-09" in m["reason"] for m in ax.TOKEN_MODES if m["id"] in ("fast1", "fast2", "fewer", "approx-tiers")), "expert skipping and the tiers are marked lost with the 2026-11-09 screen as the reason, so off by default")
 
 def cmd(r):

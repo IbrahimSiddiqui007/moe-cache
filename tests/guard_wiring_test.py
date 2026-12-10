@@ -70,7 +70,7 @@ def check_rebalance(state, rebal):
     p = []
     if not re.search(r"bool\s+rb_on\s*=\s*true;", state):
         p.append("idle rebalance is no longer on by default (rb_on)")
-    if not re.search(r'getenv\("MOE_CACHE_IDLE_REBALANCE"\)\)\s*\{\s*rb_on = strcmp\(v, "0"\) != 0;', state):
+    if not re.search(r'rb_on = mcenv::env_flag\("MOE_CACHE_IDLE_REBALANCE", rb_on\);', state):      # LAUNCHER-1464: one boolean parse (0 / off / false / no = off)
         p.append("MOE_CACHE_IDLE_REBALANCE=0 no longer turns it off")
     if "rb_choose(" not in strip_comments(rebal):
         p.append("the idle thread no longer calls rb_choose()")

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cerrno>
 #include "mc_ramguard.h"
+#include "mc_env.h"
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
@@ -283,7 +284,7 @@ inline void mem_release(void * p, size_t size) {
 // MOE_CACHE_GUARD=1 (tests only): evicted pages become PROT_NONE, so a read the plugin did not intercept crashes instead of seeing zeros.
 // Each protected range is its own mapping, so keep it to small models (vm.max_map_count, default 65530). Windows decommit already faults.
 inline bool mem_guard() {
-    static const bool on = [] { const char * e = getenv("MOE_CACHE_GUARD"); return e && strcmp(e, "0") != 0; }();
+    static const bool on = mcenv::env_on("MOE_CACHE_GUARD");       // TRAPS-D: off / false / no are off too (only "0" was)
     return on;
 }
 // p and size are rounded outwards to whole pages; committing an already committed page keeps its content.
@@ -468,7 +469,7 @@ inline const char * file_view_map(const char * path, size_t * size) {
     if (v == MAP_FAILED) {
         return nullptr;
     }
-    if (getenv("MOE_CACHE_LINUX_VIEW_RANDOM")) {
+    if (mcenv::env_on("MOE_CACHE_LINUX_VIEW_RANDOM")) {      // TRAPS-D: =0 used to turn it on
         madvise(v, (size_t) st.st_size, MADV_RANDOM);      // A/B only: the first prototype's setting
     }
     install_sigbus_message();
