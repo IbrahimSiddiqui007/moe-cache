@@ -7170,8 +7170,9 @@ def _launch_plan(a, extra, argv, machine):
     if "-nopo" in extra:        # LAUNCHER-1464 second critic, finding 2: llama.cpp has no -nopo (common/arg.cpp: --no-op-offload only) and would refuse to start
         extra = ["--no-op-offload" if x == "-nopo" else x for x in extra]
         say("moe-cache: -nopo is not a llama.cpp flag (llama-server would refuse to start): passed as --no-op-offload")
-    def _drop_c(xs):        # every "-c VALUE" / "--ctx-size VALUE" pair; a trailing -c with no value stays, so llama-server still reports it (fifth critic F4)
-        return [x for i, x in enumerate(xs) if not (x in ("-c", "--ctx-size") and i + 1 < len(xs)) and (i == 0 or xs[i - 1] not in ("-c", "--ctx-size"))]
+    def _drop_c(xs):        # every "-c NUMBER" / "--ctx-size NUMBER" pair; a -c with no value or a non-number (-c foo) stays, so llama-server still reports it
+        num = lambda i: i < len(xs) and re.fullmatch(r"[+-]?[0-9]+", xs[i]) is not None            # (fifth critic F4, sixth critic F3)
+        return [x for i, x in enumerate(xs) if not (x in ("-c", "--ctx-size") and num(i + 1)) and not (i > 0 and xs[i - 1] in ("-c", "--ctx-size") and num(i))]
     if re.fullmatch(r"[0-9]+", last_c) and int(last_c) > 0:      # the same test adopt_user_flags uses (fifth critic F3: ASCII digits only)
         # adopted: an earlier -c of yours that adopt_user_flags left (-c 0) would follow the launcher's own -c in the command and win there (fourth critic F1)
         extra = _drop_c(extra)
