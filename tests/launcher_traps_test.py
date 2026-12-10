@@ -35,6 +35,13 @@ check(len(lines) == 2 and "LLAMA_ARG_CACHE_TYPE_K=q8_0" in lines[0] and "-ctk f1
 check("LLAMA_ARG_REPACK=1" in lines[1] and "do not count it" in lines[1], "an env setting the plan does not see: said")
 check(mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {"LLAMA_ARG_HOST": "0.0.0.0", "LLAMA_ARG_LOG_VERBOSITY": "3"}) == [], "host and logging settings: no warning")
 check(mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {}) == [], "nothing set: no line")
+_fa = [e for fl, e in mc.LLAMA_ARG_ENV.items() if "-fa" in fl]
+if _fa:
+    _no = _fa[0].replace("LLAMA_ARG_", "LLAMA_ARG_NO_", 1)
+    _l = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf", "-fa", "on"], {_no: "1"})
+    check(len(_l) == 1 and "-fa on" in _l[0] and "NOT used" in _l[0], f"critic 12: {_no} (llama.cpp's negated form) is matched to the -fa the launcher passes [{_l}]")
+else:
+    check(False, "critic 12: -fa has a LLAMA_ARG_* name in LLAMA_ARG_ENV")
 
 with tempfile.TemporaryDirectory() as t:
     m = os.path.join(t, "synthetic-moe.gguf")

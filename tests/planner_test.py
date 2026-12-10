@@ -459,6 +459,29 @@ check(S({"arch": "qwen4exp", "sampling": {}}, "m.gguf", [], False)[0][-2:] == ["
       "sampling: Qwen3.8 thinking has presence 0 (its card): no flag, no note")
 check(S({"arch": "qwen3moe", "name": "Qwen3-30B-A3B-Instruct-2507", "sampling": {}}, "m.gguf", [], False)[0][1] == "0.7", "sampling: an Instruct name -> non-thinking")
 check(S({"arch": "glm5-next", "sampling": {}}, "m.gguf", [], False)[0] == ["--temp", "1", "--top-p", "0.95"], "sampling: GLM gets only what its card states")
+# LAUNCHER-1464 critic findings 2, 6, 10, 11
+_iq = {"arch": "qwen3moe", "name": "Qwen3-30B-A3B-Instruct-2507", "sampling": {}}
+check(S(_iq, "m.gguf", ["--reasoning", "on"], False)[0][1] == "0.6" and S(_iq, "m.gguf", ["-rea", "on"], False)[0][1] == "0.6",
+      "sampling (critic 11): --reasoning on / -rea on wins over an Instruct name (thinking values)")
+check("(top-k 40, min-p 0.05)" in _uw and "temperature 0.8)" not in _uw.split("differ from plain")[1],
+      f"sampling (critic 6): mode not fixed -> the plain-llama.cpp list names only the fields set (no temperature) [{_uw.split('differ from plain')[1][:60]}]")
+check("(temperature 0.8, top-p 0.95, top-k 40, min-p 0.05)" in S(_q, "m.gguf", _ON, False)[1], "sampling (critic 6): mode fixed -> all four plain values named")
+check("--reasoning on gives the card's precise-coding values" in S(_q, "m.gguf", [], True)[1] and "precise-coding" not in _uw,
+      "sampling (critic 10): --agent without a fixed mode says how to get the coding values")
+_seen = []
+_sd, _sm = L.sampling_decide, gguf_plan.sampling_meta
+try:
+    L.sampling_decide = lambda meta, fn, extra, agent: (_seen.append(list(extra)), ([], None))[1]
+    _envk = {k: os.environ.get(k) for k in ("LLAMA_ARG_REASONING", "LLAMA_ARG_TEMPERATURE")}
+    os.environ["LLAMA_ARG_REASONING"] = "on"; os.environ["LLAMA_ARG_TEMPERATURE"] = "0.3"
+    L.sampling_args(False, False, os.path.join(_md, "head.gguf"), ["-rea", "off", "--temperature=0.5"])
+    L.sampling_args(False, False, os.path.join(_md, "head.gguf"), [])
+finally:
+    L.sampling_decide = _sd
+    for _k, _v in _envk.items():
+        os.environ.pop(_k, None) if _v is None else os.environ.__setitem__(_k, _v)
+check(_seen and _seen[0] == ["-rea", "off", "--temperature=0.5"], f"sampling_args (critic 2): -rea off / --temperature=0.5 of yours win over LLAMA_ARG_REASONING / LLAMA_ARG_TEMPERATURE [{_seen[:1]}]")
+check(len(_seen) > 1 and _seen[1] == ["--reasoning", "on", "--temp", "0.3"], f"sampling_args: with no flag of yours the LLAMA_ARG_* values count [{_seen[1:]}]")
 check(S({"arch": "granitemoe", "sampling": {}}, "m.gguf", [], False) == ([], None), "sampling: unknown family -> nothing, no line")
 check(gguf_plan.sampling_meta(os.path.join(_md, "head.gguf"))["arch"] == "tst", "sampling_meta reads the architecture")
 check(L.sampling_args(True, False, os.path.join(_md, "head.gguf"), []) == [], "sampling: --no-sampling-defaults -> nothing")

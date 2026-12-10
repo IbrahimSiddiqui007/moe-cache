@@ -77,7 +77,7 @@ int main() {
         const auto a = parse_server_args(V{ "s" }, nullptr, nullptr, nullptr);
         CHECK(!a.no_op_offload && a.main_gpu == 0 && !a.main_gpu_set && a.split_mode == "layer");
         CHECK(parse_server_args(V{ "s", "--no-op-offload" }, nullptr, nullptr, nullptr).no_op_offload);
-        CHECK(parse_server_args(V{ "s", "-nopo" }, nullptr, nullptr, nullptr).no_op_offload);
+        CHECK(!parse_server_args(V{ "s", "-nopo" }, nullptr, nullptr, nullptr).no_op_offload);       // not a llama.cpp flag (common/arg.cpp: --no-op-offload only)
         CHECK(parse_server_args(V{ "s", "--no_op_offload" }, nullptr, nullptr, nullptr).no_op_offload);      // "_" read as "-"
         CHECK(!parse_server_args(V{ "s", "--no-op-offload", "--op-offload" }, nullptr, nullptr, nullptr).no_op_offload);   // last one wins
         const auto m = parse_server_args(V{ "s", "-mg", "1" }, nullptr, nullptr, nullptr);

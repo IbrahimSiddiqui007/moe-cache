@@ -60,7 +60,7 @@ struct server_args {
     bool no_host = false;               // --no-host (LLAMA_ARG_NO_HOST): no GPU host buffer, so CPU weights may go to the repack buffer type
     bool device_none = false;           // --device none (LLAMA_ARG_DEVICE=none): llama.cpp offloads to no GPU
     std::vector<std::string> devices;   // --device A,B: the devices llama.cpp uses (empty: its default choice)
-    bool no_op_offload = false;         // TRAPS-B: --no-op-offload (also the launcher's -nopo); --op-offload turns it back on. No GPU block then
+    bool no_op_offload = false;         // TRAPS-B: --no-op-offload (llama.cpp has no short form); --op-offload turns it back on. No GPU block then
     int main_gpu = 0;                   // TRAPS-B: -mg / --main-gpu N (LLAMA_ARG_MAIN_GPU); llama.cpp's default 0
     bool main_gpu_set = false;          //   given on the command line or in the environment
     std::string split_mode = "layer";   // -sm / --split-mode (LLAMA_ARG_SPLIT_MODE): none, layer (llama.cpp's default), row, tensor
@@ -131,7 +131,7 @@ inline server_args parse_server_args(const std::vector<std::string> & args, cons
             r.no_host = true;
         } else if (is_one_of(a, { "-dev", "--device" }) && i + 1 < args.size()) {
             set_devices(r, args[++i]);
-        } else if (is_one_of(a, { "-nopo", "--no-op-offload" })) {
+        } else if (a == "--no-op-offload") {
             r.no_op_offload = true;
         } else if (a == "--op-offload") {
             r.no_op_offload = false;

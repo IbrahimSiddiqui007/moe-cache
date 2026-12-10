@@ -447,8 +447,8 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 gpu_pick_why = "--split-mode none, --main-gpu " + std::to_string(sa.main_gpu) + ": no usable GPU at that index";
             }
         } else if (sa.main_gpu_set && sa.main_gpu != 0) {
-            fprintf(stderr, "moe-cache: --main-gpu %d is not used with --split-mode %s (llama.cpp reads it only with --split-mode none): the long-prompt block "
-                            "keeps its usual GPU\n", sa.main_gpu, sa.split_mode.c_str());
+            fprintf(stderr, "moe-cache: --main-gpu %d with --split-mode %s: llama.cpp keeps every GPU of its list then (main-gpu only picks where row-split "
+                            "intermediate results and KV go), so the long-prompt block keeps its usual GPU; it follows --main-gpu only with --split-mode none\n", sa.main_gpu, sa.split_mode.c_str());
         }
         for (size_t k = 0; k < sa.devices.size() && gpu_min_tokens > 0 && !gpu_dev; k++) {
             ggml_backend_dev_t d = ggml_backend_dev_by_name(sa.devices[k].c_str());

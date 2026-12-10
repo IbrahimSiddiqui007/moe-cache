@@ -16,7 +16,7 @@ Numbers and logs: [RESULTS](../results/archive/results-windows-desktop.md) and [
 | MTP (speculative decoding with the model's own draft head) | **not guaranteed identical**: with the same split, GLM code text differed under MTP (RESULTS 77) | speed pairs; compare text before relying on it |
 | `--fast`, `--fast=2`, `--fast=fewer`, `--hybrid` | approximate, opt-in only; may change answers | quality gate with limits fixed before measuring ([QUALITY_GATE.md](quality-gate.md)) |
 
-**Strict comparison with stock:** use `--exact` (it also switches the long-prompt mode, the auto-tune, the card sampling and the template fix off; `--stock` does the same for the last three), do not pass `--fast*` or `--hybrid`, turn MTP off (`--no-mtp`), set `-ctk f16 -ctv f16` explicitly on both sides, and fix the layer split (`--n-cpu-moe`, same `-ub`). `--exact` alone does not remove every source of difference.
+**Strict comparison with stock:** use `--exact` (it also switches the long-prompt mode, the auto-tune, the card sampling and the template fix off; `--stock` switches all four off too), do not pass `--fast*` or `--hybrid`, turn MTP off (`--no-mtp`), set `-ctk f16 -ctv f16` explicitly on both sides, and fix the layer split (`--n-cpu-moe`, same `-ub`). `--exact` alone does not remove every source of difference.
 
 "Same layer split" matters: with long prompts the amount of work that runs on the GPU can change from run to run with the free VRAM, and a layer
 computed on the GPU instead of the CPU can change the last digits and then a token, in stock llama.cpp too. The identity tests fix the split.

@@ -1869,6 +1869,8 @@ SAMPLING_FLAGS = (("temp", ("--temp", "--temperature")), ("top_p", ("--top-p",))
 # out, and its penalty step also runs at temperature 0, so a greedy or benchmark request that sends no presence_penalty got the card's 1.5 on its
 # greedy text without asking for it. The value stays in the table: the start line names it, and a client (or `--presence-penalty N` after --) sets it.
 SAMPLING_NOT_DEFAULT = {"presence_penalty"}
+# plain llama-server's own values for the fields the card sets (common/common.h, common_params_sampling), named in the start line only for the flags actually set
+LLAMA_SAMPLING_DEFAULTS = {"--temp": "temperature 0.8", "--top-p": "top-p 0.95", "--top-k": "top-k 40", "--min-p": "min-p 0.05"}
 
 
 def sampling_decide(meta, filename, extra, agent):
@@ -1887,8 +1889,9 @@ def sampling_decide(meta, filename, extra, agent):
     kw = (arg_after(extra, "--chat-template-kwargs") or "").replace(" ", "")
     rea = arg_after(extra, "-rea", "--reasoning")
     budget = arg_after(extra, "--reasoning-budget")
-    off = (rea == "off" or budget == "0" or '"enable_thinking":false' in kw or re.search(r"Instruct", names) is not None)
     on = rea == "on" or '"enable_thinking":true' in kw or (budget is not None and budget != "0")
+    # an Instruct name means non-thinking unless a server flag says on (LAUNCHER-1464 critic, finding 11: --reasoning on used to lose to the name)
+    off = (rea == "off" or budget == "0" or '"enable_thinking":false' in kw or (re.search(r"Instruct", names) is not None and not on))
     # LAUNCHER-1464 (trap 3): a request can turn thinking on or off itself (chat_template_kwargs), and the server cannot see that here. When no server
     # flag (or an Instruct name) fixes the mode and the card's thinking and non-thinking values differ, only the values both modes share are set
     # (Qwen: top-k 20, min-p 0); temperature and top-p are left to llama.cpp's defaults or the request. --agent follows the same rule.
@@ -1917,7 +1920,8 @@ def sampling_decide(meta, filename, extra, agent):
     if not args and not left:
         return [], None
     why = ("thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp "
-           "(0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values" if unknown else
+           "(0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values"
+           + ("; with --agent, --reasoning on gives the card's precise-coding values" if agent and "code" in modes else "") if unknown else
            {"think": "thinking", "nothink": "non-thinking", "code": "thinking, its precise-coding values for --agent"}[mode])
     if not args:        # every other value is yours or the GGUF's: the note about the presence penalty is still said (LAUNCHER-1462 plan review, finding 1)
         return [], f"moe-cache: sampling ({label} model card, {why}): {left}; --no-sampling-defaults turns this line off"
@@ -1925,7 +1929,8 @@ def sampling_decide(meta, filename, extra, agent):
     return args, (f"moe-cache: sampling from the {label} model card ({why}): {' '.join(args)}"
                   + (f"; {', '.join(kept)} from the GGUF" if kept else "") + (f"; {left}" if left else "")
                   + "; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's "
-                  "(top-k 40, min-p 0.05, temperature 0.8); requests that send their own values win; --no-sampling-defaults or --exact turns it off")
+                  f"({', '.join(LLAMA_SAMPLING_DEFAULTS[f] for f in args[::2] if f in LLAMA_SAMPLING_DEFAULTS)}); requests that send their own values win; "
+                  "--no-sampling-defaults or --exact turns it off")
 
 
 def sampling_args(off, agent, model, extra):
@@ -1936,10 +1941,12 @@ def sampling_args(off, agent, model, extra):
         planner_path()
         from gguf_plan import sampling_meta
         # LAUNCHER-1464: llama-server also takes these from LLAMA_ARG_* variables; a setting there counts as yours (no card value over it, and the thinking mode is known)
-        env_flags = [x for f, e in (("--reasoning", "LLAMA_ARG_REASONING"), ("--reasoning-budget", "LLAMA_ARG_THINK_BUDGET"), ("--chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS"),
-                                    ("--temp", "LLAMA_ARG_TEMPERATURE"), ("--top-p", "LLAMA_ARG_TOP_P"), ("--top-k", "LLAMA_ARG_TOP_K"), ("--min-p", "LLAMA_ARG_MIN_P"),
-                                    ("--presence-penalty", "LLAMA_ARG_PRESENCE_PENALTY"))
-                     if arg_after(extra, f) is None and os.environ.get(e) for x in (f, os.environ[e])]
+        # every alias counts (critic finding 2: `-rea off` after -- with LLAMA_ARG_REASONING=on set made the card's thinking values win over the flag)
+        env_flags = [x for fl, e in ((("--reasoning", "-rea"), "LLAMA_ARG_REASONING"), (("--reasoning-budget",), "LLAMA_ARG_THINK_BUDGET"),
+                                     (("--chat-template-kwargs",), "LLAMA_ARG_CHAT_TEMPLATE_KWARGS"), (("--temp", "--temperature"), "LLAMA_ARG_TEMPERATURE"),
+                                     (("--top-p",), "LLAMA_ARG_TOP_P"), (("--top-k",), "LLAMA_ARG_TOP_K"), (("--min-p",), "LLAMA_ARG_MIN_P"),
+                                     (("--presence-penalty",), "LLAMA_ARG_PRESENCE_PENALTY"))
+                     if not any(t.split("=", 1)[0] in fl for t in extra) and os.environ.get(e) for x in (fl[0], os.environ[e])]
         args, why = sampling_decide(sampling_meta(model), model, extra + env_flags, agent)
     except Exception as e:      # LAUNCHER-1234 row 14: said, not silent (the model-card sampling defaults are skipped)
         say(f"moe-cache: could not read the model's sampling defaults ({type(e).__name__}: {e}): none are added", err=True)
@@ -5942,12 +5949,26 @@ def block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe=None, exact=False):
     return env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(cap))]
 
 
-def plugin_no_op_offload_stage(a, env, user_extra, stock):
+PLUGIN_GPU_MIN_TOKENS = 32      # the plugin's own default for MOE_CACHE_GPU_MIN_TOKENS (src/mc_state_gpu.h, gpu_min_tokens); tests/inkling_loop_test.py checks they agree
+
+
+def plugin_no_op_offload_stage(a, env, user_extra, stock, extra=()):
     """Plugin long-prompt block ignored llama.cpp's --no-op-offload (docs/reference/techniques.md, LOOP-SPEED-2): the plugin runs the expert block of every batch of MOE_CACHE_GPU_MIN_TOKENS+ tokens
     on the GPU itself. A --no-op-offload (or -nopo) YOU gave after `--` now also switches that block off (MOE_CACHE_GPU_MIN_TOKENS=0 = never, src/mc_state_gpu.h), so the flag means
     the same with and without the plugin. Our own --no-op-offload (the looped-model rule) does not: that launch keeps its measured speed. Not with --hybrid (the block is its mechanism),
-    not for stock runs, and a MOE_CACHE_GPU_MIN_TOKENS you set wins. Plan-time only: the plugin side is unchanged. Returns env."""
-    if stock or a.hybrid or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") or not any(x in ("--no-op-offload", "-nopo") for x in user_extra):
+    not for stock runs, and a MOE_CACHE_GPU_MIN_TOKENS you set wins.
+    LAUNCHER-1464 (critic, finding 1): the plugin now reads --no-op-offload and GGML_OP_OFFLOAD_MIN_BATCH from the server's own command line and environment (src/mc_env.h,
+    gpu_min_tokens_rule), so it cannot tell a flag the launcher added for its own reasons from yours. The launcher's own --no-op-offload (the looped-model rule, in `extra`
+    but not in user_extra) and its own GGML_OP_OFFLOAD_MIN_BATCH (the prompt-offload prototype) therefore come with MOE_CACHE_GPU_MIN_TOKENS at the plugin's default, which
+    wins in the plugin: those launches keep the block where it was measured. Returns env."""
+    if stock or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
+        return env
+    user_nopo = any(x in ("--no-op-offload", "-nopo") for x in user_extra)
+    if not user_nopo or a.hybrid:
+        ours_nopo = not user_nopo and any(x in ("--no-op-offload", "-nopo") for x in extra)
+        ours_min_batch = env_has(env, "GGML_OP_OFFLOAD_MIN_BATCH") and not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH")
+        if (ours_nopo or ours_min_batch) and not env_has(env, "MOE_CACHE_GPU_MIN_TOKENS"):
+            return env + [("MOE_CACHE_GPU_MIN_TOKENS", str(PLUGIN_GPU_MIN_TOKENS))]
         return env
     say("moe-cache: your --no-op-offload also turns off the plugin's long-prompt GPU block (MOE_CACHE_GPU_MIN_TOKENS=0; before, the plugin ignored the flag); "
         "set MOE_CACHE_GPU_MIN_TOKENS yourself to keep the block")
@@ -6340,10 +6361,12 @@ def llama_arg_env_lines(cmd, environ=None):
             passed.setdefault(flag_env[f], f)
     out = []
     for name in sorted(k for k in environ if k.startswith("LLAMA_ARG_") and k not in LLAMA_ARG_ENV_OK):
-        if name in passed:
-            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[name]} {arg_after(cmd, passed[name]) or ''}".rstrip()
+        # llama.cpp also reads LLAMA_ARG_NO_<X> for a switch whose variable is LLAMA_ARG_<X> (common/arg.cpp, get_value_from_env; critic finding 12)
+        pos = "LLAMA_ARG_" + name[len("LLAMA_ARG_NO_"):] if name.startswith("LLAMA_ARG_NO_") and name not in passed else name
+        if pos in passed:
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {arg_after(cmd, passed[pos]) or ''}".rstrip()
                        + ", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- "
-                       + f"{passed[name]} VALUE)")
+                       + f"{passed[pos]} VALUE)")
         else:
             out.append(f"moe-cache: WARNING: {name}={environ[name]} is set: llama-server uses it, but the launcher does not read LLAMA_ARG_* settings, so its memory "
                        "plan and its start lines do not count it; pass it after -- instead so the plan sees it")
@@ -7253,7 +7276,7 @@ def _launch_plan(a, extra, argv, machine):
     # where it was; tests/kv_f16_test.py pins it. It is part of what the +77 % prompt speed (claim v038-longprompt-default) measured; do not drop it without a new measurement.
     if (a.hybrid or a.fast or getattr(a, "min_tokens_64", False)) and not os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
         env.append(("MOE_CACHE_GPU_MIN_TOKENS", "64"))
-    env = plugin_no_op_offload_stage(a, env, user_extra, stock)
+    env = plugin_no_op_offload_stage(a, env, user_extra, stock, extra)
     env = block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe, a.exact)
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
@@ -8647,7 +8670,10 @@ def connect_apply(a):
                          + (f"; or `moe_cache.py server --agent` / `on-demand` for your picked model, {os.path.basename(p[0])}" if p else
                             "; `moe_cache.py pick` recommends a model for this machine") + ")")
     ctx = ctx or 65536
-    a.thinks = bool(server_thinks(a.url, a.api_key))        # LAUNCHER-1464 (trap 15): "reasoning" in the configs follows the model's template
+    thinks = server_thinks(a.url, a.api_key)                 # LAUNCHER-1464 (trap 15): "reasoning" in the configs follows the model's template
+    a.thinks = bool(thinks)
+    if thinks is None:          # critic finding 5: said, not silent
+        say("moe-cache: could not read the server's chat template (/props): the agent configs say \"reasoning\": false; set it to true there if the model thinks")
     say(agent_limits_line(ctx))
     base = a.url.rstrip("/") + "/v1"
     if a.agent in ("codex", "pi", "openclaw", "aider", "qwen"):

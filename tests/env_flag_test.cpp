@@ -67,9 +67,9 @@ int main() {
         CHECK(r.tokens == 128 && !strcmp(r.source, "GGML_OP_OFFLOAD_MIN_BATCH"));
         r = gpu_min_tokens_rule(nullptr, false, "1");                // never a 1-token block
         CHECK(r.tokens == 2 && !strcmp(r.source, "GGML_OP_OFFLOAD_MIN_BATCH"));
-        for (const char * v : { "0", "-4", "junk", "" }) {           // not a positive number: the default
+        for (const char * v : { "0", "-4", "junk", "" }) {           // as ggml reads it (atoi: <= 0 = every batch): the smallest block, 2 tokens
             r = gpu_min_tokens_rule(nullptr, false, v);
-            CHECK(r.tokens == 32 && !strcmp(r.source, "default"));
+            CHECK(r.tokens == 2 && !strcmp(r.source, "GGML_OP_OFFLOAD_MIN_BATCH"));
         }
     }
     // through the environment

@@ -111,8 +111,9 @@ inline int gpu_min_tokens_value(const char * v, int dflt, bool * clamped = nullp
 
 // TRAPS-B: the smallest batch the long-prompt GPU block takes, and why. llama.cpp's own op offload (what the block stands in for) is off with
 // --no-op-offload and starts at GGML_OP_OFFLOAD_MIN_BATCH tokens (ggml-vulkan / ggml-sycl / ggml-cann: atoi of the variable, default 32), so the
-// plugin follows both. Order: MOE_CACHE_GPU_MIN_TOKENS (set: wins, 1 -> 2 as above) > --no-op-offload (0 = no GPU block) > a positive
-// GGML_OP_OFFLOAD_MIN_BATCH (at least 2, for the same reason as the 1 -> 2 rule) > dflt. tokens <= 0 means no GPU block at all.
+// plugin follows both. Order: MOE_CACHE_GPU_MIN_TOKENS (set: wins, 1 -> 2 as above) > --no-op-offload (0 = no GPU block) > GGML_OP_OFFLOAD_MIN_BATCH
+// read as every ggml backend reads it (set at all, even blank: atoi, so 0, a negative number or junk = every batch), at least 2 for the same reason as
+// the 1 -> 2 rule > dflt. tokens <= 0 means no GPU block at all.
 struct gpu_min_t {
     int tokens;
     const char * source;        // "default", "MOE_CACHE_GPU_MIN_TOKENS", "--no-op-offload", "GGML_OP_OFFLOAD_MIN_BATCH"
@@ -130,12 +131,10 @@ inline gpu_min_t gpu_min_tokens_rule(const char * env_min, bool no_op_offload, c
         r.source = "--no-op-offload";
         return r;
     }
-    if (env_ggml_min_batch) {
+    if (env_ggml_min_batch) {              // critic finding 8: ggml-vulkan / cuda / sycl / cann / metal: getenv ? atoi : 32, so 0 or less = every batch
         const int n = atoi(env_ggml_min_batch);
-        if (n > 0) {
-            r.tokens = n < 2 ? 2 : n;
-            r.source = "GGML_OP_OFFLOAD_MIN_BATCH";
-        }
+        r.tokens = n < 2 ? 2 : n;
+        r.source = "GGML_OP_OFFLOAD_MIN_BATCH";
     }
     return r;
 }
