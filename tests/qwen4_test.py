@@ -63,7 +63,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("from the Qwen3.8 / Qwen4 model card" in mc.sampling_decide({"arch": "qwen4exp"}, "model.gguf", [], False)[1], "sampling: a nameless qwen4exp file claims neither")
     check(all("Qwen3.8 / Qwen4 model card" in card(n)[1] for n in ("Qwen5-Next", "Qwen4.5-40B")), "sampling: a generation whose card was not read claims none")
     a, why = card("Qwen4-35B-A3B", ["--reasoning", "off"])
-    check(a[a.index("--temp") + 1] == "0.7" and a[a.index("--presence-penalty") + 1] == "1.5", "sampling: non-thinking values unchanged")
+    check(a[a.index("--temp") + 1] == "0.7" and "--presence-penalty" not in a and "the card's presence penalty 1.5 is not set" in why,
+          "sampling: non-thinking values unchanged; the presence penalty is named, not passed (LAUNCHER-1462)")
 
     # ---- a separate MTP head file ----
     d = os.path.join(tmp, "a")

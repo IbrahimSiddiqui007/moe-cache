@@ -47,6 +47,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     out, cmd = plan([])
     check("--temp 1" in cmd and "sampling from the" in out, "default: the model-card sampling defaults are set")
+    check("--presence-penalty" not in cmd, "default: no presence penalty as a server default (LAUNCHER-1462: a temperature-0 request would inherit it)")
+    out, cmd = plan([], ["--presence-penalty", "1.5"])
+    check("--presence-penalty 1.5" in cmd and cmd.count("--presence-penalty") == 1 and "--temp 1" in cmd and "presence penalty" not in out,
+          "your own --presence-penalty after -- reaches llama-server once, next to the card's other values, with no note (LAUNCHER-1462)")
     check("--chat-template-file FIXED.jinja" in cmd, "default: the chat-template fix is added (stubbed stage)")
     out, cmd = plan(["--exact"])
     check(cmd != "" and "--temp" not in cmd and "--top-p" not in cmd and "--top-k" not in cmd and "--presence-penalty" not in cmd and "sampling from the" not in out,

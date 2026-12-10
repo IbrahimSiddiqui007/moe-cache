@@ -1865,6 +1865,10 @@ SAMPLING_CARDS = {
 }
 SAMPLING_FLAGS = (("temp", ("--temp", "--temperature")), ("top_p", ("--top-p",)), ("top_k", ("--top-k",)), ("min_p", ("--min-p",)),
                   ("presence_penalty", ("--presence-penalty",)))
+# LAUNCHER-1462: the card's presence penalty is never passed as a server default. llama-server uses a server default for every field a request leaves
+# out, and its penalty step also runs at temperature 0, so a greedy or benchmark request that sends no presence_penalty got the card's 1.5 on its
+# greedy text without asking for it. The value stays in the table: the start line names it, and a client (or `--presence-penalty N` after --) sets it.
+SAMPLING_NOT_DEFAULT = {"presence_penalty"}
 
 
 def sampling_decide(meta, filename, extra, agent):
@@ -1885,19 +1889,28 @@ def sampling_decide(meta, filename, extra, agent):
            or re.search(r"Instruct", names) is not None)
     mode = "nothink" if off and "nothink" in modes else ("code" if agent and "code" in modes else "think")
     gguf = {"temp", "top_p", "top_k", "min_p"} & set(meta.get("sampling") or {})
-    args, kept = [], []
+    args, kept, left = [], [], ""
     for (key, flags), v in zip(SAMPLING_FLAGS, modes[mode]):
         if v is None or any(a == f or a.startswith(f + "=") for a in extra for f in flags):      # `--temp 0.2` and `--temp=0.2`
             continue
+        if key in SAMPLING_NOT_DEFAULT:
+            if v > 0:
+                left = (f"the card's presence penalty {v:g} is not set as a server default (llama-server would apply it to every request that leaves "
+                        f"the field out, a temperature-0 one included): send presence_penalty {v:g} in the request, or pass --presence-penalty {v:g} "
+                        f"after --, if long answers loop")
+            continue        # (a GGUF cannot carry it: llama.cpp reads general.sampling.penalty_last_n / penalty_repeat only, so `gguf` has no presence key)
         if key in gguf:
             kept.append(key.replace("_", "-"))
             continue
         args += [flags[0], f"{v:g}"]
-    if not args:
+    if not args and not left:
         return [], None
     why = {"think": "thinking", "nothink": "non-thinking", "code": "thinking, its precise-coding values for --agent"}[mode]
+    if not args:        # every other value is yours or the GGUF's: the note about the presence penalty is still said (LAUNCHER-1462 plan review, finding 1)
+        return [], f"moe-cache: sampling ({label} model card, {why}): {left}; --no-sampling-defaults turns this line off"
     return args, (f"moe-cache: sampling from the {label} model card ({why}): {' '.join(args)}"
-                  + (f"; {', '.join(kept)} from the GGUF" if kept else "") + "; requests that send their own values win; --no-sampling-defaults turns it off")
+                  + (f"; {', '.join(kept)} from the GGUF" if kept else "") + (f"; {left}" if left else "")
+                  + "; requests that send their own values win; --no-sampling-defaults turns it off")
 
 
 def sampling_args(off, agent, model, extra):
@@ -2967,9 +2980,11 @@ SERVER_HELP = """\
            Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). On by default with --agent when the model has the head
            and llama-server has draft-mtp; one line says why it is on or off
 --no-sampling-defaults  do not pass the model card's sampling settings. By default, for Qwen3 / 3.5 / 3.6 / 3.8 / Qwen3-Next and GLM models,
-           temperature, top-p, top-k, min-p and presence penalty follow the official card for the mode (thinking unless --reasoning off; --agent:
+           temperature, top-p, top-k and min-p follow the official card for the mode (thinking unless --reasoning off; --agent:
            the card's coding values where it has them), skipping any you pass after -- and any the GGUF carries; low-bit quants loop less with them.
-           Requests that send their own values (agents send a temperature) still win
+           Requests that send their own values (agents send a temperature) still win. The card's presence penalty is not set as a server
+           default: llama-server would apply it to every request that leaves the field out, a temperature-0 one included. The start line
+           names the card's value; send it in the request (presence_penalty) or pass --presence-penalty N after -- if long answers loop
 --api-key KEY  require this key on the API (passed to llama-server; better: LLAMA_API_KEY, not visible in the process list); needed when other machines can reach the server
 MOE_CACHE_PYTHON  python with the gguf package for the planner (default: this python)"""
 
