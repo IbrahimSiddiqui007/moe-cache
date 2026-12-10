@@ -192,7 +192,7 @@ static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
     return ok;
 }
 
-// LAUNCHER-1462, the root cause of the garbage answers on CUDA (Q4_K, Q5_K, Q6_K, Q8_0, IQ4_XS expert weights): a GPU backend may compute several nodes
+// LAUNCHER-1462, the root cause of the garbage answers on CUDA (Q4_K, Q5_K, Q6_K, Q8_0, IQ4_XS, NVFP4 expert weights): a GPU backend may compute several nodes
 // with one fused kernel (CUDA: gate matmul + up matmul + GLU), and such a kernel reads the inputs of the first nodes while it writes the result of the
 // last one. The backend says so before memory is assigned: its graph_optimize() hook names tensors that must stay allocated until a given node
 // (add_alloc_dep), and since ggml 1.x scratch memory it wants (add_scratch). llama.cpp's scheduler asks and obeys. Our own block graphs never asked:
@@ -242,7 +242,7 @@ static ggml_cgraph * gpu_alloc_rules(moe_cache_backend_ctx * c, state_t & s, ggm
     prm.add_scratch = [](void * ud, size_t nbytes, ggml_tensor * first, ggml_tensor * last) {
         gpu_dep_state_t & d = *(gpu_dep_state_t *) ud;
         ggml_tensor * t = (nbytes > 0 && ++d.n_new <= MC_DEP_TENSORS) ? ggml_new_tensor_1d(d.ctx, GGML_TYPE_I8, (int64_t) nbytes) : nullptr;
-        if (!t) {               // no room for it: the backend still gets a valid tensor back, and the block is given to the CPU
+        if (!t) {               // a request for 0 bytes (llama.cpp's scheduler asserts on it), or no room left: the backend still gets a valid tensor back, and the block is given to the CPU
             d.bad = true;
             return first;
         }
@@ -266,7 +266,7 @@ static ggml_cgraph * gpu_alloc_rules(moe_cache_backend_ctx * c, state_t & s, ggm
     if (st.bad || n_scr + n_dep > MC_DEP_TENSORS || (size_t) n + n_dep + n_scr > (size_t) ggml_graph_size(g)) {
         static std::atomic<int> said{0};
         if (said++ == 0) {
-            fprintf(stderr, "moe-cache: the GPU backend asked for more allocation rules on a prompt block than the plugin has room for (%zu kept groups, %zu scratch): "
+            fprintf(stderr, "moe-cache: the GPU backend asked for allocation rules on a prompt block that the plugin cannot apply (%zu kept groups, %zu scratch; more than it has room for, or a scratch request of 0 bytes): "
                             "such blocks stay on the CPU. Please report this line with your llama.cpp build\n", n_dep, n_scr);
         }
         return nullptr;
@@ -578,6 +578,55 @@ void ctx_keep(moe_cache_backend_ctx * c, ggml_context * x) {        // ownership
 void ctx_free(moe_cache_backend_ctx * c, ggml_context * x) {
     ctx_keep(c, x);
     ggml_free(x);
+}
+
+// LAUNCHER-1462: the result of a GPU long-prompt block is checked before anything uses it. A NaN or inf in it (a user's CUDA build: garbage answers,
+// silently) means the GPU computed this block wrongly: true is returned, the caller throws the result away and returns false, and the block is computed
+// on the CPU, as for any block that could not run on the GPU (the CPU nodes write every row of `out` again). Called on every path that hands a GPU result
+// back: the whole block and the block split into parts (critic 12-10: the split path returned before the check). `out` is the host tensor the result
+// was copied into. Measured: 11.5 ms for a 134 MB result (2048 tokens of a 35B, laptop), about 0.5 % of such a block.
+// The check reads F32 values in one piece of memory. An expert block's output has always been that; if it ever is not (another type, or strided), the
+// check cannot run: that is said once instead of being skipped silently, and the result is used unchecked.
+static bool gpu_result_bad(state_t & s, ggml_tensor * out, const std::vector<ggml_tensor *> & seg, ggml_backend_dev_t gdev) {
+    if (!s.gpu_check) {
+        return false;
+    }
+    if (out->type != GGML_TYPE_F32 || !ggml_is_contiguous(out)) {
+        static std::atomic<int> said{0};
+        if (said++ == 0) {
+            fprintf(stderr, "moe-cache: the NaN / inf check of GPU prompt blocks cannot read this block's result (type %s%s): such results are used unchecked. "
+                            "Please report this line (shown once)\n", ggml_type_name(out->type), ggml_is_contiguous(out) ? "" : ", not in one piece");
+        }
+        return false;
+    }
+    const size_t n_val = ggml_nbytes(out) / sizeof(float);
+    const uint64_t nth = ++s.gpu_checked;
+    if (s.test_poison_gpu != 0 && (s.test_poison_gpu < 0 || nth == (uint64_t) s.test_poison_gpu) && n_val > 0) {
+        ((float *) out->data)[n_val / 2] = std::numeric_limits<float>::quiet_NaN();      // test switch (MOE_CACHE_TEST_POISON_GPU_BLOCK)
+    }
+    if (mcblock::all_finite_f32(out->data, n_val)) {
+        return false;
+    }
+    const uint64_t n_bad = ++s.gpu_bad_blocks;
+    int64_t blk_tokens = 0;          // tokens of this block: the columns of its ids (packing may be off, so not pack_ids)
+    for (ggml_tensor * n : seg) {
+        if (n->op == GGML_OP_MUL_MAT_ID && n->src[2]) {
+            blk_tokens = n->src[2]->ne[1];
+            break;
+        }
+    }
+    const bool off = mcblock::turn_gpu_blocks_off(n_bad);
+    if (n_bad <= 2) {
+        fprintf(stderr, "moe-cache: WARNING: a long-prompt block computed on %s returned NaN or inf (%lld tokens): its result is thrown away and the block is "
+                        "computed again on the CPU%s. The answer stays right, prompts get slower. Please report it with your GPU, driver and llama.cpp build "
+                        "(MOE_CACHE_GPU_CHECK=0 turns this check off)\n",
+                ggml_backend_dev_name(gdev), (long long) blk_tokens,
+                off ? "; this was the second such block, so prompt blocks stay on the CPU for the rest of this run" : "");
+    }
+    if (off) {
+        s.gpu_blocks_off = true;
+    }
+    return true;
 }
 
 bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int last, std::vector<ggml_tensor *> & seg) {
@@ -1080,6 +1129,9 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 ctx_free(c, pctx);
             }
             ctx_free(c, ctx);
+            if (gpu_result_bad(s, out, seg, gdev)) {        // LAUNCHER-1462: a block computed in parts is checked like a whole one
+                return false;
+            }
             s.gpu_segments++;
             s.gpu_split_blocks++;
             return true;
@@ -1704,37 +1756,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         comp_ns += std::chrono::duration<double, std::nano>(t_g0 - t_c0).count();
         get_ns += std::chrono::duration<double, std::nano>(t_end - t_g0).count();
     }
-    // LAUNCHER-1462: the block's result is checked before anything uses it. A NaN or inf in it (a user's CUDA build: garbage answers, silently) means the GPU
-    // computed this block wrongly: the result is thrown away and the caller computes the block on the CPU, as for any block that could not run on the GPU
-    // (the CPU nodes write every row of `out` again). Measured: 11.5 ms for a 134 MB result (2048 tokens of a 35B, laptop), about 0.5 % of such a block.
-    if (s.gpu_check && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out)) {
-        const uint64_t nth = ++s.gpu_checked;
-        if (s.test_poison_gpu != 0 && (s.test_poison_gpu < 0 || nth == (uint64_t) s.test_poison_gpu) && out_bytes >= sizeof(float)) {
-            ((float *) out->data)[out_bytes / sizeof(float) / 2] = std::numeric_limits<float>::quiet_NaN();      // test switch (MOE_CACHE_TEST_POISON_GPU_BLOCK)
-        }
-        if (!mcblock::all_finite_f32(out->data, out_bytes / sizeof(float))) {
-            const uint64_t n_bad = ++s.gpu_bad_blocks;
-            int64_t blk_tokens = 0;          // tokens of this block: the columns of its ids (packing may be off, so not pack_ids)
-            for (ggml_tensor * n : seg) {
-                if (n->op == GGML_OP_MUL_MAT_ID && n->src[2]) {
-                    blk_tokens = n->src[2]->ne[1];
-                    break;
-                }
-            }
-            const bool off = mcblock::turn_gpu_blocks_off(n_bad);
-            if (n_bad <= 2) {
-                fprintf(stderr, "moe-cache: WARNING: a long-prompt block computed on %s returned NaN or inf (%lld tokens): its result is thrown away and the block is "
-                                "computed again on the CPU%s. The answer stays right, prompts get slower. Please report it with your GPU, driver and llama.cpp build "
-                                "(MOE_CACHE_GPU_CHECK=0 turns this check off)\n",
-                        ggml_backend_dev_name(gdev), (long long) blk_tokens,
-                        off ? "; this was the second such block, so prompt blocks stay on the CPU for the rest of this run" : "");
-            }
-            if (off) {
-                s.gpu_blocks_off = true;
-            }
-            ctx_free(c, ctx);
-            return false;
-        }
+    // LAUNCHER-1462: the block's result is checked before anything uses it (gpu_result_bad above)
+    if (gpu_result_bad(s, out, seg, gdev)) {
+        ctx_free(c, ctx);
+        return false;
     }
     if (g_vram_watch.on) {
         g_vram_watch.block(gpu_free, gpu_tot, comp_ns / 1e6);
