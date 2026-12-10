@@ -23,8 +23,9 @@ def run(*args, env=None):
     r = subprocess.run([sys.executable, LAUNCH, "diffusion", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=e)
     return r.returncode, r.stdout + r.stderr
 
-# a model that fits: stock, no plugin variables
-rc, out = run(model, "-p", "hi", "--cli", cli, "--dry-run")
+# a model that fits: stock, no plugin variables. --ram 8: "fits" must not follow this machine's memory (under a 1 GB cgroup, cool_run -B, the
+# 4 KB model plus the 1.5 GB headroom did not fit and the plugin path ran)
+rc, out = run(model, "-p", "hi", "--cli", cli, "--dry-run", "--ram", "8")
 check(rc == 0 and "running stock llama-diffusion-cli" in out and "MOE_CACHE" not in out.split("moe-cache: running")[-1], "model fits: stock run, no plugin environment")
 # forced plugin: environment, memory settings, experts on the CPU side
 rc, out = run(model, "-p", "hi", "--cli", cli, "--always-plugin", "--ram", "3", "--max-ram", "20", "--load-method", "path", "--dry-run")
