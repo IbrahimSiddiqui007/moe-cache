@@ -221,7 +221,7 @@ body.settings .drawer { transform:none; } body.settings .scrim { display:block; 
             <li>exact: output identical to stock llama-server; experts not in RAM are read from the SSD</li>
             <li>tuner: 14 of 40 layers of experts on the GPU, micro-batch 1024</li>
             <li>expert cache 9.0 GiB holds 71 % of the CPU experts</li>
-            <li>MTP: on (Agent mode, the model has an MTP head, llama-server supports it)</li>
+            <li>MTP: off (opt-in: Settings → MTP → On; the model has an MTP head)</li>
           </ul>
           <div style="margin-top:4px">Speed figures follow in a later release.</div>
         </details>

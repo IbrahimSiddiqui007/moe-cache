@@ -589,6 +589,12 @@ class _M5(_M2):
 a5 = types.SimpleNamespace(vram=None, vram_user=None, plan_free_mib=FREE_PLAN, plan_free_source="nvidia-smi")
 maker = mc.load_recorder_for(a5, ["x", "--n-cpu-moe", "32"], _M5(), LS, TWIN, 32768, "stock")
 check(maker is not None, "launcher: a recorder for the auto-tune's probes can be made from the plan's command")
+_mt = ["x", "-ub", "2048", "--n-cpu-moe", "32", "--spec-type", "draft-mtp"]
+_mk = mc.load_recorder_for(a5, ["x", "--n-cpu-moe", "32"], _M5(), LS, TWIN, 32768, "stock")      # its own maker: one that made a recorder counts it as a run (the gap is learned once)
+check(_mk(_mt + ["--spec-draft-n-ubatch", "512"]) is None and _mk(_mt + ["--spec-draft-n-ubatch=512"]) is None,
+      "LAUNCHER-813: a load whose draft runs at its own micro-batch is not recorded at all (the key has no draft -ub; never filed as a non-MTP load)")
+_rm1, _rm2 = _mk(_mt), _mk(_mt + ["--spec-draft-n-ubatch", "2048"])
+check(_rm1 is not None and _rm2 is not None and _rm1.ctx["mtp"] is True and _rm2.ctx["mtp"] is True, "an MTP load at the target -ub (no flag, or the same size) is recorded as an MTP load")
 open(logf, "w").write("\n".join(L))
 probe_cmd = [sys.executable, fakesrv, "-c", "32768", "-ub", "2048", "--n-cpu-moe", "27", "--port", "1"]
 r5 = mc._autotune_probe(probe_cmd, dict(os.environ), 30, 8, {}, maker)

@@ -904,7 +904,7 @@ check(not any(c.id.startswith("t") for c in at.build_candidates(["llama-server"]
 _k, _o = mc.never_filter(_c, {"backend": "vulkan", "model": "dense", "ctx": 131072})
 check("mtp" not in [c.id for c in _k] and any("LAUNCHER-1133" in x for x in _o), "dense at 128k: the MTP candidate is vetoed by the never-list")
 _k, _o = mc.never_filter(_c, {"backend": "vulkan", "model": "dense", "ctx": 65536})
-check("mtp" in [c.id for c in _k], "dense at 64k: the MTP candidate stays")
+check("mtp" not in [c.id for c in _k], "dense at 64k: the MTP candidate is vetoed too (row mtp is opt-in since 2026-12-07: a tuner pick would make it a default)")
 _saved = {k: os.environ.pop(k, None) for k in ("MOE_CACHE_TUNE_MTP", "MOE_CACHE_TUNE_THREADS")}
 check(mc.tune_threads_of(["x", "-t", "8"]) is None and mc.tune_mtp_ok(_ty.SimpleNamespace(plan_facts={"model": "dense"}, model="m"), ["x"]) is False, "switches off: no thread count, no MTP")
 os.environ["MOE_CACHE_TUNE_THREADS"] = "1"; os.environ["MOE_CACHE_TUNE_MTP"] = "1"

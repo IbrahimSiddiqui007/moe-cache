@@ -243,7 +243,7 @@ def build(plan):
     elif mtp and getattr(a, "approx_spec", False):
         rows.append(_row("mtp", True, "user", "from your --approx tier"))
     elif mtp:
-        rows.append(_row("mtp", True, "constant", "on by default (the TOKEN_MODES row mtp is on: a model with an MTP head and a llama-server that supports it)"))
+        rows.append(_row("mtp", True, "constant", "on, by a rule not named here (MTP is opt-in: --mtp, an --approx tier or your --spec-type; report this as a bug)"))
     else:
         rows.append(_row("mtp", False, "constant", "off by default: drafting is opt-in, in --agent mode too (owner 2026-12-07); --mtp turns it on"))
 

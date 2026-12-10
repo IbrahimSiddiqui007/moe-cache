@@ -2697,6 +2697,9 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
             return None
         if any(x in RECORD_SKIP_FLAGS or x.startswith(tuple(f + "=" for f in RECORD_SKIP_FLAGS)) for x in cmd) or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") not in (None, "99", "999"):
             return None                     # the user's own tensor placement or GPU split: the weights figure would not be the plan's (critic M4)
+        ub_ = arg_after(cmd, "-ub", "--ubatch-size")
+        if "draft-mtp" in cmd and draft_ub_of(cmd) is not None and draft_ub_of(cmd) != (int(ub_) if (ub_ or "").isdigit() else None):
+            return None                     # LAUNCHER-813: the draft ran at its own --spec-draft-n-ubatch; the record key has no draft micro-batch, so nothing is recorded (critic 27b0c837 #1)
         runs[0] += 1
         free_plan = getattr(a, "plan_free_mib", None)
         if runs[0] == 1 and free_plan and getattr(a, "plan_free_source", None) in ("nvidia-smi", "nvidia-smi-free"):
@@ -2708,9 +2711,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
             except Exception:
                 free_plan = None
         ub = arg_after(cmd, "-ub", "--ubatch-size")
-        # an MTP load is recorded with the draft context told apart (follow-up 1); its gap is not learned (planner/load_record.py: entries). LAUNCHER-813: the record key has no draft
-        # micro-batch, so a load whose draft ran at its own --spec-draft-n-ubatch (another size than -ub) records no draft figure (the planner keeps its estimate)
-        mtp = "draft-mtp" in cmd and draft_ub_of(cmd) in (None, int(ub) if (ub or "").isdigit() else None)
+        mtp = "draft-mtp" in cmd            # an MTP load is recorded with the draft context told apart (follow-up 1); its gap is not learned (planner/load_record.py: entries)
         return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
                             "ub": int(ub) if (ub or "").isdigit() else 0,
                             "kv": kv_key(cmd),
