@@ -4918,7 +4918,21 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
             if os.environ.get("MOE_CACHE_LIB"):
                 raise SystemExit(f"MOE_CACHE_LIB points to a file that does not exist: {lib}")
             raise SystemExit(f"plugin not built: run ./build.sh first (looked for {lib})")
+        say(plugin_file_line(ls, lib, want, have))
     return lib
+
+
+def plugin_file_line(ls, lib, want, have):
+    """LAUNCHER-1462: one start line naming the plugin file that is hooked, its build tag (api2 / api3 / api4, the number in the kit's file names) and the build
+    tag this llama-server needs (a reporter's logs could not tell which build ran). Build tags, not upstream's backend API number: the api4 build runs on
+    backend API 3, and the plugin's own start line prints both.
+    An unreadable side is said, with what follows from it: the launcher could not check the match."""
+    src = "set by MOE_CACHE_LIB" if os.environ.get("MOE_CACHE_LIB") == lib else "picked by the launcher"
+    line = f"moe-cache: plugin file: {lib} ({src}; build api{have or ' not readable'}); {ls} needs build api{want or ' not readable'}"
+    if not want or not have:
+        line += (": the launcher could not check that the two match (the plugin checks the ggml it is loaded into and prints its own line; "
+                 "MOE_CACHE_LIB picks another build)")
+    return line
 
 
 def profile_stage(a, model, pname, dry):

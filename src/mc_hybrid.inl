@@ -532,7 +532,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         }
     } else {
         const size_t n_slots = mcctx::slots(seg.size(), GGML_MAX_SRC);           // CACHE-988: worst case from the real node count
-        ggml_init_params ip = { mcctx::bytes(n_slots, ggml_tensor_overhead(), ggml_graph_overhead_custom(n_slots, false)), nullptr, true };
+        ggml_init_params ip = { mcctx::bytes(n_slots, ggml_tensor_overhead(), ggml_graph_overhead_custom(n_slots, false)) + gpu_dep_bytes(n_slots), nullptr, true };
         ctx = ctx_new(c, ip);
         if (!ctx) {
             return false;
@@ -596,7 +596,8 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         if (use_pg) {
             own_ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
         }
-        if (!gpu_graph_supported(c, g) || !(own_ga ? ggml_gallocr_alloc_graph(own_ga, g) : galloc_alloc_graph(c, g))) {
+        ggml_cgraph * ga_rules = gpu_graph_supported(c, g) ? gpu_alloc_rules(c, s, ctx, g) : nullptr;       // LAUNCHER-1462: the backend's allocation rules
+        if (!ga_rules || !(own_ga ? ggml_gallocr_alloc_graph(own_ga, ga_rules) : galloc_alloc_graph(c, ga_rules))) {
             if (own_ga) { ggml_gallocr_free(own_ga); }
             ctx_free(c, ctx);
             return false;

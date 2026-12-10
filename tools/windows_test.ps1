@@ -14,7 +14,8 @@ param(
   [Parameter(Mandatory = $true)][string]$LlamaDir,
   [Parameter(Mandatory = $true)][string]$Model,
   [Parameter(Mandatory = $true)][string]$Dll,
-  [int]$Port = 8099, [int]$Tokens = 32, [int]$Ctx = 4096, [int]$NCpuMoe = 999, [string]$CacheGiB = "0.5", [string]$Extra = "", [double]$MemLimitGB = 0, [switch]$AllowBigModel
+  [int]$Port = 8099, [int]$Tokens = 32, [int]$Ctx = 4096, [int]$NCpuMoe = 999, [string]$CacheGiB = "0.5", [string]$Extra = "", [double]$MemLimitGB = 0, [switch]$AllowBigModel,
+  [switch]$ExpectRefused      # LAUNCHER-1462: a DLL built for other ggml headers: it must refuse ("plugin disabled") and the answers must still be stock's
 )
 $ErrorActionPreference = "Stop"
 $srv = Join-Path $LlamaDir "llama-server.exe"
@@ -139,13 +140,23 @@ try {
   foreach ($v in $envNames) { [Environment]::SetEnvironmentVariable($v, $savedEnv[$v], "Process") }      # the caller's session gets its own values back
 }
 Write-Host "---- plugin log lines (must show that the plugin loaded):"; Write-Host $b.active
-if (-not $b.active) {
+if (-not $b.active -and $ExpectRefused) {
+  # Windows resolves a DLL's imports when it is loaded: a DLL built for other ggml headers may not load at all. llama.cpp then says so and runs the normal way,
+  # which is a refusal with a printed reason too. No line at all is not.
+  $lf = Select-String -Path (Join-Path $out "plugin.err.txt") -Pattern "failed to load" -SimpleMatch | Select-Object -First 1 | ForEach-Object { $_.Line }
+  if (-not $lf) { Write-Host "FAIL: -ExpectRefused, but there is neither a 'moe-cache:' line nor a 'failed to load' line: the DLL was skipped without a printed reason"; exit 2 }
+  Write-Host "llama.cpp did not load the DLL and said so ($lf); comparing the answers with stock"
+} elseif (-not $b.active) {
   $lf = Select-String -Path (Join-Path $out "plugin.err.txt") -Pattern "failed to load" -SimpleMatch | Select-Object -First 1 | ForEach-Object { $_.Line }
   if ($lf) { Write-Host "FAIL: llama.cpp could not load the DLL ($lf). An empty reason on Windows usually means a missing dependency DLL; check with: dumpbin /dependents (or objdump -p) on the DLL" }
   else { Write-Host "FAIL: no 'moe-cache:' line in the plugin run, the DLL was not loaded (wrong ggml API? see $out\plugin.err.txt)" }
   exit 2
 }
-if ($b.disabled -or -not $b.cache) { Write-Host "FAIL: the plugin loaded but the cache was not on (no 'moe-cache: cache mode' line, or 'plugin disabled'): this run proves nothing"; exit 2 }
+if ($ExpectRefused -and -not $b.active) {
+} elseif ($ExpectRefused) {
+  if (-not $b.disabled -or $b.cache) { Write-Host "FAIL: -ExpectRefused, but the plugin did not refuse (no 'plugin disabled' line, or the cache was on)"; exit 2 }
+  Write-Host "the plugin refused, as expected; comparing the answers with stock"
+} elseif ($b.disabled -or -not $b.cache) { Write-Host "FAIL: the plugin loaded but the cache was not on (no 'moe-cache: cache mode' line, or 'plugin disabled'): this run proves nothing"; exit 2 }
 if ($b.stats) { Write-Host "cache: $($b.stats)" }
 if (-not ($a.texts | Where-Object { $_.Length -gt 0 })) { Write-Host "FAIL: every stock answer is empty, so the comparison exercised no decoding"; exit 2 }
 $same = 0; for ($i = 0; $i -lt $prompts.Count; $i++) { if ($a.texts[$i] -ceq $b.texts[$i]) { $same++ } }

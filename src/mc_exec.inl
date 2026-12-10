@@ -767,6 +767,9 @@ void print_capabilities(state_t & s) {
             o += " long_prompt_gpu=off(no GPU device)";
         }
     }
+    if (s.gpu_dev) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start
+        o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
+    }
     if (s.gpu_dev) {
         const shared_plan_t sp = shared_gpu_plan(s, s.gpu_dev);
         if (sp.shared) {

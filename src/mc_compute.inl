@@ -713,10 +713,12 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             if (gr.n_tok < s.gpu_min_tokens) {
                 continue;
             }
-            if (c->gpu_failed || s.graphs.load() < c->gpu_retry_at) {
+            if (c->gpu_failed || s.gpu_blocks_off || s.graphs.load() < c->gpu_retry_at) {
                 // PREFILL-622: a throw in an earlier group of this graph ended the GPU blocks: the rest go to the CPU without another try (and another log line).
-                // TRAPS-A: such blocks (and those while the GPU waits after a failure) count as fallbacks too: they run on the CPU instead of the GPU
-                note_gpu_fallback(s, c->gpu_failed ? "GPU blocks are off for the rest of this run after an earlier GPU failure" : "GPU blocks pause after an earlier GPU failure");
+                // TRAPS-A: such blocks (and those while the GPU waits after a failure) count as fallbacks too: they run on the CPU instead of the GPU.
+                // LAUNCHER-1462: after the second NaN/inf block result (mc_backend.inl) GPU blocks are off for the process (s.gpu_blocks_off)
+                note_gpu_fallback(s, s.gpu_blocks_off ? "GPU blocks are off for the rest of this run after bad (NaN/inf) GPU block results"
+                                     : c->gpu_failed ? "GPU blocks are off for the rest of this run after an earlier GPU failure" : "GPU blocks pause after an earlier GPU failure");
                 continue;
             }
             std::vector<ggml_tensor *> seg;

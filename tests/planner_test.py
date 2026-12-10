@@ -758,5 +758,39 @@ check(abs(s3["per_layer"] - 3 * s1["per_layer"]) < 0.05 * s1["per_layer"],
       f"a -1-of-3 name is read as all 3 shards (experts per layer {s3['per_layer'] / 1e9:.1f} GB vs 3 x {s1['per_layer'] / 1e9:.1f} GB)")
 os.environ.pop("MOE_PLAN_MINI")
 
+# LAUNCHER-1462: the start line that names the hooked plugin file and both API numbers; an unreadable side is said (a reporter's logs could not tell which build ran)
+_env_lib = os.environ.pop("MOE_CACHE_LIB", None)
+_l = _mc.plugin_file_line("/x/llama-server", "/k/ggml-moe-cache-api4.dll", "4", "4")
+check(_l == "moe-cache: plugin file: /k/ggml-moe-cache-api4.dll (picked by the launcher; build api4); /x/llama-server needs build api4", f"plugin file line, both known [{_l}]")
+_l = _mc.plugin_file_line("/x/llama-server", "/k/ggml-moe-cache-api3.dll", None, "3")
+check("/x/llama-server needs build api not readable" in _l and "could not check that the two match" in _l and "/k/ggml-moe-cache-api3.dll" in _l,
+      f"plugin file line: an engine whose ggml version cannot be read is said, with the missing match check [{_l}]")
+check("build api not readable" in _mc.plugin_file_line("/x/ls", "/k/old.so", "3", None), "plugin file line: a build with no API string is said")
+os.environ["MOE_CACHE_LIB"] = "/k/mine.so"
+check("(set by MOE_CACHE_LIB;" in _mc.plugin_file_line("/x/ls", "/k/mine.so", "3", "3") and "(picked by the launcher;" in _mc.plugin_file_line("/x/ls", "/k/other.so", "3", "3"),
+      "plugin file line: says whether the file came from MOE_CACHE_LIB or the launcher's pick (an env value that gave way is not called yours)")
+os.environ.pop("MOE_CACHE_LIB")
+
+
+class _M1462:          # plugin_lib_stage prints the line whenever the plugin is used, and not for a stock run
+    def ls_api(self, ls): return None
+    def lib_api(self, lib): return "3"
+    def pick_lib(self, ls): return "/k/lib.so"
+    def ls_found_line(self, ls): return None
+    def lib_exists(self, lib): return True
+
+
+import io, contextlib  # noqa: E402
+_o, _e = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(_o), contextlib.redirect_stderr(_e):
+    _r1 = _mc.plugin_lib_stage("/x/ls", True, False, False, _M1462())
+    _mid = len(_o.getvalue() + _e.getvalue())
+    _mc.plugin_lib_stage("/x/ls", True, True, False, _M1462())
+_t = _o.getvalue() + _e.getvalue()
+check(_r1 == "/k/lib.so" and "plugin file: /k/lib.so" in _t[:_mid] and "could not check" in _t[:_mid] and "plugin file" not in _t[_mid:],
+      f"plugin_lib_stage: an unreadable engine version is no longer silent; a stock run prints no plugin line [{_t.strip()}]")
+
+if _env_lib is not None:
+    os.environ["MOE_CACHE_LIB"] = _env_lib
 print(f"planner checks: {len(fails)} failed")
 sys.exit(1 if fails else 0)
