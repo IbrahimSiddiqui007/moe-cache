@@ -729,9 +729,9 @@ os.environ.pop("MOE_PLAN_MINI")
 # LAUNCHER-1462: the start line that names the hooked plugin file and both API numbers; an unreadable side is said (a reporter's logs could not tell which build ran)
 _env_lib = os.environ.pop("MOE_CACHE_LIB", None)
 _l = _mc.plugin_file_line("/x/llama-server", "/k/ggml-moe-cache-api4.dll", "4", "4")
-check(_l == "moe-cache: plugin file: /k/ggml-moe-cache-api4.dll (picked by the launcher; built for ggml backend API 4); llama-server uses API 4", f"plugin file line, both known [{_l}]")
+check(_l == "moe-cache: plugin file: /k/ggml-moe-cache-api4.dll (picked by the launcher; built for ggml backend API 4); /x/llama-server uses API 4", f"plugin file line, both known [{_l}]")
 _l = _mc.plugin_file_line("/x/llama-server", "/k/ggml-moe-cache-api3.dll", None, "3")
-check("llama-server uses API not readable" in _l and "could not check that the two match" in _l and "/k/ggml-moe-cache-api3.dll" in _l,
+check("/x/llama-server uses API not readable" in _l and "could not check that the two match" in _l and "/k/ggml-moe-cache-api3.dll" in _l,
       f"plugin file line: an engine whose ggml version cannot be read is said, with the missing match check [{_l}]")
 check("built for ggml backend API not readable" in _mc.plugin_file_line("/x/ls", "/k/old.so", "3", None), "plugin file line: a build with no API string is said")
 os.environ["MOE_CACHE_LIB"] = "/k/mine.so"

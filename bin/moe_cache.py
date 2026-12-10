@@ -4817,7 +4817,7 @@ def plugin_file_line(ls, lib, want, have):
     (a reporter's logs could not tell which build ran: the plugin's own start line prints upstream's API number, the same for two of our builds).
     An unreadable side is said, with what follows from it: the launcher could not check the match."""
     src = "set by MOE_CACHE_LIB" if os.environ.get("MOE_CACHE_LIB") == lib else "picked by the launcher"
-    line = f"moe-cache: plugin file: {lib} ({src}; built for ggml backend API {have or 'not readable'}); llama-server uses API {want or 'not readable'}"
+    line = f"moe-cache: plugin file: {lib} ({src}; built for ggml backend API {have or 'not readable'}); {ls} uses API {want or 'not readable'}"
     if not want or not have:
         line += (": the launcher could not check that the two match (the plugin checks the ggml it is loaded into and prints its own line; "
                  "MOE_CACHE_LIB picks another build)")
