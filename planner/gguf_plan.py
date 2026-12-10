@@ -1158,7 +1158,57 @@ def plan_table_lines(rows, ctx):
     return out
 
 
-MTP_DRAFT_GIB = 0.85          # MTP's draft context on the GPU (planner/plan.py's figure, GLM on the PC, RESULTS 62); used until a load with MTP on was measured
+MTP_DRAFT_GIB = 0.85          # MTP's draft context on the GPU (planner/plan.py's figure, GLM on the PC, RESULTS 62); used until a load with MTP on was measured (the floor of the estimate below)
+# LAUNCHER-813 (2026-12-10): the draft context's KV cache has the full context, so a fixed 0.85 GiB fell short at long context, and its compute buffer is sized for the
+# draft's micro-batch (llama-server: the target's -ub unless --spec-draft-n-ubatch), so it fell short at -ub 4096 too. The estimate is now: the MTP layer(s)' KV cache at this
+# context from the header (f16: llama-server's draft context does not take -ctk / -ctv) + the h_nextn buffer + a compute buffer that grows with the draft micro-batch,
+# never under MTP_DRAFT_GIB. Constants from one model (laptop RTX 4060 Vulkan, llama.cpp b12969, Qwen4-35B-A3B UD-Q4_K_M, 32k; drafting-1 prof/p1, p2): compute 226.4 MiB at
+# -ub 512 and 659.8 MiB at 2048 (a line through both), h_nextn 64.1 MiB at both; a forecast for other models. A load recorded with MTP on replaces all of it.
+MTP_DRAFT_COMPUTE_MIB_AT0 = 81.7        # compute buffer line: MiB at a micro-batch of 0 ...
+MTP_DRAFT_COMPUTE_MIB_PER_UB = 0.2826   # ... plus MiB per token of the draft micro-batch
+MTP_DRAFT_HNEXTN_MIB = 64.1
+
+
+def mtp_draft_kv_bytes(path, ctx):
+    """LAUNCHER-813: the MTP draft context's KV cache at `ctx` (bytes), from the header: the NextN layers (the last <arch>.nextn_predict_layers blocks, which kv_bytes()
+    leaves out) x their KV heads x (key + value length) in f16, plus one indexer key per token and layer on models with a sparse-attention indexer. Qwen4-35B-A3B at 32k:
+    64 MiB KV + 16 MiB indexer, as llama-server reports it. 0 when the header has no NextN layers or a layout this does not model (the MTP_DRAFT_GIB floor then holds)."""
+    try:
+        m = read_meta(shards(path)[0])
+    except Exception:
+        return 0
+    arch = m.get("general.architecture")
+    g = lambda k, d=None: m.get(f"{arch}.{k}", d)
+    blocks, n_next, heads, kvh = g("block_count"), int(g("nextn_predict_layers", 0) or 0), g("attention.head_count"), g("attention.head_count_kv")
+    if not isinstance(blocks, int) or n_next <= 0 or g("attention.key_length_mla") is not None or g("attention.kv_lora_rank") is not None:
+        return 0
+    if isinstance(heads, list):
+        heads = max((h for h in heads if isinstance(h, int)), default=0)
+    if not isinstance(heads, int) or heads <= 0:
+        return 0
+    if isinstance(kvh, list):
+        if len(kvh) < blocks or not all(isinstance(x, int) and x >= 0 for x in kvh):
+            return 0
+        n_kv = sum(kvh[blocks - n_next:blocks])
+    else:
+        n_kv = n_next * (kvh or heads)
+    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
+    v_len = g("attention.value_length") or k_len
+    per_tok = n_kv * (k_len + v_len) * 2.0
+    if g("attention.indexer.key_length"):
+        per_tok += 2 * n_next * g("attention.indexer.key_length") * 2.0
+    return ctx * per_tok
+
+
+def mtp_draft_estimate_mib(path, ctx, draft_ub):
+    """LAUNCHER-813: the MTP draft context's GPU memory (MiB) when no load with MTP on was recorded: -> (MiB, the parts in words)."""
+    kv = mtp_draft_kv_bytes(path, ctx) / 1048576
+    comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub
+    est = kv + MTP_DRAFT_HNEXTN_MIB + comp
+    floor = MTP_DRAFT_GIB * 1024
+    parts = (f"KV cache {kv:.0f} MiB at this context (header, f16) + h_nextn {MTP_DRAFT_HNEXTN_MIB:.0f} + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
+             f"(our laptop, one model: a forecast) = {est:.0f} MiB" + (f", raised to the {floor:.0f} MiB floor (one model on our PC)" if est < floor else ""))
+    return max(est, floor), parts
 GAP_SOURCES = ("nvidia-smi", "nvidia-smi-free")  # free figures that overstate what llama.cpp can fill: nvidia-smi's (total - used) is ~0.4 GiB above CUDA's free on the RTX 4060 laptop
 
 
@@ -1347,7 +1397,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1360,7 +1410,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     plugin: the plugin runs (only then is the room for its long-prompt GPU block kept free: stock llama-server has no such block). measured: what the last real
     loads on this machine measured (planner/load_record.py lookup): {"non_expert_mib", "gap_mib", "draft_mib", "buffers": {ub: {"compute_mib", "context_mib"}}}; a missing part
     falls back to the header (weights, KV) or our tables (compute buffer, gap). free_source: where `free` came from ("nvidia-smi" overstates it by the CUDA
-    reserve and context, SMI_GAP_GIB until measured). mtp: MTP drafting is on (its draft context needs GPU memory, MTP_DRAFT_GIB until a load with MTP was recorded).
+    reserve and context, SMI_GAP_GIB until measured). mtp: MTP drafting is on (its draft context needs GPU memory: a recorded load with MTP on, else mtp_draft_estimate_mib(),
+    LAUNCHER-813). mtp_draft_ub: the draft micro-batch you set (--spec-draft-n-ubatch); None = llama-server's default, the target's -ub.
     keep_ub: a stock cache on a CUDA llama-server keeps -ub 2048 (CACHE-1187; measured on one NVIDIA laptop only), see the cache branch below.
     loop_n_head: a looped model's head count for its dense relative-position bias buffer (LAUNCHER-1284/1303). None (the default) = read from the header (loop_heads:
     <arch>.loop.count > 1) only when loop_ubs is given (loop_plan's plans at the rule's small -ub), else 0 = not counted, as before 2026-11-25: on CUDA the bias is not a
@@ -1427,15 +1478,27 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     else:
         gap = 0.0
         note("gpu_overhead_mib", 0, "constant", f"none counted for this free figure ({free_source or 'given'}); no load recorded here")
-    draft = 0.0
-    if mtp:
-        if measured.get("draft_mib"):
-            draft = measured["draft_mib"] * MiB
-            note("mtp_draft_mib", draft / MiB, "measured", "MTP's draft context on the GPU (KV, recurrent state and compute buffer), from llama-server's buffer lines at the last load with MTP on")
-        else:
-            draft = MTP_DRAFT_GIB * 2**30
-            note("mtp_draft_mib", draft / MiB, "constant", "MTP's draft context on the GPU (one model on our PC); no load with MTP on was recorded here")
-    free = free - gap - draft
+    draft_at = len(inputs)          # the draft's note goes here once the micro-batch is chosen (it depends on it)
+
+    def draft_measured(u):
+        """The draft context's MiB recorded at a load with MTP on at the target micro-batch u, or None. measured["drafts"] = {ub: MiB} (the launcher's lookup per -ub);
+        a bare measured["draft_mib"] without it (older callers, tests) counts at every -ub."""
+        by_ub = measured.get("drafts")
+        if isinstance(by_ub, dict):
+            v = by_ub.get(u, by_ub.get(str(u)))
+            return float(v) if isinstance(v, (int, float)) and v > 0 else None
+        v = measured.get("draft_mib")
+        return float(v) if isinstance(v, (int, float)) and v > 0 else None
+
+    def draft_for(u):
+        """LAUNCHER-813: bytes of the MTP draft context at the target micro-batch u (0 without MTP): the recorded figure at u, else the estimate."""
+        if not mtp:
+            return 0.0
+        m = draft_measured(u)
+        if m is not None:
+            return m * MiB
+        return mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u))[0] * MiB
+    free = free - gap
 
     rule = plan_rule_active(fit_params)
     if rule and fit_params:
@@ -1524,11 +1587,11 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         if buf is None:
             continue
         block = block_for(ub)
-        room = room_bytes(free, buf, reserve_gb, block) - fixed
+        room = room_bytes(free, buf, reserve_gb, block) - fixed - draft_for(ub)
         if room > 0 or ub == 512 or fixed_ub:
             best = (ub, room)
             break
-    ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed)
+    ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed - draft_for(512))
     block = block_for(ub)
     if fixed_ub:
         why.append(f"micro-batch {ub} as asked")
@@ -1538,7 +1601,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         ub = 1024
         buf = cbm(1024, False) or 0
         block = block_for(1024)
-        room = room_bytes(free, buf, reserve_gb, block) - fixed
+        room = room_bytes(free, buf, reserve_gb, block) - fixed - draft_for(1024)
         why.append("GPU cache requested: micro-batch limited to 1024 (the cache gains more than a bigger batch)")
     cache_room = room
     cache_mib = int(cache_room // 1048576) if cache_room > 0 else 0
@@ -1592,7 +1655,15 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # the hard fit is judged at the smallest micro-batch (-ub 512, or the plan's own when smaller) and without the long-prompt block: a big -ub you chose, or a long-prompt block that
     # does not fit, is a speed question; only weights + KV + the smallest compute buffer + reserve beyond the free memory means the KV type does not fit (LAUNCHER-1354, D1)
     buf_min = min([v for v in (cbm(512, True), comp) if v is not None] or [0])
-    hard_room = room_bytes(free, buf_min, reserve_gb, 0) - fixed
+    hard_room = room_bytes(free, buf_min, reserve_gb, 0) - fixed - draft_for(min(512, ub))
+    if mtp:
+        if draft_measured(ub) is not None:
+            inputs.insert(draft_at, {"setting": "mtp_draft_mib", "value": round(draft_measured(ub)), "source": "measured",
+                                     "why": "MTP's draft context on the GPU (KV, recurrent state and compute buffer), from llama-server's buffer lines at the last load with MTP on"})
+        else:
+            d_mib, parts = mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or ub))
+            inputs.insert(draft_at, {"setting": "mtp_draft_mib", "value": round(d_mib), "source": "constant",
+                                     "why": f"MTP's draft context on the GPU, no load with MTP on recorded here: {parts}"})
     if block_cap:
         # the cut is kept only when it frees an expert layer against the full-room plan (same ncm, all layers on the CPU: the full room and no cap, as before)
         full = tune(**dict(args, cut_block=False, loop_n_head=loop_n_head))

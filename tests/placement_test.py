@@ -180,6 +180,46 @@ mtr = {r["setting"]: r for r in mtm["inputs"]}
 check(mtr.get("mtp_draft_mib", {}).get("source") == "constant" and mtr["gpu_overhead_mib"]["source"] == "measured" and mtm["n_cpu_moe"] > plan(32768, as_measured(m32))["n_cpu_moe"],
       "MTP on with a measured overhead (measured on a load without MTP): the draft constant is still added on top (critic M2)")
 
+# LAUNCHER-813: the draft context's KV cache follows the context and its compute buffer the draft micro-batch (never under the old 0.85 GiB floor)
+_rm, _sh = gguf_plan.read_meta, gguf_plan.shards
+QW4 = {"general.architecture": "qwen4exp", "qwen4exp.block_count": 41, "qwen4exp.nextn_predict_layers": 1, "qwen4exp.attention.head_count": 16,
+       "qwen4exp.attention.head_count_kv": 2, "qwen4exp.attention.key_length": 256, "qwen4exp.attention.value_length": 256, "qwen4exp.attention.indexer.key_length": 128}
+try:
+    gguf_plan.shards = lambda p: [p]
+    gguf_plan.read_meta = lambda p: QW4
+    kv32 = gguf_plan.mtp_draft_kv_bytes("q4.gguf", 32768) / MIB
+    check(abs(kv32 - 80.0) < 0.01, f"draft KV of a Qwen4-35B-A3B-like header at 32k: 64 MiB KV + 16 MiB indexer, as llama-server printed ({kv32:.2f})")
+    check(abs(gguf_plan.mtp_draft_kv_bytes("q4.gguf", 262144) / MIB - 640.0) < 0.01, "draft KV grows with the context (256k: 640 MiB)")
+    e32 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 2048)[0]
+    e256 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 262144, 2048)[0]
+    e4096 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 4096)[0]
+    e512 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 512)
+    check(e32 == 0.85 * 1024 and abs(e256 - (640 + 64.1 + 81.7 + 0.2826 * 2048)) < 0.5 and abs(e4096 - (80 + 64.1 + 81.7 + 0.2826 * 4096)) < 0.5,
+          f"draft estimate: the 870 MiB floor at 32k -ub 2048 (real 804), {e256:.0f} at 256k, {e4096:.0f} at -ub 4096 (both were 870 before)")
+    check(e512[0] == 0.85 * 1024 and "floor" in e512[1] and "forecast" in e512[1], f"a small draft estimate keeps the floor and says it is a forecast ({e512[1]})")
+    gguf_plan.read_meta = lambda p: {"general.architecture": "x", "x.block_count": 4, "x.attention.head_count": 4}
+    check(gguf_plan.mtp_draft_kv_bytes("x.gguf", 32768) == 0, "no NextN layers in the header: no draft KV (the floor holds)")
+finally:
+    gguf_plan.read_meta, gguf_plan.shards = _rm, _sh
+_kv = gguf_plan.mtp_draft_kv_bytes
+try:
+    gguf_plan.mtp_draft_kv_bytes = lambda path, ctx: ctx * 2560.0           # a long-context draft KV (2.5 KiB per token: 640 MiB at 256k)
+    lo, hi = plan(32768, mtp=True), plan(262144, mtp=True)
+    nm = lambda t: {r["setting"]: r for r in t["inputs"]}["mtp_draft_mib"]
+    check(nm(lo)["value"] == 870 and abs(nm(hi)["value"] - (640 + 64.1 + 81.7 + 0.2826 * hi["ub"])) < 1 and nm(hi)["value"] > 870 and "KV cache 640 MiB" in nm(hi)["why"],
+          f"the plan counts the draft's KV at the context: {nm(lo)['value']} MiB at 32k, {nm(hi)['value']} MiB at 256k ({nm(hi)['why']})")
+    off256 = plan(262144)
+    check(hi["ub"] == off256["ub"] and abs((off256["room_mib"] - hi["room_mib"]) - nm(hi)["value"]) <= 2 and hi["n_cpu_moe"] >= off256["n_cpu_moe"],
+          f"256k: the room left for experts shrinks by the draft ({off256['room_mib']} -> {hi['room_mib']} MiB; {hi['n_cpu_moe']} CPU layers with MTP, {off256['n_cpu_moe']} without)")
+    u4, u4s = plan(32768, mtp=True, ub=4096), plan(32768, mtp=True, ub=4096, mtp_draft_ub=512)
+    check(nm(u4)["value"] > 1300 and nm(u4s)["value"] == 870, f"-ub 4096: the draft's compute follows the draft micro-batch ({nm(u4)['value']} MiB; with --spec-draft-n-ubatch 512: {nm(u4s)['value']})")
+    md = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=2048)
+    md4 = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=4096)
+    check(nm(md)["source"] == "measured" and nm(md)["value"] == 400 and nm(md4)["source"] == "constant" and nm(md4)["value"] > 1300,
+          "a draft recorded at -ub 2048 is used at 2048 only; at -ub 4096 the estimate stands (it would under-count there)")
+finally:
+    gguf_plan.mtp_draft_kv_bytes = _kv
+
 # ---- 5. PC 35B 32k spill (LAUNCHER-1152): the old first placement said 0 and its shortcut kept it ----
 import importlib.util   # noqa: E402
 spec = importlib.util.spec_from_file_location("plan_mod", os.path.join(HERE, "planner", "plan.py"))
