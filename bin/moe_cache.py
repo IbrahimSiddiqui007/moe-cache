@@ -800,11 +800,6 @@ def conv_state_parts(model, ctx, kv):
     return fixed / 2**20, (full - fixed) / 2**20 / int(ctx)
 
 
-def conv_state_mib(parts, tokens):
-    """The saved state (MiB, lower bound) of a conversation of `tokens` tokens, from conv_state_parts; None when unknown."""
-    return None if not parts else parts[0] + parts[1] * tokens
-
-
 CKPT_MIN_STEP = 8192          # llama-server's checkpoint_min_step (common.h): user turns closer than this to the last checkpoint get none
 CKPT_DEFAULT = 32             # llama-server's n_ctx_checkpoints default (common.h); the launcher passes 8 in agent mode
 
@@ -816,11 +811,17 @@ def conv_state_mib_ckpt(parts, tokens, n_ckpt):
     return parts[0] + parts[1] * tokens + parts[0] * n_ckpt
 
 
+CKPT_PER_PROMPT = 3          # checkpoints of one chat prompt (work/llama-0098/tools/server/server-context.cpp): two near its end, 4 + n_ubatch and 4 tokens
+                             # before it (4610-4625, created at 4676-4689 because near_prompt_end, 4636), and one at the start of the last user message (4599-4604, 4639).
+                             # A raw /completion prompt has no user spans and keeps 2 (laptop 12-10: 515 MiB estimated with 2, 516 measured).
+
+
 def cache_reach_tokens(cram_mib, parts, max_ckpt, chat):
-    """The longest conversation (tokens) a prompt cache of cram_mib holds. One long prompt keeps 2 checkpoints (the last user message and the prompt end:
-    server-context.cpp 4599-4604, 4676-4689); a long chat also keeps one per user turn at least CKPT_MIN_STEP tokens after the last, up to max_ckpt."""
+    """The longest conversation (tokens) a prompt cache of cram_mib holds. One long prompt keeps CKPT_PER_PROMPT checkpoints; a long chat also keeps one
+    per earlier user turn that starts more than CKPT_MIN_STEP tokens after the last checkpoint (server-context.cpp 4599-4604: the batch breaks there, and
+    4679-4683 creates one), so at most one per CKPT_MIN_STEP tokens; never more than max_ckpt (2750: the oldest is dropped)."""
     def size(t):
-        n = min(max_ckpt, 2 + (t // CKPT_MIN_STEP if chat else 0))
+        n = min(max_ckpt, CKPT_PER_PROMPT + (t // CKPT_MIN_STEP if chat else 0))
         return conv_state_mib_ckpt(parts, t, n)
     lo, hi = 0, 1 << 22
     while lo < hi:                  # the largest t with size(t) <= cram (size grows with t)
@@ -840,9 +841,12 @@ def cache_reach_line(cram, parts, ctx, extra=()):
     chat = min(cache_reach_tokens(int(cram), parts, max_ckpt, chat=True), int(ctx))
     if chat >= int(ctx):
         return None
+    if one < 1000:
+        return (f"moe-cache: prompt cache {cram} MiB cannot hold a conversation of this model (a short one already needs about "
+                f"{conv_state_mib_ckpt(parts, 1000, min(max_ckpt, CKPT_PER_PROMPT)):.0f} MiB): conversations are not kept. -- --cache-ram MiB changes it")
     k = lambda t: "the whole context" if t >= int(ctx) else f"about {t // 1000}k tokens"
     both = f"{k(one)} for one long prompt, {k(chat)} for a long chat of many turns" if chat < one - 999 else k(one)
-    ck = (f"; each saved conversation also carries its checkpoints, {parts[0]:.0f} MiB each, up to {max_ckpt}" if parts[0] >= 1 else "")
+    ck = (f"; each saved conversation also carries its checkpoints, about {parts[0]:.0f} MiB each, up to {max_ckpt}" if parts[0] >= 1 and max_ckpt > 0 else "")
     return (f"moe-cache: prompt cache {cram} MiB holds a conversation of {both} (estimates from the model's header{ck}); longer ones are not kept "
             "(llama-server skips them, and they are processed again when they come back). -- --cache-ram MiB changes it")
 
@@ -6163,7 +6167,7 @@ def host_reserve_mib(cram, agent):
 def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None):
     """ENGINE-029, stage "prompt cache": llama-server's --cache-ram (8 GiB by default, which competes with the expert cache): 2 GiB, 0 below 16 GB of memory, MOE_CACHE_PROMPT_CACHE_MIB, cut to what Windows' free commit can carry; and the host reserve told to the plugin. Yours after -- always wins. extra and env grow in place. Returns the cache size as text or None."""
     cram = arg_after(extra, "--cache-ram", "-cram")
-    min_state = conv_state_mib_ckpt(state_parts, MIN_CACHED_TOKENS, 2) if state_parts else None      # LAUNCHER-1473: a cache below this keeps nothing
+    min_state = conv_state_mib_ckpt(state_parts, MIN_CACHED_TOKENS, CKPT_PER_PROMPT) if state_parts else None      # LAUNCHER-1473: a cache below this keeps nothing
     cram_auto = False             # True when the launcher chose it (yours after -- always wins)
     if cram is None:
         try:
@@ -6180,7 +6184,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
                     cram = pcm
                 elif cache_floor_mib(cram, min_state) != int(cram):
                     floored = True      # LAUNCHER-1473: the rule's size cannot hold even a small conversation
-                    say(f"moe-cache: prompt cache: 0 MiB instead of {cram}: a {MIN_CACHED_TOKENS // 1024}k-token conversation already needs about {int(min_state)} MiB "
+                    say(f"moe-cache: prompt cache: 0 MiB instead of {cram}: a {MIN_CACHED_TOKENS // 1024}k-token conversation with its {CKPT_PER_PROMPT} checkpoints already needs about {int(min_state)} MiB "
                         "(KV cache + recurrent state), and llama-server silently skips a saved state bigger than its cache; -- --cache-ram MiB sets it")
                     cram = "0"
                 extra += ["--cache-ram", cram]
@@ -6201,7 +6205,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
                     extra[len(extra) - 1 - extra[::-1].index("--cache-ram") + 1] = str(fit)
                     room = commit_plan(cfree, a.vram, int(cram))[0]
                     if fit == 0 and room > 0:
-                        say(f"moe-cache: prompt cache {cram} -> 0 MiB: Windows' free commit leaves room for {room} MiB, and a {MIN_CACHED_TOKENS // 1024}k-token "
+                        say(f"moe-cache: prompt cache {cram} -> 0 MiB: Windows' free commit leaves room for {room} MiB, and a {MIN_CACHED_TOKENS // 1024}k-token (with its {CKPT_PER_PROMPT} checkpoints) "
                             f"conversation already needs about {int(min_state)} MiB, so a cache that small would keep nothing (llama-server skips a saved state "
                             "bigger than its cache; LAUNCHER-1473)", err=True)
                     else:

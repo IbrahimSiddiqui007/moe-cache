@@ -372,7 +372,8 @@ def api_mismatch_test(model):
             p5, _ = plan(make(None, "2"))
             checks.append((p5 is not None and p5.engine == "plugin", "server API unreadable: nothing assumed, plugin plan kept"))
             # LAUNCHER-1473 end to end (critic 55b96819 item 2): the reach line comes from the synthetic model's real GGUF header (conv_state_parts,
-            # gguf_plan.kv_bytes; the model has a recurrent state) at 16 GB+ of memory (the 2048 MiB rule) and 208k context; a None from the header path fails here
+            # gguf_plan.kv_bytes; this synthetic model has no recurrent state, so no checkpoint clause) at 16 GB+ of memory (the 2048 MiB rule) and 208k context;
+            # a None from the header path fails here
             p6, txt6 = plan(make("3", "3"), "--ram", "32", "--ctx", "208896")
             checks.append((p6 is not None and "--cache-ram" in p6.cmd and p6.cmd[p6.cmd.index("--cache-ram") + 1] == "2048"
                            and "prompt cache 2048 MiB holds a conversation of about" in txt6 and "longer ones are not kept" in txt6,   # the synthetic model has no recurrent state: no checkpoint clause
