@@ -35,6 +35,10 @@ check(len(lines) == 2 and "LLAMA_ARG_CACHE_TYPE_K=q8_0" in lines[0] and "-ctk f1
 check("LLAMA_ARG_REPACK=1" in lines[1] and "do not count it" in lines[1], "an env setting the plan does not see: said")
 check(mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {"LLAMA_ARG_HOST": "0.0.0.0", "LLAMA_ARG_LOG_VERBOSITY": "3"}) == [], "host and logging settings: no warning")
 check(mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {}) == [], "nothing set: no line")
+check(mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {"LLAMA_ARG_TOP_P": "0.9", "LLAMA_ARG_REASONING": "on"}) == [],
+      "third critic 1: sampling / thinking variables are read by the launcher (sampling_args): no warning")
+_l = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf", "--jinja", "-fa", "on"], {"LLAMA_ARG_JINJA": "0"})
+check(len(_l) == 1 and _l[0].endswith("-- --jinja)") and "VALUE" not in _l[0], f"third critic 2: a switch gets no VALUE in the advice [{_l}]")
 # llama.cpp reads LLAMA_ARG_NO_<X> only for a switch with a --no- twin (common/arg.cpp get_value_from_env): --jinja yes; -fa and --host no
 _l = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf", "--jinja"], {"LLAMA_ARG_NO_JINJA": "1"})
 check(len(_l) == 1 and "LLAMA_ARG_NO_JINJA=1" in _l[0] and "--jinja" in _l[0] and "NOT used" in _l[0], f"critic 12: LLAMA_ARG_NO_JINJA is matched to the --jinja the launcher passes [{_l}]")
@@ -76,7 +80,10 @@ with tempfile.TemporaryDirectory() as t:
     r = lp.run_case("linux", ["--ram", "12", "--ctx", "16384"], [], m, t)
     check("the launcher's default" not in r["stdout"] + r["stderr"], "your own --ctx: not called a default")
     r = lp.run_case("linux", ["--ram", "12"], ["-c", "0"], m, t)
+    _own = mc.model_train_ctx(m)
     check("the launcher's default" not in r["stdout"] + r["stderr"], "2nd critic 3: your -c 0 (the model's own context): not called the launcher's default")
+    check(_own and f"-c 0 = the model's own context: {_own} tokens" in r["stdout"] + r["stderr"] and f"-c {_own}" in cmd_of(r) and " -c 0" not in cmd_of(r),
+          f"third critic 4: -c 0 is planned and passed at the GGUF's own context ({_own})")
     r = lp.run_case("linux", ["--ram", "12", "--ctx", "8192"], ["-nopo"], m, t)
     check(r["rc"] == 0 and "-nopo" not in cmd_of(r).split() and "--no-op-offload" in cmd_of(r) and "-nopo is not a llama.cpp flag" in r["stdout"] + r["stderr"],
           "2nd critic 2: -nopo (not a llama.cpp flag) is passed as --no-op-offload and said")

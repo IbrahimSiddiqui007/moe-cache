@@ -6346,12 +6346,26 @@ LLAMA_ARG_ENV = {("-m", "--model"): "LLAMA_ARG_MODEL", ("-ngl", "--n-gpu-layers"
                  ("--spec-draft-n-max",): "LLAMA_ARG_SPEC_DRAFT_N_MAX", ("-md", "--model-draft"): "LLAMA_ARG_SPEC_DRAFT_MODEL", ("--moe-cache-mib",): "LLAMA_ARG_MOE_CACHE_MIB",
                  ("-fitt", "--fit-target"): "LLAMA_ARG_FIT_TARGET", ("--reasoning-budget",): "LLAMA_ARG_THINK_BUDGET", ("-rea", "--reasoning"): "LLAMA_ARG_REASONING",
                  ("--chat-template-kwargs",): "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", ("--host",): "LLAMA_ARG_HOST", ("--api-key",): "LLAMA_ARG_API_KEY"}
+LLAMA_ARG_READ = {"LLAMA_ARG_TEMPERATURE", "LLAMA_ARG_TOP_P", "LLAMA_ARG_TOP_K", "LLAMA_ARG_MIN_P", "LLAMA_ARG_PRESENCE_PENALTY", "LLAMA_ARG_REASONING",
+                  "LLAMA_ARG_THINK_BUDGET", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS"}   # sampling_args reads these as your settings (no card value over them; the sampling line says so)
 LLAMA_ARG_NEG_ENV = {"LLAMA_ARG_JINJA"}      # the variables in LLAMA_ARG_ENV whose flag has a --no- twin (--jinja / --no-jinja), so LLAMA_ARG_NO_<X> is read too
 LLAMA_ARG_NO_ENV = {"--no-warmup", "--mlock", "--no-mmap", "--mmap", "-nopo", "--no-op-offload", "-sps", "--slot-prompt-similarity", "--threads-batch", "-tb", "--timeout",
                     "--fit", "--no-jinja", "--no-kv-offload", "-nkvo", "--cpu-moe"}
 # set by the launcher itself, or harmless for the plan (logging, CORS, the key: passed through on purpose)
 LLAMA_ARG_ENV_OK = {"LLAMA_ARG_HOST", "LLAMA_ARG_CORS_ORIGINS", "LLAMA_ARG_API_KEY", "LLAMA_ARG_API_KEY_FILE", "LLAMA_ARG_LOG_COLORS", "LLAMA_ARG_LOG_FILE", "LLAMA_ARG_LOG_PREFIX",
                     "LLAMA_ARG_LOG_TIMESTAMPS", "LLAMA_ARG_LOG_VERBOSITY", "LLAMA_ARG_LOG_JSONL", "LLAMA_ARG_ENDPOINT_METRICS", "LLAMA_ARG_ENDPOINT_PROPS", "LLAMA_ARG_ENDPOINT_SLOTS"}
+
+
+def model_train_ctx(model):
+    """The model's own training context (<arch>.context_length in the GGUF header), or None when it cannot be read."""
+    try:
+        planner_path()
+        from gguf_plan import read_meta
+        m = read_meta(model_parts(model)[0])
+        v = m.get(f"{m.get('general.architecture')}.context_length")
+        return int(v) if v else None
+    except Exception:
+        return None
 
 
 def llama_arg_env_lines(cmd, environ=None):
@@ -6373,12 +6387,12 @@ def llama_arg_env_lines(cmd, environ=None):
         if pos in passed:
             v = arg_after(cmd, passed[pos]) or ""
             v = "" if re.match(r"--?[A-Za-z]", v) else v            # a switch (--jinja): the next token is another flag, not its value
-            flag = ("--no-" + passed[pos].lstrip("-")) if pos != name else f"{passed[pos]} VALUE"
+            flag = ("--no-" + passed[pos].lstrip("-")) if pos != name else (f"{passed[pos]} VALUE" if v else passed[pos])     # a switch takes no value (third critic, finding 2)
             out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {v}".rstrip()
                        + f", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- {flag})")
-        else:
-            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set: if llama-server reads it, the launcher does not (it reads no LLAMA_ARG_* settings), so its "
-                       "memory plan and its start lines do not count it; pass the flag after -- instead so the plan sees it")
+        elif name not in LLAMA_ARG_READ:     # third critic, finding 1: the sampling and thinking variables ARE read (sampling_args), so no warning for them
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set: if llama-server reads it, the launcher's memory plan and its start lines do not "
+                       "count it; pass the flag after -- instead so the plan sees it")
     return out
 
 
@@ -7155,6 +7169,16 @@ def _launch_plan(a, extra, argv, machine):
     if "-nopo" in extra:        # LAUNCHER-1464 second critic, finding 2: llama.cpp has no -nopo (common/arg.cpp: --no-op-offload only) and would refuse to start
         extra = ["--no-op-offload" if x == "-nopo" else x for x in extra]
         say("moe-cache: -nopo is not a llama.cpp flag (llama-server would refuse to start): passed as --no-op-offload")
+    if str(arg_after(extra, "-c", "--ctx-size") or "").strip() == "0":
+        # LAUNCHER-1464 third critic, finding 4: llama-server runs -c 0 at the model's own training context, so the plan must use that length too
+        own = model_train_ctx(a.model)
+        if own:
+            extra = [x for i, x in enumerate(extra) if x not in ("-c", "--ctx-size") and (i == 0 or extra[i - 1] not in ("-c", "--ctx-size"))]
+            user_flags["ctx"] = own
+            say(f"moe-cache: -c 0 = the model's own context: {own} tokens (read from the GGUF header); the plan and the command use that number")
+        else:
+            say(f"moe-cache: WARNING: -c 0 asks for the model's own context, which could not be read from the GGUF header: the memory plan uses "
+                f"{a.ctx or (65536 if a.agent else 8192)} tokens while llama-server runs the model's own length; pass --ctx N instead", err=True)
     _ub = a.ub if str(a.ub).isdigit() else arg_after(extra, "-ub", "--ubatch-size")
     a.plan_ub = int(_ub) if _ub and str(_ub).isdigit() else None          # LAUNCHER-1131 F1: the user's own -ub (None: the dense plan runs at llama.cpp's default 512)
     user_extra = list(extra)             # LAUNCHER-994: what the user gave after `--` (the stages below add their own flags to extra); the auto-tune leaves those settings alone
