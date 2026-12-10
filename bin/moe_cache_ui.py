@@ -376,7 +376,7 @@ def server_has_mtp(ls):
     return _MTP_SERVER[ls]
 
 
-def mtp_reason(path, want, agent, ls, approx=""):
+def mtp_reason(path, want, agent, ls, approx="", engine="auto"):
     """The launcher's MTP line for this model and setting (its own mtp_choice(): the head in the file, or a separate one), without the prefix; None
     when the launcher would say nothing. want: None (auto), True (--mtp), False (--no-mtp). approx: the page's --approx tier; a tier with the model's own
     drafting turns MTP on as the launcher does (mtp_choice tier=)."""
@@ -388,7 +388,7 @@ def mtp_reason(path, want, agent, ls, approx=""):
         return None
     try:
         import moe_cache_approx as ax
-        tier = "spec-exact" in (ax.TIERS.get(approx or "") or {}).get("modes", [])
+        tier = "spec-exact" in (ax.TIERS.get(approx or "") or {}).get("modes", []) and engine != "stock"      # Start refuses --approx with --stock (approx_stage)
         why = mc.mtp_choice(want, agent, path, head, declared, lambda: bool(ls and server_has_mtp(ls)), False, mc.is_dense_model(path), tier=tier)[1]
     except SystemExit as e:                     # --mtp the launcher would refuse: say so before Start
         return f"MTP: Start would stop with: {e}"
@@ -682,7 +682,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
             R.append("tuner: " + w)
     if plan.get("note"):
         R.append("planner: " + plan["note"])
-    m = mtp_reason(path, mtp, agent, ls, approx)
+    m = mtp_reason(path, mtp, agent, ls, approx, engine)
     if m:
         R.append(m)
     out["summary"] = summary(out, mode, engine)

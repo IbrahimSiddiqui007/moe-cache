@@ -208,6 +208,9 @@ try:
     gguf_plan.read_meta = lambda p: GLM
     gk = gguf_plan.mtp_draft_kv_bytes("g.gguf", 262144) / MIB
     ge = gguf_plan.mtp_draft_estimate_mib("g.gguf", 262144, 2048)
+    gguf_plan.read_meta = lambda p: dict(GLM, **{"glm.attention.indexer.key_length": 128})
+    check(abs(gguf_plan.mtp_draft_kv_bytes("g.gguf", 262144) / MIB - (288.0 + 128.0)) < 0.01, "MLA with an indexer: its keys are counted too (128 MiB at 256k)")
+    gguf_plan.read_meta = lambda p: GLM
     check(abs(gk - 288.0) < 0.01 and "MLA layout" in ge[1] and "assumed" in ge[1] and ge[0] > 870, f"MLA (GLM-like) header: draft KV = (latent 512 + rope 64) x 2 B per token, 288 MiB at 256k, labelled assumed ({ge[1]})")
     gguf_plan.read_meta = lambda p: dict(GLM, **{"glm.rope.dimension_count": None})
     check(gguf_plan.mtp_draft_kv_bytes("g.gguf", 262144) == 0 and "not modelled" in gguf_plan.mtp_draft_estimate_mib("g.gguf", 262144, 2048)[1],

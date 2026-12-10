@@ -1191,9 +1191,10 @@ def mtp_draft_kv_bytes(path, ctx):
         # MLA (GLM-5.3, DeepSeek-like): llama.cpp caches the compressed latent (kv_lora_rank) plus the rope part of the key per token and layer, f16. ASSUMED from that layout,
         # not checked against a draft log of such a model (none here); without both header values the layout is not modelled (0, the caller says so)
         rope = g("rope.dimension_count")
-        return ctx * n_next * (int(rank) + int(rope)) * 2.0 if isinstance(rank, int) and isinstance(rope, int) else 0
-    if g("attention.sliding_window") is not None:
-        return 0
+        if not (isinstance(rank, int) and isinstance(rope, int)):
+            return 0
+        idx = 2 * n_next * g("attention.indexer.key_length") * 2.0 if g("attention.indexer.key_length") else 0      # a sparse-attention indexer's keys, as below
+        return ctx * (n_next * (rank + rope) * 2.0 + idx)
     if isinstance(heads, list):
         heads = max((h for h in heads if isinstance(h, int)), default=0)
     if not isinstance(heads, int) or heads <= 0:
@@ -1230,7 +1231,7 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub):
         has_next = int(_m.get(f"{_a}.nextn_predict_layers", 0) or 0) > 0
     except Exception:
         mla = has_next = False
-    kv_text = (f"KV cache {kv:.0f} MiB at this context (header, f16" + ("; MLA layout: latent + rope key, assumed" if mla else "") + ")" if kv
+    kv_text = (f"KV cache {kv:.0f} MiB at this context (header, f16" + ("; MLA layout: latent + rope key (+ indexer keys when the header has them), assumed, not checked against a log" if mla else "") + ")" if kv
                else "KV cache not modelled for this model's layout (only the floor below covers it)" if has_next
                else "no KV cache in the header's MTP layers (a separate head file: only the floor below covers its KV)")
     comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub

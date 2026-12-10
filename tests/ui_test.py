@@ -1310,6 +1310,7 @@ check(ui.mtp_reason(small["path"], None, False, "ls-new") == _r, "MTP: plain ser
 check(ui.mtp_reason(small["path"], True, True, "ls-new").startswith("MTP on: the model has an MTP head"), "MTP: On (--mtp) in Agent mode: on, and why")
 check(ui.mtp_reason(small["path"], None, False, "ls-new", "safe").startswith("MTP on: the model has an MTP head") and ui.mtp_reason(small["path"], None, False, "ls-new", "bogus").startswith("MTP off"),
       "MTP: Auto with an --approx tier that drafts: on, as Start runs it (the page line follows the tier)")
+check(ui.mtp_reason(small["path"], None, False, "ls-new", "safe", "stock").startswith("MTP off"), "MTP: a tier with the stock engine: not claimed on (Start refuses --approx with --stock)")
 check("no MTP speculative decoding" in ui.mtp_reason(small["path"], True, True, "ls-old"), "MTP: On with an old llama-server: says Start would stop, and why")
 check(ui.mtp_reason(small["path"], False, True, "ls-new") == "MTP off (--no-mtp)", "MTP: Off")
 check(ui.mtp_reason(blob, True, True, "ls-new").startswith("MTP: Start would stop with: --mtp: the model has no MTP head"), "MTP: On for a model without a head: says Start would stop")
