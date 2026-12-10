@@ -176,17 +176,8 @@ def parse_fit_print(text):
 
 
 def kv_flags(kv):
-    """The -ctk / -ctv flags for a KV type as the planner holds it (gguf_plan.kv_elems): False / "f16" = none (llama.cpp's f16), True = q8_0 both, "q4_0" = q4_0 both,
-    a (K, V) pair = those types. Before, only True gave flags, so your own q4_0 (or a K / V mix) was projected as f16."""
-    if isinstance(kv, (tuple, list)):
-        k, v = kv
-    elif kv is True:
-        k = v = "q8_0"
-    elif isinstance(kv, str) and kv != "f16":
-        k = v = kv
-    else:
-        return []
-    return ["-ctk", str(k), "-ctv", str(v)]
+    """The -ctk / -ctv flags for a KV type as the planner holds it (one rule: gguf_plan.kv_flags)."""
+    return gguf_plan.kv_flags(kv)
 
 
 def fit_check(fit_params, path, ctx, ub, args, n_cpu_moe, cards, kv_q8=False, margin_mib=256, timeout=90, runner=None):

@@ -4369,7 +4369,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     # DeepSeek 3a8fce84 (pre-existing): your own -ctk / -ctv after -- are sized as given (q4_0, a K q8_0 / V q4_0 pair), as the dense path does (kv_plan_type); kv_q8 alone is
     # False whenever you set them, so a q4_0 KV cache was planned as f16. Without -ctk / -ctv this is kv_q8 itself (the kv-fit comparison passes True / False).
     kv_plan = kv_plan_type(extra, kv_q8)
-    kv_user = arg_after(extra, "-ctk", "--cache-type-k") is not None or arg_after(extra, "-ctv", "--cache-type-v") is not None
+    kv_user = kv_user_set(extra)
     if a.ub == "auto" or gcache == "auto" or (ub_asked or "").isdigit():
         try:
             planner_path()
@@ -4851,16 +4851,40 @@ KV_4BIT_COST = ("floor-corrected on Qwen3-30B-A3B MoE, a different model, laptop
 KV_K8V4 = ("q8_0", "q4_0")          # LAUNCHER-1063: K q8_0 / V q4_0 (laptop, 27B, against f16: top-1 94.6 % between q8/q8 96.5 % and q4/q4 92.9 %: K matters more than V)
 
 
-def kv_plan_type(extra, kv_q8=False):
-    """The KV type the memory planner sizes, from -ctk / -ctv in the command (a type missing there is f16, llama.cpp's default) or the launcher's own q8_0 flag:
-    False (f16 both), True (q8_0 both), "q4_0" (both), or a (K, V) pair for any other mix."""
+KV_ENV = ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")      # llama-server reads these when -ctk / -ctv are not on its command line
+
+
+def kv_given(extra):
+    """(K, V) your command (-ctk / -ctv after --) or, without them, llama-server's environment (LLAMA_ARG_CACHE_TYPE_K / _V) sets; None for one not set."""
     k, v = arg_after(extra, "-ctk", "--cache-type-k"), arg_after(extra, "-ctv", "--cache-type-v")
     if k is None and v is None:
-        return bool(kv_q8)
-    k, v = k or "f16", v or "f16"
-    if k == v:
-        return {"f16": False, "q8_0": True, "q4_0": "q4_0"}.get(k, False)
-    return (k, v)
+        k, v = (os.environ.get(n) or None for n in KV_ENV)
+    return k, v
+
+
+def kv_user_set(extra):
+    """True when you chose the KV types yourself (-ctk / -ctv after --, or LLAMA_ARG_CACHE_TYPE_K / _V): your types win over --fast=kv, so the launcher suggests no
+    other KV type then (DeepSeek e76491fe note 2: one rule for the MoE and the dense path; your own explicit f16 is a choice too)."""
+    return any(x is not None for x in kv_given(extra))
+
+
+def kv_plan_type(extra, kv_q8=False):
+    """The KV type the memory planner sizes: your -ctk / -ctv (after --), else the launcher's own q8_0 flag (it adds -ctk / -ctv itself, which win over the environment),
+    else LLAMA_ARG_CACHE_TYPE_K / _V from the environment llama-server inherits (DeepSeek e76491fe note 4), else f16. -> False (f16 both), True (q8_0 both), a type name
+    (q4_0, q5_1, bf16, f32 ...), or a (K, V) pair (gguf_plan.kv_type_of). A type the planner does not know is sized as f16, with one line (note 3)."""
+    k, v = arg_after(extra, "-ctk", "--cache-type-k"), arg_after(extra, "-ctv", "--cache-type-v")
+    if k is None and v is None:
+        if kv_q8:
+            return True
+        k, v = (os.environ.get(n) or None for n in KV_ENV)
+        if k is None and v is None:
+            return False
+    planner_path()
+    from gguf_plan import kv_type_of
+    kv, unknown = kv_type_of(k, v)
+    for t in unknown:
+        say_once(f"kv-unknown-{t}", f"moe-cache: KV cache type {t} is not in the planner's table: its memory is sized as f16 (errs high; the plan may keep fewer layers on the GPU than fit)")
+    return kv
 
 
 def kv_fit_index(kv_k, kv_v=None):
@@ -5406,7 +5430,7 @@ def weights_ram_stage(a, model, ctx, cmd, machine, stock_path):
         else:              # the plugin sizes its own RAM from the available RAM (LAUNCHER-1145): only its floor (cache + the rest of the server) and the streamed-file term can fail to fit
             room0 = (avail or 0) - ram_keep_bytes(total or 0)
             need = WEIGHTS_PLUGIN_MIN_GIB * 2**30 + (RAM_STREAM_GIB * 2**30 if float(lay.get("total_bytes", 0)) > room0 else 0.0)
-        kvq = kv_quantized(cmd)
+        kvq = kv_plan_type(cmd, False)          # the exact KV type (q4_0 sized as q4_0, not as q8_0; DeepSeek e76491fe note 3)
         d = weights_ram_check(need, avail, total, ctx=int(ctx), ctx_user=bool(getattr(a, "ctx", None)) and not getattr(a, "ctx_from_pick", False), stock_path=stock_path, cpu_expert_bytes=cpu_exp,
                               kv_at=(lambda c: kv_bytes(model, c, kv_q8=kvq)) if str(ngl) != "0" else None, table_bytes=table)
     except Exception as e:
@@ -5877,8 +5901,8 @@ def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, 
     if gcache == "off" and ncmoe_user is None and tuned:
         # the one placement function (planner map fix 1): its answer always wins; the old shortcut kept planner/plan.py's 0 ("every expert fits") without checking
         ncmoe = str(tuned["n_cpu_moe"])
-        if not kv_q8 and not a.fast and arg_after(extra, "-ctk", "--cache-type-k") is None and arg_after(extra, "-ctv", "--cache-type-v") is None:
-            # the hint is about an f16 KV cache the launcher chose: your own -ctk / -ctv win over --fast=kv (DeepSeek 3a8fce84 note 1, the same gate as the -ub warning)
+        if not kv_q8 and not a.fast and not kv_user_set(extra):
+            # the hint is about an f16 KV cache the launcher chose: your own -ctk / -ctv (or LLAMA_ARG_CACHE_TYPE_K / _V) win over --fast=kv; one rule with the dense path (kv_user_set)
             try:
                 from gguf_plan import fast_kv_hint, plan_free_bytes
                 # LAUNCHER-1182 (c): the same free figure as the plan (the measured room when it is the smaller one), through the one shared calculation
@@ -6653,7 +6677,7 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         return None
     if r["n_off"] is None:
         say(f"moe-cache: dense model: the KV cache for {ctx} tokens ({r['kv_gib']:.1f} GiB) leaves too little GPU memory even with every FFN weight in RAM; llama.cpp's --fit places the layers"
-            + ("" if kv_q8 else " (a q8_0 KV cache halves it, approximate: moe-cache-server ... -- -ctk q8_0 -ctv q8_0)"))
+            + ("" if kv_q8 or kv_user_set(extra) else " (a q8_0 KV cache halves it, approximate: moe-cache-server ... -- -ctk q8_0 -ctv q8_0)"))      # your own KV types: no other suggested (kv_user_set)
         return None
     if not r["n_off"]:
         return None

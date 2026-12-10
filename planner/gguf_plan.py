@@ -433,6 +433,42 @@ KV_ELEM = {False: 2.0, True: 34 / 32, "q4_0": 18 / 32}       # bytes per K/V val
 KV_ELEM_BY_NAME = {"f16": 2.0, "bf16": 2.0, "f32": 4.0, "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32, "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32}      # bytes per value of llama.cpp's -ctk / -ctv types (checked at the source: ggml's block_q4_1 is d(2) + m(2) + qs[16] = 20 bytes per 32 values; 24 bytes is q5_1)
 
 
+def kv_type_of(k, v):
+    """The KV type the planner sizes for -ctk k / -ctv v (either may be None: llama.cpp's f16), as one value: False (f16 both), True (q8_0 both), a type name for
+    any other same type llama.cpp has (q4_0, q5_1, bf16, f32 ...; KV_ELEM_BY_NAME), or a (K, V) pair. -> (type, [names not in KV_ELEM_BY_NAME]); an unknown name is
+    sized as f16 (errs high) and the caller says so. DeepSeek e76491fe note 3: q5_1, q4_1, iq4_nl, bf16 and f32 pairs were all sized as f16."""
+    k, v = k or "f16", v or "f16"
+    unknown = [t for t in dict.fromkeys((k, v)) if t not in KV_ELEM_BY_NAME]
+    if k == v:
+        return ({"f16": False, "q8_0": True}.get(k, k if k in KV_ELEM_BY_NAME else False)), unknown
+    return (k, v), unknown
+
+
+def kv_flags(kv):
+    """The -ctk / -ctv flags for a KV type as the planner holds it: False / "f16" = none (llama.cpp's f16), True = q8_0 both, a type name = that type both, a (K, V) pair
+    = those types (llama-fit-params and the multi-GPU projection; before, only True gave flags, so q4_0 or a mix was measured as f16)."""
+    if isinstance(kv, (tuple, list)):
+        k, v = kv
+    elif kv is True:
+        k = v = "q8_0"
+    elif isinstance(kv, str) and kv != "f16":
+        k = v = kv
+    else:
+        return []
+    return ["-ctk", str(k), "-ctv", str(v)]
+
+
+def kv_key(kv):
+    """The KV part of a measured-buffer key: False / True for f16 and q8_0 (what the keys held before, so those entries are still found), "K/V" for any other type
+    (measured on its own, never matched with an f16 or q8_0 entry)."""
+    f = kv_flags(kv)
+    if not f:
+        return False
+    if f[1] == f[3] == "q8_0":
+        return True
+    return f"{f[1]}/{f[3]}"
+
+
 def kv_elems(kv):
     """(bytes per K value, bytes per V value) for a KV type (LAUNCHER-1063): False / "f16" = f16, True / "q8_0" = q8_0 for both, "q4_0" = q4_0 for both, or a pair
     ("q8_0", "q4_0") = K type, V type (llama.cpp's -ctk / -ctv; K matters more for quality than V)."""
@@ -526,7 +562,10 @@ def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4):
 
 def _kv_or_flat(path, ctx, kv_q8=False):
     kv = kv_bytes(path, ctx, kv_q8)
-    return kv if kv is not None else ctx * 40e3 * (0.53 if kv_q8 else 1.0)
+    if kv is not None:
+        return kv
+    ek, ev = kv_elems(kv_q8)
+    return ctx * 40e3 * (ek + ev) / 4.0         # the flat figure is for f16; other types by their bytes per value (q8_0 0.53 as before, q4_0 0.28, f32 2.0)
 
 
 def smi_gap_gib(free_source=None):
@@ -1012,7 +1051,7 @@ def fit_disk_key(fit_params, path, ctx, ub, kv_q8):
         gpu = gpu_identity()
         if not gpu:
             return None
-        return json.dumps([_file_id(os.path.realpath(fit_params)), [_file_id(x) for x in shards(path)], ctx, ub, bool(kv_q8), gpu])
+        return json.dumps([_file_id(os.path.realpath(fit_params)), [_file_id(x) for x in shards(path)], ctx, ub, kv_key(kv_q8), gpu])
     except OSError:
         return None
 
@@ -1046,7 +1085,7 @@ def _fit_disk_store(key, v):
 def fit_params_buffer_mib(fit_params, path, ctx, ub, kv_q8=False, timeout=90):
     """Compute buffer (MiB) llama.cpp itself would reserve for this model, context and -ub (-b raised to match, or the tool clamps -ub to 2048); None on any failure.
     Remembered for the process and on disk (PREFILL-180, ~3 s a measurement): the same model, context, -ub, KV type, GPU and tool files give the same figure."""
-    key = (fit_params, path, ctx, ub, bool(kv_q8))
+    key = (fit_params, path, ctx, ub, kv_key(kv_q8))
     if key in _FIT_CACHE:
         return _FIT_CACHE[key]
     dkey = fit_disk_key(fit_params, path, ctx, ub, kv_q8)
@@ -1058,8 +1097,7 @@ def fit_params_buffer_mib(fit_params, path, ctx, ub, kv_q8=False, timeout=90):
     if v is None:
         try:
             cmd = [fit_params, "-m", path, "-c", str(ctx), "-ub", str(ub), "-b", str(max(ub, 2048)), "-ngl", "99", "--n-cpu-moe", "999", "--fit-print", "on"]
-            if kv_q8:
-                cmd += ["-ctk", "q8_0", "-ctv", "q8_0"]
+            cmd += kv_flags(kv_q8)        # the KV types as planned (q4_0, a K / V mix: their own flags and key; DeepSeek e76491fe note 1)
             v = parse_fit_params_compute_mib(subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout).stdout)
         except Exception:
             pass
@@ -1072,7 +1110,7 @@ def fit_params_buffer_mib(fit_params, path, ctx, ub, kv_q8=False, timeout=90):
 def prefetch_fit_params(fit_params, path, ctx, ubs, kv_q8=False, workers=4):
     """PREFILL-181: measure the micro-batch candidates that are not remembered yet at the same time (the tool builds graphs with no_alloc, so the runs
     do not compete for GPU memory); the figures are the same as one by one, only the waiting is shorter. Returns the number of runs started."""
-    todo = [u for u in dict.fromkeys(ubs) if fit_params and (fit_params, path, ctx, u, bool(kv_q8)) not in _FIT_CACHE]
+    todo = [u for u in dict.fromkeys(ubs) if fit_params and (fit_params, path, ctx, u, kv_key(kv_q8)) not in _FIT_CACHE]
     if len(todo) < 2:
         return 0
     ts = [threading.Thread(target=fit_params_buffer_mib, args=(fit_params, path, ctx, u, kv_q8), daemon=True) for u in todo[:max(1, workers)]]
