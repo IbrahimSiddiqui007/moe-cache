@@ -1919,8 +1919,12 @@ def sampling_decide(meta, filename, extra, agent):
         args += [flags[0], f"{v:g}"]
     if not args and not left:
         return [], None
-    why = ("thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp "
-           "(0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values"
+    # the fields the modes do not share, named from `shared` (second critic, finding 4: not a fixed "temperature and top-p")
+    differ = [LLAMA_SAMPLING_DEFAULTS[fl[0]] for (key, fl), v in zip(SAMPLING_FLAGS, shared if unknown else ()) if v is None and fl[0] in LLAMA_SAMPLING_DEFAULTS]
+    why = ("thinking or not is decided per request, so only the values the card's modes share; "
+           + (f"{' and '.join(d.rsplit(' ', 1)[0] for d in differ)} {'is' if len(differ) == 1 else 'are'} left to llama.cpp ({' / '.join(d.rsplit(' ', 1)[1] for d in differ)}) "
+              "or the request; " if differ else "")
+           + "--reasoning on|off after -- fixes the mode and sets its card values"
            + ("; with --agent, --reasoning on gives the card's precise-coding values" if agent and "code" in modes else "") if unknown else
            {"think": "thinking", "nothink": "non-thinking", "code": "thinking, its precise-coding values for --agent"}[mode])
     if not args:        # every other value is yours or the GGUF's: the note about the presence penalty is still said (LAUNCHER-1462 plan review, finding 1)
@@ -6342,6 +6346,7 @@ LLAMA_ARG_ENV = {("-m", "--model"): "LLAMA_ARG_MODEL", ("-ngl", "--n-gpu-layers"
                  ("--spec-draft-n-max",): "LLAMA_ARG_SPEC_DRAFT_N_MAX", ("-md", "--model-draft"): "LLAMA_ARG_SPEC_DRAFT_MODEL", ("--moe-cache-mib",): "LLAMA_ARG_MOE_CACHE_MIB",
                  ("-fitt", "--fit-target"): "LLAMA_ARG_FIT_TARGET", ("--reasoning-budget",): "LLAMA_ARG_THINK_BUDGET", ("-rea", "--reasoning"): "LLAMA_ARG_REASONING",
                  ("--chat-template-kwargs",): "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", ("--host",): "LLAMA_ARG_HOST", ("--api-key",): "LLAMA_ARG_API_KEY"}
+LLAMA_ARG_NEG_ENV = {"LLAMA_ARG_JINJA"}      # the variables in LLAMA_ARG_ENV whose flag has a --no- twin (--jinja / --no-jinja), so LLAMA_ARG_NO_<X> is read too
 LLAMA_ARG_NO_ENV = {"--no-warmup", "--mlock", "--no-mmap", "--mmap", "-nopo", "--no-op-offload", "-sps", "--slot-prompt-similarity", "--threads-batch", "-tb", "--timeout",
                     "--fit", "--no-jinja", "--no-kv-offload", "-nkvo", "--cpu-moe"}
 # set by the launcher itself, or harmless for the plan (logging, CORS, the key: passed through on purpose)
@@ -6361,15 +6366,19 @@ def llama_arg_env_lines(cmd, environ=None):
             passed.setdefault(flag_env[f], f)
     out = []
     for name in sorted(k for k in environ if k.startswith("LLAMA_ARG_") and k not in LLAMA_ARG_ENV_OK):
-        # llama.cpp also reads LLAMA_ARG_NO_<X> for a switch whose variable is LLAMA_ARG_<X> (common/arg.cpp, get_value_from_env; critic finding 12)
-        pos = "LLAMA_ARG_" + name[len("LLAMA_ARG_NO_"):] if name.startswith("LLAMA_ARG_NO_") and name not in passed else name
+        # llama.cpp also reads LLAMA_ARG_NO_<X> for a switch that has a --no- twin (common/arg.cpp, get_value_from_env, only when args_neg is set;
+        # critic finding 12 and second critic finding 1: LLAMA_ARG_NO_HOST is --no-host's own variable, and -fa has no negated variable)
+        neg = "LLAMA_ARG_" + name[len("LLAMA_ARG_NO_"):] if name.startswith("LLAMA_ARG_NO_") else None
+        pos = neg if neg in LLAMA_ARG_NEG_ENV else name
         if pos in passed:
-            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {arg_after(cmd, passed[pos]) or ''}".rstrip()
-                       + ", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- "
-                       + f"{passed[pos]} VALUE)")
+            v = arg_after(cmd, passed[pos]) or ""
+            v = "" if re.match(r"--?[A-Za-z]", v) else v            # a switch (--jinja): the next token is another flag, not its value
+            flag = ("--no-" + passed[pos].lstrip("-")) if pos != name else f"{passed[pos]} VALUE"
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {v}".rstrip()
+                       + f", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- {flag})")
         else:
-            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set: llama-server uses it, but the launcher does not read LLAMA_ARG_* settings, so its memory "
-                       "plan and its start lines do not count it; pass it after -- instead so the plan sees it")
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set: if llama-server reads it, the launcher does not (it reads no LLAMA_ARG_* settings), so its "
+                       "memory plan and its start lines do not count it; pass the flag after -- instead so the plan sees it")
     return out
 
 
@@ -7143,6 +7152,9 @@ def _launch_plan(a, extra, argv, machine):
     if a.share_ram:
         share_ram_start(a, machine)
     user_flags, extra = adopt_user_flags(extra)
+    if "-nopo" in extra:        # LAUNCHER-1464 second critic, finding 2: llama.cpp has no -nopo (common/arg.cpp: --no-op-offload only) and would refuse to start
+        extra = ["--no-op-offload" if x == "-nopo" else x for x in extra]
+        say("moe-cache: -nopo is not a llama.cpp flag (llama-server would refuse to start): passed as --no-op-offload")
     _ub = a.ub if str(a.ub).isdigit() else arg_after(extra, "-ub", "--ubatch-size")
     a.plan_ub = int(_ub) if _ub and str(_ub).isdigit() else None          # LAUNCHER-1131 F1: the user's own -ub (None: the dense plan runs at llama.cpp's default 512)
     user_extra = list(extra)             # LAUNCHER-994: what the user gave after `--` (the stages below add their own flags to extra); the auto-tune leaves those settings alone
@@ -7156,7 +7168,7 @@ def _launch_plan(a, extra, argv, machine):
     if "ncmoe" in user_flags and a.n_cpu_moe is None:
         a.n_cpu_moe = user_flags["ncmoe"]
     ls, model, port = a.llama_server, a.model, a.port
-    ctx_defaulted = not a.ctx                       # LAUNCHER-1464: said at start (server_default_lines)
+    ctx_defaulted = not a.ctx and arg_after(user_extra, "-c", "--ctx-size") is None      # LAUNCHER-1464: said at start (server_default_lines); a -c 0 of yours is not a default
     ctx = a.ctx or (65536 if a.agent else 8192)     # agents send 5-20k-token preambles (tools, instructions); Hermes needs at least 64000
     gcache = a.gpu_cache or "off"
     if a.hybrid and gcache != "off":

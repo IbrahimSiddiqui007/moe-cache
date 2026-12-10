@@ -35,13 +35,13 @@ check(len(lines) == 2 and "LLAMA_ARG_CACHE_TYPE_K=q8_0" in lines[0] and "-ctk f1
 check("LLAMA_ARG_REPACK=1" in lines[1] and "do not count it" in lines[1], "an env setting the plan does not see: said")
 check(mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {"LLAMA_ARG_HOST": "0.0.0.0", "LLAMA_ARG_LOG_VERBOSITY": "3"}) == [], "host and logging settings: no warning")
 check(mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf"], {}) == [], "nothing set: no line")
-_fa = [e for fl, e in mc.LLAMA_ARG_ENV.items() if "-fa" in fl]
-if _fa:
-    _no = _fa[0].replace("LLAMA_ARG_", "LLAMA_ARG_NO_", 1)
-    _l = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf", "-fa", "on"], {_no: "1"})
-    check(len(_l) == 1 and "-fa on" in _l[0] and "NOT used" in _l[0], f"critic 12: {_no} (llama.cpp's negated form) is matched to the -fa the launcher passes [{_l}]")
-else:
-    check(False, "critic 12: -fa has a LLAMA_ARG_* name in LLAMA_ARG_ENV")
+# llama.cpp reads LLAMA_ARG_NO_<X> only for a switch with a --no- twin (common/arg.cpp get_value_from_env): --jinja yes; -fa and --host no
+_l = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf", "--jinja"], {"LLAMA_ARG_NO_JINJA": "1"})
+check(len(_l) == 1 and "LLAMA_ARG_NO_JINJA=1" in _l[0] and "--jinja" in _l[0] and "NOT used" in _l[0], f"critic 12: LLAMA_ARG_NO_JINJA is matched to the --jinja the launcher passes [{_l}]")
+_l = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf", "--host", "0.0.0.0"], {"LLAMA_ARG_NO_HOST": "1"})
+check(len(_l) == 1 and "NOT used" not in _l[0] and "do not count it" in _l[0], f"2nd critic 1: LLAMA_ARG_NO_HOST is --no-host's own variable, not a negated --host [{_l}]")
+_l = mc.llama_arg_env_lines(["llama-server", "-m", "m.gguf", "-fa", "on"], {"LLAMA_ARG_NO_FLASH_ATTN": "1"})
+check(len(_l) == 1 and "NOT used" not in _l[0], f"2nd critic 1: -fa has no negated variable: LLAMA_ARG_NO_FLASH_ATTN is not tied to -fa [{_l}]")
 
 with tempfile.TemporaryDirectory() as t:
     m = os.path.join(t, "synthetic-moe.gguf")
@@ -75,6 +75,11 @@ with tempfile.TemporaryDirectory() as t:
     check("context 65536 tokens (the launcher's default for --agent" in r["stdout"] + r["stderr"], "--agent without --ctx: the 65536 default is said")
     r = lp.run_case("linux", ["--ram", "12", "--ctx", "16384"], [], m, t)
     check("the launcher's default" not in r["stdout"] + r["stderr"], "your own --ctx: not called a default")
+    r = lp.run_case("linux", ["--ram", "12"], ["-c", "0"], m, t)
+    check("the launcher's default" not in r["stdout"] + r["stderr"], "2nd critic 3: your -c 0 (the model's own context): not called the launcher's default")
+    r = lp.run_case("linux", ["--ram", "12", "--ctx", "8192"], ["-nopo"], m, t)
+    check(r["rc"] == 0 and "-nopo" not in cmd_of(r).split() and "--no-op-offload" in cmd_of(r) and "-nopo is not a llama.cpp flag" in r["stdout"] + r["stderr"],
+          "2nd critic 2: -nopo (not a llama.cpp flag) is passed as --no-op-offload and said")
     r = lp.run_case("linux", ["--ram", "12", "--ctx", "16384"], ["-fa", "off"], m, t)
     check("flash attention on" not in r["stdout"] + r["stderr"] and "-fa off" in cmd_of(r), "your own -fa off: kept, and no -fa on line")
 
