@@ -234,6 +234,32 @@ def stage(argv=("--dry",), probe=True, retune=False, exact=False, stock=False, r
     out = []
     r = mc.autotune_stage(a, list(argv), list(BASE_CMD), list(BASE_ENV), [], model, 65536, ls, machine or M(tmp), "plugin", 40, say_fn=lambda t, err=False: out.append(t), runner=runner)
     return r + (out,)
+# LAUNCHER-1185 end to end (re-critic 9b4e97a6): a stored pick from a walk the budget cut is measured again at the next real start, its try counted once
+def _tune_files():
+    d = os.path.join(mc.CACHE_DIR, "autotune")
+    return [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".json")] if os.path.isdir(d) else []
+try:
+    stage()
+    fs = _tune_files()
+    for f in fs:
+        j = json.load(open(f)); j.update(walk_cut=True, walk_cut_tries=1); json.dump(j, open(f, "w"))
+    calls.clear()
+    _o = at.save
+    seen_tries = []
+    def _spy(cd, parts, res):
+        seen_tries.append(res.get("walk_cut_tries"))
+        return _o(cd, parts, res)
+    at.save = _spy
+    try:
+        cmd, env, info, out = stage()
+    finally:
+        at.save = _o
+    check(fs and calls and any("measured again now" in t for t in out), f"a cut pick is measured again at the next real start ({len(calls)} loads)")
+    check(seen_tries[:1] == [2], f"the try is counted once when it starts (stored tries {seen_tries})")
+finally:
+    for f in _tune_files():
+        os.unlink(f)
+    calls.clear()
 try:
     cmd, env, info, out = stage(probe=False)
     check(info["state"] == "pending" and cmd == BASE_CMD and not calls and not out, "dry-run / plan-json: no stored pick -> nothing measured, nothing said, plan unchanged")

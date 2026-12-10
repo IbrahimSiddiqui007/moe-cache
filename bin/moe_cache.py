@@ -4058,6 +4058,9 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
             tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **kw)
+            if tuned.get("ub_fit") and lm_:
+                say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block: long prompts are read on the CPU; -ub {tuned['ub_fit']} fits "
+                    "(a looped model keeps its own -ub rules, so it is not changed here)", err=True)
             if tuned.get("ub_fit") and not lm_:          # a looped model keeps its own -ub rules (its loop decisions were made from the asked -ub)
                 tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
@@ -4074,7 +4077,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
 
 
 def ub_too_big(a, extra, tuned, ub_asked, retune):
-    """LAUNCHER-1378: your -ub leaves the card no room for the long-prompt GPU block (every block of a long prompt would stay on the CPU, much slower, with
+    """LAUNCHER-1378 (not covered: -ub set through LLAMA_ARG_UBATCH, and multi-GPU plans): your -ub leaves the card no room for the long-prompt GPU block (every block of a long prompt would stay on the CPU, much slower, with
     no word before). The plan says why and uses the largest micro-batch whose block fits; --exact keeps your -ub (and says what it costs).
     Returns (tuned, ub_asked)."""
     asked, fit = int(ub_asked), int(tuned["ub_fit"])
@@ -6694,6 +6697,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
                 f"from the drive again, so loading it up to 5 times does not fit the {at.BUDGET_S:.0f} s budget; the plan as it is runs untuned")
         if getattr(a, "autotune_probe", False):
             say_fn(line)             # a plan that only describes (--dry-run, --plan-json, the control page) shows it in plan.autotune and stays as it was
+        if cut_hold[0]:
+            return apply_stored(cut_hold[0])
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     if not getattr(a, "autotune_probe", False):
         line = "moe-cache: auto-tune: " + ("--retune: the plans are measured again on the next real start" if a.retune else
@@ -6725,9 +6730,13 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     try:
         if not a.retune:                                  # the other start may have finished while this one waited for its turn
-            stored = fresh(at.load(CACHE_DIR, parts))
-            if stored:
-                return apply_stored(stored)
+            now_s = at.load(CACHE_DIR, parts)
+            held = cut_hold[0]
+            if not (held and now_s and now_s.get("tuned_at") == held.get("tuned_at")):      # re-critic 9b4e97a6: the held cut pick itself is measured, not applied
+                stored = fresh(now_s)
+                if stored:
+                    return apply_stored(stored)
+        a._cut_prev = cut_hold[0]                         # the tries count from the pick as it was before this start counted its try
         try:
             recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine)
         except Exception:
@@ -6827,10 +6836,12 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
     try:
         if res.get("state") not in ("aborted", "slow_load"):          # LAUNCHER-1042: a guard stop stores nothing; a load over SLOW_LOAD_S neither (tried again at the next start)
             if res.get("walk_cut"):
-                try:
-                    prev = at.load(CACHE_DIR, parts)
-                except Exception:
-                    prev = None
+                prev = getattr(a, "_cut_prev", None)
+                if prev is None:
+                    try:
+                        prev = at.load(CACHE_DIR, parts)
+                    except Exception:
+                        prev = None
                 res["walk_cut_tries"] = at.walk_cut_tries(res, prev)
             at.save(CACHE_DIR, parts, res)
     except OSError as e:
