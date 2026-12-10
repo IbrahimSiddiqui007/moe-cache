@@ -2498,6 +2498,7 @@ foreach ($k in $e.Keys) { $p = $k.Split('|'); if ($e[$k] -ge 0.5) { "gpu`t$($n[$
 (Get-Counter '\GPU Process Memory(*)\Dedicated Usage').CounterSamples | ForEach-Object { if ($_.CookedValue -ge 100MB -and $_.InstanceName -match 'pid_(\d+)_') { "mem`t$($n[$Matches[1]])`t$([int]($_.CookedValue/1MB))" } }
 Get-Process | ForEach-Object { $d = $_.TotalProcessorTime.TotalSeconds - $c1[[string]$_.Id]; if ($c1.ContainsKey([string]$_.Id) -and $d -ge 0.3) { "cpu`t$($_.ProcessName)`t$([math]::Round($d / 3 * 100))" } }
 """
+STOP_REPEAT_S = 2.0          # DeepSeek 73a87bcd item 2: a second SIGTERM this long after the one passed on kills a server that did not exit (sooner ones are repeats)
 STOP_TERM_S, STOP_KILL_S = 30.0, 45.0          # row 9: seconds after the first Ctrl-C before the launcher terminates / kills a server that did not exit
 BUSY_SKIP = {"idle", "system", "dwm", "csrss", "llama-server", "python", "pythonw", "powershell", "pwsh", "conhost", "moe-cache", "memory compression", "registry"}
 BUSY_LIMITS = {"gpu": 5.0, "mem": 1000.0, "cpu": 50.0}     # % of the engine, MB of GPU memory, % of one core: below these nothing is said
@@ -2580,7 +2581,7 @@ def say_exit(rc, seen, with_ready):
         return
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)   # Ctrl-C / terminate
     if seen.get("user_escalated") and not quiet:
-        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C (it did not exit by itself)", err=True)
+        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself)", err=True)
         return
     if rc not in (0, None) and not quiet:
         say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
@@ -2818,20 +2819,35 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     elif low and WINDOWS:
         kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
     p = subprocess.Popen(cmd, **kw)
-    # term["at"]: monotonic time at which the main loop passes a SIGTERM on (it alone reaps the server; DeepSeek b0d5c451 item 1); "sent": at most one
-    # forward per run (item 4); "asked": a SIGTERM came, so a later one only repeats it
-    term = {"at": None, "sent": False, "asked": False}
+    # term["at"]: monotonic time at which a SIGTERM is passed on; "sent": when it was (at most one forward per run, DeepSeek b0d5c451 item 4); "asked": a
+    # SIGTERM came; "kill": a later SIGTERM asked for the kill (DeepSeek 73a87bcd item 2). Only the main thread signals or polls here (b0d5c451 item 1)
+    term = {"at": None, "sent": None, "asked": False, "kill": False}
+    escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C or SIGTERM stays silent)
+    def note(msg):
+        try:
+            say(msg, err=True)
+        except Exception:              # stderr gone (closed pipe, no console): the stop goes on without its line (DeepSeek 73a87bcd item 1)
+            pass
     def forward_term():
-        """Called from the main loop only: passes a pending SIGTERM on, once."""
-        if term["at"] is not None and not term["sent"] and time.monotonic() >= term["at"]:
-            term["sent"] = True
-            try:
+        """Main thread only (the wait loop, or the SIGTERM handler on the plain path): passes a pending SIGTERM on, once; a server that has not exited
+        STOP_KILL_S later, or when a second SIGTERM asked for it, is killed (DeepSeek 73a87bcd item 2)."""
+        try:
+            if term["at"] is not None and term["sent"] is None and time.monotonic() >= term["at"]:
+                term["sent"] = time.monotonic()
                 if p.poll() is None:
                     p.terminate()
-            except OSError:
-                pass
+            elif term["sent"] is not None and p.poll() is None and (term["kill"] or time.monotonic() - term["sent"] > STOP_KILL_S):
+                why = "a second SIGTERM came" if term["kill"] else f"it did not exit {STOP_KILL_S:g} s after the SIGTERM"
+                p.kill()
+                escalated[0] = True
+                term["sent"], term["kill"] = float("inf"), False        # once
+                note(f"moe-cache: llama-server killed ({why})")
+        except OSError:
+            pass
     def stop(sig, frame):
         if term["asked"]:
+            if term["sent"] is not None and time.monotonic() - term["sent"] >= STOP_REPEAT_S:
+                term["kill"] = True                                    # the main loop kills it within a second and says so
             return
         term["asked"] = True
         if not sysd_group:
@@ -2844,13 +2860,13 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             Only decides: the main loop sends (item 1) and says nothing else to the server."""
             st = systemd_stopping(sysd_group)
             if st is True:
-                say("moe-cache: SIGTERM: systemd is stopping this unit and signals llama-server itself; not passed on", err=True)
+                note("moe-cache: SIGTERM: systemd is stopping this unit and signals llama-server itself; not passed on")
             elif st is False:
-                say("moe-cache: SIGTERM: not a systemd stop of this unit (unit still active): passed on to llama-server", err=True)
                 term["at"] = time.monotonic()
+                note("moe-cache: SIGTERM: not a systemd stop of this unit (unit still active): passed on to llama-server")
             else:
-                say(f"moe-cache: SIGTERM: this unit's state could not be read: llama-server gets {SYSD_GRACE_S:g} s to end on systemd's stop, then it is passed on", err=True)
                 term["at"] = time.monotonic() + SYSD_GRACE_S
+                note(f"moe-cache: SIGTERM: this unit's state could not be read: llama-server gets {SYSD_GRACE_S:g} s to end on systemd's stop, then it is passed on")
         threading.Thread(target=decide, daemon=True).start()
     if not WINDOWS:
         signal.signal(signal.SIGTERM, stop)        # at once after the start (DeepSeek d290e818 item 4): a SIGTERM from here on reaches the server
@@ -2968,7 +2984,6 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         say("moe-cache: this systemd unit has KillMode=control-group (installed before v0.3.10): systemd stops llama-server itself, so the launcher does not "
             "pass systemd's stop on (other SIGTERMs still are). Install the unit again (on-demand --install-autostart, or add KillMode=mixed to your own unit) for a clean stop", err=True)
     saved = False
-    escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C stays silent)
     first_int = [None, 0]              # audit 2026-12-06 row 9: time of the first Ctrl-C, and how many came
     def escalate():
         """After a Ctrl-C the child got the same signal and may still be saving: it gets time. A second Ctrl-C (or 30 s after the first) terminates it, a third (or 45 s) kills it:

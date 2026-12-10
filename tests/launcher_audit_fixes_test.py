@@ -233,6 +233,75 @@ if sys.platform.startswith("linux"):
     check(len(got4) == 1 and any(x.strip() == "PLAIN-RC 0" for x in lines4), f"SERVER-1465: run_plain_child's child gets a group SIGTERM once ({got4}, {[x.strip() for x in lines4 if x.startswith('PLAIN-RC')]})")
 check(all("_own_group_child" in open(os.path.join(HERE, "..", "bin", f)).read() for f in ("moe_cache.py", "moe_cache_bench.py")), "SERVER-1465: the probe, check, measure and bench children use _own_group_child")
 
+# DeepSeek 73a87bcd items 2-4: one forward per stop on the plain path too; a server that ignores the SIGTERM is killed (after STOP_KILL_S, or at once on a
+# second SIGTERM that comes STOP_REPEAT_S or more after the first); the real systemd_stopping against a stub systemctl; the real 10 s grace
+def term_run(setup, child_ignores, sends, child_s=20, extra_env=None):
+    """Runs run_child_once in a driver with `setup` (python statements on m), sends SIGTERM to the launcher at the times in `sends` (s after the child is up).
+    Returns (GOT lines with their time.time(), LAUNCHER-RC lines, stderr, the time.time() of the first send, seconds the launcher took)."""
+    child = ("import signal,time,os,sys; n=[0]\n"
+             "def h(sig, f):\n n[0]+=1; print('GOT', n[0], time.time(), flush=True)\n"
+             "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+             "t=time.time()\n"
+             f"while time.time()-t < {child_s} and (n[0] == 0 or {child_ignores!r}): time.sleep(0.05)\n"
+             "sys.exit(0)")
+    drv = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); %s; "
+           "rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), setup, child)
+    env = dict(os.environ, **(extra_env or {}))
+    lp = subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
+    lines = []
+    threading.Thread(target=lambda: [lines.append(x) for x in lp.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines):
+        time.sleep(0.05)
+    time.sleep(0.3)
+    t0 = time.time(); m0 = time.monotonic(); first = None
+    for at in sends:
+        time.sleep(max(0, m0 + at - time.monotonic()))
+        first = first or time.time()
+        os.kill(lp.pid, signal.SIGTERM)
+    try:
+        lp.wait(timeout=child_s + 15)
+    except subprocess.TimeoutExpired:
+        os.killpg(lp.pid, 9)
+    took = time.time() - t0
+    time.sleep(0.2)
+    err = lp.stderr.read()
+    return ([x.split() for x in lines if x.startswith("GOT")], [x.strip() for x in lines if x.startswith("LAUNCHER-RC")], err, first, took)
+
+if sys.platform.startswith("linux"):
+    got, rcs, err, _, _ = term_run("m.systemd_kills_group=lambda: False", False, (0, 0.2))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC 0"], f"plain path: two SIGTERMs, the server gets exactly one and ends with code 0 ({len(got)}, {rcs})")
+    got, rcs, err, _, took = term_run("m.systemd_kills_group=lambda: False; m.STOP_KILL_S=2.0", True, (0,))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "did not exit 2 s after the SIGTERM" in err and took < 8,
+          f"a server that ignores the SIGTERM is killed STOP_KILL_S later and the launcher says so ({len(got)}, {rcs}, {took:.1f} s)")
+    got, rcs, err, _, took = term_run("m.systemd_kills_group=lambda: False; m.STOP_KILL_S=60.0; m.STOP_REPEAT_S=1.0", True, (0, 1.5))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "a second SIGTERM came" in err and took < 6,
+          f"a second SIGTERM after STOP_REPEAT_S kills a server that ignored the first, and says so ({len(got)}, {rcs}, {took:.1f} s)")
+    got, rcs, err, _, _ = term_run("m.systemd_kills_group=lambda: ('moe-cache-server.service', True); m.systemd_stopping=lambda u: False; m.STOP_KILL_S=2.0", True, (0,))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"], f"control-group unit, not a systemd stop: an ignored SIGTERM is killed too ({len(got)}, {rcs})")
+
+    stubdir = tempfile.mkdtemp()
+    with open(os.path.join(stubdir, "systemctl"), "w") as f:
+        f.write('#!/bin/sh\ncase "$STUB_STATE" in fail) exit 1;; *) echo "$STUB_STATE";; esac\n')
+    os.chmod(os.path.join(stubdir, "systemctl"), 0o755)
+    _path, _ss = os.environ.get("PATH", ""), os.environ.get("STUB_STATE")
+    res = []
+    try:
+        os.environ["PATH"] = stubdir + os.pathsep + _path
+        for st in ("deactivating", "active", "fail"):
+            os.environ["STUB_STATE"] = st
+            res.append(mc.systemd_stopping(("moe-cache-server.service", True)))
+    finally:
+        os.environ["PATH"] = _path
+        os.environ.pop("STUB_STATE", None) if _ss is None else os.environ.__setitem__("STUB_STATE", _ss)
+    check(res == [True, False, None], f"the real systemd_stopping with a stub systemctl on PATH: deactivating / active / error ({res})")
+
+    got, rcs, err, first, _ = term_run("m.systemd_kills_group=lambda: ('moe-cache-server.service', True)", False, (0,), child_s=25,
+                                       extra_env={"PATH": stubdir + os.pathsep + _path, "STUB_STATE": "fail"})
+    lag = float(got[0][2]) - first if got else None
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC 0"] and lag is not None and 9.5 <= lag <= 12.5 and "could not be read" in err,
+          f"unit state unreadable (real systemctl call, stub fails): the SIGTERM is passed on after the real {mc.SYSD_GRACE_S:g} s grace ({lag})")
+
 # systemd_kills_group only for our own service: a terminal or app scope (INVOCATION_ID set) or the user manager above it is not one
 check(mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-x-2470.scope") == (None, False)
       and mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/moe-cache-server.service") == ("moe-cache-server.service", True)
