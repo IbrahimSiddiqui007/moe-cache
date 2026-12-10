@@ -759,12 +759,38 @@ def vram_for_commit(vram_gib, commit_free, host_gib=4.0):
     return max(0.0, min(vram_gib, commit_free / 2**30 - host_gib))
 
 
-def commit_plan(commit_free, vram_gib, cram_mib, margin_gib=2.0):
+def commit_plan(commit_free, vram_gib, cram_mib, margin_gib=2.0, state_mib=None):
     """How much prompt cache (MiB) fits in Windows' free commit next to the GPU allocations (Vulkan charges them to commit) and a margin:
-    (cache-ram MiB to use, short: True when even with no prompt cache the commit is too tight). Pure, so it is tested without Windows."""
+    (cache-ram MiB to use, short: True when even with no prompt cache the commit is too tight). Pure, so it is tested without Windows.
+    LAUNCHER-1473: with state_mib (one conversation's saved state at the full context, conv_state_mib) a size that fits but is below one state is 0:
+    llama-server skips a state bigger than its cache and still clears the idle slot, so such a cache drops conversations silently."""
     need_base = (float(vram_gib or 0) + margin_gib) * 2**30
     room_mib = int(max(0.0, commit_free - need_base) / 2**20)
-    return min(int(cram_mib), room_mib), commit_free < need_base
+    return cache_floor_mib(min(int(cram_mib), room_mib), state_mib), commit_free < need_base
+
+
+def cache_floor_mib(cram_mib, state_mib):
+    """LAUNCHER-1473: a prompt cache below one conversation's saved state (state_mib; None = unknown: kept) is 0. llama-server (server-slot-sched.cpp alloc:
+    'prompt state size ... exceeds cache size limit ..., skipping') does not save a state bigger than the cache, but still clears the idle slot it came
+    from (server-context.cpp cache_idle_slots), so that conversation is gone with no error. Laptop 2026-12-10: a 31k-token Qwen3.6-35B-A3B q8_0 state is
+    516 MiB; --cache-ram 512 dropped it three times in one run (sessions/hot-experts-1/files/slots_default/raw_pass1/C512)."""
+    cram_mib = int(cram_mib)
+    if state_mib and 0 < cram_mib < state_mib:
+        return 0
+    return cram_mib
+
+
+def conv_state_mib(model, ctx, kv):
+    """One conversation's saved state (MiB) at the full context ctx: KV cache + recurrent state for one slot (gguf_plan.kv_bytes, n_seq=1). A lower bound:
+    the server's entry also carries the context checkpoints (516 MiB measured against 389 estimated at 31k tokens, Qwen3.6-35B-A3B q8_0). None when the
+    header cannot be read or the layout is not modelled."""
+    try:
+        planner_path()
+        import gguf_plan
+        b = gguf_plan.kv_bytes(model, int(ctx), kv_q8=kv, n_seq=1)
+    except Exception:
+        return None
+    return int(b / 2**20) if b else None
 
 
 def win_dedicated_vram():
@@ -6080,7 +6106,7 @@ def host_reserve_mib(cram, agent):
     return max(int(cram), 0) + (1024 if agent else 0)
 
 
-def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
+def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_mib=None):
     """ENGINE-029, stage "prompt cache": llama-server's --cache-ram (8 GiB by default, which competes with the expert cache): 2 GiB, 0 below 16 GB of memory, MOE_CACHE_PROMPT_CACHE_MIB, cut to what Windows' free commit can carry; and the host reserve told to the plugin. Yours after -- always wins. extra and env grow in place. Returns the cache size as text or None."""
     cram = arg_after(extra, "--cache-ram", "-cram")
     cram_auto = False             # True when the launcher chose it (yours after -- always wins)
@@ -6094,11 +6120,17 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
                 # idea L05 (MOE_CACHE_PROMPT_CACHE_MIB=N, unset = the rule above): set the prompt cache from evidence instead of the fixed split (0 = off); the number
                 # to use is the one where the saved reprocessing stops paying for the expert-cache RAM it takes (tools/agent_bench.py at two settings)
                 pcm = os.environ.get("MOE_CACHE_PROMPT_CACHE_MIB", "")
+                floored = False
                 if re.fullmatch(r"[0-9]+", pcm):
                     cram = pcm
+                elif cache_floor_mib(cram, state_mib) != int(cram):
+                    floored = True      # LAUNCHER-1473: the rule's size is below one conversation at this context
+                    say(f"moe-cache: prompt cache: 0 MiB instead of {cram}: one conversation at this context needs about {state_mib} MiB or more (KV cache + "
+                        "recurrent state), and the server silently skips a saved state bigger than its cache and drops that conversation; -- --cache-ram MiB sets it")
+                    cram = "0"
                 extra += ["--cache-ram", cram]
                 cram_auto = True
-                if not re.fullmatch(r"[0-9]+", pcm):
+                if not re.fullmatch(r"[0-9]+", pcm) and not floored:
                     say(f"moe-cache: prompt cache: {cram} MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)")
         except Exception:
             pass
@@ -6109,10 +6141,15 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
         if ctot and cfree is not None:
             say(f"moe-cache: Windows memory: RAM {(machine.win_memory()[1] or 0) / 1e9:.1f} GB free; commit {cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)")
             if cram_auto and re.fullmatch(r"[0-9]+", str(cram)) and not commit_check_on(a, machine):
-                fit, short = commit_plan(cfree, a.vram, int(cram))
+                fit, short = commit_plan(cfree, a.vram, int(cram), state_mib=state_mib)
                 if fit < int(cram):
                     extra[len(extra) - 1 - extra[::-1].index("--cache-ram") + 1] = str(fit)
-                    say(f"moe-cache: prompt cache {cram} -> {fit} MiB so llama-server stays inside Windows' free commit (other programs hold the rest)", err=True)
+                    if fit == 0 and state_mib and commit_plan(cfree, a.vram, int(cram))[0] > 0:
+                        say(f"moe-cache: prompt cache {cram} -> 0 MiB: Windows' free commit leaves room for {commit_plan(cfree, a.vram, int(cram))[0]} MiB, below one "
+                            f"conversation at this context (about {state_mib} MiB or more), and the server silently drops a conversation whose saved state does "
+                            "not fit (LAUNCHER-1473)", err=True)
+                    else:
+                        say(f"moe-cache: prompt cache {cram} -> {fit} MiB so llama-server stays inside Windows' free commit (other programs hold the rest)", err=True)
                     cram = str(fit)
                 if short:
                     say(f"moe-cache: WARNING: Windows commit is nearly full ({cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB): llama-server may fail to allocate "
@@ -7225,7 +7262,8 @@ def _launch_plan(a, extra, argv, machine):
     env = block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe, a.exact)
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
-    cram = prompt_cache_stage(a, extra, env, ls, machine, win, dry)
+    # LAUNCHER-1473: one conversation's saved state at this context (KV type as planned so far), so the prompt cache is never a size that drops it silently
+    cram = prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_mib=conv_state_mib(model, ctx, kv_plan_type(extra, kv_q8)))
     env, method = stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=dense)
     if not env_has(env, "ZES_ENABLE_SYSMAN"):
         env += sycl_sysman_env(ls, listing)

@@ -1650,6 +1650,12 @@ check(mc.commit_plan(40 * GiB, 15.5, 2048) == (2048, False), "commit plan: plent
 check(mc.commit_plan((15.5 + 2) * GiB + 1000 * 2**20, 15.5, 2048) == (1000, False), "commit plan: tight commit shrinks the prompt cache to what fits (1000 MiB)")
 check(mc.commit_plan(15 * GiB, 15.5, 2048) == (0, True), "commit plan: not even the GPU allocations fit: prompt cache off and a warning")
 check(mc.commit_plan(10 * GiB, None, 2048) == (2048, False), "commit plan: no GPU figure: only the margin counts")
+# LAUNCHER-1473: a cache that fits but is below one conversation's saved state is 0 (the server would skip the state and drop the conversation silently)
+check(mc.commit_plan((15.5 + 2) * GiB + 1000 * 2**20, 15.5, 2048, state_mib=1500) == (0, False), "commit plan: room for 1000 MiB, one conversation needs 1500: cache off (LAUNCHER-1473)")
+check(mc.commit_plan((15.5 + 2) * GiB + 1000 * 2**20, 15.5, 2048, state_mib=900) == (1000, False), "commit plan: room for 1000 MiB, one conversation needs 900: 1000 kept")
+check(mc.commit_plan(40 * GiB, 15.5, 2048, state_mib=None) == (2048, False), "commit plan: state unknown: no floor")
+check(mc.cache_floor_mib(512, 516) == 0 and mc.cache_floor_mib(2048, 516) == 2048 and mc.cache_floor_mib(0, 516) == 0 and mc.cache_floor_mib(512, None) == 512,
+      "cache floor: 512 below a 516 MiB state is 0 (laptop C512 drop, 12-10); 2048 kept; 0 stays 0; unknown state keeps the size")
 check(mc.win_commit() == (None, None) or mc.WINDOWS, "win_commit: (None, None) off Windows")
 check(mc.vram_for_commit(15.5, 40 * GiB) == 15.5 and mc.vram_for_commit(15.5, None) == 15.5, "GPU plan: full when commit is plentiful or unknown")
 check(abs(mc.vram_for_commit(15.5, 12 * GiB) - 8.0) < 1e-9 and mc.vram_for_commit(15.5, 3 * GiB) == 0.0, "GPU plan: capped to free commit minus 4 GiB (8 GiB), never below 0")
