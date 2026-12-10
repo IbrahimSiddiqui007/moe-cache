@@ -104,6 +104,13 @@ def locked_dims(a, argv, environ, windows=False, agent=False, project=False, eng
     out = {}
     if getattr(a, "ub", "auto") != "auto" or has("-ub", "--ubatch-size", "-b", "--batch-size"):
         out["ub"] = "your -ub / -b"
+    else:
+        try:
+            import moe_cache_approx as ax          # LAUNCHER-1464: the -ub candidate is a token-changing row (tune-ub); its status decides whether it is tried
+            if not ax.default_on("tune-ub"):
+                out["ub"] = "the tune-ub row of the token-mode table is off"
+        except ImportError:
+            pass
     if getattr(a, "exact", False) or has("-ctk", "--cache-type-k", "-ctv", "--cache-type-v"):
         out["kv"] = "--exact" if getattr(a, "exact", False) else "your -ctk / -ctv"
     if (has("-ot", "--override-tensor", "-ngl", "--n-gpu-layers", "--gpu-layers", "--n-cpu-moe", "-ncmoe", "--cpu-moe") or getattr(a, "n_cpu_moe", None) is not None
@@ -111,6 +118,9 @@ def locked_dims(a, argv, environ, windows=False, agent=False, project=False, eng
         out["ncmoe"] = "your --n-cpu-moe / -ngl / -ot"
     if has("-np", "--parallel") or agent or project:
         out["np"] = "your -np" if has("-np", "--parallel") else "agent / project mode keeps its slots"
+    elif str(environ.get("MOE_CACHE_TUNE_NP1", "")).strip().lower() not in ("1", "on", "true", "yes"):
+        # LAUNCHER-1464 (trap 7): one slot makes a second client wait, which a speed probe with one client cannot see: tried only when asked
+        out["np"] = "one slot (-np 1) is tried only with MOE_CACHE_TUNE_NP1=1 (a second client would wait)"
     if getattr(a, "exact", False) or getattr(a, "mtp", None) is not None or has("--spec-type", "--model-draft", "-md", "--mtp", "--no-mtp"):
         out["mtp"] = "--exact" if getattr(a, "exact", False) else "your --mtp / --no-mtp / --spec-type"
     if getattr(a, "leave_room", False) or has("-t", "--threads"):
@@ -709,6 +719,10 @@ def summary_lines(result, cached=False, skipped=(), locked=None):
         w = result["walk"]
         out.append(f"moe-cache: auto-tune: edge walk from --n-cpu-moe {w['from']}: {w['steps']} load(s), {w.get('layers', w['steps'])} expert layer(s) moved to the GPU at most; ended: {w['end']}")
     out.append("moe-cache: auto-tune: " + ("picked " + result["picked"] + ": " if result.get("changed") else "") + result.get("why", ""))
+    if result.get("changed") and str(result.get("picked", "")).startswith("ub"):
+        # LAUNCHER-1464 (trap 7, token-mode row tune-ub): said where it happens, every start that uses the pick
+        out.append("moe-cache: auto-tune: this pick changes the micro-batch (-ub), which changes the rounding: answers can differ slightly from the first start's and "
+                   "plain llama.cpp's (--exact, MOE_CACHE_NO_AUTOTUNE=1 or your own --ub keeps the plan's -ub)")
     if locked:
         out.append("moe-cache: auto-tune: left alone (yours or not applicable): " + ", ".join(f"{d} ({w})" for d, w in sorted(locked.items())))
     if skipped:

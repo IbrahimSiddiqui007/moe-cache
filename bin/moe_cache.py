@@ -1885,12 +1885,23 @@ def sampling_decide(meta, filename, extra, agent):
         gen = re.search(r"qwen[-_ ]?(3\.8|4)(?![.\d]*\d|exp)", names, re.I)     # only the two cards that were read
         label = f"Qwen{gen.group(1)}" if gen else "Qwen3.8 / Qwen4"
     kw = (arg_after(extra, "--chat-template-kwargs") or "").replace(" ", "")
-    off = (arg_after(extra, "-rea", "--reasoning") == "off" or arg_after(extra, "--reasoning-budget") == "0" or '"enable_thinking":false' in kw
-           or re.search(r"Instruct", names) is not None)
+    rea = arg_after(extra, "-rea", "--reasoning")
+    budget = arg_after(extra, "--reasoning-budget")
+    off = (rea == "off" or budget == "0" or '"enable_thinking":false' in kw or re.search(r"Instruct", names) is not None)
+    on = rea == "on" or '"enable_thinking":true' in kw or (budget is not None and budget != "0")
+    # LAUNCHER-1464 (trap 3): a request can turn thinking on or off itself (chat_template_kwargs), and the server cannot see that here. When no server
+    # flag (or an Instruct name) fixes the mode and the card's thinking and non-thinking values differ, only the values both modes share are set
+    # (Qwen: top-k 20, min-p 0); temperature and top-p are left to llama.cpp's defaults or the request. --agent follows the same rule.
+    unknown = not off and not on and "nothink" in modes
     mode = "nothink" if off and "nothink" in modes else ("code" if agent and "code" in modes else "think")
+    if unknown:
+        cols = list(zip(*modes.values()))                       # one column per sampling field, one entry per mode
+        shared = tuple(c[0] if all(x == c[0] for x in c) else None for c in cols)
     gguf = {"temp", "top_p", "top_k", "min_p"} & set(meta.get("sampling") or {})
     args, kept, left = [], [], ""
-    for (key, flags), v in zip(SAMPLING_FLAGS, modes[mode]):
+    for i, ((key, flags), v) in enumerate(zip(SAMPLING_FLAGS, modes[mode])):
+        if unknown and key not in SAMPLING_NOT_DEFAULT:
+            v = shared[i]
         if v is None or any(a == f or a.startswith(f + "=") for a in extra for f in flags):      # `--temp 0.2` and `--temp=0.2`
             continue
         if key in SAMPLING_NOT_DEFAULT:
@@ -1905,12 +1916,16 @@ def sampling_decide(meta, filename, extra, agent):
         args += [flags[0], f"{v:g}"]
     if not args and not left:
         return [], None
-    why = {"think": "thinking", "nothink": "non-thinking", "code": "thinking, its precise-coding values for --agent"}[mode]
+    why = ("thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp "
+           "(0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values" if unknown else
+           {"think": "thinking", "nothink": "non-thinking", "code": "thinking, its precise-coding values for --agent"}[mode])
     if not args:        # every other value is yours or the GGUF's: the note about the presence penalty is still said (LAUNCHER-1462 plan review, finding 1)
         return [], f"moe-cache: sampling ({label} model card, {why}): {left}; --no-sampling-defaults turns this line off"
+    # LAUNCHER-1464 (trap 1): llama-server uses these for every request that leaves a field out, so such answers differ from plain llama.cpp's
     return args, (f"moe-cache: sampling from the {label} model card ({why}): {' '.join(args)}"
                   + (f"; {', '.join(kept)} from the GGUF" if kept else "") + (f"; {left}" if left else "")
-                  + "; requests that send their own values win; --no-sampling-defaults turns it off")
+                  + "; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's "
+                  "(top-k 40, min-p 0.05, temperature 0.8); requests that send their own values win; --no-sampling-defaults or --exact turns it off")
 
 
 def sampling_args(off, agent, model, extra):
@@ -1920,7 +1935,12 @@ def sampling_args(off, agent, model, extra):
     try:
         planner_path()
         from gguf_plan import sampling_meta
-        args, why = sampling_decide(sampling_meta(model), model, extra, agent)
+        # LAUNCHER-1464: llama-server also takes these from LLAMA_ARG_* variables; a setting there counts as yours (no card value over it, and the thinking mode is known)
+        env_flags = [x for f, e in (("--reasoning", "LLAMA_ARG_REASONING"), ("--reasoning-budget", "LLAMA_ARG_THINK_BUDGET"), ("--chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS"),
+                                    ("--temp", "LLAMA_ARG_TEMPERATURE"), ("--top-p", "LLAMA_ARG_TOP_P"), ("--top-k", "LLAMA_ARG_TOP_K"), ("--min-p", "LLAMA_ARG_MIN_P"),
+                                    ("--presence-penalty", "LLAMA_ARG_PRESENCE_PENALTY"))
+                     if arg_after(extra, f) is None and os.environ.get(e) for x in (f, os.environ[e])]
+        args, why = sampling_decide(sampling_meta(model), model, extra + env_flags, agent)
     except Exception as e:      # LAUNCHER-1234 row 14: said, not silent (the model-card sampling defaults are skipped)
         say(f"moe-cache: could not read the model's sampling defaults ({type(e).__name__}: {e}): none are added", err=True)
         return []
@@ -2980,8 +3000,11 @@ SERVER_HELP = """\
            Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). On by default with --agent when the model has the head
            and llama-server has draft-mtp; one line says why it is on or off
 --no-sampling-defaults  do not pass the model card's sampling settings. By default, for Qwen3 / 3.5 / 3.6 / 3.8 / Qwen3-Next and GLM models,
-           temperature, top-p, top-k and min-p follow the official card for the mode (thinking unless --reasoning off; --agent:
-           the card's coding values where it has them), skipping any you pass after -- and any the GGUF carries; low-bit quants loop less with them.
+           top-k and min-p follow the official card; temperature and top-p only when the server fixes the mode (--reasoning on|off,
+           --reasoning-budget, enable_thinking in --chat-template-kwargs, or an Instruct model), since a request can switch thinking itself
+           (--agent with a fixed mode: the card's coding values where it has them), skipping any you pass after -- and any the GGUF carries;
+           low-bit quants loop less with them. These are server defaults, so a request that leaves a field out gets answers that differ from
+           plain llama.cpp's. --exact and --stock set none of them.
            Requests that send their own values (agents send a temperature) still win. The card's presence penalty is not set as a server
            default: llama-server would apply it to every request that leaves the field out, a temperature-0 one included. The start line
            names the card's value; send it in the request (presence_penalty) or pass --presence-penalty N after -- if long answers loop
@@ -4155,6 +4178,9 @@ def api_key_stage(a, extra, lan_addr=None):
         # llama.cpp b12651, only the same origin (the built-in page; a browser app on another local port such as :3000 gets 403 unless the user passes --cors-origins http://localhost:3000).
         # Passed as the environment variable so a llama-server without the flag just ignores it
         key_env.append(("LLAMA_ARG_CORS_ORIGINS", "localhost"))
+        # LAUNCHER-1464 (trap 14): said, not silent
+        say("moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on "
+            "another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it")
     return api_key, key_env
 
 
@@ -5198,7 +5224,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
                 k8v4_on = ax.default_on("kv-k8v4") or getattr(a, "kv_4bit", False)
                 q4_on = ax.default_on("kv-q4") or getattr(a, "kv_4bit", False)
                 if not (k8v4_on and mixed["fits"]) and not q4_on:
-                    say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; --exact keeps f16. "
+                    say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; approximate: answers differ from the f16 cache's; --exact keeps f16. "
                         f"--kv-4bit would store the KV cache as K q8_0 / V q4_0 ({pair[1]['kv_gib'] - mixed['kv_gib']:.1f} GiB less KV cache, " + ("fits" if mixed["fits"] else f"still {mixed['over_gib']:.1f} GiB over") + ") or q4_0 / q4_0 "
                         f"({pair[1]['kv_gib'] - q4['kv_gib']:.1f} GiB less, " + ("fits" if q4["fits"] else f"still {q4['over_gib']:.1f} GiB over") + f"), at a quality cost: {KV_4BIT_COST} (off by default)")
                     a.dense_kv_types = None
@@ -5216,7 +5242,8 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
                         quality + "; --exact keeps f16, your own -ctk/-ctv after -- win")
             elif pair[1]["fits"]:
                 say(f"moe-cache: context {ctx // 1024}k: the f16 KV cache does not fit the GPU next to the model ({gpu_fit_words(pair[0], 'f16')}): q8_0 KV cache, which does "
-                    "(half the GPU memory for the same context; --exact keeps f16 and lets llama.cpp move work to the CPU)")
+                    "(half the GPU memory for the same context); approximate: answers differ from the f16 cache's and plain llama.cpp's "
+                    "(the strict quality gate failed on Qwen3.8-Flash-Next); --exact keeps f16 and lets llama.cpp move work to the CPU")
     a.lp_kv = False
     # the long-prompt mode is the default (owner 2026-11-08) for a GPU plan of a big model at agent-sized contexts; --long-prompt asks for it at any context. Not with --no-long-prompt, --exact, --stock,
     # a model that runs on plain llama.cpp or a dense model, and below LONG_PROMPT_MIN_CTX (the prompts of a short chat are shorter than one chunk). LAUNCHER-1354 (owner 2026-12-03, "big batch,
@@ -5298,6 +5325,7 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
     if tuned and tuned.get("ub") == 4096:
         say("moe-cache: long-prompt mode" + ("" if loud else " (the default; --no-long-prompt or --exact turns it off)") + f": a prompt chunk of 4096 tokens with the {kvn} KV cache (long prompts are read in "
             + ("bigger chunks; with the f16 KV cache the speed was checked on one model at 64k only and the quality is NOT MEASURED; answers may be slower; " if not kv_q8 else "bigger chunks; this batch is measured with q8_0 (claim v038-longprompt-default), not with the f16 KV cache: answers may be slower there; ")
+            + "answers can differ slightly from plain llama.cpp's, since a bigger batch changes the rounding; "
             + "--no-long-prompt gives -ub 2048)")
         return kv_q8, tuned, desk_kw, ub_asked
     if getattr(a, "approx_kv", False) or getattr(a, "lp_with_fast", False):         # --approx safe / --fast asked for the 8-bit KV cache itself: it stays, the micro-batch is the usual one
@@ -6278,6 +6306,62 @@ def cpu_gpu_split_stage(a, env, cmd, ls, dense=True):
     return cmd
 
 
+# LAUNCHER-1464 (trap 13): llama-server reads LLAMA_ARG_* environment variables, and a command-line flag wins over them. The launcher plans from its own
+# flags, so a setting given only through the environment is missed by the plan, and one the launcher also passes is silently overridden. The names are
+# llama.cpp's (common/arg.cpp set_env, b12931). Flags with no environment name: LLAMA_ARG_NO_ENV.
+LLAMA_ARG_ENV = {("-m", "--model"): "LLAMA_ARG_MODEL", ("-ngl", "--n-gpu-layers", "--gpu-layers"): "LLAMA_ARG_N_GPU_LAYERS", ("--n-cpu-moe", "-ncmoe"): "LLAMA_ARG_N_CPU_MOE",
+                 ("-c", "--ctx-size"): "LLAMA_ARG_CTX_SIZE", ("-fa", "--flash-attn"): "LLAMA_ARG_FLASH_ATTN", ("--load-mode", "-lm"): "LLAMA_ARG_LOAD_MODE",
+                 ("--port",): "LLAMA_ARG_PORT", ("-ub", "--ubatch-size"): "LLAMA_ARG_UBATCH", ("-b", "--batch-size"): "LLAMA_ARG_BATCH",
+                 ("-ctk", "--cache-type-k"): "LLAMA_ARG_CACHE_TYPE_K", ("-ctv", "--cache-type-v"): "LLAMA_ARG_CACHE_TYPE_V", ("--cache-ram", "-cram"): "LLAMA_ARG_CACHE_RAM",
+                 ("-np", "--parallel"): "LLAMA_ARG_N_PARALLEL", ("--ctx-checkpoints", "-ctxcp", "--swa-checkpoints"): "LLAMA_ARG_CTX_CHECKPOINTS", ("--jinja",): "LLAMA_ARG_JINJA",
+                 ("--chat-template-file",): "LLAMA_ARG_CHAT_TEMPLATE_FILE", ("--temp", "--temperature"): "LLAMA_ARG_TEMPERATURE", ("--top-p",): "LLAMA_ARG_TOP_P",
+                 ("--top-k",): "LLAMA_ARG_TOP_K", ("--min-p",): "LLAMA_ARG_MIN_P", ("--presence-penalty",): "LLAMA_ARG_PRESENCE_PENALTY",
+                 ("-ot", "--override-tensor"): "LLAMA_ARG_OVERRIDE_TENSOR", ("--device", "-dev"): "LLAMA_ARG_DEVICE", ("-t", "--threads"): "LLAMA_ARG_THREADS",
+                 ("--alias", "-a"): "LLAMA_ARG_ALIAS", ("--slot-save-path",): "LLAMA_ARG_SLOT_SAVE_PATH", ("--spec-type",): "LLAMA_ARG_SPEC_TYPE",
+                 ("--spec-draft-n-max",): "LLAMA_ARG_SPEC_DRAFT_N_MAX", ("-md", "--model-draft"): "LLAMA_ARG_SPEC_DRAFT_MODEL", ("--moe-cache-mib",): "LLAMA_ARG_MOE_CACHE_MIB",
+                 ("-fitt", "--fit-target"): "LLAMA_ARG_FIT_TARGET", ("--reasoning-budget",): "LLAMA_ARG_THINK_BUDGET", ("-rea", "--reasoning"): "LLAMA_ARG_REASONING",
+                 ("--chat-template-kwargs",): "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", ("--host",): "LLAMA_ARG_HOST", ("--api-key",): "LLAMA_ARG_API_KEY"}
+LLAMA_ARG_NO_ENV = {"--no-warmup", "--mlock", "--no-mmap", "--mmap", "-nopo", "--no-op-offload", "-sps", "--slot-prompt-similarity", "--threads-batch", "-tb", "--timeout",
+                    "--fit", "--no-jinja", "--no-kv-offload", "-nkvo", "--cpu-moe"}
+# set by the launcher itself, or harmless for the plan (logging, CORS, the key: passed through on purpose)
+LLAMA_ARG_ENV_OK = {"LLAMA_ARG_HOST", "LLAMA_ARG_CORS_ORIGINS", "LLAMA_ARG_API_KEY", "LLAMA_ARG_API_KEY_FILE", "LLAMA_ARG_LOG_COLORS", "LLAMA_ARG_LOG_FILE", "LLAMA_ARG_LOG_PREFIX",
+                    "LLAMA_ARG_LOG_TIMESTAMPS", "LLAMA_ARG_LOG_VERBOSITY", "LLAMA_ARG_LOG_JSONL", "LLAMA_ARG_ENDPOINT_METRICS", "LLAMA_ARG_ENDPOINT_PROPS", "LLAMA_ARG_ENDPOINT_SLOTS"}
+
+
+def llama_arg_env_lines(cmd, environ=None):
+    """LAUNCHER-1464 (trap 13): one WARNING per LLAMA_ARG_* variable that is set: overridden by a flag the launcher passes, or used by llama-server but not
+    counted by the launcher's plan. -> list of lines (empty when none is set)."""
+    environ = os.environ if environ is None else environ
+    flag_env = {f: e for fl, e in LLAMA_ARG_ENV.items() for f in fl}
+    passed = {}
+    for t in cmd[1:]:
+        f = t.split("=", 1)[0]
+        if f in flag_env:
+            passed.setdefault(flag_env[f], f)
+    out = []
+    for name in sorted(k for k in environ if k.startswith("LLAMA_ARG_") and k not in LLAMA_ARG_ENV_OK):
+        if name in passed:
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[name]} {arg_after(cmd, passed[name]) or ''}".rstrip()
+                       + ", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- "
+                       + f"{passed[name]} VALUE)")
+        else:
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set: llama-server uses it, but the launcher does not read LLAMA_ARG_* settings, so its memory "
+                       "plan and its start lines do not count it; pass it after -- instead so the plan sees it")
+    return out
+
+
+def server_default_lines(a, cmd, ctx_defaulted):
+    """LAUNCHER-1464 (trap 14): the settings the launcher passes where llama.cpp would pick another value by itself, said once at start."""
+    out = []
+    if ctx_defaulted:
+        c = arg_after(cmd, "-c", "--ctx-size")
+        out.append(f"moe-cache: context {c} tokens (the launcher's default{' for --agent' if a.agent else ''}; plain llama-server would use the model's own "
+                   "training context; a longer prompt is refused; --ctx N changes it)")
+    if arg_after(cmd, "-fa", "--flash-attn") == "on":
+        out.append("moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)")
+    return out
+
+
 def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8=False, mm_bytes=0):
     """ENGINE-029, stage "command": CPU-only mode (--device none, -ngl 0), the llama-server command line with the placement and the pinning, --auto-fit for a dense model, and the line that says what the cache will manage. Returns (the command, the arguments for llama-server)."""
     cpu_only, cpu_why = cpu_only_decision(a.cpu_only, extra, machine.list_devices(ls) if not a.cpu_only else "", bool(vram_user))
@@ -6362,8 +6446,9 @@ def template_stage(a, extra, model, dry=False):
     if not path:
         return []
     say("moe-cache: this model's chat template refuses system messages in the middle of a conversation (some clients, Claude Code among them, send them: such a request would fail with HTTP 500 "
-        f"\"System message must be at the beginning\"); using a copy fixed by one line, a later system message becomes a user turn: {path} "
-        "(--chat-template-file FILE after -- uses your own)")
+        f"\"System message must be at the beginning\"); using a copy fixed by one line, a later system message becomes a user turn: {path}; "
+        "for such requests the prompt the model sees, and so the answer, differs from plain llama.cpp's "
+        "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
     return ["--chat-template-file", path] + ([] if "--jinja" in extra else ["--jinja"])
 
 
@@ -7048,6 +7133,7 @@ def _launch_plan(a, extra, argv, machine):
     if "ncmoe" in user_flags and a.n_cpu_moe is None:
         a.n_cpu_moe = user_flags["ncmoe"]
     ls, model, port = a.llama_server, a.model, a.port
+    ctx_defaulted = not a.ctx                       # LAUNCHER-1464: said at start (server_default_lines)
     ctx = a.ctx or (65536 if a.agent else 8192)     # agents send 5-20k-token preambles (tools, instructions); Hermes needs at least 64000
     gcache = a.gpu_cache or "off"
     if a.hybrid and gcache != "off":
@@ -7112,9 +7198,10 @@ def _launch_plan(a, extra, argv, machine):
     extra += amd_windows_checkpoint_args(gpu, model, extra, agent=a.agent)
     alias, slotdir = agent_stage(a, extra, model)
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
-    extra += [] if a.exact else template_stage(a, extra, model, dry)
+    # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
+    extra += [] if (a.exact or a.stock) else template_stage(a, extra, model, dry)
     extra += mtp_args(a.mtp, a.agent or getattr(a, "approx_spec", False), ls, model, extra, exact=a.exact, dense=dense)
-    extra += sampling_args(a.no_sampling_defaults or a.exact, a.agent, model, extra)
+    extra += sampling_args(a.no_sampling_defaults or a.exact or a.stock, a.agent, model, extra)
     host = bind_host(extra)
     if not (host == "" or __import__("moe_cache_lan").is_loopback_host(host)) and not api_key:
         say(f"WARNING: llama-server will listen on '{host}' without --api-key: anyone who can reach this machine can use the model and the web UI. "
@@ -7179,6 +7266,8 @@ def _launch_plan(a, extra, argv, machine):
     cmd, extra = command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8, mm_bytes)
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
+    for line in server_default_lines(a, cmd, ctx_defaulted) + llama_arg_env_lines(cmd):      # LAUNCHER-1464 (traps 13, 14)
+        say(line, err="WARNING" in line)
     a.plan_facts = never_facts(dev_listing, dense, ctx)      # LAUNCHER-1225: the scope the never-list rows are checked in (auto-tune candidates, the user's own settings)
     # LAUNCHER-994: the measured pick (stored per model + machine + context) edits the finished command; the commit check below still has the last word on memory
     ncmoe0, ub0, kv_q80 = ncmoe, ub, kv_q8

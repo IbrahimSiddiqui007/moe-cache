@@ -59,7 +59,17 @@ check(dict(env).get("MOE_CACHE_RAM_LOCK") == "1" and dict(env).get("MOE_CACHE_PR
 
 # --- locked_dims ---
 A = lambda **k: types.SimpleNamespace(**dict(dict(ub="auto", exact=False, n_cpu_moe=None, hybrid=False), **k))
-check(at.locked_dims(A(), ["m.gguf"], {}) == {}, "no user flags: nothing locked")
+check(set(at.locked_dims(A(), ["m.gguf"], {})) == {"np"}, "no user flags: only the slot count is locked (LAUNCHER-1464: -np 1 only on request)")
+check("np" not in at.locked_dims(A(), ["m.gguf"], {"MOE_CACHE_TUNE_NP1": "1"}), "MOE_CACHE_TUNE_NP1=1: -np 1 is tried (LAUNCHER-1464)")
+check("np" in at.locked_dims(A(), ["m.gguf"], {"MOE_CACHE_TUNE_NP1": "0"}) and "np" in at.locked_dims(A(), ["m.gguf"], {"MOE_CACHE_TUNE_NP1": "off"}), "MOE_CACHE_TUNE_NP1=0/off: not tried")
+import moe_cache_approx as _ax
+_ax.token_mode("tune-ub")["status"] = "lost"
+check("ub" in at.locked_dims(A(), ["m.gguf"], {}), "tune-ub row marked lost: the -ub candidate is not tried (the table decides, LAUNCHER-1464)")
+_ax.token_mode("tune-ub")["status"] = "kept"
+_r = {"rows": [], "total_s": 10, "budget_s": 180, "picked": "ub1024", "changed": True, "why": "faster"}
+check(any("answers can differ slightly" in x for x in at.summary_lines(_r)) and any("answers can differ slightly" in x for x in at.summary_lines(_r, cached=True)),
+      "a -ub pick says the answers can differ, measured or cached (LAUNCHER-1464)")
+check(not any("answers can differ" in x for x in at.summary_lines(dict(_r, picked="ramlock"))), "a pick that does not change -ub says nothing about answers")
 l = at.locked_dims(A(), ["m.gguf", "--", "-ub", "512", "-np", "2", "--n-cpu-moe", "8", "-ctk", "f16"], {"MOE_CACHE_RAM_LOCK": "1"})
 check(set(l) == {"ub", "np", "ncmoe", "kv", "ramlock"}, f"user flags and env lock their dimensions ({sorted(l)})")
 check("ub" in at.locked_dims(A(ub="1024"), [], {}), "--ub N locks ub")

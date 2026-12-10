@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # ---- sampling card: the label follows the model's name, the values stay ----
     def card(name, extra=(), agent=False):
         return mc.sampling_decide({"arch": "qwen4exp", "name": name}, name + "-Q4_K_M.gguf", list(extra), agent)
-    a, why = card("Qwen4-35B-A3B")
+    a, why = card("Qwen4-35B-A3B", ["--reasoning", "on"])      # LAUNCHER-1464: temp/top-p only when the mode is fixed on the server
     check("from the Qwen4 model card" in why and "3.8" not in why and a[a.index("--temp") + 1] == "1" and a[a.index("--top-p") + 1] == "0.95", f"sampling: Qwen4-35B says Qwen4 [{why}]")
     check("from the Qwen4 model card" in card("Qwen4-27B")[1], "sampling: a later Qwen4 size needs no new entry")
     check("from the Qwen3.8 model card" in card("Qwen3.8-Flash-Next")[1], "sampling: Flash-Next still says Qwen3.8")
