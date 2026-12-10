@@ -56,6 +56,11 @@ with tempfile.TemporaryDirectory() as t:
     check(ok_fit, f"q8_0 KV + MTP: the -ub offered ({fit}) really fits with the draft counted")
     check("ub_over" not in tu(ub=None) and "ub_fit" not in tu(ub=None), "auto -ub (none asked): neither the over-full nor the lowering result")
 
+    # what the draft is called (DeepSeek 3a8fce84 note 3): your -md draft model is not "the MTP draft"
+    spec = {"path": m, "ngl": None, "kv": False, "ub": None, "weights_only": False}
+    names = [(tu(ub=4096, **kw).get("ub_over") or {}).get("draft_what") for kw in (dict(mtp=True), dict(draft_model=spec), dict(mtp=True, draft_model=spec))]
+    check(names == ["the MTP draft", "the draft model", "the MTP draft and the draft model"], f"the draft is named for what it is ({names})")
+
     # --- the launcher (dry runs on the fake Linux machine, 8 GB card) ---
     def run(opts):
         r = lp.run_case("linux", ["--ram", "24", "--ctx", "65536", "--always-plugin"] + opts, [], m, t)
@@ -92,4 +97,26 @@ with tempfile.TemporaryDirectory() as t:
     check(rc == 0 and "using -ub 2048" not in out and "-ub 2048 fits (a looped model keeps its own -ub rules, so it is not changed here)" in out
           and "micro-batch -ub 4096" in out, "looped model, q8_0 KV: no room for the block is a warning only; -ub 4096 kept")
     check(rc2 == 0 and OVER in out2 and "using -ub" not in out2 and "micro-batch -ub 4096" in out2, "looped model, f16 KV: the over-full warning, -ub 4096 kept")
+    # your own KV types (DeepSeek 3a8fce84 notes 1 and 3): the MoE plan sizes them as given, and --fast=kv is never offered over them (it does nothing for q8_0
+    # and would make q4_0 bigger). 128k context: every case is over-full at -ub 4096 on the 8 GB card, so the warning (and its advice) is printed for each
+    real = gp.tune
+    seen = []
+    gp.tune = lambda *a, **k: (seen.append(k.get("kv_q8")), real(*a, **k))[1]
+    try:
+        res = {}
+        for name, ex in (("f16", []), ("q8_0", ["-ctk", "q8_0", "-ctv", "q8_0"]), ("q4_0", ["-ctk", "q4_0", "-ctv", "q4_0"]), ("q8_0/q4_0", ["-ctk", "q8_0", "-ctv", "q4_0"])):
+            seen.clear()
+            r = lp.run_case("linux", ["--ram", "24", "--ctx", "131072", "--always-plugin", "--ub=4096"], ex, m, t)
+            res[name] = (r["rc"], r["stdout"] + r["stderr"], seen[0] if seen else None)
+    finally:
+        gp.tune = real
+    check(res["f16"][0] == 0 and OVER in res["f16"][1] and "--fast=kv leaves room" in res["f16"][1] and res["f16"][2] is False,
+          "f16 KV the launcher chose: planned as f16, the warning offers --fast=kv")
+    for name, want in (("q8_0", True), ("q4_0", "q4_0"), ("q8_0/q4_0", ("q8_0", "q4_0"))):
+        rc, out, kv = res[name]
+        check(rc == 0 and OVER in out and "--fast=kv" not in out and "KV cache stays f16" not in out and kv == want,
+              f"your own {name} KV: planned as {want!r} (got {kv!r}), no --fast=kv advice and no 'stays f16' hint")
+    o16 = int(res["f16"][1].split("are about ")[1].split(" MiB")[0]); o8 = int(res["q8_0"][1].split("are about ")[1].split(" MiB")[0])
+    o4 = int(res["q4_0"][1].split("are about ")[1].split(" MiB")[0]); om = int(res["q8_0/q4_0"][1].split("are about ")[1].split(" MiB")[0])
+    check(o16 > o8 > om > o4, f"the overage follows the KV type you set: f16 {o16} > q8_0 {o8} > K q8_0 / V q4_0 {om} > q4_0 {o4} MiB")
 sys.exit(1 if fails else 0)

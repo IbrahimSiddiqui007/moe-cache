@@ -23,32 +23,34 @@ def code_only(line):
     return line.split("//", 1)[0]
 
 
-def bare_returns(src, func_head):
-    """-> (body found, [(line number, text)] of `return false;` lines in the function outside lambdas that do not set a reason)."""
+def bare_returns(src, func_head, near=6):
+    """-> (body found, [(line number, text)] of `return false;` lines in the function outside lambdas that do not set a reason).
+    A reason counts only when it is set in the same block as the return (not inside a nested or an earlier sibling block), within the block's last `near` lines
+    of its own depth (the block's opening line included, so an `if (gpu_result_bad(...)) {` condition counts). DeepSeek 3a8fce84 note 4: the whole function
+    was the look-back before, so a bare return at the function's top level passed whenever any reason was set anywhere above it."""
     lines = src.split("\n")
     start = next((i for i, l in enumerate(lines) if l.startswith(func_head)), None)
     if start is None:
         return False, []
-    stack, opened, bad = [], [], []     # stack of frames: True = lambda body; opened: the line each frame starts on
+    frames, bad = [], []          # one per open brace: {"lam": a lambda body, "own": lines at this block's own depth}
     for i in range(start, len(lines)):
         c = code_only(lines[i])
         is_lambda_line = re.search(r"\[[&=][^\]]*\]\s*(\([^)]*\))?", c) is not None
-        if c.strip() == "return false;" and not any(stack[1:]):
-            back = "\n".join(lines[opened[-1]:i])        # the enclosing block, from its opening line (its if condition included)
+        if c.strip() == "return false;" and frames and not any(f["lam"] for f in frames[1:]):
+            back = "\n".join(lines[j] for j in frames[-1]["own"][-near:])
             if "seg_why =" not in back and "gpu_result_bad(" not in back:
                 bad.append((i + 1, lines[i].strip()))
+        if frames:
+            frames[-1]["own"].append(i)
         for ch in c:
             if ch == "{":
-                stack.append(is_lambda_line)
-                opened.append(i)
+                frames.append({"lam": is_lambda_line, "own": [i]})
                 is_lambda_line = False       # only the first brace a lambda header opens is its body
             elif ch == "}":
-                stack.pop()
-                opened.pop()
-                if not stack:
+                frames.pop()
+                if not frames:
                     return True, bad
     return False, bad
-
 
 src = open(os.path.join(ROOT, "src", "mc_backend.inl"), encoding="utf-8").read()
 found, bad = bare_returns(src, "bool gpu_segment(")
@@ -70,6 +72,40 @@ toy = """bool gpu_segment(int c) {
 }"""
 okf, badt = bare_returns(toy, "bool gpu_segment(")
 check(okf and [n for n, _ in badt] == [10], f"the walker flags a bare return (line 10) and skips the lambda's and the one after a reason ({badt})")
+# a bare return at the function's top level, with a reason set only far above it or inside a nested block, is flagged (note 4)
+toy2 = """bool gpu_segment(int c) {
+    c->seg_why = "set early, at the top";
+    int a = 1;
+    int b = 2;
+    int d = 3;
+    int e = 4;
+    int f = 5;
+    int g = 6;
+    if (a) {
+        c->seg_why = "inside a nested block";
+    }
+    return false;
+}"""
+okf2, badt2 = bare_returns(toy2, "bool gpu_segment(")
+check(okf2 and [n for n, _ in badt2] == [12], f"a top-level bare return is flagged even with reasons set far above or in a nested block ({badt2})")
+toy3 = """bool gpu_segment(int c) {
+    if (c) {
+        ctx_free(c);
+        c->seg_why = "x";
+        if (c->n++ == 0) {
+            fprintf(stderr, "said once");
+        }
+        return false;
+    }
+    return seg_fail(c, "y");
+}"""
+okf3, badt3 = bare_returns(toy3, "bool gpu_segment(")
+check(okf3 and not badt3, f"a reason set in the same block before a nested print block still counts ({badt3})")
+# note 2: every call of gpu_segment_guarded (the first try and the retry after hybrid_drop) starts with no reason and no out-of-memory flag, so a failure prints its own
+comp = open(os.path.join(ROOT, "src", "mc_compute.inl"), encoding="utf-8").read().split("\n")
+calls = [i for i, l in enumerate(comp) if "gpu_segment_guarded(c, s," in code_only(l)]
+unreset = [i + 1 for i in calls if not ("seg_why = nullptr" in "\n".join(comp[i - 4:i]) and "seg_nomem = false" in "\n".join(comp[i - 4:i]))]
+check(len(calls) >= 2 and not unreset, f"seg_why and seg_nomem are reset before each of the {len(calls)} gpu_segment_guarded calls (not reset before: {unreset})")
 n_fail = len(re.findall(r'return seg_fail\(c, "[^"]+"\);', src))
 check(n_fail >= 15, f"gpu_segment's exits use seg_fail with a reason ({n_fail} of them)")
 sys.exit(1 if fails else 0)

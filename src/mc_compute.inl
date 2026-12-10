@@ -729,6 +729,8 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             if (!ok && c->seg_nomem && c->hb_buf) {
                 hybrid_drop(c, s);         // the hybrid bank holds the memory the long-prompt block needs: free it now, load it again at the next decode step
                 seg.clear();
+                c->seg_nomem = false;      // DeepSeek 3a8fce84 note 2: a second failure names its own reason (seg_fail keeps a reason already set)
+                c->seg_why = nullptr;
                 ok = gpu_segment_guarded(c, s, cg, gr.first, gr.last, seg);
             }
             if (seg_times) {

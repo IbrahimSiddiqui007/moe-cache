@@ -1408,7 +1408,6 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const size_t fr = gpu_free;
         if (!fits(need)) {
             c->seg_nomem = true;
-            c->seg_why = "too little free GPU memory";
             if (!c->hb_buf && s.gpu_nomem++ == 0) {
                 fprintf(stderr, "moe-cache: a long-prompt block needs %.0f MiB of GPU memory but only %.0f MiB are free: it stays on the CPU "
                                 "(a smaller --moe-cache-mib or --gpu-margin leaves room; about %.0f MiB per layer for this model)\n",

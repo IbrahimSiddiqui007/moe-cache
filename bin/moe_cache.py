@@ -4365,6 +4365,10 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     a.walk_floor = None
     ub_asked = a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")
     a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # your -ub above the measured compact range: see loop_default_on
+    # DeepSeek 3a8fce84 (pre-existing): your own -ctk / -ctv after -- are sized as given (q4_0, a K q8_0 / V q4_0 pair), as the dense path does (kv_plan_type); kv_q8 alone is
+    # False whenever you set them, so a q4_0 KV cache was planned as f16. Without -ctk / -ctv this is kv_q8 itself (the kv-fit comparison passes True / False).
+    kv_plan = kv_plan_type(extra, kv_q8)
+    kv_user = arg_after(extra, "-ctk", "--cache-type-k") is not None or arg_after(extra, "-ctv", "--cache-type-v") is not None
     if a.ub == "auto" or gcache == "auto" or (ub_asked or "").isdigit():
         try:
             planner_path()
@@ -4380,7 +4384,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["fit_params"] = fp
                 say("moe-cache: plan rule: compute-buffer reserve " + ("measured with " + kw["fit_params"] if kw["fit_params"] else "from the formula (no llama-fit-params found)"))
                 if a.dry_run and free:
-                    for line in plan_table_lines(plan_table(model, ctx, free=free, kv_q8=kv_q8, reserve_gb=kw.get("reserve_gb", 0.5), fit_params=kw["fit_params"]), ctx):
+                    for line in plan_table_lines(plan_table(model, ctx, free=free, kv_q8=kv_plan, reserve_gb=kw.get("reserve_gb", 0.5), fit_params=kw["fit_params"]), ctx):
                         say(line)
             if getattr(a, "long_prompt", False) and not (ub_asked or "").isdigit() and getattr(a, "lp_kv", False):
                 kw["long_prompt"] = True
@@ -4413,29 +4417,30 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 if a.ub == "auto" and not (ub_asked or "").isdigit():
                     kw["loop_ubs"] = LOOP_UBS if loop_fit_on() else (LOOP_RULE_UB,)
             kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the full long-prompt block room at every context (LAUNCHER-1303/1236)
-            kw["measured"] = measured_loads(a, ls, model, ctx, kv_q8, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"])
+            kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"])
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
-            tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **kw)
+            tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
                     "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
             if tuned.get("ub_over") and not a.cpu_only:          # stage-2 arm B (main38 12-10): an asked -ub that does not fit even without the block was planned silently
                 o = tuned["ub_over"]
-                parts = "model weights, KV cache, compute buffer" + (f", the MTP draft ({o['draft_mib']} MiB)" if o.get("draft_mib") else "") + " and reserve"   # DeepSeek 099eedcc note 3
+                parts = "model weights, KV cache, compute buffer" + (f", {o.get('draft_what') or 'the draft'} ({o['draft_mib']} MiB)" if o.get("draft_mib") else "") + " and reserve"   # DeepSeek 099eedcc note 3
                 say(f"moe-cache: WARNING: -ub {ub_asked} does not fit on the GPU by this plan, even without the long-prompt block: {parts} "
                     f"are about {o['over_mib']} MiB more than the card's free memory (estimates). llama-server may fail to allocate or run slowly, and long prompts are read "
                     f"on the CPU; " + (f"-ub {o['fit']} fits with the block" if o.get("fit") else "no smaller -ub fits either")
-                    + ". Kept as asked: a smaller --ub" + (", a smaller context or --fast=kv leaves" if not kv_q8 else " or a smaller context leaves") + " room", err=True)
+                    + ". Kept as asked: a smaller --ub" + (", a smaller context or --fast=kv leaves" if not kv_q8 and not kv_user else " or a smaller context leaves") + " room", err=True)
+                # --fast=kv is offered only for an f16 KV cache the launcher chose: your own -ctk / -ctv win over it (q8_0: it does nothing; q4_0: it would be bigger)
             if tuned.get("ub_fit") and lm_:
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block: long prompts are read on the CPU; -ub {tuned['ub_fit']} fits "
                     "(a looped model keeps its own -ub rules, so it is not changed here)", err=True)
             if tuned.get("ub_fit") and not lm_:          # a looped model keeps its own -ub rules (its loop decisions were made from the asked -ub)
-                tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **dict(kw, ub=u)))
+                tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
                 say(f"moe-cache: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
             try:            # the walk's limit never costs the placement (critic F3)
-                a.walk_floor = walk_floor(tune, model, ctx, free, kv_q8, kw, tuned, a, spill=bool(getattr(machine, "windows", False)), use_room=use_room)
+                a.walk_floor = walk_floor(tune, model, ctx, free, kv_plan, kw, tuned, a, spill=bool(getattr(machine, "windows", False)), use_room=use_room)
             except Exception as e:
                 say(f"moe-cache: the autotune walk-floor could not be computed ({type(e).__name__}: {e}): continuing without it", err=True)       # a bug here must not be invisible
                 a.walk_floor = None
@@ -5871,7 +5876,8 @@ def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, 
     if gcache == "off" and ncmoe_user is None and tuned:
         # the one placement function (planner map fix 1): its answer always wins; the old shortcut kept planner/plan.py's 0 ("every expert fits") without checking
         ncmoe = str(tuned["n_cpu_moe"])
-        if not kv_q8 and not a.fast:
+        if not kv_q8 and not a.fast and arg_after(extra, "-ctk", "--cache-type-k") is None and arg_after(extra, "-ctv", "--cache-type-v") is None:
+            # the hint is about an f16 KV cache the launcher chose: your own -ctk / -ctv win over --fast=kv (DeepSeek 3a8fce84 note 1, the same gate as the -ub warning)
             try:
                 from gguf_plan import fast_kv_hint, plan_free_bytes
                 # LAUNCHER-1182 (c): the same free figure as the plan (the measured room when it is the smaller one), through the one shared calculation

@@ -1685,7 +1685,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                 if bu is not None and room_bytes(free, bu, reserve_gb, block_for(u)) - fixed - draft_for(u) > 0:
                     ub_over_fit = u
                     break
-        ub_over = {"over_mib": math.ceil(-(room + block) / MiB), "fit": ub_over_fit, "draft_mib": math.ceil(draft_for(ub) / MiB)}      # ceil: an exact N MiB is N, a part of one is 1
+        draft_what = "the MTP draft and the draft model" if (mtp and draft_model) else "the MTP draft" if mtp else "the draft model" if draft_model else None      # what draft_for counted (DeepSeek 3a8fce84 note 3)
+        ub_over = {"over_mib": math.ceil(-(room + block) / MiB), "fit": ub_over_fit, "draft_mib": math.ceil(draft_for(ub) / MiB), "draft_what": draft_what}      # ceil: an exact N MiB is N, a part of one is 1
     if fixed_ub:
         why.append(f"micro-batch {ub} as asked")
     elif want_cache and ub > 1024 and room > 0 and (plugin or not keep_ub or room < 1536 * 1048576):
