@@ -2790,7 +2790,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
     return make
 
 
-SYSD_GRACE_S = 2.0        # DeepSeek d290e818 item 1: a SIGTERM whose source is unknown waits this long for systemd's own stop of the server
+SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
 
 
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False):
@@ -2818,27 +2818,39 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     elif low and WINDOWS:
         kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
     p = subprocess.Popen(cmd, **kw)
-    def stop(sig, frame):
-        if not sysd_group:
-            p.terminate()
-            return
-        def decide():
-            """DeepSeek d290e818 item 1: only systemd's own stop of a KillMode=control-group unit also signals llama-server; any other SIGTERM (kill <pid>,
-            the on-demand idle stop) is passed on. Unknown state: the server gets SYSD_GRACE_S to end on systemd's signal, then it is passed on."""
-            st = systemd_stopping(sysd_group)
-            if st is True:
-                return
-            if st is None:
-                try:
-                    p.wait(timeout=SYSD_GRACE_S)
-                    return
-                except subprocess.TimeoutExpired:
-                    pass
+    # term["at"]: monotonic time at which the main loop passes a SIGTERM on (it alone reaps the server; DeepSeek b0d5c451 item 1); "sent": at most one
+    # forward per run (item 4); "asked": a SIGTERM came, so a later one only repeats it
+    term = {"at": None, "sent": False, "asked": False}
+    def forward_term():
+        """Called from the main loop only: passes a pending SIGTERM on, once."""
+        if term["at"] is not None and not term["sent"] and time.monotonic() >= term["at"]:
+            term["sent"] = True
             try:
                 if p.poll() is None:
                     p.terminate()
             except OSError:
                 pass
+    def stop(sig, frame):
+        if term["asked"]:
+            return
+        term["asked"] = True
+        if not sysd_group:
+            term["at"] = time.monotonic()
+            forward_term()
+            return
+        def decide():
+            """DeepSeek d290e818 item 1: only systemd's own stop of a KillMode=control-group unit also signals llama-server; any other SIGTERM (kill <pid>,
+            the on-demand idle stop) is passed on. State unreadable: the server gets SYSD_GRACE_S to end on systemd's signal, then it is passed on.
+            Only decides: the main loop sends (item 1) and says nothing else to the server."""
+            st = systemd_stopping(sysd_group)
+            if st is True:
+                say("moe-cache: SIGTERM: systemd is stopping this unit and signals llama-server itself; not passed on", err=True)
+            elif st is False:
+                say("moe-cache: SIGTERM: not a systemd stop of this unit (unit still active): passed on to llama-server", err=True)
+                term["at"] = time.monotonic()
+            else:
+                say(f"moe-cache: SIGTERM: this unit's state could not be read: llama-server gets {SYSD_GRACE_S:g} s to end on systemd's stop, then it is passed on", err=True)
+                term["at"] = time.monotonic() + SYSD_GRACE_S
         threading.Thread(target=decide, daemon=True).start()
     if not WINDOWS:
         signal.signal(signal.SIGTERM, stop)        # at once after the start (DeepSeek d290e818 item 4): a SIGTERM from here on reaches the server
@@ -2980,6 +2992,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 rc = p.wait(timeout=1)             # never an unbounded wait: on Windows Ctrl-C cannot interrupt WaitForSingleObject, and after a first Ctrl-C the time limits above must act
                 break
             except subprocess.TimeoutExpired:
+                forward_term()
                 escalate()
             except KeyboardInterrupt:      # the child got the same Ctrl-C (Linux: passed on by fwd_int); wait for it to finish
                 first_int[0] = first_int[0] or time.monotonic()

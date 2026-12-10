@@ -190,18 +190,20 @@ for _st, _label in ((True, "systemd's own stop (unit deactivating)"), (False, "a
     while time.monotonic() < end and not any(x.startswith("PID ") for x in lines3):
         time.sleep(0.05)
     time.sleep(0.3)
-    os.kill(l3.pid, signal.SIGTERM)          # only the launcher, as systemd with KillMode=control-group also signals the server itself (not simulated here)
+    os.kill(l3.pid, signal.SIGTERM); time.sleep(0.2); os.kill(l3.pid, signal.SIGTERM)          # twice (one forward per stop); only the launcher, as systemd with KillMode=control-group also signals the server itself (not simulated here)
     try:
         l3.wait(timeout=10)
     except subprocess.TimeoutExpired:
         os.killpg(l3.pid, 9)
     err3 = l3.stderr.read()
     got3 = [x.strip() for x in lines3 if x.startswith("GOT")]
+    paths3 = [x for x in err3.splitlines() if "moe-cache: SIGTERM:" in x]
+    check(len(paths3) == 1, f"control-group unit, {_label}: the path taken is said once, though two SIGTERMs came ({paths3})")
     if _st is True:
         check(not got3 and "KillMode=control-group" in err3, f"control-group unit, {_label}: the launcher does not pass a second SIGTERM on and says why ({got3})")
     else:
         check(len(got3) == 1 and any(x.strip() == "LAUNCHER-RC 0" for x in lines3),
-              f"control-group unit, {_label}: the server gets the SIGTERM once and ends with code 0 ({got3}, {[x.strip() for x in lines3 if x.startswith('LAUNCHER-RC')]})")
+              f"control-group unit, {_label}: two SIGTERMs, the server gets one and ends with code 0 ({got3}, {[x.strip() for x in lines3 if x.startswith('LAUNCHER-RC')]})")
 
 # SERVER-1465: the other children (run_plain_child here; the autotune probe, check, measure and the bench use the same _own_group_child) get a group signal once
 if sys.platform.startswith("linux"):
