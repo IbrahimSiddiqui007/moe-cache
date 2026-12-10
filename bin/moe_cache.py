@@ -4791,15 +4791,15 @@ def api_mismatch_stage(a, ls, machine, argv=()):
     # first choice: another installed llama-server that a plugin build here fits (the kit's own bundled / patched one first); plain llama.cpp without the cache is the last resort
     pair = matching_pair(ls, machine)
     if pair and not ls_chosen_by_user(ls, argv):
-        say(f"moe-cache: {ls} uses ggml backend API {want}, which no plugin build here fits; using {pair[0]} (API {machine.ls_api(pair[0])}) with {pair[1]} instead, so the expert "
+        say(f"moe-cache: {ls} needs plugin build api{want}, which is not here; using {pair[0]} (needs build api{machine.ls_api(pair[0])}) with {pair[1]} instead, so the expert "
             f"cache runs (--llama-server PATH chooses another)", err=True)
         a.llama_server = pair[0]
         return False
     hint = (f" (or use {pair[0]}, which the plugin build {pair[1]} fits: --llama-server {pair[0]})" if pair else "")
     if a.fast or a.hybrid or a.always_plugin:
         opt = "--hybrid" if a.hybrid else "--always-plugin" if a.always_plugin else "--fast"
-        raise SystemExit(f"moe-cache: {lib} was built for ggml backend API {have} but {ls} uses API {want}: the plugin cannot load, and {opt} needs it. " + api_advice(want) + hint)
-    a.api_stock = (f"moe-cache: WARNING: the plugin build {lib} is for ggml backend API {have} but {ls} uses API {want}: the plugin cannot load, so this plan is made for "
+        raise SystemExit(f"moe-cache: {lib} is plugin build api{have} but {ls} needs build api{want}: the plugin cannot load, and {opt} needs it. " + api_advice(want) + hint)
+    a.api_stock = (f"moe-cache: WARNING: the plugin build {lib} is api{have} but {ls} needs build api{want}: the plugin cannot load, so this plan is made for "
                    "stock llama-server (no expert cache). To use the plugin: " + api_advice(want) + hint)
     return True
 
@@ -4814,7 +4814,7 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
         if want and have and want != have:
             alt = machine.pick_lib(ls)
             if alt != lib and machine.lib_exists(alt) and machine.lib_api(alt) == want:
-                say(f"moe-cache: MOE_CACHE_LIB {lib} was built for ggml backend API {have}, {ls} uses API {want}: using {alt} instead", err=True)
+                say(f"moe-cache: MOE_CACHE_LIB {lib} is plugin build api{have}, {ls} needs build api{want}: using {alt} instead", err=True)
                 lib = alt
     else:
         lib = machine.pick_lib(ls)
@@ -4829,7 +4829,7 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
     if not stock:     # a model that fits runs stock llama-server: no plugin build needed (Bolt on the PC failed here overnight 2026-10-29, T5)
         want, have = machine.ls_api(ls), machine.lib_api(lib)
         if want and have and want != have:
-            say(f"moe-cache: WARNING: {lib} was built for ggml backend API {have} but {ls} uses API {want}: the plugin will refuse to load; "
+            say(f"moe-cache: WARNING: {lib} is plugin build api{have} but {ls} needs build api{want}: the plugin will refuse to load; "
                 + api_advice(want), err=True)
         if not machine.lib_exists(lib):
             if os.environ.get("MOE_CACHE_LIB"):
@@ -8998,7 +8998,7 @@ def check(argv):
         if not lsp:
             warn("plugin", "not checked: which build fits depends on llama-server, which was not found (see above)")
         elif WINDOWS and shipped_apis() and not ls_api(lsp):
-            fail("plugin", f"could not tell which ggml backend API {lsp} uses (no known version in its ggml-base.dll), so no plugin DLL was picked: "
+            fail("plugin", f"could not tell which plugin build {lsp} needs (no known version in its ggml-base.dll), so no plugin DLL was picked: "
                  f"set MOE_CACHE_LIB to the kit's ggml-moe-cache-api3.dll or -api4.dll (API {'/'.join(sorted(shipped_apis()))} ship here)")
         elif WINDOWS:
             fail("plugin", "ggml-moe-cache-api3.dll (or -api4.dll, -api2.dll) not found next to the launcher: unzip the whole kit and run from its folder")
@@ -9011,9 +9011,9 @@ def check(argv):
         facts["moe-cache"] = f"{VERSION}, plugin {os.path.basename(lib)}"
         want, have = (ls_api(lsp), lib_api(lib)) if lsp else (None, None)
         if want and have and want != have:      # the docs send tarball / kit users here to learn which build fits (audit 2026-10-29 V1)
-            fail("plugin build", f"made for ggml backend API {have}, this llama-server uses API {want}: {api_advice(want)}")
+            fail("plugin build", f"build api{have}, this llama-server needs build api{want}: {api_advice(want)}")
         elif want and have:
-            ok("plugin build", f"ggml backend API {have}, the same as this llama-server")
+            ok("plugin build", f"build api{have}, the one this llama-server needs")
         if lsp:
             load, method = load_env(lsp, lib)
             probe = ""
@@ -9371,7 +9371,7 @@ def diffusion(argv):
     if not stock and not a.dry_run:
         want, have = ls_api(a.cli), lib_api(lib)
         if want and have and want != have:
-            say(f"moe-cache: WARNING: {lib} was built for ggml backend API {have} but {a.cli} uses API {want}: the plugin will refuse to load; " + api_advice(want), err=True)
+            say(f"moe-cache: WARNING: {lib} is plugin build api{have} but {a.cli} needs build api{want}: the plugin will refuse to load; " + api_advice(want), err=True)
         if not os.path.isfile(lib):
             raise SystemExit(f"plugin not built: run ./build.sh first (looked for {lib})")
     cmd, env, notes, method = diffusion_plan(a, extra, a.cli, lib, stock, size, avail)

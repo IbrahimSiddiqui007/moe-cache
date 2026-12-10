@@ -361,7 +361,7 @@ def api_mismatch_test(model):
         try:
             p, txt = plan(make("3", "2"))
             env = dict(p.env) if p else {}
-            checks = [(p is not None and p.engine == "stock" and not any(k.startswith("MOE_CACHE") or k == "LD_PRELOAD" for k in env) and "API 2" in txt and "API 3" in txt,
+            checks = [(p is not None and p.engine == "stock" and not any(k.startswith("MOE_CACHE") or k == "LD_PRELOAD" for k in env) and "api2" in txt and "needs build api3" in txt,
                        "API 3 server, API 2 plugin: stock plan, no plugin environment, the advice printed")]
             p2, txt2 = plan(make("3", "2"), "--always-plugin")
             checks.append((p2 is None and "--always-plugin needs it" in txt2 and "ggml0.26" in txt2, "--always-plugin with the wrong build: stops with the advice"))
