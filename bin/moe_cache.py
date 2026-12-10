@@ -4420,6 +4420,12 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
                     "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
+            if tuned.get("ub_over") and not a.cpu_only:          # stage-2 arm B (main38 12-10): an asked -ub that does not fit even without the block was planned silently
+                o = tuned["ub_over"]
+                say(f"moe-cache: WARNING: -ub {ub_asked} does not fit on the GPU by this plan, even without the long-prompt block: model weights, KV cache, compute buffer and "
+                    f"reserve are about {o['over_mib']} MiB more than the card's free memory (estimates). llama-server may fail to allocate or run slowly, and long prompts are read "
+                    f"on the CPU; " + (f"-ub {o['fit']} fits with the block" if o.get("fit") else "no smaller -ub fits either")
+                    + ". Kept as asked: a smaller --ub, a smaller context or --fast=kv leaves room", err=True)
             if tuned.get("ub_fit") and lm_:
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block: long prompts are read on the CPU; -ub {tuned['ub_fit']} fits "
                     "(a looped model keeps its own -ub rules, so it is not changed here)", err=True)

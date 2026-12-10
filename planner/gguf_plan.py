@@ -1669,10 +1669,23 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         for u in (2048, 1024, 512):
             if u < fixed_ub:
                 bu = cbm(u, True)
-                if bu is not None and room_bytes(free, bu, reserve_gb, block_for(u)) - fixed > 0:
+                if bu is not None and room_bytes(free, bu, reserve_gb, block_for(u)) - fixed - draft_for(u) > 0:      # the MTP draft counted as in the plan above
                     ub_fit = u
                     break
         ub_nofit = ub_fit is None          # -ub 512 (or no smaller size fits): said, nothing to offer
+    ub_over = None
+    if fixed_ub and free > 0 and room + block <= 0 and not loop_compact and not loop_n_head:
+        # Stage-2 arm B (main38 12-10): your -ub does not fit the card even WITHOUT the long-prompt block (weights + KV + compute buffer + reserve > free). LAUNCHER-1378's
+        # cap names only the block (critic a8748470 item 5: not this case), which left this worse case without a word. The -ub is kept as asked; the launcher says so
+        # and names the largest smaller -ub that fits with the block, if any.
+        ub_over_fit = None
+        for u in (2048, 1024, 512):
+            if u < fixed_ub:
+                bu = cbm(u, True)
+                if bu is not None and room_bytes(free, bu, reserve_gb, block_for(u)) - fixed - draft_for(u) > 0:
+                    ub_over_fit = u
+                    break
+        ub_over = {"over_mib": int(-(room + block) // MiB) + 1, "fit": ub_over_fit}
     if fixed_ub:
         why.append(f"micro-batch {ub} as asked")
     elif want_cache and ub > 1024 and room > 0 and (plugin or not keep_ub or room < 1536 * 1048576):
@@ -1759,7 +1772,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             # q8_0 KV by itself (kv-fit row). The same inputs as the plan, no second estimate.
             "room_mib": int(room // MiB), "hard_room_mib": int(hard_room // MiB), **({"compute_note": compute_note} if compute_note else {}),
             **({"ub_fit": ub_fit, "block_mib": int(block // MiB)} if ub_fit else {}),
-            **({"ub_nofit": True, "block_mib": int(block // MiB)} if ub_nofit else {})}
+            **({"ub_nofit": True, "block_mib": int(block // MiB)} if ub_nofit else {}),
+            **({"ub_over": ub_over} if ub_over else {})}
 
 
 def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):
