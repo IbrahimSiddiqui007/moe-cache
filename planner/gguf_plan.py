@@ -1184,7 +1184,15 @@ def mtp_draft_kv_bytes(path, ctx):
     arch = m.get("general.architecture")
     g = lambda k, d=None: m.get(f"{arch}.{k}", d)
     blocks, n_next, heads, kvh = g("block_count"), int(g("nextn_predict_layers", 0) or 0), g("attention.head_count"), g("attention.head_count_kv")
-    if not isinstance(blocks, int) or n_next <= 0 or g("attention.key_length_mla") is not None or g("attention.kv_lora_rank") is not None:
+    if not isinstance(blocks, int) or n_next <= 0:
+        return 0
+    rank = g("attention.kv_lora_rank")
+    if rank is not None or g("attention.key_length_mla") is not None:
+        # MLA (GLM-5.3, DeepSeek-like): llama.cpp caches the compressed latent (kv_lora_rank) plus the rope part of the key per token and layer, f16. ASSUMED from that layout,
+        # not checked against a draft log of such a model (none here); without both header values the layout is not modelled (0, the caller says so)
+        rope = g("rope.dimension_count")
+        return ctx * n_next * (int(rank) + int(rope)) * 2.0 if isinstance(rank, int) and isinstance(rope, int) else 0
+    if g("attention.sliding_window") is not None:
         return 0
     if isinstance(heads, list):
         heads = max((h for h in heads if isinstance(h, int)), default=0)
@@ -1215,11 +1223,21 @@ def mtp_has_indexer(path):
 def mtp_draft_estimate_mib(path, ctx, draft_ub):
     """LAUNCHER-813: the MTP draft context's GPU memory (MiB) when no load with MTP on was recorded: -> (MiB, the parts in words)."""
     kv = mtp_draft_kv_bytes(path, ctx) / 1048576
+    try:
+        _m = read_meta(shards(path)[0])
+        _a = _m.get("general.architecture")
+        mla = _m.get(f"{_a}.attention.kv_lora_rank") is not None or _m.get(f"{_a}.attention.key_length_mla") is not None
+        has_next = int(_m.get(f"{_a}.nextn_predict_layers", 0) or 0) > 0
+    except Exception:
+        mla = has_next = False
+    kv_text = (f"KV cache {kv:.0f} MiB at this context (header, f16" + ("; MLA layout: latent + rope key, assumed" if mla else "") + ")" if kv
+               else "KV cache not modelled for this model's layout (only the floor below covers it)" if has_next
+               else "no KV cache in the header's MTP layers (a separate head file: only the floor below covers its KV)")
     comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub
     score = draft_ub * (ctx - MTP_DRAFT_FIT_CTX) * 4 / 1048576 if ctx > MTP_DRAFT_FIT_CTX and mtp_has_indexer(path) else 0.0
     est = kv + MTP_DRAFT_HNEXTN_MIB + comp + score
     floor = MTP_DRAFT_GIB * 1024
-    parts = (f"KV cache {kv:.0f} MiB at this context (header, f16) + h_nextn {MTP_DRAFT_HNEXTN_MIB:.0f} + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
+    parts = (f"{kv_text} + h_nextn {MTP_DRAFT_HNEXTN_MIB:.0f} + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
              f"(our laptop, one model, 32k, -ub 512 and 2048: a forecast" + ("; -ub 4096 is past the measured points" if draft_ub > 2048 else "") + ")"
              + (f" + indexer scores {score:.0f} for the context above 32k (assumed: ub x ctx x 4 B, not measured)" if score else "")
              + f" = {est:.0f} MiB" + (f", raised to the {floor:.0f} MiB floor (one model on our PC)" if est < floor else ""))

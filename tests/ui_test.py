@@ -1308,6 +1308,8 @@ _r = ui.mtp_reason(small["path"], None, True, "ls-new")
 check(_r.startswith("MTP off (drafting is opt-in") and "--mtp turns it on" in _r, f"MTP: Agent mode, head, new llama-server: off by default, and how to turn it on ({_r})")
 check(ui.mtp_reason(small["path"], None, False, "ls-new") == _r, "MTP: plain server with a head: the same hint")
 check(ui.mtp_reason(small["path"], True, True, "ls-new").startswith("MTP on: the model has an MTP head"), "MTP: On (--mtp) in Agent mode: on, and why")
+check(ui.mtp_reason(small["path"], None, False, "ls-new", "safe").startswith("MTP on: the model has an MTP head") and ui.mtp_reason(small["path"], None, False, "ls-new", "bogus").startswith("MTP off"),
+      "MTP: Auto with an --approx tier that drafts: on, as Start runs it (the page line follows the tier)")
 check("no MTP speculative decoding" in ui.mtp_reason(small["path"], True, True, "ls-old"), "MTP: On with an old llama-server: says Start would stop, and why")
 check(ui.mtp_reason(small["path"], False, True, "ls-new") == "MTP off (--no-mtp)", "MTP: Off")
 check(ui.mtp_reason(blob, True, True, "ls-new").startswith("MTP: Start would stop with: --mtp: the model has no MTP head"), "MTP: On for a model without a head: says Start would stop")

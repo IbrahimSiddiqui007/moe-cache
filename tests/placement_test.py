@@ -203,6 +203,15 @@ try:
     check(e512[0] == 0.85 * 1024 and "floor" in e512[1] and "forecast" in e512[1], f"a small draft estimate keeps the floor and says it is a forecast ({e512[1]})")
     check("past the measured points" in gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 4096)[1] and "indexer scores" in gguf_plan.mtp_draft_estimate_mib("q4.gguf", 262144, 512)[1],
           "the estimate says when -ub 4096 is past the measured points and when the context term (indexer scores, assumed) is added")
+    GLM = {"general.architecture": "glm", "glm.block_count": 48, "glm.nextn_predict_layers": 1, "glm.attention.head_count": 32, "glm.attention.kv_lora_rank": 512,
+           "glm.attention.key_length_mla": 192, "glm.rope.dimension_count": 64}
+    gguf_plan.read_meta = lambda p: GLM
+    gk = gguf_plan.mtp_draft_kv_bytes("g.gguf", 262144) / MIB
+    ge = gguf_plan.mtp_draft_estimate_mib("g.gguf", 262144, 2048)
+    check(abs(gk - 288.0) < 0.01 and "MLA layout" in ge[1] and "assumed" in ge[1] and ge[0] > 870, f"MLA (GLM-like) header: draft KV = (latent 512 + rope 64) x 2 B per token, 288 MiB at 256k, labelled assumed ({ge[1]})")
+    gguf_plan.read_meta = lambda p: dict(GLM, **{"glm.rope.dimension_count": None})
+    check(gguf_plan.mtp_draft_kv_bytes("g.gguf", 262144) == 0 and "not modelled" in gguf_plan.mtp_draft_estimate_mib("g.gguf", 262144, 2048)[1],
+          "an MLA header without the rope size: not modelled, and the plan text says so (never 'KV cache 0 MiB')")
     gguf_plan.read_meta = lambda p: {"general.architecture": "x", "x.block_count": 4, "x.attention.head_count": 4}
     check(gguf_plan.mtp_draft_kv_bytes("x.gguf", 32768) == 0, "no NextN layers in the header: no draft KV (the floor holds)")
 finally:

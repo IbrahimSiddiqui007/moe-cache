@@ -666,7 +666,7 @@ function settings() {
   return { model: S.sel, ram: $("ram").value > 0 ? $("ram").value : "", vram: $("vram").value > 0 ? $("vram").value : "", ctx: S.ctx, mode: S.engine == "stock" ? "exact" : S.mode,
            engine: S.engine, mtp: S.mtp, agent: $("agent").checked, no_warm: $("agent").checked && $("nowarm").checked, leave_room: $("leaveroom").checked, no_long_prompt: !$("longprompt").checked, approx: $("approx").value, port: $("port").value, api_key: $("apikey").value };
 }
-function planKey(m) { const s = settings(); return [m, s.ram, s.vram, s.ctx, s.mode, s.agent, s.engine, s.mtp, s.leave_room, s.no_long_prompt].join("|"); }
+function planKey(m) { const s = settings(); return [m, s.ram, s.vram, s.ctx, s.mode, s.agent, s.engine, s.mtp, s.leave_room, s.no_long_prompt, s.approx].join("|"); }
 const segPainters = [];
 function seg(sel, key, cb) {
   const els = [...document.querySelectorAll(sel)];
@@ -780,7 +780,7 @@ async function planAll() {
       const k = planKey(path);
       if (S.plans[k]) continue;
       const s = settings();
-      try { S.plans[k] = await api(`/api/plan?model=${encodeURIComponent(path)}&ram=${s.ram}&vram=${s.vram}&ctx=${s.ctx}&mode=${s.mode}&engine=${s.engine}&mtp=${s.mtp}&agent=${s.agent ? 1 : 0}&leave_room=${s.leave_room ? 1 : 0}&no_long_prompt=${s.no_long_prompt ? 1 : 0}`); }
+      try { S.plans[k] = await api(`/api/plan?model=${encodeURIComponent(path)}&ram=${s.ram}&vram=${s.vram}&ctx=${s.ctx}&mode=${s.mode}&engine=${s.engine}&mtp=${s.mtp}&agent=${s.agent ? 1 : 0}&leave_room=${s.leave_room ? 1 : 0}&no_long_prompt=${s.no_long_prompt ? 1 : 0}&approx=${encodeURIComponent(s.approx || "")}`); }
       catch (e) { S.plans[k] = { kind: "error", verdict: "error", reasons: [e.message] }; }
       paintModels();
     }
