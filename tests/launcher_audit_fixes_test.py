@@ -198,6 +198,34 @@ if sys.platform.startswith("linux"):
     check(not any(x.startswith("GOT") for x in lines3) and "KillMode=control-group" in err3,
           f"systemd control-group unit: the launcher does not pass a second SIGTERM on and says why ({[x.strip() for x in lines3 if x.startswith('GOT')]})")
 
+# SERVER-1465: the other children (run_plain_child here; the autotune probe, check, measure and the bench use the same _own_group_child) get a group signal once
+if sys.platform.startswith("linux"):
+    child4 = ("import signal,time,os,sys; n=[0]\n"
+              "def h(sig, f):\n n[0]+=1; print('GOT', n[0], flush=True)\n"
+              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
+              "time.sleep(1.0)\n"
+              "sys.exit(1 if n[0] > 1 else 0)")
+    drv4 = ("import sys,os,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "rc=m.run_plain_child([sys.executable,'-c',%r], dict(os.environ)); print('PLAIN-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child4)
+    l4 = subprocess.Popen([sys.executable, "-c", drv4], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    lines4 = []
+    threading.Thread(target=lambda: [lines4.append(x) for x in l4.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines4):
+        time.sleep(0.05)
+    time.sleep(0.3)
+    os.killpg(l4.pid, signal.SIGTERM)
+    try:
+        l4.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(l4.pid, 9)
+    time.sleep(0.2)
+    got4 = [x.strip() for x in lines4 if x.startswith("GOT")]
+    check(len(got4) == 1 and any(x.strip() == "PLAIN-RC 0" for x in lines4), f"SERVER-1465: run_plain_child's child gets a group SIGTERM once ({got4}, {[x.strip() for x in lines4 if x.startswith('PLAIN-RC')]})")
+check(all("_own_group_child" in open(os.path.join(HERE, "..", "bin", f)).read() for f in ("moe_cache.py", "moe_cache_bench.py")), "SERVER-1465: the probe, check, measure and bench children use _own_group_child")
+
 # row 9 (critic): a server ended after Ctrl-C is never retried
 calls = []
 _once, _sayexit = mc.run_child_once, mc.say_exit

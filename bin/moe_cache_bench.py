@@ -195,7 +195,7 @@ def _launch(model, mode, a, port, tee=None, extra=()):
     if mc.WINDOWS:
         kw["creationflags"] = 0x00000200                  # CREATE_NEW_PROCESS_GROUP
     elif sys.platform.startswith("linux"):
-        kw["preexec_fn"] = mc._die_with_parent_linux      # "Cancel" on the control page SIGTERMs this process alone: the server must not stay behind
+        kw["preexec_fn"] = mc._own_group_child           # SERVER-1465: own session (a group signal reaches the arm once, from here); "Cancel" on the control page SIGTERMs this process alone: the server must not stay behind
     p = subprocess.Popen(cmd, **kw)
     lines = []
     def pump():

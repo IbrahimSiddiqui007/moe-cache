@@ -1777,6 +1777,12 @@ def systemd_kills_group():
         return False
 
 
+def _own_group_child():
+    """SERVER-1465: preexec_fn of every other server or tool the launcher starts (autotune probe, check, measure, run_plain_child): its own session, so a
+    group signal reaches it once, from the launcher (its finally / forward), and PR_SET_PDEATHSIG as before."""
+    _own_group_linux(False)
+
+
 def _die_with_parent_linux():
     """preexec_fn: the child gets SIGTERM when the launcher dies, even if the launcher is killed with SIGKILL."""
     if _PRCTL is not None:
@@ -6529,7 +6535,7 @@ def _autotune_probe(cmd, env, left_s, decode_n, holder, record=None, load_cap=No
     errf = tempfile.TemporaryFile()       # stderr is kept (never shown) to recognise llama.cpp's known load abort (kv_abort below) and to record the load; closed in the finally
     kw = {"env": env, "stdout": subprocess.DEVNULL, "stderr": errf}
     if sys.platform.startswith("linux"):
-        kw["preexec_fn"] = _die_with_parent_linux
+        kw["preexec_fn"] = _own_group_child          # SERVER-1465: a group signal reaches the probe once (the finally below stops it)
     try:
         p = subprocess.Popen(cmd, **kw)
     except OSError as e:
@@ -8847,7 +8853,7 @@ def learn(argv):
     cmd = [a.llama_server, "-m", a.model, "-ngl", "99", "--n-cpu-moe", a.n_cpu_moe, "-c", "4096", "-fa", "on", "--load-mode", "mmap", "--no-warmup",
            "--port", str(a.port), "--seed", "42"]
     cmd += amd_windows_checkpoint_args(pick_gpu(list_devices(a.llama_server)) if WINDOWS else None, a.model, cmd)
-    kw = {"preexec_fn": _die_with_parent_linux} if sys.platform.startswith("linux") else {}      # a SIGTERM / closed terminal must not leave llama-server behind
+    kw = {"preexec_fn": _own_group_child} if sys.platform.startswith("linux") else {}      # SERVER-1465: own session; a SIGTERM / closed terminal must not leave llama-server behind
     p = subprocess.Popen(cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, **kw)
     if WINDOWS:
         try:
@@ -9284,7 +9290,7 @@ def run_check(lsp, model, load, port=8097):
     cmd = [lsp, "-m", model, "-ngl", "0", "--n-cpu-moe", "999", "-c", "512", "--no-warmup", "--port", str(port), "-np", "1"]
     kw = {"env": env, "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE}
     if sys.platform.startswith("linux"):
-        kw["preexec_fn"] = _die_with_parent_linux
+        kw["preexec_fn"] = _own_group_child          # SERVER-1465
     p = subprocess.Popen(cmd, **kw)
     if WINDOWS:
         try:
@@ -9345,7 +9351,7 @@ def default_diffusion_cli():
 def run_plain_child(cmd, env):
     """Run a command to the end like subprocess.call, but tied to the launcher (LAUNCHER-1234 row 15): the child gets SIGTERM when the launcher dies (also on SIGKILL, Linux), is tied
     to a kill-on-close job object on Windows, and a SIGTERM / SIGINT / SIGHUP sent to the launcher is passed on, so a killed `diffusion` run leaves no llama-diffusion-cli behind. Returns the exit code."""
-    kw = {"preexec_fn": _die_with_parent_linux} if sys.platform.startswith("linux") else {}
+    kw = {"preexec_fn": _own_group_child} if sys.platform.startswith("linux") else {}       # SERVER-1465: the forward below is its only signal
     p = subprocess.Popen(cmd, env=env, **kw)
     if WINDOWS:
         try:
