@@ -4079,11 +4079,12 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
             say(f"moe-cache: --multi-gpu: not applied ({why}): the one-card plan stands")
         return ncmoe, extra
     free = [c["free_mib"] * 2**20 for c in cards]
+    kv = kv_plan_type(extra, kv_q8)          # your own -ctk / -ctv sized as given (q4_0, a K / V pair), as the one-card plan does
     # (Windows commit: commit_stage counts the whole server after the plan; the old fixed 4 GiB cap of the pool is gone, LAUNCHER-991)
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}
     kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the first card keeps the full long-prompt block room, as the one-card plan does (LAUNCHER-1303/1236)
     kw.update(mtp="draft-mtp" in extra, mtp_draft_ub=draft_ub_of(extra) if "draft-mtp" in extra else None, draft_model=user_draft_spec(a, extra, model))      # LAUNCHER-813
-    res = multigpu.launch_args([dict(c, free_mib=f / 2**20) for c, f in zip(cards, free)], model, ctx, kv_q8=kv_q8, ub=int(ub) if (ub or "").isdigit() else None, **kw)
+    res = multigpu.launch_args([dict(c, free_mib=f / 2**20) for c, f in zip(cards, free)], model, ctx, kv_q8=kv, ub=int(ub) if (ub or "").isdigit() else None, **kw)
     if "skip" in res:
         say(f"moe-cache: --multi-gpu: not applied ({res['skip']}): the one-card plan stands")
         return ncmoe, extra
@@ -4092,7 +4093,7 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     fp = gguf_plan.find_fit_params(mg.get("ls"))
     if fp:       # MG2 (PROTOTYPE): llama.cpp's own projection for the same flags, per card, next to our plan; it only reports, the plan stands
         ubn = int(res["plan"]["ub"]) if res.get("plan") else 1024
-        chk = multigpu.fit_check(fp, model, ctx, ubn, res["args"], res["n_cpu_moe"], cards, kv_q8=kv_q8)
+        chk = multigpu.fit_check(fp, model, ctx, ubn, res["args"], res["n_cpu_moe"], cards, kv_q8=kv)
         if chk:
             say("moe-cache: --multi-gpu: llama-fit-params projects " + "; ".join(f"{d} {need / 1024:.1f} of {free / 1024:.1f} GiB free" for d, need, free in chk["rows"]) +
                 (f"; {', '.join(chk['over'])} would not leave 256 MiB for the plugin's block: use a smaller --ub or context" if chk["over"] else ""), err=bool(chk["over"]))
@@ -7960,6 +7961,7 @@ def run_launch_plan(plan):
         """llama-server could not allocate GPU memory at load: measure the free memory again, plan again with it (never fewer CPU expert layers than
         before + 1) and return the new command; None when nothing can be changed (the user fixed --n-cpu-moe, or there is no GPU figure)."""
         what_cache = cache_oom_decision(cmd, launcher_cache, a.exact, plan.engine)
+        kv_r = kv_plan_type(extra, kv_q8)        # your own -ctk / -ctv sized as given, as the first plan does (DeepSeek 3a8fce84 follow-up, R22)
         if what_cache == "refuse":
             say("moe-cache: llama-server ran out of GPU memory while loading with a GPU expert cache that you asked for (--moe-cache-mib after --, --gpu-cache with --exact, or the plugin engine): "
                 "no second try (it would keep the cache). Use a smaller cache, --gpu-cache off, or free some GPU memory", err=True)
@@ -7978,7 +7980,7 @@ def run_launch_plan(plan):
                 tf = free_now()
                 def tune_free(tf_):
                     free_b, reserve = oom_replan_free(a, tf_, plan.mm_bytes)
-                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_q8, reserve_gb=reserve, plugin=False, mtp="draft-mtp" in cmd, mtp_draft_ub=draft_ub_of(cmd) if "draft-mtp" in cmd else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
+                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=False, mtp="draft-mtp" in cmd, mtp_draft_ub=draft_ub_of(cmd) if "draft-mtp" in cmd else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
                              free_source=retry_free_source(machine))
                     return t["n_cpu_moe"], t["ub"]
                 def record_fail(mib, free_mib):
@@ -8017,7 +8019,7 @@ def run_launch_plan(plan):
                 return None
             free_b, reserve = oom_replan_free(a, tf, plan.mm_bytes)
             # the tables, not the load records, after an out-of-memory load (a record may be what was too tight); the same engine, free-figure and MTP terms as the plan
-            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_q8, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp="draft-mtp" in cmd, mtp_draft_ub=draft_ub_of(cmd) if "draft-mtp" in cmd else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
+            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp="draft-mtp" in cmd, mtp_draft_ub=draft_ub_of(cmd) if "draft-mtp" in cmd else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
                      free_source=retry_free_source(machine), cut_block=block_cut_on(a))
             lay = model_layout(model)
             old_n = int(cmd[cmd.index("--n-cpu-moe") + 1])

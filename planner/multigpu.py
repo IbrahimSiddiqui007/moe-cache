@@ -175,13 +175,26 @@ def parse_fit_print(text):
     return out
 
 
+def kv_flags(kv):
+    """The -ctk / -ctv flags for a KV type as the planner holds it (gguf_plan.kv_elems): False / "f16" = none (llama.cpp's f16), True = q8_0 both, "q4_0" = q4_0 both,
+    a (K, V) pair = those types. Before, only True gave flags, so your own q4_0 (or a K / V mix) was projected as f16."""
+    if isinstance(kv, (tuple, list)):
+        k, v = kv
+    elif kv is True:
+        k = v = "q8_0"
+    elif isinstance(kv, str) and kv != "f16":
+        k = v = kv
+    else:
+        return []
+    return ["-ctk", str(k), "-ctv", str(v)]
+
+
 def fit_check(fit_params, path, ctx, ub, args, n_cpu_moe, cards, kv_q8=False, margin_mib=256, timeout=90, runner=None):
-    """Run llama-fit-params with the plan's own flags (--device, -ts, --n-cpu-moe) and compare what llama.cpp itself projects per card (model + context + compute)
+    """Run llama-fit-params with the plan's own flags (--device, -ts, --n-cpu-moe, and the KV types: kv_q8 is the planner's KV type, kv_flags) and compare what llama.cpp itself projects per card (model + context + compute)
     with the card's free memory. -> {"rows": [(dev, projected_mib, free_mib)], "over": [dev, ...]} or None when the tool failed or printed no card.
     runner: for tests, a function (cmd) -> stdout text."""
     cmd = [fit_params, "-m", path, "-c", str(ctx), "-ub", str(ub), "-b", str(max(ub, 2048)), "-ngl", "99", "--n-cpu-moe", str(n_cpu_moe)] + list(args) + ["--fit-print", "on"]
-    if kv_q8:
-        cmd += ["-ctk", "q8_0", "-ctv", "q8_0"]
+    cmd += kv_flags(kv_q8)
     try:
         if runner is not None:
             text = runner(cmd)
