@@ -46,6 +46,10 @@ with tempfile.TemporaryDirectory() as t:
     for r, what in ((own, "default mode"), (own_lp, "--long-prompt")):
         check(" -ub 2048" in cmd(r) and "long-prompt mode: OFF because you set the micro-batch yourself (-ub 2048)" in r["stdout"] and "long-prompt GPU block" in r["stdout"],
               f"--ub 2048 ({what}): the start line says the mode is off, why, and that the plugin's GPU block does not depend on it")
+    tiny = lp.run_case("win", base + ["--long-prompt"], ["-ub", "16"], m, t)
+    check("(-ub 16)" in tiny["stdout"] and "below the 32 tokens" in tiny["stdout"] and "still runs" not in tiny["stdout"],
+          "-ub 16: the line says the GPU block is off too (critic 6b4a4fd3 LOW 3)")
+    check("prompt batches of 32+ tokens" in own["stdout"] and "still runs at -ub 2048" in own["stdout"], "--ub 2048: the line says the GPU block still runs, with its minimum")
     own_x = lp.run_case("win", base + ["--long-prompt"], ["-ub", "1024"], m, t)
     check(" -ub 1024" in cmd(own_x) and "(-ub 1024)" in own_x["stdout"], "-ub after --: the same line names that value")
     own128 = lp.run_case("win", ["--ram", "12", "--ctx", "131072", "--ub", "2048"], [], m, t)

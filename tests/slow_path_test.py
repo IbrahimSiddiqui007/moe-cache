@@ -43,4 +43,6 @@ check(mc.slot_purge_note("0.54.515.879 W decode: failed to find a memory slot fo
 srv = os.path.join(HERE, "..", "llama-0098", "tools", "server", "server-context.cpp")
 if os.path.exists(srv):
     check('"purging slot %d with %zu tokens\\n"' in open(srv, encoding="utf-8").read(), "server-context.cpp still prints 'purging slot %d with %zu tokens'")
+else:
+    print(f"  skip server-context.cpp check: no llama.cpp tree at {os.path.normpath(srv)} (the pattern is checked where the tree is checked out next to this repo)")
 sys.exit(1 if fails else 0)

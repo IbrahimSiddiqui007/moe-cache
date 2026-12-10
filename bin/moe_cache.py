@@ -5335,9 +5335,16 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
         uba = a.ub if a.ub != "auto" else (arg_after(extra, "-ub", "--ubatch-size") or "?")
         if not loud and not (ctx < 131072 or getattr(a, "lp_with_fast", False)):
             return kv_q8, tuned, desk_kw, ub_asked             # the default mode would not have applied here (128k+ without --fast): nothing to say
+        # critic 6b4a4fd3 LOW 3: the GPU block needs batches of MOE_CACHE_GPU_MIN_TOKENS+ tokens (32; 64 from 128k context), so a -ub below that does turn it off
+        env_min = os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "")
+        gmin = int(env_min) if re.fullmatch(r"[0-9]+", env_min) else (64 if getattr(a, "min_tokens_64", False) else 32)
+        if re.fullmatch(r"[0-9]+", str(uba)) and gmin and int(uba) < gmin:
+            block = (f"your -ub {uba} is also below the {gmin} tokens the plugin's long-prompt GPU block needs per batch, so prompt batches stay on the CPU too")
+        else:
+            block = (f"the plugin's long-prompt GPU block (prompt batches of {gmin}+ tokens on the GPU, where the plugin runs) still runs at -ub {uba}" if gmin else
+                     "the plugin's long-prompt GPU block is off by MOE_CACHE_GPU_MIN_TOKENS=0")
         say(f"moe-cache: long-prompt mode: OFF because you set the micro-batch yourself (-ub {uba}): the mode is only -ub 4096, so prompts are read in chunks of {uba} tokens; "
-            "the plugin's long-prompt GPU block (prompt batches on the GPU, where the plugin runs) does not depend on it; leave out --ub to get the mode"
-            + ("" if loud else " (it is on by default for this plan)"))
+            f"{block}; leave out --ub to get the mode" + ("" if loud else " (it is on by default for this plan)"))
         return kv_q8, tuned, desk_kw, ub_asked
     if not getattr(a, "lp_kv", False):
         loud and say("moe-cache: --long-prompt: no GPU found, or your own -ctk/-ctv is set (or a --fast mode runs): the long-prompt mode changes nothing")
