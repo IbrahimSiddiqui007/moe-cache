@@ -953,6 +953,9 @@ def process_args(pid):
                         k, _, v = kv.decode("utf-8", "replace").partition("=")
                         if k.startswith("MOE_CACHE_") and k not in ("MOE_CACHE_API_KEY",) and "KEY" not in k:
                             env[k] = v[:200]
+                        elif k in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"):      # the plan's KV type (monitor.plan_from_args)
+                            env[k] = v[:40]
+                env["_environ_read"] = "1"
             except OSError:
                 pass
     except Exception:
@@ -1650,7 +1653,9 @@ class Runner:
                 args = monitor.split_command(shown_command(s)) if s.get("model") else []
             except Exception:
                 args = []
-        plan = monitor.plan_from_args(args)
+        kv_env = env if env.get("_environ_read") else (dict(os.environ) if not self.pid else None)      # no process: the launcher's own command runs with this environment
+        env = {k: v for k, v in env.items() if k != "_environ_read"}
+        plan = monitor.plan_from_args(args, kv_env=kv_env)
         if env:
             plan["env"] = env
         plan.update({"mode": self.mode, "mtp": bool(self.mtp), "agent": bool(s.get("agent")), "approx": s.get("approx") or "", "decisions": list(self.decisions)})

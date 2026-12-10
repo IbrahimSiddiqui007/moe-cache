@@ -1116,11 +1116,18 @@ def settings_from(cmdline, env=None, log_lines=None, extra=None, model=None):
         gpu_exp = max(0, n_layer - n_cpu_moe) if not p["all_experts_on_cpu"] else 0
         src["gpu_expert_layers"] = "n_layer - n_cpu_moe"
     kv_k, kv_v = p["kv_k"], p["kv_v"]
-    if cmdline.strip():                      # a real command line without -ctk / -ctv runs llama.cpp's default cache type
-        if kv_k is None:
-            kv_k, src["kv_type_k"] = KV_DEFAULT, "llama.cpp default (not on the command line)"
-        if kv_v is None:
-            kv_v, src["kv_type_v"] = KV_DEFAULT, "llama.cpp default (not on the command line)"
+    if cmdline.strip():                      # a real command line without -ctk / -ctv runs the environment's type (LLAMA_ARG_CACHE_TYPE_K / _V), else llama.cpp's default
+        for key, n in (("kv_type_k", "LLAMA_ARG_CACHE_TYPE_K"), ("kv_type_v", "LLAMA_ARG_CACHE_TYPE_V")):
+            if (kv_k if key == "kv_type_k" else kv_v) is not None:
+                continue
+            if envs.get(n):                  # DeepSeek e4692071 note 4: the record said f16 for a q4_0 run set by the environment
+                val, src[key] = f"{envs[n]} (from the environment: {n})", f"environment variable {n} (not on the command line)"
+            else:
+                val, src[key] = KV_DEFAULT, "llama.cpp default (not on the command line)"
+            if key == "kv_type_k":
+                kv_k = val
+            else:
+                kv_v = val
     threads = p["threads"]
     if threads is None and lg["threads"]:
         threads, src["threads"] = lg["threads"], "server log (llama threadpool init, n_threads)"

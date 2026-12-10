@@ -77,8 +77,10 @@ def classify(line, starting):
     return src, level
 
 
-def plan_from_args(argv):
-    """The plan as the owner reads it (-ub, KV type, device, layers on the GPU, experts on the CPU, context, threads) from the llama-server arguments."""
+def plan_from_args(argv, kv_env=None):
+    """The plan as the owner reads it (-ub, KV type, device, layers on the GPU, experts on the CPU, context, threads) from the llama-server arguments.
+    kv_env: llama-server's LLAMA_ARG_CACHE_TYPE_K / _V ({} = read, none set); None = its environment is not known (Windows, or not readable): a KV type not on the
+    command line is then not shown as f16 but as not known (kv_source; DeepSeek e4692071 note 6)."""
     def val(*names):
         for i, a in enumerate(argv):
             for n in names:
@@ -92,6 +94,14 @@ def plan_from_args(argv):
            "kv_k": val("-ctk", "--cache-type-k"), "kv_v": val("-ctv", "--cache-type-v"), "split_mode": val("-sm", "--split-mode"), "mmproj": val("--mmproj")}
     out["cpu_moe_all"] = "--cpu-moe" in argv or "-cmoe" in argv
     out["flash_attn"] = val("-fa", "--flash-attn")
+    if any(x in ("-m", "--model") for x in argv) and (out["kv_k"] is None or out["kv_v"] is None):
+        if kv_env is None:
+            out["kv_source"] = "a type not on the command line comes from llama-server's environment, which is not known here"
+        else:
+            ek, ev = kv_env.get("LLAMA_ARG_CACHE_TYPE_K") or None, kv_env.get("LLAMA_ARG_CACHE_TYPE_V") or None
+            if (out["kv_k"] is None and ek) or (out["kv_v"] is None and ev):
+                out["kv_k"], out["kv_v"] = out["kv_k"] or ek, out["kv_v"] or ev
+                out["kv_source"] = "LLAMA_ARG_CACHE_TYPE_K / _V (environment)"
     out["kv_approx"] = kv_approx_text(out["kv_k"], out["kv_v"])
     return {k: v for k, v in out.items() if v not in (None, False)}
 

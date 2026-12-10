@@ -67,6 +67,58 @@ check("kv" not in at.locked_dims(a0, [], {}) and "kv" not in at.locked_dims(a0, 
 lk = at.locked_dims(a0, [], {"LLAMA_ARG_CACHE_TYPE_K": "q4_0"})
 check(lk.get("kv") == "your LLAMA_ARG_CACHE_TYPE_K / _V", f"auto-tune: LLAMA_ARG_CACHE_TYPE_K locks kv ({lk.get('kv')})")
 
+# --- DeepSeek e4692071 note 2: kv_fit_index: an unset V is f16 (not K's type); off the ladder = the nearest entry that is NOT smaller; f32 = unknown ---
+with env_kv():
+    check([mc.kv_fit_index(*t) for t in ((None, None), ("q8_0", "q8_0"), ("q8_0", "q4_0"), ("q4_0", "q4_0"))] == [0, 1, 2, 3], "kv_fit_index: the ladder entries as before")
+    check(mc.kv_fit_index("q4_0") == 0 and mc.kv_fit_index("q8_0", None) == 0 and mc.kv_fit_index(*mc.kv_given(["x", "-ctk", "q4_0"])) == 0,
+          "kv_fit_index: -ctk q4_0 alone (V f16) is sized with the f16 entry, not q4_0 / q4_0 (was 3: too small)")
+    check(mc.kv_fit_index("q5_1", "q5_1") == 2 and mc.kv_fit_index("bf16", "bf16") == 0 and mc.kv_fit_index("f32", "f32") is None,
+          "kv_fit_index: q5_1 / q5_1 -> K q8_0 / V q4_0 (1.625 >= 1.5 bytes), bf16 -> f16, f32 -> None (every entry is smaller)")
+    check(mc.kv_fit_entry(["f16", "q8"], "q4_0", "q4_0") == "q8" and mc.kv_fit_entry(["f16", "q8"], "f32", "f32") is None, "kv_fit_entry: a 2-entry ladder takes its larger last entry; f32 unknown")
+with env_kv("q4_0", None):
+    check(mc.kv_fit_index(*mc.kv_given(["x"])) == 0, "kv_fit_index: LLAMA_ARG_CACHE_TYPE_K=q4_0 alone (V f16) -> the f16 entry")
+# --- note 3: the pick key's V part: K-only is not K = V ---
+check([mc.autotune_ctv_key(*t) for t in ((None, None), ("q8_0", "q8_0"), ("q4_0", None), ("q8_0", "q4_0"), (None, "q4_0"), ("f16", None))] == [None, None, "f16", "q4_0", "q4_0", None],
+      "pick key V part: none / q8 q8 -> no entry (old keys match); K q4_0 alone -> ctv f16; a mix -> its V; V alone -> its V; f16 alone -> none")
+# --- note 1: the real-room measurement key: the environment's types; unset V = f16 ---
+import real_room as rr
+with env_kv():
+    f0 = rr.cmd_facts(["x", "-m", "m.gguf", "-c", "8192"]); fk = rr.cmd_facts(["x", "-m", "m.gguf", "-ctk", "q4_0"])
+with env_kv("q4_0", "q4_0"):
+    fe = rr.cmd_facts(["x", "-m", "m.gguf", "-c", "8192"])
+with env_kv("q4_0", None):
+    fek = rr.cmd_facts(["x", "-m", "m.gguf", "-c", "8192"])
+check(f0[2:4] == ("f16", "f16") and fe[2:4] == ("q4_0", "q4_0") and fk[2:4] == ("q4_0", "f16") and fek[2:4] == ("q4_0", "f16"),
+      f"real_room.cmd_facts: f16 with nothing set (key unchanged); the environment's q4_0; K-only by flag and by env -> V f16 ({f0[2:4]}, {fe[2:4]}, {fk[2:4]}, {fek[2:4]})")
+check(rr.measure_key("m.gguf", 8192, *fe[2:4], "CUDA0") != rr.measure_key("m.gguf", 8192, *f0[2:4], "CUDA0"), "real_room: an environment q4_0 measurement has its own key")
+# --- note 8: the draft model's KV types from LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K / _V ---
+old = {n: os.environ.pop(n, None) for n in mc.KV_ENV_DRAFT}
+try:
+    d0 = mc.kv_given(["x"], draft=True)
+    os.environ["LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K"] = "q8_0"
+    d1, d2 = mc.kv_given(["x"], draft=True), mc.kv_given(["x", "-ctkd", "q4_0"], draft=True)
+    ln = mc.llama_arg_env_lines([LS, "-m", "m.gguf"], {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "q8_0"})
+    lw = mc.llama_arg_env_lines([LS, "-m", "m.gguf", "-ctkd", "q4_0"], {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "q8_0"})
+finally:
+    for n, x in old.items():
+        os.environ.pop(n, None) if x is None else os.environ.__setitem__(n, x)
+check(d0 == (None, None) and d1 == ("q8_0", None) and d2 == ("q4_0", None), f"draft KV: the environment's q8_0, a -ctkd flag wins ({d0}, {d1}, {d2})")
+check(len(ln) == 1 and "sizes it" in ln[0] and len(lw) == 1 and "NOT used" in lw[0], f"trap 13, draft KV: planned when used; NOT used under -ctkd ({ln}, {lw})")
+# --- notes 4-6: the labels: record Settings, bench plan summary, monitor ---
+import moe_cache_record as rec, moe_cache_monitor as mon, moe_cache_bench as bench
+st = rec.settings_from(LS + " -m m.gguf -c 8192", env={"LLAMA_ARG_CACHE_TYPE_K": "q4_0", "LLAMA_ARG_CACHE_TYPE_V": "q4_0"})
+s0 = rec.settings_from(LS + " -m m.gguf -c 8192", env={})
+check("q4_0" in st["kv_type_k"] and "environment" in st["kv_type_k"] and "LLAMA_ARG_CACHE_TYPE_V" in st["fact_sources"]["kv_type_v"] and s0["kv_type_k"] == rec.KV_DEFAULT,
+      f"record Settings: the environment's q4_0, said to come from the environment; f16 default without it ({st['kv_type_k']!r})")
+with env_kv("q4_0", "q4_0"):
+    b4 = bench.plan_summary(LS + " -m m.gguf -c 8192 -ub 512")
+with env_kv():
+    b0 = bench.plan_summary(LS + " -m m.gguf -c 8192 -ub 512")
+check("-ctk q4_0 (from LLAMA_ARG_CACHE_TYPE_K)" in b4 and "ctk" not in b0, f"bench plan summary names the environment's KV type ({b4})")
+pm = [mon.plan_from_args([LS, "-m", "m.gguf"], kv_env=e) for e in (None, {}, {"LLAMA_ARG_CACHE_TYPE_K": "q4_0", "LLAMA_ARG_CACHE_TYPE_V": "q4_0"})]
+check("not known" in pm[0].get("kv_source", "") and "kv_k" not in pm[0] and "kv_source" not in pm[1] and pm[2].get("kv_k") == "q4_0" and "environment" in pm[2].get("kv_source", "")
+      and pm[2].get("kv_approx"), f"monitor: environment not known -> said so (not f16); read and empty -> f16; read with q4_0 -> q4_0, approximate ({pm})")
+
 with tempfile.TemporaryDirectory() as tmp:
     model = os.path.join(tmp, "synthetic-moe.gguf"); lp.make_synthetic_model(model)
     ls = os.path.join(tmp, LS); open(ls, "w").close()
@@ -95,6 +147,11 @@ with tempfile.TemporaryDirectory() as tmp:
         l_none, l_q8, l_mix = limits_of([]), limits_of(["-ctk", "q8_0", "-ctv", "q8_0"]), limits_of(["-ctk", "q8_0", "-ctv", "q4_0"])
     with env_kv("q4_0", "q4_0"):
         l_env = limits_of([])
+    with env_kv():
+        l_k = limits_of(["-ctk", "q4_0"]); l_kk = limits_of(["-ctk", "q4_0", "-ctv", "q4_0"])
+    with env_kv("q4_0", None):
+        l_ke = limits_of([])
+    check(l_k == {"ctk": "q4_0", "ctv": "f16"} and l_kk == {"ctk": "q4_0"} and l_ke == l_k, f"pick key: K q4_0 alone (flag or env) is not q4_0 / q4_0 ({l_k}, {l_kk}, {l_ke})")
     check(l_none == {} and l_q8 == {"ctk": "q8_0"}, f"pick key: no type -> no KV entry, q8_0 / q8_0 -> ctk only: the keys stored before still match ({l_none}, {l_q8})")
     check(l_mix == {"ctk": "q8_0", "ctv": "q4_0"}, f"pick key: K q8_0 / V q4_0 is its own key (was the same as q8_0 / q8_0) ({l_mix})")
     check(l_env == {"ctk": "q4_0"} and l_env != l_none, f"pick key: LLAMA_ARG_CACHE_TYPE q4_0 is its own key (was the f16 one) ({l_env})")

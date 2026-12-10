@@ -1398,8 +1398,7 @@ def user_draft_spec(a, extra, model):
     ngl = arg_after(extra, "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft", "--spec-draft-ngl")
     devd = arg_after(extra, "-devd", "--device-draft", "--spec-draft-device")
     n = 0 if devd == "none" else (-1 if ngl in (None, "auto") else -2 if ngl == "all" else int(ngl) if str(ngl).lstrip("-").isdigit() else -1)
-    k = arg_after(extra, "-ctkd", "--cache-type-k-draft", "--spec-draft-type-k") or "f16"
-    v = arg_after(extra, "-ctvd", "--cache-type-v-draft", "--spec-draft-type-v") or "f16"
+    k, v = (t or "f16" for t in kv_given(extra, draft=True))          # flags, else LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K / _V (DeepSeek e4692071 note 8)
     return {"path": md, "ngl": n, "kv": (k, v) if (k, v) != ("f16", "f16") else False, "ub": draft_ub_of(extra), "weights_only": "draft-mtp" in extra}
 
 
@@ -3845,8 +3844,8 @@ def settle_first_start(plan, replan):
         diff = ["other settings (cache size, -ot, environment other than the RAM readings)"]
     n1, n2, u1, u2 = num(plan.cmd, "--n-cpu-moe", "-ncmoe"), num(p2.cmd, "--n-cpu-moe", "-ncmoe"), num(plan.cmd, "-ub", "--ubatch-size"), num(p2.cmd, "-ub", "--ubatch-size")
     g1, g2 = num(plan.cmd, "--moe-cache-mib"), num(p2.cmd, "--moe-cache-mib")
-    kvq = (kv_fit_index(*kv_given(p2.cmd))
-           > kv_fit_index(*kv_given(plan.cmd)))          # a step down the KV ladder (f16, q8/q8, K q8 / V q4, q4/q4): less memory, a quality cost
+    kvq = ((kv_fit_index(*kv_given(p2.cmd)) or 0)
+           > (kv_fit_index(*kv_given(plan.cmd)) or 0))          # a step down the KV ladder (f16, q8/q8, K q8 / V q4, q4/q4): less memory, a quality cost
     stricter = (kvq or (n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
                 or (g1 is not None and g2 is not None and g2 < g1))          # a smaller GPU expert cache and a KV switch to a quantized type count too (-ot moves are not looked at: slower, never an out-of-memory risk, but a quantized KV cache is a quality change, so it needs its measured reason)
     c1, c2 = mib(plan), mib(p2)
@@ -4856,14 +4855,19 @@ KV_K8V4 = ("q8_0", "q4_0")          # LAUNCHER-1063: K q8_0 / V q4_0 (laptop, 27
 
 KV_QUANT = ("q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl")      # the quantized KV types of llama.cpp (kv_quantized)
 KV_ENV = ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")      # llama-server reads these when -ctk / -ctv are not on its command line
+KV_ENV_DRAFT = ("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V")      # ... and these when -ctkd / -ctvd are not (llama.cpp common/arg.cpp, pin and master)
+KV_FLAGS = (("-ctk", "--cache-type-k"), ("-ctv", "--cache-type-v"))
+KV_FLAGS_DRAFT = (("-ctkd", "--cache-type-k-draft", "--spec-draft-type-k"), ("-ctvd", "--cache-type-v-draft", "--spec-draft-type-v"))
 
 
-def kv_given(cmd):
+def kv_given(cmd, draft=False):
     """(K, V) the KV cache types llama-server gets from this command (-ctk / -ctv) or, for a type the command does not give, from its environment
     (LLAMA_ARG_CACHE_TYPE_K / _V, read per argument as llama-server does); an empty variable counts as not set; None for a type set nowhere (f16).
-    The one place every decision and key reads the KV types from (DeepSeek c203654e: the flags alone missed your environment types)."""
-    k, v = arg_after(cmd, "-ctk", "--cache-type-k"), arg_after(cmd, "-ctv", "--cache-type-v")
-    ek, ev = (os.environ.get(n) or None for n in KV_ENV)
+    The one place every decision and key reads the KV types from (DeepSeek c203654e: the flags alone missed your environment types).
+    draft=True: the draft model's types (-ctkd / -ctvd, else LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K / _V; DeepSeek e4692071 note 8)."""
+    fk, fv = KV_FLAGS_DRAFT if draft else KV_FLAGS
+    k, v = arg_after(cmd, *fk), arg_after(cmd, *fv)
+    ek, ev = (os.environ.get(n) or None for n in (KV_ENV_DRAFT if draft else KV_ENV))
     return (k if k is not None else ek), (v if v is not None else ev)
 
 
@@ -4888,10 +4892,28 @@ def kv_plan_type(extra, kv_q8=False):
     return kv
 
 
+KV_LADDER = (("f16", "f16"), ("q8_0", "q8_0"), ("q8_0", "q4_0"), ("q4_0", "q4_0"))      # the entries of dense_gpu_fit_pair(..., with_q4=True), largest first
+
+
 def kv_fit_index(kv_k, kv_v=None):
-    """Which entry of the dense_gpu_fit_pair(..., with_q4=True) ladder (f16, q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0) sizes the KV types in the command; anything else is f16 (0).
-    A V type that is not given counts as the K type for the quantized ones (the launcher always gives both)."""
-    return {("q8_0", "q8_0"): 1, ("q8_0", "q4_0"): 2, ("q4_0", "q4_0"): 3}.get((kv_k or "f16", kv_v or kv_k or "f16"), 0)
+    """Which entry of the dense_gpu_fit_pair(..., with_q4=True) ladder (KV_LADDER: f16, q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0) sizes these KV types: the entry itself, else
+    the smallest entry that is NOT smaller (bytes per K + V value, gguf_plan.KV_ELEM_BY_NAME; an unknown type counts as f16), so a fit is never judged on a smaller cache.
+    None when every entry is smaller (f32): the fit is unknown then. A type not given is llama.cpp's f16, for V as for K (DeepSeek e4692071 note 2: -ctk q4_0 alone counted
+    as q4_0 / q4_0 and was sized too small)."""
+    kv = (kv_k or "f16", kv_v or "f16")
+    if kv in KV_LADDER:
+        return KV_LADDER.index(kv)
+    planner_path()
+    from gguf_plan import KV_ELEM_BY_NAME
+    b = lambda p: sum(KV_ELEM_BY_NAME.get(t, 2.0) for t in p)
+    fits = [i for i, e in enumerate(KV_LADDER) if b(e) >= b(kv)]
+    return max(fits, key=lambda i: -b(KV_LADDER[i])) if fits else None
+
+
+def kv_fit_entry(pair, kv_k, kv_v=None):
+    """The ladder entry of dense_gpu_fit_pair for these KV types (kv_fit_index; a shorter ladder takes its last entry, which is larger); None when unknown."""
+    i = kv_fit_index(kv_k, kv_v)
+    return pair[min(i, len(pair) - 1)] if pair and i is not None else None
 
 
 LAUNCHER_CACHE = [False]       # set by gpu_cache_stage when the LAUNCHER (--gpu-cache auto / MIB) added --moe-cache-mib; a user's own `-- --moe-cache-mib` leaves it False
@@ -4929,8 +4951,7 @@ def load_mode_fit_none(a, cmd, extra, machine, ctx, pair, kv_name, kv_v=None):
         return None
     if any(x in ("--load-mode", "-lm", "--mmap", "--no-mmap", "--mlock") or x.startswith(("--load-mode=", "-lm=")) for x in extra):
         return None
-    i = kv_fit_index(kv_name, kv_v)          # LAUNCHER-1063: the mix and q4_0/q4_0 are sized as themselves (a 2-entry pair only knows f16 and q8_0: q4_0 then counts as q8_0, errs high)
-    r = pair[min(i, len(pair) - 1)] if pair else None
+    r = kv_fit_entry(pair, kv_name, kv_v)          # LAUNCHER-1063: each ladder type is sized as itself, any other as the nearest entry that is not smaller (unknown: mmap stays)
     if not r or not r["fits"]:
         return None
     return "the model fits fully on the GPU: --load-mode none (no memory-mapped copy of the file in RAM while loading; seen on one PC run, no published record yet; --exact or --load-mode after -- keeps llama.cpp's default)"
@@ -6855,6 +6876,12 @@ def llama_arg_env_lines(cmd, environ=None):
             flag = ("--no-" + passed[pos].lstrip("-")) if pos != name else (f"{passed[pos]} VALUE" if v else passed[pos])     # a switch takes no value (third critic, finding 2)
             out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {v}".rstrip()
                        + f", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- {flag})")
+        elif name in KV_ENV_DRAFT and environ[name] and arg_after(cmd, *KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)]) is not None:
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but {KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)][0]} is on the command line and wins in llama-server: "
+                       "your setting is NOT used")
+        elif name in KV_ENV_DRAFT:
+            out.append(f"moe-cache: {name}={environ[name]} is set: the draft model's KV type; llama-server uses it and the launcher's memory plan sizes it"
+                       if environ[name] else f"moe-cache: {name} is set but empty: ignored")
         elif name in KV_ENV and not environ[name]:      # DeepSeek c203654e note 5: an empty value is no type (llama-server and the plan both ignore it)
             out.append(f"moe-cache: {name} is set but empty: ignored (llama-server and the launcher's memory plan use f16 or the -ctk / -ctv given)")
         elif name in KV_ENV:                 # DeepSeek 7ad814bb: your KV type from the environment is planned and kept (no -ctk / -ctv of the launcher's)
@@ -6909,7 +6936,7 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
     r = None
     if dense and not expect:
         pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine))
-        r = pair[min(kv_fit_index(*kv_given(extra)), len(pair) - 1)] if pair else None          # flags or environment (DeepSeek c203654e note 1)
+        r = kv_fit_entry(pair, *kv_given(extra))          # flags or environment (DeepSeek c203654e note 1)
         expect = bool(r and not r["fits"])
     EXPECT_CPU_WORK[0] = expect
     LOAD_NONE_BY_RULE[0] = False
@@ -7139,6 +7166,14 @@ def commit_fits(a, cmd, env, argv, model, ctx, ncmoe, ub, kv_q8, gpu, machine, m
 _VRAM_AS_GIVEN = object()     # autotune_stage: no vram_user passed (tests, older callers): a.vram is taken as the user's own value
 
 
+def autotune_ctv_key(k, v):
+    """The V part of the auto-tune key: V's type (unset = llama.cpp's f16) whenever it is not K's (unset = f16); None (no entry) when both are the same type or none
+    is set, so the keys stored with no type or with q8_0 / q8_0 still match (DeepSeek e4692071 note 3: -ctk q4_0 alone had the key of q4_0 / q4_0)."""
+    if k is None and v is None:
+        return None
+    return (v or "f16") if (v or "f16") != (k or "f16") else None
+
+
 def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, n_layers, say_fn=None, runner=None, size=None, avail=None, fits=None, vram_user=_VRAM_AS_GIVEN):
     """LAUNCHER-994: returns (cmd, env, info). info is None when the tuner does not apply (silent: --exact / --stock / MOE_CACHE_NO_AUTOTUNE), else a dict for the plan:
     {"state": cached|tuned|too_slow|pending|..., "lines": [...], "picked", "rows", ...}. Reads the stored pick for this model + machine + context; measures only when
@@ -7167,7 +7202,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     limits.update({k.lower(): "1" for k in ("MOE_CACHE_TUNE_MTP", "MOE_CACHE_TUNE_THREADS") if os.environ.get(k) == "1"})
     if getattr(a, "spill_locked", False):
         limits["moe_cache_dense_spill_rule"] = "1"
-    limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", kv_given(cmd)[0]), ("ctv", (lambda k_, v_: v_ if v_ != k_ else None)(*kv_given(cmd))), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
+    limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", kv_given(cmd)[0]), ("ctv", autotune_ctv_key(*kv_given(cmd))), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
     if vram_user is not _VRAM_AS_GIVEN:
         # gpu_stage / multi_gpu_start overwrite a.vram with the free memory of the moment (Windows AMD / Intel: "14.65"); keyed on that, a stored pick was found again only when free
         # GPU memory was the same to 0.01 GiB, so nearly every start measured anew (up to 180 s). Only the --vram the USER gave is a limit of the key. (Found by the outside review of 7c3d024.)
@@ -7436,7 +7471,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         return cmd, ub
     try:
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine))
-        fit = triple[kv_fit_index(*kv_given(cmd))] if triple else None
+        fit = kv_fit_entry(triple, *kv_given(cmd))
     except Exception:
         fit = None
     if not fit or fit.get("fits"):

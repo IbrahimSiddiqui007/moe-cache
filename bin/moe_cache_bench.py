@@ -162,6 +162,9 @@ def plan_summary(line):
         m = re.search(r"(?:^|\s)" + re.escape(flag) + r"\s+(\S+)", line)
         if m:
             keep.append(f"{flag} {m.group(1)}")
+    for flag, n in (("-ctk", "LLAMA_ARG_CACHE_TYPE_K"), ("-ctv", "LLAMA_ARG_CACHE_TYPE_V")):      # DeepSeek e4692071 note 5: the launcher passes none when the environment sets it
+        if not re.search(r"(?:^|\s)" + re.escape(flag) + r"\s", line) and os.environ.get(n):
+            keep.append(f"{flag} {os.environ[n]} (from {n})")
     m = re.search(r"MOE_CACHE_SIZE_GIB=(\S+)", line)
     if m:
         keep.append(f"cache {m.group(1)} GiB")
