@@ -1164,6 +1164,10 @@ MTP_DRAFT_GIB = 0.85          # MTP's draft context on the GPU (planner/plan.py'
 # context from the header (f16: llama-server's draft context does not take -ctk / -ctv) + the h_nextn buffer + a compute buffer that grows with the draft micro-batch,
 # never under MTP_DRAFT_GIB. Constants from one model (laptop RTX 4060 Vulkan, llama.cpp b12969, Qwen4-35B-A3B UD-Q4_K_M, 32k; drafting-1 prof/p1, p2): compute 226.4 MiB at
 # -ub 512 and 659.8 MiB at 2048 (a line through both), h_nextn 64.1 MiB at both; a forecast for other models. A load recorded with MTP on replaces all of it.
+# Not measured at another context or at -ub 4096 (the long-prompt -ub; that is an extrapolation of the line). On a model with a sparse-attention indexer (Qwen4) the compute
+# buffer also holds an indexer score tensor of about ub x ctx x 4 B (the target's largest tensor at -ub 2048, patches README); above 32k that part is added on top of the
+# line (assumed, errs high: the 32k fit already holds it at 32k), so a long context is not planned with the 32k figure.
+MTP_DRAFT_FIT_CTX = 32768
 MTP_DRAFT_COMPUTE_MIB_AT0 = 81.7        # compute buffer line: MiB at a micro-batch of 0 ...
 MTP_DRAFT_COMPUTE_MIB_PER_UB = 0.2826   # ... plus MiB per token of the draft micro-batch
 MTP_DRAFT_HNEXTN_MIB = 64.1
@@ -1200,14 +1204,25 @@ def mtp_draft_kv_bytes(path, ctx):
     return ctx * per_tok
 
 
+def mtp_has_indexer(path):
+    try:
+        m = read_meta(shards(path)[0])
+        return bool(m.get(f"{m.get('general.architecture')}.attention.indexer.key_length"))
+    except Exception:
+        return False
+
+
 def mtp_draft_estimate_mib(path, ctx, draft_ub):
     """LAUNCHER-813: the MTP draft context's GPU memory (MiB) when no load with MTP on was recorded: -> (MiB, the parts in words)."""
     kv = mtp_draft_kv_bytes(path, ctx) / 1048576
     comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub
-    est = kv + MTP_DRAFT_HNEXTN_MIB + comp
+    score = draft_ub * (ctx - MTP_DRAFT_FIT_CTX) * 4 / 1048576 if ctx > MTP_DRAFT_FIT_CTX and mtp_has_indexer(path) else 0.0
+    est = kv + MTP_DRAFT_HNEXTN_MIB + comp + score
     floor = MTP_DRAFT_GIB * 1024
     parts = (f"KV cache {kv:.0f} MiB at this context (header, f16) + h_nextn {MTP_DRAFT_HNEXTN_MIB:.0f} + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
-             f"(our laptop, one model: a forecast) = {est:.0f} MiB" + (f", raised to the {floor:.0f} MiB floor (one model on our PC)" if est < floor else ""))
+             f"(our laptop, one model, 32k, -ub 512 and 2048: a forecast" + ("; -ub 4096 is past the measured points" if draft_ub > 2048 else "") + ")"
+             + (f" + indexer scores {score:.0f} for the context above 32k (assumed: ub x ctx x 4 B, not measured)" if score else "")
+             + f" = {est:.0f} MiB" + (f", raised to the {floor:.0f} MiB floor (one model on our PC)" if est < floor else ""))
     return max(est, floor), parts
 GAP_SOURCES = ("nvidia-smi", "nvidia-smi-free")  # free figures that overstate what llama.cpp can fill: nvidia-smi's (total - used) is ~0.4 GiB above CUDA's free on the RTX 4060 laptop
 
@@ -1483,6 +1498,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     def draft_measured(u):
         """The draft context's MiB recorded at a load with MTP on at the target micro-batch u, or None. measured["drafts"] = {ub: MiB} (the launcher's lookup per -ub);
         a bare measured["draft_mib"] without it (older callers, tests) counts at every -ub."""
+        if mtp_draft_ub and int(mtp_draft_ub) != int(u):
+            return None             # the record has no draft micro-batch: a draft run at its own size is planned from the estimate (LAUNCHER-813, critic finding 4)
         by_ub = measured.get("drafts")
         if isinstance(by_ub, dict):
             v = by_ub.get(u, by_ub.get(str(u)))

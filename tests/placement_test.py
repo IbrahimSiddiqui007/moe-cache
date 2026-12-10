@@ -180,6 +180,10 @@ mtr = {r["setting"]: r for r in mtm["inputs"]}
 check(mtr.get("mtp_draft_mib", {}).get("source") == "constant" and mtr["gpu_overhead_mib"]["source"] == "measured" and mtm["n_cpu_moe"] > plan(32768, as_measured(m32))["n_cpu_moe"],
       "MTP on with a measured overhead (measured on a load without MTP): the draft constant is still added on top (critic M2)")
 
+# LAUNCHER-813: --spec-draft-n-ubatch is read in both forms
+import moe_cache as _mc  # noqa: E402
+check(_mc.draft_ub_of(["--spec-draft-n-ubatch", "512"]) == 512 and _mc.draft_ub_of(["--spec-draft-n-ubatch=256"]) == 256 and _mc.draft_ub_of([]) is None
+      and _mc.draft_ub_of(["--spec-draft-n-ubatch", "x"]) is None and _mc.draft_ub_of(["--spec-draft-n-ubatch", "0"]) is None, "draft_ub_of: N, =N, missing, bad, 0")
 # LAUNCHER-813: the draft context's KV cache follows the context and its compute buffer the draft micro-batch (never under the old 0.85 GiB floor)
 _rm, _sh = gguf_plan.read_meta, gguf_plan.shards
 QW4 = {"general.architecture": "qwen4exp", "qwen4exp.block_count": 41, "qwen4exp.nextn_predict_layers": 1, "qwen4exp.attention.head_count": 16,
@@ -194,9 +198,11 @@ try:
     e256 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 262144, 2048)[0]
     e4096 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 4096)[0]
     e512 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 512)
-    check(e32 == 0.85 * 1024 and abs(e256 - (640 + 64.1 + 81.7 + 0.2826 * 2048)) < 0.5 and abs(e4096 - (80 + 64.1 + 81.7 + 0.2826 * 4096)) < 0.5,
+    check(e32 == 0.85 * 1024 and abs(e256 - (640 + 64.1 + 81.7 + 0.2826 * 2048 + 2048 * (262144 - 32768) * 4 / MIB)) < 0.5 and abs(e4096 - (80 + 64.1 + 81.7 + 0.2826 * 4096)) < 0.5,
           f"draft estimate: the 870 MiB floor at 32k -ub 2048 (real 804), {e256:.0f} at 256k, {e4096:.0f} at -ub 4096 (both were 870 before)")
     check(e512[0] == 0.85 * 1024 and "floor" in e512[1] and "forecast" in e512[1], f"a small draft estimate keeps the floor and says it is a forecast ({e512[1]})")
+    check("past the measured points" in gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 4096)[1] and "indexer scores" in gguf_plan.mtp_draft_estimate_mib("q4.gguf", 262144, 512)[1],
+          "the estimate says when -ub 4096 is past the measured points and when the context term (indexer scores, assumed) is added")
     gguf_plan.read_meta = lambda p: {"general.architecture": "x", "x.block_count": 4, "x.attention.head_count": 4}
     check(gguf_plan.mtp_draft_kv_bytes("x.gguf", 32768) == 0, "no NextN layers in the header: no draft KV (the floor holds)")
 finally:
@@ -213,6 +219,8 @@ try:
           f"256k: the room left for experts shrinks by the draft ({off256['room_mib']} -> {hi['room_mib']} MiB; {hi['n_cpu_moe']} CPU layers with MTP, {off256['n_cpu_moe']} without)")
     u4, u4s = plan(32768, mtp=True, ub=4096), plan(32768, mtp=True, ub=4096, mtp_draft_ub=512)
     check(nm(u4)["value"] > 1300 and nm(u4s)["value"] == 870, f"-ub 4096: the draft's compute follows the draft micro-batch ({nm(u4)['value']} MiB; with --spec-draft-n-ubatch 512: {nm(u4s)['value']})")
+    mdu = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=2048, mtp_draft_ub=512)
+    check(nm(mdu)["source"] == "constant", "a recorded draft is not used when this start drafts at its own --spec-draft-n-ubatch (the record has no draft micro-batch)")
     md = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=2048)
     md4 = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=4096)
     check(nm(md)["source"] == "measured" and nm(md)["value"] == 400 and nm(md4)["source"] == "constant" and nm(md4)["value"] > 1300,

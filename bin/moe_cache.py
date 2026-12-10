@@ -2025,20 +2025,24 @@ def mtp_held(model):
         return None
 
 
-def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense):
+def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense, tier=False):
     """The one MTP rule of the launcher and the control page: mtp_decide() plus a separate head file (MODELS-1364). `head`/`declared` from the model's own
     file; server_has() -> llama-server has draft-mtp (asked only when it matters). A separate file counts as the head only on an explicit --mtp (want True,
     DECODE-170); in agent mode the line says it is there. -> (on, one-line reason or None, the separate head used (path, layers, bytes) or None).
-    Raises SystemExit like mtp_decide()."""
+    Raises SystemExit like mtp_decide(). tier: an --approx tier with the model's own drafting (spec-exact) asked for it: you chose that tier, so it is not a default
+    and the table does not gate it (it is treated as agent mode was before: on where the model and server allow it, else off with the reason)."""
     import moe_cache_approx as ax
-    agent = agent and ax.default_on("mtp")          # the default-on in agent mode follows the table (row mtp: "opt-in", owner 2026-12-07); --mtp still asks for it
+    agent_mode = agent
+    agent = (agent and ax.default_on("mtp")) or bool(tier)      # the default-on in agent mode follows the table (row mtp: "opt-in", owner 2026-12-07); --mtp or a tier asks for it
     side = found = None
-    if not head and want is not False and not user_spec and (want or agent):
+    if not head and want is not False and not user_spec and (want or agent or agent_mode):        # agent mode still says a separate head file is there
         found = mtp_sidecar(model)
         if found and want:
             side, head = found, found[1]
     held = mtp_held(model)
     on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held)
+    if not on and not why and held and head and agent_mode and want is None and not user_spec:
+        why = f"moe-cache: MTP off: {held}; --mtp turns it on"        # agent mode still says why a held-back head is not used (it was told before MTP became opt-in)
     if found and not side:
         why = (why + "; " if why else "moe-cache: MTP off: ") + (f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it "
                                                                   "(a separate head measured slower on our test machines with a model bigger than RAM)")
@@ -2047,7 +2051,7 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense)
     return on, why, side
 
 
-def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
+def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
     has a head, llama-server --help."""
     user_spec = arg_after(extra, "--spec-type", "--model-draft", "-md") is not None
@@ -2066,7 +2070,7 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
             return "draft-mtp" in ls_help(ls)
         except Exception:
             return False
-    on, why, side = mtp_choice(want, agent, model, head, declared, server_has, user_spec, is_dense_model(model) if dense is None else dense)
+    on, why, side = mtp_choice(want, agent, model, head, declared, server_has, user_spec, is_dense_model(model) if dense is None else dense, tier=tier)
     if why:
         say(why)
     if not on:
@@ -2704,7 +2708,9 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
             except Exception:
                 free_plan = None
         ub = arg_after(cmd, "-ub", "--ubatch-size")
-        mtp = "draft-mtp" in cmd            # an MTP load is recorded with the draft context told apart (follow-up 1); its gap is not learned (planner/load_record.py: entries)
+        # an MTP load is recorded with the draft context told apart (follow-up 1); its gap is not learned (planner/load_record.py: entries). LAUNCHER-813: the record key has no draft
+        # micro-batch, so a load whose draft ran at its own --spec-draft-n-ubatch (another size than -ub) records no draft figure (the planner keeps its estimate)
+        mtp = "draft-mtp" in cmd and draft_ub_of(cmd) in (None, int(ub) if (ub or "").isdigit() else None)
         return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
                             "ub": int(ub) if (ub or "").isdigit() else 0,
                             "kv": kv_key(cmd),
@@ -2931,7 +2937,7 @@ SERVER_HELP = """\
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012, docs/results/archive/results-old-laptop.md section 31).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
 --exact    turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
-           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured) and MTP in agent mode (not for dense or qwen4exp models); the KV cache stays f16 unless it cannot fit the GPU at all
+           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured; MTP drafting is opt-in with --mtp, in agent mode too); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
            it under <cache>/autotune/. Later starts use the stored pick. --retune measures again. --exact and every flag of yours win (a dimension you set is left alone); --dry-run and --plan-json only show the stored pick
@@ -7130,7 +7136,7 @@ def _launch_plan(a, extra, argv, machine):
     alias, slotdir = agent_stage(a, extra, model)
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
     extra += [] if a.exact else template_stage(a, extra, model, dry)
-    extra += mtp_args(a.mtp, a.agent or getattr(a, "approx_spec", False), ls, model, extra, exact=a.exact, dense=dense)
+    extra += mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False))
     extra += sampling_args(a.no_sampling_defaults or a.exact, a.agent, model, extra)
     host = bind_host(extra)
     if not (host == "" or __import__("moe_cache_lan").is_loopback_host(host)) and not api_key:

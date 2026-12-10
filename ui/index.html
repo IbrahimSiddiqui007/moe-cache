@@ -674,7 +674,7 @@ function seg(sel, key, cb) {
   els.forEach(el => el.addEventListener("click", e => { const b = e.target.closest("button"); if (b && b.dataset.v != null && !b.disabled) { S[key] = isNaN(+b.dataset.v) || b.dataset.v === "" ? b.dataset.v : +b.dataset.v; paint(); cb && cb(); } }));
   paint(); segPainters.push(paint); return paint;
 }
-const MODEHINT = { default: "Default (no flag): the launcher's own settings: long-prompt mode from 32k to 128k context when the card has room (f16 KV cache, quality not measured), MTP where the model has it. The KV cache is f16; q8_0 only when f16 cannot fit. Exact turns all of that off.",
+const MODEHINT = { default: "Default (no flag): the launcher's own settings: long-prompt mode from 32k to 128k context when the card has room (f16 KV cache, quality not measured); MTP only when switched on. The KV cache is f16; q8_0 only when f16 cannot fit. Exact turns all of that off.",
                    exact: "Exact (--exact): same output as plain llama.cpp. Turns off the long-prompt mode and MTP.", fast: "Fast (--fast): skips experts that are rarely needed and not in RAM. About 1 token in 40-50 comes out different; faster only in a laptop test with memory far below the model, no win on the PC.",
                    hybrid: "Hybrid (--hybrid, experimental): the most used experts run on the GPU, the rest on the CPU; some tokens come out different from stock." };
 const APPROXHINT = { "": "Off. Every tier below changes some answers: they are NOT identical to plain llama.cpp's. Each mode has a quality limit (docs/reference/quality-gate.md) and runs only for models it was measured on; at the start a short check against the exact setting steps the tier down when the answers drift too far. The plan above does not show a tier.",
