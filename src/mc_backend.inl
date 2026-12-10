@@ -1578,12 +1578,19 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
         if (!mcblock::all_finite_f32(out->data, out_bytes / sizeof(float))) {
             const uint64_t n_bad = ++s.gpu_bad_blocks;
+            int64_t blk_tokens = 0;          // tokens of this block: the columns of its ids (packing may be off, so not pack_ids)
+            for (ggml_tensor * n : seg) {
+                if (n->op == GGML_OP_MUL_MAT_ID && n->src[2]) {
+                    blk_tokens = n->src[2]->ne[1];
+                    break;
+                }
+            }
             const bool off = mcblock::turn_gpu_blocks_off(n_bad);
             if (n_bad <= 2) {
                 fprintf(stderr, "moe-cache: WARNING: a long-prompt block computed on %s returned NaN or inf (%lld tokens): its result is thrown away and the block is "
                                 "computed again on the CPU%s. The answer stays right, prompts get slower. Please report it with your GPU, driver and llama.cpp build "
                                 "(MOE_CACHE_GPU_CHECK=0 turns this check off)\n",
-                        ggml_backend_dev_name(gdev), (long long) (pack_ids ? pack_ids->ne[1] : out->ne[2]),
+                        ggml_backend_dev_name(gdev), (long long) blk_tokens,
                         off ? "; this was the second such block, so prompt blocks stay on the CPU for the rest of this run" : "");
             }
             if (off) {

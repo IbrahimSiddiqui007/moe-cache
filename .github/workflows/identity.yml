@@ -329,7 +329,8 @@ jobs:
           # the wrong mix on purpose: our real build for the OTHER ggml generation (API 3 tag, ggml 0.26-0.29 headers) hooked into this build. It must refuse
           # with the printed reason, and the answer must be the unhooked build's, token for token (laptop 2026-12-10: it refuses, "op 30 is OUT_PROD, expected MUL_MAT_ID")
           GGML_API=3 BUILD_DIR=build-mix-api3 ./build.sh --portable
-          MOE_CACHE_LIB=$PWD/build-mix-api3/libggml-moe-cache.so IDENT_ALLOW_INACTIVE=1 IDENT_KEEP=ident_mix_wrong \
+          # MOE_CACHE_STATS empty: identity.sh's stats lines (executor ran ...) do not exist for a plugin that refused, and their grep would end the script
+          MOE_CACHE_STATS= MOE_CACHE_LIB=$PWD/build-mix-api3/libggml-moe-cache.so IDENT_ALLOW_INACTIVE=1 IDENT_KEEP=ident_mix_wrong \
             tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_mix_wrong.txt
           grep -q "does not match the ggml headers this plugin was built with" ident_mix_wrong/plugin.log ||
             { echo "FAIL: a plugin built for other ggml headers was hooked into this build without refusing"; grep "moe-cache:" ident_mix_wrong/plugin.log | head -6; exit 1; }
