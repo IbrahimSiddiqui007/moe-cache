@@ -2445,7 +2445,7 @@ def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sl
 def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry=None, tune_retry=None):
     rc, seen = run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep)
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)
-    quiet = quiet or bool(seen.get("user_stop"))       # audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
+    quiet = quiet or bool(seen.get("user_stop")) or STOP_ASKED[0]       # STOP_ASKED: a SIGTERM that came after this server ended (DeepSeek 62d202bd item 2); audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
     if getattr(seen.get("guard"), "stopped", None):
         # LAUNCHER-1029: the commit guard ended llama-server because free commit ran out. TerminateProcess gives exit code 1 (not "quiet"), and a log with an out-of-memory
         # line would then start a second load from the same low commit: the thing the guard exists to prevent. No retry; the guard's reason is already said.
@@ -2584,7 +2584,7 @@ def say_exit(rc, seen, with_ready):
         say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
     if rc not in (0, None) and not quiet:
-        say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
+        say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
 
 
 def meminfo_available():
@@ -2791,6 +2791,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
     return make
 
 
+STOP_ASKED = [False]      # a SIGTERM reached the launcher (any run): no retry starts after it
 SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
 
 
@@ -2821,7 +2822,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     p = subprocess.Popen(cmd, **kw)
     # term["at"]: monotonic time at which a SIGTERM is passed on; "sent": when it was (at most one forward per run, DeepSeek b0d5c451 item 4); "asked": a
     # SIGTERM came; "kill": a later SIGTERM asked for the kill (DeepSeek 73a87bcd item 2); "why": why the launcher killed it (said once, by say_exit).
-    # Only the main thread signals or polls the server (b0d5c451 item 1); the decide thread only sets "at"
+    # Only the main thread signals or polls the server (b0d5c451 item 1); the decide thread sets "at" and prints, and never signals the server
     term = {"at": None, "sent": None, "asked": False, "kill": False, "why": None}
     escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C or SIGTERM stays silent)
     def note(msg):
@@ -2845,6 +2846,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         except OSError:
             pass
     def stop(sig, frame):
+        STOP_ASKED[0] = True
         if term["asked"]:
             if term["sent"] is not None and time.monotonic() - term["sent"] >= STOP_REPEAT_S:
                 term["kill"] = True                                    # the main loop kills it within a second and says so
@@ -3041,8 +3043,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     return rc, seen
 
 
-def exit_reason(rc, ready):
-    """One line on why llama-server stopped (the Claw's cache-mode crash ended the launcher without a word: RESULTS 50)."""
+def exit_reason(rc, ready, after_stop=False):
+    """One line on why llama-server stopped (the Claw's cache-mode crash ended the launcher without a word: RESULTS 50). after_stop: a Ctrl-C or SIGTERM
+    came first, so a SIGKILL is the end of that stop (systemd's, or another process's), not an out-of-memory kill (DeepSeek 62d202bd item 1)."""
     when = "" if ready is None else (" after it was ready" if ready else " before it was ready")
     if WINDOWS:
         code = rc & 0xFFFFFFFF
@@ -3055,7 +3058,9 @@ def exit_reason(rc, ready):
             nm = signal.Signals(-rc).name
         except ValueError:
             nm = f"signal {-rc}"
-        hint = " (killed: out of memory? check 'journalctl -k' or the cgroup limit)" if -rc == signal.SIGKILL else ""
+        hint = ("" if -rc != signal.SIGKILL else
+                " (killed after the stop request, by systemd or another process; not a crash)" if after_stop else
+                " (killed: out of memory? check 'journalctl -k' or the cgroup limit)")
         return f"llama-server was stopped{when} by {nm}{hint}"
     return f"llama-server exited{when} with code {rc}"
 

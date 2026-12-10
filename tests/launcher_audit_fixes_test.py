@@ -335,6 +335,39 @@ if sys.platform.startswith("linux"):
         o5 = [x.strip() for x in lines5]
         check(not any(x in ("RETRY", "SECOND-START") for x in o5) and sum(x.startswith("PID ") for x in o5) == 1 and any(x.startswith("LAUNCHER-RC") for x in o5),
               f"{_lbl}: a not-ready server with an out-of-memory line that ignores a SIGTERM is not started again ({[x for x in o5 if not x.startswith('GOT')]})")
+        if "systemd" in _lbl:
+            e5 = l5.stderr.read()
+            check("out of memory?" not in e5 and "killed after the stop request" in e5,
+                  f"systemd's own stop ended with SIGKILL: the exit line says killed after the stop, not 'out of memory?' ({[x for x in e5.splitlines() if 'stopped' in x]})")
+    # DeepSeek 62d202bd item 2: the server crashes by itself (SIGSEGV) while it stops after a SIGTERM: no retry, and the crash is still said
+    child6 = ("import signal,time,os,sys\n"
+              "def h(s, f):\n time.sleep(0.3); signal.signal(signal.SIGSEGV, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGSEGV)\n"
+              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+              "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 20: time.sleep(0.05)\n")
+    drv6 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "m.systemd_kills_group=lambda: False; "
+            "again=lambda *a: (print('RETRY', flush=True), [sys.executable,'-c','print(\\'SECOND-START\\', flush=True)'])[1]; "
+            "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, again, again, lambda rc, seen: (again(), dict(os.environ))); "
+            "print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child6)
+    l6 = subprocess.Popen([sys.executable, "-c", drv6], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    lines6 = []
+    threading.Thread(target=lambda: [lines6.append(x) for x in l6.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines6):
+        time.sleep(0.05)
+    time.sleep(0.5)
+    os.kill(l6.pid, signal.SIGTERM)
+    try:
+        l6.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(l6.pid, 9)
+    time.sleep(0.2)
+    e6 = l6.stderr.read()
+    o6 = [x.strip() for x in lines6]
+    check(not any(x in ("RETRY", "SECOND-START") for x in o6) and "LAUNCHER-RC -11" in o6 and "SIGSEGV" in e6,
+          f"a server that crashes (SIGSEGV) while stopping after a SIGTERM, with an out-of-memory line: no retry, the crash is said ({o6[-1:]}, {[x for x in e6.splitlines() if 'SIGSEGV' in x]})")
 
 # systemd_kills_group only for our own service: a terminal or app scope (INVOCATION_ID set) or the user manager above it is not one
 check(mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-x-2470.scope") == (None, False)
@@ -400,6 +433,8 @@ err = io.StringIO()
 with contextlib.redirect_stderr(err):
     mc.say_exit(-9, {"user_stop": True, "user_escalated": True, "ready": False, "last": "", "guard": None}, False)
 check("out of memory" not in err.getvalue() and "after Ctrl-C" in err.getvalue(), "an exit after Ctrl-C says the launcher stopped it, not 'out of memory'")
+check("out of memory?" in mc.exit_reason(-9, False) and "out of memory" not in mc.exit_reason(-9, False, after_stop=True) and "SIGSEGV" in mc.exit_reason(-11, False, after_stop=True),
+      "exit_reason: SIGKILL after a stop is not called out of memory; SIGSEGV is still named")
 mc.busy_programs, mc.win_tool, mc.subprocess.run = (lambda timeout=30: [{"name": "x.exe", "kind": "gpu", "value": 9, "what": "9 %"}]), (lambda n: n), (lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0))
 try:
     mc._TL.quiet = 1
