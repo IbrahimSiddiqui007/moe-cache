@@ -112,8 +112,9 @@ def locked_dims(a, argv, environ, windows=False, agent=False, project=False, eng
                 out["ub"] = "the tune-ub row of the token-mode table is off"
         except ImportError:
             pass
-    if getattr(a, "exact", False) or has("-ctk", "--cache-type-k", "-ctv", "--cache-type-v"):
-        out["kv"] = "--exact" if getattr(a, "exact", False) else "your -ctk / -ctv"
+    kv_env = any(environ.get(n) for n in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"))      # DeepSeek c203654e sweep: your environment types too (empty = unset)
+    if getattr(a, "exact", False) or has("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") or kv_env:
+        out["kv"] = "--exact" if getattr(a, "exact", False) else ("your -ctk / -ctv" if has("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") else "your LLAMA_ARG_CACHE_TYPE_K / _V")
     if (has("-ot", "--override-tensor", "-ngl", "--n-gpu-layers", "--gpu-layers", "--n-cpu-moe", "-ncmoe", "--cpu-moe") or getattr(a, "n_cpu_moe", None) is not None
             or getattr(a, "hybrid", False)):
         out["ncmoe"] = "your --n-cpu-moe / -ngl / -ot"

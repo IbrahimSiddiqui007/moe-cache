@@ -1474,7 +1474,7 @@ def write_server_id(slotdir, model, ctx, cmd):
     the long-prompt stage may have undone the q8_0 KV cache) and again when the f16 KV retry changes it; a KV type that differs from the saved state's gives another id."""
     try:
         write_text_atomic(os.path.join(slotdir, "server.id"),
-                          model_identity(model, ctx, arg_after(cmd, "-ctk", "--cache-type-k"), arg_after(cmd, "-ctv", "--cache-type-v")) + "\n")
+                          model_identity(model, ctx, *kv_given(cmd)) + "\n")
     except OSError:
         pass
 
@@ -2575,7 +2575,8 @@ def shrink_known_fail(gcmib, fail_mib):
 
 def kv_key(cmd):
     """The KV cache types of a command as the cache-failure record keys them (the one place, for saving and looking up)."""
-    return (arg_after(cmd, "-ctk", "--cache-type-k") or "f16", arg_after(cmd, "-ctv", "--cache-type-v") or "f16")
+    k, v = kv_given(cmd)              # flags, else LLAMA_ARG_CACHE_TYPE_K / _V (DeepSeek c203654e note 3)
+    return (k or "f16", v or "f16")
 
 
 def plan_known_cache(gcmib, st, auto_mib=None):
@@ -3844,8 +3845,8 @@ def settle_first_start(plan, replan):
         diff = ["other settings (cache size, -ot, environment other than the RAM readings)"]
     n1, n2, u1, u2 = num(plan.cmd, "--n-cpu-moe", "-ncmoe"), num(p2.cmd, "--n-cpu-moe", "-ncmoe"), num(plan.cmd, "-ub", "--ubatch-size"), num(p2.cmd, "-ub", "--ubatch-size")
     g1, g2 = num(plan.cmd, "--moe-cache-mib"), num(p2.cmd, "--moe-cache-mib")
-    kvq = (kv_fit_index(arg_after(p2.cmd, "-ctk", "--cache-type-k"), arg_after(p2.cmd, "-ctv", "--cache-type-v"))
-           > kv_fit_index(arg_after(plan.cmd, "-ctk", "--cache-type-k"), arg_after(plan.cmd, "-ctv", "--cache-type-v")))          # a step down the KV ladder (f16, q8/q8, K q8 / V q4, q4/q4): less memory, a quality cost
+    kvq = (kv_fit_index(*kv_given(p2.cmd))
+           > kv_fit_index(*kv_given(plan.cmd)))          # a step down the KV ladder (f16, q8/q8, K q8 / V q4, q4/q4): less memory, a quality cost
     stricter = (kvq or (n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
                 or (g1 is not None and g2 is not None and g2 < g1))          # a smaller GPU expert cache and a KV switch to a quantized type count too (-ot moves are not looked at: slower, never an out-of-memory risk, but a quantized KV cache is a quality change, so it needs its measured reason)
     c1, c2 = mib(plan), mib(p2)
@@ -4857,12 +4858,13 @@ KV_QUANT = ("q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl")      # the quantiz
 KV_ENV = ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")      # llama-server reads these when -ctk / -ctv are not on its command line
 
 
-def kv_given(extra):
-    """(K, V) your command (-ctk / -ctv after --) or, without them, llama-server's environment (LLAMA_ARG_CACHE_TYPE_K / _V) sets; None for one not set."""
-    k, v = arg_after(extra, "-ctk", "--cache-type-k"), arg_after(extra, "-ctv", "--cache-type-v")
-    if k is None and v is None:
-        k, v = (os.environ.get(n) or None for n in KV_ENV)
-    return k, v
+def kv_given(cmd):
+    """(K, V) the KV cache types llama-server gets from this command (-ctk / -ctv) or, for a type the command does not give, from its environment
+    (LLAMA_ARG_CACHE_TYPE_K / _V, read per argument as llama-server does); an empty variable counts as not set; None for a type set nowhere (f16).
+    The one place every decision and key reads the KV types from (DeepSeek c203654e: the flags alone missed your environment types)."""
+    k, v = arg_after(cmd, "-ctk", "--cache-type-k"), arg_after(cmd, "-ctv", "--cache-type-v")
+    ek, ev = (os.environ.get(n) or None for n in KV_ENV)
+    return (k if k is not None else ek), (v if v is not None else ev)
 
 
 def kv_user_set(extra):
@@ -6853,6 +6855,8 @@ def llama_arg_env_lines(cmd, environ=None):
             flag = ("--no-" + passed[pos].lstrip("-")) if pos != name else (f"{passed[pos]} VALUE" if v else passed[pos])     # a switch takes no value (third critic, finding 2)
             out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {v}".rstrip()
                        + f", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- {flag})")
+        elif name in KV_ENV and not environ[name]:      # DeepSeek c203654e note 5: an empty value is no type (llama-server and the plan both ignore it)
+            out.append(f"moe-cache: {name} is set but empty: ignored (llama-server and the launcher's memory plan use f16 or the -ctk / -ctv given)")
         elif name in KV_ENV:                 # DeepSeek 7ad814bb: your KV type from the environment is planned and kept (no -ctk / -ctv of the launcher's)
             out.append(f"moe-cache: {name}={environ[name]} is set: llama-server uses it, and the launcher's memory plan sizes it (your KV type, as -ctk / -ctv after -- would be)")
         elif name not in LLAMA_ARG_READ:     # third critic, finding 1: the sampling and thinking variables ARE read (sampling_args), so no warning for them
@@ -6905,14 +6909,12 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
     r = None
     if dense and not expect:
         pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine))
-        kv_name = arg_after(extra, "-ctk", "--cache-type-k") or "f16"
-        r = pair[min(kv_fit_index(kv_name, arg_after(extra, "-ctv", "--cache-type-v")), len(pair) - 1)] if pair else None
+        r = pair[min(kv_fit_index(*kv_given(extra)), len(pair) - 1)] if pair else None          # flags or environment (DeepSeek c203654e note 1)
         expect = bool(r and not r["fits"])
     EXPECT_CPU_WORK[0] = expect
     LOAD_NONE_BY_RULE[0] = False
     if dense and not cpu_only and not expect and "--load-mode" in cmd:
-        why = load_mode_fit_none(a, cmd, extra, machine, ctx, dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine)), arg_after(extra, "-ctk", "--cache-type-k") or "f16",
-                                 arg_after(extra, "-ctv", "--cache-type-v"))
+        why = load_mode_fit_none(a, cmd, extra, machine, ctx, dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine)), *kv_given(extra))
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
             LOAD_NONE_BY_RULE[0] = True
@@ -7165,7 +7167,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     limits.update({k.lower(): "1" for k in ("MOE_CACHE_TUNE_MTP", "MOE_CACHE_TUNE_THREADS") if os.environ.get(k) == "1"})
     if getattr(a, "spill_locked", False):
         limits["moe_cache_dense_spill_rule"] = "1"
-    limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", arg_after(cmd, "-ctk", "--cache-type-k")), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
+    limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", kv_given(cmd)[0]), ("ctv", (lambda k_, v_: v_ if v_ != k_ else None)(*kv_given(cmd))), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
     if vram_user is not _VRAM_AS_GIVEN:
         # gpu_stage / multi_gpu_start overwrite a.vram with the free memory of the moment (Windows AMD / Intel: "14.65"); keyed on that, a stored pick was found again only when free
         # GPU memory was the same to 0.01 GiB, so nearly every start measured anew (up to 180 s). Only the --vram the USER gave is a limit of the key. (Found by the outside review of 7c3d024.)
@@ -7434,7 +7436,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         return cmd, ub
     try:
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine))
-        fit = triple[kv_fit_index(arg_after(cmd, "-ctk", "--cache-type-k"), arg_after(cmd, "-ctv", "--cache-type-v"))] if triple else None
+        fit = triple[kv_fit_index(*kv_given(cmd))] if triple else None
     except Exception:
         fit = None
     if not fit or fit.get("fits"):
@@ -7556,7 +7558,7 @@ def known_failed_edge(a, machine, ls, model, ctx, cmd, engine):
         gid = (machine.gpu_identity() if hasattr(machine, "gpu_identity") else "") or getattr(a, "plan_gpu_ident", "")
         build, mid = lr.build_id(ls), lr.model_id(model)
         ub = arg_after(cmd, "-ub", "--ubatch-size")
-        kv = (arg_after(cmd, "-ctk", "--cache-type-k") or "f16", arg_after(cmd, "-ctv", "--cache-type-v") or "f16")
+        kv = kv_key(cmd)
         free = free_before_load(machine, getattr(a, "plan_free_mib", None))        # the same kind of reading as the one stored with the edge
         return lr.lookup_edge(CACHE_DIR, gid, build, mid, int(arg_after(cmd, "-c", "--ctx-size") or ctx), int(ub) if (ub or "").isdigit() else 0, kv, engine,
                               "draft-mtp" in cmd, free_now_mib=free)
@@ -7962,7 +7964,7 @@ def run_launch_plan(plan):
         threading.Thread(target=restore, daemon=True).start()
     if a.agent and not a.no_warm and not a.project and slotdir:
         # a saved state is only valid for the same model file, context and KV settings: all of them go into the name
-        ident = model_identity(model, ctx, arg_after(extra, "-ctk", "--cache-type-k"), arg_after(extra, "-ctv", "--cache-type-v"))
+        ident = model_identity(model, ctx, *kv_given(cmd))          # the final command, and your LLAMA_ARG_CACHE_TYPE_K / _V: a state is never reused across KV types (DeepSeek c203654e note 4)
         tag = re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}")      # file name + size + content fingerprint + ctx + KV types: files of another model never match
         if ident: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag.rstrip("-_")), daemon=True).start()
     if a.agent:
@@ -8066,7 +8068,8 @@ def run_launch_plan(plan):
             return None
     def kv_retry():
         """llama.cpp aborted at load (the scheduler's hash set is full) with the quantized K and V cache this launcher chose (--fast, the MoE no-fit step, or the dense KV ladder:
-        q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0): start once more with the f16 cache. Not when -ctk / -ctv came from the user (kv_q8 is False then)."""
+        q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0): start once more with the f16 cache. Never for your own types (-ctk / -ctv after --, or LLAMA_ARG_CACHE_TYPE_K / _V:
+        a.kv_user, saved by kv_stage before the launcher adds flags of its own), even when the auto-tune set kv_q8 from the command."""
         if not kv_q8 or getattr(a, "kv_user", False):          # your own types (flags or environment) are never dropped, even after the auto-tune set kv_q8 from the command
             return None
         new, was = kv_retry_cmd(cmd)
