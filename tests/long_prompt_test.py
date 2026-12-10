@@ -41,6 +41,19 @@ with tempfile.TemporaryDirectory() as t:
     check(small["stdout"].count("other programs hold") <= plain_small["stdout"].count("other programs hold"), "the second plan does not repeat the 'other programs hold' line")
     own = lp.run_case("win", base + ["--ub", "2048"], [], m, t)
     check(" -ub 2048" in cmd(own) and "-ctk" not in cmd(own), "your own --ub wins and the long-prompt mode changes nothing")
+    # LAUNCHER-1462 side bug 2: the user's --ub replacing the mode is said at start, plainly, with or without --long-prompt; the plugin's GPU block is named as unaffected
+    own_lp = lp.run_case("win", base + ["--ub", "2048", "--long-prompt"], [], m, t)
+    for r, what in ((own, "default mode"), (own_lp, "--long-prompt")):
+        check(" -ub 2048" in cmd(r) and "long-prompt mode: OFF because you set the micro-batch yourself (-ub 2048)" in r["stdout"] and "long-prompt GPU block" in r["stdout"],
+              f"--ub 2048 ({what}): the start line says the mode is off, why, and that the plugin's GPU block does not depend on it")
+    tiny = lp.run_case("win", base + ["--long-prompt"], ["-ub", "16"], m, t)
+    check("(-ub 16)" in tiny["stdout"] and "below the 32 tokens" in tiny["stdout"] and "still runs" not in tiny["stdout"],
+          "-ub 16: the line says the GPU block is off too (critic 6b4a4fd3 LOW 3)")
+    check("prompt batches of 32+ tokens" in own["stdout"] and "still runs at -ub 2048" in own["stdout"], "--ub 2048: the line says the GPU block still runs, with its minimum")
+    own_x = lp.run_case("win", base + ["--long-prompt"], ["-ub", "1024"], m, t)
+    check(" -ub 1024" in cmd(own_x) and "(-ub 1024)" in own_x["stdout"], "-ub after --: the same line names that value")
+    own128 = lp.run_case("win", ["--ram", "12", "--ctx", "131072", "--ub", "2048"], [], m, t)
+    check("long-prompt mode: OFF" not in own128["stdout"], "128k default with your --ub: no line (the default mode does not apply from 128k anyway)")
     ex = lp.run_case("win", base + ["--long-prompt", "--exact"], [], m, t)
     check(ex["rc"] != 0 and "does not go with --exact" in ex["stderr"], "--exact and --long-prompt together are refused")
     ex2 = lp.run_case("win", base + ["--exact"], [], m, t)

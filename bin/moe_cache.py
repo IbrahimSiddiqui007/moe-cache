@@ -760,12 +760,96 @@ def vram_for_commit(vram_gib, commit_free, host_gib=4.0):
     return max(0.0, min(vram_gib, commit_free / 2**30 - host_gib))
 
 
-def commit_plan(commit_free, vram_gib, cram_mib, margin_gib=2.0):
+def commit_plan(commit_free, vram_gib, cram_mib, margin_gib=2.0, min_state_mib=None):
     """How much prompt cache (MiB) fits in Windows' free commit next to the GPU allocations (Vulkan charges them to commit) and a margin:
-    (cache-ram MiB to use, short: True when even with no prompt cache the commit is too tight). Pure, so it is tested without Windows."""
+    (cache-ram MiB to use, short: True when even with no prompt cache the commit is too tight). Pure, so it is tested without Windows.
+    LAUNCHER-1473: with min_state_mib (the saved state of a small conversation, MIN_CACHED_TOKENS; conv_state_parts) a size that fits but cannot hold
+    even that is 0: such a cache keeps nothing and drops every conversation silently."""
     need_base = (float(vram_gib or 0) + margin_gib) * 2**30
     room_mib = int(max(0.0, commit_free - need_base) / 2**20)
-    return min(int(cram_mib), room_mib), commit_free < need_base
+    return cache_floor_mib(min(int(cram_mib), room_mib), min_state_mib), commit_free < need_base
+
+
+MIN_CACHED_TOKENS = 4096       # LAUNCHER-1473: a prompt cache that cannot hold a conversation of this many tokens is set to 0 (main38's pick, 12-10: "say 4k tokens")
+
+
+def cache_floor_mib(cram_mib, min_state_mib):
+    """LAUNCHER-1473: a prompt cache that cannot hold even a small conversation (min_state_mib; None = unknown: kept) is 0. llama-server (server-slot-sched.cpp
+    alloc: 'prompt state size ... exceeds cache size limit ..., skipping') does not save a state bigger than the cache, but still clears the idle slot it
+    came from (server-context.cpp cache_idle_slots), so that conversation is gone with no error. Laptop 2026-12-10: a 31k-token Qwen3.6-35B-A3B q8_0 state
+    is 516 MiB; --cache-ram 512 dropped it three times in one run (sessions/hot-experts-1/files/slots_default/raw_pass1/C512). A cache that holds small
+    conversations but not long ones is kept (the owner kept today's sizes, 12-10); cache_reach_line says how long a conversation it holds."""
+    cram_mib = int(cram_mib)
+    if min_state_mib and 0 < cram_mib < min_state_mib:
+        return 0
+    return cram_mib
+
+
+def conv_state_parts(model, ctx, kv):
+    """(fixed MiB, MiB per token) of one conversation's saved state: recurrent state + KV cache for one slot, as gguf_plan.kv_bytes sizes it (n_seq=1).
+    A lower bound: the server's entry also carries the context checkpoints (516 MiB measured against 389 estimated at 31k tokens, Qwen3.6-35B-A3B q8_0).
+    None when the header cannot be read or the layout is not modelled."""
+    try:
+        planner_path()
+        import gguf_plan
+        fixed = gguf_plan.kv_bytes(model, 0, kv_q8=kv, n_seq=1)
+        full = gguf_plan.kv_bytes(model, int(ctx), kv_q8=kv, n_seq=1)
+    except Exception:
+        return None
+    if fixed is None or not full or int(ctx) <= 0 or full <= fixed:
+        return None
+    return fixed / 2**20, (full - fixed) / 2**20 / int(ctx)
+
+
+CKPT_MIN_STEP = 8192          # llama-server's checkpoint_min_step (common.h): user turns closer than this to the last checkpoint get none
+CKPT_DEFAULT = 32             # llama-server's n_ctx_checkpoints default (common.h); the launcher passes 8 in agent mode
+
+
+def conv_state_mib_ckpt(parts, tokens, n_ckpt):
+    """A saved conversation's size (MiB) with its context checkpoints: KV + recurrent state, plus n_ckpt copies of the recurrent state (a checkpoint of a
+    hybrid model is that state; server-context.cpp create_checkpoint). Laptop 2026-12-10, Qwen3.6-35B-A3B q8_0, one 31,477-token prompt: 62.8 + 326.6 +
+    2 x 62.8 = 515 MiB estimated, 516 MiB measured (the server's 'prompt state size 515.765 MiB'; raw sessions/hot-experts-1/files/slots_default/raw_pass1/C512)."""
+    return parts[0] + parts[1] * tokens + parts[0] * n_ckpt
+
+
+CKPT_PER_PROMPT = 3          # checkpoints of one chat prompt (work/llama-0098/tools/server/server-context.cpp): two near its end, 4 + n_ubatch and 4 tokens
+                             # before it (4610-4625, created at 4676-4689 because near_prompt_end, 4636), and one at the start of the last user message (4599-4604, 4639).
+                             # A raw /completion prompt has no user spans and keeps 2 (laptop 12-10: 515 MiB estimated with 2, 516 measured).
+
+
+def cache_reach_tokens(cram_mib, parts, max_ckpt, chat):
+    """The longest conversation (tokens) a prompt cache of cram_mib holds. One long prompt keeps CKPT_PER_PROMPT checkpoints; a long chat also keeps one
+    per earlier user turn that starts more than CKPT_MIN_STEP tokens after the last checkpoint (server-context.cpp 4599-4604: the batch breaks there, and
+    4679-4683 creates one), so at most one per CKPT_MIN_STEP tokens; never more than max_ckpt (2750: the oldest is dropped)."""
+    def size(t):
+        n = min(max_ckpt, CKPT_PER_PROMPT + (t // CKPT_MIN_STEP if chat else 0))
+        return conv_state_mib_ckpt(parts, t, n)
+    lo, hi = 0, 1 << 22
+    while lo < hi:                  # the largest t with size(t) <= cram (size grows with t)
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if size(mid) <= cram_mib else (lo, mid - 1)
+    return lo
+
+
+def cache_reach_line(cram, parts, ctx, extra=()):
+    """LAUNCHER-1473: one start line saying about how long a conversation the prompt cache holds, when that is shorter than the context; None otherwise.
+    Two estimates: one long prompt (2 checkpoints) and a long chat of many turns (one checkpoint per 8k+ tokens, up to --ctx-checkpoints)."""
+    if not parts or cram is None or not re.fullmatch(r"[0-9]+", str(cram)) or int(cram) <= 0:
+        return None
+    cp = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
+    max_ckpt = int(cp) if cp is not None and re.fullmatch(r"[0-9]+", str(cp)) else CKPT_DEFAULT
+    one = min(cache_reach_tokens(int(cram), parts, max_ckpt, chat=False), int(ctx))
+    chat = min(cache_reach_tokens(int(cram), parts, max_ckpt, chat=True), int(ctx))
+    if chat >= int(ctx):
+        return None
+    if one < 1000:
+        return (f"moe-cache: prompt cache {cram} MiB cannot hold a conversation of this model (a short one already needs about "
+                f"{conv_state_mib_ckpt(parts, 1000, min(max_ckpt, CKPT_PER_PROMPT)):.0f} MiB): conversations are not kept. -- --cache-ram MiB changes it")
+    k = lambda t: "the whole context" if t >= int(ctx) else f"about {t // 1000}k tokens"
+    both = f"{k(one)} for one long prompt, {k(chat)} for a long chat of many turns" if chat < one - 999 else k(one)
+    ck = (f"; each saved conversation also carries its checkpoints, about {parts[0]:.0f} MiB each, up to {max_ckpt}" if parts[0] >= 1 and max_ckpt > 0 else "")
+    return (f"moe-cache: prompt cache {cram} MiB holds a conversation of {both} (estimates from the model's header{ck}); longer ones are not kept "
+            "(llama-server skips them, and they are processed again when they come back). -- --cache-ram MiB changes it")
 
 
 def win_dedicated_vram():
@@ -2321,6 +2405,23 @@ SLOW_PATH_LINES = [
 ]
 
 
+SLOT_PURGE_RE = re.compile(r"purging slot (\d+) with (\d+) tokens")
+
+
+def slot_purge_note(line):
+    """One plain sentence (once per server) when llama-server pushed an idle conversation out of the context (LAUNCHER-1462 side bug 3), else None.
+    llama-server's slots (4 by default) share ONE pool of --ctx cells; when a new conversation lands on another slot while an idle one still holds its tokens
+    (idle slots are cleared at the start of a new task only with a prompt cache; --cache-ram 0 turns that off), the pool runs out part way through the new
+    prompt: llama-server prints "failed to prepare attention ubatches / failed to find a memory slot", purges the idle slot and retries the same batch.
+    Laptop repro 2026-12-10 (Qwen3.6-35B-A3B, ctx 52224, --cache-ram 0, two different 31k prompts): exactly those lines, and every request finished normally."""
+    m = SLOT_PURGE_RE.search(line)
+    if not m:
+        return None
+    return ("moe-cache: note: the 'failed to find a memory slot' / 'purging slot' lines above are llama-server's normal recovery, not a crash: its slots "
+            f"share the one --ctx pool, so it dropped an idle conversation (slot {m.group(1)}, {m.group(2)} tokens) to make room and carried on with this "
+            "request. That conversation is processed again if it comes back. One conversation at a time: -- -np 1 gives it the whole context")
+
+
 def slow_path_note(line):
     """(kind, one plain sentence) when a server output line says a long-prompt block took the slow way, else None."""
     for kind, rx in SLOW_PATH_LINES:
@@ -3045,6 +3146,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 say(cpn[1], err=True)
             if GGML_ABORT_RE.search(line.decode(errors="replace")):
                 seen["kvabort"] = line.decode(errors="replace").strip()[-200:] or True       # the matched line, so the retry can say which abort it answered
+            if b"purging slot" in line and not seen.get("purge"):
+                pn = slot_purge_note(line.decode(errors="replace"))
+                if pn:
+                    seen["purge"] = True
+                    say(pn, err=True)
             if b"moe-cache:" in line:
                 seen["plugin"] = True
                 seen["last"] = line.decode(errors="replace").strip()
@@ -3293,7 +3399,12 @@ def prompt_cache_note(cram, extra, agent):
     slots = f"{np_} slot{'s' if str(np_) != '1' else ''} (-np)" if np_ else "llama-server's default number of slots"
     cp = arg_after(extra, "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
     cps = f", {cp} checkpoint{'s' if str(cp) != '1' else ''} per slot" if cp is not None and agent else ""
-    return f"moe-cache: prompt cache: {mem}; {slots}{cps}. To change it: moe-cache-server ... -- --cache-ram MiB"
+    pool = ""
+    if re.fullmatch(r"-?\d+", str(cram)) and int(cram) == 0 and str(np_) != "1":
+        # LAUNCHER-1462 side bug 3: without a prompt cache llama-server does not clear idle slots, and its slots share the one --ctx pool
+        pool = ("; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then "
+                "drops the idle one (it prints 'failed to find a memory slot', its normal recovery)")
+    return f"moe-cache: prompt cache: {mem}; {slots}{cps}{pool}. To change it: moe-cache-server ... -- --cache-ram MiB"
 
 
 def default_alias(model):
@@ -5068,15 +5179,15 @@ def api_mismatch_stage(a, ls, machine, argv=()):
     # first choice: another installed llama-server that a plugin build here fits (the kit's own bundled / patched one first); plain llama.cpp without the cache is the last resort
     pair = matching_pair(ls, machine)
     if pair and not ls_chosen_by_user(ls, argv):
-        say(f"moe-cache: {ls} uses ggml backend API {want}, which no plugin build here fits; using {pair[0]} (API {machine.ls_api(pair[0])}) with {pair[1]} instead, so the expert "
+        say(f"moe-cache: {ls} needs plugin build api{want}, which is not here; using {pair[0]} (needs build api{machine.ls_api(pair[0])}) with {pair[1]} instead, so the expert "
             f"cache runs (--llama-server PATH chooses another)", err=True)
         a.llama_server = pair[0]
         return False
     hint = (f" (or use {pair[0]}, which the plugin build {pair[1]} fits: --llama-server {pair[0]})" if pair else "")
     if a.fast or a.hybrid or a.always_plugin:
         opt = "--hybrid" if a.hybrid else "--always-plugin" if a.always_plugin else "--fast"
-        raise SystemExit(f"moe-cache: {lib} was built for ggml backend API {have} but {ls} uses API {want}: the plugin cannot load, and {opt} needs it. " + api_advice(want) + hint)
-    a.api_stock = (f"moe-cache: WARNING: the plugin build {lib} is for ggml backend API {have} but {ls} uses API {want}: the plugin cannot load, so this plan is made for "
+        raise SystemExit(f"moe-cache: {lib} is plugin build api{have} but {ls} needs build api{want}: the plugin cannot load, and {opt} needs it. " + api_advice(want) + hint)
+    a.api_stock = (f"moe-cache: WARNING: the plugin build {lib} is api{have} but {ls} needs build api{want}: the plugin cannot load, so this plan is made for "
                    "stock llama-server (no expert cache). To use the plugin: " + api_advice(want) + hint)
     return True
 
@@ -5091,7 +5202,7 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
         if want and have and want != have:
             alt = machine.pick_lib(ls)
             if alt != lib and machine.lib_exists(alt) and machine.lib_api(alt) == want:
-                say(f"moe-cache: MOE_CACHE_LIB {lib} was built for ggml backend API {have}, {ls} uses API {want}: using {alt} instead", err=True)
+                say(f"moe-cache: MOE_CACHE_LIB {lib} is plugin build api{have}, {ls} needs build api{want}: using {alt} instead", err=True)
                 lib = alt
     else:
         lib = machine.pick_lib(ls)
@@ -5106,7 +5217,7 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
     if not stock:     # a model that fits runs stock llama-server: no plugin build needed (Bolt on the PC failed here overnight 2026-10-29, T5)
         want, have = machine.ls_api(ls), machine.lib_api(lib)
         if want and have and want != have:
-            say(f"moe-cache: WARNING: {lib} was built for ggml backend API {have} but {ls} uses API {want}: the plugin will refuse to load; "
+            say(f"moe-cache: WARNING: {lib} is plugin build api{have} but {ls} needs build api{want}: the plugin will refuse to load; "
                 + api_advice(want), err=True)
         if not machine.lib_exists(lib):
             if os.environ.get("MOE_CACHE_LIB"):
@@ -5608,7 +5719,21 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
     loud = getattr(a, "lp_explicit", False)                  # the default mode stays quiet when it does not apply; the flag says why
     user_ub = a.ub != "auto" or any(x in ("-ub", "--ubatch-size") for x in extra)
     if user_ub:
-        loud and say("moe-cache: --long-prompt: your own --ub wins, so the long-prompt mode changes nothing")
+        # LAUNCHER-1462 (reporter's side bug 2): the old line ("your own --ub wins, so the long-prompt mode changes nothing") read as if long prompts lost the plugin's
+        # GPU path too. The mode is only the 4096-token chunk; the plugin's long-prompt GPU block works at any -ub and is not touched. Said for the default mode too.
+        uba = a.ub if a.ub != "auto" else (arg_after(extra, "-ub", "--ubatch-size") or "?")
+        if not loud and not (ctx < 131072 or getattr(a, "lp_with_fast", False)):
+            return kv_q8, tuned, desk_kw, ub_asked             # the default mode would not have applied here (128k+ without --fast): nothing to say
+        # critic 6b4a4fd3 LOW 3: the GPU block needs batches of MOE_CACHE_GPU_MIN_TOKENS+ tokens (32; 64 from 128k context), so a -ub below that does turn it off
+        env_min = os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "")
+        gmin = int(env_min) if re.fullmatch(r"[0-9]+", env_min) else (64 if getattr(a, "min_tokens_64", False) else 32)
+        if re.fullmatch(r"[0-9]+", str(uba)) and gmin and int(uba) < gmin:
+            block = (f"your -ub {uba} is also below the {gmin} tokens the plugin's long-prompt GPU block needs per batch, so prompt batches stay on the CPU too")
+        else:
+            block = (f"the plugin's long-prompt GPU block (prompt batches of {gmin}+ tokens on the GPU, where the plugin runs) still runs at -ub {uba}" if gmin else
+                     "the plugin's long-prompt GPU block is off by MOE_CACHE_GPU_MIN_TOKENS=0")
+        say(f"moe-cache: long-prompt mode: OFF because you set the micro-batch yourself (-ub {uba}): the mode is only -ub 4096, so prompts are read in chunks of {uba} tokens; "
+            f"{block}; leave out --ub to get the mode" + ("" if loud else " (it is on by default for this plan)"))
         return kv_q8, tuned, desk_kw, ub_asked
     if not getattr(a, "lp_kv", False):
         loud and say("moe-cache: --long-prompt: no GPU found, or your own -ctk/-ctv is set (or a --fast mode runs): the long-prompt mode changes nothing")
@@ -6359,9 +6484,10 @@ def host_reserve_mib(cram, agent):
     return max(int(cram), 0) + (1024 if agent else 0)
 
 
-def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
+def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None):
     """ENGINE-029, stage "prompt cache": llama-server's --cache-ram (8 GiB by default, which competes with the expert cache): 2 GiB, 0 below 16 GB of memory, MOE_CACHE_PROMPT_CACHE_MIB, cut to what Windows' free commit can carry; and the host reserve told to the plugin. Yours after -- always wins. extra and env grow in place. Returns the cache size as text or None."""
     cram = arg_after(extra, "--cache-ram", "-cram")
+    min_state = conv_state_mib_ckpt(state_parts, MIN_CACHED_TOKENS, CKPT_PER_PROMPT) if state_parts else None      # LAUNCHER-1473: a cache below this keeps nothing
     cram_auto = False             # True when the launcher chose it (yours after -- always wins)
     if cram is None:
         try:
@@ -6373,11 +6499,17 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
                 # idea L05 (MOE_CACHE_PROMPT_CACHE_MIB=N, unset = the rule above): set the prompt cache from evidence instead of the fixed split (0 = off); the number
                 # to use is the one where the saved reprocessing stops paying for the expert-cache RAM it takes (tools/agent_bench.py at two settings)
                 pcm = os.environ.get("MOE_CACHE_PROMPT_CACHE_MIB", "")
+                floored = False
                 if re.fullmatch(r"[0-9]+", pcm):
                     cram = pcm
+                elif cache_floor_mib(cram, min_state) != int(cram):
+                    floored = True      # LAUNCHER-1473: the rule's size cannot hold even a small conversation
+                    say(f"moe-cache: prompt cache: 0 MiB instead of {cram}: a {MIN_CACHED_TOKENS // 1024}k-token conversation with its {CKPT_PER_PROMPT} checkpoints already needs about {int(min_state)} MiB "
+                        "(KV cache + recurrent state), and llama-server silently skips a saved state bigger than its cache; -- --cache-ram MiB sets it")
+                    cram = "0"
                 extra += ["--cache-ram", cram]
                 cram_auto = True
-                if not re.fullmatch(r"[0-9]+", pcm):
+                if not re.fullmatch(r"[0-9]+", pcm) and not floored:
                     say(f"moe-cache: prompt cache: {cram} MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)")
         except Exception:
             pass
@@ -6388,15 +6520,23 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
         if ctot and cfree is not None:
             say(f"moe-cache: Windows memory: RAM {(machine.win_memory()[1] or 0) / 1e9:.1f} GB free; commit {cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)")
             if cram_auto and re.fullmatch(r"[0-9]+", str(cram)) and not commit_check_on(a, machine):
-                fit, short = commit_plan(cfree, a.vram, int(cram))
+                fit, short = commit_plan(cfree, a.vram, int(cram), min_state_mib=min_state)
                 if fit < int(cram):
                     extra[len(extra) - 1 - extra[::-1].index("--cache-ram") + 1] = str(fit)
-                    say(f"moe-cache: prompt cache {cram} -> {fit} MiB so llama-server stays inside Windows' free commit (other programs hold the rest)", err=True)
+                    room = commit_plan(cfree, a.vram, int(cram))[0]
+                    if fit == 0 and room > 0:
+                        say(f"moe-cache: prompt cache {cram} -> 0 MiB: Windows' free commit leaves room for {room} MiB, and a {MIN_CACHED_TOKENS // 1024}k-token (with its {CKPT_PER_PROMPT} checkpoints) "
+                            f"conversation already needs about {int(min_state)} MiB, so a cache that small would keep nothing (llama-server skips a saved state "
+                            "bigger than its cache; LAUNCHER-1473)", err=True)
+                    else:
+                        say(f"moe-cache: prompt cache {cram} -> {fit} MiB so llama-server stays inside Windows' free commit (other programs hold the rest)", err=True)
                     cram = str(fit)
                 if short:
                     say(f"moe-cache: WARNING: Windows commit is nearly full ({cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB): llama-server may fail to allocate "
                         "memory and stop. Close big programs, or set the page file to system-managed (or larger) in Windows' Advanced system settings", err=True)
     say(prompt_cache_note(cram, extra, a.agent))
+    if (reach := cache_reach_line(cram, state_parts, ctx or 0, extra)):
+        say(reach)
     if cram is not None and re.fullmatch(r"[0-9-]+", cram):
         env.append(("MOE_CACHE_HOST_RESERVE_MIB", str(host_reserve_mib(cram, a.agent))))
     elif a.agent:
@@ -7644,7 +7784,8 @@ def _launch_plan(a, extra, argv, machine):
     env = block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe, a.exact)
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
-    cram = prompt_cache_stage(a, extra, env, ls, machine, win, dry)
+    # LAUNCHER-1473: the size of a conversation's saved state (KV type as planned so far): the start says how long a conversation the cache holds
+    cram = prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=conv_state_parts(model, ctx, kv_plan_type(extra, kv_q8)), ctx=ctx)
     env, method = stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=dense)
     if not env_has(env, "ZES_ENABLE_SYSMAN"):
         env += sycl_sysman_env(ls, listing)
@@ -9451,7 +9592,7 @@ def check(argv):
         if not lsp:
             warn("plugin", "not checked: which build fits depends on llama-server, which was not found (see above)")
         elif WINDOWS and shipped_apis() and not ls_api(lsp):
-            fail("plugin", f"could not tell which ggml backend API {lsp} uses (no known version in its ggml-base.dll), so no plugin DLL was picked: "
+            fail("plugin", f"could not tell which plugin build {lsp} needs (no known version in its ggml-base.dll), so no plugin DLL was picked: "
                  f"set MOE_CACHE_LIB to the kit's ggml-moe-cache-api3.dll or -api4.dll (API {'/'.join(sorted(shipped_apis()))} ship here)")
         elif WINDOWS:
             fail("plugin", "ggml-moe-cache-api3.dll (or -api4.dll, -api2.dll) not found next to the launcher: unzip the whole kit and run from its folder")
@@ -9464,9 +9605,9 @@ def check(argv):
         facts["moe-cache"] = f"{VERSION}, plugin {os.path.basename(lib)}"
         want, have = (ls_api(lsp), lib_api(lib)) if lsp else (None, None)
         if want and have and want != have:      # the docs send tarball / kit users here to learn which build fits (audit 2026-10-29 V1)
-            fail("plugin build", f"made for ggml backend API {have}, this llama-server uses API {want}: {api_advice(want)}")
+            fail("plugin build", f"build api{have}, this llama-server needs build api{want}: {api_advice(want)}")
         elif want and have:
-            ok("plugin build", f"ggml backend API {have}, the same as this llama-server")
+            ok("plugin build", f"build api{have}, the one this llama-server needs")
         if lsp:
             load, method = load_env(lsp, lib)
             probe = ""
@@ -9824,7 +9965,7 @@ def diffusion(argv):
     if not stock and not a.dry_run:
         want, have = ls_api(a.cli), lib_api(lib)
         if want and have and want != have:
-            say(f"moe-cache: WARNING: {lib} was built for ggml backend API {have} but {a.cli} uses API {want}: the plugin will refuse to load; " + api_advice(want), err=True)
+            say(f"moe-cache: WARNING: {lib} is plugin build api{have} but {a.cli} needs build api{want}: the plugin will refuse to load; " + api_advice(want), err=True)
         if not os.path.isfile(lib):
             raise SystemExit(f"plugin not built: run ./build.sh first (looked for {lib})")
     cmd, env, notes, method = diffusion_plan(a, extra, a.cli, lib, stock, size, avail)

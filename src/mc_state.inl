@@ -56,6 +56,26 @@ void remove_crash_report();
 #include "mc_state_scan.h"
 #include "mc_state_tables.h"
 #include "mc_state_rbstats.h"
+// LAUNCHER-1462 side bug 1 (critic 6b4a4fd3 MED 2): the start line names the file that was really loaded (the api4 build prints backend API 3 too, so
+// a log could not tell the builds apart); "not readable" when the loader cannot say
+static std::string mc_own_file() {
+    static const char anchor = 0;
+#ifdef _WIN32
+    HMODULE m = nullptr;
+    char path[MAX_PATH];
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR) &anchor, &m) && m &&
+        GetModuleFileNameA(m, path, MAX_PATH)) {
+        return path;
+    }
+#elif defined(__linux__)
+    Dl_info info;
+    if (dladdr((const void *) &anchor, &info) && info.dli_fname && *info.dli_fname) {
+        return info.dli_fname;
+    }
+#endif
+    return "not readable";
+}
+
 struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, state_policy_t, state_rebalance_t, state_exec_t, state_times_t, state_io_t, state_budget_t, state_profile_t, state_counters_t, state_workers_t, state_files_t, state_repack_t, state_view_t, state_livestats_t, state_scan_t, state_tables_t, state_rbstats_t, state_defer_t {
     bool   cache_on = false;
     bool   stats = false;
@@ -124,7 +144,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
 
     state_t() {
         stats = mcenv::env_on("MOE_CACHE_STATS");
-        fprintf(stderr, "moe-cache: plugin v0.3.10 (ggml backend API %d) build %s, running with ggml %s (%s)\n", GGML_BACKEND_API_VERSION, MC_BUILD_COMMIT_STR, ggml_version(), ggml_commit());
+        fprintf(stderr, "moe-cache: plugin v0.3.10 (ggml backend API %d, build api" MC_STR(MC_API_TAG) ", file %s) build %s, running with ggml %s (%s)\n", GGML_BACKEND_API_VERSION, mc_own_file().c_str(), MC_BUILD_COMMIT_STR, ggml_version(), ggml_commit());
         if (!mctest::from_environment().empty()) {      // TRAPS-E: every MOE_CACHE_TEST_* switch that is set, named once at start
             fprintf(stderr, "%s\n", mctest::warning_line(mctest::from_environment()).c_str());
         }

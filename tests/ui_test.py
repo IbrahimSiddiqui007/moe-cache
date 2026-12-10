@@ -1658,6 +1658,30 @@ check(mc.commit_plan(40 * GiB, 15.5, 2048) == (2048, False), "commit plan: plent
 check(mc.commit_plan((15.5 + 2) * GiB + 1000 * 2**20, 15.5, 2048) == (1000, False), "commit plan: tight commit shrinks the prompt cache to what fits (1000 MiB)")
 check(mc.commit_plan(15 * GiB, 15.5, 2048) == (0, True), "commit plan: not even the GPU allocations fit: prompt cache off and a warning")
 check(mc.commit_plan(10 * GiB, None, 2048) == (2048, False), "commit plan: no GPU figure: only the margin counts")
+# LAUNCHER-1473: a cache that cannot hold even a small (4k-token) conversation is 0; a cache that holds small ones but not long ones is kept and says its reach
+check(mc.commit_plan((15.5 + 2) * GiB + 100 * 2**20, 15.5, 2048, min_state_mib=150) == (0, False), "commit plan: room for 100 MiB, a 4k conversation needs 150: cache off (LAUNCHER-1473)")
+check(mc.commit_plan((15.5 + 2) * GiB + 1000 * 2**20, 15.5, 2048, min_state_mib=150) == (1000, False), "commit plan: room for 1000 MiB, a 4k conversation needs 150: 1000 kept")
+check(mc.commit_plan(40 * GiB, 15.5, 2048, min_state_mib=None) == (2048, False), "commit plan: state unknown: no floor")
+check(mc.cache_floor_mib(100, 150) == 0 and mc.cache_floor_mib(2048, 150) == 2048 and mc.cache_floor_mib(0, 150) == 0 and mc.cache_floor_mib(100, None) == 100,
+      "cache floor: below a small conversation is 0; 2048 kept; 0 stays 0; unknown state keeps the size")
+parts = (62.8, (389.4 - 62.8) / 31477)     # Qwen3.6-35B-A3B q8_0 (gguf_plan.kv_bytes, n_seq=1): recurrent state + MiB per token
+check(abs(mc.conv_state_mib_ckpt(parts, 31477, 0) - 389.4) < 0.1, "conversation state: fixed + per token (no checkpoints)")
+check(abs(mc.conv_state_mib_ckpt(parts, 31477, 2) - 515.8) < 2, "one 31k prompt with its 2 checkpoints: ~516 MiB, as the server measured (raw_pass1/C512 'prompt state size 515.765 MiB')")
+rl = mc.cache_reach_line("2048", parts, 208896)
+check(rl is not None and "about 173k tokens for one long prompt" in rl and "about 100k tokens for a long chat" in rl and "estimates" in rl and "up to 32" in rl
+      and "longer ones are not kept" in rl, f"reach line at 208k with 2048 MiB: one prompt ~173k, a long chat ~100k (32 checkpoints) ({rl})")
+rl8 = mc.cache_reach_line("2048", parts, 208896, ["--ctx-checkpoints", "8"])
+check(rl8 is not None and "about 142k tokens for a long chat" in rl8 and "up to 8" in rl8, f"reach line with --ctx-checkpoints 8 (agent mode): a long chat ~142k ({rl8})")
+rl131 = mc.cache_reach_line("2048", parts, 131072)
+check(rl131 is not None and "the whole context for one long prompt" in rl131 and "about 100k tokens for a long chat" in rl131, f"reach line at 128k: one prompt fits, a long chat does not ({rl131})")
+check(mc.cache_reach_line("2048", parts, 52224) is None and mc.cache_reach_line("0", parts, 208896) is None and mc.cache_reach_line("2048", None, 208896) is None,
+      "no reach line when the cache holds the whole context, when it is off, or when the state size is unknown")
+rlz = mc.cache_reach_line("2048", parts, 208896, ["--ctx-checkpoints", "0"])
+check(rlz is not None and "checkpoints" not in rlz and "about 191k tokens" in rlz, f"--ctx-checkpoints 0: no checkpoint clause, one figure ({rlz})")
+rls = mc.cache_reach_line("100", parts, 208896)
+check(rls is not None and "cannot hold a conversation" in rls and "0k" not in rls, f"a cache below a short conversation says so, not 'about 0k' ({rls})")
+rl0 = mc.cache_reach_line("2048", (0, 0.02), 208896)
+check(rl0 is not None and "checkpoints" not in rl0, f"no recurrent state: no checkpoint clause ({rl0})")
 check(mc.win_commit() == (None, None) or mc.WINDOWS, "win_commit: (None, None) off Windows")
 check(mc.vram_for_commit(15.5, 40 * GiB) == 15.5 and mc.vram_for_commit(15.5, None) == 15.5, "GPU plan: full when commit is plentiful or unknown")
 check(abs(mc.vram_for_commit(15.5, 12 * GiB) - 8.0) < 1e-9 and mc.vram_for_commit(15.5, 3 * GiB) == 0.0, "GPU plan: capped to free commit minus 4 GiB (8 GiB), never below 0")
