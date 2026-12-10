@@ -6658,6 +6658,10 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     def fresh(stored):
         """None for a stored pick older than PICK_MAX_AGE_DAYS (said once; the plan as it is runs and the next real start measures again)."""
         age = at.pick_age_days(stored) if stored else None
+        if at.walk_cut_retry(stored) and stored.get("state") != "too_slow":
+            expired.append(f"moe-cache: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (try {int(stored.get('walk_cut_tries') or 1)} of {at.WALK_CUT_TRIES}): "
+                           "measured again at this real start, so the pick does not depend on how fast the first loads were")
+            return None
         if age is not None and age > at.PICK_MAX_AGE_DAYS and stored.get("state") != "too_slow":
             expired.append(f"moe-cache: auto-tune: the stored pick is {age:.0f} days old (tuned {stored.get('tuned_at')}; picks expire after {at.PICK_MAX_AGE_DAYS} days): measured again at the next real start")
             say_fn(expired[-1])
@@ -6809,6 +6813,12 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
         res["base_ncmoe"] = walk                            # the plan's --n-cpu-moe the deltas were measured from (a later plan that learned from loads may differ)
     try:
         if res.get("state") not in ("aborted", "slow_load"):          # LAUNCHER-1042: a guard stop stores nothing; a load over SLOW_LOAD_S neither (tried again at the next start)
+            if res.get("walk_cut"):
+                try:
+                    prev = at.load(CACHE_DIR, parts)
+                except Exception:
+                    prev = None
+                res["walk_cut_tries"] = at.walk_cut_tries(res, prev)
             at.save(CACHE_DIR, parts, res)
     except OSError as e:
         say_fn(f"moe-cache: auto-tune: could not store the result ({e}); it is measured again at the next start", err=True)

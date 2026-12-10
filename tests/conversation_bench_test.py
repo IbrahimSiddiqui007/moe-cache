@@ -416,6 +416,24 @@ try:
 except ValueError:
     bad = True
 check(bad and cb.effort_value("0") == 0.0 and cb.effort_value("low") == "low", "effort_value: numbers become numbers, words stay words, nan is refused")
+S20, u20 = start("S20", 8192, 100.0, 10.0)          # no template in /props: the value would not be sent, a nan is still refused before any request
+bad20 = False
+try:
+    cb.run_conversation(u20, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet, reasoning_effort="nan")
+except ValueError:
+    bad20 = True
+check(bad20 and not S20.requests, "an unusable --reasoning-effort (nan) is refused up front even when the template would not get it")
+logs21 = []
+S21, u21 = start("S21", 8192, 100.0, 10.0)
+cb.run_conversation(u21, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, logs21.append, reasoning_effort="low")
+check(any("WARNING" in str(x) and "not sent" in str(x) for x in logs21), "an explicit --reasoning-effort that is not sent is named in a warning")
+o22 = os.path.join(tempfile.mkdtemp(), "r22.json")
+S22, u22 = start("S22", 8192, 100.0, 10.0); S22.template = INK; S22.effort_think = True; S22.levels = ["low"]
+rr22 = cb.run_conversation(u22, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet)
+ent22 = cb.build_record([rr22], ns4)
+runs22 = ent22.get("runs") or []
+check(runs22 and runs22[0].get("thinking_only_turns") == 2 and runs22[0].get("reasoning_effort_sent") is None,
+      f"the record's run entry carries thinking_only_turns and reasoning_effort_sent ({runs22 and (runs22[0].get('thinking_only_turns'), runs22[0].get('reasoning_effort_sent'))})")
 tb = cb.band_table([r13])
 check("Thinking-only turns" in tb and "stock 3 of 3" in tb, "the band table says how many turns were thinking-only (stock 3 of 3)")
 sys.exit(1 if fails else 0)

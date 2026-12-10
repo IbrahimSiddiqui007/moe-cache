@@ -367,12 +367,17 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     answer is forced to max_tokens with ignore_eos, so the deep bands have decode turns (TEST-1184)."""
     # reasoning_effort None = auto: send "none" only when the server lists it among the template's levels (Hy3 and K2-Horizon raise on it, gpt-oss and Solar do not
     # mean it). A value given with --reasoning-effort is the operator's choice: sent whenever the template reads reasoning_effort.
+    if reasoning_effort not in (None, ""):
+        effort_value(reasoning_effort)          # critic dc839649: an explicit value is checked before anything else (nan / inf refused even when it would not be sent)
     reads_eff, eff_levels = template_effort_info(url, api_key) if (no_think and reasoning_effort != "") else (False, [])
     if reasoning_effort is None:
         reasoning_effort = "none"
         effort_on = bool(no_think and reads_eff and "none" in eff_levels)
     else:
         effort_on = bool(no_think and reasoning_effort != "" and reads_eff)
+        if reasoning_effort != "" and not effort_on:
+            log(f"WARNING: --reasoning-effort {reasoning_effort} is not sent: " + ("thinking is left on (--think)" if not no_think else
+                "the server's chat template does not read reasoning_effort (or /props did not give the template)"))
     if effort_on:
         effort_value(reasoning_effort)          # a bad number fails here, before the first turn
     smp = None
@@ -741,6 +746,8 @@ def build_record(runs, a):
         e["turns"] = run["turns"]
         e["bands"] = run["bands"]
         e["stop_reason"] = run["stop_reason"]
+        e["thinking_only_turns"] = (run.get("answer_stats") or {}).get("thinking_only_turns", rr.NR)     # INKLING-1250: turns whose token cap ran out inside the thinking
+        e["reasoning_effort_sent"] = run.get("reasoning_effort_sent")
         entries.append(e)
     r0 = runs[0]
     seq = [r["arm"] for r in runs]

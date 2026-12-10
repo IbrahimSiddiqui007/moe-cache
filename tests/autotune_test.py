@@ -1100,6 +1100,28 @@ try:
     check(mc.settle_first_start(x, lambda: _kvpl("q8_0", "q4_0", 1500, "cached")) is not x, "KV q4_0/q4_0 -> K q8_0 / V q4_0 (a step UP the ladder) is taken freely")
 finally:
     mc.say = _old_say
+# LAUNCHER-1185: a walk the time budget cut is marked and measured again at the next starts (at most WALK_CUT_TRIES tunes), so the pick does not hang on load times
+_t = [0.0]
+def _clk():
+    return _t[0]
+def _run_slow(c, left, n):
+    _t[0] += 40.0                                   # every load + probe takes 40 s of the fake clock: the 180 s budget ends the walk after a few steps
+    k = int(c.id.split("-")[1]) if c.id.startswith("ncmoe-") else 0
+    return {"ok": True, "load_s": 10.0, "prompt_tps": 500.0, "decode_tps": 20.0 + k, "decode_n": n}
+rc = at.tune([at.Candidate("C0", "the plan as it is", [])], _run_slow, clock=_clk, walk=20)
+check(rc.get("walk_cut") is True and rc["walk"]["end"] == "the time budget ran out", f"a walk the budget cut is marked walk_cut ({rc.get('walk')})")
+_t[0] = 0.0
+def _run_fast(c, left, n):
+    _t[0] += 1.0
+    k = int(c.id.split("-")[1]) if c.id.startswith("ncmoe-") else 0
+    return {"ok": True, "load_s": 1.0, "prompt_tps": 500.0, "decode_tps": 20.0 + k, "decode_n": n}
+rf = at.tune([at.Candidate("C0", "the plan as it is", [])], _run_fast, clock=_clk, walk=3)
+check(not rf.get("walk_cut"), f"a walk that reaches its own end is not marked ({rf.get('walk', {}).get('end')})")
+check(at.walk_cut_tries(rc, None) == 1 and at.walk_cut_tries(rc, {"walk_cut": True, "walk_cut_tries": 2}) == 3 and at.walk_cut_tries(rf, {"walk_cut": True}) == 0,
+      "walk_cut_tries counts the cut tunes in a row (1, then prev + 1; 0 for a walk that ended by itself)")
+check(at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": 1}) and at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": 2})
+      and not at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": at.WALK_CUT_TRIES}) and not at.walk_cut_retry({"state": "tuned"}) and not at.walk_cut_retry(None),
+      f"a cut pick is measured again until {at.WALK_CUT_TRIES} tunes were cut, then it stays")
 check(not hasattr(mc, "_without_port"), "_without_port is gone (unused)")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)
