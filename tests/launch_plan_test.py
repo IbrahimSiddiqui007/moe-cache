@@ -15,6 +15,13 @@ sys.path.insert(0, os.path.join(HERE, "bin"))
 sys.path.insert(0, os.path.join(HERE, "planner"))
 GOLDEN = os.path.join(HERE, "tests", "launch_plan_golden.json")
 GIB = 2**30
+_OWN_TMP = []      # the temp folders THIS process made: the finally removes only these, so two suites at once do not delete each other's
+
+
+def _mkdtemp():
+    d = tempfile.mkdtemp(prefix="launch-plan-")
+    _OWN_TMP.append(d)
+    return d
 
 import moe_cache as mc            # noqa: E402
 mc.cgroup_mem_limit = lambda *a, **k: None   # the plans must not depend on the cgroup this test runs in (cool_run's MemoryMax changed one plan: release-prep-3, LAUNCHER-1267 follow-up)
@@ -465,7 +472,7 @@ def leave_room_test(model):
 def page_test(model):
     """The control page's plan (ui.plan_model) comes from the launcher's plan: same engine, same GPU layers, same micro-batch, same KV type as `server --plan-json`
     for the arguments the page's Start button passes, on both fake machines, for exact / fast / hybrid, stock / plugin, 8k..256k."""
-    tmpd = tempfile.mkdtemp(prefix="launch-plan-")
+    tmpd = _mkdtemp()
     os.environ["XDG_CACHE_HOME"] = os.path.join(tmpd, "xdg"); os.environ["XDG_CONFIG_HOME"] = os.path.join(tmpd, "cfg")
     import moe_cache_ui as ui
     bad = 0
@@ -530,7 +537,7 @@ def main():
     if args:
         model = args[0]
     else:                                      # no model: the synthetic one (CI, any machine); its golden file is tests/launch_plan_golden_synth.json
-        synth_dir = tempfile.mkdtemp(prefix="launch-plan-")
+        synth_dir = _mkdtemp()
         model = os.path.join(synth_dir, "synthetic-moe.gguf")
         make_synthetic_model(model)
         GOLDEN = os.path.join(HERE, "tests", "launch_plan_golden_synth.json")
@@ -618,6 +625,6 @@ if __name__ == "__main__":
         rc = main()
     finally:
         import shutil
-        for d in [d for d in os.listdir(tempfile.gettempdir()) if d.startswith('launch-plan-')]:
-            shutil.rmtree(os.path.join(tempfile.gettempdir(), d), ignore_errors=True)
+        for d in _OWN_TMP:                 # only our own folders: another run's launch-plan-xxxx stay in place
+            shutil.rmtree(d, ignore_errors=True)
     sys.exit(rc)
