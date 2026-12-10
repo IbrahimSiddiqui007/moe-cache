@@ -413,10 +413,29 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         ggml_threadpool_params tpp;
         memset(&tpp, 0, sizeof(tpp));
         tpp.n_threads = c->n_threads;
-        tpp.prio = GGML_SCHED_PRIO_NORMAL;
-        tpp.poll = 50;
+        {   // LAUNCHER-1464 follow-up (R22): llama.cpp's --prio / --poll apply to the expert threads too (they were fixed at normal / 50); MOE_CACHE_POLL still wins
+            const mcargs::server_args & sa = server_args();
+            tpp.prio = sa.prio_set ? (enum ggml_sched_priority) sa.prio : GGML_SCHED_PRIO_NORMAL;
+            tpp.poll = (uint32_t) (sa.poll_set ? std::min(sa.poll, 100) : 50);
+            static bool said = false;
+            if (!said && (sa.prio_set || sa.poll_set)) {
+                said = true;
+                fprintf(stderr, "moe-cache: expert threads follow llama.cpp's%s%s\n", sa.prio_set ? (" --prio " + std::to_string(sa.prio)).c_str() : "",
+                        sa.poll_set ? (" --poll " + std::to_string(sa.poll)).c_str() : "");
+            }
+        }
         static const std::vector<int> pins = pin_cpus();
-        if (!pins.empty() && (size_t) c->n_threads <= pins.size()) {
+        if (!pins.empty() && !strcmp(g_pin_src, "CPUs of llama.cpp's -C / -Cr")) {
+            // llama.cpp's -C / -Cr with its default --cpu-strict 0: every thread may run on any CPU of the mask (not one CPU each), whatever the count
+            for (int p : pins) {
+                tpp.cpumask[p] = true;
+            }
+            tpp.strict_cpu = false;
+            if (!c->pin_reported) {
+                c->pin_reported = true;
+                fprintf(stderr, "moe-cache: compute threads (%d) run on the %zu %s (MOE_CACHE_CPU_MASK overrides)\n", c->n_threads, pins.size(), g_pin_src);
+            }
+        } else if (!pins.empty() && (size_t) c->n_threads <= pins.size()) {
             for (int i = 0; i < c->n_threads; i++) {
                 if (pins[(size_t) i] >= 0 && pins[(size_t) i] < GGML_MAX_N_THREADS) {
                     tpp.cpumask[pins[(size_t) i]] = true;
@@ -425,7 +444,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             tpp.strict_cpu = true;
             if (!c->pin_reported) {
                 c->pin_reported = true;
-                fprintf(stderr, "moe-cache: compute threads pinned to %d performance cores (MOE_CACHE_CPU_PIN=off to disable)\n", c->n_threads);
+                fprintf(stderr, "moe-cache: compute threads pinned to %d %s (MOE_CACHE_CPU_PIN=off to disable)\n", c->n_threads, g_pin_src);
             }
         }
         if (const char * v = getenv("MOE_CACHE_POLL")) {

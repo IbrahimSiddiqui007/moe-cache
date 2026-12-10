@@ -64,7 +64,15 @@ struct server_args {
     int main_gpu = 0;                   // TRAPS-B: -mg / --main-gpu N (LLAMA_ARG_MAIN_GPU); llama.cpp's default 0
     bool main_gpu_set = false;          //   given on the command line or in the environment
     std::string split_mode = "layer";   // -sm / --split-mode (LLAMA_ARG_SPLIT_MODE): none, layer (llama.cpp's default), row, tensor
+    // LAUNCHER-1464 follow-up (R22): llama.cpp's thread settings, which the plugin's expert threads now follow (they ignored them before)
+    std::string cpu_mask;               // -C / --cpu-mask M (hex, llama.cpp's parse_cpu_mask); several are OR-ed, as in llama.cpp
+    std::string cpu_range;              // -Cr / --cpu-range lo-hi (llama.cpp's parse_cpu_range); complements -C
+    int prio = 0;                       // --prio N: -1 low .. 3 realtime (llama.cpp's default 0, normal)
+    bool prio_set = false;
+    int poll = 50;                      // --poll 0..100 (llama.cpp's default 50)
+    bool poll_set = false;
 };
+
 
 // an integer, all of it ("1x" is not one); false leaves out alone (llama.cpp's std::stoi would stop the server on such a value)
 inline bool parse_int(const char * txt, int & out) {
@@ -141,9 +149,71 @@ inline server_args parse_server_args(const std::vector<std::string> & args, cons
             }
         } else if (is_one_of(a, { "-sm", "--split-mode" }) && i + 1 < args.size()) {
             r.split_mode = args[++i];
+        } else if (is_one_of(a, { "-C", "--cpu-mask" }) && i + 1 < args.size()) {
+            r.cpu_mask = r.cpu_mask.empty() ? args[++i] : (++i, r.cpu_mask + "|" + args[i]);
+        } else if (is_one_of(a, { "-Cr", "--cpu-range" }) && i + 1 < args.size()) {
+            r.cpu_range = args[++i];
+        } else if (a == "--prio" && i + 1 < args.size()) {
+            r.prio_set = parse_int(args[++i].c_str(), r.prio) && r.prio >= -1 && r.prio <= 3;
+            if (!r.prio_set) {
+                r.prio = 0;
+            }
+        } else if (a == "--poll" && i + 1 < args.size()) {
+            r.poll_set = parse_int(args[++i].c_str(), r.poll) && r.poll >= 0;
+            if (!r.poll_set) {
+                r.poll = 50;
+            }
         }
     }
     return r;
+}
+
+// LAUNCHER-1464 follow-up: the CPUs llama.cpp's -C mask and -Cr range name, sorted (empty when neither is given or both are invalid). Mask: hex,
+// optional 0x, rightmost digit = CPUs 0-3 (common.cpp parse_cpu_mask, at most 128 digits); range: [lo]-[hi] (parse_cpu_range); bits past max_cpus dropped.
+inline std::vector<int> cpus_from_llama(const std::string & mask, const std::string & range, int max_cpus) {
+    std::vector<bool> on((size_t) max_cpus, false);
+    for (size_t p0 = 0; p0 < mask.size();) {           // several -C masks arrive joined by '|' (parse_server_args): OR-ed
+        size_t p1 = mask.find('|', p0);
+        if (p1 == std::string::npos) {
+            p1 = mask.size();
+        }
+        const std::string m = mask.substr(p0, p1 - p0);
+        p0 = p1 + 1;
+        size_t b = m.size() >= 2 && m[0] == '0' && m[1] == 'x' ? 2 : 0;
+        const size_t n = std::min<size_t>(m.size() - b, 128);
+        for (size_t i = 0; i < n; i++) {
+            const char ch = m[b + n - 1 - i];
+            const int v = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+            if (v < 0) {
+                return {};                  // llama.cpp refuses such a mask ("invalid cpumask") and does not start
+            }
+            for (int k = 0; k < 4; k++) {
+                if ((v >> k & 1) && i * 4 + (size_t) k < on.size()) {
+                    on[i * 4 + (size_t) k] = true;
+                }
+            }
+        }
+    }
+    if (!range.empty()) {
+        const size_t d = range.find('-');
+        if (d == std::string::npos) {
+            return {};
+        }
+        int lo = 0, hi = max_cpus - 1;
+        if ((d > 0 && !parse_int(range.substr(0, d).c_str(), lo)) || (d + 1 < range.size() && !parse_int(range.substr(d + 1).c_str(), hi))) {
+            return {};
+        }
+        for (int c = std::max(lo, 0); c <= hi && c < max_cpus; c++) {
+            on[(size_t) c] = true;
+        }
+    }
+    std::vector<int> out;
+    for (size_t c = 0; c < on.size(); c++) {
+        if (on[c]) {
+            out.push_back((int) c);
+        }
+    }
+    return out;
 }
 
 // CACHE-269 (b): true when nothing visible limits llama-server's own prompt cache (--cache-ram, default 8 GiB of host RAM, outside the expert

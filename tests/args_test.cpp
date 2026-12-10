@@ -80,6 +80,22 @@ int main() {
         CHECK(!parse_server_args(V{ "s", "-nopo" }, nullptr, nullptr, nullptr).no_op_offload);       // not a llama.cpp flag (common/arg.cpp: --no-op-offload only)
         CHECK(parse_server_args(V{ "s", "--no_op_offload" }, nullptr, nullptr, nullptr).no_op_offload);      // "_" read as "-"
         CHECK(!parse_server_args(V{ "s", "--no-op-offload", "--op-offload" }, nullptr, nullptr, nullptr).no_op_offload);   // last one wins
+    }
+    {   // LAUNCHER-1464 follow-up: llama.cpp's -C / -Cr / --prio / --poll (the expert threads follow them)
+        const auto d = parse_server_args(V{ "s" }, nullptr, nullptr, nullptr);
+        CHECK(d.cpu_mask.empty() && d.cpu_range.empty() && !d.prio_set && d.prio == 0 && !d.poll_set && d.poll == 50);
+        const auto a = parse_server_args(V{ "s", "-C", "0xF0", "-Cr", "8-9", "--prio", "2", "--poll", "0" }, nullptr, nullptr, nullptr);
+        CHECK(a.cpu_mask == "0xF0" && a.cpu_range == "8-9" && a.prio_set && a.prio == 2 && a.poll_set && a.poll == 0);
+        CHECK(!parse_server_args(V{ "s", "--prio", "7" }, nullptr, nullptr, nullptr).prio_set);           // llama.cpp refuses it: not used
+        CHECK(!parse_server_args(V{ "s", "--poll", "x" }, nullptr, nullptr, nullptr).poll_set);
+        CHECK(mcargs::cpus_from_llama("0xF0", "", 64) == (std::vector<int>{ 4, 5, 6, 7 }));
+        CHECK(mcargs::cpus_from_llama("3", "8-9", 64) == (std::vector<int>{ 0, 1, 8, 9 }));                  // -C and -Cr complement each other
+        CHECK(mcargs::cpus_from_llama("1|0x4", "", 64) == (std::vector<int>{ 0, 2 }));                        // two -C masks are OR-ed
+        CHECK(mcargs::cpus_from_llama("", "-2", 64) == (std::vector<int>{ 0, 1, 2 }) && mcargs::cpus_from_llama("", "62-", 64) == (std::vector<int>{ 62, 63 }));
+        CHECK(mcargs::cpus_from_llama("0xG", "", 64).empty() && mcargs::cpus_from_llama("", "5", 64).empty());       // invalid: llama.cpp does not start
+        CHECK(mcargs::cpus_from_llama("", "", 64).empty());
+        const auto two = parse_server_args(V{ "s", "-C", "1", "--cpu-mask", "2" }, nullptr, nullptr, nullptr);
+        CHECK(mcargs::cpus_from_llama(two.cpu_mask, two.cpu_range, 64) == (std::vector<int>{ 0, 1 }));
         const auto m = parse_server_args(V{ "s", "-mg", "1" }, nullptr, nullptr, nullptr);
         CHECK(m.main_gpu == 1 && m.main_gpu_set);
         const auto m2 = parse_server_args(V{ "s", "--main-gpu", "2", "-sm", "none" }, nullptr, nullptr, nullptr);

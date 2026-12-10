@@ -39,6 +39,7 @@ cpu_api_t & CPU() {
 // MOE_CACHE_CPU_PIN=off disables it; MOE_CACHE_CPU_MASK=hex picks the CPUs yourself (bit i = CPU i).
 // CPUs for the executor's threads, best first. MOE_CACHE_CPU_MASK (hex) wins; the launcher sets it on Windows from the cores' efficiency class
 // (Claw finding 5: Windows had no pinning); on Linux the performance cores of a hybrid Intel CPU come from sysfs.
+static const char * g_pin_src = "performance cores";      // what the pin line names (LAUNCHER-1464 follow-up: it said "performance cores" for every source)
 std::vector<int> pin_cpus() {
     std::vector<int> out;
     const char * off = getenv("MOE_CACHE_CPU_PIN");
@@ -49,7 +50,18 @@ std::vector<int> pin_cpus() {
         if (mcenv::is_off(m)) {
             return out;             // TRAPS-D: =off / false / no read as hex digits ("off" pinned to CPUs 0-7); now no pinning, as =0 always gave
         }
+        g_pin_src = "CPUs of MOE_CACHE_CPU_MASK";
         return mask_cpus(m);
+    }
+    {   // LAUNCHER-1464 follow-up (R22): llama.cpp's own -C / -Cr place its threads; the expert threads used to ignore them. MOE_CACHE_CPU_MASK still wins.
+        const mcargs::server_args & sa = server_args();
+        if (!sa.cpu_mask.empty() || !sa.cpu_range.empty()) {
+            std::vector<int> v = mcargs::cpus_from_llama(sa.cpu_mask, sa.cpu_range, GGML_MAX_N_THREADS);
+            if (!v.empty()) {
+                g_pin_src = "CPUs of llama.cpp's -C / -Cr";
+                return v;
+            }
+        }
     }
 #ifdef __linux__
     auto parse = [](const std::string & txt) {
