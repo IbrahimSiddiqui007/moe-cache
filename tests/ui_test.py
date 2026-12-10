@@ -1658,11 +1658,18 @@ check(mc.cache_floor_mib(100, 150) == 0 and mc.cache_floor_mib(2048, 150) == 204
       "cache floor: below a small conversation is 0; 2048 kept; 0 stays 0; unknown state keeps the size")
 parts = (62.8, (389.4 - 62.8) / 31477)     # Qwen3.6-35B-A3B q8_0 (gguf_plan.kv_bytes, n_seq=1): recurrent state + MiB per token
 check(abs(mc.conv_state_mib(parts, 31477) - 389.4) < 0.1 and mc.conv_state_mib(None, 100) is None, "conversation state: fixed + per token")
+check(abs(mc.conv_state_mib_ckpt(parts, 31477, 2) - 515.8) < 2, "one 31k prompt with its 2 checkpoints: ~516 MiB, as the server measured (raw_pass1/C512 'prompt state size 515.765 MiB')")
 rl = mc.cache_reach_line("2048", parts, 208896)
-check(rl is not None and "holds a conversation up to about 191k tokens" in rl and "an estimate, at most" in rl and "longer ones are not kept" in rl,
-      f"reach line at 208k with 2048 MiB: about 191k tokens, said as an upper estimate ({rl})")
+check(rl is not None and "about 179k tokens for one long prompt" in rl and "about 106k tokens for a long chat" in rl and "estimates" in rl and "up to 32" in rl
+      and "longer ones are not kept" in rl, f"reach line at 208k with 2048 MiB: one prompt ~179k, a long chat ~106k (32 checkpoints) ({rl})")
+rl8 = mc.cache_reach_line("2048", parts, 208896, ["--ctx-checkpoints", "8"])
+check(rl8 is not None and "about 142k tokens for a long chat" in rl8 and "up to 8" in rl8, f"reach line with --ctx-checkpoints 8 (agent mode): a long chat ~142k ({rl8})")
+rl131 = mc.cache_reach_line("2048", parts, 131072)
+check(rl131 is not None and "the whole context for one long prompt" in rl131 and "about 106k tokens for a long chat" in rl131, f"reach line at 128k: one prompt fits, a long chat does not ({rl131})")
 check(mc.cache_reach_line("2048", parts, 52224) is None and mc.cache_reach_line("0", parts, 208896) is None and mc.cache_reach_line("2048", None, 208896) is None,
       "no reach line when the cache holds the whole context, when it is off, or when the state size is unknown")
+rl0 = mc.cache_reach_line("2048", (0, 0.02), 208896)
+check(rl0 is not None and "checkpoints" not in rl0, f"no recurrent state: no checkpoint clause ({rl0})")
 check(mc.win_commit() == (None, None) or mc.WINDOWS, "win_commit: (None, None) off Windows")
 check(mc.vram_for_commit(15.5, 40 * GiB) == 15.5 and mc.vram_for_commit(15.5, None) == 15.5, "GPU plan: full when commit is plentiful or unknown")
 check(abs(mc.vram_for_commit(15.5, 12 * GiB) - 8.0) < 1e-9 and mc.vram_for_commit(15.5, 3 * GiB) == 0.0, "GPU plan: capped to free commit minus 4 GiB (8 GiB), never below 0")
