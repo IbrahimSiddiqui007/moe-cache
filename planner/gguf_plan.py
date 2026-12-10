@@ -1,6 +1,6 @@
 """Minimal GGUF header reader (standard library only) and GPU placement planner.
    fit_n_cpu_moe(path, ctx) -> how many layers keep their experts on the CPU so that the rest fill the free VRAM."""
-import glob, json, os, re, struct, subprocess, threading
+import glob, json, math, os, re, struct, subprocess, threading
 
 def _win_ps():
     """powershell by its System32 path on Windows (a bare name searches the current folder first, AUD-034); the bare name elsewhere."""
@@ -1663,7 +1663,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed - draft_for(512))
     block = block_for(ub)
     ub_fit, ub_nofit = None, False
-    if fixed_ub and plugin and block and room <= 0 < room + block and not loop_compact and not loop_n_head:
+    if fixed_ub and plugin and block and room <= 0 <= room + block and not loop_compact and not loop_n_head:      # room + block == 0: fits without the block, zero slack (the reserve is the margin)
         # LAUNCHER-1378: your -ub leaves no room for the plugin's long-prompt GPU block, so every block of a long prompt stays on the CPU (laptop 8 GB card, -ub 4096:
         # 33.5 tok/s prompt). The largest smaller micro-batch whose block fits is offered (the launcher uses it unless --exact).
         for u in (2048, 1024, 512):
@@ -1674,7 +1674,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                     break
         ub_nofit = ub_fit is None          # -ub 512 (or no smaller size fits): said, nothing to offer
     ub_over = None
-    if fixed_ub and free > 0 and room + block <= 0 and not loop_compact and not loop_n_head:
+    if fixed_ub and free > 0 and room + block < 0 and not loop_compact and not loop_n_head:          # strictly over: == 0 is the lowering case above (DeepSeek 099eedcc note 2)
         # Stage-2 arm B (main38 12-10): your -ub does not fit the card even WITHOUT the long-prompt block (weights + KV + compute buffer + reserve > free). LAUNCHER-1378's
         # cap names only the block (critic a8748470 item 5: not this case), which left this worse case without a word. The -ub is kept as asked; the launcher says so
         # and names the largest smaller -ub that fits with the block, if any.
@@ -1685,7 +1685,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                 if bu is not None and room_bytes(free, bu, reserve_gb, block_for(u)) - fixed - draft_for(u) > 0:
                     ub_over_fit = u
                     break
-        ub_over = {"over_mib": int(-(room + block) // MiB) + 1, "fit": ub_over_fit}
+        ub_over = {"over_mib": math.ceil(-(room + block) / MiB), "fit": ub_over_fit, "draft_mib": math.ceil(draft_for(ub) / MiB)}      # ceil: an exact N MiB is N, a part of one is 1
     if fixed_ub:
         why.append(f"micro-batch {ub} as asked")
     elif want_cache and ub > 1024 and room > 0 and (plugin or not keep_ub or room < 1536 * 1048576):

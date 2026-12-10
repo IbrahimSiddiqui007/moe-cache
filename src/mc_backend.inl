@@ -646,6 +646,16 @@ static bool gpu_result_bad(moe_cache_backend_ctx * c, state_t & s, ggml_tensor *
     return true;
 }
 
+// DeepSeek 099eedcc note 4 (R22): every way gpu_segment() keeps a block on the CPU names why, for the running fallback line (mc_fallback_note.h), which said
+// "latest reason: not recorded" for most of them. A reason set earlier in the same call (gpu_graph_supported, the out-of-memory check) is kept. Every exit of
+// gpu_segment outside its lambdas goes through here or sets c->seg_why itself (tests/seg_why_test.py checks the source).
+static bool seg_fail(moe_cache_backend_ctx * c, const char * why) {
+    if (!c->seg_why) {
+        c->seg_why = why;
+    }
+    return false;
+}
+
 bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int last, std::vector<ggml_tensor *> & seg) {
     const auto t_fn0 = std::chrono::steady_clock::now();     // MOE_CACHE_E1_TIMES: start of the block (before the graph is built)
     const int n_all = ggml_graph_n_nodes(cg);
@@ -653,14 +663,14 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     for (int i = first; i <= last; i++) {
         ggml_tensor * n = ggml_graph_node(cg, i);
         if (n->op != GGML_OP_MUL_MAT_ID && n->op != g_op_glu) {
-            return false;
+            return seg_fail(c, "a node in the block that is not an expert matmul or its gate");
         }
         inside.insert(n);
         seg.push_back(n);
     }
     ggml_tensor * out = seg.back();
     if (!ggml_is_contiguous(out)) {
-        return false;
+        return seg_fail(c, "the block's output is not in one piece");
     }
     // inputs must exist already (not produced by another node of this graph) and be plain F32 / I32 / weights
     std::unordered_set<const ggml_tensor *> produced;
@@ -704,7 +714,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 continue;
             }
             if (produced.count(src) || src->view_src) {
-                return false;
+                return seg_fail(c, "a block input that is made inside the graph or is a view");
             }
             const auto it = s.by_tensor.find(src);
             if (it != s.by_tensor.end()) {
@@ -734,7 +744,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     ggml_init_params ip = { mcctx::bytes(n_slots, ggml_tensor_overhead(), ggml_graph_overhead_custom(n_slots, false)) + gpu_dep_bytes(n_slots), nullptr, true };
     ggml_context * ctx = ctx_new(c, ip);
     if (!ctx) {
-        return false;
+        return seg_fail(c, "the block's graph context could not be created (host memory)");
     }
     // idea I4 (on by default; MOE_CACHE_GPU_PACK=0 turns it off): upload only the experts this block's tokens use. Short prompts (agent follow-up turns of 33-300 tokens) touch
     // a part of the experts, but the whole layer was uploaded (Qwen3.6: a 79-token turn took 3.4 s, all of it uploads). The used experts are packed
@@ -1048,7 +1058,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 ggml_context * pctx = ctx_new(c, ip);
                 if (!pctx) {
                     ctx_free(c, ctx);
-                    return false;
+                    return seg_fail(c, "the graph context of a block part could not be created (host memory)");
                 }
                 std::unordered_map<const ggml_tensor *, ggml_tensor *> pc;
                 std::vector<std::pair<const ggml_tensor *, ggml_tensor *>> pup;
@@ -1095,7 +1105,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 if (!pg || pack_alloc_bad || !pc.count(out)) {
                     ctx_free(c, pctx);
                     ctx_free(c, ctx);
-                    return false;
+                    return seg_fail(c, "the graph of a block part could not be built");
                 }
                 ggml_tensor * pout = pc[out];
                 ggml_set_output(pout);
@@ -1104,7 +1114,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 if (!pga || !galloc_alloc_graph(c, pga)) {
                     ctx_free(c, pctx);
                     ctx_free(c, ctx);
-                    return false;
+                    return seg_fail(c, "GPU memory for a block part could not be assigned (the backend's allocation rules or the allocator failed)");
                 }
                 for (auto & u : pup) {
                     const ggml_tensor * t = u.first;
@@ -1139,7 +1149,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                     ggml_backend_synchronize(c->gpu);
                     ctx_free(c, pctx);
                     ctx_free(c, ctx);
-                    return false;
+                    return seg_fail(c, "the GPU backend reported an error computing a block part");
                 }
                 const size_t row = ggml_row_size(out->type, out->ne[0]);
                 hostbuf.resize(row * (size_t) R);
@@ -1360,26 +1370,26 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
         if (alloc_bad || !clone[out]) {
             ctx_free(c, ctx);
-            return false;
+            return seg_fail(c, "the block's graph could not be built");
         }
         gout = clone[out];
         ggml_set_output(gout);
         g = ggml_new_graph_custom(ctx, n_slots, false);
         if (!g) {
             ctx_free(c, ctx);
-            return false;
+            return seg_fail(c, "the block's graph could not be built");
         }
         ggml_build_forward_expand(g, gout);
     }
     if (!from_tmpl && !gpu_graph_supported(c, g)) {
         ctx_free(c, ctx);
-        return false;
+        return seg_fail(c, "the GPU backend does not support one of the block's ops");
     }
     if (!from_tmpl) {
         ga = gpu_alloc_rules(c, s, ctx, g);         // LAUNCHER-1462: ask the backend which tensors must outlive which node (fused kernels) before memory is assigned
         if (!ga) {
             ctx_free(c, ctx);
-            return false;
+            return seg_fail(c, "the backend's allocation rules could not be applied to the block");
         }
     }
     {
@@ -1408,7 +1418,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 fprintf(stderr, "moe-cache: (shared-memory GPU: the block's copy in system RAM is capped at %.0f MiB; MOE_CACHE_GPU_SHARED_CAP_MIB raises it)\n", shp.cap / 1048576.0);
             }
             ctx_free(c, ctx);
-            return false;
+            return seg_fail(c, "too little free GPU memory");
         }
     }
 #ifdef _WIN32
@@ -1690,7 +1700,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 const size_t es = ggml_type_size(t->type);
                 if (t->nb[0] != es) {
                     ctx_free(c, ctx);
-                    return false;
+                    return seg_fail(c, "a strided activation input the block cannot upload");
                 }
                 pack.assign(ggml_nbytes(d), 0);
                 size_t o = 0;
@@ -1717,7 +1727,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (st != GGML_STATUS_SUCCESS) {
             ggml_backend_synchronize(c->gpu);
             ctx_free(c, ctx);
-            return false;
+            return seg_fail(c, "the GPU backend reported an error computing the block");
         }
         const auto t_g0 = std::chrono::steady_clock::now();
         const char * res = nullptr;           // the block's result on the host (all parts: the part's result)
