@@ -1739,6 +1739,17 @@ def _child_low_linux():
         pass
 
 
+def _own_group_linux(low):
+    """preexec_fn for the server run by run_child_once (SERVER-1375): as _die_with_parent_linux (or _child_low_linux), in a session of its own, so a
+    SIGTERM / SIGINT sent to the launcher's whole process group (a service stop, kill -- -PGID, Ctrl-C) reaches the server once, through the launcher,
+    and never twice (the server exits with code 1 on a second interrupt)."""
+    try:
+        os.setsid()
+    except OSError:
+        pass
+    (_child_low_linux if low else _die_with_parent_linux)()
+
+
 def _die_with_parent_linux():
     """preexec_fn: the child gets SIGTERM when the launcher dies, even if the launcher is killed with SIGKILL."""
     if _PRCTL is not None:
@@ -2726,11 +2737,20 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         env, hide_extra = dict(env, LLAMA_ARG_LOG_VERBOSITY="4"), True
     kw = {"env": env, "stderr": subprocess.PIPE}
     low = env.get("MOE_CACHE_LEAVE_ROOM", "0") not in ("", "0")       # --leave-room: the user's own programs come first
-    if sys.platform.startswith("linux"):
-        kw["preexec_fn"] = _child_low_linux if low else _die_with_parent_linux
+    own_group = sys.platform.startswith("linux")
+    if own_group:
+        kw["preexec_fn"] = (lambda: _own_group_linux(low))
     elif low and WINDOWS:
         kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
     p = subprocess.Popen(cmd, **kw)
+    def fwd_int():
+        """SERVER-1375: on Linux the server is in its own session, so the terminal's Ctrl-C does not reach it: the launcher passes each one on."""
+        if own_group:
+            try:
+                if p.poll() is None:
+                    p.send_signal(signal.SIGINT)
+            except OSError:
+                pass
     if env.get("MOE_CACHE_GPU_MEM_LOG", "") not in ("", "0"):         # R2-06, default off: dedicated / shared GPU memory of llama-server, once a second
         try:
             planner_path()
@@ -2855,6 +2875,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             pass
         except KeyboardInterrupt:          # another Ctrl-C while signalling: counted, and the next look escalates further
             first_int[1] += 1
+            fwd_int()
     while True:
         try:
             try:
@@ -2862,20 +2883,23 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 break
             except subprocess.TimeoutExpired:
                 escalate()
-            except KeyboardInterrupt:      # the child got the same Ctrl-C; wait for it to finish
+            except KeyboardInterrupt:      # the child got the same Ctrl-C (Linux: passed on by fwd_int); wait for it to finish
                 first_int[0] = first_int[0] or time.monotonic()
                 first_int[1] += 1
+                fwd_int()
                 try:
                     if WINDOWS and env.get("MOE_CACHE_PROFILE") and not saved and p.poll() is None:
                         saved = True           # Windows may end the server without its save at exit: ask for the save first (at most 30 s)
                         win_request_save(p.pid, env["MOE_CACHE_PROFILE"], timeout=30, proc=p)
                 except KeyboardInterrupt:      # a second Ctrl-C (also inside poll()): stop waiting for the save, count it
                     first_int[1] += 1
+                    fwd_int()
                 escalate()
                 continue
         except KeyboardInterrupt:          # a Ctrl-C that landed inside a handler or between two lines of the loop: counted like any other, the next pass escalates
             first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
+            fwd_int()
     seen["user_stop"] = bool(first_int[1])
     seen["user_escalated"] = escalated[0]
     release_awake()
@@ -4032,6 +4056,8 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
             tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **kw)
+            if tuned.get("ub_fit"):
+                tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
                 say(f"moe-cache: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
             try:            # the walk's limit never costs the placement (critic F3)
@@ -4043,6 +4069,27 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             say(f"moe-cache: the model header or GPU plan is unreadable, so every expert stays on the CPU ({type(e).__name__}: {e})", err=True)      # the fallback stays, the reason is no longer silent
             tuned = None
     return tuned, desk_kw, ub_asked
+
+
+def ub_too_big(a, extra, tuned, ub_asked, retune):
+    """LAUNCHER-1378: your -ub leaves the card no room for the long-prompt GPU block (every block of a long prompt would stay on the CPU, much slower, with
+    no word before). The plan says why and uses the largest micro-batch whose block fits; --exact keeps your -ub (and says what it costs).
+    Returns (tuned, ub_asked)."""
+    asked, fit = int(ub_asked), int(tuned["ub_fit"])
+    if a.exact:
+        say(f"moe-cache: WARNING: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB): long prompts are read on the CPU, "
+            f"much slower; -ub {fit} fits (kept as asked because of --exact)", err=True)
+        return tuned, ub_asked
+    say(f"moe-cache: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB), so long prompts would be read on the CPU: "
+        f"using -ub {fit}, the largest that fits (--exact keeps your -ub)", err=True)
+    if str(a.ub) != "auto":
+        a.ub = str(fit)
+    for i, x in enumerate(extra):
+        if x in ("-ub", "--ubatch-size") and i + 1 < len(extra):
+            extra[i + 1] = str(fit)
+        elif x.startswith("--ubatch-size="):
+            extra[i] = f"--ubatch-size={fit}"
+    return retune(fit), str(fit)
 
 
 WALK_DESK_GIVE_GB = 0.25          # LAUNCHER-1182 (a): how much of the desk reserve the auto-tune walk's fit limit gives back

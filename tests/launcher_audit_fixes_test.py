@@ -139,6 +139,35 @@ if sys.platform.startswith("linux"):
     l.send_signal(signal.SIGINT)
     stopped(l, "one Ctrl-C, then the 1 s / 2 s limits")
 
+# SERVER-1375: a signal sent to the launcher's whole process group reaches the server exactly once (a second one makes llama-server exit with code 1)
+if sys.platform.startswith("linux"):
+    child2 = ("import signal,time,os,sys; n=[0]\n"
+              "def h(sig, f):\n n[0]+=1; print('GOT', signal.Signals(sig).name, n[0], flush=True)\n"
+              "signal.signal(signal.SIGTERM, h); signal.signal(signal.SIGINT, h); print('PID', os.getpid(), flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
+              "time.sleep(1.0)\n"
+              "sys.exit(1 if n[0] > 1 else 0)")
+    drv2 = ("import sys,os,signal,importlib.util as u; signal.signal(signal.SIGINT, signal.default_int_handler); s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child2)
+    for sig, label in ((signal.SIGTERM, "a group SIGTERM (service stop, kill -- -PGID)"), (signal.SIGINT, "a group Ctrl-C")):
+        l = subprocess.Popen([sys.executable, "-c", drv2], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+        lines = []
+        threading.Thread(target=lambda l=l, lines=lines: [lines.append(x) for x in l.stdout], daemon=True).start()
+        end = time.monotonic() + 15
+        while time.monotonic() < end and not any(x.startswith("PID ") for x in lines):
+            time.sleep(0.05)
+        time.sleep(0.3)
+        os.killpg(l.pid, sig)              # the whole group, as systemd or a terminal does
+        try:
+            l.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(l.pid, 9)
+        time.sleep(0.2)
+        got = [x for x in lines if x.startswith("GOT ")]
+        check(len(got) == 1 and any(x.strip() == "LAUNCHER-RC 0" for x in lines),
+              f"SERVER-1375: after {label} the server got the signal once and ended with code 0 ({[x.strip() for x in got]}, {[x.strip() for x in lines if x.startswith('LAUNCHER-RC')]})")
+
 # row 9 (critic): a server ended after Ctrl-C is never retried
 calls = []
 _once, _sayexit = mc.run_child_once, mc.say_exit

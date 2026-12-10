@@ -81,7 +81,8 @@ check(_alt is not None and "--fast" not in _alt["why"] and "untested" in _alt["w
 d = recs[(pc, "agents")]["download"]
 check(d and d["size"] == pk.MODELS["bolt"]["size"] and "huggingface.co/nvidia/" in d["source"] and d["command"].startswith("hf download nvidia/"),
       f"download command with size and source ({d and d['command']})")
-check("ollama" in recs[("32 GB, no GPU", "chat")]["download"], "Qwen3.6: the Ollama alternative is printed too")
+check("ollama" in recs[("32 GB, no GPU", "chat")]["download"] and "pull" not in recs[("32 GB, no GPU", "chat")]["download"]["ollama"],
+      "Qwen3.6: a copy in Ollama's store is named, with no pull command of another tool (TEST-146)")
 
 # ---- memory with the context, and a model of the user's own choosing is warned about, never refused ----
 # DOCS-774: a card that reports a hair under 6 or 12 GiB (5.9, 11.9) is picked like the 6 / 12 GiB card, a real 5 / 11 GiB card is not
