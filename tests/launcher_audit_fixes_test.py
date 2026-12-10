@@ -139,6 +139,288 @@ if sys.platform.startswith("linux"):
     l.send_signal(signal.SIGINT)
     stopped(l, "one Ctrl-C, then the 1 s / 2 s limits")
 
+# SERVER-1375: a signal sent to the launcher's whole process group reaches the server exactly once (a second one makes llama-server exit with code 1)
+if sys.platform.startswith("linux"):
+    child2 = ("import signal,time,os,sys; n=[0]\n"
+              "def h(sig, f):\n n[0]+=1; print('GOT', signal.Signals(sig).name, n[0], flush=True)\n"
+              "signal.signal(signal.SIGTERM, h); signal.signal(signal.SIGINT, h); print('PID', os.getpid(), flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
+              "time.sleep(1.0)\n"
+              "sys.exit(1 if n[0] > 1 else 0)")
+    drv2 = ("import sys,os,signal,importlib.util as u; signal.signal(signal.SIGINT, signal.default_int_handler); s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child2)
+    for sig, label in ((signal.SIGTERM, "a group SIGTERM (service stop, kill -- -PGID)"), (signal.SIGINT, "a group Ctrl-C")):
+        l = subprocess.Popen([sys.executable, "-c", drv2], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+        lines = []
+        threading.Thread(target=lambda l=l, lines=lines: [lines.append(x) for x in l.stdout], daemon=True).start()
+        end = time.monotonic() + 15
+        while time.monotonic() < end and not any(x.startswith("PID ") for x in lines):
+            time.sleep(0.05)
+        time.sleep(0.3)
+        os.killpg(l.pid, sig)              # the whole group, as systemd or a terminal does
+        try:
+            l.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(l.pid, 9)
+        time.sleep(0.2)
+        got = [x for x in lines if x.startswith("GOT ")]
+        check(len(got) == 1 and any(x.strip() == "LAUNCHER-RC 0" for x in lines),
+              f"SERVER-1375: after {label} the server got the signal once and ended with code 0 ({[x.strip() for x in got]}, {[x.strip() for x in lines if x.startswith('LAUNCHER-RC')]})")
+
+# DeepSeek ab0493e3 item 2: a unit with KillMode=control-group is detected only under systemd; then the launcher does not pass the stop on
+_ii = os.environ.pop("INVOCATION_ID", None)
+check(mc.systemd_kills_group() is False, "not under systemd (no INVOCATION_ID): the launcher passes the stop on")
+if _ii is not None:
+    os.environ["INVOCATION_ID"] = _ii
+for _st, _label in ((True, "systemd's own stop (unit deactivating)"), (False, "a manual kill <pid> or the idle stop (unit active)"), (None, "unit state unreadable")) if sys.platform.startswith("linux") else ():
+    child3 = ("import signal,time,os,sys; n=[0]\n"
+              "def h(sig, f):\n n[0]+=1; print('GOT', n[0], flush=True)\n"
+              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 4: time.sleep(0.05)\n"
+              "sys.exit(0)")
+    drv3 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "m.systemd_kills_group=lambda: ('moe-cache-server.service', True); m.systemd_stopping=lambda unit: %r; m.SYSD_GRACE_S=1.0; "
+            "rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), _st, child3)
+    l3 = subprocess.Popen([sys.executable, "-c", drv3], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    lines3 = []
+    threading.Thread(target=lambda: [lines3.append(x) for x in l3.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines3):
+        time.sleep(0.05)
+    time.sleep(0.3)
+    os.kill(l3.pid, signal.SIGTERM); time.sleep(0.2); os.kill(l3.pid, signal.SIGTERM)          # twice (one forward per stop); only the launcher, as systemd with KillMode=control-group also signals the server itself (not simulated here)
+    try:
+        l3.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(l3.pid, 9)
+    err3 = l3.stderr.read()
+    got3 = [x.strip() for x in lines3 if x.startswith("GOT")]
+    paths3 = [x for x in err3.splitlines() if "moe-cache: SIGTERM:" in x]
+    check(len(paths3) == 1, f"control-group unit, {_label}: the path taken is said once, though two SIGTERMs came ({paths3})")
+    if _st is True:
+        check(not got3 and "KillMode=control-group" in err3, f"control-group unit, {_label}: the launcher does not pass a second SIGTERM on and says why ({got3})")
+    else:
+        check(len(got3) == 1 and any(x.strip() == "LAUNCHER-RC 0" for x in lines3),
+              f"control-group unit, {_label}: two SIGTERMs, the server gets one and ends with code 0 ({got3}, {[x.strip() for x in lines3 if x.startswith('LAUNCHER-RC')]})")
+
+# SERVER-1465: the other children (run_plain_child here; the autotune probe, check, measure and the bench use the same _own_group_child) get a group signal once
+if sys.platform.startswith("linux"):
+    child4 = ("import signal,time,os,sys; n=[0]\n"
+              "def h(sig, f):\n n[0]+=1; print('GOT', n[0], flush=True)\n"
+              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 20 and n[0] == 0: time.sleep(0.05)\n"
+              "time.sleep(1.0)\n"
+              "sys.exit(1 if n[0] > 1 else 0)")
+    drv4 = ("import sys,os,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "rc=m.run_plain_child([sys.executable,'-c',%r], dict(os.environ)); print('PLAIN-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child4)
+    l4 = subprocess.Popen([sys.executable, "-c", drv4], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    lines4 = []
+    threading.Thread(target=lambda: [lines4.append(x) for x in l4.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines4):
+        time.sleep(0.05)
+    time.sleep(0.3)
+    os.killpg(l4.pid, signal.SIGTERM)
+    try:
+        l4.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(l4.pid, 9)
+    time.sleep(0.2)
+    got4 = [x.strip() for x in lines4 if x.startswith("GOT")]
+    check(len(got4) == 1 and any(x.strip() == "PLAIN-RC 0" for x in lines4), f"SERVER-1465: run_plain_child's child gets a group SIGTERM once ({got4}, {[x.strip() for x in lines4 if x.startswith('PLAIN-RC')]})")
+check(all("_own_group_child" in open(os.path.join(HERE, "..", "bin", f)).read() for f in ("moe_cache.py", "moe_cache_bench.py")), "SERVER-1465: the probe, check, measure and bench children use _own_group_child")
+
+# DeepSeek 73a87bcd items 2-4: one forward per stop on the plain path too; a server that ignores the SIGTERM is killed (after STOP_KILL_S, or at once on a
+# second SIGTERM that comes STOP_REPEAT_S or more after the first); the real systemd_stopping against a stub systemctl; the real 10 s grace
+def term_run(setup, child_ignores, sends, child_s=20, extra_env=None):
+    """Runs run_child_once in a driver with `setup` (python statements on m), sends SIGTERM to the launcher at the times in `sends` (s after the child is up).
+    Returns (GOT lines with their time.time(), LAUNCHER-RC lines, stderr, the time.time() of the first send, seconds the launcher took)."""
+    child = ("import signal,time,os,sys; n=[0]\n"
+             "def h(sig, f):\n n[0]+=1; print('GOT', n[0], time.time(), flush=True)\n"
+             "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+             "t=time.time()\n"
+             f"while time.time()-t < {child_s} and (n[0] == 0 or {child_ignores!r}): time.sleep(0.05)\n"
+             "sys.exit(0)")
+    drv = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); %s; "
+           "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, None); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), setup, child)
+    env = dict(os.environ, **(extra_env or {}))
+    lp = subprocess.Popen([sys.executable, "-c", drv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
+    lines = []
+    threading.Thread(target=lambda: [lines.append(x) for x in lp.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines):
+        time.sleep(0.05)
+    time.sleep(0.3)
+    t0 = time.time(); m0 = time.monotonic(); first = None
+    for at in sends:
+        time.sleep(max(0, m0 + at - time.monotonic()))
+        first = first or time.time()
+        os.kill(lp.pid, signal.SIGTERM)
+    try:
+        lp.wait(timeout=child_s + 15)
+    except subprocess.TimeoutExpired:
+        os.killpg(lp.pid, 9)
+    took = time.time() - t0
+    time.sleep(0.2)
+    err = lp.stderr.read()
+    return ([x.split() for x in lines if x.startswith("GOT")], [x.strip() for x in lines if x.startswith("LAUNCHER-RC")], err, first, took)
+
+if sys.platform.startswith("linux"):
+    got, rcs, err, _, _ = term_run("m.systemd_kills_group=lambda: False", False, (0, 0.2))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC 0"], f"plain path: two SIGTERMs, the server gets exactly one and ends with code 0 ({len(got)}, {rcs})")
+    got, rcs, err, _, took = term_run("m.systemd_kills_group=lambda: False; m.STOP_KILL_S=2.0", True, (0,))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "did not exit 2 s after the SIGTERM" in err and took < 8 and err.count("did not exit 2 s") == 1,
+          f"a server that ignores the SIGTERM is killed STOP_KILL_S later and the launcher says so ({len(got)}, {rcs}, {took:.1f} s)")
+    got, rcs, err, _, took = term_run("m.systemd_kills_group=lambda: False; m.STOP_KILL_S=60.0; m.STOP_REPEAT_S=1.0", True, (0, 1.5))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"] and "a second SIGTERM came" in err and took < 6,
+          f"a second SIGTERM after STOP_REPEAT_S kills a server that ignored the first, and says so ({len(got)}, {rcs}, {took:.1f} s)")
+    got, rcs, err, _, _ = term_run("m.systemd_kills_group=lambda: ('moe-cache-server.service', True); m.systemd_stopping=lambda u: False; m.STOP_KILL_S=2.0", True, (0,))
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC -9"], f"control-group unit, not a systemd stop: an ignored SIGTERM is killed too ({len(got)}, {rcs})")
+
+    stubdir = tempfile.mkdtemp()
+    with open(os.path.join(stubdir, "systemctl"), "w") as f:
+        f.write('#!/bin/sh\ncase "$STUB_STATE" in fail) exit 1;; *) echo "$STUB_STATE";; esac\n')
+    os.chmod(os.path.join(stubdir, "systemctl"), 0o755)
+    _path, _ss = os.environ.get("PATH", ""), os.environ.get("STUB_STATE")
+    res = []
+    try:
+        os.environ["PATH"] = stubdir + os.pathsep + _path
+        for st in ("deactivating", "active", "fail"):
+            os.environ["STUB_STATE"] = st
+            res.append(mc.systemd_stopping(("moe-cache-server.service", True)))
+    finally:
+        os.environ["PATH"] = _path
+        os.environ.pop("STUB_STATE", None) if _ss is None else os.environ.__setitem__("STUB_STATE", _ss)
+    check(res == [True, False, None], f"the real systemd_stopping with a stub systemctl on PATH: deactivating / active / error ({res})")
+
+    got, rcs, err, first, _ = term_run("m.systemd_kills_group=lambda: ('moe-cache-server.service', True)", False, (0,), child_s=25,
+                                       extra_env={"PATH": stubdir + os.pathsep + _path, "STUB_STATE": "fail"})
+    lag = float(got[0][2]) - first if got else None
+    check(len(got) == 1 and rcs == ["LAUNCHER-RC 0"] and lag is not None and 9.5 <= lag <= 12.5 and "could not be read" in err,
+          f"unit state unreadable (real systemctl call, stub fails): the SIGTERM is passed on after the real {mc.SYSD_GRACE_S:g} s grace ({lag})")
+
+# DeepSeek aaef9082 item 1: a SIGTERM is a stop on every path: a not-ready server that printed an out-of-memory line and ignores the SIGTERM (killed, rc -9)
+# starts nothing again
+if sys.platform.startswith("linux"):
+    child5 = ("import signal,time,os,sys\n"
+              "signal.signal(signal.SIGTERM, lambda s, f: print('GOT', flush=True)); print('PID', os.getpid(), flush=True)\n"
+              "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 20: time.sleep(0.05)\n")
+    for _sd, _lbl in (("lambda: False", "plain"), ("lambda: ('moe-cache-server.service', True)", "systemd's own stop")):
+        drv5 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+                "m.systemd_kills_group=%s; m.systemd_stopping=lambda u: True; m.STOP_KILL_S=2.0; "
+                "again=lambda *a: (print('RETRY', flush=True), [sys.executable,'-c','print(\\'SECOND-START\\', flush=True)'])[1]; "
+                "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, again, again, lambda rc, seen: (again(), dict(os.environ))); "
+                "print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), _sd, child5)
+        l5 = subprocess.Popen([sys.executable, "-c", drv5], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        lines5 = []
+        threading.Thread(target=lambda: [lines5.append(x) for x in l5.stdout], daemon=True).start()
+        end = time.monotonic() + 15
+        while time.monotonic() < end and not any(x.startswith("PID ") for x in lines5):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        os.kill(l5.pid, signal.SIGTERM)
+        if "systemd" in _lbl:
+            time.sleep(3.0)
+            os.killpg(os.getpgid(int([x for x in lines5 if x.startswith("PID ")][0].split()[1])), 9)    # systemd's own SIGTERM (ignored), then its SIGKILL
+        try:
+            l5.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            os.killpg(l5.pid, 9)
+        time.sleep(0.2)
+        o5 = [x.strip() for x in lines5]
+        check(not any(x in ("RETRY", "SECOND-START") for x in o5) and sum(x.startswith("PID ") for x in o5) == 1 and any(x.startswith("LAUNCHER-RC") for x in o5),
+              f"{_lbl}: a not-ready server with an out-of-memory line that ignores a SIGTERM is not started again ({[x for x in o5 if not x.startswith('GOT')]})")
+        if "systemd" in _lbl:
+            e5 = l5.stderr.read()
+            check("out of memory?" not in e5 and "killed after the stop request" in e5,
+                  f"systemd's own stop ended with SIGKILL: the exit line says killed after the stop, not 'out of memory?' ({[x for x in e5.splitlines() if 'stopped' in x]})")
+    # DeepSeek 62d202bd item 2: the server crashes by itself (SIGSEGV) while it stops after a SIGTERM: no retry, and the crash is still said
+    child6 = ("import signal,time,os,sys\n"
+              "def h(s, f):\n time.sleep(0.3); signal.signal(signal.SIGSEGV, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGSEGV)\n"
+              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+              "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 20: time.sleep(0.05)\n")
+    drv6 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "m.systemd_kills_group=lambda: False; "
+            "again=lambda *a: (print('RETRY', flush=True), [sys.executable,'-c','print(\\'SECOND-START\\', flush=True)'])[1]; "
+            "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, again, again, lambda rc, seen: (again(), dict(os.environ))); "
+            "print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child6)
+    l6 = subprocess.Popen([sys.executable, "-c", drv6], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    lines6 = []
+    threading.Thread(target=lambda: [lines6.append(x) for x in l6.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines6):
+        time.sleep(0.05)
+    time.sleep(0.5)
+    os.kill(l6.pid, signal.SIGTERM)
+    try:
+        l6.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(l6.pid, 9)
+    time.sleep(0.2)
+    e6 = l6.stderr.read()
+    o6 = [x.strip() for x in lines6]
+    check(not any(x in ("RETRY", "SECOND-START") for x in o6) and "LAUNCHER-RC -11" in o6 and "SIGSEGV" in e6,
+          f"a server that crashes (SIGSEGV) while stopping after a SIGTERM, with an out-of-memory line: no retry, the crash is said ({o6[-1:]}, {[x for x in e6.splitlines() if 'SIGSEGV' in x]})")
+
+# DeepSeek c3fbbc69: a SIGTERM while a retry is being planned stops it (read again right before the start); a stop from an earlier run_child call
+# in the same process does not block a later call's retry; the exit line after such a stop is not "out of memory?"
+_once2, _say2 = mc.run_child_once, mc.say
+try:
+    starts, said = [], []
+    mc.say = lambda m, err=False: said.append(str(m))
+    def once_oom(cmd, env, *a, **k):
+        starts.append(cmd)
+        return -9, {"ready": False, "oom": True, "kvabort": None, "user_stop": False, "guard": None, "last": ""}
+    mc.run_child_once = once_oom
+    def plan_then_stop():
+        mc.STOP_ASKED = True               # as the SIGTERM handler does, while the retry is being planned
+        return ["again"]
+    mc.run_child(["first"], {}, None, False, None, False, plan_then_stop)
+    check(starts == [["first"]] and not any("out of memory?" in x for x in said),
+          f"a SIGTERM during the retry's planning: no retry starts, and the exit line does not say out of memory ({starts}, {said})")
+    starts.clear()
+    mc.run_child(["second"], {}, None, False, None, False, lambda: ["again"])
+    check(starts == [["second"], ["again"]], f"a later run_child call in the same process (a real out-of-memory exit) still retries: the old stop is reset ({starts})")
+finally:
+    mc.run_child_once, mc.say = _once2, _say2
+    mc.STOP_ASKED = False
+
+# systemd_kills_group only for our own service: a terminal or app scope (INVOCATION_ID set) or the user manager above it is not one
+check(mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-x-2470.scope") == (None, False)
+      and mc._systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/moe-cache-server.service") == ("moe-cache-server.service", True)
+      and mc._systemd_unit("0::/system.slice/moe-cache-server.service") == ("moe-cache-server.service", False),
+      "systemd unit read from the cgroup leaf only (a scope or user@.service higher up is not our service)")
+if sys.platform.startswith("linux"):
+    _env, _run, _unit = os.environ.get("INVOCATION_ID"), mc.subprocess.run, mc._systemd_unit
+    try:
+        os.environ["INVOCATION_ID"] = "x"
+        mc._systemd_unit = lambda t: ("moe-cache-server.service", True)
+        res = []
+        for mp in (os.getpid(), os.getppid(), mc._ancestors()[2] if len(mc._ancestors()) > 3 else os.getppid(), 1):
+            mc.subprocess.run = lambda *a, mp=mp, **k: subprocess.CompletedProcess(a, 0, stdout=f"KillMode=control-group\nMainPID={mp}\n", stderr="")
+            res.append(bool(mc.systemd_kills_group()))
+        check(res == [True, True, True, False], f"control-group seen only when the unit's main process is the launcher or an ancestor (a wrapper's grandchild too), not pid 1 ({res})")
+        mc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="deactivating\n", stderr="")
+        s1 = mc.systemd_stopping(("u.service", True))
+        mc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="active\n", stderr="")
+        s2 = mc.systemd_stopping(("u.service", True))
+        mc.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr="")
+        s3 = mc.systemd_stopping(("u.service", True))
+        check((s1, s2, s3) == (True, False, None), f"systemd_stopping: deactivating = systemd's stop, active = another SIGTERM, unreadable = None ({(s1, s2, s3)})")
+    finally:
+        mc.subprocess.run, mc._systemd_unit = _run, _unit
+        if _env is None:
+            os.environ.pop("INVOCATION_ID", None)
+        else:
+            os.environ["INVOCATION_ID"] = _env
+
 # row 9 (critic): a server ended after Ctrl-C is never retried
 calls = []
 _once, _sayexit = mc.run_child_once, mc.say_exit
@@ -174,6 +456,8 @@ err = io.StringIO()
 with contextlib.redirect_stderr(err):
     mc.say_exit(-9, {"user_stop": True, "user_escalated": True, "ready": False, "last": "", "guard": None}, False)
 check("out of memory" not in err.getvalue() and "after Ctrl-C" in err.getvalue(), "an exit after Ctrl-C says the launcher stopped it, not 'out of memory'")
+check("out of memory?" in mc.exit_reason(-9, False) and "out of memory" not in mc.exit_reason(-9, False, after_stop=True) and "SIGSEGV" in mc.exit_reason(-11, False, after_stop=True),
+      "exit_reason: SIGKILL after a stop is not called out of memory; SIGSEGV is still named")
 mc.busy_programs, mc.win_tool, mc.subprocess.run = (lambda timeout=30: [{"name": "x.exe", "kind": "gpu", "value": 9, "what": "9 %"}]), (lambda n: n), (lambda *a, **k: types.SimpleNamespace(stdout="", returncode=0))
 try:
     mc._TL.quiet = 1

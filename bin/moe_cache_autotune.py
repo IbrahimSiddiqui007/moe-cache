@@ -26,6 +26,7 @@ SCORE_PROMPT_AGENT = 16000  # ... (agents send long prompts)
 SLOW_LOAD_S = 60.0          # LAUNCHER-1225 step 2 (replaces the 40 %-of-RAM skip): when the plan as it is takes longer than this to load, nothing more is loaded (one load already
                             # used a third of the budget); the next loads would come from the page cache, but a machine this slow is not tuned on its own (--retune tries again)
 WIDE_FROM = 6               # LAUNCHER-1225: the walk moves two expert layers per load while the known fit limit is more than this many layers away
+WALK_CUT_TRIES = 3          # LAUNCHER-1185: a walk the time budget cut is measured again at the next starts (warm page cache, faster loads), at most this many times in all
 WALK_MAX = 12               # the edge walk tries at most this many steps of one more expert layer on the GPU (each step is a load; the 180 s budget usually ends it first)
 RAMLOCK_ENV = (("MOE_CACHE_RAM_LOCK", "1"), ("MOE_CACHE_DROP_READAHEAD", "1"))
 
@@ -559,9 +560,12 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
     total = clock() - t0
     base = rows[0] if rows else None
     res = {"rows": rows, "total_s": round(total, 1), "budget_s": budget_s, "agent": agent, "prompt_tokens": PROMPT_TOKENS, "decode_tokens": DECODE_TOKENS,
-           "tuned_at": time.strftime("%Y-%m-%d %H:%M"), "picked": "C0", "changed": False, "score_prompt": SCORE_PROMPT_AGENT if agent else SCORE_PROMPT}
+           "tuned_at": time.strftime("%Y-%m-%d %H:%M"), "picked": "C0", "changed": False, "score_prompt": SCORE_PROMPT_AGENT if agent else SCORE_PROMPT,
+           "tune_id": os.urandom(8).hex()}        # LAUNCHER-1466: one tune's identity (tuned_at is per minute)
     if walk is not None:
         res["walk"] = {"from": walk, "steps": walk_state.get("n", 0), "layers": walk_state["k"], "end": walk_state.get("end") or "not started (the plan as it is could not be measured)"}
+        if walk_state.get("end") == "the time budget ran out":
+            res["walk_cut"] = True          # LAUNCHER-1185: where the walk stopped depended on load times, not on the measurements: the pick is measured again (walk_cut_retry)
     if slow_load[0] is not None:
         # not stored (the launcher skips saving state "slow_load"): the start that follows reads the file into the page cache, so the next start measures again with a warm load
         res.update(state="slow_load", slow_load=round(slow_load[0], 1), why=f"the plan as it is stays: its load took {slow_load[0]:.0f} s or more (the limit for tuning is {SLOW_LOAD_S:.0f} s), so "
@@ -610,6 +614,28 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
         res.update(state="tuned", partial=any(r["status"] == "not measured" for r in rows), why=f"the plan as it is stays: no candidate was {need * 100:.0f} % faster{near}" + noise
                                      + ("" if sum(r["status"] == "measured" and r["id"] != "C0b" for r in rows) > 1 else " (only the plan itself could be measured in the time; --retune tries again, e.g. with the model already in the page cache)"))
     return res
+
+
+def walk_cut_tries(res, prev):
+    """LAUNCHER-1185: how many tunes in a row ended with the walk cut by the time budget, counting this one (0 when this one was not cut)."""
+    if not res.get("walk_cut"):
+        return 0
+    return (int(prev.get("walk_cut_tries") or 1) + 1) if (prev and prev.get("walk_cut")) else 1
+
+
+def same_tune(x, y):
+    """LAUNCHER-1466: x and y are the same stored tune (tune_id; results stored before it: tuned_at and total_s)."""
+    if not x or not y:
+        return False
+    if x.get("tune_id") or y.get("tune_id"):
+        return x.get("tune_id") == y.get("tune_id")
+    return x.get("tuned_at") == y.get("tuned_at") and x.get("total_s") == y.get("total_s")
+
+
+def walk_cut_retry(stored):
+    """LAUNCHER-1185: True when a stored pick came from a walk the time budget cut and fewer than WALK_CUT_TRIES tunes were made: the next real start measures
+    again (its loads come from the page cache, so the walk usually reaches its own end), so the pick no longer depends on how fast the first loads were."""
+    return bool(stored and stored.get("walk_cut") and not stored.get("bad") and int(stored.get("walk_cut_tries") or 1) < WALK_CUT_TRIES)
 
 
 def row_line(r):

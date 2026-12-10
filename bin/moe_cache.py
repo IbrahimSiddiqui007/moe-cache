@@ -1261,11 +1261,14 @@ def flag_positions(args):
 
 
 def arg_after(args, *names):
+    """The value of the last of these flags in args: `-ub 512`, or for a long name also `--ubatch-size=512` (llama.cpp takes both; DeepSeek ab0493e3 item 5)."""
     v = None
     pos = flag_positions(args)
     for i, a in enumerate(args):
         if a in names and i + 1 < len(args) and i in pos:
             v = args[i + 1]
+        elif isinstance(a, str) and a.startswith("--") and "=" in a and a.split("=", 1)[0] in names:
+            v = a.split("=", 1)[1]
     return v
 
 
@@ -1796,6 +1799,85 @@ def _child_low_linux():
         os.nice(10)
     except OSError:
         pass
+
+
+def _own_group_linux(low):
+    """preexec_fn for the server run by run_child_once (SERVER-1375): as _die_with_parent_linux (or _child_low_linux), in a session of its own, so a
+    SIGTERM / SIGINT sent to the launcher's whole process group (a service stop, kill -- -PGID, Ctrl-C) reaches the server once, through the launcher,
+    and never twice (the server exits with code 1 on a second interrupt). The server's stdin is not the terminal any more (a new session has no
+    controlling terminal); llama-server does not read it. Known limits: Ctrl-Z and Ctrl-\\ reach only the launcher; a Ctrl-C before the wait loop
+    starts is not passed on (the server then ends through PR_SET_PDEATHSIG when the launcher exits). The other children (autotune probe, check, measure,
+    run_plain_child, the bench's servers) use it too, through _own_group_child (SERVER-1465)."""
+    try:
+        os.setsid()
+    except OSError:
+        pass
+    (_child_low_linux if low else _die_with_parent_linux)()
+
+
+def _systemd_unit(cgroup_text):
+    """(unit, user) of the cgroup this process sits in: its own leaf only when that leaf is a .service (a .scope, such as a terminal or an app, is not a
+    service; the user@1000.service higher up is the user manager, not ours)."""
+    for ln in cgroup_text.splitlines():
+        path = ln.split(":", 2)[-1].strip()
+        leaf = path.rsplit("/", 1)[-1]
+        if leaf.endswith(".service"):
+            return leaf, "/user@" in path
+    return None, False
+
+
+def _ancestors(pid=None, limit=64):
+    """This process and its parents up to pid 1, read from /proc/<pid>/stat (Linux)."""
+    out, pid = [], pid or os.getpid()
+    while pid and pid not in out and len(out) < limit:
+        out.append(pid)
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return out
+
+
+def systemd_stopping(unit):
+    """True when systemd is stopping this unit (ActiveState=deactivating: `systemctl stop`, shutdown), False when it is not (a manual kill <pid>, the
+    on-demand listener's idle stop), None when that could not be read. unit = (name, user) from systemd_kills_group."""
+    try:
+        r = subprocess.run(["systemctl", "--user" if unit[1] else "--system", "show", "-p", "ActiveState", "--value", unit[0]],
+                           capture_output=True, text=True, timeout=3)
+        st = r.stdout.strip()
+        return None if r.returncode or not st else st == "deactivating"
+    except Exception:
+        return None
+
+
+def systemd_kills_group():
+    """SERVER-1375 / DeepSeek ab0493e3 item 2: (unit, user) when this launcher runs as a systemd service whose unit still has the default
+    KillMode=control-group (installed before KillMode=mixed): a `systemctl stop` then sends SIGTERM to every process of the unit itself, llama-server
+    included, so the launcher must not pass that one on (systemd_stopping tells it apart from other SIGTERMs). Else False. Read from INVOCATION_ID (set by
+    systemd), /proc/self/cgroup (the unit's name) and `systemctl show -p KillMode -p MainPID`."""
+    if not sys.platform.startswith("linux") or not os.environ.get("INVOCATION_ID"):
+        return False
+    try:
+        cg = open("/proc/self/cgroup", encoding="utf-8", errors="replace").read()
+        unit, user = _systemd_unit(cg)
+        if not unit:
+            return False
+        r = subprocess.run(["systemctl", "--user" if user else "--system", "show", "-p", "KillMode", "-p", "MainPID", unit],
+                           capture_output=True, text=True, timeout=3)
+        props = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+        # only when the unit's main process is this launcher or one of its ancestors (the on-demand listener, a Type=simple wrapper script): a terminal or
+        # an app started as a service passes INVOCATION_ID on to everything run inside it, and a stop sent there does not come from systemd
+        main = int(props.get("MainPID") or 0)
+        return (unit, user) if props.get("KillMode") == "control-group" and main > 1 and main in _ancestors() else False
+    except Exception:
+        return False
+
+
+def _own_group_child():
+    """SERVER-1465: preexec_fn of every other server or tool the launcher starts (autotune probe, check, measure, run_plain_child): its own session, so a
+    group signal reaches it once, from the launcher (its finally / forward), and PR_SET_PDEATHSIG as before."""
+    _own_group_linux(False)
 
 
 def _die_with_parent_linux():
@@ -2452,6 +2534,8 @@ def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sl
     """run_child_once, and when llama-server stops before it is ready because the GPU ran out of memory at load (another program took the memory
     after the plan was made: desktop PC 2026-10-30, the control page planned with 13.4 GiB free), ask `oom_retry()` for a new command (it measures the
     free GPU memory again and plans again) and start once more. One retry only."""
+    global STOP_ASKED
+    STOP_ASKED = False        # DeepSeek c3fbbc69 F1: a stop from an earlier call in this process does not block this one's retries
     with OwnsPort(port):
         return _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry, tune_retry)
 
@@ -2460,29 +2544,35 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
     rc, seen = run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep)
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)
     quiet = quiet or bool(seen.get("user_stop"))       # audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
+    def stopped():
+        """A stop came: this server's own (quiet), or a SIGTERM after it ended (STOP_ASKED). Read again at each retry gate and right before a retry starts
+        (DeepSeek 62d202bd item 2, c3fbbc69 C3): a stop that lands while the retry is being planned still wins."""
+        return quiet or STOP_ASKED
     if getattr(seen.get("guard"), "stopped", None):
         # LAUNCHER-1029: the commit guard ended llama-server because free commit ran out. TerminateProcess gives exit code 1 (not "quiet"), and a log with an out-of-memory
         # line would then start a second load from the same low commit: the thing the guard exists to prevent. No retry; the guard's reason is already said.
         say_exit(rc, seen, expect_plugin and port)
         return rc
-    if rc not in (0, None) and not quiet and tune_retry and not seen["ready"]:
+    if rc not in (0, None) and not stopped() and tune_retry and not seen["ready"]:
         # LAUNCHER-1045: the server did not come up with a plan the auto-tune picked: the pick is marked bad and the plan as it is starts once. The other retries still apply to that
         # load (a start without the GPU cache keeps the out-of-memory and KV retries as before); a plan WITH the cache keeps only the out-of-memory retry, which is the cache fallback
         # (LAUNCHER-1200: so a cache plan can make three loads in the worst case: picked plan, plan as it is, no cache)
         new = tune_retry(rc, seen)
-        if new:
+        if new and not stopped():
             return _run_child(new[0], new[1], port, expect_plugin, mem_limit, allow_sleep, oom_retry, None if "--moe-cache-mib" in new[0] else kv_retry, None)
-    if rc not in (0, None) and not quiet and kv_retry and seen.get("kvabort") and not seen["ready"]:
+    if rc not in (0, None) and not stopped() and kv_retry and seen.get("kvabort") and not seen["ready"]:
         # The known abort (Granite 1B, 63a07fa) prints only "ggml-impl.h:NNN: fatal error", nothing about the KV type, so the text cannot be narrowed further; the retry is
         # limited instead to: an abort before the server was ready, a q8_0 KV cache this launcher chose (kv_retry is None otherwise), and ONE retry. The matched line is logged.
         new = kv_retry()
-        if new:
+        if new and not stopped():
             say(f"moe-cache: abort line that triggered the f16 KV retry: {seen['kvabort']}", err=True)
             return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True)[0]
-    if rc not in (0, None) and not quiet and oom_retry and seen["oom"] and not seen["ready"]:
+    if rc not in (0, None) and not stopped() and oom_retry and seen["oom"] and not seen["ready"]:
         new = oom_retry()
-        if new:
+        if new and not stopped():
             return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True)[0]
+    if STOP_ASKED:
+        seen = dict(seen, user_stop=True)       # DeepSeek c3fbbc69 F3: the exit line knows a stop came
     say_exit(rc, seen, expect_plugin and port)
     return rc
 
@@ -2512,6 +2602,7 @@ foreach ($k in $e.Keys) { $p = $k.Split('|'); if ($e[$k] -ge 0.5) { "gpu`t$($n[$
 (Get-Counter '\GPU Process Memory(*)\Dedicated Usage').CounterSamples | ForEach-Object { if ($_.CookedValue -ge 100MB -and $_.InstanceName -match 'pid_(\d+)_') { "mem`t$($n[$Matches[1]])`t$([int]($_.CookedValue/1MB))" } }
 Get-Process | ForEach-Object { $d = $_.TotalProcessorTime.TotalSeconds - $c1[[string]$_.Id]; if ($c1.ContainsKey([string]$_.Id) -and $d -ge 0.3) { "cpu`t$($_.ProcessName)`t$([math]::Round($d / 3 * 100))" } }
 """
+STOP_REPEAT_S = 2.0          # DeepSeek 73a87bcd item 2: a second SIGTERM this long after the one passed on kills a server that did not exit (sooner ones are repeats)
 STOP_TERM_S, STOP_KILL_S = 30.0, 45.0          # row 9: seconds after the first Ctrl-C before the launcher terminates / kills a server that did not exit
 BUSY_SKIP = {"idle", "system", "dwm", "csrss", "llama-server", "python", "pythonw", "powershell", "pwsh", "conhost", "moe-cache", "memory compression", "registry"}
 BUSY_LIMITS = {"gpu": 5.0, "mem": 1000.0, "cpu": 50.0}     # % of the engine, MB of GPU memory, % of one core: below these nothing is said
@@ -2594,10 +2685,10 @@ def say_exit(rc, seen, with_ready):
         return
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)   # Ctrl-C / terminate
     if seen.get("user_escalated") and not quiet:
-        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C (it did not exit by itself)", err=True)
+        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
     if rc not in (0, None) and not quiet:
-        say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
+        say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
 
 
 def meminfo_available():
@@ -2807,6 +2898,10 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
     return make
 
 
+STOP_ASKED = False        # a SIGTERM reached the launcher during this run_child call (reset at its start): no retry starts after it
+SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
+
+
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False):
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
     The child dies with the launcher. Its log is passed through; when the plugin was meant to load and the server becomes ready without a single
@@ -2825,11 +2920,74 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         env, hide_extra = dict(env, LLAMA_ARG_LOG_VERBOSITY="4"), True
     kw = {"env": env, "stderr": subprocess.PIPE}
     low = env.get("MOE_CACHE_LEAVE_ROOM", "0") not in ("", "0")       # --leave-room: the user's own programs come first
-    if sys.platform.startswith("linux"):
-        kw["preexec_fn"] = _child_low_linux if low else _die_with_parent_linux
+    own_group = sys.platform.startswith("linux")
+    sysd_group = own_group and systemd_kills_group()      # read before the server starts: the SIGTERM handler below must be in place at once
+    if own_group:
+        kw["preexec_fn"] = (lambda: _own_group_linux(low))
     elif low and WINDOWS:
         kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
     p = subprocess.Popen(cmd, **kw)
+    # term["at"]: monotonic time at which a SIGTERM is passed on; "sent": when it was (at most one forward per run, DeepSeek b0d5c451 item 4); "asked": a
+    # SIGTERM came; "kill": a later SIGTERM asked for the kill (DeepSeek 73a87bcd item 2); "why": why the launcher killed it (said once, by say_exit).
+    # Only the main thread signals or polls the server (b0d5c451 item 1); the decide thread sets "at" and prints, and never signals the server
+    term = {"at": None, "sent": None, "asked": False, "kill": False, "why": None}
+    escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C or SIGTERM stays silent)
+    def note(msg):
+        try:
+            say(msg, err=True)
+        except Exception:              # stderr gone (closed pipe, no console): the stop goes on without its line (DeepSeek 73a87bcd item 1)
+            pass
+    def forward_term():
+        """Main thread only (the wait loop, or the SIGTERM handler on the plain path): passes a pending SIGTERM on, once; a server that has not exited
+        STOP_KILL_S later, or when a second SIGTERM asked for it, is killed (DeepSeek 73a87bcd item 2)."""
+        try:
+            if term["at"] is not None and term["sent"] is None and time.monotonic() >= term["at"]:
+                term["sent"] = time.monotonic()
+                if p.poll() is None:
+                    p.terminate()
+            elif term["sent"] is not None and p.poll() is None and (term["kill"] or time.monotonic() - term["sent"] > STOP_KILL_S):
+                term["why"] = "a second SIGTERM came" if term["kill"] else f"it did not exit {STOP_KILL_S:g} s after the SIGTERM"
+                p.kill()
+                escalated[0] = True
+                term["sent"], term["kill"] = float("inf"), False        # once; the line comes from say_exit (DeepSeek aaef9082 item 2)
+        except OSError:
+            pass
+    def stop(sig, frame):
+        global STOP_ASKED
+        STOP_ASKED = True
+        if term["asked"]:
+            if term["sent"] is not None and time.monotonic() - term["sent"] >= STOP_REPEAT_S:
+                term["kill"] = True                                    # the main loop kills it within a second and says so
+            return
+        term["asked"] = True
+        if not sysd_group:
+            term["at"] = time.monotonic()
+            forward_term()
+            return
+        def decide():
+            """DeepSeek d290e818 item 1: only systemd's own stop of a KillMode=control-group unit also signals llama-server; any other SIGTERM (kill <pid>,
+            the on-demand idle stop) is passed on. State unreadable: the server gets SYSD_GRACE_S to end on systemd's signal, then it is passed on.
+            Only decides: the main loop sends (item 1) and says nothing else to the server."""
+            st = systemd_stopping(sysd_group)
+            if st is True:
+                note("moe-cache: SIGTERM: systemd is stopping this unit and signals llama-server itself; not passed on")
+            elif st is False:
+                term["at"] = time.monotonic()
+                note("moe-cache: SIGTERM: not a systemd stop of this unit (unit still active): passed on to llama-server")
+            else:
+                term["at"] = time.monotonic() + SYSD_GRACE_S
+                note(f"moe-cache: SIGTERM: this unit's state could not be read: llama-server gets {SYSD_GRACE_S:g} s to end on systemd's stop, then it is passed on")
+        threading.Thread(target=decide, daemon=True).start()
+    if not WINDOWS:
+        signal.signal(signal.SIGTERM, stop)        # at once after the start (DeepSeek d290e818 item 4): a SIGTERM from here on reaches the server
+    def fwd_int():
+        """SERVER-1375: on Linux the server is in its own session, so the terminal's Ctrl-C does not reach it: the launcher passes each one on."""
+        if own_group:
+            try:
+                if p.poll() is None:
+                    p.send_signal(signal.SIGINT)
+            except OSError:
+                pass
     if env.get("MOE_CACHE_GPU_MEM_LOG", "") not in ("", "0"):         # R2-06, default off: dedicated / shared GPU memory of llama-server, once a second
         try:
             planner_path()
@@ -2932,12 +3090,10 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     return
                 time.sleep(1)
         threading.Thread(target=check, daemon=True).start()
-    def stop(sig, frame):
-        p.terminate()
-    if not WINDOWS:
-        signal.signal(signal.SIGTERM, stop)
+    if sysd_group:
+        say("moe-cache: this systemd unit has KillMode=control-group (installed before v0.3.10): systemd stops llama-server itself, so the launcher does not "
+            "pass systemd's stop on (other SIGTERMs still are). Install the unit again (on-demand --install-autostart, or add KillMode=mixed to your own unit) for a clean stop", err=True)
     saved = False
-    escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C stays silent)
     first_int = [None, 0]              # audit 2026-12-06 row 9: time of the first Ctrl-C, and how many came
     def escalate():
         """After a Ctrl-C the child got the same signal and may still be saving: it gets time. A second Ctrl-C (or 30 s after the first) terminates it, a third (or 45 s) kills it:
@@ -2954,28 +3110,34 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             pass
         except KeyboardInterrupt:          # another Ctrl-C while signalling: counted, and the next look escalates further
             first_int[1] += 1
+            fwd_int()
     while True:
         try:
             try:
                 rc = p.wait(timeout=1)             # never an unbounded wait: on Windows Ctrl-C cannot interrupt WaitForSingleObject, and after a first Ctrl-C the time limits above must act
                 break
             except subprocess.TimeoutExpired:
+                forward_term()
                 escalate()
-            except KeyboardInterrupt:      # the child got the same Ctrl-C; wait for it to finish
+            except KeyboardInterrupt:      # the child got the same Ctrl-C (Linux: passed on by fwd_int); wait for it to finish
                 first_int[0] = first_int[0] or time.monotonic()
                 first_int[1] += 1
+                fwd_int()
                 try:
                     if WINDOWS and env.get("MOE_CACHE_PROFILE") and not saved and p.poll() is None:
                         saved = True           # Windows may end the server without its save at exit: ask for the save first (at most 30 s)
                         win_request_save(p.pid, env["MOE_CACHE_PROFILE"], timeout=30, proc=p)
                 except KeyboardInterrupt:      # a second Ctrl-C (also inside poll()): stop waiting for the save, count it
                     first_int[1] += 1
+                    fwd_int()
                 escalate()
                 continue
         except KeyboardInterrupt:          # a Ctrl-C that landed inside a handler or between two lines of the loop: counted like any other, the next pass escalates
             first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
-    seen["user_stop"] = bool(first_int[1])
+            fwd_int()
+    seen["user_stop"] = bool(first_int[1]) or term["asked"]      # DeepSeek aaef9082 item 1: any SIGTERM (passed on or systemd's own) is a stop, never a failure to retry
+    seen["stop_why"] = term["why"]
     seen["user_escalated"] = escalated[0]
     release_awake()
     pump_t.join(timeout=5)             # the last lines llama-server printed (why it stopped) come before the launcher's own verdict
@@ -2989,8 +3151,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     return rc, seen
 
 
-def exit_reason(rc, ready):
-    """One line on why llama-server stopped (the Claw's cache-mode crash ended the launcher without a word: RESULTS 50)."""
+def exit_reason(rc, ready, after_stop=False):
+    """One line on why llama-server stopped (the Claw's cache-mode crash ended the launcher without a word: RESULTS 50). after_stop: a Ctrl-C or SIGTERM
+    came first, so a SIGKILL is the end of that stop (systemd's, or another process's), not an out-of-memory kill (DeepSeek 62d202bd item 1)."""
     when = "" if ready is None else (" after it was ready" if ready else " before it was ready")
     if WINDOWS:
         code = rc & 0xFFFFFFFF
@@ -3003,7 +3166,9 @@ def exit_reason(rc, ready):
             nm = signal.Signals(-rc).name
         except ValueError:
             nm = f"signal {-rc}"
-        hint = " (killed: out of memory? check 'journalctl -k' or the cgroup limit)" if -rc == signal.SIGKILL else ""
+        hint = ("" if -rc != signal.SIGKILL else
+                " (killed after the stop request, by systemd or another process; not a crash)" if after_stop else
+                " (killed: out of memory? check 'journalctl -k' or the cgroup limit)")
         return f"llama-server was stopped{when} by {nm}{hint}"
     return f"llama-server exited{when} with code {rc}"
 
@@ -4137,6 +4302,14 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
             tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **kw)
+            if tuned.get("ub_nofit"):
+                say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
+                    "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
+            if tuned.get("ub_fit") and lm_:
+                say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block: long prompts are read on the CPU; -ub {tuned['ub_fit']} fits "
+                    "(a looped model keeps its own -ub rules, so it is not changed here)", err=True)
+            if tuned.get("ub_fit") and not lm_:          # a looped model keeps its own -ub rules (its loop decisions were made from the asked -ub)
+                tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
                 say(f"moe-cache: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
             try:            # the walk's limit never costs the placement (critic F3)
@@ -4148,6 +4321,27 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             say(f"moe-cache: the model header or GPU plan is unreadable, so every expert stays on the CPU ({type(e).__name__}: {e})", err=True)      # the fallback stays, the reason is no longer silent
             tuned = None
     return tuned, desk_kw, ub_asked
+
+
+def ub_too_big(a, extra, tuned, ub_asked, retune):
+    """LAUNCHER-1378 (not covered: -ub set through LLAMA_ARG_UBATCH, and multi-GPU plans): your -ub leaves the card no room for the long-prompt GPU block (every block of a long prompt would stay on the CPU, much slower, with
+    no word before). The plan says why and uses the largest micro-batch whose block fits; --exact keeps your -ub (and says what it costs).
+    Returns (tuned, ub_asked)."""
+    asked, fit = int(ub_asked), int(tuned["ub_fit"])
+    if a.exact:
+        say(f"moe-cache: WARNING: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB): long prompts are read on the CPU, "
+            f"much slower; -ub {fit} fits (kept as asked because of --exact)", err=True)
+        return tuned, ub_asked
+    say(f"moe-cache: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB), so long prompts would be read on the CPU: "
+        f"using -ub {fit}, the largest that fits (--exact keeps your -ub)", err=True)
+    if str(a.ub) != "auto":
+        a.ub = str(fit)
+    for i, x in enumerate(extra):
+        if x in ("-ub", "--ubatch-size") and i + 1 < len(extra):
+            extra[i + 1] = str(fit)
+        elif x.startswith("--ubatch-size="):
+            extra[i] = f"--ubatch-size={fit}"
+    return retune(fit), str(fit)
 
 
 WALK_DESK_GIVE_GB = 0.25          # LAUNCHER-1182 (a): how much of the desk reserve the auto-tune walk's fit limit gives back
@@ -6662,7 +6856,7 @@ def _autotune_probe(cmd, env, left_s, decode_n, holder, record=None, load_cap=No
     errf = tempfile.TemporaryFile()       # stderr is kept (never shown) to recognise llama.cpp's known load abort (kv_abort below) and to record the load; closed in the finally
     kw = {"env": env, "stdout": subprocess.DEVNULL, "stderr": errf}
     if sys.platform.startswith("linux"):
-        kw["preexec_fn"] = _die_with_parent_linux
+        kw["preexec_fn"] = _own_group_child          # SERVER-1465: a group signal reaches the probe once (the finally below stops it)
     try:
         p = subprocess.Popen(cmd, **kw)
     except OSError as e:
@@ -6826,9 +7020,13 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
             info["changed"] = bool(edits)       # nothing of the pick applied: a failed load is then not the pick's fault (tune_retry leaves the file alone)
         return new_cmd, new_env, info
     expired = []
+    cut_hold = [None]          # LAUNCHER-1185 (critic a8748470): a cut pick held while it is measured again; used as it is when this start cannot measure
     def fresh(stored):
         """None for a stored pick older than PICK_MAX_AGE_DAYS (said once; the plan as it is runs and the next real start measures again)."""
         age = at.pick_age_days(stored) if stored else None
+        if at.walk_cut_retry(stored) and stored.get("state") != "too_slow" and getattr(a, "autotune_probe", False) and cut_hold[0] is None:
+            cut_hold[0] = stored          # held: said and counted only once this start really measures (count_cut_try; DeepSeek ab0493e3 item 1)
+            return None
         if age is not None and age > at.PICK_MAX_AGE_DAYS and stored.get("state") != "too_slow":
             expired.append(f"moe-cache: auto-tune: the stored pick is {age:.0f} days old (tuned {stored.get('tuned_at')}; picks expire after {at.PICK_MAX_AGE_DAYS} days): measured again at the next real start")
             say_fn(expired[-1])
@@ -6852,6 +7050,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
                 f"from the drive again, so loading it up to 5 times does not fit the {at.BUDGET_S:.0f} s budget; the plan as it is runs untuned")
         if getattr(a, "autotune_probe", False):
             say_fn(line)             # a plan that only describes (--dry-run, --plan-json, the control page) shows it in plan.autotune and stays as it was
+        if cut_hold[0]:
+            return apply_stored(cut_hold[0])
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     if not getattr(a, "autotune_probe", False):
         line = "moe-cache: auto-tune: " + ("--retune: the plans are measured again on the next real start" if a.retune else
@@ -6870,25 +7070,44 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     if why_not:
         line = f"moe-cache: auto-tune: not measured now: {why_not}; it is tried again at the next start"
         say_fn(line)
+        if cut_hold[0]:
+            return apply_stored(cut_hold[0])          # the cut pick runs as before; it is measured again at a later start
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     got, holder = at.acquire_lock(CACHE_DIR)             # LAUNCHER-1041: one tuning at a time
     if not got:
         line = (f"moe-cache: auto-tune: another start (pid {holder}) is measuring right now: the plan as it is runs untuned this time and the pick is looked up again at the next start"
                 if holder else "moe-cache: auto-tune: the tuning lock could not be taken: the plan as it is runs untuned this time")
         say_fn(line)
+        if cut_hold[0]:
+            return apply_stored(cut_hold[0])
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     try:
         if not a.retune:                                  # the other start may have finished while this one waited for its turn
-            stored = fresh(at.load(CACHE_DIR, parts))
-            if stored:
-                return apply_stored(stored)
+            now_s = at.load(CACHE_DIR, parts)
+            held = cut_hold[0]
+            if not (held and now_s and at.same_tune(now_s, held)):      # re-critic 9b4e97a6: the held cut pick itself is measured, not applied
+                stored = fresh(now_s)
+                if stored:
+                    return apply_stored(stored)
+        a._cut_prev = cut_hold[0]                         # the tries count from the pick as it was before this start counted its try
+        if cut_hold[0]:
+            tries = int(cut_hold[0].get("walk_cut_tries") or 1)
+            try:
+                at.save(CACHE_DIR, parts, dict(cut_hold[0], walk_cut_tries=tries + 1))     # the try counts when it starts: an aborted measure cannot retry for ever
+            except OSError:
+                pass
+            say_fn(f"moe-cache: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (tune {tries + 1} of at most {at.WALK_CUT_TRIES}): "
+                   "measured again now, so the pick does not depend on how fast the first loads were")
         try:
             recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine)
         except Exception:
             recorder = None
         failed_at = known_failed_edge(a, machine, ls, model, ctx, cmd, engine)       # a load that ran out of GPU memory at this --n-cpu-moe before: the walk stops one step above
-        return _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn, runner, fits, free_vram=autotune_free_vram(a, machine), recorder=recorder,
-                                 edge_floor=(failed_at + 2) if failed_at is not None else None)       # F failed, F + 1 was its edge: loaded with the reserve eaten, never picked; neither is loaded again
+        out = _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn, runner, fits, free_vram=autotune_free_vram(a, machine), recorder=recorder,
+                                 edge_floor=(failed_at + 2) if failed_at is not None else None)
+        if cut_hold[0] and out[2].get("state") in ("too_slow", "aborted", "slow_load"):
+            return apply_stored(cut_hold[0])          # LAUNCHER-1466: a re-measure that measured nothing keeps the held pick (this start and later)
+        return out       # F failed, F + 1 was its edge: loaded with the reserve eaten, never picked; neither is loaded again
     finally:
         at.release_lock(CACHE_DIR)
 
@@ -6979,7 +7198,17 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
     if walk is not None:
         res["base_ncmoe"] = walk                            # the plan's --n-cpu-moe the deltas were measured from (a later plan that learned from loads may differ)
     try:
-        if res.get("state") not in ("aborted", "slow_load"):          # LAUNCHER-1042: a guard stop stores nothing; a load over SLOW_LOAD_S neither (tried again at the next start)
+        if res.get("state") == "too_slow" and getattr(a, "_cut_prev", None):
+            pass                    # LAUNCHER-1466: a re-measure of a held cut pick that measured nothing does not overwrite the pick
+        elif res.get("state") not in ("aborted", "slow_load"):          # LAUNCHER-1042: a guard stop stores nothing; a load over SLOW_LOAD_S neither (tried again at the next start)
+            if res.get("walk_cut"):
+                prev = getattr(a, "_cut_prev", None)
+                if prev is None:
+                    try:
+                        prev = at.load(CACHE_DIR, parts)
+                    except Exception:
+                        prev = None
+                res["walk_cut_tries"] = at.walk_cut_tries(res, prev)
             at.save(CACHE_DIR, parts, res)
     except OSError as e:
         say_fn(f"moe-cache: auto-tune: could not store the result ({e}); it is measured again at the next start", err=True)
@@ -8999,7 +9228,7 @@ def learn(argv):
     cmd = [a.llama_server, "-m", a.model, "-ngl", "99", "--n-cpu-moe", a.n_cpu_moe, "-c", "4096", "-fa", "on", "--load-mode", "mmap", "--no-warmup",
            "--port", str(a.port), "--seed", "42"]
     cmd += amd_windows_checkpoint_args(pick_gpu(list_devices(a.llama_server)) if WINDOWS else None, a.model, cmd)
-    kw = {"preexec_fn": _die_with_parent_linux} if sys.platform.startswith("linux") else {}      # a SIGTERM / closed terminal must not leave llama-server behind
+    kw = {"preexec_fn": _own_group_child} if sys.platform.startswith("linux") else {}      # SERVER-1465: own session; a SIGTERM / closed terminal must not leave llama-server behind
     p = subprocess.Popen(cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, **kw)
     if WINDOWS:
         try:
@@ -9436,7 +9665,7 @@ def run_check(lsp, model, load, port=8097):
     cmd = [lsp, "-m", model, "-ngl", "0", "--n-cpu-moe", "999", "-c", "512", "--no-warmup", "--port", str(port), "-np", "1"]
     kw = {"env": env, "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE}
     if sys.platform.startswith("linux"):
-        kw["preexec_fn"] = _die_with_parent_linux
+        kw["preexec_fn"] = _own_group_child          # SERVER-1465
     p = subprocess.Popen(cmd, **kw)
     if WINDOWS:
         try:
@@ -9497,7 +9726,7 @@ def default_diffusion_cli():
 def run_plain_child(cmd, env):
     """Run a command to the end like subprocess.call, but tied to the launcher (LAUNCHER-1234 row 15): the child gets SIGTERM when the launcher dies (also on SIGKILL, Linux), is tied
     to a kill-on-close job object on Windows, and a SIGTERM / SIGINT / SIGHUP sent to the launcher is passed on, so a killed `diffusion` run leaves no llama-diffusion-cli behind. Returns the exit code."""
-    kw = {"preexec_fn": _die_with_parent_linux} if sys.platform.startswith("linux") else {}
+    kw = {"preexec_fn": _own_group_child} if sys.platform.startswith("linux") else {}       # SERVER-1465: the forward below is its only signal
     p = subprocess.Popen(cmd, env=env, **kw)
     if WINDOWS:
         try:

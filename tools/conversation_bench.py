@@ -112,6 +112,44 @@ def _conn(url, timeout):
     return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout), u.path.rstrip("/")
 
 
+def template_effort_info(url, api_key, timeout=10):
+    """INKLING-1250: (reads_effort, levels) from /props: reads_effort is True when the chat template text reads reasoning_effort and not enable_thinking (Inkling 2:
+    enable_thinking is ignored and the effort defaults to 0.9, so "thinking off" never was off); levels = chat_template_caps.reasoning_effort_levels, the words the
+    template accepts (llama-server fills it). Any failure -> (False, [])."""
+    try:
+        c, base = _conn(url, timeout)
+        c.request("GET", base + "/props", headers={"Authorization": "Bearer " + api_key} if api_key else {})
+        r = c.getresponse(); body = r.read(); c.close()
+        j = json.loads(body)
+        t = j.get("chat_template") or ""
+        lv = (j.get("chat_template_caps") or {}).get("reasoning_effort_levels") or []
+        return ("reasoning_effort" in t and "enable_thinking" not in t), [str(x) for x in lv]
+    except Exception:
+        return False, []
+
+
+def template_known(url, api_key, timeout=10):
+    """True when /props gives a chat template (thinking off can then be checked against it)."""
+    try:
+        c, base = _conn(url, timeout)
+        c.request("GET", base + "/props", headers={"Authorization": "Bearer " + api_key} if api_key else {})
+        r = c.getresponse(); body = r.read(); c.close()
+        return bool(json.loads(body).get("chat_template"))
+    except Exception:
+        return False
+
+
+def effort_value(v):
+    """--reasoning-effort text -> what goes in chat_template_kwargs: a number if it is one ("0", "0.2"), else the word ("none", "low")."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return v
+    if f != f or f in (float("inf"), float("-inf")):
+        raise ValueError(f"--reasoning-effort {v!r} is not a usable number")
+    return f
+
+
 def server_ctx(url, api_key, timeout=10):
     """n_ctx from /props, or None."""
     try:
@@ -334,10 +372,32 @@ def delta(s0, s1, key):
 
 def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="conversation-bench", timeout=1800, stats=None, max_turns=None,
                      script=None, no_think=False, ignore_eos=False, log=print, monitor_pid=None, drive=None, answer_hint=False, min_median=MIN_MEDIAN_ANSWER,
-                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None):
+                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None):
     """Play the conversation; returns the run dict (turns, bands, stop reason). monitor_pid: llama-server's pid, sampled during the whole run for VRAM, process
     RAM, free RAM and CPU peaks (the same Sampler as bench-report, bin/moe_cache_record.py). ignore_eos_from_depth: from this many tokens of depth on every
     answer is forced to max_tokens with ignore_eos, so the deep bands have decode turns (TEST-1184)."""
+    # reasoning_effort None = auto: send "none" only when the server lists it among the template's levels (Hy3 and K2-Horizon raise on it, gpt-oss and Solar do not
+    # mean it). A value given with --reasoning-effort is the operator's choice: sent whenever the template reads reasoning_effort.
+    if reasoning_effort not in (None, ""):
+        effort_value(reasoning_effort)          # critic dc839649: an explicit value is checked before anything else (nan / inf refused even when it would not be sent)
+    reads_eff, eff_levels = template_effort_info(url, api_key) if (no_think and reasoning_effort != "") else (False, [])
+    effort_note = None
+    if reasoning_effort is None:
+        reasoning_effort = "none"
+        effort_on = bool(no_think and reads_eff and "none" in eff_levels)
+        if no_think and reads_eff and not effort_on:
+            effort_note = "template reads reasoning_effort but the server does not list 'none': nothing sent, thinking may stay on"
+        elif no_think and not reads_eff:
+            effort_note = None if template_known(url, api_key) else "no chat template in /props: thinking off could not be checked"
+        if effort_note:
+            log(f"WARNING: thinking off: {effort_note} (DeepSeek ab0493e3 item 3)")
+    else:
+        effort_on = bool(no_think and reasoning_effort != "" and reads_eff)
+        if reasoning_effort != "" and not effort_on:
+            log(f"WARNING: --reasoning-effort {reasoning_effort} is not sent: " + ("thinking is left on (--think)" if not no_think else
+                "the server's chat template does not read reasoning_effort (or /props did not give the template)"))
+    if effort_on:
+        effort_value(reasoning_effort)          # a bad number fails here, before the first turn
     smp = None
     if monitor_pid:
         try:
@@ -378,6 +438,8 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                 "stream_options": {"include_usage": True}, "cache_prompt": True}
         if no_think:
             body["chat_template_kwargs"] = {"enable_thinking": False}
+            if effort_on:                       # INKLING-1250: this template ignores enable_thinking; it reads reasoning_effort instead
+                body["chat_template_kwargs"]["reasoning_effort"] = effort_value(reasoning_effort)
         if ignore_eos:
             body["ignore_eos"] = True
         if ignore_eos_from_depth is not None and prev_total >= ignore_eos_from_depth:   # TEST-1184: deep turns get full-length answers even with the global ignore_eos off
@@ -435,6 +497,8 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
            "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")}
     run["bands"] = bands(turns, ctx)
     run["thinking"] = not no_think
+    run["reasoning_effort_sent"] = effort_value(reasoning_effort) if effort_on else None
+    run["thinking_off_note"] = effort_note             # why "thinking off" may not hold (None = checked, or nothing to check)   # None = the template does not read it (or thinking was left on)
     run["answer_hint"] = bool(answer_hint)
     run["ignore_eos_from_depth"] = ignore_eos_from_depth
     run["answer_stats"] = answer_stats(turns, min_median)
@@ -462,6 +526,7 @@ def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER):
     min_median or more than a quarter of the turns have no visible answer. Decode speed measured on one-word answers says little about decode."""
     n = [t["predicted_n"] for t in turns if t.get("predicted_n") is not None]
     empty = sum(1 for t in turns if t.get("answer_chars") == 0)
+    think_only = sum(1 for t in turns if t.get("answer_chars") == 0 and (t.get("reasoning_chars") or 0) > 0)   # INKLING-1250: the token cap ran out inside the thinking
     short = sum(1 for x in n if x < SHORT_ANSWER)
     med = statistics.median(n) if n else None
     warnings = []
@@ -469,7 +534,8 @@ def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER):
         warnings.append(f"the median answer is {med:g} tokens (under {min_median}): {short} of {len(n)} answers are shorter than {SHORT_ANSWER} tokens; deep-turn decode numbers "
                         "rest on very short answers and the conversation cannot judge meaning (use the default settings, not --legacy, or give --script with longer questions)")
     if turns and empty * 4 > len(turns):
-        warnings.append(f"{empty} of {len(turns)} turns have no visible answer (thinking may use the whole --max-tokens)")
+        warnings.append(f"{empty} of {len(turns)} turns have no visible answer (thinking may use the whole --max-tokens)"
+                        + (f"; {think_only} of them are thinking-only (reasoning text, no answer)" if think_only else ""))
     # for finding the cause: does a short answer make the next one short (the model copying its own history), where does it start, and which kinds of user turn get short answers
     ps = [(t.get("predicted_n"), t.get("kind")) for t in turns if t.get("predicted_n") is not None]
     after_short = [b[0] < SHORT_ANSWER for a, b in zip(ps, ps[1:]) if a[0] < SHORT_ANSWER]
@@ -481,7 +547,7 @@ def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER):
     reasons = {}
     for t in turns:
         reasons[str(t.get("finish_reason"))] = reasons.get(str(t.get("finish_reason")), 0) + 1
-    return {"median_tokens": med, "short_turns": short, "empty_turns": empty, "turns": len(turns), "warnings": warnings, "first_short_turn": first_short,
+    return {"median_tokens": med, "short_turns": short, "empty_turns": empty, "thinking_only_turns": think_only, "turns": len(turns), "warnings": warnings, "first_short_turn": first_short,
             "p_short_after_short": round(sum(after_short) / len(after_short), 3) if after_short else None,
             "p_short_after_long": round(sum(after_long) / len(after_long), 3) if after_long else None,
             "median_by_kind": {k: statistics.median(v) for k, v in by_kind.items()}, "finish_reasons": reasons}
@@ -657,7 +723,9 @@ def band_table(runs):
                 x, y = mean(arms[0], i, key), mean(arms[1], i, key)
                 cells.append(f"{y / x:.2f}x" if x and y else "-")
         rows.append("| " + " | ".join(cells) + " |")
-    note = ("Runs in this order: " + ", ".join(f"{r['arm']} ({r['final_depth']} tokens, {len(r['turns'])} turns, stopped: {r['stop_reason']})" for r in runs) +
+    tonly = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('thinking_only_turns', 0)} of {len(r['turns'])}" for r in runs)
+    note = ("Thinking-only turns (the token cap ran out inside the thinking, no visible answer): " + tonly + ". "
+            "Runs in this order: " + ", ".join(f"{r['arm']} ({r['final_depth']} tokens, {len(r['turns'])} turns, stopped: {r['stop_reason']})" for r in runs) +
             ". Prompt tok/s = new tokens read / prompt time over turns with at least 64 new tokens; decode tok/s = over turns with at least 16 generated tokens; "
             "a band is the depth of the prompt before the answer. '-' = not measured or not enough turns; the stock server has no expert cache, so its hit rate is n/a.")
     return "\n".join(rows) + "\n\n" + note
@@ -697,6 +765,9 @@ def build_record(runs, a):
         e["turns"] = run["turns"]
         e["bands"] = run["bands"]
         e["stop_reason"] = run["stop_reason"]
+        e["thinking_only_turns"] = (run.get("answer_stats") or {}).get("thinking_only_turns", rr.NR)     # INKLING-1250: turns whose token cap ran out inside the thinking
+        e["reasoning_effort_sent"] = run.get("reasoning_effort_sent")
+        e["thinking_off_note"] = run.get("thinking_off_note")
         entries.append(e)
     r0 = runs[0]
     seq = [r["arm"] for r in runs]
@@ -704,7 +775,7 @@ def build_record(runs, a):
     depths = [r["final_depth"] for r in runs if r["final_depth"] is not None]
     proto = {"arms": sorted(counts), "order": order, "runs_per_arm": max(counts.values()), "prompt_set": f"conversation script, seed {r0['seed']}, filled to a {r0['ctx']}-token context",
              "prompt_sha256": r0["user_turns_sha256"], "prompt_tokens": max(depths) if depths else rr.NR,
-             "n_predict": r0["max_tokens"], "temperature": 0, "seed": 42, "sampler": "greedy, cache_prompt on, chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
+             "n_predict": r0["max_tokens"], "temperature": 0, "seed": 42, "sampler": "greedy, cache_prompt on, chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else (", reasoning_effort not sent (template reads it)" if "template reads" in str(r0.get("thinking_off_note") or "") else "")) + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
     given = getattr(a, "command_line", None) or getattr(a, "server_cmd", None)
     if given:
         st = rr.settings_from(given, env={}, log_lines=None)
@@ -750,6 +821,7 @@ def _run_args(p):
     p.add_argument("--model", default="conversation-bench", help="model name sent in the request (the server ignores it unless --alias is used)")
     p.add_argument("--timeout", type=int, default=1800)
     p.add_argument("--no-think", action="store_true", help="thinking off (the default now; kept so old command lines still work)")
+    p.add_argument("--reasoning-effort", default=None, help="with thinking off: the reasoning_effort sent when the chat template reads it (Inkling 2). Default: 'none', only when the server lists 'none' among the template's levels; any value given is sent as it is; '' = never send it")
     p.add_argument("--think", action="store_true", help="leave thinking to the server's default (the old behaviour; the thinking block uses the answer length)")
     p.add_argument("--no-answer-hint", action="store_true", help="do not end every user message with 'Please answer in at least three full sentences.'")
     p.add_argument("--legacy", action="store_true", help="the v0.3.7 settings: --think, --no-answer-hint and --max-tokens 128 (comparable with the old records)")
@@ -811,7 +883,7 @@ def _one(a, url, arm, log=print):
         cmd = ""
     run = run_conversation(url, arm, ctx, a.max_tokens, a.seed, key, a.model, a.timeout, stats, a.max_turns, script, no_think, a.ignore_eos, log, a.monitor_pid,
                            model_drive(cmd) if os.name == "nt" else None, hint, a.min_median_answer,
-                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth)
+                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None))
     try:
         import moe_cache_record as rr
         lines = []
