@@ -4811,23 +4811,11 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
         # moe-cache.bat sets MOE_CACHE_LIB to the first DLL it finds (the api3 one); for an older llama-server (ggml 0.24 / 0.25) that build refuses to load.
         # An env value built for another API than the server uses gives way to the matching build the launcher finds itself (audit A4-01)
         want, have = machine.ls_api(ls), machine.lib_api(lib)
-        alt = machine.pick_lib(ls) if want and have and want != have else None
-        if alt and alt != lib and machine.lib_exists(alt) and machine.lib_api(alt) == want:
-            say(f"moe-cache: MOE_CACHE_LIB {lib} is build api{have} but {ls} needs build api{want}: using {alt} instead (build api{have} would refuse "
-                "to load into this server)", err=True)
-            lib = alt
-        elif machine.lib_exists(lib):
-            # LAUNCHER-1462 (reporter's side bug 1): say which DLL is used; the plugin's own start line printed only "ggml backend API 3", which the api4
-            # build prints too, so MOE_CACHE_LIB=...api4.dll looked ignored
-            if not want:
-                fits = f"not checked: the ggml version of {ls} could not be read"
-            elif not have:
-                fits = "not checked: no build tag in the file (a build from before 0.2.3)"
-            elif have == want:
-                fits = f"fits {ls} (build api{want})"
-            else:
-                fits = f"NOT the build {ls} needs (api{want}): the plugin will refuse to load"
-            say(f"moe-cache: plugin: MOE_CACHE_LIB {lib} (build api{have or '?'}) is used as set: {fits}")
+        if want and have and want != have:
+            alt = machine.pick_lib(ls)
+            if alt != lib and machine.lib_exists(alt) and machine.lib_api(alt) == want:
+                say(f"moe-cache: MOE_CACHE_LIB {lib} was built for ggml backend API {have}, {ls} uses API {want}: using {alt} instead", err=True)
+                lib = alt
     else:
         lib = machine.pick_lib(ls)
     if not dry and not (os.path.isfile(ls) or shutil.which(ls)):
