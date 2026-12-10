@@ -1668,12 +1668,12 @@ parts = (62.8, (389.4 - 62.8) / 31477)     # Qwen3.6-35B-A3B q8_0 (gguf_plan.kv_
 check(abs(mc.conv_state_mib_ckpt(parts, 31477, 0) - 389.4) < 0.1, "conversation state: fixed + per token (no checkpoints)")
 check(abs(mc.conv_state_mib_ckpt(parts, 31477, 2) - 515.8) < 2, "one 31k prompt with its 2 checkpoints: ~516 MiB, as the server measured (raw_pass1/C512 'prompt state size 515.765 MiB')")
 rl = mc.cache_reach_line("2048", parts, 208896)
-check(rl is not None and "about 173k tokens for one long prompt" in rl and "about 100k tokens for a long chat" in rl and "estimates" in rl and "up to 32" in rl
+check(rl is not None and "about 173k tokens for one long chat prompt" in rl and "about 100k tokens for a long chat" in rl and "estimates" in rl and "up to 32" in rl
       and "longer ones are not kept" in rl, f"reach line at 208k with 2048 MiB: one prompt ~173k, a long chat ~100k (32 checkpoints) ({rl})")
 rl8 = mc.cache_reach_line("2048", parts, 208896, ["--ctx-checkpoints", "8"])
 check(rl8 is not None and "about 142k tokens for a long chat" in rl8 and "up to 8" in rl8, f"reach line with --ctx-checkpoints 8 (agent mode): a long chat ~142k ({rl8})")
 rl131 = mc.cache_reach_line("2048", parts, 131072)
-check(rl131 is not None and "the whole context for one long prompt" in rl131 and "about 100k tokens for a long chat" in rl131, f"reach line at 128k: one prompt fits, a long chat does not ({rl131})")
+check(rl131 is not None and "the whole context for one long chat prompt" in rl131 and "about 100k tokens for a long chat" in rl131, f"reach line at 128k: one prompt fits, a long chat does not ({rl131})")
 check(mc.cache_reach_line("2048", parts, 52224) is None and mc.cache_reach_line("0", parts, 208896) is None and mc.cache_reach_line("2048", None, 208896) is None,
       "no reach line when the cache holds the whole context, when it is off, or when the state size is unknown")
 rlz = mc.cache_reach_line("2048", parts, 208896, ["--ctx-checkpoints", "0"])
@@ -1682,6 +1682,38 @@ rls = mc.cache_reach_line("100", parts, 208896)
 check(rls is not None and "cannot hold a conversation" in rls and "0k" not in rls, f"a cache below a short conversation says so, not 'about 0k' ({rls})")
 rl0 = mc.cache_reach_line("2048", (0, 0.02), 208896)
 check(rl0 is not None and "checkpoints" not in rl0, f"no recurrent state: no checkpoint clause ({rl0})")
+# LAUNCHER-1473: the two "0 MiB" lines of prompt_cache_stage (DeepSeek 15612e7a: no test): the rule's 2048 below a 4k conversation, and the Windows commit trim
+class _PcMachine:
+    run, windows = None, False
+    def __init__(self, cfree=None): self.cfree = cfree
+    def mem_for_server(self, ram): return 32e9
+    def win_commit(self): return (64e9, self.cfree)
+    def win_memory(self): return (64e9, 8e9)
+_pc_said, _pc_say, _pc_help, _pc_pcm = [], mc.say, mc.ls_help, os.environ.pop("MOE_CACHE_PROMPT_CACHE_MIB", None)
+mc.say = lambda m, err=False: _pc_said.append(m)
+mc.ls_help = lambda ls, run=None: "--cache-ram N"
+try:
+    _pa = type("A", (), {"ram": None, "agent": False, "vram": 15.5, "no_commit_check": False})()
+    _ex = []
+    big = (600.0, 0.5)              # min state = 600 + 0.5 x 4096 + 3 x 600 = 4448 MiB > the rule's 2048
+    got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine(), False, True, state_parts=big, ctx=131072)
+    line = next((m for m in _pc_said if "0 MiB instead of 2048" in m), "")
+    check(got == "0" and _ex[-2:] == ["--cache-ram", "0"] and "4k-token conversation with its 3 checkpoints already needs about 4448 MiB" in line
+          and not any("our-PC rule" in m for m in _pc_said), f"prompt cache floor: 2048 below a 4k conversation (4448 MiB) -> 0 MiB, one line naming the checkpoints ({line})")
+    _pc_said.clear(); _ex = []
+    small = (100.0, 0.2)            # min state = 100 + 0.2 x 4096 + 300 = 1219 MiB: 2048 is kept by the rule, the commit trim leaves 500
+    got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine((15.5 + 2) * GiB + 500 * 2**20), True, True, state_parts=small, ctx=131072)
+    line = next((m for m in _pc_said if "2048 -> 0 MiB" in m), "")
+    check(got == "0" and _ex[-2:] == ["--cache-ram", "0"] and "room for 500 MiB" in line and "with its 3 checkpoints" in line and "about 1219 MiB" in line,
+          f"Windows commit trim: room for 500 MiB under a 4k conversation (1219 MiB) -> 0 MiB, one line ({line})")
+    _pc_said.clear(); _ex = []
+    got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine((15.5 + 2) * GiB + 1500 * 2**20), True, True, state_parts=small, ctx=131072)
+    check(got == "1500" and any("2048 -> 1500 MiB" in m for m in _pc_said) and not any("-> 0 MiB" in m for m in _pc_said),
+          "Windows commit trim: room for 1500 MiB holds a 4k conversation: 1500 kept, the plain trim line")
+finally:
+    mc.say, mc.ls_help = _pc_say, _pc_help
+    if _pc_pcm is not None:
+        os.environ["MOE_CACHE_PROMPT_CACHE_MIB"] = _pc_pcm
 check(mc.win_commit() == (None, None) or mc.WINDOWS, "win_commit: (None, None) off Windows")
 check(mc.vram_for_commit(15.5, 40 * GiB) == 15.5 and mc.vram_for_commit(15.5, None) == 15.5, "GPU plan: full when commit is plentiful or unknown")
 check(abs(mc.vram_for_commit(15.5, 12 * GiB) - 8.0) < 1e-9 and mc.vram_for_commit(15.5, 3 * GiB) == 0.0, "GPU plan: capped to free commit minus 4 GiB (8 GiB), never below 0")

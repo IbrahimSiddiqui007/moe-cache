@@ -603,7 +603,7 @@ void ctx_free(moe_cache_backend_ctx * c, ggml_context * x) {
 // was copied into. Measured: 11.5 ms for a 134 MB result (2048 tokens of a 35B, laptop), about 0.5 % of such a block.
 // The check reads F32 values in one piece of memory. An expert block's output has always been that; if it ever is not (another type, or strided), the
 // check cannot run: that is said once instead of being skipped silently, and the result is used unchecked.
-static bool gpu_result_bad(state_t & s, ggml_tensor * out, const std::vector<ggml_tensor *> & seg, ggml_backend_dev_t gdev) {
+static bool gpu_result_bad(moe_cache_backend_ctx * c, state_t & s, ggml_tensor * out, const std::vector<ggml_tensor *> & seg, ggml_backend_dev_t gdev) {
     if (!s.gpu_check) {
         return false;
     }
@@ -642,6 +642,7 @@ static bool gpu_result_bad(state_t & s, ggml_tensor * out, const std::vector<ggm
     if (off) {
         s.gpu_blocks_off = true;
     }
+    c->seg_why = mcblock::BAD_RESULT_WHY;        // the running fallback line names it (it was "not recorded")
     return true;
 }
 
@@ -1149,7 +1150,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 ctx_free(c, pctx);
             }
             ctx_free(c, ctx);
-            if (gpu_result_bad(s, out, seg, gdev)) {        // LAUNCHER-1462: a block computed in parts is checked like a whole one
+            if (gpu_result_bad(c, s, out, seg, gdev)) {        // LAUNCHER-1462: a block computed in parts is checked like a whole one
                 return false;
             }
             s.gpu_segments++;
@@ -1780,7 +1781,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         get_ns += std::chrono::duration<double, std::nano>(t_end - t_g0).count();
     }
     // LAUNCHER-1462: the block's result is checked before anything uses it (gpu_result_bad above)
-    if (gpu_result_bad(s, out, seg, gdev)) {
+    if (gpu_result_bad(c, s, out, seg, gdev)) {
         ctx_free(c, ctx);
         return false;
     }

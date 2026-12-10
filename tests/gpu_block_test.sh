@@ -44,6 +44,7 @@ if [ -z "${GPU_BLOCK_SKIP_POISON:-}" ]; then
     grep "moe-cache: GPU block check" "$PL" 2>/dev/null | cut -c1-200
     if [ "$W" -ne 1 ]; then echo "FAIL: poison ($NAME): expected exactly one NaN warning, got $W (the spoiled block was not found, or more blocks went bad)"; FAIL=1; fi
     if ! grep -q "GPU block check: 1 of " "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the stats do not say that 1 block was computed again on the CPU"; FAIL=1; fi
+    if ! grep -q "latest reason: the GPU block's result had NaN or inf" "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): the CPU-fallback line does not name the NaN/inf reason"; FAIL=1; fi
     if grep -q "picked the same" "$PL" 2>/dev/null; then echo "FAIL: poison ($NAME): broken values reached the next layer (the CPU redo did not replace the spoiled result)"; FAIL=1; fi
     NB=${NP%% *}; NPARTS=${NP##* }
     if [ -z "$NB" ] || [ "$NB" -eq 0 ]; then echo "FAIL: poison ($NAME): no block ran on the GPU after the spoiled one"; FAIL=1; fi

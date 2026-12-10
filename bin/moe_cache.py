@@ -812,9 +812,12 @@ def conv_state_mib_ckpt(parts, tokens, n_ckpt):
     return parts[0] + parts[1] * tokens + parts[0] * n_ckpt
 
 
-CKPT_PER_PROMPT = 3          # checkpoints of one chat prompt (work/llama-0098/tools/server/server-context.cpp): two near its end, 4 + n_ubatch and 4 tokens
-                             # before it (4610-4625, created at 4676-4689 because near_prompt_end, 4636), and one at the start of the last user message (4599-4604, 4639).
-                             # A raw /completion prompt has no user spans and keeps 2 (laptop 12-10: 515 MiB estimated with 2, 516 measured).
+CKPT_PER_PROMPT = 3          # checkpoints of one chat prompt (work/llama-0098/tools/server/server-context.cpp): two near its end, and one at the start of the last user
+                             # message (4599-4604, 4639). The near-end ones: the prompt's last batches break 4 + n_ubatch and 4 tokens before its end (4610-4625), and a
+                             # checkpoint is taken at the start of a batch, before that batch is decoded (4684-4688; allowed there by near_prompt_end, 4636 / 4662), so
+                             # they hold the state 4 + n_ubatch and 4 tokens before the end (the source's own comment, 4609-4612), not the state at the end.
+                             # A raw /completion prompt has no chat session, so no user spans (server-task.h 310-318), and keeps 2 (laptop 12-10: 515 MiB estimated
+                             # with 2, 516 measured on /completion); the reach line counts 3 and says "chat prompt" (a raw prompt reaches one checkpoint further).
 
 
 def cache_reach_tokens(cram_mib, parts, max_ckpt, chat):
@@ -833,7 +836,8 @@ def cache_reach_tokens(cram_mib, parts, max_ckpt, chat):
 
 def cache_reach_line(cram, parts, ctx, extra=()):
     """LAUNCHER-1473: one start line saying about how long a conversation the prompt cache holds, when that is shorter than the context; None otherwise.
-    Two estimates: one long prompt (2 checkpoints) and a long chat of many turns (one checkpoint per 8k+ tokens, up to --ctx-checkpoints)."""
+    Two estimates: one long chat prompt (CKPT_PER_PROMPT = 3 checkpoints; a raw /completion prompt keeps 2, so it reaches a little further) and a long
+    chat of many turns (those 3 plus one per 8k+ tokens, up to --ctx-checkpoints)."""
     if not parts or cram is None or not re.fullmatch(r"[0-9]+", str(cram)) or int(cram) <= 0:
         return None
     cp = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
@@ -846,7 +850,7 @@ def cache_reach_line(cram, parts, ctx, extra=()):
         return (f"moe-cache: prompt cache {cram} MiB cannot hold a conversation of this model (a short one already needs about "
                 f"{conv_state_mib_ckpt(parts, 1000, min(max_ckpt, CKPT_PER_PROMPT)):.0f} MiB): conversations are not kept. -- --cache-ram MiB changes it")
     k = lambda t: "the whole context" if t >= int(ctx) else f"about {t // 1000}k tokens"
-    both = f"{k(one)} for one long prompt, {k(chat)} for a long chat of many turns" if chat < one - 999 else k(one)
+    both = f"{k(one)} for one long chat prompt, {k(chat)} for a long chat of many turns" if chat < one - 999 else k(one)
     ck = (f"; each saved conversation also carries its checkpoints, about {parts[0]:.0f} MiB each, up to {max_ckpt}" if parts[0] >= 1 and max_ckpt > 0 else "")
     return (f"moe-cache: prompt cache {cram} MiB holds a conversation of {both} (estimates from the model's header{ck}); longer ones are not kept "
             "(llama-server skips them, and they are processed again when they come back). -- --cache-ram MiB changes it")

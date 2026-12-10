@@ -9,6 +9,10 @@
 
 namespace mcblock {
 
+// the reason the running fallback line gives (mc_fallback_note.h) for a block whose GPU result was thrown away by the check below (main38 12-10, R22:
+// the line said "latest reason: not recorded" for these)
+constexpr const char * BAD_RESULT_WHY = "the GPU block's result had NaN or inf values (thrown away, the block computed again on the CPU)";
+
 #if defined(__GNUC__) || defined(__clang__)
 typedef uint32_t __attribute__((may_alias)) u32_alias;
 #else
