@@ -260,6 +260,47 @@ finally:
     for f in _tune_files():
         os.unlink(f)
     calls.clear()
+# DeepSeek ab0493e3 item 1 + LAUNCHER-1466: no line and no counted try when this start cannot measure; a re-measure cut again counts once;
+# a re-measure that measures nothing keeps the held pick
+def _cut_store(tries=1):
+    stage()
+    for f in _tune_files():
+        j = json.load(open(f)); j.update(walk_cut=True, walk_cut_tries=tries); json.dump(j, open(f, "w"))
+class _Busy(M):
+    def other_llama_servers(self): return [{"pid": 4242, "name": "llama-server"}]
+try:
+    _cut_store()
+    calls.clear()
+    cmd, env, info, out = stage(machine=_Busy(tmp))
+    tries_now = [json.load(open(f)).get("walk_cut_tries") for f in _tune_files()]
+    check(not calls and tries_now == [1] and not any("measured again now" in t for t in out),
+          f"another llama-server runs: no 'measured again' line, no counted try, the held pick is used ({tries_now}, {len(calls)} loads)")
+    _orig_tune = at.tune
+    at.tune = lambda *a_, **k_: dict(_orig_tune(*a_, **k_), walk_cut=True)        # this re-measure is cut again
+    try:
+        cmd, env, info, out = stage()
+    finally:
+        at.tune = _orig_tune
+    tries_now = [json.load(open(f)).get("walk_cut_tries") for f in _tune_files()]
+    check(tries_now == [2], f"a re-measure that is cut again stores tries 2 (counted once, not twice: {tries_now})")
+    for f in _tune_files():
+        os.unlink(f)
+    _cut_store()
+    held = [json.load(open(f)) for f in _tune_files()]
+    at.tune = lambda *a_, **k_: dict(_orig_tune(*a_, **k_), state="too_slow", picked="C0", changed=False)
+    try:
+        cmd, env, info, out = stage()
+    finally:
+        at.tune = _orig_tune
+    after = [json.load(open(f)) for f in _tune_files()]
+    check(after and held and after[0].get("tune_id") == held[0].get("tune_id") and after[0].get("state") != "too_slow",
+          "a re-measure that ends too_slow does not overwrite the held cut pick")
+    check(at.same_tune({"tune_id": "a"}, {"tune_id": "a"}) and not at.same_tune({"tune_id": "a"}, {"tune_id": "b"})
+          and not at.same_tune({"tuned_at": "x", "total_s": 1}, {"tuned_at": "x", "total_s": 2}), "same_tune: by tune_id, else tuned_at and total_s")
+finally:
+    for f in _tune_files():
+        os.unlink(f)
+    calls.clear()
 try:
     cmd, env, info, out = stage(probe=False)
     check(info["state"] == "pending" and cmd == BASE_CMD and not calls and not out, "dry-run / plan-json: no stored pick -> nothing measured, nothing said, plan unchanged")

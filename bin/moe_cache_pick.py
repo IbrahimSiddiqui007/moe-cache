@@ -666,7 +666,7 @@ def download_cmd(k):
     if m.get("sha256"):
         out["sha256"] = m["sha256"]
     if m.get("ollama"):          # TEST-146: no pull command of another tool (its file is another quant than the one measured here); a copy already in its store is used as it is
-        out["ollama"] = f"a copy already in Ollama's model store ({m['ollama']}) is found and used, without these numbers (another quant than the measured file)"
+        out["ollama"] = f"if you already have it in Ollama's model store ({m['ollama']}), that copy is found and used instead, without these numbers (another quant than the measured file)"
     return out
 
 

@@ -180,6 +180,13 @@ for ctx in (4096, 65536):
     check(m1 is not None and m1["n_cpu_moe"] == t1["n_cpu_moe"], f"multigpu one card ctx {ctx}: {m1 and m1['n_cpu_moe']} = tune {t1['n_cpu_moe']}")
 
 # launcher: block_cap_stage
+nof = None
+for fg in [x / 4 for x in range(8, 64)]:
+    t = gguf_plan.tune(TWIN, 65536, free=fg * GiB, want_cache=False, plugin=True, free_source="room", ub=512)
+    if t.get("ub_nofit"):
+        nof = t
+        break
+check(nof is not None and not nof.get("ub_fit"), "-ub 512 with no room for its block: ub_nofit is set (the launcher warns; nothing smaller to offer)")
 import moe_cache as mc   # noqa: E402
 t = plan(TWIN, 4096, 14.2)
 env = mc.block_cap_stage([("A", "1")], t, False, None)
@@ -262,6 +269,8 @@ try:
     t, ua = mc.ub_too_big(a2, extra2, {"ub_fit": 1024, "block_mib": 900, "ub": 4096}, "4096", lambda u: {"ub": u})
     check(ua == "4096" and extra2 == ["-ub", "4096"] and a2.ub == "4096" and any("WARNING" in m and "--exact" in m for m in said),
           "launcher --exact: your -ub stays, with a warning that names what fits")
+    check(mc.arg_after(["-c", "8", "--ubatch-size=4096"], "-ub", "--ubatch-size") == "4096" and mc.arg_after(["-ub", "512"], "-ub", "--ubatch-size") == "512",
+          "arg_after reads --ubatch-size=4096 as well as -ub 512")
 finally:
     mc.say = _say
 

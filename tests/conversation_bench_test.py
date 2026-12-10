@@ -434,6 +434,11 @@ ent22 = cb.build_record([rr22], ns4)
 runs22 = ent22.get("runs") or []
 check(runs22 and runs22[0].get("thinking_only_turns") == 2 and runs22[0].get("reasoning_effort_sent") is None,
       f"the record's run entry carries thinking_only_turns and reasoning_effort_sent ({runs22 and (runs22[0].get('thinking_only_turns'), runs22[0].get('reasoning_effort_sent'))})")
+logs18 = []
+cb.run_conversation(u18, "stock", 8192, 32, 42, "", "m", 30, None, 1, None, True, False, logs18.append)
+check(any("WARNING" in str(x) and "thinking may stay on" in str(x) for x in logs18), "thinking off with a template that does not list 'none': a warning says thinking may stay on")
+r18b = cb.run_conversation(u18, "stock", 8192, 32, 42, "", "m", 30, None, 1, None, True, False, quiet)
+check("template reads" in str(r18b.get("thinking_off_note")), "... and the run records why (thinking_off_note)")
 tb = cb.band_table([r13])
 check("Thinking-only turns" in tb and "stock 3 of 3" in tb, "the band table says how many turns were thinking-only (stock 3 of 3)")
 sys.exit(1 if fails else 0)

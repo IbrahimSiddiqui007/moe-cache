@@ -1530,7 +1530,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             break
     ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed)
     block = block_for(ub)
-    ub_fit = None
+    ub_fit, ub_nofit = None, False
     if fixed_ub and plugin and block and room <= 0 < room + block and not loop_compact and not loop_n_head:
         # LAUNCHER-1378: your -ub leaves no room for the plugin's long-prompt GPU block, so every block of a long prompt stays on the CPU (laptop 8 GB card, -ub 4096:
         # 33.5 tok/s prompt). The largest smaller micro-batch whose block fits is offered (the launcher uses it unless --exact).
@@ -1540,6 +1540,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                 if bu is not None and room_bytes(free, bu, reserve_gb, block_for(u)) - fixed > 0:
                     ub_fit = u
                     break
+        ub_nofit = ub_fit is None          # -ub 512 (or no smaller size fits): said, nothing to offer
     if fixed_ub:
         why.append(f"micro-batch {ub} as asked")
     elif want_cache and ub > 1024 and room > 0 and (plugin or not keep_ub or room < 1536 * 1048576):
@@ -1614,7 +1615,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick
             # q8_0 KV by itself (kv-fit row). The same inputs as the plan, no second estimate.
             "room_mib": int(room // MiB), "hard_room_mib": int(hard_room // MiB), **({"compute_note": compute_note} if compute_note else {}),
-            **({"ub_fit": ub_fit, "block_mib": int(block // MiB)} if ub_fit else {})}
+            **({"ub_fit": ub_fit, "block_mib": int(block // MiB)} if ub_fit else {}),
+            **({"ub_nofit": True, "block_mib": int(block // MiB)} if ub_nofit else {})}
 
 
 def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):

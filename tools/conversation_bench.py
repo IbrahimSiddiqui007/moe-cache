@@ -128,6 +128,17 @@ def template_effort_info(url, api_key, timeout=10):
         return False, []
 
 
+def template_known(url, api_key, timeout=10):
+    """True when /props gives a chat template (thinking off can then be checked against it)."""
+    try:
+        c, base = _conn(url, timeout)
+        c.request("GET", base + "/props", headers={"Authorization": "Bearer " + api_key} if api_key else {})
+        r = c.getresponse(); body = r.read(); c.close()
+        return bool(json.loads(body).get("chat_template"))
+    except Exception:
+        return False
+
+
 def effort_value(v):
     """--reasoning-effort text -> what goes in chat_template_kwargs: a number if it is one ("0", "0.2"), else the word ("none", "low")."""
     try:
@@ -370,9 +381,16 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     if reasoning_effort not in (None, ""):
         effort_value(reasoning_effort)          # critic dc839649: an explicit value is checked before anything else (nan / inf refused even when it would not be sent)
     reads_eff, eff_levels = template_effort_info(url, api_key) if (no_think and reasoning_effort != "") else (False, [])
+    effort_note = None
     if reasoning_effort is None:
         reasoning_effort = "none"
         effort_on = bool(no_think and reads_eff and "none" in eff_levels)
+        if no_think and reads_eff and not effort_on:
+            effort_note = "template reads reasoning_effort but the server does not list 'none': nothing sent, thinking may stay on"
+        elif no_think and not reads_eff:
+            effort_note = None if template_known(url, api_key) else "no chat template in /props: thinking off could not be checked"
+        if effort_note:
+            log(f"WARNING: thinking off: {effort_note} (DeepSeek ab0493e3 item 3)")
     else:
         effort_on = bool(no_think and reasoning_effort != "" and reads_eff)
         if reasoning_effort != "" and not effort_on:
@@ -479,7 +497,8 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
            "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")}
     run["bands"] = bands(turns, ctx)
     run["thinking"] = not no_think
-    run["reasoning_effort_sent"] = effort_value(reasoning_effort) if effort_on else None   # None = the template does not read it (or thinking was left on)
+    run["reasoning_effort_sent"] = effort_value(reasoning_effort) if effort_on else None
+    run["thinking_off_note"] = effort_note             # why "thinking off" may not hold (None = checked, or nothing to check)   # None = the template does not read it (or thinking was left on)
     run["answer_hint"] = bool(answer_hint)
     run["ignore_eos_from_depth"] = ignore_eos_from_depth
     run["answer_stats"] = answer_stats(turns, min_median)
@@ -748,6 +767,7 @@ def build_record(runs, a):
         e["stop_reason"] = run["stop_reason"]
         e["thinking_only_turns"] = (run.get("answer_stats") or {}).get("thinking_only_turns", rr.NR)     # INKLING-1250: turns whose token cap ran out inside the thinking
         e["reasoning_effort_sent"] = run.get("reasoning_effort_sent")
+        e["thinking_off_note"] = run.get("thinking_off_note")
         entries.append(e)
     r0 = runs[0]
     seq = [r["arm"] for r in runs]
@@ -755,7 +775,7 @@ def build_record(runs, a):
     depths = [r["final_depth"] for r in runs if r["final_depth"] is not None]
     proto = {"arms": sorted(counts), "order": order, "runs_per_arm": max(counts.values()), "prompt_set": f"conversation script, seed {r0['seed']}, filled to a {r0['ctx']}-token context",
              "prompt_sha256": r0["user_turns_sha256"], "prompt_tokens": max(depths) if depths else rr.NR,
-             "n_predict": r0["max_tokens"], "temperature": 0, "seed": 42, "sampler": "greedy, cache_prompt on, chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else "") + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
+             "n_predict": r0["max_tokens"], "temperature": 0, "seed": 42, "sampler": "greedy, cache_prompt on, chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else (", reasoning_effort not sent (template reads it)" if "template reads" in str(r0.get("thinking_off_note") or "") else "")) + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
     given = getattr(a, "command_line", None) or getattr(a, "server_cmd", None)
     if given:
         st = rr.settings_from(given, env={}, log_lines=None)

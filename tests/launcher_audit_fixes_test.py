@@ -168,6 +168,36 @@ if sys.platform.startswith("linux"):
         check(len(got) == 1 and any(x.strip() == "LAUNCHER-RC 0" for x in lines),
               f"SERVER-1375: after {label} the server got the signal once and ended with code 0 ({[x.strip() for x in got]}, {[x.strip() for x in lines if x.startswith('LAUNCHER-RC')]})")
 
+# DeepSeek ab0493e3 item 2: a unit with KillMode=control-group is detected only under systemd; then the launcher does not pass the stop on
+_ii = os.environ.pop("INVOCATION_ID", None)
+check(mc.systemd_kills_group() is False, "not under systemd (no INVOCATION_ID): the launcher passes the stop on")
+if _ii is not None:
+    os.environ["INVOCATION_ID"] = _ii
+if sys.platform.startswith("linux"):
+    child3 = ("import signal,time,os,sys; n=[0]\n"
+              "def h(sig, f):\n n[0]+=1; print('GOT', n[0], flush=True)\n"
+              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
+              "t=time.time()\n"
+              "while time.time()-t < 4: time.sleep(0.05)\n"
+              "sys.exit(0)")
+    drv3 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
+            "m.systemd_kills_group=lambda: True; rc,_=m.run_child_once([sys.executable,'-c',%r], dict(os.environ)); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child3)
+    l3 = subprocess.Popen([sys.executable, "-c", drv3], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    lines3 = []
+    threading.Thread(target=lambda: [lines3.append(x) for x in l3.stdout], daemon=True).start()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not any(x.startswith("PID ") for x in lines3):
+        time.sleep(0.05)
+    time.sleep(0.3)
+    os.kill(l3.pid, signal.SIGTERM)          # only the launcher, as systemd with KillMode=control-group also signals the server itself (not simulated here)
+    try:
+        l3.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(l3.pid, 9)
+    err3 = l3.stderr.read()
+    check(not any(x.startswith("GOT") for x in lines3) and "KillMode=control-group" in err3,
+          f"systemd control-group unit: the launcher does not pass a second SIGTERM on and says why ({[x.strip() for x in lines3 if x.startswith('GOT')]})")
+
 # row 9 (critic): a server ended after Ctrl-C is never retried
 calls = []
 _once, _sayexit = mc.run_child_once, mc.say_exit

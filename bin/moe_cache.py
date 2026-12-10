@@ -1247,10 +1247,13 @@ def split_equals_flags(extra):
 
 
 def arg_after(args, *names):
+    """The value of the last of these flags in args: `-ub 512`, or for a long name also `--ubatch-size=512` (llama.cpp takes both; DeepSeek ab0493e3 item 5)."""
     v = None
     for i, a in enumerate(args):
         if a in names and i + 1 < len(args):
             v = args[i + 1]
+        elif isinstance(a, str) and a.startswith("--") and "=" in a and a.split("=", 1)[0] in names:
+            v = a.split("=", 1)[1]
     return v
 
 
@@ -1742,7 +1745,8 @@ def _child_low_linux():
 def _own_group_linux(low):
     """preexec_fn for the server run by run_child_once (SERVER-1375): as _die_with_parent_linux (or _child_low_linux), in a session of its own, so a
     SIGTERM / SIGINT sent to the launcher's whole process group (a service stop, kill -- -PGID, Ctrl-C) reaches the server once, through the launcher,
-    and never twice (the server exits with code 1 on a second interrupt). Known limits: Ctrl-Z and Ctrl-\\ reach only the launcher; a Ctrl-C before the wait loop
+    and never twice (the server exits with code 1 on a second interrupt). The server's stdin is not the terminal any more (a new session has no
+    controlling terminal); llama-server does not read it. Known limits: Ctrl-Z and Ctrl-\\ reach only the launcher; a Ctrl-C before the wait loop
     starts is not passed on (the server then ends through PR_SET_PDEATHSIG when the launcher exits); the autotune probe and the bench start their servers in the
     launcher's group as before."""
     try:
@@ -1750,6 +1754,27 @@ def _own_group_linux(low):
     except OSError:
         pass
     (_child_low_linux if low else _die_with_parent_linux)()
+
+
+def systemd_kills_group():
+    """SERVER-1375 / DeepSeek ab0493e3 item 2: True when this launcher runs as a systemd service whose unit still has the default KillMode=control-group
+    (installed before KillMode=mixed): systemd then sends SIGTERM to every process of the unit itself, llama-server included, so the launcher must not
+    pass a second one on. Read from INVOCATION_ID (set by systemd), /proc/self/cgroup (the unit's name) and `systemctl show -p KillMode`."""
+    if not sys.platform.startswith("linux") or not os.environ.get("INVOCATION_ID"):
+        return False
+    try:
+        unit = None
+        for ln in open("/proc/self/cgroup", encoding="utf-8", errors="replace"):
+            for part in ln.strip().split("/"):
+                if part.endswith(".service"):
+                    unit = part
+        if not unit:
+            return False
+        r = subprocess.run(["systemctl", "--user" if "/user@" in open("/proc/self/cgroup").read() else "--system", "show", "-p", "KillMode", "--value", unit],
+                           capture_output=True, text=True, timeout=3)
+        return r.stdout.strip() == "control-group"
+    except Exception:
+        return False
 
 
 def _die_with_parent_linux():
@@ -2855,8 +2880,13 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     return
                 time.sleep(1)
         threading.Thread(target=check, daemon=True).start()
+    sysd_group = own_group and systemd_kills_group()
+    if sysd_group:
+        say("moe-cache: this systemd unit has KillMode=control-group (installed before v0.3.10): systemd stops llama-server itself, so the launcher does not "
+            "pass the stop on. Install the unit again (on-demand --install-autostart, or add KillMode=mixed to your own unit) for a clean stop", err=True)
     def stop(sig, frame):
-        p.terminate()
+        if not sysd_group:            # systemd's own SIGTERM already reached llama-server: a second one makes it exit with code 1
+            p.terminate()
     if not WINDOWS:
         signal.signal(signal.SIGTERM, stop)
     saved = False
@@ -4058,6 +4088,9 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
             tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **kw)
+            if tuned.get("ub_nofit"):
+                say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
+                    "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
             if tuned.get("ub_fit") and lm_:
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block: long prompts are read on the CPU; -ub {tuned['ub_fit']} fits "
                     "(a looped model keeps its own -ub rules, so it is not changed here)", err=True)
@@ -6665,14 +6698,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         """None for a stored pick older than PICK_MAX_AGE_DAYS (said once; the plan as it is runs and the next real start measures again)."""
         age = at.pick_age_days(stored) if stored else None
         if at.walk_cut_retry(stored) and stored.get("state") != "too_slow" and getattr(a, "autotune_probe", False) and cut_hold[0] is None:
-            cut_hold[0] = stored
-            tries = int(stored.get("walk_cut_tries") or 1)
-            try:
-                at.save(CACHE_DIR, parts, dict(stored, walk_cut_tries=tries + 1))     # the try counts when it starts: an aborted or skipped measure cannot retry for ever
-            except OSError:
-                pass
-            say_fn(f"moe-cache: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (tune {tries + 1} of at most {at.WALK_CUT_TRIES}): "
-                   "measured again now, so the pick does not depend on how fast the first loads were")
+            cut_hold[0] = stored          # held: said and counted only once this start really measures (count_cut_try; DeepSeek ab0493e3 item 1)
             return None
         if age is not None and age > at.PICK_MAX_AGE_DAYS and stored.get("state") != "too_slow":
             expired.append(f"moe-cache: auto-tune: the stored pick is {age:.0f} days old (tuned {stored.get('tuned_at')}; picks expire after {at.PICK_MAX_AGE_DAYS} days): measured again at the next real start")
@@ -6732,18 +6758,29 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         if not a.retune:                                  # the other start may have finished while this one waited for its turn
             now_s = at.load(CACHE_DIR, parts)
             held = cut_hold[0]
-            if not (held and now_s and now_s.get("tuned_at") == held.get("tuned_at")):      # re-critic 9b4e97a6: the held cut pick itself is measured, not applied
+            if not (held and now_s and at.same_tune(now_s, held)):      # re-critic 9b4e97a6: the held cut pick itself is measured, not applied
                 stored = fresh(now_s)
                 if stored:
                     return apply_stored(stored)
         a._cut_prev = cut_hold[0]                         # the tries count from the pick as it was before this start counted its try
+        if cut_hold[0]:
+            tries = int(cut_hold[0].get("walk_cut_tries") or 1)
+            try:
+                at.save(CACHE_DIR, parts, dict(cut_hold[0], walk_cut_tries=tries + 1))     # the try counts when it starts: an aborted measure cannot retry for ever
+            except OSError:
+                pass
+            say_fn(f"moe-cache: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (tune {tries + 1} of at most {at.WALK_CUT_TRIES}): "
+                   "measured again now, so the pick does not depend on how fast the first loads were")
         try:
             recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine)
         except Exception:
             recorder = None
         failed_at = known_failed_edge(a, machine, ls, model, ctx, cmd, engine)       # a load that ran out of GPU memory at this --n-cpu-moe before: the walk stops one step above
-        return _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn, runner, fits, free_vram=autotune_free_vram(a, machine), recorder=recorder,
-                                 edge_floor=(failed_at + 2) if failed_at is not None else None)       # F failed, F + 1 was its edge: loaded with the reserve eaten, never picked; neither is loaded again
+        out = _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn, runner, fits, free_vram=autotune_free_vram(a, machine), recorder=recorder,
+                                 edge_floor=(failed_at + 2) if failed_at is not None else None)
+        if cut_hold[0] and out[2].get("state") in ("too_slow", "aborted", "slow_load"):
+            return apply_stored(cut_hold[0])          # LAUNCHER-1466: a re-measure that measured nothing keeps the held pick (this start and later)
+        return out       # F failed, F + 1 was its edge: loaded with the reserve eaten, never picked; neither is loaded again
     finally:
         at.release_lock(CACHE_DIR)
 
@@ -6834,7 +6871,9 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
     if walk is not None:
         res["base_ncmoe"] = walk                            # the plan's --n-cpu-moe the deltas were measured from (a later plan that learned from loads may differ)
     try:
-        if res.get("state") not in ("aborted", "slow_load"):          # LAUNCHER-1042: a guard stop stores nothing; a load over SLOW_LOAD_S neither (tried again at the next start)
+        if res.get("state") == "too_slow" and getattr(a, "_cut_prev", None):
+            pass                    # LAUNCHER-1466: a re-measure of a held cut pick that measured nothing does not overwrite the pick
+        elif res.get("state") not in ("aborted", "slow_load"):          # LAUNCHER-1042: a guard stop stores nothing; a load over SLOW_LOAD_S neither (tried again at the next start)
             if res.get("walk_cut"):
                 prev = getattr(a, "_cut_prev", None)
                 if prev is None:

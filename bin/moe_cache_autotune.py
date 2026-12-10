@@ -550,7 +550,8 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
     total = clock() - t0
     base = rows[0] if rows else None
     res = {"rows": rows, "total_s": round(total, 1), "budget_s": budget_s, "agent": agent, "prompt_tokens": PROMPT_TOKENS, "decode_tokens": DECODE_TOKENS,
-           "tuned_at": time.strftime("%Y-%m-%d %H:%M"), "picked": "C0", "changed": False, "score_prompt": SCORE_PROMPT_AGENT if agent else SCORE_PROMPT}
+           "tuned_at": time.strftime("%Y-%m-%d %H:%M"), "picked": "C0", "changed": False, "score_prompt": SCORE_PROMPT_AGENT if agent else SCORE_PROMPT,
+           "tune_id": os.urandom(8).hex()}        # LAUNCHER-1466: one tune's identity (tuned_at is per minute)
     if walk is not None:
         res["walk"] = {"from": walk, "steps": walk_state.get("n", 0), "layers": walk_state["k"], "end": walk_state.get("end") or "not started (the plan as it is could not be measured)"}
         if walk_state.get("end") == "the time budget ran out":
@@ -610,6 +611,15 @@ def walk_cut_tries(res, prev):
     if not res.get("walk_cut"):
         return 0
     return (int(prev.get("walk_cut_tries") or 1) + 1) if (prev and prev.get("walk_cut")) else 1
+
+
+def same_tune(x, y):
+    """LAUNCHER-1466: x and y are the same stored tune (tune_id; results stored before it: tuned_at and total_s)."""
+    if not x or not y:
+        return False
+    if x.get("tune_id") or y.get("tune_id"):
+        return x.get("tune_id") == y.get("tune_id")
+    return x.get("tuned_at") == y.get("tuned_at") and x.get("total_s") == y.get("total_s")
 
 
 def walk_cut_retry(stored):
