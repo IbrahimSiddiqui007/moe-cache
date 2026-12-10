@@ -7170,19 +7170,21 @@ def _launch_plan(a, extra, argv, machine):
     if "-nopo" in extra:        # LAUNCHER-1464 second critic, finding 2: llama.cpp has no -nopo (common/arg.cpp: --no-op-offload only) and would refuse to start
         extra = ["--no-op-offload" if x == "-nopo" else x for x in extra]
         say("moe-cache: -nopo is not a llama.cpp flag (llama-server would refuse to start): passed as --no-op-offload")
-    if last_c.isdigit() and int(last_c) > 0:
+    def _drop_c(xs):        # every "-c VALUE" / "--ctx-size VALUE" pair; a trailing -c with no value stays, so llama-server still reports it (fifth critic F4)
+        return [x for i, x in enumerate(xs) if not (x in ("-c", "--ctx-size") and i + 1 < len(xs)) and (i == 0 or xs[i - 1] not in ("-c", "--ctx-size"))]
+    if re.fullmatch(r"[0-9]+", last_c) and int(last_c) > 0:      # the same test adopt_user_flags uses (fifth critic F3: ASCII digits only)
         # adopted: an earlier -c of yours that adopt_user_flags left (-c 0) would follow the launcher's own -c in the command and win there (fourth critic F1)
-        extra = [x for i, x in enumerate(extra) if x not in ("-c", "--ctx-size") and (i == 0 or extra[i - 1] not in ("-c", "--ctx-size"))]
-    if last_c == "0":
+        extra = _drop_c(extra)
+    if re.fullmatch(r"[+-]?0+", last_c):       # 0, 00, +0, -0: llama.cpp's stoi reads all of them as 0 (fifth critic F2)
         # LAUNCHER-1464 third critic, finding 4: llama-server runs -c 0 at the model's own training context, so the plan must use that length too
+        user_flags.pop("ctx", None)            # an earlier -c N of yours loses to the later -c 0, as in llama-server (both branches: fifth critic F1)
         own = model_train_ctx(a.model)
         if own:
-            extra = [x for i, x in enumerate(extra) if x not in ("-c", "--ctx-size") and (i == 0 or extra[i - 1] not in ("-c", "--ctx-size"))]
-            user_flags.pop("ctx", None)            # an earlier -c N of yours loses to the later -c 0, as in llama-server
+            extra = _drop_c(extra)
             a.ctx, a.ctx_from_pick = own, False    # set here, so the generic "context N from the flags after '--'" line is not said too (fourth critic F2)
-            say(f"moe-cache: -c 0 = the model's own context: {own} tokens (read from the GGUF header); the plan and the command use that number")
+            say(f"moe-cache: -c {last_c} = the model's own context: {own} tokens (read from the GGUF header); the plan and the command use that number")
         else:
-            say(f"moe-cache: WARNING: -c 0 asks for the model's own context, which could not be read from the GGUF header (or is 0): the memory plan uses "
+            say(f"moe-cache: WARNING: -c {last_c} asks for the model's own context, which could not be read from the GGUF header (or is 0): the memory plan uses "
                 f"{a.ctx or (65536 if a.agent else 8192)} tokens while llama-server runs the model's own length; pass --ctx N instead", err=True)
     _ub = a.ub if str(a.ub).isdigit() else arg_after(extra, "-ub", "--ubatch-size")
     a.plan_ub = int(_ub) if _ub and str(_ub).isdigit() else None          # LAUNCHER-1131 F1: the user's own -ub (None: the dense plan runs at llama.cpp's default 512)

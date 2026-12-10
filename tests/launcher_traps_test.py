@@ -97,6 +97,18 @@ with tempfile.TemporaryDirectory() as t:
     finally:
         mc.model_train_ctx = _mtc
     check("WARNING: -c 0 asks for the model's own context, which could not be read" in r["stdout"] + r["stderr"], "fourth critic gap: unreadable context -> WARNING")
+    try:
+        mc.model_train_ctx = lambda model: None
+        r = lp.run_case("linux", ["--ram", "12"], ["-c", "4096", "-c", "0"], m, t)
+    finally:
+        mc.model_train_ctx = _mtc
+    _o = r["stdout"] + r["stderr"]
+    check("the memory plan uses 8192 tokens" in _o and "context 4096 from the flags" not in _o and "-c 8192" in cmd_of(r),
+          "fifth critic F1: -c 4096 -c 0 with an unreadable context: the earlier 4096 is not planned, the WARNING names the plan's number")
+    r = lp.run_case("linux", ["--ram", "12"], ["-c", "00"], m, t)
+    check(f"-c {_own}" in cmd_of(r) and "-c 00 = the model's own context" in r["stdout"] + r["stderr"], "fifth critic F2: -c 00 is 0 (as llama.cpp's stoi reads it)")
+    r = lp.run_case("linux", ["--ram", "12"], ["-c", "8192", "-c"], m, t)
+    check(cmd_of(r).split().count("-c") == 2 and "-c 8192" in cmd_of(r) and " -c --" in cmd_of(r), "fifth critic F4: a trailing -c with no value is kept for llama-server to report")
     r = lp.run_case("linux", ["--ram", "12", "--ctx", "8192"], ["-nopo"], m, t)
     check(r["rc"] == 0 and "-nopo" not in cmd_of(r).split() and "--no-op-offload" in cmd_of(r) and "-nopo is not a llama.cpp flag" in r["stdout"] + r["stderr"],
           "2nd critic 2: -nopo (not a llama.cpp flag) is passed as --no-op-offload and said")
