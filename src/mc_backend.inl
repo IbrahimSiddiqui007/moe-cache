@@ -42,10 +42,13 @@ cpu_api_t & CPU() {
 std::vector<int> pin_cpus() {
     std::vector<int> out;
     const char * off = getenv("MOE_CACHE_CPU_PIN");
-    if (off && strcmp(off, "off") == 0) {
+    if (mcenv::is_off(off)) {        // TRAPS-D: 0 / false / no as "off"
         return out;
     }
     if (const char * m = getenv("MOE_CACHE_CPU_MASK")) {
+        if (mcenv::is_off(m)) {
+            return out;             // TRAPS-D: =off / false / no read as hex digits ("off" pinned to CPUs 0-7); now no pinning, as =0 always gave
+        }
         return mask_cpus(m);
     }
 #ifdef __linux__
@@ -112,6 +115,7 @@ struct moe_cache_backend_ctx {
     ggml_backend_buffer_t hb_buf = nullptr;
     bool               hb_dropped = false;   // the bank was freed so a long prompt's GPU block fits; it is loaded again at the next decode step
     bool               seg_nomem = false;    // the last gpu_segment() call failed for lack of free GPU memory
+    const char *       seg_why = nullptr;    // TRAPS-A: why the last gpu_segment() call kept the block on the CPU (nullptr: not recorded), for the running fallback line
     ggml_backend_buffer_t rb_buf = nullptr;  // N22: the long-prompt block's result is read back into this pinned host buffer (the GPU device's own type)
     // idea P07 (MOE_CACHE_GPU_TMPL=1): finished long-prompt block graphs, kept by shape signature and reused by later blocks of the same shape
     struct gpu_tmpl_t {
@@ -358,6 +362,7 @@ bool gpu_graph_supported(moe_cache_backend_ctx * c, ggml_cgraph * g) {
                 fprintf(stderr, "moe-cache: the GPU backend does not support %s with %s weights: such expert blocks stay on the CPU\n", ggml_op_desc(n),
                         n->src[0] ? ggml_type_name(n->src[0]->type) : "-");
             }
+            c->seg_why = "the GPU backend does not support one of the block's ops";
             return false;
         }
     }
@@ -501,6 +506,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 said = true;
                 fprintf(stderr, "moe-cache: a long-prompt block (graph nodes %d-%d) stays on the CPU: a node outside it reads one of its inner results (shown once)\n", first, last);
             }
+            c->seg_why = "a node outside the block reads one of its inner results";
             return false;
         }
     }
@@ -516,9 +522,11 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             const auto it = s.by_tensor.find(src);
             if (it != s.by_tensor.end()) {
                 if (s.tensors[it->second]->repack) {
+                    c->seg_why = "repacked expert weights (the GPU cannot read llama.cpp's CPU repack layout)";
                     return false;
                 }
             } else if (src->type != GGML_TYPE_F32 && src->type != GGML_TYPE_I32) {
+                c->seg_why = "a block input of a type the GPU block does not take";
                 return false;
             }
         }
@@ -527,6 +535,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         c->gpu = ggml_backend_dev_init(s.gpu_dev, nullptr);
         if (!c->gpu) {
             c->gpu_failed = true;
+            c->seg_why = "the GPU backend could not be started";
             return false;
         }
         c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
@@ -1181,6 +1190,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const size_t fr = gpu_free;
         if (!fits(need)) {
             c->seg_nomem = true;
+            c->seg_why = "too little free GPU memory";
             if (!c->hb_buf && s.gpu_nomem++ == 0) {
                 fprintf(stderr, "moe-cache: a long-prompt block needs %.0f MiB of GPU memory but only %.0f MiB are free: it stays on the CPU "
                                 "(a smaller --moe-cache-mib or --gpu-margin leaves room; about %.0f MiB per layer for this model)\n",
@@ -1215,6 +1225,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 if (said_nr++ == 0) {
                     fprintf(stderr, "moe-cache: a long-prompt block would upload whole expert tensors with experts not in RAM: it stays on the CPU\n");
                 }
+                c->seg_why = "a whole expert tensor upload with experts not in RAM (Windows)";
                 ctx_free(c, ctx);
                 return false;
             }
@@ -1225,6 +1236,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         // not for good (it was for the rest of the process): another program may hold the GPU memory for a while (Windows). Try again later.
         ctx_free(c, ctx);
         c->gpu_retry_at = s.graphs.load() + 64;
+        c->seg_why = "GPU memory could not be allocated";
         if (c->gpu_alloc_fails++ == 0) {
             fprintf(stderr, "moe-cache: could not allocate GPU memory for a long-prompt block: blocks stay on the CPU for 64 graphs, then the GPU is tried again\n");
         }

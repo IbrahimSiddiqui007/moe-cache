@@ -73,6 +73,26 @@ int main() {
         CHECK(!parse_number(nullptr, 0, 1, x));
         CHECK(x == 0);                                    // untouched by every failure above
     }
+    {   // TRAPS-B: llama.cpp's op offload switches and the main GPU
+        const auto a = parse_server_args(V{ "s" }, nullptr, nullptr, nullptr);
+        CHECK(!a.no_op_offload && a.main_gpu == 0 && !a.main_gpu_set && a.split_mode == "layer");
+        CHECK(parse_server_args(V{ "s", "--no-op-offload" }, nullptr, nullptr, nullptr).no_op_offload);
+        CHECK(parse_server_args(V{ "s", "-nopo" }, nullptr, nullptr, nullptr).no_op_offload);
+        CHECK(parse_server_args(V{ "s", "--no_op_offload" }, nullptr, nullptr, nullptr).no_op_offload);      // "_" read as "-"
+        CHECK(!parse_server_args(V{ "s", "--no-op-offload", "--op-offload" }, nullptr, nullptr, nullptr).no_op_offload);   // last one wins
+        const auto m = parse_server_args(V{ "s", "-mg", "1" }, nullptr, nullptr, nullptr);
+        CHECK(m.main_gpu == 1 && m.main_gpu_set);
+        const auto m2 = parse_server_args(V{ "s", "--main-gpu", "2", "-sm", "none" }, nullptr, nullptr, nullptr);
+        CHECK(m2.main_gpu == 2 && m2.main_gpu_set && m2.split_mode == "none");
+        const auto m3 = parse_server_args(V{ "s" }, nullptr, nullptr, nullptr, "3", "none");                // LLAMA_ARG_MAIN_GPU, LLAMA_ARG_SPLIT_MODE
+        CHECK(m3.main_gpu == 3 && m3.main_gpu_set && m3.split_mode == "none");
+        const auto m4 = parse_server_args(V{ "s", "-mg", "0", "--split-mode", "row" }, nullptr, nullptr, nullptr, "3", "none");   // command line after the environment
+        CHECK(m4.main_gpu == 0 && m4.split_mode == "row");
+        const auto m5 = parse_server_args(V{ "s", "-mg", "x1" }, nullptr, nullptr, nullptr);                // not a number: ignored
+        CHECK(m5.main_gpu == 0 && !m5.main_gpu_set);
+        CHECK(!parse_server_args(V{ "s", "-mg" }, nullptr, nullptr, nullptr).main_gpu_set);                 // value missing
+        CHECK(parse_server_args(V{ "s", "-mg", "-1" }, nullptr, nullptr, nullptr).main_gpu == -1);
+    }
     if (fails) {
         fprintf(stderr, "args_test: %d failure(s)\n", fails);
         return 1;

@@ -26,6 +26,14 @@ void gpu_release_block_buffer(moe_cache_backend_ctx * c) {
     }
 }
 
+// TRAPS-A: one long-prompt block ran on the CPU instead of the GPU: count it, and say so at 1, 2, 4, 8 ... (mc_fallback_note.h), without MOE_CACHE_STATS
+void note_gpu_fallback(state_t & s, const char * why) {
+    const uint64_t n = ++s.gpu_fallbacks;
+    if (mcfb::should_print(n)) {
+        fprintf(stderr, "%s\n", mcfb::running_line(n, why).c_str());
+    }
+}
+
 // After a GPU call threw: no more GPU blocks or hybrid groups, and wait (without throwing) for anything the GPU may still be doing with our buffers.
 // PLUGIN-1404: the GPU blocks are not off for good: they wait a growing number of graphs (mcguard::throw_backoff_graphs) and are tried again; the hybrid
 // bank (its allocator may be in an unknown state) stays off. After too many throws the GPU blocks stay off.
@@ -100,6 +108,7 @@ bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * c
         fprintf(stderr, "moe-cache: the GPU block threw (%s): this block runs on the CPU (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
         gpu_failed_cleanup(c, s);
         seg.clear();
+        c->seg_why = "the GPU block threw an error";
     });
 }
 
@@ -201,7 +210,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
 #else
         // no sysfs: the launcher passes the efficiency cores as a mask (Windows: GetLogicalProcessorInformationEx, lowest efficiency class)
         if (s.exec_ecores > 0) {
-            if (const char * m = getenv("MOE_CACHE_ECORE_MASK")) {
+            if (const char * m = getenv("MOE_CACHE_ECORE_MASK"); m && !mcenv::is_off(m)) {     // TRAPS-D: "off" was read as hex digits
                 for (int cpu : mask_cpus(m)) {
                     if (extra >= s.exec_ecores) {
                         break;
@@ -215,7 +224,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         s.pool.reset(new exec_pool_t());
         if (s.exec_ccd) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
             const char * off = getenv("MOE_CACHE_CPU_PIN");
-            const bool try_read = pins.empty() && extra == 0 && !(off && strcmp(off, "off") == 0);
+            const bool try_read = pins.empty() && extra == 0 && !mcenv::is_off(off);
             const char * why = mcccd::setup(try_read ? mcccd::read_topology() : mcccd::topo_t(), !pins.empty(), extra, off, n, s.pool->ccd, cpus);
             if (why) {
                 fprintf(stderr, "moe-cache: CCD split not used: %s\n", why);
@@ -672,16 +681,20 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         return GGML_STATUS_ABORTED;
     }
     be_forward_abort(c);          // the GPU backend may have been started by an earlier graph
-    if (s.cache_on && s.gpu_dev && !c->gpu_failed && s.graphs.load() >= c->gpu_retry_at) {
+    if (s.cache_on && s.gpu_dev && s.gpu_min_tokens > 0) {
         for (const auto & gr : groups_found) {
-            if (c->gpu_failed || s.graphs.load() < c->gpu_retry_at) {
-                break;      // PREFILL-622: a throw in an earlier group of this graph ended the GPU blocks: the rest go to the CPU without another try (and another log line)
-            }
             if (gr.n_tok < s.gpu_min_tokens) {
+                continue;
+            }
+            if (c->gpu_failed || s.graphs.load() < c->gpu_retry_at) {
+                // PREFILL-622: a throw in an earlier group of this graph ended the GPU blocks: the rest go to the CPU without another try (and another log line).
+                // TRAPS-A: such blocks (and those while the GPU waits after a failure) count as fallbacks too: they run on the CPU instead of the GPU
+                note_gpu_fallback(s, c->gpu_failed ? "GPU blocks are off for the rest of this run after an earlier GPU failure" : "GPU blocks pause after an earlier GPU failure");
                 continue;
             }
             std::vector<ggml_tensor *> seg;
             c->seg_nomem = false;
+            c->seg_why = nullptr;
             const uint64_t gs0 = seg_times ? now_ns() : 0;
             bool ok = gpu_segment_guarded(c, s, cg, gr.first, gr.last, seg);
             if (!ok && c->seg_nomem && c->hb_buf) {
@@ -699,7 +712,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     n->op = GGML_OP_NONE;
                 }
             } else {
-                s.gpu_fallbacks++;
+                note_gpu_fallback(s, c->seg_why);
             }
         }
     }

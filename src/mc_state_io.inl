@@ -385,6 +385,9 @@
                 fprintf(stderr, "moe-cache: of those, %llu ran on the second card %s (MOE_CACHE_GPU_DEV2)\n", (unsigned long long) gpu_alt_blocks.load(), ggml_backend_dev_name(gpu_dev2));
             }
         }
+        if (cache_on && !stats && gpu_dev && gpu_fallbacks.load() > 0) {      // TRAPS-A: the CPU fallbacks are said without MOE_CACHE_STATS too
+            fprintf(stderr, "%s\n", mcfb::exit_line(gpu_fallbacks.load(), gpu_nomem.load(), gpu_segments.load()).c_str());
+        }
         if (test_skip_pct >= 0) {       // TEST-1170: always printed (not only with MOE_CACHE_STATS): a timing run must say what it skipped
             const uint64_t sk = test_skipped, co = test_computed;
             fprintf(stderr, "moe-cache: TEST_SKIP_PCT=%d (timing test, output not valid): executor expert picks skipped %llu, computed %llu (%.1f%% skipped); "

@@ -46,6 +46,37 @@ inline bool flag_value(const char * v, bool def) {
 inline bool env_flag(const char * name, bool def) { return flag_value(getenv(name), def); }
 inline bool env_on(const char * name) { return env_flag(name, false); }
 
+// The value without surrounding blanks ("" for unset).
+inline std::string trimmed(const char * v) {
+    if (!v) {
+        return "";
+    }
+    std::string s(v);
+    size_t b = 0, e = s.size();
+    while (b < e && isspace((unsigned char) s[b])) b++;
+    while (e > b && isspace((unsigned char) s[e - 1])) e--;
+    return s.substr(b, e - b);
+}
+// Set to something (blank counts as unset, as in flag_value).
+inline bool is_set(const char * v) { return !trimmed(v).empty(); }
+// For switches whose value is not a plain boolean (a mode, a path, a device name, a CPU list): set and saying off (0 / off / false / no, any case,
+// or a number <= 0). Such a switch is "asked for" only when is_set(v) && !is_off(v): before this most of them tested strcmp(v, "0") only, so
+// MOE_CACHE_PACK=off looked for a pack file called "off" and MOE_CACHE_GPU_DEV2=false looked for a device called "false".
+inline bool is_off(const char * v) { return is_set(v) && !flag_value(v, true); }
+inline bool is_on(const char * v) { return is_set(v) && !is_off(v); }
+// Explicitly off as a word: 0 / off / false / no (any case, blanks ignored); a negative number is not one (for a threshold it means "the default").
+inline bool is_off_word(const char * v) {
+    std::string s = trimmed(v);
+    for (char & ch : s) ch = (char) tolower((unsigned char) ch);
+    return s == "0" || s == "off" || s == "false" || s == "no";
+}
+// Explicitly yes: 1 / on / true / yes (any case, blanks ignored). For modes where other words mean something else (MOE_CACHE_PACK=PATH, MOE_CACHE_REPACK=auto).
+inline bool is_yes_word(const char * v) {
+    std::string s = trimmed(v);
+    for (char & ch : s) ch = (char) tolower((unsigned char) ch);
+    return s == "1" || s == "on" || s == "true" || s == "yes";
+}
+
 // MOE_CACHE_HYBRID is a size, not a flag (AUD-004): MiB of GPU memory for the bank, "auto" = all that is free (as size_t -1), anything that is not a
 // positive number ("", 0, off, false, no, junk) = 0 = not asked. be_compute and hybrid_init both use this, so "off" cannot count as asked in one and as 0 MiB in the other.
 inline size_t hybrid_mib(const char * v) {
@@ -69,13 +100,44 @@ inline size_t hybrid_mib(const char * v) {
 // (Granite 3.1, T25; 2 and more are fine), so 1 becomes 2 and *clamped says so (the caller prints the warning). Unset keeps `dflt`.
 inline int gpu_min_tokens_value(const char * v, int dflt, bool * clamped = nullptr) {
     if (clamped) *clamped = false;
-    if (!v) return dflt;
+    if (!is_set(v)) return dflt;            // blank = unset (it was atoi("") = 0 = no GPU block)
     int n = atoi(v);
     if (n == 1) {
         n = 2;
         if (clamped) *clamped = true;
     }
     return n;
+}
+
+// TRAPS-B: the smallest batch the long-prompt GPU block takes, and why. llama.cpp's own op offload (what the block stands in for) is off with
+// --no-op-offload and starts at GGML_OP_OFFLOAD_MIN_BATCH tokens (ggml-vulkan / ggml-sycl / ggml-cann: atoi of the variable, default 32), so the
+// plugin follows both. Order: MOE_CACHE_GPU_MIN_TOKENS (set: wins, 1 -> 2 as above) > --no-op-offload (0 = no GPU block) > a positive
+// GGML_OP_OFFLOAD_MIN_BATCH (at least 2, for the same reason as the 1 -> 2 rule) > dflt. tokens <= 0 means no GPU block at all.
+struct gpu_min_t {
+    int tokens;
+    const char * source;        // "default", "MOE_CACHE_GPU_MIN_TOKENS", "--no-op-offload", "GGML_OP_OFFLOAD_MIN_BATCH"
+    bool clamped;               // MOE_CACHE_GPU_MIN_TOKENS=1 became 2
+};
+inline gpu_min_t gpu_min_tokens_rule(const char * env_min, bool no_op_offload, const char * env_ggml_min_batch, int dflt = 32) {
+    gpu_min_t r = { dflt, "default", false };
+    if (is_set(env_min)) {
+        r.tokens = gpu_min_tokens_value(env_min, dflt, &r.clamped);
+        r.source = "MOE_CACHE_GPU_MIN_TOKENS";
+        return r;
+    }
+    if (no_op_offload) {
+        r.tokens = 0;
+        r.source = "--no-op-offload";
+        return r;
+    }
+    if (env_ggml_min_batch) {
+        const int n = atoi(env_ggml_min_batch);
+        if (n > 0) {
+            r.tokens = n < 2 ? 2 : n;
+            r.source = "GGML_OP_OFFLOAD_MIN_BATCH";
+        }
+    }
+    return r;
 }
 
 }  // namespace mcenv

@@ -60,7 +60,25 @@ struct server_args {
     bool no_host = false;               // --no-host (LLAMA_ARG_NO_HOST): no GPU host buffer, so CPU weights may go to the repack buffer type
     bool device_none = false;           // --device none (LLAMA_ARG_DEVICE=none): llama.cpp offloads to no GPU
     std::vector<std::string> devices;   // --device A,B: the devices llama.cpp uses (empty: its default choice)
+    bool no_op_offload = false;         // TRAPS-B: --no-op-offload (also the launcher's -nopo); --op-offload turns it back on. No GPU block then
+    int main_gpu = 0;                   // TRAPS-B: -mg / --main-gpu N (LLAMA_ARG_MAIN_GPU); llama.cpp's default 0
+    bool main_gpu_set = false;          //   given on the command line or in the environment
+    std::string split_mode = "layer";   // -sm / --split-mode (LLAMA_ARG_SPLIT_MODE): none, layer (llama.cpp's default), row, tensor
 };
+
+// an integer, all of it ("1x" is not one); false leaves out alone (llama.cpp's std::stoi would stop the server on such a value)
+inline bool parse_int(const char * txt, int & out) {
+    if (!txt || !*txt) {
+        return false;
+    }
+    char * end = nullptr;
+    const long v = strtol(txt, &end, 10);
+    if (end == txt || *end != 0 || v < -1000000 || v > 1000000) {
+        return false;
+    }
+    out = (int) v;
+    return true;
+}
 
 inline void set_devices(server_args & r, const std::string & v) {
     r.devices.clear();
@@ -80,9 +98,17 @@ inline void set_devices(server_args & r, const std::string & v) {
     }
 }
 
-// args: the process command line (args[0] is the program); env_*: the values of LLAMA_ARG_REPACK, LLAMA_ARG_NO_HOST, LLAMA_ARG_DEVICE (or nullptr)
-inline server_args parse_server_args(const std::vector<std::string> & args, const char * env_repack, const char * env_no_host, const char * env_device) {
+// args: the process command line (args[0] is the program); env_*: the values of LLAMA_ARG_REPACK, LLAMA_ARG_NO_HOST, LLAMA_ARG_DEVICE,
+// LLAMA_ARG_MAIN_GPU, LLAMA_ARG_SPLIT_MODE (or nullptr). llama.cpp has no environment variable for --no-op-offload.
+inline server_args parse_server_args(const std::vector<std::string> & args, const char * env_repack, const char * env_no_host, const char * env_device,
+                                     const char * env_main_gpu = nullptr, const char * env_split_mode = nullptr) {
     server_args r;
+    if (parse_int(env_main_gpu, r.main_gpu)) {
+        r.main_gpu_set = true;
+    }
+    if (env_split_mode && *env_split_mode) {
+        r.split_mode = env_split_mode;
+    }
     if (falsey(env_repack)) {
         r.repack = false;
     } else if (truthy(env_repack)) {
@@ -105,6 +131,16 @@ inline server_args parse_server_args(const std::vector<std::string> & args, cons
             r.no_host = true;
         } else if (is_one_of(a, { "-dev", "--device" }) && i + 1 < args.size()) {
             set_devices(r, args[++i]);
+        } else if (is_one_of(a, { "-nopo", "--no-op-offload" })) {
+            r.no_op_offload = true;
+        } else if (a == "--op-offload") {
+            r.no_op_offload = false;
+        } else if (is_one_of(a, { "-mg", "--main-gpu" }) && i + 1 < args.size()) {
+            if (parse_int(args[++i].c_str(), r.main_gpu)) {
+                r.main_gpu_set = true;
+            }
+        } else if (is_one_of(a, { "-sm", "--split-mode" }) && i + 1 < args.size()) {
+            r.split_mode = args[++i];
         }
     }
     return r;

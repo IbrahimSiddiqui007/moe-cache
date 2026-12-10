@@ -8,7 +8,7 @@ ggml_backend_buffer_t buffer_init_padded(ggml_backend_buffer_type_t buft, const 
 // llama-server's own settings that decide where its CPU weights go (read once: environment, then the command line, the last occurrence winning)
 static const mcargs::server_args & server_args() {
     static const mcargs::server_args a = mcargs::parse_server_args(plat::command_line(), getenv("LLAMA_ARG_REPACK"), getenv("LLAMA_ARG_NO_HOST"),
-                                                                   getenv("LLAMA_ARG_DEVICE"));
+                                                                   getenv("LLAMA_ARG_DEVICE"), getenv("LLAMA_ARG_MAIN_GPU"), getenv("LLAMA_ARG_SPLIT_MODE"));
     return a;
 }
 
@@ -125,6 +125,9 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
     state_t() {
         stats = mcenv::env_on("MOE_CACHE_STATS");
         fprintf(stderr, "moe-cache: plugin v0.3.10 (ggml backend API %d) build %s, running with ggml %s (%s)\n", GGML_BACKEND_API_VERSION, MC_BUILD_COMMIT_STR, ggml_version(), ggml_commit());
+        if (!mctest::from_environment().empty()) {      // TRAPS-E: every MOE_CACHE_TEST_* switch that is set, named once at start
+            fprintf(stderr, "%s\n", mctest::warning_line(mctest::from_environment()).c_str());
+        }
         if (!moe_cache_tested_ggml(ggml_version())) {
             fprintf(stderr, "moe-cache: warning: tested with ggml %s only (this is %s); if the server crashes or the plugin misbehaves, rebuild it against your llama.cpp headers (or set MOE_CACHE_DISABLE=1)\n", MOE_CACHE_TESTED_GGML[0] ? MOE_CACHE_TESTED_GGML : "0.29 (API 3) and 1.0 (API 4)", ggml_version());
         }
@@ -156,15 +159,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         const char * gib = getenv("MOE_CACHE_SIZE_GIB");
         std::string file_s;
         const char * file = plat::env_utf8("MOE_CACHE_GGUF", file_s) ? file_s.c_str() : nullptr;
-        if (!gib) {
-            fprintf(stderr, "moe-cache: pass-through mode (no cache), layers %s\n", layer_range().c_str());
-            return;
-        }
         auto fail = [&](const std::string & m) {
             fprintf(stderr, "moe-cache: %s - plugin disabled, the model loads the normal way\n", m.c_str());
             disabled = true;
         };
-        if (const char * dis = getenv("MOE_CACHE_DISABLE"); dis && *dis && strcmp(dis, "0") != 0) {      // =0 or empty means "not disabled"
+        // TRAPS-C: MOE_CACHE_DISABLE and the API/ABI checks come BEFORE the pass-through return (tests/passthrough_order_test.py checks the order):
+        // a disabled or mismatched plugin says so and claims nothing (disabled: dev_supports_op returns false) in pass-through mode too
+        if (mcenv::env_on("MOE_CACHE_DISABLE")) {      // 0 / off / false / no or empty means "not disabled" (mc_env.h)
             fail("MOE_CACHE_DISABLE is set");
             return;
         }
@@ -182,6 +183,10 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 return;
             }
         }
+        if (!gib) {
+            fprintf(stderr, "moe-cache: pass-through mode (no cache), layers %s\n", layer_range().c_str());
+            return;
+        }
         if (!file) {
             fail("MOE_CACHE_GGUF is not set");
             return;
@@ -194,8 +199,8 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // the budget (available + this process's private memory) does not shrink for it.
         // =2: also FILE_FLAG_RANDOM_ACCESS (no read-ahead around each expert; A/B switch)
         if (const char * v = getenv("MOE_CACHE_WIN_BUFFERED")) {
-            win_buffered = strcmp(v, "0") != 0;
-            win_random = strcmp(v, "2") == 0;
+            win_buffered = mcenv::flag_value(v, win_buffered);           // TRAPS-D: off / false / no are off too (only "0" was)
+            win_random = win_buffered && mcenv::trimmed(v) == "2";
         }
         if (win_buffered) {
             plat::count_file_cache() = true;
@@ -293,10 +298,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // File-view pages cost no commit; a hard working-set minimum (update_ws_min) keeps the resident ones in RAM. Which experts are resident,
         // prefetch and the executor work exactly as on Linux; only loading (touch the view instead of reading into private pages) and eviction
         // (drop the pages from the working set; they stay in the file cache) differ.
-        win_view = true;
-        if (const char * v = getenv("MOE_CACHE_WIN_VIEW")) {
-            win_view = strcmp(v, "0") != 0;
-        }
+        win_view = mcenv::env_flag("MOE_CACHE_WIN_VIEW", true);
         if (pack_on) {
             win_view = false;       // the pack's reads fill private memory
         }
@@ -327,7 +329,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         }
         // Private memory (MOE_CACHE_WIN_VIEW=0, the expert pack, a failed view map): read through the Windows file cache by default too, as the views do.
         // Flash-Next Q2_0 on the PC, ABBA: reader speed 0.26 -> 0.84 GB/s, decode +39 %, prompts 2x, text identical (RESULTS 75). MOE_CACHE_WIN_BUFFERED=0: unbuffered.
-        if (!win_view && !win_buffered && !getenv("MOE_CACHE_WIN_BUFFERED")) {
+        if (!win_view && !win_buffered && !mcenv::is_set(getenv("MOE_CACHE_WIN_BUFFERED"))) {
             // all shards or none: a mix of buffered and unbuffered handles would make the budget (count_file_cache) wrong for the unbuffered ones
             std::vector<plat::file_t> nf;
             for (size_t si = 0; si < fds.size(); si++) {
@@ -360,10 +362,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // cache like private memory, so the budget (tune(): RssAnon + view_bytes) is unchanged; no mlock (RLIMIT_MEMLOCK), the kernel may reclaim
         // resident experts. Laptop ABBA (Qwen3.6, 10 GB cgroup): steady decode +4.7 % (every pair +0.8 to +8.4 %), first request +49 %, tokens
         // identical (RESULTS 66); kept under the owner's rule of 2026-10-28 (every repeatable exact gain).
-        win_view = true;
-        if (const char * v = getenv("MOE_CACHE_LINUX_VIEW")) {
-            win_view = strcmp(v, "0") != 0;
-        }
+        win_view = mcenv::env_flag("MOE_CACHE_LINUX_VIEW", true);
         if (pack_on) {
             win_view = false;       // the pack's reads fill private memory
         }
@@ -397,22 +396,60 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         if (const char * v = getenv("MOE_CACHE_TEST_READ_DELAY_US")) {
             test_read_delay_us = std::max(0, atoi(v));
         }
-        if (const char * v = getenv("MOE_CACHE_TEST_POISON_READS")) {
-            test_poison = strcmp(v, "0") != 0;
-        }
+        test_poison = mcenv::env_on("MOE_CACHE_TEST_POISON_READS");
         const char * direct_env = getenv("MOE_CACHE_DIRECT");   // 1 / 0 forces it; unset = on when the model does not fit (decided below)
-        direct_ok = direct_env && strcmp(direct_env, "0") != 0;
-        if (const char * v = getenv("MOE_CACHE_GPU_MIN_TOKENS")) {
-            bool clamped = false;
-            gpu_min_tokens = mcenv::gpu_min_tokens_value(v, gpu_min_tokens, &clamped);      // DECODE-104: 1 is not allowed (see mc_env.h)
-            if (clamped) {
+        direct_ok = mcenv::is_set(direct_env) && mcenv::flag_value(direct_env, false);     // TRAPS-D: blank = unset (auto), off / false / no = off
+        // the GPU llama.cpp offloads to: --device none means none; --device A,B the first GPU of that list; else its default choice below
+        const mcargs::server_args & sa = server_args();
+        {
+            // TRAPS-B: MOE_CACHE_GPU_MIN_TOKENS, else llama.cpp's --no-op-offload (no block) and GGML_OP_OFFLOAD_MIN_BATCH, else 32 (mc_env.h)
+            const mcenv::gpu_min_t gm = mcenv::gpu_min_tokens_rule(getenv("MOE_CACHE_GPU_MIN_TOKENS"), sa.no_op_offload, getenv("GGML_OP_OFFLOAD_MIN_BATCH"), gpu_min_tokens);
+            gpu_min_tokens = gm.tokens;
+            gpu_min_src = gm.source;
+            if (gm.clamped) {
                 // 1-token batches on the GPU produce one repeated token (Granite 3.1, T25; 2+ tokens are fine) and would upload whole layers for every
                 // decoded token anyway: the executor handles single tokens
                 fprintf(stderr, "moe-cache: MOE_CACHE_GPU_MIN_TOKENS=1 is not supported (wrong output for single-token batches): using 2\n");
             }
         }
-        // the GPU llama.cpp offloads to: --device none means none; --device A,B the first GPU of that list; else its default choice below
-        const mcargs::server_args & sa = server_args();
+        // TRAPS-B: --split-mode none keeps one device of llama.cpp's list, the one --main-gpu names (mc_devpick.h): the block goes there too
+        if (sa.split_mode == "none" && gpu_min_tokens > 0 && !sa.device_none) {
+            std::vector<ggml_backend_dev_t> cand;
+            std::vector<size_t> order;
+            if (!sa.devices.empty()) {
+                for (size_t k = 0; k < sa.devices.size(); k++) {
+                    cand.push_back(ggml_backend_dev_by_name(sa.devices[k].c_str()));
+                    order.push_back(k);
+                }
+            } else {
+                std::vector<mcdev::dev_info_t> info;
+                for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+                    ggml_backend_dev_t d = ggml_backend_dev_get(i);
+                    const auto t = ggml_backend_dev_type(d);
+                    ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d);
+                    ggml_backend_dev_props pr;
+                    ggml_backend_dev_get_props(d, &pr);
+                    cand.push_back(d);
+                    info.push_back({ t == GGML_BACKEND_DEVICE_TYPE_GPU ? mcdev::DK_GPU : t == GGML_BACKEND_DEVICE_TYPE_IGPU ? mcdev::DK_IGPU : mcdev::DK_OTHER,
+                                     r && ggml_backend_reg_name(r) && std::string(ggml_backend_reg_name(r)) == "RPC", pr.device_id ? pr.device_id : "", (const void *) r });
+                }
+                order = mcdev::llama_device_order(info);
+            }
+            const long e = mcdev::main_gpu_entry(order, sa.main_gpu);
+            ggml_backend_dev_t d = e >= 0 ? cand[(size_t) e] : nullptr;
+            const auto t = d ? ggml_backend_dev_type(d) : GGML_BACKEND_DEVICE_TYPE_CPU;
+            if ((t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) && block_device_ok(d)) {
+                gpu_dev = d;
+                gpu_pick_why = "--split-mode none, --main-gpu " + std::to_string(sa.main_gpu);
+            } else {
+                gpu_min_tokens = 0;          // the device llama.cpp keeps is no usable GPU (or none): no block, as llama.cpp offloads nowhere else
+                gpu_min_src = "--split-mode none";
+                gpu_pick_why = "--split-mode none, --main-gpu " + std::to_string(sa.main_gpu) + ": no usable GPU at that index";
+            }
+        } else if (sa.main_gpu_set && sa.main_gpu != 0) {
+            fprintf(stderr, "moe-cache: --main-gpu %d is not used with --split-mode %s (llama.cpp reads it only with --split-mode none): the long-prompt block "
+                            "keeps its usual GPU\n", sa.main_gpu, sa.split_mode.c_str());
+        }
         for (size_t k = 0; k < sa.devices.size() && gpu_min_tokens > 0 && !gpu_dev; k++) {
             ggml_backend_dev_t d = ggml_backend_dev_by_name(sa.devices[k].c_str());
             const auto t = d ? ggml_backend_dev_type(d) : GGML_BACKEND_DEVICE_TYPE_CPU;
@@ -420,7 +457,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 gpu_dev = d;
             }
         }
-        for (size_t i = 0; i < ggml_backend_dev_count() && gpu_min_tokens > 0 && !sa.device_none && sa.devices.empty(); i++) {
+        for (size_t i = 0; i < ggml_backend_dev_count() && gpu_min_tokens > 0 && !sa.device_none && sa.devices.empty() && gpu_pick_why.empty(); i++) {
             // a discrete GPU first, else an integrated one (ggml-vulkan reports APUs as IGPU; stock llama.cpp offloads to them too).
             // Taking only GPU left the Vega 8 unused: prefill 363 vs stock 693 tok/s (mini PC, T7); with the iGPU 569-597
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
@@ -438,11 +475,12 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         }
         // N3/MG5 (MOE_CACHE_GPU_DEV2=auto|1|DEVICE-NAME, default off): a second card for the long-prompt block. auto: the next discrete GPU of the same backend as the
         // first (an iGPU only when named); a name: that device. Used only for a block that does not fit on the first card but fits on the second. Never run on two discrete cards.
-        if (const char * v = getenv("MOE_CACHE_GPU_DEV2"); v && *v && strcmp(v, "0") != 0 && gpu_dev) {
-            const bool any = strcmp(v, "1") == 0 || strcmp(v, "auto") == 0;
+        if (const char * v = getenv("MOE_CACHE_GPU_DEV2"); mcenv::is_on(v) && gpu_dev) {        // TRAPS-D: 0 / off / false / no = off
+            const std::string tv = mcenv::trimmed(v);
+            const bool any = tv == "auto" || tv == "1" || tv == "on" || tv == "true" || tv == "yes";
             const mcargs::server_args & sa2 = server_args();
             if (!any) {
-                gpu_dev2 = ggml_backend_dev_by_name(v);
+                gpu_dev2 = ggml_backend_dev_by_name(tv.c_str());
             } else {
                 for (size_t k = 0; k < ggml_backend_dev_count() && !gpu_dev2; k++) {
                     ggml_backend_dev_t d = ggml_backend_dev_get(k);
@@ -467,8 +505,8 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         }
         {
             const char * rp = getenv("MOE_CACHE_REPACK");
-            const std::string mode = rp ? rp : "auto";
-            bool want = mode == "on";
+            const std::string mode = mcenv::is_set(rp) ? mcenv::trimmed(rp) : "auto";
+            bool want = mcenv::is_yes_word(rp);       // TRAPS-D: 1 / true / yes as "on"; 0 / off / anything else = off
             if (mode == "auto") {
                 // do what stock llama.cpp does, so results stay identical. Its CPU buffer types are tried in the order ACCEL (this plugin), the
                 // host buffer of its first GPU, CPU_REPACK, CPU: with a GPU in use its CPU weights land in the GPU's host buffer and are not
@@ -563,7 +601,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                     fprintf(stderr, "moe-cache: llama-server's prompt cache (--cache-ram %ld MiB, from %s) is kept free: margin now %.2f GiB\n", cram, from, margin / 1073741824.0);
                 }
             }
-            if (!direct_env) {
+            if (!mcenv::is_set(direct_env)) {
                 // the model does not fit: SSD reads dominate, and reading straight into place (no bounce buffer, no page re-zeroing) was +22 % on gpt-oss-120b
                 size_t total = 0;
                 for (const auto & sp : shard_paths) {
@@ -636,8 +674,8 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         }
         fprintf(stderr, "moe-cache: cache mode, %.2f GiB, %zu tensors in %s, layers %s\n", budget / 1073741824.0, file_tensors.size(), file, layer_range().c_str());
         if (const char * ex = getenv("MOE_CACHE_EXEC")) {
-            exec_on = strcmp(ex, "0") != 0;
-            exec_force = strcmp(ex, "2") == 0;        // tests: never step aside, even when everything is resident and bandwidth-bound
+            exec_on = mcenv::flag_value(ex, exec_on);                       // TRAPS-D: off / false / no are off too (only "0" was)
+            exec_force = exec_on && mcenv::trimmed(ex) == "2";              // tests: never step aside, even when everything is resident and bandwidth-bound
         }
         if (const char * v = getenv("MOE_CACHE_TEST_SKIP_PCT")) {     // TEST-1170: timing only
             test_skip_pct = mctestskip::parse_pct(v);
@@ -664,9 +702,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                     fprintf(stderr, "moe-cache: warning: MOE_CACHE_POLICY=%s is not known (lru, classlru): using lru\n", v);
                 }
             }
-            if (const char * v = getenv("MOE_CACHE_IDLE_REBALANCE")) {
-                rb_on = strcmp(v, "0") != 0;
-            }
+            rb_on = mcenv::env_flag("MOE_CACHE_IDLE_REBALANCE", rb_on);
             if (const char * v = getenv("MOE_CACHE_IDLE_REBALANCE_MS")) {
                 rb_idle_ms = std::max(0, atoi(v));
                 rb_on = rb_on && rb_idle_ms > 0;      // 0 = off
@@ -703,12 +739,8 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         if (const char * v = getenv("MOE_CACHE_SCAN_TOKENS")) {
             scan_tokens = std::max(0, atoi(v));
         }
-        if (const char * v = getenv("MOE_CACHE_TILED_CACHE")) {
-            tiled_cache = strcmp(v, "0") != 0;
-        }
-        if (const char * v = getenv("MOE_CACHE_EXEC_CHECK")) {
-            exec_check = strcmp(v, "0") != 0;
-        }
+        tiled_cache = mcenv::env_flag("MOE_CACHE_TILED_CACHE", tiled_cache);
+        exec_check = mcenv::env_flag("MOE_CACHE_EXEC_CHECK", exec_check);
         if (const char * v = getenv("MOE_CACHE_EXEC_MAXCOL")) {
             exec_maxcol = std::max(1, std::min(EXEC_MAXCOL, atoi(v)));
         }
@@ -743,9 +775,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         } else if (defer_evict) {
             fprintf(stderr, "moe-cache: MOE_CACHE_DEFER_EVICT=1 needs the executor's reader threads (MOE_CACHE_EXEC=0 is set): evictions give pages back at once\n");
         }
-        if (const char * sb = getenv("MOE_CACHE_SIBLINGS")) {
-            siblings = strcmp(sb, "0") != 0;
-        }
+        siblings = mcenv::env_flag("MOE_CACHE_SIBLINGS", siblings);
         std::string trace_path;
         if (plat::env_utf8("MOE_CACHE_TRACE_IDS", trace_path)) {
             trace_f = fopen_private(trace_path.c_str());
@@ -754,7 +784,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             coalesce_bytes = (size_t) std::max(0, atoi(v)) << 20;
         }
 #ifdef __linux__
-        if (getenv("MOE_CACHE_STATS_SIGNAL")) {
+        if (mcenv::env_on("MOE_CACHE_STATS_SIGNAL")) {
             if (plat::wake_pipe_create(g_stats_pipe)) {
                 struct sigaction sa;
                 memset(&sa, 0, sizeof(sa));
@@ -776,7 +806,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
 #elif defined(_WIN32)
         // no signals: setting the named event Local\moe-cache-stats-<pid> prints one snapshot (tools/windows_test.ps1 does it before stopping the
         // server, which on Windows is killed, so the summary at exit never appears)
-        if (getenv("MOE_CACHE_STATS_SIGNAL")) {
+        if (mcenv::env_on("MOE_CACHE_STATS_SIGNAL")) {
             char name[64];
             snprintf(name, sizeof(name), "Local\\moe-cache-stats-%lu", plat::process_id());
             g_stats_event = CreateEventA(nullptr, FALSE, FALSE, name);

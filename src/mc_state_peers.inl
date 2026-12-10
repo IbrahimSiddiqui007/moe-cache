@@ -29,7 +29,7 @@
     // called once, when the auto-mode budget is set
     void peers_start() {
         const char * d = getenv("MOE_CACHE_PEERS");
-        if (!d || !*d || !auto_mode) {
+        if (!mcenv::is_on(d) || !auto_mode) {        // TRAPS-D: =0 / off made a peer folder called "0" / "off"
             return;
         }
         std::error_code ec;
