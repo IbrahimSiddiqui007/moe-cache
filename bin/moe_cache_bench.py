@@ -158,13 +158,18 @@ def launcher_plan(model, ls, ram, ctx, extra, limit_gb=None):
 def plan_summary(line):
     """The settings worth reporting from the launcher's command line: experts on the CPU, GPU layers, context, micro-batch, KV type."""
     keep = []
-    for flag in ("--n-cpu-moe", "-ngl", "-c", "-ub", "-ctk", "-ctv", "-fa", "--cache-ram"):
-        m = re.search(r"(?:^|\s)" + re.escape(flag) + r"\s+(\S+)", line)
-        if m:
-            keep.append(f"{flag} {m.group(1)}")
-    for flag, n in (("-ctk", "LLAMA_ARG_CACHE_TYPE_K"), ("-ctv", "LLAMA_ARG_CACHE_TYPE_V")):      # DeepSeek e4692071 note 5: the launcher passes none when the environment sets it
-        if not re.search(r"(?:^|\s)" + re.escape(flag) + r"\s", line) and os.environ.get(n):
+    val = lambda *flags: next((m.group(1) for f in flags for m in [re.search(r"(?:^|\s)" + re.escape(f) + r"[\s=]+(\S+)", line)] if m), None)
+    for flag in ("--n-cpu-moe", "-ngl", "-c", "-ub"):
+        if val(flag):
+            keep.append(f"{flag} {val(flag)}")
+    for flag, long_, n in (("-ctk", "--cache-type-k", "LLAMA_ARG_CACHE_TYPE_K"), ("-ctv", "--cache-type-v", "LLAMA_ARG_CACHE_TYPE_V")):
+        if val(flag, long_):                  # a flag, short or long, wins over the environment (Codex aa551d2b note 5)
+            keep.append(f"{flag} {val(flag, long_)}")
+        elif os.environ.get(n):               # DeepSeek e4692071 note 5: the launcher passes none when the environment sets it
             keep.append(f"{flag} {os.environ[n]} (from {n})")
+    for flag in ("-fa", "--cache-ram"):
+        if val(flag):
+            keep.append(f"{flag} {val(flag)}")
     m = re.search(r"MOE_CACHE_SIZE_GIB=(\S+)", line)
     if m:
         keep.append(f"cache {m.group(1)} GiB")

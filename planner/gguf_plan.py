@@ -444,6 +444,15 @@ def kv_type_of(k, v):
     return (k, v), unknown
 
 
+KV_ENV_ALL = ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V")
+
+
+def fit_env():
+    """The environment for llama-fit-params: without LLAMA_ARG_CACHE_TYPE_* (Codex aa551d2b note 4: the planned types go as flags, kv_flags; f16 has none, so an inherited
+    q4_0 was measured where f16 was planned)."""
+    return {k: v for k, v in os.environ.items() if k not in KV_ENV_ALL}
+
+
 def kv_flags(kv):
     """The -ctk / -ctv flags for a KV type as the planner holds it: False / "f16" = none (llama.cpp's f16), True = q8_0 both, a type name = that type both, a (K, V) pair
     = those types (llama-fit-params and the multi-GPU projection; before, only True gave flags, so q4_0 or a mix was measured as f16)."""
@@ -1098,7 +1107,7 @@ def fit_params_buffer_mib(fit_params, path, ctx, ub, kv_q8=False, timeout=90):
         try:
             cmd = [fit_params, "-m", path, "-c", str(ctx), "-ub", str(ub), "-b", str(max(ub, 2048)), "-ngl", "99", "--n-cpu-moe", "999", "--fit-print", "on"]
             cmd += kv_flags(kv_q8)        # the KV types as planned (q4_0, a K / V mix: their own flags and key; DeepSeek e76491fe note 1)
-            v = parse_fit_params_compute_mib(subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout).stdout)
+            v = parse_fit_params_compute_mib(subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=fit_env()).stdout)
         except Exception:
             pass
         if v is not None and dkey:
@@ -1724,7 +1733,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                     ub_over_fit = u
                     break
         draft_what = "the MTP draft and the draft model" if (mtp and draft_model) else "the MTP draft" if mtp else "the draft model" if draft_model else None      # what draft_for counted (DeepSeek 3a8fce84 note 3)
-        ub_over = {"over_mib": math.ceil(-(room + block) / MiB), "fit": ub_over_fit, "draft_mib": math.ceil(draft_for(ub) / MiB), "draft_what": draft_what}      # ceil: an exact N MiB is N, a part of one is 1
+        ub_over = {"over_mib": math.ceil(-(room + block) / MiB), "fit": ub_over_fit, "draft_mib": math.ceil(draft_for(ub) / MiB), "draft_what": draft_what,
+                   "block_mib": int(block // MiB)}      # block_mib: 0 when the plan reserves no long-prompt block (stock): the warning then names none (Codex aa551d2b note 3); ceil: an exact N MiB is N, a part of one is 1
     if fixed_ub:
         why.append(f"micro-batch {ub} as asked")
     elif want_cache and ub > 1024 and room > 0 and (plugin or not keep_ub or room < 1536 * 1048576):

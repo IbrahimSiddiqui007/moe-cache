@@ -4364,6 +4364,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     tuned = None
     desk_kw = None
     a.walk_floor = None
+    a.ub_over_line = None          # Codex aa551d2b note 3: the over-full warning of THIS tune; said once, for the final plan (over_full_line), not for a provisional one
     ub_asked = a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")
     a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # your -ub above the measured compact range: see loop_default_on
     # DeepSeek 3a8fce84 (pre-existing): your own -ctk / -ctv after -- are sized as given (q4_0, a K q8_0 / V q4_0 pair), as the dense path does (kv_plan_type); kv_q8 alone is
@@ -4427,11 +4428,12 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                     "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
             if tuned.get("ub_over") and not a.cpu_only:          # stage-2 arm B (main38 12-10): an asked -ub that does not fit even without the block was planned silently
                 o = tuned["ub_over"]
+                blk = bool(o.get("block_mib"))          # a stock plan reserves no long-prompt block: no word about one (Codex aa551d2b note 3)
                 parts = "model weights, KV cache, compute buffer" + (f", {o.get('draft_what') or 'the draft'} ({o['draft_mib']} MiB)" if o.get("draft_mib") else "") + " and reserve"   # DeepSeek 099eedcc note 3
-                say(f"moe-cache: WARNING: -ub {ub_asked} does not fit on the GPU by this plan, even without the long-prompt block: {parts} "
-                    f"are about {o['over_mib']} MiB more than the card's free memory (estimates). llama-server may fail to allocate or run slowly, and long prompts are read "
-                    f"on the CPU; " + (f"-ub {o['fit']} fits with the block" if o.get("fit") else "no smaller -ub fits either")
-                    + ". Kept as asked: a smaller --ub" + (", a smaller context or --fast=kv leaves" if not kv_q8 and not kv_user else " or a smaller context leaves") + " room", err=True)
+                a.ub_over_line = (f"moe-cache: WARNING: -ub {ub_asked} does not fit on the GPU by this plan" + (", even without the long-prompt block" if blk else "") + f": {parts} "
+                    f"are about {o['over_mib']} MiB more than the card's free memory (estimates). llama-server may fail to allocate or run slowly"
+                    + (", and long prompts are read on the CPU; " if blk else "; ") + (f"-ub {o['fit']} fits" + (" with the block" if blk else "") if o.get("fit") else "no smaller -ub fits either")
+                    + ". Kept as asked: a smaller --ub" + (", a smaller context or --fast=kv leaves" if not kv_q8 and not kv_user else " or a smaller context leaves") + " room")
                 # --fast=kv is offered only for an f16 KV cache the launcher chose: your own -ctk / -ctv win over it (q8_0: it does nothing; q4_0: it would be bigger)
             if tuned.get("ub_fit") and lm_:
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block: long prompts are read on the CPU; -ub {tuned['ub_fit']} fits "
@@ -4895,24 +4897,33 @@ def kv_plan_type(extra, kv_q8=False):
 KV_LADDER = (("f16", "f16"), ("q8_0", "q8_0"), ("q8_0", "q4_0"), ("q4_0", "q4_0"))      # the entries of dense_gpu_fit_pair(..., with_q4=True), largest first
 
 
-def kv_fit_index(kv_k, kv_v=None):
+def kv_fit_index(kv_k, kv_v=None, model=None):
     """Which entry of the dense_gpu_fit_pair(..., with_q4=True) ladder (KV_LADDER: f16, q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0) sizes these KV types: the entry itself, else
     the smallest entry that is NOT smaller (bytes per K + V value, gguf_plan.KV_ELEM_BY_NAME; an unknown type counts as f16), so a fit is never judged on a smaller cache.
     None when every entry is smaller (f32): the fit is unknown then. A type not given is llama.cpp's f16, for V as for K (DeepSeek e4692071 note 2: -ctk q4_0 alone counted
-    as q4_0 / q4_0 and was sized too small)."""
+    as q4_0 / q4_0 and was sized too small). model: the bytes are the model's own KV cache (gguf_plan.kv_bytes: its K and V widths, which differ on MLA and some
+    other layouts; Codex aa551d2b note 2), else bytes per K + V value."""
     kv = (kv_k or "f16", kv_v or "f16")
     if kv in KV_LADDER:
         return KV_LADDER.index(kv)
     planner_path()
-    from gguf_plan import KV_ELEM_BY_NAME
-    b = lambda p: sum(KV_ELEM_BY_NAME.get(t, 2.0) for t in p)
+    import gguf_plan as gp_
+    size = {p: sum(gp_.KV_ELEM_BY_NAME.get(t, 2.0) for t in p) for p in KV_LADDER + (kv,)}
+    if model:
+        try:
+            real = {p: gp_.kv_bytes(model, 65536, gp_.kv_type_of(*p)[0]) for p in size}
+            if all(real.values()):          # a layout kv_bytes does not model (None): bytes per value, as before
+                size = real
+        except Exception:
+            pass
+    b = size.__getitem__
     fits = [i for i, e in enumerate(KV_LADDER) if b(e) >= b(kv)]
     return max(fits, key=lambda i: -b(KV_LADDER[i])) if fits else None
 
 
-def kv_fit_entry(pair, kv_k, kv_v=None):
-    """The ladder entry of dense_gpu_fit_pair for these KV types (kv_fit_index; a shorter ladder takes its last entry, which is larger); None when unknown."""
-    i = kv_fit_index(kv_k, kv_v)
+def kv_fit_entry(pair, kv_k, kv_v=None, model=None):
+    """The ladder entry of dense_gpu_fit_pair for these KV types (kv_fit_index, with the model's K / V widths; a shorter ladder takes its last entry, which is larger); None when unknown."""
+    i = kv_fit_index(kv_k, kv_v, model)
     return pair[min(i, len(pair) - 1)] if pair and i is not None else None
 
 
@@ -4951,7 +4962,7 @@ def load_mode_fit_none(a, cmd, extra, machine, ctx, pair, kv_name, kv_v=None):
         return None
     if any(x in ("--load-mode", "-lm", "--mmap", "--no-mmap", "--mlock") or x.startswith(("--load-mode=", "-lm=")) for x in extra):
         return None
-    r = kv_fit_entry(pair, kv_name, kv_v)          # LAUNCHER-1063: each ladder type is sized as itself, any other as the nearest entry that is not smaller (unknown: mmap stays)
+    r = kv_fit_entry(pair, kv_name, kv_v, a.model)          # LAUNCHER-1063: each ladder type is sized as itself, any other as the nearest entry that is not smaller (unknown: mmap stays)
     if not r or not r["fits"]:
         return None
     return "the model fits fully on the GPU: --load-mode none (no memory-mapped copy of the file in RAM while loading; seen on one PC run, no published record yet; --exact or --load-mode after -- keeps llama.cpp's default)"
@@ -6880,7 +6891,8 @@ def llama_arg_env_lines(cmd, environ=None):
             out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but {KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)][0]} is on the command line and wins in llama-server: "
                        "your setting is NOT used")
         elif name in KV_ENV_DRAFT:
-            out.append(f"moe-cache: {name}={environ[name]} is set: the draft model's KV type; llama-server uses it and the launcher's memory plan sizes it"
+            out.append(f"moe-cache: {name}={environ[name]} is set: the draft's KV type; llama-server uses it. The launcher's memory plan sizes it for a draft model you give "
+                       "(-md); the MTP draft estimate still counts f16 (Codex aa551d2b note 6)"
                        if environ[name] else f"moe-cache: {name} is set but empty: ignored")
         elif name in KV_ENV and not environ[name]:      # DeepSeek c203654e note 5: an empty value is no type (llama-server and the plan both ignore it)
             out.append(f"moe-cache: {name} is set but empty: ignored (llama-server and the launcher's memory plan use f16 or the -ctk / -ctv given)")
@@ -6936,7 +6948,7 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
     r = None
     if dense and not expect:
         pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine))
-        r = kv_fit_entry(pair, *kv_given(extra))          # flags or environment (DeepSeek c203654e note 1)
+        r = kv_fit_entry(pair, *kv_given(extra), model)          # flags or environment (DeepSeek c203654e note 1)
         expect = bool(r and not r["fits"])
     EXPECT_CPU_WORK[0] = expect
     LOAD_NONE_BY_RULE[0] = False
@@ -7471,7 +7483,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         return cmd, ub
     try:
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine))
-        fit = kv_fit_entry(triple, *kv_given(cmd))
+        fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
     except Exception:
         fit = None
     if not fit or fit.get("fits"):
@@ -7845,6 +7857,8 @@ def _launch_plan(a, extra, argv, machine):
     kv_q8, tuned, desk_kw, ub_asked = kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, dense)
     kv_q8, tuned, desk_kw, ub_asked = long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked)
     draft_memory_line(tuned)
+    if getattr(a, "ub_over_line", None):          # the final plan's over-full warning (a kv-fit retune that fits has cleared it; Codex aa551d2b note 3)
+        say(a.ub_over_line, err=True)
     ub, ncmoe, no_vram = layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls)
     # LAUNCHER-1285 (loop-speed-2): the looped-model stage runs on the ncmoe the GPU-cache stage resolved (a cache too small to keep becomes the planner's static N, a normal spilled
     # placement that gets the use-count order; a real cache plan, 999, stays untouched). That order changes the CUDA auto-cache fallback command (-ub 2048 + op-offload -> -ub 128 +

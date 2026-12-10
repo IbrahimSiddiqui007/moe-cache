@@ -1949,7 +1949,9 @@ function monTiles() {
 function monKv(el, rows) { $(el).innerHTML = rows.filter(r => r[1] != null && r[1] !== "").map(r => `<div>${esc(r[0])}</div><div>${esc(r[1])}</div>`).join("") || '<div class="small">nothing yet</div>'; }
 function monPanels() {
   const d = M.data, p = d.plan || {}, ex = d.extra || {}, a = d.approx || {}, m = d.mtp || {};
-  const kv = p.kv_k || p.kv_v ? (p.kv_k || "f16") + (p.kv_v && p.kv_v != p.kv_k ? " / " + p.kv_v : "") : "";
+  // Codex aa551d2b note 5: a type not on the command line is "not known" when llama-server's environment cannot be read (Windows), not f16; unset V is f16, as in llama.cpp
+  const kvu = (p.kv_source || "").includes("not known"), kvd = kvu ? "not known" : "f16", kk = p.kv_k || kvd, kvv = p.kv_v || kvd;
+  const kv = p.kv_k || p.kv_v || kvu ? kk + (kvv != kk ? " / " + kvv : "") + (kvu ? " (llama-server's environment is not readable here)" : (p.kv_source || "").includes("environment") ? " (from the environment)" : "") : "";
   monKv("monplan", [["mode", p.mode], ["device", p.device || (d.totals || {}).gpu], ["GPU layers (-ngl)", p.ngl], ["experts on the CPU, layers", p.cpu_moe_all ? "all" : p.cpu_moe_layers], ["-ub / -b", p.ub ? p.ub + (p.b ? " / " + p.b : "") : ""],
     ["KV cache type", kv + (p.kv_approx ? " (" + p.kv_approx + ")" : "")], ["context", p.ctx], ["threads", p.threads], ["parallel slots", p.parallel], ["flash attention", p.flash_attn], ["agent mode", p.agent ? "yes" : ""], ["MTP", p.mtp ? "on" : ""], ["approximate tier", p.approx], ["cache policy", ex.policy]].concat(Object.entries(p.env || {}).filter(([k]) => !/_(LIB|GGUF|PROFILE)$/.test(k)).map(([k, v]) => [k.replace("MOE_CACHE_", ""), v])));
   $("mondec").innerHTML = (p.decisions || []).slice(-8).map(l => `<li>${esc(l)}</li>`).join("");

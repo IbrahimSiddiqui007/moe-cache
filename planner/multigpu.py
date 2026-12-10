@@ -191,7 +191,7 @@ def fit_check(fit_params, path, ctx, ub, args, n_cpu_moe, cards, kv_q8=False, ma
             text = runner(cmd)
         else:
             import subprocess
-            text = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+            text = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=gguf_plan.fit_env()).stdout       # the planned KV flags only (Codex aa551d2b note 4)
     except Exception:
         return None
     got = parse_fit_print(text)

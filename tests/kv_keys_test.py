@@ -119,8 +119,70 @@ pm = [mon.plan_from_args([LS, "-m", "m.gguf"], kv_env=e) for e in (None, {}, {"L
 check("not known" in pm[0].get("kv_source", "") and "kv_k" not in pm[0] and "kv_source" not in pm[1] and pm[2].get("kv_k") == "q4_0" and "environment" in pm[2].get("kv_source", "")
       and pm[2].get("kv_approx"), f"monitor: environment not known -> said so (not f16); read and empty -> f16; read with q4_0 -> q4_0, approximate ({pm})")
 
+# --- Codex aa551d2b note 1: the Windows commit check reads the KV types per side (a flag wins per type, else the environment, empty = unset, unset = f16) ---
+import commit_guard as cg, gguf_plan as gp, multigpu
+FM = {"total": 21 * 2**30, "emb": 0.4 * 2**30, "n_layers": 40, "dense": False, "expert_per_layer": 0.45 * 2**30, "ffn_per_layer": 0.0, "ffn_layers": [], "kv": lambda ctx, q8: ctx * 20e3}
+CG = [LS, "-m", "m.gguf", "-ngl", "99", "--n-cpu-moe", "12", "-c", "65536"]
+with env_kv(None, "q4_0"):
+    c1 = cg.layout_from_cmd(CG + ["-ctk", "q8_0"], [], FM)["kv_type"]
+with env_kv("", "q4_0"):
+    c2 = cg.layout_from_cmd(CG, [], FM)["kv_type"]
+with env_kv():
+    c3, c4 = cg.layout_from_cmd(CG, [], FM)["kv_type"], cg.layout_from_cmd(CG + ["-ctk", "q4_0"], [], FM)["kv_type"]
+check(c1 == ("q8_0", "q4_0") and c2 == ("f16", "q4_0") and c3 is False and c4 == ("q4_0", "f16"),
+      f"commit check: -ctk q8_0 + env V q4_0 -> q8_0 / q4_0; empty env K + env V q4_0 -> f16 / q4_0; nothing -> f16; K alone -> V f16 ({c1}, {c2}, {c3}, {c4})")
+# --- note 4: llama-fit-params never inherits LLAMA_ARG_CACHE_TYPE_*: the planned types go as flags (f16: none, and none in its environment) ---
+with env_kv("q4_0", "q4_0"):
+    fe = gp.fit_env()
+check(not any(n in fe for n in gp.KV_ENV_ALL) and "PATH" in fe, "fit_env: the KV variables are removed, the rest is kept")
+seen_env = []
+real_run = gp.subprocess.run
+gp.subprocess.run = lambda cmd, **kw: (seen_env.append((cmd, kw.get("env"))), types.SimpleNamespace(stdout="", returncode=1))[1]
+try:
+    with env_kv("q4_0", "q4_0"):
+        multigpu.fit_check("fp-x", "m.gguf", 65536, 512, [], 10, [{"dev": "CUDA0", "free_mib": 7600}], kv_q8=False)
+        real_disk = gp._fit_disk_read
+        gp._fit_disk_read = lambda: {}
+        try:
+            gp.fit_params_buffer_mib("fp-x", "m-kvkeys-test.gguf", 65536, 512, False)
+        finally:
+            gp._fit_disk_read = real_disk
+finally:
+    gp.subprocess.run = real_run
+seen_env = [(c, e) for c, e in seen_env if c[0] == "fp-x"]; check(len(seen_env) == 2 and all(e is not None and "LLAMA_ARG_CACHE_TYPE_K" not in e and "-ctk" not in c for c, e in seen_env),
+      f"fit subprocesses: an f16 plan runs with no -ctk and no LLAMA_ARG_CACHE_TYPE_K in their environment ({len(seen_env)} run(s))")
+# --- note 5: bench: a flag, short or long, wins over the environment; the UI says "not known" ---
+with env_kv("q4_0", None):
+    bl = bench.plan_summary(LS + " -m m.gguf --cache-type-k q8_0 --cache-type-v q8_0")
+check("-ctk q8_0" in bl and "q4_0" not in bl, f"bench plan summary: --cache-type-k q8_0 wins over LLAMA_ARG_CACHE_TYPE_K=q4_0 ({bl})")
+ui = open(os.path.join(HERE, "ui", "index.html")).read()
+check('includes("not known")' in ui and "kv_source" in ui and '"not known"' in ui, "UI: the KV label reads kv_source and shows 'not known' when llama-server's environment is not readable")
+
 with tempfile.TemporaryDirectory() as tmp:
     model = os.path.join(tmp, "synthetic-moe.gguf"); lp.make_synthetic_model(model)
+    # --- Codex aa551d2b note 3: the over-full -ub warning is said once, for the FINAL plan only; no long-prompt block named when the plan reserves none ---
+    def over_case(fit_q8, block=1024):
+        real_tune = gp.tune
+        def fake(*a_, **k_):
+            r = dict(real_tune(*a_, **k_))
+            if k_.get("kv_q8") and fit_q8:
+                r.pop("ub_over", None); r["hard_room_mib"] = 500
+            else:
+                r["ub_over"] = {"over_mib": 300, "fit": 512, "draft_mib": 0, "block_mib": block}; r["hard_room_mib"] = -200
+            return r
+        gp.tune = fake
+        try:
+            with env_kv():
+                r = lp.run_case("linux", ["--ram", "12", "--ctx", "65536", "--ub", "4096"], [], model, tmp)
+        finally:
+            gp.tune = real_tune
+        return [l for l in r["stderr"].splitlines() if "does not fit on the GPU by this plan" in l], r["stdout"]
+    w1, o1 = over_case(True)
+    w2, _ = over_case(False)
+    w3, _ = over_case(False, block=0)
+    check(not w1 and "-ctk q8_0" in o1, f"over-full: the provisional f16 plan's warning is not said when the kv-fit retune (q8_0) fits ({w1})")
+    check(len(w2) == 1 and "with the block" in w2[0], f"over-full: said once for the final plan when it stays over-full ({w2})")
+    check(len(w3) == 1 and "block" not in w3[0], f"over-full: a plan without a long-prompt block promises no block ({w3})")
     ls = os.path.join(tmp, LS); open(ls, "w").close()
 
     # --- auto-tune stored-pick key: K and V; the same limits as before when no type is set, or when K == V ---

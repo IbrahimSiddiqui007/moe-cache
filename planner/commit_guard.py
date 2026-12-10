@@ -287,9 +287,9 @@ def layout_from_cmd(cmd, env, f, vram_free=None, mm_bytes=0):
         cram = DEFAULT_CACHE_RAM_MIB
     cpu_only = dev == "none" or ngl == "0"
     import gguf_plan as gp
-    k, v = _val(cmd, "-ctk", "--cache-type-k"), _val(cmd, "-ctv", "--cache-type-v")
-    if k is None and v is None:          # llama-server's own environment (LLAMA_ARG_CACHE_TYPE_K / _V) when the command sets none
-        k, v = os.environ.get("LLAMA_ARG_CACHE_TYPE_K") or None, os.environ.get("LLAMA_ARG_CACHE_TYPE_V") or None
+    # per type, as llama-server reads them: the flag, else LLAMA_ARG_CACHE_TYPE_K / _V (empty = unset), else f16 (Codex aa551d2b note 1: the environment was read only when both flags were absent)
+    k = _val(cmd, "-ctk", "--cache-type-k") or os.environ.get("LLAMA_ARG_CACHE_TYPE_K") or None
+    v = _val(cmd, "-ctv", "--cache-type-v") or os.environ.get("LLAMA_ARG_CACHE_TYPE_V") or None
     kv_type = gp.kv_type_of(k, v)[0] if (k or v) else False        # DeepSeek e76491fe note 3: the exact K / V types (q4_0 was sized as q8_0, -ctv was not read)
     return {"ctx": ctx, "kv_type": kv_type, "kv_q8": bool(kv_type) and kv_type not in ("bf16", "f32"), "ub": int(_val(cmd, "-ub", "--ubatch-size") or UB_MIN) if (_val(cmd, "-ub", "--ubatch-size") or "").isdigit() else UB_MIN,
             "n_cpu_moe": (int(ncmoe) if ncmoe and ncmoe.isdigit() else 0) if ncmoe else 0, "ffn_off": ffn_off, "cpu_only": cpu_only,
