@@ -118,6 +118,7 @@ struct moe_cache_backend_ctx {
         std::string key;
         ggml_context * ctx = nullptr;
         ggml_cgraph * g = nullptr;
+        ggml_cgraph * ga = nullptr;                 // LAUNCHER-1462: the graph the allocator reads (g plus the backend's allocation rules); g when there are none
         std::vector<ggml_tensor *> node_clones;     // the clone of each segment node, in segment order
         std::vector<ggml_tensor *> ext_clones;      // the input clones, in order of first use
     };
@@ -189,6 +190,131 @@ static bool galloc_alloc_graph(moe_cache_backend_ctx * c, ggml_cgraph * g) {
     const bool ok = ggml_gallocr_alloc_graph(c->galloc, g);
     c->galloc_in_alloc = nullptr;
     return ok;
+}
+
+// LAUNCHER-1462, the root cause of the garbage answers on CUDA (Q4_K, Q5_K, Q6_K, Q8_0, IQ4_XS expert weights): a GPU backend may compute several nodes
+// with one fused kernel (CUDA: gate matmul + up matmul + GLU), and such a kernel reads the inputs of the first nodes while it writes the result of the
+// last one. The backend says so before memory is assigned: its graph_optimize() hook names tensors that must stay allocated until a given node
+// (add_alloc_dep), and since ggml 1.x scratch memory it wants (add_scratch). llama.cpp's scheduler asks and obeys. Our own block graphs never asked:
+// the plain allocator saw the gate / up inputs (uploaded weights, activations, ids) as free once those two nodes were "done" and could hand their
+// memory to the GLU result, so the fused kernel overwrote the weights it was still reading -> NaN -> every later token picks the same experts.
+// Now every graph we allocate ourselves for the GPU goes through here first: the hook is called on the graph (it may reorder its nodes), and the
+// allocator gets a copy of the graph that holds, the way the scheduler builds it, one extra node after each "until" node whose sources are the tensors
+// to keep (a view: it takes no memory itself). The graph that is computed is the original one. Returns the graph to allocate from (g itself when the
+// backend has no rules for it), or nullptr when the rules cannot be applied (the block then runs on the CPU, with a printed line).
+constexpr size_t MC_DEP_TENSORS = 24;        // extra tensors (dep views, scratch) a block's context has room for; a fused expert block needs 1
+static size_t gpu_dep_bytes(size_t n_slots) {       // added to the context pool of every graph that goes through gpu_alloc_rules
+    return ggml_graph_overhead_custom(n_slots, false) + ggml_tensor_overhead() * MC_DEP_TENSORS;
+}
+struct gpu_dep_state_t {
+    ggml_context * ctx = nullptr;
+    std::vector<std::pair<ggml_tensor *, std::vector<ggml_tensor *>>> keep;        // until node -> tensors that stay allocated up to it
+    std::vector<std::pair<ggml_tensor *, std::vector<ggml_tensor *>>> scratch;     // node -> scratch tensors allocated just before it
+    size_t n_new = 0;
+    bool bad = false;
+    std::vector<ggml_tensor *> & at(std::vector<std::pair<ggml_tensor *, std::vector<ggml_tensor *>>> & v, ggml_tensor * k) {
+        for (auto & e : v) {
+            if (e.first == k) { return e.second; }
+        }
+        v.emplace_back(k, std::vector<ggml_tensor *>());
+        return v.back().second;
+    }
+};
+static ggml_cgraph * gpu_alloc_rules(moe_cache_backend_ctx * c, state_t & s, ggml_context * ctx, ggml_cgraph * g) {
+    if (!c->gpu->iface.graph_optimize) {
+        return g;
+    }
+    gpu_dep_state_t st;
+    st.ctx = ctx;
+    ggml_backend_graph_optimize_params prm = {};
+    prm.user_data = &st;
+    prm.add_alloc_dep = [](void * ud, ggml_tensor * t, ggml_tensor * until) {
+        gpu_dep_state_t & d = *(gpu_dep_state_t *) ud;
+        if (!t || !until) {
+            return;
+        }
+        auto & k = d.at(d.keep, until);
+        if (std::find(k.begin(), k.end(), t) == k.end()) {
+            k.push_back(t);
+        }
+    };
+#if defined(MC_API_TAG) && MC_API_TAG == 4
+    prm.add_scratch = [](void * ud, size_t nbytes, ggml_tensor * first, ggml_tensor * last) {
+        gpu_dep_state_t & d = *(gpu_dep_state_t *) ud;
+        ggml_tensor * t = (nbytes > 0 && ++d.n_new <= MC_DEP_TENSORS) ? ggml_new_tensor_1d(d.ctx, GGML_TYPE_I8, (int64_t) nbytes) : nullptr;
+        if (!t) {               // no room for it: the backend still gets a valid tensor back, and the block is given to the CPU
+            d.bad = true;
+            return first;
+        }
+        d.at(d.scratch, first).push_back(t);
+        d.at(d.keep, last).push_back(t);           // nothing else reads it: the dep at `last` is what frees it
+        return t;
+    };
+#endif
+    c->gpu->iface.graph_optimize(c->gpu, g, &prm);
+    if (st.keep.empty() && st.scratch.empty() && !st.bad) {
+        return g;
+    }
+    size_t n_dep = 0, n_scr = 0;
+    for (auto & e : st.keep) {
+        n_dep += (e.second.size() + GGML_MAX_SRC - 1) / GGML_MAX_SRC;
+    }
+    for (auto & e : st.scratch) {
+        n_scr += e.second.size();
+    }
+    const int n = ggml_graph_n_nodes(g);
+    if (st.bad || n_scr + n_dep > MC_DEP_TENSORS || (size_t) n + n_dep + n_scr > (size_t) ggml_graph_size(g)) {
+        static std::atomic<int> said{0};
+        if (said++ == 0) {
+            fprintf(stderr, "moe-cache: the GPU backend asked for more allocation rules on a prompt block than the plugin has room for (%zu kept groups, %zu scratch): "
+                            "such blocks stay on the CPU. Please report this line with your llama.cpp build\n", n_dep, n_scr);
+        }
+        return nullptr;
+    }
+    ggml_cgraph * ga = ggml_graph_dup(ctx, g, false);     // the same leafs and nodes; the node list is written again below, with the extra nodes
+    std::vector<ggml_tensor *> order;
+    order.reserve((size_t) n + n_dep + n_scr);
+    for (int i = 0; i < n; i++) {
+        ggml_tensor * nd = ggml_graph_node(g, i);
+        for (auto & e : st.scratch) {
+            if (e.first == nd) {
+                order.insert(order.end(), e.second.begin(), e.second.end());
+            }
+        }
+        order.push_back(nd);
+        for (auto & e : st.keep) {
+            if (e.first != nd) {
+                continue;
+            }
+            for (size_t k = 0; k < e.second.size(); k += GGML_MAX_SRC) {
+                ggml_tensor * dep = ggml_view_tensor(ctx, e.second[k]);
+                if (!dep) {
+                    return nullptr;
+                }
+                for (size_t j = 0; j < GGML_MAX_SRC && k + j < e.second.size(); j++) {
+                    dep->src[j] = e.second[k + j];
+                }
+                order.push_back(dep);
+            }
+        }
+    }
+    if (order.size() != (size_t) n + n_dep + n_scr) {       // an "until" or "first" node that is not in this graph: the rule cannot be placed
+        static std::atomic<int> said2{0};
+        if (said2++ == 0) {
+            fprintf(stderr, "moe-cache: the GPU backend named an allocation rule for a node outside the prompt block: such blocks stay on the CPU. "
+                            "Please report this line with your llama.cpp build\n");
+        }
+        return nullptr;
+    }
+    for (size_t i = (size_t) n; i < order.size(); i++) {
+        ggml_graph_add_node(ga, order[i]);                  // grows the list; every entry is written in order just below
+    }
+    ggml_tensor ** nodes = ggml_graph_nodes(ga);
+    for (size_t i = 0; i < order.size(); i++) {
+        nodes[i] = order[i];
+    }
+    s.gpu_alloc_rules += n_dep + n_scr;
+    return ga;
 }
 
 
@@ -535,7 +661,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // is built with exactly that size (ggml_new_graph_custom), so the pool never depends on what ggml_new_graph's default size costs in the
     // ggml build that is loaded (CACHE-988: a 0.29 runtime under 0.28 headers needed more than the old pool had).
     const size_t n_slots = mcctx::slots(seg.size(), GGML_MAX_SRC);
-    ggml_init_params ip = { mcctx::bytes(n_slots, ggml_tensor_overhead(), ggml_graph_overhead_custom(n_slots, false)), nullptr, true };
+    ggml_init_params ip = { mcctx::bytes(n_slots, ggml_tensor_overhead(), ggml_graph_overhead_custom(n_slots, false)) + gpu_dep_bytes(n_slots), nullptr, true };
     ggml_context * ctx = ctx_new(c, ip);
     if (!ctx) {
         return false;
@@ -904,7 +1030,8 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 ggml_tensor * pout = pc[out];
                 ggml_set_output(pout);
                 ggml_build_forward_expand(pg, pout);
-                if (!gpu_graph_supported(c, pg) || !galloc_alloc_graph(c, pg)) {
+                ggml_cgraph * pga = gpu_graph_supported(c, pg) ? gpu_alloc_rules(c, s, pctx, pg) : nullptr;       // LAUNCHER-1462: the backend's allocation rules
+                if (!pga || !galloc_alloc_graph(c, pga)) {
                     ctx_free(c, pctx);
                     ctx_free(c, ctx);
                     return false;
@@ -1031,6 +1158,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     std::vector<ggml_tensor *> node_clones;
     ggml_tensor * gout = nullptr;
     ggml_cgraph * g = nullptr;
+    ggml_cgraph * ga = nullptr;
     bool from_tmpl = false;
     if (tmpl_env) {
         for (size_t i = 0; i < c->tmpls.size(); i++) {
@@ -1042,6 +1170,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             ctx_free(c, ctx);
             ctx = t.ctx;
             g = t.g;
+            ga = t.ga;
             node_clones = t.node_clones;
             std::unordered_set<const ggml_tensor *> seen;
             size_t ei = 0;
@@ -1173,6 +1302,13 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         ctx_free(c, ctx);
         return false;
     }
+    if (!from_tmpl) {
+        ga = gpu_alloc_rules(c, s, ctx, g);         // LAUNCHER-1462: ask the backend which tensors must outlive which node (fused kernels) before memory is assigned
+        if (!ga) {
+            ctx_free(c, ctx);
+            return false;
+        }
+    }
     {
         // a whole layer of expert weights is uploaded for this block: with a GPU expert cache next to it the card can be full.
         // Check first and keep the block on the CPU instead of letting the allocation (or the CUDA pool) fail hard.
@@ -1229,7 +1365,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
     }
 #endif
-    if (!galloc_alloc_graph(c, g)) {
+    if (!galloc_alloc_graph(c, ga)) {
         // not for good (it was for the rest of the process): another program may hold the GPU memory for a while (Windows). Try again later.
         ctx_free(c, ctx);
         c->gpu_retry_at = s.graphs.load() + 64;
@@ -1615,6 +1751,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         t.ctx = ctx;
         ctx_keep(c, ctx);
         t.g = g;
+        t.ga = ga;
         for (ggml_tensor * n : seg) {
             t.node_clones.push_back(clone[n]);
         }
