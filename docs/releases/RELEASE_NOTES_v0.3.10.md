@@ -78,6 +78,7 @@ The full list is in `CHANGELOG.md`.
 - **First start after an update, Qwen4-35B-A3B:** the first start still plans from a built-in estimate (one slower start: decode 34.65 tok/s with 35 CPU expert layers on our test PC, one run); from the second start on the plan uses the measured value.
 - Generated Vulkan shaders (patch 0096) stay off: with them on, Inkling decode on one laptop was 13 % slower (two runs, forecast) and answers differ.
 - Qwen3.8-27B at 64k, and Qwen3.6-35B-A3B at 256k late in a long session, can spill into shared GPU memory on our test PC. This is not fixed here; the Qwen3.8-27B spill is the same in v0.3.9.2.
+- `MOE_CACHE_GPU_COMPACT=1` (experimental, off by default) is broken when a block is split over GPU parts: on Vulkan it computes one row and the answer repeats one token (laptop check). Leave it off; the fix comes in the next release. The default path does not use it.
 - See README "Known issues".
 
 ## Update
