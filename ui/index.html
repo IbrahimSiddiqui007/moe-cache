@@ -668,7 +668,7 @@ $("aboutsessions").onclick = () => alert("In Agent mode the launcher saves each 
 /* ---------- settings (unchanged rules from the GUI1/GUI2 page) ---------- */
 function settings() {
   return { model: S.sel, ram: $("ram").value > 0 ? $("ram").value : "", vram: $("vram").value > 0 ? $("vram").value : "", ctx: S.ctx, mode: S.engine == "stock" ? "exact" : S.mode,
-           engine: S.engine, mtp: S.mtp, agent: $("agent").checked, no_warm: $("agent").checked && $("nowarm").checked, leave_room: $("leaveroom").checked, no_long_prompt: !$("longprompt").checked, approx: $("approx").parentElement.classList.contains("dense-model") ? "" : $("approx").value, port: $("port").value, api_key: $("apikey").value };
+           engine: S.engine, mtp: S.mtp, agent: $("agent").checked, no_warm: $("agent").checked && $("nowarm").checked, leave_room: $("leaveroom").checked, no_long_prompt: !$("longprompt").checked, approx: (S.kinds || {})[S.sel] == "dense" ? "" : $("approx").value, port: $("port").value, api_key: $("apikey").value };
 }
 function planKey(m) { const s = settings(); return [m, s.ram, s.vram, s.ctx, s.mode, s.agent, s.engine, s.mtp, s.leave_room, s.no_long_prompt, s.approx].join("|"); }
 const segPainters = [];
@@ -769,7 +769,9 @@ function paintPlan() {
   if (p) {          // critic M3/M4: only the settings block that holds --approx follows the selected model; a dense model sends no --approx tier and shows none
     const dense = p.kind == "dense", box = $("approx").parentElement;
     box.classList.toggle("dense-model", dense);
-    if (dense && $("approx").value) { $("approx").value = ""; $("approxhint").textContent = APPROXHINT[""]; }
+    (S.kinds = S.kinds || {})[S.sel] = p.kind;          // critic m4: the choice in the dropdown is kept (never wiped); settings() sends no tier for a model known to be dense
+    $("densehint").textContent = "This model is dense (no expert layers): the expert cache, the approximate speed tiers (--approx) and the expert views of the Monitor do not apply to it. llama.cpp places its layers."
+      + ($("approx").value ? ` Your --approx choice (${$("approx").value}) is kept and is not sent for this model; it applies again to a MoE model.` : "");
   }
   const m = S.models.find(x => x.path == S.sel);
   $("planbox").hidden = !m;

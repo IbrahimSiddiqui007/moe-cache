@@ -3,6 +3,8 @@
 `connect` reading the pick. No model, no llama-server, nothing downloaded; Linux and Windows; standard library only.
    python3 tests/picker_test.py"""
 import json, os, sys, tempfile
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+import sparsefile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="moe-pick-test-")
@@ -194,6 +196,7 @@ check(all(a["id"] != "deepseek-v41-flash" for a in r["alternatives"]), "DeepSeek
 fdir = os.path.join(TMP, "dsmodels"); os.makedirs(fdir)
 for n in ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00001-of-00006.gguf", "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00002-of-00006.gguf", "gpt-oss-120b-MXFP4.gguf"):
     open(os.path.join(fdir, n), "wb").close()
+sparsefile.truncate_path(os.path.join(fdir, "gpt-oss-120b-MXFP4.gguf"), int(pk.MODELS["gpt-oss-120b"]["size"]))       # critic m3: a single file carries its catalogue size
 loc = pk.find_local([fdir])
 check(set(loc) == {"deepseek-v41-flash", "gpt-oss-120b"} and loc["deepseek-v41-flash"].endswith("00001-of-00006.gguf"), f"find_local: the first DeepSeek shard and gpt-oss ({sorted(loc)})")
 
@@ -213,6 +216,7 @@ check(r["id"] == "qwen3.6-35b" and any("b11966" in w for w in r["warnings"]), "t
 model = os.path.join(TMP, "models", "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf")
 os.makedirs(os.path.dirname(model))
 open(model, "wb").write(b"GGUF" + b"\0" * 60)
+sparsefile.truncate_path(model, int(pk.MODELS["bolt"]["size"]))         # critic m3: a file named like a catalogue row must also have its size (+-10 %)
 check(pk.find_local([os.path.dirname(model)]) == {"bolt": model}, "find_local: the Bolt file is found by name")
 os.makedirs(mc.CACHE_DIR, exist_ok=True)
 json.dump({"last": {"port": 8085, "model": "/old.gguf"}, "folders": ["/x"]}, open(pk.SETTINGS_FILE, "w"))

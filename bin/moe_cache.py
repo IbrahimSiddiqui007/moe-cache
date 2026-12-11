@@ -2101,6 +2101,7 @@ SAMPLING_CARDS = {
     "qwen3": ("Qwen-family dense card (Qwen3-8B/32B)", {"think": (0.6, 0.95, 20, 0.0, None), "nothink": (0.7, 0.8, 20, 0.0, None)}),
     "glm": ("GLM", {"think": (1.0, 0.95, None, None, None)}),
 }
+DENSE_CARD_MODELS = {"qwen35": r"qwen3\.6[-_ ]?27b", "qwen3": r"qwen3[-_ ]?(8|32)b"}      # the models whose cards were read (critic m5)
 SAMPLING_FLAGS = (("temp", ("--temp", "--temperature")), ("top_p", ("--top-p",)), ("top_k", ("--top-k",)), ("min_p", ("--min-p",)),
                   ("presence_penalty", ("--presence-penalty",)))
 # LAUNCHER-1462: the card's presence penalty is never passed as a server default. llama-server uses a server default for every field a request leaves
@@ -2136,6 +2137,9 @@ def sampling_decide(meta, filename, extra, agent):
     if arch == "qwen4exp":          # one architecture, several generations (Qwen3.8-Flash-Next, Qwen4): say the one the model's name gives
         gen = re.search(r"qwen[-_ ]?(3\.8|4)(?![.\d]*\d|exp)", names, re.I)     # only the two cards that were read
         label = f"Qwen{gen.group(1)}" if gen else "Qwen3.8 / Qwen4"
+    card_of = DENSE_CARD_MODELS.get(arch)       # critic m5: the dense cards were read for named models only; any other file of the architecture gets a note
+    if card_of and not re.search(card_of, names, re.I):
+        label += ", a card of another model in this family: this file's own card may differ"
     kw = (arg_after(extra, "--chat-template-kwargs") or "").replace(" ", "")
     rea = arg_after(extra, "-rea", "--reasoning")
     budget = arg_after(extra, "--reasoning-budget")

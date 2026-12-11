@@ -254,6 +254,20 @@ def is_draft_head(path):
         return False
 
 
+SIZE_TOLERANCE = 0.10      # critic m3: a file named like a catalogue row but 10 % off its size is another build (a finetune, another quant file), not that row
+
+
+def size_matches(path, m):
+    """True when the file (all shards) is within SIZE_TOLERANCE of the catalogue entry's size; True when the size cannot be read (the name decides then)."""
+    if re.search(r"-\d{5}-of-\d{5}\.gguf$", path):
+        return True          # a shard set: the name and the shard count decide (the other shards may not be here yet)
+    try:
+        got = float(sum(os.path.getsize(q) for q in mc.model_parts(path)))
+    except OSError:
+        return True
+    return not m.get("size") or abs(got - m["size"]) <= SIZE_TOLERANCE * m["size"]
+
+
 def find_local(folders, ollama_stores=None):
     """{model id: path of the first file} for the candidates found in the folders (depth 2) and in Ollama's stores."""
     found = {}
@@ -265,7 +279,7 @@ def find_local(folders, ollama_stores=None):
             if is_draft_head(p):
                 continue
             for k, m in MODELS.items():
-                if k not in found and re.search(m["pattern"], b):
+                if k not in found and re.search(m["pattern"], b) and size_matches(p, m):
                     found[k] = os.path.abspath(p)
     return find_ollama(found, ollama_stores)
 
@@ -274,19 +288,20 @@ NOT_A_MODEL_TYPES = ("imatrix", "adapter", "mmproj", "lora")           # general
 DRAFT_ARCHS = ("dflash", "eagle", "medusa")                               # architectures that are draft heads: they run beside a model, not on their own
 
 
-def dense_fit_words(size, ram_cap, vram=None):
+def dense_fit_words(size, ram_cap, vram=None, kv=None):
     """(key, words) for a dense file of `size` bytes: where it fits. key: gpu | ram | split | drive | unknown. ram_cap: bytes the server may use; vram: free GPU bytes
     (None = no GPU or unknown). A dense model that is bigger than RAM alone is not 'read from the drive' while RAM and the GPU together hold it (critic M2)."""
     if not ram_cap:
         return "unknown", ""
     need = size + mc.STOCK_HEADROOM
-    if vram and size + 0.5 * GIB <= vram:
-        return "gpu", "fits in GPU memory"
+    # critic m1: free VRAM, and the KV cache of the context counts (kv bytes; None = not known, then only the weights are judged and the words say so)
+    if vram and size + (kv or 0) + 0.5 * GIB <= vram:
+        return "gpu", ("weights and KV cache fit in GPU memory" if kv else "weights fit in GPU memory (the KV cache for your context is not counted)")
     if need <= ram_cap:
         return "ram", "fits in RAM"
-    if vram and size <= ram_cap + vram:
+    if vram and need <= ram_cap + vram:          # critic m2: the same headroom as the RAM step
         return "split", "bigger than RAM alone, fits RAM and GPU memory together: part of the layers run on the CPU (slower)"
-    return "drive", "bigger than RAM and GPU memory together: the part that does not fit is read from the drive for each token (slow)"
+    return "drive", (f"bigger than RAM{' and GPU memory together' if vram else ' (no GPU memory found)'}: the part that does not fit is read from the drive for each token (slow)")
 
 
 def other_local(folders, known=(), ram_cap=None, vram=None):
@@ -318,9 +333,17 @@ def other_local(folders, known=(), ram_cap=None, vram=None):
                     continue          # critic M1: an importance matrix, adapter, projector or draft head is not a model to run
                 moe = any(k.endswith(".expert_count") and isinstance(v, int) and v > 0 for k, v in meta.items())
                 e["kind"] = "moe" if moe else "dense"
+                sib = next((k for k, m_ in MODELS.items() if re.search(m_["pattern"], b)), None)      # critic m3: named like a catalogue row, but not its file
+                e["note"] = (f"a different build of {MODELS[sib]['name']} (its size is not the catalogue's within 10 %: a finetune or another quant file), no measured plan for it" if sib else "")
                 fits = None if not ram_cap else e["size"] + mc.STOCK_HEADROOM <= ram_cap
                 if e["kind"] == "dense":
-                    key, words = dense_fit_words(e["size"], ram_cap, vram)
+                    try:
+                        from gguf_plan import kv_bytes
+                        kvb = kv_bytes(shards(p)[0], 8192)
+                    except Exception:
+                        kvb = None
+                    key, words = dense_fit_words(e["size"], ram_cap, vram, kvb)
+                    words = words + (" (at 8192 tokens of context)" if kvb and key == "gpu" else "")
                     e["verdict"] = ("dense: no experts for moe-cache to manage; the launcher runs plain llama-server and llama.cpp's --fit places the layers"
                                     + ("" if not words else "; " + words))
                 else:
@@ -338,7 +361,7 @@ def other_local_lines(rows):
     if not rows:
         return []
     return ["other model files here (not in the catalogue; moe_cache.py server MODEL.gguf runs any of them):"] + [
-        f"  {e['name']}  {(e['size'] or 0) / 1e9:.1f} GB  {e['arch'] or '?'}  {e['verdict']}" for e in rows]
+        f"  {e['name']}  {(e['size'] or 0) / 1e9:.1f} GB  {e['arch'] or '?'}  {e['verdict']}" + (f"; {e['note']}" if e.get("note") else "") for e in rows]
 
 
 def machine_specs(folders=None, ls=None):

@@ -65,7 +65,7 @@ for name, want in (("Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", True), ("Qwen3.6-35B-A3B-Q
 
 with tempfile.TemporaryDirectory() as tmp:
     fol = os.path.join(tmp, "models"); os.makedirs(fol)
-    cat = os.path.join(fol, "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"); make_gguf(cat, arch="qwen35moe", moe=True)
+    cat = os.path.join(fol, "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"); make_gguf(cat, arch="qwen35moe", moe=True); sparsefile.truncate_path(cat, int(pk.MODELS["qwen3.6-35b"]["size"]))
     d27 = os.path.join(fol, "Qwen3.6-27B-Q4_K_M.gguf"); make_gguf(d27, arch="qwen35")
     mm = os.path.join(fol, "mmproj-Qwen3.6-35B-A3B-F16.gguf"); open(mm, "wb").write(b"GGUF")
     fl = pk.find_local([fol], ollama_stores=[])
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
     r = ui.plan_model(big, ram="4", vram="0.5", ctx=8192)
     check(r["kind"] == "dense" and "cannot plan" not in r["verdict"] and "dense" in r["verdict"], f"2: dense model bigger than RAM: verdict says dense, not 'cannot plan this model' ({r['verdict']})")
     check("drive" in r["verdict"], "M2: bigger than RAM and the GPU together: layers run from the drive")
-    rs = ui.plan_model(big, ram="4", vram="3.5", ctx=8192)
+    rs = ui.plan_model(big, ram="4", vram="4.5", ctx=8192)
     check("part of the layers run on the CPU" in rs["verdict"] and "drive" not in rs["verdict"], f"M2: bigger than RAM but RAM + GPU hold it: not 'from the drive' ({rs['verdict']})")
     rg = ui.plan_model(big, ram="4", vram="16", ctx=8192)
     check("fits in GPU memory" in rg["verdict"], f"M2: fits the GPU: says so ({rg['verdict']})")
@@ -224,16 +224,16 @@ node = shutil.which("node")
 if node:
     fn = re.search(r"function settings\(\) \{.*?\n\}\n", html, re.S).group(0)
     js = ("const els = {}; const $ = id => els[id] || (els[id] = { value: '', checked: false, parentElement: { classList: { contains: c => globalThis.denseOn } } });\n"
-          "const S = { sel: 'm', engine: 'auto', mode: 'default', mtp: null, ctx: 8192 };\n" + fn + "\n"
-          "els.approx = { value: 'careful', parentElement: { classList: { contains: c => c == 'dense-model' && globalThis.denseOn } } };\n"
-          "globalThis.denseOn = false; const a = settings().approx; globalThis.denseOn = true; const b = settings().approx; console.log(JSON.stringify([a, b]));\n")
+          "const S = { sel: 'm', engine: 'auto', mode: 'default', mtp: null, ctx: 8192, kinds: {} };\n" + fn + "\n"
+          "els.approx = { value: 'careful' };\n"
+          "S.kinds.m = 'moe'; const a = settings().approx; S.kinds.m = 'dense'; const b = settings().approx; const c = els.approx.value; console.log(JSON.stringify([a, b, c]));\n")
     jf = os.path.join(TMP0, "settings.js"); open(jf, "w").write(js)
     o = subprocess.run([node, jf], capture_output=True, text=True, timeout=30)
     try:
         got = json.loads(o.stdout.strip().splitlines()[-1])
     except Exception:
         got = [o.stdout[-200:], o.stderr[-300:]]
-    check(got == ["careful", ""], f"M4: settings() sends the approx tier for a MoE model and '' while the model is dense ({got})")
+    check(got == ["careful", "", "careful"], f"M4: settings() sends the tier for a MoE model, '' for a dense one, and the stored choice is kept in the dropdown ({got})")
 else:
     print("  skip M4 node check: no node")
 with tempfile.TemporaryDirectory() as tmp2:
@@ -247,6 +247,35 @@ with tempfile.TemporaryDirectory() as tmp2:
     check("-ub 512" not in l_ and "-fa on" in l_, f"m9: --exact line leaves out -ub 512 (llama-server's own default)")
     l_ = run2(["--exact"], ["-fa", "on", "--cache-ram", "100"])
     check("-fa on" not in l_ and "--cache-ram" not in l_, f"m9: values you passed after -- are not listed as the launcher's own ({l_[100:200]})")
+
+# ---- critic e4568c12 m1-m6 ----
+w = pk.dense_fit_words
+check(w(10e9, 8e9, 11e9, kv=3e9)[0] != "gpu" and w(10e9, 8e9, 14e9, kv=3e9)[0] == "gpu" and "KV cache fit" in w(10e9, 8e9, 14e9, kv=3e9)[1]
+      and "not counted" in w(10e9, 8e9, 14e9, kv=None)[1], "m1: GPU fit counts the KV cache of the context; without it the words say 'weights fit' and what is not counted")
+check(w(10e9, 8e9, 1.7e9)[0] == "drive" and w(10e9, 8e9, 3.6e9)[0] == "split" and "and GPU memory together" not in w(10e9, 8e9, None)[1] and "no GPU memory found" in w(10e9, 8e9, None)[1],
+      "m2: the split step has the same headroom as the RAM step; no GPU: no 'and GPU memory' wording")
+with tempfile.TemporaryDirectory() as t3:
+    fi = os.path.join(t3, "models"); os.makedirs(fi)
+    real = os.path.join(fi, "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"); make_gguf(real, arch="qwen35moe", moe=True); sparsefile.truncate_path(real, int(pk.MODELS["qwen3.6-35b"]["size"]))
+    ft = os.path.join(fi, "Huihui-Qwen3.6-35B-A3B-abliterated-Q4_K_M.gguf"); make_gguf(ft, arch="qwen35moe", moe=True); sparsefile.truncate_path(ft, int(pk.MODELS["qwen3.6-35b"]["size"] * 0.8))
+    f3 = pk.find_local([fi], ollama_stores=[])
+    check(f3.get("qwen3.6-35b") == os.path.abspath(real), "m3: the file with the catalogue's size is the catalogue row")
+    os.remove(real)
+    check("qwen3.6-35b" not in pk.find_local([fi], ollama_stores=[]), "m3: a finetune with the name's prefix but 20 % off the size is not taken for the catalogue row")
+    row = pk.other_local([fi], [])[0]
+    check(pk.size_matches(ft, pk.MODELS["qwen3.6-35b"]) is False, "m3: size_matches refuses a file 20 % off")
+    check("a different build of" in row["note"] and "a different build of" in "\n".join(pk.other_local_lines([row])), "m3: it is listed as a different build of that model")
+a_, w_ = mc.sampling_decide({"arch": "qwen35", "name": "Qwen3.8-27B"}, "Qwen3.8-27B-Q4_K_M.gguf", ["--reasoning", "on"], False)
+a2_, w2_ = mc.sampling_decide({"arch": "qwen35", "name": "Qwen3.6-27B"}, "Qwen3.6-27B-Q4_K_M.gguf", ["--reasoning", "on"], False)
+check("card of another model in this family" in w_ and "card of another model" not in w2_, "m5: the family note appears for a file that is not the card's model, not for the card's own model")
+with tempfile.TemporaryDirectory() as t4:
+    unk = os.path.join(t4, "dense.gguf"); make_gguf(unk)
+    ru = ui.dense_verdict({"reasons": []}, unk, os.path.getsize(unk), None, False, None, 8192, None)
+    check("not known here" in ru["summary"] and "not judged" in ru["summary"], f"m6: unknown memory: the summary says it is not judged ({ru['summary'][-70:]})")
+    ru2 = ui.dense_verdict({"reasons": []}, unk, os.path.getsize(unk), None, True, None, 8192, None)
+    check("Fits in RAM" in ru2["summary"], "m6: unknown memory but the stock rule fits: says fits in RAM")
+html = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
+check("Your --approx choice" in html and '$("approx").value = ""' not in html and "S.kinds" in html, "m4: the --approx choice is kept in the dropdown (never wiped), the hint says so, settings() uses the remembered kind")
 
 if fails:
     print(f"\n{len(fails)} FAILED")
