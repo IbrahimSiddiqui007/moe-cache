@@ -76,6 +76,10 @@ class Fake(http.server.BaseHTTPRequestHandler):
             pred = 4
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
         pieces = [{"content": answer[:20]}, {"content": answer[20:]}]
+        if getattr(s, "think_in_text", False):             # INKLING-THINK: a server that does not split the thinking off: it arrives inside content
+            pieces = [{"content": "<think>hmm</think>"}] + pieces
+        if getattr(s, "always_think", False):              # INKLING-THINK: a server whose template ignores thinking off: reasoning, then the answer
+            pieces = [{"reasoning_content": "thinking " * 20}] + pieces
         if getattr(s, "effort_think", False) and "reasoning_effort" not in (body.get("chat_template_kwargs") or {}):
             pieces = [{"reasoning_content": "thinking " * 20}] * 2       # INKLING-1250: the model thinks until the cap and never answers
             pred = body["max_tokens"]
@@ -441,4 +445,50 @@ r18b = cb.run_conversation(u18, "stock", 8192, 32, 42, "", "m", 30, None, 1, Non
 check("template reads" in str(r18b.get("thinking_off_note")), "... and the run records why (thinking_off_note)")
 tb = cb.band_table([r13])
 check("Thinking-only turns" in tb and "stock 3 of 3" in tb, "the band table says how many turns were thinking-only (stock 3 of 3)")
+# ---- INKLING-THINK: an empty answer is never silent; reasoning text with thinking off asked is counted and named
+st1 = cb.answer_stats([{"predicted_n": 40, "answer_chars": 0, "reasoning_chars": 900, "finish_reason": "length"}] + [{"predicted_n": 40, "answer_chars": 90}] * 5, 24)
+check(st1["empty_turns"] == 1 and any("1 of 6 answered turns have no visible answer" in w and "stopped at the token cap" in w for w in st1["warnings"]),
+      "one empty turn of six (under a quarter) is a warning now; finish length is named as the token cap")
+st1b = cb.answer_stats([{"predicted_n": 40, "answer_chars": 0, "reasoning_chars": 900, "finish_reason": "stop"}] + [{"predicted_n": 40, "answer_chars": 90}] * 3, 24)
+check(st1b["thinking_only_turns"] == 1 and st1b["cap_in_thinking_turns"] == 0 and not any("token cap" in w for w in st1b["warnings"]),
+      "an empty turn that ended with finish stop is not called a token-cap stop (critic d061ace4)")
+st1c = cb.answer_stats([{"predicted_n": None, "answer_chars": 0, "reasoning_chars": 0, "error": "HTTP 500: boom"}] + [{"predicted_n": 40, "answer_chars": 90}] * 3, 24)
+check(st1c["empty_turns"] == 0 and st1c["error_turns"] == 1 and st1c["turns"] == 3 and not any("no visible answer" in w for w in st1c["warnings"]),
+      "a failed request is kept out of the empty and thinking counts (error_turns 1)")
+st1d = cb.answer_stats([{"predicted_n": 40, "answer_chars": 90, "reasoning_chars": 0, "reasoning_in_answer": "<think>"}] * 2, 24, True)
+check(st1d["thinking_not_off_turns"] == 2 and any("thinking mark in the answer" in w for w in st1d["warnings"]), "thinking returned inside the answer (a <think> mark) counts as thinking not off")
+check(cb.reasoning_in_text("ok <think>x</think> y") == "<think>" and cb.reasoning_in_text("plain answer") is None and cb.reasoning_in_text("a<|content_thinking|>b") == "<|content_thinking|>",
+      "reasoning_in_text finds thinking marks in a visible answer")
+S23, u23 = start("S23", 8192, 100.0, 10.0); S23.always_think = True
+logs23 = []
+r23 = cb.run_conversation(u23, "stock", 8192, 32, 42, "", "m", 30, None, 3, None, True, False, logs23.append)
+st23 = r23["answer_stats"]
+check(st23["thinking_not_off_turns"] == 3 and st23["empty_turns"] == 0 and any("thinking off was asked but 3 of 3" in w for w in st23["warnings"]),
+      f"thinking off asked, reasoning returned on every turn: thinking_not_off_turns 3 and a warning ({st23['thinking_not_off_turns']})")
+check(sum("THINKING NOT OFF" in str(x) for x in logs23) == 3, "each such turn is named on its own log line")
+r23b = cb.run_conversation(u23, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, False, False, quiet)
+check(r23b["answer_stats"]["thinking_not_off_turns"] == 0 and not any("thinking off was asked" in w for w in r23b["answer_stats"]["warnings"]),
+      "with thinking on (--think) reasoning text is expected: not counted")
+ent23 = cb.build_record([r23], ns4)
+e23 = (ent23.get("runs") or [{}])[0]
+check(e23.get("thinking_not_off_turns") == 3 and e23.get("empty_turns") == 0, f"the record's run entry carries empty_turns and thinking_not_off_turns ({e23.get('empty_turns')}, {e23.get('thinking_not_off_turns')})")
+logs13 = []
+cb.run_conversation(u13, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, logs13.append, reasoning_effort="")
+check(sum("EMPTY ANSWER" in str(x) for x in logs13) == 2, "each empty turn is named on its own log line (EMPTY ANSWER)")
+tb23 = cb.band_table([r23])
+check("Empty-answer turns: stock 0 of 3" in tb23 and "thinking off was asked: stock 3 of 3" in tb23, "the band table names empty turns and turns that thought with thinking off")
+S25, u25 = start("S25", 8192, 100.0, 10.0); S25.think_in_text = True
+logs25 = []
+r25 = cb.run_conversation(u25, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, logs25.append)
+check(r25["answer_stats"]["thinking_not_off_turns"] == 2 and all(t["reasoning_in_answer"] == "<think>" for t in r25["turns"]) and sum("inside the answer" in str(x) for x in logs25) == 2,
+      "a live run whose answers carry <think> marks: each turn is flagged THINKING NOT OFF (thinking mark inside the answer)")
+# a fixed Inkling template (it reads enable_thinking) gets enable_thinking false only: it honours it, the effort level is not needed
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "planner"))
+import chat_template_fix as ctf   # noqa: E402
+S24, u24 = start("S24", 8192, 100.0, 10.0); S24.template = INK + " Thinking effort level: <|content_thinking|><|message_model|><|content_image|>" + ctf.INKLING_SUFFIX; S24.levels = ["none", "low"]
+r24 = cb.run_conversation(u24, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet)
+check(all(q["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "none"} for q in S24.requests) and r24["reasoning_effort_sent"] == "none",
+      "the launcher's fixed Inkling template still reads reasoning_effort: the bench sends enable_thinking false and reasoning_effort none, as a client would")
+
+print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

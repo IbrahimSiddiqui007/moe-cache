@@ -1570,7 +1570,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         note("gpu_weights_mib", weights / MiB, "measured", "the model's weights on the GPU besides the expert layers, from llama-server's buffer lines at the last load on this machine and build")
     else:
         weights = gpu_fixed_weights_bytes(lay)
-        note("gpu_weights_mib", weights / MiB, "probe", "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); no load of this model was recorded here")
+        note("gpu_weights_mib", weights / MiB, "probe", "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); "
+             + (measured.get("miss_weights") or "no load of this model was recorded here"))      # LAUNCHER-1480: which stored load was skipped and why
     ctx_m = next((v["context_mib"] for v in mbuf.values() if v.get("context_mib")), None)
     if ctx_m:
         kv = ctx_m * MiB
@@ -1698,13 +1699,16 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     try_4096 = bool(long_prompt) and not fixed_ub and not want_cache and not keep_1024
     if loop_compact:
         try_4096 = False      # PATCH-1336: the compact-bias rule never plans above the largest measured -ub
-    for ub in ((fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + (tuple(u for u in (1024, 512) if u <= loop_ub_max) if loop_compact else (1024, 512) if keep_1024 else (2048, 1024, 512)))):
+    # INKLING-1250 (128k graded step, 12-11): a compact-bias plan capped below 512 (the stock step at -ub 256, the plugin rule's -ub 128) is planned at its cap, not at 512
+    ladder = (fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + ((tuple(u for u in (1024, 512) if u <= loop_ub_max) or (int(loop_ub_max),)) if loop_compact
+                                                                           else (1024, 512) if keep_1024 else (2048, 1024, 512)))
+    for ub in ladder:
         buf = cbm(ub, bool(fixed_ub) or ub == 4096)
         if buf is None:
             continue
         block = block_for(ub)
         room = room_bytes(free, buf, reserve_gb, block) - fixed - draft_for(ub)
-        if room > 0 or ub == 512 or fixed_ub:
+        if room > 0 or ub == 512 or fixed_ub or ub == ladder[-1]:
             best = (ub, room)
             break
     ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed - draft_for(512))
@@ -1766,6 +1770,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     why.append(f"micro-batch {ub} (long-prompt mode: the memory plan leaves room for it)" if ub == 4096 else f"micro-batch {ub} (about {_PROMPT_GAIN.get(ub, 1.0):.2f}x the prompt speed of 512)")
     comp = cbm(ub, True) if fixed_ub or not best or ub == 4096 else cbm(ub, False)
     compute_note = None
+    # LAUNCHER-1480 (Codex d061ace4 M): why no record sized the compute buffer at THIS -ub (another -ub may have one), or why none is used at all
+    comp_miss = (measured.get("miss_by_ub") or {}).get(ub) or (measured.get("miss_by_ub") or {}).get(str(ub)) or measured.get("miss")
     if mbuf.get(ub, {}).get("compute_mib"):
         note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
     elif loop_compact and ub <= LOOP_COMPACT_MAX_UB:
@@ -1775,11 +1781,12 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     elif not rule and shape_buffer(ub):
         own = shape_buffer(ub)
         compute_note = own[2]
-        note("gpu_compute_mib", comp or 0, own[1], own[2])
+        note("gpu_compute_mib", comp or 0, own[1], own[2] + (f"; {comp_miss}" if comp_miss else ""))
     elif rule:
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
-        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC); no load of this model, context and micro-batch recorded here")
+        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC); "
+             + (comp_miss or "no recorded load was looked up for this plan"))      # LAUNCHER-1480: which stored load was skipped and why
     share = 1.0 if want_cache else block_weight_share(ctx)
     note("long_prompt_block_mib", block / MiB, "constant",
          ("room for the plugin's long-prompt GPU block (one expert layer plus the batch's results, rule of ours)" if share >= 1 else
@@ -1814,7 +1821,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         full = tune(**dict(args, cut_block=False, loop_n_head=loop_n_head))
         if int(full.get("n_cpu_moe", 999)) <= n_cpu_moe or full.get("gpu_cache_mib"):
             return full
-    return {"n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
+    comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
+    return {**({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
+            "n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
             # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
             # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick

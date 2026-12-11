@@ -78,6 +78,16 @@ def main():
         st.a.plan_free_mib = 15.06 * 1024
         check(pf.planned_free_gib(st) is None and row(pf.build(st), "free_gpu_gib")["value"] == 15.06, "1152: figures that agree change nothing")
         st.a.plan_free_mib, st.a.plan_free_source = 13.66 * 1024, "nvidia-smi-free"
+        # INKLING-1250 (critic d14a8412 m8): a model that FITS the RAM but keeps expert layers on the CPU (plugin_for_partial_offload, any model, looped or not: here a
+        # non-looped Qwen-style command) no longer reads "does not fit the RAM"; a model that does not fit keeps the old text; the looped-switch reason is added only when set
+        st5 = stub(base)
+        st5.a.partial_offload = True
+        e5 = row(pf.build(st5), "engine")["why"]
+        check("fits the RAM this server may use, but some expert layers stay on the CPU" in e5 and "does not fit" not in e5 and "looped-model switch" not in e5,
+              f"m8: a non-looped partial-offload plan names the real reason [{e5[:160]}]")
+        st5.a.loop_check_why = "the headroom check failed: X"
+        check("the looped-model switch to plain llama-server was not used: the headroom check failed" in row(pf.build(st5), "engine")["why"], "m8: a looped model adds the switch reason")
+        check("does not fit the RAM" in row(pf.build(stub(base)), "engine")["why"], "m8: without partial offload (model bigger than RAM) the old text stays")
         check(pf.planned_free_gib(st) is None, "1152: a second driver reading that differs, with nothing taken off, is no override")
         st.mm_bytes = 600 * 2**20
         check(pf.planned_free_gib(st) == 13.66 and "vision projector or MTP head" in row(pf.build(st), "free_gpu_gib")["why"], "1152: a projector / MTP head file taken off is named")

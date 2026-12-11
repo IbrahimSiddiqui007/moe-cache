@@ -212,6 +212,20 @@ for f in (11.0, 13.74, 15.06):
     check(m.get("loop_stage_dropped") or m["n_cpu_moe"] == 0 or m["compute_mib"] >= gguf_plan.loop_compact_mib(65536, 512) + 668 - 1, f"a smaller recorded buffer never removes the room for op-offload's copies ({m['compute_mib']:.0f} MiB)")
     check(ok, f"compact default at {f} GiB free: -ub {c['ub']}, {c['n_cpu_moe']} CPU layers, compute {c['compute_mib']:.0f} MiB (without staging {n['n_cpu_moe']} layers, {n['compute_mib']:.0f})")
 
+# 9. INKLING-1250 128k cliff (12-11): a compact-bias plan capped below 512 is planned at its cap (the stock -ub 256 step; the plugin rule's -ub 128 with the compact bias, review F9)
+for cap, plug in ((256, False), (128, True)):
+    t = gguf_plan.tune(INK, 131072, free=13.44 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=cap, plugin=plug)
+    d = gguf_plan.tune(INK, 131072, free=13.44 * GiB, want_cache=False, ub=128, loop_n_head=24, plugin=plug)
+    check(t["ub"] == cap and abs(t["compute_mib"] - gguf_plan.loop_compact_mib(131072, cap)) < 1.5 and int(t["n_cpu_moe"]) < int(d["n_cpu_moe"]),
+          f"compact plan capped at -ub {cap} (plugin {plug}): planned at {t['ub']}, {t['compute_mib']:.0f} MiB, {t['n_cpu_moe']} CPU layers (dense-bias sizing: {d['n_cpu_moe']})")
+t = gguf_plan.tune(INK, 131072, free=13.44 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)
+check(t["ub"] == 512, "the default cap 512 still plans at 512")
+# critic 76a8a0d0 m2: a one-entry ladder (cap below 512) is taken even when its room is negative, as the 512 floor always was: the plan stays at the cap and puts every
+# expert layer it must on the CPU (no smaller -ub is invented, no crash); the launcher's headroom check then refuses the step
+for cap in (256, 128):
+    t = gguf_plan.tune(INK, 131072, free=5.0 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=cap, plugin=False)
+    check(t["ub"] == cap and int(t["n_cpu_moe"]) == 24, f"one-entry ladder -ub {cap}, room negative at 5 GiB: planned at {t['ub']}, {t['n_cpu_moe']} CPU layers (all)")
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("loop plan checks: " + (f"{fails} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

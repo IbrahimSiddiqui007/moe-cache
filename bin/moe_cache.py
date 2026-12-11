@@ -2971,8 +2971,8 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
             return None
         if any(x in RECORD_SKIP_FLAGS or x.startswith(tuple(f + "=" for f in RECORD_SKIP_FLAGS)) for x in cmd) or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") not in (None, "99", "999"):
             return None                     # the user's own tensor placement or GPU split: the weights figure would not be the plan's (critic M4)
-        ub_ = arg_after(cmd, "-ub", "--ubatch-size")
-        if "draft-mtp" in cmd and draft_ub_of(cmd) is not None and draft_ub_of(cmd) != (int(ub_) if (ub_ or "").isdigit() else None):
+        ub_run = ub_of_cmd(cmd, ctx)            # LAUNCHER-1480: the micro-batch llama.cpp runs (your -ub capped by -b and the context): the record's key
+        if "draft-mtp" in cmd and draft_ub_of(cmd) is not None and draft_ub_of(cmd) != ub_run:
             return None                     # LAUNCHER-813: the draft ran at its own --spec-draft-n-ubatch; the record key has no draft micro-batch, so nothing is recorded (critic 27b0c837 #1)
         runs[0] += 1
         free_plan = getattr(a, "plan_free_mib", None)
@@ -2984,10 +2984,9 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
                     free_plan = None
             except Exception:
                 free_plan = None
-        ub = arg_after(cmd, "-ub", "--ubatch-size")
         mtp = "draft-mtp" in cmd            # an MTP load is recorded with the draft context told apart (follow-up 1); its gap is not learned (planner/load_record.py: entries)
         return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
-                            "ub": int(ub) if (ub or "").isdigit() else 0,
+                            "ub": ub_run or 0,
                             "kv": kv_key(cmd),
                             "engine": engine, "mtp": mtp, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
                             "gpu_expert_mib": gpu_expert_bytes(lay, min(int(n), lay["n_layers"])) / 2**20,
@@ -3132,6 +3131,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     rec.feed(line)
                     if b"model loaded" in line:
                         rec.finish()                 # the load's figures, kept even when the server is killed later
+                        if rec.note and not getattr(rec, "note_said", False):     # LAUNCHER-1480 (R22): a load whose buffer sizes were not stored as planned says so, once
+                            rec.note_said = True
+                            say(f"moe-cache: load record: {rec.note}", err=True)
                 except Exception:
                     pass
             # a verbosity-4 line the user did not ask for (it was fed to the recorder above) is not printed; the checks below still read every line
@@ -4084,7 +4086,12 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}
     kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the first card keeps the full long-prompt block room, as the one-card plan does (LAUNCHER-1303/1236)
     kw.update(mtp="draft-mtp" in extra, mtp_draft_ub=draft_ub_of(extra) if "draft-mtp" in extra else None, draft_model=user_draft_spec(a, extra, model))      # LAUNCHER-813
-    res = multigpu.launch_args([dict(c, free_mib=f / 2**20) for c, f in zip(cards, free)], model, ctx, kv_q8=kv, ub=int(ub) if (ub or "").isdigit() else None, **kw)
+    # LAUNCHER-1480 (Codex d061ace4 B2): the split is sized for the micro-batch the command will run: your -ub after -- (layers_stage returns no -ub for it) or --ub,
+    # capped as llama.cpp caps it; else the launcher's own -ub
+    bp = batch_plan(a, extra, ctx)
+    ub_n = bp["eff"] if bp["asked"] else (int(ub) if (ub or "").isdigit() else None)
+    res = multigpu.launch_args([dict(c, free_mib=f / 2**20) for c, f in zip(cards, free)], model, ctx, kv_q8=kv, ub=ub_n, **kw)
+    a.mg_ub_over = bool((res.get("plan") or {}).get("ub_over"))      # the split's own estimate: that -ub does not fit even the largest card (used when llama-fit-params gives no projection)
     if "skip" in res:
         say(f"moe-cache: --multi-gpu: not applied ({res['skip']}): the one-card plan stands")
         return ncmoe, extra
@@ -4095,6 +4102,7 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
         ubn = int(res["plan"]["ub"]) if res.get("plan") else 1024
         chk = multigpu.fit_check(fp, model, ctx, ubn, res["args"], res["n_cpu_moe"], cards, kv_q8=kv)
         if chk:
+            a.mg_ub_over = False         # llama.cpp's own projection per card judges the split (and says a card that is over): no second, one-card estimate (Codex 3a3f83f4 note 1)
             say("moe-cache: --multi-gpu: llama-fit-params projects " + "; ".join(f"{d} {need / 1024:.1f} of {free / 1024:.1f} GiB free" for d, need, free in chk["rows"]) +
                 (f"; {', '.join(chk['over'])} would not leave 256 MiB for the plugin's block: use a smaller --ub or context" if chk["over"] else ""), err=bool(chk["over"]))
         else:
@@ -4163,7 +4171,7 @@ def launch_plan(a, extra, argv, machine=None, quiet=False):
     return plan
 
 
-def loop_final_ok(cmd, model):
+def loop_final_ok(cmd, model, allow_ub=None):
     """INKLING-1250 (critic d608376c B1): the measured case judged on the FINAL llama-server command (after the commit check and every later stage): -ub LOOP_DEFAULT_UB,
     no --no-op-offload, no GPU-cache placement (999), and no loop-layer expert on the CPU by --n-cpu-moe N (layers 0..N-1) or by an -ot ...=CPU pattern. The final -c picks the tier: up to 64k (or none) no loop layer on the CPU; above it, up to 128k, exactly the CPU layers of loop_wide_layout; above 128k never."""
     lm = loop_meta(model)
@@ -4175,7 +4183,10 @@ def loop_final_ok(cmd, model):
     if (str(ctx or "").isdigit() and int(ctx) > LOOP_SWITCH_WIDE_CTX) or (wide and lm[0] not in LOOP_WIDE_ARCHS):
         return False
     loop_cpu, all_cpu = set(), set()
-    if str(arg_after(cmd, "-ub", "--ubatch-size")) != str(LOOP_DEFAULT_UB) or "--no-op-offload" in cmd or "-nopo" in cmd:
+    # INKLING-1250 graded step (12-11): allow_ub is set only by _loop_switch_plan's ub 256 step (a.loop_ub_step) and only counts in the wide tier; a -ub 256 of yours, the 64k tier
+    # and any later stage that moves -ub stay outside the measured case (tests/inkling_loop_test.py)
+    want_ub = str(allow_ub) if (allow_ub and wide) else str(LOOP_DEFAULT_UB)
+    if str(arg_after(cmd, "-ub", "--ubatch-size")) != want_ub or "--no-op-offload" in cmd or "-nopo" in cmd:
         return False
     nc = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
     if nc is not None and (not str(nc).isdigit() or int(nc) > ls_):
@@ -4200,14 +4211,69 @@ def _loop_case_ok(a, cmd, model):
     """The loop stage's facts and the final command together are a measured case: up to 64k no loop layer on the CPU; above it the measured layout (two loop layers), with its headroom check passed."""
     wide = loop_wide_ctx(arg_after(cmd, "-c", "--ctx-size"))
     layers = a.loop_cpu_loop == 2 and getattr(a, "loop_wide_ok", False) if wide else a.loop_cpu_loop == 0
-    return bool(a.loop_switched and a.loop_opo is True and layers and loop_final_ok(cmd, model))
+    return bool(a.loop_switched and a.loop_opo is True and layers and loop_final_ok(cmd, model, getattr(a, "loop_ub_step", None) if wide else None))
+
+
+LOOP_UB_STEP = 256       # INKLING-1250 graded step (owner 12-11 "Fix all, tag tomorrow"): the stock 128k layout at -ub 256 when -ub 512 has no room for op-offload's copies.
+                         # Compute buffer by the planner's formula at 128k (gguf_plan.loop_compact_mib, the larger of the laptop's 198.1 MiB per 128 of -ub and the PC fit, +15 %;
+                         # at 128k the PC fit is the larger): 1270 MiB at -ub 512, 635 at 256, so the step frees ~635 MiB. Formula, not a recorded load. NOT measured at 64k-128k
+                         # before v0.3.10 (PC spec n1212b).
+                         # MOE_CACHE_LOOP_UB_STEP=0 turns it off (the old rule: the plugin).
+
+
+def loop_ub_step_on():
+    """The graded -ub 256 step of the 128k looped-model switch: on unless MOE_CACHE_LOOP_UB_STEP=0/false/no/off."""
+    return os.environ.get("MOE_CACHE_LOOP_UB_STEP", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _loop_case_why(t, cmd, model):
+    """INKLING-1250 (12-11): why the check pass did not keep the switch, in words (the plan line names the failing check: never silent). (why, room) where room is True when
+    only the GPU room failed in the 128k tier (the headroom bar, or more CPU layers than the measured layout): the case the -ub 256 step may fix."""
+    wide = loop_wide_ctx(arg_after(cmd, "-c", "--ctx-size"))
+    if not getattr(t, "loop_switched", False):
+        return "the switch's conditions do not hold: " + (getattr(t, "loop_switch_why", None) or "outside its scope (see loop_keeps_stock)"), False
+    if wide and getattr(t, "loop_wide_n_fail", None):
+        return t.loop_wide_n_fail, bool(getattr(t, "loop_wide_room_fail", False))
+    if wide and getattr(t, "loop_wide_sums", None) and not getattr(t, "loop_wide_ok", False):
+        return "the headroom check failed: " + t.loop_wide_sums, bool(getattr(t, "loop_wide_room_fail", False))
+    if getattr(t, "loop_opo", None) is not True:
+        return "op-offload is off in this plan (" + (getattr(t, "loop_opo_why", None) or "no reason recorded") + ")", False
+    if (t.loop_cpu_loop != 2) if wide else (t.loop_cpu_loop != 0):
+        return f"{t.loop_cpu_loop} loop layer(s) on the CPU, not the measured {2 if wide else 0}", False
+    ub = arg_after(cmd, "-ub", "--ubatch-size")
+    return (f"the final command left the measured case (-ub {ub}, op-offload {'off' if '--no-op-offload' in cmd else 'on'}, or the CPU layers changed by a later stage such "
+            "as the commit check)"), False
+
+
+def _loop_check_pass(a0, x0, argv, machine, notes, outer_quiet, mdl, step=None):
+    """One quiet plan with the switch armed (and the -ub step when given); returns (ok, why, room_fail). Says nothing."""
+    import copy
+    t, tx = copy.deepcopy(a0), list(x0)
+    t.loop_armed, t.loop_switched, t.loop_opo, t.loop_cpu_loop = True, False, None, None
+    t.loop_ub_step = step
+    t.autotune_probe = False                      # critic c6755b25 N1: the check pass must not measure
+    _TL.quiet = outer_quiet + 1
+    n0 = len(notes)
+    try:
+        tplan = _launch_plan(t, tx, argv, machine)
+        cmd = getattr(tplan, "cmd", None) or []
+        ok = _loop_case_ok(t, cmd, mdl)
+        why, room = ("", False) if ok else _loop_case_why(t, cmd, mdl)
+    except Exception as e:
+        ok, why, room = False, f"the check plan failed ({type(e).__name__}: {e})", False      # the real plan below shows the error with the old engine choice
+    finally:
+        _TL.quiet = outer_quiet
+        del notes[n0:]                            # the check pass says nothing; its verdict is said with the real plan
+    return ok, why, room
 
 
 def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     """INKLING-1250 (critics of c6bcca23, 438f6399, c6755b25, 12-05): the engine switch of loop_keeps_stock is used only when the stock plan has what the PC measured: op-offload
     on, no loop-layer experts on the CPU and -ub LOOP_DEFAULT_UB, at a context up to LOOP_SWITCH_MAX_CTX. A looped model is first planned quietly with the switch armed and no
     auto-tune measurement (a plan, not a start); then the real plan is made from the same inputs, printed live: with the switch armed when the check held (and the switch line
-    after it), else with the old engine choice (a.loop_no_switch). Every other model, and a model picked by the launcher (no MODEL given): one plan, as before."""
+    after it), else with the old engine choice (a.loop_no_switch). Every other model, and a model picked by the launcher (no MODEL given): one plan, as before.
+    12-11 (INKLING-1250 128k cliff): when only the GPU room failed in the 128k tier, the same layout is checked once more at -ub LOOP_UB_STEP (the graded step); a failed check is
+    printed with its reason (the plugin line), never silent."""
     import copy
     planner_path()                                # loop_meta reads the header through planner/gguf_plan (critic c6755b25: without this the check was skipped on a real launch)
     mdl = str(getattr(a, "model", "") or "")
@@ -4216,43 +4282,55 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         return _launch_plan(a, extra, argv, machine)
     try:
         a0, x0 = copy.deepcopy(a), list(extra)
-        t, tx = copy.deepcopy(a), list(extra)
     except Exception:
         return _launch_plan(a, extra, argv, machine)      # cannot plan twice from the same inputs: the old engine choice (not armed)
-    t.loop_armed, t.loop_switched, t.loop_opo, t.loop_cpu_loop = True, False, None, None
-    t.autotune_probe = False                      # critic c6755b25 N1: the check pass must not measure
-    _TL.quiet = outer_quiet + 1
-    n0 = len(notes)
-    try:
-        tplan = _launch_plan(t, tx, argv, machine)
-        ok = _loop_case_ok(t, getattr(tplan, "cmd", None) or [], mdl)
-    except Exception:
-        ok = False                                # a failing check pass: the real plan below shows the error with the old engine choice
-    finally:
-        _TL.quiet = outer_quiet
-        del notes[n0:]                            # the check pass says nothing
-    a.__dict__.clear(); a.__dict__.update(a0.__dict__)
+    ok, why, room = _loop_check_pass(a0, x0, argv, machine, notes, outer_quiet, mdl)
+    step, why512 = None, why
+    mine_ub = str(getattr(a0, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") or x.startswith("--ubatch-size=") for x in x0)
+    if not ok and room and loop_ub_step_on() and not mine_ub:
+        ok, why, _r = _loop_check_pass(a0, x0, argv, machine, notes, outer_quiet, mdl, step=LOOP_UB_STEP)
+        step = LOOP_UB_STEP if ok else None
+        if not ok:
+            why = f"at -ub {LOOP_DEFAULT_UB}: {why512}; the -ub {LOOP_UB_STEP} step did not pass either: {why}"
+    elif not ok and room and not mine_ub:
+        why += f" (the -ub {LOOP_UB_STEP} step is off: MOE_CACHE_LOOP_UB_STEP)"
+    a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
     extra[:] = x0
+    n0 = len(notes)
     if ok:
         a.loop_armed = True
+        a.loop_ub_step = step
         plan = _launch_plan(a, extra, argv, machine)
         ub = arg_after(getattr(plan, "cmd", None) or [], "-ub", "--ubatch-size")
         if _loop_case_ok(a, getattr(plan, "cmd", None) or [], mdl):
             if loop_wide_ctx(arg_after(plan.cmd, "-c", "--ctx-size")):
+                if step:
+                    say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, with -ub {ub}, op-offload on and two loop layers on the CPU: "
+                        f"a step down from the measured -ub {LOOP_DEFAULT_UB}, which had no room here ({why512}); -ub {ub} above 64k was NOT measured before this release (built, not measured "
+                        f"at context {arg_after(plan.cmd, '-c', '--ctx-size')}; op-offload then also moves batches from {ub} tokens up); the -ub {LOOP_DEFAULT_UB} layout was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini "
+                        "UD-IQ4_XS at 128k, two runs of each, A B B A: prompt about 3.6x, decode +38 %, measured before the thinking-off fix); the -ub 256 step itself on that PC with 13.2 GiB of GPU room: "
+                        "prompt about 2x, decode +24 % against v0.3.9.2 (two runs each, not paired, a forecast), with about 165 MiB spilled into shared GPU memory; 128k context quality not measured; MOE_CACHE_LOOP_UB_STEP=0 keeps the old "
+                        "rule (the plugin); --always-plugin keeps the plugin")
+                    return plan
                 say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (two loop layers on the CPU) "
                     "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k, two runs of each, A B B A: prompt about 3.6x, decode +38 %; those runs forced this setup, and this default was checked by a plan on that PC only; "
                     "other contexts between 64k and 128k use the same rule and were not run; 128k context quality not measured); op-offload's copies have "
                     "no room reserved in this plan (see the op-offload line); --always-plugin keeps the plugin")
                 return plan
             say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
-                "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs, a forecast; "
+                "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 64k: prompt about 2.5x, decode about +1 % against v0.3.9.2, A B B A, two runs each, thinking off; "
                 "--always-plugin keeps the plugin)")
             return plan
+        why = f"the real plan left the measured case after the check pass (-ub {ub}): " + _loop_case_why(a, getattr(plan, "cmd", None) or [], mdl)[0]
         del notes[n0:]                            # the real plan left the measured case after all: plan again with the old choice
         a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
         extra[:] = x0
     a.loop_no_switch = True
-    return _launch_plan(a, extra, argv, machine)
+    a.loop_check_why = why
+    plan = _launch_plan(a, extra, argv, machine)
+    if getattr(plan, "engine", None) == "plugin" and why:
+        say(f"moe-cache: looped model: the plugin's expert executor runs it, not plain llama-server (the old rule), because the stock plan is outside the measured case: {why}")
+    return plan
 
 
 _PLAN_MODULE = []
@@ -4365,7 +4443,11 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     desk_kw = None
     a.walk_floor = None
     a.ub_over_line = None          # Codex aa551d2b note 3: the over-full warning of THIS tune; said once, for the final plan (over_full_line), not for a provisional one
-    ub_asked = a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")
+    # LAUNCHER-1480 (Codex d061ace4 B1): the plan sizes, and looks up records at, the micro-batch llama.cpp will RUN: your -ub capped by your -b / LLAMA_ARG_BATCH and
+    # the context size (a `-- -ub 4096 -b 2048` launch was sized at 4096 while its own load was recorded at 2048, so a warm start never used it)
+    bp = batch_plan(a, extra, ctx)
+    ub_asked = str(bp["eff"]) if bp["asked"] else (a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size"))
+    a.batch_plan = bp
     a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # your -ub above the measured compact range: see loop_default_on
     # DeepSeek 3a8fce84 (pre-existing): your own -ctk / -ctv after -- are sized as given (q4_0, a K q8_0 / V q4_0 pair), as the dense path does (kv_plan_type); kv_q8 alone is
     # False whenever you set them, so a q4_0 KV cache was planned as f16. Without -ctk / -ctv this is kv_q8 itself (the kv-fit comparison passes True / False).
@@ -4404,16 +4486,32 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             # (PC buffer lines); on CUDA it is not (laptop 4060, -ub 2048, 4k: 547 MiB of compute in all), so other backends keep the old plan, as do --exact / --cpu-only.
             lm_ = loop_meta(model)
             ld_ = bool(lm_) and loop_default_on(a, extra, model, ls, not a.plan_plugin and not getattr(a, "prompt_offload", False))      # INKLING-1250: the compact-bias default
+            _lrc_on, _lrc_off = loop_rule_compact_why(a, extra, ls, lm_) if (lm_ and not ld_ and kw.get("plugin")) else (False, None)
+            if _lrc_off and not getattr(a, "loop_compact_note_said", False) and not getattr(a, "lp_retune", False):
+                # INKLING-1250 critic d14a8412 (R22): the compact-bias sizing of the plugin path is skipped by a switch: said, not silent
+                say(f"moe-cache: looped model on the plugin engine: the compact-bias compute-buffer sizing at -ub {LOOP_RULE_UB} is not used ({_lrc_off}); the plan sizes the "
+                    "compute buffer by that setting's own rule (see MOE_CACHE_LOOP_COMPACT_SIZING in docs/reference/configuration.md)")
+                a.loop_compact_note_said = True
             if ld_:
                 kw["loop_n_head"] = 0
                 kw["loop_compact"] = True
-                kw["loop_ub_max"] = LOOP_DEFAULT_UB
+                kw["loop_ub_max"] = getattr(a, "loop_ub_step", None) or LOOP_DEFAULT_UB      # INKLING-1250: the -ub 256 step plans at 256
                 if "--no-op-offload" not in extra and "-nopo" not in extra and os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip().lower() not in ("0", "false", "no", "off"):
                     kw["loop_stage_mib"] = loop_stage_bytes(model) / 1048576
             elif a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:      # PATCH-1336: compact bias = no dense buffer to count
                 kw["loop_n_head"] = 0
                 if lm_ and not (a.exact or a.cpu_only) and loop_compact_ub(a, ls)[0]:
                     kw["loop_compact"] = True       # PATCH-1336: plan at -ub <= LOOP_COMPACT_MAX_UB with the measured compact-bias buffer (gguf_plan.loop_compact_mib)
+            elif _lrc_on:
+                # INKLING-1250 (128k cliff, 12-11; review F9): the old rule's plan (the plugin engine) counted a DENSE relative-position bias (2 x ctx x -ub x heads x 4 B: 3 GiB
+                # at 128k -ub 128) that a Vulkan llama-server of b12931+ with flash attention on does not build (compact bias; the engine does not change llama.cpp's
+                # attention), so the -ub 128 plan came out no better than the -ub 2048 one and that one (3150 MiB compute) was kept: 20 CPU layers where 14 fit (laptop dry-run
+                # at the PC's 13.44 GiB). Now planned at the -ub the rule runs, with the compact-bias buffer. Built, not measured on the PC (spec n1212b).
+                kw["loop_n_head"] = 0
+                kw["loop_compact"] = True
+                a.loop_rule_compact = True
+                if a.ub == "auto" and not (ub_asked or "").isdigit():
+                    kw["loop_ub_max"] = LOOP_RULE_UB
             else:
                 kw["loop_n_head"] = lm_[5]
                 if a.ub == "auto" and not (ub_asked or "").isdigit():
@@ -4423,6 +4521,14 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
             tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
+            cap = min(bp["user_b"], int(ctx)) if (bp["user_b"] and ctx) else bp["user_b"]
+            if not bp["asked"] and cap and tuned.get("ub") and int(tuned["ub"]) > cap:
+                # LAUNCHER-1480 (Codex d061ace4 M): your own batch size caps the micro-batch the launcher picks (llama.cpp would run min(-b, -ub) anyway): planned at what runs
+                u = next((x for x in (4096, 2048, 1024, 512) if x <= cap), cap)
+                say(f"moe-cache: your batch size {bp['user_b']} ({bp['b_src']}) caps the micro-batch: planned at -ub {u}, not the -ub {tuned['ub']} the plan would pick")
+                kw["ub"] = u
+                kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], str(u), kw["free_source"])
+                tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
                     "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
@@ -4513,24 +4619,29 @@ def load_record_on():
 
 
 def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None):
-    """What the last real loads of this model on this machine and llama.cpp build measured (planner/load_record.py), in the form gguf_plan.tune takes; {} when
-    nothing was recorded, the record is off (MOE_CACHE_LOAD_RECORD=0), --vram was given (another figure than the one measured against) or the GPU is unknown."""
-    if not load_record_on() or getattr(a, "vram_user", a.vram):
-        return {}
+    """What the last real loads of this model on this machine and llama.cpp build measured (planner/load_record.py), in the form gguf_plan.tune takes. Nothing measured
+    (the record is off with MOE_CACHE_LOAD_RECORD=0, --vram was given, the GPU is unknown, nothing recorded): no sizes, and LAUNCHER-1480 (R22) "miss" says why; "miss_by_ub"
+    says it per micro-batch that found no buffers (a plan at -ub 4096 with a record only at 2048 names it), "miss_weights" for the weights."""
+    if not load_record_on():
+        return {"miss": "the load record is off (MOE_CACHE_LOAD_RECORD=0): recorded loads are neither stored nor used"}
+    if getattr(a, "vram_user", a.vram):
+        return {"miss": "your --vram: the plan does not use recorded loads (they were measured against the card's own free memory, not a figure you set)"}
     try:
         planner_path()
         import load_record as lr
         if not os.path.isfile(lr.store_path(CACHE_DIR)):
-            return {}                           # nothing recorded yet on this machine: no GPU name asked for
+            return {"miss": lr.NO_LOAD_YET, "miss_weights": lr.NO_LOAD_YET}       # nothing recorded yet on this machine: no GPU name asked for
         gid = (machine.gpu_identity() if hasattr(machine, "gpu_identity") else "") or getattr(a, "plan_gpu_ident", "")
         build, mid = lr.build_id(ls), lr.model_id(model)
         if not (gid and build and mid):
-            return {}
+            why = ("the GPU (no name and driver could be read)" if not gid else "the llama.cpp build (its server program was not found)" if not build else "the model file")
+            return {"miss": f"{why} could not be identified, so no recorded load can be matched"}
         engine = "plugin" if plugin else "stock"
         out, bufs = {}, {}
         # LAUNCHER-1303: also the looped-model rule's small micro-batches (LOOP_UBS, 128 is what runs): a load recorded at -ub 128 was never looked up, so the plan
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
-        for u in sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set())):
+        ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
+        for u in ubs:
             m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
                 if k in m:
@@ -4542,9 +4653,19 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                 bufs[u] = b
         if bufs:
             out["buffers"] = bufs
+        missing = [u for u in ubs if not bufs.get(u, {}).get("compute_mib")]
+        if missing or "non_expert_mib" not in out:
+            # LAUNCHER-1480 (R22): a part with no record says why: which stored load of this model was skipped and for what (the plan rows gpu_* print it)
+            why = lr.explain_miss(CACHE_DIR, gid, build, mid, ctx, ubs, kv_q8, mtp)
+            if not bufs and why.get("buffers"):
+                out["miss"] = why["buffers"]
+            if missing:
+                out["miss_by_ub"] = {u: t for u, t in (why.get("buffers_by_ub") or {}).items() if u in missing}
+            if "non_expert_mib" not in out and why.get("weights"):
+                out["miss_weights"] = why["weights"]
         return out
-    except Exception:
-        return {}
+    except Exception as e:
+        return {"miss": f"the load records could not be read ({type(e).__name__}: {e})"}
 
 
 def lan_stage(a, extra):
@@ -4735,9 +4856,9 @@ def real_room_stage(a, g, machine):
             say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
                 f"trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room` shows what was learned, `moe_cache.py room --reset` forgets it, MOE_CACHE_LEARN_ROOM=0 turns it off)")
             return
-        if others >= 1024:                         # a card nearly empty of other programs: planned with the room, nothing worth saying
-            say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
-                f"{total / 1024:.1f} GiB: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
+        # LAUNCHER-1480 (R22): said whenever the room replaces the driver's figure; with under 1 GiB held by others it was silent
+        say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
+            f"{total / 1024:.1f} GiB: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
     except Exception:
         pass
 
@@ -5915,17 +6036,97 @@ def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
     return pinargs
 
 
+LLAMA_DEFAULT_BATCH = 2048      # llama-server's own -b when none is given (common/common.h n_batch)
+
+
+def _num(v):
+    return int(v) if str(v or "").isdigit() and int(v) > 0 else None
+
+
+def user_batch_of(extra):
+    """(your own batch size, where it came from): -b / --batch-size / --batch-size=N after --, else LLAMA_ARG_BATCH; (None, None) when you gave none."""
+    b = _num(arg_after(extra, "-b", "--batch-size"))
+    if b:
+        return b, "-b"
+    e = _num(os.environ.get("LLAMA_ARG_BATCH"))
+    return (e, "LLAMA_ARG_BATCH") if e else (None, None)
+
+
+def ran_ub(ub, b, ctx):
+    """The micro-batch llama.cpp really runs (llama-context.cpp, b12969): n_batch = min(n_ctx, -b) for a causal model (every model the launcher plans), then
+    n_ubatch = min(n_batch, -ub). ub / b: what the command gives (None: llama.cpp's defaults 512 / 2048); ctx 0 or None: not capped by the context."""
+    n_b = b or LLAMA_DEFAULT_BATCH
+    if ctx:
+        n_b = min(int(ctx), n_b)
+    return min(n_b, ub or 512)
+
+
+def ub_of_cmd(cmd, ctx=None):
+    """LAUNCHER-1480: the micro-batch a llama-server command really runs (ran_ub of its -ub, its -b or LLAMA_ARG_BATCH, and its -c or ctx), or None without a -ub."""
+    ub = _num(arg_after(cmd, "-ub", "--ubatch-size"))
+    if not ub:
+        return None
+    b = _num(arg_after(cmd, "-b", "--batch-size")) or _num(os.environ.get("LLAMA_ARG_BATCH"))
+    return ran_ub(ub, b, _num(arg_after(cmd, "-c", "--ctx-size")) or ctx)
+
+
+def batch_plan(a, extra, ctx):
+    """LAUNCHER-1480 (Codex d061ace4 B1/M): the micro-batch you asked for and the one llama.cpp will run, decided BEFORE the plan sizes it and looks up records.
+    Your -ub is --ub N or -ub / --ubatch-size(=N) after --; your batch size is -b / --batch-size(=N) after -- or LLAMA_ARG_BATCH, and it is never replaced. Without a
+    batch size of yours the launcher adds -b equal to a -ub above llama.cpp's default 2048 (only then: below it the default already allows it). llama.cpp also caps
+    the batch at the context size. Returns {"asked", "user_b", "b_src", "add_b", "eff", "cap"}: asked/eff None when no -ub was asked (the planner picks one); cap
+    names what lowered it ("-b", "LLAMA_ARG_BATCH", "the context size") or None."""
+    asked = _num(a.ub) if getattr(a, "ub", "auto") != "auto" else _num(arg_after(extra, "-ub", "--ubatch-size"))
+    user_b, b_src = user_batch_of(extra)
+    add_b = bool(asked and not user_b and asked > LLAMA_DEFAULT_BATCH)
+    b = user_b or (asked if add_b else None)
+    eff = ran_ub(asked, b, ctx) if asked else None
+    cap = None
+    if asked and eff < asked:
+        cap = b_src if user_b and eff == user_b and (not ctx or user_b <= int(ctx)) else "the context size"
+    return {"asked": asked, "user_b": user_b, "b_src": b_src, "add_b": add_b, "eff": eff, "cap": cap}
+
+
+def user_batch_stage(extra, a=None, ctx=None):
+    """LAUNCHER-1480: llama.cpp caps the micro-batch at the batch size (llama-context.cpp: n_ubatch = min(n_batch, n_ubatch)), so your own `-ub 4096` after -- with no
+    -b ran at -ub 2048 without a word, while the plan sized and the load record keyed it as 4096 (the PC's MTP load of 2026-12-11 stored no buffers). For a -ub after --
+    (any form) above 2048 and no batch size of yours (flag or LLAMA_ARG_BATCH) the launcher adds -b equal to it and says so; your own batch size is kept, and when it
+    (or the context size) caps the -ub the line says which micro-batch llama.cpp will run, the one the plan sizes. --ub N is the launcher's own path (layers_stage).
+    Edits extra in place; returns the line said, or None."""
+    a = a or argparse.Namespace(ub="auto")
+    ub = _num(arg_after(extra, "-ub", "--ubatch-size"))
+    if not ub or getattr(a, "ub", "auto") != "auto":
+        return None
+    bp = batch_plan(a, extra, ctx)
+    line = None
+    if bp["add_b"]:
+        extra += ["-b", str(ub)]
+        line = (f"moe-cache: your -ub {ub} is above llama.cpp's default batch size ({LLAMA_DEFAULT_BATCH}), which caps the micro-batch: -b {ub} added so llama.cpp "
+                f"can run -ub {ub}" + (f" (it also caps the batch at the context size: it runs -ub {bp['eff']})" if bp["eff"] < ub else "") + "; give your own -b to change it")
+    elif bp["cap"]:
+        line = (f"moe-cache: WARNING: your -ub {ub} is capped by {bp['cap']}" + (f" ({bp['user_b']})" if bp["cap"] != "the context size" else f" ({ctx})")
+                + f": llama.cpp runs -ub {bp['eff']}, and the plan is sized for -ub {bp['eff']}" + (f"; set -b {ub} to run -ub {ub}" if bp["cap"] != "the context size" else ""))
+    if line:
+        say(line)
+    return line
+
+
 def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls=None):
     """ENGINE-029, stage "micro-batch and static layers": -ub from the tuner (or the user), and without a GPU cache the number of static expert layers from the same decision (the planner alone assumes a small compute buffer, RESULTS 61); the hint for --fast=kv; the MTP warning for an --n-cpu-moe that puts more layers on the GPU than planned. Returns (ub as text, n_cpu_moe as text, whether the tuner had no GPU memory figure)."""
     ub = a.ub
     if ub == "auto":
-        ub = "" if any(x in ("-ub", "--ubatch-size") for x in extra) else (str(tuned["ub"]) if tuned else "")
+        ub = "" if arg_after(extra, "-ub", "--ubatch-size") is not None else (str(tuned["ub"]) if tuned else "")      # any form of your -ub (Codex d061ace4 M)
+    user_batch_stage(extra, a, ctx)
     if ub and ub != "auto":
         if not ub.isdigit():
             say("moe-cache: --ub must be auto or a number")
         else:
-            extra += ["-ub", ub, "-b", str(max(int(ub), 2048))]
-            say(f"moe-cache: micro-batch -ub {ub} (prompt processing; --ub N to change)")
+            user_b, b_src = user_batch_of(extra)
+            # LAUNCHER-1480 (Codex d061ace4 M): your own batch size (-b after --, LLAMA_ARG_BATCH) is never replaced by the launcher's
+            extra += ["-ub", ub] + ([] if user_b else ["-b", str(max(int(ub), 2048))])
+            eff = ran_ub(int(ub), user_b or max(int(ub), 2048), ctx)
+            say(f"moe-cache: micro-batch -ub {ub} (prompt processing; --ub N to change)" + (f"; llama.cpp runs -ub {eff} (capped by your {b_src} {user_b}" if user_b and eff == user_b and eff < int(ub)
+                else f"; llama.cpp runs -ub {eff} (capped by the context size" if eff < int(ub) else "") + (")" if eff < int(ub) else ""))
     # without a GPU cache, take the static expert layers from the same decision as the micro-batch (the planner alone assumes a small compute
     # buffer and fills the card, so the long-prompt GPU block found no room next to -ub 2048: Flash-Next prefill 18 instead of 50+ tok/s)
     no_vram = bool(tuned) and any("no GPU memory information" in w for w in tuned.get("why", []))   # e.g. an integrated GPU: all experts stay on the CPU (tune says 999)
@@ -6063,6 +6264,50 @@ def loop_compact_ub(a, ls):
     return r
 
 
+def loop_autotune_locks(a):
+    """The dims the auto-tuner leaves alone for a looped model (printed in its 'left alone' line). loop-speed-1 critic: -ub and placement of the compact-bias default and
+    MOE_CACHE_LOOP_FIT come from the bias estimate (the probe's short prompt never sees the bias); with the -ub 256 step that keeps -ub at 256, where the plan was checked.
+    INKLING-1250 (critic d14a8412 M4): the plugin path's compact sizing plans the compute buffer at -ub 128 only, so a -ub 256 probe (r3b's 'ub256' candidate) would need
+    about twice that buffer, which the plan did not keep: -ub is locked there too."""
+    out = {}
+    if getattr(a, "loop_locked", False):
+        out["ub"] = "set by the looped-model rule (relative-position bias)" + (f"; the -ub {a.loop_ub_step} step" if getattr(a, "loop_ub_step", None) else "")
+        out["ncmoe"] = "set by the looped-model rule (placement)"
+    elif getattr(a, "loop_rule_compact", False):
+        out["ub"] = f"set by the looped-model rule: the plan sized the compact-bias compute buffer at -ub {LOOP_RULE_UB} only (MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing)"
+    return out
+
+
+def loop_compact_sizing_on():
+    """INKLING-1250 (main38 12-11): the compact-bias sizing of the plugin path's old looped rule (loop_rule_compact); MOE_CACHE_LOOP_COMPACT_SIZING=0/false/no/off turns it off."""
+    return os.environ.get("MOE_CACHE_LOOP_COMPACT_SIZING", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def loop_rule_compact_why(a, extra, ls, lm):
+    """(on, why_off): on = loop_rule_compact. why_off names the switch that kept the old dense-bias sizing when the hardware scope holds (a known looped arch on a Vulkan
+    llama-server >= LOOP_COMPACT_BIAS_BUILD), else None (out of scope: nothing to say). INKLING-1250 critic d14a8412 (R22): the skip is printed, not silent."""
+    if not lm or lm[0] not in LOOP_KNOWN_ARCHS or not getattr(a, "vulkan_listing", False):
+        return False, None
+    build = ls_build_cached(ls) if ls else None
+    if not (build and build >= LOOP_COMPACT_BIAS_BUILD):
+        return False, None
+    mine = str(getattr(a, "ub", "auto"))
+    for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "MOE_CACHE_LOOP_FIT=1"),
+                      (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "MOE_CACHE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
+                      (not loop_compact_sizing_on(), "MOE_CACHE_LOOP_COMPACT_SIZING=0"),
+                      (getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB), f"your -ub is above {LOOP_COMPACT_MAX_UB} (no compact figure there)")):
+        if cond:
+            return False, why
+    return True, None
+
+
+def loop_rule_compact(a, extra, ls, lm):
+    """INKLING-1250 (12-11, review F9): the old looped-model rule (-ub LOOP_RULE_UB, the plugin engine) on a llama-server that builds the compact relative-position bias: a
+    Vulkan listing, build >= LOOP_COMPACT_BIAS_BUILD, flash attention not off, a known looped architecture. Not with --exact, --cpu-only, MOE_CACHE_LOOP_FIT, MOE_CACHE_LOOP_UB
+    or MOE_CACHE_LOOP_COMPACT_SIZING=0 (their own rules), and not for a -ub of yours above LOOP_COMPACT_MAX_UB (no compact figure there)."""
+    return loop_rule_compact_why(a, extra, ls, lm)[0]
+
+
 LOOP_DEFAULT_UB = 512             # INKLING-1250 (2026-12-05): the micro-batch of the compact-bias default. PC RX 9070 XT, Inkling 2 Mini UD-IQ4_XS 64k, b12969, screen: -ub 1024 +
                                   # op-offload prompt 3.3x, decode -3.25 % (one more CPU layer), forecast; 512 keeps the compute buffer under the old plan's
 
@@ -6146,22 +6391,29 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
     if not getattr(a, "loop_armed", False):
         return False                               # only inside _loop_switch_plan's checked pass (fail closed: a direct call or an unchecked path keeps the old choice)
     if getattr(a, "long_prompt", False) or os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "").strip():
+        a.loop_switch_why = "your --long-prompt / MOE_CACHE_PROMPT_OFFLOAD asks for the plugin's prompt paths"
         return False                               # your --long-prompt / prompt offload asks for the plugin's prompt paths: the old engine choice
     own = ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe", "-ot", "--override-tensor")
     if str(getattr(a, "gpu_cache", "") or "") not in ("", "auto") or getattr(a, "n_cpu_moe", None) or any(x in own or x.startswith(tuple(o + "=" for o in own)) for x in extra):
+        a.loop_switch_why = "your --gpu-cache, --n-cpu-moe or -ot: not the measured placement"
         return False                               # critic c6755b25 N3/N4: your --gpu-cache, --n-cpu-moe or -ot: not the measured placement, the old engine choice
     if not loop_meta(model) or getattr(a, "multi_gpu", False) or getattr(a, "loop_no_switch", False):
+        a.loop_switch_why = "--multi-gpu (one GPU was measured)" if getattr(a, "multi_gpu", False) else "not a looped model here"
         return False                               # --multi-gpu: not the measured scope (one GPU); loop_no_switch: _loop_switch_plan found the stock plan outside it
     if not str(ctx or "").isdigit() or int(ctx) > LOOP_SWITCH_WIDE_CTX:
+        a.loop_switch_why = f"context {ctx} is above the measured {LOOP_SWITCH_WIDE_CTX}"
         return False                               # above 64k the checked pass decides: only the measured 128k placement keeps the switch
     ub_asked = a.ub if str(getattr(a, "ub", "auto")) != "auto" else arg_after(extra, "-ub", "--ubatch-size")
     a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # the same rule tune_launch applies later (critic c6bcca23: stale here before)
     try:
         dl = listing if listing is not None else machine.list_devices(ls)
     except Exception:
+        a.loop_switch_why = "the llama-server device list could not be read"
         return False
     a.vulkan_listing = vulkan_listing(dl)          # set again after the memory stage from the same listing
     if not loop_default_on(a, extra, model, ls, True):
+        a.loop_switch_why = ("the compact-bias default does not apply (needs a Vulkan llama-server of b" + str(LOOP_COMPACT_BIAS_BUILD) + "+ with flash attention on, a known looped "
+                             "architecture, and no --exact, --cpu-only, MOE_CACHE_LOOP_UB, MOE_CACHE_LOOP_FIT or -ub of yours above " + str(LOOP_COMPACT_MAX_UB) + ")")
         return False
     a.loop_switched = True                     # the line is printed by _loop_switch_plan after the plan, with the real -ub, only when the switch is kept
     return True
@@ -6254,8 +6506,11 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     asked = str(getattr(a, "ub", "auto"))
     eff = asked if asked.isdigit() else str(min(int(ub), LOOP_DEFAULT_UB)) if str(ub or "").isdigit() else ""
     a.loop_wide_ok, wide_sums = False, None
+    a.loop_wide_sums = a.loop_wide_n_fail = None
+    a.loop_wide_room_fail = False
+    allowed = int(getattr(a, "loop_ub_step", None) or LOOP_DEFAULT_UB)     # INKLING-1250: the -ub 256 step, set only by _loop_switch_plan
     wide = bool(dflt and loop_wide_ctx(ctx) and arch in LOOP_WIDE_ARCHS and not (own_ot or own_nc or user_nopo or force)
-                and eff == str(LOOP_DEFAULT_UB) and all(u.isdigit() and int(u) >= LOOP_DEFAULT_UB for u in ubs)
+                and eff == str(allowed) and all(u.isdigit() and int(u) >= allowed for u in ubs)
                 and isinstance(tuned, dict) and tuned.get("loop_stage_dropped"))
     if dense:
         cpu = []                                  # dense: the FFN placement is dense_ffn_override's (loop-aware); op-offload of RAM-held FFN weights: build rule below
@@ -6271,9 +6526,15 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
             measured = loop_wide_layout(n_l, ls_, le_)
             if len(measured) - 1 <= n <= len(measured):  # the planner puts the first one or two loop layers on the CPU
                 a.loop_wide_ok, wide_sums = loop_stage_headroom(tuned, getattr(a, "plan_free_mib", None), getattr(a, "plan_free_source", None), by, measured, (ls_, le_))
+                a.loop_wide_sums = wide_sums
+                a.loop_wide_room_fail = not a.loop_wide_ok and isinstance(getattr(a, "plan_free_mib", None), (int, float))
                 if a.loop_wide_ok:
                     cpu = measured
                     src += "; the layout measured on our test PC" + (f": {len(measured) - n} layer more on the CPU than needed here" if n < len(measured) else "")
+            else:
+                a.loop_wide_n_fail = (f"the planner put {n} expert layers on the CPU at -ub {eff}, the measured layout has {len(measured)} (two loop layers): "
+                                      + ("too little GPU room" if n > len(measured) else "more GPU room than the measured case (not measured)"))
+                a.loop_wide_room_fail = n > len(measured)
         rx = "blk\\.(" + "|".join(str(i) for i in cpu) + ")\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
         extra += ["-ot", rx]
         say(f"moe-cache: expert placement by use count (source: {src}): experts of layers {','.join(str(i) for i in cpu)} on the CPU, "
@@ -6332,6 +6593,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         else:
             opo, why = True, f"llama-server b{build} contains PR 32807{assumed}"
     a.loop_opo = bool(opo) and not user_nopo
+    a.loop_opo_why = why
     a.loop_cpu_loop = len(loop_cpu) if cpu is not None else None      # INKLING-1250: read by _loop_switch_plan
     if why and not opo and not user_nopo:
         extra.append("--no-op-offload")
@@ -6347,8 +6609,10 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         for i, x in enumerate(extra):
             if x == "-ub" and i + 1 < len(extra):
                 extra[i + 1] = str(pick)
+        step_txt = (f"; the -ub {pick} step: -ub {LOOP_DEFAULT_UB} left no room for op-offload's copies in the layout measured at 128k (see the looped-model line), not measured above 64k (here context {ctx}); "
+                    "MOE_CACHE_LOOP_UB_STEP=0 turns the step off") if getattr(a, "loop_ub_step", None) and pick < LOOP_DEFAULT_UB else ""
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: compact-bias default, llama.cpp b{ls_build_cached(ls)} on Vulkan builds no dense relative-position "
-            f"bias; at most {LOOP_DEFAULT_UB}; --ub N to change, MOE_CACHE_LOOP_UB=dense for the old -ub {LOOP_RULE_UB} rule)")
+            f"bias; at most {LOOP_DEFAULT_UB}{step_txt}; --ub N to change, MOE_CACHE_LOOP_UB=dense for the old -ub {LOOP_RULE_UB} rule)")
         ub = str(pick)
     elif compact and a.ub == "auto" and ub and str(ub).isdigit():
         pick = min(int(ub), LOOP_COMPACT_MAX_UB)
@@ -6356,6 +6620,15 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
             if x == "-ub" and i + 1 < len(extra):
                 extra[i + 1] = str(pick)
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: {compact_why}; --ub N to change)")
+        ub = str(pick)
+    elif getattr(a, "loop_rule_compact", False) and not fit_on and a.ub == "auto" and ub and str(ub).isdigit():
+        pick = LOOP_RULE_UB
+        for i, x in enumerate(extra):
+            if x == "-ub" and i + 1 < len(extra):
+                extra[i + 1] = str(pick)
+        say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: looped-model rule of v0.3.9 on this engine, kept (-ub 256 / 512 on this engine not measured at context {ctx}); "
+            f"llama.cpp b{ls_build_cached(ls)} on Vulkan with flash attention builds the compact relative-position bias, so the plan sizes its compute buffer at -ub {pick} "
+            "without a dense bias buffer (built, not measured on our test PC); --ub N to change, MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing)")
         ub = str(pick)
     elif a.ub == "auto" and ub and str(ub).isdigit() and int(ub) > 128:
         st = staged if (opo and not dense) else 0
@@ -6368,6 +6641,8 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
                 extra[i + 1] = str(pick)
         if not fit_on:
             src = "looped-model rule: the relative-position bias is n_kv x n_tokens x n_head F32; MOE_CACHE_LOOP_FIT=1 sizes it to the planner's budget (PC test pending)"
+            if not loop_compact_sizing_on():
+                src += "; MOE_CACHE_LOOP_COMPACT_SIZING=0: the plan counts the dense bias (the old sizing), not the compact one"
         elif fits(pick, st):
             src = (f"our estimate {loop_compute_mib(ctx_n, pick, n_head, st):.0f} MiB (dense relative-position bias n_kv x n_tokens x {n_head} heads F32 x2"
                    f"{f' + {st / 2**20:.0f} MiB op-offload staging' if st else ''}) fits the {budget} MiB compute buffer the planner kept for -ub {ub}"
@@ -6679,6 +6954,7 @@ def leave_room_stage(a, env, extra, pinargs, machine):
 def multi_gpu_stage(a, env, extra, mg, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, stock, machine, win):
     """ENGINE-029, stage "--multi-gpu" (PROTOTYPE): the split across the cards and the second card for the long-prompt block. Returns (n_cpu_moe, arguments for llama-server)."""
     a.mg_placed = False
+    a.mg_ub_over = False
     if mg:
         extra_before = extra
         ncmoe, extra = multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, machine, win)
@@ -6990,14 +7266,29 @@ def template_stage(a, extra, model, dry=False):
     """AGENTS-992, stage "chat template": a model whose own template raises "System message must be at the beginning." (Qwen3.8: 27B, Flash-Next) answers HTTP 500 to
     Claude Code, which sends system messages mid-conversation. Gives llama-server a copy fixed by one line (a later system message becomes a user turn; made from the
     model's own template, planner/chat_template_fix.py) with --chat-template-file, plus --jinja when the template file needs it. Your own --chat-template[-file] / --no-jinja
-    after -- win. Returns the flags to add."""
+    after -- (or LLAMA_ARG_CHAT_TEMPLATE[_FILE] / LLAMA_ARG_JINJA=off / LLAMA_ARG_NO_JINJA in the environment) win. INKLING-THINK: Inkling 2's own template cannot turn
+    thinking off (reasoning_effort "none", enable_thinking false and --reasoning off were all ignored, and a turn could think until max_tokens with no answer); its copy
+    opens the answer as a text block when thinking is off. A model file with a separate tool-use template keeps its own templates (llama-server would drop the tool-use
+    one with --chat-template-file). Returns the flags to add."""
     try:
         planner_path()
         import chat_template_fix as ctf
+        own = ctf.model_template(model)
         if ctf.user_chose_template(extra):
+            if ctf.needs_inkling_fix(own):
+                say("moe-cache: WARNING: you chose your own chat template or turned Jinja off (after -- or in a LLAMA_ARG_* variable); this model's own template cannot "
+                    "turn thinking off (reasoning_effort \"none\", enable_thinking false and --reasoning off are ignored by it), so unless your template handles it, "
+                    "thinking stays on", err=True)
             return []
-        path, _ = ctf.fixed_template_file(model, CACHE_DIR, write=not dry)
-        if not path and ctf.needs_fix(ctf.model_template(model)):
+        f, kind = ctf.fix_any(own)
+        if f and ctf.model_tool_use_template(model):
+            say("moe-cache: WARNING: this model's chat template needs the launcher's " + ("thinking-off" if kind == "thinking-off" else "mid-conversation system message")
+                + " fix, but the model file also has a separate tool-use template, which llama-server would drop with --chat-template-file; the model's own "
+                "templates are kept, so " + ("thinking off is NOT honoured (the model thinks anyway)" if kind == "thinking-off" else
+                                             "a later system message still fails (HTTP 500)") + "; pass your own template after -- to change that", err=True)
+            return []
+        path, text = ctf.fixed_template_file(model, CACHE_DIR, write=not dry)
+        if not path and ctf.needs_fix(own):
             say("moe-cache: WARNING: this model's chat template refuses system messages in the middle of a conversation (Claude Code sends them: HTTP 500), and the automatic "
                 "fix does not recognise its shape; pass your own template: -- --chat-template-file FIXED.jinja", err=True)
     except Exception as e:      # LAUNCHER-1234 row 14: said, not silent (Claude Code then gets HTTP 500 on a model with a strict template)
@@ -7005,11 +7296,38 @@ def template_stage(a, extra, model, dry=False):
         return []
     if not path:
         return []
-    say("moe-cache: this model's chat template refuses system messages in the middle of a conversation (some clients, Claude Code among them, send them: such a request would fail with HTTP 500 "
-        f"\"System message must be at the beginning\"); using a copy fixed by one line, a later system message becomes a user turn: {path}; "
-        "for such requests the prompt the model sees, and so the answer, differs from plain llama.cpp's "
-        "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
+    if kind == "thinking-off":
+        checked = ctf.inkling_checked(own)
+        say("moe-cache: this model's own chat template cannot turn thinking off (it ignores reasoning_effort \"none\", enable_thinking false and --reasoning off: "
+            "the model thinks anyway and can spend the whole answer length thinking, with no answer); using a copy that opens the answer as text when a request "
+            "turns thinking off (reasoning_effort \"none\", chat_template_kwargs enable_thinking false or reasoning_effort none / 0, or --reasoning off after --; "
+            "a numeric top-level reasoning_effort is not read by llama-server; within one request any off setting wins over an on one): " + path + "; "
+            + (f"checked on our laptop with {checked} (one run each, forecast)" if checked else
+               "this template is not the Inkling 2 Mini one that was checked: the copy is ASSUMED to work (not run)")
+            + "; requests that declare tools are NOT changed and keep thinking (with the answer opened as text the model stopped calling tools in that check); "
+            "the model may still open a thinking block after its text (it comes back as reasoning, not as the answer); with thinking on the prompt is the "
+            "model's own; continuing a prefilled assistant message is unchanged "
+            "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
+    else:
+        say("moe-cache: this model's chat template refuses system messages in the middle of a conversation (some clients, Claude Code among them, send them: such a request would fail with HTTP 500 "
+            f"\"System message must be at the beginning\"); using a copy fixed by one line, a later system message becomes a user turn: {path}; "
+            "for such requests the prompt the model sees, and so the answer, differs from plain llama.cpp's "
+            "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
     return ["--chat-template-file", path] + ([] if "--jinja" in extra else ["--jinja"])
+
+
+def template_own_note(a, extra, model):
+    """INKLING-THINK (R22): --exact / --stock keep the model's own template; when that template cannot turn thinking off, say so at start. Returns [] (no flags)."""
+    try:
+        planner_path()
+        import chat_template_fix as ctf
+        if not ctf.user_chose_template(extra) and ctf.needs_inkling_fix(ctf.model_template(model)):
+            say("moe-cache: WARNING: " + ("--exact" if a.exact else "--stock") + " keeps this model's own chat template, which cannot turn thinking off: "
+                "reasoning_effort \"none\", enable_thinking false and --reasoning off are ignored, the model thinks on every turn and can use the whole answer "
+                "length thinking (no answer); without " + ("--exact" if a.exact else "--stock") + " the launcher uses a copy that honours thinking off", err=True)
+    except Exception as e:
+        say(f"moe-cache: could not check the chat template ({type(e).__name__}: {e})", err=True)
+    return []
 
 
 # ---- LAUNCHER-994: measured auto-tune (logic and cache file: bin/moe_cache_autotune.py) ------------------------------------------------------------------------
@@ -7208,9 +7526,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         say_fn(line)
         return cmd, env, {"state": "off", "lines": [line], "why": f"off ({off})"}
     locked = at.locked_dims(a, argv, os.environ, windows=machine.windows, agent=bool(a.agent), project=bool(a.project), engine=engine)
-    if getattr(a, "loop_locked", False):            # loop-speed-1 critic: a looped model's -ub and placement come from the bias estimate (the probe's short prompt never sees the bias)
-        locked.setdefault("ub", "set by the looped-model rule (relative-position bias)")
-        locked.setdefault("ncmoe", "set by the looped-model rule (placement)")
+    for k, v in loop_autotune_locks(a).items():
+        locked.setdefault(k, v)
     if getattr(a, "spill_locked", False):           # critic of 59abd70: the dense spill rule set -ub and -np; the tuner leaves them as the rule set them
         locked.setdefault("ub", "set by the dense spill rule")
         locked.setdefault("np", "set by the dense spill rule")
@@ -7612,10 +7929,10 @@ def known_failed_edge(a, machine, ls, model, ctx, cmd, engine):
         import load_record as lr
         gid = (machine.gpu_identity() if hasattr(machine, "gpu_identity") else "") or getattr(a, "plan_gpu_ident", "")
         build, mid = lr.build_id(ls), lr.model_id(model)
-        ub = arg_after(cmd, "-ub", "--ubatch-size")
+        ub = ub_of_cmd(cmd, ctx)                 # LAUNCHER-1480 (Codex d061ace4 M): edges are keyed by the micro-batch llama.cpp runs, as the recorder stores them
         kv = kv_key(cmd)
         free = free_before_load(machine, getattr(a, "plan_free_mib", None))        # the same kind of reading as the one stored with the edge
-        return lr.lookup_edge(CACHE_DIR, gid, build, mid, int(arg_after(cmd, "-c", "--ctx-size") or ctx), int(ub) if (ub or "").isdigit() else 0, kv, engine,
+        return lr.lookup_edge(CACHE_DIR, gid, build, mid, int(arg_after(cmd, "-c", "--ctx-size") or ctx), ub or 0, kv, engine,
                               "draft-mtp" in cmd, free_now_mib=free)
     except Exception:
         return None
@@ -7826,7 +8143,7 @@ def _launch_plan(a, extra, argv, machine):
     alias, slotdir = agent_stage(a, extra, model)
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
     # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
-    extra += [] if (a.exact or a.stock) else template_stage(a, extra, model, dry)
+    extra += template_own_note(a, extra, model) if (a.exact or a.stock) else template_stage(a, extra, model, dry)
     extra += mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False))
     extra += sampling_args(a.no_sampling_defaults or a.exact or a.stock, a.agent, model, extra)
     host = bind_host(extra)
@@ -7892,7 +8209,7 @@ def _launch_plan(a, extra, argv, machine):
         env += sycl_sysman_env(ls, listing)
     extra = leave_room_stage(a, env, extra, pinargs, machine)
     ncmoe, extra = multi_gpu_stage(a, env, extra, mg, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, stock, machine, win)
-    if getattr(a, "ub_over_line", None) and not getattr(a, "mg_placed", False):
+    if getattr(a, "ub_over_line", None) and (not getattr(a, "mg_placed", False) or getattr(a, "mg_ub_over", False)):      # Codex d061ace4 B2: a split that is over-full too says it
         # the final plan's over-full warning: after the kv-fit retune (a q8_0 plan that fits cleared it; Codex aa551d2b note 3) and after the multi-GPU placement
         # (a split across the cards is judged by its own fit check, not by one card's estimate; Codex 3a3f83f4 note 1)
         say(a.ub_over_line, err=True)
