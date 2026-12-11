@@ -36,13 +36,13 @@ Earlier test runs counted turns where the model only thought; these figures come
 
 ## Checked on an earlier release candidate (a1eafe40, before the last Inkling and Qwen4 planning fixes)
 
-All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), MTP off, A B B A, one bench tool, v0.3.9.2 against the final kit. Forecasts, not promises.
+All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), MTP off, A B B A, one bench tool, v0.3.9.2 against release candidate a1eafe40. Forecasts, not promises.
 
-| Check | Result (v0.3.9.2 vs final kit) | Meaning |
+| Check | Result (v0.3.9.2 vs a1eafe40) | Meaning |
 |---|---|---|
 | Qwen3.6-35B-A3B at 128k, 6-turn conversation, two runs per kit (quant not recorded here) | prompt 1375.9 vs 1402.6 tok/s (-1.9 %), decode 43.47 vs 43.66 tok/s (-0.4 %), answer text identical | No change. No speed gain is claimed for this model. |
-| Qwen3.6-35B-A3B Q4_K_M at 128k, first turn of a 6-turn conversation, one run | first-turn prompt 1795.0 tok/s against the written bar of at least 1170; warm start 0.7 s; no out-of-memory, 0 empty answers | The Windows first-prompt slowdown seen on earlier builds is not seen on the final kit. |
-| Qwen4-35B-A3B at 128k | loads and runs to the end on the final kit (one run) | Loads and runs. Not re-run on this kit at 128k (the first start after an update still gets 35, see Known limits). |
+| Qwen3.6-35B-A3B Q4_K_M at 128k, first turn of a 6-turn conversation, one run | first-turn prompt 1795.0 tok/s against the written bar of at least 1170; warm start 0.7 s; no out-of-memory, 0 empty answers | The Windows first-prompt slowdown seen on earlier builds was not seen on a1eafe40. |
+| Qwen4-35B-A3B at 128k | loads and runs to the end on a1eafe40 (one run) | Loads and runs. Not re-run on this kit at 128k (the first start after an update still puts 35 expert layers on the CPU, see Known limits). |
 
 ## Windows: loading
 
@@ -56,7 +56,7 @@ No speed gain is claimed for other models.
 
 | Where | Change | State |
 |---|---|---|
-| Inkling 2 Mini, 128k plan | At contexts above 64k and up to 128k, the fast plain-llama-server plan was kept only when about 1.2 GiB of GPU memory was spare after the plan. With about 0.13 GiB less, the launcher silently fell back to the plugin at `-ub` 128 with 20 expert layers on the CPU (on our test PC, Inkling 2 Mini UD-IQ4_XS, 128k: prompt 120 against 535 tok/s, one run each, different builds, forecast). Now: a second check at `-ub` 256 keeps the fast plan in more cases (**`-ub` 256 at 128k was not measured before this release**); the plan prints which check failed; the engine line names the real reason; the plugin fallback is sized with the compact attention buffer, so fewer expert layers stay on the CPU (planner's formula: 14 instead of 20 at 128k; one load on our test PC placed 16 layers and used less compute buffer than planned, 139 vs 318 MiB; speed not measured); auto-tune prints a one-run lead with its figures. `MOE_CACHE_LOOP_UB_STEP=0` and `MOE_CACHE_LOOP_COMPACT_SIZING=0` turn the two changes off. | Unit tests; speed on our test PC: Inkling 2 Mini UD-IQ4_XS, 128k, GPU room set to 13.2 GiB, two runs: prompt 283.2 / 282.6 tok/s, decode 22.72 / 22.86 tok/s (v0.3.9.2: 147.4 / 131.0 and 19.31 / 17.48) |
+| Inkling 2 Mini, 128k plan | At contexts above 64k and up to 128k, the fast plain-llama-server plan was kept only when about 1.2 GiB of GPU memory was spare after the plan. With about 0.13 GiB less, the launcher silently fell back to the plugin at `-ub` 128 with 20 expert layers on the CPU (on our test PC, Inkling 2 Mini UD-IQ4_XS, 128k: prompt 120 against 535 tok/s, one run each on the same release candidate, about 0.13 GiB less GPU room in the slower run, forecast). Now: a second check at `-ub` 256 keeps the fast plan in more cases (**`-ub` 256 at 128k was not measured before this release**); the plan prints which check failed; the engine line names the real reason; the plugin fallback is sized with the compact attention buffer, so fewer expert layers stay on the CPU (planner's formula: 14 instead of 20 at 128k; one load on our test PC placed 16 layers and used less compute buffer than planned, 139 vs 318 MiB; speed not measured); auto-tune prints a one-run lead with its figures. `MOE_CACHE_LOOP_UB_STEP=0` and `MOE_CACHE_LOOP_COMPACT_SIZING=0` turn the two changes off. | Unit tests; speed on our test PC: Inkling 2 Mini UD-IQ4_XS, 128k, GPU room set to 13.2 GiB, two runs: prompt 283.2 / 282.6 tok/s, decode 22.72 / 22.86 tok/s (v0.3.9.2: 147.4 / 131.0 and 19.31 / 17.48) |
 | `update --apply` | Works again. Since 0.3.8 every update was rolled back and the old version stayed. | Linux tested with a local release folder; Windows not run |
 | Plugin, failed disk read | A read that still fails after the retries no longer ends the server: the requests in progress get an error and the next one reads again. A cut-short file under a file view can still end the process. | Unit tests; not run on a real failing disk |
 | Plugin, long-prompt GPU blocks | One error no longer switches GPU blocks off until restart: they back off and are tried again (the fifth error, or one out of the GPU graph allocator, switches them off). | Unit tests |
