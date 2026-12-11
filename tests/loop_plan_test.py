@@ -220,6 +220,19 @@ for cap, plug in ((256, False), (128, True)):
           f"compact plan capped at -ub {cap} (plugin {plug}): planned at {t['ub']}, {t['compute_mib']:.0f} MiB, {t['n_cpu_moe']} CPU layers (dense-bias sizing: {d['n_cpu_moe']})")
 t = gguf_plan.tune(INK, 131072, free=13.44 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)
 check(t["ub"] == 512, "the default cap 512 still plans at 512")
+# Codex critic a2f75ec2: with MOE_CACHE_PLAN_RULE=1 the rule's table has no -ub 256 / 128 row; a capped compact plan must still be planned at its cap, never fall back to 512
+_old_rule = os.environ.get("MOE_CACHE_PLAN_RULE")
+os.environ["MOE_CACHE_PLAN_RULE"] = "1"
+try:
+    for cap, plug in ((256, False), (128, True)):
+        try:
+            t = gguf_plan.tune(INK, 131072, free=13.44 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=cap, plugin=plug)
+            check(t["ub"] == cap, f"MOE_CACHE_PLAN_RULE=1: compact plan capped at -ub {cap} (plugin {plug}) is planned at {t['ub']}")
+        except Exception as e:       # the rule may need llama-fit-params; a refusal is not a silent 512
+            check("fit" in str(e).lower(), f"MOE_CACHE_PLAN_RULE=1 compact cap {cap}: unexpected error {e!r}")
+finally:
+    if _old_rule is None: os.environ.pop("MOE_CACHE_PLAN_RULE", None)
+    else: os.environ["MOE_CACHE_PLAN_RULE"] = _old_rule
 # critic 76a8a0d0 m2: a one-entry ladder (cap below 512) is taken even when its room is negative, as the 512 floor always was: the plan stays at the cap and puts every
 # expert layer it must on the CPU (no smaller -ub is invented, no crash); the launcher's headroom check then refuses the step
 for cap in (256, 128):

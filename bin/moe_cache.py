@@ -4306,8 +4306,8 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
             if loop_wide_ctx(arg_after(plan.cmd, "-c", "--ctx-size")):
                 if step:
                     say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, with -ub {ub}, op-offload on and two loop layers on the CPU: "
-                        f"a step down from the measured -ub {LOOP_DEFAULT_UB}, which had no room here ({why512}); -ub {ub} above 64k was NOT measured before this release (built, not measured "
-                        f"at context {arg_after(plan.cmd, '-c', '--ctx-size')}; op-offload then also moves batches from {ub} tokens up); the -ub {LOOP_DEFAULT_UB} layout was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini "
+                        f"a step down from the measured -ub {LOOP_DEFAULT_UB}, which had no room here ({why512}); -ub {ub} "
+                        f"{'was measured at 128k on our test PC in two runs (not paired, a forecast, figures later in this line)' if str(arg_after(plan.cmd, '-c', '--ctx-size')) == '131072' else 'was measured only at 128k (two runs, a forecast), not at context ' + str(arg_after(plan.cmd, '-c', '--ctx-size'))}; op-offload then also moves batches from {ub} tokens up); the -ub {LOOP_DEFAULT_UB} layout was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini "
                         "UD-IQ4_XS at 128k, one run, thinking off, against two v0.3.9.2 runs: prompt about 3.8x, decode +40 %, a forecast); the -ub 256 step itself on that PC with 13.2 GiB of GPU room: "
                         "prompt about 2x, decode +24 % against v0.3.9.2 (two runs each, not paired, a forecast), with about 165 MiB spilled into shared GPU memory; 128k context quality not measured; MOE_CACHE_LOOP_UB_STEP=0 keeps the old "
                         "rule (the plugin); --always-plugin keeps the plugin")
@@ -6609,7 +6609,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         for i, x in enumerate(extra):
             if x == "-ub" and i + 1 < len(extra):
                 extra[i + 1] = str(pick)
-        step_txt = (f"; the -ub {pick} step: -ub {LOOP_DEFAULT_UB} left no room for op-offload's copies in the layout measured at 128k (see the looped-model line), not measured above 64k (here context {ctx}); "
+        step_txt = (f"; the -ub {pick} step: -ub {LOOP_DEFAULT_UB} left no room for op-offload's copies in the layout measured at 128k (see the looped-model line), measured at 128k only (two runs on our test PC, not paired, a forecast; here context {ctx}); "
                     "MOE_CACHE_LOOP_UB_STEP=0 turns the step off") if getattr(a, "loop_ub_step", None) and pick < LOOP_DEFAULT_UB else ""
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: compact-bias default, llama.cpp b{ls_build_cached(ls)} on Vulkan builds no dense relative-position "
             f"bias; at most {LOOP_DEFAULT_UB}{step_txt}; --ub N to change, MOE_CACHE_LOOP_UB=dense for the old -ub {LOOP_RULE_UB} rule)")
