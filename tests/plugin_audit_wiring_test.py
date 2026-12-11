@@ -65,9 +65,10 @@ chk(gl == GOLDEN, "PLUGIN-1454: galloc_alloc_graph is exactly: allocator call, t
 direct, wrapped = {}, {}
 for f in sorted((R / "src").glob("*")):
     if f.suffix not in (".inl", ".cpp", ".h"): continue
-    t = f.read_text()
-    direct[f.name] = re.findall(r"(?<![\w])ggml_gallocr_alloc_graph\(([^)]*)\)", t)
-    wrapped[f.name] = re.findall(r"(?<![\w])(?<!bool )galloc_alloc_graph\(([^)]*)\)", t)      # the definition is not a call
+    t = re.sub(r"/\*.*?\*/", " ", f.read_text(), flags=re.S)       # Codex critic 37b4143d: comments off, so a call left in a comment cannot stand in for a live one
+    t = re.sub(r"//[^\n]*", "", t)
+    direct[f.name] = [re.sub(r"\s+", " ", x).strip() for x in re.findall(r"(?<![\w])ggml_gallocr_alloc_graph\s*\(([^)]*)\)", t)]
+    wrapped[f.name] = [re.sub(r"\s+", " ", x).strip() for x in re.findall(r"(?<![\w])(?<!bool )galloc_alloc_graph\s*\(([^)]*)\)", t)]      # the definition is not a call; whitespace before ( still counts
 direct = {k: v for k, v in direct.items() if v}; wrapped = {k: v for k, v in wrapped.items() if v}
 chk(direct == {"mc_backend.inl": ["c->galloc, g"], "mc_hybrid.inl": ["own_ga, ga_rules"], "mc_galloc.h": []} or direct == {"mc_backend.inl": ["c->galloc, g"], "mc_hybrid.inl": ["own_ga, ga_rules"]}, "PLUGIN-1454: the only direct ggml_gallocr_alloc_graph calls are the wrapper's (c->galloc) and the persistent hybrid layer's private allocator (own_ga): " + str(direct))
 chk(wrapped == {"mc_backend.inl": ["c, pga", "c, ga"], "mc_hybrid.inl": ["c, ga_rules"]}, "PLUGIN-1454: the packed, main and non-persistent hybrid graphs all go through galloc_alloc_graph(c, ...): " + str(wrapped))
