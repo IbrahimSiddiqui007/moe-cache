@@ -4215,7 +4215,9 @@ def _loop_case_ok(a, cmd, model):
 
 
 LOOP_UB_STEP = 256       # INKLING-1250 graded step (owner 12-11 "Fix all, tag tomorrow"): the stock 128k layout at -ub 256 when -ub 512 has no room for op-offload's copies.
-                         # Compact-bias compute buffer ~198 MiB per 128 of -ub (+15 %): -ub 256 frees ~635 MiB against 512. NOT measured at 128k before v0.3.10 (PC spec n1212b).
+                         # Compute buffer by the planner's formula at 128k (gguf_plan.loop_compact_mib, the larger of the laptop's 198.1 MiB per 128 of -ub and the PC fit, +15 %;
+                         # at 128k the PC fit is the larger): 1270 MiB at -ub 512, 635 at 256, so the step frees ~635 MiB. Formula, not a recorded load. NOT measured at 64k-128k
+                         # before v0.3.10 (PC spec n1212b).
                          # MOE_CACHE_LOOP_UB_STEP=0 turns it off (the old rule: the plugin).
 
 
@@ -4304,8 +4306,8 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
             if loop_wide_ctx(arg_after(plan.cmd, "-c", "--ctx-size")):
                 if step:
                     say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, with -ub {ub}, op-offload on and two loop layers on the CPU: "
-                        f"a step down from the measured -ub {LOOP_DEFAULT_UB}, which had no room here ({why512}); -ub {ub} at 128k was NOT measured before this release "
-                        f"(built, not measured; op-offload then also moves batches from {ub} tokens up); the -ub {LOOP_DEFAULT_UB} layout was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini "
+                        f"a step down from the measured -ub {LOOP_DEFAULT_UB}, which had no room here ({why512}); -ub {ub} above 64k was NOT measured before this release (built, not measured "
+                        f"at context {arg_after(plan.cmd, '-c', '--ctx-size')}; op-offload then also moves batches from {ub} tokens up); the -ub {LOOP_DEFAULT_UB} layout was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini "
                         "UD-IQ4_XS at 128k, two runs of each, A B B A: prompt about 3.6x, decode +38 %); 128k context quality not measured; MOE_CACHE_LOOP_UB_STEP=0 keeps the old "
                         "rule (the plugin); --always-plugin keeps the plugin")
                     return plan
@@ -4483,6 +4485,12 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             # (PC buffer lines); on CUDA it is not (laptop 4060, -ub 2048, 4k: 547 MiB of compute in all), so other backends keep the old plan, as do --exact / --cpu-only.
             lm_ = loop_meta(model)
             ld_ = bool(lm_) and loop_default_on(a, extra, model, ls, not a.plan_plugin and not getattr(a, "prompt_offload", False))      # INKLING-1250: the compact-bias default
+            _lrc_on, _lrc_off = loop_rule_compact_why(a, extra, ls, lm_) if (lm_ and not ld_ and kw.get("plugin")) else (False, None)
+            if _lrc_off and not getattr(a, "loop_compact_note_said", False) and not getattr(a, "lp_retune", False):
+                # INKLING-1250 critic d14a8412 (R22): the compact-bias sizing of the plugin path is skipped by a switch: said, not silent
+                say(f"moe-cache: looped model on the plugin engine: the compact-bias compute-buffer sizing at -ub {LOOP_RULE_UB} is not used ({_lrc_off}); the plan sizes the "
+                    "compute buffer by that setting's own rule (see MOE_CACHE_LOOP_COMPACT_SIZING in docs/reference/configuration.md)")
+                a.loop_compact_note_said = True
             if ld_:
                 kw["loop_n_head"] = 0
                 kw["loop_compact"] = True
@@ -4493,7 +4501,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["loop_n_head"] = 0
                 if lm_ and not (a.exact or a.cpu_only) and loop_compact_ub(a, ls)[0]:
                     kw["loop_compact"] = True       # PATCH-1336: plan at -ub <= LOOP_COMPACT_MAX_UB with the measured compact-bias buffer (gguf_plan.loop_compact_mib)
-            elif loop_rule_compact(a, extra, ls, lm_):
+            elif _lrc_on:
                 # INKLING-1250 (128k cliff, 12-11; review F9): the old rule's plan (the plugin engine) counted a DENSE relative-position bias (2 x ctx x -ub x heads x 4 B: 3 GiB
                 # at 128k -ub 128) that a Vulkan llama-server of b12931+ with flash attention on does not build (compact bias; the engine does not change llama.cpp's
                 # attention), so the -ub 128 plan came out no better than the -ub 2048 one and that one (3150 MiB compute) was kept: 20 CPU layers where 14 fit (laptop dry-run
@@ -6255,26 +6263,48 @@ def loop_compact_ub(a, ls):
     return r
 
 
+def loop_autotune_locks(a):
+    """The dims the auto-tuner leaves alone for a looped model (printed in its 'left alone' line). loop-speed-1 critic: -ub and placement of the compact-bias default and
+    MOE_CACHE_LOOP_FIT come from the bias estimate (the probe's short prompt never sees the bias); with the -ub 256 step that keeps -ub at 256, where the plan was checked.
+    INKLING-1250 (critic d14a8412 M4): the plugin path's compact sizing plans the compute buffer at -ub 128 only, so a -ub 256 probe (r3b's 'ub256' candidate) would need
+    about twice that buffer, which the plan did not keep: -ub is locked there too."""
+    out = {}
+    if getattr(a, "loop_locked", False):
+        out["ub"] = "set by the looped-model rule (relative-position bias)" + (f"; the -ub {a.loop_ub_step} step" if getattr(a, "loop_ub_step", None) else "")
+        out["ncmoe"] = "set by the looped-model rule (placement)"
+    elif getattr(a, "loop_rule_compact", False):
+        out["ub"] = f"set by the looped-model rule: the plan sized the compact-bias compute buffer at -ub {LOOP_RULE_UB} only (MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing)"
+    return out
+
+
 def loop_compact_sizing_on():
     """INKLING-1250 (main38 12-11): the compact-bias sizing of the plugin path's old looped rule (loop_rule_compact); MOE_CACHE_LOOP_COMPACT_SIZING=0/false/no/off turns it off."""
     return os.environ.get("MOE_CACHE_LOOP_COMPACT_SIZING", "").strip().lower() not in ("0", "false", "no", "off")
 
 
+def loop_rule_compact_why(a, extra, ls, lm):
+    """(on, why_off): on = loop_rule_compact. why_off names the switch that kept the old dense-bias sizing when the hardware scope holds (a known looped arch on a Vulkan
+    llama-server >= LOOP_COMPACT_BIAS_BUILD), else None (out of scope: nothing to say). INKLING-1250 critic d14a8412 (R22): the skip is printed, not silent."""
+    if not lm or lm[0] not in LOOP_KNOWN_ARCHS or not getattr(a, "vulkan_listing", False):
+        return False, None
+    build = ls_build_cached(ls) if ls else None
+    if not (build and build >= LOOP_COMPACT_BIAS_BUILD):
+        return False, None
+    mine = str(getattr(a, "ub", "auto"))
+    for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "MOE_CACHE_LOOP_FIT=1"),
+                      (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "MOE_CACHE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
+                      (not loop_compact_sizing_on(), "MOE_CACHE_LOOP_COMPACT_SIZING=0"),
+                      (getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB), f"your -ub is above {LOOP_COMPACT_MAX_UB} (no compact figure there)")):
+        if cond:
+            return False, why
+    return True, None
+
+
 def loop_rule_compact(a, extra, ls, lm):
     """INKLING-1250 (12-11, review F9): the old looped-model rule (-ub LOOP_RULE_UB, the plugin engine) on a llama-server that builds the compact relative-position bias: a
-    Vulkan listing, build >= LOOP_COMPACT_BIAS_BUILD, flash attention not off, a known looped architecture. Not with --exact, --cpu-only, MOE_CACHE_LOOP_FIT or MOE_CACHE_LOOP_UB
-    (their own rules), and not for a -ub of yours above LOOP_COMPACT_MAX_UB (no compact figure there)."""
-    if getattr(a, "exact", False) or getattr(a, "cpu_only", False) or loop_fit_on() or os.environ.get("MOE_CACHE_LOOP_UB", "").strip() or flash_attn_off(extra):
-        return False
-    if not loop_compact_sizing_on():
-        return False                              # MOE_CACHE_LOOP_COMPACT_SIZING=0: the old dense-bias sizing (said by inkling_loop_stage)
-    mine = str(getattr(a, "ub", "auto"))
-    if getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB):
-        return False
-    if not lm or lm[0] not in LOOP_KNOWN_ARCHS or not getattr(a, "vulkan_listing", False):
-        return False
-    build = ls_build_cached(ls) if ls else None
-    return bool(build and build >= LOOP_COMPACT_BIAS_BUILD)
+    Vulkan listing, build >= LOOP_COMPACT_BIAS_BUILD, flash attention not off, a known looped architecture. Not with --exact, --cpu-only, MOE_CACHE_LOOP_FIT, MOE_CACHE_LOOP_UB
+    or MOE_CACHE_LOOP_COMPACT_SIZING=0 (their own rules), and not for a -ub of yours above LOOP_COMPACT_MAX_UB (no compact figure there)."""
+    return loop_rule_compact_why(a, extra, ls, lm)[0]
 
 
 LOOP_DEFAULT_UB = 512             # INKLING-1250 (2026-12-05): the micro-batch of the compact-bias default. PC RX 9070 XT, Inkling 2 Mini UD-IQ4_XS 64k, b12969, screen: -ub 1024 +
@@ -6578,7 +6608,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         for i, x in enumerate(extra):
             if x == "-ub" and i + 1 < len(extra):
                 extra[i + 1] = str(pick)
-        step_txt = (f"; the -ub {pick} step: -ub {LOOP_DEFAULT_UB} left no room for op-offload's copies in the 128k layout (see the looped-model line), not measured at 128k; "
+        step_txt = (f"; the -ub {pick} step: -ub {LOOP_DEFAULT_UB} left no room for op-offload's copies in the layout measured at 128k (see the looped-model line), not measured above 64k (here context {ctx}); "
                     "MOE_CACHE_LOOP_UB_STEP=0 turns the step off") if getattr(a, "loop_ub_step", None) and pick < LOOP_DEFAULT_UB else ""
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: compact-bias default, llama.cpp b{ls_build_cached(ls)} on Vulkan builds no dense relative-position "
             f"bias; at most {LOOP_DEFAULT_UB}{step_txt}; --ub N to change, MOE_CACHE_LOOP_UB=dense for the old -ub {LOOP_RULE_UB} rule)")
@@ -6595,7 +6625,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         for i, x in enumerate(extra):
             if x == "-ub" and i + 1 < len(extra):
                 extra[i + 1] = str(pick)
-        say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: looped-model rule of v0.3.9 on this engine, kept (-ub 256 / 512 here not measured at 128k); "
+        say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: looped-model rule of v0.3.9 on this engine, kept (-ub 256 / 512 on this engine not measured at context {ctx}); "
             f"llama.cpp b{ls_build_cached(ls)} on Vulkan with flash attention builds the compact relative-position bias, so the plan sizes its compute buffer at -ub {pick} "
             "without a dense bias buffer (built, not measured on our test PC); --ub N to change, MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing)")
         ub = str(pick)
@@ -7495,9 +7525,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         say_fn(line)
         return cmd, env, {"state": "off", "lines": [line], "why": f"off ({off})"}
     locked = at.locked_dims(a, argv, os.environ, windows=machine.windows, agent=bool(a.agent), project=bool(a.project), engine=engine)
-    if getattr(a, "loop_locked", False):            # loop-speed-1 critic: a looped model's -ub and placement come from the bias estimate (the probe's short prompt never sees the bias)
-        locked.setdefault("ub", "set by the looped-model rule (relative-position bias)")
-        locked.setdefault("ncmoe", "set by the looped-model rule (placement)")
+    for k, v in loop_autotune_locks(a).items():
+        locked.setdefault(k, v)
     if getattr(a, "spill_locked", False):           # critic of 59abd70: the dense spill rule set -ub and -np; the tuner leaves them as the rule set them
         locked.setdefault("ub", "set by the dense spill rule")
         locked.setdefault("np", "set by the dense spill rule")

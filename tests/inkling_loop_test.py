@@ -551,7 +551,7 @@ a, ex, r = _stage(free=13763, n="13", ub="256", extra=["-ub", "256", "-b", "2048
 line = next((x for x in _said if "micro-batch -ub" in x), "")
 check(a.loop_wide_ok and a.loop_opo and r[0] == "256" and ex[ex.index("-ot") + 1] == _B and "--no-op-offload" not in ex and a.loop_cpu_loop == 2,
       f"r3b with the -ub 256 step: the measured layout at -ub 256, op-offload on [{r}, {ex}]")
-check("the -ub 256 step" in line and "not measured at 128k" in line and "MOE_CACHE_LOOP_UB_STEP=0" in line, f"the step's micro-batch line names it [{line[:300]}]")
+check("the -ub 256 step" in line and "not measured above 64k (here context 131072)" in line and "MOE_CACHE_LOOP_UB_STEP=0" in line, f"the step's micro-batch line names it [{line[:300]}]")
 a, ex, r = _stage(free=13107, n="14", ub="256", extra=["-ub", "256", "-b", "2048"], tuned=_t256(), loop_ub_step=256)
 check(not a.loop_wide_ok and "--no-op-offload" in ex, "12.8 GiB: the step fails too: the old rule")
 a, ex, r = _stage(free=13763, n="13", ub="256", extra=["-ub", "256", "-b", "2048"], tuned=_t256())
@@ -641,6 +641,23 @@ del os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"]
 _a3 = A(vulkan_listing=True, loop_rule_compact=True); _said2.clear(); _ex = ["-ub", "128", "-b", "2048"]
 mc.inkling_loop_stage(_a3, _ex, "m.gguf", "128", "14", None, False, ctx=131072, ls="ls")
 check(any("MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing" in x for x in _said2), "compact sizing on: the -ub line names the switch")
+# critic d14a8412 R22: the skip reason of the compact sizing is named (scope holds), None out of scope
+for _env, _kw2, _want in (((("MOE_CACHE_LOOP_COMPACT_SIZING", "0"),), {}, "MOE_CACHE_LOOP_COMPACT_SIZING=0"), ((("MOE_CACHE_LOOP_FIT", "1"),), {}, "MOE_CACHE_LOOP_FIT=1"),
+                          ((), {"exact": True}, "--exact"), ((), {"cpu_only": True}, "--cpu-only"), ((), {"vulkan_listing": False}, None)):
+    for k, v in _env:
+        os.environ[k] = v
+    _r = mc.loop_rule_compact_why(types.SimpleNamespace(**dict(_lrc.__dict__, **_kw2)), [], "ls", _lm2)
+    for k, v in _env:
+        del os.environ[k]
+    check(_r == (False, _want), f"compact sizing skip reason: {_want} [{_r}]")
+check(mc.loop_rule_compact_why(_lrc, ["-fa", "off"], "ls", _lm2)[1].startswith("flash attention is off"), "skip reason: -fa off")
+check(mc.loop_rule_compact_why(_lrc, [], "ls", _lm2) == (True, None), "in scope, no switch: on, nothing to say")
+# critic d14a8412 M4: the auto-tuner leaves -ub alone for the step and for the compact plugin sizing (a -ub 256 probe would outgrow the -ub 128 buffer)
+_lk = mc.loop_autotune_locks(types.SimpleNamespace(loop_locked=True, loop_ub_step=256))
+check("ub" in _lk and "-ub 256 step" in _lk["ub"] and "ncmoe" in _lk, f"auto-tune: the -ub 256 step locks -ub and placement [{_lk}]")
+_lk = mc.loop_autotune_locks(types.SimpleNamespace(loop_locked=False, loop_rule_compact=True))
+check("ub" in _lk and "-ub 128 only" in _lk["ub"] and "ncmoe" not in _lk, f"auto-tune: compact plugin sizing locks -ub only [{_lk}]")
+check(mc.loop_autotune_locks(types.SimpleNamespace()) == {}, "auto-tune: other models: no lock")
 mc.say = _say; mc.loop_default_on = _ldo
 mc.ls_build_cached = lambda ls: 12900
 check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False, "an older build than b12931: old sizing")
