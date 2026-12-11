@@ -1,0 +1,42 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 23cf2ddc1..a506ac453 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -9769,6 +9769,37 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+                             nem0 == KV &&
+                             (int64_t)KV >= std::max<int64_t>(4096, min_ratio * (int64_t)n_kv_max) &&
+                             (gqa_ratio > 1 || (tuning_params.path == FA_SCALAR && N == 1));
++    if (n_kv_max > 0) {
++        // say once per outcome whether a sparse-hinted attention reads only its selected K/V cells, and why not
++        static const char * const whys[] = {
++            nullptr,
++            "GGML_VK_FA_SPARSE_DISABLE is set",
++            "the op reads K/V through a row list",
++            "ALiBi or logit softcap",
++            "unaligned K/V strides for coopmat2",
++            "mask width differs from the K/V length",
++            "K/V too short for the selection",
++            "no GQA and not a scalar single-row decode",
++        };
++        const uint32_t why = use_sparse ? 0 :
++            disable_sparse ? 1 :
++            kv_rows ? 2 :
++            (max_bias != 0.0f || logit_softcap != 0.0f) ? 3 :
++            !(tuning_params.path != FA_COOPMAT2 || (sparse_gather_aligned(k) && sparse_gather_aligned(v))) ? 4 :
++            nem0 != KV ? 5 :
++            (int64_t)KV < std::max<int64_t>(4096, min_ratio * (int64_t)n_kv_max) ? 6 : 7;
++        static std::atomic<uint32_t> logged{0};
++        const uint32_t bit = 1u << why;
++        if ((logged.fetch_or(bit) & bit) == 0) {
++            if (use_sparse) {
++                GGML_LOG_INFO("ggml_vulkan: flash attention sparse K/V read engaged: %d selected of %u cells, %u query rows, path %d (GGML_VK_FA_SPARSE_DISABLE=1 turns it off)\n",
++                              n_kv_max, KV, (uint32_t)neq1, (int)tuning_params.path);
++            } else {
++                GGML_LOG_INFO("ggml_vulkan: flash attention sparse K/V read not used: %s (%d selected of %u cells, %u query rows); the whole K/V is read\n",
++                              whys[why], n_kv_max, KV, (uint32_t)neq1);
++            }
++        }
++    }
+ 
+     // Intel Alchemist prefers more workgroups
+     const uint32_t shader_core_count_multiplier = (ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture != INTEL_XE2) ? 2 : 1;
