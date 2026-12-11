@@ -2097,8 +2097,8 @@ SAMPLING_CARDS = {
     #   qwen3   huggingface.co/Qwen/Qwen3-8B and Qwen/Qwen3-32B (read, same numbers; Qwen3-14B not read): thinking 0.6/0.95/20/0, non-thinking 0.7/0.8/20/0; no presence value
     #           stated (the card only says "between 0 and 2" if answers loop), so none is set
     # The label is neutral: the architecture can also be a finetune of those models, whose own card may differ (a GGUF's general.sampling.* wins over these values).
-    "qwen35": ("Qwen-family dense card (Qwen3.6-27B)", {"think": (1.0, 0.95, 20, 0.0, 0.0), "code": (0.6, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
-    "qwen3": ("Qwen-family dense card (Qwen3-8B/32B)", {"think": (0.6, 0.95, 20, 0.0, None), "nothink": (0.7, 0.8, 20, 0.0, None)}),
+    "qwen35": ("Qwen-family dense (Qwen3.6-27B)", {"think": (1.0, 0.95, 20, 0.0, 0.0), "code": (0.6, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
+    "qwen3": ("Qwen-family dense (Qwen3-8B/32B)", {"think": (0.6, 0.95, 20, 0.0, None), "nothink": (0.7, 0.8, 20, 0.0, None)}),
     "glm": ("GLM", {"think": (1.0, 0.95, None, None, None)}),
 }
 DENSE_CARD_MODELS = {"qwen35": r"qwen3\.6[-_ ]?27b", "qwen3": r"qwen3[-_ ]?(8|32)b"}      # the models whose cards were read (critic m5)
@@ -5796,7 +5796,7 @@ def approx_stage(a, model):
     import moe_cache_approx as ax
     if a.approx != "exact" and is_dense_model(model):         # critic M1 (R22): a dense model has no experts to skip; the gates were measured on MoE models only
         say(f"moe-cache: --approx {a.approx} is NOT applied: this model is dense (no expert tensors); the tiers' 8-bit KV cache, expert skipping and drafting "
-            "were gate-checked on MoE models only, so a dense file runs with the default settings (use --kv-4bit or -- -ctk/-ctv to choose a KV type yourself)")
+            "were gate-checked on MoE models only, so a dense file runs with the default settings (pass -- -ctk q8_0 -ctv q8_0 to choose a KV type yourself)")
         a.approx = ""
         a.approx_off = a.approx_unverified = None
         return

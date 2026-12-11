@@ -257,24 +257,61 @@ def is_draft_head(path):
 SIZE_TOLERANCE = 0.10      # critic m3: a file named like a catalogue row but 10 % off its size is another build (a finetune, another quant file), not that row
 
 
-def size_matches(path, m):
-    """True when the file (all shards) is within SIZE_TOLERANCE of the catalogue entry's size; True when the size cannot be read (the name decides then)."""
-    if re.search(r"-\d{5}-of-\d{5}\.gguf$", path):
-        return True          # a shard set: the name and the shard count decide (the other shards may not be here yet)
+def shard_set(path):
+    """(present, total) for a file named ...-0000k-of-0000n.gguf (how many of the n shard files exist next to it); None for a single file."""
+    mm = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", path)
+    if not mm:
+        return None
+    n, base = int(mm.group(2)), path[:mm.start()]
+    return sum(os.path.exists(f"{base}-{i:05d}-of-{n:05d}.gguf") for i in range(1, n + 1)), n
+
+
+def file_state(path, m):
+    """(state, why) of a file named like catalogue entry m: "exact" (all shards here, size within 0.5 %), "ok" (within SIZE_TOLERANCE), "off" (size differs by more: another quant,
+    a finetune), "incomplete" (a shard set with shards missing: a partial download; critic m8). why: words for the start lines. The size cannot be read: "ok" (the name decides)."""
+    ss = shard_set(path)
+    if ss and ss[0] < ss[1]:
+        return "incomplete", f"incomplete: {ss[0]} of {ss[1]} shards present (a partial download)"
     try:
         got = float(sum(os.path.getsize(q) for q in mc.model_parts(path)))
     except OSError:
+        return "ok", ""
+    want = m.get("size")
+    if not want:
+        return "ok", ""
+    dev = abs(got - want) / want
+    if dev > SIZE_TOLERANCE:
+        return "off", f"its size {got / 1e9:.1f} GB is not within 10 % of the catalogue's {want / 1e9:.1f} GB (another quant, a partial download or a finetune)"
+    return ("exact" if dev <= 0.005 else "ok"), ""
+
+
+def size_matches(path, m):
+    """True when the file (all shards present) is within SIZE_TOLERANCE of the catalogue entry's size."""
+    return file_state(path, m)[0] in ("ok", "exact")
+
+
+def not_a_model_file(path):
+    """True for a GGUF that is not a model to run: a draft / MTP head, or general.type imatrix / adapter / mmproj / lora (critic m4: find_local and catalogue_skips agree)."""
+    if is_draft_head(path):
         return True
-    return not m.get("size") or abs(got - m["size"]) <= SIZE_TOLERANCE * m["size"]
+    try:
+        mc.planner_path()
+        from gguf_plan import read_meta, shards
+        return str(read_meta(shards(path)[0]).get("general.type") or "").lower() in NOT_A_MODEL_TYPES
+    except Exception:
+        return False
 
 
 def catalogue_skips(folders):
-    """critic m-e: [(path, id, got_bytes, want_bytes, why)] for files named like a catalogue row that find_local does NOT take (size off by over 10 %, or a finetune by its name/header)."""
+    """critic m-e: [(path, id, got_bytes, want_bytes, why)] for files named like a catalogue row that find_local does NOT take (size off by over 10 %, shards missing, or a finetune
+    by its name/header)."""
     out = []
     for f in folders:
         for p in glob.glob(os.path.join(glob.escape(f), "*.gguf")) + glob.glob(os.path.join(glob.escape(f), "*", "*.gguf")):
             b = os.path.basename(p)
             if re.search(r"-\d{5}-of-\d{5}\.gguf$", b) and not re.search(r"-00001-of-\d{5}\.gguf$", b):
+                continue
+            if b.lower().startswith("mmproj") or not any(re.search(m["pattern"], b) for m in MODELS.values()) or not_a_model_file(p):
                 continue
             for k, m in MODELS.items():
                 if re.search(m["pattern"], b):
@@ -282,12 +319,13 @@ def catalogue_skips(folders):
                         got = float(sum(os.path.getsize(q) for q in mc.model_parts(p)))
                     except OSError:
                         continue
-                    if not size_matches(p, m):
-                        out.append((os.path.abspath(p), k, got, m["size"], f"its size {got / 1e9:.1f} GB is not within 10 % of the catalogue's {m['size'] / 1e9:.1f} GB (another quant, a partial download or a finetune)"))
+                    st, why = file_state(p, m)
+                    if st in ("off", "incomplete"):
+                        out.append((os.path.abspath(p), k, got, m["size"], why))
                     else:
-                        ft = finetune_hint(p)
+                        ft = finetune_hint(p, b, header_only=(st == "exact"))
                         if ft:
-                            out.append((os.path.abspath(p), k, got, m["size"], f"its name or header says '{ft}': a finetune, not the catalogue's file"))
+                            out.append((os.path.abspath(p), k, got, m["size"], f"its {'header' if st == 'exact' else 'name or header'} says '{ft}': a finetune, not the catalogue's file"))
     return out
 
 
@@ -302,8 +340,10 @@ def find_local(folders, ollama_stores=None):
             if is_draft_head(p):
                 continue
             for k, m in MODELS.items():
-                if k not in found and re.search(m["pattern"], b) and size_matches(p, m) and not finetune_hint(p, b):
-                    found[k] = os.path.abspath(p)
+                if k not in found and re.search(m["pattern"], b) and not not_a_model_file(p):
+                    st = file_state(p, m)[0]
+                    if st in ("ok", "exact") and not finetune_hint(p, b, header_only=(st == "exact")):
+                        found[k] = os.path.abspath(p)
     return find_ollama(found, ollama_stores)
 
 
@@ -333,13 +373,15 @@ def dense_fit_words(size, ram_cap, vram=None, kv=None, vram_free=False):
     return "drive", f"bigger than RAM{where}: the part that does not fit is read from the drive for each token (slow)"
 
 
-FINETUNE_WORDS = re.compile(r"abliterat|uncensor|heretic|finetune|fine-tune|merge|distill|\brp\b|roleplay|dpo|sft|lora|nsfw", re.I)
+# whole words only (critic MJ1: "Flora", "endpoint", "Emergent" are not hits), and no "merge": llama-gguf-split --merge writes "...-merged.gguf" of the SAME model
+FINETUNE_WORDS = re.compile(r"(?<![A-Za-z0-9])(?:abliterat(?:ed|ion)?|uncensor(?:ed)?|heretic|fine-?tun(?:e|ed)|distill(?:ed)?|roleplay|rp|dpo|sft|lora|nsfw)(?![A-Za-z0-9])", re.I)
 
 
-def finetune_hint(path, name=None):
+def finetune_hint(path, name=None, header_only=False):
     """critic m-d: the word that says a file is a finetune / merge of a catalogue model, from its file name, GGUF general.name / basename / finetune; None when nothing says so.
-    This catches finetunes that SAY they are one; a same-size finetune that says neither is not detected (only the catalogue's sha256 would)."""
-    names = [name or os.path.basename(path)]
+    This catches finetunes that SAY they are one; a same-size finetune that says neither is not detected (only the catalogue's sha256 would).
+    header_only: an exact catalogue size wins over a word in the FILE NAME (critic MJ1); only the header's general.name / basename / finetune can still reject it."""
+    names = [] if header_only else [name or os.path.basename(path)]
     try:
         mc.planner_path()
         from gguf_plan import read_meta, shards
@@ -386,10 +428,13 @@ def other_local(folders, known=(), ram_cap=None, vram=None):
                 sib = next((k for k, m_ in MODELS.items() if re.search(m_["pattern"], b)), None)      # critic m3: named like a catalogue row, but not its file
                 e["note"] = ""
                 if sib:
-                    ft = finetune_hint(p, b)
-                    if ft:
+                    st = file_state(p, MODELS[sib])[0]
+                    ft = finetune_hint(p, b, header_only=(st == "exact"))
+                    if st == "incomplete":
+                        e["note"] = f"named like {MODELS[sib]['name']} but {file_state(p, MODELS[sib])[1]}; `moe_cache.py launch` continues the download"
+                    elif ft:
                         e["note"] = f"named like {MODELS[sib]['name']} but its name or header says '{ft}': a finetune, no measured plan for it"
-                    elif not size_matches(p, MODELS[sib]):
+                    elif st == "off":
                         e["note"] = f"a different build of {MODELS[sib]['name']} (its size is not the catalogue's within 10 %: another quant, a partial download or a finetune), no measured plan for it"
                     else:
                         e["note"] = f"a second copy of the catalogue file of {MODELS[sib]['name']} (same size; the first one found is the one used)"

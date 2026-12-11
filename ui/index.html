@@ -666,9 +666,8 @@ $("aboutsessions").onclick = () => alert("In Agent mode the launcher saves each 
   "\n\nTo start without them: Settings → Don't restore saved agent sessions, or move a file to the Trash (✕ on the row; never deleted for good here).");
 
 /* ---------- settings (unchanged rules from the GUI1/GUI2 page) ---------- */
-// critic M1: the --approx tier is sent to a start only for a model whose plan says MoE (stock / gpu / cache); never while the kind is unknown, dense or an error.
-// The plan request and its key use the dropdown's own value (approx_raw), so recording the kind does not make the page plan the model a second time (critic m-f).
-function tierSent() { const k = (S.kinds || {})[S.sel]; return k && k != "dense" && k != "error" ? $("approx").value : ""; }
+// critic M1/m2: the --approx tier is always sent as chosen; a dense model is refused it by the launcher with a printed line (R22). The plan request and its key use the dropdown value too (critic m-f: no second plan).
+function tierSent() { return $("approx").value; }          // critic m2: always sent; for a dense model the launcher prints that it is not applied (R22), nothing is dropped silently here
 function settings() {
   return { model: S.sel, ram: $("ram").value > 0 ? $("ram").value : "", vram: $("vram").value > 0 ? $("vram").value : "", ctx: S.ctx, mode: S.engine == "stock" ? "exact" : S.mode,
            engine: S.engine, mtp: S.mtp, agent: $("agent").checked, no_warm: $("agent").checked && $("nowarm").checked, leave_room: $("leaveroom").checked, no_long_prompt: !$("longprompt").checked, approx: tierSent(), approx_raw: $("approx").value, port: $("port").value, api_key: $("apikey").value };
@@ -774,7 +773,7 @@ function paintPlan() {
     box.classList.toggle("dense-model", dense);
     (S.kinds = S.kinds || {})[S.sel] = p.kind;          // critic m4: the choice in the dropdown is kept (never wiped); settings() sends no tier for a model known to be dense
     $("densehint").textContent = "This model is dense (no expert layers): the expert cache, the approximate speed tiers (--approx) and the expert views of the Monitor do not apply to it. llama.cpp places its layers."
-      + ($("approx").value ? ` Your --approx choice (${$("approx").value}) is kept and is not sent for this model; it applies again to a MoE model.` : "");
+      + ($("approx").value ? ` Your --approx choice (${$("approx").value}) is kept; the launcher prints that it is not applied to a dense model, and it applies again to a MoE model.` : "");
   }
   const m = S.models.find(x => x.path == S.sel);
   $("planbox").hidden = !m;

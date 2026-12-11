@@ -375,6 +375,12 @@ def launch_agent(argv, deps):
     return deps.run_agent([exe] + args + rest, env)
 
 
+def needs_hf(rec):
+    """True when the download of this recommendation runs through the `hf` tool (a catalogue row without sha256 + bytes for every file); False when moe-cache fetches it itself."""
+    files = (pk.CAT.get(rec["id"]) or {}).get("files") or []
+    return not (files and all(f.get("sha256") and f.get("bytes") for f in files))
+
+
 def launch(argv, deps=None):
     if argv and argv[0] in mc.RUN_AGENTS:
         return launch_agent(argv, deps or Deps())
@@ -449,23 +455,24 @@ def launch(argv, deps=None):
     # 3/5 download
     if not model_path:
         say("\n3/5  Getting the model")
+        skips = [x for x in pk.catalogue_skips(pk.model_folders(a.models_dir)) if x[1] == rec["id"]]
+        for path_, id_, got_, want_, why_ in skips:          # critic m-e / m1 (R22): say why a file of this name was not taken, also when the disk is too small
+            say(f"     Skipped your file {path_}: {why_}. To use it anyway: --model PATH.")
         if not rec["fits_disk"]:
             say(f"     The disk has {gbs(rec['disk_missing'])} too little room for {rec['name']}. Free some space or choose another model (run this again, or use --models-dir).")
             return 1
         d = rec["download"]
-        for path_, id_, got_, want_, why_ in pk.catalogue_skips(pk.model_folders(a.models_dir)):          # critic m-e (R22): say why a file of this name was not taken
-            if id_ == rec["id"]:
-                say(f"     Skipped your file {path_}: {why_}. To use it anyway: --model PATH.")
-        clash = [p_ for p_ in (os.path.join(d["folder"], *fe["path"].split("/")) for fe in pk.CAT[rec["id"]]["files"]) if os.path.exists(p_)]
+        partial = any(x[4].startswith("incomplete") for x in skips)          # critic m8: a partial shard set is continued by the resumable fetch, not a clash
+        clash = [] if partial else [p_ for p_ in (os.path.join(d["folder"], *fe["path"].split("/")) for fe in pk.CAT[rec["id"]]["files"]) if os.path.exists(p_)]
         if clash:
-            say(f"     Not downloading: {clash[0]} already exists in {d['folder']} (a download would overwrite it) and is not the catalogue's file. Move it away, or use it with --model PATH.")
+            say(f"     Not downloading: {clash[0]} already exists in {d['folder']} (a download would overwrite it) and is not the complete catalogue file (a partial download or another file). Move it away, or use it with --model PATH.")
             return 1
         say(f"     {rec['name']} is not on this PC. This is the download ({gbs(d['size'])}, from {d['source']}, into {d['folder']}):")
         for step in d["steps"]:
             say("       " + step)
         if d.get("note"):
             say("       (" + d["note"] + ")")
-        if not deps.which("hf"):
+        if needs_hf(rec) and not deps.which("hf"):          # critic m8: a row with sha256 and bytes is fetched by our own resumable download, no `hf` needed
             say("     The `hf` tool is not installed. Install it once with:   pip install -U huggingface_hub\n"
                 "     then run the command above (or run `moe-cache launch` again and answer yes).")
             return 2

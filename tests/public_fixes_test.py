@@ -169,9 +169,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # ---- 6: sampling cards for dense Qwen, and a line for an unknown architecture ----
     args, why = mc.sampling_decide({"arch": "qwen35", "name": "Qwen3.6-27B"}, "Qwen3.6-27B-Q4_K_M.gguf", ["--reasoning", "on"], False)
-    check("--temp" in args and "--top-k" in args and why and "Qwen-family dense card" in why and "Qwen3.6-27B" in why, f"6: dense Qwen3.5/3.6 (arch qwen35) gets the card values, and says so ({why[:50] if why else why})")
+    check("--temp" in args and "--top-k" in args and why and "Qwen-family dense (Qwen3.6-27B) model card" in why, f"6: dense Qwen3.5/3.6 (arch qwen35) gets the card values, and says so ({why[:50] if why else why})")
     args, why = mc.sampling_decide({"arch": "qwen3", "name": "Qwen3-14B"}, "Qwen3-14B-Q4_K_M.gguf", ["--reasoning", "on"], False)
-    check(args[:2] == ["--temp", "0.6"] and "Qwen-family dense card" in why and "--presence-penalty" not in " ".join(args), "6/M5: dense Qwen3 (arch qwen3): thinking card 0.6, neutral label, no presence value (the card gives none)")
+    check(args[:2] == ["--temp", "0.6"] and "Qwen-family dense (Qwen3-8B/32B) model card" in why and "--presence-penalty" not in " ".join(args), "6/M5: dense Qwen3 (arch qwen3): thinking card 0.6, neutral label, no presence value (the card gives none)")
     args, why = mc.sampling_decide({"arch": "llama", "name": "L"}, "L.gguf", [], False)
     check(args == [] and why and "no model card on file for architecture 'llama'" in why and "llama.cpp's own defaults" in why, "6: an architecture with no card: a printed line, no flags")
     args, why = mc.sampling_decide({"arch": "llama"}, "L.gguf", ["--temp", "0.2"], False)
@@ -233,7 +233,7 @@ if node:
         got = json.loads(o.stdout.strip().splitlines()[-1])
     except Exception:
         got = [o.stdout[-200:], o.stderr[-300:]]
-    check(got == ["careful", "", "careful", "", "", "careful"], f"M1/M4/m-f: settings() sends the tier for a MoE plan only: not for dense, unknown kind or error; the dropdown keeps it and the plan key uses the raw value ({got})")
+    check(got == ["careful"] * 6, f"m2/m-f: settings() always sends the chosen tier (dense, unknown kind, error: the launcher refuses a dense one with its printed line); the plan key uses the raw value ({got})")
 else:
     print("  skip M4 node check: no node")
 with tempfile.TemporaryDirectory() as tmp2:
@@ -292,7 +292,7 @@ with tempfile.TemporaryDirectory() as t5:
     check("NOT applied" in o and "--fast" not in next((l for l in o.splitlines() if "llama-server" in l and " -m " in l), ""), "M1: careful on dense: not applied, no --fast")
 # m-a: the whole printed line
 a_, w_ = mc.sampling_decide({"arch": "qwen35", "name": "Qwen3.8-27B"}, "Qwen3.8-27B-Q4_K_M.gguf", ["--reasoning", "on"], False)
-check(w_.startswith("moe-cache: sampling from the Qwen-family dense card (Qwen3.6-27B) model card (thinking): ") and "; this is the card of another model in this family, so this file's own card may differ" in w_
+check(w_.startswith("moe-cache: sampling from the Qwen-family dense (Qwen3.6-27B) model card (thinking): ") and "; this is the card of another model in this family, so this file's own card may differ" in w_
       and "model card, a card" not in w_ and "card, a card of another" not in w_, f"m-a: the family note is its own clause after the card text ({w_[:110]})")
 # m-b / m-g / m-h
 check("total GPU memory" in w(10e9, 64e9, 24e9, kv=1e9)[1] and "free GPU memory" in w(10e9, 64e9, 24e9, kv=1e9, vram_free=True)[1] and w(10e9, 64e9, 24e9, kv=1e9)[1].startswith("estimate"),
@@ -306,7 +306,7 @@ with tempfile.TemporaryDirectory() as t6:
     sz = int(pk.MODELS["qwen3.6-35b"]["size"])
     one = os.path.join(f6, "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"); make_gguf(one, arch="qwen35moe", moe=True); sparsefile.truncate_path(one, sz)
     two = os.path.join(f6, "copy"); os.makedirs(two); two = os.path.join(two, "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"); make_gguf(two, arch="qwen35moe", moe=True); sparsefile.truncate_path(two, sz)
-    hui = os.path.join(f6, "Huihui-Qwen3.6-35B-A3B-abliterated-Q4_K_M.gguf"); make_gguf(hui, arch="qwen35moe", moe=True); sparsefile.truncate_path(hui, sz)
+    hui = os.path.join(f6, "Huihui-Qwen3.6-35B-A3B-abliterated-Q4_K_M.gguf"); make_gguf(hui, arch="qwen35moe", moe=True, extra_kv=[("general.finetune", 8, string("abliterated"))]); sparsefile.truncate_path(hui, sz)
     f6l = pk.find_local([f6], ollama_stores=[])
     check(f6l.get("qwen3.6-35b") == os.path.abspath(one) or f6l.get("qwen3.6-35b") == os.path.abspath(two), "m-d: the same-size file that SAYS finetune is not the catalogue row")
     rows = {e["name"] + "@" + os.path.basename(os.path.dirname(e["path"])): e for e in pk.other_local([f6], f6l.values())}
@@ -315,11 +315,74 @@ with tempfile.TemporaryDirectory() as t6:
     check("finetune" in hn and "abliterat" in hn and "second copy" in cn and "different build" not in cn, f"m-c/m-d: finetune by name/header labelled; a same-size duplicate is a second copy ({cn[:50]})")
     sk = pk.catalogue_skips([f6])
     check(any("finetune" in x[4] for x in sk) and not any("copy" in x[0] for x in sk), "m-e: catalogue_skips names the skipped finetune and why")
+    # MJ1: an exact-size file wins over a word in its NAME; only its header can still reject it; merged shards are the same model; whole words only
+    with tempfile.TemporaryDirectory() as t7:
+        mg = os.path.join(t7, "Qwen3.6-35B-A3B-UD-Q4_K_M-merged.gguf"); make_gguf(mg, arch="qwen35moe", moe=True); sparsefile.truncate_path(mg, sz)
+        check(pk.find_local([t7], ollama_stores=[]).get("qwen3.6-35b") == os.path.abspath(mg), "MJ1: an exact-size llama-gguf-split --merge output (-merged.gguf) is taken as the catalogue file")
+        nm = os.path.join(t7, "Qwen3.6-35B-A3B-UD-Q4_K_M-abliterated.gguf"); os.rename(mg, nm)
+        check(pk.find_local([t7], ollama_stores=[]).get("qwen3.6-35b") == os.path.abspath(nm), "MJ1: exact catalogue size wins over a finetune word in the file name (documented: only the header can reject it then)")
+        sparsefile.truncate_path(nm, int(sz * 0.93))
+        check("qwen3.6-35b" not in pk.find_local([t7], ollama_stores=[]) and pk.catalogue_skips([t7]) and "finetune" in pk.catalogue_skips([t7])[0][4], "MJ1: a name word at a size that is within 10 % but not exact still rejects it")
+    for nm_, want in (("Flora-Q4_K_M.gguf", None), ("endpoint-model.gguf", None), ("Emergent-7B.gguf", None), ("Model-DPO-Q4.gguf", "dpo"), ("x_abliterated_y.gguf", "abliterated"), ("m-lora-q4.gguf", "lora"), ("Qwen3.6-merged.gguf", None)):
+        check(pk.FINETUNE_WORDS.search(nm_) is None if want is None else (pk.FINETUNE_WORDS.search(nm_) and pk.FINETUNE_WORDS.search(nm_).group(0).lower() == want), f"MJ1: finetune word match on {nm_}: {want}")
+    # m4: draft heads and non-model files are not reported as skipped catalogue files
+    with tempfile.TemporaryDirectory() as t8:
+        dr = os.path.join(t8, "mtp-Qwen3.6-35B-A3B-Q4_K_M.gguf"); open(dr, "wb").write(b"GGUF"); sparsefile.truncate_path(dr, 1000)
+        im = os.path.join(t8, "Qwen3.6-35B-A3B-imatrix-Q4_K_M.gguf"); make_gguf(im, arch="llama", extra_kv=[("general.type", 8, string("imatrix"))])
+        check(pk.catalogue_skips([t8]) == [], "m4: a draft head and an imatrix file named like a catalogue row are not 'skipped catalogue files'")
     sm = os.path.join(f6, "x"); os.makedirs(sm); small = os.path.join(sm, "Qwen3.6-35B-A3B-Q4_K_M.gguf"); make_gguf(small, arch="qwen35moe", moe=True); sparsefile.truncate_path(small, int(sz * 0.7))
     check(any("not within 10 %" in x[4] for x in pk.catalogue_skips([sm])), "m-e: a size mismatch is reported with the sizes")
     import moe_cache_launch as ml
     check("catalogue_skips" in open(os.path.join(HERE, "bin", "moe_cache_launch.py")).read() and "already exists" in open(os.path.join(HERE, "bin", "moe_cache_launch.py")).read(),
           "m-e: launch prints why a same-named file was skipped and never downloads over an existing file (source check)")
+
+# ---- critic 69bb214d: m3, m6, m7, m8 ----
+with tempfile.TemporaryDirectory() as t9:
+    moe9 = os.path.join(t9, "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf"); lp.make_synthetic_model(moe9)
+    r = lp.run_case("linux", ["--ram", "12", "--approx", "safe", "--vram", "15"], [], moe9, t9)
+    o = r["stdout"] + r["stderr"]
+    check("NOT applied" not in o and "-ctk q8_0" in o and "[verified]" in o, "m7: a MoE model's --approx safe is still applied (q8_0 KV, kv8 [verified]) after the dense refusal")
+    d9 = os.path.join(t9, "Qwen3.6-27B-Q4_K_M.gguf"); make_gguf(d9, arch="qwen35")
+    o = (lambda r_: r_["stdout"] + r_["stderr"])(lp.run_case("linux", ["--ram", "12", "--approx", "safe"], [], d9, t9))
+    check("-- -ctk q8_0 -ctv q8_0 to choose a KV type yourself" in o and "--kv-4bit" not in o.split("NOT applied")[1].split("\n")[0], "m3: the dense refusal points only at -- -ctk q8_0 -ctv q8_0")
+import moe_cache_launch as ML
+class FakeDeps(ML.Deps):
+    def __init__(self): super().__init__(); self.lines = []; self.say = self.lines.append; self.ask_fn = lambda q, d="": d
+    def llama(self): return {"path": "/x/llama-server", "source": "test"}
+    def machine(self, dirs, lp_): return {"os": "test", "ram_total": 32 * GIB, "ram_cap": 28 * GIB, "gpu": None, "vram": None, "disk_path": "/m", "disk_free": 1e12, "disk_kind": "SSD", "avx2": True, "avx512": False, "llama_build": 12064, "local": {}}
+    def find_local(self, dirs): return {}
+    def which(self, n): return None
+    def recommend(self, spec, use, model=None):
+        return {"id": "bolt", "name": "Bolt", "use": use, "size": 40e9, "ctx": 32768, "args": [], "engine": "x", "measured": "m", "untested": True, "key": [], "why": ["w"], "warnings": [], "alternatives": [],
+                "memory": {}, "local": None, "fits_disk": FakeDeps.fits, "disk_missing": 0 if FakeDeps.fits else 30e9, "download": {"size": 40e9, "source": "s", "folder": FakeDeps.folder, "steps": ["x"], "command": "x"} if FakeDeps.fits else None}
+    fits, folder = True, ""
+with tempfile.TemporaryDirectory() as t10:
+    FakeDeps.folder = os.path.join(t10, "dl"); md = os.path.join(t10, "models"); os.makedirs(md)
+    bf = os.path.join(md, "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"); open(bf, "wb").write(b"GGUF"); sparsefile.truncate_path(bf, int(pk.MODELS["bolt"]["size"] * 0.5))
+    for fits_ in (True, False):
+        FakeDeps.fits = fits_
+        fd = FakeDeps()
+        rc = ML.launch(["--model", "bolt", "--models-dir", md, "--yes", "--dry-run"], fd)
+        t_ = "\n".join(fd.lines)
+        check("Skipped your file" in t_ and "not within 10 %" in t_ and "--model PATH" in t_, f"m-e/m1: launch prints why the file was skipped ({'download offered' if fits_ else 'disk too small, before the return'})")
+    FakeDeps.fits = True
+    check(ML.needs_hf({"id": "bolt"}) in (True, False), "m8: needs_hf answers per catalogue row")
+    os.makedirs(FakeDeps.folder); clashf = os.path.join(FakeDeps.folder, pk.CAT["bolt"]["files"][0]["path"]); os.makedirs(os.path.dirname(clashf), exist_ok=True); open(clashf, "wb").write(b"x")
+    fd = FakeDeps(); ML.launch(["--model", "bolt", "--models-dir", md, "--yes"], fd)
+    check("not the complete catalogue file (a partial download or another file)" in "\n".join(fd.lines), "m6: the clash message says partial download or another file")
+# node: planKey ignores the kind record (no second plan)
+if node:
+    pk_fn = re.search(r"function planKey\(m\) \{.*?\n", html).group(0)
+    js2 = ("const els = {}; const $ = id => els[id] || (els[id] = { value: '', checked: false });\nconst S = { sel: 'm', engine: 'auto', mode: 'default', mtp: null, ctx: 8192, kinds: {} };\n"
+           + re.search(r"function tierSent\(\).*?\n", html).group(0) + re.search(r"function settings\(\) \{.*?\n\}\n", html, re.S).group(0) + pk_fn +
+           "els.approx = { value: 'safe' }; const k1 = planKey('m'); S.kinds.m = 'dense'; const k2 = planKey('m'); console.log(JSON.stringify([k1 == k2, settings().approx]));\n")
+    jf2 = os.path.join(TMP0, "pk.js"); open(jf2, "w").write(js2)
+    o2 = subprocess.run([node, jf2], capture_output=True, text=True, timeout=30)
+    try:
+        g2 = json.loads(o2.stdout.strip().splitlines()[-1])
+    except Exception:
+        g2 = [o2.stdout[-200:], o2.stderr[-300:]]
+    check(g2 == [True, "safe"], f"m7/m-f: recording the plan kind does not change planKey (no second plan) and the tier is still sent ({g2})")
 
 if fails:
     print(f"\n{len(fails)} FAILED")

@@ -194,8 +194,15 @@ r = pk.recommend(machine(32, 16, disk_gb=500, kind="HDD", build=12012), "chat")
 check(all(a["id"] != "deepseek-v41-flash" for a in r["alternatives"]), "DeepSeek is not offered as an alternative on an HDD")
 # the link step on this OS, and the files found in a model folder (only the first shard counts)
 fdir = os.path.join(TMP, "dsmodels"); os.makedirs(fdir)
-for n in ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00001-of-00006.gguf", "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00002-of-00006.gguf", "gpt-oss-120b-MXFP4.gguf"):
-    open(os.path.join(fdir, n), "wb").close()
+for i_ in range(1, 7):         # critic m8: a shard set counts only when every shard is there and the sizes add up to the catalogue's
+    n_ = os.path.join(fdir, f"DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-{i_:05d}-of-00006.gguf")
+    open(n_, "wb").close(); sparsefile.truncate_path(n_, int(pk.MODELS["deepseek-v41-flash"]["size"] / 6))
+open(os.path.join(fdir, "gpt-oss-120b-MXFP4.gguf"), "wb").close()
+inc = os.path.join(TMP, "incomplete"); os.makedirs(inc)
+for i_ in (1, 2):
+    open(os.path.join(inc, f"DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-{i_:05d}-of-00006.gguf"), "wb").close()
+check("deepseek-v41-flash" not in pk.find_local([inc]), "find_local: 2 of 6 shards is a partial download, not the model (critic m8)")
+check(any(x[4].startswith("incomplete: 2 of 6") for x in pk.catalogue_skips([inc])), "catalogue_skips says 'incomplete: 2 of 6 shards present'")
 sparsefile.truncate_path(os.path.join(fdir, "gpt-oss-120b-MXFP4.gguf"), int(pk.MODELS["gpt-oss-120b"]["size"]))       # critic m3: a single file carries its catalogue size
 loc = pk.find_local([fdir])
 check(set(loc) == {"deepseek-v41-flash", "gpt-oss-120b"} and loc["deepseek-v41-flash"].endswith("00001-of-00006.gguf"), f"find_local: the first DeepSeek shard and gpt-oss ({sorted(loc)})")
