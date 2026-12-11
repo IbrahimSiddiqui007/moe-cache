@@ -347,7 +347,7 @@
     "revision": "a483e9e6cbd595906af30beda3187c2663a1118c",
     "revision_date": "2026-11-03"
    },
-   "local_pattern": "(?i)qwen3\\.6(-35b-a3b)?([-_.].*Q4_K_M)?.*\\.gguf$",
+   "local_pattern": "(?i)^(?!mmproj)qwen3\\.6-35b-a3b[-_.](.*[-_.])?Q4_K_M[-_.].*gguf$",
    "mtp": "separate-file",
    "uses": [
     "agents",

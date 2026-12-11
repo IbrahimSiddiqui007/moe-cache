@@ -219,7 +219,7 @@ def refusal_text(d, free, limit, ram_total=None):
     if ram_total and limit:
         want = max(0.0, limit - ram_total) + short
         pf = f" or set the page file to at least {int(math.ceil(want / 2**30 / 2) * 2)} GB (Windows: System Properties > Advanced > Performance > Advanced > Virtual memory; system managed also works)"
-    return msg + "close apps (the Claude app, browsers and python tools hold commit)" + pf + ". --no-commit-check starts anyway."
+    return msg + "close apps (the Claude app, browsers and python tools hold commit)" + pf + ", or ask for less context with --ctx N (the KV cache grows with it). --no-commit-check starts anyway."
 
 
 def apply_plan_text(steps):

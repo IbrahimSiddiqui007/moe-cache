@@ -483,7 +483,9 @@ finally:
         os.environ.pop(_k, None) if _v is None else os.environ.__setitem__(_k, _v)
 check(_seen and _seen[0] == ["-rea", "off", "--temperature=0.5"], f"sampling_args (critic 2): -rea off / --temperature=0.5 of yours win over LLAMA_ARG_REASONING / LLAMA_ARG_TEMPERATURE [{_seen[:1]}]")
 check(len(_seen) > 1 and _seen[1] == ["--reasoning", "on", "--temp", "0.3"], f"sampling_args: with no flag of yours the LLAMA_ARG_* values count [{_seen[1:]}]")
-check(S({"arch": "granitemoe", "sampling": {}}, "m.gguf", [], False) == ([], None), "sampling: unknown family -> nothing, no line")
+_u = S({"arch": "granitemoe", "sampling": {}}, "m.gguf", [], False)
+check(_u[0] == [] and _u[1] and "no model card on file for architecture 'granitemoe'" in _u[1], "sampling: unknown family -> no flags, one line says llama.cpp's own defaults apply (R22)")
+check(S({"arch": "granitemoe", "sampling": {}}, "m.gguf", ["--top-k", "5"], False) == ([], None), "sampling: unknown family with a sampling flag of yours -> nothing to say")
 check(gguf_plan.sampling_meta(os.path.join(_md, "head.gguf"))["arch"] == "tst", "sampling_meta reads the architecture")
 check(L.sampling_args(True, False, os.path.join(_md, "head.gguf"), []) == [], "sampling: --no-sampling-defaults -> nothing")
 

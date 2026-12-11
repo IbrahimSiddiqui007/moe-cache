@@ -2091,6 +2091,10 @@ SAMPLING_CARDS = {
     "qwen4exp": ("Qwen3.8 / Qwen4", {"think": (1.0, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
     "qwen3moe": ("Qwen3", {"think": (0.6, 0.95, 20, 0.0, 1.5), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
     "qwen3next": ("Qwen3-Next", {"think": (0.6, 0.95, 20, 0.0, 1.5), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
+    # AUDIT-PUBLIC 6 (LAUNCHER-741 a): the dense Qwen architectures. The Qwen cards of one generation carry the same numbers for their dense and MoE models
+    # (the dense cards were not re-read here: same-family assumption, the start line names the label): qwen35 = Qwen3.5/3.6 dense (27B), qwen3 = Qwen3 dense (8B/14B/32B)
+    "qwen35": ("Qwen3.5/3.6 dense", {"think": (1.0, 0.95, 20, 0.0, 1.5), "code": (0.6, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
+    "qwen3": ("Qwen3 dense", {"think": (0.6, 0.95, 20, 0.0, 1.5), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
     "glm": ("GLM", {"think": (1.0, 0.95, None, None, None)}),
 }
 SAMPLING_FLAGS = (("temp", ("--temp", "--temperature")), ("top_p", ("--top-p",)), ("top_k", ("--top-k",)), ("min_p", ("--min-p",)),
@@ -2103,6 +2107,11 @@ SAMPLING_NOT_DEFAULT = {"presence_penalty"}
 LLAMA_SAMPLING_DEFAULTS = {"--temp": "temperature 0.8", "--top-p": "top-p 0.95", "--top-k": "top-k 40", "--min-p": "min-p 0.05"}
 
 
+def extra_sets_sampling(extra):
+    """True when you set any sampling field yourself (flags after --): then the 'no model card' note has nothing to add."""
+    return any(a == f or a.startswith(f + "=") for a in extra for _, flags in SAMPLING_FLAGS for f in flags)
+
+
 def sampling_decide(meta, filename, extra, agent):
     """-> (llama-server args, one-line reason or None): the model card's sampling settings for this model and mode, except those you set (flags
     after --) or that the GGUF carries (general.sampling.*, which llama.cpp applies itself). Request values (an agent's own temperature) still win:
@@ -2110,6 +2119,9 @@ def sampling_decide(meta, filename, extra, agent):
     arch = meta.get("arch") or ""
     fam = SAMPLING_CARDS.get("glm" if arch.startswith("glm") else arch)
     if not fam:
+        if arch and not extra_sets_sampling(extra):      # R22 (AUDIT-PUBLIC 6): no card for this architecture: say that llama.cpp's own defaults apply
+            return [], (f"moe-cache: sampling: no model card on file for architecture '{arch}': llama.cpp's own defaults apply "
+                        f"({', '.join(LLAMA_SAMPLING_DEFAULTS.values())}); --temp, --top-p, --top-k, --min-p after -- set yours")
         return [], None
     label, modes = fam
     names = " ".join([meta.get("name") or "", meta.get("basename") or "", os.path.basename(filename)])
@@ -3292,7 +3304,7 @@ SERVER_HELP = """\
            also a q8_0 KV cache (half the KV memory; KL on its own: 0.0120 on the PC's Vulkan GPU, 0.0045 on the laptop's CUDA GPU; docs/results/archive/results-windows-desktop.md).
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012, docs/results/archive/results-old-laptop.md section 31).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
---exact    turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
+--exact    (NOT "plain llama-server": the launcher still sets -fa on, a -fitt margin for a dense model, --load-mode mmap, --no-warmup, -ub, --cache-ram and CPU pinning, and one start line names them; pass your own value after -- to replace one) turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
            llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured; MTP drafting is opt-in with --mtp, in agent mode too); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
@@ -3355,7 +3367,7 @@ SERVER_HELP = """\
 --mtp / --no-mtp  multi-token prediction with the model's own draft head (blk.N.nextn.*, e.g. Qwen3.6, GLM-5.3): --spec-type draft-mtp --spec-draft-n-max 2.
            Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). Opt-in: off by default, in --agent mode too
            (owner decision: drafting is never a default); one line says why it is on or off
---no-sampling-defaults  do not pass the model card's sampling settings. By default, for Qwen3 / 3.5 / 3.6 / 3.8 / Qwen3-Next and GLM models,
+--no-sampling-defaults  do not pass the model card's sampling settings. By default, for Qwen3 / 3.5 / 3.6 / 3.8 / Qwen3-Next (MoE and dense) and GLM models,
            top-k and min-p follow the official card; temperature and top-p only when the server fixes the mode (--reasoning on|off,
            --reasoning-budget, enable_thinking in --chat-template-kwargs, or an Instruct model), since a request can switch thinking itself
            (--agent with a fixed mode: the card's coding values where it has them), skipping any you pass after -- and any the GGUF carries;
@@ -6969,8 +6981,13 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
     """Owner lever (a), LAUNCHER-732: a pure-attention dense model bigger than the GPU keeps attention, KV and most weights on the GPU and sends the FFN weights of the last
     layers to the RAM (-ot), instead of llama.cpp's layer split, whose CPU layers also compute attention over their KV (14B at 32k: 0.9 tok/s split vs 3.4-4.0 this way).
     Returns the -ot text or None (then --fit places the layers). --no-ffn-ram turns it off; your own -ot / -ngl after -- stand."""
-    if getattr(a, "no_ffn_ram", False) or any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra):
+    if getattr(a, "no_ffn_ram", False):
+        say("moe-cache: dense model: FFN weights stay where llama.cpp's --fit puts them (--no-ffn-ram)")
         return None
+    if any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra):
+        say("moe-cache: dense model: your own -ot after -- stands; no FFN-in-RAM placement of ours")
+        return None
+    why = []
     try:
         planner_path()
         from gguf_plan import dense_ffn_split
@@ -6981,10 +6998,12 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         margin = a.gpu_margin if a.gpu_margin is not None else 0.25
         if getattr(a, "cpu_gpu_split", None):
             margin += CPU_GPU_SPLIT_VRAM_GIB            # the split's staging tensors and its own CUDA context (measured +56 MiB on the laptop)
-        r = dense_ffn_split(model, ctx, free, kv_q8=kv_q8, margin_gib=margin, free_source=(None if a.vram else (machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)))
-    except Exception:
+        r = dense_ffn_split(model, ctx, free, kv_q8=kv_q8, margin_gib=margin, free_source=(None if a.vram else (machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)), why=why)
+    except Exception as e:
+        say(f"moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers ({type(e).__name__}: {e})")       # R22: never a silent skip
         return None
     if not r:
+        say("moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: " + ("; ".join(why) or "the plan did not apply"))
         return None
     if r["n_off"] is None:
         say(f"moe-cache: dense model: the KV cache for {ctx} tokens ({r['kv_gib']:.1f} GiB) leaves too little GPU memory even with every FFN weight in RAM; llama.cpp's --fit places the layers"
@@ -7196,6 +7215,13 @@ def server_default_lines(a, cmd, ctx_defaulted):
                    "training context; a longer prompt is refused; --ctx N changes it)")
     if arg_after(cmd, "-fa", "--flash-attn") == "on":
         out.append("moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)")
+    if getattr(a, "exact", False):      # AUDIT-PUBLIC 7: --exact keeps the token-changing modes off, but the command is still not plain llama-server's; say which flags are ours
+        ours = [f"{n} {v}".strip() for n, v in (("-fa", arg_after(cmd, "-fa", "--flash-attn")), ("-fitt", arg_after(cmd, "-fitt", "--fit-target")),
+                                                  ("--load-mode", arg_after(cmd, "--load-mode")), ("--no-warmup", "" if "--no-warmup" in cmd else None),
+                                                  ("-C", arg_after(cmd, "-C", "--cpu-mask")), ("-t", arg_after(cmd, "-t", "--threads")), ("-ub", arg_after(cmd, "-ub", "--ubatch-size")),
+                                                  ("--cache-ram", arg_after(cmd, "--cache-ram"))) if v is not None]
+        out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries the launcher's own settings (" + ", ".join(ours) + "): placement, speed and "
+                   "memory choices, not plain llama-server's defaults (flash attention can differ from the unfused path in the last digits); pass your own value after -- to replace one")
     return out
 
 
@@ -7219,13 +7245,19 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         del cmd[cmd.index("-ngl"):cmd.index("-ngl") + 2]
         margin = ""
         try:
-            if not any(x in ("-fitt", "--fit-target", "--fit") or x.startswith(("--fit-target=",)) for x in extra) and "--fit-target" in ls_help(ls, machine.run):
+            if any(x in ("-fitt", "--fit-target", "--fit", "-fit") or x.startswith(("--fit-target=", "--fit=")) for x in extra):
+                margin = " (your own --fit / --fit-target after -- stands)"
+            elif "--fit-target" not in ls_help(ls, machine.run):
+                margin = " (this llama-server has no --fit-target: its own 1 GiB margin applies)"
+            else:
                 mib = int(a.gpu_margin * 1024) if a.gpu_margin is not None else DENSE_FIT_TARGET_MIB
                 cmd += ["-fitt", str(mib)]; margin = f" and keeps {mib} MiB of GPU memory free (--fit-target; --gpu-margin GiB changes it)"
         except Exception:
-            pass
+            margin = " (the llama-server's help could not be read: no --fit-target of ours)"
+        # AUDIT-PUBLIC 8: the margin text above is built from what was really added to cmd (never printed for a flag that is not on the command line)
         say("moe-cache: dense model, no experts: no -ngl 99 (it makes a file bigger than the GPU abort at load); llama.cpp's --fit places the layers by free GPU memory" + margin
-            + ("" if a.auto_fit else ". --no-auto-fit brings -ngl 99 back"))
+            + ("" if a.auto_fit else ". --no-auto-fit brings -ngl 99 back")
+            + ". Nothing else to tune for a dense model: no experts, so --n-cpu-moe, the cache and --fast do not apply; --ctx N changes how much context (KV cache) must fit")
     # LAUNCHER-983: tell the log scan whether work on the CPU is part of this plan (experts on the CPU by design, FFN weights in RAM, CPU-only, a dense model the estimate says is over the GPU)
     expect = bool(cpu_only or (not dense and ncmoe not in (None, "0")) or (dense and ("-ot" in cmd or "--override-tensor" in cmd)))
     r = None
@@ -9952,6 +9984,16 @@ def check(argv):
     def ok(k, m): say(f"  [ OK ] {k:<22} {m}")
     def warn(k, m): say(f"  [WARN] {k:<22} {m}"); n["warn"] += 1; todo.append(("WARN", k, m))
     def fail(k, m): say(f"  [FAIL] {k:<22} {m}"); n["fail"] += 1; todo.append(("FAIL", k, m))
+    def info(k, m): say(f"  [INFO] {k:<22} {m}")          # AUDIT-PUBLIC 4: counts as neither a warning nor a failure
+    dense_model, dense_gb = False, 0.0                     # a dense GGUF (no expert tensors): the plugin has nothing to do, so its absence is not a problem
+    if a.model and os.access(a.model, os.R_OK):
+        try:
+            with open(a.model, "rb") as f_:
+                if f_.read(4) == b"GGUF":
+                    dense_model = is_dense_model(a.model) and not header_has_experts(a.model)
+                    dense_gb = sum(os.path.getsize(p_) for p_ in model_parts(a.model)) / 1e9
+        except OSError:
+            pass
     say(f"moe-cache {version_label()} check")
     import platform
     if sys.platform.startswith("linux"):
@@ -10012,7 +10054,9 @@ def check(argv):
                 fail("shared ggml", "this llama-server has ggml built in; the plugin cannot be loaded (use a build with BUILD_SHARED_LIBS=ON)")
     lib = os.environ.get("MOE_CACHE_LIB") or (pick_lib(lsp) if lsp else default_lib())
     if not os.path.isfile(lib):
-        if not lsp:
+        if dense_model:
+            info("plugin", "not built, and not needed: this model is dense (no expert tensors), so llama-server runs it without the plugin")
+        elif not lsp:
             warn("plugin", "not checked: which build fits depends on llama-server, which was not found (see above)")
         elif WINDOWS and shipped_apis() and not ls_api(lsp):
             fail("plugin", f"could not tell which plugin build {lsp} needs (no known version in its ggml-base.dll), so no plugin DLL was picked: "
@@ -10086,7 +10130,9 @@ def check(argv):
             ": tight for a 16 GB GPU plus llama-server's buffers; close big programs or let Windows manage the page file size (docs/guides/troubleshooting.md)"))
     try:
         sw = next(int(l.split()[1]) * 1024 / 1e9 for l in open("/proc/meminfo") if l.startswith("SwapTotal"))
-        if sw >= 1:
+        if sw >= 1 and dense_model and not (memav and dense_gb > memav):
+            info("swap", f"swap is on ({sw:.1f} GB); the dense model ({dense_gb:.1f} GB) fits in the available RAM, so it should not be needed")
+        elif sw >= 1:
             warn("swap", f"swap is on ({sw:.1f} GB): if memory runs out the system may swap (very slow) instead of killing the server")
     except (OSError, StopIteration):
         pass
@@ -10124,7 +10170,10 @@ def check(argv):
             if b"expert_count" in head or header_has_experts(a.model):
                 ok("MoE model", "has experts (expert_count found)")
             else:
-                warn("MoE model", "no expert_count in the header: this may not be a MoE model, moe-cache will not help")
+                if dense_model:
+                    info("dense model", "no expert tensors: moe-cache has nothing to cache or tune here; the launcher runs plain llama-server and llama.cpp's --fit places the layers on the GPU")
+                else:
+                    warn("MoE model", "no expert_count in the header: this may not be a MoE model, moe-cache will not help")
             if not WINDOWS:
                 try:
                     os.close(os.open(a.model, os.O_RDONLY | getattr(os, "O_DIRECT", 0)))   # LAUNCHER-1234 row 25: no O_DIRECT on macOS
@@ -10152,7 +10201,7 @@ def check(argv):
             except Exception:
                 mfs = None
             lim = (mfs / 1e9) if mfs else (float(a.ram) if a.ram else (cg or memav))
-            fit = fit_line(size, lim)
+            fit = fit_line(size, lim, dense=dense_model)
             if fit:
                 (ok if fit[0] else warn)("fit", fit[1])
     else:
@@ -10208,12 +10257,15 @@ def arch_in_log(lines):
     return None
 
 
-def fit_line(size_gb, lim_gb):
+def fit_line(size_gb, lim_gb, dense=False):
     """check's "fit" line (LAUNCHER-1234 row 9): (True, text) when the model plus the launcher's stock headroom is over the memory the server may use (the cache helps), (False, text) when it fits; None without a limit.
     Same sum as the launcher's stock decision (size + STOCK_HEADROOM <= memory the server may use); the plugin can still be picked for a model that fits when experts stay on the CPU."""
     if not lim_gb:
         return None
     need = size_gb + STOCK_HEADROOM / 1e9
+    if dense:      # AUDIT-PUBLIC 4: a dense model has no experts: the cache cannot help, a model over memory is only a layer placement question
+        return (need <= lim_gb), (f"dense model ({size_gb:.1f} GB) {'fits in' if need <= lim_gb else 'is over'} the {lim_gb:.1f} GB the server may use (after the RAM cap): "
+                                  + ("llama-server runs it as it is" if need <= lim_gb else "layers that do not fit stay on the CPU (llama.cpp's --fit); moe-cache does not change this"))
     if need > lim_gb:
         return True, f"model {size_gb:.1f} GB + {STOCK_HEADROOM / 1e9:.1f} GB headroom = {need:.1f} GB is over the {lim_gb:.1f} GB the server may use (after the RAM cap): this is where moe-cache helps most"
     return False, f"model ({size_gb:.1f} GB) fits in {lim_gb:.1f} GB (after the RAM cap): you get about stock speed unless layers stay on the CPU; the gain is when memory is short"

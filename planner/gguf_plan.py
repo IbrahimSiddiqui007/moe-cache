@@ -295,18 +295,24 @@ SMI_FREE_GAP_GIB = 0.08     # LAUNCHER-1313: the same gap when the figure is nvi
 DENSE_FIXED_GIB = 0.30        # CUDA context + compute buffer (-ub 512) besides the weights and the KV cache; the token embedding stays on the CPU. RTX 4060 8 GB: Qwen3-8B at 16k f16 peaked at 6.88 GiB (4.33 weights + 2.25 KV), Qwen3-14B q8_0 fits at 32k with 25 FFN layers off and not with 22
 
 
-def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_source=None):
+def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_source=None, why=None):
     """LAUNCHER-732 / owner lever (a): a dense, pure-attention model bigger than the GPU. -> dict(first_layer, n_layers, n_off, ffn_gib, need_gib, free_gib, kv_gib, fits_all)
     with the FFN weights of the last n_off layers sent to the CPU while attention, the KV cache and the rest of the weights stay on the GPU, or None when this is not the
     right plan (MoE, hybrid recurrent model, no GPU memory known, the model plus its KV already fits, or even all FFN weights on the CPU leave it too big).
     Measured (Qwen3-14B Q4_K_M, RTX 4060 8 GB, q8_0 KV): at 32k tokens a plain layer split decodes 0.9 tok/s, FFN in RAM 3.4-4.0; at 16k 1.4 vs 4.4-5.5; at 4k 3.3 vs 4.4-5.4.
-    The layer split wins only below about 2k tokens. A hybrid model (Qwen3.5/3.6/3.8: recurrent layers, little KV) did not gain: its layer split is faster (27B: 1.88 vs 1.2 tok/s)."""
+    The layer split wins only below about 2k tokens. A hybrid model (Qwen3.5/3.6/3.8: recurrent layers, little KV) did not gain: its layer split is faster (27B: 1.88 vs 1.2 tok/s).
+    why: a list; when this returns None, the reason (a sentence for the launcher's start lines, R22) is appended to it."""
     GiB = 2**30
+    why = why if why is not None else []
     try:
         m = read_meta(shards(path)[0])
         arch = m.get("general.architecture")
-        if m.get(f"{arch}.expert_count") or m.get(f"{arch}.full_attention_interval") or m.get(f"{arch}.ssm.inner_size") is not None or not free_bytes:
-            return None
+        if m.get(f"{arch}.expert_count"):
+            why.append("this is a MoE model"); return None
+        if m.get(f"{arch}.full_attention_interval") or m.get(f"{arch}.ssm.inner_size") is not None:
+            why.append("a hybrid model with recurrent layers (Qwen3.5/3.6/3.8 style): its plain layer split measured faster than FFN weights in RAM (27B: 1.88 vs 1.2 tok/s)"); return None
+        if not free_bytes:
+            why.append("the free GPU memory is unknown (no GPU found, or --vram not given)"); return None
         ffn, total, emb, n_blocks = {}, 0, 0, int(m.get(f"{arch}.block_count", 0))
         for pth in shards(path):
             for name, size in read_tensors(pth):
@@ -317,9 +323,9 @@ def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_so
                     ffn[int(mm.group(1))] = ffn.get(int(mm.group(1)), 0) + size
         kv = kv_bytes(path, ctx, kv_q8=kv_q8)
         if not ffn or kv is None or len(ffn) != n_blocks:
-            return None
-    except Exception:
-        return None
+            why.append("the layer sizes could not be read from the header (no separate FFN tensors in every layer, or an unknown KV layout, e.g. an MTP block or fused FFN)"); return None
+    except Exception as e:
+        why.append(f"the GGUF header could not be read ({type(e).__name__}: {e})"); return None
     per = sum(ffn.values()) / len(ffn)
     free = free_bytes / GiB - smi_gap_gib(free_source)
     need = (total - emb) / GiB + kv / GiB + DENSE_FIXED_GIB + margin_gib

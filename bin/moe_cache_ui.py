@@ -591,6 +591,24 @@ def windows_amd_rules(gpu, path, agent=False, windows=WINDOWS):
     return reasons
 
 
+def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
+    """AUDIT-PUBLIC 2: the page's verdict for a dense GGUF (no expert tensors). The launcher runs it as plain llama-server: it fits the memory the server may use, or llama.cpp's
+    --fit puts the layers that do not fit on the CPU (no plugin: nothing to cache). Never "cannot plan this model"."""
+    R = out["reasons"]
+    if stock_fits:
+        out.update(kind="dense", verdict="dense model: plain llama-server (fits in RAM)")
+        R.append("a dense model has no experts, so the expert cache has nothing to manage: the launcher starts plain llama-server and llama.cpp's --fit places the layers by free GPU memory")
+    else:
+        out.update(kind="dense", verdict="dense model: bigger than free RAM, layers run from the drive")
+        R.append(f"a dense model runs every layer for every token and has no experts to cache: bigger than the memory the server may use, the part that does not fit "
+                 f"is read from the drive for each token by the OS (slow); moe-cache cannot change that, a smaller quant or --ram with more memory can")
+    R.append("the launcher keeps the FFN weights of the last layers in RAM instead of a plain layer split when the model is bigger than the GPU and this helps (its start lines say which); "
+             "--approx, --fast and --hybrid do not apply to it")
+    out["summary"] = ("Dense model: no expert layers, so the cache has nothing to do. " + ("It fits in memory and runs as plain llama-server." if stock_fits else
+                      "It is bigger than the memory this server may use, so layers that do not fit are read from the drive and it will be slow; the launcher still starts it (llama.cpp's --fit)."))
+    return out
+
+
 def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False, engine="auto", mtp=None, ls=None, leave_room=False, no_long_prompt=False, approx=""):
     """Verdict, mode and the reasons for one model under these settings. ram in GB, vram in GiB (the launcher's units).
     engine: auto (the launcher decides), plugin (--always-plugin) or stock (--stock). mtp: None (auto), True, False; ls: llama-server for its MTP check."""
@@ -620,6 +638,8 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
         lp = launcher_view(path, ram, vram, ctx, mode, agent, engine, mtp, ls, leave_room, no_long_prompt)     # engine, GPU layers, micro-batch, KV: what the launcher would start with
         plan, tuned, stock = lp.planner_info, lp.tuned, lp.engine == "stock"
     except Exception as e:
+        if model_kind(path) == "dense":
+            return dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram)         # AUDIT-PUBLIC 2: the launcher plans a dense model by --fit; the page says so
         stock = mc.decide(path, ram, plugin_wanted=engine == "plugin" or mode in ("fast", "hybrid"), stock_wanted=engine == "stock")[0]
         out.update(kind="stock" if stock else "error", verdict=("stock llama-server" + ("" if stock_fits else ", as asked (--stock)")) if stock else "cannot plan this model")
         R.append(f"planner: {e}" + (" (not a MoE model: moe-cache has nothing to manage; llama-server runs it stock)" if "MoE" in str(e) else ""))

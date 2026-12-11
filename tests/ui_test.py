@@ -131,6 +131,10 @@ check(p["kind"] == "gpu" and "nothing to do" in p["summary"], f"every expert lay
 TUNE["n_cpu_moe"] = 38
 _planner[0] = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no expert tensors (blk.N.ffn_{gate,up,down,gate_up}_exps) found: this does not look like a MoE GGUF"))
 p = ui.plan_model(small["path"], ram="1")
+check(p["kind"] == "dense" and "cannot plan" not in p["verdict"] and p["summary"].startswith("Dense model"), f"AUDIT-PUBLIC 2: a dense model the planner cannot plan gets the dense verdict ({p['verdict']})")
+_mk = ui.model_kind; ui.model_kind = lambda path: "moe"         # a MoE file whose planner failed keeps the old error verdict
+p = ui.plan_model(small["path"], ram="1")
+ui.model_kind = _mk
 check(p["kind"] == "error" and any("not a MoE model" in r for r in p["reasons"]), "planner error: shown with the planner's own words")
 check(p["summary"].startswith("The planner could not read"), f"summary: planner error ({p['summary']})")
 _planner[0] = lambda path, ctx, ram, vram, kv="f16": dict(PLAN)

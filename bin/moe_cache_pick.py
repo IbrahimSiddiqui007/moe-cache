@@ -270,6 +270,52 @@ def find_local(folders, ollama_stores=None):
     return find_ollama(found, ollama_stores)
 
 
+def other_local(folders, known=(), ram_cap=None):
+    """AUDIT-PUBLIC 3 (a): every other model file in the folders (depth 2) that the catalogue does not name, so a dense model or a quant we have no row for is listed
+    instead of being invisible. -> [{"path", "name", "arch", "kind": "dense" | "moe" | "unreadable", "size", "verdict"}], biggest first. Skips the catalogue's own files (known),
+    vision projectors (mmproj*), draft / MTP heads and every shard but the first. ram_cap: bytes the server may use (the fit verdict); None = not judged."""
+    known = {os.path.abspath(p) for p in known}
+    out, seen = [], set()
+    for f in folders:
+        for p in glob.glob(os.path.join(glob.escape(f), "*.gguf")) + glob.glob(os.path.join(glob.escape(f), "*", "*.gguf")):
+            ap_, b = os.path.abspath(p), os.path.basename(p)
+            if ap_ in known or ap_ in seen or b.lower().startswith("mmproj"):
+                continue
+            seen.add(ap_)
+            if re.search(r"-\d{5}-of-\d{5}\.gguf$", b) and not re.search(r"-00001-of-\d{5}\.gguf$", b):
+                continue
+            if is_draft_head(p):
+                continue
+            e = {"path": ap_, "name": b, "arch": None, "kind": "unreadable", "size": None, "verdict": "header not readable: not judged"}
+            try:
+                e["size"] = float(sum(os.path.getsize(q) for q in mc.model_parts(p)))
+                mc.planner_path()
+                from gguf_plan import read_meta, shards
+                meta = read_meta(shards(p)[0])
+                e["arch"] = meta.get("general.architecture")
+                moe = any(k.endswith(".expert_count") and isinstance(v, int) and v > 0 for k, v in meta.items())
+                e["kind"] = "moe" if moe else "dense"
+                fits = None if not ram_cap else e["size"] + mc.STOCK_HEADROOM <= ram_cap
+                if e["kind"] == "dense":
+                    e["verdict"] = ("dense: no experts for moe-cache to manage; the launcher runs plain llama-server and llama.cpp's --fit places the layers"
+                                    + ("" if fits is None else ("; fits in RAM" if fits else "; bigger than the RAM the server may use: layers that do not fit run slowly from the drive")))
+                else:
+                    e["verdict"] = ("MoE: moe-cache applies (not in our catalogue: no measured plan for this file)"
+                                    + ("" if fits is None else ("; fits in RAM" if fits else "; bigger than RAM: this is where the cache helps")))
+            except Exception as ex:
+                e["verdict"] = f"header not readable ({type(ex).__name__}): not judged"
+            out.append(e)
+    return sorted(out, key=lambda e: -(e["size"] or 0))
+
+
+def other_local_lines(rows):
+    """The picker's text for other_local() rows (empty list: no lines)."""
+    if not rows:
+        return []
+    return ["other model files here (not in the catalogue; moe_cache.py server MODEL.gguf runs any of them):"] + [
+        f"  {e['name']}  {(e['size'] or 0) / 1e9:.1f} GB  {e['arch'] or '?'}  {e['verdict']}" for e in rows]
+
+
 def machine_specs(folders=None, ls=None):
     """Everything the rules read, in plain units (bytes, booleans, None when unknown)."""
     folders = model_folders(folders)
@@ -859,13 +905,16 @@ def pick(argv):
         use = {"1": "agents", "2": "chat", "3": "docs"}.get(ask("choose 1-3 [1]: ", "1"), "agents")
     uses = [use] if use else list(USES)
     recs = [recommend(spec, u, a.model) for u in uses]
+    others = other_local(model_folders(a.models_dir), spec.get("local", {}).values(), spec.get("ram_cap"))
     if a.json:
-        print(json.dumps({"machine": spec, "recommendations": recs}, indent=1))
+        print(json.dumps({"machine": spec, "recommendations": recs, "other_local": others}, indent=1))
     else:
         if not tty:
             mc.say("\n".join(["moe-cache: this machine"] + ["  " + l for l in spec_lines(spec)]))
         for r in recs:
             mc.say("\n".join(rec_lines(r)))
+        if others:
+            mc.say("\n".join(other_local_lines(others)))
     if len(recs) != 1:
         if a.apply:
             raise SystemExit("--apply needs --use agents|chat|docs")
