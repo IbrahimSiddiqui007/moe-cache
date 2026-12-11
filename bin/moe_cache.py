@@ -4308,7 +4308,8 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
                     say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, with -ub {ub}, op-offload on and two loop layers on the CPU: "
                         f"a step down from the measured -ub {LOOP_DEFAULT_UB}, which had no room here ({why512}); -ub {ub} above 64k was NOT measured before this release (built, not measured "
                         f"at context {arg_after(plan.cmd, '-c', '--ctx-size')}; op-offload then also moves batches from {ub} tokens up); the -ub {LOOP_DEFAULT_UB} layout was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini "
-                        "UD-IQ4_XS at 128k, two runs of each, A B B A: prompt about 3.6x, decode +38 %); 128k context quality not measured; MOE_CACHE_LOOP_UB_STEP=0 keeps the old "
+                        "UD-IQ4_XS at 128k, two runs of each, A B B A: prompt about 3.6x, decode +38 %, measured before the thinking-off fix); the -ub 256 step itself on that PC with 13.2 GiB of GPU room: "
+                        "prompt about 2x, decode +24 % against v0.3.9.2 (two runs each, not paired, a forecast), with about 165 MiB spilled into shared GPU memory; 128k context quality not measured; MOE_CACHE_LOOP_UB_STEP=0 keeps the old "
                         "rule (the plugin); --always-plugin keeps the plugin")
                     return plan
                 say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (two loop layers on the CPU) "
@@ -4317,7 +4318,7 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
                     "no room reserved in this plan (see the op-offload line); --always-plugin keeps the plugin")
                 return plan
             say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
-                "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs, a forecast; "
+                "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 64k: prompt about 2.5x, decode about +1 % against v0.3.9.2, A B B A, two runs each, thinking off; "
                 "--always-plugin keeps the plugin)")
             return plan
         why = f"the real plan left the measured case after the check pass (-ub {ub}): " + _loop_case_why(a, getattr(plan, "cmd", None) or [], mdl)[0]
