@@ -3132,6 +3132,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     rec.feed(line)
                     if b"model loaded" in line:
                         rec.finish()                 # the load's figures, kept even when the server is killed later
+                        if rec.note and not getattr(rec, "note_said", False):     # LAUNCHER-1480 (R22): a load whose buffer sizes were not stored as planned says so, once
+                            rec.note_said = True
+                            say(f"moe-cache: load record: {rec.note}", err=True)
                 except Exception:
                     pass
             # a verbosity-4 line the user did not ask for (it was fed to the recorder above) is not printed; the checks below still read every line
@@ -4530,7 +4533,8 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         out, bufs = {}, {}
         # LAUNCHER-1303: also the looped-model rule's small micro-batches (LOOP_UBS, 128 is what runs): a load recorded at -ub 128 was never looked up, so the plan
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
-        for u in sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set())):
+        ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
+        for u in ubs:
             m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
                 if k in m:
@@ -4542,6 +4546,13 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                 bufs[u] = b
         if bufs:
             out["buffers"] = bufs
+        if not bufs or "non_expert_mib" not in out:
+            # LAUNCHER-1480 (R22): a part with no record says why: which stored load of this model was skipped and for what (the plan rows gpu_* print it)
+            why = lr.explain_miss(CACHE_DIR, gid, build, mid, ctx, ubs, kv_q8, mtp)
+            if not bufs and why.get("buffers"):
+                out["miss"] = why["buffers"]
+            if "non_expert_mib" not in out and why.get("weights"):
+                out["miss_weights"] = why["weights"]
         return out
     except Exception:
         return {}
@@ -4735,9 +4746,9 @@ def real_room_stage(a, g, machine):
             say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
                 f"trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room` shows what was learned, `moe_cache.py room --reset` forgets it, MOE_CACHE_LEARN_ROOM=0 turns it off)")
             return
-        if others >= 1024:                         # a card nearly empty of other programs: planned with the room, nothing worth saying
-            say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
-                f"{total / 1024:.1f} GiB: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
+        # LAUNCHER-1480 (R22): said whenever the room replaces the driver's figure; with under 1 GiB held by others it was silent
+        say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
+            f"{total / 1024:.1f} GiB: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
     except Exception:
         pass
 
@@ -5915,11 +5926,41 @@ def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
     return pinargs
 
 
+LLAMA_DEFAULT_BATCH = 2048      # llama-server's own -b when none is given (common/common.h n_batch)
+
+
+def user_batch_stage(extra):
+    """LAUNCHER-1480: llama.cpp caps the micro-batch at the batch size (llama-context.cpp: n_ubatch = min(n_batch, n_ubatch)), so your own `-ub 4096` after -- with no
+    -b ran at -ub 2048 without a word, while the plan sized and the load record keyed it as 4096 (the PC's MTP load of 2026-12-11 stored no buffers). With no -b of yours
+    (flag or LLAMA_ARG_BATCH) the launcher adds -b equal to your -ub, as it does for its own -ub, and says so; your own smaller -b is kept and the line says which
+    micro-batch llama.cpp will run. Edits extra in place; returns the line said, or None."""
+    ub = arg_after(extra, "-ub", "--ubatch-size")
+    if not (ub or "").isdigit() or int(ub) <= 0:
+        return None
+    b = arg_after(extra, "-b", "--batch-size")
+    env_b = os.environ.get("LLAMA_ARG_BATCH") or None
+    if b is None and env_b is None:
+        if int(ub) <= LLAMA_DEFAULT_BATCH:
+            return None
+        extra += ["-b", ub]
+        line = (f"moe-cache: your -ub {ub} is above llama.cpp's default batch size ({LLAMA_DEFAULT_BATCH}), which caps the micro-batch: -b {ub} added so "
+                f"-ub {ub} really runs (give your own -b to change it)")
+    else:
+        bv = b if b is not None else env_b
+        if not str(bv).isdigit() or int(bv) >= int(ub):
+            return None
+        line = (f"moe-cache: WARNING: your -ub {ub} is above your batch size {bv} (" + ("-b" if b is not None else "LLAMA_ARG_BATCH") + f"): llama.cpp caps -ub at -b and runs "
+                f"-ub {bv}, while the GPU plan keeps room for -ub {ub}; set -b {ub} to run -ub {ub}, or -ub {bv}")
+    say(line)
+    return line
+
+
 def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls=None):
     """ENGINE-029, stage "micro-batch and static layers": -ub from the tuner (or the user), and without a GPU cache the number of static expert layers from the same decision (the planner alone assumes a small compute buffer, RESULTS 61); the hint for --fast=kv; the MTP warning for an --n-cpu-moe that puts more layers on the GPU than planned. Returns (ub as text, n_cpu_moe as text, whether the tuner had no GPU memory figure)."""
     ub = a.ub
     if ub == "auto":
         ub = "" if any(x in ("-ub", "--ubatch-size") for x in extra) else (str(tuned["ub"]) if tuned else "")
+    user_batch_stage(extra)
     if ub and ub != "auto":
         if not ub.isdigit():
             say("moe-cache: --ub must be auto or a number")

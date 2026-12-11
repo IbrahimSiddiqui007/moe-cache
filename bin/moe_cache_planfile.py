@@ -141,6 +141,8 @@ def build(plan):
     elif tuned and not any("no GPU memory information" in w for w in tuned.get("why", [])):
         srcs = {r["source"] for r in tuned.get("inputs", []) if r["setting"] in ("gpu_weights_mib", "gpu_kv_mib", "gpu_compute_mib", "gpu_overhead_mib")}
         sizes = ("measured at the last load on this machine" if srcs == {"measured"} else "partly measured at the last load, partly from the header and our tables" if "measured" in srcs
+                 else "from the model header and our tables: no stored load matched this plan (the gpu_* rows below say which was skipped and why)" if tuned.get("record_miss")
+                 and not str(tuned["record_miss"]).startswith("no load of this model was recorded")
                  else "from the model header and our tables: no load of this model was recorded here yet")
         rows.append(_row("n_cpu_moe", n, "measured" if srcs == {"measured"} else "constant" if "constant" in srcs else "probe", "expert layers that fit the free GPU memory" + (f" ({free} GiB)" if free is not None else "")
                          + f" after the other weights, KV cache, compute buffer, overhead and a reserve; sizes {sizes} (the rows gpu_* below)"))

@@ -1570,7 +1570,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         note("gpu_weights_mib", weights / MiB, "measured", "the model's weights on the GPU besides the expert layers, from llama-server's buffer lines at the last load on this machine and build")
     else:
         weights = gpu_fixed_weights_bytes(lay)
-        note("gpu_weights_mib", weights / MiB, "probe", "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); no load of this model was recorded here")
+        note("gpu_weights_mib", weights / MiB, "probe", "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); "
+             + (measured.get("miss_weights") or "no load of this model was recorded here"))      # LAUNCHER-1480: which stored load was skipped and why
     ctx_m = next((v["context_mib"] for v in mbuf.values() if v.get("context_mib")), None)
     if ctx_m:
         kv = ctx_m * MiB
@@ -1775,11 +1776,12 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     elif not rule and shape_buffer(ub):
         own = shape_buffer(ub)
         compute_note = own[2]
-        note("gpu_compute_mib", comp or 0, own[1], own[2])
+        note("gpu_compute_mib", comp or 0, own[1], own[2] + (f"; {measured['miss']}" if own[1] == "constant" and measured.get("miss") else ""))
     elif rule:
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
-        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC); no load of this model, context and micro-batch recorded here")
+        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC); "
+             + (measured.get("miss") or "no load of this model, context and micro-batch recorded here"))      # LAUNCHER-1480: which stored load was skipped and why
     share = 1.0 if want_cache else block_weight_share(ctx)
     note("long_prompt_block_mib", block / MiB, "constant",
          ("room for the plugin's long-prompt GPU block (one expert layer plus the batch's results, rule of ours)" if share >= 1 else
@@ -1814,7 +1816,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         full = tune(**dict(args, cut_block=False, loop_n_head=loop_n_head))
         if int(full.get("n_cpu_moe", 999)) <= n_cpu_moe or full.get("gpu_cache_mib"):
             return full
-    return {"n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
+    return {**({"record_miss": measured["miss"]} if measured.get("miss") else {}),     # LAUNCHER-1480: why no recorded load sized this plan (plan file)
+            "n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
             # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
             # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick
