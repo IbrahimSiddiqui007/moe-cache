@@ -154,6 +154,9 @@ class Downloads:
                 raise ValueError("every file of this model is already here")
             if sorted(confirmed or []) != sorted(todo):
                 raise ValueError("the confirmed files are not the files still to fetch: " + ", ".join(todo))
+            conf = pk.download_conflicts(k, folder)          # the hard rule: a final-name file that is not byte-exact is never replaced (the page shows this text)
+            if conf:
+                raise ValueError(pk.conflict_text(conf, folder))
             free, need = free_disk(folder), need_free(entry, folder)
             if free is not None and free < need:
                 raise ValueError(f"not enough free disk: {gb(free)} free, {gb(need)} needed ({gb(st['missing'])} to fetch + {gb(SPARE)} spare)")
@@ -206,6 +209,8 @@ class Downloads:
             with j.lock:
                 j.cur_done = f["bytes"]
             return
+        if os.path.lexists(dest):          # the hard rule again, inside the job (the file may have appeared after start)
+            raise RuntimeError(f"{dest} already exists and is not the catalogue's file ({f['bytes']:,} bytes); it is not replaced. Move it away and press Download again")
         fails = 0
         while True:
             have = os.path.getsize(part) if os.path.isfile(part) else 0
@@ -238,6 +243,8 @@ class Downloads:
                     time.sleep(min(0.1, BACKOFF))
         if os.path.getsize(part) != f["bytes"]:
             raise RuntimeError(f"{f['path']}: size is {os.path.getsize(part)}, the catalogue says {f['bytes']}")
+        if os.path.lexists(dest):          # re-check right before the rename: a file that appeared meanwhile is never replaced; the .part stays
+            raise RuntimeError(f"{dest} appeared while downloading and is not replaced; the .part file is kept. Move that file away and press Download again")
         os.replace(part, dest)
         with j.lock:
             j.message = ""

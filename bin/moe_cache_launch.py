@@ -82,6 +82,9 @@ class Deps:
         """Runs the download of recommendation `rec` (hf, then the link step if the model has one). Returns 0 or an error text."""
         d = rec["download"]
         m = pk.MODELS[rec["id"]]
+        conf = pk.download_conflicts(rec["id"], d["folder"])          # the hard rule holds for the hf branch too (critic m7)
+        if conf:
+            return pk.conflict_text(conf, d["folder"])
         os.makedirs(d["folder"], exist_ok=True)
         files = (pk.CAT.get(rec["id"]) or {}).get("files") or []
         if files and all(f.get("sha256") and f.get("bytes") for f in files):
@@ -122,13 +125,13 @@ class Deps:
             if not os.path.isfile(path):
                 bad.append(f"{f['name']} is missing in {folder}")
                 continue
-            if path in (getattr(self, "fetched", None) or []):          # our own fetch already checked this sha256 before the file got its name
+            if (f.get("path") or f["name"]) in (getattr(self, "fetched", None) or []):          # our own fetch already checked this sha256 before the file got its name
                 continue
             say(f"     checking {f['name']} ({gbs(f['bytes'])}) against the checksum in models.json ...")
             got = sha256_file(path, f["bytes"], say)
             if got != f["sha256"]:
                 bad.append(f"{f['name']}: sha256 {got} is not the expected {f['sha256']}")
-        return ("the downloaded file does not match the catalogue: " + "; ".join(bad) +
+        return ("the file(s) here do not match the catalogue (a file that was already there, or a download that went wrong): " + "; ".join(bad) +
                 ". Nothing was started. Move the file(s) away and run the download again; --no-verify skips this check.") if bad else None
 
     def start(self, cmd):
@@ -279,6 +282,8 @@ def candidate_lines(i, r, first, why=None):
     out = [f"  {i}) {r['name']}  ({gbs(r['size'])})" + ("   <- suggested" if first else "")]
     if r["local"]:
         out.append(f"     on this PC: yes ({r['local']})")
+        if r.get("local_note"):
+            out.append(f"     note: {r['local_note']}")
     elif not r["fits_disk"]:
         out.append(f"     on this PC: no, and the disk is {gbs(r['disk_missing'])} too small for the download")
     else:
@@ -466,7 +471,7 @@ def launch(argv, deps=None):
             say("     The `hf` tool is not installed. Install it once with:   pip install -U huggingface_hub\n"
                 "     then run the command above (or run `moe-cache launch` again and answer yes).")
             return 2
-        yes = a.download or (interactive and ask(f"     Download {gbs(d['size'])} now? [y/N]: ", "n") in ("y", "yes"))
+        yes = a.download or (interactive and ask(f"     Download {gbs(d['size'])}" + (f" ({gbs(d['remaining'])} still to fetch)" if own and d.get("remaining") is not None and d["remaining"] < d["size"] else "") + " now? [y/N]: ", "n") in ("y", "yes"))
         if not yes or a.dry_run:
             say("     Not downloaded." + ("" if a.dry_run else (f" Run `moe-cache launch --model {rec['id']} --download` (its own resumable download), or the hf command above yourself, or `moe-cache launch` again and answer y" if own
                                                               else " Run the command above yourself, or `moe-cache launch` again and answer y") + ("; scripts: add --download." if a.yes else ".")))

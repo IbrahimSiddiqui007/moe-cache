@@ -502,6 +502,85 @@ with tempfile.TemporaryDirectory() as tN:
     f0 = pk.catalogue_files("qwen4-35b")[0]; mkf(tN, f0)
     check(pk.need_free("qwen4-35b", tN) < pk.need_free("qwen4-35b", tN + "/none"), "minor: need_free drops by the bytes already present")
 
+# ---- critic 8abf73b5: B1 (GUI download obeys the hard rule), M1, m1-m7 ----
+import moe_cache_download as dl
+with tempfile.TemporaryDirectory() as tG:
+    kg = "qwen3.6-35b"; feg = pk.CAT[kg]["files"][0]; pg = os.path.join(tG, *feg["path"].split("/")); os.makedirs(os.path.dirname(pg), exist_ok=True)
+    with open(pg, "wb") as f_:
+        f_.write(b"USERS OWN FILE"); f_.truncate(int(feg["bytes"] * 0.85))
+    dl.free_disk = lambda f_: 10 ** 13
+    D = dl.Downloads(); D.get = lambda j, url, part, have, want: open(part, "ab").truncate(want); D.verify = lambda j: None
+    try:
+        D.start(kg, tG, [feg["path"]]); err_g = ""
+        D.job.thread.join(30)
+        err_g = err_g or D.status()["message"]
+    except ValueError as e_:
+        err_g = str(e_)
+    with open(pg, "rb") as f_:
+        head_g = f_.read(14)
+    check("Not downloading" in err_g and "never replaces or deletes" in err_g and head_g == b"USERS OWN FILE" and not os.path.exists(pg + ".part"),
+          f"B1: the GUI download refuses a non-exact final-name file with the reason, and the file is untouched ({err_g[:60]})")
+    # a file that appears after start is never replaced by the job's rename (fetch re-checks right before os.replace)
+    os.remove(pg)
+    D2 = dl.Downloads(); D2.verify = lambda j: None
+    def get2(j, url, part, have, want):
+        open(part, "ab").truncate(want)
+        with open(pg, "wb") as f_:
+            f_.write(b"APPEARED")
+    D2.get = get2
+    D2.start(kg, tG, [feg["path"]]); D2.job.thread.join(30)
+    with open(pg, "rb") as f_:
+        h2 = f_.read(8)
+    check(D2.status()["status"] == "failed" and h2 == b"APPEARED" and os.path.exists(pg + ".part"), "B1: a file that appears while downloading is not replaced; the .part is kept")
+    src_dl = open(os.path.join(HERE, "bin", "moe_cache_download.py"), encoding="utf-8").read()
+    check("download_conflicts" in src_dl and src_dl.count("os.path.lexists(dest)") >= 2, "B1: Downloads.start and Downloads.fetch check the hard rule (source check)")
+# m4: fx.fetch re-checks before the rename
+import moe_cache_fetch as fx3
+with tempfile.TemporaryDirectory() as tF:
+    dest_f = os.path.join(tF, "m.gguf"); part_f = dest_f + ".part"
+    with open(part_f, "wb") as f_:
+        f_.write(b"x" * 10)
+    class _R:
+        status = 206; headers = {"Content-Range": "bytes 10-19/20"}
+        def __enter__(s): return s
+        def __exit__(s, *a): return False
+        def read(s, n=-1):
+            with open(dest_f, "wb") as f_:
+                f_.write(b"APPEARED")
+            return b"y" * 10 if not getattr(s, "done", False) and not setattr(s, "done", True) else b""
+    _uo = fx3.urllib.request.urlopen; fx3.urllib.request.urlopen = lambda *a, **k: _R()
+    try:
+        e_f = fx3.fetch("http://x/m", dest_f, 20, None, lambda *_: None)
+    finally:
+        fx3.urllib.request.urlopen = _uo
+    check(e_f and "appeared while downloading" in e_f and open(dest_f, "rb").read() == b"APPEARED" and os.path.exists(part_f), f"m4: fx.fetch never renames over a file that appeared meanwhile ({(e_f or '')[:50]})")
+# M1: the not-byte-equal note reaches the recommendation, launch's candidate lines and the models rows
+with tempfile.TemporaryDirectory() as tH:
+    mkf(tH, qf[0]); mkf(tH, qf[1], 0.97)
+    sp_ = dict(spec, local=pk.find_local([tH], []), partial={}, partial_free={}, download_free=1e13, download_path=tH)
+    rc_ = pk.recommend(sp_, "agents", "qwen4-35b")
+    check(rc_["local_note"] and "not byte-equal" in rc_["local_note"] and any("not byte-equal" in w for w in rc_["warnings"]), f"M1: pick/page get the not-byte-equal note as a warning ({rc_['local_note'][:50]})")
+    check("not byte-equal" in "\n".join(ML.candidate_lines(1, rc_, True)), "M1: launch prints the note in the candidate lines")
+    import moe_cache_models as mm
+    check(any(r_["note"] and "not byte-equal" in r_["note"] for r_ in mm.rows(sp_, "agents", 65536, True)), "M1: the models rows carry the note")
+# m3: the disk warning names the folder it measured and counts the 2 GB margin, once
+sp3 = dict(spec, local={}, partial={}, partial_free={}, download_free=5e9, download_path="/some/dl/folder")
+r3 = pk.recommend(sp3, "agents", "qwen3.6-35b")
+w3 = [w for w in r3["warnings"] if "free at" in w or "disk missing" in w]
+check(w3 and all("/some/dl/folder" in w for w in w3) and len(set(w3)) == len(w3) and any("2 GB margin" in w for w in w3 + r3["why"]) or "/some/dl/folder" in r3["why"][0], f"m3: the disk warning names the folder measured and the margin, printed once ({w3[:2]})")
+# m5 wording; m7 hf guard; pre-existing: no --model PATH advice for a partial set that is continued
+src_l = open(os.path.join(HERE, "bin", "moe_cache_launch.py"), encoding="utf-8").read(); src_p = open(os.path.join(HERE, "bin", "moe_cache_pick.py"), encoding="utf-8").read()
+check("Delete the file" not in src_l + src_p and "Move the file(s) away" in src_p, "m5: no 'Delete the file(s)' advice; a pre-existing file is not called 'the downloaded file'")
+check(src_l.count("download_conflicts") >= 1 and "conf_ = download_conflicts" in src_p, "m7: the hf branches use the same conflict guard (source check)")
+with tempfile.TemporaryDirectory() as tI:
+    mkf(tI, qf[0]); mkf(tI, qf[1], part=True)
+    nl, rf = pk.download_precheck("qwen4-35b", tI, [tI])
+    check(not any("--model PATH" in x for x in nl), f"pre-existing: no '--model PATH' advice for a partial set that is being continued ({nl})")
+# m6: a set find_local already takes is not reported as partial
+with tempfile.TemporaryDirectory() as tJ:
+    mkf(tJ, qf[0]); mkf(tJ, qf[1], 0.97)
+    check(pk.find_local([tJ], []) != {} and pk.find_partial([tJ]) == {}, "m6: find_partial leaves out a set that find_local already takes")
+
 if fails:
     print(f"\n{len(fails)} FAILED")
     sys.exit(1)

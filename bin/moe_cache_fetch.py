@@ -183,4 +183,6 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
         if h != sha256.lower():
             os.remove(part)         # a resumed corrupt prefix would stay corrupt: start clean next time
             return f"{os.path.basename(dest)}: sha256 {h} but the catalogue says {sha256}; the partial file was deleted, run again"
+    if os.path.lexists(dest):          # re-checked right before the rename (critic m4): a file that appeared meanwhile is never replaced; the .part is kept
+        return f"{dest} appeared while downloading and is not replaced; the .part file is kept. Move that file away and run again"
     return _replace(part, dest, sleep=sleep)

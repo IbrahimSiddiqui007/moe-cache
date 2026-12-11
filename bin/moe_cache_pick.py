@@ -298,6 +298,16 @@ def file_state(path, m, k=None):
     return ("exact" if exact else "ok"), note
 
 
+def local_note(k, path):
+    """The file_state note of the file we would use for catalogue model k ('' when it is byte-equal or the size could not be read): printed by launch / pick and shown by the
+    page whenever a not-byte-equal file is used (critic M1, R22: no silent use of a different build)."""
+    try:
+        st, why = file_state(path, MODELS[k], k)
+    except Exception:
+        return ""
+    return why if st == "ok" and why else ""
+
+
 def size_matches(path, m):
     """True when the file (all shards present) is within SIZE_TOLERANCE of the catalogue entry's size."""
     return file_state(path, m)[0] in ("ok", "exact")
@@ -519,7 +529,7 @@ def machine_specs(folders=None, ls=None):
     return {"os": "Windows" if WINDOWS else sys.platform, "ram_total": mc.mem_total(), "ram_cap": mc.mem_cap(), "gpu": name, "vram": vram,
             "disk_path": disk_at, "disk_free": free, "disk_kind": disk_kind(disk_at), "avx2": avx2, "avx512": avx512,
             "llama_build": llama_build(ls or mc.default_llama_server()), "local": find_local(folders),
-            "partial": partial, "partial_free": pfree, "download_free": dfree}
+            "partial": partial, "partial_free": pfree, "download_free": dfree, "download_path": default_download_folder()}
 
 
 # ---- the rules (pure: unit-tested with fake specs, tests/picker_test.py) ----
@@ -592,6 +602,8 @@ def find_partial(folders):
             got = [(os.path.join(f, *x["path"].split("/")), x) for x in files]
             here = [(p_, x) for p_, x in got if os.path.isfile(p_) or os.path.isfile(p_ + ".part")]
             if here and not all(os.path.isfile(p_) and os.path.getsize(p_) == x["bytes"] for p_, x in got):
+                if k in find_local([f], []):
+                    continue          # critic m6: find_local already takes this set (all shards, within tolerance): it is not a partial download
                 out[k] = f
                 break
     return out
@@ -630,7 +642,8 @@ def download_precheck(k, folder, model_folders_=()):
     for path_, id_, got_, want_, why_ in catalogue_skips(list(model_folders_)):
         if id_ != k:
             continue
-        lines.append(f"Skipped your file {path_}: {why_}. To use it anyway: --model PATH.")
+        continuing = why_.startswith("incomplete") and os.path.normcase(os.path.abspath(path_)) in want        # a partial set at the catalogue path is being continued: no "use it anyway" advice
+        lines.append(f"Skipped your file {path_}: {why_}." + ("" if continuing else " To use it anyway: --model PATH."))
         if why_.startswith("incomplete") and os.path.normcase(os.path.abspath(path_)) not in want:      # judged by the catalogue path, not a folder prefix (critic)
             lines.append(f"Your partial download {path_} is not at {folder}/<catalogue path>, so this download goes to {folder} from zero and leaves those files where they are. "
                          f"To continue it instead, keep the files at their catalogue path ({catalogue_files(k)[0]['path']}) in a model folder and pass that folder with --models-dir.")
@@ -816,6 +829,9 @@ def recommend(spec, use, model=None):
             f_ = spec.get("download_free")          # free disk where a fresh download really goes (~/models), which can be another drive than the first model folder (critic)
         return f_ if f_ is not None else free
 
+    def where(k):      # the folder whose free disk free_for(k) measured
+        return partial.get(k) or spec.get("download_path") or spec.get("disk_path")
+
     def placeable(k):      # already here, or enough free disk for what is still to fetch (2 GB to spare, or the model's own minimum); unknown free disk does not block
         f_ = free_for(k)
         return k in local or f_ is None or f_ >= need_free(k, partial.get(k))
@@ -885,8 +901,10 @@ def recommend(spec, use, model=None):
         if k in local:
             return True
         if not placeable(k):
-            warn.append(f"{MODELS[k]['name']} needs {(need_free(k, partial.get(k)) if 'min_free' in MODELS[k] else remaining_bytes(k, partial.get(k))) / 1e9:.1f} GB of free disk ({(free_for(k) or 0) / 1e9:.1f} GB free at "
-                        f"{partial.get(k) or spec.get('disk_path')}): not suggested")
+            msg_ = (f"{MODELS[k]['name']} needs {need_free(k, partial.get(k)) / 1e9:.1f} GB of free disk ({remaining_bytes(k, partial.get(k)) / 1e9:.1f} GB still to fetch + 2 GB margin; "
+                    f"{(free_for(k) or 0) / 1e9:.1f} GB free at {where(k)}): not suggested")
+            if msg_ not in warn:
+                warn.append(msg_)
             return False
         return True
 
@@ -917,9 +935,9 @@ def recommend(spec, use, model=None):
         why = (f"This is the model that suits your machine, but it is not downloaded and the disk is too small: "
                + (f"{need_disk / 1e9:.0f} GB free needed ({m['size'] / 1e9:.1f} GB of files)" if "min_free" in m else f"{(need_disk - 2e9) / 1e9:.1f} GB still to fetch (+2 GB to spare) needed")
                + f", "
-               f"{free_k / 1e9:.1f} GB free at {(partial.get(k) or spec.get('disk_path'))}, {missing / 1e9:.1f} GB missing. Nothing is downloaded. Free that space or add a model folder on a "
+               f"{free_k / 1e9:.1f} GB free at {where(k)}, {missing / 1e9:.1f} GB missing. Nothing is downloaded. Free that space or add a model folder on a "
                f"bigger drive; the numbers below are for this model once it is there. " + why)
-        warn.append(f"{m['name']}: {missing / 1e9:.1f} GB of disk missing at {spec.get('disk_path')}")
+        warn.append(f"{m['name']}: {missing / 1e9:.1f} GB of disk missing at {where(k)}")
     if k == "bolt" and build is None:
         warn.append(f"Nemotron needs llama.cpp b{BOLT_BUILD} or newer; your llama-server's build could not be read (`llama-server --version`)")
     if k == "deepseek-v41-flash":
@@ -981,7 +999,10 @@ def recommend(spec, use, model=None):
         msg = (f"Nothing fits this machine well: the server may use {cap:.0f} GB of RAM and {vram:.0f} GiB of VRAM, and the smallest model we ever ran ({m['name']}, "
                f"{m['size'] / 1e9:.0f} GB) was tried with 12 GB of RAM or more. No recommendation. You can still choose a model yourself (--model), but we have no speed to quote for it.")
         warn.insert(0, msg); why = msg; measured = None; alts = []
-    out = {"id": k, "name": m["name"], "use": use, "size": size_of(k, local), "ctx": ctx, "args": args, "engine": engine,
+    ln = local_note(k, local[k]) if local.get(k) and not nothing else ""
+    if ln:
+        warn.append(f"{local[k]}: {ln}")
+    out = {"id": k, "name": m["name"], "use": use, "local_note": ln, "size": size_of(k, local), "ctx": ctx, "args": args, "engine": engine,
            "measured": measured or "untested on this class of machine", "untested": not measured, "key": key_numbers(measured), "why": [why], "warnings": warn,
            "alternatives": alts[:2], "fit": fit(spec, k, ctx, use, local), "memory": memory, "local": local.get(k), "fits_disk": fits_disk, "disk_missing": missing,
            "download": None if (k in local or not fits_disk or nothing) else download_cmd(k, partial.get(k)), "nothing_fits": nothing}
@@ -1272,14 +1293,17 @@ def pick(argv):
                 if err:
                     raise SystemExit(f"{err}\nNothing was started. {DOWNLOAD_HINT}")
             else:
+                conf_ = download_conflicts(r["id"], d["folder"])          # the hard rule holds for the hf branch too (critic m7)
+                if conf_:
+                    raise SystemExit(conflict_text(conf_, d["folder"]))
                 rc = subprocess.call(["hf", "download", m_["repo"], "--include", *includes(m_), "--local-dir", d["folder"]])
                 if rc:
                     raise SystemExit(f"download failed (exit {rc}); nothing was changed. {DOWNLOAD_HINT}")
             if not a.no_verify:
                 bad, n = verify_download(r["id"], d["folder"], files=[fe for fe in CAT[r["id"]]["files"] if fe["path"] not in fetched])          # fetched files were sha256-checked while written
                 if bad:
-                    raise SystemExit("the download does not match the catalogue's sha256, so it is NOT used:\n  " + "\n  ".join(bad)
-                                     + "\nDelete the file(s) and run pick again (or pass --no-verify to skip the check).")
+                    raise SystemExit("the file(s) at the catalogue path do not match the catalogue's sha256 (a file that was already there, or a download that went wrong), so they are NOT used:\n  " + "\n  ".join(bad)
+                                     + "\nMove the file(s) away and run pick again (or pass --no-verify to skip the check).")
                 mc.say(f"moe-cache: sha256 of {n + len(fetched)} file(s) matches the catalogue" if n + len(fetched) else "moe-cache: no sha256 in the catalogue for this model: not verified")
             if m_.get("link"):          # the Engram file is shard 6 as well: a hard link (same drive, no extra disk)
                 shard, target = (os.path.join(d["folder"], x) for x in m_["link"])
