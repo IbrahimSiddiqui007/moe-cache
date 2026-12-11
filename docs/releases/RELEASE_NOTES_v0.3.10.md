@@ -23,9 +23,9 @@ All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows
 | Context | Prompt tok/s, v0.3.9.2 → this release | Decode tok/s, v0.3.9.2 → this release |
 |---|---|---|
 | 64k | 305.2 / 305.0 → 775.4 / 774.8 | 35.52 / 35.54 → 36.05 / 35.96 |
-| 128k | `[N1212T: 128k prompt tok/s, two runs, v0.3.9.2 same-plan figures and this release's fix kit]` | `[N1212T: 128k decode tok/s, two runs, v0.3.9.2 same-plan figures and this release's fix kit]` |
+| 128k | 147.4 / 131.0 (v0.3.9.2, two runs) → `[N1212T: 128k prompt tok/s, this release's fix kit, two runs]` | 19.31 / 17.48 (v0.3.9.2, two runs) → `[N1212T: 128k decode tok/s, this release's fix kit, two runs]` |
 
-At 128k, one earlier v0.3.9.2 run on the same plan (on our test PC, Inkling 2 Mini UD-IQ4_XS, 128k) read prompt 93.3 tok/s and decode 15.94 tok/s (one run; `[N1212T: second v0.3.9.2 same-plan run (A2), pending]`).
+The 128k v0.3.9.2 figures are two earlier runs on its default path (on our test PC, Inkling 2 Mini UD-IQ4_XS, 128k, same bench), not the same session as the 64k row.
 
 Earlier test runs counted turns where the model only thought; these figures come from runs with thinking off and answers checked non-empty.
 
@@ -42,7 +42,7 @@ All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows
 |---|---|---|
 | Qwen3.6-35B-A3B at 128k, 6-turn conversation, two runs per kit (quant not recorded here) | prompt 1375.9 vs 1402.6 tok/s (-1.9 %), decode 43.47 vs 43.66 tok/s (-0.4 %), answer text identical | No change. No speed gain is claimed for this model. |
 | Qwen3.6-35B-A3B Q4_K_M at 128k, first turn of a 6-turn conversation, one run | first-turn prompt 1795.0 tok/s against the written bar of at least 1170; warm start 0.7 s; no out-of-memory, 0 empty answers | The Windows first-prompt slowdown seen on earlier builds is not seen on the final kit. |
-| Qwen4-35B-A3B at 128k | loads and runs to the end on the final kit (one run) | Loads and runs. Not re-run on this kit at 128k (`[N1212T: Qwen4 128k: not re-run on this kit]`). |
+| Qwen4-35B-A3B at 128k | loads and runs to the end on the final kit (one run) | Loads and runs. Not re-run on this kit at 128k. |
 
 ## Windows: loading
 
