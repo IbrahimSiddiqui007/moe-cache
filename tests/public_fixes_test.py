@@ -366,8 +366,11 @@ with tempfile.TemporaryDirectory() as t10:
         t_ = "\n".join(fd.lines)
         check("Skipped your file" in t_ and "not within 10 %" in t_ and "--model PATH" in t_, f"m-e/m1: launch prints why the file was skipped ({'download offered' if fits_ else 'disk too small, before the return'})")
     FakeDeps.fits = True
-    check(ML.needs_hf({"id": "bolt"}) in (True, False), "m8: needs_hf answers per catalogue row")
+    check(ML.needs_hf({"id": "bolt"}) is False, "m8: a row with sha256 + bytes needs no hf")
     os.makedirs(FakeDeps.folder); clashf = os.path.join(FakeDeps.folder, pk.CAT["bolt"]["files"][0]["path"]); os.makedirs(os.path.dirname(clashf), exist_ok=True); open(clashf, "wb").write(b"x")
+    fd0 = FakeDeps(); ML.launch(["--model", "bolt", "--models-dir", md, "--yes", "--dry-run"], fd0)
+    check("is 0.00 GB of the catalogue's" in "\n".join(fd0.lines) and "replaces it" in "\n".join(fd0.lines) and "Not downloading" not in "\n".join(fd0.lines), "mi2: a cut-off file at the catalogue path is continued, with a printed 'replaces it' line")
+    sparsefile.truncate_path(clashf, int(pk.CAT["bolt"]["files"][0]["bytes"]) + 5)
     fd = FakeDeps(); ML.launch(["--model", "bolt", "--models-dir", md, "--yes"], fd)
     check("not the complete catalogue file (a partial download or another file)" in "\n".join(fd.lines), "m6: the clash message says partial download or another file")
 # node: planKey ignores the kind record (no second plan)
@@ -383,6 +386,77 @@ if node:
     except Exception:
         g2 = [o2.stdout[-200:], o2.stderr[-300:]]
     check(g2 == [True, "safe"], f"m7/m-f: recording the plan kind does not change planKey (no second plan) and the tier is still sent ({g2})")
+
+# ---- critic 33aa0bff: MA1, mi1-mi8, pe1, pe2 (the critic's m8.py scenarios A / B / C as tests) ----
+qf = pk.CAT["qwen4-35b"]["files"]
+def mkf(root, fe, frac=1.0, part=False):
+    pth = os.path.join(root, *fe["path"].split("/")) + (".part" if part else ""); os.makedirs(os.path.dirname(pth), exist_ok=True)
+    with open(pth, "wb") as f_:
+        f_.truncate(int(fe["bytes"] * frac))
+    return pth
+with tempfile.TemporaryDirectory() as tA:
+    mkf(tA, qf[0])                                                  # A: shard 1 present, shard 2 missing
+    spec = {"ram_cap": 64e9, "vram": 16 * GIB, "disk_free": 25e9, "local": pk.find_local([tA], []), "disk_kind": "SSD", "partial": pk.find_partial([tA])}
+    check(spec["partial"] == {"qwen4-35b": tA} and pk.remaining_bytes("qwen4-35b", tA) == qf[1]["bytes"], "MA1: find_partial and remaining_bytes: only shard 2 is still to fetch")
+    r = pk.recommend(spec, "chat", "qwen4-35b")
+    check(r["fits_disk"] and r["download"] and r["download"]["folder"] == tA and abs(r["download"]["remaining"] - qf[1]["bytes"]) < 1, f"MA1: Qwen4 1 of 2 shards present, 25 GB free: fits, the download continues in the partial folder ({r['fits_disk']})")
+    r0 = pk.recommend(dict(spec, partial={}), "chat", "qwen4-35b")
+    check(not r0["fits_disk"], "MA1: without the partial set the whole 35 GB is needed (25 GB free is too little)")
+    fdp = FakeDeps if "FakeDeps" in globals() else None
+    class PDeps(ML.Deps):
+        def __init__(self): super().__init__(); self.lines = []; self.say = self.lines.append; self.ask_fn = lambda q, d="": d
+        def llama(self): return {"path": "/x/llama-server", "source": "test"}
+        def machine(self, dirs, lp_): return dict(spec, os="test", ram_total=64 * GIB, gpu="g", disk_path=tA, avx2=True, avx512=False, llama_build=12064)
+        def find_local(self, dirs): return {}
+        def which(self, n): return None
+        def recommend(self, sp, use, model=None): return pk.recommend(sp, use, model)
+    pd = PDeps(); rc = ML.launch(["--model", "qwen4-35b", "--models-dir", tA, "--yes", "--dry-run"], pd); tt = "\n".join(pd.lines)
+    check("Skipped your file" in tt and "incomplete: 1 of 2 shards present" in tt and "Not downloading" not in tt and "too little room" not in tt and "fetches these files itself" in tt and "no `hf` tool needed" in tt and "still to fetch" in tt,
+          "MA1/mi3: launch on a partial set: skip line, no disk refusal, no clash refusal, says it fetches the files itself (no hf)")
+    check(pk.file_state(os.path.join(tA, *qf[0]["path"].split("/")), pk.MODELS["qwen4-35b"])[0] == "incomplete", "mi8: file_state is incomplete for 1 of 2 shards")
+with tempfile.TemporaryDirectory() as tB:
+    mkf(tB, qf[1])                                                  # B: shard 2 present, shard 1 missing (mi1)
+    sk = pk.catalogue_skips([tB])
+    check(len(sk) == 1 and sk[0][4].startswith("incomplete: 1 of 2") and pk.find_partial([tB]) == {"qwen4-35b": tB} and pk.find_local([tB], []) == {}, f"mi1: shard 2 only is reported as incomplete and found as a partial set ({sk and sk[0][4]})")
+with tempfile.TemporaryDirectory() as tC:
+    mkf(tC, qf[0]); mkf(tC, qf[1], 0.95)                            # C: both shards present, shard 2 cut short (mi5)
+    st = pk.file_state(os.path.join(tC, *qf[0]["path"].split("/")), pk.MODELS["qwen4-35b"])
+    check(st[0] == "incomplete" and "cut short" in st[1] and pk.find_local([tC], []) == {}, f"mi5: a cut-short shard makes the set incomplete ({st[1][:70]})")
+    mkf(tC, qf[1])
+    check(pk.file_state(os.path.join(tC, *qf[0]["path"].split("/")), pk.MODELS["qwen4-35b"])[0] == "exact" and "qwen4-35b" in pk.find_local([tC], []), "mi6: every shard at its catalogue bytes is exact")
+with tempfile.TemporaryDirectory() as tD:
+    q36 = pk.CAT["qwen3.6-35b"]["files"][0]
+    one = os.path.join(tD, "x.gguf"); make_gguf(one, arch="qwen35moe", moe=True); sparsefile.truncate_path(one, q36["bytes"] + 20_000_000)      # within 10 % but not the catalogue's bytes
+    ren = os.path.join(tD, "Qwen3.6-35B-A3B-UD-Q4_K_M-abliterated.gguf"); os.rename(one, ren)
+    check(pk.file_state(ren, pk.MODELS["qwen3.6-35b"])[0] == "ok" and "qwen3.6-35b" not in pk.find_local([tD], []), "mi6: 20 MB off the catalogue bytes is only 'ok', so the finetune name in the file name rejects it")
+    sparsefile.truncate_path(ren, q36["bytes"])
+    check(pk.file_state(ren, pk.MODELS["qwen3.6-35b"])[0] == "exact" and "qwen3.6-35b" in pk.find_local([tD], []), "mi6: byte-equal to the catalogue file: exact, wins over the name word")
+    ro = [e for e in pk.other_local([tD], []) ] 
+    sparsefile.truncate_path(ren, q36["bytes"] + 20_000_000)
+    note = [e for e in pk.other_local([tD], [])][0]["note"]
+    check("its name says 'abliterated'" in note, f"mi7: the note says what was read: the name ({note[:70]})")
+    h = os.path.join(tD, "plain.gguf"); make_gguf(h, arch="qwen35moe", moe=True, extra_kv=[("general.finetune", 8, string("abliterated"))]); os.rename(h, os.path.join(tD, "Qwen3.6-35B-A3B-Q4_K_M.gguf"))
+    os.remove(ren); sparsefile.truncate_path(os.path.join(tD, "Qwen3.6-35B-A3B-Q4_K_M.gguf"), q36["bytes"])
+    note = pk.other_local([tD], [])[0]["note"]
+    check("its header says 'abliterated'" in note, f"mi7: the note says header when the header was read ({note[:70]})")
+# mi2: a partial set elsewhere is named, the download goes to the model folder from zero, nothing is replaced silently
+with tempfile.TemporaryDirectory() as tE:
+    far = os.path.join(tE, "elsewhere"); os.makedirs(far)
+    flat = os.path.join(far, os.path.basename(qf[0]["path"])); open(flat, "wb").close(); sparsefile.truncate_path(flat, qf[0]["bytes"])        # not at the catalogue path
+    dl = os.path.join(tE, "dl")
+    class EDeps(PDeps if "PDeps" in globals() else ML.Deps):
+        def machine(self, dirs, lp_): return dict(spec, os="test", ram_total=64 * GIB, gpu="g", disk_path=tE, disk_free=200e9, partial={}, avx2=True, avx512=False, llama_build=12064)
+        def recommend(self, sp, use, model=None):
+            r_ = pk.recommend(sp, use, model); r_["download"] = dict(r_["download"], folder=dl) if r_["download"] else r_["download"]; return r_
+    ed = EDeps(); ML.launch(["--model", "qwen4-35b", "--models-dir", far, "--yes", "--dry-run"], ed); te = "\n".join(ed.lines)
+    check("Your partial download" in te and "from zero" in te and "leaves those files where they are" in te and os.path.exists(flat), "mi2: a partial set outside the catalogue layout is named; the download goes to the model folder from zero; the user's file stays")
+# mi4: the monitor shows a dense run's tier as not applied
+src = open(os.path.join(HERE, "bin", "moe_cache_ui.py"), encoding="utf-8").read()
+check("not applied: dense model" in src and "approx=applied" in src, "mi4: the monitor plan and the token-mode row show a tier as not applied for a dense model (source check; a live monitor needs a running server)")
+# pe1 / pe2
+check(all("*" not in st_ for st_ in [pk.download_cmd(k_)["steps"][0] for k_ in pk.MODELS if pk.catalogue_files(k_)]) and pk.download_cmd("qwen4-35b")["steps"][0].count("--include") == 2 and pk.download_cmd("qwen4-35b")["own_fetch"],
+      "pe2: every download step lists exactly the catalogue files (no glob) and the row is fetched by moe-cache itself")
+check("fetch_catalogue_files(r[\"id\"], d[\"folder\"]" in open(os.path.join(HERE, "bin", "moe_cache_pick.py"), encoding="utf-8").read() and callable(pk.fetch_catalogue_files), "pe1: pick's download path uses the same resumable fetch (the wrong-sha256 case is in picker_test)")
 
 if fails:
     print(f"\n{len(fails)} FAILED")

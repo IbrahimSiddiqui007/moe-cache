@@ -171,7 +171,8 @@ r = pk.recommend(ok_ds, "chat", model="deepseek-v41-flash")
 check(r["id"] == "deepseek-v41-flash" and r["untested"] and r["fits_disk"] and r["ctx"] == 8192 and not [w for w in r["warnings"] if "b11870" in w or "SSD" in w or "free disk" in w],
       f"DeepSeek on a big SSD with a new build: chosen, untested, no disk / drive / build warning ({r['warnings']})")
 steps = r["download"]["steps"]
-check(len(steps) == 2 and steps[0].startswith("hf download ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF --include \"*IQ1_M*\" --include \"*Engram*\"")
+check(len(steps) == 2 and steps[0].startswith("hf download ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF --include \"DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00001-of-00006.gguf\"") and "*" not in steps[0]
+      and steps[0].count("--include") == len(pk.CAT["deepseek-v41-flash"]["files"]) and "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf" in steps[0]
       and ("mklink /H" in steps[1] or steps[1].startswith("ln ")) and "00006-of-00006.gguf" in steps[1] and "Engram-IQ4_NL.gguf" in steps[1], f"DeepSeek download: the files, then the hard link for shard 6 ({steps})")
 check(any("then:" in l and "00006-of-00006" in l for l in pk.rec_lines(r)) and "\n" in r["download"]["command"], "DeepSeek: the text output and the command show the link step")
 for kw, want, label in ((dict(disk_gb=200), "free disk", "200 GB free"), (dict(build=11800), "b11870", "llama-server b11800"), (dict(build=None), "b11870", "build unknown"),
@@ -196,7 +197,8 @@ check(all(a["id"] != "deepseek-v41-flash" for a in r["alternatives"]), "DeepSeek
 fdir = os.path.join(TMP, "dsmodels"); os.makedirs(fdir)
 for i_ in range(1, 7):         # critic m8: a shard set counts only when every shard is there and the sizes add up to the catalogue's
     n_ = os.path.join(fdir, f"DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-{i_:05d}-of-00006.gguf")
-    open(n_, "wb").close(); sparsefile.truncate_path(n_, int(pk.MODELS["deepseek-v41-flash"]["size"] / 6))
+    _fb = {f["name"]: f["bytes"] for f in pk.CAT["deepseek-v41-flash"]["files"]}
+    open(n_, "wb").close(); sparsefile.truncate_path(n_, int(_fb.get(os.path.basename(n_)) or _fb["DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"]))        # shard 6 is the Engram file (a hard link)
 open(os.path.join(fdir, "gpt-oss-120b-MXFP4.gguf"), "wb").close()
 inc = os.path.join(TMP, "incomplete"); os.makedirs(inc)
 for i_ in (1, 2):
@@ -457,6 +459,8 @@ class _TTY:
 _si, _ask, _call, _which, _ms = sys.stdin, pk.ask, pk.subprocess.call, pk.shutil.which, pk.machine_specs
 sys.stdin, pk.ask = _TTY(), (lambda q, d="": "y" if "download" in q else d)
 pk.subprocess.call = lambda cmd: _calls.append(cmd) or 0
+_fcf = pk.fetch_catalogue_files
+pk.fetch_catalogue_files = lambda k_, folder, say=print: _calls.append(["fetch", k_, folder]) or None        # the row has sha256 + bytes: pick fetches itself (critic pe1), no network here
 pk.shutil.which = lambda n: "/usr/bin/hf" if n == "hf" else _which(n)
 pk.machine_specs = lambda dirs, ls: machine(32, 16, local={})
 _home = os.environ["HOME"]
@@ -477,6 +481,7 @@ try:
     check("does not match" not in refused, f"pick --no-verify: the check is skipped ({refused[:90]})")
 finally:
     sys.stdin, pk.ask, pk.subprocess.call, pk.shutil.which, pk.machine_specs = _si, _ask, _call, _which, _ms
+    pk.fetch_catalogue_files = _fcf
     pk.CAT[k]["files"] = fake_files
 
 # ---- AUD-034: Windows helpers by full System32 path (fake SystemRoot) ----

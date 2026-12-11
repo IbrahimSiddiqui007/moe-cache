@@ -1711,7 +1711,9 @@ class Runner:
         if env:
             plan["env"] = env
         plan["model_kind"] = running_model_kind(args, s)          # critic M3: the Monitor hides expert views from the RUNNING server's model, not from the page's selection
-        plan.update({"mode": self.mode, "mtp": bool(self.mtp), "agent": bool(s.get("agent")), "approx": s.get("approx") or "", "decisions": list(self.decisions)})
+        asked = s.get("approx") or ""
+        applied = "" if plan.get("model_kind") == "dense" else asked          # critic mi4: the launcher does not apply a tier to a dense model
+        plan.update({"mode": self.mode, "mtp": bool(self.mtp), "agent": bool(s.get("agent")), "approx": applied or (f"{asked} (not applied: dense model)" if asked else ""), "decisions": list(self.decisions)})
         sysi = system_info()
         cap = sysi.get("server_may_use")          # the whole-server memory cap: the launcher's own line says it ("memory cap 27.0 GiB ..."), else the rule's value
         for line in self.decisions:
@@ -1727,7 +1729,7 @@ class Runner:
             ctx_max = int(s.get("ctx")) if s.get("ctx") else None
         except (TypeError, ValueError):
             ctx_max = None
-        return self.mon.payload(since, log_seq, ctx_max=ctx_max, plan=plan, cap=cap, totals=totals, tail=tail, modes=token_mode_status(plan, bool(self.mtp), s), req_after=req_after, layers=layers)
+        return self.mon.payload(since, log_seq, ctx_max=ctx_max, plan=plan, cap=cap, totals=totals, tail=tail, modes=token_mode_status(plan, bool(self.mtp), dict(s, approx=applied)), req_after=req_after, layers=layers)
 
     def poll(self, p):
         api_key = self.key()

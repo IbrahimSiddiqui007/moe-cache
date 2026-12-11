@@ -105,25 +105,8 @@ class Deps:
         return 0
 
     def fetch_files(self, rec, files, folder, say=print):
-        """Download the catalogue files of rec straight from Hugging Face (HF_ENDPOINT overrides the host): the free disk of ALL files is checked before the
-        first byte, a cut download resumes from its .part file, each file is checked against its sha256 before it gets its final name."""
-        hf = (pk.CAT.get(rec["id"]) or {}).get("hf") or {}
-        base = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
-        todo = [f for f in files if not (os.path.isfile(os.path.join(folder, *f["path"].split("/"))) and
-                                         os.path.getsize(os.path.join(folder, *f["path"].split("/"))) == f["bytes"])]
-        need = 0
-        for f in todo:
-            part = os.path.join(folder, *f["path"].split("/")) + ".part"
-            need += f["bytes"] - (min(os.path.getsize(part), f["bytes"]) if os.path.isfile(part) else 0)
-        err = fx.free_check(folder, need) if need else None
-        if err:
-            return err
-        for f in todo:
-            url = f"{base}/{hf.get('repo') or pk.MODELS[rec['id']]['repo']}/resolve/{hf.get('revision') or 'main'}/{f['path']}"
-            err = fx.fetch(url, os.path.join(folder, *f["path"].split("/")), f["bytes"], f["sha256"], say)
-            if err:
-                return "the download failed: " + err
-        return None
+        """Download the catalogue files of rec (one resumable, sha256-checked path shared with `pick`: pk.fetch_catalogue_files). None, or an error sentence."""
+        return pk.fetch_catalogue_files(rec["id"], folder, say)
 
     def verify(self, rec, say):
         """AUD-030: compare the downloaded files with the sha256 in models.json. Returns None when all match (or none is listed), else a sentence."""
@@ -377,8 +360,7 @@ def launch_agent(argv, deps):
 
 def needs_hf(rec):
     """True when the download of this recommendation runs through the `hf` tool (a catalogue row without sha256 + bytes for every file); False when moe-cache fetches it itself."""
-    files = (pk.CAT.get(rec["id"]) or {}).get("files") or []
-    return not (files and all(f.get("sha256") and f.get("bytes") for f in files))
+    return not pk.own_fetch(rec["id"])
 
 
 def launch(argv, deps=None):
@@ -462,12 +444,32 @@ def launch(argv, deps=None):
             say(f"     The disk has {gbs(rec['disk_missing'])} too little room for {rec['name']}. Free some space or choose another model (run this again, or use --models-dir).")
             return 1
         d = rec["download"]
-        partial = any(x[4].startswith("incomplete") for x in skips)          # critic m8: a partial shard set is continued by the resumable fetch, not a clash
-        clash = [] if partial else [p_ for p_ in (os.path.join(d["folder"], *fe["path"].split("/")) for fe in pk.CAT[rec["id"]]["files"]) if os.path.exists(p_)]
+        own = pk.own_fetch(rec["id"])
+        folder_ = os.path.abspath(d["folder"])
+        elsewhere = [x for x in skips if x[4].startswith("incomplete") and not os.path.abspath(x[0]).startswith(folder_ + os.sep)]          # critic mi2
+        for x in elsewhere:
+            say(f"     Your partial download {x[0]} is not at {d['folder']}/<catalogue path>, so this download goes to {d['folder']} from zero and leaves those files where they are. "
+                f"To continue it instead, keep the files at their catalogue path ({pk.CAT[rec['id']]['files'][0]['path']}) in a model folder and pass that folder with --models-dir.")
+        cut, clash = [], []
+        for fe in pk.catalogue_files(rec["id"]):
+            p_ = os.path.join(d["folder"], *fe["path"].split("/"))
+            if not os.path.exists(p_):
+                continue
+            sz_ = os.path.getsize(p_) if os.path.isfile(p_) else -1
+            if sz_ == fe["bytes"]:
+                continue                                # complete: kept as it is
+            (cut if 0 <= sz_ < fe["bytes"] else clash).append((p_, sz_, fe["bytes"]))
         if clash:
-            say(f"     Not downloading: {clash[0]} already exists in {d['folder']} (a download would overwrite it) and is not the complete catalogue file (a partial download or another file). Move it away, or use it with --model PATH.")
+            say(f"     Not downloading: {clash[0][0]} already exists in {d['folder']} (a download would overwrite it) and is not the complete catalogue file (a partial download or another file). Move it away, or use it with --model PATH.")
             return 1
+        for p_, sz_, b_ in cut:                         # critic mi2 (R22): never replace a file without a printed line
+            say(f"     {p_} is {sz_ / 1e9:.2f} GB of the catalogue's {b_ / 1e9:.2f} GB (a cut-off download): the download fetches it again and replaces it (sha256-checked).")
         say(f"     {rec['name']} is not on this PC. This is the download ({gbs(d['size'])}, from {d['source']}, into {d['folder']}):")
+        if own:          # critic mi3: say what launch really does
+            say(f"       moe-cache fetches these files itself (resumable, sha256-checked, no `hf` tool needed; {gbs(d.get('remaining', d['size']))} still to fetch):")
+            for path_, bytes_ in d.get("files") or []:
+                say(f"         {path_}  ({gbs(bytes_)})")
+            say("       by hand instead:")
         for step in d["steps"]:
             say("       " + step)
         if d.get("note"):
@@ -478,7 +480,8 @@ def launch(argv, deps=None):
             return 2
         yes = a.download or (interactive and ask(f"     Download {gbs(d['size'])} now? [y/N]: ", "n") in ("y", "yes"))
         if not yes or a.dry_run:
-            say("     Not downloaded." + ("" if a.dry_run else " Run the command above yourself, or `moe-cache launch` again and answer y" + ("; scripts: add --download." if a.yes else ".")))
+            say("     Not downloaded." + ("" if a.dry_run else (f" Run `moe-cache launch --model {rec['id']} --download` (its own resumable download), or the hf command above yourself, or `moe-cache launch` again and answer y" if own
+                                                              else " Run the command above yourself, or `moe-cache launch` again and answer y") + ("; scripts: add --download." if a.yes else ".")))
             return 2
         err = deps.download(rec)
         if err:
