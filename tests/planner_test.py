@@ -285,7 +285,7 @@ for want in ("-c 65536", "--jinja", "--ctx-checkpoints 8", "--alias ", "--slot-s
 check("-c 32768" in dry("--agent", "--ctx", "32768"), "--agent --ctx 32768 keeps the given context")
 check("--slot-save-path" not in dry("--agent", "--no-warm"), "--agent --no-warm: no warm-session slot directory")
 if gguf_plan.mtp_layers(model)[0] == 0:
-    check("--spec-type" not in ag and "MTP off: the model has no MTP head" in ag, "--agent on a model without an MTP head: no --spec-type, one line why")
+    check("--spec-type" not in ag and "MTP off: the model has no MTP head" not in ag, "--agent on a model without an MTP head: no --spec-type, and no MTP line (MTP is opt-in: nothing to say)")
 else:
     check(("MTP on:" in ag) == ("--spec-type draft-mtp --spec-draft-n-max 2" in ag) and "MTP o" in ag, "--agent on a model with an MTP head: one line, args only when on")
 check("--jinja" not in dry(), "no --agent: the command is unchanged (no --jinja added)")
@@ -407,7 +407,8 @@ for args in [(True, True, 0, 0, True, False), (True, True, 1, 1, False, False)]:
     except SystemExit as e:
         check("--mtp:" in str(e), f"mtp: --mtp stops with a reason ({str(e)[:60]}...)")
 _said = []; _say = L.say; L.say = lambda m, err=False: _said.append(m)
-check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "none.gguf"), []) == [] and len(_said) == 1, "mtp_args: no head -> no args, one line")
+check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "none.gguf"), []) == [] and len(_said) == 0, "mtp_args: no head, agent mode -> no args, no line (MTP is opt-in)")
+check(L.mtp_args(None, False, "llama-server", os.path.join(_md, "none.gguf"), [], tier=True) == [] and len(_said) == 1, "mtp_args: no head, an --approx tier asked -> no args, one line why")
 check(L.mtp_args(True, False, "llama-server", os.path.join(_md, "head.gguf"), ["--spec-type", "ngram-simple"]) == [], "mtp_args: --mtp keeps your own --spec-type")
 check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True) == [], "mtp_args: dense + --agent -> no --spec-type args (LAUNCHER-1133)")
 L.say = _say
@@ -415,24 +416,73 @@ L.say = _say
 # model-card sampling (I45): the decision table on header dicts, and the header reader on the synthetic GGUF
 S = L.sampling_decide
 _q = {"arch": "qwen35moe", "name": "", "basename": "", "sampling": {}}
-_a, _w = S(_q, "m.gguf", [], False)
-check(_a == ["--temp", "1", "--top-p", "0.95", "--top-k", "20", "--min-p", "0", "--presence-penalty", "1.5"] and "thinking" in _w, "sampling: Qwen3.6 thinking = card values, one line")
-check(S(_q, "m.gguf", [], True)[0][:2] == ["--temp", "0.6"] and "--presence-penalty" in S(_q, "m.gguf", [], True)[0], "sampling: --agent uses the card's coding values")
+_ON = ["--reasoning", "on"]          # LAUNCHER-1464: the full card values need the mode fixed on the server
+_a, _w = S(_q, "m.gguf", _ON, False)
+check(_a == ["--temp", "1", "--top-p", "0.95", "--top-k", "20", "--min-p", "0"] and "(thinking)" in _w, "sampling: Qwen3.6 with --reasoning on = card thinking values, one line")
+_u, _uw = S(_q, "m.gguf", [], False)
+check(_u == ["--top-k", "20", "--min-p", "0"] and "decided per request" in _uw and "temperature and top-p are left to llama.cpp" in _uw,
+      f"sampling (LAUNCHER-1464): mode not fixed on the server -> only the values the card's modes share, temp/top-p left to llama.cpp [{_u}]")
+check(S(_q, "m.gguf", [], True)[0] == ["--top-k", "20", "--min-p", "0"], "sampling (LAUNCHER-1464): --agent without a fixed mode follows the same rule")
+check("answers differ from plain llama.cpp's" in _uw and "answers differ from plain llama.cpp's" in _w, "sampling (LAUNCHER-1464): the line says requests that leave a field out get different answers than plain llama.cpp")
+check(S(_q, "m.gguf", ["--chat-template-kwargs", '{"enable_thinking": true}'], False)[0][:2] == ["--temp", "1"] and S(_q, "m.gguf", ["--reasoning-budget", "4096"], False)[0][:2] == ["--temp", "1"],
+      "sampling (LAUNCHER-1464): enable_thinking true or a reasoning budget fixes thinking")
+check("the card's presence penalty 1.5 is not set as a server default" in _w and "send presence_penalty 1.5 in the request" in _w and "--presence-penalty 1.5 after --" in _w,
+      f"sampling (LAUNCHER-1462): the line names the card's presence penalty and how to set it [{_w}]")
+check(all("--presence-penalty" not in S({"arch": _ar, "sampling": {}}, "m.gguf", _ex, _ag)[0]
+          for _ar in L.SAMPLING_CARDS for _ex in ([], ["--reasoning", "off"]) for _ag in (False, True)),
+      "sampling (LAUNCHER-1462): no family and no mode passes --presence-penalty as a server default (a temperature-0 request would inherit it)")
+check(S(_q, "m.gguf", _ON, True)[0][:2] == ["--temp", "0.6"] and "--presence-penalty" not in S(_q, "m.gguf", _ON, True)[0] and "presence penalty" not in S(_q, "m.gguf", _ON, True)[1],
+      "sampling: --agent uses the card's coding values (its presence penalty is 0: no flag, no note)")
+check(S(_q, "m.gguf", ["--presence-penalty", "1.5"] + _ON, False)[0] == _a and "presence penalty" not in S(_q, "m.gguf", ["--presence-penalty", "1.5"] + _ON, False)[1],
+      "sampling (LAUNCHER-1462): your own --presence-penalty is left to you: not repeated, no note")
 check(S(_q, "m.gguf", ["--reasoning", "off"], False)[0][:4] == ["--temp", "0.7", "--top-p", "0.8"], "sampling: --reasoning off -> non-thinking values")
 check(S(_q, "m.gguf", ["--chat-template-kwargs", '{"enable_thinking": false}'], False)[0][1] == "0.7", "sampling: enable_thinking false -> non-thinking")
-check("--temp" not in S(_q, "m.gguf", ["--temp", "0.3"], False)[0] and "--top-k" in S(_q, "m.gguf", ["--temp", "0.3"], False)[0], "sampling: your --temp is kept, the rest set")
+check("--temp" not in S(_q, "m.gguf", ["--temp", "0.3"] + _ON, False)[0] and "--top-p" in S(_q, "m.gguf", ["--temp", "0.3"] + _ON, False)[0], "sampling: your --temp is kept, the rest set")
 _g = dict(_q, sampling={"temp": 0.6, "top_p": 0.95, "top_k": 20})
-_a, _w = S(_g, "m.gguf", [], False)
-check(_a == ["--min-p", "0", "--presence-penalty", "1.5"] and "from the GGUF" in _w, "sampling: values the GGUF carries are left to llama.cpp")
+_a, _w = S(_g, "m.gguf", _ON, False)
+check(_a == ["--min-p", "0"] and "from the GGUF" in _w and "presence penalty 1.5 is not set" in _w, "sampling: values the GGUF carries are left to llama.cpp")
 for _fl, _gone in ((["--temp=0.2"], "--temp"), (["--temperature=0.2"], "--temp"), (["--top-p=0.9"], "--top-p"), (["--top-k=5"], "--top-k"),
                    (["--min-p=0.1"], "--min-p"), (["--presence-penalty=0.5"], "--presence-penalty")):
-    _r = S(_q, "m.gguf", _fl, False)[0]
-    check(_gone not in _r and len(_r) == 8 and (_gone != "--temp" or "--temperature" not in _r), f"sampling: your {_fl[0]} (= form) is kept like the separate form ({_r})")
-check(S(_q, "m.gguf", ["--temp=0.2", "--top-p=0.9"], False)[0] == ["--top-k", "20", "--min-p", "0", "--presence-penalty", "1.5"], "sampling: --temp=0.2 --top-p=0.9 both kept")
-check("--top-p" in S(_q, "m.gguf", ["--top-pp=0.9", "--tempo", "1"], False)[0], "sampling: a longer flag name that merely starts the same does not count")
-check(S({"arch": "qwen4exp", "sampling": {}}, "m.gguf", [], False)[0][-2:] == ["--presence-penalty", "0"], "sampling: Qwen3.8 thinking has presence 0 (its card)")
+    _r = S(_q, "m.gguf", _fl + _ON, False)[0]
+    check(_gone not in _r and len(_r) == (8 if _gone == "--presence-penalty" else 6) and (_gone != "--temp" or "--temperature" not in _r),
+          f"sampling: your {_fl[0]} (= form) is kept like the separate form ({_r})")
+check("presence penalty" not in S(_q, "m.gguf", ["--presence-penalty=0.5"], False)[1], "sampling: your --presence-penalty=0.5 (= form) -> no note about the card's value")
+check(S(_q, "m.gguf", ["--temp=0.2", "--top-p=0.9"] + _ON, False)[0] == ["--top-k", "20", "--min-p", "0"], "sampling: --temp=0.2 --top-p=0.9 both kept")
+_r = S(_q, "m.gguf", ["--temp=0.2", "--top-p=0.9", "--top-k=5", "--min-p=0.1"], False)
+check(_r[0] == [] and _r[1] and "the card's presence penalty 1.5 is not set as a server default" in _r[1] and "sampling from" not in _r[1],
+      f"sampling (LAUNCHER-1462): all four values yours -> no args, but the presence penalty note is still said [{_r[1]}]")
+_r = S(dict(_q, sampling={"temp": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0}), "m.gguf", [], False)
+check(_r[0] == [] and _r[1] and "presence penalty 1.5 is not set" in _r[1], "sampling (LAUNCHER-1462): all four values from the GGUF -> the note is still said")
+check(S(_q, "m.gguf", ["--temp=0.2", "--top-p=0.9", "--top-k=5", "--min-p=0.1", "--presence-penalty=1"], False) == ([], None), "sampling: all five yours -> nothing, no line")
+check(S(_q, "m.gguf", ["--temp=0.2", "--top-p=0.9", "--top-k=5", "--min-p=0.1"], True) == ([], None), "sampling: --agent (card presence 0), all four yours -> nothing, no line")
+check("--top-p" in S(_q, "m.gguf", ["--top-pp=0.9", "--tempo", "1"] + _ON, False)[0], "sampling: a longer flag name that merely starts the same does not count")
+check(S({"arch": "qwen4exp", "sampling": {}}, "m.gguf", [], False)[0][-2:] == ["--min-p", "0"] and "presence penalty" not in S({"arch": "qwen4exp", "sampling": {}}, "m.gguf", [], False)[1],
+      "sampling: Qwen3.8 thinking has presence 0 (its card): no flag, no note")
 check(S({"arch": "qwen3moe", "name": "Qwen3-30B-A3B-Instruct-2507", "sampling": {}}, "m.gguf", [], False)[0][1] == "0.7", "sampling: an Instruct name -> non-thinking")
 check(S({"arch": "glm5-next", "sampling": {}}, "m.gguf", [], False)[0] == ["--temp", "1", "--top-p", "0.95"], "sampling: GLM gets only what its card states")
+# LAUNCHER-1464 critic findings 2, 6, 10, 11
+_iq = {"arch": "qwen3moe", "name": "Qwen3-30B-A3B-Instruct-2507", "sampling": {}}
+check(S(_iq, "m.gguf", ["--reasoning", "on"], False)[0][1] == "0.6" and S(_iq, "m.gguf", ["-rea", "on"], False)[0][1] == "0.6",
+      "sampling (critic 11): --reasoning on / -rea on wins over an Instruct name (thinking values)")
+check("(top-k 40, min-p 0.05)" in _uw and "temperature 0.8)" not in _uw.split("differ from plain")[1],
+      f"sampling (critic 6): mode not fixed -> the plain-llama.cpp list names only the fields set (no temperature) [{_uw.split('differ from plain')[1][:60]}]")
+check("(temperature 0.8, top-p 0.95, top-k 40, min-p 0.05)" in S(_q, "m.gguf", _ON, False)[1], "sampling (critic 6): mode fixed -> all four plain values named")
+check("--reasoning on gives the card's precise-coding values" in S(_q, "m.gguf", [], True)[1] and "precise-coding" not in _uw,
+      "sampling (critic 10): --agent without a fixed mode says how to get the coding values")
+_seen = []
+_sd, _sm = L.sampling_decide, gguf_plan.sampling_meta
+try:
+    L.sampling_decide = lambda meta, fn, extra, agent: (_seen.append(list(extra)), ([], None))[1]
+    _envk = {k: os.environ.get(k) for k in ("LLAMA_ARG_REASONING", "LLAMA_ARG_TEMPERATURE")}
+    os.environ["LLAMA_ARG_REASONING"] = "on"; os.environ["LLAMA_ARG_TEMPERATURE"] = "0.3"
+    L.sampling_args(False, False, os.path.join(_md, "head.gguf"), ["-rea", "off", "--temperature=0.5"])
+    L.sampling_args(False, False, os.path.join(_md, "head.gguf"), [])
+finally:
+    L.sampling_decide = _sd
+    for _k, _v in _envk.items():
+        os.environ.pop(_k, None) if _v is None else os.environ.__setitem__(_k, _v)
+check(_seen and _seen[0] == ["-rea", "off", "--temperature=0.5"], f"sampling_args (critic 2): -rea off / --temperature=0.5 of yours win over LLAMA_ARG_REASONING / LLAMA_ARG_TEMPERATURE [{_seen[:1]}]")
+check(len(_seen) > 1 and _seen[1] == ["--reasoning", "on", "--temp", "0.3"], f"sampling_args: with no flag of yours the LLAMA_ARG_* values count [{_seen[1:]}]")
 check(S({"arch": "granitemoe", "sampling": {}}, "m.gguf", [], False) == ([], None), "sampling: unknown family -> nothing, no line")
 check(gguf_plan.sampling_meta(os.path.join(_md, "head.gguf"))["arch"] == "tst", "sampling_meta reads the architecture")
 check(L.sampling_args(True, False, os.path.join(_md, "head.gguf"), []) == [], "sampling: --no-sampling-defaults -> nothing")
@@ -708,5 +758,39 @@ check(abs(s3["per_layer"] - 3 * s1["per_layer"]) < 0.05 * s1["per_layer"],
       f"a -1-of-3 name is read as all 3 shards (experts per layer {s3['per_layer'] / 1e9:.1f} GB vs 3 x {s1['per_layer'] / 1e9:.1f} GB)")
 os.environ.pop("MOE_PLAN_MINI")
 
+# LAUNCHER-1462: the start line that names the hooked plugin file and both API numbers; an unreadable side is said (a reporter's logs could not tell which build ran)
+_env_lib = os.environ.pop("MOE_CACHE_LIB", None)
+_l = _mc.plugin_file_line("/x/llama-server", "/k/ggml-moe-cache-api4.dll", "4", "4")
+check(_l == "moe-cache: plugin file: /k/ggml-moe-cache-api4.dll (picked by the launcher; build api4); /x/llama-server needs build api4", f"plugin file line, both known [{_l}]")
+_l = _mc.plugin_file_line("/x/llama-server", "/k/ggml-moe-cache-api3.dll", None, "3")
+check("/x/llama-server needs build api not readable" in _l and "could not check that the two match" in _l and "/k/ggml-moe-cache-api3.dll" in _l,
+      f"plugin file line: an engine whose ggml version cannot be read is said, with the missing match check [{_l}]")
+check("build api not readable" in _mc.plugin_file_line("/x/ls", "/k/old.so", "3", None), "plugin file line: a build with no API string is said")
+os.environ["MOE_CACHE_LIB"] = "/k/mine.so"
+check("(set by MOE_CACHE_LIB;" in _mc.plugin_file_line("/x/ls", "/k/mine.so", "3", "3") and "(picked by the launcher;" in _mc.plugin_file_line("/x/ls", "/k/other.so", "3", "3"),
+      "plugin file line: says whether the file came from MOE_CACHE_LIB or the launcher's pick (an env value that gave way is not called yours)")
+os.environ.pop("MOE_CACHE_LIB")
+
+
+class _M1462:          # plugin_lib_stage prints the line whenever the plugin is used, and not for a stock run
+    def ls_api(self, ls): return None
+    def lib_api(self, lib): return "3"
+    def pick_lib(self, ls): return "/k/lib.so"
+    def ls_found_line(self, ls): return None
+    def lib_exists(self, lib): return True
+
+
+import io, contextlib  # noqa: E402
+_o, _e = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(_o), contextlib.redirect_stderr(_e):
+    _r1 = _mc.plugin_lib_stage("/x/ls", True, False, False, _M1462())
+    _mid = len(_o.getvalue() + _e.getvalue())
+    _mc.plugin_lib_stage("/x/ls", True, True, False, _M1462())
+_t = _o.getvalue() + _e.getvalue()
+check(_r1 == "/k/lib.so" and "plugin file: /k/lib.so" in _t[:_mid] and "could not check" in _t[:_mid] and "plugin file" not in _t[_mid:],
+      f"plugin_lib_stage: an unreadable engine version is no longer silent; a stock run prints no plugin line [{_t.strip()}]")
+
+if _env_lib is not None:
+    os.environ["MOE_CACHE_LIB"] = _env_lib
 print(f"planner checks: {len(fails)} failed")
 sys.exit(1 if fails else 0)

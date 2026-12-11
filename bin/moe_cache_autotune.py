@@ -14,7 +14,7 @@ import os
 import tempfile
 import time
 
-VERSION = 4                 # bump when the meaning of a stored pick changes: old files are then ignored (3: the edge walk, the chat score and the launcher / llama.cpp build in the key; 4: the confirm run, the 2-layer stride, answer classes, the 60 s load gate)
+VERSION = 5                 # 5: stored picks with an MTP edit are never replayed (MTP is opt-in, owner 2026-12-07; DeepSeek critic of 9348c4f1). bump when the meaning of a stored pick changes: old files are then ignored (3: the edge walk, the chat score and the launcher / llama.cpp build in the key; 4: the confirm run, the 2-layer stride, answer classes, the 60 s load gate)
 BUDGET_S = 180.0            # the owner's limit for the whole first start tuning, loads included
 MARGIN = 0.05               # a candidate must beat the plan as it is by this much (run-to-run noise on one probe is about this big)
 PROMPT_TOKENS = 1500        # the probe prompt (a prompt speed at this length ranks plans; it is not a 64k number)
@@ -26,6 +26,7 @@ SCORE_PROMPT_AGENT = 16000  # ... (agents send long prompts)
 SLOW_LOAD_S = 60.0          # LAUNCHER-1225 step 2 (replaces the 40 %-of-RAM skip): when the plan as it is takes longer than this to load, nothing more is loaded (one load already
                             # used a third of the budget); the next loads would come from the page cache, but a machine this slow is not tuned on its own (--retune tries again)
 WIDE_FROM = 6               # LAUNCHER-1225: the walk moves two expert layers per load while the known fit limit is more than this many layers away
+WALK_CUT_TRIES = 3          # LAUNCHER-1185: a walk the time budget cut is measured again at the next starts (warm page cache, faster loads), at most this many times in all
 WALK_MAX = 12               # the edge walk tries at most this many steps of one more expert layer on the GPU (each step is a load; the 180 s budget usually ends it first)
 RAMLOCK_ENV = (("MOE_CACHE_RAM_LOCK", "1"), ("MOE_CACHE_DROP_READAHEAD", "1"))
 
@@ -104,13 +105,24 @@ def locked_dims(a, argv, environ, windows=False, agent=False, project=False, eng
     out = {}
     if getattr(a, "ub", "auto") != "auto" or has("-ub", "--ubatch-size", "-b", "--batch-size"):
         out["ub"] = "your -ub / -b"
-    if getattr(a, "exact", False) or has("-ctk", "--cache-type-k", "-ctv", "--cache-type-v"):
-        out["kv"] = "--exact" if getattr(a, "exact", False) else "your -ctk / -ctv"
+    else:
+        try:
+            import moe_cache_approx as ax          # LAUNCHER-1464: the -ub candidate is a token-changing row (tune-ub); its status decides whether it is tried
+            if not ax.default_on("tune-ub"):
+                out["ub"] = "the tune-ub row of the token-mode table is off"
+        except ImportError:
+            pass
+    kv_env = any(environ.get(n) for n in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"))      # DeepSeek c203654e sweep: your environment types too (empty = unset)
+    if getattr(a, "exact", False) or has("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") or kv_env:
+        out["kv"] = "--exact" if getattr(a, "exact", False) else ("your -ctk / -ctv" if has("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") else "your LLAMA_ARG_CACHE_TYPE_K / _V")
     if (has("-ot", "--override-tensor", "-ngl", "--n-gpu-layers", "--gpu-layers", "--n-cpu-moe", "-ncmoe", "--cpu-moe") or getattr(a, "n_cpu_moe", None) is not None
             or getattr(a, "hybrid", False)):
         out["ncmoe"] = "your --n-cpu-moe / -ngl / -ot"
     if has("-np", "--parallel") or agent or project:
         out["np"] = "your -np" if has("-np", "--parallel") else "agent / project mode keeps its slots"
+    elif str(environ.get("MOE_CACHE_TUNE_NP1", "")).strip().lower() not in ("1", "on", "true", "yes"):
+        # LAUNCHER-1464 (trap 7): one slot makes a second client wait, which a speed probe with one client cannot see: tried only when asked
+        out["np"] = "one slot (-np 1) is tried only with MOE_CACHE_TUNE_NP1=1 (a second client would wait)"
     if getattr(a, "exact", False) or getattr(a, "mtp", None) is not None or has("--spec-type", "--model-draft", "-md", "--mtp", "--no-mtp"):
         out["mtp"] = "--exact" if getattr(a, "exact", False) else "your --mtp / --no-mtp / --spec-type"
     if getattr(a, "leave_room", False) or has("-t", "--threads"):
@@ -549,9 +561,12 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
     total = clock() - t0
     base = rows[0] if rows else None
     res = {"rows": rows, "total_s": round(total, 1), "budget_s": budget_s, "agent": agent, "prompt_tokens": PROMPT_TOKENS, "decode_tokens": DECODE_TOKENS,
-           "tuned_at": time.strftime("%Y-%m-%d %H:%M"), "picked": "C0", "changed": False, "score_prompt": SCORE_PROMPT_AGENT if agent else SCORE_PROMPT}
+           "tuned_at": time.strftime("%Y-%m-%d %H:%M"), "picked": "C0", "changed": False, "score_prompt": SCORE_PROMPT_AGENT if agent else SCORE_PROMPT,
+           "tune_id": os.urandom(8).hex()}        # LAUNCHER-1466: one tune's identity (tuned_at is per minute)
     if walk is not None:
         res["walk"] = {"from": walk, "steps": walk_state.get("n", 0), "layers": walk_state["k"], "end": walk_state.get("end") or "not started (the plan as it is could not be measured)"}
+        if walk_state.get("end") == "the time budget ran out":
+            res["walk_cut"] = True          # LAUNCHER-1185: where the walk stopped depended on load times, not on the measurements: the pick is measured again (walk_cut_retry)
     if slow_load[0] is not None:
         # not stored (the launcher skips saving state "slow_load"): the start that follows reads the file into the page cache, so the next start measures again with a warm load
         res.update(state="slow_load", slow_load=round(slow_load[0], 1), why=f"the plan as it is stays: its load took {slow_load[0]:.0f} s or more (the limit for tuning is {SLOW_LOAD_S:.0f} s), so "
@@ -596,10 +611,40 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
                    why=f"{best['id']} ({best['label']}) was {gain * 100:.0f} % faster than the plan as it is for a {SCORE_PROMPT_AGENT if agent else SCORE_PROMPT}-token prompt plus {DECODE_TOKENS} generated tokens "
                        f"(prompt {best['prompt_tps']:.0f} vs {base['prompt_tps']:.0f} tok/s, decode {best['decode_tps']:.1f} vs {base['decode_tps']:.1f} tok/s)" + confirm_note + noise)
     else:
-        near = f"; the best other was {best['id']} at {gain * 100:.0f} %{confirm_note}" if best["id"] != "C0" else ""
-        res.update(state="tuned", partial=any(r["status"] == "not measured" for r in rows), why=f"the plan as it is stays: no candidate was {need * 100:.0f} % faster{near}" + noise
+        # INKLING-1250 (r3b, 12-11): a lead with no confirm run used to print "at 0 %" after measuring prompt 200 vs 120 tok/s: its one-run figure is said as what it is
+        one = (1 - best["score_s"] / base["score_s"]) if best["id"] != "C0" and base.get("score_s") else 0.0
+        if best["id"] != "C0" and best_score is None:
+            near = (f"; the best other was {best['id']}, {one * 100:.0f} % {'faster' if one >= 0 else 'slower'} in its one run (prompt {best['prompt_tps']:.0f} vs "
+                    f"{base['prompt_tps']:.0f} tok/s, decode {best['decode_tps']:.1f} vs {base['decode_tps']:.1f} tok/s){confirm_note}")
+            head = (f"the plan as it is stays: {best['id']} was not confirmed" if one >= need else f"the plan as it is stays: no candidate was {need * 100:.0f} % faster")
+        else:
+            near = f"; the best other was {best['id']} at {gain * 100:.0f} %{confirm_note}" if best["id"] != "C0" else ""
+            head = f"the plan as it is stays: no candidate was {need * 100:.0f} % faster"
+        res.update(state="tuned", partial=any(r["status"] == "not measured" for r in rows), why=head + near + noise
                                      + ("" if sum(r["status"] == "measured" and r["id"] != "C0b" for r in rows) > 1 else " (only the plan itself could be measured in the time; --retune tries again, e.g. with the model already in the page cache)"))
     return res
+
+
+def walk_cut_tries(res, prev):
+    """LAUNCHER-1185: how many tunes in a row ended with the walk cut by the time budget, counting this one (0 when this one was not cut)."""
+    if not res.get("walk_cut"):
+        return 0
+    return (int(prev.get("walk_cut_tries") or 1) + 1) if (prev and prev.get("walk_cut")) else 1
+
+
+def same_tune(x, y):
+    """LAUNCHER-1466: x and y are the same stored tune (tune_id; results stored before it: tuned_at and total_s)."""
+    if not x or not y:
+        return False
+    if x.get("tune_id") or y.get("tune_id"):
+        return x.get("tune_id") == y.get("tune_id")
+    return x.get("tuned_at") == y.get("tuned_at") and x.get("total_s") == y.get("total_s")
+
+
+def walk_cut_retry(stored):
+    """LAUNCHER-1185: True when a stored pick came from a walk the time budget cut and fewer than WALK_CUT_TRIES tunes were made: the next real start measures
+    again (its loads come from the page cache, so the walk usually reaches its own end), so the pick no longer depends on how fast the first loads were."""
+    return bool(stored and stored.get("walk_cut") and not stored.get("bad") and int(stored.get("walk_cut_tries") or 1) < WALK_CUT_TRIES)
 
 
 def row_line(r):
@@ -675,6 +720,8 @@ def pick_edits(result, cmd=None, floor=None):
         if r["id"] == result.get("picked"):
             edits = r.get("edits") or []
             break
+    # MTP is opt-in (owner 2026-12-07, DEFAULTS-1148): a stored pick never turns it on (replay_edits goes through here too)
+    edits = [e for e in edits if e.get("dim") != "mtp" and e.get("flag") not in ("--spec-type", "--spec-draft-n-max", "-md", "--model-draft", "--spec-draft-model")]
     base = result.get("base_ncmoe")
     cur = flag_value(cmd or [], "--n-cpu-moe", "-ncmoe")
     if base is None or cur is None or not str(cur).isdigit():
@@ -709,6 +756,10 @@ def summary_lines(result, cached=False, skipped=(), locked=None):
         w = result["walk"]
         out.append(f"moe-cache: auto-tune: edge walk from --n-cpu-moe {w['from']}: {w['steps']} load(s), {w.get('layers', w['steps'])} expert layer(s) moved to the GPU at most; ended: {w['end']}")
     out.append("moe-cache: auto-tune: " + ("picked " + result["picked"] + ": " if result.get("changed") else "") + result.get("why", ""))
+    if result.get("changed") and str(result.get("picked", "")).startswith("ub"):
+        # LAUNCHER-1464 (trap 7, token-mode row tune-ub): said where it happens, every start that uses the pick
+        out.append("moe-cache: auto-tune: this pick changes the micro-batch (-ub), which changes the rounding: answers can differ slightly from the first start's and "
+                   "plain llama.cpp's (--exact, MOE_CACHE_NO_AUTOTUNE=1 or your own --ub keeps the plan's -ub)")
     if locked:
         out.append("moe-cache: auto-tune: left alone (yours or not applicable): " + ", ".join(f"{d} ({w})" for d, w in sorted(locked.items())))
     if skipped:

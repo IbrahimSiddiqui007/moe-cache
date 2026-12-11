@@ -223,7 +223,7 @@
         // No profile: if every CPU expert fits in the cache, load them all in layer order (a cache filled expert by expert on demand
         // decodes about 15 % slower than one filled in order; MOE_CACHE_PRELOAD_ALL=0 turns this off)
         const char * pa = getenv("MOE_CACHE_PRELOAD_ALL");
-        const mcwarm::plan_t wp = mcwarm::plan(wt, [this](int l, int e) { return learned.at(l, e); }, preload_on, pa && strcmp(pa, "0") == 0, preload_frac, budget);
+        const mcwarm::plan_t wp = mcwarm::plan(wt, [this](int l, int e) { return learned.at(l, e); }, preload_on, mcenv::is_off(pa), preload_frac, budget);
         const size_t acc = wp.acc;
         size_t max_nb2 = 0, n_taken = 0;
         std::vector<io_job_t> jobs;
@@ -343,7 +343,7 @@
             bud = budget;
         }
         const char * pa = getenv("MOE_CACHE_PRELOAD_ALL");
-        const mcwarm::plan_t wp = mcwarm::plan(ts, [this](int l, int e) { return learned.at(l, e); }, preload_on, pa && strcmp(pa, "0") == 0, preload_frac, bud);
+        const mcwarm::plan_t wp = mcwarm::plan(ts, [this](int l, int e) { return learned.at(l, e); }, preload_on, mcenv::is_off(pa), preload_frac, bud);
         std::vector<mcwarm::range_t> rs = mcwarm::ranges(ts, wp);
         // only what lies inside the mapped file
         rs.erase(std::remove_if(rs.begin(), rs.end(), [this](const mcwarm::range_t & r) {

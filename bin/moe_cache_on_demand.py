@@ -761,7 +761,7 @@ def unit_text():
     return ("[Unit]\nDescription=moe-cache on-demand endpoint for coding agents (starts the model on the first request, stops it when idle)\n"
             "StartLimitIntervalSec=120\nStartLimitBurst=5\n\n"
             f"[Service]\nExecStart={q(sys.executable)} {q(os.path.join(mc.HERE, 'bin', 'moe_cache.py'))} on-demand\n{env}"
-            "Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n")
+            "KillMode=mixed\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n")
 
 
 def install_autostart(dry=False):

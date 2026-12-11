@@ -34,4 +34,15 @@ for kind, text in (("no-mem", "a long-prompt block needs %.0f MiB of GPU memory 
                    ("no-ram", "would upload whole expert tensors with experts not in RAM: it stays on the CPU"),
                    ("alloc", "could not allocate GPU memory for a long-prompt block: blocks stay on the CPU for 64 graphs"), ("no-pin", "no pinned host buffer for the long-prompt block")):
     check(text in src, f"src/mc_backend.inl still prints the {kind} line")
+# LAUNCHER-1462 side bug 3: llama-server's idle-slot purge (laptop log 2026-12-10, ctx 52224, --cache-ram 0) gets one plain sentence: recovery, not a crash
+purge = "0.54.518.438 W srv  try_clear_id: purging slot 0 with 31460 tokens"
+pn = mc.slot_purge_note(purge)
+check(bool(pn) and "not a crash" in pn and "slot 0, 31460 tokens" in pn and "-np 1" in pn, f"purging slot line gets the recovery note ({pn})")
+check(mc.slot_purge_note("0.54.515.879 W decode: failed to find a memory slot for batch of size 2048") is None, "the note keys on the purge line only (printed once it is known what happened)")
+# the line is still the one this llama.cpp prints (the pinned tree, when it is checked out next to this repo)
+srv = os.path.join(HERE, "..", "llama-0098", "tools", "server", "server-context.cpp")
+if os.path.exists(srv):
+    check('"purging slot %d with %zu tokens\\n"' in open(srv, encoding="utf-8").read(), "server-context.cpp still prints 'purging slot %d with %zu tokens'")
+else:
+    print(f"  skip server-context.cpp check: no llama.cpp tree at {os.path.normpath(srv)} (the pattern is checked where the tree is checked out next to this repo)")
 sys.exit(1 if fails else 0)

@@ -87,7 +87,7 @@ ggml_vec_dot_t fast_iq3_dot() {
         bool vnni = false;
         const char * e = getenv("MOE_CACHE_FAST_KERNELS");
         const char * k = getenv("MOE_CACHE_IQ3_KERNEL");
-        if ((e && strcmp(e, "0") == 0) || (k && strcmp(k, "0") == 0) || !fastk3::usable(vnni, k && strcmp(k, "1") == 0)) {
+        if (mcenv::is_off(e) || mcenv::is_off(k) || !fastk3::usable(vnni, mcenv::is_yes_word(k))) {     // TRAPS-D: off / false / no as 0
             return (ggml_vec_dot_t) nullptr;
         }
         const ggml_vec_dot_t mine = vnni ? (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_vnni : (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx2;
@@ -202,7 +202,7 @@ namespace {
 bool fast_kernels_enabled() {
     static const bool on = [] {
         const char * e = getenv("MOE_CACHE_FAST_KERNELS");
-        return !(e && strcmp(e, "0") == 0) && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c") &&
+        return !mcenv::is_off(e) && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c") &&
                q2_0_library_is_plain();
     }();
     return on;
@@ -210,7 +210,7 @@ bool fast_kernels_enabled() {
 bool upstream_q2_0_enabled() {
     static const bool on = [] {
         const char * e = getenv("MOE_CACHE_FAST_KERNELS");
-        return !(e && strcmp(e, "0") == 0) && q2_0_library_is_upstream();
+        return !mcenv::is_off(e) && q2_0_library_is_upstream();
     }();
     return on;
 }
@@ -724,6 +724,8 @@ int exec_fuse_partner(state_t & s, ggml_cgraph * cg, int i, int n_nodes) {
     return -1;
 }
 
+bool hybrid_requested();       // mc_hybrid.inl
+
 // One line that says what is really active, and why not when something is off (several speed-ups depend on how the plugin was loaded).
 void print_capabilities(state_t & s) {
     std::string o = "moe-cache: active:";
@@ -752,7 +754,22 @@ void print_capabilities(state_t & s) {
     if (po_threshold() > 0) {
         o += std::string(" prompt_offload=") + mcpo::state_word(po_threshold(), po_layout_ok()) + "(>=" + std::to_string(po_threshold()) + " tokens to llama.cpp)";
     }
-    o += s.gpu_dev ? " long_prompt_gpu=on(>=" + std::to_string(s.gpu_min_tokens) + " tokens)" : " long_prompt_gpu=off(no GPU device)";
+    {   // TRAPS-B: say where the threshold and the device came from when it is not the default (llama.cpp's op offload settings are followed)
+        const bool dflt_src = !strcmp(s.gpu_min_src, "default");
+        if (s.gpu_dev) {
+            o += " long_prompt_gpu=on(>=" + std::to_string(s.gpu_min_tokens) + " tokens" + (dflt_src ? "" : std::string(", ") + s.gpu_min_src) +
+                 (s.gpu_pick_why.empty() ? "" : ", " + s.gpu_pick_why) + ")";
+        } else if (s.gpu_min_tokens <= 0 && !s.gpu_pick_why.empty()) {
+            o += " long_prompt_gpu=off(" + s.gpu_pick_why + ")";
+        } else if (s.gpu_min_tokens <= 0 && !dflt_src) {
+            o += std::string(" long_prompt_gpu=off(") + s.gpu_min_src + (!strcmp(s.gpu_min_src, "MOE_CACHE_GPU_MIN_TOKENS") ? "=" + std::to_string(s.gpu_min_tokens) : "") + ")";
+        } else {
+            o += " long_prompt_gpu=off(no GPU device)";
+        }
+    }
+    if (s.gpu_dev) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start
+        o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
+    }
     if (s.gpu_dev) {
         const shared_plan_t sp = shared_gpu_plan(s, s.gpu_dev);
         if (sp.shared) {
@@ -764,6 +781,9 @@ void print_capabilities(state_t & s) {
     }
     if (s.fewer > 0) o += std::string(" approx_fewer=") + std::to_string(s.fewer);
     if (s.route_mode) o += std::string(" approx_route=skip");
+    if (hybrid_requested()) {       // TRAPS-F: the hybrid bank is not token-identical with stock (mc_hybrid.inl)
+        o += s.gpu_dev ? " approx_hybrid=on" : " approx_hybrid=off(no GPU device)";
+    }
     {   // AUD-005: boolean switches that are set to something other than their default (one parse for all: mc_env.h)
         static const struct { const char * name; bool def; } flags[] = {
             { "MOE_CACHE_HOST_OUT", true }, { "MOE_CACHE_GPU_SUM", true }, { "MOE_CACHE_EXEC_SCRATCH", true }, { "MOE_CACHE_EXEC_SHARE_IN", true },
@@ -782,6 +802,7 @@ void print_capabilities(state_t & s) {
         if (gc && *gc && mcguard::catch_mode(gc) == 0) {
             nd += " MOE_CACHE_GPU_CATCH=off";
         }
+        nd += mctest::active_part(mctest::from_environment());      // TRAPS-E: test-only switches (they change results)
         if (!nd.empty()) {
             o += " switches_not_default:" + nd;
         }

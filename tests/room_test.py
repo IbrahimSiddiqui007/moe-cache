@@ -114,7 +114,8 @@ b, said = stage(vram="15.4")
 check(not hasattr(b, "room_gib") and mc.dense_fit_free(b, M())[0] == 15.4 * GIB and not any("GPU room" in x for x in said), "the user's own --vram is taken as given: no room line, no cap")
 m2 = M(); m2.others = 300
 c, said = stage(m=m2)
-check(abs(c.room_gib - (15400 - 300) / 1024) < 0.01 and not any("GPU room" in x for x in said), f"a nearly empty card: the room is applied (critic N3: {c.room_gib:.2f} GiB), nothing is said")
+check(abs(c.room_gib - (15400 - 300) / 1024) < 0.01 and any("GPU room: planning with" in x for x in said),
+      f"a nearly empty card: the room is applied (critic N3: {c.room_gib:.2f} GiB) and said (LAUNCHER-1480, R22: it replaced the driver's figure silently)")
 # critic N2: a driver figure that already counts the others (here 12000 MiB free of 16304 with others 2400: below card - others = 13904) is taken as it is, not reduced again
 class M5(M):
     def list_devices(self, ls): return "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 12000 MiB free)\n"

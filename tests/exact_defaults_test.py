@@ -46,12 +46,22 @@ with tempfile.TemporaryDirectory() as tmp:
         return out, cmd
 
     out, cmd = plan([])
-    check("--temp 1" in cmd and "sampling from the" in out, "default: the model-card sampling defaults are set")
+    check("--top-k 20" in cmd and "--temp" not in cmd and "sampling from the" in out, "default: the model-card values both modes share are set; temp is not (LAUNCHER-1464: thinking is decided per request)")
+    out, cmd = plan([], ["--reasoning", "on"])
+    check("--temp 1" in cmd and "sampling from the" in out, "--reasoning on: the card's thinking values are set")
+    check("--presence-penalty" not in cmd, "default: no presence penalty as a server default (LAUNCHER-1462: a temperature-0 request would inherit it)")
+    out, cmd = plan([], ["--presence-penalty", "1.5", "--reasoning", "on"])
+    check("--presence-penalty 1.5" in cmd and cmd.count("--presence-penalty") == 1 and "--temp 1" in cmd and "presence penalty" not in out,
+          "your own --presence-penalty after -- reaches llama-server once, next to the card's other values, with no note (LAUNCHER-1462)")
     check("--chat-template-file FIXED.jinja" in cmd, "default: the chat-template fix is added (stubbed stage)")
     out, cmd = plan(["--exact"])
     check(cmd != "" and "--temp" not in cmd and "--top-p" not in cmd and "--top-k" not in cmd and "--presence-penalty" not in cmd and "sampling from the" not in out,
           "--exact --dry-run sets no model-card sampling defaults")
     check(cmd != "" and "--chat-template-file" not in cmd and "--jinja" not in cmd, "--exact --dry-run adds no chat-template fix")
+    # LAUNCHER-1464 (trap 2): --stock is the comparison arm: no card sampling and no template fix either
+    out, cmd = plan(["--stock"], ["--reasoning", "on"])
+    check(cmd != "" and "--temp" not in cmd and "--top-k" not in cmd and "sampling from the" not in out, "--stock --dry-run sets no model-card sampling defaults")
+    check(cmd != "" and "--chat-template-file" not in cmd, "--stock --dry-run adds no chat-template fix")
     out, cmd = plan(["--exact"], ["--temp", "0.2"])
     check("--temp 0.2" in cmd, "--exact with your own --temp after --: yours stays")
     out, cmd = plan([], ["--chat-template-file", "MINE.jinja"])

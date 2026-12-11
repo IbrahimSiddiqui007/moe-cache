@@ -102,6 +102,17 @@ cmdseen = []
 multigpu.fit_check("x", "m.gguf", 8192, 2048, ["--device", "A,B", "-ts", "1,2"], 7, cards2, kv_q8=True, runner=lambda c: cmdseen.append(c) or "")
 check("-ts" in cmdseen[0] and "--n-cpu-moe" in cmdseen[0] and cmdseen[0][cmdseen[0].index("--n-cpu-moe") + 1] == "7" and "-ctk" in cmdseen[0], "fit_check: the plan's own flags are passed")
 
+# LAUNCHER-813: the MTP draft (or a draft model) is kept on the card that holds the last slot
+LAY = {"n_layers": 10, "expert_bytes_per_layer": 1 * GIB, "other_bytes": 1 * GIB, "cpu_only_bytes": 0}
+p0 = multigpu.plan("x.gguf", 8192, [6 * GIB, 6 * GIB], layout=LAY, kv=0, compute_mib=400, draft_mib=0)
+pd = multigpu.plan("x.gguf", 8192, [6 * GIB, 6 * GIB], layout=LAY, kv=0, compute_mib=400, draft_mib=2048)
+check(p0 and pd and pd["n_cpu_moe"] > p0["n_cpu_moe"] and "draft memory on the last card" in pd["why"][0], f"two cards: a 2 GiB draft costs expert layers ({p0['n_cpu_moe']} -> {pd['n_cpu_moe']}) and is named ({pd['why'][0]})")
+counts = [int(x) for x in pd["tensor_split"].split(",")]
+check(counts[-1] > 0 and pd["per_card_gib"][-1] <= 6, f"the draft sits on the last card used, inside its memory ({pd['per_card_gib']})")
+check(multigpu.fill_with_draft(4, 0, 0.1 * GIB, 1 * GIB, [10 * GIB, 1 * GIB], 0.5 * GIB) == multigpu.fill_with_draft(4, 0, 0.1 * GIB, 1 * GIB, [10 * GIB, 1 * GIB], 0.5 * GIB)
+      and max(i for i, c in enumerate(multigpu.fill_with_draft(4, 0, 0.1 * GIB, 1 * GIB, [10 * GIB, 1 * GIB], 0.5 * GIB)) if c) in (0, 1), "fill_with_draft gives a fill whose last used card holds the draft")
+check(multigpu.fill_with_draft(2, 0, 0.1 * GIB, 1 * GIB, [1.5 * GIB, 1.5 * GIB], 2 * GIB) is None, "no card can take the draft: no fill (the planner then moves experts to the CPU)")
+
 if fails:
     print(f"\n{len(fails)} FAILED")
     sys.exit(1)

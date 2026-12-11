@@ -28,8 +28,9 @@ import argparse, glob, json, math, os, re, shutil, signal, socket, subprocess, s
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
+from moe_cache_llama_flags import LLAMA_VALUE_FLAGS  # noqa: E402  (bin/: llama-server flags that take a value, LAUNCHER-1464 follow-up)
 
-VERSION = "0.3.9.2"                    # tools/set_version.sh fills this in with the release's version
+VERSION = "0.3.10"                    # tools/set_version.sh fills this in with the release's version
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOWS = os.name == "nt"
 
@@ -759,12 +760,100 @@ def vram_for_commit(vram_gib, commit_free, host_gib=4.0):
     return max(0.0, min(vram_gib, commit_free / 2**30 - host_gib))
 
 
-def commit_plan(commit_free, vram_gib, cram_mib, margin_gib=2.0):
+def commit_plan(commit_free, vram_gib, cram_mib, margin_gib=2.0, min_state_mib=None):
     """How much prompt cache (MiB) fits in Windows' free commit next to the GPU allocations (Vulkan charges them to commit) and a margin:
-    (cache-ram MiB to use, short: True when even with no prompt cache the commit is too tight). Pure, so it is tested without Windows."""
+    (cache-ram MiB to use, short: True when even with no prompt cache the commit is too tight). Pure, so it is tested without Windows.
+    LAUNCHER-1473: with min_state_mib (the saved state of a small conversation, MIN_CACHED_TOKENS; conv_state_parts) a size that fits but cannot hold
+    even that is 0: such a cache keeps nothing and drops every conversation silently."""
     need_base = (float(vram_gib or 0) + margin_gib) * 2**30
     room_mib = int(max(0.0, commit_free - need_base) / 2**20)
-    return min(int(cram_mib), room_mib), commit_free < need_base
+    return cache_floor_mib(min(int(cram_mib), room_mib), min_state_mib), commit_free < need_base
+
+
+MIN_CACHED_TOKENS = 4096       # LAUNCHER-1473: a prompt cache that cannot hold a conversation of this many tokens is set to 0 (main38's pick, 12-10: "say 4k tokens")
+
+
+def cache_floor_mib(cram_mib, min_state_mib):
+    """LAUNCHER-1473: a prompt cache that cannot hold even a small conversation (min_state_mib; None = unknown: kept) is 0. llama-server (server-slot-sched.cpp
+    alloc: 'prompt state size ... exceeds cache size limit ..., skipping') does not save a state bigger than the cache, but still clears the idle slot it
+    came from (server-context.cpp cache_idle_slots), so that conversation is gone with no error. Laptop 2026-12-10: a 31k-token Qwen3.6-35B-A3B q8_0 state
+    is 516 MiB; --cache-ram 512 dropped it three times in one run (sessions/hot-experts-1/files/slots_default/raw_pass1/C512). A cache that holds small
+    conversations but not long ones is kept (the owner kept today's sizes, 12-10); cache_reach_line says how long a conversation it holds."""
+    cram_mib = int(cram_mib)
+    if min_state_mib and 0 < cram_mib < min_state_mib:
+        return 0
+    return cram_mib
+
+
+def conv_state_parts(model, ctx, kv):
+    """(fixed MiB, MiB per token) of one conversation's saved state: recurrent state + KV cache for one slot, as gguf_plan.kv_bytes sizes it (n_seq=1).
+    A lower bound: the server's entry also carries the context checkpoints (516 MiB measured against 389 estimated at 31k tokens, Qwen3.6-35B-A3B q8_0).
+    None when the header cannot be read or the layout is not modelled."""
+    try:
+        planner_path()
+        import gguf_plan
+        fixed = gguf_plan.kv_bytes(model, 0, kv_q8=kv, n_seq=1)
+        full = gguf_plan.kv_bytes(model, int(ctx), kv_q8=kv, n_seq=1)
+    except Exception:
+        return None
+    if fixed is None or not full or int(ctx) <= 0 or full <= fixed:
+        return None
+    return fixed / 2**20, (full - fixed) / 2**20 / int(ctx)
+
+
+CKPT_MIN_STEP = 8192          # llama-server's checkpoint_min_step (common.h): user turns closer than this to the last checkpoint get none
+CKPT_DEFAULT = 32             # llama-server's n_ctx_checkpoints default (common.h); the launcher passes 8 in agent mode
+
+
+def conv_state_mib_ckpt(parts, tokens, n_ckpt):
+    """A saved conversation's size (MiB) with its context checkpoints: KV + recurrent state, plus n_ckpt copies of the recurrent state (a checkpoint of a
+    hybrid model is that state; server-context.cpp create_checkpoint). Laptop 2026-12-10, Qwen3.6-35B-A3B q8_0, one 31,477-token prompt: 62.8 + 326.6 +
+    2 x 62.8 = 515 MiB estimated, 516 MiB measured (the server's 'prompt state size 515.765 MiB'; raw sessions/hot-experts-1/files/slots_default/raw_pass1/C512)."""
+    return parts[0] + parts[1] * tokens + parts[0] * n_ckpt
+
+
+CKPT_PER_PROMPT = 3          # checkpoints of one chat prompt (work/llama-0098/tools/server/server-context.cpp): two near its end, and one at the start of the last user
+                             # message (4599-4604, 4639). The near-end ones: the prompt's last batches break 4 + n_ubatch and 4 tokens before its end (4610-4625), and a
+                             # checkpoint is taken at the start of a batch, before that batch is decoded (4684-4688; allowed there by near_prompt_end, 4636 / 4662), so
+                             # they hold the state 4 + n_ubatch and 4 tokens before the end (the source's own comment, 4609-4612), not the state at the end.
+                             # A raw /completion prompt has no chat session, so no user spans (server-task.h 310-318), and keeps 2 (laptop 12-10: 515 MiB estimated
+                             # with 2, 516 measured on /completion); the reach line counts 3 and says "chat prompt" (a raw prompt reaches one checkpoint further).
+
+
+def cache_reach_tokens(cram_mib, parts, max_ckpt, chat):
+    """The longest conversation (tokens) a prompt cache of cram_mib holds. One long prompt keeps CKPT_PER_PROMPT checkpoints; a long chat also keeps one
+    per earlier user turn that starts more than CKPT_MIN_STEP tokens after the last checkpoint (server-context.cpp 4599-4604: the batch breaks there, and
+    4679-4683 creates one), so at most one per CKPT_MIN_STEP tokens; never more than max_ckpt (2750: the oldest is dropped)."""
+    def size(t):
+        n = min(max_ckpt, CKPT_PER_PROMPT + (t // CKPT_MIN_STEP if chat else 0))
+        return conv_state_mib_ckpt(parts, t, n)
+    lo, hi = 0, 1 << 22
+    while lo < hi:                  # the largest t with size(t) <= cram (size grows with t)
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if size(mid) <= cram_mib else (lo, mid - 1)
+    return lo
+
+
+def cache_reach_line(cram, parts, ctx, extra=()):
+    """LAUNCHER-1473: one start line saying about how long a conversation the prompt cache holds, when that is shorter than the context; None otherwise.
+    Two estimates: one long chat prompt (CKPT_PER_PROMPT = 3 checkpoints; a raw /completion prompt keeps 2, so it reaches a little further) and a long
+    chat of many turns (those 3 plus one per 8k+ tokens, up to --ctx-checkpoints)."""
+    if not parts or cram is None or not re.fullmatch(r"[0-9]+", str(cram)) or int(cram) <= 0:
+        return None
+    cp = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
+    max_ckpt = int(cp) if cp is not None and re.fullmatch(r"[0-9]+", str(cp)) else CKPT_DEFAULT
+    one = min(cache_reach_tokens(int(cram), parts, max_ckpt, chat=False), int(ctx))
+    chat = min(cache_reach_tokens(int(cram), parts, max_ckpt, chat=True), int(ctx))
+    if chat >= int(ctx):
+        return None
+    if one < 1000:
+        return (f"moe-cache: prompt cache {cram} MiB cannot hold a conversation of this model (a short one already needs about "
+                f"{conv_state_mib_ckpt(parts, 1000, min(max_ckpt, CKPT_PER_PROMPT)):.0f} MiB): conversations are not kept. -- --cache-ram MiB changes it")
+    k = lambda t: "the whole context" if t >= int(ctx) else f"about {t // 1000}k tokens"
+    both = f"{k(one)} for one long chat prompt, {k(chat)} for a long chat of many turns" if chat < one - 999 else k(one)
+    ck = (f"; each saved conversation also carries its checkpoints, about {parts[0]:.0f} MiB each, up to {max_ckpt}" if parts[0] >= 1 and max_ckpt > 0 else "")
+    return (f"moe-cache: prompt cache {cram} MiB holds a conversation of {both} (estimates from the model's header{ck}); longer ones are not kept "
+            "(llama-server skips them, and they are processed again when they come back). -- --cache-ram MiB changes it")
 
 
 def win_dedicated_vram():
@@ -1246,12 +1335,71 @@ def split_equals_flags(extra):
     return out
 
 
-def arg_after(args, *names):
-    v = None
+def flag_positions(args):
+    """The indexes of args that are flags or words, not the value of a llama-server flag before them (LAUNCHER-1464 follow-up, R22): in
+    `--alias -c 8192` the -c is --alias's value. A flag of LLAMA_VALUE_FLAGS takes the next token whatever it looks like, as llama.cpp does."""
+    out, skip = set(), False
     for i, a in enumerate(args):
-        if a in names and i + 1 < len(args):
+        if skip:
+            skip = False
+            continue
+        out.add(i)
+        skip = a in LLAMA_VALUE_FLAGS
+    return out
+
+
+def arg_after(args, *names):
+    """The value of the last of these flags in args: `-ub 512`, or for a long name also `--ubatch-size=512` (llama.cpp takes both; DeepSeek ab0493e3 item 5)."""
+    v = None
+    pos = flag_positions(args)
+    for i, a in enumerate(args):
+        if a in names and i + 1 < len(args) and i in pos:
             v = args[i + 1]
+        elif isinstance(a, str) and a.startswith("--") and "=" in a and a.split("=", 1)[0] in names:
+            v = a.split("=", 1)[1]
     return v
+
+
+def draft_ub_of(args):
+    """LAUNCHER-813: the draft micro-batch given with --spec-draft-n-ubatch (`N` or `=N`), else None (the server then drafts at the target's -ub)."""
+    v = arg_after(args, "--spec-draft-n-ubatch")
+    for x in args:
+        if x.startswith("--spec-draft-n-ubatch="):
+            v = x.split("=", 1)[1]
+    try:
+        return int(v) if v is not None and int(v) > 0 else None
+    except ValueError:
+        return None
+
+
+def draft_memory_line(tuned):
+    """LAUNCHER-813 / R22: say at start how much GPU memory the plan keeps for drafting (MTP's draft context, a draft model you gave) and where the figure comes from."""
+    for r in (tuned or {}).get("inputs") or []:
+        if r.get("setting") in ("mtp_draft_mib", "draft_model_mib"):
+            say(f"moe-cache: draft memory planned: {r['value']} MiB ({r['source']}): {r['why']}")
+
+
+def user_draft_spec(a, extra, model):
+    """LAUNCHER-813: the draft model you gave with -md / --model-draft / --spec-draft-model (gguf_plan.user_draft_mib's spec), or None. The separate MTP head file the
+    launcher itself adds with --mtp is not yours: its bytes are counted with the projector (mtp_sidecar_planned)."""
+    md = arg_after(extra, "-md", "--model-draft", "--spec-draft-model")
+    for x in extra:
+        for f in ("--model-draft=", "--spec-draft-model=", "-md="):
+            if x.startswith(f):
+                md = x[len(f):]
+    if not md:
+        return None
+    try:
+        side = mtp_sidecar(model) if getattr(a, "mtp", None) else None
+        if side and os.path.abspath(side[0]) == os.path.abspath(md):
+            return None
+    except Exception:
+        pass
+    ngl = arg_after(extra, "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft", "--spec-draft-ngl")
+    devd = arg_after(extra, "-devd", "--device-draft", "--spec-draft-device")
+    n = 0 if devd == "none" else (-1 if ngl in (None, "auto") else -2 if ngl == "all" else int(ngl) if str(ngl).lstrip("-").isdigit() else -1)
+    k, v = (t or "f16" for t in kv_given(extra, draft=True))          # flags, else LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K / _V (DeepSeek e4692071 note 8)
+    return {"path": md, "ngl": n, "kv": (k, v) if (k, v) != ("f16", "f16") else False, "ub": draft_ub_of(extra), "weights_only": "draft-mtp" in extra}
 
 
 def bind_host(extra):
@@ -1270,8 +1418,9 @@ def adopt_user_flags(extra):
     them: the launcher puts the value back itself). A value that is not a plain positive number (-c 0 = the model's own length) is left alone."""
     found, keep, i = {}, [], 0
     names = {"--port": "port", "-c": "ctx", "--ctx-size": "ctx", "--n-cpu-moe": "ncmoe", "-ncmoe": "ncmoe"}
+    pos = flag_positions(extra)             # a -c that is another flag's value (--alias -c) is not adopted (LAUNCHER-1464 follow-up)
     while i < len(extra):
-        key = names.get(extra[i])
+        key = names.get(extra[i]) if i in pos else None
         if key and i + 1 < len(extra) and re.fullmatch(r"[0-9]+", extra[i + 1]) and (int(extra[i + 1]) > 0 or key == "ncmoe"):
             found[key] = int(extra[i + 1]) if key != "ncmoe" else str(int(extra[i + 1]))
             i += 2
@@ -1324,7 +1473,7 @@ def write_server_id(slotdir, model, ctx, cmd):
     the long-prompt stage may have undone the q8_0 KV cache) and again when the f16 KV retry changes it; a KV type that differs from the saved state's gives another id."""
     try:
         write_text_atomic(os.path.join(slotdir, "server.id"),
-                          model_identity(model, ctx, arg_after(cmd, "-ctk", "--cache-type-k"), arg_after(cmd, "-ctv", "--cache-type-v")) + "\n")
+                          model_identity(model, ctx, *kv_given(cmd)) + "\n")
     except OSError:
         pass
 
@@ -1739,6 +1888,85 @@ def _child_low_linux():
         pass
 
 
+def _own_group_linux(low):
+    """preexec_fn for the server run by run_child_once (SERVER-1375): as _die_with_parent_linux (or _child_low_linux), in a session of its own, so a
+    SIGTERM / SIGINT sent to the launcher's whole process group (a service stop, kill -- -PGID, Ctrl-C) reaches the server once, through the launcher,
+    and never twice (the server exits with code 1 on a second interrupt). The server's stdin is not the terminal any more (a new session has no
+    controlling terminal); llama-server does not read it. Known limits: Ctrl-Z and Ctrl-\\ reach only the launcher; a Ctrl-C before the wait loop
+    starts is not passed on (the server then ends through PR_SET_PDEATHSIG when the launcher exits). The other children (autotune probe, check, measure,
+    run_plain_child, the bench's servers) use it too, through _own_group_child (SERVER-1465)."""
+    try:
+        os.setsid()
+    except OSError:
+        pass
+    (_child_low_linux if low else _die_with_parent_linux)()
+
+
+def _systemd_unit(cgroup_text):
+    """(unit, user) of the cgroup this process sits in: its own leaf only when that leaf is a .service (a .scope, such as a terminal or an app, is not a
+    service; the user@1000.service higher up is the user manager, not ours)."""
+    for ln in cgroup_text.splitlines():
+        path = ln.split(":", 2)[-1].strip()
+        leaf = path.rsplit("/", 1)[-1]
+        if leaf.endswith(".service"):
+            return leaf, "/user@" in path
+    return None, False
+
+
+def _ancestors(pid=None, limit=64):
+    """This process and its parents up to pid 1, read from /proc/<pid>/stat (Linux)."""
+    out, pid = [], pid or os.getpid()
+    while pid and pid not in out and len(out) < limit:
+        out.append(pid)
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return out
+
+
+def systemd_stopping(unit):
+    """True when systemd is stopping this unit (ActiveState=deactivating: `systemctl stop`, shutdown), False when it is not (a manual kill <pid>, the
+    on-demand listener's idle stop), None when that could not be read. unit = (name, user) from systemd_kills_group."""
+    try:
+        r = subprocess.run(["systemctl", "--user" if unit[1] else "--system", "show", "-p", "ActiveState", "--value", unit[0]],
+                           capture_output=True, text=True, timeout=3)
+        st = r.stdout.strip()
+        return None if r.returncode or not st else st == "deactivating"
+    except Exception:
+        return None
+
+
+def systemd_kills_group():
+    """SERVER-1375 / DeepSeek ab0493e3 item 2: (unit, user) when this launcher runs as a systemd service whose unit still has the default
+    KillMode=control-group (installed before KillMode=mixed): a `systemctl stop` then sends SIGTERM to every process of the unit itself, llama-server
+    included, so the launcher must not pass that one on (systemd_stopping tells it apart from other SIGTERMs). Else False. Read from INVOCATION_ID (set by
+    systemd), /proc/self/cgroup (the unit's name) and `systemctl show -p KillMode -p MainPID`."""
+    if not sys.platform.startswith("linux") or not os.environ.get("INVOCATION_ID"):
+        return False
+    try:
+        cg = open("/proc/self/cgroup", encoding="utf-8", errors="replace").read()
+        unit, user = _systemd_unit(cg)
+        if not unit:
+            return False
+        r = subprocess.run(["systemctl", "--user" if user else "--system", "show", "-p", "KillMode", "-p", "MainPID", unit],
+                           capture_output=True, text=True, timeout=3)
+        props = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+        # only when the unit's main process is this launcher or one of its ancestors (the on-demand listener, a Type=simple wrapper script): a terminal or
+        # an app started as a service passes INVOCATION_ID on to everything run inside it, and a stop sent there does not come from systemd
+        main = int(props.get("MainPID") or 0)
+        return (unit, user) if props.get("KillMode") == "control-group" and main > 1 and main in _ancestors() else False
+    except Exception:
+        return False
+
+
+def _own_group_child():
+    """SERVER-1465: preexec_fn of every other server or tool the launcher starts (autotune probe, check, measure, run_plain_child): its own session, so a
+    group signal reaches it once, from the launcher (its finally / forward), and PR_SET_PDEATHSIG as before."""
+    _own_group_linux(False)
+
+
 def _die_with_parent_linux():
     """preexec_fn: the child gets SIGTERM when the launcher dies, even if the launcher is killed with SIGKILL."""
     if _PRCTL is not None:
@@ -1820,8 +2048,9 @@ MTP_QWEN4_WHY = ("a qwen4exp model (Qwen4): in our test laptop runs of Qwen4-35B
 
 def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, held=None):
     """Multi-token prediction (I43): the model's own draft head (blk.N.nextn.*) guesses the next 2 tokens, the model checks them in one step; the
-    output can differ slightly for some models (GLM-5.3 code text did). want: True (--mtp), False (--no-mtp), None (default: on in --agent mode, EXCEPT for a dense
-    model: LAUNCHER-1133, it measured slower there; and EXCEPT where `held` gives a reason (MTP_QWEN4_WHY); --mtp still turns it on). -> (on, one-line reason or None)."""
+    output can differ slightly for some models (GLM-5.3 code text did). want: True (--mtp), False (--no-mtp), None (default: off; owner 2026-12-07, DEFAULTS-1148:
+    drafting is opt-in only, never a default). agent: True only where the TOKEN_MODES row mtp is on by default (mtp_choice() reads it; its status is "opt-in", so
+    today never); then a dense model (LAUNCHER-1133, measured slower) and a `held` reason (MTP_QWEN4_WHY) still keep it off. -> (on, one-line reason or None)."""
     if user_spec:
         return False, "moe-cache: MTP: speculative decoding set by your own arguments (--spec-type / --model-draft): left as given"
     if want is False:
@@ -1844,7 +2073,8 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
     if want or agent:
         return True, (f"moe-cache: MTP on: the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(MTP_ARGS)} "
                       f"(the output can differ slightly for some models; {MTP_GAIN}){'' if want else '; --no-mtp turns it off'}")
-    return False, f"moe-cache: this model has an MTP head: --mtp for faster decode ({MTP_GAIN})"
+    return False, (f"moe-cache: MTP off (drafting is opt-in, never a default, in agent mode too): this model has an MTP head; --mtp turns it on for "
+                   f"faster decode ({MTP_GAIN}; the output can differ slightly for some models)")
 
 
 # Model-card sampling (I45): (temp, top_p, top_k, min_p, presence_penalty) per GGUF architecture and mode, as the official Hugging Face cards state
@@ -1865,6 +2095,12 @@ SAMPLING_CARDS = {
 }
 SAMPLING_FLAGS = (("temp", ("--temp", "--temperature")), ("top_p", ("--top-p",)), ("top_k", ("--top-k",)), ("min_p", ("--min-p",)),
                   ("presence_penalty", ("--presence-penalty",)))
+# LAUNCHER-1462: the card's presence penalty is never passed as a server default. llama-server uses a server default for every field a request leaves
+# out, and its penalty step also runs at temperature 0, so a greedy or benchmark request that sends no presence_penalty got the card's 1.5 on its
+# greedy text without asking for it. The value stays in the table: the start line names it, and a client (or `--presence-penalty N` after --) sets it.
+SAMPLING_NOT_DEFAULT = {"presence_penalty"}
+# plain llama-server's own values for the fields the card sets (common/common.h, common_params_sampling), named in the start line only for the flags actually set
+LLAMA_SAMPLING_DEFAULTS = {"--temp": "temperature 0.8", "--top-p": "top-p 0.95", "--top-k": "top-k 40", "--min-p": "min-p 0.05"}
 
 
 def sampling_decide(meta, filename, extra, agent):
@@ -1881,23 +2117,54 @@ def sampling_decide(meta, filename, extra, agent):
         gen = re.search(r"qwen[-_ ]?(3\.8|4)(?![.\d]*\d|exp)", names, re.I)     # only the two cards that were read
         label = f"Qwen{gen.group(1)}" if gen else "Qwen3.8 / Qwen4"
     kw = (arg_after(extra, "--chat-template-kwargs") or "").replace(" ", "")
-    off = (arg_after(extra, "-rea", "--reasoning") == "off" or arg_after(extra, "--reasoning-budget") == "0" or '"enable_thinking":false' in kw
-           or re.search(r"Instruct", names) is not None)
+    rea = arg_after(extra, "-rea", "--reasoning")
+    budget = arg_after(extra, "--reasoning-budget")
+    on = rea == "on" or '"enable_thinking":true' in kw or (budget is not None and budget != "0")
+    # an Instruct name means non-thinking unless a server flag says on (LAUNCHER-1464 critic, finding 11: --reasoning on used to lose to the name)
+    off = (rea == "off" or budget == "0" or '"enable_thinking":false' in kw or (re.search(r"Instruct", names) is not None and not on))
+    # LAUNCHER-1464 (trap 3): a request can turn thinking on or off itself (chat_template_kwargs), and the server cannot see that here. When no server
+    # flag (or an Instruct name) fixes the mode and the card's thinking and non-thinking values differ, only the values both modes share are set
+    # (Qwen: top-k 20, min-p 0); temperature and top-p are left to llama.cpp's defaults or the request. --agent follows the same rule.
+    unknown = not off and not on and "nothink" in modes
     mode = "nothink" if off and "nothink" in modes else ("code" if agent and "code" in modes else "think")
+    if unknown:
+        cols = list(zip(*modes.values()))                       # one column per sampling field, one entry per mode
+        shared = tuple(c[0] if all(x == c[0] for x in c) else None for c in cols)
     gguf = {"temp", "top_p", "top_k", "min_p"} & set(meta.get("sampling") or {})
-    args, kept = [], []
-    for (key, flags), v in zip(SAMPLING_FLAGS, modes[mode]):
+    args, kept, left = [], [], ""
+    for i, ((key, flags), v) in enumerate(zip(SAMPLING_FLAGS, modes[mode])):
+        if unknown and key not in SAMPLING_NOT_DEFAULT:
+            v = shared[i]
         if v is None or any(a == f or a.startswith(f + "=") for a in extra for f in flags):      # `--temp 0.2` and `--temp=0.2`
             continue
+        if key in SAMPLING_NOT_DEFAULT:
+            if v > 0:
+                left = (f"the card's presence penalty {v:g} is not set as a server default (llama-server would apply it to every request that leaves "
+                        f"the field out, a temperature-0 one included): send presence_penalty {v:g} in the request, or pass --presence-penalty {v:g} "
+                        f"after --, if long answers loop")
+            continue        # (a GGUF cannot carry it: llama.cpp reads general.sampling.penalty_last_n / penalty_repeat only, so `gguf` has no presence key)
         if key in gguf:
             kept.append(key.replace("_", "-"))
             continue
         args += [flags[0], f"{v:g}"]
-    if not args:
+    if not args and not left:
         return [], None
-    why = {"think": "thinking", "nothink": "non-thinking", "code": "thinking, its precise-coding values for --agent"}[mode]
+    # the fields the modes do not share, named from `shared` (second critic, finding 4: not a fixed "temperature and top-p")
+    differ = [LLAMA_SAMPLING_DEFAULTS[fl[0]] for (key, fl), v in zip(SAMPLING_FLAGS, shared if unknown else ()) if v is None and fl[0] in LLAMA_SAMPLING_DEFAULTS]
+    why = ("thinking or not is decided per request, so only the values the card's modes share; "
+           + (f"{' and '.join(d.rsplit(' ', 1)[0] for d in differ)} {'is' if len(differ) == 1 else 'are'} left to llama.cpp ({' / '.join(d.rsplit(' ', 1)[1] for d in differ)}) "
+              "or the request; " if differ else "")
+           + "--reasoning on|off after -- fixes the mode and sets its card values"
+           + ("; with --agent, --reasoning on gives the card's precise-coding values" if agent and "code" in modes else "") if unknown else
+           {"think": "thinking", "nothink": "non-thinking", "code": "thinking, its precise-coding values for --agent"}[mode])
+    if not args:        # every other value is yours or the GGUF's: the note about the presence penalty is still said (LAUNCHER-1462 plan review, finding 1)
+        return [], f"moe-cache: sampling ({label} model card, {why}): {left}; --no-sampling-defaults turns this line off"
+    # LAUNCHER-1464 (trap 1): llama-server uses these for every request that leaves a field out, so such answers differ from plain llama.cpp's
     return args, (f"moe-cache: sampling from the {label} model card ({why}): {' '.join(args)}"
-                  + (f"; {', '.join(kept)} from the GGUF" if kept else "") + "; requests that send their own values win; --no-sampling-defaults turns it off")
+                  + (f"; {', '.join(kept)} from the GGUF" if kept else "") + (f"; {left}" if left else "")
+                  + "; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's "
+                  f"({', '.join(LLAMA_SAMPLING_DEFAULTS[f] for f in args[::2] if f in LLAMA_SAMPLING_DEFAULTS)}); requests that send their own values win; "
+                  "--no-sampling-defaults or --exact turns it off")
 
 
 def sampling_args(off, agent, model, extra):
@@ -1907,7 +2174,14 @@ def sampling_args(off, agent, model, extra):
     try:
         planner_path()
         from gguf_plan import sampling_meta
-        args, why = sampling_decide(sampling_meta(model), model, extra, agent)
+        # LAUNCHER-1464: llama-server also takes these from LLAMA_ARG_* variables; a setting there counts as yours (no card value over it, and the thinking mode is known)
+        # every alias counts (critic finding 2: `-rea off` after -- with LLAMA_ARG_REASONING=on set made the card's thinking values win over the flag)
+        env_flags = [x for fl, e in ((("--reasoning", "-rea"), "LLAMA_ARG_REASONING"), (("--reasoning-budget",), "LLAMA_ARG_THINK_BUDGET"),
+                                     (("--chat-template-kwargs",), "LLAMA_ARG_CHAT_TEMPLATE_KWARGS"), (("--temp", "--temperature"), "LLAMA_ARG_TEMPERATURE"),
+                                     (("--top-p",), "LLAMA_ARG_TOP_P"), (("--top-k",), "LLAMA_ARG_TOP_K"), (("--min-p",), "LLAMA_ARG_MIN_P"),
+                                     (("--presence-penalty",), "LLAMA_ARG_PRESENCE_PENALTY"))
+                     if not any(t.split("=", 1)[0] in fl for t in extra) and os.environ.get(e) for x in (fl[0], os.environ[e])]
+        args, why = sampling_decide(sampling_meta(model), model, extra + env_flags, agent)
     except Exception as e:      # LAUNCHER-1234 row 14: said, not silent (the model-card sampling defaults are skipped)
         say(f"moe-cache: could not read the model's sampling defaults ({type(e).__name__}: {e}): none are added", err=True)
         return []
@@ -1998,18 +2272,24 @@ def mtp_held(model):
         return None
 
 
-def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense):
+def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense, tier=False):
     """The one MTP rule of the launcher and the control page: mtp_decide() plus a separate head file (MODELS-1364). `head`/`declared` from the model's own
     file; server_has() -> llama-server has draft-mtp (asked only when it matters). A separate file counts as the head only on an explicit --mtp (want True,
     DECODE-170); in agent mode the line says it is there. -> (on, one-line reason or None, the separate head used (path, layers, bytes) or None).
-    Raises SystemExit like mtp_decide()."""
+    Raises SystemExit like mtp_decide(). tier: an --approx tier with the model's own drafting (spec-exact) asked for it: you chose that tier, so it is not a default
+    and the table does not gate it (it is treated as agent mode was before: on where the model and server allow it, else off with the reason)."""
+    import moe_cache_approx as ax
+    agent_mode = agent
+    agent = (agent and ax.default_on("mtp")) or bool(tier)      # the default-on in agent mode follows the table (row mtp: "opt-in", owner 2026-12-07); --mtp or a tier asks for it
     side = found = None
-    if not head and want is not False and not user_spec and (want or agent):
+    if not head and want is not False and not user_spec and (want or agent or agent_mode):        # agent mode still says a separate head file is there
         found = mtp_sidecar(model)
         if found and want:
             side, head = found, found[1]
     held = mtp_held(model)
     on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held)
+    if not on and not why and held and head and agent_mode and want is None and not user_spec:
+        why = f"moe-cache: MTP off: {held}; --mtp turns it on"        # agent mode still says why a held-back head is not used (it was told before MTP became opt-in)
     if found and not side:
         why = (why + "; " if why else "moe-cache: MTP off: ") + (f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it "
                                                                   "(a separate head measured slower on our test machines with a model bigger than RAM)")
@@ -2018,14 +2298,12 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense)
     return on, why, side
 
 
-def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
+def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
     has a head, llama-server --help."""
     user_spec = arg_after(extra, "--spec-type", "--model-draft", "-md") is not None
     if exact:                       # LAUNCHER-984: --exact turns every token-changing mode off (an explicit --mtp is refused in approx_stage)
         return []
-    import moe_cache_approx as ax
-    agent = agent and ax.default_on("mtp")          # the default-on in agent mode follows the table; --mtp still asks for it
     try:
         planner_path()
         from gguf_plan import mtp_layers
@@ -2039,7 +2317,7 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None):
             return "draft-mtp" in ls_help(ls)
         except Exception:
             return False
-    on, why, side = mtp_choice(want, agent, model, head, declared, server_has, user_spec, is_dense_model(model) if dense is None else dense)
+    on, why, side = mtp_choice(want, agent, model, head, declared, server_has, user_spec, is_dense_model(model) if dense is None else dense, tier=tier)
     if why:
         say(why)
     if not on:
@@ -2128,6 +2406,23 @@ SLOW_PATH_LINES = [
     ("alloc", re.compile(r"could not allocate GPU memory for a long-prompt block: blocks stay on the CPU for \d+ graphs")),
     ("no-pin", re.compile(r"no pinned host buffer for the long-prompt block")),
 ]
+
+
+SLOT_PURGE_RE = re.compile(r"purging slot (\d+) with (\d+) tokens")
+
+
+def slot_purge_note(line):
+    """One plain sentence (once per server) when llama-server pushed an idle conversation out of the context (LAUNCHER-1462 side bug 3), else None.
+    llama-server's slots (4 by default) share ONE pool of --ctx cells; when a new conversation lands on another slot while an idle one still holds its tokens
+    (idle slots are cleared at the start of a new task only with a prompt cache; --cache-ram 0 turns that off), the pool runs out part way through the new
+    prompt: llama-server prints "failed to prepare attention ubatches / failed to find a memory slot", purges the idle slot and retries the same batch.
+    Laptop repro 2026-12-10 (Qwen3.6-35B-A3B, ctx 52224, --cache-ram 0, two different 31k prompts): exactly those lines, and every request finished normally."""
+    m = SLOT_PURGE_RE.search(line)
+    if not m:
+        return None
+    return ("moe-cache: note: the 'failed to find a memory slot' / 'purging slot' lines above are llama-server's normal recovery, not a crash: its slots "
+            f"share the one --ctx pool, so it dropped an idle conversation (slot {m.group(1)}, {m.group(2)} tokens) to make room and carried on with this "
+            "request. That conversation is processed again if it comes back. One conversation at a time: -- -np 1 gives it the whole context")
 
 
 def slow_path_note(line):
@@ -2279,7 +2574,8 @@ def shrink_known_fail(gcmib, fail_mib):
 
 def kv_key(cmd):
     """The KV cache types of a command as the cache-failure record keys them (the one place, for saving and looking up)."""
-    return (arg_after(cmd, "-ctk", "--cache-type-k") or "f16", arg_after(cmd, "-ctv", "--cache-type-v") or "f16")
+    k, v = kv_given(cmd)              # flags, else LLAMA_ARG_CACHE_TYPE_K / _V (DeepSeek c203654e note 3)
+    return (k or "f16", v or "f16")
 
 
 def plan_known_cache(gcmib, st, auto_mib=None):
@@ -2343,6 +2639,8 @@ def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sl
     """run_child_once, and when llama-server stops before it is ready because the GPU ran out of memory at load (another program took the memory
     after the plan was made: desktop PC 2026-10-30, the control page planned with 13.4 GiB free), ask `oom_retry()` for a new command (it measures the
     free GPU memory again and plans again) and start once more. One retry only."""
+    global STOP_ASKED
+    STOP_ASKED = False        # DeepSeek c3fbbc69 F1: a stop from an earlier call in this process does not block this one's retries
     with OwnsPort(port):
         return _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry, tune_retry)
 
@@ -2351,29 +2649,35 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
     rc, seen = run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep)
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)
     quiet = quiet or bool(seen.get("user_stop"))       # audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
+    def stopped():
+        """A stop came: this server's own (quiet), or a SIGTERM after it ended (STOP_ASKED). Read again at each retry gate and right before a retry starts
+        (DeepSeek 62d202bd item 2, c3fbbc69 C3): a stop that lands while the retry is being planned still wins."""
+        return quiet or STOP_ASKED
     if getattr(seen.get("guard"), "stopped", None):
         # LAUNCHER-1029: the commit guard ended llama-server because free commit ran out. TerminateProcess gives exit code 1 (not "quiet"), and a log with an out-of-memory
         # line would then start a second load from the same low commit: the thing the guard exists to prevent. No retry; the guard's reason is already said.
         say_exit(rc, seen, expect_plugin and port)
         return rc
-    if rc not in (0, None) and not quiet and tune_retry and not seen["ready"]:
+    if rc not in (0, None) and not stopped() and tune_retry and not seen["ready"]:
         # LAUNCHER-1045: the server did not come up with a plan the auto-tune picked: the pick is marked bad and the plan as it is starts once. The other retries still apply to that
         # load (a start without the GPU cache keeps the out-of-memory and KV retries as before); a plan WITH the cache keeps only the out-of-memory retry, which is the cache fallback
         # (LAUNCHER-1200: so a cache plan can make three loads in the worst case: picked plan, plan as it is, no cache)
         new = tune_retry(rc, seen)
-        if new:
+        if new and not stopped():
             return _run_child(new[0], new[1], port, expect_plugin, mem_limit, allow_sleep, oom_retry, None if "--moe-cache-mib" in new[0] else kv_retry, None)
-    if rc not in (0, None) and not quiet and kv_retry and seen.get("kvabort") and not seen["ready"]:
+    if rc not in (0, None) and not stopped() and kv_retry and seen.get("kvabort") and not seen["ready"]:
         # The known abort (Granite 1B, 63a07fa) prints only "ggml-impl.h:NNN: fatal error", nothing about the KV type, so the text cannot be narrowed further; the retry is
         # limited instead to: an abort before the server was ready, a q8_0 KV cache this launcher chose (kv_retry is None otherwise), and ONE retry. The matched line is logged.
         new = kv_retry()
-        if new:
+        if new and not stopped():
             say(f"moe-cache: abort line that triggered the f16 KV retry: {seen['kvabort']}", err=True)
             return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True)[0]
-    if rc not in (0, None) and not quiet and oom_retry and seen["oom"] and not seen["ready"]:
+    if rc not in (0, None) and not stopped() and oom_retry and seen["oom"] and not seen["ready"]:
         new = oom_retry()
-        if new:
+        if new and not stopped():
             return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True)[0]
+    if STOP_ASKED:
+        seen = dict(seen, user_stop=True)       # DeepSeek c3fbbc69 F3: the exit line knows a stop came
     say_exit(rc, seen, expect_plugin and port)
     return rc
 
@@ -2403,6 +2707,7 @@ foreach ($k in $e.Keys) { $p = $k.Split('|'); if ($e[$k] -ge 0.5) { "gpu`t$($n[$
 (Get-Counter '\GPU Process Memory(*)\Dedicated Usage').CounterSamples | ForEach-Object { if ($_.CookedValue -ge 100MB -and $_.InstanceName -match 'pid_(\d+)_') { "mem`t$($n[$Matches[1]])`t$([int]($_.CookedValue/1MB))" } }
 Get-Process | ForEach-Object { $d = $_.TotalProcessorTime.TotalSeconds - $c1[[string]$_.Id]; if ($c1.ContainsKey([string]$_.Id) -and $d -ge 0.3) { "cpu`t$($_.ProcessName)`t$([math]::Round($d / 3 * 100))" } }
 """
+STOP_REPEAT_S = 2.0          # DeepSeek 73a87bcd item 2: a second SIGTERM this long after the one passed on kills a server that did not exit (sooner ones are repeats)
 STOP_TERM_S, STOP_KILL_S = 30.0, 45.0          # row 9: seconds after the first Ctrl-C before the launcher terminates / kills a server that did not exit
 BUSY_SKIP = {"idle", "system", "dwm", "csrss", "llama-server", "python", "pythonw", "powershell", "pwsh", "conhost", "moe-cache", "memory compression", "registry"}
 BUSY_LIMITS = {"gpu": 5.0, "mem": 1000.0, "cpu": 50.0}     # % of the engine, MB of GPU memory, % of one core: below these nothing is said
@@ -2485,10 +2790,10 @@ def say_exit(rc, seen, with_ready):
         return
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)   # Ctrl-C / terminate
     if seen.get("user_escalated") and not quiet:
-        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C (it did not exit by itself)", err=True)
+        say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
     if rc not in (0, None) and not quiet:
-        say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
+        say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
 
 
 def meminfo_available():
@@ -2666,6 +2971,9 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
             return None
         if any(x in RECORD_SKIP_FLAGS or x.startswith(tuple(f + "=" for f in RECORD_SKIP_FLAGS)) for x in cmd) or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") not in (None, "99", "999"):
             return None                     # the user's own tensor placement or GPU split: the weights figure would not be the plan's (critic M4)
+        ub_run = ub_of_cmd(cmd, ctx)            # LAUNCHER-1480: the micro-batch llama.cpp runs (your -ub capped by -b and the context): the record's key
+        if "draft-mtp" in cmd and draft_ub_of(cmd) is not None and draft_ub_of(cmd) != ub_run:
+            return None                     # LAUNCHER-813: the draft ran at its own --spec-draft-n-ubatch; the record key has no draft micro-batch, so nothing is recorded (critic 27b0c837 #1)
         runs[0] += 1
         free_plan = getattr(a, "plan_free_mib", None)
         if runs[0] == 1 and free_plan and getattr(a, "plan_free_source", None) in ("nvidia-smi", "nvidia-smi-free"):
@@ -2676,10 +2984,9 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
                     free_plan = None
             except Exception:
                 free_plan = None
-        ub = arg_after(cmd, "-ub", "--ubatch-size")
         mtp = "draft-mtp" in cmd            # an MTP load is recorded with the draft context told apart (follow-up 1); its gap is not learned (planner/load_record.py: entries)
         return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
-                            "ub": int(ub) if (ub or "").isdigit() else 0,
+                            "ub": ub_run or 0,
                             "kv": kv_key(cmd),
                             "engine": engine, "mtp": mtp, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
                             "gpu_expert_mib": gpu_expert_bytes(lay, min(int(n), lay["n_layers"])) / 2**20,
@@ -2693,6 +3000,10 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
                                                            and "--moe-cache-mib" not in cmd) else None,
                             "free_source": getattr(a, "plan_free_source", None)})
     return make
+
+
+STOP_ASKED = False        # a SIGTERM reached the launcher during this run_child call (reset at its start): no retry starts after it
+SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
 
 
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False):
@@ -2713,11 +3024,74 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         env, hide_extra = dict(env, LLAMA_ARG_LOG_VERBOSITY="4"), True
     kw = {"env": env, "stderr": subprocess.PIPE}
     low = env.get("MOE_CACHE_LEAVE_ROOM", "0") not in ("", "0")       # --leave-room: the user's own programs come first
-    if sys.platform.startswith("linux"):
-        kw["preexec_fn"] = _child_low_linux if low else _die_with_parent_linux
+    own_group = sys.platform.startswith("linux")
+    sysd_group = own_group and systemd_kills_group()      # read before the server starts: the SIGTERM handler below must be in place at once
+    if own_group:
+        kw["preexec_fn"] = (lambda: _own_group_linux(low))
     elif low and WINDOWS:
         kw["creationflags"] = 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS
     p = subprocess.Popen(cmd, **kw)
+    # term["at"]: monotonic time at which a SIGTERM is passed on; "sent": when it was (at most one forward per run, DeepSeek b0d5c451 item 4); "asked": a
+    # SIGTERM came; "kill": a later SIGTERM asked for the kill (DeepSeek 73a87bcd item 2); "why": why the launcher killed it (said once, by say_exit).
+    # Only the main thread signals or polls the server (b0d5c451 item 1); the decide thread sets "at" and prints, and never signals the server
+    term = {"at": None, "sent": None, "asked": False, "kill": False, "why": None}
+    escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C or SIGTERM stays silent)
+    def note(msg):
+        try:
+            say(msg, err=True)
+        except Exception:              # stderr gone (closed pipe, no console): the stop goes on without its line (DeepSeek 73a87bcd item 1)
+            pass
+    def forward_term():
+        """Main thread only (the wait loop, or the SIGTERM handler on the plain path): passes a pending SIGTERM on, once; a server that has not exited
+        STOP_KILL_S later, or when a second SIGTERM asked for it, is killed (DeepSeek 73a87bcd item 2)."""
+        try:
+            if term["at"] is not None and term["sent"] is None and time.monotonic() >= term["at"]:
+                term["sent"] = time.monotonic()
+                if p.poll() is None:
+                    p.terminate()
+            elif term["sent"] is not None and p.poll() is None and (term["kill"] or time.monotonic() - term["sent"] > STOP_KILL_S):
+                term["why"] = "a second SIGTERM came" if term["kill"] else f"it did not exit {STOP_KILL_S:g} s after the SIGTERM"
+                p.kill()
+                escalated[0] = True
+                term["sent"], term["kill"] = float("inf"), False        # once; the line comes from say_exit (DeepSeek aaef9082 item 2)
+        except OSError:
+            pass
+    def stop(sig, frame):
+        global STOP_ASKED
+        STOP_ASKED = True
+        if term["asked"]:
+            if term["sent"] is not None and time.monotonic() - term["sent"] >= STOP_REPEAT_S:
+                term["kill"] = True                                    # the main loop kills it within a second and says so
+            return
+        term["asked"] = True
+        if not sysd_group:
+            term["at"] = time.monotonic()
+            forward_term()
+            return
+        def decide():
+            """DeepSeek d290e818 item 1: only systemd's own stop of a KillMode=control-group unit also signals llama-server; any other SIGTERM (kill <pid>,
+            the on-demand idle stop) is passed on. State unreadable: the server gets SYSD_GRACE_S to end on systemd's signal, then it is passed on.
+            Only decides: the main loop sends (item 1) and says nothing else to the server."""
+            st = systemd_stopping(sysd_group)
+            if st is True:
+                note("moe-cache: SIGTERM: systemd is stopping this unit and signals llama-server itself; not passed on")
+            elif st is False:
+                term["at"] = time.monotonic()
+                note("moe-cache: SIGTERM: not a systemd stop of this unit (unit still active): passed on to llama-server")
+            else:
+                term["at"] = time.monotonic() + SYSD_GRACE_S
+                note(f"moe-cache: SIGTERM: this unit's state could not be read: llama-server gets {SYSD_GRACE_S:g} s to end on systemd's stop, then it is passed on")
+        threading.Thread(target=decide, daemon=True).start()
+    if not WINDOWS:
+        signal.signal(signal.SIGTERM, stop)        # at once after the start (DeepSeek d290e818 item 4): a SIGTERM from here on reaches the server
+    def fwd_int():
+        """SERVER-1375: on Linux the server is in its own session, so the terminal's Ctrl-C does not reach it: the launcher passes each one on."""
+        if own_group:
+            try:
+                if p.poll() is None:
+                    p.send_signal(signal.SIGINT)
+            except OSError:
+                pass
     if env.get("MOE_CACHE_GPU_MEM_LOG", "") not in ("", "0"):         # R2-06, default off: dedicated / shared GPU memory of llama-server, once a second
         try:
             planner_path()
@@ -2757,6 +3131,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     rec.feed(line)
                     if b"model loaded" in line:
                         rec.finish()                 # the load's figures, kept even when the server is killed later
+                        if rec.note and not getattr(rec, "note_said", False):     # LAUNCHER-1480 (R22): a load whose buffer sizes were not stored as planned says so, once
+                            rec.note_said = True
+                            say(f"moe-cache: load record: {rec.note}", err=True)
                 except Exception:
                     pass
             # a verbosity-4 line the user did not ask for (it was fed to the recorder above) is not printed; the checks below still read every line
@@ -2775,6 +3152,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 say(cpn[1], err=True)
             if GGML_ABORT_RE.search(line.decode(errors="replace")):
                 seen["kvabort"] = line.decode(errors="replace").strip()[-200:] or True       # the matched line, so the retry can say which abort it answered
+            if b"purging slot" in line and not seen.get("purge"):
+                pn = slot_purge_note(line.decode(errors="replace"))
+                if pn:
+                    seen["purge"] = True
+                    say(pn, err=True)
             if b"moe-cache:" in line:
                 seen["plugin"] = True
                 seen["last"] = line.decode(errors="replace").strip()
@@ -2820,12 +3202,10 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     return
                 time.sleep(1)
         threading.Thread(target=check, daemon=True).start()
-    def stop(sig, frame):
-        p.terminate()
-    if not WINDOWS:
-        signal.signal(signal.SIGTERM, stop)
+    if sysd_group:
+        say("moe-cache: this systemd unit has KillMode=control-group (installed before v0.3.10): systemd stops llama-server itself, so the launcher does not "
+            "pass systemd's stop on (other SIGTERMs still are). Install the unit again (on-demand --install-autostart, or add KillMode=mixed to your own unit) for a clean stop", err=True)
     saved = False
-    escalated = [False]                # True once the launcher itself terminated or killed the server (a graceful exit after Ctrl-C stays silent)
     first_int = [None, 0]              # audit 2026-12-06 row 9: time of the first Ctrl-C, and how many came
     def escalate():
         """After a Ctrl-C the child got the same signal and may still be saving: it gets time. A second Ctrl-C (or 30 s after the first) terminates it, a third (or 45 s) kills it:
@@ -2842,28 +3222,34 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             pass
         except KeyboardInterrupt:          # another Ctrl-C while signalling: counted, and the next look escalates further
             first_int[1] += 1
+            fwd_int()
     while True:
         try:
             try:
                 rc = p.wait(timeout=1)             # never an unbounded wait: on Windows Ctrl-C cannot interrupt WaitForSingleObject, and after a first Ctrl-C the time limits above must act
                 break
             except subprocess.TimeoutExpired:
+                forward_term()
                 escalate()
-            except KeyboardInterrupt:      # the child got the same Ctrl-C; wait for it to finish
+            except KeyboardInterrupt:      # the child got the same Ctrl-C (Linux: passed on by fwd_int); wait for it to finish
                 first_int[0] = first_int[0] or time.monotonic()
                 first_int[1] += 1
+                fwd_int()
                 try:
                     if WINDOWS and env.get("MOE_CACHE_PROFILE") and not saved and p.poll() is None:
                         saved = True           # Windows may end the server without its save at exit: ask for the save first (at most 30 s)
                         win_request_save(p.pid, env["MOE_CACHE_PROFILE"], timeout=30, proc=p)
                 except KeyboardInterrupt:      # a second Ctrl-C (also inside poll()): stop waiting for the save, count it
                     first_int[1] += 1
+                    fwd_int()
                 escalate()
                 continue
         except KeyboardInterrupt:          # a Ctrl-C that landed inside a handler or between two lines of the loop: counted like any other, the next pass escalates
             first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
-    seen["user_stop"] = bool(first_int[1])
+            fwd_int()
+    seen["user_stop"] = bool(first_int[1]) or term["asked"]      # DeepSeek aaef9082 item 1: any SIGTERM (passed on or systemd's own) is a stop, never a failure to retry
+    seen["stop_why"] = term["why"]
     seen["user_escalated"] = escalated[0]
     release_awake()
     pump_t.join(timeout=5)             # the last lines llama-server printed (why it stopped) come before the launcher's own verdict
@@ -2877,8 +3263,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     return rc, seen
 
 
-def exit_reason(rc, ready):
-    """One line on why llama-server stopped (the Claw's cache-mode crash ended the launcher without a word: RESULTS 50)."""
+def exit_reason(rc, ready, after_stop=False):
+    """One line on why llama-server stopped (the Claw's cache-mode crash ended the launcher without a word: RESULTS 50). after_stop: a Ctrl-C or SIGTERM
+    came first, so a SIGKILL is the end of that stop (systemd's, or another process's), not an out-of-memory kill (DeepSeek 62d202bd item 1)."""
     when = "" if ready is None else (" after it was ready" if ready else " before it was ready")
     if WINDOWS:
         code = rc & 0xFFFFFFFF
@@ -2891,7 +3278,9 @@ def exit_reason(rc, ready):
             nm = signal.Signals(-rc).name
         except ValueError:
             nm = f"signal {-rc}"
-        hint = " (killed: out of memory? check 'journalctl -k' or the cgroup limit)" if -rc == signal.SIGKILL else ""
+        hint = ("" if -rc != signal.SIGKILL else
+                " (killed after the stop request, by systemd or another process; not a crash)" if after_stop else
+                " (killed: out of memory? check 'journalctl -k' or the cgroup limit)")
         return f"llama-server was stopped{when} by {nm}{hint}"
     return f"llama-server exited{when} with code {rc}"
 
@@ -2904,13 +3293,13 @@ SERVER_HELP = """\
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012, docs/results/archive/results-old-laptop.md section 31).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
 --exact    turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
-           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: not measured) and MTP in agent mode (not for dense or qwen4exp models); the KV cache stays f16 unless it cannot fit the GPU at all
+           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured; MTP drafting is opt-in with --mtp, in agent mode too); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
            it under <cache>/autotune/. Later starts use the stored pick. --retune measures again. --exact and every flag of yours win (a dimension you set is left alone); --dry-run and --plan-json only show the stored pick
 --plan-file PATH  write the launch plan as JSON there: every setting the launcher decided, its value, where it came from (probe / measured / constant / user / llama) and a plain reason. A real start writes it to <cache>/plans/port-PORT.json and prints a short summary; --plan-json shows the same under "settings"
 --long-prompt  the long-prompt mode: a prompt chunk of 4096 tokens (-ub 4096) with the f16 KV cache, only when the memory plan of this card leaves room for it (otherwise nothing
-           changes). It is ON BY DEFAULT from 32k up to 128k context (--long-prompt asks for it at any context). NOT MEASURED with the f16 KV cache (answers may be slower; a PC A B B A is queued). Answers
+           changes). It is ON BY DEFAULT from 32k up to 128k context (--long-prompt asks for it at any context). With the f16 KV cache its speed was measured on one model only and its quality is NOT MEASURED (answers may be slower). Answers
            differ from plain llama.cpp's only through the bigger batch (docs/reference/exactness.md). Not with --exact, --stock or your own --ub
 --kv-4bit        dense models: when the q8_0 KV cache would still spill the GPU, also try K q8_0 / V q4_0 and then q4_0 / q4_0 before moving layers to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
 --no-long-prompt  turn the long-prompt mode off: -ub 2048 and the f16 KV cache, as before v0.3.8 (also switches the plugin's 64-token GPU threshold off)
@@ -2964,12 +3353,17 @@ SERVER_HELP = """\
 --no-auto-fit  dense model: pass -ngl 99 again (a file bigger than the GPU then aborts at load)
 --no-starter  do not start from the shipped usage profile for this model family when you have no profile yet (the shipped agent one profiles/<arch>-<layers>x<experts>.agent.usage if shipped, else profiles/<arch>-<layers>x<experts>.usage)
 --mtp / --no-mtp  multi-token prediction with the model's own draft head (blk.N.nextn.*, e.g. Qwen3.6, GLM-5.3): --spec-type draft-mtp --spec-draft-n-max 2.
-           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). On by default with --agent when the model has the head
-           and llama-server has draft-mtp; one line says why it is on or off
+           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). Opt-in: off by default, in --agent mode too
+           (owner decision: drafting is never a default); one line says why it is on or off
 --no-sampling-defaults  do not pass the model card's sampling settings. By default, for Qwen3 / 3.5 / 3.6 / 3.8 / Qwen3-Next and GLM models,
-           temperature, top-p, top-k, min-p and presence penalty follow the official card for the mode (thinking unless --reasoning off; --agent:
-           the card's coding values where it has them), skipping any you pass after -- and any the GGUF carries; low-bit quants loop less with them.
-           Requests that send their own values (agents send a temperature) still win
+           top-k and min-p follow the official card; temperature and top-p only when the server fixes the mode (--reasoning on|off,
+           --reasoning-budget, enable_thinking in --chat-template-kwargs, or an Instruct model), since a request can switch thinking itself
+           (--agent with a fixed mode: the card's coding values where it has them), skipping any you pass after -- and any the GGUF carries;
+           low-bit quants loop less with them. These are server defaults, so a request that leaves a field out gets answers that differ from
+           plain llama.cpp's. --exact and --stock set none of them.
+           Requests that send their own values (agents send a temperature) still win. The card's presence penalty is not set as a server
+           default: llama-server would apply it to every request that leaves the field out, a temperature-0 one included. The start line
+           names the card's value; send it in the request (presence_penalty) or pass --presence-penalty N after -- if long answers loop
 --api-key KEY  require this key on the API (passed to llama-server; better: LLAMA_API_KEY, not visible in the process list); needed when other machines can reach the server
 MOE_CACHE_PYTHON  python with the gguf package for the planner (default: this python)"""
 
@@ -3011,7 +3405,12 @@ def prompt_cache_note(cram, extra, agent):
     slots = f"{np_} slot{'s' if str(np_) != '1' else ''} (-np)" if np_ else "llama-server's default number of slots"
     cp = arg_after(extra, "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
     cps = f", {cp} checkpoint{'s' if str(cp) != '1' else ''} per slot" if cp is not None and agent else ""
-    return f"moe-cache: prompt cache: {mem}; {slots}{cps}. To change it: moe-cache-server ... -- --cache-ram MiB"
+    pool = ""
+    if re.fullmatch(r"-?\d+", str(cram)) and int(cram) == 0 and str(np_) != "1":
+        # LAUNCHER-1462 side bug 3: without a prompt cache llama-server does not clear idle slots, and its slots share the one --ctx pool
+        pool = ("; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then "
+                "drops the idle one (it prints 'failed to find a memory slot', its normal recovery)")
+    return f"moe-cache: prompt cache: {mem}; {slots}{cps}{pool}. To change it: moe-cache-server ... -- --cache-ram MiB"
 
 
 def default_alias(model):
@@ -3447,8 +3846,8 @@ def settle_first_start(plan, replan):
         diff = ["other settings (cache size, -ot, environment other than the RAM readings)"]
     n1, n2, u1, u2 = num(plan.cmd, "--n-cpu-moe", "-ncmoe"), num(p2.cmd, "--n-cpu-moe", "-ncmoe"), num(plan.cmd, "-ub", "--ubatch-size"), num(p2.cmd, "-ub", "--ubatch-size")
     g1, g2 = num(plan.cmd, "--moe-cache-mib"), num(p2.cmd, "--moe-cache-mib")
-    kvq = (kv_fit_index(arg_after(p2.cmd, "-ctk", "--cache-type-k"), arg_after(p2.cmd, "-ctv", "--cache-type-v"))
-           > kv_fit_index(arg_after(plan.cmd, "-ctk", "--cache-type-k"), arg_after(plan.cmd, "-ctv", "--cache-type-v")))          # a step down the KV ladder (f16, q8/q8, K q8 / V q4, q4/q4): less memory, a quality cost
+    kvq = ((kv_fit_index(*kv_given(p2.cmd)) or 0)
+           > (kv_fit_index(*kv_given(plan.cmd)) or 0))          # a step down the KV ladder (f16, q8/q8, K q8 / V q4, q4/q4): less memory, a quality cost
     stricter = (kvq or (n1 is not None and n2 is not None and n2 > n1) or (u1 is not None and u2 is not None and u2 < u1)
                 or (g1 is not None and g2 is not None and g2 < g1))          # a smaller GPU expert cache and a KV switch to a quantized type count too (-ot moves are not looked at: slower, never an out-of-memory risk, but a quantized KV cache is a quality change, so it needs its measured reason)
     c1, c2 = mib(plan), mib(p2)
@@ -3682,10 +4081,17 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
             say(f"moe-cache: --multi-gpu: not applied ({why}): the one-card plan stands")
         return ncmoe, extra
     free = [c["free_mib"] * 2**20 for c in cards]
+    kv = kv_plan_type(extra, kv_q8)          # your own -ctk / -ctv sized as given (q4_0, a K / V pair), as the one-card plan does
     # (Windows commit: commit_stage counts the whole server after the plan; the old fixed 4 GiB cap of the pool is gone, LAUNCHER-991)
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}
     kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the first card keeps the full long-prompt block room, as the one-card plan does (LAUNCHER-1303/1236)
-    res = multigpu.launch_args([dict(c, free_mib=f / 2**20) for c, f in zip(cards, free)], model, ctx, kv_q8=kv_q8, ub=int(ub) if (ub or "").isdigit() else None, **kw)
+    kw.update(mtp="draft-mtp" in extra, mtp_draft_ub=draft_ub_of(extra) if "draft-mtp" in extra else None, draft_model=user_draft_spec(a, extra, model))      # LAUNCHER-813
+    # LAUNCHER-1480 (Codex d061ace4 B2): the split is sized for the micro-batch the command will run: your -ub after -- (layers_stage returns no -ub for it) or --ub,
+    # capped as llama.cpp caps it; else the launcher's own -ub
+    bp = batch_plan(a, extra, ctx)
+    ub_n = bp["eff"] if bp["asked"] else (int(ub) if (ub or "").isdigit() else None)
+    res = multigpu.launch_args([dict(c, free_mib=f / 2**20) for c, f in zip(cards, free)], model, ctx, kv_q8=kv, ub=ub_n, **kw)
+    a.mg_ub_over = bool((res.get("plan") or {}).get("ub_over"))      # the split's own estimate: that -ub does not fit even the largest card (used when llama-fit-params gives no projection)
     if "skip" in res:
         say(f"moe-cache: --multi-gpu: not applied ({res['skip']}): the one-card plan stands")
         return ncmoe, extra
@@ -3694,8 +4100,9 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     fp = gguf_plan.find_fit_params(mg.get("ls"))
     if fp:       # MG2 (PROTOTYPE): llama.cpp's own projection for the same flags, per card, next to our plan; it only reports, the plan stands
         ubn = int(res["plan"]["ub"]) if res.get("plan") else 1024
-        chk = multigpu.fit_check(fp, model, ctx, ubn, res["args"], res["n_cpu_moe"], cards, kv_q8=kv_q8)
+        chk = multigpu.fit_check(fp, model, ctx, ubn, res["args"], res["n_cpu_moe"], cards, kv_q8=kv)
         if chk:
+            a.mg_ub_over = False         # llama.cpp's own projection per card judges the split (and says a card that is over): no second, one-card estimate (Codex 3a3f83f4 note 1)
             say("moe-cache: --multi-gpu: llama-fit-params projects " + "; ".join(f"{d} {need / 1024:.1f} of {free / 1024:.1f} GiB free" for d, need, free in chk["rows"]) +
                 (f"; {', '.join(chk['over'])} would not leave 256 MiB for the plugin's block: use a smaller --ub or context" if chk["over"] else ""), err=bool(chk["over"]))
         else:
@@ -3764,7 +4171,7 @@ def launch_plan(a, extra, argv, machine=None, quiet=False):
     return plan
 
 
-def loop_final_ok(cmd, model):
+def loop_final_ok(cmd, model, allow_ub=None):
     """INKLING-1250 (critic d608376c B1): the measured case judged on the FINAL llama-server command (after the commit check and every later stage): -ub LOOP_DEFAULT_UB,
     no --no-op-offload, no GPU-cache placement (999), and no loop-layer expert on the CPU by --n-cpu-moe N (layers 0..N-1) or by an -ot ...=CPU pattern. The final -c picks the tier: up to 64k (or none) no loop layer on the CPU; above it, up to 128k, exactly the CPU layers of loop_wide_layout; above 128k never."""
     lm = loop_meta(model)
@@ -3776,7 +4183,10 @@ def loop_final_ok(cmd, model):
     if (str(ctx or "").isdigit() and int(ctx) > LOOP_SWITCH_WIDE_CTX) or (wide and lm[0] not in LOOP_WIDE_ARCHS):
         return False
     loop_cpu, all_cpu = set(), set()
-    if str(arg_after(cmd, "-ub", "--ubatch-size")) != str(LOOP_DEFAULT_UB) or "--no-op-offload" in cmd or "-nopo" in cmd:
+    # INKLING-1250 graded step (12-11): allow_ub is set only by _loop_switch_plan's ub 256 step (a.loop_ub_step) and only counts in the wide tier; a -ub 256 of yours, the 64k tier
+    # and any later stage that moves -ub stay outside the measured case (tests/inkling_loop_test.py)
+    want_ub = str(allow_ub) if (allow_ub and wide) else str(LOOP_DEFAULT_UB)
+    if str(arg_after(cmd, "-ub", "--ubatch-size")) != want_ub or "--no-op-offload" in cmd or "-nopo" in cmd:
         return False
     nc = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
     if nc is not None and (not str(nc).isdigit() or int(nc) > ls_):
@@ -3801,14 +4211,69 @@ def _loop_case_ok(a, cmd, model):
     """The loop stage's facts and the final command together are a measured case: up to 64k no loop layer on the CPU; above it the measured layout (two loop layers), with its headroom check passed."""
     wide = loop_wide_ctx(arg_after(cmd, "-c", "--ctx-size"))
     layers = a.loop_cpu_loop == 2 and getattr(a, "loop_wide_ok", False) if wide else a.loop_cpu_loop == 0
-    return bool(a.loop_switched and a.loop_opo is True and layers and loop_final_ok(cmd, model))
+    return bool(a.loop_switched and a.loop_opo is True and layers and loop_final_ok(cmd, model, getattr(a, "loop_ub_step", None) if wide else None))
+
+
+LOOP_UB_STEP = 256       # INKLING-1250 graded step (owner 12-11 "Fix all, tag tomorrow"): the stock 128k layout at -ub 256 when -ub 512 has no room for op-offload's copies.
+                         # Compute buffer by the planner's formula at 128k (gguf_plan.loop_compact_mib, the larger of the laptop's 198.1 MiB per 128 of -ub and the PC fit, +15 %;
+                         # at 128k the PC fit is the larger): 1270 MiB at -ub 512, 635 at 256, so the step frees ~635 MiB. Formula, not a recorded load. NOT measured at 64k-128k
+                         # before v0.3.10 (PC spec n1212b).
+                         # MOE_CACHE_LOOP_UB_STEP=0 turns it off (the old rule: the plugin).
+
+
+def loop_ub_step_on():
+    """The graded -ub 256 step of the 128k looped-model switch: on unless MOE_CACHE_LOOP_UB_STEP=0/false/no/off."""
+    return os.environ.get("MOE_CACHE_LOOP_UB_STEP", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _loop_case_why(t, cmd, model):
+    """INKLING-1250 (12-11): why the check pass did not keep the switch, in words (the plan line names the failing check: never silent). (why, room) where room is True when
+    only the GPU room failed in the 128k tier (the headroom bar, or more CPU layers than the measured layout): the case the -ub 256 step may fix."""
+    wide = loop_wide_ctx(arg_after(cmd, "-c", "--ctx-size"))
+    if not getattr(t, "loop_switched", False):
+        return "the switch's conditions do not hold: " + (getattr(t, "loop_switch_why", None) or "outside its scope (see loop_keeps_stock)"), False
+    if wide and getattr(t, "loop_wide_n_fail", None):
+        return t.loop_wide_n_fail, bool(getattr(t, "loop_wide_room_fail", False))
+    if wide and getattr(t, "loop_wide_sums", None) and not getattr(t, "loop_wide_ok", False):
+        return "the headroom check failed: " + t.loop_wide_sums, bool(getattr(t, "loop_wide_room_fail", False))
+    if getattr(t, "loop_opo", None) is not True:
+        return "op-offload is off in this plan (" + (getattr(t, "loop_opo_why", None) or "no reason recorded") + ")", False
+    if (t.loop_cpu_loop != 2) if wide else (t.loop_cpu_loop != 0):
+        return f"{t.loop_cpu_loop} loop layer(s) on the CPU, not the measured {2 if wide else 0}", False
+    ub = arg_after(cmd, "-ub", "--ubatch-size")
+    return (f"the final command left the measured case (-ub {ub}, op-offload {'off' if '--no-op-offload' in cmd else 'on'}, or the CPU layers changed by a later stage such "
+            "as the commit check)"), False
+
+
+def _loop_check_pass(a0, x0, argv, machine, notes, outer_quiet, mdl, step=None):
+    """One quiet plan with the switch armed (and the -ub step when given); returns (ok, why, room_fail). Says nothing."""
+    import copy
+    t, tx = copy.deepcopy(a0), list(x0)
+    t.loop_armed, t.loop_switched, t.loop_opo, t.loop_cpu_loop = True, False, None, None
+    t.loop_ub_step = step
+    t.autotune_probe = False                      # critic c6755b25 N1: the check pass must not measure
+    _TL.quiet = outer_quiet + 1
+    n0 = len(notes)
+    try:
+        tplan = _launch_plan(t, tx, argv, machine)
+        cmd = getattr(tplan, "cmd", None) or []
+        ok = _loop_case_ok(t, cmd, mdl)
+        why, room = ("", False) if ok else _loop_case_why(t, cmd, mdl)
+    except Exception as e:
+        ok, why, room = False, f"the check plan failed ({type(e).__name__}: {e})", False      # the real plan below shows the error with the old engine choice
+    finally:
+        _TL.quiet = outer_quiet
+        del notes[n0:]                            # the check pass says nothing; its verdict is said with the real plan
+    return ok, why, room
 
 
 def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     """INKLING-1250 (critics of c6bcca23, 438f6399, c6755b25, 12-05): the engine switch of loop_keeps_stock is used only when the stock plan has what the PC measured: op-offload
     on, no loop-layer experts on the CPU and -ub LOOP_DEFAULT_UB, at a context up to LOOP_SWITCH_MAX_CTX. A looped model is first planned quietly with the switch armed and no
     auto-tune measurement (a plan, not a start); then the real plan is made from the same inputs, printed live: with the switch armed when the check held (and the switch line
-    after it), else with the old engine choice (a.loop_no_switch). Every other model, and a model picked by the launcher (no MODEL given): one plan, as before."""
+    after it), else with the old engine choice (a.loop_no_switch). Every other model, and a model picked by the launcher (no MODEL given): one plan, as before.
+    12-11 (INKLING-1250 128k cliff): when only the GPU room failed in the 128k tier, the same layout is checked once more at -ub LOOP_UB_STEP (the graded step); a failed check is
+    printed with its reason (the plugin line), never silent."""
     import copy
     planner_path()                                # loop_meta reads the header through planner/gguf_plan (critic c6755b25: without this the check was skipped on a real launch)
     mdl = str(getattr(a, "model", "") or "")
@@ -3817,43 +4282,55 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
         return _launch_plan(a, extra, argv, machine)
     try:
         a0, x0 = copy.deepcopy(a), list(extra)
-        t, tx = copy.deepcopy(a), list(extra)
     except Exception:
         return _launch_plan(a, extra, argv, machine)      # cannot plan twice from the same inputs: the old engine choice (not armed)
-    t.loop_armed, t.loop_switched, t.loop_opo, t.loop_cpu_loop = True, False, None, None
-    t.autotune_probe = False                      # critic c6755b25 N1: the check pass must not measure
-    _TL.quiet = outer_quiet + 1
-    n0 = len(notes)
-    try:
-        tplan = _launch_plan(t, tx, argv, machine)
-        ok = _loop_case_ok(t, getattr(tplan, "cmd", None) or [], mdl)
-    except Exception:
-        ok = False                                # a failing check pass: the real plan below shows the error with the old engine choice
-    finally:
-        _TL.quiet = outer_quiet
-        del notes[n0:]                            # the check pass says nothing
-    a.__dict__.clear(); a.__dict__.update(a0.__dict__)
+    ok, why, room = _loop_check_pass(a0, x0, argv, machine, notes, outer_quiet, mdl)
+    step, why512 = None, why
+    mine_ub = str(getattr(a0, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") or x.startswith("--ubatch-size=") for x in x0)
+    if not ok and room and loop_ub_step_on() and not mine_ub:
+        ok, why, _r = _loop_check_pass(a0, x0, argv, machine, notes, outer_quiet, mdl, step=LOOP_UB_STEP)
+        step = LOOP_UB_STEP if ok else None
+        if not ok:
+            why = f"at -ub {LOOP_DEFAULT_UB}: {why512}; the -ub {LOOP_UB_STEP} step did not pass either: {why}"
+    elif not ok and room and not mine_ub:
+        why += f" (the -ub {LOOP_UB_STEP} step is off: MOE_CACHE_LOOP_UB_STEP)"
+    a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
     extra[:] = x0
+    n0 = len(notes)
     if ok:
         a.loop_armed = True
+        a.loop_ub_step = step
         plan = _launch_plan(a, extra, argv, machine)
         ub = arg_after(getattr(plan, "cmd", None) or [], "-ub", "--ubatch-size")
         if _loop_case_ok(a, getattr(plan, "cmd", None) or [], mdl):
             if loop_wide_ctx(arg_after(plan.cmd, "-c", "--ctx-size")):
+                if step:
+                    say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, with -ub {ub}, op-offload on and two loop layers on the CPU: "
+                        f"a step down from the measured -ub {LOOP_DEFAULT_UB}, which had no room here ({why512}); -ub {ub} above 64k was NOT measured before this release (built, not measured "
+                        f"at context {arg_after(plan.cmd, '-c', '--ctx-size')}; op-offload then also moves batches from {ub} tokens up); the -ub {LOOP_DEFAULT_UB} layout was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini "
+                        "UD-IQ4_XS at 128k, one run, thinking off, against two v0.3.9.2 runs: prompt about 3.8x, decode +40 %, a forecast); the -ub 256 step itself on that PC with 13.2 GiB of GPU room: "
+                        "prompt about 2x, decode +24 % against v0.3.9.2 (two runs each, not paired, a forecast), with about 165 MiB spilled into shared GPU memory; 128k context quality not measured; MOE_CACHE_LOOP_UB_STEP=0 keeps the old "
+                        "rule (the plugin); --always-plugin keeps the plugin")
+                    return plan
                 say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because with -ub {ub} and op-offload (two loop layers on the CPU) "
-                    "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k, two runs of each, A B B A: prompt about 3.6x, decode +38 %; those runs forced this setup, and this default was checked by a plan on that PC only; "
+                    "it was faster on our test PC (RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 128k, one run, thinking off, against two v0.3.9.2 runs: prompt about 3.8x, decode +40 %, a forecast; that run had more GPU room, and this default was checked by a plan on that PC only; "
                     "other contexts between 64k and 128k use the same rule and were not run; 128k context quality not measured); op-offload's copies have "
                     "no room reserved in this plan (see the op-offload line); --always-plugin keeps the plugin")
                 return plan
             say(f"moe-cache: looped model: plain llama-server runs it instead of the plugin's expert executor, because its compact-bias default (here -ub {ub}, op-offload on, "
-                "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 64k: prompt about 2x, decode +14 %; two runs, a forecast; "
+                "no loop layer on the CPU) exists only there (on our test PC, RX 9070 XT 16 GB, Inkling 2 Mini UD-IQ4_XS at 64k: prompt about 2.5x, decode about +1 % against v0.3.9.2, A B B A, two runs each, thinking off; "
                 "--always-plugin keeps the plugin)")
             return plan
+        why = f"the real plan left the measured case after the check pass (-ub {ub}): " + _loop_case_why(a, getattr(plan, "cmd", None) or [], mdl)[0]
         del notes[n0:]                            # the real plan left the measured case after all: plan again with the old choice
         a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
         extra[:] = x0
     a.loop_no_switch = True
-    return _launch_plan(a, extra, argv, machine)
+    a.loop_check_why = why
+    plan = _launch_plan(a, extra, argv, machine)
+    if getattr(plan, "engine", None) == "plugin" and why:
+        say(f"moe-cache: looped model: the plugin's expert executor runs it, not plain llama-server (the old rule), because the stock plan is outside the measured case: {why}")
+    return plan
 
 
 _PLAN_MODULE = []
@@ -3965,8 +4442,17 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     tuned = None
     desk_kw = None
     a.walk_floor = None
-    ub_asked = a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")
+    a.ub_over_line = None          # Codex aa551d2b note 3: the over-full warning of THIS tune; said once, for the final plan (over_full_line), not for a provisional one
+    # LAUNCHER-1480 (Codex d061ace4 B1): the plan sizes, and looks up records at, the micro-batch llama.cpp will RUN: your -ub capped by your -b / LLAMA_ARG_BATCH and
+    # the context size (a `-- -ub 4096 -b 2048` launch was sized at 4096 while its own load was recorded at 2048, so a warm start never used it)
+    bp = batch_plan(a, extra, ctx)
+    ub_asked = str(bp["eff"]) if bp["asked"] else (a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size"))
+    a.batch_plan = bp
     a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # your -ub above the measured compact range: see loop_default_on
+    # DeepSeek 3a8fce84 (pre-existing): your own -ctk / -ctv after -- are sized as given (q4_0, a K q8_0 / V q4_0 pair), as the dense path does (kv_plan_type); kv_q8 alone is
+    # False whenever you set them, so a q4_0 KV cache was planned as f16. Without -ctk / -ctv this is kv_q8 itself (the kv-fit comparison passes True / False).
+    kv_plan = kv_plan_type(extra, kv_q8)
+    kv_user = kv_user_set(extra)
     if a.ub == "auto" or gcache == "auto" or (ub_asked or "").isdigit():
         try:
             planner_path()
@@ -3982,7 +4468,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["fit_params"] = fp
                 say("moe-cache: plan rule: compute-buffer reserve " + ("measured with " + kw["fit_params"] if kw["fit_params"] else "from the formula (no llama-fit-params found)"))
                 if a.dry_run and free:
-                    for line in plan_table_lines(plan_table(model, ctx, free=free, kv_q8=kv_q8, reserve_gb=kw.get("reserve_gb", 0.5), fit_params=kw["fit_params"]), ctx):
+                    for line in plan_table_lines(plan_table(model, ctx, free=free, kv_q8=kv_plan, reserve_gb=kw.get("reserve_gb", 0.5), fit_params=kw["fit_params"]), ctx):
                         say(line)
             if getattr(a, "long_prompt", False) and not (ub_asked or "").isdigit() and getattr(a, "lp_kv", False):
                 kw["long_prompt"] = True
@@ -3993,34 +4479,77 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                     kw["llama_build"] = ls_build_cached(ls)
             kw["keep_ub"] = bool(getattr(a, "cuda_listing", False))        # CUDA llama-server: a stock cache keeps -ub 2048 (CACHE-1187); other backends keep the old 1024 rule
             kw["mtp"] = "draft-mtp" in extra
+            kw["mtp_draft_ub"] = draft_ub_of(extra) if kw["mtp"] else None          # LAUNCHER-813: the draft's compute buffer follows its micro-batch
+            kw["draft_model"] = user_draft_spec(a, extra, model)                   # LAUNCHER-813: a draft model you gave is counted too
             # LAUNCHER-1284/1303 (2026-11-25, default for looped models; was opt-in with MOE_CACHE_LOOP_FIT=1): when the looped-model rule will run a small -ub (inkling_loop_stage),
             # the planner plans at that -ub (loop_ubs, loop_plan) and counts the model's dense bias buffer there. Only on a Vulkan llama-server, where the bias is a dense buffer
             # (PC buffer lines); on CUDA it is not (laptop 4060, -ub 2048, 4k: 547 MiB of compute in all), so other backends keep the old plan, as do --exact / --cpu-only.
             lm_ = loop_meta(model)
             ld_ = bool(lm_) and loop_default_on(a, extra, model, ls, not a.plan_plugin and not getattr(a, "prompt_offload", False))      # INKLING-1250: the compact-bias default
+            _lrc_on, _lrc_off = loop_rule_compact_why(a, extra, ls, lm_) if (lm_ and not ld_ and kw.get("plugin")) else (False, None)
+            if _lrc_off and not getattr(a, "loop_compact_note_said", False) and not getattr(a, "lp_retune", False):
+                # INKLING-1250 critic d14a8412 (R22): the compact-bias sizing of the plugin path is skipped by a switch: said, not silent
+                say(f"moe-cache: looped model on the plugin engine: the compact-bias compute-buffer sizing at -ub {LOOP_RULE_UB} is not used ({_lrc_off}); the plan sizes the "
+                    "compute buffer by that setting's own rule (see MOE_CACHE_LOOP_COMPACT_SIZING in docs/reference/configuration.md)")
+                a.loop_compact_note_said = True
             if ld_:
                 kw["loop_n_head"] = 0
                 kw["loop_compact"] = True
-                kw["loop_ub_max"] = LOOP_DEFAULT_UB
+                kw["loop_ub_max"] = getattr(a, "loop_ub_step", None) or LOOP_DEFAULT_UB      # INKLING-1250: the -ub 256 step plans at 256
                 if "--no-op-offload" not in extra and "-nopo" not in extra and os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip().lower() not in ("0", "false", "no", "off"):
                     kw["loop_stage_mib"] = loop_stage_bytes(model) / 1048576
             elif a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:      # PATCH-1336: compact bias = no dense buffer to count
                 kw["loop_n_head"] = 0
                 if lm_ and not (a.exact or a.cpu_only) and loop_compact_ub(a, ls)[0]:
                     kw["loop_compact"] = True       # PATCH-1336: plan at -ub <= LOOP_COMPACT_MAX_UB with the measured compact-bias buffer (gguf_plan.loop_compact_mib)
+            elif _lrc_on:
+                # INKLING-1250 (128k cliff, 12-11; review F9): the old rule's plan (the plugin engine) counted a DENSE relative-position bias (2 x ctx x -ub x heads x 4 B: 3 GiB
+                # at 128k -ub 128) that a Vulkan llama-server of b12931+ with flash attention on does not build (compact bias; the engine does not change llama.cpp's
+                # attention), so the -ub 128 plan came out no better than the -ub 2048 one and that one (3150 MiB compute) was kept: 20 CPU layers where 14 fit (laptop dry-run
+                # at the PC's 13.44 GiB). Now planned at the -ub the rule runs, with the compact-bias buffer. Built, not measured on the PC (spec n1212b).
+                kw["loop_n_head"] = 0
+                kw["loop_compact"] = True
+                a.loop_rule_compact = True
+                if a.ub == "auto" and not (ub_asked or "").isdigit():
+                    kw["loop_ub_max"] = LOOP_RULE_UB
             else:
                 kw["loop_n_head"] = lm_[5]
                 if a.ub == "auto" and not (ub_asked or "").isdigit():
                     kw["loop_ubs"] = LOOP_UBS if loop_fit_on() else (LOOP_RULE_UB,)
             kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the full long-prompt block room at every context (LAUNCHER-1303/1236)
-            kw["measured"] = measured_loads(a, ls, model, ctx, kv_q8, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"])
+            kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"])
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
-            tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_q8, **kw)
+            tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
+            cap = min(bp["user_b"], int(ctx)) if (bp["user_b"] and ctx) else bp["user_b"]
+            if not bp["asked"] and cap and tuned.get("ub") and int(tuned["ub"]) > cap:
+                # LAUNCHER-1480 (Codex d061ace4 M): your own batch size caps the micro-batch the launcher picks (llama.cpp would run min(-b, -ub) anyway): planned at what runs
+                u = next((x for x in (4096, 2048, 1024, 512) if x <= cap), cap)
+                say(f"moe-cache: your batch size {bp['user_b']} ({bp['b_src']}) caps the micro-batch: planned at -ub {u}, not the -ub {tuned['ub']} the plan would pick")
+                kw["ub"] = u
+                kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], str(u), kw["free_source"])
+                tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
+            if tuned.get("ub_nofit"):
+                say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
+                    "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
+            if tuned.get("ub_over") and not a.cpu_only:          # stage-2 arm B (main38 12-10): an asked -ub that does not fit even without the block was planned silently
+                o = tuned["ub_over"]
+                blk = bool(o.get("block_mib"))          # a stock plan reserves no long-prompt block: no word about one (Codex aa551d2b note 3)
+                parts = "model weights, KV cache, compute buffer" + (f", {o.get('draft_what') or 'the draft'} ({o['draft_mib']} MiB)" if o.get("draft_mib") else "") + " and reserve"   # DeepSeek 099eedcc note 3
+                a.ub_over_line = (f"moe-cache: WARNING: -ub {ub_asked} does not fit on the GPU by this plan" + (", even without the long-prompt block" if blk else "") + f": {parts} "
+                    f"are about {o['over_mib']} MiB more than the card's free memory (estimates). llama-server may fail to allocate or run slowly"
+                    + (", and long prompts are read on the CPU; " if blk else "; ") + (f"-ub {o['fit']} fits" + (" with the block" if blk else "") if o.get("fit") else "no smaller -ub fits either")
+                    + ". Kept as asked: a smaller --ub" + (", a smaller context or --fast=kv leaves" if not kv_q8 and not kv_user else " or a smaller context leaves") + " room")
+                # --fast=kv is offered only for an f16 KV cache the launcher chose: your own -ctk / -ctv win over it (q8_0: it does nothing; q4_0: it would be bigger)
+            if tuned.get("ub_fit") and lm_:
+                say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block: long prompts are read on the CPU; -ub {tuned['ub_fit']} fits "
+                    "(a looped model keeps its own -ub rules, so it is not changed here)", err=True)
+            if tuned.get("ub_fit") and not lm_:          # a looped model keeps its own -ub rules (its loop decisions were made from the asked -ub)
+                tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
                 say(f"moe-cache: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
             try:            # the walk's limit never costs the placement (critic F3)
-                a.walk_floor = walk_floor(tune, model, ctx, free, kv_q8, kw, tuned, a, spill=bool(getattr(machine, "windows", False)), use_room=use_room)
+                a.walk_floor = walk_floor(tune, model, ctx, free, kv_plan, kw, tuned, a, spill=bool(getattr(machine, "windows", False)), use_room=use_room)
             except Exception as e:
                 say(f"moe-cache: the autotune walk-floor could not be computed ({type(e).__name__}: {e}): continuing without it", err=True)       # a bug here must not be invisible
                 a.walk_floor = None
@@ -4028,6 +4557,27 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             say(f"moe-cache: the model header or GPU plan is unreadable, so every expert stays on the CPU ({type(e).__name__}: {e})", err=True)      # the fallback stays, the reason is no longer silent
             tuned = None
     return tuned, desk_kw, ub_asked
+
+
+def ub_too_big(a, extra, tuned, ub_asked, retune):
+    """LAUNCHER-1378 (not covered: -ub set through LLAMA_ARG_UBATCH, and multi-GPU plans): your -ub leaves the card no room for the long-prompt GPU block (every block of a long prompt would stay on the CPU, much slower, with
+    no word before). The plan says why and uses the largest micro-batch whose block fits; --exact keeps your -ub (and says what it costs).
+    Returns (tuned, ub_asked)."""
+    asked, fit = int(ub_asked), int(tuned["ub_fit"])
+    if a.exact:
+        say(f"moe-cache: WARNING: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB): long prompts are read on the CPU, "
+            f"much slower; -ub {fit} fits (kept as asked because of --exact)", err=True)
+        return tuned, ub_asked
+    say(f"moe-cache: -ub {asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB), so long prompts would be read on the CPU: "
+        f"using -ub {fit}, the largest that fits (--exact keeps your -ub)", err=True)
+    if str(a.ub) != "auto":
+        a.ub = str(fit)
+    for i, x in enumerate(extra):
+        if x in ("-ub", "--ubatch-size") and i + 1 < len(extra):
+            extra[i + 1] = str(fit)
+        elif x.startswith("--ubatch-size="):
+            extra[i] = f"--ubatch-size={fit}"
+    return retune(fit), str(fit)
 
 
 WALK_DESK_GIVE_GB = 0.25          # LAUNCHER-1182 (a): how much of the desk reserve the auto-tune walk's fit limit gives back
@@ -4069,36 +4619,53 @@ def load_record_on():
 
 
 def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None):
-    """What the last real loads of this model on this machine and llama.cpp build measured (planner/load_record.py), in the form gguf_plan.tune takes; {} when
-    nothing was recorded, the record is off (MOE_CACHE_LOAD_RECORD=0), --vram was given (another figure than the one measured against) or the GPU is unknown."""
-    if not load_record_on() or getattr(a, "vram_user", a.vram):
-        return {}
+    """What the last real loads of this model on this machine and llama.cpp build measured (planner/load_record.py), in the form gguf_plan.tune takes. Nothing measured
+    (the record is off with MOE_CACHE_LOAD_RECORD=0, --vram was given, the GPU is unknown, nothing recorded): no sizes, and LAUNCHER-1480 (R22) "miss" says why; "miss_by_ub"
+    says it per micro-batch that found no buffers (a plan at -ub 4096 with a record only at 2048 names it), "miss_weights" for the weights."""
+    if not load_record_on():
+        return {"miss": "the load record is off (MOE_CACHE_LOAD_RECORD=0): recorded loads are neither stored nor used"}
+    if getattr(a, "vram_user", a.vram):
+        return {"miss": "your --vram: the plan does not use recorded loads (they were measured against the card's own free memory, not a figure you set)"}
     try:
         planner_path()
         import load_record as lr
         if not os.path.isfile(lr.store_path(CACHE_DIR)):
-            return {}                           # nothing recorded yet on this machine: no GPU name asked for
+            return {"miss": lr.NO_LOAD_YET, "miss_weights": lr.NO_LOAD_YET}       # nothing recorded yet on this machine: no GPU name asked for
         gid = (machine.gpu_identity() if hasattr(machine, "gpu_identity") else "") or getattr(a, "plan_gpu_ident", "")
         build, mid = lr.build_id(ls), lr.model_id(model)
         if not (gid and build and mid):
-            return {}
+            why = ("the GPU (no name and driver could be read)" if not gid else "the llama.cpp build (its server program was not found)" if not build else "the model file")
+            return {"miss": f"{why} could not be identified, so no recorded load can be matched"}
         engine = "plugin" if plugin else "stock"
         out, bufs = {}, {}
         # LAUNCHER-1303: also the looped-model rule's small micro-batches (LOOP_UBS, 128 is what runs): a load recorded at -ub 128 was never looked up, so the plan
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
-        for u in sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set())):
+        ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
+        for u in ubs:
             m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
                 if k in m:
                     out[k] = m[k]
+            if "draft_mib" in m:
+                out.setdefault("drafts", {})[u] = m["draft_mib"]       # LAUNCHER-813: a draft measured at one -ub is used only at that -ub
             b = {k: m[k] for k in ("compute_mib", "context_mib") if k in m}
             if b:
                 bufs[u] = b
         if bufs:
             out["buffers"] = bufs
+        missing = [u for u in ubs if not bufs.get(u, {}).get("compute_mib")]
+        if missing or "non_expert_mib" not in out:
+            # LAUNCHER-1480 (R22): a part with no record says why: which stored load of this model was skipped and for what (the plan rows gpu_* print it)
+            why = lr.explain_miss(CACHE_DIR, gid, build, mid, ctx, ubs, kv_q8, mtp)
+            if not bufs and why.get("buffers"):
+                out["miss"] = why["buffers"]
+            if missing:
+                out["miss_by_ub"] = {u: t for u, t in (why.get("buffers_by_ub") or {}).items() if u in missing}
+            if "non_expert_mib" not in out and why.get("weights"):
+                out["miss_weights"] = why["weights"]
         return out
-    except Exception:
-        return {}
+    except Exception as e:
+        return {"miss": f"the load records could not be read ({type(e).__name__}: {e})"}
 
 
 def lan_stage(a, extra):
@@ -4140,6 +4707,9 @@ def api_key_stage(a, extra, lan_addr=None):
         # llama.cpp b12651, only the same origin (the built-in page; a browser app on another local port such as :3000 gets 403 unless the user passes --cors-origins http://localhost:3000).
         # Passed as the environment variable so a llama-server without the flag just ignores it
         key_env.append(("LLAMA_ARG_CORS_ORIGINS", "localhost"))
+        # LAUNCHER-1464 (trap 14): said, not silent
+        say("moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on "
+            "another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it")
     return api_key, key_env
 
 
@@ -4286,9 +4856,9 @@ def real_room_stage(a, g, machine):
             say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
                 f"trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room` shows what was learned, `moe_cache.py room --reset` forgets it, MOE_CACHE_LEARN_ROOM=0 turns it off)")
             return
-        if others >= 1024:                         # a card nearly empty of other programs: planned with the room, nothing worth saying
-            say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
-                f"{total / 1024:.1f} GiB: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
+        # LAUNCHER-1480 (R22): said whenever the room replaces the driver's figure; with under 1 GiB held by others it was silent
+        say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
+            f"{total / 1024:.1f} GiB: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
     except Exception:
         pass
 
@@ -4396,7 +4966,9 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False):
 
 def kv_quantized(cmd):
     """True when the command stores the KV cache in a quantized type (-ctk / -ctv: q8_0, q4_0 or a mix; LAUNCHER-1063 review: callers compared -ctk with "q8_0" only)."""
-    return bool(kv_plan_type(cmd, False))
+    kv = kv_plan_type(cmd, False)
+    q = lambda t: t is True or (isinstance(t, str) and t in KV_QUANT)
+    return any(q(t) for t in kv) if isinstance(kv, (tuple, list)) else q(kv)       # bf16 / f32 are not quantized (DeepSeek 7ad814bb note 2)
 
 
 KV_4BIT_COST = ("floor-corrected on Qwen3-30B-A3B MoE, a different model, laptop, one run each: K q8_0 / V q4_0 +0.003 to +0.006 KL, q4_0 / q4_0 +0.022 to +0.040 KL (limit 0.015), same top token up to 5.8 points under f16; "
@@ -4404,22 +4976,76 @@ KV_4BIT_COST = ("floor-corrected on Qwen3-30B-A3B MoE, a different model, laptop
 KV_K8V4 = ("q8_0", "q4_0")          # LAUNCHER-1063: K q8_0 / V q4_0 (laptop, 27B, against f16: top-1 94.6 % between q8/q8 96.5 % and q4/q4 92.9 %: K matters more than V)
 
 
+KV_QUANT = ("q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl")      # the quantized KV types of llama.cpp (kv_quantized)
+KV_ENV = ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")      # llama-server reads these when -ctk / -ctv are not on its command line
+KV_ENV_DRAFT = ("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V")      # ... and these when -ctkd / -ctvd are not (llama.cpp common/arg.cpp, pin and master)
+KV_FLAGS = (("-ctk", "--cache-type-k"), ("-ctv", "--cache-type-v"))
+KV_FLAGS_DRAFT = (("-ctkd", "--cache-type-k-draft", "--spec-draft-type-k"), ("-ctvd", "--cache-type-v-draft", "--spec-draft-type-v"))
+
+
+def kv_given(cmd, draft=False):
+    """(K, V) the KV cache types llama-server gets from this command (-ctk / -ctv) or, for a type the command does not give, from its environment
+    (LLAMA_ARG_CACHE_TYPE_K / _V, read per argument as llama-server does); an empty variable counts as not set; None for a type set nowhere (f16).
+    The one place every decision and key reads the KV types from (DeepSeek c203654e: the flags alone missed your environment types).
+    draft=True: the draft model's types (-ctkd / -ctvd, else LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K / _V; DeepSeek e4692071 note 8)."""
+    fk, fv = KV_FLAGS_DRAFT if draft else KV_FLAGS
+    k, v = arg_after(cmd, *fk), arg_after(cmd, *fv)
+    ek, ev = (os.environ.get(n) or None for n in (KV_ENV_DRAFT if draft else KV_ENV))
+    return (k if k is not None else ek), (v if v is not None else ev)
+
+
+def kv_user_set(extra):
+    """True when you chose the KV types yourself (-ctk / -ctv after --, or LLAMA_ARG_CACHE_TYPE_K / _V): your types win over --fast=kv, so the launcher suggests no
+    other KV type then (DeepSeek e76491fe note 2: one rule for the MoE and the dense path; your own explicit f16 is a choice too)."""
+    return any(x is not None for x in kv_given(extra))
+
+
 def kv_plan_type(extra, kv_q8=False):
-    """The KV type the memory planner sizes, from -ctk / -ctv in the command (a type missing there is f16, llama.cpp's default) or the launcher's own q8_0 flag:
-    False (f16 both), True (q8_0 both), "q4_0" (both), or a (K, V) pair for any other mix."""
-    k, v = arg_after(extra, "-ctk", "--cache-type-k"), arg_after(extra, "-ctv", "--cache-type-v")
+    """The KV type the memory planner sizes: your -ctk / -ctv (after --), else LLAMA_ARG_CACHE_TYPE_K / _V from the environment llama-server inherits (your types too:
+    the launcher then adds no -ctk / -ctv of its own, DeepSeek 7ad814bb), else the launcher's own q8_0 flag, else f16. -> False (f16 both), True (q8_0 both), a type name
+    (q4_0, q5_1, bf16, f32 ...), or a (K, V) pair (gguf_plan.kv_type_of). A type the planner does not know is sized as f16, with one line (note 3)."""
+    k, v = kv_given(extra)                   # your flags, else LLAMA_ARG_CACHE_TYPE_K / _V (yours too: the launcher then adds no -ctk / -ctv of its own)
     if k is None and v is None:
         return bool(kv_q8)
-    k, v = k or "f16", v or "f16"
-    if k == v:
-        return {"f16": False, "q8_0": True, "q4_0": "q4_0"}.get(k, False)
-    return (k, v)
+    planner_path()
+    from gguf_plan import kv_type_of
+    kv, unknown = kv_type_of(k, v)
+    for t in unknown:
+        say_once(f"kv-unknown-{t}", f"moe-cache: KV cache type {t} is not in the planner's table: its memory is sized as f16 (errs high; the plan may keep fewer layers on the GPU than fit)")
+    return kv
 
 
-def kv_fit_index(kv_k, kv_v=None):
-    """Which entry of the dense_gpu_fit_pair(..., with_q4=True) ladder (f16, q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0) sizes the KV types in the command; anything else is f16 (0).
-    A V type that is not given counts as the K type for the quantized ones (the launcher always gives both)."""
-    return {("q8_0", "q8_0"): 1, ("q8_0", "q4_0"): 2, ("q4_0", "q4_0"): 3}.get((kv_k or "f16", kv_v or kv_k or "f16"), 0)
+KV_LADDER = (("f16", "f16"), ("q8_0", "q8_0"), ("q8_0", "q4_0"), ("q4_0", "q4_0"))      # the entries of dense_gpu_fit_pair(..., with_q4=True), largest first
+
+
+def kv_fit_index(kv_k, kv_v=None, model=None):
+    """Which entry of the dense_gpu_fit_pair(..., with_q4=True) ladder (KV_LADDER: f16, q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0) sizes these KV types: the entry itself, else
+    the smallest entry that is NOT smaller (bytes per K + V value, gguf_plan.KV_ELEM_BY_NAME; an unknown type counts as f16), so a fit is never judged on a smaller cache.
+    None when every entry is smaller (f32): the fit is unknown then. A type not given is llama.cpp's f16, for V as for K (DeepSeek e4692071 note 2: -ctk q4_0 alone counted
+    as q4_0 / q4_0 and was sized too small). model: the bytes are the model's own KV cache (gguf_plan.kv_bytes: its K and V widths, which differ on MLA and some
+    other layouts; Codex aa551d2b note 2), else bytes per K + V value."""
+    kv = (kv_k or "f16", kv_v or "f16")
+    if kv in KV_LADDER:
+        return KV_LADDER.index(kv)
+    planner_path()
+    import gguf_plan as gp_
+    size = {p: sum(gp_.KV_ELEM_BY_NAME.get(t, 2.0) for t in p) for p in KV_LADDER + (kv,)}
+    if model:
+        try:
+            real = {p: gp_.kv_bytes(model, 65536, gp_.kv_type_of(*p)[0]) for p in size}
+            if all(real.values()):          # a layout kv_bytes does not model (None): bytes per value, as before
+                size = real
+        except Exception:
+            pass
+    b = size.__getitem__
+    fits = [i for i, e in enumerate(KV_LADDER) if b(e) >= b(kv)]
+    return max(fits, key=lambda i: -b(KV_LADDER[i])) if fits else None
+
+
+def kv_fit_entry(pair, kv_k, kv_v=None, model=None):
+    """The ladder entry of dense_gpu_fit_pair for these KV types (kv_fit_index, with the model's K / V widths; a shorter ladder takes its last entry, which is larger); None when unknown."""
+    i = kv_fit_index(kv_k, kv_v, model)
+    return pair[min(i, len(pair) - 1)] if pair and i is not None else None
 
 
 LAUNCHER_CACHE = [False]       # set by gpu_cache_stage when the LAUNCHER (--gpu-cache auto / MIB) added --moe-cache-mib; a user's own `-- --moe-cache-mib` leaves it False
@@ -4457,8 +5083,7 @@ def load_mode_fit_none(a, cmd, extra, machine, ctx, pair, kv_name, kv_v=None):
         return None
     if any(x in ("--load-mode", "-lm", "--mmap", "--no-mmap", "--mlock") or x.startswith(("--load-mode=", "-lm=")) for x in extra):
         return None
-    i = kv_fit_index(kv_name, kv_v)          # LAUNCHER-1063: the mix and q4_0/q4_0 are sized as themselves (a 2-entry pair only knows f16 and q8_0: q4_0 then counts as q8_0, errs high)
-    r = pair[min(i, len(pair) - 1)] if pair else None
+    r = kv_fit_entry(pair, kv_name, kv_v, a.model)          # LAUNCHER-1063: each ladder type is sized as itself, any other as the nearest entry that is not smaller (unknown: mmap stays)
     if not r or not r["fits"]:
         return None
     return "the model fits fully on the GPU: --load-mode none (no memory-mapped copy of the file in RAM while loading; seen on one PC run, no published record yet; --exact or --load-mode after -- keeps llama.cpp's default)"
@@ -4749,15 +5374,15 @@ def api_mismatch_stage(a, ls, machine, argv=()):
     # first choice: another installed llama-server that a plugin build here fits (the kit's own bundled / patched one first); plain llama.cpp without the cache is the last resort
     pair = matching_pair(ls, machine)
     if pair and not ls_chosen_by_user(ls, argv):
-        say(f"moe-cache: {ls} uses ggml backend API {want}, which no plugin build here fits; using {pair[0]} (API {machine.ls_api(pair[0])}) with {pair[1]} instead, so the expert "
+        say(f"moe-cache: {ls} needs plugin build api{want}, which is not here; using {pair[0]} (needs build api{machine.ls_api(pair[0])}) with {pair[1]} instead, so the expert "
             f"cache runs (--llama-server PATH chooses another)", err=True)
         a.llama_server = pair[0]
         return False
     hint = (f" (or use {pair[0]}, which the plugin build {pair[1]} fits: --llama-server {pair[0]})" if pair else "")
     if a.fast or a.hybrid or a.always_plugin:
         opt = "--hybrid" if a.hybrid else "--always-plugin" if a.always_plugin else "--fast"
-        raise SystemExit(f"moe-cache: {lib} was built for ggml backend API {have} but {ls} uses API {want}: the plugin cannot load, and {opt} needs it. " + api_advice(want) + hint)
-    a.api_stock = (f"moe-cache: WARNING: the plugin build {lib} is for ggml backend API {have} but {ls} uses API {want}: the plugin cannot load, so this plan is made for "
+        raise SystemExit(f"moe-cache: {lib} is plugin build api{have} but {ls} needs build api{want}: the plugin cannot load, and {opt} needs it. " + api_advice(want) + hint)
+    a.api_stock = (f"moe-cache: WARNING: the plugin build {lib} is api{have} but {ls} needs build api{want}: the plugin cannot load, so this plan is made for "
                    "stock llama-server (no expert cache). To use the plugin: " + api_advice(want) + hint)
     return True
 
@@ -4772,7 +5397,7 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
         if want and have and want != have:
             alt = machine.pick_lib(ls)
             if alt != lib and machine.lib_exists(alt) and machine.lib_api(alt) == want:
-                say(f"moe-cache: MOE_CACHE_LIB {lib} was built for ggml backend API {have}, {ls} uses API {want}: using {alt} instead", err=True)
+                say(f"moe-cache: MOE_CACHE_LIB {lib} is plugin build api{have}, {ls} needs build api{want}: using {alt} instead", err=True)
                 lib = alt
     else:
         lib = machine.pick_lib(ls)
@@ -4787,13 +5412,27 @@ def plugin_lib_stage(ls, dry, stock, win, machine):
     if not stock:     # a model that fits runs stock llama-server: no plugin build needed (Bolt on the PC failed here overnight 2026-10-29, T5)
         want, have = machine.ls_api(ls), machine.lib_api(lib)
         if want and have and want != have:
-            say(f"moe-cache: WARNING: {lib} was built for ggml backend API {have} but {ls} uses API {want}: the plugin will refuse to load; "
+            say(f"moe-cache: WARNING: {lib} is plugin build api{have} but {ls} needs build api{want}: the plugin will refuse to load; "
                 + api_advice(want), err=True)
         if not machine.lib_exists(lib):
             if os.environ.get("MOE_CACHE_LIB"):
                 raise SystemExit(f"MOE_CACHE_LIB points to a file that does not exist: {lib}")
             raise SystemExit(f"plugin not built: run ./build.sh first (looked for {lib})")
+        say(plugin_file_line(ls, lib, want, have))
     return lib
+
+
+def plugin_file_line(ls, lib, want, have):
+    """LAUNCHER-1462: one start line naming the plugin file that is hooked, its build tag (api2 / api3 / api4, the number in the kit's file names) and the build
+    tag this llama-server needs (a reporter's logs could not tell which build ran). Build tags, not upstream's backend API number: the api4 build runs on
+    backend API 3, and the plugin's own start line prints both.
+    An unreadable side is said, with what follows from it: the launcher could not check the match."""
+    src = "set by MOE_CACHE_LIB" if os.environ.get("MOE_CACHE_LIB") == lib else "picked by the launcher"
+    line = f"moe-cache: plugin file: {lib} ({src}; build api{have or ' not readable'}); {ls} needs build api{want or ' not readable'}"
+    if not want or not have:
+        line += (": the launcher could not check that the two match (the plugin checks the ggml it is loaded into and prints its own line; "
+                 "MOE_CACHE_LIB picks another build)")
+    return line
 
 
 def profile_stage(a, model, pname, dry):
@@ -4945,7 +5584,7 @@ def weights_ram_stage(a, model, ctx, cmd, machine, stock_path):
         else:              # the plugin sizes its own RAM from the available RAM (LAUNCHER-1145): only its floor (cache + the rest of the server) and the streamed-file term can fail to fit
             room0 = (avail or 0) - ram_keep_bytes(total or 0)
             need = WEIGHTS_PLUGIN_MIN_GIB * 2**30 + (RAM_STREAM_GIB * 2**30 if float(lay.get("total_bytes", 0)) > room0 else 0.0)
-        kvq = kv_quantized(cmd)
+        kvq = kv_plan_type(cmd, False)          # the exact KV type (q4_0 sized as q4_0, not as q8_0; DeepSeek e76491fe note 3)
         d = weights_ram_check(need, avail, total, ctx=int(ctx), ctx_user=bool(getattr(a, "ctx", None)) and not getattr(a, "ctx_from_pick", False), stock_path=stock_path, cpu_expert_bytes=cpu_exp,
                               kv_at=(lambda c: kv_bytes(model, c, kv_q8=kvq)) if str(ngl) != "0" else None, table_bytes=table)
     except Exception as e:
@@ -5156,7 +5795,8 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     Sets a.fast = "kv" only for the dense fallback and adds -ctk/-ctv to extra when it does. a.min_tokens_64 keeps the plugin's 64-token GPU threshold exactly where the old
     defaults set it (128k+ and the long-prompt mode) now that a.fast no longer carries it (review F3). Returns whether the KV cache is q8_0."""
     import moe_cache_approx as ax          # LAUNCHER-984: the defaults below follow the status rows of TOKEN_MODES ("won" / "kept" = on by default)
-    own_kv = any(x in ("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") for x in extra)
+    own_kv = kv_user_set(extra)         # -ctk / -ctv after --, or LLAMA_ARG_CACHE_TYPE_K / _V: your KV types (DeepSeek 7ad814bb: the environment counts the same)
+    a.kv_user = own_kv                  # kept before the launcher adds -ctk / -ctv of its own below (kv_retry asks it; extra then holds the launcher's flags too)
     has_gpu = lambda: bool(a.vram or machine.pick_gpu(listing if listing is not None else machine.list_devices(ls)))        # a GPU: listed, or --vram given (asked only where a default needs it)
     a.min_tokens_64 = False
     a.kv_nofit = None
@@ -5164,7 +5804,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     if not a.fast and not a.exact and not a.stock and not getattr(a, "no_long_prompt", False) and ctx >= 131072 and not own_kv and has_gpu():
         a.min_tokens_64 = True
     if (dense and ax.default_on("kv-fit") and not a.fast and not a.exact and not a.stock and not getattr(a, "approx_kv", False)
-            and not any(x in ("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") for x in extra)):
+            and not own_kv):
         # LAUNCHER-1354: gated on the kv-fit row (not kv8), and it now runs at every context (the 128k default used to skip it). LAUNCHER-982 (PC 2026-11-08: Qwen3.8-27B UD-Q3_K_XL at --agent --ctx 65536 ran 18.9 tok/s against 35 at 24k: the f16 KV cache did not fit beside the model, llama.cpp's --fit
         # moved the attention over the KV cache to the CPU): estimate model + KV + compute against the free GPU memory; f16 if it fits, else the 8-bit cache when that fits (or at least
         # spills less); --exact keeps f16 and the 'all on GPU' line says what it costs
@@ -5183,7 +5823,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
                 k8v4_on = ax.default_on("kv-k8v4") or getattr(a, "kv_4bit", False)
                 q4_on = ax.default_on("kv-q4") or getattr(a, "kv_4bit", False)
                 if not (k8v4_on and mixed["fits"]) and not q4_on:
-                    say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; --exact keeps f16. "
+                    say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; approximate: answers differ from the f16 cache's; --exact keeps f16. "
                         f"--kv-4bit would store the KV cache as K q8_0 / V q4_0 ({pair[1]['kv_gib'] - mixed['kv_gib']:.1f} GiB less KV cache, " + ("fits" if mixed["fits"] else f"still {mixed['over_gib']:.1f} GiB over") + ") or q4_0 / q4_0 "
                         f"({pair[1]['kv_gib'] - q4['kv_gib']:.1f} GiB less, " + ("fits" if q4["fits"] else f"still {q4['over_gib']:.1f} GiB over") + f"), at a quality cost: {KV_4BIT_COST} (off by default)")
                     a.dense_kv_types = None
@@ -5201,13 +5841,14 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
                         quality + "; --exact keeps f16, your own -ctk/-ctv after -- win")
             elif pair[1]["fits"]:
                 say(f"moe-cache: context {ctx // 1024}k: the f16 KV cache does not fit the GPU next to the model ({gpu_fit_words(pair[0], 'f16')}): q8_0 KV cache, which does "
-                    "(half the GPU memory for the same context; --exact keeps f16 and lets llama.cpp move work to the CPU)")
+                    "(half the GPU memory for the same context); approximate: answers differ from the f16 cache's and plain llama.cpp's "
+                    "(the strict quality gate failed on Qwen3.8-Flash-Next); --exact keeps f16 and lets llama.cpp move work to the CPU")
     a.lp_kv = False
     # the long-prompt mode is the default (owner 2026-11-08) for a GPU plan of a big model at agent-sized contexts; --long-prompt asks for it at any context. Not with --no-long-prompt, --exact, --stock,
     # a model that runs on plain llama.cpp or a dense model, and below LONG_PROMPT_MIN_CTX (the prompts of a short chat are shorter than one chunk). LAUNCHER-1354 (owner 2026-12-03, "big batch,
-    # unmeasured"): it stays on by default, but with the f16 KV cache: -ub 4096 only. That combination is NOT MEASURED. The one old PC record of f16 + -ub 4096 against f16 + -ub 2048
+    # unmeasured"): it stays on by default, but with the f16 KV cache: -ub 4096 only. Its quality is NOT MEASURED; its speed was measured once (2026-12-04 PC A B B A, Flash-Next IQ3_XXS 64k). The older PC record of f16 + -ub 4096 against f16 + -ub 2048
     # (2026-11-07 stage 2, Flash-Next IQ3_XXS 64k, ledger TEST-752, not checked at the raw log; the figures live in the ledger only, not in user text) is a forecast; the +77 % of claim v038-longprompt-default was -ub 4096 WITH
-    # q8_0 and 45 layers, a different plan. A PC A B B A (f16 -ub 2048 vs f16 -ub 4096) is queued. The default mode does not apply from 128k unless --fast / --fast=kv was given (as before); an explicit --long-prompt now also tries -ub 4096 from 128k (before, the 128k q8_0 default set a.fast and it did nothing).
+    # q8_0 and 45 layers, a different plan. The default mode does not apply from 128k unless --fast / --fast=kv was given (as before); an explicit --long-prompt now also tries -ub 4096 from 128k (before, the 128k q8_0 default set a.fast and it did nothing).
     a.lp_explicit = bool(getattr(a, "long_prompt", False)) and not getattr(a, "no_long_prompt", False)
     if a.lp_explicit and (a.exact or a.stock):           # checked before anything else, so --ub / --fast / -ctk cannot hide the conflict
         raise SystemExit("--long-prompt does not go with --exact or --stock (it changes the micro-batch to 4096, which is not what plain llama.cpp runs)")
@@ -5229,7 +5870,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
             a.min_tokens_64 = True          # the plugin's 64-token threshold, as the old default set it with a.fast (undone in long_prompt_stage when -ub 4096 does not fit)
     if getattr(a, "approx_kv", False) and not a.fast and not own_kv and has_gpu():
         a.fast = "kv"                       # --approx safe: the 8-bit KV cache at any context (where the long-prompt mode did not already switch it on)
-    kv_q8 = bool(a.fast) and not any(x in ("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") for x in extra)
+    kv_q8 = bool(a.fast) and not own_kv          # your types (flags or environment) win over --fast / --fast=kv
     if kv_q8:
         tk, tv = getattr(a, "dense_kv_types", None) or ("q8_0", "q8_0")
         extra += ["-ctk", tk, "-ctv", tv]
@@ -5244,7 +5885,7 @@ def kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes
     Returns kv_q8, tuned, desk_kw, ub_asked."""
     import moe_cache_approx as ax
     if (kv_q8 or dense or a.exact or a.stock or getattr(a, "multi_gpu", False) or not tuned or not ax.default_on("kv-fit")      # --multi-gpu (prototype): the cards' own plan decides, one card's no-fit says nothing
-            or any(x in ("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") for x in extra)):
+            or kv_user_set(extra)):          # your KV types, flags or environment (DeepSeek 7ad814bb)
         return kv_q8, tuned, desk_kw, ub_asked
     hr = tuned.get("hard_room_mib")
     if hr is None or hr >= 0:
@@ -5267,14 +5908,28 @@ def kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes
 
 def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked):
     """The long-prompt mode (--long-prompt; the default for a GPU plan of a big model at 32k to 128k context, owner 2026-11-08): -ub 4096 (the tuner tried it first). LAUNCHER-1354 (owner
-    2026-12-03, "big batch, unmeasured"): with the f16 KV cache, not q8_0, and that combination is NOT MEASURED. It applies only when the memory plan of this card leaves room for -ub 4096;
+    2026-12-03, "big batch, unmeasured"): with the f16 KV cache, not q8_0, and its quality is NOT MEASURED (speed: one PC A B B A, 2026-12-04). It applies only when the memory plan of this card leaves room for -ub 4096;
     when it does not, the tuner has already planned the usual -ub (the KV type is f16 either way, so nothing is planned again) and only the mode's flags are undone. Returns kv_q8, tuned, desk_kw, ub_asked."""
     if not getattr(a, "long_prompt", False):
         return kv_q8, tuned, desk_kw, ub_asked
     loud = getattr(a, "lp_explicit", False)                  # the default mode stays quiet when it does not apply; the flag says why
     user_ub = a.ub != "auto" or any(x in ("-ub", "--ubatch-size") for x in extra)
     if user_ub:
-        loud and say("moe-cache: --long-prompt: your own --ub wins, so the long-prompt mode changes nothing")
+        # LAUNCHER-1462 (reporter's side bug 2): the old line ("your own --ub wins, so the long-prompt mode changes nothing") read as if long prompts lost the plugin's
+        # GPU path too. The mode is only the 4096-token chunk; the plugin's long-prompt GPU block works at any -ub and is not touched. Said for the default mode too.
+        uba = a.ub if a.ub != "auto" else (arg_after(extra, "-ub", "--ubatch-size") or "?")
+        if not loud and not (ctx < 131072 or getattr(a, "lp_with_fast", False)):
+            return kv_q8, tuned, desk_kw, ub_asked             # the default mode would not have applied here (128k+ without --fast): nothing to say
+        # critic 6b4a4fd3 LOW 3: the GPU block needs batches of MOE_CACHE_GPU_MIN_TOKENS+ tokens (32; 64 from 128k context), so a -ub below that does turn it off
+        env_min = os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "")
+        gmin = int(env_min) if re.fullmatch(r"[0-9]+", env_min) else (64 if getattr(a, "min_tokens_64", False) else 32)
+        if re.fullmatch(r"[0-9]+", str(uba)) and gmin and int(uba) < gmin:
+            block = (f"your -ub {uba} is also below the {gmin} tokens the plugin's long-prompt GPU block needs per batch, so prompt batches stay on the CPU too")
+        else:
+            block = (f"the plugin's long-prompt GPU block (prompt batches of {gmin}+ tokens on the GPU, where the plugin runs) still runs at -ub {uba}" if gmin else
+                     "the plugin's long-prompt GPU block is off by MOE_CACHE_GPU_MIN_TOKENS=0")
+        say(f"moe-cache: long-prompt mode: OFF because you set the micro-batch yourself (-ub {uba}): the mode is only -ub 4096, so prompts are read in chunks of {uba} tokens; "
+            f"{block}; leave out --ub to get the mode" + ("" if loud else " (it is on by default for this plan)"))
         return kv_q8, tuned, desk_kw, ub_asked
     if not getattr(a, "lp_kv", False):
         loud and say("moe-cache: --long-prompt: no GPU found, or your own -ctk/-ctv is set (or a --fast mode runs): the long-prompt mode changes nothing")
@@ -5282,8 +5937,9 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
     kvn = "q8_0" if kv_q8 else "f16"                          # the KV type the plan really has (no-fit step or --fast may have made it q8_0)
     if tuned and tuned.get("ub") == 4096:
         say("moe-cache: long-prompt mode" + ("" if loud else " (the default; --no-long-prompt or --exact turns it off)") + f": a prompt chunk of 4096 tokens with the {kvn} KV cache (long prompts are read in "
-            + ("bigger chunks; NOT MEASURED with the f16 KV cache: answers may be slower; " if not kv_q8 else "bigger chunks; this batch is measured with q8_0 (claim v038-longprompt-default), not with the f16 KV cache: answers may be slower there; ")
-            + "a PC A B B A is queued; --no-long-prompt gives -ub 2048)")
+            + ("bigger chunks; with the f16 KV cache the speed was checked on one model at 64k only and the quality is NOT MEASURED; answers may be slower; " if not kv_q8 else "bigger chunks; this batch is measured with q8_0 (claim v038-longprompt-default), not with the f16 KV cache: answers may be slower there; ")
+            + "answers can differ slightly from plain llama.cpp's, since a bigger batch changes the rounding; "
+            + "--no-long-prompt gives -ub 2048)")
         return kv_q8, tuned, desk_kw, ub_asked
     if getattr(a, "approx_kv", False) or getattr(a, "lp_with_fast", False):         # --approx safe / --fast asked for the 8-bit KV cache itself: it stays, the micro-batch is the usual one
         a.lp_kv = False
@@ -5380,17 +6036,97 @@ def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
     return pinargs
 
 
+LLAMA_DEFAULT_BATCH = 2048      # llama-server's own -b when none is given (common/common.h n_batch)
+
+
+def _num(v):
+    return int(v) if str(v or "").isdigit() and int(v) > 0 else None
+
+
+def user_batch_of(extra):
+    """(your own batch size, where it came from): -b / --batch-size / --batch-size=N after --, else LLAMA_ARG_BATCH; (None, None) when you gave none."""
+    b = _num(arg_after(extra, "-b", "--batch-size"))
+    if b:
+        return b, "-b"
+    e = _num(os.environ.get("LLAMA_ARG_BATCH"))
+    return (e, "LLAMA_ARG_BATCH") if e else (None, None)
+
+
+def ran_ub(ub, b, ctx):
+    """The micro-batch llama.cpp really runs (llama-context.cpp, b12969): n_batch = min(n_ctx, -b) for a causal model (every model the launcher plans), then
+    n_ubatch = min(n_batch, -ub). ub / b: what the command gives (None: llama.cpp's defaults 512 / 2048); ctx 0 or None: not capped by the context."""
+    n_b = b or LLAMA_DEFAULT_BATCH
+    if ctx:
+        n_b = min(int(ctx), n_b)
+    return min(n_b, ub or 512)
+
+
+def ub_of_cmd(cmd, ctx=None):
+    """LAUNCHER-1480: the micro-batch a llama-server command really runs (ran_ub of its -ub, its -b or LLAMA_ARG_BATCH, and its -c or ctx), or None without a -ub."""
+    ub = _num(arg_after(cmd, "-ub", "--ubatch-size"))
+    if not ub:
+        return None
+    b = _num(arg_after(cmd, "-b", "--batch-size")) or _num(os.environ.get("LLAMA_ARG_BATCH"))
+    return ran_ub(ub, b, _num(arg_after(cmd, "-c", "--ctx-size")) or ctx)
+
+
+def batch_plan(a, extra, ctx):
+    """LAUNCHER-1480 (Codex d061ace4 B1/M): the micro-batch you asked for and the one llama.cpp will run, decided BEFORE the plan sizes it and looks up records.
+    Your -ub is --ub N or -ub / --ubatch-size(=N) after --; your batch size is -b / --batch-size(=N) after -- or LLAMA_ARG_BATCH, and it is never replaced. Without a
+    batch size of yours the launcher adds -b equal to a -ub above llama.cpp's default 2048 (only then: below it the default already allows it). llama.cpp also caps
+    the batch at the context size. Returns {"asked", "user_b", "b_src", "add_b", "eff", "cap"}: asked/eff None when no -ub was asked (the planner picks one); cap
+    names what lowered it ("-b", "LLAMA_ARG_BATCH", "the context size") or None."""
+    asked = _num(a.ub) if getattr(a, "ub", "auto") != "auto" else _num(arg_after(extra, "-ub", "--ubatch-size"))
+    user_b, b_src = user_batch_of(extra)
+    add_b = bool(asked and not user_b and asked > LLAMA_DEFAULT_BATCH)
+    b = user_b or (asked if add_b else None)
+    eff = ran_ub(asked, b, ctx) if asked else None
+    cap = None
+    if asked and eff < asked:
+        cap = b_src if user_b and eff == user_b and (not ctx or user_b <= int(ctx)) else "the context size"
+    return {"asked": asked, "user_b": user_b, "b_src": b_src, "add_b": add_b, "eff": eff, "cap": cap}
+
+
+def user_batch_stage(extra, a=None, ctx=None):
+    """LAUNCHER-1480: llama.cpp caps the micro-batch at the batch size (llama-context.cpp: n_ubatch = min(n_batch, n_ubatch)), so your own `-ub 4096` after -- with no
+    -b ran at -ub 2048 without a word, while the plan sized and the load record keyed it as 4096 (the PC's MTP load of 2026-12-11 stored no buffers). For a -ub after --
+    (any form) above 2048 and no batch size of yours (flag or LLAMA_ARG_BATCH) the launcher adds -b equal to it and says so; your own batch size is kept, and when it
+    (or the context size) caps the -ub the line says which micro-batch llama.cpp will run, the one the plan sizes. --ub N is the launcher's own path (layers_stage).
+    Edits extra in place; returns the line said, or None."""
+    a = a or argparse.Namespace(ub="auto")
+    ub = _num(arg_after(extra, "-ub", "--ubatch-size"))
+    if not ub or getattr(a, "ub", "auto") != "auto":
+        return None
+    bp = batch_plan(a, extra, ctx)
+    line = None
+    if bp["add_b"]:
+        extra += ["-b", str(ub)]
+        line = (f"moe-cache: your -ub {ub} is above llama.cpp's default batch size ({LLAMA_DEFAULT_BATCH}), which caps the micro-batch: -b {ub} added so llama.cpp "
+                f"can run -ub {ub}" + (f" (it also caps the batch at the context size: it runs -ub {bp['eff']})" if bp["eff"] < ub else "") + "; give your own -b to change it")
+    elif bp["cap"]:
+        line = (f"moe-cache: WARNING: your -ub {ub} is capped by {bp['cap']}" + (f" ({bp['user_b']})" if bp["cap"] != "the context size" else f" ({ctx})")
+                + f": llama.cpp runs -ub {bp['eff']}, and the plan is sized for -ub {bp['eff']}" + (f"; set -b {ub} to run -ub {ub}" if bp["cap"] != "the context size" else ""))
+    if line:
+        say(line)
+    return line
+
+
 def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls=None):
     """ENGINE-029, stage "micro-batch and static layers": -ub from the tuner (or the user), and without a GPU cache the number of static expert layers from the same decision (the planner alone assumes a small compute buffer, RESULTS 61); the hint for --fast=kv; the MTP warning for an --n-cpu-moe that puts more layers on the GPU than planned. Returns (ub as text, n_cpu_moe as text, whether the tuner had no GPU memory figure)."""
     ub = a.ub
     if ub == "auto":
-        ub = "" if any(x in ("-ub", "--ubatch-size") for x in extra) else (str(tuned["ub"]) if tuned else "")
+        ub = "" if arg_after(extra, "-ub", "--ubatch-size") is not None else (str(tuned["ub"]) if tuned else "")      # any form of your -ub (Codex d061ace4 M)
+    user_batch_stage(extra, a, ctx)
     if ub and ub != "auto":
         if not ub.isdigit():
             say("moe-cache: --ub must be auto or a number")
         else:
-            extra += ["-ub", ub, "-b", str(max(int(ub), 2048))]
-            say(f"moe-cache: micro-batch -ub {ub} (prompt processing; --ub N to change)")
+            user_b, b_src = user_batch_of(extra)
+            # LAUNCHER-1480 (Codex d061ace4 M): your own batch size (-b after --, LLAMA_ARG_BATCH) is never replaced by the launcher's
+            extra += ["-ub", ub] + ([] if user_b else ["-b", str(max(int(ub), 2048))])
+            eff = ran_ub(int(ub), user_b or max(int(ub), 2048), ctx)
+            say(f"moe-cache: micro-batch -ub {ub} (prompt processing; --ub N to change)" + (f"; llama.cpp runs -ub {eff} (capped by your {b_src} {user_b}" if user_b and eff == user_b and eff < int(ub)
+                else f"; llama.cpp runs -ub {eff} (capped by the context size" if eff < int(ub) else "") + (")" if eff < int(ub) else ""))
     # without a GPU cache, take the static expert layers from the same decision as the micro-batch (the planner alone assumes a small compute
     # buffer and fills the card, so the long-prompt GPU block found no room next to -ub 2048: Flash-Next prefill 18 instead of 50+ tok/s)
     no_vram = bool(tuned) and any("no GPU memory information" in w for w in tuned.get("why", []))   # e.g. an integrated GPU: all experts stay on the CPU (tune says 999)
@@ -5400,7 +6136,8 @@ def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, 
     if gcache == "off" and ncmoe_user is None and tuned:
         # the one placement function (planner map fix 1): its answer always wins; the old shortcut kept planner/plan.py's 0 ("every expert fits") without checking
         ncmoe = str(tuned["n_cpu_moe"])
-        if not kv_q8 and not a.fast:
+        if not kv_q8 and not a.fast and not kv_user_set(extra):
+            # the hint is about an f16 KV cache the launcher chose: your own -ctk / -ctv (or LLAMA_ARG_CACHE_TYPE_K / _V) win over --fast=kv; one rule with the dense path (kv_user_set)
             try:
                 from gguf_plan import fast_kv_hint, plan_free_bytes
                 # LAUNCHER-1182 (c): the same free figure as the plan (the measured room when it is the smaller one), through the one shared calculation
@@ -5527,6 +6264,50 @@ def loop_compact_ub(a, ls):
     return r
 
 
+def loop_autotune_locks(a):
+    """The dims the auto-tuner leaves alone for a looped model (printed in its 'left alone' line). loop-speed-1 critic: -ub and placement of the compact-bias default and
+    MOE_CACHE_LOOP_FIT come from the bias estimate (the probe's short prompt never sees the bias); with the -ub 256 step that keeps -ub at 256, where the plan was checked.
+    INKLING-1250 (critic d14a8412 M4): the plugin path's compact sizing plans the compute buffer at -ub 128 only, so a -ub 256 probe (r3b's 'ub256' candidate) would need
+    about twice that buffer, which the plan did not keep: -ub is locked there too."""
+    out = {}
+    if getattr(a, "loop_locked", False):
+        out["ub"] = "set by the looped-model rule (relative-position bias)" + (f"; the -ub {a.loop_ub_step} step" if getattr(a, "loop_ub_step", None) else "")
+        out["ncmoe"] = "set by the looped-model rule (placement)"
+    elif getattr(a, "loop_rule_compact", False):
+        out["ub"] = f"set by the looped-model rule: the plan sized the compact-bias compute buffer at -ub {LOOP_RULE_UB} only (MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing)"
+    return out
+
+
+def loop_compact_sizing_on():
+    """INKLING-1250 (main38 12-11): the compact-bias sizing of the plugin path's old looped rule (loop_rule_compact); MOE_CACHE_LOOP_COMPACT_SIZING=0/false/no/off turns it off."""
+    return os.environ.get("MOE_CACHE_LOOP_COMPACT_SIZING", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def loop_rule_compact_why(a, extra, ls, lm):
+    """(on, why_off): on = loop_rule_compact. why_off names the switch that kept the old dense-bias sizing when the hardware scope holds (a known looped arch on a Vulkan
+    llama-server >= LOOP_COMPACT_BIAS_BUILD), else None (out of scope: nothing to say). INKLING-1250 critic d14a8412 (R22): the skip is printed, not silent."""
+    if not lm or lm[0] not in LOOP_KNOWN_ARCHS or not getattr(a, "vulkan_listing", False):
+        return False, None
+    build = ls_build_cached(ls) if ls else None
+    if not (build and build >= LOOP_COMPACT_BIAS_BUILD):
+        return False, None
+    mine = str(getattr(a, "ub", "auto"))
+    for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "MOE_CACHE_LOOP_FIT=1"),
+                      (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "MOE_CACHE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
+                      (not loop_compact_sizing_on(), "MOE_CACHE_LOOP_COMPACT_SIZING=0"),
+                      (getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB), f"your -ub is above {LOOP_COMPACT_MAX_UB} (no compact figure there)")):
+        if cond:
+            return False, why
+    return True, None
+
+
+def loop_rule_compact(a, extra, ls, lm):
+    """INKLING-1250 (12-11, review F9): the old looped-model rule (-ub LOOP_RULE_UB, the plugin engine) on a llama-server that builds the compact relative-position bias: a
+    Vulkan listing, build >= LOOP_COMPACT_BIAS_BUILD, flash attention not off, a known looped architecture. Not with --exact, --cpu-only, MOE_CACHE_LOOP_FIT, MOE_CACHE_LOOP_UB
+    or MOE_CACHE_LOOP_COMPACT_SIZING=0 (their own rules), and not for a -ub of yours above LOOP_COMPACT_MAX_UB (no compact figure there)."""
+    return loop_rule_compact_why(a, extra, ls, lm)[0]
+
+
 LOOP_DEFAULT_UB = 512             # INKLING-1250 (2026-12-05): the micro-batch of the compact-bias default. PC RX 9070 XT, Inkling 2 Mini UD-IQ4_XS 64k, b12969, screen: -ub 1024 +
                                   # op-offload prompt 3.3x, decode -3.25 % (one more CPU layer), forecast; 512 keeps the compute buffer under the old plan's
 
@@ -5610,22 +6391,29 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
     if not getattr(a, "loop_armed", False):
         return False                               # only inside _loop_switch_plan's checked pass (fail closed: a direct call or an unchecked path keeps the old choice)
     if getattr(a, "long_prompt", False) or os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "").strip():
+        a.loop_switch_why = "your --long-prompt / MOE_CACHE_PROMPT_OFFLOAD asks for the plugin's prompt paths"
         return False                               # your --long-prompt / prompt offload asks for the plugin's prompt paths: the old engine choice
     own = ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe", "-ot", "--override-tensor")
     if str(getattr(a, "gpu_cache", "") or "") not in ("", "auto") or getattr(a, "n_cpu_moe", None) or any(x in own or x.startswith(tuple(o + "=" for o in own)) for x in extra):
+        a.loop_switch_why = "your --gpu-cache, --n-cpu-moe or -ot: not the measured placement"
         return False                               # critic c6755b25 N3/N4: your --gpu-cache, --n-cpu-moe or -ot: not the measured placement, the old engine choice
     if not loop_meta(model) or getattr(a, "multi_gpu", False) or getattr(a, "loop_no_switch", False):
+        a.loop_switch_why = "--multi-gpu (one GPU was measured)" if getattr(a, "multi_gpu", False) else "not a looped model here"
         return False                               # --multi-gpu: not the measured scope (one GPU); loop_no_switch: _loop_switch_plan found the stock plan outside it
     if not str(ctx or "").isdigit() or int(ctx) > LOOP_SWITCH_WIDE_CTX:
+        a.loop_switch_why = f"context {ctx} is above the measured {LOOP_SWITCH_WIDE_CTX}"
         return False                               # above 64k the checked pass decides: only the measured 128k placement keeps the switch
     ub_asked = a.ub if str(getattr(a, "ub", "auto")) != "auto" else arg_after(extra, "-ub", "--ubatch-size")
     a.loop_ub_over = str(ub_asked or "").isdigit() and int(ub_asked) > LOOP_COMPACT_MAX_UB      # the same rule tune_launch applies later (critic c6bcca23: stale here before)
     try:
         dl = listing if listing is not None else machine.list_devices(ls)
     except Exception:
+        a.loop_switch_why = "the llama-server device list could not be read"
         return False
     a.vulkan_listing = vulkan_listing(dl)          # set again after the memory stage from the same listing
     if not loop_default_on(a, extra, model, ls, True):
+        a.loop_switch_why = ("the compact-bias default does not apply (needs a Vulkan llama-server of b" + str(LOOP_COMPACT_BIAS_BUILD) + "+ with flash attention on, a known looped "
+                             "architecture, and no --exact, --cpu-only, MOE_CACHE_LOOP_UB, MOE_CACHE_LOOP_FIT or -ub of yours above " + str(LOOP_COMPACT_MAX_UB) + ")")
         return False
     a.loop_switched = True                     # the line is printed by _loop_switch_plan after the plan, with the real -ub, only when the switch is kept
     return True
@@ -5718,8 +6506,11 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     asked = str(getattr(a, "ub", "auto"))
     eff = asked if asked.isdigit() else str(min(int(ub), LOOP_DEFAULT_UB)) if str(ub or "").isdigit() else ""
     a.loop_wide_ok, wide_sums = False, None
+    a.loop_wide_sums = a.loop_wide_n_fail = None
+    a.loop_wide_room_fail = False
+    allowed = int(getattr(a, "loop_ub_step", None) or LOOP_DEFAULT_UB)     # INKLING-1250: the -ub 256 step, set only by _loop_switch_plan
     wide = bool(dflt and loop_wide_ctx(ctx) and arch in LOOP_WIDE_ARCHS and not (own_ot or own_nc or user_nopo or force)
-                and eff == str(LOOP_DEFAULT_UB) and all(u.isdigit() and int(u) >= LOOP_DEFAULT_UB for u in ubs)
+                and eff == str(allowed) and all(u.isdigit() and int(u) >= allowed for u in ubs)
                 and isinstance(tuned, dict) and tuned.get("loop_stage_dropped"))
     if dense:
         cpu = []                                  # dense: the FFN placement is dense_ffn_override's (loop-aware); op-offload of RAM-held FFN weights: build rule below
@@ -5735,9 +6526,15 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
             measured = loop_wide_layout(n_l, ls_, le_)
             if len(measured) - 1 <= n <= len(measured):  # the planner puts the first one or two loop layers on the CPU
                 a.loop_wide_ok, wide_sums = loop_stage_headroom(tuned, getattr(a, "plan_free_mib", None), getattr(a, "plan_free_source", None), by, measured, (ls_, le_))
+                a.loop_wide_sums = wide_sums
+                a.loop_wide_room_fail = not a.loop_wide_ok and isinstance(getattr(a, "plan_free_mib", None), (int, float))
                 if a.loop_wide_ok:
                     cpu = measured
                     src += "; the layout measured on our test PC" + (f": {len(measured) - n} layer more on the CPU than needed here" if n < len(measured) else "")
+            else:
+                a.loop_wide_n_fail = (f"the planner put {n} expert layers on the CPU at -ub {eff}, the measured layout has {len(measured)} (two loop layers): "
+                                      + ("too little GPU room" if n > len(measured) else "more GPU room than the measured case (not measured)"))
+                a.loop_wide_room_fail = n > len(measured)
         rx = "blk\\.(" + "|".join(str(i) for i in cpu) + ")\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
         extra += ["-ot", rx]
         say(f"moe-cache: expert placement by use count (source: {src}): experts of layers {','.join(str(i) for i in cpu)} on the CPU, "
@@ -5796,6 +6593,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         else:
             opo, why = True, f"llama-server b{build} contains PR 32807{assumed}"
     a.loop_opo = bool(opo) and not user_nopo
+    a.loop_opo_why = why
     a.loop_cpu_loop = len(loop_cpu) if cpu is not None else None      # INKLING-1250: read by _loop_switch_plan
     if why and not opo and not user_nopo:
         extra.append("--no-op-offload")
@@ -5811,8 +6609,10 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         for i, x in enumerate(extra):
             if x == "-ub" and i + 1 < len(extra):
                 extra[i + 1] = str(pick)
+        step_txt = (f"; the -ub {pick} step: -ub {LOOP_DEFAULT_UB} left no room for op-offload's copies in the layout measured at 128k (see the looped-model line), not measured above 64k (here context {ctx}); "
+                    "MOE_CACHE_LOOP_UB_STEP=0 turns the step off") if getattr(a, "loop_ub_step", None) and pick < LOOP_DEFAULT_UB else ""
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: compact-bias default, llama.cpp b{ls_build_cached(ls)} on Vulkan builds no dense relative-position "
-            f"bias; at most {LOOP_DEFAULT_UB}; --ub N to change, MOE_CACHE_LOOP_UB=dense for the old -ub {LOOP_RULE_UB} rule)")
+            f"bias; at most {LOOP_DEFAULT_UB}{step_txt}; --ub N to change, MOE_CACHE_LOOP_UB=dense for the old -ub {LOOP_RULE_UB} rule)")
         ub = str(pick)
     elif compact and a.ub == "auto" and ub and str(ub).isdigit():
         pick = min(int(ub), LOOP_COMPACT_MAX_UB)
@@ -5820,6 +6620,15 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
             if x == "-ub" and i + 1 < len(extra):
                 extra[i + 1] = str(pick)
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: {compact_why}; --ub N to change)")
+        ub = str(pick)
+    elif getattr(a, "loop_rule_compact", False) and not fit_on and a.ub == "auto" and ub and str(ub).isdigit():
+        pick = LOOP_RULE_UB
+        for i, x in enumerate(extra):
+            if x == "-ub" and i + 1 < len(extra):
+                extra[i + 1] = str(pick)
+        say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: looped-model rule of v0.3.9 on this engine, kept (-ub 256 / 512 on this engine not measured at context {ctx}); "
+            f"llama.cpp b{ls_build_cached(ls)} on Vulkan with flash attention builds the compact relative-position bias, so the plan sizes its compute buffer at -ub {pick} "
+            "without a dense bias buffer (built, not measured on our test PC); --ub N to change, MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing)")
         ub = str(pick)
     elif a.ub == "auto" and ub and str(ub).isdigit() and int(ub) > 128:
         st = staged if (opo and not dense) else 0
@@ -5832,6 +6641,8 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
                 extra[i + 1] = str(pick)
         if not fit_on:
             src = "looped-model rule: the relative-position bias is n_kv x n_tokens x n_head F32; MOE_CACHE_LOOP_FIT=1 sizes it to the planner's budget (PC test pending)"
+            if not loop_compact_sizing_on():
+                src += "; MOE_CACHE_LOOP_COMPACT_SIZING=0: the plan counts the dense bias (the old sizing), not the compact one"
         elif fits(pick, st):
             src = (f"our estimate {loop_compute_mib(ctx_n, pick, n_head, st):.0f} MiB (dense relative-position bias n_kv x n_tokens x {n_head} heads F32 x2"
                    f"{f' + {st / 2**20:.0f} MiB op-offload staging' if st else ''}) fits the {budget} MiB compute buffer the planner kept for -ub {ub}"
@@ -5899,12 +6710,26 @@ def block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe=None, exact=False):
     return env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(cap))]
 
 
-def plugin_no_op_offload_stage(a, env, user_extra, stock):
+PLUGIN_GPU_MIN_TOKENS = 32      # the plugin's own default for MOE_CACHE_GPU_MIN_TOKENS (src/mc_state_gpu.h, gpu_min_tokens); tests/inkling_loop_test.py checks they agree
+
+
+def plugin_no_op_offload_stage(a, env, user_extra, stock, extra=()):
     """Plugin long-prompt block ignored llama.cpp's --no-op-offload (docs/reference/techniques.md, LOOP-SPEED-2): the plugin runs the expert block of every batch of MOE_CACHE_GPU_MIN_TOKENS+ tokens
     on the GPU itself. A --no-op-offload (or -nopo) YOU gave after `--` now also switches that block off (MOE_CACHE_GPU_MIN_TOKENS=0 = never, src/mc_state_gpu.h), so the flag means
     the same with and without the plugin. Our own --no-op-offload (the looped-model rule) does not: that launch keeps its measured speed. Not with --hybrid (the block is its mechanism),
-    not for stock runs, and a MOE_CACHE_GPU_MIN_TOKENS you set wins. Plan-time only: the plugin side is unchanged. Returns env."""
-    if stock or a.hybrid or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") or not any(x in ("--no-op-offload", "-nopo") for x in user_extra):
+    not for stock runs, and a MOE_CACHE_GPU_MIN_TOKENS you set wins.
+    LAUNCHER-1464 (critic, finding 1): the plugin now reads --no-op-offload and GGML_OP_OFFLOAD_MIN_BATCH from the server's own command line and environment (src/mc_env.h,
+    gpu_min_tokens_rule), so it cannot tell a flag the launcher added for its own reasons from yours. The launcher's own --no-op-offload (the looped-model rule, in `extra`
+    but not in user_extra) and its own GGML_OP_OFFLOAD_MIN_BATCH (the prompt-offload prototype) therefore come with MOE_CACHE_GPU_MIN_TOKENS at the plugin's default, which
+    wins in the plugin: those launches keep the block where it was measured. Returns env."""
+    if stock or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
+        return env
+    user_nopo = any(x in ("--no-op-offload", "-nopo") for x in user_extra)
+    if not user_nopo or a.hybrid:
+        ours_nopo = not user_nopo and any(x in ("--no-op-offload", "-nopo") for x in extra)
+        ours_min_batch = env_has(env, "GGML_OP_OFFLOAD_MIN_BATCH") and not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH")
+        if (ours_nopo or ours_min_batch) and not env_has(env, "MOE_CACHE_GPU_MIN_TOKENS"):
+            return env + [("MOE_CACHE_GPU_MIN_TOKENS", str(PLUGIN_GPU_MIN_TOKENS))]
         return env
     say("moe-cache: your --no-op-offload also turns off the plugin's long-prompt GPU block (MOE_CACHE_GPU_MIN_TOKENS=0; before, the plugin ignored the flag); "
         "set MOE_CACHE_GPU_MIN_TOKENS yourself to keep the block")
@@ -6010,9 +6835,10 @@ def host_reserve_mib(cram, agent):
     return max(int(cram), 0) + (1024 if agent else 0)
 
 
-def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
+def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None):
     """ENGINE-029, stage "prompt cache": llama-server's --cache-ram (8 GiB by default, which competes with the expert cache): 2 GiB, 0 below 16 GB of memory, MOE_CACHE_PROMPT_CACHE_MIB, cut to what Windows' free commit can carry; and the host reserve told to the plugin. Yours after -- always wins. extra and env grow in place. Returns the cache size as text or None."""
     cram = arg_after(extra, "--cache-ram", "-cram")
+    min_state = conv_state_mib_ckpt(state_parts, MIN_CACHED_TOKENS, CKPT_PER_PROMPT) if state_parts else None      # LAUNCHER-1473: a cache below this keeps nothing
     cram_auto = False             # True when the launcher chose it (yours after -- always wins)
     if cram is None:
         try:
@@ -6024,11 +6850,17 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
                 # idea L05 (MOE_CACHE_PROMPT_CACHE_MIB=N, unset = the rule above): set the prompt cache from evidence instead of the fixed split (0 = off); the number
                 # to use is the one where the saved reprocessing stops paying for the expert-cache RAM it takes (tools/agent_bench.py at two settings)
                 pcm = os.environ.get("MOE_CACHE_PROMPT_CACHE_MIB", "")
+                floored = False
                 if re.fullmatch(r"[0-9]+", pcm):
                     cram = pcm
+                elif cache_floor_mib(cram, min_state) != int(cram):
+                    floored = True      # LAUNCHER-1473: the rule's size cannot hold even a small conversation
+                    say(f"moe-cache: prompt cache: 0 MiB instead of {cram}: a {MIN_CACHED_TOKENS // 1024}k-token conversation with its {CKPT_PER_PROMPT} checkpoints already needs about {int(min_state)} MiB "
+                        "(KV cache + recurrent state), and llama-server silently skips a saved state bigger than its cache; -- --cache-ram MiB sets it")
+                    cram = "0"
                 extra += ["--cache-ram", cram]
                 cram_auto = True
-                if not re.fullmatch(r"[0-9]+", pcm):
+                if not re.fullmatch(r"[0-9]+", pcm) and not floored:
                     say(f"moe-cache: prompt cache: {cram} MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)")
         except Exception:
             pass
@@ -6039,15 +6871,23 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry):
         if ctot and cfree is not None:
             say(f"moe-cache: Windows memory: RAM {(machine.win_memory()[1] or 0) / 1e9:.1f} GB free; commit {cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)")
             if cram_auto and re.fullmatch(r"[0-9]+", str(cram)) and not commit_check_on(a, machine):
-                fit, short = commit_plan(cfree, a.vram, int(cram))
+                fit, short = commit_plan(cfree, a.vram, int(cram), min_state_mib=min_state)
                 if fit < int(cram):
                     extra[len(extra) - 1 - extra[::-1].index("--cache-ram") + 1] = str(fit)
-                    say(f"moe-cache: prompt cache {cram} -> {fit} MiB so llama-server stays inside Windows' free commit (other programs hold the rest)", err=True)
+                    room = commit_plan(cfree, a.vram, int(cram))[0]
+                    if fit == 0 and room > 0:
+                        say(f"moe-cache: prompt cache {cram} -> 0 MiB: Windows' free commit leaves room for {room} MiB, and a {MIN_CACHED_TOKENS // 1024}k-token (with its {CKPT_PER_PROMPT} checkpoints) "
+                            f"conversation already needs about {int(min_state)} MiB, so a cache that small would keep nothing (llama-server skips a saved state "
+                            "bigger than its cache; LAUNCHER-1473)", err=True)
+                    else:
+                        say(f"moe-cache: prompt cache {cram} -> {fit} MiB so llama-server stays inside Windows' free commit (other programs hold the rest)", err=True)
                     cram = str(fit)
                 if short:
                     say(f"moe-cache: WARNING: Windows commit is nearly full ({cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB): llama-server may fail to allocate "
                         "memory and stop. Close big programs, or set the page file to system-managed (or larger) in Windows' Advanced system settings", err=True)
     say(prompt_cache_note(cram, extra, a.agent))
+    if (reach := cache_reach_line(cram, state_parts, ctx or 0, extra)):
+        say(reach)
     if cram is not None and re.fullmatch(r"[0-9-]+", cram):
         env.append(("MOE_CACHE_HOST_RESERVE_MIB", str(host_reserve_mib(cram, a.agent))))
     elif a.agent:
@@ -6095,7 +6935,7 @@ def prompt_offload_stage(a, env, stock, gcache="off"):
     env.append(("MOE_CACHE_PROMPT_OFFLOAD", want))
     if not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH"):
         env.append(("GGML_OP_OFFLOAD_MIN_BATCH", str(STOCK_OFFLOAD_MIN_BATCH)))
-    say(f"moe-cache: hybrid (MOE_CACHE_PROMPT_OFFLOAD={want}, from your environment; PROTOTYPE, not measured): long prompts run through llama.cpp's own GPU offload, decode through the "
+    say(f"moe-cache: hybrid (MOE_CACHE_PROMPT_OFFLOAD={want}, from your environment; PROTOTYPE; read prompts slower than the default in our one Windows test): long prompts run through llama.cpp's own GPU offload, decode through the "
         f"plugin's executor; layers planned as for stock llama-server, GGML_OP_OFFLOAD_MIN_BATCH="
         f"{os.environ.get('GGML_OP_OFFLOAD_MIN_BATCH') or STOCK_OFFLOAD_MIN_BATCH} ({'yours' if os.environ.get('GGML_OP_OFFLOAD_MIN_BATCH') else 'the stock setting'})")
     return env
@@ -6113,9 +6953,12 @@ def leave_room_stage(a, env, extra, pinargs, machine):
 
 def multi_gpu_stage(a, env, extra, mg, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, stock, machine, win):
     """ENGINE-029, stage "--multi-gpu" (PROTOTYPE): the split across the cards and the second card for the long-prompt block. Returns (n_cpu_moe, arguments for llama-server)."""
+    a.mg_placed = False
+    a.mg_ub_over = False
     if mg:
         extra_before = extra
         ncmoe, extra = multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, machine, win)
+        a.mg_placed = extra is not extra_before          # the model is split across the cards (multi_gpu_apply returns the arguments unchanged when it does not split)
         if extra is not extra_before and not stock and not os.environ.get("MOE_CACHE_GPU_DEV2"):
             # N3/MG5 (PROTOTYPE): the plugin's long-prompt block may also use the second card of the --device list when it does not fit on the first
             env.append(("MOE_CACHE_GPU_DEV2", "auto"))
@@ -6146,7 +6989,7 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         return None
     if r["n_off"] is None:
         say(f"moe-cache: dense model: the KV cache for {ctx} tokens ({r['kv_gib']:.1f} GiB) leaves too little GPU memory even with every FFN weight in RAM; llama.cpp's --fit places the layers"
-            + ("" if kv_q8 else " (a q8_0 KV cache halves it, approximate: moe-cache-server ... -- -ctk q8_0 -ctv q8_0)"))
+            + ("" if kv_q8 or kv_user_set(extra) else " (a q8_0 KV cache halves it, approximate: moe-cache-server ... -- -ctk q8_0 -ctv q8_0)"))      # your own KV types: no other suggested (kv_user_set)
         return None
     if not r["n_off"]:
         return None
@@ -6263,6 +7106,100 @@ def cpu_gpu_split_stage(a, env, cmd, ls, dense=True):
     return cmd
 
 
+# LAUNCHER-1464 (trap 13): llama-server reads LLAMA_ARG_* environment variables, and a command-line flag wins over them. The launcher plans from its own
+# flags, so a setting given only through the environment is missed by the plan, and one the launcher also passes is silently overridden. The names are
+# llama.cpp's (common/arg.cpp set_env, b12931). Flags with no environment name: LLAMA_ARG_NO_ENV.
+LLAMA_ARG_ENV = {("-m", "--model"): "LLAMA_ARG_MODEL", ("-ngl", "--n-gpu-layers", "--gpu-layers"): "LLAMA_ARG_N_GPU_LAYERS", ("--n-cpu-moe", "-ncmoe"): "LLAMA_ARG_N_CPU_MOE",
+                 ("-c", "--ctx-size"): "LLAMA_ARG_CTX_SIZE", ("-fa", "--flash-attn"): "LLAMA_ARG_FLASH_ATTN", ("--load-mode", "-lm"): "LLAMA_ARG_LOAD_MODE",
+                 ("--port",): "LLAMA_ARG_PORT", ("-ub", "--ubatch-size"): "LLAMA_ARG_UBATCH", ("-b", "--batch-size"): "LLAMA_ARG_BATCH",
+                 ("-ctk", "--cache-type-k"): "LLAMA_ARG_CACHE_TYPE_K", ("-ctv", "--cache-type-v"): "LLAMA_ARG_CACHE_TYPE_V", ("--cache-ram", "-cram"): "LLAMA_ARG_CACHE_RAM",
+                 ("-np", "--parallel"): "LLAMA_ARG_N_PARALLEL", ("--ctx-checkpoints", "-ctxcp", "--swa-checkpoints"): "LLAMA_ARG_CTX_CHECKPOINTS", ("--jinja",): "LLAMA_ARG_JINJA",
+                 ("--chat-template-file",): "LLAMA_ARG_CHAT_TEMPLATE_FILE", ("--temp", "--temperature"): "LLAMA_ARG_TEMPERATURE", ("--top-p",): "LLAMA_ARG_TOP_P",
+                 ("--top-k",): "LLAMA_ARG_TOP_K", ("--min-p",): "LLAMA_ARG_MIN_P", ("--presence-penalty",): "LLAMA_ARG_PRESENCE_PENALTY",
+                 ("-ot", "--override-tensor"): "LLAMA_ARG_OVERRIDE_TENSOR", ("--device", "-dev"): "LLAMA_ARG_DEVICE", ("-t", "--threads"): "LLAMA_ARG_THREADS",
+                 ("--alias", "-a"): "LLAMA_ARG_ALIAS", ("--slot-save-path",): "LLAMA_ARG_SLOT_SAVE_PATH", ("--spec-type",): "LLAMA_ARG_SPEC_TYPE",
+                 ("--spec-draft-n-max",): "LLAMA_ARG_SPEC_DRAFT_N_MAX", ("-md", "--model-draft"): "LLAMA_ARG_SPEC_DRAFT_MODEL", ("--moe-cache-mib",): "LLAMA_ARG_MOE_CACHE_MIB",
+                 ("-fitt", "--fit-target"): "LLAMA_ARG_FIT_TARGET", ("--reasoning-budget",): "LLAMA_ARG_THINK_BUDGET", ("-rea", "--reasoning"): "LLAMA_ARG_REASONING",
+                 ("--chat-template-kwargs",): "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", ("--host",): "LLAMA_ARG_HOST", ("--api-key",): "LLAMA_ARG_API_KEY"}
+LLAMA_ARG_READ = {"LLAMA_ARG_TEMPERATURE", "LLAMA_ARG_TOP_P", "LLAMA_ARG_TOP_K", "LLAMA_ARG_MIN_P", "LLAMA_ARG_PRESENCE_PENALTY", "LLAMA_ARG_REASONING",
+                  "LLAMA_ARG_THINK_BUDGET", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS"}   # sampling_args reads these as your settings (no card value over them; the sampling line says so)
+LLAMA_ARG_NEG_ENV = {"LLAMA_ARG_JINJA"}      # the variables in LLAMA_ARG_ENV whose flag has a --no- twin (--jinja / --no-jinja), so LLAMA_ARG_NO_<X> is read too
+LLAMA_ARG_NO_ENV = {"--no-warmup", "--mlock", "--no-mmap", "--mmap", "-nopo", "--no-op-offload", "-sps", "--slot-prompt-similarity", "--threads-batch", "-tb", "--timeout",
+                    "--fit", "--no-jinja", "--no-kv-offload", "-nkvo", "--cpu-moe"}
+# set by the launcher itself, or harmless for the plan (logging, CORS, the key: passed through on purpose)
+LLAMA_ARG_ENV_OK = {"LLAMA_ARG_HOST", "LLAMA_ARG_CORS_ORIGINS", "LLAMA_ARG_API_KEY", "LLAMA_ARG_API_KEY_FILE", "LLAMA_ARG_LOG_COLORS", "LLAMA_ARG_LOG_FILE", "LLAMA_ARG_LOG_PREFIX",
+                    "LLAMA_ARG_LOG_TIMESTAMPS", "LLAMA_ARG_LOG_VERBOSITY", "LLAMA_ARG_LOG_JSONL", "LLAMA_ARG_ENDPOINT_METRICS", "LLAMA_ARG_ENDPOINT_PROPS", "LLAMA_ARG_ENDPOINT_SLOTS"}
+
+
+def model_train_ctx(model):
+    """The model's own training context (<arch>.context_length in the GGUF header), or None when it cannot be read."""
+    try:
+        planner_path()
+        from gguf_plan import read_meta, shards
+        m = read_meta(shards(model)[0])              # the planner's own shard rule (fourth critic F3)
+        v = m.get(f"{m.get('general.architecture')}.context_length")
+        return int(v) if v else None
+    except Exception:
+        return None
+
+
+def llama_arg_env_lines(cmd, environ=None):
+    """LAUNCHER-1464 (trap 13): one WARNING per LLAMA_ARG_* variable that is set: overridden by a flag the launcher passes, or used by llama-server but not
+    counted by the launcher's plan. -> list of lines (empty when none is set)."""
+    environ = os.environ if environ is None else environ
+    flag_env = {f: e for fl, e in LLAMA_ARG_ENV.items() for f in fl}
+    passed = {}
+    for t in cmd[1:]:
+        f = t.split("=", 1)[0]
+        if f in flag_env:
+            passed.setdefault(flag_env[f], f)
+    out = []
+    for name in sorted(k for k in environ if k.startswith("LLAMA_ARG_") and k not in LLAMA_ARG_ENV_OK):
+        # llama.cpp also reads LLAMA_ARG_NO_<X> for a switch that has a --no- twin (common/arg.cpp, get_value_from_env, only when args_neg is set;
+        # critic finding 12 and second critic finding 1: LLAMA_ARG_NO_HOST is --no-host's own variable, and -fa has no negated variable)
+        neg = "LLAMA_ARG_" + name[len("LLAMA_ARG_NO_"):] if name.startswith("LLAMA_ARG_NO_") else None
+        pos = neg if neg in LLAMA_ARG_NEG_ENV else name
+        if pos in passed:
+            v = arg_after(cmd, passed[pos]) or ""
+            v = "" if re.match(r"--?[A-Za-z]", v) else v            # a switch (--jinja): the next token is another flag, not its value
+            flag = ("--no-" + passed[pos].lstrip("-")) if pos != name else (f"{passed[pos]} VALUE" if v else passed[pos])     # a switch takes no value (third critic, finding 2)
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but the launcher passes {passed[pos]} {v}".rstrip()
+                       + f", and a command-line flag wins in llama-server: your setting is NOT used; pass it after -- instead (moe-cache-server MODEL -- {flag})")
+        elif name in KV_ENV_DRAFT and environ[name] and arg_after(cmd, *KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)]) is not None:
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set, but {KV_FLAGS_DRAFT[KV_ENV_DRAFT.index(name)][0]} is on the command line and wins in llama-server: "
+                       "your setting is NOT used")
+        elif name in KV_ENV_DRAFT and not environ[name]:
+            out.append(f"moe-cache: {name} is set but empty: ignored")
+        elif name in KV_ENV_DRAFT:            # exact per path (Codex aa551d2b note 6, 3a3f83f4 note 3)
+            md = arg_after(cmd, "-md", "--model-draft", "--spec-draft-model") or next((x for x in cmd if x.startswith(("-md=", "--model-draft=", "--spec-draft-model="))), None)
+            mtp = any("draft-mtp" in str(x) for x in cmd)
+            how = ("the memory plan counts the draft model's weights and the MTP draft estimate, which sizes the draft KV cache as f16, not as this type" if md and mtp
+                   else "the memory plan sizes the draft model's KV cache (-md) with it" if md
+                   else "the MTP draft estimate sizes the draft KV cache as f16, not as this type" if mtp
+                   else "no draft in this command, so it has no effect")
+            out.append(f"moe-cache: {name}={environ[name]} is set: the draft's KV type; llama-server uses it; {how}")
+        elif name in KV_ENV and not environ[name]:      # DeepSeek c203654e note 5: an empty value is no type (llama-server and the plan both ignore it)
+            out.append(f"moe-cache: {name} is set but empty: ignored (llama-server and the launcher's memory plan use f16 or the -ctk / -ctv given)")
+        elif name in KV_ENV:                 # DeepSeek 7ad814bb: your KV type from the environment is planned and kept (no -ctk / -ctv of the launcher's)
+            out.append(f"moe-cache: {name}={environ[name]} is set: llama-server uses it, and the launcher's memory plan sizes it (your KV type, as -ctk / -ctv after -- would be)")
+        elif name not in LLAMA_ARG_READ:     # third critic, finding 1: the sampling and thinking variables ARE read (sampling_args), so no warning for them
+            out.append(f"moe-cache: WARNING: {name}={environ[name]} is set: if llama-server reads it, the launcher's memory plan and its start lines do not "
+                       "count it; pass the flag after -- instead so the plan sees it")
+    return out
+
+
+def server_default_lines(a, cmd, ctx_defaulted):
+    """LAUNCHER-1464 (trap 14): the settings the launcher passes where llama.cpp would pick another value by itself, said once at start."""
+    out = []
+    if ctx_defaulted:
+        c = arg_after(cmd, "-c", "--ctx-size")
+        out.append(f"moe-cache: context {c} tokens (the launcher's default{' for --agent' if a.agent else ''}; plain llama-server would use the model's own "
+                   "training context; a longer prompt is refused; --ctx N changes it)")
+    if arg_after(cmd, "-fa", "--flash-attn") == "on":
+        out.append("moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)")
+    return out
+
+
 def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8=False, mm_bytes=0):
     """ENGINE-029, stage "command": CPU-only mode (--device none, -ngl 0), the llama-server command line with the placement and the pinning, --auto-fit for a dense model, and the line that says what the cache will manage. Returns (the command, the arguments for llama-server)."""
     cpu_only, cpu_why = cpu_only_decision(a.cpu_only, extra, machine.list_devices(ls) if not a.cpu_only else "", bool(vram_user))
@@ -6295,14 +7232,12 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
     r = None
     if dense and not expect:
         pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine))
-        kv_name = arg_after(extra, "-ctk", "--cache-type-k") or "f16"
-        r = pair[min(kv_fit_index(kv_name, arg_after(extra, "-ctv", "--cache-type-v")), len(pair) - 1)] if pair else None
+        r = kv_fit_entry(pair, *kv_given(extra), model)          # flags or environment (DeepSeek c203654e note 1)
         expect = bool(r and not r["fits"])
     EXPECT_CPU_WORK[0] = expect
     LOAD_NONE_BY_RULE[0] = False
     if dense and not cpu_only and not expect and "--load-mode" in cmd:
-        why = load_mode_fit_none(a, cmd, extra, machine, ctx, dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine)), arg_after(extra, "-ctk", "--cache-type-k") or "f16",
-                                 arg_after(extra, "-ctv", "--cache-type-v"))
+        why = load_mode_fit_none(a, cmd, extra, machine, ctx, dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine)), *kv_given(extra))
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
             LOAD_NONE_BY_RULE[0] = True
@@ -6331,14 +7266,29 @@ def template_stage(a, extra, model, dry=False):
     """AGENTS-992, stage "chat template": a model whose own template raises "System message must be at the beginning." (Qwen3.8: 27B, Flash-Next) answers HTTP 500 to
     Claude Code, which sends system messages mid-conversation. Gives llama-server a copy fixed by one line (a later system message becomes a user turn; made from the
     model's own template, planner/chat_template_fix.py) with --chat-template-file, plus --jinja when the template file needs it. Your own --chat-template[-file] / --no-jinja
-    after -- win. Returns the flags to add."""
+    after -- (or LLAMA_ARG_CHAT_TEMPLATE[_FILE] / LLAMA_ARG_JINJA=off / LLAMA_ARG_NO_JINJA in the environment) win. INKLING-THINK: Inkling 2's own template cannot turn
+    thinking off (reasoning_effort "none", enable_thinking false and --reasoning off were all ignored, and a turn could think until max_tokens with no answer); its copy
+    opens the answer as a text block when thinking is off. A model file with a separate tool-use template keeps its own templates (llama-server would drop the tool-use
+    one with --chat-template-file). Returns the flags to add."""
     try:
         planner_path()
         import chat_template_fix as ctf
+        own = ctf.model_template(model)
         if ctf.user_chose_template(extra):
+            if ctf.needs_inkling_fix(own):
+                say("moe-cache: WARNING: you chose your own chat template or turned Jinja off (after -- or in a LLAMA_ARG_* variable); this model's own template cannot "
+                    "turn thinking off (reasoning_effort \"none\", enable_thinking false and --reasoning off are ignored by it), so unless your template handles it, "
+                    "thinking stays on", err=True)
             return []
-        path, _ = ctf.fixed_template_file(model, CACHE_DIR, write=not dry)
-        if not path and ctf.needs_fix(ctf.model_template(model)):
+        f, kind = ctf.fix_any(own)
+        if f and ctf.model_tool_use_template(model):
+            say("moe-cache: WARNING: this model's chat template needs the launcher's " + ("thinking-off" if kind == "thinking-off" else "mid-conversation system message")
+                + " fix, but the model file also has a separate tool-use template, which llama-server would drop with --chat-template-file; the model's own "
+                "templates are kept, so " + ("thinking off is NOT honoured (the model thinks anyway)" if kind == "thinking-off" else
+                                             "a later system message still fails (HTTP 500)") + "; pass your own template after -- to change that", err=True)
+            return []
+        path, text = ctf.fixed_template_file(model, CACHE_DIR, write=not dry)
+        if not path and ctf.needs_fix(own):
             say("moe-cache: WARNING: this model's chat template refuses system messages in the middle of a conversation (Claude Code sends them: HTTP 500), and the automatic "
                 "fix does not recognise its shape; pass your own template: -- --chat-template-file FIXED.jinja", err=True)
     except Exception as e:      # LAUNCHER-1234 row 14: said, not silent (Claude Code then gets HTTP 500 on a model with a strict template)
@@ -6346,10 +7296,38 @@ def template_stage(a, extra, model, dry=False):
         return []
     if not path:
         return []
-    say("moe-cache: this model's chat template refuses system messages in the middle of a conversation (some clients, Claude Code among them, send them: such a request would fail with HTTP 500 "
-        f"\"System message must be at the beginning\"); using a copy fixed by one line, a later system message becomes a user turn: {path} "
-        "(--chat-template-file FILE after -- uses your own)")
+    if kind == "thinking-off":
+        checked = ctf.inkling_checked(own)
+        say("moe-cache: this model's own chat template cannot turn thinking off (it ignores reasoning_effort \"none\", enable_thinking false and --reasoning off: "
+            "the model thinks anyway and can spend the whole answer length thinking, with no answer); using a copy that opens the answer as text when a request "
+            "turns thinking off (reasoning_effort \"none\", chat_template_kwargs enable_thinking false or reasoning_effort none / 0, or --reasoning off after --; "
+            "a numeric top-level reasoning_effort is not read by llama-server; within one request any off setting wins over an on one): " + path + "; "
+            + (f"checked on our laptop with {checked} (one run each, forecast)" if checked else
+               "this template is not the Inkling 2 Mini one that was checked: the copy is ASSUMED to work (not run)")
+            + "; requests that declare tools are NOT changed and keep thinking (with the answer opened as text the model stopped calling tools in that check); "
+            "the model may still open a thinking block after its text (it comes back as reasoning, not as the answer); with thinking on the prompt is the "
+            "model's own; continuing a prefilled assistant message is unchanged "
+            "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
+    else:
+        say("moe-cache: this model's chat template refuses system messages in the middle of a conversation (some clients, Claude Code among them, send them: such a request would fail with HTTP 500 "
+            f"\"System message must be at the beginning\"); using a copy fixed by one line, a later system message becomes a user turn: {path}; "
+            "for such requests the prompt the model sees, and so the answer, differs from plain llama.cpp's "
+            "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
     return ["--chat-template-file", path] + ([] if "--jinja" in extra else ["--jinja"])
+
+
+def template_own_note(a, extra, model):
+    """INKLING-THINK (R22): --exact / --stock keep the model's own template; when that template cannot turn thinking off, say so at start. Returns [] (no flags)."""
+    try:
+        planner_path()
+        import chat_template_fix as ctf
+        if not ctf.user_chose_template(extra) and ctf.needs_inkling_fix(ctf.model_template(model)):
+            say("moe-cache: WARNING: " + ("--exact" if a.exact else "--stock") + " keeps this model's own chat template, which cannot turn thinking off: "
+                "reasoning_effort \"none\", enable_thinking false and --reasoning off are ignored, the model thinks on every turn and can use the whole answer "
+                "length thinking (no answer); without " + ("--exact" if a.exact else "--stock") + " the launcher uses a copy that honours thinking off", err=True)
+    except Exception as e:
+        say(f"moe-cache: could not check the chat template ({type(e).__name__}: {e})", err=True)
+    return []
 
 
 # ---- LAUNCHER-994: measured auto-tune (logic and cache file: bin/moe_cache_autotune.py) ------------------------------------------------------------------------
@@ -6429,7 +7407,7 @@ def _autotune_probe(cmd, env, left_s, decode_n, holder, record=None, load_cap=No
     errf = tempfile.TemporaryFile()       # stderr is kept (never shown) to recognise llama.cpp's known load abort (kv_abort below) and to record the load; closed in the finally
     kw = {"env": env, "stdout": subprocess.DEVNULL, "stderr": errf}
     if sys.platform.startswith("linux"):
-        kw["preexec_fn"] = _die_with_parent_linux
+        kw["preexec_fn"] = _own_group_child          # SERVER-1465: a group signal reaches the probe once (the finally below stops it)
     try:
         p = subprocess.Popen(cmd, **kw)
     except OSError as e:
@@ -6526,6 +7504,14 @@ def commit_fits(a, cmd, env, argv, model, ctx, ncmoe, ub, kv_q8, gpu, machine, m
 _VRAM_AS_GIVEN = object()     # autotune_stage: no vram_user passed (tests, older callers): a.vram is taken as the user's own value
 
 
+def autotune_ctv_key(k, v):
+    """The V part of the auto-tune key: V's type (unset = llama.cpp's f16) whenever it is not K's (unset = f16); None (no entry) when both are the same type or none
+    is set, so the keys stored with no type or with q8_0 / q8_0 still match (DeepSeek e4692071 note 3: -ctk q4_0 alone had the key of q4_0 / q4_0)."""
+    if k is None and v is None:
+        return None
+    return (v or "f16") if (v or "f16") != (k or "f16") else None
+
+
 def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, n_layers, say_fn=None, runner=None, size=None, avail=None, fits=None, vram_user=_VRAM_AS_GIVEN):
     """LAUNCHER-994: returns (cmd, env, info). info is None when the tuner does not apply (silent: --exact / --stock / MOE_CACHE_NO_AUTOTUNE), else a dict for the plan:
     {"state": cached|tuned|too_slow|pending|..., "lines": [...], "picked", "rows", ...}. Reads the stored pick for this model + machine + context; measures only when
@@ -6540,9 +7526,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         say_fn(line)
         return cmd, env, {"state": "off", "lines": [line], "why": f"off ({off})"}
     locked = at.locked_dims(a, argv, os.environ, windows=machine.windows, agent=bool(a.agent), project=bool(a.project), engine=engine)
-    if getattr(a, "loop_locked", False):            # loop-speed-1 critic: a looped model's -ub and placement come from the bias estimate (the probe's short prompt never sees the bias)
-        locked.setdefault("ub", "set by the looped-model rule (relative-position bias)")
-        locked.setdefault("ncmoe", "set by the looped-model rule (placement)")
+    for k, v in loop_autotune_locks(a).items():
+        locked.setdefault(k, v)
     if getattr(a, "spill_locked", False):           # critic of 59abd70: the dense spill rule set -ub and -np; the tuner leaves them as the rule set them
         locked.setdefault("ub", "set by the dense spill rule")
         locked.setdefault("np", "set by the dense spill rule")
@@ -6554,7 +7539,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     limits.update({k.lower(): "1" for k in ("MOE_CACHE_TUNE_MTP", "MOE_CACHE_TUNE_THREADS") if os.environ.get(k) == "1"})
     if getattr(a, "spill_locked", False):
         limits["moe_cache_dense_spill_rule"] = "1"
-    limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", arg_after(cmd, "-ctk", "--cache-type-k")), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
+    limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", kv_given(cmd)[0]), ("ctv", autotune_ctv_key(*kv_given(cmd))), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
     if vram_user is not _VRAM_AS_GIVEN:
         # gpu_stage / multi_gpu_start overwrite a.vram with the free memory of the moment (Windows AMD / Intel: "14.65"); keyed on that, a stored pick was found again only when free
         # GPU memory was the same to 0.01 GiB, so nearly every start measured anew (up to 180 s). Only the --vram the USER gave is a limit of the key. (Found by the outside review of 7c3d024.)
@@ -6593,9 +7578,13 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
             info["changed"] = bool(edits)       # nothing of the pick applied: a failed load is then not the pick's fault (tune_retry leaves the file alone)
         return new_cmd, new_env, info
     expired = []
+    cut_hold = [None]          # LAUNCHER-1185 (critic a8748470): a cut pick held while it is measured again; used as it is when this start cannot measure
     def fresh(stored):
         """None for a stored pick older than PICK_MAX_AGE_DAYS (said once; the plan as it is runs and the next real start measures again)."""
         age = at.pick_age_days(stored) if stored else None
+        if at.walk_cut_retry(stored) and stored.get("state") != "too_slow" and getattr(a, "autotune_probe", False) and cut_hold[0] is None:
+            cut_hold[0] = stored          # held: said and counted only once this start really measures (count_cut_try; DeepSeek ab0493e3 item 1)
+            return None
         if age is not None and age > at.PICK_MAX_AGE_DAYS and stored.get("state") != "too_slow":
             expired.append(f"moe-cache: auto-tune: the stored pick is {age:.0f} days old (tuned {stored.get('tuned_at')}; picks expire after {at.PICK_MAX_AGE_DAYS} days): measured again at the next real start")
             say_fn(expired[-1])
@@ -6619,6 +7608,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
                 f"from the drive again, so loading it up to 5 times does not fit the {at.BUDGET_S:.0f} s budget; the plan as it is runs untuned")
         if getattr(a, "autotune_probe", False):
             say_fn(line)             # a plan that only describes (--dry-run, --plan-json, the control page) shows it in plan.autotune and stays as it was
+        if cut_hold[0]:
+            return apply_stored(cut_hold[0])
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     if not getattr(a, "autotune_probe", False):
         line = "moe-cache: auto-tune: " + ("--retune: the plans are measured again on the next real start" if a.retune else
@@ -6637,25 +7628,44 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     if why_not:
         line = f"moe-cache: auto-tune: not measured now: {why_not}; it is tried again at the next start"
         say_fn(line)
+        if cut_hold[0]:
+            return apply_stored(cut_hold[0])          # the cut pick runs as before; it is measured again at a later start
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     got, holder = at.acquire_lock(CACHE_DIR)             # LAUNCHER-1041: one tuning at a time
     if not got:
         line = (f"moe-cache: auto-tune: another start (pid {holder}) is measuring right now: the plan as it is runs untuned this time and the pick is looked up again at the next start"
                 if holder else "moe-cache: auto-tune: the tuning lock could not be taken: the plan as it is runs untuned this time")
         say_fn(line)
+        if cut_hold[0]:
+            return apply_stored(cut_hold[0])
         return cmd, env, {"state": "skipped", "lines": [line], "locked": locked}
     try:
         if not a.retune:                                  # the other start may have finished while this one waited for its turn
-            stored = fresh(at.load(CACHE_DIR, parts))
-            if stored:
-                return apply_stored(stored)
+            now_s = at.load(CACHE_DIR, parts)
+            held = cut_hold[0]
+            if not (held and now_s and at.same_tune(now_s, held)):      # re-critic 9b4e97a6: the held cut pick itself is measured, not applied
+                stored = fresh(now_s)
+                if stored:
+                    return apply_stored(stored)
+        a._cut_prev = cut_hold[0]                         # the tries count from the pick as it was before this start counted its try
+        if cut_hold[0]:
+            tries = int(cut_hold[0].get("walk_cut_tries") or 1)
+            try:
+                at.save(CACHE_DIR, parts, dict(cut_hold[0], walk_cut_tries=tries + 1))     # the try counts when it starts: an aborted measure cannot retry for ever
+            except OSError:
+                pass
+            say_fn(f"moe-cache: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (tune {tries + 1} of at most {at.WALK_CUT_TRIES}): "
+                   "measured again now, so the pick does not depend on how fast the first loads were")
         try:
             recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine)
         except Exception:
             recorder = None
         failed_at = known_failed_edge(a, machine, ls, model, ctx, cmd, engine)       # a load that ran out of GPU memory at this --n-cpu-moe before: the walk stops one step above
-        return _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn, runner, fits, free_vram=autotune_free_vram(a, machine), recorder=recorder,
-                                 edge_floor=(failed_at + 2) if failed_at is not None else None)       # F failed, F + 1 was its edge: loaded with the reserve eaten, never picked; neither is loaded again
+        out = _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn, runner, fits, free_vram=autotune_free_vram(a, machine), recorder=recorder,
+                                 edge_floor=(failed_at + 2) if failed_at is not None else None)
+        if cut_hold[0] and out[2].get("state") in ("too_slow", "aborted", "slow_load"):
+            return apply_stored(cut_hold[0])          # LAUNCHER-1466: a re-measure that measured nothing keeps the held pick (this start and later)
+        return out       # F failed, F + 1 was its edge: loaded with the reserve eaten, never picked; neither is loaded again
     finally:
         at.release_lock(CACHE_DIR)
 
@@ -6746,7 +7756,17 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
     if walk is not None:
         res["base_ncmoe"] = walk                            # the plan's --n-cpu-moe the deltas were measured from (a later plan that learned from loads may differ)
     try:
-        if res.get("state") not in ("aborted", "slow_load"):          # LAUNCHER-1042: a guard stop stores nothing; a load over SLOW_LOAD_S neither (tried again at the next start)
+        if res.get("state") == "too_slow" and getattr(a, "_cut_prev", None):
+            pass                    # LAUNCHER-1466: a re-measure of a held cut pick that measured nothing does not overwrite the pick
+        elif res.get("state") not in ("aborted", "slow_load"):          # LAUNCHER-1042: a guard stop stores nothing; a load over SLOW_LOAD_S neither (tried again at the next start)
+            if res.get("walk_cut"):
+                prev = getattr(a, "_cut_prev", None)
+                if prev is None:
+                    try:
+                        prev = at.load(CACHE_DIR, parts)
+                    except Exception:
+                        prev = None
+                res["walk_cut_tries"] = at.walk_cut_tries(res, prev)
             at.save(CACHE_DIR, parts, res)
     except OSError as e:
         say_fn(f"moe-cache: auto-tune: could not store the result ({e}); it is measured again at the next start", err=True)
@@ -6788,7 +7808,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         return cmd, ub
     try:
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine))
-        fit = triple[kv_fit_index(arg_after(cmd, "-ctk", "--cache-type-k"), arg_after(cmd, "-ctv", "--cache-type-v"))] if triple else None
+        fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
     except Exception:
         fit = None
     if not fit or fit.get("fits"):
@@ -6825,7 +7845,7 @@ def set_cmd_flag(cmd, name, value, also=()):
 
 def tune_mtp_ok(a, cmd):
     """LAUNCHER-1169 (test switch MOE_CACHE_TUNE_MTP=1, off by default): MTP drafting is an auto-tune candidate for a DENSE model with an MTP head on a llama-server that has
-    draft-mtp, when the plan has no drafting yet (the MoE agent default turns it on by rule). False on any doubt."""
+    draft-mtp, when the plan has no drafting yet (otherwise MTP is opt-in: --mtp). False on any doubt."""
     if os.environ.get("MOE_CACHE_TUNE_MTP") != "1" or (getattr(a, "plan_facts", None) or {}).get("model") != "dense" or "--spec-type" in cmd:
         return False
     try:
@@ -6909,10 +7929,10 @@ def known_failed_edge(a, machine, ls, model, ctx, cmd, engine):
         import load_record as lr
         gid = (machine.gpu_identity() if hasattr(machine, "gpu_identity") else "") or getattr(a, "plan_gpu_ident", "")
         build, mid = lr.build_id(ls), lr.model_id(model)
-        ub = arg_after(cmd, "-ub", "--ubatch-size")
-        kv = (arg_after(cmd, "-ctk", "--cache-type-k") or "f16", arg_after(cmd, "-ctv", "--cache-type-v") or "f16")
+        ub = ub_of_cmd(cmd, ctx)                 # LAUNCHER-1480 (Codex d061ace4 M): edges are keyed by the micro-batch llama.cpp runs, as the recorder stores them
+        kv = kv_key(cmd)
         free = free_before_load(machine, getattr(a, "plan_free_mib", None))        # the same kind of reading as the one stored with the edge
-        return lr.lookup_edge(CACHE_DIR, gid, build, mid, int(arg_after(cmd, "-c", "--ctx-size") or ctx), int(ub) if (ub or "").isdigit() else 0, kv, engine,
+        return lr.lookup_edge(CACHE_DIR, gid, build, mid, int(arg_after(cmd, "-c", "--ctx-size") or ctx), ub or 0, kv, engine,
                               "draft-mtp" in cmd, free_now_mib=free)
     except Exception:
         return None
@@ -6955,7 +7975,7 @@ def commit_stage(a, cmd, env, argv, model, ctx, ncmoe, ub, kv_q8, gpu, machine, 
     locked = set()
     if LOAD_NONE_BY_RULE[0]: locked.add("loadmode")      # critic L2: the commit check may not undo the launcher's own --load-mode none (it would bring back the mmap staging spike)
     if a.ub != "auto" or flags("-ub", "--ubatch-size", "-b", "--batch-size"): locked.add("ub")
-    if a.exact or flags("-ctk", "--cache-type-k", "-ctv", "--cache-type-v"): locked.add("kv")
+    if a.exact or flags("-ctk", "--cache-type-k", "-ctv", "--cache-type-v") or any(os.environ.get(n) for n in KV_ENV): locked.add("kv")      # env types are yours too
     if flags("--cache-ram", "-cram") or arg_after(cmd, "--cache-ram") is None: locked.add("cache")      # no --cache-ram in the command: this llama-server may not have the option
     if ev.get("GGML_CPU_GPU_SPLIT") or flags("-ot", "--override-tensor", "-ngl", "--n-gpu-layers", "--gpu-layers", "--n-cpu-moe") or a.n_cpu_moe is not None or a.hybrid:
         locked.add("weights")
@@ -7019,7 +8039,31 @@ def _launch_plan(a, extra, argv, machine):
                 "(the GPU memory and CPU cores it leaves free are reported below when they were applied)")
     if a.share_ram:
         share_ram_start(a, machine)
+    last_c = str(arg_after(extra, "-c", "--ctx-size") or "").strip()      # llama-server takes the LAST -c (fourth critic F1: -c 0 -c 8192 is 8192)
     user_flags, extra = adopt_user_flags(extra)
+    _fp = flag_positions(extra)
+    if any(x == "-nopo" and i in _fp for i, x in enumerate(extra)):        # LAUNCHER-1464 second critic, finding 2: llama.cpp has no -nopo and would refuse to start
+        extra = ["--no-op-offload" if x == "-nopo" and i in _fp else x for i, x in enumerate(extra)]
+        say("moe-cache: -nopo is not a llama.cpp flag (llama-server would refuse to start): passed as --no-op-offload")
+    def _drop_c(xs):        # every "-c NUMBER" / "--ctx-size NUMBER" pair; a -c with no value or a non-number (-c foo) stays, so llama-server still reports it
+        num = lambda i: i < len(xs) and re.fullmatch(r"[+-]?[0-9]+", xs[i]) is not None            # (fifth critic F4, sixth critic F3)
+        fp = flag_positions(xs)                # a -c that is another flag's value (--alias -c 8192) is kept (LAUNCHER-1464 follow-up)
+        pair = {j for i, x in enumerate(xs) if x in ("-c", "--ctx-size") and i in fp and num(i + 1) for j in (i, i + 1)}
+        return [x for i, x in enumerate(xs) if i not in pair]
+    if re.fullmatch(r"[0-9]+", last_c) and int(last_c) > 0:      # the same test adopt_user_flags uses (fifth critic F3: ASCII digits only)
+        # adopted: an earlier -c of yours that adopt_user_flags left (-c 0) would follow the launcher's own -c in the command and win there (fourth critic F1)
+        extra = _drop_c(extra)
+    if re.fullmatch(r"[+-]?0+", last_c):       # 0, 00, +0, -0: llama.cpp's stoi reads all of them as 0 (fifth critic F2)
+        # LAUNCHER-1464 third critic, finding 4: llama-server runs -c 0 at the model's own training context, so the plan must use that length too
+        user_flags.pop("ctx", None)            # an earlier -c N of yours loses to the later -c 0, as in llama-server (both branches: fifth critic F1)
+        own = model_train_ctx(a.model)
+        if own:
+            extra = _drop_c(extra)
+            a.ctx, a.ctx_from_pick = own, False    # set here, so the generic "context N from the flags after '--'" line is not said too (fourth critic F2)
+            say(f"moe-cache: -c {last_c} = the model's own context: {own} tokens (read from the GGUF header); the plan and the command use that number")
+        else:
+            say(f"moe-cache: WARNING: -c {last_c} asks for the model's own context, which could not be read from the GGUF header (or is 0): the memory plan uses "
+                f"{a.ctx or (65536 if a.agent else 8192)} tokens while llama-server runs the model's own length; pass --ctx N instead", err=True)
     _ub = a.ub if str(a.ub).isdigit() else arg_after(extra, "-ub", "--ubatch-size")
     a.plan_ub = int(_ub) if _ub and str(_ub).isdigit() else None          # LAUNCHER-1131 F1: the user's own -ub (None: the dense plan runs at llama.cpp's default 512)
     user_extra = list(extra)             # LAUNCHER-994: what the user gave after `--` (the stages below add their own flags to extra); the auto-tune leaves those settings alone
@@ -7033,6 +8077,7 @@ def _launch_plan(a, extra, argv, machine):
     if "ncmoe" in user_flags and a.n_cpu_moe is None:
         a.n_cpu_moe = user_flags["ncmoe"]
     ls, model, port = a.llama_server, a.model, a.port
+    ctx_defaulted = not a.ctx and arg_after(user_extra, "-c", "--ctx-size") is None      # LAUNCHER-1464: said at start (server_default_lines); a -c 0 of yours is not a default
     ctx = a.ctx or (65536 if a.agent else 8192)     # agents send 5-20k-token preambles (tools, instructions); Hermes needs at least 64000
     gcache = a.gpu_cache or "off"
     if a.hybrid and gcache != "off":
@@ -7097,9 +8142,10 @@ def _launch_plan(a, extra, argv, machine):
     extra += amd_windows_checkpoint_args(gpu, model, extra, agent=a.agent)
     alias, slotdir = agent_stage(a, extra, model)
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
-    extra += [] if a.exact else template_stage(a, extra, model, dry)
-    extra += mtp_args(a.mtp, a.agent or getattr(a, "approx_spec", False), ls, model, extra, exact=a.exact, dense=dense)
-    extra += sampling_args(a.no_sampling_defaults or a.exact, a.agent, model, extra)
+    # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
+    extra += template_own_note(a, extra, model) if (a.exact or a.stock) else template_stage(a, extra, model, dry)
+    extra += mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False))
+    extra += sampling_args(a.no_sampling_defaults or a.exact or a.stock, a.agent, model, extra)
     host = bind_host(extra)
     if not (host == "" or __import__("moe_cache_lan").is_loopback_host(host)) and not api_key:
         say(f"WARNING: llama-server will listen on '{host}' without --api-key: anyone who can reach this machine can use the model and the web UI. "
@@ -7135,6 +8181,7 @@ def _launch_plan(a, extra, argv, machine):
     tuned, desk_kw, ub_asked = tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     kv_q8, tuned, desk_kw, ub_asked = kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, dense)
     kv_q8, tuned, desk_kw, ub_asked = long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked)
+    draft_memory_line(tuned)
     ub, ncmoe, no_vram = layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls)
     # LAUNCHER-1285 (loop-speed-2): the looped-model stage runs on the ncmoe the GPU-cache stage resolved (a cache too small to keep becomes the planner's static N, a normal spilled
     # placement that gets the use-count order; a real cache plan, 999, stays untouched). That order changes the CUDA auto-cache fallback command (-ub 2048 + op-offload -> -ub 128 +
@@ -7151,19 +8198,26 @@ def _launch_plan(a, extra, argv, machine):
     # where it was; tests/kv_f16_test.py pins it. It is part of what the +77 % prompt speed (claim v038-longprompt-default) measured; do not drop it without a new measurement.
     if (a.hybrid or a.fast or getattr(a, "min_tokens_64", False)) and not os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
         env.append(("MOE_CACHE_GPU_MIN_TOKENS", "64"))
-    env = plugin_no_op_offload_stage(a, env, user_extra, stock)
+    env = plugin_no_op_offload_stage(a, env, user_extra, stock, extra)
     env = block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe, a.exact)
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
-    cram = prompt_cache_stage(a, extra, env, ls, machine, win, dry)
+    # LAUNCHER-1473: the size of a conversation's saved state (KV type as planned so far): the start says how long a conversation the cache holds
+    cram = prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=conv_state_parts(model, ctx, kv_plan_type(extra, kv_q8)), ctx=ctx)
     env, method = stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=dense)
     if not env_has(env, "ZES_ENABLE_SYSMAN"):
         env += sycl_sysman_env(ls, listing)
     extra = leave_room_stage(a, env, extra, pinargs, machine)
     ncmoe, extra = multi_gpu_stage(a, env, extra, mg, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_user, tuned, stock, machine, win)
+    if getattr(a, "ub_over_line", None) and (not getattr(a, "mg_placed", False) or getattr(a, "mg_ub_over", False)):      # Codex d061ace4 B2: a split that is over-full too says it
+        # the final plan's over-full warning: after the kv-fit retune (a q8_0 plan that fits cleared it; Codex aa551d2b note 3) and after the multi-GPU placement
+        # (a split across the cards is judged by its own fit check, not by one card's estimate; Codex 3a3f83f4 note 1)
+        say(a.ub_over_line, err=True)
     cmd, extra = command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8, mm_bytes)
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
+    for line in server_default_lines(a, cmd, ctx_defaulted) + llama_arg_env_lines(cmd):      # LAUNCHER-1464 (traps 13, 14)
+        say(line, err="WARNING" in line)
     a.plan_facts = never_facts(dev_listing, dense, ctx)      # LAUNCHER-1225: the scope the never-list rows are checked in (auto-tune candidates, the user's own settings)
     # LAUNCHER-994: the measured pick (stored per model + machine + context) edits the finished command; the commit check below still has the last word on memory
     ncmoe0, ub0, kv_q80 = ncmoe, ub, kv_q8
@@ -7286,7 +8340,7 @@ def run_launch_plan(plan):
         threading.Thread(target=restore, daemon=True).start()
     if a.agent and not a.no_warm and not a.project and slotdir:
         # a saved state is only valid for the same model file, context and KV settings: all of them go into the name
-        ident = model_identity(model, ctx, arg_after(extra, "-ctk", "--cache-type-k"), arg_after(extra, "-ctv", "--cache-type-v"))
+        ident = model_identity(model, ctx, *kv_given(cmd))          # the final command, and your LLAMA_ARG_CACHE_TYPE_K / _V: a state is never reused across KV types (DeepSeek c203654e note 4)
         tag = re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}")      # file name + size + content fingerprint + ctx + KV types: files of another model never match
         if ident: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag.rstrip("-_")), daemon=True).start()
     if a.agent:
@@ -7311,6 +8365,7 @@ def run_launch_plan(plan):
         """llama-server could not allocate GPU memory at load: measure the free memory again, plan again with it (never fewer CPU expert layers than
         before + 1) and return the new command; None when nothing can be changed (the user fixed --n-cpu-moe, or there is no GPU figure)."""
         what_cache = cache_oom_decision(cmd, launcher_cache, a.exact, plan.engine)
+        kv_r = kv_plan_type(extra, kv_q8)        # your own -ctk / -ctv sized as given, as the first plan does (DeepSeek 3a8fce84 follow-up, R22)
         if what_cache == "refuse":
             say("moe-cache: llama-server ran out of GPU memory while loading with a GPU expert cache that you asked for (--moe-cache-mib after --, --gpu-cache with --exact, or the plugin engine): "
                 "no second try (it would keep the cache). Use a smaller cache, --gpu-cache off, or free some GPU memory", err=True)
@@ -7329,7 +8384,7 @@ def run_launch_plan(plan):
                 tf = free_now()
                 def tune_free(tf_):
                     free_b, reserve = oom_replan_free(a, tf_, plan.mm_bytes)
-                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_q8, reserve_gb=reserve, plugin=False, mtp="draft-mtp" in cmd, fit_params=plan_fit_params(ls),
+                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=False, mtp="draft-mtp" in cmd, mtp_draft_ub=draft_ub_of(cmd) if "draft-mtp" in cmd else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
                              free_source=retry_free_source(machine))
                     return t["n_cpu_moe"], t["ub"]
                 def record_fail(mib, free_mib):
@@ -7368,7 +8423,7 @@ def run_launch_plan(plan):
                 return None
             free_b, reserve = oom_replan_free(a, tf, plan.mm_bytes)
             # the tables, not the load records, after an out-of-memory load (a record may be what was too tight); the same engine, free-figure and MTP terms as the plan
-            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_q8, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp="draft-mtp" in cmd, fit_params=plan_fit_params(ls),
+            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp="draft-mtp" in cmd, mtp_draft_ub=draft_ub_of(cmd) if "draft-mtp" in cmd else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
                      free_source=retry_free_source(machine), cut_block=block_cut_on(a))
             lay = model_layout(model)
             old_n = int(cmd[cmd.index("--n-cpu-moe") + 1])
@@ -7389,8 +8444,9 @@ def run_launch_plan(plan):
             return None
     def kv_retry():
         """llama.cpp aborted at load (the scheduler's hash set is full) with the quantized K and V cache this launcher chose (--fast, the MoE no-fit step, or the dense KV ladder:
-        q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0): start once more with the f16 cache. Not when -ctk / -ctv came from the user (kv_q8 is False then)."""
-        if not kv_q8:
+        q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0): start once more with the f16 cache. Never for your own types (-ctk / -ctv after --, or LLAMA_ARG_CACHE_TYPE_K / _V:
+        a.kv_user, saved by kv_stage before the launcher adds flags of its own), even when the auto-tune set kv_q8 from the command."""
+        if not kv_q8 or getattr(a, "kv_user", False):          # your own types (flags or environment) are never dropped, even after the auto-tune set kv_q8 from the command
             return None
         new, was = kv_retry_cmd(cmd)
         if not was:
@@ -7551,6 +8607,26 @@ def server_info(url, api_key=None):
         except (ValueError, KeyError, TypeError):
             pass
     return name, ctx
+
+
+def server_thinks(url, api_key=None):
+    """LAUNCHER-1464 (trap 15): True when the running server's chat template can think (Qwen's enable_thinking switch or a <think> block), so an agent
+    config does not tell the client the model never reasons. None when /props cannot be read."""
+    st, body = http(url.rstrip("/") + "/props", api_key=api_key)
+    if st != 200:
+        return None
+    try:
+        t = json.loads(body).get("chat_template") or ""
+    except ValueError:
+        return None
+    return "enable_thinking" in t or "<think>" in t
+
+
+def agent_limits_line(ctx):
+    """LAUNCHER-1464 (trap 15): the limits the agent settings set, said once (they cut a long answer without the user setting anything)."""
+    return (f"moe-cache: the agent settings give the client a {agent_window(ctx)}-token window (the server's {ctx} minus 12.5 %, so it compacts before "
+            f"llama-server refuses) and cap one answer at {agent_output(ctx)} tokens (a quarter of the context, at most 32768): a longer answer is cut; "
+            "raise the client's output limit if a thinking model needs more")
 
 
 def server_models(url, api_key=None):
@@ -8021,11 +9097,11 @@ def want_dict(data, path, cfg, agent):
     return cur
 
 
-def model_rows(base, names, ctx, key):
+def model_rows(base, names, ctx, key, reasoning=False):
     """Pi's models.json and OpenClaw's models.providers entry share this shape (pi.dev models docs; docs.openclaw.ai custom providers):
     baseUrl, api, apiKey, models[{id, name, reasoning, input, contextWindow, maxTokens}]."""
     return {"baseUrl": base, "api": "openai-completions", "apiKey": key or "none",
-            "models": [{"id": n, "name": n, "reasoning": False, "input": ["text"], "contextWindow": agent_window(ctx), "maxTokens": agent_output(ctx)} for n in names]}
+            "models": [{"id": n, "name": n, "reasoning": bool(reasoning), "input": ["text"], "contextWindow": agent_window(ctx), "maxTokens": agent_output(ctx)} for n in names]}
 
 
 def qwen_entries(base, names, ctx):
@@ -8133,7 +9209,7 @@ def connect_extra(a, name, ctx, base, names):
         d = os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(home, ".pi", "agent")
         cfg = a.config or os.path.join(d, "models.json")
         settings = os.path.join(os.path.dirname(cfg), "settings.json")
-        prov = model_rows(base, names, ctx, shown)
+        prov = model_rows(base, names, ctx, shown, reasoning=getattr(a, "thinks", False))
         if not a.write:
             say(block(f"Pi, {cfg}:", {"providers": {"moe-cache": prov}}))
             say(block(f"Pi, {settings} (default model):", {"defaultProvider": "moe-cache", "defaultModel": name}))
@@ -8181,7 +9257,7 @@ def connect_extra(a, name, ctx, base, names):
         return 0
     if a.agent == "openclaw":
         cfg = a.config or os.path.join(home, ".openclaw", "openclaw.json")
-        prov = model_rows(base, names, ctx, shown)
+        prov = model_rows(base, names, ctx, shown, reasoning=getattr(a, "thinks", False))
         if not a.write:
             say(block(f"OpenClaw, {cfg} (JSON5 file; plain JSON is written):", {"models": {"providers": {"moe-cache": prov}},
                                                                                 "agents": {"defaults": {"model": {"primary": f"moe-cache/{name}"}}}}))
@@ -8523,6 +9599,11 @@ def connect_apply(a):
                          + (f"; or `moe_cache.py server --agent` / `on-demand` for your picked model, {os.path.basename(p[0])}" if p else
                             "; `moe_cache.py pick` recommends a model for this machine") + ")")
     ctx = ctx or 65536
+    thinks = server_thinks(a.url, a.api_key)                 # LAUNCHER-1464 (trap 15): "reasoning" in the configs follows the model's template
+    a.thinks = bool(thinks)
+    if thinks is None:          # critic finding 5: said, not silent
+        say("moe-cache: could not read the server's chat template (/props): the agent configs say \"reasoning\": false; set it to true there if the model thinks")
+    say(agent_limits_line(ctx))
     base = a.url.rstrip("/") + "/v1"
     if a.agent in ("codex", "pi", "openclaw", "aider", "qwen"):
         return connect_extra(a, name, ctx, base, [name] + [n for n in server_models(a.url, a.api_key) if n != name])      # on-demand with several models: all of them
@@ -8712,7 +9793,7 @@ def learn(argv):
     cmd = [a.llama_server, "-m", a.model, "-ngl", "99", "--n-cpu-moe", a.n_cpu_moe, "-c", "4096", "-fa", "on", "--load-mode", "mmap", "--no-warmup",
            "--port", str(a.port), "--seed", "42"]
     cmd += amd_windows_checkpoint_args(pick_gpu(list_devices(a.llama_server)) if WINDOWS else None, a.model, cmd)
-    kw = {"preexec_fn": _die_with_parent_linux} if sys.platform.startswith("linux") else {}      # a SIGTERM / closed terminal must not leave llama-server behind
+    kw = {"preexec_fn": _own_group_child} if sys.platform.startswith("linux") else {}      # SERVER-1465: own session; a SIGTERM / closed terminal must not leave llama-server behind
     p = subprocess.Popen(cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, **kw)
     if WINDOWS:
         try:
@@ -8935,7 +10016,7 @@ def check(argv):
         if not lsp:
             warn("plugin", "not checked: which build fits depends on llama-server, which was not found (see above)")
         elif WINDOWS and shipped_apis() and not ls_api(lsp):
-            fail("plugin", f"could not tell which ggml backend API {lsp} uses (no known version in its ggml-base.dll), so no plugin DLL was picked: "
+            fail("plugin", f"could not tell which plugin build {lsp} needs (no known version in its ggml-base.dll), so no plugin DLL was picked: "
                  f"set MOE_CACHE_LIB to the kit's ggml-moe-cache-api3.dll or -api4.dll (API {'/'.join(sorted(shipped_apis()))} ship here)")
         elif WINDOWS:
             fail("plugin", "ggml-moe-cache-api3.dll (or -api4.dll, -api2.dll) not found next to the launcher: unzip the whole kit and run from its folder")
@@ -8948,9 +10029,9 @@ def check(argv):
         facts["moe-cache"] = f"{VERSION}, plugin {os.path.basename(lib)}"
         want, have = (ls_api(lsp), lib_api(lib)) if lsp else (None, None)
         if want and have and want != have:      # the docs send tarball / kit users here to learn which build fits (audit 2026-10-29 V1)
-            fail("plugin build", f"made for ggml backend API {have}, this llama-server uses API {want}: {api_advice(want)}")
+            fail("plugin build", f"build api{have}, this llama-server needs build api{want}: {api_advice(want)}")
         elif want and have:
-            ok("plugin build", f"ggml backend API {have}, the same as this llama-server")
+            ok("plugin build", f"build api{have}, the one this llama-server needs")
         if lsp:
             load, method = load_env(lsp, lib)
             probe = ""
@@ -9149,7 +10230,7 @@ def run_check(lsp, model, load, port=8097):
     cmd = [lsp, "-m", model, "-ngl", "0", "--n-cpu-moe", "999", "-c", "512", "--no-warmup", "--port", str(port), "-np", "1"]
     kw = {"env": env, "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE}
     if sys.platform.startswith("linux"):
-        kw["preexec_fn"] = _die_with_parent_linux
+        kw["preexec_fn"] = _own_group_child          # SERVER-1465
     p = subprocess.Popen(cmd, **kw)
     if WINDOWS:
         try:
@@ -9210,7 +10291,7 @@ def default_diffusion_cli():
 def run_plain_child(cmd, env):
     """Run a command to the end like subprocess.call, but tied to the launcher (LAUNCHER-1234 row 15): the child gets SIGTERM when the launcher dies (also on SIGKILL, Linux), is tied
     to a kill-on-close job object on Windows, and a SIGTERM / SIGINT / SIGHUP sent to the launcher is passed on, so a killed `diffusion` run leaves no llama-diffusion-cli behind. Returns the exit code."""
-    kw = {"preexec_fn": _die_with_parent_linux} if sys.platform.startswith("linux") else {}
+    kw = {"preexec_fn": _own_group_child} if sys.platform.startswith("linux") else {}       # SERVER-1465: the forward below is its only signal
     p = subprocess.Popen(cmd, env=env, **kw)
     if WINDOWS:
         try:
@@ -9308,7 +10389,7 @@ def diffusion(argv):
     if not stock and not a.dry_run:
         want, have = ls_api(a.cli), lib_api(lib)
         if want and have and want != have:
-            say(f"moe-cache: WARNING: {lib} was built for ggml backend API {have} but {a.cli} uses API {want}: the plugin will refuse to load; " + api_advice(want), err=True)
+            say(f"moe-cache: WARNING: {lib} is plugin build api{have} but {a.cli} needs build api{want}: the plugin will refuse to load; " + api_advice(want), err=True)
         if not os.path.isfile(lib):
             raise SystemExit(f"plugin not built: run ./build.sh first (looked for {lib})")
     cmd, env, notes, method = diffusion_plan(a, extra, a.cli, lib, stock, size, avail)

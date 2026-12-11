@@ -10,6 +10,9 @@ static int fails = 0;
 
 extern "C" const char * ggml_version(void) { return "test"; }
 extern "C" const char * ggml_commit(void) { return "test"; }
+// TRAPS-C: the plugin now runs its ggml ABI check in pass-through mode too; this stub makes the check stop at its first op name (the state
+// then says "plugin disabled", which only dev_supports_op reads) instead of calling the unlinked ggml_op_name
+extern "C" const char * ggml_op_name(enum ggml_op) { return "test"; }
 
 static const size_t NB2 = 8192;                      // bytes per expert
 

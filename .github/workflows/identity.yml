@@ -280,8 +280,8 @@ jobs:
           if grep -q "expert pack" ident_pack_noenv/plugin.log; then echo "FAIL: a pack was used without MOE_CACHE_PACK"; exit 1; fi
           rm -f granite.moepack
 
-      - name: llama.cpp built the way install.sh, official releases and Windows are (backends as files, CPU variants) - b12207 row only
-        if: matrix.name == 'ggml-0.29-b12207-api3'
+      - name: llama.cpp built the way install.sh, official releases and Windows are (backends as files, CPU variants) - b12207 row and the kits' pin
+        if: matrix.name == 'ggml-0.29-b12207-api3' || matrix.name == 'ggml-1.1-b12969-api4'
         run: |
           cmake -S llama.cpp -B llama.cpp/build-dl -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_CUDA=OFF -DGGML_NATIVE=OFF \
                 -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_CURL=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_USE_PREBUILT_WEBUI=OFF
@@ -304,6 +304,37 @@ jobs:
           grep -q "MOE_CACHE_GPU_CACHE=1 ignored" ident_small_path/plugin.log
           grep -q "load=GGML_BACKEND_PATH .*gpu_cache_host_buffer=off" ident_small_path/plugin.log
           grep -qE "evictions=[1-9]" ident_small_path/plugin.log || { echo "FAIL: no evictions with the 0.2 GiB cache"; exit 1; }
+
+      # LAUNCHER-1462 (owner 2026-12-10: "can we test for things like this so that this mix and match doesn't happen again?"): a user hooked the kit's plugin
+      # into an official llama.cpp build. The steps above test the linked build; these test upstream WITHOUT our patches, built the official way (backends as
+      # files), with the plugin hooked by path, at the plugin's default settings and with the executor on: tokens identical to the same build unhooked.
+      # Scope: CPU only (the runners have no GPU), so the plugin's GPU prompt block on CUDA / Vulkan is NOT covered here.
+      - name: Mix check - official-style build of the kits' pin, plugin hooked by path, default settings - tokens identical to the same build unhooked
+        if: matrix.name == 'ggml-1.1-b12969-api4'
+        env:
+          LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build-dl/bin/llama-server
+          MOE_CACHE_LIB: ${{ github.workspace }}/build/libggml-moe-cache.so
+          MOE_CACHE_STATS: "1"
+          METHOD: path
+        run: |
+          IDENT_KEEP=ident_mix_default tests/identity.sh granite.gguf --tokens 48 --ctx 2048 --n-cpu-moe 999 | tee identity_mix_default.txt
+          grep "moe-cache:" ident_mix_default/plugin.log | head -8
+          grep -q "load=GGML_BACKEND_PATH" ident_mix_default/plugin.log || { echo "FAIL: the plugin was not hooked by path, so this step compared stock with stock"; exit 1; }
+          if grep -q "warning: tested with ggml" ident_mix_default/plugin.log; then echo "FAIL: the plugin does not list the kits' pin as tested"; exit 1; fi
+          # the same with the executor on (no CPU weight repacking), a cache that must evict, and prompts longer than one batch
+          IDENT_KEEP=ident_mix_exec IDENT_EXTRA="--no-repack" IDENT_PLUGIN_ENV="MOE_CACHE_SIZE_GIB=0.2" \
+            tests/identity.sh granite.gguf --long --tokens 24 --ctx 4096 --n-cpu-moe 999 | tee identity_mix_exec.txt
+          grep -q "load=GGML_BACKEND_PATH .*executor=on" ident_mix_exec/plugin.log || { echo "FAIL: the executor was not on in the second mix check"; exit 1; }
+          grep -qE "evictions=[1-9]" ident_mix_exec/plugin.log || { echo "FAIL: no evictions with the 0.2 GiB cache"; exit 1; }
+          # the wrong mix on purpose: our real build for the OTHER ggml generation (API 3 tag, ggml 0.26-0.29 headers) hooked into this build. It must refuse
+          # with the printed reason, and the answer must be the unhooked build's, token for token (laptop 2026-12-10: it refuses, "op 30 is OUT_PROD, expected MUL_MAT_ID")
+          GGML_API=3 BUILD_DIR=build-mix-api3 ./build.sh --portable
+          # MOE_CACHE_STATS empty: identity.sh's stats lines (executor ran ...) do not exist for a plugin that refused, and their grep would end the script
+          MOE_CACHE_STATS= MOE_CACHE_LIB=$PWD/build-mix-api3/libggml-moe-cache.so IDENT_ALLOW_INACTIVE=1 IDENT_KEEP=ident_mix_wrong \
+            tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_mix_wrong.txt
+          grep -q "does not match the ggml headers this plugin was built with" ident_mix_wrong/plugin.log ||
+            { echo "FAIL: a plugin built for other ggml headers was hooked into this build without refusing"; grep "moe-cache:" ident_mix_wrong/plugin.log | head -6; exit 1; }
+          grep -q "^identical prompts: 4/4" identity_mix_wrong.txt || { echo "FAIL: output differs from stock after the plugin refused"; exit 1; }
 
       - name: Identity on long prompts (prompt batches of 32+ tokens load scan-resistant by default, I3)
         env:

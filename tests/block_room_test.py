@@ -180,6 +180,13 @@ for ctx in (4096, 65536):
     check(m1 is not None and m1["n_cpu_moe"] == t1["n_cpu_moe"], f"multigpu one card ctx {ctx}: {m1 and m1['n_cpu_moe']} = tune {t1['n_cpu_moe']}")
 
 # launcher: block_cap_stage
+nof = None
+for fg in [x / 4 for x in range(8, 64)]:
+    t = gguf_plan.tune(TWIN, 65536, free=fg * GiB, want_cache=False, plugin=True, free_source="room", ub=512)
+    if t.get("ub_nofit"):
+        nof = t
+        break
+check(nof is not None and not nof.get("ub_fit"), "-ub 512 with no room for its block: ub_nofit is set (the launcher warns; nothing smaller to offer)")
 import moe_cache as mc   # noqa: E402
 t = plan(TWIN, 4096, 14.2)
 env = mc.block_cap_stage([("A", "1")], t, False, None)
@@ -230,6 +237,43 @@ mc.walk_floor(_spy, "m", 4096, 1e9, False, {"loop_n_head": 24}, _t(), _fa)
 mc.walk_floor(_spy, "m", 4096, 1e9, False, {"loop_n_head": 24, "loop_ubs": (128,)}, _t(), _fa)
 mc.walk_floor(_spy, "m", 4096, 1e9, False, {"loop_n_head": 0}, _t(), _fa)
 check(_seen == [24, 0, 0], f"walk_floor: explicit heads (user -ub) kept, the usual looped plan zeroed ({_seen})")
+# LAUNCHER-1378: a -ub you chose that leaves no room for the long-prompt block is named, with the largest -ub whose block fits
+hit = None
+for fg in [x / 4 for x in range(16, 64)]:          # 4 to 16 GiB of room
+    t = gguf_plan.tune(TWIN, 65536, free=fg * GiB, want_cache=False, plugin=True, free_source="room", ub=4096)
+    if t.get("ub_fit"):
+        hit = (fg, t)
+        break
+check(hit is not None and hit[1]["ub"] == 4096 and hit[1]["room_mib"] <= 0 and hit[1]["ub_fit"] < 4096,
+      f"-ub 4096 with no room for the block: tune names a smaller -ub that fits ({hit and (hit[0], hit[1]['ub_fit'], hit[1]['room_mib'])})")
+if hit:
+    t2 = gguf_plan.tune(TWIN, 65536, free=hit[0] * GiB, want_cache=False, plugin=True, free_source="room", ub=hit[1]["ub_fit"])
+    check(t2["room_mib"] > 0 and not t2.get("ub_fit"), f"... and that -ub {hit[1]['ub_fit']} leaves room for the block ({t2['room_mib']} MiB)")
+    st = gguf_plan.tune(TWIN, 65536, free=hit[0] * GiB, want_cache=False, plugin=False, free_source="room", ub=4096)
+    check(not st.get("ub_fit"), "stock llama-server (no plugin block): no -ub offer")
+big = gguf_plan.tune(TWIN, 65536, free=40 * GiB, want_cache=False, plugin=True, free_source="room", ub=4096)
+check(not big.get("ub_fit"), "a card with room for -ub 4096 and its block: no offer")
+import moe_cache as mc   # noqa: E402
+_say = mc.say
+said = []
+mc.say = lambda m, err=False: said.append(m)
+try:
+    a = types.SimpleNamespace(exact=False, ub="auto")
+    extra = ["-c", "65536", "-ub", "4096", "--ubatch-size=4096"]
+    t, ua = mc.ub_too_big(a, extra, {"ub_fit": 1024, "block_mib": 900}, "4096", lambda u: {"ub": u})
+    check(t == {"ub": 1024} and ua == "1024" and extra == ["-c", "65536", "-ub", "1024", "--ubatch-size=1024"] and any("using -ub 1024" in m for m in said),
+          "launcher: your -ub that does not fit becomes the offered one, in the command too, with the reason printed")
+    a2 = types.SimpleNamespace(exact=True, ub="4096")
+    extra2 = ["-ub", "4096"]
+    said.clear()
+    t, ua = mc.ub_too_big(a2, extra2, {"ub_fit": 1024, "block_mib": 900, "ub": 4096}, "4096", lambda u: {"ub": u})
+    check(ua == "4096" and extra2 == ["-ub", "4096"] and a2.ub == "4096" and any("WARNING" in m and "--exact" in m for m in said),
+          "launcher --exact: your -ub stays, with a warning that names what fits")
+    check(mc.arg_after(["-c", "8", "--ubatch-size=4096"], "-ub", "--ubatch-size") == "4096" and mc.arg_after(["-ub", "512"], "-ub", "--ubatch-size") == "512",
+          "arg_after reads --ubatch-size=4096 as well as -ub 512")
+finally:
+    mc.say = _say
+
 doc = open(os.path.join(HERE, "docs", "reference", "configuration.md"), encoding="utf-8").read()
 check("`MOE_CACHE_GPU_BLOCK_CAP_MIB`" in doc, "configuration.md documents MOE_CACHE_GPU_BLOCK_CAP_MIB")
 

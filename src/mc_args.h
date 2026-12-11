@@ -3,6 +3,8 @@
 // then the command line, where the last occurrence wins; flags take their value as the next argument ("--device Vulkan1", no "=" form).
 #pragma once
 #include <algorithm>
+#include <cerrno>
+#include <cstdint>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -60,7 +62,70 @@ struct server_args {
     bool no_host = false;               // --no-host (LLAMA_ARG_NO_HOST): no GPU host buffer, so CPU weights may go to the repack buffer type
     bool device_none = false;           // --device none (LLAMA_ARG_DEVICE=none): llama.cpp offloads to no GPU
     std::vector<std::string> devices;   // --device A,B: the devices llama.cpp uses (empty: its default choice)
+    bool no_op_offload = false;         // TRAPS-B: --no-op-offload (llama.cpp has no short form); --op-offload turns it back on. No GPU block then
+    int main_gpu = 0;                   // TRAPS-B: -mg / --main-gpu N (LLAMA_ARG_MAIN_GPU); llama.cpp's default 0
+    bool main_gpu_set = false;          //   given on the command line or in the environment
+    std::string split_mode = "layer";   // -sm / --split-mode (LLAMA_ARG_SPLIT_MODE): none, layer (llama.cpp's default), row, tensor
+    // LAUNCHER-1464 follow-up (R22): llama.cpp's thread settings, which the plugin's expert threads now follow (they ignored them before).
+    // cpu: -C / -Cr / --cpu-strict / --prio / --poll (llama.cpp's cpuparams, the decode threads); cpu_batch: the -batch forms (cpuparams_batch, prompt
+    // batches). As in llama.cpp (common.cpp postprocess_cpu_params), the batch set is a copy of cpu unless -tb gives the batch threads their own count.
+    struct cpu_params_t {
+        std::string mask;               // -C M (hex, parse_cpu_mask); several masks are joined by '|' and OR-ed, as llama.cpp ORs them
+        std::string range;              // -Cr lo-hi (parse_cpu_range); several are joined by '|' and OR-ed; complements the mask
+        bool strict = false;            // --cpu-strict N (std::stoul, nonzero = one CPU per thread); llama.cpp's default 0
+        bool strict_set = false;
+        int prio = 0;                   // --prio N: -1 low .. 3 realtime (std::stoi; llama.cpp refuses others); default 0, normal
+        bool prio_set = false;
+        uint32_t poll = 50;             // --poll N (std::stoul into a uint32_t, no clamp, as llama.cpp); default 50
+        bool poll_set = false;
+        bool has_mask() const { return !mask.empty() || !range.empty(); }
+    };
+    cpu_params_t cpu, cpu_batch;
+    int threads = -1;                   // -t / --threads N (-1: llama.cpp picks)
+    int threads_batch = -1;             // -tb / --threads-batch N (-1: the same as -t, and then cpu_batch is cpu)
 };
+
+// llama.cpp's std::stoi / std::stoul: base 10, leading blanks and a sign allowed, the number ends at the first other character ("2x" is 2); false when
+// no digit starts it (llama.cpp then refuses to start, so the value never matters)
+inline bool stoi_like(const std::string & s, long long & out) {
+    const char * p = s.c_str();
+    char * end = nullptr;
+    errno = 0;
+    out = strtoll(p, &end, 10);
+    return end != p && errno == 0;
+}
+inline bool stoul_like(const std::string & s, unsigned long & out) {
+    const char * p = s.c_str();
+    char * end = nullptr;
+    errno = 0;
+    out = strtoul(p, &end, 10);        // strtoul is what std::stoul calls: "-1" wraps to ULONG_MAX
+    return end != p && errno == 0;
+}
+
+// the thread settings of the pool that runs n_threads threads: the batch set when -tb gave the batch threads their own count and this pool has that count,
+// else the decode set. *ambiguous: -t and -tb are the same number, so the two pools cannot be told apart here (the decode set is used).
+inline const server_args::cpu_params_t & role_params(const server_args & a, int n_threads, bool * ambiguous = nullptr) {
+    const bool batch_own = a.threads_batch >= 0;
+    if (ambiguous) {
+        *ambiguous = batch_own && a.threads == a.threads_batch;
+    }
+    return (batch_own && n_threads == a.threads_batch && a.threads != a.threads_batch) ? a.cpu_batch : a.cpu;
+}
+
+
+// an integer, all of it ("1x" is not one); false leaves out alone (llama.cpp's std::stoi would stop the server on such a value)
+inline bool parse_int(const char * txt, int & out) {
+    if (!txt || !*txt) {
+        return false;
+    }
+    char * end = nullptr;
+    const long v = strtol(txt, &end, 10);
+    if (end == txt || *end != 0 || v < -1000000 || v > 1000000) {
+        return false;
+    }
+    out = (int) v;
+    return true;
+}
 
 inline void set_devices(server_args & r, const std::string & v) {
     r.devices.clear();
@@ -80,9 +145,56 @@ inline void set_devices(server_args & r, const std::string & v) {
     }
 }
 
-// args: the process command line (args[0] is the program); env_*: the values of LLAMA_ARG_REPACK, LLAMA_ARG_NO_HOST, LLAMA_ARG_DEVICE (or nullptr)
-inline server_args parse_server_args(const std::vector<std::string> & args, const char * env_repack, const char * env_no_host, const char * env_device) {
+// args: the process command line (args[0] is the program); env_*: the values of LLAMA_ARG_REPACK, LLAMA_ARG_NO_HOST, LLAMA_ARG_DEVICE,
+// LLAMA_ARG_MAIN_GPU, LLAMA_ARG_SPLIT_MODE (or nullptr). llama.cpp has no environment variable for --no-op-offload.
+// one of llama.cpp's thread flags (common/arg.cpp, b12969): stores its value in r and returns true; false for any other flag
+inline bool cpu_flag(server_args & r, const std::string & a, const std::string & v) {
+    const bool batch = is_one_of(a, { "-Cb", "--cpu-mask-batch", "-Crb", "--cpu-range-batch", "--cpu-strict-batch", "--prio-batch", "--poll-batch" });
+    server_args::cpu_params_t & p = batch ? r.cpu_batch : r.cpu;
+    long long n = 0;
+    unsigned long u = 0;
+    if (is_one_of(a, { "-C", "--cpu-mask", "-Cb", "--cpu-mask-batch" })) {
+        p.mask = p.mask.empty() ? v : p.mask + "|" + v;
+    } else if (is_one_of(a, { "-Cr", "--cpu-range", "-Crb", "--cpu-range-batch" })) {
+        p.range = p.range.empty() ? v : p.range + "|" + v;
+    } else if (is_one_of(a, { "--cpu-strict", "--cpu-strict-batch" })) {
+        if (stoul_like(v, u)) {
+            p.strict = u != 0;
+            p.strict_set = true;
+        }
+    } else if (is_one_of(a, { "--prio", "--prio-batch" })) {
+        if (stoi_like(v, n) && n >= -1 && n <= 3) {
+            p.prio = (int) n;
+            p.prio_set = true;
+        }
+    } else if (is_one_of(a, { "--poll", "--poll-batch" })) {
+        if (stoul_like(v, u)) {
+            p.poll = (uint32_t) u;
+            p.poll_set = true;
+        }
+    } else if (is_one_of(a, { "-t", "--threads" })) {
+        if (stoi_like(v, n)) {
+            r.threads = (int) n;
+        }
+    } else if (is_one_of(a, { "-tb", "--threads-batch" })) {
+        if (stoi_like(v, n)) {
+            r.threads_batch = (int) n;
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+inline server_args parse_server_args(const std::vector<std::string> & args, const char * env_repack, const char * env_no_host, const char * env_device,
+                                     const char * env_main_gpu = nullptr, const char * env_split_mode = nullptr) {
     server_args r;
+    if (parse_int(env_main_gpu, r.main_gpu)) {
+        r.main_gpu_set = true;
+    }
+    if (env_split_mode && *env_split_mode) {
+        r.split_mode = env_split_mode;
+    }
     if (falsey(env_repack)) {
         r.repack = false;
     } else if (truthy(env_repack)) {
@@ -105,9 +217,78 @@ inline server_args parse_server_args(const std::vector<std::string> & args, cons
             r.no_host = true;
         } else if (is_one_of(a, { "-dev", "--device" }) && i + 1 < args.size()) {
             set_devices(r, args[++i]);
+        } else if (a == "--no-op-offload") {
+            r.no_op_offload = true;
+        } else if (a == "--op-offload") {
+            r.no_op_offload = false;
+        } else if (is_one_of(a, { "-mg", "--main-gpu" }) && i + 1 < args.size()) {
+            if (parse_int(args[++i].c_str(), r.main_gpu)) {
+                r.main_gpu_set = true;
+            }
+        } else if (is_one_of(a, { "-sm", "--split-mode" }) && i + 1 < args.size()) {
+            r.split_mode = args[++i];
+        } else if (i + 1 < args.size() && cpu_flag(r, a, args[i + 1])) {
+            ++i;
         }
     }
+    if (r.threads_batch < 0) {
+        r.cpu_batch = r.cpu;            // llama.cpp: no -tb, so the batch threads take every setting of the decode threads (postprocess_cpu_params)
+    }
     return r;
+}
+
+// LAUNCHER-1464 follow-up: the CPUs llama.cpp's -C mask and -Cr range name, sorted (empty when neither is given or both are invalid). Mask: hex,
+// optional 0x, rightmost digit = CPUs 0-3 (common.cpp parse_cpu_mask, at most 128 digits); range: [lo]-[hi] (parse_cpu_range); bits past max_cpus dropped.
+inline std::vector<int> cpus_from_llama(const std::string & mask, const std::string & range, int max_cpus) {
+    std::vector<bool> on((size_t) max_cpus, false);
+    for (size_t p0 = 0; p0 < mask.size();) {           // several -C masks arrive joined by '|' (parse_server_args): OR-ed
+        size_t p1 = mask.find('|', p0);
+        if (p1 == std::string::npos) {
+            p1 = mask.size();
+        }
+        const std::string m = mask.substr(p0, p1 - p0);
+        p0 = p1 + 1;
+        size_t b = m.size() >= 2 && m[0] == '0' && m[1] == 'x' ? 2 : 0;
+        const size_t n = std::min<size_t>(m.size() - b, 128);
+        for (size_t i = 0; i < n; i++) {
+            const char ch = m[b + n - 1 - i];
+            const int v = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+            if (v < 0) {
+                return {};                  // llama.cpp refuses such a mask ("invalid cpumask") and does not start
+            }
+            for (int k = 0; k < 4; k++) {
+                if ((v >> k & 1) && i * 4 + (size_t) k < on.size()) {
+                    on[i * 4 + (size_t) k] = true;
+                }
+            }
+        }
+    }
+    for (size_t p0 = 0; p0 < range.size();) {         // several -Cr ranges arrive joined by '|': OR-ed, as llama.cpp ORs them
+        size_t p1 = range.find('|', p0);
+        if (p1 == std::string::npos) {
+            p1 = range.size();
+        }
+        const std::string rg = range.substr(p0, p1 - p0);
+        p0 = p1 + 1;
+        const size_t d = rg.find('-');
+        if (d == std::string::npos) {
+            return {};
+        }
+        int lo = 0, hi = max_cpus - 1;
+        if ((d > 0 && !parse_int(rg.substr(0, d).c_str(), lo)) || (d + 1 < rg.size() && !parse_int(rg.substr(d + 1).c_str(), hi))) {
+            return {};
+        }
+        for (int c = std::max(lo, 0); c <= hi && c < max_cpus; c++) {
+            on[(size_t) c] = true;
+        }
+    }
+    std::vector<int> out;
+    for (size_t c = 0; c < on.size(); c++) {
+        if (on[c]) {
+            out.push_back((int) c);
+        }
+    }
+    return out;
 }
 
 // CACHE-269 (b): true when nothing visible limits llama-server's own prompt cache (--cache-ram, default 8 GiB of host RAM, outside the expert

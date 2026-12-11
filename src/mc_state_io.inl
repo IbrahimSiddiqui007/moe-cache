@@ -381,9 +381,20 @@
                 fprintf(stderr, "moe-cache: %llu expert reads merged into their neighbours (MOE_CACHE_COALESCE_MIB)\n", (unsigned long long) coalesced.load());
             }
             fprintf(stderr, "moe-cache: long-prompt blocks computed on the GPU %llu (in parts %llu, uploaded %.1f GB, %.1f GB saved by held GPU copies), fell back to the CPU %llu (of which too little free GPU memory: %llu)\n", (unsigned long long) gpu_segments, (unsigned long long) gpu_split_blocks, gpu_up_bytes / 1e9, gpu_up_saved.load() / 1e9, (unsigned long long) gpu_fallbacks, (unsigned long long) gpu_nomem);
+            if (gpu_alloc_rules) {
+                fprintf(stderr, "moe-cache: GPU blocks: %llu allocation rule(s) of the GPU backend applied (inputs of fused kernels kept until the kernel is done)\n",
+                        (unsigned long long) gpu_alloc_rules.load());
+            }
+            if (gpu_bad_blocks || gpu_same_experts) {
+                fprintf(stderr, "moe-cache: GPU block check: %llu of %llu checked blocks returned NaN or inf and were computed again on the CPU%s; %llu block(s) had all tokens on the same experts\n",
+                        (unsigned long long) gpu_bad_blocks.load(), (unsigned long long) gpu_checked.load(), gpu_blocks_off ? " (GPU blocks turned off)" : "", (unsigned long long) gpu_same_experts.load());
+            }
             if (gpu_dev2) {
                 fprintf(stderr, "moe-cache: of those, %llu ran on the second card %s (MOE_CACHE_GPU_DEV2)\n", (unsigned long long) gpu_alt_blocks.load(), ggml_backend_dev_name(gpu_dev2));
             }
+        }
+        if (cache_on && !stats && gpu_dev && gpu_fallbacks.load() > 0) {      // TRAPS-A: the CPU fallbacks are said without MOE_CACHE_STATS too
+            fprintf(stderr, "%s\n", mcfb::exit_line(gpu_fallbacks.load(), gpu_nomem.load(), gpu_segments.load()).c_str());
         }
         if (test_skip_pct >= 0) {       // TEST-1170: always printed (not only with MOE_CACHE_STATS): a timing run must say what it skipped
             const uint64_t sk = test_skipped, co = test_computed;

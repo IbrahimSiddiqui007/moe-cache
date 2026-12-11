@@ -116,3 +116,8 @@ Quantisation types seen working: Q4_K, Q6_K, Q5_0, Q8_0, MXFP4, IQ4_XS, IQ2_XS a
 | OpenCode 1.19.4 | **Tested on Linux** (2026-10-26): `--agent` + `connect opencode --write`; tool calls, file edits, warm sessions after a restart (Qwen3.6, Flash-Next). Windows: not yet |
 | Hermes Agent v0.22.5 | **Tested on Linux** (2026-10-26): `--agent` + `connect hermes --write`; file tools, warm sessions. Needs a context of at least 64,000 (`--agent` sets 65536). Windows: not yet |
 | llama-server's web UI, Open WebUI, editors | work as with stock llama-server (same API) |
+
+## Stopping the server on Linux
+
+The launcher starts llama-server in a session of its own, so a Ctrl-C or a stop sent to the launcher's process group reaches llama-server once, passed on by the launcher (a second one makes llama-server exit with code 1). The server's stdin is then not the terminal; Ctrl-Z and Ctrl-\ reach only the launcher. The systemd units moe-cache installs set `KillMode=mixed` so that a service stop goes to the launcher, which passes it on; a unit installed before v0.3.10 (default `KillMode=control-group`) is detected at start and the launcher then leaves the stop to systemd and says so: install the unit again (`moe_cache.py on-demand --install-autostart`) or add `KillMode=mixed` to your own unit. With such an old unit the launcher still passes on a SIGTERM that is not a stop of the unit (`kill <pid>`, the on-demand idle stop), at most once; if it cannot read the unit's state it waits 10 s first. Known limit: `systemctl kill` (which signals every process of the unit and leaves it active, whatever `KillMode`) reaches llama-server directly and through the launcher, so llama-server may exit with code 1; use `systemctl stop`.
+

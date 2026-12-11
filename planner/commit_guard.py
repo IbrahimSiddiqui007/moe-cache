@@ -91,7 +91,8 @@ def estimate(f, L, windows=True):
     off_moe = min(L.get("n_cpu_moe") or 0, f["n_layers"]) * f["expert_per_layer"]
     off_ffn = min(L.get("ffn_off") or 0, f["n_layers"]) * f["ffn_per_layer"]
     gpu_w = 0.0 if cpu_only else max(0.0, model - off_moe - off_ffn)
-    kv = float(f["kv"](L["ctx"], L.get("kv_q8", False)))
+    kvt = L.get("kv_type")
+    kv = float(f["kv"](L["ctx"], kvt if kvt not in (None, False) and not (L.get("kv_q8") and kvt in ("bf16", "f32")) else bool(L.get("kv_q8"))))      # the exact type; q8_0 when decide() set kv_q8
     comp = compute_bytes(f, L["ctx"], L.get("ub", UB_MIN))
     gpu = 0.0 if cpu_only else gpu_w + kv + comp + VK_CONTEXT_GIB * GiB
     spill = 0.0
@@ -285,7 +286,12 @@ def layout_from_cmd(cmd, env, f, vram_free=None, mm_bytes=0):
     if cram < 0:
         cram = DEFAULT_CACHE_RAM_MIB
     cpu_only = dev == "none" or ngl == "0"
-    return {"ctx": ctx, "kv_q8": _val(cmd, "-ctk", "--cache-type-k") in ("q8_0", "q4_0"), "ub": int(_val(cmd, "-ub", "--ubatch-size") or UB_MIN) if (_val(cmd, "-ub", "--ubatch-size") or "").isdigit() else UB_MIN,
+    import gguf_plan as gp
+    # per type, as llama-server reads them: the flag, else LLAMA_ARG_CACHE_TYPE_K / _V (empty = unset), else f16 (Codex aa551d2b note 1: the environment was read only when both flags were absent)
+    k = _val(cmd, "-ctk", "--cache-type-k") or os.environ.get("LLAMA_ARG_CACHE_TYPE_K") or None
+    v = _val(cmd, "-ctv", "--cache-type-v") or os.environ.get("LLAMA_ARG_CACHE_TYPE_V") or None
+    kv_type = gp.kv_type_of(k, v)[0] if (k or v) else False        # DeepSeek e76491fe note 3: the exact K / V types (q4_0 was sized as q8_0, -ctv was not read)
+    return {"ctx": ctx, "kv_type": kv_type, "kv_q8": bool(kv_type) and kv_type not in ("bf16", "f32"), "ub": int(_val(cmd, "-ub", "--ubatch-size") or UB_MIN) if (_val(cmd, "-ub", "--ubatch-size") or "").isdigit() else UB_MIN,
             "n_cpu_moe": (int(ncmoe) if ncmoe and ncmoe.isdigit() else 0) if ncmoe else 0, "ffn_off": ffn_off, "cpu_only": cpu_only,
             "copy_weights": (_val(cmd, "--load-mode") not in (None, "mmap")) or "--no-mmap" in cmd, "cache_ram_mib": cram, "plugin_private_gib": ram_gib,
             "fit": bool(f["dense"] and not cpu_only and ngl is None and not ot), "vram_free": vram_free, "mm_bytes": float(mm_bytes or 0), "table_on_gpu": table_on_gpu(cmd)}

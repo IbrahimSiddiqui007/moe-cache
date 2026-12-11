@@ -264,13 +264,16 @@ def cmd_facts(cmd):
     model = _flag(cmd, "-m", "--model")
     if not model:
         return None
-    ctk = _flag(cmd, "-ctk", "--cache-type-k"); ctv = _flag(cmd, "-ctv", "--cache-type-v")
+    # the types llama-server runs with: the flag, else LLAMA_ARG_CACHE_TYPE_K / _V from the environment it inherits (an empty value is unset), else f16 - for V as for K
+    # (DeepSeek e4692071 note 1: a q4_0 load set by the environment was stored and found again under the f16 key; -ctk q4_0 alone counted V as q4_0)
+    ctk = _flag(cmd, "-ctk", "--cache-type-k") or os.environ.get("LLAMA_ARG_CACHE_TYPE_K") or None
+    ctv = _flag(cmd, "-ctv", "--cache-type-v") or os.environ.get("LLAMA_ARG_CACHE_TYPE_V") or None
     def num(x, d):
         try:
             return int(x)
         except (TypeError, ValueError):
             return d
-    return model, num(_flag(cmd, "-c", "--ctx-size"), 0), ctk or "f16", ctv or ctk or "f16", num(_flag(cmd, "-ub", "--ubatch-size"), 512), num(_flag(cmd, "-np", "--parallel"), 1)
+    return model, num(_flag(cmd, "-c", "--ctx-size"), 0), ctk or "f16", ctv or "f16", num(_flag(cmd, "-ub", "--ubatch-size"), 512), num(_flag(cmd, "-np", "--parallel"), 1)
 
 
 def exe_ident(path):

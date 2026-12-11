@@ -417,7 +417,7 @@
    ],
    "notes": [
     "The smallest candidate: the one that still runs agents at 64k on a small machine.",
-    "MTP (separate head file) is available for agent mode; speed figures follow in a later release.",
+    "MTP (separate head file) is available with --mtp (opt-in); speed figures follow in a later release.",
     "The Hugging Face file is now 22.13 GB; the picker and the measurements used a 21.72 GB file (RESULTS 44), so the file changed since (revision above): check the sha256 before comparing numbers."
    ],
    "warnings": [],

@@ -665,8 +665,8 @@ def download_cmd(k):
                        "llama-server is started with the first shard and opens the rest")
     if m.get("sha256"):
         out["sha256"] = m["sha256"]
-    if m.get("ollama"):
-        out["ollama"] = f"ollama pull {m['ollama']}"
+    if m.get("ollama"):          # TEST-146: no pull command of another tool (its file is another quant than the one measured here); a copy already in its store is used as it is
+        out["ollama"] = f"if you already have it in Ollama's model store ({m['ollama']}), that copy is found and used instead, without these numbers (another quant than the measured file)"
     return out
 
 
@@ -815,8 +815,10 @@ def rec_lines(r):
         d = r["download"]
         out.append(f"  not on this machine: {d['size'] / 1e9:.1f} GB from {d['source']}")
         first, *more = d["steps"]
-        out.append(f"  download (you run it, or answer yes below): {first}" + (f"   (Ollama: {d['ollama']})" if d.get("ollama") else ""))
+        out.append(f"  download (you run it, or answer yes below): {first}")
         out += [f"  then: {step}" for step in more]
+        if d.get("ollama"):
+            out.append(f"  ({d['ollama']})")
         if d.get("note"):
             out.append(f"  ({d['note']})")
         if d.get("sha256"):

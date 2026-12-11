@@ -81,7 +81,8 @@ check(_alt is not None and "--fast" not in _alt["why"] and "untested" in _alt["w
 d = recs[(pc, "agents")]["download"]
 check(d and d["size"] == pk.MODELS["bolt"]["size"] and "huggingface.co/nvidia/" in d["source"] and d["command"].startswith("hf download nvidia/"),
       f"download command with size and source ({d and d['command']})")
-check("ollama" in recs[("32 GB, no GPU", "chat")]["download"], "Qwen3.6: the Ollama alternative is printed too")
+check("ollama" in recs[("32 GB, no GPU", "chat")]["download"] and "pull" not in recs[("32 GB, no GPU", "chat")]["download"]["ollama"],
+      "Qwen3.6: a copy in Ollama's store is named, with no pull command of another tool (TEST-146)")
 
 # ---- memory with the context, and a model of the user's own choosing is warned about, never refused ----
 # DOCS-774: a card that reports a hair under 6 or 12 GiB (5.9, 11.9) is picked like the 6 / 12 GiB card, a real 5 / 11 GiB card is not
@@ -324,6 +325,9 @@ n = mc.prompt_cache_note("2048", ["--ctx-checkpoints", "8"], True)
 check(n.startswith("moe-cache: prompt cache: up to 2048 MiB") and "8 checkpoints per slot" in n and "default number of slots" in n and "--cache-ram MiB" in n, f"prompt cache line: size, slots, checkpoints ({n})")
 n = mc.prompt_cache_note("0", ["-np", "2"], True)
 check("off (--cache-ram 0)" in n and "2 slots (-np)" in n, f"prompt cache line: off below 16 GB, -np named ({n})")
+check("share the one --ctx pool" in n and "failed to find a memory slot" in n, f"prompt cache line: off + several slots says idle conversations are not cleared (LAUNCHER-1462) ({n})")
+check("share the one --ctx pool" not in mc.prompt_cache_note("0", ["-np", "1"], True) and "share the one --ctx pool" not in mc.prompt_cache_note("2048", [], True), "prompt cache line: no pool sentence with -np 1 or with a prompt cache")
+check("share the one --ctx pool" in mc.prompt_cache_note("0", [], False), "prompt cache line: default slots + off says it too")
 check("no --cache-ram" in mc.prompt_cache_note(None, [], False) and "checkpoint" not in mc.prompt_cache_note("2048", ["--ctx-checkpoints", "8"], False), "prompt cache line: old llama-server; no checkpoints outside agent mode")
 
 # the margin the launcher keeps next to what it places (--gpu-margin) is taken off the VRAM in the estimate

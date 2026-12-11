@@ -12,6 +12,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "mc_env.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -176,7 +177,7 @@ inline const char * setup(const topo_t & topo, bool have_cpu_mask, int ecore_wor
     plan = plan_t();
     if (have_cpu_mask) { return "the threads already have a CPU mask"; }
     if (ecore_workers > 0) { return "efficiency cores are in use"; }
-    if (cpu_pin_env && strcmp(cpu_pin_env, "off") == 0) { return "MOE_CACHE_CPU_PIN=off"; }
+    if (mcenv::is_off(cpu_pin_env)) { return "MOE_CACHE_CPU_PIN=off"; }
     plan = make_plan(topo, n);
     if (!plan.n_groups()) {
         return topo.empty() ? "the L3 cache groups could not be read" : topo.size() < 2 ? "this process sees one L3 cache group" : "the thread count does not fit the L3 groups";

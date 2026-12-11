@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Every key and decision that depends on the KV cache type reads it from one helper, kv_given (DeepSeek c203654e, R22): -ctk / -ctv on the command, else
+LLAMA_ARG_CACHE_TYPE_K / _V from llama-server's environment (per type, as llama-server reads them; an empty value is unset). Checked here: the auto-tune
+stored-pick key (old keys still match when no type is set), the warm-keeper's saved-state name (never reused across KV types), the cache-failure record key,
+the trap-13 line for an empty variable, the auto-tune lock and the plan file's kv_type row. Synthetic MoE header, FAKE machines, no model run, no GPU.
+   python3 tests/kv_keys_test.py"""
+import contextlib, io, os, sys, tempfile, types
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
+import launch_plan_test as lp   # noqa: E402
+import moe_cache_autotune as at  # noqa: E402
+
+mc = lp.mc
+LS = "llama" + "-server"
+fails = 0
+
+
+def check(ok, what):
+    global fails
+    print(("  ok   " if ok else "  FAIL ") + what)
+    fails += 0 if ok else 1
+
+
+@contextlib.contextmanager
+def env_kv(k=None, v=None):
+    old = {n: os.environ.get(n) for n in mc.KV_ENV}
+    for n, x in zip(mc.KV_ENV, (k, v)):
+        if x is None:
+            os.environ.pop(n, None)
+        else:
+            os.environ[n] = x
+    try:
+        yield
+    finally:
+        for n, x in old.items():
+            if x is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = x
+
+
+# --- kv_given: flags win per type, else the environment; empty = unset ---
+with env_kv():
+    check(mc.kv_given(["x"]) == (None, None) and mc.kv_given(["x", "-ctk", "q8_0", "-ctv", "q4_0"]) == ("q8_0", "q4_0"), "kv_given: nothing set -> (None, None); flags as given")
+with env_kv("q4_0", "q4_0"):
+    check(mc.kv_given(["x"]) == ("q4_0", "q4_0") and mc.kv_given(["x", "-ctk", "q8_0", "-ctv", "q8_0"]) == ("q8_0", "q8_0"), "kv_given: the environment when no flag; a flag wins")
+    check(mc.kv_given(["x", "-ctk", "q8_0"]) == ("q8_0", "q4_0"), "kv_given: per type, as llama-server reads it (-ctk q8_0 + LLAMA_ARG_CACHE_TYPE_V=q4_0 -> q8_0 / q4_0)")
+with env_kv("", ""):
+    check(mc.kv_given(["x"]) == (None, None) and mc.kv_user_set(["x"]) is False, "kv_given: an empty LLAMA_ARG_CACHE_TYPE_K / _V counts as unset")
+
+# --- kv_key (cache-failure record, load-record edge lookup) ---
+with env_kv():
+    check(mc.kv_key(["x"]) == ("f16", "f16") and mc.kv_key(["x", "-ctk", "q8_0", "-ctv", "q8_0"]) == ("q8_0", "q8_0"), "kv_key: unchanged without the environment")
+with env_kv("q4_0", "q4_0"):
+    check(mc.kv_key(["x"]) == ("q4_0", "q4_0"), "kv_key: the environment's q4_0 (was f16)")
+
+# --- trap 13: an empty KV variable is named as empty and ignored ---
+ln = mc.llama_arg_env_lines([LS, "-m", "m.gguf"], {"LLAMA_ARG_CACHE_TYPE_K": ""})
+check(len(ln) == 1 and "empty" in ln[0] and "ignored" in ln[0] and "sizes it" not in ln[0], f"trap 13: LLAMA_ARG_CACHE_TYPE_K='' says empty and ignored ({ln})")
+ln = mc.llama_arg_env_lines([LS, "-m", "m.gguf"], {"LLAMA_ARG_CACHE_TYPE_K": "q4_0"})
+check(len(ln) == 1 and "sizes it" in ln[0], "trap 13: a set value still says it is used and planned")
+
+# --- auto-tune lock: your environment types lock the kv dimension ---
+a0 = types.SimpleNamespace(exact=False, ub="auto", n_cpu_moe=None, hybrid=False, mtp=None)
+check("kv" not in at.locked_dims(a0, [], {}) and "kv" not in at.locked_dims(a0, [], {"LLAMA_ARG_CACHE_TYPE_K": ""}), "auto-tune: kv not locked without types (an empty variable is unset)")
+lk = at.locked_dims(a0, [], {"LLAMA_ARG_CACHE_TYPE_K": "q4_0"})
+check(lk.get("kv") == "your LLAMA_ARG_CACHE_TYPE_K / _V", f"auto-tune: LLAMA_ARG_CACHE_TYPE_K locks kv ({lk.get('kv')})")
+
+# --- DeepSeek e4692071 note 2: kv_fit_index: an unset V is f16 (not K's type); off the ladder = the nearest entry that is NOT smaller; f32 = unknown ---
+with env_kv():
+    check([mc.kv_fit_index(*t) for t in ((None, None), ("q8_0", "q8_0"), ("q8_0", "q4_0"), ("q4_0", "q4_0"))] == [0, 1, 2, 3], "kv_fit_index: the ladder entries as before")
+    check(mc.kv_fit_index("q4_0") == 0 and mc.kv_fit_index("q8_0", None) == 0 and mc.kv_fit_index(*mc.kv_given(["x", "-ctk", "q4_0"])) == 0,
+          "kv_fit_index: -ctk q4_0 alone (V f16) is sized with the f16 entry, not q4_0 / q4_0 (was 3: too small)")
+    check(mc.kv_fit_index("q5_1", "q5_1") == 2 and mc.kv_fit_index("bf16", "bf16") == 0 and mc.kv_fit_index("f32", "f32") is None,
+          "kv_fit_index: q5_1 / q5_1 -> K q8_0 / V q4_0 (1.625 >= 1.5 bytes), bf16 -> f16, f32 -> None (every entry is smaller)")
+    check(mc.kv_fit_entry(["f16", "q8"], "q4_0", "q4_0") == "q8" and mc.kv_fit_entry(["f16", "q8"], "f32", "f32") is None, "kv_fit_entry: a 2-entry ladder takes its larger last entry; f32 unknown")
+with env_kv("q4_0", None):
+    check(mc.kv_fit_index(*mc.kv_given(["x"])) == 0, "kv_fit_index: LLAMA_ARG_CACHE_TYPE_K=q4_0 alone (V f16) -> the f16 entry")
+# --- note 3: the pick key's V part: K-only is not K = V ---
+check([mc.autotune_ctv_key(*t) for t in ((None, None), ("q8_0", "q8_0"), ("q4_0", None), ("q8_0", "q4_0"), (None, "q4_0"), ("f16", None))] == [None, None, "f16", "q4_0", "q4_0", None],
+      "pick key V part: none / q8 q8 -> no entry (old keys match); K q4_0 alone -> ctv f16; a mix -> its V; V alone -> its V; f16 alone -> none")
+# --- note 1: the real-room measurement key: the environment's types; unset V = f16 ---
+import real_room as rr
+with env_kv():
+    f0 = rr.cmd_facts(["x", "-m", "m.gguf", "-c", "8192"]); fk = rr.cmd_facts(["x", "-m", "m.gguf", "-ctk", "q4_0"])
+with env_kv("q4_0", "q4_0"):
+    fe = rr.cmd_facts(["x", "-m", "m.gguf", "-c", "8192"])
+with env_kv("q4_0", None):
+    fek = rr.cmd_facts(["x", "-m", "m.gguf", "-c", "8192"])
+check(f0[2:4] == ("f16", "f16") and fe[2:4] == ("q4_0", "q4_0") and fk[2:4] == ("q4_0", "f16") and fek[2:4] == ("q4_0", "f16"),
+      f"real_room.cmd_facts: f16 with nothing set (key unchanged); the environment's q4_0; K-only by flag and by env -> V f16 ({f0[2:4]}, {fe[2:4]}, {fk[2:4]}, {fek[2:4]})")
+check(rr.measure_key("m.gguf", 8192, *fe[2:4], "CUDA0") != rr.measure_key("m.gguf", 8192, *f0[2:4], "CUDA0"), "real_room: an environment q4_0 measurement has its own key")
+# --- note 8: the draft model's KV types from LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K / _V ---
+old = {n: os.environ.pop(n, None) for n in mc.KV_ENV_DRAFT}
+try:
+    d0 = mc.kv_given(["x"], draft=True)
+    os.environ["LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K"] = "q8_0"
+    d1, d2 = mc.kv_given(["x"], draft=True), mc.kv_given(["x", "-ctkd", "q4_0"], draft=True)
+    ln = mc.llama_arg_env_lines([LS, "-m", "m.gguf"], {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "q8_0"})
+    lw = mc.llama_arg_env_lines([LS, "-m", "m.gguf", "-ctkd", "q4_0"], {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "q8_0"})
+finally:
+    for n, x in old.items():
+        os.environ.pop(n, None) if x is None else os.environ.__setitem__(n, x)
+check(d0 == (None, None) and d1 == ("q8_0", None) and d2 == ("q4_0", None), f"draft KV: the environment's q8_0, a -ctkd flag wins ({d0}, {d1}, {d2})")
+check(len(ln) == 1 and "no draft in this command" in ln[0] and len(lw) == 1 and "NOT used" in lw[0], f"trap 13, draft KV: no draft -> no effect; NOT used under -ctkd ({ln}, {lw})")
+# Codex 3a3f83f4 note 3: the draft line is exact for each path
+E = {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "q8_0"}
+dl = [mc.llama_arg_env_lines([LS, "-m", "m.gguf"] + x, E)[0] for x in (["-md", "d.gguf"], ["--spec-type", "draft-mtp"], ["-md", "d.gguf", "--spec-type", "draft-mtp"])]
+check("sizes the draft model's KV cache (-md)" in dl[0] and "MTP draft estimate sizes the draft KV cache as f16" in dl[1]
+      and "weights and the MTP draft estimate" in dl[2] and "f16, not as this type" in dl[2] and "sizes the draft model's KV cache" not in dl[2],
+      f"trap 13, draft KV: -md sized with it; MTP says f16; -md with draft-mtp says weights + the f16 MTP estimate ({dl})")
+# --- notes 4-6: the labels: record Settings, bench plan summary, monitor ---
+import moe_cache_record as rec, moe_cache_monitor as mon, moe_cache_bench as bench
+st = rec.settings_from(LS + " -m m.gguf -c 8192", env={"LLAMA_ARG_CACHE_TYPE_K": "q4_0", "LLAMA_ARG_CACHE_TYPE_V": "q4_0"})
+s0 = rec.settings_from(LS + " -m m.gguf -c 8192", env={})
+check("q4_0" in st["kv_type_k"] and "environment" in st["kv_type_k"] and "LLAMA_ARG_CACHE_TYPE_V" in st["fact_sources"]["kv_type_v"] and s0["kv_type_k"] == rec.KV_DEFAULT,
+      f"record Settings: the environment's q4_0, said to come from the environment; f16 default without it ({st['kv_type_k']!r})")
+with env_kv("q4_0", "q4_0"):
+    b4 = bench.plan_summary(LS + " -m m.gguf -c 8192 -ub 512")
+with env_kv():
+    b0 = bench.plan_summary(LS + " -m m.gguf -c 8192 -ub 512")
+check("-ctk q4_0 (from LLAMA_ARG_CACHE_TYPE_K)" in b4 and "ctk" not in b0, f"bench plan summary names the environment's KV type ({b4})")
+pq = mon.plan_from_args([LS, "-m", "m.gguf", "-ctk", "q8_0"], kv_env=None)
+check("V not known" in (pq.get("kv_approx") or "") and "V f16" not in (pq.get("kv_approx") or ""), f"monitor: -ctk q8_0 alone, environment not known -> 'approximate: K q8_0 / V not known' ({pq.get('kv_approx')})")
+pm = [mon.plan_from_args([LS, "-m", "m.gguf"], kv_env=e) for e in (None, {}, {"LLAMA_ARG_CACHE_TYPE_K": "q4_0", "LLAMA_ARG_CACHE_TYPE_V": "q4_0"})]
+check("not known" in pm[0].get("kv_source", "") and "kv_k" not in pm[0] and "kv_source" not in pm[1] and pm[2].get("kv_k") == "q4_0" and "environment" in pm[2].get("kv_source", "")
+      and pm[2].get("kv_approx"), f"monitor: environment not known -> said so (not f16); read and empty -> f16; read with q4_0 -> q4_0, approximate ({pm})")
+
+# --- Codex aa551d2b note 1: the Windows commit check reads the KV types per side (a flag wins per type, else the environment, empty = unset, unset = f16) ---
+import commit_guard as cg, gguf_plan as gp, multigpu
+FM = {"total": 21 * 2**30, "emb": 0.4 * 2**30, "n_layers": 40, "dense": False, "expert_per_layer": 0.45 * 2**30, "ffn_per_layer": 0.0, "ffn_layers": [], "kv": lambda ctx, q8: ctx * 20e3}
+CG = [LS, "-m", "m.gguf", "-ngl", "99", "--n-cpu-moe", "12", "-c", "65536"]
+with env_kv(None, "q4_0"):
+    c1 = cg.layout_from_cmd(CG + ["-ctk", "q8_0"], [], FM)["kv_type"]
+with env_kv("", "q4_0"):
+    c2 = cg.layout_from_cmd(CG, [], FM)["kv_type"]
+with env_kv():
+    c3, c4 = cg.layout_from_cmd(CG, [], FM)["kv_type"], cg.layout_from_cmd(CG + ["-ctk", "q4_0"], [], FM)["kv_type"]
+check(c1 == ("q8_0", "q4_0") and c2 == ("f16", "q4_0") and c3 is False and c4 == ("q4_0", "f16"),
+      f"commit check: -ctk q8_0 + env V q4_0 -> q8_0 / q4_0; empty env K + env V q4_0 -> f16 / q4_0; nothing -> f16; K alone -> V f16 ({c1}, {c2}, {c3}, {c4})")
+# --- note 4: llama-fit-params never inherits LLAMA_ARG_CACHE_TYPE_*: the planned types go as flags (f16: none, and none in its environment) ---
+with env_kv("q4_0", "q4_0"):
+    fe = gp.fit_env()
+check(not any(n in fe for n in gp.KV_ENV_ALL) and "PATH" in fe, "fit_env: the KV variables are removed, the rest is kept")
+seen_env = []
+real_run = gp.subprocess.run
+gp.subprocess.run = lambda cmd, **kw: (seen_env.append((cmd, kw.get("env"))), types.SimpleNamespace(stdout="", returncode=1))[1]
+try:
+    with env_kv("q4_0", "q4_0"):
+        multigpu.fit_check("fp-x", "m.gguf", 65536, 512, [], 10, [{"dev": "CUDA0", "free_mib": 7600}], kv_q8=False)
+        real_disk = gp._fit_disk_read
+        gp._fit_disk_read = lambda: {}
+        try:
+            gp.fit_params_buffer_mib("fp-x", "m-kvkeys-test.gguf", 65536, 512, False)
+        finally:
+            gp._fit_disk_read = real_disk
+finally:
+    gp.subprocess.run = real_run
+seen_env = [(c, e) for c, e in seen_env if c[0] == "fp-x"]; check(len(seen_env) == 2 and all(e is not None and "LLAMA_ARG_CACHE_TYPE_K" not in e and "-ctk" not in c for c, e in seen_env),
+      f"fit subprocesses: an f16 plan runs with no -ctk and no LLAMA_ARG_CACHE_TYPE_K in their environment ({len(seen_env)} run(s))")
+# --- note 5: bench: a flag, short or long, wins over the environment; the UI says "not known" ---
+with env_kv("q4_0", None):
+    bl = bench.plan_summary(LS + " -m m.gguf --cache-type-k q8_0 --cache-type-v q8_0")
+check("-ctk q8_0" in bl and "q4_0" not in bl, f"bench plan summary: --cache-type-k q8_0 wins over LLAMA_ARG_CACHE_TYPE_K=q4_0 ({bl})")
+ui = open(os.path.join(HERE, "ui", "index.html")).read()
+check('includes("not known")' in ui and "kv_source" in ui and '"not known"' in ui, "UI: the KV label reads kv_source and shows 'not known' when llama-server's environment is not readable")
+
+with tempfile.TemporaryDirectory() as tmp:
+    model = os.path.join(tmp, "synthetic-moe.gguf"); lp.make_synthetic_model(model)
+    # --- Codex aa551d2b note 3: the over-full -ub warning is said once, for the FINAL plan only; no long-prompt block named when the plan reserves none ---
+    def over_case(fit_q8, block=1024):
+        real_tune = gp.tune
+        def fake(*a_, **k_):
+            r = dict(real_tune(*a_, **k_))
+            if k_.get("kv_q8") and fit_q8:
+                r.pop("ub_over", None); r["hard_room_mib"] = 500
+            else:
+                r["ub_over"] = {"over_mib": 300, "fit": 512, "draft_mib": 0, "block_mib": block}; r["hard_room_mib"] = -200
+            return r
+        gp.tune = fake
+        try:
+            with env_kv():
+                r = lp.run_case("linux", ["--ram", "12", "--ctx", "65536", "--ub", "4096"], [], model, tmp)
+        finally:
+            gp.tune = real_tune
+        return [l for l in r["stderr"].splitlines() if "does not fit on the GPU by this plan" in l], r["stdout"]
+    w1, o1 = over_case(True)
+    w2, _ = over_case(False)
+    w3, _ = over_case(False, block=0)
+    check(not w1 and "-ctk q8_0" in o1, f"over-full: the provisional f16 plan's warning is not said when the kv-fit retune (q8_0) fits ({w1})")
+    check(len(w2) == 1 and "with the block" in w2[0], f"over-full: said once for the final plan when it stays over-full ({w2})")
+    check(len(w3) == 1 and "block" not in w3[0], f"over-full: a plan without a long-prompt block promises no block ({w3})")
+    # Codex 3a3f83f4 note 1: --multi-gpu that splits the model across the cards: one card's over-full estimate is not said (the split's own fit check judges it)
+    import copy, re
+    lp.MACHINES["linux2"] = dict(copy.deepcopy(lp.MACHINES["linux"]), listing="Available devices:\n  CUDA0: NVIDIA RTX A (8188 MiB, 7600 MiB free)\n  CUDA1: NVIDIA RTX B (8188 MiB, 7600 MiB free)\n")
+    real_tune, real_fc, real_ffp = gp.tune, multigpu.fit_check, gp.find_fit_params
+    def fake_tune(*a_, **k_):
+        r = dict(real_tune(*a_, **k_)); r["ub_over"] = {"over_mib": 300, "fit": 512, "draft_mib": 0, "block_mib": 1024}; r["hard_room_mib"] = -200
+        return r
+    gp.tune, gp.find_fit_params = fake_tune, (lambda ls=None: "fp")
+    multigpu.fit_check = lambda *a_, **k_: real_fc(*a_, **dict(k_, runner=lambda c: "CUDA0 3000 1000 500\nCUDA1 3000 1000 500\n"))
+    try:
+        with env_kv():
+            rm = lp.run_case("linux2", ["--ram", "12", "--ctx", "65536", "--ub", "4096", "--always-plugin", "--multi-gpu"], [], model, tmp)
+    finally:
+        gp.tune, multigpu.fit_check, gp.find_fit_params = real_tune, real_fc, real_ffp
+    lm = next((l for l in rm["stdout"].splitlines() if re.search(r"llama-server\S* -m ", l)), "")
+    check("--device CUDA0,CUDA1" in lm and "does not fit on the GPU by this plan" not in rm["stderr"],
+          f"over-full: not said when --multi-gpu splits the model across the cards (split: {'--device CUDA0,CUDA1' in lm})")
+    ls = os.path.join(tmp, LS); open(ls, "w").close()
+
+    # --- auto-tune stored-pick key: K and V; the same limits as before when no type is set, or when K == V ---
+    class Stop(Exception):
+        pass
+    def limits_of(cmd):
+        got = {}
+        real = at.key_parts
+        def spy(*args, **kw):
+            got["limits"] = dict(args[6]) if len(args) > 6 else dict(kw.get("limits") or {})
+            raise Stop
+        at.key_parts = spy
+        a = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=False)
+        saved_cd = mc.CACHE_DIR
+        mc.CACHE_DIR = os.path.join(tmp, "cache")
+        try:
+            mc.autotune_stage(a, ["--dry"], [LS, "-m", model, "-c", "65536"] + cmd, [], [], model, 65536, ls, lp.FakeMachine(tmp), "plugin", 40, say_fn=lambda t, err=False: None)
+        except Stop:
+            pass
+        finally:
+            at.key_parts, mc.CACHE_DIR = real, saved_cd
+        return {k: v for k, v in got.get("limits", {}).items() if k in ("ctk", "ctv")}
+    with env_kv():
+        l_none, l_q8, l_mix = limits_of([]), limits_of(["-ctk", "q8_0", "-ctv", "q8_0"]), limits_of(["-ctk", "q8_0", "-ctv", "q4_0"])
+    with env_kv("q4_0", "q4_0"):
+        l_env = limits_of([])
+    with env_kv():
+        l_k = limits_of(["-ctk", "q4_0"]); l_kk = limits_of(["-ctk", "q4_0", "-ctv", "q4_0"])
+    with env_kv("q4_0", None):
+        l_ke = limits_of([])
+    check(l_k == {"ctk": "q4_0", "ctv": "f16"} and l_kk == {"ctk": "q4_0"} and l_ke == l_k, f"pick key: K q4_0 alone (flag or env) is not q4_0 / q4_0 ({l_k}, {l_kk}, {l_ke})")
+    check(l_none == {} and l_q8 == {"ctk": "q8_0"}, f"pick key: no type -> no KV entry, q8_0 / q8_0 -> ctk only: the keys stored before still match ({l_none}, {l_q8})")
+    check(l_mix == {"ctk": "q8_0", "ctv": "q4_0"}, f"pick key: K q8_0 / V q4_0 is its own key (was the same as q8_0 / q8_0) ({l_mix})")
+    check(l_env == {"ctk": "q4_0"} and l_env != l_none, f"pick key: LLAMA_ARG_CACHE_TYPE q4_0 is its own key (was the f16 one) ({l_env})")
+
+    # --- warm-keeper saved-state name: a real start (run_child faked) with --agent; the name carries the KV types llama-server runs with ---
+    def warm(opts, extra):
+        idents, tags = [], []
+        real_mi = mc.model_identity
+        saved = (mc.run_child, mc.port_busy, mc.warm_keeper, mc.model_identity, mc.time.sleep)
+        mc.run_child, mc.port_busy = (lambda cmd, env, **kw: 1), (lambda port: False)
+        mc.warm_keeper = lambda *a_, **k_: tags.append(a_[3])
+        mc.model_identity = lambda m, c=None, k=None, v=None: (idents.append((k, v)), real_mi(m, c, k, v))[1]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                lp.run_case("linux", ["--ram", "12", "--ctx", "65536"] + opts, extra, model, tmp, flag="--agent")
+        except SystemExit:
+            pass
+        finally:
+            mc.run_child, mc.port_busy, mc.warm_keeper, mc.model_identity, mc.time.sleep = saved
+        return idents, tags
+    with env_kv():
+        i0, t0 = warm([], [])
+        i8, t8 = warm(["--fast=kv"], [])
+    with env_kv("q4_0", "q4_0"):
+        i4, t4 = warm([], [])
+    with env_kv("", ""):
+        ie, te = warm([], [])
+    check(i0 and i0[-1] == (None, None) and t0 and t0[0].endswith("f16-f16"), f"warm state, no type: named f16-f16 as before ({i0[-1:]}, {t0[:1]})")
+    check(i8 and i8[-1] == ("q8_0", "q8_0") and t8 and t8[0].endswith("q8_0-q8_0"), f"warm state, the launcher's q8_0: named q8_0 ({i8[-1:]})")
+    check(i4 and i4[-1] == ("q4_0", "q4_0") and t4 and t4[0].endswith("q4_0-q4_0") and t4[0] != t0[0],
+          f"warm state, LLAMA_ARG_CACHE_TYPE q4_0: its own name, never the f16 state's ({i4[-1:]}, {t4[:1]})")
+    check(te and t0 and te[0] == t0[0], "warm state, empty variables: the same name as no type")
+
+    # --- plan file: the kv_type row names the environment ---
+    def kv_row(extra):
+        import re
+        m = re.search(r'"setting": "kv_type"[^}]*', lp.run_case("linux", ["--ram", "12", "--ctx", "65536"], extra, model, tmp, flag="--plan-json")["stdout"])
+        return m.group(0) if m else None
+    with env_kv():
+        r0 = kv_row([])
+    with env_kv("q4_0", "q4_0"):
+        r4 = kv_row([])
+    check(r0 is not None and r4 is not None and "f16" in str(r0) and "q4_0/q4_0" in str(r4) and "LLAMA_ARG_CACHE_TYPE" in str(r4),
+          f"plan file: kv_type f16 without types; q4_0/q4_0 from the environment, named so ({r0}, {r4})")
+sys.exit(1 if fails else 0)

@@ -9,10 +9,10 @@
         // not used on its own: in CI a leftover pack silently replaced the file-view cache in a later step (tokens stayed identical, 4/4), so a user
         // who did not ask for the pack gets the tested default path
         const char * env = getenv("MOE_CACHE_PACK");
-        if (shard_paths.empty() || !env || !*env || strcmp(env, "0") == 0) {
+        if (shard_paths.empty() || !mcenv::is_on(env)) {        // TRAPS-D: off / false / no are off too (MOE_CACHE_PACK=off looked for a file "off")
             return;
         }
-        const bool named = env && *env && strcmp(env, "1") != 0 && strcmp(env, "auto") != 0;
+        const bool named = !mcenv::is_yes_word(env) && mcenv::trimmed(env) != "auto";
         std::string path;
         if (named) {
             path = env;
@@ -152,7 +152,7 @@
         // opt-in payload check (CACHE-695): MOE_CACHE_PACK_VERIFY=1 re-reads the whole pack once and compares each layer's CRC-32 with the one `pack --hash` stored;
         // a pack that fails or has no hash is not used, the experts come from the model file as before (never a crash, never other bytes than the model's)
         const char * vfy = getenv("MOE_CACHE_PACK_VERIFY");
-        if (vfy && *vfy && strcmp(vfy, "0") != 0) {
+        if (mcenv::flag_value(vfy, false)) {
             if (!(rd32(28) & mcpack::HASH_FLAG)) {
                 refuse("MOE_CACHE_PACK_VERIFY=1 but the pack has no payload hash (make it again with moe_cache.py pack --hash --force)");
                 return;

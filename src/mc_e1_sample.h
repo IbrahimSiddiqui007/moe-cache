@@ -11,6 +11,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "mc_env.h"
 namespace e1s {
 inline std::atomic<bool> in_gap{false};
 inline std::atomic<HANDLE> th{nullptr};
@@ -76,7 +77,7 @@ inline void loop() {
         chains[chain]++;
     }
 }
-inline bool on() { static const bool v = [] { if (!getenv("MOE_CACHE_E1_SAMPLE")) { return false; } std::thread(loop).detach(); return true; }(); return v; }
+inline bool on() { static const bool v = [] { if (!mcenv::env_on("MOE_CACHE_E1_SAMPLE")) { return false; } std::thread(loop).detach(); return true; }(); return v; }
 inline void enter() { if (on()) { in_gap = false; } }
 inline void exit_graph() {
     if (!on()) { return; }

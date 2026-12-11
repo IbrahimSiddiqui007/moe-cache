@@ -1,6 +1,6 @@
 """Minimal GGUF header reader (standard library only) and GPU placement planner.
    fit_n_cpu_moe(path, ctx) -> how many layers keep their experts on the CPU so that the rest fill the free VRAM."""
-import glob, json, os, re, struct, subprocess, threading
+import glob, json, math, os, re, struct, subprocess, threading
 
 def _win_ps():
     """powershell by its System32 path on Windows (a bare name searches the current folder first, AUD-034); the bare name elsewhere."""
@@ -433,6 +433,51 @@ KV_ELEM = {False: 2.0, True: 34 / 32, "q4_0": 18 / 32}       # bytes per K/V val
 KV_ELEM_BY_NAME = {"f16": 2.0, "bf16": 2.0, "f32": 4.0, "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32, "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32}      # bytes per value of llama.cpp's -ctk / -ctv types (checked at the source: ggml's block_q4_1 is d(2) + m(2) + qs[16] = 20 bytes per 32 values; 24 bytes is q5_1)
 
 
+def kv_type_of(k, v):
+    """The KV type the planner sizes for -ctk k / -ctv v (either may be None: llama.cpp's f16), as one value: False (f16 both), True (q8_0 both), a type name for
+    any other same type llama.cpp has (q4_0, q5_1, bf16, f32 ...; KV_ELEM_BY_NAME), or a (K, V) pair. -> (type, [names not in KV_ELEM_BY_NAME]); an unknown name is
+    sized as f16 (errs high) and the caller says so. DeepSeek e76491fe note 3: q5_1, q4_1, iq4_nl, bf16 and f32 pairs were all sized as f16."""
+    k, v = k or "f16", v or "f16"
+    unknown = [t for t in dict.fromkeys((k, v)) if t not in KV_ELEM_BY_NAME]
+    if k == v:
+        return ({"f16": False, "q8_0": True}.get(k, k if k in KV_ELEM_BY_NAME else False)), unknown
+    return (k, v), unknown
+
+
+KV_ENV_ALL = ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V")
+
+
+def fit_env():
+    """The environment for llama-fit-params: without LLAMA_ARG_CACHE_TYPE_* (Codex aa551d2b note 4: the planned types go as flags, kv_flags; f16 has none, so an inherited
+    q4_0 was measured where f16 was planned)."""
+    return {k: v for k, v in os.environ.items() if k not in KV_ENV_ALL}
+
+
+def kv_flags(kv):
+    """The -ctk / -ctv flags for a KV type as the planner holds it: False / "f16" = none (llama.cpp's f16), True = q8_0 both, a type name = that type both, a (K, V) pair
+    = those types (llama-fit-params and the multi-GPU projection; before, only True gave flags, so q4_0 or a mix was measured as f16)."""
+    if isinstance(kv, (tuple, list)):
+        k, v = kv
+    elif kv is True:
+        k = v = "q8_0"
+    elif isinstance(kv, str) and kv != "f16":
+        k = v = kv
+    else:
+        return []
+    return ["-ctk", str(k), "-ctv", str(v)]
+
+
+def kv_key(kv):
+    """The KV part of a measured-buffer key: False / True for f16 and q8_0 (what the keys held before, so those entries are still found), "K/V" for any other type
+    (measured on its own, never matched with an f16 or q8_0 entry)."""
+    f = kv_flags(kv)
+    if not f:
+        return False
+    if f[1] == f[3] == "q8_0":
+        return True
+    return f"{f[1]}/{f[3]}"
+
+
 def kv_elems(kv):
     """(bytes per K value, bytes per V value) for a KV type (LAUNCHER-1063): False / "f16" = f16, True / "q8_0" = q8_0 for both, "q4_0" = q4_0 for both, or a pair
     ("q8_0", "q4_0") = K type, V type (llama.cpp's -ctk / -ctv; K matters more for quality than V)."""
@@ -526,7 +571,10 @@ def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4):
 
 def _kv_or_flat(path, ctx, kv_q8=False):
     kv = kv_bytes(path, ctx, kv_q8)
-    return kv if kv is not None else ctx * 40e3 * (0.53 if kv_q8 else 1.0)
+    if kv is not None:
+        return kv
+    ek, ev = kv_elems(kv_q8)
+    return ctx * 40e3 * (ek + ev) / 4.0         # the flat figure is for f16; other types by their bytes per value (q8_0 0.53 as before, q4_0 0.28, f32 2.0)
 
 
 def smi_gap_gib(free_source=None):
@@ -1012,7 +1060,7 @@ def fit_disk_key(fit_params, path, ctx, ub, kv_q8):
         gpu = gpu_identity()
         if not gpu:
             return None
-        return json.dumps([_file_id(os.path.realpath(fit_params)), [_file_id(x) for x in shards(path)], ctx, ub, bool(kv_q8), gpu])
+        return json.dumps([_file_id(os.path.realpath(fit_params)), [_file_id(x) for x in shards(path)], ctx, ub, kv_key(kv_q8), gpu])
     except OSError:
         return None
 
@@ -1046,7 +1094,7 @@ def _fit_disk_store(key, v):
 def fit_params_buffer_mib(fit_params, path, ctx, ub, kv_q8=False, timeout=90):
     """Compute buffer (MiB) llama.cpp itself would reserve for this model, context and -ub (-b raised to match, or the tool clamps -ub to 2048); None on any failure.
     Remembered for the process and on disk (PREFILL-180, ~3 s a measurement): the same model, context, -ub, KV type, GPU and tool files give the same figure."""
-    key = (fit_params, path, ctx, ub, bool(kv_q8))
+    key = (fit_params, path, ctx, ub, kv_key(kv_q8))
     if key in _FIT_CACHE:
         return _FIT_CACHE[key]
     dkey = fit_disk_key(fit_params, path, ctx, ub, kv_q8)
@@ -1058,9 +1106,8 @@ def fit_params_buffer_mib(fit_params, path, ctx, ub, kv_q8=False, timeout=90):
     if v is None:
         try:
             cmd = [fit_params, "-m", path, "-c", str(ctx), "-ub", str(ub), "-b", str(max(ub, 2048)), "-ngl", "99", "--n-cpu-moe", "999", "--fit-print", "on"]
-            if kv_q8:
-                cmd += ["-ctk", "q8_0", "-ctv", "q8_0"]
-            v = parse_fit_params_compute_mib(subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout).stdout)
+            cmd += kv_flags(kv_q8)        # the KV types as planned (q4_0, a K / V mix: their own flags and key; DeepSeek e76491fe note 1)
+            v = parse_fit_params_compute_mib(subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=fit_env()).stdout)
         except Exception:
             pass
         if v is not None and dkey:
@@ -1072,7 +1119,7 @@ def fit_params_buffer_mib(fit_params, path, ctx, ub, kv_q8=False, timeout=90):
 def prefetch_fit_params(fit_params, path, ctx, ubs, kv_q8=False, workers=4):
     """PREFILL-181: measure the micro-batch candidates that are not remembered yet at the same time (the tool builds graphs with no_alloc, so the runs
     do not compete for GPU memory); the figures are the same as one by one, only the waiting is shorter. Returns the number of runs started."""
-    todo = [u for u in dict.fromkeys(ubs) if fit_params and (fit_params, path, ctx, u, bool(kv_q8)) not in _FIT_CACHE]
+    todo = [u for u in dict.fromkeys(ubs) if fit_params and (fit_params, path, ctx, u, kv_key(kv_q8)) not in _FIT_CACHE]
     if len(todo) < 2:
         return 0
     ts = [threading.Thread(target=fit_params_buffer_mib, args=(fit_params, path, ctx, u, kv_q8), daemon=True) for u in todo[:max(1, workers)]]
@@ -1158,7 +1205,120 @@ def plan_table_lines(rows, ctx):
     return out
 
 
-MTP_DRAFT_GIB = 0.85          # MTP's draft context on the GPU (planner/plan.py's figure, GLM on the PC, RESULTS 62); used until a load with MTP on was measured
+MTP_DRAFT_GIB = 0.85          # MTP's draft context on the GPU (planner/plan.py's figure, GLM on the PC, RESULTS 62); used until a load with MTP on was measured (the floor of the estimate below)
+# LAUNCHER-813 (2026-12-10): the draft context's KV cache has the full context, so a fixed 0.85 GiB fell short at long context, and its compute buffer is sized for the
+# draft's micro-batch (llama-server: the target's -ub unless --spec-draft-n-ubatch), so it fell short at -ub 4096 too. The estimate is now: the MTP layer(s)' KV cache at this
+# context from the header (f16: llama-server's draft context does not take -ctk / -ctv) + the h_nextn buffer + a compute buffer that grows with the draft micro-batch,
+# never under MTP_DRAFT_GIB. Constants from one model (laptop RTX 4060 Vulkan, llama.cpp b12969, Qwen4-35B-A3B UD-Q4_K_M, 32k; drafting-1 prof/p1, p2): compute 226.4 MiB at
+# -ub 512 and 659.8 MiB at 2048 (a line through both), h_nextn 64.1 MiB at both; a forecast for other models. A load recorded with MTP on replaces all of it.
+# Not measured at another context or at -ub 4096 (the long-prompt -ub; that is an extrapolation of the line). On a model with a sparse-attention indexer (Qwen4) the compute
+# buffer also holds an indexer score tensor of about ub x ctx x 4 B (the target's largest tensor at -ub 2048, patches README); above 32k that part is added on top of the
+# line (assumed, errs high: the 32k fit already holds it at 32k), so a long context is not planned with the 32k figure.
+MTP_DRAFT_FIT_CTX = 32768
+MTP_DRAFT_COMPUTE_MIB_AT0 = 81.7        # compute buffer line: MiB at a micro-batch of 0 ...
+MTP_DRAFT_COMPUTE_MIB_PER_UB = 0.2826   # ... plus MiB per token of the draft micro-batch
+MTP_DRAFT_HNEXTN_MIB = 64.1
+
+
+def mtp_draft_kv_bytes(path, ctx):
+    """LAUNCHER-813: the MTP draft context's KV cache at `ctx` (bytes), from the header: the NextN layers (the last <arch>.nextn_predict_layers blocks, which kv_bytes()
+    leaves out) x their KV heads x (key + value length) in f16, plus one indexer key per token and layer on models with a sparse-attention indexer. Qwen4-35B-A3B at 32k:
+    64 MiB KV + 16 MiB indexer, as llama-server reports it. 0 when the header has no NextN layers or a layout this does not model (the MTP_DRAFT_GIB floor then holds)."""
+    try:
+        m = read_meta(shards(path)[0])
+    except Exception:
+        return 0
+    arch = m.get("general.architecture")
+    g = lambda k, d=None: m.get(f"{arch}.{k}", d)
+    blocks, n_next, heads, kvh = g("block_count"), int(g("nextn_predict_layers", 0) or 0), g("attention.head_count"), g("attention.head_count_kv")
+    if not isinstance(blocks, int) or n_next <= 0:
+        return 0
+    rank = g("attention.kv_lora_rank")
+    if rank is not None or g("attention.key_length_mla") is not None:
+        # MLA (GLM-5.3, DeepSeek-like): llama.cpp caches the compressed latent (kv_lora_rank) plus the rope part of the key per token and layer, f16. ASSUMED from that layout,
+        # not checked against a draft log of such a model (none here); without both header values the layout is not modelled (0, the caller says so)
+        rope = g("rope.dimension_count")
+        if not (isinstance(rank, int) and isinstance(rope, int)):
+            return 0
+        idx = 2 * n_next * g("attention.indexer.key_length") * 2.0 if g("attention.indexer.key_length") else 0      # a sparse-attention indexer's keys, as below
+        return ctx * (n_next * (rank + rope) * 2.0 + idx)
+    if isinstance(heads, list):
+        heads = max((h for h in heads if isinstance(h, int)), default=0)
+    if not isinstance(heads, int) or heads <= 0:
+        return 0
+    if isinstance(kvh, list):
+        if len(kvh) < blocks or not all(isinstance(x, int) and x >= 0 for x in kvh):
+            return 0
+        n_kv = sum(kvh[blocks - n_next:blocks])
+    else:
+        n_kv = n_next * (kvh or heads)
+    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
+    v_len = g("attention.value_length") or k_len
+    per_tok = n_kv * (k_len + v_len) * 2.0
+    if g("attention.indexer.key_length"):
+        per_tok += 2 * n_next * g("attention.indexer.key_length") * 2.0
+    return ctx * per_tok
+
+
+def user_draft_mib(spec, ctx, u):
+    """LAUNCHER-813: GPU memory (MiB) of a draft MODEL you gave with -md (not MTP): -> (MiB, the parts in words). spec: {"path", "ngl" (None/-1/-2 = auto/all, a
+    number of layers, 0 = none), "kv" (the -ctkd/-ctvd pair, f16 by default), "ub" (--spec-draft-n-ubatch or None), "weights_only" (MTP with a head file you gave:
+    its KV and compute are the MTP estimate's)}. llama.cpp (b12969 common/arg.cpp): the draft context has the target's context size, its own KV type (f16 unless
+    -ctkd/-ctvd), -ngld auto by default (counted as all: errs high), -devd none keeps it on the CPU. The compute buffer is the MTP line (one model: a forecast)."""
+    path = spec["path"]
+    try:
+        size = sum(os.path.getsize(p) for p in shards(path))
+    except Exception:
+        size = os.path.getsize(path) if os.path.exists(path) else 0
+    ngl = spec.get("ngl")
+    try:
+        blocks = int(read_meta(shards(path)[0]).get(f"{read_meta(shards(path)[0]).get('general.architecture')}.block_count") or 0)
+    except Exception:
+        blocks = 0
+    share = 1.0 if ngl is None or ngl < 0 or not blocks or ngl > blocks else ngl / (blocks + 1)
+    w = size * share / 1048576
+    if spec.get("weights_only"):
+        return w, f"your draft head file {os.path.basename(path)}: {w:.0f} MiB of weights on the GPU (its KV and compute are the MTP draft's)"
+    if share == 0:
+        return 0.0, f"your draft model {os.path.basename(path)} stays on the CPU (-ngld 0 / -devd none)"
+    kv = (_kv_or_flat(path, ctx, spec.get("kv") or False) or 0) / 1048576 * share
+    du = int(spec.get("ub") or u)
+    comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * du
+    tot = w + kv + comp
+    return tot, (f"your draft model {os.path.basename(path)}: weights {w:.0f} MiB ({'all layers' if share >= 1 else f'{ngl} layers'}, -ngld auto counted as all) + KV cache "
+                 f"{kv:.0f} MiB at this context (header) + compute {comp:.0f} at micro-batch {du} (the MTP draft's line, one model: a forecast) = {tot:.0f} MiB")
+
+
+def mtp_has_indexer(path):
+    try:
+        m = read_meta(shards(path)[0])
+        return bool(m.get(f"{m.get('general.architecture')}.attention.indexer.key_length"))
+    except Exception:
+        return False
+
+
+def mtp_draft_estimate_mib(path, ctx, draft_ub):
+    """LAUNCHER-813: the MTP draft context's GPU memory (MiB) when no load with MTP on was recorded: -> (MiB, the parts in words)."""
+    kv = mtp_draft_kv_bytes(path, ctx) / 1048576
+    try:
+        _m = read_meta(shards(path)[0])
+        _a = _m.get("general.architecture")
+        mla = _m.get(f"{_a}.attention.kv_lora_rank") is not None or _m.get(f"{_a}.attention.key_length_mla") is not None
+        has_next = int(_m.get(f"{_a}.nextn_predict_layers", 0) or 0) > 0
+    except Exception:
+        mla = has_next = False
+    kv_text = (f"KV cache {kv:.0f} MiB at this context (header, f16" + ("; MLA layout: latent + rope key (+ indexer keys when the header has them), assumed, not checked against a log" if mla else "") + ")" if kv
+               else "KV cache not modelled for this model's layout (only the floor below covers it)" if has_next
+               else "no KV cache in the header's MTP layers (a separate head file: only the floor below covers its KV)")
+    comp = MTP_DRAFT_COMPUTE_MIB_AT0 + MTP_DRAFT_COMPUTE_MIB_PER_UB * draft_ub
+    score = draft_ub * (ctx - MTP_DRAFT_FIT_CTX) * 4 / 1048576 if ctx > MTP_DRAFT_FIT_CTX and mtp_has_indexer(path) else 0.0
+    est = kv + MTP_DRAFT_HNEXTN_MIB + comp + score
+    floor = MTP_DRAFT_GIB * 1024
+    parts = (f"{kv_text} + h_nextn {MTP_DRAFT_HNEXTN_MIB:.0f} + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
+             f"(our laptop, one model, 32k, -ub 512 and 2048: a forecast" + ("; -ub 4096 is past the measured points" if draft_ub > 2048 else "") + ")"
+             + (f" + indexer scores {score:.0f} for the context above 32k (assumed: ub x ctx x 4 B, not measured)" if score else "")
+             + f" = {est:.0f} MiB" + (f", raised to the {floor:.0f} MiB floor (one model on our PC)" if est < floor else ""))
+    return max(est, floor), parts
 GAP_SOURCES = ("nvidia-smi", "nvidia-smi-free")  # free figures that overstate what llama.cpp can fill: nvidia-smi's (total - used) is ~0.4 GiB above CUDA's free on the RTX 4060 laptop
 
 
@@ -1347,7 +1507,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1360,7 +1520,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     plugin: the plugin runs (only then is the room for its long-prompt GPU block kept free: stock llama-server has no such block). measured: what the last real
     loads on this machine measured (planner/load_record.py lookup): {"non_expert_mib", "gap_mib", "draft_mib", "buffers": {ub: {"compute_mib", "context_mib"}}}; a missing part
     falls back to the header (weights, KV) or our tables (compute buffer, gap). free_source: where `free` came from ("nvidia-smi" overstates it by the CUDA
-    reserve and context, SMI_GAP_GIB until measured). mtp: MTP drafting is on (its draft context needs GPU memory, MTP_DRAFT_GIB until a load with MTP was recorded).
+    reserve and context, SMI_GAP_GIB until measured). mtp: MTP drafting is on (its draft context needs GPU memory: a recorded load with MTP on, else mtp_draft_estimate_mib(),
+    LAUNCHER-813). mtp_draft_ub: the draft micro-batch you set (--spec-draft-n-ubatch); None = llama-server's default, the target's -ub. draft_model: a draft model you
+    gave with -md (user_draft_mib's spec): its weights, KV and compute are counted too (LAUNCHER-813).
     keep_ub: a stock cache on a CUDA llama-server keeps -ub 2048 (CACHE-1187; measured on one NVIDIA laptop only), see the cache branch below.
     loop_n_head: a looped model's head count for its dense relative-position bias buffer (LAUNCHER-1284/1303). None (the default) = read from the header (loop_heads:
     <arch>.loop.count > 1) only when loop_ubs is given (loop_plan's plans at the rule's small -ub), else 0 = not counted, as before 2026-11-25: on CUDA the bias is not a
@@ -1408,7 +1570,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         note("gpu_weights_mib", weights / MiB, "measured", "the model's weights on the GPU besides the expert layers, from llama-server's buffer lines at the last load on this machine and build")
     else:
         weights = gpu_fixed_weights_bytes(lay)
-        note("gpu_weights_mib", weights / MiB, "probe", "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); no load of this model was recorded here")
+        note("gpu_weights_mib", weights / MiB, "probe", "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); "
+             + (measured.get("miss_weights") or "no load of this model was recorded here"))      # LAUNCHER-1480: which stored load was skipped and why
     ctx_m = next((v["context_mib"] for v in mbuf.values() if v.get("context_mib")), None)
     if ctx_m:
         kv = ctx_m * MiB
@@ -1427,15 +1590,32 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     else:
         gap = 0.0
         note("gpu_overhead_mib", 0, "constant", f"none counted for this free figure ({free_source or 'given'}); no load recorded here")
-    draft = 0.0
-    if mtp:
-        if measured.get("draft_mib"):
-            draft = measured["draft_mib"] * MiB
-            note("mtp_draft_mib", draft / MiB, "measured", "MTP's draft context on the GPU (KV, recurrent state and compute buffer), from llama-server's buffer lines at the last load with MTP on")
-        else:
-            draft = MTP_DRAFT_GIB * 2**30
-            note("mtp_draft_mib", draft / MiB, "constant", "MTP's draft context on the GPU (one model on our PC); no load with MTP on was recorded here")
-    free = free - gap - draft
+    draft_at = len(inputs)          # the draft's note goes here once the micro-batch is chosen (it depends on it)
+
+    def draft_measured(u):
+        """The draft context's MiB recorded at a load with MTP on at the target micro-batch u, or None. measured["drafts"] = {ub: MiB} (the launcher's lookup per -ub);
+        a bare measured["draft_mib"] without it (older callers, tests) counts at every -ub."""
+        if mtp_draft_ub and int(mtp_draft_ub) != int(u):
+            return None             # the record has no draft micro-batch: a draft run at its own size is planned from the estimate (LAUNCHER-813, critic finding 4)
+        by_ub = measured.get("drafts")
+        if isinstance(by_ub, dict):
+            v = by_ub.get(u, by_ub.get(str(u)))
+            return float(v) if isinstance(v, (int, float)) and v > 0 else None
+        v = measured.get("draft_mib")
+        return float(v) if isinstance(v, (int, float)) and v > 0 else None
+
+    def draft_for(u):
+        """LAUNCHER-813: bytes of the MTP draft context at the target micro-batch u (0 without MTP): the recorded figure at u, else the estimate; plus a draft model you gave."""
+        own = user_draft_mib(draft_model, ctx, u)[0] * MiB if draft_model else 0.0
+        if not mtp:
+            return own
+        m = draft_measured(u)
+        if m is not None and own:
+            return m * MiB + own
+        if m is not None:
+            return m * MiB
+        return mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u))[0] * MiB + own
+    free = free - gap
 
     rule = plan_rule_active(fit_params)
     if rule and fit_params:
@@ -1519,17 +1699,46 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     try_4096 = bool(long_prompt) and not fixed_ub and not want_cache and not keep_1024
     if loop_compact:
         try_4096 = False      # PATCH-1336: the compact-bias rule never plans above the largest measured -ub
-    for ub in ((fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + (tuple(u for u in (1024, 512) if u <= loop_ub_max) if loop_compact else (1024, 512) if keep_1024 else (2048, 1024, 512)))):
+    # INKLING-1250 (128k graded step, 12-11): a compact-bias plan capped below 512 (the stock step at -ub 256, the plugin rule's -ub 128) is planned at its cap, not at 512
+    ladder = (fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + ((tuple(u for u in (1024, 512) if u <= loop_ub_max) or (int(loop_ub_max),)) if loop_compact
+                                                                           else (1024, 512) if keep_1024 else (2048, 1024, 512)))
+    for ub in ladder:
         buf = cbm(ub, bool(fixed_ub) or ub == 4096)
         if buf is None:
             continue
         block = block_for(ub)
-        room = room_bytes(free, buf, reserve_gb, block) - fixed
-        if room > 0 or ub == 512 or fixed_ub:
+        room = room_bytes(free, buf, reserve_gb, block) - fixed - draft_for(ub)
+        if room > 0 or ub == 512 or fixed_ub or ub == ladder[-1]:
             best = (ub, room)
             break
-    ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed)
+    ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed - draft_for(512))
     block = block_for(ub)
+    ub_fit, ub_nofit = None, False
+    if fixed_ub and plugin and block and room <= 0 <= room + block and not loop_compact and not loop_n_head:      # room + block == 0: fits without the block, zero slack (the reserve is the margin)
+        # LAUNCHER-1378: your -ub leaves no room for the plugin's long-prompt GPU block, so every block of a long prompt stays on the CPU (laptop 8 GB card, -ub 4096:
+        # 33.5 tok/s prompt). The largest smaller micro-batch whose block fits is offered (the launcher uses it unless --exact).
+        for u in (2048, 1024, 512):
+            if u < fixed_ub:
+                bu = cbm(u, True)
+                if bu is not None and room_bytes(free, bu, reserve_gb, block_for(u)) - fixed - draft_for(u) > 0:      # the MTP draft counted as in the plan above
+                    ub_fit = u
+                    break
+        ub_nofit = ub_fit is None          # -ub 512 (or no smaller size fits): said, nothing to offer
+    ub_over = None
+    if fixed_ub and free > 0 and room + block < 0 and not loop_compact and not loop_n_head:          # strictly over: == 0 is the lowering case above (DeepSeek 099eedcc note 2)
+        # Stage-2 arm B (main38 12-10): your -ub does not fit the card even WITHOUT the long-prompt block (weights + KV + compute buffer + reserve > free). LAUNCHER-1378's
+        # cap names only the block (critic a8748470 item 5: not this case), which left this worse case without a word. The -ub is kept as asked; the launcher says so
+        # and names the largest smaller -ub that fits with the block, if any.
+        ub_over_fit = None
+        for u in (2048, 1024, 512):
+            if u < fixed_ub:
+                bu = cbm(u, True)
+                if bu is not None and room_bytes(free, bu, reserve_gb, block_for(u)) - fixed - draft_for(u) > 0:
+                    ub_over_fit = u
+                    break
+        draft_what = "the MTP draft and the draft model" if (mtp and draft_model) else "the MTP draft" if mtp else "the draft model" if draft_model else None      # what draft_for counted (DeepSeek 3a8fce84 note 3)
+        ub_over = {"over_mib": math.ceil(-(room + block) / MiB), "fit": ub_over_fit, "draft_mib": math.ceil(draft_for(ub) / MiB), "draft_what": draft_what,
+                   "block_mib": int(block // MiB)}      # block_mib: 0 when the plan reserves no long-prompt block (stock): the warning then names none (Codex aa551d2b note 3); ceil: an exact N MiB is N, a part of one is 1
     if fixed_ub:
         why.append(f"micro-batch {ub} as asked")
     elif want_cache and ub > 1024 and room > 0 and (plugin or not keep_ub or room < 1536 * 1048576):
@@ -1538,7 +1747,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         ub = 1024
         buf = cbm(1024, False) or 0
         block = block_for(1024)
-        room = room_bytes(free, buf, reserve_gb, block) - fixed
+        room = room_bytes(free, buf, reserve_gb, block) - fixed - draft_for(1024)
         why.append("GPU cache requested: micro-batch limited to 1024 (the cache gains more than a bigger batch)")
     cache_room = room
     cache_mib = int(cache_room // 1048576) if cache_room > 0 else 0
@@ -1561,6 +1770,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     why.append(f"micro-batch {ub} (long-prompt mode: the memory plan leaves room for it)" if ub == 4096 else f"micro-batch {ub} (about {_PROMPT_GAIN.get(ub, 1.0):.2f}x the prompt speed of 512)")
     comp = cbm(ub, True) if fixed_ub or not best or ub == 4096 else cbm(ub, False)
     compute_note = None
+    # LAUNCHER-1480 (Codex d061ace4 M): why no record sized the compute buffer at THIS -ub (another -ub may have one), or why none is used at all
+    comp_miss = (measured.get("miss_by_ub") or {}).get(ub) or (measured.get("miss_by_ub") or {}).get(str(ub)) or measured.get("miss")
     if mbuf.get(ub, {}).get("compute_mib"):
         note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
     elif loop_compact and ub <= LOOP_COMPACT_MAX_UB:
@@ -1570,11 +1781,12 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     elif not rule and shape_buffer(ub):
         own = shape_buffer(ub)
         compute_note = own[2]
-        note("gpu_compute_mib", comp or 0, own[1], own[2])
+        note("gpu_compute_mib", comp or 0, own[1], own[2] + (f"; {comp_miss}" if comp_miss else ""))
     elif rule:
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
-        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC); no load of this model, context and micro-batch recorded here")
+        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC); "
+             + (comp_miss or "no recorded load was looked up for this plan"))      # LAUNCHER-1480: which stored load was skipped and why
     share = 1.0 if want_cache else block_weight_share(ctx)
     note("long_prompt_block_mib", block / MiB, "constant",
          ("room for the plugin's long-prompt GPU block (one expert layer plus the batch's results, rule of ours)" if share >= 1 else
@@ -1592,18 +1804,34 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # the hard fit is judged at the smallest micro-batch (-ub 512, or the plan's own when smaller) and without the long-prompt block: a big -ub you chose, or a long-prompt block that
     # does not fit, is a speed question; only weights + KV + the smallest compute buffer + reserve beyond the free memory means the KV type does not fit (LAUNCHER-1354, D1)
     buf_min = min([v for v in (cbm(512, True), comp) if v is not None] or [0])
-    hard_room = room_bytes(free, buf_min, reserve_gb, 0) - fixed
+    hard_room = room_bytes(free, buf_min, reserve_gb, 0) - fixed - draft_for(min(512, ub))
+    if draft_model:
+        dm, dparts = user_draft_mib(draft_model, ctx, ub)
+        inputs.insert(draft_at, {"setting": "draft_model_mib", "value": round(dm), "source": "probe", "why": dparts})
+    if mtp:
+        if draft_measured(ub) is not None:
+            inputs.insert(draft_at, {"setting": "mtp_draft_mib", "value": round(draft_measured(ub)), "source": "measured",
+                                     "why": "MTP's draft context on the GPU (KV, recurrent state and compute buffer), from llama-server's buffer lines at the last load with MTP on"})
+        else:
+            d_mib, parts = mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or ub))
+            inputs.insert(draft_at, {"setting": "mtp_draft_mib", "value": round(d_mib), "source": "constant",
+                                     "why": f"MTP's draft context on the GPU, no load with MTP on recorded here: {parts}"})
     if block_cap:
         # the cut is kept only when it frees an expert layer against the full-room plan (same ncm, all layers on the CPU: the full room and no cap, as before)
         full = tune(**dict(args, cut_block=False, loop_n_head=loop_n_head))
         if int(full.get("n_cpu_moe", 999)) <= n_cpu_moe or full.get("gpu_cache_mib"):
             return full
-    return {"n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
+    comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
+    return {**({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
+            "n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
             # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
             # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick
             # q8_0 KV by itself (kv-fit row). The same inputs as the plan, no second estimate.
-            "room_mib": int(room // MiB), "hard_room_mib": int(hard_room // MiB), **({"compute_note": compute_note} if compute_note else {})}
+            "room_mib": int(room // MiB), "hard_room_mib": int(hard_room // MiB), **({"compute_note": compute_note} if compute_note else {}),
+            **({"ub_fit": ub_fit, "block_mib": int(block // MiB)} if ub_fit else {}),
+            **({"ub_nofit": True, "block_mib": int(block // MiB)} if ub_nofit else {}),
+            **({"ub_over": ub_over} if ub_over else {})}
 
 
 def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):

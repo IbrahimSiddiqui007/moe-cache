@@ -15,6 +15,13 @@ sys.path.insert(0, os.path.join(HERE, "bin"))
 sys.path.insert(0, os.path.join(HERE, "planner"))
 GOLDEN = os.path.join(HERE, "tests", "launch_plan_golden.json")
 GIB = 2**30
+_OWN_TMP = []      # the temp folders THIS process made: the finally removes only these, so two suites at once do not delete each other's
+
+
+def _mkdtemp():
+    d = tempfile.mkdtemp(prefix="launch-plan-")
+    _OWN_TMP.append(d)
+    return d
 
 import moe_cache as mc            # noqa: E402
 mc.cgroup_mem_limit = lambda *a, **k: None   # the plans must not depend on the cgroup this test runs in (cool_run's MemoryMax changed one plan: release-prep-3, LAUNCHER-1267 follow-up)
@@ -361,7 +368,7 @@ def api_mismatch_test(model):
         try:
             p, txt = plan(make("3", "2"))
             env = dict(p.env) if p else {}
-            checks = [(p is not None and p.engine == "stock" and not any(k.startswith("MOE_CACHE") or k == "LD_PRELOAD" for k in env) and "API 2" in txt and "API 3" in txt,
+            checks = [(p is not None and p.engine == "stock" and not any(k.startswith("MOE_CACHE") or k == "LD_PRELOAD" for k in env) and "api2" in txt and "needs build api3" in txt,
                        "API 3 server, API 2 plugin: stock plan, no plugin environment, the advice printed")]
             p2, txt2 = plan(make("3", "2"), "--always-plugin")
             checks.append((p2 is None and "--always-plugin needs it" in txt2 and "ggml0.26" in txt2, "--always-plugin with the wrong build: stops with the advice"))
@@ -371,6 +378,14 @@ def api_mismatch_test(model):
             checks.append((p4 is not None and p4.engine == "plugin", "matching APIs: the plugin plan is kept"))
             p5, _ = plan(make(None, "2"))
             checks.append((p5 is not None and p5.engine == "plugin", "server API unreadable: nothing assumed, plugin plan kept"))
+            # LAUNCHER-1473 end to end (critic 55b96819 item 2): the reach line comes from the synthetic model's real GGUF header (conv_state_parts,
+            # gguf_plan.kv_bytes; this synthetic model has no recurrent state, so no checkpoint clause) at 16 GB+ of memory (the 2048 MiB rule) and 208k context;
+            # a None from the header path fails here
+            p6, txt6 = plan(make("3", "3"), "--ram", "32", "--ctx", "208896")
+            checks.append((p6 is not None and "--cache-ram" in p6.cmd and p6.cmd[p6.cmd.index("--cache-ram") + 1] == "2048"
+                           and "prompt cache 2048 MiB holds a conversation of about" in txt6 and "longer ones are not kept" in txt6,   # the synthetic model has no recurrent state: no checkpoint clause
+                           "208k context, 32 GB: 2048 MiB kept and the reach line printed from the header (LAUNCHER-1473)"))
+            checks.append((mc.conv_state_parts(model, 208896, True) is not None, "the synthetic model's header gives a conversation state size (conv_state_parts)"))
             # LAUNCHER-1224 follow-up: another installed server that a plugin build fits is used before the stock fall-back (two fake servers)
             other = os.path.join(tmp, "kit", "llama", "llama-server"); os.makedirs(os.path.dirname(other)); open(other, "w").close()
             lib2 = os.path.join(tmp, "libggml-moe-cache-api2.so"); open(lib2, "w").close()
@@ -465,7 +480,7 @@ def leave_room_test(model):
 def page_test(model):
     """The control page's plan (ui.plan_model) comes from the launcher's plan: same engine, same GPU layers, same micro-batch, same KV type as `server --plan-json`
     for the arguments the page's Start button passes, on both fake machines, for exact / fast / hybrid, stock / plugin, 8k..256k."""
-    tmpd = tempfile.mkdtemp(prefix="launch-plan-")
+    tmpd = _mkdtemp()
     os.environ["XDG_CACHE_HOME"] = os.path.join(tmpd, "xdg"); os.environ["XDG_CONFIG_HOME"] = os.path.join(tmpd, "cfg")
     import moe_cache_ui as ui
     bad = 0
@@ -530,7 +545,7 @@ def main():
     if args:
         model = args[0]
     else:                                      # no model: the synthetic one (CI, any machine); its golden file is tests/launch_plan_golden_synth.json
-        synth_dir = tempfile.mkdtemp(prefix="launch-plan-")
+        synth_dir = _mkdtemp()
         model = os.path.join(synth_dir, "synthetic-moe.gguf")
         make_synthetic_model(model)
         GOLDEN = os.path.join(HERE, "tests", "launch_plan_golden_synth.json")
@@ -618,6 +633,6 @@ if __name__ == "__main__":
         rc = main()
     finally:
         import shutil
-        for d in [d for d in os.listdir(tempfile.gettempdir()) if d.startswith('launch-plan-')]:
-            shutil.rmtree(os.path.join(tempfile.gettempdir(), d), ignore_errors=True)
+        for d in _OWN_TMP:                 # only our own folders: another run's launch-plan-xxxx stay in place
+            shutil.rmtree(d, ignore_errors=True)
     sys.exit(rc)

@@ -56,10 +56,12 @@ jobs:
           x86_64-w64-mingw32-objdump -p build/win-api3/ggml-moe-cache.dll | grep "DLL Name" | tee build/win-api3/imports_dlls.txt
           if grep -v -i -E "KERNEL32|api-ms-win-crt|msvcrt|ggml-base.dll|ggml.dll|USER32|ADVAPI32" build/win-api3/imports_dlls.txt; then
             echo "FAIL: the API 3 DLL imports a DLL that is not a system or ggml DLL"; exit 1; fi
+          cp build/win-api3/ggml-moe-cache.dll build/ggml-moe-cache-api3.dll     # kept for the wrong-mix step of the test job (LAUNCHER-1462); copied into build/win below, after the API 4 build
           # API 4 (ggml 1.1 headers, the pin b12969), the DLL the rest of this workflow loads into the official release
           $MINGW_CXX -std=c++17 -Wall -Werror -Wno-unused-function -DMC_API_TAG=4 -Ithird_party/ggml-v4/include -Ithird_party/ggml-v4/src -fsyntax-only src/moe_cache_plugin.cpp
           GGML_API=4 MOE_CACHE_CXXFLAGS="-g" ./build.sh --windows
           x86_64-w64-mingw32-objdump -p build/win/ggml-moe-cache.dll | grep "DLL Name" | tee build/win/imports_dlls.txt
+          mv build/ggml-moe-cache-api3.dll build/win/ggml-moe-cache-api3.dll
           # only system DLLs and llama.cpp's own ggml DLLs may be imported (libwinpthread-1.dll kept it from loading on the Claw)
           grep -q -i "KERNEL32" build/win/imports_dlls.txt || { echo "FAIL: no import list (objdump?)"; exit 1; }
           if grep -v -i -E "KERNEL32|api-ms-win-crt|msvcrt|ggml-base.dll|ggml.dll|USER32|ADVAPI32" build/win/imports_dlls.txt; then
@@ -75,6 +77,7 @@ jobs:
           name: win-dll
           path: |
             build/win/ggml-moe-cache.dll
+            build/win/ggml-moe-cache-api3.dll
             build/win/platform_test.exe
             build/win/open_hint_test.exe
             build/win/file_view_load_test.exe
@@ -491,6 +494,20 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model "$env:GITHUB_WORKSPACE\granite.gguf" -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache.dll" -CacheGiB 0.2 -Tokens 24 -Ctx 2048
           if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 failed ($LASTEXITCODE)" }
+
+      # LAUNCHER-1462 (owner 2026-12-10: "can we test for things like this so that this mix and match doesn't happen again?"): the steps around this one hook the
+      # matching DLL into the official release. This one hooks our real DLL for the OTHER ggml generation (API 3 tag, the first DLL moe-cache.bat finds):
+      # it must refuse with the printed reason and the answers must be the official build's own. Scope: CPU only (no GPU on the runner), so the plugin's GPU
+      # prompt block is not covered here.
+      - name: Wrong mix - the API 3 DLL hooked into the official release of the pin must refuse, and the answers stay stock's
+        run: |
+          powershell -ExecutionPolicy Bypass -File tools/windows_test.ps1 -LlamaDir $env:LLAMA_DIR -Model "$env:GITHUB_WORKSPACE\granite.gguf" -Dll "$env:GITHUB_WORKSPACE\dll\ggml-moe-cache-api3.dll" -Tokens 24 -Ctx 2048 -ExpectRefused
+          if ($LASTEXITCODE -ne 0) { throw "windows_test.ps1 (wrong mix) failed ($LASTEXITCODE)" }
+          $log = "$env:TEMP\moe-cache-test\plugin.err.txt"
+          Select-String $log -Pattern "moe-cache:" | Select-Object -First 6 | ForEach-Object { $_.Line }
+          Select-String $log -Pattern "failed to load" -SimpleMatch | Select-Object -First 2 | ForEach-Object { $_.Line }
+          # either the plugin's own refusal, or llama.cpp's "failed to load" (Windows resolves imports at load time): a printed reason in both cases
+          if (-not (Select-String $log -Pattern "does not match the ggml headers this plugin was built with|failed to load" -Quiet)) { throw "the API 3 DLL was hooked or skipped without a printed reason" }
 
       - name: Identity, private-memory cache (MOE_CACHE_WIN_VIEW=0, the Windows path before RESULTS 59), cache forced to evict
         run: |

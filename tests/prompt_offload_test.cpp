@@ -12,6 +12,8 @@ int main() {
     CHECK(mcpo::threshold("", 8) == 0);
     CHECK(mcpo::threshold("0", 8) == 0);
     CHECK(mcpo::threshold("off", 8) == 0);
+    CHECK(mcpo::threshold("no", 8) == 0 && mcpo::threshold(" OFF ", 8) == 0 && mcpo::threshold("False", 8) == 0);   // TRAPS-D: the shared off words
+    CHECK(mcpo::threshold("yes", 8) == 9 && mcpo::threshold(" 64 ", 8) == 64);
     CHECK(mcpo::threshold("1", 8) == 9);
     CHECK(mcpo::threshold("on", 8) == 9);
     CHECK(mcpo::threshold("1", 4) == 5);
