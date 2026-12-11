@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirnam
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
 from moe_cache_llama_flags import LLAMA_VALUE_FLAGS  # noqa: E402  (bin/: llama-server flags that take a value, LAUNCHER-1464 follow-up)
 
-VERSION = "0.3.10"                    # tools/set_version.sh fills this in with the release's version
+VERSION = "0.3.10.1"                    # tools/set_version.sh fills this in with the release's version
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOWS = os.name == "nt"
 
@@ -5781,6 +5781,14 @@ def approx_stage(a, model):
     (a.approx_kv) and the model's own MTP drafting (a.approx_spec). Off unless asked. Your own --fast wins; --exact and --stock refuse. Sets a.approx_info (the control page and --plan-json show it)."""
     a.approx_kv = a.approx_spec = False
     a.approx_info = None
+    try:          # critic M1 (R22): a file named like a catalogue model that is not byte-equal to it is said at every start (server, launch --model PATH, the page's plan)
+        import moe_cache_pick as pk0
+        k0 = next((k_ for k_, m_ in pk0.MODELS.items() if re.search(m_["pattern"], os.path.basename(model))), None)
+        n0 = pk0.local_note(k0, model) if k0 and os.path.isfile(model) else ""
+        if n0:
+            say(f"moe-cache: {os.path.basename(model)} is named like {pk0.MODELS[k0]['name']}: {n0}")
+    except Exception:
+        pass
     if a.exact and (a.fast or a.mtp) and not a.long_prompt:          # (--long-prompt --exact is refused with its own message in kv_stage)
         raise SystemExit(f"--exact does not go with {'--fast' if a.fast else '--mtp'}: --exact turns every mode off that changes tokens and gives the answers of plain llama.cpp")
     if not a.fast and not a.approx and not a.exact and not a.stock:         # LAUNCHER-984: an expert-skipping row marked "won" in TOKEN_MODES is on by default (none is today)

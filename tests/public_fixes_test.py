@@ -581,6 +581,68 @@ with tempfile.TemporaryDirectory() as tJ:
     mkf(tJ, qf[0]); mkf(tJ, qf[1], 0.97)
     check(pk.find_local([tJ], []) != {} and pk.find_partial([tJ]) == {}, "m6: find_partial leaves out a set that find_local already takes")
 
+# batch: M1 gaps (server start / launch --model PATH / the page's plan) and m1 / m2 tests
+with tempfile.TemporaryDirectory() as tK:
+    mkf(tK, qf[0]); mkf(tK, qf[1], 0.97)
+    mp = os.path.join(tK, *qf[0]["path"].split("/"))
+    ns = types.SimpleNamespace(exact=False, fast=0, mtp=False, long_prompt=False, approx="", approx_off=None, approx_unverified=None, stock=False)
+    buf_ = []; _say = mc.say; mc.say = lambda m_, *a_, **k_: buf_.append(m_)
+    try:
+        try:
+            mc.approx_stage(ns, mp)
+        except BaseException:
+            pass
+    finally:
+        mc.say = _say
+    check(any("not byte-equal" in x for x in buf_), f"M1: the server start (also launch --model PATH and the page's --plan-json) says the not-byte-equal note ({buf_[:1]})")
+    buf_.clear(); mkf(tK, qf[1]); mc.say = lambda m_, *a_, **k_: buf_.append(m_)
+    try:
+        try:
+            mc.approx_stage(ns, mp)
+        except BaseException:
+            pass
+    finally:
+        mc.say = _say
+    check(not any("not byte-equal" in x for x in buf_), "M1: a byte-exact file prints no note")
+# m1: Deps.verify skips the files our own fetch checked, whatever the folder form
+with tempfile.TemporaryDirectory() as tL:
+    rec_ = {"id": "qwen4-35b", "download": {"folder": tL}}
+    for fe in qf:
+        mkf(tL, fe)
+    dv = ML.Deps(); dv.fetched = [fe["path"] for fe in qf]
+    hashed = []
+    _sf = ML.sha256_file; ML.sha256_file = lambda *a_, **k_: hashed.append(a_) or "x"
+    try:
+        res_v = dv.verify(rec_, lambda *_: None)
+    finally:
+        ML.sha256_file = _sf
+    check(res_v is None and not hashed, "m1: launch verify hashes nothing for files our own fetch already sha256-checked")
+    dv2 = ML.Deps(); dv2.fetched = []
+    ML.sha256_file = lambda *a_, **k_: hashed.append(a_) or "x"
+    try:
+        dv2.verify(rec_, lambda *_: None)
+    finally:
+        ML.sha256_file = _sf
+    check(len(hashed) == len(qf), "m1: files that were already there are hashed")
+# m2: the launch question shows what is still to fetch
+with tempfile.TemporaryDirectory() as tQ:
+    mkf(tQ, qf[0])
+    asked = []
+    class QDeps(ML.Deps):
+        def __init__(self): super().__init__(); self.lines = []; self.say = self.lines.append; self.prompts = []
+        def ask(self, q, d=""): self.prompts.append(q); return "n"
+        def llama(self): return {"path": "/x/llama-server", "source": "test"}
+        def machine(self, dirs, lp_): return dict(spec, os="test", ram_total=64 * GIB, gpu="g", disk_path=tQ, disk_free=200e9, partial={"qwen4-35b": tQ}, partial_free={"qwen4-35b": 200e9}, download_free=200e9, avx2=True, avx512=False, llama_build=12064)
+        def find_local(self, dirs): return {}
+        def which(self, n): return None
+        def recommend(self, sp, use, model=None): return pk.recommend(sp, use, model)
+    qd = QDeps()
+    try:
+        ML.launch(["--model", "qwen4-35b", "--models-dir", tQ], qd)
+    except BaseException:
+        pass
+    check(any("still to fetch" in x and "now? [y/N]" in x for x in qd.prompts), f"m2: the download question shows the GB still to fetch ({qd.prompts[-1:]})")
+
 if fails:
     print(f"\n{len(fails)} FAILED")
     sys.exit(1)

@@ -2,7 +2,7 @@
 <p align="center"><b>Run big MoE models (Qwen3, GLM, gpt-oss and more) that do not fit in your RAM on a normal PC with llama.cpp: the experts you use stay in RAM, the rest is read from your SSD.</b><br>
 moe-cache is a plugin that runs inside <code>llama-server</code>; it also works on the unmodified official one. No fork: the Windows kit and the Linux `-ggml0.26` tarball (file name kept) bundle our build of llama.cpp b12969 (ggml 1.1; b12651 in v0.3.9) built from the official source plus a small patch set (<code>patches/llama.cpp</code>). Every patch is built in but off until its switch is set; the Windows launcher sets one by default (0097, which stops llama.cpp reading the whole model file when it maps it; <code>LLAMA_NO_MMAP_PREFETCH=0</code> turns it off). With no switch set the build answers as the official one (checked at temperature 0 in CI). To use the official build instead, point <code>LLAMA_SERVER</code> at it.</p>
 <p align="center">
-<img alt="status" src="https://img.shields.io/badge/status-v0.3.10-blue">
+<img alt="status" src="https://img.shields.io/badge/status-v0.3.10.1-blue">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows%20(experimental)-lightgrey">
 <img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b12969%20(ggml%201.1)%20bundled%2C%20CI%20tested-green">
@@ -30,7 +30,7 @@ MoE models (Qwen3, GLM, gpt-oss, DeepSeek) use only a few "experts" per token. W
 
 > **Speed:** the only speed gain claimed for this release is for Inkling 2 Mini on our test PC (see the release notes). For other models no gain is claimed.
 
-**What's new in v0.3.10.** **Inkling 2** runs on plain llama-server up to 128k where the plan allows it (much faster prompts with Inkling 2 Mini on our test PC, Inkling 2 Small not measured; it uses more RAM and answers can differ). **Windows: a lower RAM peak while loading**, and the warm start is read in the background when the model file fits in RAM (built, not measured on a PC in this form). **Short prompts no longer push out the experts that answering uses.** **Fixed:** `update --apply` works again (Linux checked; Windows not run); a failed disk read or one GPU-block error no longer ends the server or switches GPU blocks off until restart; plus launcher fixes. **The default is not token-identical to plain llama.cpp's**; **`--exact` gives plain llama.cpp's answers** (on the control page: **Exact**). All changes and earlier versions: [CHANGELOG.md](CHANGELOG.md). Release notes: [docs/releases/RELEASE_NOTES_v0.3.10.md](docs/releases/RELEASE_NOTES_v0.3.10.md).
+**What's new in v0.3.10.1.** A fix release (unit tests only, no speed claim): downloads never replace a file of yours and `launch` / `pick` fetch the catalogue files themselves (resumable, no `hf` needed), `--approx` is not applied to dense models, a file named like a catalogue model is checked before it is used, and two plugin GPU-block fixes. Details: [release notes](docs/releases/RELEASE_NOTES_v0.3.10.1.md). **What's new in v0.3.10.** **Inkling 2** runs on plain llama-server up to 128k where the plan allows it (much faster prompts with Inkling 2 Mini on our test PC, Inkling 2 Small not measured; it uses more RAM and answers can differ). **Windows: a lower RAM peak while loading**, and the warm start is read in the background when the model file fits in RAM (built, not measured on a PC in this form). **Short prompts no longer push out the experts that answering uses.** **Fixed:** `update --apply` works again (Linux checked; Windows not run); a failed disk read or one GPU-block error no longer ends the server or switches GPU blocks off until restart; plus launcher fixes. **The default is not token-identical to plain llama.cpp's**; **`--exact` gives plain llama.cpp's answers** (on the control page: **Exact**). All changes and earlier versions: [CHANGELOG.md](CHANGELOG.md). Release notes: [docs/releases/RELEASE_NOTES_v0.3.10.1.md](docs/releases/RELEASE_NOTES_v0.3.10.md).
 
 For Inkling 2 on a Vulkan llama-server of build b12931 or newer, without the plugin, the launcher plans for llama.cpp's compact attention bias: `-ub` at most 512, op offload on where the layout allows it (below), no auto-tune of `-ub` or placement. Where it would otherwise run the plugin's expert executor, it runs plain llama-server instead: up to 64k when only once-used layers are on the CPU, and above 64k up to 128k when the once-used layers and the first two loop layers are on the CPU and the GPU has room for op offload's copy (the plan prints the sum). Answers can differ from the old default, because the GPU computes the prompt. In every other case the engine choice is unchanged; `--always-plugin` keeps the plugin and `MOE_CACHE_LOOP_UB=dense` gives the old rule. Otherwise a looped model gets `--no-op-offload` (the staging copy of the shared loop-layer experts is 4 GB at Q2 and does not fit an 8 GB card at IQ4_XS); `MOE_CACHE_INKLING_OP_OFFLOAD=1` keeps op offload on (`=0`, `false`, `no` or `off` leave it off).
 The opt-in `MOE_CACHE_LOOP_FIT=1` sizes op-offload (llama.cpp b12642 or newer, which the bundled build is) and `-ub` to the memory budget and also decides the nothing-on-the-CPU and dense looped cases; it is off by default, unit-tested, not measured on a PC, and no speed figure is claimed.
@@ -124,7 +124,7 @@ Step by step for each agent, the desktop apps and the context limit to set: [doc
 - **Cold start.** From a cold file cache the plugin reports ready a few seconds later than stock while it loads its hot experts; the first answer wins it back.
 - **Small samples.** The measurements behind this project are one or two runs per arm on one PC; speed depends on RAM speed, SSD and GPU.
 
-## Known issues in v0.3.10 (honest list)
+## Known issues in v0.3.10.1 (honest list)
 
 | Issue | Detail |
 |---|---|
@@ -174,7 +174,7 @@ Step by step for each agent, the desktop apps and the context limit to set: [doc
 | [Conversation benchmark](docs/reference/conversation-bench.md) | a long multi-turn chat that fills the context, stock against moe-cache, per depth band |
 | [Current results](docs/results/results-current.md) and the [benchmark card page](docs/results/benchmark-card.html) | this release's results page: what was measured, the method and the commands (older per-depth tables: [docs/results/archive/results-current-v0.3.8.md](docs/results/archive/results-current-v0.3.8.md)) |
 | [Older results](docs/results/archive/results-windows-desktop.md) (Windows desktop), [older laptop results](docs/results/archive/results-old-laptop.md) | every earlier measurement, newest first |
-| [Release notes](docs/releases/RELEASE_NOTES_v0.3.10.md), [changelog](CHANGELOG.md) | what changed in each version |
+| [Release notes](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [changelog](CHANGELOG.md) | what changed in each version |
 | [Hardware and limits](docs/reference/platforms.md) | what is tested where, known limitations |
 | [Configuration](docs/reference/configuration.md) | environment variables |
 | [FAQ](docs/guides/faq.md) | questions and answers |
