@@ -23,12 +23,14 @@ All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows
 | Context | Prompt tok/s, v0.3.9.2 → this release | Decode tok/s, v0.3.9.2 → this release |
 |---|---|---|
 | 64k | 305.2 / 305.0 → 775.4 / 774.8 | 35.52 / 35.54 → 36.05 / 35.96 |
-| 128k | `[N1211D: 128k prompt, v0.3.9.2 → this release]` | `[N1211D: 128k decode, v0.3.9.2 → this release]` |
+| 128k | `[N1212T: 128k prompt tok/s, two runs, v0.3.9.2 same-plan figures and this release's fix kit]` | `[N1212T: 128k decode tok/s, two runs, v0.3.9.2 same-plan figures and this release's fix kit]` |
+
+At 128k, one earlier v0.3.9.2 run on the same plan (on our test PC, Inkling 2 Mini UD-IQ4_XS, 128k) read prompt 93.3 tok/s and decode 15.94 tok/s (one run; `[N1212T: second v0.3.9.2 same-plan run (A2), pending]`).
 
 Earlier test runs counted turns where the model only thought; these figures come from runs with thinking off and answers checked non-empty.
 
 - **It uses more RAM.** Peak RAM of the server process, v0.3.9.2 → this release: not recorded in tonight's runs (our test PC has 32 GB).
-- Other contexts between 64k and 128k use the same rule and were not run. The 64k runs used each kit's own default plan; the plans differ by design: v0.3.9.2 `-ub` 128 without op offload, this release `-ub` 512 with op offload (10 CPU expert layers on both). `[N1211D: 128k default path]`
+- Other contexts between 64k and 128k use the same rule and were not run. The 64k runs used each kit's own default plan; the plans differ by design: v0.3.9.2 `-ub` 128 without op offload, this release `-ub` 512 with op offload (10 CPU expert layers on both). `[N1212T: confirm the 128k fix-kit runs used the default plan]`
 - **Quality is not exact** (the GPU now computes the prompt of the CPU-held layers). On our test PC, mean KL divergence 0.0042, against 0.0040 for halving `-ub` alone. On one laptop (UD-Q2_K_XL, experts on the CPU), 0.0140 against 0.0036. A second PC check with more layers on the CPU gave 0.0045 against 0.0044. These are 2,048-token windows: **quality at 128k context was not measured**.
 - Above 128k, and on a card where the plan would put other layers on the CPU, nothing changes. CUDA, older llama.cpp builds and `--exact` are unchanged.
 
@@ -40,7 +42,7 @@ All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows
 |---|---|---|
 | Qwen3.6-35B-A3B at 128k, 6-turn conversation, two runs per kit (quant not recorded here) | prompt 1375.9 vs 1402.6 tok/s (-1.9 %), decode 43.47 vs 43.66 tok/s (-0.4 %), answer text identical | No change. No speed gain is claimed for this model. |
 | Qwen3.6-35B-A3B Q4_K_M at 128k, first turn of a 6-turn conversation, one run | first-turn prompt 1795.0 tok/s against the written bar of at least 1170; warm start 0.7 s; no out-of-memory, 0 empty answers | The Windows first-prompt slowdown seen on earlier builds is not seen on the final kit. |
-| Qwen4-35B-A3B at 128k | loads and runs to the end on the final kit (one run) | Loads and runs. Speed: `[N1211D q4fix]`. |
+| Qwen4-35B-A3B at 128k | loads and runs to the end on the final kit (one run) | Loads and runs. Not re-run on this kit at 128k (`[N1212T: Qwen4 128k: not re-run on this kit]`). |
 
 ## Windows: loading
 
@@ -54,6 +56,7 @@ No speed gain is claimed for other models.
 
 | Where | Change | State |
 |---|---|---|
+| Inkling 2 Mini, 128k plan | At contexts above 64k and up to 128k, the fast plain-llama-server plan was kept only when about 1.2 GiB of GPU memory was spare after the plan. With about 0.13 GiB less, the launcher silently fell back to the plugin at `-ub` 128 with 20 expert layers on the CPU (on our test PC, Inkling 2 Mini UD-IQ4_XS, 128k: prompt 120 against 535 tok/s). Now: a second check at `-ub` 256 keeps the fast plan in more cases (**`-ub` 256 at 128k was not measured before this release**); the plan prints which check failed; the engine line names the real reason; the plugin fallback is sized with the compact attention buffer, so fewer expert layers stay on the CPU (planner's formula: 14 instead of 20 at 128k, built, not measured on our test PC); auto-tune prints a one-run lead with its figures. `MOE_CACHE_LOOP_UB_STEP=0` and `MOE_CACHE_LOOP_COMPACT_SIZING=0` turn the two changes off. | Unit tests; speed on our test PC: `[N1212T: fix-kit 128k figures, see the Inkling table]` |
 | `update --apply` | Works again. Since 0.3.8 every update was rolled back and the old version stayed. | Linux tested with a local release folder; Windows not run |
 | Plugin, failed disk read | A read that still fails after the retries no longer ends the server: the requests in progress get an error and the next one reads again. A cut-short file under a file view can still end the process. | Unit tests; not run on a real failing disk |
 | Plugin, long-prompt GPU blocks | One error no longer switches GPU blocks off until restart: they back off and are tried again (the fifth error, or one out of the GPU graph allocator, switches them off). | Unit tests |
