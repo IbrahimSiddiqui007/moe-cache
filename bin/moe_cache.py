@@ -2091,10 +2091,14 @@ SAMPLING_CARDS = {
     "qwen4exp": ("Qwen3.8 / Qwen4", {"think": (1.0, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
     "qwen3moe": ("Qwen3", {"think": (0.6, 0.95, 20, 0.0, 1.5), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
     "qwen3next": ("Qwen3-Next", {"think": (0.6, 0.95, 20, 0.0, 1.5), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
-    # AUDIT-PUBLIC 6 (LAUNCHER-741 a): the dense Qwen architectures. The Qwen cards of one generation carry the same numbers for their dense and MoE models
-    # (the dense cards were not re-read here: same-family assumption, the start line names the label): qwen35 = Qwen3.5/3.6 dense (27B), qwen3 = Qwen3 dense (8B/14B/32B)
-    "qwen35": ("Qwen3.5/3.6 dense", {"think": (1.0, 0.95, 20, 0.0, 1.5), "code": (0.6, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
-    "qwen3": ("Qwen3 dense", {"think": (0.6, 0.95, 20, 0.0, 1.5), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
+    # AUDIT-PUBLIC 6 / critic M5 (LAUNCHER-741 a): the dense Qwen architectures, read from the official cards on 2026-12-12:
+    #   qwen35  huggingface.co/Qwen/Qwen3.6-27B (the only dense card of this architecture read; Qwen3.5 dense cards not read): thinking general 1.0/0.95/20/0/presence 0.0;
+    #           thinking precise coding 0.6/0.95/20/0/0.0; non-thinking 0.7/0.8/20/0/presence 1.5
+    #   qwen3   huggingface.co/Qwen/Qwen3-8B and Qwen/Qwen3-32B (read, same numbers; Qwen3-14B not read): thinking 0.6/0.95/20/0, non-thinking 0.7/0.8/20/0; no presence value
+    #           stated (the card only says "between 0 and 2" if answers loop), so none is set
+    # The label is neutral: the architecture can also be a finetune of those models, whose own card may differ (a GGUF's general.sampling.* wins over these values).
+    "qwen35": ("Qwen-family dense card (Qwen3.6-27B)", {"think": (1.0, 0.95, 20, 0.0, 0.0), "code": (0.6, 0.95, 20, 0.0, 0.0), "nothink": (0.7, 0.8, 20, 0.0, 1.5)}),
+    "qwen3": ("Qwen-family dense card (Qwen3-8B/32B)", {"think": (0.6, 0.95, 20, 0.0, None), "nothink": (0.7, 0.8, 20, 0.0, None)}),
     "glm": ("GLM", {"think": (1.0, 0.95, None, None, None)}),
 }
 SAMPLING_FLAGS = (("temp", ("--temp", "--temperature")), ("top_p", ("--top-p",)), ("top_k", ("--top-k",)), ("min_p", ("--min-p",)),
@@ -2120,6 +2124,10 @@ def sampling_decide(meta, filename, extra, agent):
     fam = SAMPLING_CARDS.get("glm" if arch.startswith("glm") else arch)
     if not fam:
         if arch and not extra_sets_sampling(extra):      # R22 (AUDIT-PUBLIC 6): no card for this architecture: say that llama.cpp's own defaults apply
+            carried = sorted({"temp", "top_p", "top_k", "min_p"} & set(meta.get("sampling") or {}))
+            if carried:      # critic m6: the GGUF carries its publisher's values, which llama.cpp applies itself
+                return [], (f"moe-cache: sampling: no model card on file for architecture '{arch}'; the GGUF carries its own sampling values "
+                            f"({', '.join('general.sampling.' + k for k in carried)}), which llama.cpp applies; other fields stay at llama.cpp's defaults; --temp, --top-p, --top-k, --min-p after -- set yours")
             return [], (f"moe-cache: sampling: no model card on file for architecture '{arch}': llama.cpp's own defaults apply "
                         f"({', '.join(LLAMA_SAMPLING_DEFAULTS.values())}); --temp, --top-p, --top-k, --min-p after -- set yours")
         return [], None
@@ -7206,7 +7214,7 @@ def llama_arg_env_lines(cmd, environ=None):
     return out
 
 
-def server_default_lines(a, cmd, ctx_defaulted):
+def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     """LAUNCHER-1464 (trap 14): the settings the launcher passes where llama.cpp would pick another value by itself, said once at start."""
     out = []
     if ctx_defaulted:
@@ -7216,12 +7224,16 @@ def server_default_lines(a, cmd, ctx_defaulted):
     if arg_after(cmd, "-fa", "--flash-attn") == "on":
         out.append("moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)")
     if getattr(a, "exact", False):      # AUDIT-PUBLIC 7: --exact keeps the token-changing modes off, but the command is still not plain llama-server's; say which flags are ours
-        ours = [f"{n} {v}".strip() for n, v in (("-fa", arg_after(cmd, "-fa", "--flash-attn")), ("-fitt", arg_after(cmd, "-fitt", "--fit-target")),
-                                                  ("--load-mode", arg_after(cmd, "--load-mode")), ("--no-warmup", "" if "--no-warmup" in cmd else None),
-                                                  ("-C", arg_after(cmd, "-C", "--cpu-mask")), ("-t", arg_after(cmd, "-t", "--threads")), ("-ub", arg_after(cmd, "-ub", "--ubatch-size")),
-                                                  ("--cache-ram", arg_after(cmd, "--cache-ram"))) if v is not None]
-        out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries the launcher's own settings (" + ", ".join(ours) + "): placement, speed and "
-                   "memory choices, not plain llama-server's defaults (flash attention can differ from the unfused path in the last digits); pass your own value after -- to replace one")
+        mine = lambda *names: arg_after(user_args, *names) is None and not any(x.startswith(n + "=") for x in user_args for n in names if n.startswith("--"))      # critic m9: not a value you passed
+        ub_ = arg_after(cmd, "-ub", "--ubatch-size")
+        ours = [f"{n} {v}".strip() for n, v, own in (("-fa", arg_after(cmd, "-fa", "--flash-attn"), mine("-fa", "--flash-attn")), ("-fitt", arg_after(cmd, "-fitt", "--fit-target"), mine("-fitt", "--fit-target")),
+                                                  ("--load-mode", arg_after(cmd, "--load-mode"), mine("--load-mode")), ("--no-warmup", "" if "--no-warmup" in cmd else None, "--no-warmup" not in user_args),
+                                                  ("-C", arg_after(cmd, "-C", "--cpu-mask"), mine("-C", "--cpu-mask")), ("-t", arg_after(cmd, "-t", "--threads"), mine("-t", "--threads")),
+                                                  ("-ub", None if ub_ == "512" else ub_, mine("-ub", "--ubatch-size")),          # 512 is llama-server's own default
+                                                  ("--cache-ram", arg_after(cmd, "--cache-ram"), mine("--cache-ram"))) if v is not None and own]
+        if ours:
+            out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries the launcher's own settings (" + ", ".join(ours) + "): placement, speed and "
+                       "memory choices, not plain llama-server's defaults (flash attention can differ from the unfused path in the last digits); pass your own value after -- to replace one")
     return out
 
 
@@ -8247,7 +8259,7 @@ def _launch_plan(a, extra, argv, machine):
     cmd, extra = command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8, mm_bytes)
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
-    for line in server_default_lines(a, cmd, ctx_defaulted) + llama_arg_env_lines(cmd):      # LAUNCHER-1464 (traps 13, 14)
+    for line in server_default_lines(a, cmd, ctx_defaulted, list(argv) + user_extra) + llama_arg_env_lines(cmd):      # LAUNCHER-1464 (traps 13, 14)
         say(line, err="WARNING" in line)
     a.plan_facts = never_facts(dev_listing, dense, ctx)      # LAUNCHER-1225: the scope the never-list rows are checked in (auto-tune candidates, the user's own settings)
     # LAUNCHER-994: the measured pick (stored per model + machine + context) edits the finished command; the commit check below still has the last word on memory

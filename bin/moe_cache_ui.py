@@ -592,21 +592,45 @@ def windows_amd_rules(gpu, path, agent=False, windows=WINDOWS):
 
 
 def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
-    """AUDIT-PUBLIC 2: the page's verdict for a dense GGUF (no expert tensors). The launcher runs it as plain llama-server: it fits the memory the server may use, or llama.cpp's
-    --fit puts the layers that do not fit on the CPU (no plugin: nothing to cache). Never "cannot plan this model"."""
+    """AUDIT-PUBLIC 2 / critic M2: the page's verdict for a dense GGUF (no expert tensors). The launcher runs it as plain llama-server: it fits the GPU or the memory the server
+    may use, or llama.cpp's --fit puts the layers that do not fit on the CPU (no plugin: nothing to cache). vram: GiB text from the page, or None (the free VRAM read now).
+    Never "cannot plan this model"."""
     R = out["reasons"]
-    if stock_fits:
+    try:
+        vb = float(vram) * GIB if vram else (system_info().get("vram_free") or None)
+    except (TypeError, ValueError):
+        vb = None
+    key, words = picker.dense_fit_words(size, avail, vb) if avail else ("unknown", "")
+    if key == "gpu":
+        out.update(kind="dense", verdict="dense model: plain llama-server (fits in GPU memory)")
+    elif key == "ram" or (key == "unknown" and stock_fits):
         out.update(kind="dense", verdict="dense model: plain llama-server (fits in RAM)")
-        R.append("a dense model has no experts, so the expert cache has nothing to manage: the launcher starts plain llama-server and llama.cpp's --fit places the layers by free GPU memory")
+    elif key == "split":
+        out.update(kind="dense", verdict="dense model: bigger than RAM alone, part of the layers run on the CPU")
+    elif key == "drive":
+        out.update(kind="dense", verdict="dense model: bigger than free RAM and GPU, layers run from the drive")
     else:
-        out.update(kind="dense", verdict="dense model: bigger than free RAM, layers run from the drive")
-        R.append(f"a dense model runs every layer for every token and has no experts to cache: bigger than the memory the server may use, the part that does not fit "
-                 f"is read from the drive for each token by the OS (slow); moe-cache cannot change that, a smaller quant or --ram with more memory can")
+        out.update(kind="dense", verdict="dense model: plain llama-server")
+    R.append("a dense model has no experts, so the expert cache has nothing to manage: the launcher starts plain llama-server and llama.cpp's --fit places the layers by free GPU memory"
+             + (f" ({words})" if words else ""))
+    if key in ("split", "drive"):
+        R.append("a dense model runs every layer for every token: layers on the CPU (or read from the drive) make it slow, and moe-cache cannot change that; a smaller quant or more memory can")
     R.append("the launcher keeps the FFN weights of the last layers in RAM instead of a plain layer split when the model is bigger than the GPU and this helps (its start lines say which); "
              "--approx, --fast and --hybrid do not apply to it")
-    out["summary"] = ("Dense model: no expert layers, so the cache has nothing to do. " + ("It fits in memory and runs as plain llama-server." if stock_fits else
-                      "It is bigger than the memory this server may use, so layers that do not fit are read from the drive and it will be slow; the launcher still starts it (llama.cpp's --fit)."))
+    out["summary"] = ("Dense model: no expert layers, so the cache has nothing to do. " + (words[0].upper() + words[1:] + "." if words else "")
+                      + (" The launcher still starts it (llama.cpp's --fit)." if key in ("split", "drive") else ""))
     return out
+
+
+def running_model_kind(args, s):
+    """"dense" / "moe" / "" for the model of the server these arguments start (its -m, else the first plain argument, else the page's model); "" when no file is known."""
+    mp = next((args[i + 1] for i, x in enumerate(args) if x in ("-m", "--model") and i + 1 < len(args)), None)
+    if not mp:
+        mp = next((x for x in args if x.lower().endswith(".gguf")), None) or (s or {}).get("model")
+    try:
+        return model_kind(mp) if mp and os.path.isfile(mp) else ""
+    except Exception:
+        return ""
 
 
 def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False, engine="auto", mtp=None, ls=None, leave_room=False, no_long_prompt=False, approx=""):
@@ -1678,6 +1702,7 @@ class Runner:
         plan = monitor.plan_from_args(args, kv_env=kv_env)
         if env:
             plan["env"] = env
+        plan["model_kind"] = running_model_kind(args, s)          # critic M3: the Monitor hides expert views from the RUNNING server's model, not from the page's selection
         plan.update({"mode": self.mode, "mtp": bool(self.mtp), "agent": bool(s.get("agent")), "approx": s.get("approx") or "", "decisions": list(self.decisions)})
         sysi = system_info()
         cap = sysi.get("server_may_use")          # the whole-server memory cap: the launcher's own line says it ("memory cap 27.0 GiB ..."), else the rule's value

@@ -79,6 +79,29 @@ with tempfile.TemporaryDirectory() as tmp:
     check(e["kind"] == "dense" and e["arch"] == "qwen35" and e["size"] == os.path.getsize(d27) and "dense" in e["verdict"] and "fits in RAM" in e["verdict"], f"3a: dense, arch, size, fit verdict ({e['verdict'][:60]})")
     small_cap = pk.other_local([fol], fl.values(), ram_cap=1 * GIB)[0]
     check("bigger than the RAM" in small_cap["verdict"] or "fits in RAM" not in small_cap["verdict"], "3a: a model over the RAM cap says so")
+    # M1: imatrix, draft head and a file with no architecture are not models to run
+    imx = os.path.join(fol, "imatrix_unsloth.gguf"); make_gguf(imx, arch="llama", extra_kv=[("general.type", 8, string("imatrix"))])
+    dfl = os.path.join(fol, "Qwen3.8-27B-DFlash2-Q4_K_M.gguf"); make_gguf(dfl, arch="dflash")
+    noarch = os.path.join(fol, "weird.gguf"); open(noarch, "wb").write(b"GGUF" + struct.pack("<IQQ", 3, 0, 0))
+    nm = [e["name"] for e in pk.other_local([fol], fl.values())]
+    check("imatrix_unsloth.gguf" not in nm and "Qwen3.8-27B-DFlash2-Q4_K_M.gguf" not in nm and "weird.gguf" not in nm, f"M1: imatrix, DFlash draft and a no-arch file are not listed ({nm})")
+    for q in (imx, dfl, noarch):
+        os.remove(q)
+    # M2 (picker): RAM vs GPU memory
+    check(pk.dense_fit_words(10e9, 8e9, 24e9)[0] == "gpu" and pk.dense_fit_words(10e9, 20e9, None)[0] == "ram" and pk.dense_fit_words(10e9, 8e9, 4e9)[0] == "split"
+          and pk.dense_fit_words(30e9, 8e9, 4e9)[0] == "drive" and pk.dense_fit_words(1e9, None, None)[0] == "unknown", "M2: dense_fit_words: gpu / ram / split / drive / unknown")
+    # M8: a symlink to a catalogue file is the same file
+    lnk = os.path.join(fol, "link-to-cat.gguf")
+    try:
+        os.symlink(cat, lnk)
+        check("link-to-cat.gguf" not in [e["name"] for e in pk.other_local([fol], fl.values())], "m8: a symlinked copy of a catalogue file is not listed again")
+        os.remove(lnk)
+    except OSError:
+        pass
+    mo = os.path.join(fol, "Some-MoE-Q4.gguf"); make_gguf(mo, arch="llama", moe=True)
+    mv = [e for e in pk.other_local([fol], fl.values(), ram_cap=64 * GIB) if e["kind"] == "moe"][0]["verdict"]
+    check("launcher runs stock llama-server" in mv, f"m10: a MoE file that fits RAM: says stock, not 'plugin applies' ({mv[:70]})")
+    os.remove(mo)
     moe_other = os.path.join(fol, "Some-MoE-Q4.gguf"); make_gguf(moe_other, arch="llama", moe=True)
     junk = os.path.join(fol, "broken.gguf"); open(junk, "wb").write(b"notgguf")
     kinds = {e["name"]: e["kind"] for e in pk.other_local([fol], fl.values())}
@@ -90,8 +113,13 @@ with tempfile.TemporaryDirectory() as tmp:
     ui.default_folders = lambda: [fol]
     ui.ollama_roots = lambda: []
     big = os.path.join(fol, "Dense-70B-Q4_K_M.gguf"); make_gguf(big, arch="llama", size_pad=6 * GIB)
-    r = ui.plan_model(big, ram="4", ctx=8192)
+    r = ui.plan_model(big, ram="4", vram="0.5", ctx=8192)
     check(r["kind"] == "dense" and "cannot plan" not in r["verdict"] and "dense" in r["verdict"], f"2: dense model bigger than RAM: verdict says dense, not 'cannot plan this model' ({r['verdict']})")
+    check("drive" in r["verdict"], "M2: bigger than RAM and the GPU together: layers run from the drive")
+    rs = ui.plan_model(big, ram="4", vram="3.5", ctx=8192)
+    check("part of the layers run on the CPU" in rs["verdict"] and "drive" not in rs["verdict"], f"M2: bigger than RAM but RAM + GPU hold it: not 'from the drive' ({rs['verdict']})")
+    rg = ui.plan_model(big, ram="4", vram="16", ctx=8192)
+    check("fits in GPU memory" in rg["verdict"], f"M2: fits the GPU: says so ({rg['verdict']})")
     check("not a MoE" not in " ".join(r["reasons"]) and r["summary"].startswith("Dense model"), "2: its summary is the dense one")
     r2 = ui.plan_model(d27, ram="40", ctx=8192)
     check(r2["kind"] == "dense" and "fits in RAM" in r2["verdict"], f"2: dense model that fits: plain llama-server verdict ({r2['verdict']})")
@@ -141,9 +169,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # ---- 6: sampling cards for dense Qwen, and a line for an unknown architecture ----
     args, why = mc.sampling_decide({"arch": "qwen35", "name": "Qwen3.6-27B"}, "Qwen3.6-27B-Q4_K_M.gguf", ["--reasoning", "on"], False)
-    check("--temp" in args and "--top-k" in args and why and "Qwen3.5/3.6 dense" in why, f"6: dense Qwen3.5/3.6 (arch qwen35) gets the card values, and says so ({why[:50] if why else why})")
+    check("--temp" in args and "--top-k" in args and why and "Qwen-family dense card" in why and "Qwen3.6-27B" in why, f"6: dense Qwen3.5/3.6 (arch qwen35) gets the card values, and says so ({why[:50] if why else why})")
     args, why = mc.sampling_decide({"arch": "qwen3", "name": "Qwen3-14B"}, "Qwen3-14B-Q4_K_M.gguf", ["--reasoning", "on"], False)
-    check(args[:2] == ["--temp", "0.6"] and "Qwen3 dense" in why, "6: dense Qwen3 (arch qwen3): thinking card 0.6")
+    check(args[:2] == ["--temp", "0.6"] and "Qwen-family dense card" in why and "--presence-penalty" not in " ".join(args), "6/M5: dense Qwen3 (arch qwen3): thinking card 0.6, neutral label, no presence value (the card gives none)")
     args, why = mc.sampling_decide({"arch": "llama", "name": "L"}, "L.gguf", [], False)
     check(args == [] and why and "no model card on file for architecture 'llama'" in why and "llama.cpp's own defaults" in why, "6: an architecture with no card: a printed line, no flags")
     args, why = mc.sampling_decide({"arch": "llama"}, "L.gguf", ["--temp", "0.2"], False)
@@ -178,6 +206,47 @@ with tempfile.TemporaryDirectory() as tmp:
     full = cg.refusal_text(dict(need=20e9, floor=3e9, est=dict(total=17e9, gpu_total=5e9, copied_weights=9e9, host_kv=1e9, prompt_cache=0.0, plugin_cache=0.0, process=1e9, side_files=1e9)), 5e9, 40e9)
     check("--ctx N" in full, "10: the commit refusal names --ctx")
     check("--ctx" in mc.SERVER_HELP and "NOT \"plain llama-server\"" in mc.SERVER_HELP, "7: the --exact help says it is not plain llama-server")
+
+for name, want in (("Qwen_Qwen3.6-35B-A3B-Q4_K_M.gguf", True), ("bartowski-Qwen3.6-35B-A3B-Q4_K_M.gguf", True), ("mmproj-Qwen3.6-35B-A3B-Q4_K_M.gguf", False), ("xQwen3.6-35B-A3B-Q4_K_M.gguf", False)):
+    check(bool(re.search(pat, name)) == want, f"m7: pattern {'matches' if want else 'skips'} {name}")
+a_, w_ = mc.sampling_decide({"arch": "llama", "sampling": {"temp": 0.3}}, "L.gguf", [], False)
+check(a_ == [] and w_ and "general.sampling.temp" in w_ and "no model card" in w_, "m6: the no-card line names the GGUF's own general.sampling.* values")
+check(mc.sampling_decide({"arch": "qwen35", "sampling": {}}, "Q.gguf", [], False)[1] is not None, "M5: dense card still prints its line")
+# M3: the monitor's expert views follow the RUNNING server's model; the planner block follows the selection, scoped
+fdense = os.path.join(TMP0, "d.gguf"); make_gguf(fdense); fmoe = os.path.join(TMP0, "m.gguf"); make_gguf(fmoe, arch="llama", moe=True)
+check(ui.running_model_kind(["llama-server", "-m", fdense], {}) == "dense" and ui.running_model_kind(["llama-server", "-m", fmoe], {"model": fdense}) == "moe"
+      and ui.running_model_kind([], {"model": fdense}) == "dense" and ui.running_model_kind([], {}) == "", "M3: running_model_kind reads the running -m, else the page's model, else ''")
+html = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
+check('$("mondlg").classList.toggle("dense-model", p.model_kind == "dense")' in html and 'document.body.classList.toggle("dense-model"' not in html
+      and '$("approx").parentElement' in html, "M3: Monitor toggled from the running plan, planner toggle scoped to the approx block, nothing page-wide")
+import shutil, subprocess
+node = shutil.which("node")
+if node:
+    fn = re.search(r"function settings\(\) \{.*?\n\}\n", html, re.S).group(0)
+    js = ("const els = {}; const $ = id => els[id] || (els[id] = { value: '', checked: false, parentElement: { classList: { contains: c => globalThis.denseOn } } });\n"
+          "const S = { sel: 'm', engine: 'auto', mode: 'default', mtp: null, ctx: 8192 };\n" + fn + "\n"
+          "els.approx = { value: 'careful', parentElement: { classList: { contains: c => c == 'dense-model' && globalThis.denseOn } } };\n"
+          "globalThis.denseOn = false; const a = settings().approx; globalThis.denseOn = true; const b = settings().approx; console.log(JSON.stringify([a, b]));\n")
+    jf = os.path.join(TMP0, "settings.js"); open(jf, "w").write(js)
+    o = subprocess.run([node, jf], capture_output=True, text=True, timeout=30)
+    try:
+        got = json.loads(o.stdout.strip().splitlines()[-1])
+    except Exception:
+        got = [o.stdout[-200:], o.stderr[-300:]]
+    check(got == ["careful", ""], f"M4: settings() sends the approx tier for a MoE model and '' while the model is dense ({got})")
+else:
+    print("  skip M4 node check: no node")
+with tempfile.TemporaryDirectory() as tmp2:
+    dm = os.path.join(tmp2, "dense.gguf"); make_gguf(dm)
+    def run2(opts, extra=()):
+        r = lp.run_case("linux", ["--ram", "12"] + opts, list(extra), dm, tmp2)
+        o_ = r["stdout"] + r["stderr"]
+        ln = [l for l in o_.splitlines() if "--exact: no token-changing" in l]
+        return ln[0] if ln else ""
+    l_ = run2(["--exact"])
+    check("-ub 512" not in l_ and "-fa on" in l_, f"m9: --exact line leaves out -ub 512 (llama-server's own default)")
+    l_ = run2(["--exact"], ["-fa", "on", "--cache-ram", "100"])
+    check("-fa on" not in l_ and "--cache-ram" not in l_, f"m9: values you passed after -- are not listed as the launcher's own ({l_[100:200]})")
 
 if fails:
     print(f"\n{len(fails)} FAILED")

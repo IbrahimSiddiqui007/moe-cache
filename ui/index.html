@@ -668,7 +668,7 @@ $("aboutsessions").onclick = () => alert("In Agent mode the launcher saves each 
 /* ---------- settings (unchanged rules from the GUI1/GUI2 page) ---------- */
 function settings() {
   return { model: S.sel, ram: $("ram").value > 0 ? $("ram").value : "", vram: $("vram").value > 0 ? $("vram").value : "", ctx: S.ctx, mode: S.engine == "stock" ? "exact" : S.mode,
-           engine: S.engine, mtp: S.mtp, agent: $("agent").checked, no_warm: $("agent").checked && $("nowarm").checked, leave_room: $("leaveroom").checked, no_long_prompt: !$("longprompt").checked, approx: $("approx").value, port: $("port").value, api_key: $("apikey").value };
+           engine: S.engine, mtp: S.mtp, agent: $("agent").checked, no_warm: $("agent").checked && $("nowarm").checked, leave_room: $("leaveroom").checked, no_long_prompt: !$("longprompt").checked, approx: $("approx").parentElement.classList.contains("dense-model") ? "" : $("approx").value, port: $("port").value, api_key: $("apikey").value };
 }
 function planKey(m) { const s = settings(); return [m, s.ram, s.vram, s.ctx, s.mode, s.agent, s.engine, s.mtp, s.leave_room, s.no_long_prompt, s.approx].join("|"); }
 const segPainters = [];
@@ -766,7 +766,11 @@ function paintModels() {
 }
 function paintPlan() {
   const p = S.sel && S.plans[planKey(S.sel)];
-  document.body.classList.toggle("dense-model", !!(p && p.kind == "dense"));          // AUDIT-PUBLIC (GUI): a dense model has no experts: hide the expert-only controls and cards
+  if (p) {          // critic M3/M4: only the settings block that holds --approx follows the selected model; a dense model sends no --approx tier and shows none
+    const dense = p.kind == "dense", box = $("approx").parentElement;
+    box.classList.toggle("dense-model", dense);
+    if (dense && $("approx").value) { $("approx").value = ""; $("approxhint").textContent = APPROXHINT[""]; }
+  }
   const m = S.models.find(x => x.path == S.sel);
   $("planbox").hidden = !m;
   if (!m) { $("plan").innerHTML = ""; return; }
@@ -1954,6 +1958,7 @@ function monTiles() {
 function monKv(el, rows) { $(el).innerHTML = rows.filter(r => r[1] != null && r[1] !== "").map(r => `<div>${esc(r[0])}</div><div>${esc(r[1])}</div>`).join("") || '<div class="small">nothing yet</div>'; }
 function monPanels() {
   const d = M.data, p = d.plan || {}, ex = d.extra || {}, a = d.approx || {}, m = d.mtp || {};
+  $("mondlg").classList.toggle("dense-model", p.model_kind == "dense");          // critic M3: the expert views follow the running server's model
   // Codex aa551d2b note 5: a type not on the command line is "not known" when llama-server's environment cannot be read (Windows), not f16; unset V is f16, as in llama.cpp
   const kvu = (p.kv_source || "").includes("not known"), kvd = kvu ? "not known" : "f16", kk = p.kv_k || kvd, kvv = p.kv_v || kvd;
   const kv = p.kv_k || p.kv_v || kvu ? kk + (kvv != kk ? " / " + kvv : "") + (kvu ? " (llama-server's environment is not readable here)" : (p.kv_source || "").includes("environment") ? " (from the environment)" : "") : "";

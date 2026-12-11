@@ -270,18 +270,38 @@ def find_local(folders, ollama_stores=None):
     return find_ollama(found, ollama_stores)
 
 
-def other_local(folders, known=(), ram_cap=None):
+NOT_A_MODEL_TYPES = ("imatrix", "adapter", "mmproj", "lora")           # general.type values of GGUF files that are not a model to run
+DRAFT_ARCHS = ("dflash", "eagle", "medusa")                               # architectures that are draft heads: they run beside a model, not on their own
+
+
+def dense_fit_words(size, ram_cap, vram=None):
+    """(key, words) for a dense file of `size` bytes: where it fits. key: gpu | ram | split | drive | unknown. ram_cap: bytes the server may use; vram: free GPU bytes
+    (None = no GPU or unknown). A dense model that is bigger than RAM alone is not 'read from the drive' while RAM and the GPU together hold it (critic M2)."""
+    if not ram_cap:
+        return "unknown", ""
+    need = size + mc.STOCK_HEADROOM
+    if vram and size + 0.5 * GIB <= vram:
+        return "gpu", "fits in GPU memory"
+    if need <= ram_cap:
+        return "ram", "fits in RAM"
+    if vram and size <= ram_cap + vram:
+        return "split", "bigger than RAM alone, fits RAM and GPU memory together: part of the layers run on the CPU (slower)"
+    return "drive", "bigger than RAM and GPU memory together: the part that does not fit is read from the drive for each token (slow)"
+
+
+def other_local(folders, known=(), ram_cap=None, vram=None):
     """AUDIT-PUBLIC 3 (a): every other model file in the folders (depth 2) that the catalogue does not name, so a dense model or a quant we have no row for is listed
     instead of being invisible. -> [{"path", "name", "arch", "kind": "dense" | "moe" | "unreadable", "size", "verdict"}], biggest first. Skips the catalogue's own files (known),
     vision projectors (mmproj*), draft / MTP heads and every shard but the first. ram_cap: bytes the server may use (the fit verdict); None = not judged."""
-    known = {os.path.abspath(p) for p in known}
+    known = {os.path.realpath(p) for p in known}          # critic m8: a symlinked copy is the same file
     out, seen = [], set()
     for f in folders:
         for p in glob.glob(os.path.join(glob.escape(f), "*.gguf")) + glob.glob(os.path.join(glob.escape(f), "*", "*.gguf")):
             ap_, b = os.path.abspath(p), os.path.basename(p)
-            if ap_ in known or ap_ in seen or b.lower().startswith("mmproj"):
+            rp_ = os.path.realpath(p)
+            if rp_ in known or rp_ in seen or b.lower().startswith("mmproj"):
                 continue
-            seen.add(ap_)
+            seen.add(rp_)
             if re.search(r"-\d{5}-of-\d{5}\.gguf$", b) and not re.search(r"-00001-of-\d{5}\.gguf$", b):
                 continue
             if is_draft_head(p):
@@ -293,15 +313,20 @@ def other_local(folders, known=(), ram_cap=None):
                 from gguf_plan import read_meta, shards
                 meta = read_meta(shards(p)[0])
                 e["arch"] = meta.get("general.architecture")
+                gtype = str(meta.get("general.type") or "").lower()
+                if gtype in NOT_A_MODEL_TYPES or not e["arch"] or str(e["arch"]).lower().startswith(DRAFT_ARCHS) or re.search(r"dflash|imatrix", b, re.I):
+                    continue          # critic M1: an importance matrix, adapter, projector or draft head is not a model to run
                 moe = any(k.endswith(".expert_count") and isinstance(v, int) and v > 0 for k, v in meta.items())
                 e["kind"] = "moe" if moe else "dense"
                 fits = None if not ram_cap else e["size"] + mc.STOCK_HEADROOM <= ram_cap
                 if e["kind"] == "dense":
+                    key, words = dense_fit_words(e["size"], ram_cap, vram)
                     e["verdict"] = ("dense: no experts for moe-cache to manage; the launcher runs plain llama-server and llama.cpp's --fit places the layers"
-                                    + ("" if fits is None else ("; fits in RAM" if fits else "; bigger than the RAM the server may use: layers that do not fit run slowly from the drive")))
+                                    + ("" if not words else "; " + words))
                 else:
-                    e["verdict"] = ("MoE: moe-cache applies (not in our catalogue: no measured plan for this file)"
-                                    + ("" if fits is None else ("; fits in RAM" if fits else "; bigger than RAM: this is where the cache helps")))
+                    e["verdict"] = ("MoE: not in our catalogue (no measured plan for this file)"
+                                    + ("" if fits is None else ("; fits in RAM: the launcher runs stock llama-server unless some expert layers stay on the CPU (then the plugin)" if fits
+                                                                else "; bigger than RAM: the launcher runs it with the expert cache")))
             except Exception as ex:
                 e["verdict"] = f"header not readable ({type(ex).__name__}): not judged"
             out.append(e)
@@ -905,7 +930,7 @@ def pick(argv):
         use = {"1": "agents", "2": "chat", "3": "docs"}.get(ask("choose 1-3 [1]: ", "1"), "agents")
     uses = [use] if use else list(USES)
     recs = [recommend(spec, u, a.model) for u in uses]
-    others = other_local(model_folders(a.models_dir), spec.get("local", {}).values(), spec.get("ram_cap"))
+    others = other_local(model_folders(a.models_dir), spec.get("local", {}).values(), spec.get("ram_cap"), spec.get("vram"))
     if a.json:
         print(json.dumps({"machine": spec, "recommendations": recs, "other_local": others}, indent=1))
     else:
