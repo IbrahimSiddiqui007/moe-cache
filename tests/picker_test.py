@@ -472,7 +472,7 @@ try:
         pk.pick(["--use", "agents", "--model", k, "--apply"]); refused = ""
     except SystemExit as e:
         refused = str(e)
-    check("does not match" in refused and "NOT used" in refused and _calls, f"pick: a downloaded file with the wrong sha256 is refused ({refused[:90]})")
+    check("do not match" in refused and "NOT used" in refused and "Move the file(s) away" in refused and _calls, f"pick: a downloaded file with the wrong sha256 is refused ({refused[:90]})")
     _calls.clear()
     try:
         pk.pick(["--use", "agents", "--model", k, "--no-verify", "--apply"]); refused = ""

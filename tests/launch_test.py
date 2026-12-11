@@ -215,7 +215,7 @@ lines = []
 r_ = {"id": "t", "download": {"folder": D}}
 check(real.verify(r_, lines.append) is None, "Deps.verify: a file with the right sha256 passes")
 L.pk.CAT = {"t": {"files": [{"name": "a.gguf", "path": "a.gguf", "bytes": 11, "sha256": "0" * 64}]}}
-check("does not match" in (real.verify(r_, lines.append) or ""), "Deps.verify: a wrong sha256 is reported")
+check("do not match" in (real.verify(r_, lines.append) or ""), "Deps.verify: a wrong sha256 is reported")
 L.pk.CAT = {"t": {"files": [{"name": "b.gguf", "path": "b.gguf", "bytes": 11, "sha256": good}]}}
 check("missing" in (real.verify(r_, lines.append) or ""), "Deps.verify: a missing file is reported")
 L.pk.CAT = orig
