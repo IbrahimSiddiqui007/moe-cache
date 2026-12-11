@@ -4215,10 +4215,23 @@ def _loop_case_ok(a, cmd, model):
 
 
 LOOP_UB_STEP = 256       # INKLING-1250 graded step (owner 12-11 "Fix all, tag tomorrow"): the stock 128k layout at -ub 256 when -ub 512 has no room for op-offload's copies.
-                         # Compute buffer by the planner's formula at 128k (gguf_plan.loop_compact_mib, the larger of the laptop's 198.1 MiB per 128 of -ub and the PC fit, +15 %;
-                         # at 128k the PC fit is the larger): 1270 MiB at -ub 512, 635 at 256, so the step frees ~635 MiB. Formula, not a recorded load. NOT measured at 64k-128k
-                         # before v0.3.10 (PC spec n1212b).
+                         # Compute buffer by the planner (gguf_plan.loop_compact_mib): on Windows + AMD Vulkan the PC fit of the recorded compact-bias loads (critic m-4,
+                         # 12-11): 649 MiB at 128k -ub 512, 324 at 256 (+15 % in both), so the step frees ~324 MiB; elsewhere the older sizing (1270 / 635, errs high).
+                         # A fit, not a recorded load at -ub 256. NOT measured at 64k-128k before v0.3.10 (PC spec n1212b).
                          # MOE_CACHE_LOOP_UB_STEP=0 turns it off (the old rule: the plugin).
+
+
+def loop_compact_fit_why(gpu, windows=None):
+    """INKLING-1250 critic m-4 (12-11): (use the PC fit, why or None) for the compact-bias compute buffer (gguf_plan.loop_compact_fit_mib). The fit comes from loads recorded on
+    one RX 9070 XT under Windows' AMD Vulkan driver, so it is on by default only there: Windows and a Vulkan device whose name says AMD / Radeon. Elsewhere the older
+    sizing stays (errs high: 3-4x the PC's records). MOE_CACHE_LOOP_COMPACT_FIT=0 turns the fit off, =1 uses it on any GPU. The reason is said when it is not the default."""
+    want = os.environ.get("MOE_CACHE_LOOP_COMPACT_FIT", "").strip().lower()
+    if want in ("0", "false", "no", "off"):
+        return False, "the older formula (MOE_CACHE_LOOP_COMPACT_FIT=0; errs high, 3-4x the loads recorded on our PC)"
+    if want in ("1", "true", "yes", "on"):
+        return True, "our PC's fit of its recorded loads (MOE_CACHE_LOOP_COMPACT_FIT=1: used outside the GPU kind it was measured on, Windows + AMD Vulkan)"
+    windows = WINDOWS if windows is None else windows
+    return bool(windows and gpu and str(gpu[0]).startswith("Vulkan") and re.search(r"AMD|Radeon", str(gpu[1]))), None
 
 
 def loop_ub_step_on():
@@ -4515,6 +4528,13 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["loop_n_head"] = lm_[5]
                 if a.ub == "auto" and not (ub_asked or "").isdigit():
                     kw["loop_ubs"] = LOOP_UBS if loop_fit_on() else (LOOP_RULE_UB,)
+            a.loop_compact_fit = False
+            if kw.get("loop_compact"):
+                kw["loop_compact_fit"], _lcf_why = loop_compact_fit_why(gpu)        # INKLING-1250 critic m-4: the PC fit of the recorded compact-bias loads, inside its scope
+                a.loop_compact_fit = kw["loop_compact_fit"]          # the 128k headroom check counts what that sizing no longer hides (loop_stage_headroom)
+                if _lcf_why and not getattr(a, "loop_compact_fit_said", False) and not getattr(a, "lp_retune", False):
+                    say(f"moe-cache: looped model: compute buffer of the compact bias sized by {_lcf_why}")
+                    a.loop_compact_fit_said = True
             kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the full long-prompt block room at every context (LAUNCHER-1303/1236)
             kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"])
             a.plan_free_mib = (free / 2**20) if free else None
@@ -6357,7 +6377,7 @@ def loop_wide_layout(n_layers, loop_start, loop_end):
     return sorted([i for i in range(n_layers) if not loop_start <= i < loop_end] + [loop_start, loop_start + 1])
 
 
-def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, loop_range):
+def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, loop_range, fit=False):
     """INKLING-1250 (128k): may op-offload run on this layout although the plan kept no room for its copies? Run-time figures only (R19): the planner's free GPU figure minus
     the plan's GPU total (weights, KV, compute buffer, overhead from the plan's own inputs, plus the experts of every layer not on the CPU) must be at least the largest
     CPU-held layer's experts (the copy, sized as the planner sizes it) plus the memory the plan keeps free for other programs: what the measured run had. The launcher's other
@@ -6371,11 +6391,22 @@ def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, loop_
     draft = rows.get("mtp_draft_mib") if isinstance(rows.get("mtp_draft_mib"), (int, float)) else 0      # not on today's looped model; counted if a plan ever has it
     total = sum(rows[k] for k in keys[:4]) + draft + sum(b for i, b in expert_bytes.items() if i not in cpu_layers) / 2**20
     copy, keep = max(expert_bytes[i] for i in cpu_layers) / 2**20, rows["gpu_reserve_mib"]
+    both = sum(expert_bytes[i] for i in cpu_layers if loop_range[0] <= i < loop_range[1]) / 2**20
     left = free_mib - total
+    if fit:
+        # INKLING-1250 critic m-4 (12-11): with the compute buffer sized by the PC fit of its recorded loads (gguf_plan.loop_compact_fit_mib) the plan of the measured run is
+        # 12087 MiB, not 12708: the GPU then held about 1164 MiB beyond the plan (13251), more than the largest layer's 668. The 543 MiB above was measured against a compute
+        # buffer counted 3-4x too high. What the run held beyond the plan matches op-offload copying the experts of BOTH CPU-held loop layers (1094 MiB, PR 32807 copies every
+        # expert of a host weight shared by several nodes), so the bar counts both, plus the plan's reserve for other programs.
+        need = max(copy, both) + keep
+        text = (f"free GPU figure {free_mib:.0f} MiB ({source or 'source not recorded'}) minus the plan's GPU total {total:.0f} MiB (planner: weights, KV, compute buffer by our "
+                f"PC's fit of its recorded loads, overhead, experts on the GPU" + (f", a {draft:.0f} MiB MTP draft" if draft else "") + f") leaves {left:.0f} MiB; needed: "
+                f"{max(copy, both):.0f} MiB (the experts of both CPU-held loop layers, which op-offload copies, file header) + {keep:.0f} MiB (the plan's reserve for other "
+                f"programs) = {need:.0f} MiB; on our test PC the GPU held about 1164 MiB more than this plan's sizing during the measured run (13251 against 12087 MiB, 13.57 GiB room)")
+        return left >= need, text
     text = (f"free GPU figure {free_mib:.0f} MiB ({source or 'source not recorded'}) minus the plan's GPU total {total:.0f} MiB (planner: weights, KV, compute buffer, "
             f"overhead, experts on the GPU" + (f", a {draft:.0f} MiB MTP draft" if draft else "") + f") leaves {left:.0f} MiB; needed: {copy:.0f} MiB (the largest CPU-held "
             f"layer's experts, file header) + {keep:.0f} MiB (the plan's reserve for other programs) = {copy + keep:.0f} MiB")
-    both = sum(expert_bytes[i] for i in cpu_layers if loop_range[0] <= i < loop_range[1]) / 2**20
     text += (f", {'which also covers' if copy + keep >= both else 'which is less than'} the experts of both CPU-held loop layers together ({both:.0f} MiB, an estimate that errs high, never measured); "
              "on our test PC the GPU held about 543 MiB more than the plan during the measured run (copies and estimate error together; 13251 against 12708 MiB), under the " + f"{copy:.0f} MiB reserved here")
     return left >= copy + keep, text
@@ -6523,13 +6554,17 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         src = f"the planner's {n} CPU layers, re-ordered"
         if wide:
             measured = loop_wide_layout(n_l, ls_, le_)
-            if len(measured) - 1 <= n <= len(measured):  # the planner puts the first one or two loop layers on the CPU
-                a.loop_wide_ok, wide_sums = loop_stage_headroom(tuned, getattr(a, "plan_free_mib", None), getattr(a, "plan_free_source", None), by, measured, (ls_, le_))
+            # the planner puts every once-used layer on the CPU (and none, one or both of the first loop layers): the measured layout keeps up to two more on the CPU than
+            # needed. Before 12-11 only "one or two loop layers" counted; with the compute buffer sized by the PC fit (critic m-4) a room 0.15 GiB above the PC's own
+            # (13.62 GiB) put 12 there and the launch fell to the plugin, which the same PC measured far slower (prompt about 3.6x, decode +38 % for this layout).
+            if min(len(measured) - 1, n_l - (le_ - ls_)) <= n <= len(measured):
+                a.loop_wide_ok, wide_sums = loop_stage_headroom(tuned, getattr(a, "plan_free_mib", None), getattr(a, "plan_free_source", None), by, measured, (ls_, le_),
+                                                                fit=bool(getattr(a, "loop_compact_fit", False)))
                 a.loop_wide_sums = wide_sums
                 a.loop_wide_room_fail = not a.loop_wide_ok and isinstance(getattr(a, "plan_free_mib", None), (int, float))
                 if a.loop_wide_ok:
                     cpu = measured
-                    src += "; the layout measured on our test PC" + (f": {len(measured) - n} layer more on the CPU than needed here" if n < len(measured) else "")
+                    src += "; the layout measured on our test PC" + (f": {len(measured) - n} layer{'s' if len(measured) - n > 1 else ''} more on the CPU than needed here" if n < len(measured) else "")
             else:
                 a.loop_wide_n_fail = (f"the planner put {n} expert layers on the CPU at -ub {eff}, the measured layout has {len(measured)} (two loop layers): "
                                       + ("too little GPU room" if n > len(measured) else "more GPU room than the measured case (not measured)"))
