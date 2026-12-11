@@ -551,7 +551,7 @@ a, ex, r = _stage(free=13763, n="13", ub="256", extra=["-ub", "256", "-b", "2048
 line = next((x for x in _said if "micro-batch -ub" in x), "")
 check(a.loop_wide_ok and a.loop_opo and r[0] == "256" and ex[ex.index("-ot") + 1] == _B and "--no-op-offload" not in ex and a.loop_cpu_loop == 2,
       f"r3b with the -ub 256 step: the measured layout at -ub 256, op-offload on [{r}, {ex}]")
-check("the -ub 256 step" in line and "not measured above 64k (here context 131072)" in line and "MOE_CACHE_LOOP_UB_STEP=0" in line, f"the step's micro-batch line names it [{line[:300]}]")
+check("the -ub 256 step" in line and "measured at 128k only (two runs on our test PC, not paired, a forecast; here context 131072)" in line and "MOE_CACHE_LOOP_UB_STEP=0" in line, f"the step's micro-batch line names it [{line[:300]}]")
 a, ex, r = _stage(free=13107, n="14", ub="256", extra=["-ub", "256", "-b", "2048"], tuned=_t256(), loop_ub_step=256)
 check(not a.loop_wide_ok and "--no-op-offload" in ex, "12.8 GiB: the step fails too: the old rule")
 a, ex, r = _stage(free=13763, n="13", ub="256", extra=["-ub", "256", "-b", "2048"], tuned=_t256())
@@ -601,7 +601,7 @@ mc.say = _say
 plan, calls, out, a_ = _run_step(13892)
 check(calls == [None, None] and plan.engine == "stock" and "-ub 512 and op-offload" in out and "step" not in out, f"switch plan r2b: one check, kept at 512 [{calls}]")
 plan, calls, out, a_ = _run_step(13763)
-check(calls == [None, 256, 256] and plan.engine == "stock" and "with -ub 256" in out and "NOT measured before this release" in out and "which had no room here (the headroom check failed" in out,
+check(calls == [None, 256, 256] and plan.engine == "stock" and "with -ub 256" in out and "was measured at 128k on our test PC in two runs (not paired, a forecast, figures later in this line)" in out and "which had no room here (the headroom check failed" in out,
       f"switch plan r3b: the -ub 256 step is checked and kept, its own line [{calls}, {out[-600:]!r}]")
 plan, calls, out, a_ = _run_step(13600, n512_fail=True)
 check(calls == [None, 256, 256] and plan.engine == "stock" and "15 expert layers" in out, "switch plan: 15 CPU layers at -ub 512 -> the step too")

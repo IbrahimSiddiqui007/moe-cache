@@ -18,7 +18,7 @@
 
 ## Inkling 2 Mini
 
-All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), Inkling 2 Mini UD-IQ4_XS, f16 KV cache, six-turn conversation, order A B B A, two runs per arm, MTP off, thinking off on both arms (v0.3.9.2 was given the same template file by hand so both arms answer), llama-server's own timings, v0.3.9.2 against this release. The 64k row ran on release candidate 2ba11ca9. A forecast, not a promise.
+All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), Inkling 2 Mini UD-IQ4_XS, f16 KV cache, six-turn conversation, two runs per arm (64k: order A B B A in one session; 128k: not paired, see below), MTP off, thinking off on both arms (v0.3.9.2 was given the same template file by hand so both arms answer), llama-server's own timings, v0.3.9.2 against this release. The 64k row ran on release candidate 2ba11ca9. A forecast, not a promise.
 
 | Context | Prompt tok/s, v0.3.9.2 → this release | Decode tok/s, v0.3.9.2 → this release |
 |---|---|---|
