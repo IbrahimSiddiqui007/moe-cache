@@ -81,6 +81,61 @@ if jinja2:
     two = [{"role": "system", "content": "A"}, {"role": "system", "content": "B"}] + conv[1:3] + [{"role": "user", "content": "x"}]
     check(render(patched, two) == render(original, two), "two leading system messages are merged as before (unchanged)")
 
+# ---- INKLING-THINK: Inkling 2's own template cannot turn thinking off; the fix opens the answer as a text block when thinking is off
+# A cut-down template with the same switches as Inkling 2's (the effort map, the "Thinking effort level" system line, no enable_thinking, no generation prompt).
+INK = ('{%- set effort_map = {"none": 0.0, "low": 0.2, "high": 0.9} -%}'
+       '{%- macro emit() -%}{%- set eff = reasoning_effort if reasoning_effort is defined and reasoning_effort is not none else 0.9 -%}'
+       '{%- if eff is string -%}{%- set num = effort_map[eff | trim] -%}{%- else -%}{%- set num = eff | float -%}{%- endif -%}'
+       '{{- "<|message_system|><|content_text|>Thinking effort level: " -}}{%- if num == 0.0 -%}0{%- else -%}{{ num }}{%- endif -%}{{- "<|end_message|>" -}}{%- endmacro -%}'
+       '{%- for message in messages -%}{%- if loop.first -%}{{- emit() -}}{%- endif -%}'
+       '{%- if message.role == "assistant" and message.reasoning_content is defined and message.reasoning_content -%}'
+       '{{- "<|message_model|><|content_thinking|>" ~ message.reasoning_content ~ "<|end_message|>" -}}{%- endif -%}'
+       '{%- if message.content is string -%}{{- ("<|message_model|>" if message.role == "assistant" else "<|message_user|>") ~ "<|content_text|>" ~ message.content ~ "<|end_message|>" -}}'
+       '{%- else -%}{{- "<|message_user|><|content_image|><|end_message|>" -}}{%- endif -%}{%- endfor -%}')
+OPEN = "<|message_model|><|content_text|>"
+check(ctf.needs_inkling_fix(INK) and not ctf.needs_fix(INK), "the Inkling-style template needs the thinking-off fix (and not the mid-system one)")
+ink_fixed, kind = ctf.fix_any(INK)
+check(kind == "thinking-off" and ink_fixed == INK + ctf.INKLING_SUFFIX and ink_fixed.startswith(INK), "fix_any: kind 'thinking-off', the model's own template plus one appended block")
+check(not ctf.needs_inkling_fix(ink_fixed) and ctf.fix_any(ink_fixed) == (None, None), "an already fixed Inkling template is left alone")
+check(ctf.fix_any(original) == (patched, "midsystem") and not ctf.needs_inkling_fix(original) and not ctf.needs_inkling_fix(patched), "Qwen3.8 templates keep the mid-system fix only")
+check(ctf.fix_any(None) == (None, None) and ctf.fix_any("{{ messages }}") == (None, None), "no template / a plain template: nothing")
+if jinja2:
+    def irender(tpl, msgs, agp, **kw):
+        env = jinja2.Environment(loader=jinja2.BaseLoader())
+        def boom(m): raise RuntimeError(m)
+        env.globals["raise_exception"] = boom
+        return env.from_string(tpl.replace("{%- generation -%}", "").replace("{%- endgeneration -%}", "")).render(messages=msgs, add_generation_prompt=agp, tools=None, **kw)
+    def gen_prompt(tpl, msgs, **kw):
+        """llama.cpp's common_chat_template_generation_prompt_impl: the text that add_generation_prompt adds after the common prefix (what its Inkling parser is fed first)."""
+        a, b = irender(tpl, msgs, False, **kw), irender(tpl, msgs, True, **kw)
+        i = 0
+        while i < min(len(a), len(b)) and a[i] == b[i]:
+            i += 1
+        return b[i:]
+    def check_inkling(tpl, label):
+        msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello", "reasoning_content": "r"}, {"role": "user", "content": "go on"}]
+        on = [{}, {"enable_thinking": True}, {"reasoning_effort": "low"}, {"reasoning_effort": "high", "enable_thinking": True}, {"reasoning_effort": 0.2}]
+        off = [{"enable_thinking": False}, {"reasoning_effort": "none"}, {"reasoning_effort": " none "}, {"reasoning_effort": 0}, {"reasoning_effort": 0.0},
+               {"enable_thinking": False, "reasoning_effort": "none"}, {"enable_thinking": False, "reasoning_effort": "high"}]
+        fixed = ctf.fix_any(tpl)[0]
+        check(all(irender(fixed, msgs, agp, **kw) == irender(tpl, msgs, agp, **kw) for kw in on for agp in (False, True)),
+              f"{label}: thinking on (default, enable_thinking true, an effort level): byte-identical to the model's own template")
+        check(all(irender(fixed, msgs, False, **kw) == irender(tpl, msgs, False, **kw) for kw in off), f"{label}: without a generation prompt nothing changes, thinking off or not")
+        outs = [irender(fixed, msgs, True, **kw) for kw in off]
+        check(all(o.endswith(OPEN) and "<|content_thinking|>" not in o[o.rindex("go on"):] for o in outs),
+              f"{label}: thinking off (enable_thinking false, effort 'none' / 0): the prompt ends by opening a text answer, no thinking block is opened")
+        check(all(gen_prompt(fixed, msgs, **kw) == OPEN for kw in off) and all(gen_prompt(fixed, msgs, **kw) == "" for kw in on),
+              f"{label}: llama.cpp's generation prompt (fed to its Inkling parser) is '{OPEN}' with thinking off and empty with it on")
+        check(all(gen_prompt(tpl, msgs, **kw) == "" for kw in off), f"{label}: the model's own template has no generation prompt at all (why thinking off was ignored)")
+    check_inkling(INK, "cut-down Inkling template")
+    real = os.environ.get("MOE_CACHE_INKLING_GGUF") or os.path.expanduser("~/models/inkling2/Inkling-2-Mini-UD-Q2_K_XL.gguf")
+    if os.path.isfile(real):
+        rt = ctf.model_template(real)
+        check(ctf.needs_inkling_fix(rt), f"the real Inkling 2 Mini template needs the thinking-off fix ({os.path.basename(real)})")
+        check_inkling(rt, "real Inkling 2 Mini template")
+    else:
+        print("  skip the real Inkling 2 Mini template (no GGUF; MOE_CACHE_INKLING_GGUF names one)")
+
 print("reading a model and the launcher stage")
 def make_model(path, template):
     def string(x):
@@ -132,6 +187,26 @@ with tempfile.TemporaryDirectory() as tmp:
         finally:
             mc.say = sv_say
         check(mc.template_stage(a, [], good) == [] and mc.template_stage(a, [], none) == [], "a model with a fine or no template: nothing added")
+
+        # INKLING-THINK: the launcher stage gives the Inkling template copy and says why; your own template wins with a warning; --exact / --stock say thinking stays on
+        ink_model = os.path.join(tmp, "ink.gguf"); make_model(ink_model, INK)
+        said = []; sv_say = mc.say; mc.say = lambda m, err=False: said.append(m)
+        try:
+            add = mc.template_stage(a, [], ink_model)
+            check(add[:1] == ["--chat-template-file"] and os.path.basename(add[1]).startswith("thinking-off-") and open(add[1], encoding="utf-8").read() == INK + ctf.INKLING_SUFFIX,
+                  f"launcher stage: the Inkling model gets its thinking-off copy ({add})")
+            check(any("cannot turn thinking off" in m and "using a copy" in m for m in said), "launcher stage: a start line says why (R22: no silent change)")
+            said.clear()
+            check(mc.template_stage(a, ["--chat-template-file", "mine.jinja"], ink_model) == [] and any("WARNING" in m and "thinking stays on" in m for m in said),
+                  "your own template wins; a warning says the model's own one cannot turn thinking off")
+            for flag in ("exact", "stock"):
+                said.clear(); b = type("A", (), {"exact": flag == "exact", "stock": flag == "stock"})()
+                check(mc.template_own_note(b, [], ink_model) == [] and any("--" + flag in m and "cannot turn thinking off" in m for m in said),
+                      f"--{flag} keeps the model's own template and says at start that thinking off is ignored")
+            said.clear(); b = type("A", (), {"exact": True, "stock": False})()
+            check(mc.template_own_note(b, [], bad) == [] and mc.template_own_note(b, [], good) == [] and not said, "--exact with another model: no note")
+        finally:
+            mc.say = sv_say
     finally:
         mc.CACHE_DIR = saved
 

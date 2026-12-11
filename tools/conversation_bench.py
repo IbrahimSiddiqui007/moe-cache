@@ -484,6 +484,11 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
         log(f"  [{arm}] turn {n:3d} {pick['kind']:<11} +{row['tokens_added']} tok  depth {row['depth_before']}->{row['depth_after']}  "
             f"prompt {row['prompt_tps']} tok/s ({row['prompt_n']} new, {row['cache_n']} cached)  decode {row['decode_tps']} tok/s  ttft {row['ttft_s']} s"
             + (f"  hits_dec {row['hits_dec']}/{row['misses_dec']}" if row["hits_dec"] is not None else ""))
+        if not r["error"] and row["answer_chars"] == 0:      # INKLING-THINK: an empty answer is never silent, on its own turn line
+            log(f"  [{arm}] turn {n:3d}: EMPTY ANSWER (finish {row['finish_reason']}, {row['predicted_n']} tokens, {row['reasoning_chars']} reasoning chars"
+                + (": the token cap ran out inside the thinking" if row["reasoning_chars"] else "") + ")")
+        if no_think and not r["error"] and row["reasoning_chars"]:
+            log(f"  [{arm}] turn {n:3d}: THINKING NOT OFF: thinking off was asked, the server returned {row['reasoning_chars']} reasoning chars")
         if r["error"]:
             stop = "error: " + str(r["error"])[:200]
             history.pop()
@@ -501,7 +506,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     run["thinking_off_note"] = effort_note             # why "thinking off" may not hold (None = checked, or nothing to check)   # None = the template does not read it (or thinking was left on)
     run["answer_hint"] = bool(answer_hint)
     run["ignore_eos_from_depth"] = ignore_eos_from_depth
-    run["answer_stats"] = answer_stats(turns, min_median)
+    run["answer_stats"] = answer_stats(turns, min_median, no_think)
     run["answer_stats"]["warnings"] += empty_decode_band_warnings(run["bands"])    # TEST-1184: a band whose answers are all too short has no decode number
     for w in run["answer_stats"]["warnings"]:
         log("WARNING: " + w)
@@ -521,21 +526,27 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
 
 # ---------------------------------------------------------------- summaries
 
-def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER):
+def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER, no_think=False):
     """How long the answers were: median tokens, the turns with a short (< SHORT_ANSWER tokens) or empty visible answer, and warnings when the median is under
-    min_median or more than a quarter of the turns have no visible answer. Decode speed measured on one-word answers says little about decode."""
+    min_median or any turn has no visible answer (INKLING-THINK; it was more than a quarter), and, with thinking off asked (no_think), the turns that still
+    returned reasoning text (thinking_not_off_turns). Decode speed measured on one-word answers says little about decode."""
     n = [t["predicted_n"] for t in turns if t.get("predicted_n") is not None]
     empty = sum(1 for t in turns if t.get("answer_chars") == 0)
     think_only = sum(1 for t in turns if t.get("answer_chars") == 0 and (t.get("reasoning_chars") or 0) > 0)   # INKLING-1250: the token cap ran out inside the thinking
+    # INKLING-THINK: turns that returned reasoning text although thinking off was asked (the server or its chat template ignored the request)
+    not_off = sum(1 for t in turns if (t.get("reasoning_chars") or 0) > 0) if no_think else 0
     short = sum(1 for x in n if x < SHORT_ANSWER)
     med = statistics.median(n) if n else None
     warnings = []
     if med is not None and med < min_median:
         warnings.append(f"the median answer is {med:g} tokens (under {min_median}): {short} of {len(n)} answers are shorter than {SHORT_ANSWER} tokens; deep-turn decode numbers "
                         "rest on very short answers and the conversation cannot judge meaning (use the default settings, not --legacy, or give --script with longer questions)")
-    if turns and empty * 4 > len(turns):
+    if turns and empty:         # INKLING-THINK: any empty answer is a warning (it was only past a quarter of the turns)
         warnings.append(f"{empty} of {len(turns)} turns have no visible answer (thinking may use the whole --max-tokens)"
                         + (f"; {think_only} of them are thinking-only (reasoning text, no answer)" if think_only else ""))
+    if not_off:
+        warnings.append(f"thinking off was asked but {not_off} of {len(turns)} turns returned reasoning text: the server's chat template ignored it "
+                        "(Inkling 2's own template does; the launcher's template copy honours it): those turns decode thinking, not answers")
     # for finding the cause: does a short answer make the next one short (the model copying its own history), where does it start, and which kinds of user turn get short answers
     ps = [(t.get("predicted_n"), t.get("kind")) for t in turns if t.get("predicted_n") is not None]
     after_short = [b[0] < SHORT_ANSWER for a, b in zip(ps, ps[1:]) if a[0] < SHORT_ANSWER]
@@ -547,7 +558,7 @@ def answer_stats(turns, min_median=MIN_MEDIAN_ANSWER):
     reasons = {}
     for t in turns:
         reasons[str(t.get("finish_reason"))] = reasons.get(str(t.get("finish_reason")), 0) + 1
-    return {"median_tokens": med, "short_turns": short, "empty_turns": empty, "thinking_only_turns": think_only, "turns": len(turns), "warnings": warnings, "first_short_turn": first_short,
+    return {"median_tokens": med, "short_turns": short, "empty_turns": empty, "thinking_only_turns": think_only, "thinking_not_off_turns": not_off, "turns": len(turns), "warnings": warnings, "first_short_turn": first_short,
             "p_short_after_short": round(sum(after_short) / len(after_short), 3) if after_short else None,
             "p_short_after_long": round(sum(after_long) / len(after_long), 3) if after_long else None,
             "median_by_kind": {k: statistics.median(v) for k, v in by_kind.items()}, "finish_reasons": reasons}
@@ -724,7 +735,10 @@ def band_table(runs):
                 cells.append(f"{y / x:.2f}x" if x and y else "-")
         rows.append("| " + " | ".join(cells) + " |")
     tonly = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('thinking_only_turns', 0)} of {len(r['turns'])}" for r in runs)
-    note = ("Thinking-only turns (the token cap ran out inside the thinking, no visible answer): " + tonly + ". "
+    empt = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('empty_turns', 0)} of {len(r['turns'])}" for r in runs)
+    noff = ", ".join(f"{r['arm']} {(r.get('answer_stats') or {}).get('thinking_not_off_turns', 0)} of {len(r['turns'])}" for r in runs if r.get("thinking") is False)
+    note = ("Empty-answer turns: " + empt + ". Thinking-only turns (the token cap ran out inside the thinking, no visible answer): " + tonly + ". "
+            + (("Turns with reasoning text although thinking off was asked: " + noff + ". ") if noff else "") +
             "Runs in this order: " + ", ".join(f"{r['arm']} ({r['final_depth']} tokens, {len(r['turns'])} turns, stopped: {r['stop_reason']})" for r in runs) +
             ". Prompt tok/s = new tokens read / prompt time over turns with at least 64 new tokens; decode tok/s = over turns with at least 16 generated tokens; "
             "a band is the depth of the prompt before the answer. '-' = not measured or not enough turns; the stock server has no expert cache, so its hit rate is n/a.")
@@ -766,6 +780,8 @@ def build_record(runs, a):
         e["bands"] = run["bands"]
         e["stop_reason"] = run["stop_reason"]
         e["thinking_only_turns"] = (run.get("answer_stats") or {}).get("thinking_only_turns", rr.NR)     # INKLING-1250: turns whose token cap ran out inside the thinking
+        e["empty_turns"] = (run.get("answer_stats") or {}).get("empty_turns", rr.NR)                      # INKLING-THINK: no visible answer
+        e["thinking_not_off_turns"] = (run.get("answer_stats") or {}).get("thinking_not_off_turns", rr.NR)  # INKLING-THINK: reasoning text although thinking off was asked
         e["reasoning_effort_sent"] = run.get("reasoning_effort_sent")
         e["thinking_off_note"] = run.get("thinking_off_note")
         entries.append(e)

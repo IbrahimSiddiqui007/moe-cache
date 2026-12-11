@@ -7031,13 +7031,17 @@ def template_stage(a, extra, model, dry=False):
     """AGENTS-992, stage "chat template": a model whose own template raises "System message must be at the beginning." (Qwen3.8: 27B, Flash-Next) answers HTTP 500 to
     Claude Code, which sends system messages mid-conversation. Gives llama-server a copy fixed by one line (a later system message becomes a user turn; made from the
     model's own template, planner/chat_template_fix.py) with --chat-template-file, plus --jinja when the template file needs it. Your own --chat-template[-file] / --no-jinja
-    after -- win. Returns the flags to add."""
+    after -- win. INKLING-THINK: Inkling 2's own template cannot turn thinking off (reasoning_effort "none", enable_thinking false and --reasoning off were all ignored,
+    and a turn could think until max_tokens with no answer); its copy opens the answer as a text block when thinking is off. Returns the flags to add."""
     try:
         planner_path()
         import chat_template_fix as ctf
         if ctf.user_chose_template(extra):
+            if ctf.needs_inkling_fix(ctf.model_template(model)):
+                say("moe-cache: WARNING: you chose your own chat template; this model's own template cannot turn thinking off (reasoning_effort \"none\", "
+                    "enable_thinking false and --reasoning off are ignored by it), so unless your template handles it, thinking stays on", err=True)
             return []
-        path, _ = ctf.fixed_template_file(model, CACHE_DIR, write=not dry)
+        path, text = ctf.fixed_template_file(model, CACHE_DIR, write=not dry)
         if not path and ctf.needs_fix(ctf.model_template(model)):
             say("moe-cache: WARNING: this model's chat template refuses system messages in the middle of a conversation (Claude Code sends them: HTTP 500), and the automatic "
                 "fix does not recognise its shape; pass your own template: -- --chat-template-file FIXED.jinja", err=True)
@@ -7046,11 +7050,31 @@ def template_stage(a, extra, model, dry=False):
         return []
     if not path:
         return []
-    say("moe-cache: this model's chat template refuses system messages in the middle of a conversation (some clients, Claude Code among them, send them: such a request would fail with HTTP 500 "
-        f"\"System message must be at the beginning\"); using a copy fixed by one line, a later system message becomes a user turn: {path}; "
-        "for such requests the prompt the model sees, and so the answer, differs from plain llama.cpp's "
-        "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
+    if text and text.endswith(ctf.INKLING_SUFFIX):
+        say("moe-cache: this model's own chat template cannot turn thinking off (it ignores reasoning_effort \"none\", enable_thinking false and --reasoning off: "
+            "the model thinks anyway and can spend the whole answer length thinking, with no answer); using a copy that opens the answer without a thinking block "
+            f"when thinking is off: {path}; with thinking on the prompt is the model's own "
+            "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
+    else:
+        say("moe-cache: this model's chat template refuses system messages in the middle of a conversation (some clients, Claude Code among them, send them: such a request would fail with HTTP 500 "
+            f"\"System message must be at the beginning\"); using a copy fixed by one line, a later system message becomes a user turn: {path}; "
+            "for such requests the prompt the model sees, and so the answer, differs from plain llama.cpp's "
+            "(--chat-template-file FILE after -- uses your own; --exact or --stock keeps the model's own template)")
     return ["--chat-template-file", path] + ([] if "--jinja" in extra else ["--jinja"])
+
+
+def template_own_note(a, extra, model):
+    """INKLING-THINK (R22): --exact / --stock keep the model's own template; when that template cannot turn thinking off, say so at start. Returns [] (no flags)."""
+    try:
+        planner_path()
+        import chat_template_fix as ctf
+        if not ctf.user_chose_template(extra) and ctf.needs_inkling_fix(ctf.model_template(model)):
+            say("moe-cache: WARNING: " + ("--exact" if a.exact else "--stock") + " keeps this model's own chat template, which cannot turn thinking off: "
+                "reasoning_effort \"none\", enable_thinking false and --reasoning off are ignored, the model thinks on every turn and can use the whole answer "
+                "length thinking (no answer); without " + ("--exact" if a.exact else "--stock") + " the launcher uses a copy that honours thinking off", err=True)
+    except Exception as e:
+        say(f"moe-cache: could not check the chat template ({type(e).__name__}: {e})", err=True)
+    return []
 
 
 # ---- LAUNCHER-994: measured auto-tune (logic and cache file: bin/moe_cache_autotune.py) ------------------------------------------------------------------------
@@ -7867,7 +7891,7 @@ def _launch_plan(a, extra, argv, machine):
     alias, slotdir = agent_stage(a, extra, model)
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
     # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
-    extra += [] if (a.exact or a.stock) else template_stage(a, extra, model, dry)
+    extra += template_own_note(a, extra, model) if (a.exact or a.stock) else template_stage(a, extra, model, dry)
     extra += mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False))
     extra += sampling_args(a.no_sampling_defaults or a.exact or a.stock, a.agent, model, extra)
     host = bind_host(extra)
