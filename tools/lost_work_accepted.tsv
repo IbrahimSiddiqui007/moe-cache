@@ -63,7 +63,7 @@ archive/website-ef7a4d	archived	local archive tag on the laptop clone, not on or
 *claude/hot-tier-static	open	CACHE-1271: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	04f27b77c
 *claude/inkling-plan	open	INKLING-1250: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	520fb5457
 *claude/integ-1206	open	claude/integ-1206: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	44d12453b
-*claude/laptop-bugs	open	PLUGIN-1383: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	590c3582e,a3f98e1cd,fcaa659d3
+*claude/laptop-bugs	open	PLUGIN-1383: known opt-in bug (MOE_CACHE_GPU_COMPACT=1 with a forced split builds compact split ids as {1,1,R}; laptop Vulkan gave repeated tokens); fix 590c3582e (ids {1,R}) is NOT in v0.3.10 and is scheduled for v0.3.10.1 (main38 decision 2026-12-12, default path not affected)	590c3582e,a3f98e1cd,fcaa659d3
 *claude/launcher-audit	open	LAUNCHER-1408: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	580545147
 *claude/plugin-bugs-1209	open	PLUGIN-1454: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	854e86407,e7df6a861
 *claude/public-fixes	open	claude/public-fixes: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	33aa0bfff,672084a36,69bb214d0,a3928bc91,e4568c127
