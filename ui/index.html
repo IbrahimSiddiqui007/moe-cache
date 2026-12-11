@@ -666,11 +666,14 @@ $("aboutsessions").onclick = () => alert("In Agent mode the launcher saves each 
   "\n\nTo start without them: Settings → Don't restore saved agent sessions, or move a file to the Trash (✕ on the row; never deleted for good here).");
 
 /* ---------- settings (unchanged rules from the GUI1/GUI2 page) ---------- */
+// critic M1: the --approx tier is sent to a start only for a model whose plan says MoE (stock / gpu / cache); never while the kind is unknown, dense or an error.
+// The plan request and its key use the dropdown's own value (approx_raw), so recording the kind does not make the page plan the model a second time (critic m-f).
+function tierSent() { const k = (S.kinds || {})[S.sel]; return k && k != "dense" && k != "error" ? $("approx").value : ""; }
 function settings() {
   return { model: S.sel, ram: $("ram").value > 0 ? $("ram").value : "", vram: $("vram").value > 0 ? $("vram").value : "", ctx: S.ctx, mode: S.engine == "stock" ? "exact" : S.mode,
-           engine: S.engine, mtp: S.mtp, agent: $("agent").checked, no_warm: $("agent").checked && $("nowarm").checked, leave_room: $("leaveroom").checked, no_long_prompt: !$("longprompt").checked, approx: (S.kinds || {})[S.sel] == "dense" ? "" : $("approx").value, port: $("port").value, api_key: $("apikey").value };
+           engine: S.engine, mtp: S.mtp, agent: $("agent").checked, no_warm: $("agent").checked && $("nowarm").checked, leave_room: $("leaveroom").checked, no_long_prompt: !$("longprompt").checked, approx: tierSent(), approx_raw: $("approx").value, port: $("port").value, api_key: $("apikey").value };
 }
-function planKey(m) { const s = settings(); return [m, s.ram, s.vram, s.ctx, s.mode, s.agent, s.engine, s.mtp, s.leave_room, s.no_long_prompt, s.approx].join("|"); }
+function planKey(m) { const s = settings(); return [m, s.ram, s.vram, s.ctx, s.mode, s.agent, s.engine, s.mtp, s.leave_room, s.no_long_prompt, s.approx_raw].join("|"); }
 const segPainters = [];
 function seg(sel, key, cb) {
   const els = [...document.querySelectorAll(sel)];
@@ -791,7 +794,7 @@ async function planAll() {
       const k = planKey(path);
       if (S.plans[k]) continue;
       const s = settings();
-      try { S.plans[k] = await api(`/api/plan?model=${encodeURIComponent(path)}&ram=${s.ram}&vram=${s.vram}&ctx=${s.ctx}&mode=${s.mode}&engine=${s.engine}&mtp=${s.mtp}&agent=${s.agent ? 1 : 0}&leave_room=${s.leave_room ? 1 : 0}&no_long_prompt=${s.no_long_prompt ? 1 : 0}&approx=${encodeURIComponent(s.approx || "")}`); }
+      try { S.plans[k] = await api(`/api/plan?model=${encodeURIComponent(path)}&ram=${s.ram}&vram=${s.vram}&ctx=${s.ctx}&mode=${s.mode}&engine=${s.engine}&mtp=${s.mtp}&agent=${s.agent ? 1 : 0}&leave_room=${s.leave_room ? 1 : 0}&no_long_prompt=${s.no_long_prompt ? 1 : 0}&approx=${encodeURIComponent(s.approx_raw || "")}`); }
       catch (e) { S.plans[k] = { kind: "error", verdict: "error", reasons: [e.message] }; }
       paintModels();
     }

@@ -268,6 +268,29 @@ def size_matches(path, m):
     return not m.get("size") or abs(got - m["size"]) <= SIZE_TOLERANCE * m["size"]
 
 
+def catalogue_skips(folders):
+    """critic m-e: [(path, id, got_bytes, want_bytes, why)] for files named like a catalogue row that find_local does NOT take (size off by over 10 %, or a finetune by its name/header)."""
+    out = []
+    for f in folders:
+        for p in glob.glob(os.path.join(glob.escape(f), "*.gguf")) + glob.glob(os.path.join(glob.escape(f), "*", "*.gguf")):
+            b = os.path.basename(p)
+            if re.search(r"-\d{5}-of-\d{5}\.gguf$", b) and not re.search(r"-00001-of-\d{5}\.gguf$", b):
+                continue
+            for k, m in MODELS.items():
+                if re.search(m["pattern"], b):
+                    try:
+                        got = float(sum(os.path.getsize(q) for q in mc.model_parts(p)))
+                    except OSError:
+                        continue
+                    if not size_matches(p, m):
+                        out.append((os.path.abspath(p), k, got, m["size"], f"its size {got / 1e9:.1f} GB is not within 10 % of the catalogue's {m['size'] / 1e9:.1f} GB (another quant, a partial download or a finetune)"))
+                    else:
+                        ft = finetune_hint(p)
+                        if ft:
+                            out.append((os.path.abspath(p), k, got, m["size"], f"its name or header says '{ft}': a finetune, not the catalogue's file"))
+    return out
+
+
 def find_local(folders, ollama_stores=None):
     """{model id: path of the first file} for the candidates found in the folders (depth 2) and in Ollama's stores."""
     found = {}
@@ -279,7 +302,7 @@ def find_local(folders, ollama_stores=None):
             if is_draft_head(p):
                 continue
             for k, m in MODELS.items():
-                if k not in found and re.search(m["pattern"], b) and size_matches(p, m):
+                if k not in found and re.search(m["pattern"], b) and size_matches(p, m) and not finetune_hint(p, b):
                     found[k] = os.path.abspath(p)
     return find_ollama(found, ollama_stores)
 
@@ -288,20 +311,47 @@ NOT_A_MODEL_TYPES = ("imatrix", "adapter", "mmproj", "lora")           # general
 DRAFT_ARCHS = ("dflash", "eagle", "medusa")                               # architectures that are draft heads: they run beside a model, not on their own
 
 
-def dense_fit_words(size, ram_cap, vram=None, kv=None):
-    """(key, words) for a dense file of `size` bytes: where it fits. key: gpu | ram | split | drive | unknown. ram_cap: bytes the server may use; vram: free GPU bytes
-    (None = no GPU or unknown). A dense model that is bigger than RAM alone is not 'read from the drive' while RAM and the GPU together hold it (critic M2)."""
+DENSE_GPU_MARGIN = (0.5 + 0.3) * GIB      # critic m-h: the plan's 0.5 GiB margin plus the driver context and compute buffer (gguf_plan.DENSE_FIXED_GIB 0.3 GiB, measured on one laptop)
+
+
+def dense_fit_words(size, ram_cap, vram=None, kv=None, vram_free=False):
+    """(key, words) for a dense file of `size` bytes: where it fits. key: gpu | ram | split | drive | unknown. ram_cap: bytes the server may use; vram: GPU bytes (None = no GPU
+    or unknown, 0 = a GPU with nothing free), FREE bytes when vram_free else the card's TOTAL (the picker does not read free memory: the words say which). The GPU fit is an
+    ESTIMATE: f16 KV cache for kv bytes plus DENSE_GPU_MARGIN (critic m-b, m-g, m-h). A dense model bigger than RAM alone is not 'read from the drive' while RAM and the GPU together hold it (critic M2)."""
     if not ram_cap:
         return "unknown", ""
     need = size + mc.STOCK_HEADROOM
-    # critic m1: free VRAM, and the KV cache of the context counts (kv bytes; None = not known, then only the weights are judged and the words say so)
-    if vram and size + (kv or 0) + 0.5 * GIB <= vram:
-        return "gpu", ("weights and KV cache fit in GPU memory" if kv else "weights fit in GPU memory (the KV cache for your context is not counted)")
+    which = "free GPU memory" if vram_free else "the card's total GPU memory (its free memory is not read here)"
+    # critic m1: the KV cache of the context counts (kv bytes; None = not known, then only the weights are judged and the words say so)
+    if vram and size + (kv or 0) + DENSE_GPU_MARGIN <= vram:
+        return "gpu", (f"estimate: weights and f16 KV cache fit in {which}" if kv else f"estimate: weights fit in {which} (the KV cache for your context is not counted)")
     if need <= ram_cap:
         return "ram", "fits in RAM"
     if vram and need <= ram_cap + vram:          # critic m2: the same headroom as the RAM step
-        return "split", "bigger than RAM alone, fits RAM and GPU memory together: part of the layers run on the CPU (slower)"
-    return "drive", (f"bigger than RAM{' and GPU memory together' if vram else ' (no GPU memory found)'}: the part that does not fit is read from the drive for each token (slow)")
+        return "split", f"bigger than RAM alone, fits RAM and {which} together: part of the layers run on the CPU (slower)"
+    where = (" (no GPU memory found)" if vram is None else " (no free GPU memory right now)" if vram_free and vram == 0 else f" and {which} together")
+    return "drive", f"bigger than RAM{where}: the part that does not fit is read from the drive for each token (slow)"
+
+
+FINETUNE_WORDS = re.compile(r"abliterat|uncensor|heretic|finetune|fine-tune|merge|distill|\brp\b|roleplay|dpo|sft|lora|nsfw", re.I)
+
+
+def finetune_hint(path, name=None):
+    """critic m-d: the word that says a file is a finetune / merge of a catalogue model, from its file name, GGUF general.name / basename / finetune; None when nothing says so.
+    This catches finetunes that SAY they are one; a same-size finetune that says neither is not detected (only the catalogue's sha256 would)."""
+    names = [name or os.path.basename(path)]
+    try:
+        mc.planner_path()
+        from gguf_plan import read_meta, shards
+        meta = read_meta(shards(path)[0])
+        names += [str(meta.get(k) or "") for k in ("general.name", "general.basename", "general.finetune")]
+    except Exception:
+        pass
+    for n in names:
+        m = FINETUNE_WORDS.search(n)
+        if m:
+            return m.group(0).lower()
+    return None
 
 
 def other_local(folders, known=(), ram_cap=None, vram=None):
@@ -334,7 +384,15 @@ def other_local(folders, known=(), ram_cap=None, vram=None):
                 moe = any(k.endswith(".expert_count") and isinstance(v, int) and v > 0 for k, v in meta.items())
                 e["kind"] = "moe" if moe else "dense"
                 sib = next((k for k, m_ in MODELS.items() if re.search(m_["pattern"], b)), None)      # critic m3: named like a catalogue row, but not its file
-                e["note"] = (f"a different build of {MODELS[sib]['name']} (its size is not the catalogue's within 10 %: a finetune or another quant file), no measured plan for it" if sib else "")
+                e["note"] = ""
+                if sib:
+                    ft = finetune_hint(p, b)
+                    if ft:
+                        e["note"] = f"named like {MODELS[sib]['name']} but its name or header says '{ft}': a finetune, no measured plan for it"
+                    elif not size_matches(p, MODELS[sib]):
+                        e["note"] = f"a different build of {MODELS[sib]['name']} (its size is not the catalogue's within 10 %: another quant, a partial download or a finetune), no measured plan for it"
+                    else:
+                        e["note"] = f"a second copy of the catalogue file of {MODELS[sib]['name']} (same size; the first one found is the one used)"
                 fits = None if not ram_cap else e["size"] + mc.STOCK_HEADROOM <= ram_cap
                 if e["kind"] == "dense":
                     try:

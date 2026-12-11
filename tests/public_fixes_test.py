@@ -222,18 +222,18 @@ check('$("mondlg").classList.toggle("dense-model", p.model_kind == "dense")' in 
 import shutil, subprocess
 node = shutil.which("node")
 if node:
-    fn = re.search(r"function settings\(\) \{.*?\n\}\n", html, re.S).group(0)
+    fn = re.search(r"function tierSent\(\).*?\n", html).group(0) + re.search(r"function settings\(\) \{.*?\n\}\n", html, re.S).group(0)
     js = ("const els = {}; const $ = id => els[id] || (els[id] = { value: '', checked: false, parentElement: { classList: { contains: c => globalThis.denseOn } } });\n"
           "const S = { sel: 'm', engine: 'auto', mode: 'default', mtp: null, ctx: 8192, kinds: {} };\n" + fn + "\n"
           "els.approx = { value: 'careful' };\n"
-          "S.kinds.m = 'moe'; const a = settings().approx; S.kinds.m = 'dense'; const b = settings().approx; const c = els.approx.value; console.log(JSON.stringify([a, b, c]));\n")
+          "S.kinds.m = 'cache'; const a = settings().approx; S.kinds.m = 'dense'; const b = settings().approx; const c = els.approx.value; delete S.kinds.m; const d = settings().approx; S.kinds.m = 'error'; const e = settings().approx; const f = settings().approx_raw; console.log(JSON.stringify([a, b, c, d, e, f]));\n")
     jf = os.path.join(TMP0, "settings.js"); open(jf, "w").write(js)
     o = subprocess.run([node, jf], capture_output=True, text=True, timeout=30)
     try:
         got = json.loads(o.stdout.strip().splitlines()[-1])
     except Exception:
         got = [o.stdout[-200:], o.stderr[-300:]]
-    check(got == ["careful", "", "careful"], f"M4: settings() sends the tier for a MoE model, '' for a dense one, and the stored choice is kept in the dropdown ({got})")
+    check(got == ["careful", "", "careful", "", "", "careful"], f"M1/M4/m-f: settings() sends the tier for a MoE plan only: not for dense, unknown kind or error; the dropdown keeps it and the plan key uses the raw value ({got})")
 else:
     print("  skip M4 node check: no node")
 with tempfile.TemporaryDirectory() as tmp2:
@@ -264,7 +264,7 @@ with tempfile.TemporaryDirectory() as t3:
     check("qwen3.6-35b" not in pk.find_local([fi], ollama_stores=[]), "m3: a finetune with the name's prefix but 20 % off the size is not taken for the catalogue row")
     row = pk.other_local([fi], [])[0]
     check(pk.size_matches(ft, pk.MODELS["qwen3.6-35b"]) is False, "m3: size_matches refuses a file 20 % off")
-    check("a different build of" in row["note"] and "a different build of" in "\n".join(pk.other_local_lines([row])), "m3: it is listed as a different build of that model")
+    check("no measured plan" in row["note"] and "no measured plan" in "\n".join(pk.other_local_lines([row])), "m3: it is listed with a note (finetune by its name here; a plain size mismatch says 'a different build')")
 a_, w_ = mc.sampling_decide({"arch": "qwen35", "name": "Qwen3.8-27B"}, "Qwen3.8-27B-Q4_K_M.gguf", ["--reasoning", "on"], False)
 a2_, w2_ = mc.sampling_decide({"arch": "qwen35", "name": "Qwen3.6-27B"}, "Qwen3.6-27B-Q4_K_M.gguf", ["--reasoning", "on"], False)
 check("card of another model in this family" in w_ and "card of another model" not in w2_, "m5: the family note appears for a file that is not the card's model, not for the card's own model")
@@ -276,6 +276,50 @@ with tempfile.TemporaryDirectory() as t4:
     check("Fits in RAM" in ru2["summary"], "m6: unknown memory but the stock rule fits: says fits in RAM")
 html = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
 check("Your --approx choice" in html and '$("approx").value = ""' not in html and "S.kinds" in html, "m4: the --approx choice is kept in the dropdown (never wiped), the hint says so, settings() uses the remembered kind")
+
+# ---- critic 672084a3: M1, m-a .. m-h ----
+import moe_cache_approx as ax
+check(ax.mode_status("kv8", "Qwen3.8-27B-mixed-G.gguf") == "verified" and ax.mode_status("kv8", "Qwen3.8-27B-mixed-G.gguf", dense=True) == "unverified"
+      and ax.mode_status("kv8", "Qwen3.6-35B-A3B.gguf", dense=True) == "unverified", "M1: the gate's name match never marks a dense file verified")
+with tempfile.TemporaryDirectory() as t5:
+    d38 = os.path.join(t5, "Qwen3.8-27B-mixed-G.gguf"); make_gguf(d38, arch="qwen35")
+    r = lp.run_case("linux", ["--ram", "12", "--approx", "safe"], [], d38, t5)
+    o = r["stdout"] + r["stderr"]
+    cmdl = next((l for l in o.splitlines() if "llama-server" in l and " -m " in l), "")
+    check("--approx safe is NOT applied: this model is dense" in o and "-ctk" not in cmdl and "[verified]" not in o and "--approx safe" in o, "M1: launcher: --approx on a dense file prints it is not applied, no q8_0 KV, no [verified]")
+    r = lp.run_case("linux", ["--ram", "12", "--approx", "careful"], [], d38, t5)
+    o = r["stdout"] + r["stderr"]
+    check("NOT applied" in o and "--fast" not in next((l for l in o.splitlines() if "llama-server" in l and " -m " in l), ""), "M1: careful on dense: not applied, no --fast")
+# m-a: the whole printed line
+a_, w_ = mc.sampling_decide({"arch": "qwen35", "name": "Qwen3.8-27B"}, "Qwen3.8-27B-Q4_K_M.gguf", ["--reasoning", "on"], False)
+check(w_.startswith("moe-cache: sampling from the Qwen-family dense card (Qwen3.6-27B) model card (thinking): ") and "; this is the card of another model in this family, so this file's own card may differ" in w_
+      and "model card, a card" not in w_ and "card, a card of another" not in w_, f"m-a: the family note is its own clause after the card text ({w_[:110]})")
+# m-b / m-g / m-h
+check("total GPU memory" in w(10e9, 64e9, 24e9, kv=1e9)[1] and "free GPU memory" in w(10e9, 64e9, 24e9, kv=1e9, vram_free=True)[1] and w(10e9, 64e9, 24e9, kv=1e9)[1].startswith("estimate"),
+      "m-b/m-h: the GPU fit is labelled an estimate and says total or free GPU memory honestly")
+check(w(10e9, 8e9, 10.5e9, kv=0.4e9)[0] != "gpu" and w(10e9, 8e9, 11.4e9, kv=0.4e9)[0] == "gpu", "m-h: the margin includes the compute-buffer allowance (0.8 GiB)")
+check("no free GPU memory right now" in w(10e9, 8e9, 0, vram_free=True)[1] and "no GPU memory found" in w(10e9, 8e9, None, vram_free=True)[1] and "no free GPU memory right now" not in w(10e9, 8e9, 0)[1],
+      "m-g: 0 free is 'no free GPU memory right now', None is 'no GPU memory found'")
+# m-c / m-d / m-e
+with tempfile.TemporaryDirectory() as t6:
+    f6 = os.path.join(t6, "models"); os.makedirs(f6)
+    sz = int(pk.MODELS["qwen3.6-35b"]["size"])
+    one = os.path.join(f6, "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"); make_gguf(one, arch="qwen35moe", moe=True); sparsefile.truncate_path(one, sz)
+    two = os.path.join(f6, "copy"); os.makedirs(two); two = os.path.join(two, "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"); make_gguf(two, arch="qwen35moe", moe=True); sparsefile.truncate_path(two, sz)
+    hui = os.path.join(f6, "Huihui-Qwen3.6-35B-A3B-abliterated-Q4_K_M.gguf"); make_gguf(hui, arch="qwen35moe", moe=True); sparsefile.truncate_path(hui, sz)
+    f6l = pk.find_local([f6], ollama_stores=[])
+    check(f6l.get("qwen3.6-35b") == os.path.abspath(one) or f6l.get("qwen3.6-35b") == os.path.abspath(two), "m-d: the same-size file that SAYS finetune is not the catalogue row")
+    rows = {e["name"] + "@" + os.path.basename(os.path.dirname(e["path"])): e for e in pk.other_local([f6], f6l.values())}
+    hn = [e for e in rows.values() if "Huihui" in e["name"]][0]["note"]
+    cn = [e for e in rows.values() if e["name"].startswith("Qwen3.6")][0]["note"]
+    check("finetune" in hn and "abliterat" in hn and "second copy" in cn and "different build" not in cn, f"m-c/m-d: finetune by name/header labelled; a same-size duplicate is a second copy ({cn[:50]})")
+    sk = pk.catalogue_skips([f6])
+    check(any("finetune" in x[4] for x in sk) and not any("copy" in x[0] for x in sk), "m-e: catalogue_skips names the skipped finetune and why")
+    sm = os.path.join(f6, "x"); os.makedirs(sm); small = os.path.join(sm, "Qwen3.6-35B-A3B-Q4_K_M.gguf"); make_gguf(small, arch="qwen35moe", moe=True); sparsefile.truncate_path(small, int(sz * 0.7))
+    check(any("not within 10 %" in x[4] for x in pk.catalogue_skips([sm])), "m-e: a size mismatch is reported with the sizes")
+    import moe_cache_launch as ml
+    check("catalogue_skips" in open(os.path.join(HERE, "bin", "moe_cache_launch.py")).read() and "already exists" in open(os.path.join(HERE, "bin", "moe_cache_launch.py")).read(),
+          "m-e: launch prints why a same-named file was skipped and never downloads over an existing file (source check)")
 
 if fails:
     print(f"\n{len(fails)} FAILED")

@@ -453,6 +453,13 @@ def launch(argv, deps=None):
             say(f"     The disk has {gbs(rec['disk_missing'])} too little room for {rec['name']}. Free some space or choose another model (run this again, or use --models-dir).")
             return 1
         d = rec["download"]
+        for path_, id_, got_, want_, why_ in pk.catalogue_skips(pk.model_folders(a.models_dir)):          # critic m-e (R22): say why a file of this name was not taken
+            if id_ == rec["id"]:
+                say(f"     Skipped your file {path_}: {why_}. To use it anyway: --model PATH.")
+        clash = [p_ for p_ in (os.path.join(d["folder"], *fe["path"].split("/")) for fe in pk.CAT[rec["id"]]["files"]) if os.path.exists(p_)]
+        if clash:
+            say(f"     Not downloading: {clash[0]} already exists in {d['folder']} (a download would overwrite it) and is not the catalogue's file. Move it away, or use it with --model PATH.")
+            return 1
         say(f"     {rec['name']} is not on this PC. This is the download ({gbs(d['size'])}, from {d['source']}, into {d['folder']}):")
         for step in d["steps"]:
             say("       " + step)

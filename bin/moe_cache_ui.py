@@ -597,7 +597,7 @@ def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
     Never "cannot plan this model"."""
     R = out["reasons"]
     try:
-        vb = float(vram) * GIB if vram else (system_info().get("vram_free") or None)
+        vb = float(vram) * GIB if vram else system_info().get("vram_free")      # None = no GPU / unknown, 0 = a GPU with nothing free (critic m-g)
     except (TypeError, ValueError):
         vb = None
     try:
@@ -606,7 +606,7 @@ def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
         kvb = kv_bytes(shards(path)[0], int(ctx))
     except Exception:
         kvb = None
-    key, words = picker.dense_fit_words(size, avail, vb, kvb) if avail else ("unknown", "")
+    key, words = picker.dense_fit_words(size, avail, vb, kvb, vram_free=True) if avail else ("unknown", "")
     if key == "gpu":
         out.update(kind="dense", verdict="dense model: plain llama-server (fits in GPU memory)" if kvb else "dense model: plain llama-server (weights fit in GPU memory)")
     elif key == "ram" or (key == "unknown" and stock_fits):

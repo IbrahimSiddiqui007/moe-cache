@@ -2138,8 +2138,8 @@ def sampling_decide(meta, filename, extra, agent):
         gen = re.search(r"qwen[-_ ]?(3\.8|4)(?![.\d]*\d|exp)", names, re.I)     # only the two cards that were read
         label = f"Qwen{gen.group(1)}" if gen else "Qwen3.8 / Qwen4"
     card_of = DENSE_CARD_MODELS.get(arch)       # critic m5: the dense cards were read for named models only; any other file of the architecture gets a note
-    if card_of and not re.search(card_of, names, re.I):
-        label += ", a card of another model in this family: this file's own card may differ"
+    fam_note = ("; this is the card of another model in this family, so this file's own card may differ"          # critic m-a: its own clause after the card text
+                if card_of and not re.search(card_of, names, re.I) else "")
     kw = (arg_after(extra, "--chat-template-kwargs") or "").replace(" ", "")
     rea = arg_after(extra, "-rea", "--reasoning")
     budget = arg_after(extra, "--reasoning-budget")
@@ -2182,10 +2182,10 @@ def sampling_decide(meta, filename, extra, agent):
            + ("; with --agent, --reasoning on gives the card's precise-coding values" if agent and "code" in modes else "") if unknown else
            {"think": "thinking", "nothink": "non-thinking", "code": "thinking, its precise-coding values for --agent"}[mode])
     if not args:        # every other value is yours or the GGUF's: the note about the presence penalty is still said (LAUNCHER-1462 plan review, finding 1)
-        return [], f"moe-cache: sampling ({label} model card, {why}): {left}; --no-sampling-defaults turns this line off"
+        return [], f"moe-cache: sampling ({label} model card, {why}): {left}{fam_note}; --no-sampling-defaults turns this line off"
     # LAUNCHER-1464 (trap 1): llama-server uses these for every request that leaves a field out, so such answers differ from plain llama.cpp's
     return args, (f"moe-cache: sampling from the {label} model card ({why}): {' '.join(args)}"
-                  + (f"; {', '.join(kept)} from the GGUF" if kept else "") + (f"; {left}" if left else "")
+                  + (f"; {', '.join(kept)} from the GGUF" if kept else "") + (f"; {left}" if left else "") + fam_note
                   + "; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's "
                   f"({', '.join(LLAMA_SAMPLING_DEFAULTS[f] for f in args[::2] if f in LLAMA_SAMPLING_DEFAULTS)}); requests that send their own values win; "
                   "--no-sampling-defaults or --exact turns it off")
@@ -5794,10 +5794,16 @@ def approx_stage(a, model):
             raise SystemExit("--approx-off / --approx-unverified need --approx safe|careful|aggressive")
         return
     import moe_cache_approx as ax
+    if a.approx != "exact" and is_dense_model(model):         # critic M1 (R22): a dense model has no experts to skip; the gates were measured on MoE models only
+        say(f"moe-cache: --approx {a.approx} is NOT applied: this model is dense (no expert tensors); the tiers' 8-bit KV cache, expert skipping and drafting "
+            "were gate-checked on MoE models only, so a dense file runs with the default settings (use --kv-4bit or -- -ctk/-ctv to choose a KV type yourself)")
+        a.approx = ""
+        a.approx_off = a.approx_unverified = None
+        return
     if a.approx != "exact" and (a.exact or a.stock):
         raise SystemExit(f"--approx {a.approx} does not go with --{'exact' if a.exact else 'stock'}: the tier changes the answers, that option asks for the same answers as stock")
     try:
-        r = ax.resolve(a.approx, os.path.basename(model), off=a.approx_off, unverified=a.approx_unverified, user_fast=a.fast)
+        r = ax.resolve(a.approx, os.path.basename(model), off=a.approx_off, unverified=a.approx_unverified, user_fast=a.fast, dense=is_dense_model(model))
     except ax.ApproxError as e:
         raise SystemExit(str(e))
     if r["fast"] and not a.fast:
