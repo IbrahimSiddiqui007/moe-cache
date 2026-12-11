@@ -51,3 +51,25 @@ archive/pages-site	archived	local archive tag on the laptop clone, not on origin
 archive/planner-buffer-da6484	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	cec199547,2e8be3033,a7ec041f4,45d8856f6
 archive/room-all-paths	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	cec199547,2e8be3033
 archive/website-ef7a4d	archived	local archive tag on the laptop clone, not on origin: kept as a tag, nothing deleted (main38 decision 2026-12-04)	29fbfeef4,01cfc16a7,2eee99e64
+# 2026-12-12 (v0.3.10 tag, main38 decision under the owner's unattended release grant): open branches reviewed after the tag (merged into experimental or dropped then)
+*claude/audit-fixes	open	LAUNCHER-1431: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	bd4289a44,d5da0c988,e58099414
+*claude/code-tools	open	TOOLS-1420: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	3062db1aa,4f300fc3b,519671c6d,ba53e4c2c,fbde9f23b
+*claude/decode-readtime	open	DECODE-1436: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	120affc42,31c4fabb0,80cc6908c,b651fb6ac,c281c8b4b
+*claude/decode-sync	open	DECODE-1402: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	0dbcf0212,47b62ac29,59a29fa32,b1553f6b9,c328e1ca5
+*claude/drafting	open	LAUNCHER-1433: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	47a21bb3e,5231989d3,6525c4070,67c22da4b,832d5aa34,883d52aa7,a5bb2c2cb,b0566eb25,c584a7845,cda5aa0ae,da34fe3a7
+*claude/gpu12-speed	open	LAUNCHER-1382: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	f9c76990f
+*claude/gpu-prof	open	DECODE-1437: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	0cccffd7f,c6be206ad,ff08ca973
+*claude/hot-experts	open	claude/hot-experts: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	0b5bb76b0,1de578856,2bf976c4c,41498bd5c,650d191ce,66633d87b,85a1bbf78,93c8adcb1,9481da8c7,a504adc3e,afabb491f,bdfef89d2,c2dbc9b18,cf1c0f789,e7aded674,f13540c54
+*claude/hot-tier-static	open	CACHE-1271: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	04f27b77c
+*claude/inkling-plan	open	INKLING-1250: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	520fb5457
+*claude/integ-1206	open	claude/integ-1206: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	44d12453b
+*claude/laptop-bugs	open	PLUGIN-1383: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	590c3582e,a3f98e1cd,fcaa659d3
+*claude/launcher-audit	open	LAUNCHER-1408: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	580545147
+*claude/plugin-bugs-1209	open	PLUGIN-1454: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	854e86407,e7df6a861
+*claude/public-fixes	open	claude/public-fixes: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	33aa0bfff,672084a36,69bb214d0,a3928bc91,e4568c127
+*claude/refactor-p1	open	TOOLS-1419: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	aab8fe5ec,c39b41f0c,deaef9241,e8b7a601b
+*claude/refactor-p1b	open	TOOLS-1419: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	12222576a,6e6ce875a,868824317,aab8fe5ec,c39b41f0c,d8756f688,deaef9241,e8b7a601b
+*claude/refactor-p2	open	claude/refactor-p2: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	088903ff8,22ce6ca30,4ac4c10c6,58871781d,6e6ce875a,868824317,9182875aa,95c9a1441,aab8fe5ec,c170d109d,c39b41f0c,d8756f688,deaef9241,e8b7a601b,eb3f25897
+*claude/router-rec	open	DECODE-1442: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	186369a72,1d9936155,32bf489b3,bfebbe687,c6db5af2a,f97299c72
+*claude/sparse-kv	open	DECODE-1481: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	a2a20c410
+*claude/vk-device-order	open	claude/vk-device-order: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	452c41980,f44d9c24d,f509047db
