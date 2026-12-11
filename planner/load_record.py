@@ -198,6 +198,9 @@ def parse_log(lines):
             pending_oom = None
             continue
         if draft:
+            m = NUB_RE.search(line)
+            if m:
+                out["draft_n_ubatch"] = int(m.group(1))      # LAUNCHER-1480: the draft's own micro-batch (its size is stored for it, never for the target's)
             continue                                         # the draft context's own n_ctx / n_ubatch / KV type are not the target's
         for rx, key in ((NCTX_RE, "n_ctx"), (NUB_RE, "n_ubatch")):
             m = rx.search(line)
@@ -361,6 +364,9 @@ def _short(x, n=40):
     return x if len(x) <= n else x[:n - 3] + "..."
 
 
+NO_LOAD_YET = "no load of this model was recorded on this machine yet (the first real start records it)"
+
+
 def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
     """LAUNCHER-1480 (R22: no silent fallback): why the plan found no recorded load to use. Returns {"buffers": text, "weights": text} for the parts that found
     nothing (a key is missing when that part was found, or nothing explains it). The text names the stored load of this model that came closest and each field
@@ -380,7 +386,7 @@ def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
         except ValueError:
             return None
 
-    def describe(kind, names, want, ok_field):
+    def describe(kind, names, want, ok_field, ubs=ubs):
         best = None
         for i, (k, e) in enumerate(d[kind].items()):
             v = parse(k)
@@ -392,7 +398,7 @@ def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
                     continue
                 if name == "ub":
                     if int(v[j] or 0) not in ubs:
-                        diffs.append(f"micro-batch -ub {v[j]} (this plan looks up -ub {', '.join(map(str, ubs))})")
+                        diffs.append(f"micro-batch -ub {v[j]} (this plan: -ub {', '.join(map(str, ubs))}; the compute buffer grows with it)")
                 elif v[j] != want[j]:
                     if name == "machine":
                         diffs.append(f"another GPU or driver ({_short(v[j])}; now {_short(want[j])}): a new driver is measured again")
@@ -413,10 +419,14 @@ def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
 
     has = lambda e, k: isinstance(e, dict) and isinstance(e.get(k), (int, float)) and e[k] > 0
     if not any((parse(k) or [None, None, None])[2] == model for kind in ("buffers", "weights") for k in d[kind]):
-        none = "no load of this model was recorded on this machine yet (the first real start records it)"
-        return {"buffers": none, "weights": none}
-    b = describe("buffers", ("machine", "build", "model", "ctx", "ub", "kv"), want_b, lambda e: has(e, "compute_mib") or has(e, "context_mib"))
+        none = NO_LOAD_YET
+        return {"buffers": none, "weights": none, "buffers_by_ub": {u: none for u in ubs}}
+    bnames, bok = ("machine", "build", "model", "ctx", "ub", "kv"), (lambda e: has(e, "compute_mib") or has(e, "context_mib"))
+    b = describe("buffers", bnames, want_b, bok)
     out["buffers"] = b or "no load of this model at this context, micro-batch and KV type was recorded on this GPU and llama.cpp build"
+    # Codex d061ace4 M: per micro-batch, so a plan whose own -ub found nothing says why even when another -ub has a record (the 2048 / 4096 case)
+    out["buffers_by_ub"] = {u: describe("buffers", bnames, want_b, bok, ubs=[u])
+                            or f"no load of this model at -ub {u}, this context and KV type was recorded on this GPU and llama.cpp build" for u in ubs}
     w = describe("weights", ("machine", "build", "model", "mtp"), (machine, build, model, bool(mtp)), lambda e: has(e, "non_expert_mib"))
     out["weights"] = w or "no load of this model was recorded on this GPU and llama.cpp build"
     return out
@@ -530,6 +540,19 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
             out["why_not"] = ("MTP was on but the log has no 'creating MTP draft context' line, so the target's and the draft's buffers cannot be told apart: "
                               "nothing of this load was stored")
         return out
+    # LAUNCHER-1480 (Codex d061ace4 M): every entry of this load (buffers, draft, failed edge and its clearing) is keyed by what llama-server REALLY ran: the micro-batch
+    # (llama.cpp caps -ub at -b and the context: `-ub 4096` without -b runs 2048) and the KV types from its own lines; ub / kv are what the command was expected to run
+    notes = []
+    run_ub = rec.get("n_ubatch")
+    if run_ub is not None and run_ub != int(ub or 0):
+        out["at_ub"] = int(run_ub)
+        if int(ub or 0):
+            notes.append(f"llama-server ran at micro-batch {run_ub}, not the -ub {int(ub or 0)} expected for this command (llama.cpp caps -ub at -b and the context size): "
+                         f"this load is stored for -ub {run_ub}")
+    kvt = rec.get("kv_type")
+    if kvt and kv is not None and kvt != kv_name(kv):
+        out["at_kv"] = kvt
+        notes.append(f"llama-server ran the KV cache as {kvt}, not the {kv_name(kv)} of the command: this load is stored for {kvt}")
     if rec.get("oom") and n_cpu_moe is not None:
         out["edges"] = {"fail_ncmoe": int(n_cpu_moe), "free_mib": round(free_now_mib) if free_now_mib else None, "at": now}
     elif n_cpu_moe is not None and rec.get("model_mib") and (rec.get("compute_mib") or rec.get("context_mib")):
@@ -538,20 +561,14 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
         out["weights"] = {"non_expert_mib": round(rec["model_mib"] - gpu_expert_mib, 1), "at": now}
     comp = rec.get("compute_mib") or rec.get("failed_compute_mib")
     if (comp or rec.get("context_mib")) and mtp and not rec.get("draft_mib"):
-        out["why_not"] = "MTP was on but the log gave no figure for the draft context, so its lines may be mixed into the target's: the buffer sizes were not stored"
+        notes.append("MTP was on but the log gave no figure for the draft context, so its lines may be mixed into the target's: the buffer sizes were not stored")
     if (comp or rec.get("context_mib")) and not (mtp and not rec.get("draft_mib")):      # an MTP log without a draft figure may have the draft's lines mixed into the target's
-        run_ub = rec.get("n_ubatch")
         if rec.get("n_ctx") not in (None, int(ctx)):
-            out["why_not"] = (f"llama-server ran at context {rec['n_ctx']}, not the planned {int(ctx)}: the buffer sizes were not stored (they belong to another context)")
-        elif run_ub is not None and run_ub != int(ub or 0):
-            # LAUNCHER-1480: llama.cpp caps the micro-batch at the batch size (llama-context.cpp: n_ubatch = min(n_batch, n_ubatch)), so `-ub 4096` without `-b`
-            # runs at 2048 (and a command with no -ub runs llama.cpp's own). The buffers are what the micro-batch that really ran needs: stored under it (before, they
-            # were dropped without a word)
-            out["at_ub"] = int(run_ub)
-            if int(ub or 0):
-                out["why_not"] = (f"llama-server ran at micro-batch {run_ub}, not the -ub {int(ub or 0)} of the command (llama.cpp caps -ub at the batch size -b): "
-                                  f"the buffer sizes are stored for -ub {run_ub}")
-        if rec.get("n_ctx") in (None, int(ctx)):     # the log must be the plan's own load (its micro-batch: the one that ran, above)
+            notes.append(f"llama-server ran at context {rec['n_ctx']}, not the planned {int(ctx)}: the buffer sizes were not stored (they belong to another context)")
+        else:
+            if run_ub is None and int(ub or 0):
+                notes.append(f"the log has no n_ubatch line: the buffer sizes are stored for -ub {int(ub)}, the micro-batch llama.cpp runs for this command by its own rule "
+                             "(the smallest of -ub, -b and the context size)")
             b = {"at": now}
             if comp:
                 b["compute_mib"] = round(float(comp), 1)
@@ -559,9 +576,15 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
                 b["context_mib"] = round(float(rec["context_mib"]), 1)
             out["buffers"] = b
             if mtp and rec.get("draft_mib"):
-                # LAUNCHER-813: the draft's micro-batch is stored (the launcher records an MTP load only when the draft ran at the target's -ub); lookup ignores
-                # entries without it: they were saved before this field and may come from a draft that ran at its own --spec-draft-n-ubatch
-                out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "draft_ub": int(out.get("at_ub") or ub or 0), "at": now}
+                # LAUNCHER-813 / 1480: the draft's size is stored with the draft's OWN micro-batch from its log lines; lookup uses it only at that -ub. Without that line
+                # it is not stored (a draft at its own --spec-draft-n-ubatch would be filed under the wrong size)
+                dub = rec.get("draft_n_ubatch")
+                if dub:
+                    out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "draft_ub": int(dub), "at": now}
+                else:
+                    notes.append("the log has no n_ubatch line for the MTP draft context: the draft's size was not stored")
+    if notes:
+        out["why_not"] = "; ".join(notes)
     if not mtp and free_plan_mib and rec.get("free_start_mib") is not None and rec.get("total_mib"):
         # what the plan's free figure overstates: the plan's figure minus what the device really had free when this process started loading, plus what was
         # held at exit beyond the context made at start and llama's own buffers (CUDA work buffers, the plugin's block)
@@ -581,8 +604,9 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
     try:
         with _store_lock(cache_dir):
             d = _read(cache_dir)
-            bkey = _key(machine, build, model, int(ctx), int(ent.get("at_ub") or ub or 0), kv_name(kv))      # LAUNCHER-1480: the micro-batch that really ran
-            ekey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv), engine, bool(mtp))
+            run_ub, run_kv = int(ent.get("at_ub") or ub or 0), ent.get("at_kv") or kv_name(kv)      # LAUNCHER-1480: what really ran, for every keyed entry
+            bkey = _key(machine, build, model, int(ctx), run_ub, run_kv)
+            ekey = _key(machine, build, model, int(ctx), run_ub, run_kv, engine, bool(mtp))
             for kind, key in (("weights", _key(machine, build, model, bool(mtp))), ("buffers", bkey), ("overhead", _key(machine, build, engine, bool(mtp), free_source)),
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:

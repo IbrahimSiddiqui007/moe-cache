@@ -110,9 +110,10 @@ check(abs(ent32["weights"]["non_expert_mib"] - 1596.8) < 0.2 and ent32["buffers"
 gap = ent32["overhead"]["gap_mib"]
 check(abs(gap - (FREE_PLAN - 7731 + (205 - (7857 - 7731)))) < 0.2, f"the overhead the free figure overstates: 8161 - 7731 free at load + 79 MiB grown after load = {gap} MiB")
 ent64 = lr.entries(oom64, 65536, 2048, ("f16", "f16"), "stock", False, gguf_plan.gpu_expert_bytes(lay, 25) / MIB, FREE_PLAN, "nvidia-smi")
-check(ent64 == {"buffers": {"compute_mib": 788.0, "at": ent64["buffers"]["at"]}}, f"a failed 64k load stores only its compute buffer ({ent64})")
+check({k: v for k, v in ent64.items() if k != "why_not"} == {"buffers": {"compute_mib": 788.0, "at": ent64["buffers"]["at"]}} and "no n_ubatch line" in ent64.get("why_not", ""),
+      f"a failed 64k load stores only its compute buffer, and says its log had no n_ubatch line (LAUNCHER-1480: not filed under argv silently) ({ent64})")
 _other = lr.entries({"compute_mib": 500.0, "n_ctx": 4096, "n_ubatch": 512}, 32768, 2048, False, "stock", False, None, None, None)
-check(set(_other) == {"why_not"} and "context 4096" in _other["why_not"],
+check("buffers" not in _other and "context 4096" in _other["why_not"],
       f"a log of another context is not stored under this plan's key, and says why (LAUNCHER-1480: {_other})")
 
 cache = tempfile.mkdtemp(prefix="placement-cache-")
@@ -295,17 +296,19 @@ class _M2:
 
 A2 = types.SimpleNamespace(vram=None)
 _nb = mc.measured_loads(A2, LS, TWIN, 32768, False, _M2(), False, False, None, "nvidia-smi")
-check(set(_nb) == {"miss", "miss_weights"} and "another llama.cpp build" in _nb["miss"] and "another llama.cpp build" in _nb["miss_weights"],
+check("buffers" not in _nb and {"miss", "miss_weights", "miss_by_ub"} <= set(_nb) and "another llama.cpp build" in _nb["miss"] and "another llama.cpp build" in _nb["miss_weights"],
       f"launcher: no record for this build yet: no sizes, and the stored load of another build is named as skipped (LAUNCHER-1480: {_nb})")
 lr.save(cache, GID, build, MID, 32768, 2048, ("f16", "f16"), "stock", False, ent32, free_source="nvidia-smi")
 got = mc.measured_loads(A2, LS, TWIN, 32768, False, _M2(), False, False, None, "nvidia-smi")
 check(got.get("buffers", {}).get(2048, {}).get("compute_mib") == 660.0 and got.get("gap_mib") == gap, f"launcher: the record is found ({got})")
-check(mc.measured_loads(types.SimpleNamespace(vram="8"), LS, TWIN, 32768, False, _M2(), False, False, None, "nvidia-smi") == {}, "launcher: --vram given: no record used")
+_vr = mc.measured_loads(types.SimpleNamespace(vram="8"), LS, TWIN, 32768, False, _M2(), False, False, None, "nvidia-smi")
+check(set(_vr) == {"miss"} and "--vram" in _vr["miss"], f"launcher: --vram given: no record used, and the plan says so (LAUNCHER-1480: {_vr})")
 lr.save(cache, GID, build, MID, 32768, 128, ("f16", "f16"), "stock", False, {"buffers": {"compute_mib": 153.3, "context_mib": 768.0, "at": "t"}}, free_source="nvidia-smi")
 got128 = mc.measured_loads(A2, LS, TWIN, 32768, False, _M2(), False, False, None, "nvidia-smi")
 check(got128.get("buffers", {}).get(128, {}).get("compute_mib") == 153.3, f"launcher: a load recorded at the looped-model rule's -ub 128 is found (LAUNCHER-1303; got {got128.get('buffers')})")
 os.environ["MOE_CACHE_LOAD_RECORD"] = "0"
-check(mc.measured_loads(A2, LS, TWIN, 32768, False, _M2(), False, False, None, "nvidia-smi") == {}, "launcher: MOE_CACHE_LOAD_RECORD=0: no record used")
+_off = mc.measured_loads(A2, LS, TWIN, 32768, False, _M2(), False, False, None, "nvidia-smi")
+check(set(_off) == {"miss"} and "MOE_CACHE_LOAD_RECORD=0" in _off["miss"], f"launcher: MOE_CACHE_LOAD_RECORD=0: no record used, and the plan says so ({_off})")
 del os.environ["MOE_CACHE_LOAD_RECORD"]
 check(mc.user_set_log_verbosity(["llama-server", "-lv", "3"], {}) and mc.user_set_log_verbosity(["x"], {"LLAMA_ARG_LOG_VERBOSITY": "2"}) and not mc.user_set_log_verbosity(["x"], {}),
       "the user's own log level is left alone")
@@ -497,7 +500,7 @@ atexit.register(shutil.rmtree, cache2, True)
 # 1. MTP: the draft context is told apart by llama-server's own marker line and counted separately
 i_comp = next(i for i, l in enumerate(L) if "CUDA0 compute buffer size" in l)
 DRAFT = ["0.02.600.000 I common_speculative_init_result: creating MTP draft context against the target model 'x.gguf'",
-         "0.02.600.100 I llama_context: n_ctx                 = 4096", "0.02.600.101 I llama_context: n_ubatch              = 512",
+         "0.02.600.100 I llama_context: n_ctx                 = 4096", "0.02.600.101 I llama_context: n_ubatch              = 2048",
          "0.02.600.200 I llama_kv_cache:      CUDA0 KV buffer size =    64.00 MiB", "0.02.600.300 I llama_memory_recurrent:      CUDA0 RS buffer size =    10.00 MiB",
          "0.02.600.400 I sched_reserve:      CUDA0 compute buffer size =   150.00 MiB"]
 LM = L[:i_comp + 2] + DRAFT + L[i_comp + 2:]

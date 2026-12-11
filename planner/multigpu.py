@@ -104,7 +104,8 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
         per[last] = round(per[last] + draft / 2**30, 2)
     why.append(f"{L - n} of {L} layers of experts on the GPUs; layers per card (of {L + 1} slots incl. the output layer): {counts}; planned use per card GiB: {per}"
                + (f" (incl. {draft_mib:.0f} MiB of draft memory on the last card)" if draft else ""))
-    return {"n_cpu_moe": n, "ub": u, "tensor_split": ",".join(str(c) for c in counts), "per_card_gib": per, "cards_used": used, "gpu_cache_mib": 0, "why": why}
+    return {"n_cpu_moe": n, "ub": u, "tensor_split": ",".join(str(c) for c in counts), "per_card_gib": per, "cards_used": used, "gpu_cache_mib": 0, "why": why,
+            **({"ub_over": probe["ub_over"]} if probe.get("ub_over") else {})}      # LAUNCHER-1480: an asked -ub over-full even on the largest card (launcher warns)
 
 
 # ---- launcher side (PROTOTYPE, behind `--multi-gpu`; pure functions so a test can fake the devices) ---------------------------------------------------

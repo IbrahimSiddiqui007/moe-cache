@@ -124,8 +124,9 @@ check(m_st.get("buffers", {}).get(2048, {}).get("compute_mib") == 660.0, "the sa
 
 # ---- 3. a missing load ----
 c3 = fresh_cache()
-check(mc.measured_loads(A, LS, TWIN, 32768, False, _M(), True, False, None, "room") == {}, "no load file at all: nothing measured")
-r3, t3 = rows({})
+m3n = mc.measured_loads(A, LS, TWIN, 32768, False, _M(), True, False, None, "room")
+check("buffers" not in m3n and m3n.get("miss") == lr.NO_LOAD_YET, f"no load file at all: nothing measured, and the reason is no load yet ({m3n})")
+r3, t3 = rows(m3n)
 check(r3["gpu_compute_mib"]["source"] == "constant" and "no load of this model" in r3["gpu_compute_mib"]["why"], f"...the compute row says no load was recorded ({r3['gpu_compute_mib']['why']})")
 lr.save(c3, GID, BUILD, "other.gguf:1:abc", 32768, 2048, ("f16", "f16"), "plugin", False, ent_plain)
 m3 = mc.measured_loads(A, LS, TWIN, 32768, False, _M(), True, False, None, "room")
@@ -227,10 +228,142 @@ def pf_row(tuned):
     return next(r for r in pf.build(st)["settings"] if r["setting"] == "n_cpu_moe")["why"]
 
 
-check("which was skipped and why" in pf_row(t_b) and "no load of this model was recorded here yet" not in pf_row(t_b),
+check("another llama.cpp build" in pf_row(t_b) and "no load of this model was recorded" not in pf_row(t_b),
       f"plan file: a skipped load of another build is not called 'no load recorded' ({pf_row(t_b)})")
-check("no load of this model was recorded here yet" in pf_row(t3), "plan file: with no record at all the line says so")
+check("no load of this model was recorded on this machine yet" in pf_row(t3), "plan file: with no record at all the line says so")
 check("partly measured" in pf_row(t_off), "plan file: the MTP-on load's buffers make the MTP-off plan 'partly measured'")
+
+
+# ---- 7. Codex d061ace4 findings (LAUNCHER-1480 round 2) ----
+# M: batch_plan / ran_ub: what llama.cpp runs; your own -b is never replaced; every form of the flags
+NS = types.SimpleNamespace
+bp = mc.batch_plan(NS(ub="auto"), ["-ub", "4096", "-b", "2048"], 65536)
+check(bp["asked"] == 4096 and bp["eff"] == 2048 and bp["cap"] == "-b" and not bp["add_b"], f"-ub 4096 -b 2048: llama.cpp runs 2048, capped by your -b, no -b added ({bp})")
+bp = mc.batch_plan(NS(ub="auto"), ["--ubatch-size=4096", "--batch-size=1024"], 65536)
+check(bp["asked"] == 4096 and bp["eff"] == 1024 and bp["user_b"] == 1024, f"the =N forms are read ({bp})")
+bp = mc.batch_plan(NS(ub="auto"), ["-ub", "4096"], 2048)
+check(bp["eff"] == 2048 and bp["cap"] == "the context size" and bp["add_b"], f"a 2048 context caps the batch too ({bp})")
+check(mc.ub_of_cmd(["x", "-ub", "4096", "-c", "65536"]) == 2048 and mc.ub_of_cmd(["x", "-ub", "4096", "-b", "4096", "-c", "65536"]) == 4096 and mc.ub_of_cmd(["x"]) is None,
+      "ub_of_cmd: the micro-batch a command runs (no -b: 2048; -b 4096: 4096; no -ub: None)")
+said.clear()
+ex = ["--ubatch-size=4096"]
+mc.user_batch_stage(ex, NS(ub="auto"), 65536)
+check(ex[-2:] == ["-b", "4096"] and any("can run -ub 4096" in x and "really" not in x for x in said), f"--ubatch-size=4096 gets its -b too; the line does not promise more than llama.cpp does ({said})")
+said.clear()
+ex = ["-ub", "4096"]
+mc.user_batch_stage(ex, NS(ub="auto"), 2048)
+check(any("context size" in x and "runs -ub 2048" in x for x in said), f"the line names the context cap when it applies ({said})")
+said.clear()
+ex = ["-ub", "1024"]
+mc.user_batch_stage(ex, NS(ub="auto"), 65536)
+check(ex == ["-ub", "1024"] and not said, "-b is only added where it is needed (-ub 1024: nothing)")
+# M: launcher --ub with your own -b after --: the launcher's -b is not appended
+said.clear()
+ex = ["-b", "2048"]
+ub_, n_, _ = mc.layers_stage(NS(ub="4096", fast=None, vram=None, gpu_margin=None, ram=None), ex, TWIN, 65536, "30", None, "off", False, {"n_cpu_moe": 30, "ub": 4096, "why": ["x"]}, None, None)
+check(ex == ["-b", "2048", "-ub", "4096"] and any("runs -ub 2048" in x and "-b 2048" in x for x in said), f"--ub 4096 with your -b 2048: your -b stays the only one, the line says 2048 runs ({ex}; {said})")
+ex = ["-ub", "4096", "-b", "2048"]
+ub_, n_, _ = mc.layers_stage(NS(ub="auto", fast=None, vram=None, gpu_margin=None, ram=None), ex, TWIN, 65536, "30", None, "off", False, {"n_cpu_moe": 30, "ub": 2048, "why": ["x"]}, None, None)
+check(ex == ["-ub", "4096", "-b", "2048"] and ub_ == "", f"your -ub and -b after --: nothing added ({ex})")
+ex = ["--ubatch-size=4096"]
+ub_, n_, _ = mc.layers_stage(NS(ub="auto", fast=None, vram=None, gpu_margin=None, ram=None), ex, TWIN, 65536, "30", None, "off", False, {"n_cpu_moe": 30, "ub": 2048, "why": ["x"]}, None, None)
+check(ex == ["--ubatch-size=4096", "-b", "4096"] and ub_ == "", f"--ubatch-size=4096 is your -ub: the launcher adds no -ub of its own ({ex})")
+
+# B1: a warm launch of `-- -ub 4096 -b 2048` is sized at 2048 and uses the record of its own (capped) load
+import launch_plan_test as lpt   # noqa: E402
+synth = os.path.join(tmp, "synthetic-moe.gguf")
+lpt.make_synthetic_model(synth)
+fdir = os.path.join(tmp, "fake")
+os.makedirs(fdir)
+for f in ("llama-server", "libggml-moe-cache.so"):
+    open(os.path.join(fdir, f), "w").write(f)
+
+
+class _FM(lpt.FakeMachine):
+    def gpu_identity(self): return GID
+
+
+saved = (mc.CACHE_DIR, mc.KEY_FILE, mc.default_llama_server, mc.WINDOWS)
+mc.CACHE_DIR = os.path.join(tmp, "cache-b1")
+mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key")
+mc.WINDOWS = False
+mc.default_llama_server = lambda refresh=False: os.path.join(fdir, "llama-server")
+try:
+    fls = os.path.join(fdir, "llama-server")
+    lr.save(mc.CACHE_DIR, GID, lr.build_id(fls), lr.model_id(synth), 65536, 4096, ("f16", "f16"), "plugin", False,
+            {"at_ub": 2048, "buffers": {"compute_mib": 333.0, "context_mib": 400.0, "at": "2026-12-11 11:00"}})
+    plans = {}
+    for name, ex in (("capped", ["-ub", "4096", "-b", "2048"]), ("uncapped", ["-ub", "4096", "-b", "4096"])):
+        a_, extra_, argv_ = mc.parse_server([synth, "--llama-server", fls, "--ram", "12", "--no-pin", "--always-plugin", "--ctx", "65536", "--plan-json", "--"] + ex)
+        out = __import__("io").StringIO()
+        with __import__("contextlib").redirect_stdout(out), __import__("contextlib").redirect_stderr(out):
+            plans[name] = mc.launch_plan(a_, extra_, argv_, machine=_FM(fdir, 8188, 7600), quiet=True)
+    pc = plans["capped"]
+    rc_ = {r["setting"]: r for r in (pc.tuned or {}).get("inputs", [])}
+    check(rc_.get("gpu_compute_mib", {}).get("source") == "measured" and rc_["gpu_compute_mib"]["value"] == 333 and pc.tuned["ub"] == 2048,
+          f"B1: `-- -ub 4096 -b 2048` is sized at -ub 2048 and uses the record of that load ({rc_.get('gpu_compute_mib')}, ub {pc.tuned and pc.tuned.get('ub')})")
+    check(mc.arg_after(pc.cmd, "-b") == "2048" and pc.cmd.count("-b") == 1, f"...your -b 2048 is the command's only -b ({[x for x in pc.cmd if x in ('-b', '-ub')]})")
+    ru = {r["setting"]: r for r in (plans["uncapped"].tuned or {}).get("inputs", [])}
+    check(ru.get("gpu_compute_mib", {}).get("source") != "measured" and "micro-batch -ub 2048 (this plan: -ub 4096" in ru["gpu_compute_mib"]["why"],
+          f"M: the same model at -ub 4096 has only a 2048 record: the compute row names it, even though another -ub has one ({ru.get('gpu_compute_mib', {}).get('why')})")
+    import moe_cache_planfile as pf2   # noqa: E402
+    pfr = {r["setting"]: r for r in pf2.build(pc)["settings"]}
+    check(pfr.get("ub_runs", {}).get("value") == 2048 and pfr["ub_runs"]["source"] == "llama", f"m: the plan file pins the micro-batch that runs ({pfr.get('ub_runs')})")
+    check(any(l.split()[:1] == ["ub_runs"] for l in pf2.summary(pf2.build(pc))), "...and the start summary prints it")
+finally:
+    mc.CACHE_DIR, mc.KEY_FILE, mc.default_llama_server, mc.WINDOWS = saved
+
+# B2: --multi-gpu with your -ub after --: the split is sized at the -ub the command runs; its own over-full result keeps the warning
+import multigpu   # noqa: E402
+seen_ub = []
+_orig_la = multigpu.launch_args
+multigpu.launch_args = lambda cards, path, ctx, kv_q8=False, ub=None, **kw: (seen_ub.append(ub), {"n_cpu_moe": 5, "args": ["--device", "A,B", "-ts", "1,1"], "line": "x",
+                                                                                                    "plan": {"ub": ub, "ub_over": {"over_mib": 10}}})[1]
+try:
+    a_mg = NS(ub="auto", gpu_margin=None, hybrid=False, multi_gpu=True)
+    mg = {"cards": [{"dev": "V0", "free_mib": 8000}, {"dev": "V1", "free_mib": 8000}], "vram_user": None, "ls": None}
+    nc, ex2 = mc.multi_gpu_apply(mg, a_mg, ["-ub", "4096", "-b", "4096"], TWIN, 65536, False, "", "off", "30", None, {"n_cpu_moe": 30}, _M(), False)
+    check(seen_ub == [4096] and a_mg.mg_ub_over, f"B2: the split planner gets -ub 4096 (not None) and its over-full result is kept ({seen_ub}, {getattr(a_mg, 'mg_ub_over', None)})")
+    seen_ub.clear()
+    mc.multi_gpu_apply(mg, a_mg, ["-ub", "4096", "-b", "2048"], TWIN, 65536, False, "", "off", "30", None, {"n_cpu_moe": 30}, _M(), False)
+    check(seen_ub == [2048], f"...and with -b 2048 it gets the 2048 that runs ({seen_ub})")
+finally:
+    multigpu.launch_args = _orig_la
+
+# M: the record keys every entry by what ran: failed edges and their clearing, the draft's own micro-batch, the KV type
+c7 = fresh_cache()
+oom = {"oom": True, "failed_compute_mib": 900.0, "n_ctx": 32768, "n_ubatch": 2048}
+e_oom = lr.entries(oom, 32768, 4096, ("f16", "f16"), "plugin", False, None, None, "room", n_cpu_moe=20, free_now_mib=7000)
+lr.save(c7, GID, BUILD, MID, 32768, 4096, ("f16", "f16"), "plugin", False, e_oom)
+check(lr.lookup_edge(c7, GID, BUILD, MID, 32768, 2048, ("f16", "f16"), "plugin", False) == 20 and lr.lookup_edge(c7, GID, BUILD, MID, 32768, 4096, ("f16", "f16"), "plugin", False) is None,
+      "a capped load's failed edge is filed at the -ub that ran (2048), never against an uncapped 4096 plan")
+ok_ld = dict(lv4)
+e_ok = lr.entries(ok_ld, 32768, 4096, ("f16", "f16"), "plugin", False, gguf_plan.gpu_expert_bytes(lay, 20) / MIB, None, "room", n_cpu_moe=20)
+lr.save(c7, GID, BUILD, MID, 32768, 4096, ("f16", "f16"), "plugin", False, e_ok)
+check(lr.lookup_edge(c7, GID, BUILD, MID, 32768, 2048, ("f16", "f16"), "plugin", False) is None, "...and a later capped load that came up clears that edge at the same -ub")
+LD = L[:i_comp + 2] + [x for x in DRAFT if "n_ubatch" not in x] + L[i_comp + 2:]
+e_nd = lr.entries(lr.parse_log(LD), 32768, 2048, ("f16", "f16"), "plugin", True, None, None, "room")
+check("drafts" not in e_nd and "no n_ubatch line for the MTP draft" in e_nd.get("why_not", ""), f"a draft whose micro-batch the log does not give is not stored, and said ({e_nd.get('why_not')})")
+LD2 = L[:i_comp + 2] + [x.replace("= 2048", "= 512") for x in DRAFT] + L[i_comp + 2:]
+e_d5 = lr.entries(lr.parse_log(LD2), 32768, 2048, ("f16", "f16"), "plugin", True, None, None, "room")
+check(e_d5.get("drafts", {}).get("draft_ub") == 512, f"the draft's size is stamped with the draft's own micro-batch (512), not the target's ({e_d5.get('drafts')})")
+kvlog = [l.replace("K (f16)", "K (q8_0)").replace("V (f16)", "V (q8_0)") for l in L]
+e_kv = lr.entries(lr.parse_log(kvlog), 32768, 2048, ("f16", "f16"), "plugin", False, None, None, "room")
+check(e_kv.get("at_kv") == "q8_0/q8_0" and "q8_0/q8_0" in e_kv.get("why_not", ""), f"a log whose KV type is not the key's is stored for the KV type that ran, and said ({e_kv.get('why_not')})")
+c7b = fresh_cache()
+lr.save(c7b, GID, BUILD, MID, 32768, 2048, ("f16", "f16"), "plugin", False, e_kv)
+check(lr.lookup(c7b, GID, BUILD, MID, 32768, 2048, True, "plugin", False).get("compute_mib") == 660.0 and "compute_mib" not in lr.lookup(c7b, GID, BUILD, MID, 32768, 2048, False, "plugin", False),
+      "...found under q8_0, not under f16")
+e_nub = lr.entries({k: v for k, v in lv4.items() if k != "n_ubatch"}, 32768, 2048, ("f16", "f16"), "plugin", False, None, None, "room")
+check("buffers" in e_nub and "no n_ubatch line" in e_nub.get("why_not", ""), "a log without n_ubatch: stored by llama.cpp's rule for the command, and said (not silently)")
+
+# M: the plan file line for a record that is off or bypassed
+r_off2, t_off2 = rows(mc.measured_loads(NS(vram="8", vram_user="8"), LS, TWIN, 32768, False, _M(), True, False, None, "room"))
+check("--vram" in pf_row(t_off2) and "no load of this model was recorded" not in pf_row(t_off2), f"plan file: --vram says the records are bypassed, not that none exist ({pf_row(t_off2)})")
+os.environ["MOE_CACHE_LOAD_RECORD"] = "0"
+r_off3, t_off3 = rows(mc.measured_loads(A, LS, TWIN, 32768, False, _M(), True, False, None, "room"))
+del os.environ["MOE_CACHE_LOAD_RECORD"]
+check("MOE_CACHE_LOAD_RECORD=0" in pf_row(t_off3), f"plan file: the record switched off says so ({pf_row(t_off3)})")
 
 print("load record match checks: " + (f"{len(fails)} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)
