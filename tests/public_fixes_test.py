@@ -333,7 +333,7 @@ with tempfile.TemporaryDirectory() as t6:
     sm = os.path.join(f6, "x"); os.makedirs(sm); small = os.path.join(sm, "Qwen3.6-35B-A3B-Q4_K_M.gguf"); make_gguf(small, arch="qwen35moe", moe=True); sparsefile.truncate_path(small, int(sz * 0.7))
     check(any("not within 10 %" in x[4] for x in pk.catalogue_skips([sm])), "m-e: a size mismatch is reported with the sizes")
     import moe_cache_launch as ml
-    check("catalogue_skips" in open(os.path.join(HERE, "bin", "moe_cache_launch.py")).read() and "already exists" in open(os.path.join(HERE, "bin", "moe_cache_launch.py")).read(),
+    check("download_precheck" in open(os.path.join(HERE, "bin", "moe_cache_launch.py")).read() and "already exists" in open(os.path.join(HERE, "bin", "moe_cache_pick.py")).read(),
           "m-e: launch prints why a same-named file was skipped and never downloads over an existing file (source check)")
 
 # ---- critic 69bb214d: m3, m6, m7, m8 ----
@@ -369,10 +369,28 @@ with tempfile.TemporaryDirectory() as t10:
     check(ML.needs_hf({"id": "bolt"}) is False, "m8: a row with sha256 + bytes needs no hf")
     os.makedirs(FakeDeps.folder); clashf = os.path.join(FakeDeps.folder, pk.CAT["bolt"]["files"][0]["path"]); os.makedirs(os.path.dirname(clashf), exist_ok=True); open(clashf, "wb").write(b"x")
     fd0 = FakeDeps(); ML.launch(["--model", "bolt", "--models-dir", md, "--yes", "--dry-run"], fd0)
-    check("is 0.00 GB of the catalogue's" in "\n".join(fd0.lines) and "replaces it" in "\n".join(fd0.lines) and "Not downloading" not in "\n".join(fd0.lines), "mi2: a cut-off file at the catalogue path is continued, with a printed 'replaces it' line")
+    t_ = "\n".join(fd0.lines)
+    check("Not downloading" in t_ and "never replaces or deletes a file of yours" in t_ and "--model PATH" in t_ and "replaces it" not in t_ and open(clashf, "rb").read() == b"x",
+          "MA2/hard rule: a wrong-size file at the catalogue path is refused with the way forward and left untouched (no 'replaces it' path)")
     sparsefile.truncate_path(clashf, int(pk.CAT["bolt"]["files"][0]["bytes"]) + 5)
     fd = FakeDeps(); ML.launch(["--model", "bolt", "--models-dir", md, "--yes"], fd)
-    check("not the complete catalogue file (a partial download or another file)" in "\n".join(fd.lines), "m6: the clash message says partial download or another file")
+    check("Not downloading" in "\n".join(fd.lines) and "more: another build" in "\n".join(fd.lines), "m6/MA2: a file that is larger than the catalogue's is refused too, with the byte count")
+    # HARD RULE: neither launch nor pick may fetch over / replace a final-name file that is not byte-exact
+    import moe_cache_fetch as fx2
+    bolt_f = pk.catalogue_files("bolt")[0]
+    for size_ in (1, int(bolt_f["bytes"]) + 5, int(bolt_f["bytes"]) - 7):
+        sparsefile.truncate_path(clashf, size_)
+        calls_ = []
+        _fetch = fx2.fetch; fx2.fetch = lambda *a_, **k_: calls_.append(a_) or None
+        _rep = os.replace; os.replace = lambda *a_, **k_: calls_.append(("os.replace",) + a_)
+        try:
+            e1 = pk.fetch_catalogue_files("bolt", FakeDeps.folder, lambda *_: None)
+            fdx = FakeDeps(); ML.launch(["--model", "bolt", "--models-dir", md, "--yes", "--download"], fdx)
+        finally:
+            fx2.fetch = _fetch; os.replace = _rep
+        check(e1 and "Not downloading" in e1 and not calls_ and os.path.getsize(clashf) == size_, f"hard rule: fetch_catalogue_files and launch refuse a final-name file of {size_:,} bytes; fetch/os.replace never called, file untouched")
+    r2 = fx2.fetch("http://127.0.0.1:1/x", clashf, int(bolt_f["bytes"]), bolt_f["sha256"], lambda *_: None)
+    check(r2 and os.path.getsize(clashf) == int(bolt_f["bytes"]) - 7, "hard rule: fx.fetch itself returns an error for a final-name file of the wrong size and leaves it alone")
 # node: planKey ignores the kind record (no second plan)
 if node:
     pk_fn = re.search(r"function planKey\(m\) \{.*?\n", html).group(0)
@@ -421,7 +439,10 @@ with tempfile.TemporaryDirectory() as tB:
 with tempfile.TemporaryDirectory() as tC:
     mkf(tC, qf[0]); mkf(tC, qf[1], 0.95)                            # C: both shards present, shard 2 cut short (mi5)
     st = pk.file_state(os.path.join(tC, *qf[0]["path"].split("/")), pk.MODELS["qwen4-35b"])
-    check(st[0] == "incomplete" and "cut short" in st[1] and pk.find_local([tC], []) == {}, f"mi5: a cut-short shard makes the set incomplete ({st[1][:70]})")
+    check(st[0] == "ok" and pk.find_local([tC], []) != {}, f"MA1: all shards present, total within tolerance: 'ok, not exact' and found ({st[:2]})")
+    mkf(tC, qf[1], 0.5)
+    st5 = pk.file_state(os.path.join(tC, *qf[0]["path"].split("/")), pk.MODELS["qwen4-35b"])
+    check(st5[0] == "incomplete" and pk.find_local([tC], []) == {}, f"mi5/MA1: a shard set whose total is far off (a shard half there) is incomplete ({st5[1][:70]})")
     mkf(tC, qf[1])
     check(pk.file_state(os.path.join(tC, *qf[0]["path"].split("/")), pk.MODELS["qwen4-35b"])[0] == "exact" and "qwen4-35b" in pk.find_local([tC], []), "mi6: every shard at its catalogue bytes is exact")
 with tempfile.TemporaryDirectory() as tD:
@@ -457,6 +478,29 @@ check("not applied: dense model" in src and "approx=applied" in src, "mi4: the m
 check(all("*" not in st_ for st_ in [pk.download_cmd(k_)["steps"][0] for k_ in pk.MODELS if pk.catalogue_files(k_)]) and pk.download_cmd("qwen4-35b")["steps"][0].count("--include") == 2 and pk.download_cmd("qwen4-35b")["own_fetch"],
       "pe2: every download step lists exactly the catalogue files (no glob) and the row is fetched by moe-cache itself")
 check("fetch_catalogue_files(r[\"id\"], d[\"folder\"]" in open(os.path.join(HERE, "bin", "moe_cache_pick.py"), encoding="utf-8").read() and callable(pk.fetch_catalogue_files), "pe1: pick's download path uses the same resumable fetch (the wrong-sha256 case is in picker_test)")
+
+# MA3: catalogue_skips judges a shard set exactly once, whatever order the folder is listed in
+import glob as _glob
+with tempfile.TemporaryDirectory() as tM:
+    mkf(tM, qf[0]); mkf(tM, qf[1], 0.5)                             # both shards, shard 2 half there: one incomplete set
+    res_ = {}
+    _g = _glob.glob
+    for name_, rev_ in (("forward", False), ("reversed", True)):
+        _glob.glob = lambda pat, _r=rev_: sorted(_g(pat), reverse=_r)
+        try:
+            res_[name_] = [(os.path.basename(x[0]), x[1], x[4][:12]) for x in pk.catalogue_skips([tM])]
+        finally:
+            _glob.glob = _g
+    check(res_["forward"] == res_["reversed"] and len(res_["forward"]) == 1, f"MA3: one entry for the set in either listing order ({res_})")
+# minors: DeepSeek min_free = remaining + (min_free - total); the disk need counts only what is left
+with tempfile.TemporaryDirectory() as tN:
+    for k_, m_ in pk.MODELS.items():
+        if m_.get("min_free"):
+            full = pk.need_free(k_, tN)
+            check(abs(full - max(pk.remaining_bytes(k_, tN) + 2e9, m_["min_free"])) < 1, f"minor: need_free of {k_} with nothing on disk = max(remaining + 2 GB, min_free)")
+            break
+    f0 = pk.catalogue_files("qwen4-35b")[0]; mkf(tN, f0)
+    check(pk.need_free("qwen4-35b", tN) < pk.need_free("qwen4-35b", tN + "/none"), "minor: need_free drops by the bytes already present")
 
 if fails:
     print(f"\n{len(fails)} FAILED")

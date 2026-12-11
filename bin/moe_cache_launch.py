@@ -106,7 +106,8 @@ class Deps:
 
     def fetch_files(self, rec, files, folder, say=print):
         """Download the catalogue files of rec (one resumable, sha256-checked path shared with `pick`: pk.fetch_catalogue_files). None, or an error sentence."""
-        return pk.fetch_catalogue_files(rec["id"], folder, say)
+        self.fetched = []
+        return pk.fetch_catalogue_files(rec["id"], folder, say, self.fetched)
 
     def verify(self, rec, say):
         """AUD-030: compare the downloaded files with the sha256 in models.json. Returns None when all match (or none is listed), else a sentence."""
@@ -121,12 +122,14 @@ class Deps:
             if not os.path.isfile(path):
                 bad.append(f"{f['name']} is missing in {folder}")
                 continue
+            if path in (getattr(self, "fetched", None) or []):          # our own fetch already checked this sha256 before the file got its name
+                continue
             say(f"     checking {f['name']} ({gbs(f['bytes'])}) against the checksum in models.json ...")
             got = sha256_file(path, f["bytes"], say)
             if got != f["sha256"]:
                 bad.append(f"{f['name']}: sha256 {got} is not the expected {f['sha256']}")
         return ("the downloaded file does not match the catalogue: " + "; ".join(bad) +
-                ". Nothing was started. Delete the file(s) and run the download again (a cut-off download resumes wrong sometimes); --no-verify skips this check.") if bad else None
+                ". Nothing was started. Move the file(s) away and run the download again; --no-verify skips this check.") if bad else None
 
     def start(self, cmd):
         return subprocess.Popen(cmd)
@@ -437,33 +440,18 @@ def launch(argv, deps=None):
     # 3/5 download
     if not model_path:
         say("\n3/5  Getting the model")
-        skips = [x for x in pk.catalogue_skips(pk.model_folders(a.models_dir)) if x[1] == rec["id"]]
-        for path_, id_, got_, want_, why_ in skips:          # critic m-e / m1 (R22): say why a file of this name was not taken, also when the disk is too small
-            say(f"     Skipped your file {path_}: {why_}. To use it anyway: --model PATH.")
+        mfolders = pk.model_folders(a.models_dir)
+        notes, refusal = pk.download_precheck(rec["id"], (rec.get("download") or {}).get("folder") or pk.default_download_folder(), mfolders)          # critic m1 / MA2: reasons first, also when the disk is too small
+        for n_ in notes:
+            say("     " + n_)
         if not rec["fits_disk"]:
             say(f"     The disk has {gbs(rec['disk_missing'])} too little room for {rec['name']}. Free some space or choose another model (run this again, or use --models-dir).")
             return 1
         d = rec["download"]
         own = pk.own_fetch(rec["id"])
-        folder_ = os.path.abspath(d["folder"])
-        elsewhere = [x for x in skips if x[4].startswith("incomplete") and not os.path.abspath(x[0]).startswith(folder_ + os.sep)]          # critic mi2
-        for x in elsewhere:
-            say(f"     Your partial download {x[0]} is not at {d['folder']}/<catalogue path>, so this download goes to {d['folder']} from zero and leaves those files where they are. "
-                f"To continue it instead, keep the files at their catalogue path ({pk.CAT[rec['id']]['files'][0]['path']}) in a model folder and pass that folder with --models-dir.")
-        cut, clash = [], []
-        for fe in pk.catalogue_files(rec["id"]):
-            p_ = os.path.join(d["folder"], *fe["path"].split("/"))
-            if not os.path.exists(p_):
-                continue
-            sz_ = os.path.getsize(p_) if os.path.isfile(p_) else -1
-            if sz_ == fe["bytes"]:
-                continue                                # complete: kept as it is
-            (cut if 0 <= sz_ < fe["bytes"] else clash).append((p_, sz_, fe["bytes"]))
-        if clash:
-            say(f"     Not downloading: {clash[0][0]} already exists in {d['folder']} (a download would overwrite it) and is not the complete catalogue file (a partial download or another file). Move it away, or use it with --model PATH.")
+        if refusal:          # the hard rule: a final-name file that is not byte-exact is never replaced or deleted
+            say("     " + refusal)
             return 1
-        for p_, sz_, b_ in cut:                         # critic mi2 (R22): never replace a file without a printed line
-            say(f"     {p_} is {sz_ / 1e9:.2f} GB of the catalogue's {b_ / 1e9:.2f} GB (a cut-off download): the download fetches it again and replaces it (sha256-checked).")
         say(f"     {rec['name']} is not on this PC. This is the download ({gbs(d['size'])}, from {d['source']}, into {d['folder']}):")
         if own:          # critic mi3: say what launch really does
             say(f"       moe-cache fetches these files itself (resumable, sha256-checked, no `hf` tool needed; {gbs(d.get('remaining', d['size']))} still to fetch):")

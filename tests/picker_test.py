@@ -460,7 +460,7 @@ _si, _ask, _call, _which, _ms = sys.stdin, pk.ask, pk.subprocess.call, pk.shutil
 sys.stdin, pk.ask = _TTY(), (lambda q, d="": "y" if "download" in q else d)
 pk.subprocess.call = lambda cmd: _calls.append(cmd) or 0
 _fcf = pk.fetch_catalogue_files
-pk.fetch_catalogue_files = lambda k_, folder, say=print: _calls.append(["fetch", k_, folder]) or None        # the row has sha256 + bytes: pick fetches itself (critic pe1), no network here
+pk.fetch_catalogue_files = lambda k_, folder, say=print, fetched=None: _calls.append(["fetch", k_, folder]) or None        # the row has sha256 + bytes: pick fetches itself (critic pe1), no network here
 pk.shutil.which = lambda n: "/usr/bin/hf" if n == "hf" else _which(n)
 pk.machine_specs = lambda dirs, ls: machine(32, 16, local={})
 _home = os.environ["HOME"]

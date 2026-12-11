@@ -280,20 +280,22 @@ def file_state(path, m, k=None):
         sizes = [(os.path.basename(q), os.path.getsize(q)) for q in parts]
     except OSError:
         return "ok", ""
-    if ss and by_name:      # a shard set: every shard must have exactly the catalogue's bytes (a cut-short shard is a partial download); by file name, else by size order
-        if all(n_ in by_name for n_, _ in sizes):
-            for n_, sz_ in sizes:
-                if sz_ != by_name[n_]:
-                    return "incomplete", f"incomplete: {n_} is {sz_ / 1e9:.2f} GB, the catalogue's file is {by_name[n_] / 1e9:.2f} GB (cut short)"
-        elif len(sizes) == len(by_name) and sorted(x[1] for x in sizes) != sorted(by_name.values()):
-            return "incomplete", "incomplete: a shard is not the catalogue's size (cut short)"
     got, want = float(sum(x[1] for x in sizes)), m.get("size")
     if not want:
         return "ok", ""
-    if abs(got - want) / want > SIZE_TOLERANCE:
+    dev = abs(got - want) / want
+    if ss and dev > SIZE_TOLERANCE:
+        return "incomplete", f"incomplete: the {len(sizes)} shards add up to {got / 1e9:.1f} GB, not within 10 % of the catalogue's {want / 1e9:.1f} GB (a partial download or another quant)"
+    if dev > SIZE_TOLERANCE:
         return "off", f"its size {got / 1e9:.1f} GB is not within 10 % of the catalogue's {want / 1e9:.1f} GB (another quant, a partial download or a finetune)"
+    note = ""
+    if ss and by_name:      # all shards are here and the total is close: other bytes per file are another revision of the model, NOT a partial download (critic MA1)
+        diffs = [f"{n_} has {sz_:,} bytes, the catalogue's file {by_name[n_]:,} ({abs(sz_ - by_name[n_]):,} bytes {'less' if sz_ < by_name[n_] else 'more'})"
+                 for n_, sz_ in sizes if n_ in by_name and sz_ != by_name[n_]]
+        if diffs:
+            note = "not byte-equal to the catalogue (another revision of the files, or a damaged one; the first load will tell): " + "; ".join(diffs)
     exact = bool(by_name) and len(sizes) == len(by_name) and sorted(x[1] for x in sizes) == sorted(by_name.values())       # per-file byte equality with the catalogue, whatever the files are called (critic mi6)
-    return ("exact" if exact else "ok"), ""
+    return ("exact" if exact else "ok"), note
 
 
 def size_matches(path, m):
@@ -318,19 +320,21 @@ def catalogue_skips(folders):
     short (also when shard 1 is the one missing, critic mi1), or a finetune by its name/header). One entry per shard set."""
     out, seen = [], set()
     for f in folders:
-        for p in glob.glob(os.path.join(glob.escape(f), "*.gguf")) + glob.glob(os.path.join(glob.escape(f), "*", "*.gguf")):
+        for p in sorted(glob.glob(os.path.join(glob.escape(f), "*.gguf")) + glob.glob(os.path.join(glob.escape(f), "*", "*.gguf"))):          # sorted: the same answer whatever order the folder is listed in (critic MA3)
             b = os.path.basename(p)
             if b.lower().startswith("mmproj") or not any(re.search(m["pattern"], b) for m in MODELS.values()):
                 continue
             mm = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", b)
+            key = None
             if mm:
                 key = re.sub(r"-\d{5}-of-", "-of-", os.path.realpath(p))
                 if key in seen:
                     continue
-                seen.add(key)
                 first = p[:-len(mm.group(0))] + f"-00001-of-{mm.group(2)}.gguf"
                 if mm.group(1) != "00001" and os.path.exists(first):
-                    continue          # the first shard speaks for the set
+                    continue          # the first shard speaks for the set: it is judged when its own turn comes (not marked as seen here)
+            if key:
+                seen.add(key)          # marked only now: this member judges the whole set
             if not_a_model_file(p):
                 continue
             for k, m in MODELS.items():
@@ -499,6 +503,13 @@ def machine_specs(folders=None, ls=None):
     except OSError:
         free = None
     partial = find_partial(folders + [default_download_folder()])
+    dl = default_download_folder()
+    while dl and not os.path.exists(dl) and os.path.dirname(dl) != dl:
+        dl = os.path.dirname(dl)
+    try:
+        dfree = float(shutil.disk_usage(dl).free)
+    except OSError:
+        dfree = None
     pfree = {}
     for k_, b_ in partial.items():
         try:
@@ -508,7 +519,7 @@ def machine_specs(folders=None, ls=None):
     return {"os": "Windows" if WINDOWS else sys.platform, "ram_total": mc.mem_total(), "ram_cap": mc.mem_cap(), "gpu": name, "vram": vram,
             "disk_path": disk_at, "disk_free": free, "disk_kind": disk_kind(disk_at), "avx2": avx2, "avx512": avx512,
             "llama_build": llama_build(ls or mc.default_llama_server()), "local": find_local(folders),
-            "partial": partial, "partial_free": pfree}
+            "partial": partial, "partial_free": pfree, "download_free": dfree}
 
 
 # ---- the rules (pure: unit-tested with fake specs, tests/picker_test.py) ----
@@ -562,7 +573,11 @@ def remaining_bytes(k, base=None):
 def need_free(k, base=None):
     """Free disk a download of model k needs: what is still to fetch into `base` + 2 GB, or the model's own minimum (DeepSeek: 240 GB, the Engram file is read from the drive)."""
     m = MODELS[k]
-    return max(remaining_bytes(k, base) + 2e9, m.get("min_free", 0.0))
+    rem = remaining_bytes(k, base)
+    mf = m.get("min_free", 0.0)
+    if mf:          # the model's own minimum counts the whole model: what is already on the disk is not needed again (critic: DeepSeek 240 GB)
+        mf = max(0.0, mf - max(0.0, m["size"] - rem))
+    return max(rem + 2e9, mf)
 
 
 def find_partial(folders):
@@ -582,12 +597,56 @@ def find_partial(folders):
     return out
 
 
-def fetch_catalogue_files(k, folder, say=print):
+def download_conflicts(k, folder):
+    """[(path, size_or_-1, catalogue_bytes)] for catalogue files that already exist at their final name under `folder` and are NOT byte-exact: a download never replaces or deletes
+    such a file (only .part files are resumed); it is refused with a printed reason (critic MA2, the hard rule)."""
+    out = []
+    for fe in catalogue_files(k):
+        p_ = os.path.join(folder, *fe["path"].split("/"))
+        if not os.path.lexists(p_):
+            continue
+        try:
+            sz = os.path.getsize(p_) if os.path.isfile(p_) else -1
+        except OSError:
+            sz = -1
+        if sz != fe["bytes"]:
+            out.append((p_, sz, fe["bytes"]))
+    return out
+
+
+def conflict_text(conflicts, folder):
+    """The refusal sentence for download_conflicts() (same words in `launch` and `pick`), with the way forward."""
+    p_, sz, b = conflicts[0]
+    what = ("is not a file" if sz < 0 else f"has {sz:,} bytes, the catalogue's file has {b:,} ({abs(sz - b):,} bytes {'less' if sz < b else 'more'}: another build, a cut-off or damaged download, or a finetune)")
+    return (f"Not downloading: {p_} already exists in {folder} and {what}. A download never replaces or deletes a file of yours. "
+            f"Move it away and run this again, or use that file as it is with --model PATH.")
+
+
+def download_precheck(k, folder, model_folders_=()):
+    """(lines, refusal) before any download of model k into `folder`: why files of the user's with the catalogue's names were skipped, a partial set that is not at the catalogue
+    path (the download starts from zero in `folder` and leaves it alone), and the refusal sentence (or None) when a final-name file there is not the catalogue's (the hard rule)."""
+    lines = []
+    want = {os.path.normcase(os.path.abspath(os.path.join(folder, *fe["path"].split("/")))) for fe in catalogue_files(k)}
+    for path_, id_, got_, want_, why_ in catalogue_skips(list(model_folders_)):
+        if id_ != k:
+            continue
+        lines.append(f"Skipped your file {path_}: {why_}. To use it anyway: --model PATH.")
+        if why_.startswith("incomplete") and os.path.normcase(os.path.abspath(path_)) not in want:      # judged by the catalogue path, not a folder prefix (critic)
+            lines.append(f"Your partial download {path_} is not at {folder}/<catalogue path>, so this download goes to {folder} from zero and leaves those files where they are. "
+                         f"To continue it instead, keep the files at their catalogue path ({catalogue_files(k)[0]['path']}) in a model folder and pass that folder with --models-dir.")
+    conf = download_conflicts(k, folder)
+    return lines, (conflict_text(conf, folder) if conf else None)
+
+
+def fetch_catalogue_files(k, folder, say=print, fetched=None):
     """Download the catalogue files of model k straight from Hugging Face (HF_ENDPOINT overrides the host): the free disk of what is still missing is checked before the first
     byte, a cut download resumes from its .part file, each file is checked against its sha256 before it gets its final name. None, or an error sentence. (One path for `launch` and
     `pick`; critic pe1.)"""
     import moe_cache_fetch as fx
     files = catalogue_files(k)
+    conf = download_conflicts(k, folder)
+    if conf:          # the hard rule: a final-name file that is not byte-exact is never replaced (fx.fetch would os.replace over it)
+        return conflict_text(conf, folder)
     hf = (CAT.get(k) or {}).get("hf") or {}
     base = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
     todo = [f for f in files if not (os.path.isfile(os.path.join(folder, *f["path"].split("/"))) and os.path.getsize(os.path.join(folder, *f["path"].split("/"))) == f["bytes"])]
@@ -603,6 +662,8 @@ def fetch_catalogue_files(k, folder, say=print):
         err = fx.fetch(url, os.path.join(folder, *f["path"].split("/")), f["bytes"], f["sha256"], say)
         if err:
             return "the download failed: " + err
+        if fetched is not None:
+            fetched.append(f["path"])          # fetch checked its sha256 while writing: no second full read needed (critic)
     return None
 
 
@@ -751,6 +812,8 @@ def recommend(spec, use, model=None):
 
     def free_for(k):       # free disk where the download of k goes: the disk of its partial set's folder when the spec read it (critic MA1), else the model folder's disk
         f_ = (spec.get("partial_free") or {}).get(k)
+        if f_ is None and not partial.get(k):
+            f_ = spec.get("download_free")          # free disk where a fresh download really goes (~/models), which can be another drive than the first model folder (critic)
         return f_ if f_ is not None else free
 
     def placeable(k):      # already here, or enough free disk for what is still to fetch (2 GB to spare, or the model's own minimum); unknown free disk does not block
@@ -822,8 +885,8 @@ def recommend(spec, use, model=None):
         if k in local:
             return True
         if not placeable(k):
-            warn.append(f"{MODELS[k]['name']} needs {(need_free(k) if 'min_free' in MODELS[k] else MODELS[k]['size']) / 1e9:.1f} GB of free disk ({(free or 0) / 1e9:.1f} GB free at "
-                        f"{spec.get('disk_path')}): not suggested")
+            warn.append(f"{MODELS[k]['name']} needs {(need_free(k, partial.get(k)) if 'min_free' in MODELS[k] else remaining_bytes(k, partial.get(k))) / 1e9:.1f} GB of free disk ({(free_for(k) or 0) / 1e9:.1f} GB free at "
+                        f"{partial.get(k) or spec.get('disk_path')}): not suggested")
             return False
         return True
 
@@ -1126,9 +1189,11 @@ def rec_lines(r):
         out.append(f"  not on this machine and {r['disk_missing'] / 1e9:.1f} GB of disk missing: no download is offered")
     else:
         d = r["download"]
-        out.append(f"  not on this machine: {d['size'] / 1e9:.1f} GB from {d['source']}")
+        left = d.get("remaining")
+        out.append(f"  not on this machine: {d['size'] / 1e9:.1f} GB from {d['source']}" + (f" ({left / 1e9:.1f} GB still to fetch: the rest is already in {d['folder']})" if left is not None and d.get("own_fetch") and left < d["size"] - 1e6 else ""))
         first, *more = d["steps"]
-        out.append(f"  download (you run it, or answer yes below): {first}")
+        out.append((f"  download (answer yes below: moe-cache fetches the files itself, resumable and sha256-checked, no hf needed; or by hand): {first}" if d.get("own_fetch")
+                    else f"  download (you run it, or answer yes below): {first}"))
         out += [f"  then: {step}" for step in more]
         if d.get("ollama"):
             out.append(f"  ({d['ollama']})")
@@ -1191,11 +1256,19 @@ def pick(argv):
     r = recs[0]
     if not r["local"] and tty and r["download"] and (own_fetch(r["id"]) or shutil.which("hf")):
         d = r["download"]
-        if ask(f"download {d['size'] / 1e9:.1f} GB from {d['source']} into {d['folder']} now? [y/N] ", "n") == "y":
+        notes, refusal = download_precheck(r["id"], d["folder"], model_folders(a.models_dir))          # the same guard and words as `launch`
+        for n_ in notes:
+            mc.say("moe-cache: " + n_)
+        if refusal:
+            raise SystemExit(refusal)
+        left_ = d.get("remaining") if d.get("own_fetch") else None
+        if ask(f"download {((left_ if left_ is not None else d['size']) / 1e9):.1f} GB" + (f" (of {d['size'] / 1e9:.1f} GB; the rest is already there)" if left_ is not None and left_ < d["size"] - 1e6 else "")
+               + f" from {d['source']} into {d['folder']} now? [y/N] ", "n") == "y":
             os.makedirs(d["folder"], exist_ok=True)
             m_ = MODELS[r["id"]]
+            fetched = []
             if own_fetch(r["id"]):          # critic pe1: the same resumable, sha256-checked fetch as `launch`, no `hf` needed
-                err = fetch_catalogue_files(r["id"], d["folder"], mc.say)
+                err = fetch_catalogue_files(r["id"], d["folder"], mc.say, fetched)
                 if err:
                     raise SystemExit(f"{err}\nNothing was started. {DOWNLOAD_HINT}")
             else:
@@ -1203,11 +1276,11 @@ def pick(argv):
                 if rc:
                     raise SystemExit(f"download failed (exit {rc}); nothing was changed. {DOWNLOAD_HINT}")
             if not a.no_verify:
-                bad, n = verify_download(r["id"], d["folder"])
+                bad, n = verify_download(r["id"], d["folder"], files=[fe for fe in CAT[r["id"]]["files"] if fe["path"] not in fetched])          # fetched files were sha256-checked while written
                 if bad:
                     raise SystemExit("the download does not match the catalogue's sha256, so it is NOT used:\n  " + "\n  ".join(bad)
                                      + "\nDelete the file(s) and run pick again (or pass --no-verify to skip the check).")
-                mc.say(f"moe-cache: sha256 of {n} file(s) matches the catalogue" if n else "moe-cache: no sha256 in the catalogue for this model: not verified")
+                mc.say(f"moe-cache: sha256 of {n + len(fetched)} file(s) matches the catalogue" if n + len(fetched) else "moe-cache: no sha256 in the catalogue for this model: not verified")
             if m_.get("link"):          # the Engram file is shard 6 as well: a hard link (same drive, no extra disk)
                 shard, target = (os.path.join(d["folder"], x) for x in m_["link"])
                 try:
