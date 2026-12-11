@@ -73,7 +73,7 @@ stop_arm() {
   if group_alive; then log "STILL RUNNING after SIGKILL: $(ps -o pid=,args= --sid "$SPID" | cut -c1-100 | tr '\n' ';'): stop (the next arm would plan from a GPU that is not free)"; SPID=""; exit 1; fi
   SPID=""
   # the GPU memory of the stopped server is given back a moment after its socket closes: wait until the card is near the level before the run (the next plan reads the free memory)
-  if [ -n "${VRAM0:-}" ]; then for _ in $(seq 60); do v=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1); [ -z "$v" ] || [ "$v" -le $((VRAM0 + 400)) ] && break; sleep 1; done
+  if [ -n "${VRAM0:-}" ]; then for _ in $(seq 60); do v=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1); case "$v" in *[!0-9]*) v="";; esac; [ -z "$v" ] || [ "$v" -le $((VRAM0 + 400)) ] && break; sleep 1; done
     # (GPU 0 only: nvidia-smi's first line; a multi-GPU machine is not checked on the other cards)
     if [ -n "$v" ] && [ "$v" -gt $((VRAM0 + 400)) ]; then note "WARNING: after the stop the GPU still held $v MiB (before the run: $VRAM0 MiB) after 60 s; the next arm planned from less free memory"; fi
   fi
@@ -162,6 +162,7 @@ start_server() {
   printf '%q ' "${CMD[@]}" > "$cmdf"; echo >> "$cmdf"
   log "  ${CMD[*]}"
   VRAM0=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1)
+  case "$VRAM0" in ''|*[!0-9]*) VRAM0="";; esac      # nvidia-smi can print an error on stdout ("Failed to initialize NVML: Driver/library version mismatch"): no figure, no check (INKLING-THINK 12-11: it broke the driver under set -u)
   t0=$(date +%s.%N)
   setsid "${CMD[@]}" > "$logf" 2>&1 &
   SPID=$!
