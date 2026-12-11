@@ -626,6 +626,22 @@ check(mc.loop_rule_compact(_lrc, ["-fa", "off"], "ls", _lm2) is False and mc.loo
 os.environ["MOE_CACHE_LOOP_UB"] = "dense"
 check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False, "MOE_CACHE_LOOP_UB=dense keeps the old sizing")
 del os.environ["MOE_CACHE_LOOP_UB"]
+os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"] = "0"
+check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False and not mc.loop_compact_sizing_on(), "MOE_CACHE_LOOP_COMPACT_SIZING=0: the old sizing")
+_said2 = []; mc.say = lambda m, *a, **k: _said2.append(str(m)); _ldo = mc.loop_default_on; mc.loop_default_on = lambda *a, **k: False      # the plugin path
+_ex = ["-ub", "2048", "-b", "2048"]
+mc.inkling_loop_stage(A(vulkan_listing=True), _ex, "m.gguf", "2048", "14", None, False, ctx=131072, ls="ls")
+check(any("MOE_CACHE_LOOP_COMPACT_SIZING=0" in x and "-ub 128" in x for x in _said2), f"the switch is said at start in the -ub line [{[x for x in _said2 if 'micro-batch' in x]}]")
+for _v in ("false", "off", "no"):
+    os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"] = _v
+    check(not mc.loop_compact_sizing_on(), f"MOE_CACHE_LOOP_COMPACT_SIZING={_v}: off")
+os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"] = "1"
+check(mc.loop_compact_sizing_on() and mc.loop_rule_compact(_lrc, [], "ls", _lm2) is True, "MOE_CACHE_LOOP_COMPACT_SIZING=1: on")
+del os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"]
+_a3 = A(vulkan_listing=True, loop_rule_compact=True); _said2.clear(); _ex = ["-ub", "128", "-b", "2048"]
+mc.inkling_loop_stage(_a3, _ex, "m.gguf", "128", "14", None, False, ctx=131072, ls="ls")
+check(any("MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing" in x for x in _said2), "compact sizing on: the -ub line names the switch")
+mc.say = _say; mc.loop_default_on = _ldo
 mc.ls_build_cached = lambda ls: 12900
 check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False, "an older build than b12931: old sizing")
 mc.ls_build_cached = lambda ls: 12969

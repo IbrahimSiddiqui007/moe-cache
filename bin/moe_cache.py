@@ -6255,12 +6255,19 @@ def loop_compact_ub(a, ls):
     return r
 
 
+def loop_compact_sizing_on():
+    """INKLING-1250 (main38 12-11): the compact-bias sizing of the plugin path's old looped rule (loop_rule_compact); MOE_CACHE_LOOP_COMPACT_SIZING=0/false/no/off turns it off."""
+    return os.environ.get("MOE_CACHE_LOOP_COMPACT_SIZING", "").strip().lower() not in ("0", "false", "no", "off")
+
+
 def loop_rule_compact(a, extra, ls, lm):
     """INKLING-1250 (12-11, review F9): the old looped-model rule (-ub LOOP_RULE_UB, the plugin engine) on a llama-server that builds the compact relative-position bias: a
     Vulkan listing, build >= LOOP_COMPACT_BIAS_BUILD, flash attention not off, a known looped architecture. Not with --exact, --cpu-only, MOE_CACHE_LOOP_FIT or MOE_CACHE_LOOP_UB
     (their own rules), and not for a -ub of yours above LOOP_COMPACT_MAX_UB (no compact figure there)."""
     if getattr(a, "exact", False) or getattr(a, "cpu_only", False) or loop_fit_on() or os.environ.get("MOE_CACHE_LOOP_UB", "").strip() or flash_attn_off(extra):
         return False
+    if not loop_compact_sizing_on():
+        return False                              # MOE_CACHE_LOOP_COMPACT_SIZING=0: the old dense-bias sizing (said by inkling_loop_stage)
     mine = str(getattr(a, "ub", "auto"))
     if getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB):
         return False
@@ -6590,7 +6597,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
                 extra[i + 1] = str(pick)
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: looped-model rule of v0.3.9 on this engine, kept (-ub 256 / 512 here not measured at 128k); "
             f"llama.cpp b{ls_build_cached(ls)} on Vulkan with flash attention builds the compact relative-position bias, so the plan sizes its compute buffer at -ub {pick} "
-            "without a dense bias buffer (built, not measured on our test PC); --ub N to change, MOE_CACHE_LOOP_UB=dense for the old sizing)")
+            "without a dense bias buffer (built, not measured on our test PC); --ub N to change, MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing)")
         ub = str(pick)
     elif a.ub == "auto" and ub and str(ub).isdigit() and int(ub) > 128:
         st = staged if (opo and not dense) else 0
@@ -6603,6 +6610,8 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
                 extra[i + 1] = str(pick)
         if not fit_on:
             src = "looped-model rule: the relative-position bias is n_kv x n_tokens x n_head F32; MOE_CACHE_LOOP_FIT=1 sizes it to the planner's budget (PC test pending)"
+            if not loop_compact_sizing_on():
+                src += "; MOE_CACHE_LOOP_COMPACT_SIZING=0: the plan counts the dense bias (the old sizing), not the compact one"
         elif fits(pick, st):
             src = (f"our estimate {loop_compute_mib(ctx_n, pick, n_head, st):.0f} MiB (dense relative-position bias n_kv x n_tokens x {n_head} heads F32 x2"
                    f"{f' + {st / 2**20:.0f} MiB op-offload staging' if st else ''}) fits the {budget} MiB compute buffer the planner kept for -ub {ub}"
