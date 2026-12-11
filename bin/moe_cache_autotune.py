@@ -611,8 +611,16 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
                    why=f"{best['id']} ({best['label']}) was {gain * 100:.0f} % faster than the plan as it is for a {SCORE_PROMPT_AGENT if agent else SCORE_PROMPT}-token prompt plus {DECODE_TOKENS} generated tokens "
                        f"(prompt {best['prompt_tps']:.0f} vs {base['prompt_tps']:.0f} tok/s, decode {best['decode_tps']:.1f} vs {base['decode_tps']:.1f} tok/s)" + confirm_note + noise)
     else:
-        near = f"; the best other was {best['id']} at {gain * 100:.0f} %{confirm_note}" if best["id"] != "C0" else ""
-        res.update(state="tuned", partial=any(r["status"] == "not measured" for r in rows), why=f"the plan as it is stays: no candidate was {need * 100:.0f} % faster{near}" + noise
+        # INKLING-1250 (r3b, 12-11): a lead with no confirm run used to print "at 0 %" after measuring prompt 200 vs 120 tok/s: its one-run figure is said as what it is
+        one = (1 - best["score_s"] / base["score_s"]) if best["id"] != "C0" and base.get("score_s") else 0.0
+        if best["id"] != "C0" and best_score is None:
+            near = (f"; the best other was {best['id']}, {one * 100:.0f} % {'faster' if one >= 0 else 'slower'} in its one run (prompt {best['prompt_tps']:.0f} vs "
+                    f"{base['prompt_tps']:.0f} tok/s, decode {best['decode_tps']:.1f} vs {base['decode_tps']:.1f} tok/s){confirm_note}")
+            head = (f"the plan as it is stays: {best['id']} was not confirmed" if one >= need else f"the plan as it is stays: no candidate was {need * 100:.0f} % faster")
+        else:
+            near = f"; the best other was {best['id']} at {gain * 100:.0f} %{confirm_note}" if best["id"] != "C0" else ""
+            head = f"the plan as it is stays: no candidate was {need * 100:.0f} % faster"
+        res.update(state="tuned", partial=any(r["status"] == "not measured" for r in rows), why=head + near + noise
                                      + ("" if sum(r["status"] == "measured" and r["id"] != "C0b" for r in rows) > 1 else " (only the plan itself could be measured in the time; --retune tries again, e.g. with the model already in the page cache)"))
     return res
 

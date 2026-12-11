@@ -1699,13 +1699,16 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     try_4096 = bool(long_prompt) and not fixed_ub and not want_cache and not keep_1024
     if loop_compact:
         try_4096 = False      # PATCH-1336: the compact-bias rule never plans above the largest measured -ub
-    for ub in ((fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + (tuple(u for u in (1024, 512) if u <= loop_ub_max) if loop_compact else (1024, 512) if keep_1024 else (2048, 1024, 512)))):
+    # INKLING-1250 (128k graded step, 12-11): a compact-bias plan capped below 512 (the stock step at -ub 256, the plugin rule's -ub 128) is planned at its cap, not at 512
+    ladder = (fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + ((tuple(u for u in (1024, 512) if u <= loop_ub_max) or (int(loop_ub_max),)) if loop_compact
+                                                                           else (1024, 512) if keep_1024 else (2048, 1024, 512)))
+    for ub in ladder:
         buf = cbm(ub, bool(fixed_ub) or ub == 4096)
         if buf is None:
             continue
         block = block_for(ub)
         room = room_bytes(free, buf, reserve_gb, block) - fixed - draft_for(ub)
-        if room > 0 or ub == 512 or fixed_ub:
+        if room > 0 or ub == 512 or fixed_ub or ub == ladder[-1]:
             best = (ub, room)
             break
     ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed - draft_for(512))

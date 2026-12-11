@@ -104,6 +104,11 @@ def build(plan):
         rows.append(_row("engine", plan.engine, "user", "the plugin was asked for (--always-plugin, --fast, --hybrid or --approx)"))
     elif plan.engine == "stock":
         rows.append(_row("engine", "stock", "probe", "the model file plus 1.5 GB fits the RAM this server may use, so plain llama-server (rule of ours, RAM read at start)"))
+    elif getattr(a, "partial_offload", False):
+        # INKLING-1250 (12-11, review F11): the model fits the RAM; the plugin runs because expert layers stay on the CPU (plugin_for_partial_offload), not "does not fit"
+        lw = getattr(a, "loop_check_why", None)
+        rows.append(_row("engine", "plugin", "probe", "the model file fits the RAM this server may use, but some expert layers stay on the CPU (n_cpu_moe below): the plugin's "
+                         "expert executor runs them (rule of ours; --stock runs plain llama-server)" + (f"; the looped-model switch to plain llama-server was not used: {lw}" if lw else "")))
     else:
         rows.append(_row("engine", "plugin", "probe", "the model file does not fit the RAM this server may use (or a GPU plan needs it): the expert-cache plugin runs (rule of ours, RAM read at start)"))
 
@@ -171,6 +176,10 @@ def build(plan):
             rows.append(commit_row("ub", ub))
         elif picked and pick.startswith("ub"):
             rows.append(_row("ub", ub, "measured", f"the auto-tune pick '{pick}'"))
+        elif getattr(a, "loop_ub_step", None) and str(ub) == str(a.loop_ub_step):
+            rows.append(_row("ub", ub, "probe", "the looped-model -ub step: -ub 512 left no room for op-offload's copies in the 128k layout (not measured at 128k; MOE_CACHE_LOOP_UB_STEP=0 turns it off)"))
+        elif getattr(a, "loop_rule_compact", False) and str(ub) == "128":
+            rows.append(_row("ub", ub, "constant", "the looped-model rule's -ub 128 on the plugin engine (v0.3.9 rule), planned with the compact-bias compute buffer (built, not measured on our test PC)"))
         elif tuned:
             rows.append(_row("ub", ub, "probe", "the largest micro-batch from the ladder 4096 / 2048 / 1024 / 512 that fits the free GPU memory (buffer sizes are tables of ours)"))
         else:

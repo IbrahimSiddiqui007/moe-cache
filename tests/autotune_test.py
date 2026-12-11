@@ -177,6 +177,8 @@ check(r["picked"] == "C0" and "confirm run failed" in r["why"], "a lead whose co
 r = confirm_case(24.5, budget=75.0)
 check("confirm" not in [x["id"] for x in r["rows"]] and r["picked"] == "C0" and not r["changed"] and "no time was left for its confirm run" in r["why"],
       f"no time for the confirm run: the one-run leader is NOT picked, the plan as it is stays ({r['picked']}: {r['why'][:140]})")
+check(" at 0 %" not in r["why"] and "faster in its one run" in r["why"] and "decode 25.0 vs 20.0 tok/s" in r["why"] and "was not confirmed" in r["why"] and "no candidate was" not in r["why"],
+      f"INKLING-1250 (r3b 'ub256 at 0 %'): the one-run lead is said with its own figures, not as 0 % [{r['why'][:300]}]")
 r = at.tune(cands, lambda c, l, n: (clk.__setattr__("t", clk.t + 20), dict(ok=True, load_s=5, prompt_tps=300, decode_tps=20, decode_n=n))[1], clock=Clock())
 check("confirm" not in [x["id"] for x in r["rows"]], "the plan as it is leads: no confirm run (nothing to confirm)")
 seen["C0"] = 0; clk = Clock()

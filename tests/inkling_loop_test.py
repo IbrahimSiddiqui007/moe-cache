@@ -533,6 +533,102 @@ for _a, _c, _e, _l in ((_sw(2, True), _cmd(131072, _ONCE + [6, 7]), True, "128k 
                        (_sw(0, False), _cmd(65536, _ONCE), True, "64k as before"), (_sw(1, True), _cmd(65536, _ONCE), False, "64k with a loop layer counted"),
                        (_sw(2, True, False), _cmd(131072, _ONCE + [6, 7]), False, "op-offload off")):
     check(mc._loop_case_ok(_a, _c, "m") is _e, f"switch: {_l} -> {_e}")
+# INKLING-1250 128k cliff (12-11, plan_inkling128_cliff.md + review): the three outcomes from the PC's printed numbers. r2b: room 13892 MiB (13.57 GiB), plan total 12708 at
+# -ub 512 -> kept at 512. r3b: room 13763 MiB (13.44 GiB), same total -> the -ub 512 bar fails (1055 < 1145); at -ub 256 the compute buffer is 635 MiB (total 12073) -> the step
+# passes (1690 left). Below ~12.9 GiB the step fails too -> the old rule.
+def _t256(dropped=True):
+    t = _t(dropped); t["compute_mib"] = 635
+    for r in t["inputs"]:
+        if r["setting"] == "gpu_compute_mib":
+            r["value"] = 635
+    return t
+a, ex, r = _stage(free=13892)
+check(a.loop_wide_ok and r[0] == "512" and not a.loop_wide_room_fail, "r2b (13.57 GiB): kept at -ub 512")
+a, ex, r = _stage(free=13763)
+check(not a.loop_wide_ok and a.loop_wide_room_fail and "leaves 1056 MiB" in (a.loop_wide_sums or "") and "= 1145 MiB" in a.loop_wide_sums,
+      f"r3b (13.44 GiB) at -ub 512: the headroom bar fails and says so [{(a.loop_wide_sums or '')[:200]}]")
+a, ex, r = _stage(free=13763, n="13", ub="256", extra=["-ub", "256", "-b", "2048"], tuned=_t256(), loop_ub_step=256)
+line = next((x for x in _said if "micro-batch -ub" in x), "")
+check(a.loop_wide_ok and a.loop_opo and r[0] == "256" and ex[ex.index("-ot") + 1] == _B and "--no-op-offload" not in ex and a.loop_cpu_loop == 2,
+      f"r3b with the -ub 256 step: the measured layout at -ub 256, op-offload on [{r}, {ex}]")
+check("the -ub 256 step" in line and "not measured at 128k" in line and "MOE_CACHE_LOOP_UB_STEP=0" in line, f"the step's micro-batch line names it [{line[:300]}]")
+a, ex, r = _stage(free=13107, n="14", ub="256", extra=["-ub", "256", "-b", "2048"], tuned=_t256(), loop_ub_step=256)
+check(not a.loop_wide_ok and "--no-op-offload" in ex, "12.8 GiB: the step fails too: the old rule")
+a, ex, r = _stage(free=13763, n="13", ub="256", extra=["-ub", "256", "-b", "2048"], tuned=_t256())
+check(not a.loop_wide_ok, "-ub 256 WITHOUT the step (e.g. yours): not the measured case")
+a, ex, r = _stage(free=13600, n="15")
+check(not a.loop_wide_ok and a.loop_wide_room_fail and "15 expert layers" in (a.loop_wide_n_fail or ""), "15 CPU layers at -ub 512: a room failure, named")
+_W = _cmd(131072, _ONCE + [6, 7])
+_W256 = [x if x != "512" else "256" for x in _W]
+check(mc.loop_final_ok(_W256, "m", 256) is True and mc.loop_final_ok(_W256, "m") is False and mc.loop_final_ok(_W, "m", 256) is False,
+      "final command at 128k: -ub 256 only with the step's allowed -ub; -ub 512 is then not the step's case")
+_N256 = [x if x != "512" else "256" for x in _cmd(65536, _ONCE)]
+check(mc.loop_final_ok(_N256, "m", 256) is False and mc.loop_final_ok(["-ub", "256"], "m", 256) is False, "64k tier and no context: the step's -ub never counts")
+_sw2 = types.SimpleNamespace(loop_switched=True, loop_opo=True, loop_cpu_loop=2, loop_wide_ok=True, loop_ub_step=256)
+check(mc._loop_case_ok(_sw2, _W256, "m") is True and mc._loop_case_ok(_sw(2, True), _W256, "m") is False, "switch: -ub 256 is a measured case only with a.loop_ub_step")
+
+# _loop_switch_plan with the step: a fake planner whose room passes at -ub 512 only above `ok512`, at -ub 256 only above `ok256`
+def _fake_step(free, ok512=13853, ok256=13218, n512_fail=False):
+    calls = []
+    def lp(a, extra, argv, machine):
+        step = getattr(a, "loop_ub_step", None)
+        calls.append(step)
+        armed = getattr(a, "loop_armed", False) and not getattr(a, "loop_no_switch", False)
+        ub = str(step or 512)
+        fits = free >= (ok256 if step else ok512) and not (n512_fail and not step)
+        a.loop_switched = armed
+        a.loop_wide_ok = armed and fits
+        a.loop_opo = a.loop_wide_ok
+        a.loop_cpu_loop = 2
+        a.loop_wide_sums = None if (n512_fail and not step) else f"free GPU figure {free} MiB ... leaves X MiB; needed ... = 1145 MiB"
+        a.loop_wide_n_fail = "the planner put 15 expert layers on the CPU at -ub 512, the measured layout has 14 (two loop layers): too little GPU room" if (n512_fail and not step) else None
+        a.loop_wide_room_fail = armed and not fits
+        a.loop_opo_why = "x"
+        if armed:
+            return types.SimpleNamespace(engine="stock", cmd=[x if x != "512" else ub for x in _W])
+        return types.SimpleNamespace(engine="plugin", cmd=["-c", "131072", "-ub", "128", "--no-op-offload"])
+    return lp, calls
+def _run_step(free, a_kw=None, ex0=None, **kw):
+    lp, calls = _fake_step(free, **kw)
+    mc._launch_plan = lp
+    a_ = types.SimpleNamespace(model=_mf2.name, autotune_probe=True, ub="auto", **(a_kw or {})); ex_ = list(ex0 or ["-c", "131072"]); o_ = io.StringIO()
+    with contextlib.redirect_stdout(o_):
+        plan = mc.launch_plan(a_, ex_, [], machine=object())
+    mc._launch_plan = _real_lp
+    return plan, calls, o_.getvalue(), a_
+_mf2 = tempfile.NamedTemporaryFile(suffix=".gguf", delete=False); _mf2.close()
+mc.say = _say
+plan, calls, out, a_ = _run_step(13892)
+check(calls == [None, None] and plan.engine == "stock" and "-ub 512 and op-offload" in out and "step" not in out, f"switch plan r2b: one check, kept at 512 [{calls}]")
+plan, calls, out, a_ = _run_step(13763)
+check(calls == [None, 256, 256] and plan.engine == "stock" and "with -ub 256" in out and "NOT measured before this release" in out and "which had no room here (the headroom check failed" in out,
+      f"switch plan r3b: the -ub 256 step is checked and kept, its own line [{calls}, {out[-600:]!r}]")
+plan, calls, out, a_ = _run_step(13600, n512_fail=True)
+check(calls == [None, 256, 256] and plan.engine == "stock" and "15 expert layers" in out, "switch plan: 15 CPU layers at -ub 512 -> the step too")
+plan, calls, out, a_ = _run_step(13000)
+check(calls == [None, 256, None] and plan.engine == "plugin" and "the plugin's expert executor runs it" in out and "the -ub 256 step did not pass either" in out
+      and a_.loop_check_why and "headroom check failed" in a_.loop_check_why, f"switch plan below the step: the old rule, the failing check printed [{out[-500:]!r}]")
+plan, calls, out, a_ = _run_step(13763, a_kw={}, ex0=["-c", "131072", "-ub", "256"])
+check(calls == [None, None] and plan.engine == "plugin" and "headroom check failed" in out, "your -ub after --: no step, the failure printed")
+os.environ["MOE_CACHE_LOOP_UB_STEP"] = "0"
+plan, calls, out, a_ = _run_step(13763)
+check(calls == [None, None] and plan.engine == "plugin" and "step is off" in out, "MOE_CACHE_LOOP_UB_STEP=0: no step, said")
+del os.environ["MOE_CACHE_LOOP_UB_STEP"]
+os.unlink(_mf2.name)
+
+# review F9: the plugin engine's old-rule plan on a compact-bias llama-server is sized at the -ub it runs (no dense bias)
+_lrc = types.SimpleNamespace(exact=False, cpu_only=False, ub="auto", vulkan_listing=True)
+_lm2 = ("inkling2_loop", 24, 6, 18, 3, 24)
+check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is True, "compact sizing of the old rule: Vulkan, b12969, flash attention on")
+check(mc.loop_rule_compact(_lrc, ["-fa", "off"], "ls", _lm2) is False and mc.loop_rule_compact(types.SimpleNamespace(**dict(_lrc.__dict__, vulkan_listing=False)), [], "ls", _lm2) is False
+      and mc.loop_rule_compact(types.SimpleNamespace(**dict(_lrc.__dict__, exact=True)), [], "ls", _lm2) is False and mc.loop_rule_compact(_lrc, [], "ls", ("future_looped",) + _lm2[1:]) is False,
+      "not with -fa off, a non-Vulkan listing, --exact or an unknown architecture")
+os.environ["MOE_CACHE_LOOP_UB"] = "dense"
+check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False, "MOE_CACHE_LOOP_UB=dense keeps the old sizing")
+del os.environ["MOE_CACHE_LOOP_UB"]
+mc.ls_build_cached = lambda ls: 12900
+check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False, "an older build than b12931: old sizing")
+mc.ls_build_cached = lambda ls: 12969
 mc.loop_meta, mc.loop_default_on, mc.ls_build_cached, mc.say = _lm, _ld, _lb, _muted
 
 print("inkling_loop_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
