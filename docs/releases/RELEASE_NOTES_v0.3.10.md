@@ -9,8 +9,8 @@
 | Change | What you will notice |
 |---|---|
 | **Inkling 2 runs on plain llama-server** (up to 128k, where the plan fits; see below). | Faster prompts with Inkling 2 Mini on our test PC, figures in the table below (Small not measured), and the server uses more RAM (see below). Answers can differ from the old default. `MOE_CACHE_LOOP_UB=dense` gives the old rule; `--always-plugin` keeps the plugin. |
-| **Inkling 2: a request to turn thinking off now works through the launcher.** | Before, it was silently ignored and could return an empty answer. With `--exact` / `--stock` the model's own template is used and the start line says thinking stays on. Tested on one laptop; PC check tonight (`[N1211D: PC thinking-off check result]`). |
-| **Launcher: a load whose micro-batch was capped is recorded at what really ran, the plan names any stored load it skipped and why, and the GPU room line is always printed** (LAUNCHER-1480). | Planning fix for Qwen4-35B-A3B placement: `[N1211D q4fix: Qwen4-35B-A3B 64k CPU expert layers, v0.3.9.2 vs this release; prompt and decode tok/s]`. |
+| **Inkling 2: a request to turn thinking off now works through the launcher.** | Before, it was silently ignored and could return an empty answer. With `--exact` / `--stock` the model's own template is used and the start line says thinking stays on. Tested on one laptop; PC check done: on our test PC, Inkling 2 Mini at 64k, two runs per arm, every turn finished normally with an answer, 0 empty (see the table below). |
+| **Launcher: a load whose micro-batch was capped is recorded at what really ran, the plan names any stored load it skipped and why, and the GPU room line is always printed** (LAUNCHER-1480). | Planning fix for Qwen4-35B-A3B placement: on our test PC (Qwen4-35B-A3B Q4_K_M, 64k, A B B A, two runs per arm, MTP off, forecast), v0.3.9.2 vs this release: CPU expert layers 31 vs 31 (an earlier build of 12-11 had 35, the bug fixed here); prompt 1299.9 / 1318.7 vs 1299.9 / 1308.8 tok/s (-0.4 %); decode 36.86 / 36.62 vs 37.21 / 37.30 tok/s (+1.4 %). No speed gain is claimed for Qwen4.. |
 | **Windows: the model file is no longer read in whole when it is mapped** (our llama.cpp patch 0097). | Lower RAM peak while loading a model bigger than RAM. `LLAMA_NO_MMAP_PREFETCH=0` turns it off. |
 | **Windows: the warm start's experts are read in the background while the model loads**, only when the whole model file fits the RAM limit. | Meant to keep the first prompt fast; on the final kit one run on our test PC met its first-prompt bar (see "Checked on the final kit"). **Only one run.** `MOE_CACHE_PREFETCH_EXPERTS=0` turns it off. |
 | **Short prompts no longer push out the experts that answering uses** (`MOE_CACHE_SCAN_TOKENS` 32, was 512). | Only the eviction order changes. `MOE_CACHE_SCAN_TOKENS=512` restores the old value. |
@@ -18,17 +18,17 @@
 
 ## Inkling 2 Mini
 
-All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), Inkling 2 Mini UD-IQ4_XS, f16 KV cache, six-turn conversation, order A B B A, `[N1211D: runs per arm]`, thinking off, llama-server's own timings, v0.3.9.2 against this release's final kit. A forecast, not a promise.
+All figures: on our test PC (Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM, Windows, Vulkan), Inkling 2 Mini UD-IQ4_XS, f16 KV cache, six-turn conversation, order A B B A, two runs per arm, MTP off, thinking off on both arms (v0.3.9.2 was given the same template file by hand so both arms answer), llama-server's own timings, v0.3.9.2 against this release's final kit. A forecast, not a promise.
 
 | Context | Prompt tok/s, v0.3.9.2 → this release | Decode tok/s, v0.3.9.2 → this release |
 |---|---|---|
-| 64k | `[N1211D: 64k prompt, v0.3.9.2 → this release]` | `[N1211D: 64k decode, v0.3.9.2 → this release]` |
+| 64k | 305.2 / 305.0 → 775.4 / 774.8 | 35.52 / 35.54 → 36.05 / 35.96 |
 | 128k | `[N1211D: 128k prompt, v0.3.9.2 → this release]` | `[N1211D: 128k decode, v0.3.9.2 → this release]` |
 
 Earlier test runs counted turns where the model only thought; these figures come from runs with thinking off and answers checked non-empty.
 
-- **It uses more RAM.** Peak RAM of the server process, v0.3.9.2 → this release: `[N1211D: peak RAM at 64k and 128k]` (our test PC has 32 GB).
-- Other contexts between 64k and 128k use the same rule and were not run. `[N1211D: state whether the 64k and 128k runs used the default path, not forced flags]`
+- **It uses more RAM.** Peak RAM of the server process, v0.3.9.2 → this release: not recorded in tonight's runs (our test PC has 32 GB).
+- Other contexts between 64k and 128k use the same rule and were not run. The 64k runs used each kit's own default plan; the plans differ by design: v0.3.9.2 `-ub` 128 without op offload, this release `-ub` 512 with op offload (10 CPU expert layers on both). `[N1211D: 128k default path]`
 - **Quality is not exact** (the GPU now computes the prompt of the CPU-held layers). On our test PC, mean KL divergence 0.0042, against 0.0040 for halving `-ub` alone. On one laptop (UD-Q2_K_XL, experts on the CPU), 0.0140 against 0.0036. A second PC check with more layers on the CPU gave 0.0045 against 0.0044. These are 2,048-token windows: **quality at 128k context was not measured**.
 - Above 128k, and on a card where the plan would put other layers on the CPU, nothing changes. CUDA, older llama.cpp builds and `--exact` are unchanged.
 
@@ -72,6 +72,7 @@ The full list is in `CHANGELOG.md`.
 ## Known limits
 
 - Most launcher and plugin fixes here are built and covered by unit tests, not measured on a PC.
+- **First start after an update, Qwen4-35B-A3B:** the first start still plans from a built-in estimate (one slower start: decode 34.65 tok/s with 35 CPU expert layers on our test PC, one run); from the second start on the plan uses the measured value.
 - Generated Vulkan shaders (patch 0096) stay off: with them on, Inkling decode on one laptop was 13 % slower (two runs, forecast) and answers differ.
 - Qwen3.8-27B at 64k, and Qwen3.6-35B-A3B at 256k late in a long session, can spill into shared GPU memory on our test PC. This is not fixed here; the Qwen3.8-27B spill is the same in v0.3.9.2.
 - See README "Known issues".
