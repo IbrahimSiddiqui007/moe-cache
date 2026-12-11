@@ -177,7 +177,7 @@ def build(plan):
         elif picked and pick.startswith("ub"):
             rows.append(_row("ub", ub, "measured", f"the auto-tune pick '{pick}'"))
         elif getattr(a, "loop_ub_step", None) and str(ub) == str(a.loop_ub_step):
-            rows.append(_row("ub", ub, "probe", "the looped-model -ub step: -ub 512 left no room for op-offload's copies in the layout measured at 128k (this -ub not measured above 64k; MOE_CACHE_LOOP_UB_STEP=0 turns it off)"))
+            rows.append(_row("ub", ub, "probe", "the looped-model -ub step: -ub 512 left no room for op-offload's copies in the layout measured at 128k (this -ub measured at 128k only: two runs on our test PC, not paired, a forecast; MOE_CACHE_LOOP_UB_STEP=0 turns it off)"))
         elif getattr(a, "loop_rule_compact", False) and str(ub) == "128":
             rows.append(_row("ub", ub, "constant", "the looped-model rule's -ub 128 on the plugin engine (v0.3.9 rule), planned with the compact-bias compute buffer (built, not measured on our test PC)"))
         elif tuned:

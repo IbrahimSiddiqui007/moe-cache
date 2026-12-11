@@ -1709,7 +1709,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     ladder = (fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + ((tuple(u for u in (1024, 512) if u <= loop_ub_max) or (int(loop_ub_max),)) if loop_compact
                                                                            else (1024, 512) if keep_1024 else (2048, 1024, 512)))
     for ub in ladder:
-        buf = cbm(ub, bool(fixed_ub) or ub == 4096)
+        buf = cbm(ub, bool(fixed_ub) or ub == 4096 or (loop_compact and ub == ladder[-1] and ub < 512))      # Codex a2f75ec2: a capped compact plan (-ub 256 step, plugin -ub 128) is sized at its cap even when MOE_CACHE_PLAN_RULE=1's table has no row for it
         if buf is None:
             continue
         block = block_for(ub)
@@ -1717,7 +1717,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         if room > 0 or ub == 512 or fixed_ub or ub == ladder[-1]:
             best = (ub, room)
             break
-    ub, room = best if best else (512, room_bytes(free, cbm(512, True), reserve_gb, block_for(512)) - fixed - draft_for(512))
+    ub0 = int(loop_ub_max) if loop_compact and loop_ub_max < 512 else 512      # never fall back above a compact-bias cap
+    ub, room = best if best else (ub0, room_bytes(free, cbm(ub0, True), reserve_gb, block_for(ub0)) - fixed - draft_for(ub0))
     block = block_for(ub)
     ub_fit, ub_nofit = None, False
     if fixed_ub and plugin and block and room <= 0 <= room + block and not loop_compact and not loop_n_head:      # room + block == 0: fits without the block, zero slack (the reserve is the margin)
