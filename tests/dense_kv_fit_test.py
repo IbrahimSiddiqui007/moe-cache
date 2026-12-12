@@ -115,6 +115,8 @@ with tempfile.TemporaryDirectory() as tmp:
     k8only_fit = run((q8_need + mx_need) / 2, ["--kv-k8v4"]); k8only_tight = run((mx_need + q4_need) / 2, ["--kv-k8v4"])
     check("-ctk q8_0 -ctv q4_0" in cmd(k8only_fit) and "-ctk q8_0 -ctv q4_0" in cmd(k8only_tight) and "-ctk q4_0 -ctv q4_0" not in cmd(k8only_tight) and "is still" in out(k8only_tight) and "--kv-k8v4" in out(k8only_tight),
           "KV27B-3 --kv-k8v4: only K q8_0 / V q4_0, even where q4_0/q4_0 would fit (what still spills is said)")
+    iq = run((mx_need + q4_need) / 2, ["--kv-k8v4", "--kv-v-type", "iq4_nl"])
+    check("-ctk q8_0 -ctv iq4_nl" in cmd(iq) and "KV K q8_0 / V iq4_nl" in out(iq) and "96.3 %" in out(iq) and "q4_0 / q4_0" not in cmd(iq), "KV27B-4 --kv-k8v4 --kv-v-type iq4_nl: K q8_0 / V iq4_nl, the plan line says the iq4_nl 16k figure")
     q8ok = run((f16_need + q8_need) / 2)
     check("-ctk q8_0 -ctv q8_0" in cmd(q8ok) and "q4_0" not in cmd(q8ok), "dry run, q8_0/q8_0 fits: it stays the choice (q4_0 only when q8_0 would spill)")
     # owner 2026-11-20: the two 4-bit steps are off by default and come only with --kv-4bit (or your own -ctk/-ctv)

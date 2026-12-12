@@ -3380,7 +3380,7 @@ SERVER_HELP = """\
            changes). It is ON BY DEFAULT from 32k up to 128k context (--long-prompt asks for it at any context). With the f16 KV cache its speed was measured on one model only and its quality is NOT MEASURED (answers may be slower). Answers
            differ from plain llama.cpp's only through the bigger batch (docs/reference/exactness.md). Not with --exact, --stock or your own --ub
 --kv-4bit        dense models: when the q8_0 KV cache would still spill the GPU, also try K q8_0 / V q4_0 and then q4_0 / q4_0 before moving layers to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
---kv-k8v4        dense models: like --kv-4bit but only the K q8_0 / V q4_0 step (its quality holds at 16k where q4_0 / q4_0 drops); what still spills goes to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
+--kv-k8v4        dense models: like --kv-4bit but only the K q8_0 / V q4_0 step (its quality holds at 16k where q4_0 / q4_0 drops; --kv-v-type iq4_nl takes V iq4_nl, same size); what still spills goes to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
 --no-long-prompt  turn the long-prompt mode off: -ub 2048 and the f16 KV cache, as before v0.3.8 (also switches the plugin's 64-token GPU threshold off)
 --fast=fewer  --fast, and the 2 lowest-ranked experts of every token are dropped on the CPU-held layers even when they are in RAM (MOE_CACHE_FEWER=2; opt-in, new)
 --fast=2   stronger level for memory much smaller than the model: up to 4 low-ranked picks may be skipped (at least half are kept).
@@ -3701,7 +3701,7 @@ def parse_server(argv):
     ap.add_argument("--fast", nargs="?", const="1", choices=["1", "2", "kv", "fewer"]); ap.add_argument("--hybrid", action="store_true")
     ap.add_argument("--leave-room", action="store_true", default=os.environ.get("MOE_CACHE_LEAVE_ROOM", "0") not in ("", "0"))   # I use this PC too
     ap.add_argument("--long-prompt", action="store_true")      # long-prompt mode (v0.3.8): -ub 4096 + --fast=kv when the memory plan allows; since 2026-11-08 also the DEFAULT (see kv_stage); the flag asks for it at any context
-    ap.add_argument("--kv-k8v4", dest="kv_k8v4", action="store_true")      # KV27B-3: opt in to ONLY the K q8_0 / V q4_0 step (96.1 % top-1 at 16k against 95.3 % for q4_0/q4_0)
+    ap.add_argument("--kv-k8v4", dest="kv_k8v4", action="store_true"); ap.add_argument("--kv-v-type", dest="kv_v_type", choices=("q4_0", "iq4_nl"), default=None)      # KV27B-3 / -4: --kv-k8v4 [--kv-v-type q4_0|iq4_nl]: opt in to ONLY the K q8_0 / V q4_0 step (96.1 % top-1 at 16k against 95.3 % for q4_0/q4_0)
     ap.add_argument("--kv-4bit", dest="kv_4bit", action="store_true")      # opt in to the 4-bit KV steps (K q8_0 / V q4_0, then q4_0 / q4_0) of the dense ladder; off by default since 2026-11-20 (owner)
     ap.add_argument("--no-long-prompt", action="store_true")   # opt out of the default long-prompt mode: -ub 2048 and the f16 KV cache, as before v0.3.8
     ap.add_argument("--retune", action="store_true")    # LAUNCHER-994: measure the candidate plans again and replace the stored auto-tune pick (bin/moe_cache_autotune.py)
@@ -5167,6 +5167,8 @@ def kv_quantized(cmd):
 
 KV_4BIT_COST = ("measured on our test PC (RX 9070 XT), Qwen3.8-27B UD-IQ4_XS, against the f16 KV cache in 16k-token windows (2 chunks, forecast: one run each, not measured at 128k positions, 64k, other models or other GPUs): "
                "same top token q8_0 / q8_0 97.3 %, K q8_0 / V q4_0 96.1 % (mean KLD 0.0037), q4_0 / q4_0 95.3 % (KLD 0.0065; 95.9 % at 8k, so it falls with context); the quality gate's limits are KLD 0.015 and 95 % same top token")
+KV_IQ4_COST = ("measured on our test PC (RX 9070 XT), Qwen3.8-27B UD-IQ4_XS, against the f16 KV cache in 16k-token windows (2 chunks, forecast: one run each, not measured at 128k positions, 64k, other models or other GPUs): K q8_0 / V iq4_nl same top token 96.3 % (mean KLD 0.0035) against 97.3 % for q8_0 / q8_0 and 96.1 % for K q8_0 / V q4_0; "
+               "the 128k speed is not measured yet; the quality gate's limits are KLD 0.015 and 95 % same top token")
 KV_K8V4 = ("q8_0", "q4_0")          # LAUNCHER-1063: K q8_0 / V q4_0 (laptop, 27B, against f16: top-1 94.6 % between q8/q8 96.5 % and q4/q4 92.9 %: K matters more than V); PC 16k 2026-12-12: 96.1 % between 97.3 % and 95.3 % (KV_4BIT_COST)
 
 
@@ -6038,19 +6040,21 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
                 mixed, q4 = triple[2], triple[3]
                 over8 = pair[1]["over_gib"]
                 k8v4_only = getattr(a, "kv_k8v4", False) and not getattr(a, "kv_4bit", False)      # KV27B-3
+                kvv = getattr(a, "kv_v_type", None) or "q4_0"                  # KV27B-4: the V type of the K q8_0 / V x step (q4_0, or iq4_nl: same bytes)
+                k8v4_pair, k8v4_name = (("q8_0", kvv), f"K q8_0 / V {kvv}") if k8v4_only else (KV_K8V4, "K q8_0 / V q4_0")
                 k8v4_on = ax.default_on("kv-k8v4") or getattr(a, "kv_4bit", False) or k8v4_only
                 q4_on = (ax.default_on("kv-q4") or getattr(a, "kv_4bit", False)) and not k8v4_only
                 if k8v4_only and not mixed["fits"]:
-                    a.dense_kv_types, step, got = KV_K8V4, "K q8_0 / V q4_0", mixed
-                    quality = "approximate (--kv-k8v4): " + KV_4BIT_COST
+                    a.dense_kv_types, step, got = k8v4_pair, k8v4_name, mixed
+                    quality = "approximate (--kv-k8v4): " + (KV_IQ4_COST if kvv == "iq4_nl" else KV_4BIT_COST)
                 elif not (k8v4_on and mixed["fits"]) and not q4_on:
                     say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; approximate: answers differ from the f16 cache's; --exact keeps f16. "
                         f"--kv-4bit would store the KV cache as K q8_0 / V q4_0 ({pair[1]['kv_gib'] - mixed['kv_gib']:.1f} GiB less KV cache, " + ("fits" if mixed["fits"] else f"still {mixed['over_gib']:.1f} GiB over") + ") or q4_0 / q4_0 "
                         f"({pair[1]['kv_gib'] - q4['kv_gib']:.1f} GiB less, " + ("fits" if q4["fits"] else f"still {q4['over_gib']:.1f} GiB over") + f"), at a quality cost: {KV_4BIT_COST} (off by default)")
                     a.dense_kv_types = None
                 elif k8v4_on and mixed["fits"]:
-                    a.dense_kv_types, step, got = KV_K8V4, "K q8_0 / V q4_0", mixed
-                    quality = "approximate (--kv-4bit): " + KV_4BIT_COST
+                    a.dense_kv_types, step, got = k8v4_pair, k8v4_name, mixed
+                    quality = ("approximate (--kv-k8v4): " + KV_IQ4_COST) if (k8v4_only and kvv == "iq4_nl") else "approximate (--kv-4bit): " + KV_4BIT_COST
                 else:
                     a.dense_kv_types, step, got = ("q4_0", "q4_0"), "q4_0 / q4_0", q4
                     quality = "approximate (--kv-4bit): " + KV_4BIT_COST + (f"; K q8_0 / V q4_0 would still spill by {mixed['over_gib']:.1f} GiB" if not mixed["fits"] else "")
