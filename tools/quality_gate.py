@@ -64,7 +64,18 @@ def ppl_cmd(a, base_file, test, extra, ub=None):
     win = int(getattr(a, "window", 512) or 512)
     b = str(getattr(a, "batch", 0) or (8 if win == 512 else 512))
     return [a.perplexity, "-m", a.model, "-f", a.text, "-c", str(win), "--chunks", str(a.chunks), "-b", b, "-ub", str(ub or b), "-ngl", str(a.ngl), "-fa", "on",
-            "--n-cpu-moe", str(a.n_cpu_moe), "--kl-divergence-base", base_file] + a.common_args.split() + extra + (["--kl-divergence"] if test else [])
+            "--n-cpu-moe", str(a.n_cpu_moe), "--kl-divergence-base", base_file] + ppl_load_args(a) + a.common_args.split() + extra + (["--kl-divergence"] if test else [])
+
+
+def ppl_load_args(a):
+    """KV27B-2: windows of 16384+ load the model with --load-mode none (no mapped file pages): the mapped pages of the 12.5 GB model were counted as used RAM beside the logits and tripped the
+    commit guard (n1212k16: mapped 8.2 GB, raw used 30.9 GB). --ppl-load-mode auto (default) = none from 16384, else llama.cpp's own; mmap / none / '' to set it. Your own --common-args --load-mode wins."""
+    if "--load-mode" in a.common_args.split() or "-lm" in a.common_args.split():
+        return []
+    mode = getattr(a, "ppl_load_mode", "auto")
+    if mode == "auto":
+        mode = "none" if int(getattr(a, "window", 512) or 512) >= 16384 else ""
+    return ["--load-mode", mode] if mode else []
 
 
 def floor_ub(a):
@@ -86,6 +97,49 @@ def judge(kld, top, floor_kld, floor_top, kld_max, top_min):
     if floor_top - top > 100.0 - top_min:
         f.append(f"same top token {top} % is {floor_top - top:.2f} points under the floor {floor_top} % (limit {100.0 - top_min})")
     return f, absolute
+
+
+def kld_host_gib(vocab, window):
+    """KV27B-2: host RAM (GiB) one llama-perplexity --kl-divergence chunk needs for its logits, from tools/perplexity/perplexity.cpp (b12969 kl_divergence): the logits of the scored second half
+    (n_ctx - n_ctx/2 rows x n_vocab float32 = 2 bytes per vocab entry per window token) plus log_probs_uint16 ((n_ctx - 1 - n_ctx/2) rows x ~n_vocab uint16 = 1 byte per entry per window token)
+    = about 3 bytes x vocab x window. Qwen3.8-27B (vocab 248320): 8k 6.1 GiB, 16k 12.1 GiB, 32k 24.2 GiB. This is what stopped the 12-12 runs (n1212k16 / n1212k32: commit guard, raw available RAM under 0.5 GB)."""
+    return 3.0 * float(vocab) * float(window) / 2**30
+
+
+def vocab_of(model):
+    """Entries of the model's tokenizer (GGUF header, planner/gguf_plan.py head_shape); None when unreadable."""
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "planner"))
+        try:
+            import gguf_plan as gp
+        finally:
+            sys.path.pop(0)
+        return gp.head_shape(model).get("vocab")
+    except Exception:
+        return None
+
+
+def ram_check(a, avail_gib=None, overhead_gib=2.5):
+    """KV27B-2: stop BEFORE the first llama-perplexity run when the window's logits cannot fit in the RAM available now (the PC commit guard would otherwise stop a half-done run and the
+    item is lost). -> (ok, line). avail_gib: for tests; else the launcher's own reading (moe_cache._mem_for_server). Unknown figures: ok, said."""
+    v = vocab_of(a.model)
+    if not v:
+        return True, "RAM check: the model's vocabulary size could not be read: not checked"
+    need = kld_host_gib(v, a.window) + overhead_gib
+    if avail_gib is None:
+        try:
+            sys.path.insert(0, os.path.join(ROOT, "bin"))
+            try:
+                import moe_cache as mc
+            finally:
+                sys.path.pop(0)
+            avail_gib = (mc._mem_for_server(None) or 0) / 2**30 or None
+        except Exception:
+            avail_gib = None
+    if avail_gib is None:
+        return True, f"RAM check: window {a.window} needs about {need:.1f} GiB of host RAM (logits of vocab {v}); available RAM unknown: not checked"
+    ok = need <= avail_gib
+    return ok, f"RAM check: window {a.window} needs about {need:.1f} GiB of host RAM ({kld_host_gib(v, a.window):.1f} GiB logits + {overhead_gib} GiB, vocab {v}); {avail_gib:.1f} GiB available now: " + ("fits" if ok else "DOES NOT FIT: use a smaller --window (or close programs)")
 
 
 def run_ppl(a, base_file, test, env, extra, log, ub=None):
@@ -149,6 +203,8 @@ def main():
     ap.add_argument("--level", required=True, choices=sorted(LEVELS)); ap.add_argument("--smoke", action="store_true", help="CI smoke limits (small model)")
     ap.add_argument("--n-cpu-moe", default="999"); ap.add_argument("--ngl", default="99"); ap.add_argument("--ctx", type=int, default=4096)
     ap.add_argument("--batch", type=int, default=0, help="-b (and -ub) of every KL run; 0 = the old rule (8 at window 512, else 512). Give the same value to compare windows")
+    ap.add_argument("--ppl-load-mode", default="auto", help="--load-mode of the llama-perplexity runs: auto (none from window 16384, else llama.cpp's default), or mmap / none / mlock")
+    ap.add_argument("--no-ram-check", action="store_true", help="skip the host-RAM check of the window's logits before the first run")
     ap.add_argument("--no-floor", action="store_true", help="skip the floor arm (f16 KV, -ub halved): the verdict is then the old absolute rule")
     ap.add_argument("--window", type=int, default=512, help="tokens per scored KL window (default 512, the gate protocol; 32768 / 65536 to judge a KV cache at the context where it runs; the text needs chunks x window tokens)")
     ap.add_argument("--chunks", type=int, default=3); ap.add_argument("--text", help="text for the KL run (default: README + docs of this repo)")
@@ -204,6 +260,10 @@ def main():
                 for p in [os.path.join(ROOT, "README.md")] + sorted(os.path.join(ROOT, "docs", d, x) for d in ("", "guides", "reference", "results") for x in os.listdir(os.path.join(ROOT, "docs", d)) if x.endswith(".md")):
                     f.write(open(p, encoding="utf-8", errors="replace").read())
         base = os.path.join(a.cache_dir or a.out, "base.kld")
+        if not a.no_ram_check:
+            ok, line = ram_check(a); print(line)
+            if not ok:
+                print("FAIL: " + line); sys.exit(2)
         if os.path.isfile(base):
             print("1. KL: stock base logits reused from", base)
         else:
