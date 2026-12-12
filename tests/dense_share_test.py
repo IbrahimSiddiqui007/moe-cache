@@ -235,6 +235,7 @@ with tempfile.TemporaryDirectory() as tmp:
     rest, f, err, toks, out = nm(None, ["-mm=/x/nope.gguf"])
     check(f is None and "file not found" in err, "table: a named file that does not exist: file not found")
     check(nm(None, ["--mmproj", fb_, "--mmproj", fa_])[1] == fa_ and nm(None, ["--mmproj", fa_, "--mmproj", fb_])[1] == fb_, "table: two user files, either order: the last one wins")
+    check(all(f_ in mc.LLAMA_VALUE_FLAGS for f_ in ("-mm", "--mmproj", "--mmproj-url", "-mmu")) and "--no-mmproj" not in mc.LLAMA_VALUE_FLAGS, "cc3ed9ea N6: the projector flags are value flags in LLAMA_VALUE_FLAGS (so flag_positions never reads their value as a flag), --no-mmproj is not")
     # critic cc3ed9ea F1, N1-N5
     rest, f, err, toks, out = nm("", ["-t", "4"])
     check(f is None and err and "no projector file given" in err, "F1: the launcher's own --mmproj \"\" is an error")
@@ -258,7 +259,7 @@ with tempfile.TemporaryDirectory() as tmp:
         rest, f, err, toks, out = nm(None, ["--mmproj", "-dash.gguf", "-t", "4"])
         check(err is None and f == "-dash.gguf" and rest == ["-t", "4"] and "takes the file" in out, f"N5: an existing file whose name starts with - is a value ({f}, {err})")
         rest, f, err, toks, out = nm(None, ["--mmproj", "-nofile.gguf"])
-        check(f is None and err and "no projector file given" in err, "N5: a -name that is no file is a dangling flag")
+        check(f is None and err and "no projector file given" in err and "'-nofile.gguf' starts with -" in err, f"N5: a -name that is no file says why ({err})")
     finally:
         os.chdir(_cwd)
     # critic 7a749826 F1-F3 and the next-batch N5 line

@@ -4068,7 +4068,9 @@ def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
             else:
                 v = ""
             if not v:
-                return list(extra), None, f"{name} after --: no projector file given (pass a file, or auto, as --mmproj auto)"
+                nxt = extra[i + 1] if "=" not in x and i + 1 < len(extra) else ""
+                why = f": '{nxt}' starts with - and is not a file here, so it is read as the next flag" if nxt.startswith("-") else ""
+                return list(extra), None, f"{name} after --: no projector file given{why} (pass a file, or auto, as --mmproj auto)"
             vals.append(v)
             spells.append(x if "=" in x else f"{x} {v}")      # the user's own spelling, for the lines below
         elif i in pos and name in ("--mmproj-url", "-mmu") and x == name and i + 1 < len(extra):
