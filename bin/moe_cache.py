@@ -3970,39 +3970,61 @@ def find_mmproj(model):
     return os.path.join(d, close[0]) if len(close) == 1 else None
 
 
+MMPROJ_FLAGS = ("--mmproj", "-mm")
+
+
+def normalize_mmproj(launcher_value, extra, finder):
+    """ONE place for every spelling of the projector (critic 7a70bb23): -> (extra without any projector token, the projector file or None, error text or None).
+    User tokens after `--` in all four spellings (`--mmproj X`, `--mmproj=X`, `-mm X`, `-mm=X`) are found with the shared flag parser; a dangling flag or an empty value is an
+    error whether or not the launcher has its own --mmproj. The LAST value wins (llama.cpp's rule), else the launcher's (`--mmproj auto` or FILE); "auto" is resolved by
+    `finder()` (None = no single projector next to the model). An earlier value that loses is named in one line. The caller appends exactly one `--mmproj FILE`."""
+    pos = flag_positions(list(extra))
+    vals, drop, i = [], set(), 0
+    while i < len(extra):
+        x = extra[i]
+        name = x.split("=", 1)[0]
+        if i in pos and name in MMPROJ_FLAGS and (x == name or "=" in x):
+            drop.add(i)
+            if "=" in x:
+                v = x.split("=", 1)[1]
+            elif i + 1 < len(extra) and not extra[i + 1].startswith("-"):
+                v = extra[i + 1]; drop.add(i + 1); i += 1
+            else:
+                v = ""
+            if not v:
+                return list(extra), None, f"{name} after --: no projector file given (pass a file, or auto, as --mmproj auto)"
+            vals.append(v)
+        i += 1
+    rest = [x for n, x in enumerate(extra) if n not in drop]
+    chosen = vals[-1] if vals else launcher_value
+    ignored = vals[:-1] + ([launcher_value] if vals and launcher_value else [])
+    for v in ignored:
+        say(f"moe-cache: --mmproj {v} ignored: a later --mmproj wins ({chosen})")
+    if not chosen:
+        return rest, None, None
+    if chosen == "auto":
+        f = finder()
+        if not f or not os.path.isfile(f):
+            return rest, None, "--mmproj auto: no single mmproj*.gguf next to the model; pass the file: --mmproj FILE"
+        return rest, f, None
+    if not os.path.isfile(chosen):
+        return rest, None, f"--mmproj {chosen}: file not found: {chosen}"
+    return rest, chosen, None
+
+
 def vision_dense_start(a, extra, model, stock, size, avail):
     """Two jobs. (1) --mmproj (PROTOTYPE, MM6): find the projector (`--mmproj auto` or a file), pass it to llama-server, count its size in the RAM decision
     (added to the model's size) and report it for the VRAM plan. (2) Every launch (LAUNCHER-732): read the GGUF header and detect a dense model (no experts), which gets
     the dense route. Returns (mmproj file, its bytes, dense, stock, size)."""
     planner_path()
     mm, mmb = None, 0
-    if a.mmproj:
-        mm_at = [i for i, x in enumerate(extra) if x in ("--mmproj", "-mm") or x.startswith(("--mmproj=", "-mm="))]
-        for i in mm_at:      # after --: `--mmproj=` and a dangling `--mmproj` name no file: said, not appended to silently
-            v_ = extra[i].split("=", 1)[1] if "=" in extra[i] else (extra[i + 1] if i + 1 < len(extra) and not extra[i + 1].startswith("-") else None)
-            if not v_:
-                raise SystemExit(f"{extra[i].split('=', 1)[0]} after --: no projector file given (pass a file, or auto, as --mmproj auto)")
-        have = arg_after(extra, "--mmproj", "-mm")
-        want = have if have else a.mmproj          # the projector you named: after -- it wins over the launcher option
-        if want == "auto":
-            have = None                            # `--mmproj auto` / `-- --mmproj auto`: the launcher finds the file and puts its own --mmproj FILE on the command
-            mm = find_mmproj(model)
-            keep, skip = [], False                 # llama.cpp logs "DEPRECATED ... specified multiple times": your auto tokens go, the command carries one --mmproj
-            for i, x in enumerate(extra):
-                if skip:
-                    skip = False
-                elif i in mm_at:
-                    skip = "=" not in x
-                else:
-                    keep.append(x)
-            extra[:] = keep
-        else:
-            mm = want
-        if not mm or not os.path.isfile(mm):
-            raise SystemExit(f"--mmproj {want}: " + ("no single mmproj*.gguf next to the model; pass the file: --mmproj FILE" if want == "auto" else f"file not found: {want}"))
+    new_extra, mm_want, mm_err = normalize_mmproj(a.mmproj, extra, lambda: find_mmproj(model))
+    if mm_err:
+        raise SystemExit(mm_err)
+    if mm_want:
+        extra[:] = new_extra + ["--mmproj", mm_want]       # exactly one --mmproj on the command (llama.cpp logs "specified multiple times" otherwise)
+        mm = mm_want
         mmb = os.path.getsize(mm)
-        if not have:
-            extra += ["--mmproj", mm]
         size = (size or 0) + mmb
         if not a.stock and not (a.fast or a.hybrid or a.always_plugin) and size and avail:
             stock = size + STOCK_HEADROOM <= avail

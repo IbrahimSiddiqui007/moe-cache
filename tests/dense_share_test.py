@@ -201,6 +201,43 @@ with tempfile.TemporaryDirectory() as tmp:
     for ex_ in (["--mmproj="], ["--mmproj"], ["-mm"]):
         r7 = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], ex_, dense, tmp)
         check(r7["rc"] not in (0, None) and "no projector file given" in r7["stderr"], f"-- {' '.join(ex_)}: a clear error ({r7['stderr'][-100:]})")
+    # critic 7a70bb23: ONE function for every spelling. Table: launcher {none, auto, FILE} x user tokens; each row = the final projector tokens and the message / error
+    fa_, fb_ = os.path.join(tmp, "mmA.gguf"), os.path.join(tmp, "mmB.gguf")
+    for q_ in (fa_, fb_): open(q_, "wb").write(b"GGUF")
+    found_ = lambda: fa_                                  # what the launcher's finder returns for `auto`
+    nofind_ = lambda: None
+    def nm(launcher, extra, finder=found_):
+        buf_ = io.StringIO()
+        with contextlib.redirect_stdout(buf_):
+            rest, f, err = mc.normalize_mmproj(launcher, list(extra), finder)
+        toks = [t for t in rest if t in ("--mmproj", "-mm") or t.startswith(("--mmproj=", "-mm="))]
+        return rest, f, err, toks, buf_.getvalue()
+    for launcher in (None, "auto", fb_):
+        L = launcher
+        base_f = None if L is None else (fa_ if L == "auto" else fb_)
+        for sp_ in (["--mmproj", "auto"], ["--mmproj=auto"], ["-mm", "auto"], ["-mm=auto"]):
+            rest, f, err, toks, out = nm(L, ["-t", "4"] + sp_)
+            check(err is None and f == fa_ and not toks and rest == ["-t", "4"] and (L != fb_ or "ignored" in out), f"table launcher={L and os.path.basename(L)} user {sp_} auto: the finder's file, no user token left, {'one ignored line' if L == fb_ else 'no message'}")
+        for sp_ in (["--mmproj", fb_], ["--mmproj=" + fb_], ["-mm", fb_], ["-mm=" + fb_]):
+            rest, f, err, toks, out = nm(L, sp_ + ["-t", "4"])
+            check(err is None and f == fb_ and not toks and rest == ["-t", "4"] and (L is None or "ignored" in out or L == fb_), f"table launcher={L and os.path.basename(L)} user {sp_} FILE: the user's file wins, tokens removed")
+        rest, f, err, toks, out = nm(L, ["--mmproj", "auto", "--mmproj", fb_])
+        check(err is None and f == fb_ and not toks and f"--mmproj auto ignored: a later --mmproj wins" in out, f"table launcher={L and os.path.basename(L)} auto then FILE: FILE wins, auto named as ignored")
+        rest, f, err, toks, out = nm(L, ["--mmproj", fb_, "-mm=auto"])
+        check(err is None and f == fa_ and not toks and "ignored" in out and fb_ in out, f"table launcher={L and os.path.basename(L)} FILE then auto: auto wins, FILE named as ignored")
+        for dang_ in (["--mmproj"], ["-mm"], ["--mmproj="], ["-mm="], ["--mmproj", "-t", "4"]):
+            rest, f, err, toks, out = nm(L, dang_)
+            check(err is not None and "no projector file given" in err and f is None, f"table launcher={L and os.path.basename(L)} dangling/empty {dang_}: an error")
+        rest, f, err, toks, out = nm(L, ["-t", "4"])
+        check(err is None and f == base_f and rest == ["-t", "4"] and out == "", f"table launcher={L and os.path.basename(L)} no user token: the launcher's value ({f and os.path.basename(f)})")
+    rest, f, err, toks, out = nm("auto", ["-mm=auto"], nofind_)
+    check(f is None and "no single mmproj" in err, "table: auto with no projector next to the model: the error says so")
+    rest, f, err, toks, out = nm(None, ["-mm=/x/nope.gguf"])
+    check(f is None and "file not found" in err, "table: a named file that does not exist: file not found")
+    check(nm(None, ["--mmproj", fb_, "--mmproj", fa_])[1] == fa_ and nm(None, ["--mmproj", fa_, "--mmproj", fb_])[1] == fb_, "table: two user files, either order: the last one wins")
+    for ex_ in (["-mm=" + fa_], ["--mmproj", "auto", "--mmproj", fa_]):          # through the whole launcher: one projector token on the real command
+        rz = lp.run_case("linux", ["--ram", "12"], ex_, dense, tmp)
+        check(rz["rc"] == 0 and sum(1 for x in cmdline(rz).split() if x in ("--mmproj", "-mm") or x.startswith(("--mmproj=", "-mm="))) == 1, f"whole launch -- {' '.join(ex_)}: one --mmproj on the command")
     r6 = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], ["--mmproj=auto"], moe, tmp)
     check(r6["rc"] not in (0, None) and "no single mmproj" in r6["stderr"] and "--mmproj auto:" in r6["stderr"], f"--mmproj auto with -- --mmproj=auto and no projector: says no projector was found ({r6['stderr'][-120:]})")
     # RAM floor: a model that just fits stock without the projector no longer fits with it
