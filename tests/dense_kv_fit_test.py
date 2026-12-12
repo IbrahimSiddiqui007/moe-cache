@@ -117,6 +117,18 @@ with tempfile.TemporaryDirectory() as tmp:
           "KV27B-3 --kv-k8v4: only K q8_0 / V q4_0, even where q4_0/q4_0 would fit (what still spills is said)")
     iq = run((mx_need + q4_need) / 2, ["--kv-k8v4", "--kv-v-type", "iq4_nl"])
     check("-ctk q8_0 -ctv iq4_nl" in cmd(iq) and "KV K q8_0 / V iq4_nl" in out(iq) and "96.3 %" in out(iq) and "q4_0 / q4_0" not in cmd(iq), "KV27B-4 --kv-k8v4 --kv-v-type iq4_nl: K q8_0 / V iq4_nl, the plan line says the iq4_nl 16k figure")
+    # --- LAUNCHER-1486: the ladder sizes the plan that runs: -np 1 -ub 256 under the 128k Windows spill rule, not 4 slots and -ub 512 ---
+    z_c128 = 131072
+    z_wrun = lambda vram, opts=(), extra=(): lp.run_case("win", ["--ram", "12", "--vram", f"{vram:.3f}", "--ctx", str(z_c128)] + list(opts), list(extra), model, tmp)
+    z_n4 = gp.dense_gpu_fit(model, z_c128, 64 * GIB, True, 0.0, 0.0, 0.20)["need_gib"]
+    z_n1 = gp.dense_gpu_fit(model, z_c128, 64 * GIB, True, 0.0, 0.0, 0.20, False, None, True, mc.DENSE_SPILL_UB_SAVES_GIB)["need_gib"]
+    check(abs((z_n4 - z_n1) - mc.DENSE_SPILL_UB_SAVES_GIB) < 0.01 or z_n4 - z_n1 > mc.DENSE_SPILL_UB_SAVES_GIB, f"planner: one_slot sizing is smaller by the -ub saving (+ the slot state): {z_n4:.3f} -> {z_n1:.3f} GiB")
+    z_mid = (z_n4 + z_n1) / 2
+    z_on = z_wrun(z_mid, ["--kv-4bit"]); z_off = z_wrun(z_mid, ["--kv-4bit"], ["-np", "4"])
+    check("-ctk q4_0" not in cmd(z_on) and "-ctk q8_0 -ctv q4_0" not in cmd(z_on), "dry run, Windows 128k, q8_0 fits when sized with -np 1 -ub 256 (4 slots / -ub 512 would spill by a hair): no 4-bit step although --kv-4bit is given")
+    check("-ctk q4_0" in cmd(z_off) or "-ctk q8_0 -ctv q4_0" in cmd(z_off), "...your own -np keeps the 4-slot estimate: the 4-bit step is taken")
+    z_sized = z_wrun(z_n4 - 0.5, ["--kv-4bit"]); check("sized with -np 1 -ub 256" in out(z_sized), "...the plan line says the estimate was sized with -np 1 -ub 256")
+
     q8ok = run((f16_need + q8_need) / 2)
     check("-ctk q8_0 -ctv q8_0" in cmd(q8ok) and "q4_0" not in cmd(q8ok), "dry run, q8_0/q8_0 fits: it stays the choice (q4_0 only when q8_0 would spill)")
     # owner 2026-11-20: the two 4-bit steps are off by default and come only with --kv-4bit (or your own -ctk/-ctv)
@@ -250,7 +262,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(hf is not None and hf["host_side_gib"] > 0 and abs(hf["host_side_gib"] - 32000 * 2048 * 2 / GIB) < 0.01, "dense_gpu_fit: host_side_gib = the token embedding (kept on the CPU)")
         d64 = sp(c64, q4_64 / 2)
         check(not spilled(d64) and "dense spill rule" not in out(d64), "spill rule default, dense 64k plan that spills: plan unchanged, no line (64k lost 49 % prompt, item 606_r)")
-        f128 = sp(c128, q4_128 * 3)
+        f128 = sp(c128, gp.dense_gpu_fit(model, c128, 64 * GIB, False, 0.0, 0.0, 0.20)["need_gib"] + 1.0)      # LAUNCHER-1486: clear fit with f16 KV (q4_128 * 3 sat on the f16 boundary, where the one-slot ladder and the 4-slot spill check differ by a hair)
         check("-np 1" not in cmd(f128) and "does not spill: not applied" in out(f128), "spill rule default, 128k plan that fits: not applied, said")
         off128 = sp(c128, q4_128 / 2, env="0")
         check(not spilled(off128) and "dense spill rule" not in out(off128), "MOE_CACHE_DENSE_SPILL_RULE=0 at 128k: off")

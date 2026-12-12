@@ -368,7 +368,7 @@ def nextn_bytes(path):
         return 0
 
 
-def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None):
+def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0):
     """LAUNCHER-982: does a model WITHOUT experts (dense, including the hybrid recurrent Qwen3.5/3.6/3.8 layouts) fit the GPU together with its KV cache?
     -> dict(model_gib, kv_gib, fixed_gib, margin_gib, need_gib, free_gib, fits, over_gib, ctx_fit) or None (unknown KV layout: sliding window, MLA; no GPU memory figure).
     model = file minus the token embedding (it stays on the CPU, laptop-measured); kv = kv_bytes() as llama-server sizes it (attention layers + recurrent state); fixed = CUDA/Vulkan
@@ -376,7 +376,8 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
     overstates (nvidia-smi: SMI_GAP_GIB; llama-server's own --list-devices: 0). measured_gib (LAUNCHER-1131, planner/real_room.py): what an earlier load of this exact plan needed on the GPU
     (model + KV + recurrent state + compute buffers from llama-server's own log): it replaces the table's model + KV + fixed sum; the result says "measured": True. ctx_fit = the largest context (multiple of 1024, at most ctx) that fits all on the GPU with this KV type, 0 if none."""
     GiB = 2**30
-    fixed = DENSE_FIXED_GIB if fixed_gib is None else fixed_gib
+    fixed = (DENSE_FIXED_GIB if fixed_gib is None else fixed_gib) - (fixed_saves_gib if one_slot else 0.0)
+    nseq = 1 if one_slot else 4
     if not free_bytes:
         return None
     try:
@@ -385,7 +386,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
             for name, size in read_tensors(pth):
                 total += size
                 emb += size if is_host_side(name) else 0
-        kv = kv_bytes(path, ctx, kv_q8=kv_q8)
+        kv = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=nseq)
         if kv is None:
             return None
         skipped = nextn_bytes(path) / GiB if skip_mtp else 0.0          # MTP is off and this llama-server does not load the MTP layer: it takes no GPU memory
@@ -394,12 +395,12 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
         need = (measured_gib if measured_gib else model + kv / GiB + fixed) + margin_gib
         kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1)
         out = {"np1_saves_gib": ((kv - kv1) / GiB if kv1 is not None else 0.0), "model_gib": model, "host_side_gib": emb / GiB, "mtp_skipped_gib": skipped, "kv_gib": kv / GiB, "fixed_gib": fixed, "margin_gib": margin_gib, "need_gib": need, "free_gib": free,
-               "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib)}
+               "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib), "one_slot": bool(one_slot)}
         if need > free:
             lo, hi = 0, ctx // 1024
             while lo < hi:                      # largest multiple of 1024 that fits (the KV bytes grow with the context)
                 mid = (lo + hi + 1) // 2
-                k = kv_bytes(path, mid * 1024, kv_q8=kv_q8)
+                k = kv_bytes(path, mid * 1024, kv_q8=kv_q8, n_seq=nseq)
                 if k is not None and model + k / GiB + fixed + margin_gib <= free:
                     lo = mid
                 else:
