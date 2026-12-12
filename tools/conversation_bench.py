@@ -377,12 +377,63 @@ def delta(s0, s1, key):
         return None
     return s1[key] - s0[key]
 
+def token_ids(url, api_key, text, timeout=60):
+    """The server's own token ids of `text` (POST /tokenize); None when the server cannot give them."""
+    try:
+        c, base = _conn(url, timeout)
+        hdr = {"Content-Type": "application/json"}
+        if api_key:
+            hdr["Authorization"] = "Bearer " + api_key
+        c.request("POST", base + "/tokenize", body=json.dumps({"content": text, "add_special": False}).encode(), headers=hdr)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        if r.status != 200:
+            return None
+        toks = json.loads(data).get("tokens")
+        return toks if isinstance(toks, list) else None
+    except Exception:
+        return None
+
+
+def answer_agreement(own_ids, ref_ids):
+    """Same-history agreement of two answers as token id lists (KV27B-2): how many tokens agree before the first difference, and the share of the reference
+    covered by matching blocks (difflib ratio). Both greedy at temperature 0 on the same prompt, so a difference is the cache type changing the pick."""
+    import difflib
+    k = 0
+    for x, y in zip(own_ids, ref_ids):
+        if x != y:
+            break
+        k += 1
+    sm = difflib.SequenceMatcher(None, own_ids, ref_ids, autojunk=False)
+    return {"own_tokens": len(own_ids), "ref_tokens": len(ref_ids), "common_prefix_tokens": k,
+            "prefix_share": round(k / max(1, len(ref_ids)), 4), "match_ratio": round(sm.ratio(), 4), "identical": own_ids == ref_ids}
+
+
+def load_answers(path):
+    """--force-answers FILE: the JSON a --save-answers run wrote ({"answers": [text or null per turn], ...}); returns the list of answer texts."""
+    with open(path, encoding="utf-8-sig") as f:
+        j = json.load(f)
+    a = j.get("answers") if isinstance(j, dict) else None
+    if not isinstance(a, list) or not all(x is None or isinstance(x, str) for x in a):
+        raise ValueError(f"{path}: not an answers file (needs a JSON object with an 'answers' list of strings)")
+    return a
+
+
+def save_answers_file(path, answers, meta):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(dict(meta, answers=answers), f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+
 
 # ---------------------------------------------------------------- one conversation
 
 def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="conversation-bench", timeout=1800, stats=None, max_turns=None,
                      script=None, no_think=False, ignore_eos=False, log=print, monitor_pid=None, drive=None, answer_hint=False, min_median=MIN_MEDIAN_ANSWER,
-                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None):
+                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None):
     """Play the conversation; returns the run dict (turns, bands, stop reason). monitor_pid: llama-server's pid, sampled during the whole run for VRAM, process
     RAM, free RAM and CPU peaks (the same Sampler as bench-report, bin/moe_cache_record.py). ignore_eos_from_depth: from this many tokens of depth on every
     answer is forced to max_tokens with ignore_eos, so the deep bands have decode turns (TEST-1184)."""
@@ -422,6 +473,8 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     prev_total, n, stop = 0, 0, "max turns reached"
     cpt = CHARS_PER_TOKEN       # TEST-905: lowered to the densest characters-per-token ratio the server's own prompt counts showed (never raised above the default)
     use_tokenize = True
+    forced = load_answers(force_answers) if force_answers else None       # KV27B-2: teacher forcing: the history takes the reference run's answers, so the prompts equal the reference's
+    saved = []
     t_start = time.time()
     while max_turns is None or n < max_turns:
         pick = None
@@ -491,6 +544,14 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                "reasoning_in_answer": reasoning_in_text(r["text"])}
         if keep_answers:
             row["answer_head"] = r["text"][:400]          # the first 400 characters of the visible answer: what the 1-2 token answers actually say
+        if forced is not None and not r["error"]:
+            ref = forced[n] if n < len(forced) else None
+            if ref is None:
+                row["forced"] = False
+            else:
+                oi, ri = token_ids(url, api_key, r["text"]), token_ids(url, api_key, ref)
+                row["forced"] = True
+                row["agree"] = answer_agreement(oi, ri) if oi is not None and ri is not None else {"error": "no /tokenize", "identical": r["text"] == ref}
         turns.append(row)
         log(f"  [{arm}] turn {n:3d} {pick['kind']:<11} +{row['tokens_added']} tok  depth {row['depth_before']}->{row['depth_after']}  "
             f"prompt {row['prompt_tps']} tok/s ({row['prompt_n']} new, {row['cache_n']} cached)  decode {row['decode_tps']} tok/s  ttft {row['ttft_s']} s"
@@ -506,7 +567,13 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
             stop = "error: " + str(r["error"])[:200]
             history.pop()
             break
-        history.append({"role": "assistant", "content": r["text"] if r["text"] else empty_marker})
+        use_text = r["text"]
+        if forced is not None and n < len(forced) and forced[n] is not None:
+            use_text = forced[n]                    # the reference's answer goes into the history, not ours
+        saved.append(r["text"])
+        if save_answers:
+            save_answers_file(save_answers, saved, {"arm": arm, "ctx": ctx, "max_tokens": max_tokens, "seed": seed, "temperature": temperature})
+        history.append({"role": "assistant", "content": use_text if use_text else empty_marker})
         prev_total = row["depth_after"] if row["depth_after"] is not None else prev_total + int(est)
         n += 1
     run = {"arm": arm, "url": url, "ctx": ctx, "max_tokens": max_tokens, "seed": seed, "turns": turns, "stop_reason": stop,
@@ -868,6 +935,9 @@ def _run_args(p):
     p.add_argument("--ignore-eos", action="store_true", help="make every answer exactly --max-tokens long (the model may ramble)")
     p.add_argument("--ignore-eos-from-depth", type=int, default=None, help="depth in tokens from which every answer is forced to --max-tokens long with ignore_eos, "
                    "so deep bands have decode turns; set it the same on every arm")
+    p.add_argument("--save-answers", help="write every answer's full text to this JSON file (after each turn) for a later --force-answers run (KV27B-2)")
+    p.add_argument("--force-answers", help="teacher forcing: put the answers of a --save-answers file into the history instead of this run's own, so every prompt equals the reference run's; "
+                   "each turn then records agree (tokens before the first difference, match ratio) of this run's answer against the reference answer (KV27B-2)")
     p.add_argument("--stats-pid", type=int, help="llama-server's pid, to read the plugin's counters (needs --stats-log and MOE_CACHE_STATS_SIGNAL=1)")
     p.add_argument("--stats-log", help="the server's stderr log file")
     p.add_argument("--monitor-pid", type=int, help="llama-server's pid: VRAM, process RAM, free RAM and CPU peaks are sampled during the run (the bench-report sampler)")
@@ -917,7 +987,7 @@ def _one(a, url, arm, log=print):
         cmd = ""
     run = run_conversation(url, arm, ctx, a.max_tokens, a.seed, key, a.model, a.timeout, stats, a.max_turns, script, no_think, a.ignore_eos, log, a.monitor_pid,
                            model_drive(cmd) if os.name == "nt" else None, hint, a.min_median_answer,
-                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None))
+                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers)
     try:
         import moe_cache_record as rr
         lines = []
