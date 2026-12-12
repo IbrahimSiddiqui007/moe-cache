@@ -875,7 +875,9 @@ void be_sync_impl(ggml_backend_t backend, bool in_compute) {
     }
     c->async_src.clear();
     if (count) {
-        S().ext_sync_drains.fetch_add(1, std::memory_order_relaxed);
+        if (S().stats || g_cnt_seg_times) {        // critic of 991a5da8 (X1): counted only when a stats switch is on
+            S().ext_sync_drains.fetch_add(1, std::memory_order_relaxed);
+        }
         if (g_cnt_seg_times) {
             S().ns_ext_sync_drains.fetch_add((uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
         }

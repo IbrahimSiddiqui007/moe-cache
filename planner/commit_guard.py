@@ -16,6 +16,21 @@ import re
 import threading
 import time
 
+
+def _view_off(v):
+    """MOE_CACHE_WIN_VIEW says off, as the plugin reads a boolean (src/mc_env.h flag_value): blank = default (on), off / false / no, or a number <= 0."""
+    t = (v or "").strip(" \t\n\v\f\r").lower()
+    if not t:
+        return False
+    if t in ("off", "false", "no"):
+        return True
+    if t in ("on", "true", "yes"):
+        return False
+    try:
+        return int(t, 10) <= 0
+    except ValueError:
+        return False
+
 GiB = 2**30
 MiB = 2**20
 FLOOR_MIN = 6 * GiB          # free commit left after the load: at least this ...
@@ -273,7 +288,7 @@ def layout_from_cmd(cmd, env, f, vram_free=None, mm_bytes=0):
     ngl = _val(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers")
     dev = _val(cmd, "--device", "-dev")
     ram_gib = 0.0
-    if e.get("MOE_CACHE_WIN_VIEW") == "0":
+    if _view_off(e.get("MOE_CACHE_WIN_VIEW")):         # the plugin's own rule (src/mc_env.h flag_value): 0 / off / false / no, any case, or a number <= 0 = private memory
         try:
             ram_gib = float(e.get("MOE_CACHE_RAM_GIB") or 0)
         except ValueError:
