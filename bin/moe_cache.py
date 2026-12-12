@@ -6985,6 +6985,22 @@ def loop_bias_dense(a, gpu=None):
     return bool(getattr(a, "vulkan_listing", False) or (gpu and str(gpu[0]).startswith("Vulkan")))
 
 
+HYBRID_CUDA_BAD_BUILD = 12207          # CACHE-1199: the build --hybrid crashed on (CUDA illegal memory access at the first long-prompt block, 2026-11-16)
+
+
+def hybrid_cuda_refusal(hybrid, listing, build):
+    """CACHE-1199 (R22): --hybrid on a CUDA llama-server of build b12207 crashed with an illegal memory access at the first long-prompt block (cache1187-check, laptop
+    RTX 4060; the plugin was then built against other ggml headers than that server: a header mismatch is the likely cause, not proven). The start now says so instead of
+    crashing mid-prompt. Only the build that was seen failing is refused: no later build was tried with --hybrid, so none is claimed to work or to fail. Returns the
+    refusal text, or None."""
+    if not hybrid or build != HYBRID_CUDA_BAD_BUILD:
+        return None
+    if "CUDA" not in re.findall(r"^\s+([A-Za-z]+)\d+: ", listing or "", re.M):
+        return None
+    return (f"moe-cache: --hybrid is not supported with a CUDA llama-server of build b{HYBRID_CUDA_BAD_BUILD}: it crashed with an illegal memory access (CUDA) at the first "
+            "long-prompt block there. Use a newer llama-server build (the kit's), or start without --hybrid (the GPU expert cache default works on this build).")
+
+
 def cuda_only_listing(listing):
     """True when the server's own device list (`llama-server --list-devices`) shows one CUDA device and nothing else: the only setup the GPU expert cache default was measured on
     (CACHE-1187, one NVIDIA laptop, Linux). Read from the listing, never guessed from the machine."""
@@ -8467,6 +8483,9 @@ def _launch_plan(a, extra, argv, machine):
     load, method, gcache, env, cap = memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine)
     dev_listing = listing if listing is not None else machine.list_devices(ls)        # the server's own device list (Linux gives None up to here)
     a.cuda_listing = cuda_only_listing(dev_listing)
+    refusal = hybrid_cuda_refusal(a.hybrid, dev_listing, ls_build_cached(ls) if a.hybrid and ls else None)       # CACHE-1199
+    if refusal:
+        raise SystemExit(refusal)
     a.vulkan_listing = vulkan_listing(dev_listing)          # LAUNCHER-1303 critic: a looped model's bias is counted only on Vulkan (loop_bias_dense)
     gcache = default_gpu_cache_stage(a, extra, ls, machine, dev_listing, dense, method == "none (stock)", gcache, ncmoe_user)
     # --fast also stores the KV cache as q8_0 (idea I6: KL 0.0045 on its own, RESULTS 53): half the KV memory, which at agent-sized contexts is the

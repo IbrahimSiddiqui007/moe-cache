@@ -863,3 +863,17 @@ if fails:
     print(f"\n{len(fails)} FAILED")
     sys.exit(1)
 print("\nall public-fix checks passed")
+
+# CACHE-1199: --hybrid on a CUDA llama-server of build b12207 is refused with a clear message; nothing else is claimed
+import importlib.util as _iu
+_sp = _iu.spec_from_file_location("mc_hyb", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "moe_cache.py"))
+_mc = _iu.module_from_spec(_sp); _sp.loader.exec_module(_mc)
+_cuda = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7000 MiB free)\n"
+_vk = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+_ref = _mc.hybrid_cuda_refusal(True, _cuda, 12207)
+assert _ref and "b12207" in _ref and "illegal memory access" in _ref, _ref
+assert _mc.hybrid_cuda_refusal(False, _cuda, 12207) is None, "no --hybrid: no refusal"
+assert _mc.hybrid_cuda_refusal(True, _cuda, 12969) is None, "another build: not refused (not claimed to fail)"
+assert _mc.hybrid_cuda_refusal(True, _vk, 12207) is None, "not CUDA: not refused"
+assert _mc.hybrid_cuda_refusal(True, None, 12207) is None and _mc.hybrid_cuda_refusal(True, _cuda, None) is None, "unknown listing or build: not refused"
+print("  ok   CACHE-1199: --hybrid on a CUDA b12207 llama-server is refused with the reason; other builds, backends and unknown values are not")
