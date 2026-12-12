@@ -3404,7 +3404,7 @@ SERVER_HELP = """\
 --ub auto|N  micro-batch size (a bigger micro-batch reads prompts faster). auto = the largest that fits next to the KV cache of --ctx
 --ram GB   memory the cache and the layer plan are sized to (default: the cgroup limit or free RAM). A sizing hint, NOT a RAM cap: the launcher sets no
            limit on Linux (only a cgroup you set yourself is a hard limit). On Windows a job memory limit is set only for the plugin, only with --ram and
-           only with MOE_CACHE_WIN_VIEW=0; the default file-view cache, the on-demand listener and stock llama-server get none (a job limit counts GPU
+           only with MOE_CACHE_WIN_VIEW set to an off word (0, off, false, no); the default file-view cache, the on-demand listener and stock llama-server get none (a job limit counts GPU
            memory too and broke Vulkan), so the server can use more RAM than --ram says
 --max-ram GB  hard cap on the whole server's memory (default: physical RAM minus max(4 GiB, 12.5 %), = 28 GiB on a 32 GiB machine; 0 = none).
            Same rule on Linux and Windows; --ram and the free-memory logic stay below it (MOE_CACHE_MAX_RAM_GB does the same)
@@ -4305,28 +4305,29 @@ LOOP_UB_STEP = 256       # INKLING-1250 graded step (owner 12-11 "Fix all, tag t
 def loop_compact_fit_why(gpu, windows=None):
     """INKLING-1250 critic m-4 (12-11), scope narrowed after the critic of 991a5da8 (N-A, R19): (use the PC fit, why or None) for the compact-bias compute buffer
     (gguf_plan.loop_compact_fit_mib). The fit comes from loads recorded on one RX 9070 XT (16 GB) under Windows' AMD Vulkan driver, so it is on by default only for that
-    class of card: Windows, a Vulkan device whose name says AMD / Radeon, and 15.5 to 16.5 GiB of total VRAM. Anywhere else the older sizing stays (errs high: 3-4x the PC's
+    class of card: Windows, a Vulkan device whose name says AMD / Radeon, and 15.5 to 16.5 GiB of total VRAM. Anywhere else the older sizing stays (errs high: 2.2-4.7x the PC's
     records) and the reason is said. MOE_CACHE_LOOP_COMPACT_FIT=0 turns the fit off, =1 uses it on any GPU. why is None only when the default applies as measured (or no GPU is known)."""
     want = os.environ.get("MOE_CACHE_LOOP_COMPACT_FIT", "").strip().lower()
     if want in ("0", "false", "no", "off"):
-        return False, "the older formula (MOE_CACHE_LOOP_COMPACT_FIT=0; errs high, 3-4x the loads recorded on our PC)"
+        return False, "the older formula (MOE_CACHE_LOOP_COMPACT_FIT=0; errs high, 2.2-4.7x the loads recorded on our PC)"
     if want in ("1", "true", "yes", "on"):
         return True, "our PC's fit of its recorded loads (MOE_CACHE_LOOP_COMPACT_FIT=1: used outside the GPU class it was measured on, Windows + AMD Vulkan with 15.5-16.5 GiB of VRAM)"
     windows = WINDOWS if windows is None else windows
-    if not gpu:
-        return False, None
-    total_gib = (gpu[3] / 1024) if len(gpu) > 3 and isinstance(gpu[3], (int, float)) else None
+    if not gpu and windows:
+        return False, None              # Windows but no device answered: nothing to say about the card
     problems = []
-    if not windows:
+    if not windows:                     # Linux: tune_launch has no device list (gpu is None there), and the answer does not depend on one
         problems.append("not Windows")
-    if not str(gpu[0]).startswith("Vulkan"):
-        problems.append("not a Vulkan device")
-    if not re.search(r"AMD|Radeon", str(gpu[1])):
-        problems.append("not an AMD GPU")
-    if total_gib is None or not 15.5 <= total_gib <= 16.5:
-        problems.append("GPU memory " + (f"{total_gib:.1f} GiB" if total_gib is not None else "not known") + " is outside 15.5-16.5 GiB")
+    if gpu:
+        total_gib = (gpu[3] / 1024) if len(gpu) > 3 and isinstance(gpu[3], (int, float)) else None
+        if not str(gpu[0]).startswith("Vulkan"):
+            problems.append("not a Vulkan device")
+        if not re.search(r"AMD|Radeon", str(gpu[1])):
+            problems.append("not an AMD GPU")
+        if total_gib is None or not 15.5 <= total_gib <= 16.5:
+            problems.append("GPU memory " + (f"{total_gib:.1f} GiB" if total_gib is not None else "not known") + " is outside 15.5-16.5 GiB")
     if problems:
-        return False, ("the older formula (errs high, 3-4x the loads recorded on our PC): our PC's fit was measured on one RX 9070 XT (16 GB, Windows, AMD Vulkan) only and this is "
+        return False, ("the older formula (errs high, 2.2-4.7x the loads recorded on our PC): our PC's fit was measured on one RX 9070 XT (16 GB, Windows, AMD Vulkan) only and this is "
                        + "; ".join(problems) + ". MOE_CACHE_LOOP_COMPACT_FIT=1 uses the fit here anyway (not measured here)")
     return True, None
 
@@ -6517,7 +6518,7 @@ def loop_stage_headroom(tuned, free_mib, source, expert_bytes, cpu_layers, loop_
     if fit:
         # INKLING-1250 critic m-4 (12-11): with the compute buffer sized by the PC fit of its recorded loads (gguf_plan.loop_compact_fit_mib) the plan of the measured run is
         # 12087 MiB, not 12708: the GPU then held about 1164 MiB beyond the plan (13251), more than the largest layer's 668. The 543 MiB above was measured against a compute
-        # buffer counted 3-4x too high. What the run held beyond the plan matches op-offload copying the experts of BOTH CPU-held loop layers (1094 MiB, PR 32807 copies every
+        # buffer counted 2.2-4.7x too high. What the run held beyond the plan matches op-offload copying the experts of BOTH CPU-held loop layers (1094 MiB, PR 32807 copies every
         # expert of a host weight shared by several nodes), so the bar counts both, plus the plan's reserve for other programs.
         need = max(copy, both) + keep
         text = (f"free GPU figure {free_mib:.0f} MiB ({source or 'source not recorded'}) minus the plan's GPU total {total:.0f} MiB (planner: weights, KV, compute buffer by our "

@@ -1410,8 +1410,8 @@ def loop_once_layers(path):
 #   Inkling 2 Mini UD-IQ4_XS   64k -ub  512: 367.6 MiB (12-10, x2) fit 366.3 (-0.3 %)
 #   Inkling 2 Mini UD-Q2_K_XL  64k -ub 1024: 726.0 MiB (12-05)    fit 732.6 (+0.9 %)
 #   Inkling 2 Mini UD-IQ4_XS  128k -ub  128: 140.4 MiB (12-11 load record), 142.31 (12-11 23:08 server log, plugin)   fit 141.0 (+0.5 % / -0.9 %)
-# MiB = -ub/128 x (fixed + per context token), least squares on the relative error. The old sizing (loop_base_mib: the dense-bias era's PC fit, grown with -ub) gave 3-4x
-# these (1270 MiB at 128k -ub 512 where this line gives 564). No load at -ub 256 (between two measured -ub, the line is linear in -ub in every record) and no load
+# MiB = -ub/128 x (fixed + per context token), least squares on the relative error. The old sizing (loop_base_mib: the dense-bias era's PC fit, grown with -ub) gave 2.2-4.7x
+# these (4.7x at 8k -ub 512, 2.5x at 64k, 2.2x at 128k -ub 128; 1270 MiB at 128k -ub 512 where this line gives 564). No load at -ub 256 (between two measured -ub, the line is linear in -ub in every record) and no load
 # with op-offload's staging (counted apart, loop_stage_mib). Two quants of one model on one card: a fit of our PC, used only inside that scope (loop_compact_fit_why in
 # the launcher: Windows, a Vulkan AMD GPU), with LOOP_COMPACT_FIT_MARGIN.
 LOOP_COMPACT_FIT = (42.11, 0.0007548)
@@ -1429,7 +1429,7 @@ def loop_compact_mib(ctx, ub, fit=False):
     """PATCH-1336: a looped model's GPU compute buffer when llama.cpp builds the compact (indexed) relative-position bias (b12931+, Vulkan/CUDA flash attention): no
     dense n_kv x n_tokens x n_head term. fit=True (the launcher: Windows + a Vulkan AMD GPU, where the records are): the PC fit of the recorded loads (loop_compact_fit_mib).
     Elsewhere (not measured): the larger of the laptop's line (linear in -ub, flat in the context, LOOP_COMPACT_MIB128) and the old dense-era PC fit (loop_base_mib), +15 %.
-    That one errs high: on the PC it was 3-4x the recorded loads (critic m-4)."""
+    That one errs high: on the PC it was 2.2-4.7x the recorded loads (8k -ub 512 4.7x, 64k 2.5x, 128k -ub 128 2.2x) (critic m-4)."""
     if fit:
         return loop_compact_fit_mib(ctx, ub)
     return max(loop_base_mib(ctx, ub), LOOP_COMPACT_MIB128 * max(ub, 128) / 128 * LOOP_BASE_MARGIN)

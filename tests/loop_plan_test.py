@@ -258,7 +258,7 @@ VK_8G = ("Vulkan1", "AMD Radeon RX 7600", 7600, 8176)
 VK_24G = ("Vulkan1", "AMD Radeon RX 7900 XTX", 23000, 24560)
 VK_16G_ARC = ("Vulkan1", "Intel Arc A770", 15000, 16000)
 for env_, g, win, want in ((None, VK0, True, True), (None, VK0, False, False), (None, ("CUDA0", "NVIDIA GeForce RTX 4060 Laptop GPU", 7600, 7806), True, False),
-                           (None, ("Vulkan0", "NVIDIA GeForce RTX 4060 Laptop GPU", 7600, 7806), True, False), (None, None, True, False),
+                           (None, ("Vulkan0", "NVIDIA GeForce RTX 4060 Laptop GPU", 7600, 7806), True, False), (None, None, True, False), (None, None, False, False),
                            (None, VK_8G, True, False), (None, VK_24G, True, False), (None, VK_16G_ARC, True, False),
                            ("0", VK0, True, False), ("1", ("CUDA0", "RTX 4060", 7600, 7806), False, True), ("1", VK_24G, True, True)):
     if env_ is None:
@@ -267,9 +267,11 @@ for env_, g, win, want in ((None, VK0, True, True), (None, VK0, False, False), (
         os.environ["MOE_CACHE_LOOP_COMPACT_FIT"] = env_
     on, why = mc.loop_compact_fit_why(g, windows=win)
     in_scope = env_ is None and want                        # the measured class: no line (the plan prints only a reason for leaving it)
-    no_gpu = env_ is None and g is None
+    no_gpu = env_ is None and g is None and win          # Windows with no device answering: nothing to say; Linux has no device list here, and says 'not Windows'
     check(on is want and (why is None) == (in_scope or no_gpu), f"loop_compact_fit_why({env_}, {g and g[1]}, windows {win}) = {on}, {why}")
-    if env_ is None and g is not None and not want:     # outside the scope: the older sizing, and the line says why and how to force the fit on
+    if env_ is None and not win:
+        check(why is not None and "not Windows" in why and "MOE_CACHE_LOOP_COMPACT_FIT=1" in why, "Linux (gpu None, as tune_launch has it): the older sizing is chosen with a printed reason")
+    elif env_ is None and g is not None and not want:     # outside the scope: the older sizing, and the line says why and how to force the fit on
         check("MOE_CACHE_LOOP_COMPACT_FIT=1" in why and "RX 9070 XT" in why, f"outside the scope the line names the measured card and the switch: {g[1]}")
 os.environ.pop("MOE_CACHE_LOOP_COMPACT_FIT", None)
 src_ = open(mc.__file__).read()

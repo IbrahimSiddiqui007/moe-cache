@@ -70,7 +70,7 @@ inline const api_t & api() {
         r.read = (int (*)(uint64_t *, int)) symbol("ggml_dstats_read");
         r.line = (int (*)(char *, int)) symbol("ggml_dstats_line");
         if (!r.ok()) {
-            fprintf(stderr, "moe-cache: decode-stats: MOE_CACHE_DECODE_STATS is set but this llama.cpp has no decode timers (it needs moe-cache patch 0098): nothing recorded\n");
+            fprintf(stderr, "moe-cache: decode-stats: MOE_CACHE_DECODE_STATS is set but this llama.cpp has no decode timers (it needs moe-cache patch 0098, and its ggml must be a separate ggml-base library the plugin can look symbols up in; a llama-server with ggml built in cannot give them): nothing recorded\n");
             r = api_t();
         }
         return r;
