@@ -3835,8 +3835,8 @@ def my_child_pids():
 
 def kill_my_children():
     """SERVER-1375 / TEST-1439 (R22): a SIGTERM while the launcher is still in its setup used to end it at once and leave the probe it was waiting on (llama-server --version
-    / --list-devices) running to its own time limit. The launcher's own children (and their groups) get SIGKILL first. Linux only: Windows has no /proc; there the probe keeps
-    its time limit. Returns the pids it signalled."""
+    / --list-devices) running to its own time limit. The launcher's own children (and their groups) get SIGKILL first. Linux only: Windows has no /proc; there the launcher is tied to
+    its children with a job object instead (tie_setup_children_to_launcher_windows). Returns the pids it signalled."""
     pids = my_child_pids()
     for pid in pids:
         for sig in (signal.SIGKILL,):
@@ -3847,10 +3847,51 @@ def kill_my_children():
     return pids
 
 
+_SETUP_JOB = None
+
+
+def tie_setup_children_to_launcher_windows():
+    """SERVER-1375 / TEST-1439, the Windows half (R22): the probes of the setup stages (llama-server --version / --list-devices) are children of the launcher; when the
+    launcher is killed (task manager, a closed window, a script's TerminateProcess) they used to run on to their own time limit. The launcher puts ITSELF into a job object
+    with KILL_ON_JOB_CLOSE: every child it starts afterwards is born inside that job, and when the launcher ends by any means the last handle closes and Windows kills them.
+    A launcher already inside another job (Windows 8 and later nest jobs) keeps that job too. The server's own job (_kill_with_parent_windows) is made later, inside this one.
+    Best effort and silent: returns True when the launcher is tied, False when Windows refused (the probes then keep their time limit, as before)."""
+    global _SETUP_JOB
+    if _SETUP_JOB is not None:
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        class BASIC(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
+                        ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+        class IOC(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOperationCount", "WriteOperationCount", "OtherOperationCount", "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+        class EXT(ctypes.Structure):
+            _fields_ = [("Basic", BASIC), ("Io", IOC), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+        k32 = ctypes.windll.kernel32
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        job = k32.CreateJobObjectW(None, None)
+        info = EXT()
+        info.Basic.LimitFlags = 0x2000           # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if job and k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info)) and \
+                k32.AssignProcessToJobObject(wintypes.HANDLE(job), k32.GetCurrentProcess()):
+            _SETUP_JOB = job            # never closed: it closes when the launcher ends
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def install_setup_sigterm():
     """The SIGTERM handler for the launcher's setup stages (before the server is started and run_child installs its own): kill the probe children, then end by the signal
-    as before (default action, return code -15)."""
-    if WINDOWS or threading.current_thread() is not threading.main_thread():
+    as before (default action, return code -15). Windows: no signal; the launcher is tied to its children with a job object instead."""
+    if WINDOWS:
+        return tie_setup_children_to_launcher_windows()
+    if threading.current_thread() is not threading.main_thread():
         return False
     def on_term(signum, frame):
         kill_my_children()
@@ -8718,6 +8759,8 @@ def run_launch_plan(plan):
         # a saved state is only valid for the same model file, context and KV settings: all of them go into the name
         ident = model_identity(model, ctx, *kv_given(cmd))          # the final command, and your LLAMA_ARG_CACHE_TYPE_K / _V: a state is never reused across KV types (DeepSeek c203654e note 4)
         tag = re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}")      # file name + size + content fingerprint + ctx + KV types: files of another model never match
+        if ident and not a.exact and slotdir and os.path.realpath(slotdir).startswith(os.path.realpath(os.path.join(CACHE_DIR, "slots")) + os.sep):
+            prune_old_slot_saves(slotdir, tag.rstrip("-_"))      # LAUNCHER-1429 #13: only the launcher's own slot folder; a --slot-save-path of yours is never pruned
         if ident: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag.rstrip("-_")), daemon=True).start()
     if a.agent:
         def snippets():
@@ -8885,6 +8928,58 @@ def clean_stale_saves(slotdir, tag, older_than=120):
         except OSError:
             pass
     return n
+
+
+SLOT_SAVE_DAYS_DEFAULT = 30
+
+
+def slot_save_days():
+    """LAUNCHER-1429 #13: days after which a slot save of another model is deleted at start. MOE_CACHE_SLOT_SAVE_DAYS=N changes it; 0, off or no turns pruning off."""
+    v = os.environ.get("MOE_CACHE_SLOT_SAVE_DAYS", "").strip().lower()
+    if v in ("0", "off", "no", "false"):
+        return 0
+    try:
+        return float(v) if v and float(v) > 0 else SLOT_SAVE_DAYS_DEFAULT
+    except ValueError:
+        return SLOT_SAVE_DAYS_DEFAULT
+
+
+def prune_old_slot_saves(slotdir, keep_tag, days=None, now=None, emit=None):
+    """LAUNCHER-1429 #13 (owner 2026-12-12 "Auto-delete after 30 days"): deletes saved conversations (<tag>-sN.bin, .new.bin) of OTHER model tags whose file time is
+    older than `days`, one line per file (name, size, age) and a total. Never touches `keep_tag`'s files; only plain files directly inside `slotdir`; a file
+    that is a symlink, or whose real path is outside the real slot folder, is refused (named, not deleted). Returns (files deleted, bytes freed)."""
+    days = slot_save_days() if days is None else days
+    emit = emit or (lambda m: say(m, err=True))
+    if not days or not slotdir:
+        return 0, 0
+    now = time.time() if now is None else now
+    try:
+        root = os.path.realpath(slotdir)
+        names = sorted(os.listdir(root))
+    except OSError:
+        return 0, 0
+    cur = re.compile(re.escape(keep_tag) + r"-s\d+(\.new)?\.bin")
+    n = freed = 0
+    for name in names:
+        if not re.search(r"-s\d+(\.new)?\.bin$", name) or cur.fullmatch(name):
+            continue
+        f = os.path.join(root, name)
+        try:
+            if os.path.islink(f) or not os.path.isfile(f) or os.path.dirname(os.path.realpath(f)) != root:
+                emit(f"moe-cache: slot saves: {name} is a link or not a plain file in {root}: left alone")
+                continue
+            age = now - os.path.getmtime(f)
+            if age <= days * 86400:
+                continue
+            size = os.path.getsize(f)
+            os.unlink(f)
+        except OSError:
+            continue
+        n += 1; freed += size
+        emit(f"moe-cache: slot saves: deleted {name} ({size / 2**20:.0f} MiB, {age / 86400:.0f} days old; other model, older than {days:g} days)")
+    if n:
+        emit(f"moe-cache: slot saves: deleted {n} file(s), {freed / 2**20:.0f} MiB in total (--exact or MOE_CACHE_SLOT_SAVE_DAYS=0 turns this off)")
+    return n, freed
 
 
 def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2048, keep=2):
