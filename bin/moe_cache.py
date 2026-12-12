@@ -7233,8 +7233,9 @@ def llama_arg_env_lines(cmd, environ=None):
     return out
 
 
-EXACT_FLAG_ALIASES = tuple(LLAMA_ARG_ENV) + (("-C", "--cpu-mask"), ("-Cb", "--cpu-mask-batch"), ("-tb", "--threads-batch"), ("--cpu-strict",), ("--cpu-strict-batch",),
-                                            ("--no-warmup",), ("--mlock",), ("--no-mmap",), ("--mmap",))
+EXACT_FLAG_ALIASES = tuple(LLAMA_ARG_ENV) + (("--no-warmup", "--warmup"), ("--jinja", "--no-jinja"), ("--mmproj", "-mm"), ("--no-mmap", "--mmap"),      # critic 3a5c59bb: an opposite flag you typed replaces ours
+                                            ("-C", "--cpu-mask"), ("-Cb", "--cpu-mask-batch"), ("-tb", "--threads-batch"), ("--cpu-strict",), ("--cpu-strict-batch",),
+                                            ("--mlock",))
 EXACT_FLAG_DEFAULTS = {"-ub": "512", "-b": str(LLAMA_DEFAULT_BATCH)}      # llama-server's own values (common/common.h n_ubatch / n_batch): not the launcher's choice
 EXACT_FLAG_TOLD = ("-m", "-c", "--port", "--host")       # the model, the context (its own start line) and where it listens: not a placement or speed choice
 
@@ -7291,7 +7292,7 @@ def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
         ours = exact_launcher_flags(cmd, user_args)      # v0.3.10.1 critics 9bbbccb3 / 858ac81a: every launcher flag on the real command, not a fixed list
         if ours:
             out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries settings the launcher added (" + ", ".join(ours) + "): "
-                       "not plain llama-server's defaults (flash attention can differ from the unfused path in the last digits); pass your own value after -- to replace one")
+                       "flash attention can differ from the unfused path in the last digits; to change one, pass your own value (or the opposite flag, such as --warmup) after --")
     return out
 
 
