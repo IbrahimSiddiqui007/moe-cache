@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.10.2 (2026-12-12)
 
 | Area | Change |
 |---|---|
