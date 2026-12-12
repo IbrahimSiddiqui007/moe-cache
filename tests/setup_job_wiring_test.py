@@ -27,7 +27,34 @@ src = open(os.path.join(R, "bin", "moe_cache.py")).read()
 body = src[src.index("def tie_setup_children_to_launcher_windows"):src.index("def install_setup_sigterm")]
 for need in ("CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject", "GetCurrentProcess", "0x2000"):
     check(need in body, f"helper uses {need}")
-check("_SETUP_JOB = job" in body and "CloseHandle" not in body, "the job handle is kept open for the launcher's life")
+check("_SETUP_JOB = job" in body and body.count("CloseHandle") == 1 and body.index("CloseHandle") > body.index("_SETUP_JOB = job"), "the job handle is kept open for the launcher's life")
 c = open(os.path.join(R, "tests", "setup_job_win_test.c")).read()
 check(all(x in c for x in ("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", "AssignProcessToJobObject(job, GetCurrentProcess())")), "the C test uses the same flag and call")
+# failure path: a parent job that forbids nesting / breakaway makes AssignProcessToJobObject fail: ONE printed line, False, no exception, the launch goes on
+import importlib
+sp2 = importlib.util.spec_from_file_location("mc2", os.path.join(R, "bin", "moe_cache.py")); m2 = importlib.util.module_from_spec(sp2); sp2.loader.exec_module(m2)
+class FakeK32:
+    def __init__(self, assign_ok, set_ok=1): self.assign_ok, self.set_ok, self.closed, self.n = assign_ok, set_ok, [], 0
+    class _F:
+        restype = None
+    CreateJobObjectW = _F(); GetCurrentProcess = _F()
+    def __getattribute__(self, k):
+        if k == "CreateJobObjectW": return lambda *a: 1234
+        if k == "GetCurrentProcess": return lambda *a: -1
+        return object.__getattribute__(self, k)
+    def SetInformationJobObject(self, *a): return self.set_ok
+    def AssignProcessToJobObject(self, *a): return self.assign_ok
+    def CloseHandle(self, h): self.closed.append(1); return 1
+lines = []
+m2.say = lambda msg, err=False: lines.append(msg)
+k = FakeK32(assign_ok=0)
+check(m2.tie_setup_children_to_launcher_windows(k) is False, "refused assign: returns False and does not raise")
+check(len(lines) == 1 and "could not tie" in lines[0] and "\n" not in lines[0], "refused assign: exactly one printed line")
+check(k.closed == [1] and m2._SETUP_JOB is None, "refused assign: the job handle is closed, none kept")
+lines.clear(); k2 = FakeK32(assign_ok=1)
+check(m2.tie_setup_children_to_launcher_windows(k2) is True and not lines and m2._SETUP_JOB == 1234, "accepted: True, nothing printed, handle kept")
+m2._SETUP_JOB = None; lines.clear()
+check(m2.tie_setup_children_to_launcher_windows() is False and len(lines) == 1, "no Windows API (an exception inside): one line, False")
+m2.WINDOWS = True; lines.clear()
+check(m2.install_setup_sigterm() is False and len(lines) == 1, "install_setup_sigterm on a refusing Windows: False, one line, the launch continues")
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

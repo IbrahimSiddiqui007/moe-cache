@@ -3850,12 +3850,13 @@ def kill_my_children():
 _SETUP_JOB = None
 
 
-def tie_setup_children_to_launcher_windows():
+def tie_setup_children_to_launcher_windows(k32=None):
     """SERVER-1375 / TEST-1439, the Windows half (R22): the probes of the setup stages (llama-server --version / --list-devices) are children of the launcher; when the
     launcher is killed (task manager, a closed window, a script's TerminateProcess) they used to run on to their own time limit. The launcher puts ITSELF into a job object
     with KILL_ON_JOB_CLOSE: every child it starts afterwards is born inside that job, and when the launcher ends by any means the last handle closes and Windows kills them.
     A launcher already inside another job (Windows 8 and later nest jobs) keeps that job too. The server's own job (_kill_with_parent_windows) is made later, inside this one.
-    Best effort and silent: returns True when the launcher is tied, False when Windows refused (the probes then keep their time limit, as before)."""
+    Best effort: returns True when the launcher is tied; when Windows refuses (a parent job that forbids nesting or breakaway, no rights) it prints ONE line and returns False,
+    the launch goes on (the probes then keep their time limit, as before). `k32` = a stand-in for ctypes.windll.kernel32 (tests)."""
     global _SETUP_JOB
     if _SETUP_JOB is not None:
         return True
@@ -3871,7 +3872,7 @@ def tie_setup_children_to_launcher_windows():
         class EXT(ctypes.Structure):
             _fields_ = [("Basic", BASIC), ("Io", IOC), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
                         ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
-        k32 = ctypes.windll.kernel32
+        k32 = k32 or ctypes.windll.kernel32
         k32.CreateJobObjectW.restype = wintypes.HANDLE
         k32.GetCurrentProcess.restype = wintypes.HANDLE
         job = k32.CreateJobObjectW(None, None)
@@ -3881,8 +3882,12 @@ def tie_setup_children_to_launcher_windows():
                 k32.AssignProcessToJobObject(wintypes.HANDLE(job), k32.GetCurrentProcess()):
             _SETUP_JOB = job            # never closed: it closes when the launcher ends
             return True
-    except Exception:
-        pass
+        if job:
+            k32.CloseHandle(wintypes.HANDLE(job))
+        why = "Windows refused the job object"
+    except Exception as e:
+        why = f"{type(e).__name__}: {e}"
+    say(f"moe-cache: note: the launcher could not tie its setup checks to itself ({why}); if it is killed during setup, a llama-server check may run on to its own time limit", err=True)
     return False
 
 
