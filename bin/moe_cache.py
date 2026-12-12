@@ -3811,9 +3811,59 @@ def systemd_unit(a, extra, argv, template=None):
     return "\n".join(out) + "\n", notes
 
 
+def my_child_pids():
+    """Linux: the pids whose parent is this process (read from /proc). Windows and other systems: []."""
+    out = []
+    if not sys.platform.startswith("linux"):
+        return out
+    me = os.getpid()
+    try:
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                with open(f"/proc/{d}/stat", "rb") as f:
+                    st = f.read()
+                if int(st[st.rindex(b")") + 2:].split()[1]) == me:       # field 4 after the command name = ppid
+                    out.append(int(d))
+            except (OSError, ValueError, IndexError):
+                continue
+    except OSError:
+        pass
+    return out
+
+
+def kill_my_children():
+    """SERVER-1375 / TEST-1439 (R22): a SIGTERM while the launcher is still in its setup used to end it at once and leave the probe it was waiting on (llama-server --version
+    / --list-devices) running to its own time limit. The launcher's own children (and their groups) get SIGKILL first. Linux only: Windows has no /proc; there the probe keeps
+    its time limit. Returns the pids it signalled."""
+    pids = my_child_pids()
+    for pid in pids:
+        for sig in (signal.SIGKILL,):
+            try:
+                os.killpg(os.getpgid(pid), sig) if os.getpgid(pid) != os.getpgid(os.getpid()) else os.kill(pid, sig)
+            except (OSError, ProcessLookupError):
+                pass
+    return pids
+
+
+def install_setup_sigterm():
+    """The SIGTERM handler for the launcher's setup stages (before the server is started and run_child installs its own): kill the probe children, then end by the signal
+    as before (default action, return code -15)."""
+    if WINDOWS or threading.current_thread() is not threading.main_thread():
+        return False
+    def on_term(signum, frame):
+        kill_my_children()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+    signal.signal(signal.SIGTERM, on_term)
+    return True
+
+
 def server(argv):
     full_argv = list(argv)
     a, extra, argv = parse_server(argv)
+    install_setup_sigterm()          # SERVER-1375 / TEST-1439: a SIGTERM during setup also ends the probe child; run_child replaces it once the server runs
     if a.print_systemd:
         if not a.model:
             raise SystemExit("--print-systemd needs the model: moe-cache-server /path/MODEL.gguf --agent --print-systemd")
