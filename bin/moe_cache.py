@@ -7236,6 +7236,8 @@ def llama_arg_env_lines(cmd, environ=None):
 EXACT_FLAG_ALIASES = tuple(LLAMA_ARG_ENV) + (("-C", "--cpu-mask"), ("-Cb", "--cpu-mask-batch"), ("-tb", "--threads-batch"), ("--cpu-strict",), ("--cpu-strict-batch",),
                                             ("--no-warmup",), ("--mlock",), ("--no-mmap",), ("--mmap",))
 EXACT_FLAG_DEFAULTS = {"-ub": "512", "-b": str(LLAMA_DEFAULT_BATCH)}      # llama-server's own values (common/common.h n_ubatch / n_batch): not the launcher's choice
+EXACT_LAUNCHER_OPTIONS = {"--ub": ("-ub",), "--kv-4bit": ("-ctk", "-ctv"), "--gpu-cache": ("--moe-cache-mib",), "--cpu-only": ("--device", "-ngl"),
+                          "--n-cpu-moe": ("--n-cpu-moe",), "--mmproj": ("--mmproj",), "--api-key": ("--api-key",)}      # critic 6add578b: launcher options you typed that set a llama flag
 EXACT_FLAG_TOLD = ("-m", "-c", "--port", "--host")       # the model, the context (its own start line) and where it listens: not a placement or speed choice
 
 
@@ -7250,6 +7252,7 @@ def exact_launcher_flags(cmd, user_args=()):
     canon = lambda f: group.get(f.split("=", 1)[0], f.split("=", 1)[0])
     upos = flag_positions(list(user_args))
     users = {canon(x) for i, x in enumerate(user_args) if i in upos and x.startswith("-")}
+    users |= {canon(f) for i, x in enumerate(user_args) if i in upos for f in EXACT_LAUNCHER_OPTIONS.get(x.split("=", 1)[0], ())}
     pos = flag_positions(list(cmd))
     seen, order = {}, []
     for i, f in enumerate(cmd):
