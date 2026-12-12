@@ -3326,6 +3326,7 @@ SERVER_HELP = """\
            changes). It is ON BY DEFAULT from 32k up to 128k context (--long-prompt asks for it at any context). With the f16 KV cache its speed was measured on one model only and its quality is NOT MEASURED (answers may be slower). Answers
            differ from plain llama.cpp's only through the bigger batch (docs/reference/exactness.md). Not with --exact, --stock or your own --ub
 --kv-4bit        dense models: when the q8_0 KV cache would still spill the GPU, also try K q8_0 / V q4_0 and then q4_0 / q4_0 before moving layers to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
+--kv-k8v4        dense models: like --kv-4bit but only the K q8_0 / V q4_0 step (its quality holds at 16k where q4_0 / q4_0 drops); what still spills goes to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
 --no-long-prompt  turn the long-prompt mode off: -ub 2048 and the f16 KV cache, as before v0.3.8 (also switches the plugin's 64-token GPU threshold off)
 --fast=fewer  --fast, and the 2 lowest-ranked experts of every token are dropped on the CPU-held layers even when they are in RAM (MOE_CACHE_FEWER=2; opt-in, new)
 --fast=2   stronger level for memory much smaller than the model: up to 4 low-ranked picks may be skipped (at least half are kept).
@@ -3643,6 +3644,7 @@ def parse_server(argv):
     ap.add_argument("--fast", nargs="?", const="1", choices=["1", "2", "kv", "fewer"]); ap.add_argument("--hybrid", action="store_true")
     ap.add_argument("--leave-room", action="store_true", default=os.environ.get("MOE_CACHE_LEAVE_ROOM", "0") not in ("", "0"))   # I use this PC too
     ap.add_argument("--long-prompt", action="store_true")      # long-prompt mode (v0.3.8): -ub 4096 + --fast=kv when the memory plan allows; since 2026-11-08 also the DEFAULT (see kv_stage); the flag asks for it at any context
+    ap.add_argument("--kv-k8v4", dest="kv_k8v4", action="store_true")      # KV27B-3: opt in to ONLY the K q8_0 / V q4_0 step (quality passes at 16k where q4_0/q4_0 sinks); layers go to the CPU for what still spills
     ap.add_argument("--kv-4bit", dest="kv_4bit", action="store_true")      # opt in to the 4-bit KV steps (K q8_0 / V q4_0, then q4_0 / q4_0) of the dense ladder; off by default since 2026-11-20 (owner)
     ap.add_argument("--no-long-prompt", action="store_true")   # opt out of the default long-prompt mode: -ub 2048 and the f16 KV cache, as before v0.3.8
     ap.add_argument("--retune", action="store_true")    # LAUNCHER-994: measure the candidate plans again and replace the stored auto-tune pick (bin/moe_cache_autotune.py)
@@ -5859,9 +5861,13 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
                 # --exact and your own -ctk/-ctv are gated above. The two 4-bit steps were on by default from 2026-11-10; owner 2026-11-20: off (quality cost, floor-corrected on Qwen3-30B-A3B), reachable by --kv-4bit.
                 mixed, q4 = triple[2], triple[3]
                 over8 = pair[1]["over_gib"]
-                k8v4_on = ax.default_on("kv-k8v4") or getattr(a, "kv_4bit", False)
-                q4_on = ax.default_on("kv-q4") or getattr(a, "kv_4bit", False)
-                if not (k8v4_on and mixed["fits"]) and not q4_on:
+                k8v4_only = getattr(a, "kv_k8v4", False) and not getattr(a, "kv_4bit", False)      # KV27B-3
+                k8v4_on = ax.default_on("kv-k8v4") or getattr(a, "kv_4bit", False) or k8v4_only
+                q4_on = (ax.default_on("kv-q4") or getattr(a, "kv_4bit", False)) and not k8v4_only
+                if k8v4_only and not mixed["fits"]:
+                    a.dense_kv_types, step, got = KV_K8V4, "K q8_0 / V q4_0", mixed
+                    quality = "approximate (--kv-k8v4): " + KV_4BIT_COST
+                elif not (k8v4_on and mixed["fits"]) and not q4_on:
                     say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; approximate: answers differ from the f16 cache's; --exact keeps f16. "
                         f"--kv-4bit would store the KV cache as K q8_0 / V q4_0 ({pair[1]['kv_gib'] - mixed['kv_gib']:.1f} GiB less KV cache, " + ("fits" if mixed["fits"] else f"still {mixed['over_gib']:.1f} GiB over") + ") or q4_0 / q4_0 "
                         f"({pair[1]['kv_gib'] - q4['kv_gib']:.1f} GiB less, " + ("fits" if q4["fits"] else f"still {q4['over_gib']:.1f} GiB over") + f"), at a quality cost: {KV_4BIT_COST} (off by default)")
@@ -7301,7 +7307,7 @@ def kv4_room_fitt_mib(a):
     """KV27B-1: extra --fit-target MiB for an opt-in 4-bit KV plan (--kv-4bit chose a q4_0 step) on a card whose real room (a.room_gib, real_room_stage) is smaller than llama-server's
     free figure (a.room_driver_gib): the difference. 0 in every other case (default plans are unchanged; MOE_CACHE_KV4_ROOM_FITT=0 turns it off)."""
     try:
-        if os.environ.get("MOE_CACHE_KV4_ROOM_FITT") == "0" or not getattr(a, "kv_4bit", False) or not getattr(a, "dense_kv_types", None):
+        if os.environ.get("MOE_CACHE_KV4_ROOM_FITT") == "0" or not (getattr(a, "kv_4bit", False) or getattr(a, "kv_k8v4", False)) or not getattr(a, "dense_kv_types", None):
             return 0
         room, drv = getattr(a, "room_gib", None), getattr(a, "room_driver_gib", None)
         if not room or not drv or drv <= room or "q4_0" not in tuple(a.dense_kv_types):

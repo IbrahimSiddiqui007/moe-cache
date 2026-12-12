@@ -112,6 +112,9 @@ with tempfile.TemporaryDirectory() as tmp:
     still = run(q4_need / 2, ["--kv-4bit"])
     check("-ctk q4_0 -ctv q4_0" in cmd(still) and "-c 8192" in cmd(still) and "is still" in out(still) and "system RAM" in out(still) and "all on GPU" not in out(still),
           "dry run with --kv-4bit, not even q4_0/q4_0 fits: q4_0/q4_0, the context stays, the line says part runs from RAM (layers spill only after the last step)")
+    k8only_fit = run((q8_need + mx_need) / 2, ["--kv-k8v4"]); k8only_tight = run((mx_need + q4_need) / 2, ["--kv-k8v4"])
+    check("-ctk q8_0 -ctv q4_0" in cmd(k8only_fit) and "-ctk q8_0 -ctv q4_0" in cmd(k8only_tight) and "-ctk q4_0 -ctv q4_0" not in cmd(k8only_tight) and "is still" in out(k8only_tight) and "--kv-k8v4" in out(k8only_tight),
+          "KV27B-3 --kv-k8v4: only K q8_0 / V q4_0, even where q4_0/q4_0 would fit (what still spills is said)")
     q8ok = run((f16_need + q8_need) / 2)
     check("-ctk q8_0 -ctv q8_0" in cmd(q8ok) and "q4_0" not in cmd(q8ok), "dry run, q8_0/q8_0 fits: it stays the choice (q4_0 only when q8_0 would spill)")
     # owner 2026-11-20: the two 4-bit steps are off by default and come only with --kv-4bit (or your own -ctk/-ctv)
