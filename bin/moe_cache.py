@@ -7236,15 +7236,14 @@ def llama_arg_env_lines(cmd, environ=None):
 EXACT_FLAG_ALIASES = tuple(LLAMA_ARG_ENV) + (("-C", "--cpu-mask"), ("-Cb", "--cpu-mask-batch"), ("-tb", "--threads-batch"), ("--cpu-strict",), ("--cpu-strict-batch",),
                                             ("--no-warmup",), ("--mlock",), ("--no-mmap",), ("--mmap",))
 EXACT_FLAG_DEFAULTS = {"-ub": "512", "-b": str(LLAMA_DEFAULT_BATCH)}      # llama-server's own values (common/common.h n_ubatch / n_batch): not the launcher's choice
-EXACT_LAUNCHER_OPTIONS = {"--ub": ("-ub",), "--kv-4bit": ("-ctk", "-ctv"), "--gpu-cache": ("--moe-cache-mib", "--n-cpu-moe"), "--cpu-only": ("--device", "-ngl"),
-                          "--n-cpu-moe": ("--n-cpu-moe",), "--mmproj": ("--mmproj",), "--api-key": ("--api-key",), "--hybrid": ("--n-cpu-moe",),
-                          "--agent": ("--jinja", "--alias", "--ctx-checkpoints", "--slot-save-path"), "--project": ("--slot-save-path",), "--leave-room": ("-t",)}      # critic 6add578b: launcher options you typed that set a llama flag
 EXACT_FLAG_TOLD = ("-m", "-c", "--port", "--host")       # the model, the context (its own start line) and where it listens: not a placement or speed choice
 
 
 def exact_launcher_flags(cmd, user_args=()):
-    """The flags the launcher itself put on the llama-server command (cmd[0] is the program): every flag on it, by its first spelling, less the ones the user passed
-    in any spelling (`-- -lm none` counts as --load-mode; `--cache-ram=4096` too), the model / context / port / host, and values equal to llama-server's own default.
+    """The flags the launcher put on the llama-server command (cmd[0] is the program), from its own plan or from a launcher option you gave (--ub, --agent ...): every
+    flag on it, by its first spelling, less the llama flags you typed yourself in any spelling (`-- -lm none` counts as --load-mode; `--cache-ram=4096` too), the
+    model / context / port / host, and values equal to llama-server's own default. Launcher options are not mapped to flags on purpose (critic cbbe8687: a mapping
+    hid flags the plan set by itself); the start line says "settings the launcher added", which holds for both.
     A repeated flag (-ot) is shown once with its count; a long value is cut. Used by the --exact start line (critics 9bbbccb3, 858ac81a)."""
     group = {}
     for names in EXACT_FLAG_ALIASES:
@@ -7253,7 +7252,6 @@ def exact_launcher_flags(cmd, user_args=()):
     canon = lambda f: group.get(f.split("=", 1)[0], f.split("=", 1)[0])
     upos = flag_positions(list(user_args))
     users = {canon(x) for i, x in enumerate(user_args) if i in upos and x.startswith("-")}
-    users |= {canon(f) for i, x in enumerate(user_args) if i in upos for f in EXACT_LAUNCHER_OPTIONS.get(x.split("=", 1)[0], ())}
     pos = flag_positions(list(cmd))
     seen, order = {}, []
     for i, f in enumerate(cmd):
@@ -7292,8 +7290,8 @@ def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     if getattr(a, "exact", False):      # AUDIT-PUBLIC 7: --exact keeps the token-changing modes off, but the command is still not plain llama-server's; say which flags are ours
         ours = exact_launcher_flags(cmd, user_args)      # v0.3.10.1 critics 9bbbccb3 / 858ac81a: every launcher flag on the real command, not a fixed list
         if ours:
-            out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries settings the launcher added (" + ", ".join(ours) + "): placement, speed and "
-                       "memory choices, not plain llama-server's defaults (flash attention can differ from the unfused path in the last digits); pass your own value after -- to replace one")
+            out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries settings the launcher added (" + ", ".join(ours) + "): "
+                       "not plain llama-server's defaults (flash attention can differ from the unfused path in the last digits); pass your own value after -- to replace one")
     return out
 
 

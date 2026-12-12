@@ -202,12 +202,10 @@ with tempfile.TemporaryDirectory() as tmp:
     check(_got == _want, f"7: --exact lists every launcher flag from the command; -lm / -cram you passed are yours; -ub 512 / -b 2048 are llama-server's own ({_got})")
     _got = mc.exact_launcher_flags(["llama-server", "-ot", "a" * 60 + "=CPU", "--cache-ram=0"], ["--cache-ram=4096"])
     check(_got == ["-ot " + "a" * 37 + "..."], f"7: a long value is cut; --cache-ram=N you passed is yours ({_got})")
-    _got = mc.exact_launcher_flags(["llama-server", "-m", "M.gguf", "-ub", "1024", "-ngl", "99", "-ctk", "q8_0", "-ctv", "q4_0", "--moe-cache-mib", "900", "-c", "8192"],
-                                   ["M.gguf", "--ub", "1024", "--kv-4bit", "--gpu-cache", "900"])
-    check(_got == ["-ngl 99"], f"7: launcher options you typed (--ub, --kv-4bit, --gpu-cache) make their llama flags yours (critic 6add578b; {_got})")
-    _got = mc.exact_launcher_flags(["llama-server", "-m", "M.gguf", "--n-cpu-moe", "999", "--moe-cache-mib", "900", "--jinja", "--alias", "a", "--ctx-checkpoints", "0",
-                                    "--slot-save-path", "/s", "-t", "6", "-fa", "on"], ["M.gguf", "--gpu-cache", "900", "--agent", "--project", "p", "--leave-room"])
-    check(_got == ["-fa on"], f"7: --gpu-cache, --agent, --project, --leave-room make the flags they add yours (critic 990de659; {_got})")
+    _got = mc.exact_launcher_flags(["llama-server", "-m", "M.gguf", "-ub", "1024", "-ngl", "99", "--n-cpu-moe", "40", "--ctx-checkpoints", "0", "-t", "8", "-c", "8192"],
+                                   ["M.gguf", "--ub", "1024", "--agent", "--gpu-cache", "900", "--leave-room"])
+    check(_got == ["-ub 1024", "-ngl 99", "--n-cpu-moe 40", "--ctx-checkpoints 0", "-t 8"],
+          f"7: flags the launcher added from its plan or from a launcher option are all listed ('settings the launcher added'); only llama flags you typed are left out (critic cbbe8687; {_got})")
     out, cmd = run([])
     check("--exact: no token-changing mode" not in out, "7: without --exact that line is not printed")
     check("Nothing else to tune for a dense model" in out, "10: a dense start says there is nothing else to tune, and what --ctx does")
