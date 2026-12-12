@@ -24,7 +24,7 @@
 
 `moe_cache.py server --help` (and so on) lists the options. The bash scripts bin/moe-cache-server, -check, -learn and -project call this file.
 """
-import argparse, glob, json, math, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import argparse, glob, json, math, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
@@ -3646,7 +3646,10 @@ class LaunchPlan:
         shown = [(k, "(hidden)" if k == "LLAMA_API_KEY" else v) for k, v in self.env + self.key_env]
         if self.machine.windows if windows is None else windows:
             return "".join(f'$env:{k}="{v}"; ' for k, v in shown) + "& " + " ".join(f'"{c}"' if " " in c else c for c in self.cmd)
-        return ("env " + " ".join(f"{k}={v}" for k, v in shown) + " " if shown else "") + " ".join(self.cmd)
+        # LAUNCHER-1429 #15: an argument or an environment value with a space is quoted (single quotes, shell-safe), as the Windows form quotes it, so the printed line can be pasted;
+        # every other argument is printed as it is (the -ot patterns keep their ( | \\ characters: the goldens and the tools that read the plan line depend on them)
+        q = lambda x: shlex.quote(x) if " " in x else x
+        return ("env " + " ".join(f"{k}={q(str(v))}" for k, v in shown) + " " if shown else "") + " ".join(q(str(c)) for c in self.cmd)
 
     def job_limit_note(self):
         return f"moe-cache: (would set a Windows job memory limit of {self.win_limit / 1e9:.1f} GB on llama-server)" if self.win_limit else None

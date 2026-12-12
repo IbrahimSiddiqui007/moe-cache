@@ -549,7 +549,8 @@ def machine_specs(folders=None, ls=None):
             pfree[k_] = float(shutil.disk_usage(b_).free)
         except OSError:
             pass
-    return {"os": "Windows" if WINDOWS else sys.platform, "ram_total": mc.mem_total(), "ram_cap": mc.mem_cap(), "gpu": name, "vram": vram,
+    return {"os": "Windows" if WINDOWS else sys.platform, "ram_total": mc.mem_total(), "ram_cap": mc.mem_cap() or mc.mem_total(),      # LAUNCHER-1429 #11: MOE_CACHE_MAX_RAM_GB=0 means no cap (mem_cap() is None): the picker used 0 GB and offered nothing; no cap = all RAM
+    "gpu": name, "vram": vram,
             "disk_path": disk_at, "disk_free": free, "disk_kind": disk_kind(disk_at), "avx2": avx2, "avx512": avx512,
             "llama_build": llama_build(ls or mc.default_llama_server()), "local": find_local(folders),
             "partial": partial, "partial_free": pfree, "download_free": dfree, "download_path": default_download_folder(),

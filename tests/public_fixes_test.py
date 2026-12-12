@@ -922,3 +922,28 @@ if os.name != "nt" and os.geteuid() != 0:
         pass
     os.chmod(_h, 0o600); assert open(_h).read() == "K=1\n"
 print("  ok   LAUNCHER-1429 #16: an unreadable .env is refused and left alone; a missing one is created; other lines are kept")
+
+# LAUNCHER-1429 #15: the printed command line quotes an argument with a space on Linux too; arguments without one are printed as before
+_pl = type("P", (), {})()
+_pl.machine = type("M", (), {"windows": False})(); _pl.env = [("A", "x y"), ("B", "z")]; _pl.key_env = []
+_pl.cmd = ["llama-server", "-m", "/tmp/a b/m.gguf", "-ot", "blk\\.(1|2)\\.=CPU", "--port", "8080"]
+_line = _mc.Plan.command_line(_pl) if hasattr(_mc, "Plan") else None
+if _line is None:
+    _cls = next(c for c in vars(_mc).values() if isinstance(c, type) and "command_line" in vars(c) and "job_limit_note" in vars(c))
+    _line = _cls.command_line(_pl)
+assert _line == "env A='x y' B=z llama-server -m '/tmp/a b/m.gguf' -ot blk\\.(1|2)\\.=CPU --port 8080", _line
+print("  ok   LAUNCHER-1429 #15: a space in a path or value is quoted in the printed line; -ot patterns stay as they were")
+
+# LAUNCHER-1429 #11: MOE_CACHE_MAX_RAM_GB=0 (no cap) is all RAM for the picker, not 0 GB
+import moe_cache_pick as _pk
+_old = os.environ.get("MOE_CACHE_MAX_RAM_GB")
+try:
+    os.environ["MOE_CACHE_MAX_RAM_GB"] = "0"
+    _sp0 = _pk.machine_specs()
+    assert _sp0["ram_cap"] and _sp0["ram_cap"] == _sp0["ram_total"], ("no cap = all RAM", _sp0["ram_cap"], _sp0["ram_total"])
+    os.environ["MOE_CACHE_MAX_RAM_GB"] = "8"
+    assert abs(_pk.machine_specs()["ram_cap"] - 8e9) < 1, "a number of GB is the cap"
+finally:
+    if _old is None: os.environ.pop("MOE_CACHE_MAX_RAM_GB", None)
+    else: os.environ["MOE_CACHE_MAX_RAM_GB"] = _old
+print("  ok   LAUNCHER-1429 #11: MOE_CACHE_MAX_RAM_GB=0 gives the picker all RAM; a number of GB is its cap")
