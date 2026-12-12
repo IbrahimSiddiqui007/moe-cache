@@ -72,11 +72,17 @@ def snap_gib(v):
     return float(r) if 0 < r - v <= 0.2 else v
 
 
+GPU_PROBLEM = [""]      # what nvidia-smi said when it is installed but failed (a driver / library mismatch): named in the "no GPU" warning, not hidden
+
+
 def dedicated_vram():
     """(name, bytes) of the biggest GPU with its own memory: nvidia-smi, AMD sysfs on Linux, the registry on Windows; (None, None) when none."""
+    GPU_PROBLEM[0] = ""
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=10)
+        if r.returncode != 0:
+            GPU_PROBLEM[0] = ((r.stdout or "") + " " + (r.stderr or "")).strip().splitlines()[0][:160] if (r.stdout or r.stderr).strip() else f"exit {r.returncode}"
         if r.returncode == 0 and r.stdout.strip():
             best = max((l.rsplit(",", 1) for l in r.stdout.strip().splitlines()), key=lambda x: float(x[1]))
             return best[0].strip(), float(best[1]) * 2**20
@@ -290,17 +296,25 @@ def file_state(path, m, k=None):
         return "off", f"its size {got / 1e9:.1f} GB is not within 10 % of the catalogue's {want / 1e9:.1f} GB (another quant, a partial download or a finetune)"
     note = ""
     if ss and by_name:      # all shards are here and the total is close: other bytes per file are another revision of the model, NOT a partial download (critic MA1)
-        diffs = [f"{n_} has {sz_:,} bytes, the catalogue's file {by_name[n_]:,} ({abs(sz_ - by_name[n_]):,} bytes {'less' if sz_ < by_name[n_] else 'more'})"
+        diffs = [f"{n_} has {sz_:,} bytes, the catalogue's file {by_name[n_]:,} ({nbytes(abs(sz_ - by_name[n_]))} {'less' if sz_ < by_name[n_] else 'more'})"
                  for n_, sz_ in sizes if n_ in by_name and sz_ != by_name[n_]]
         if diffs:
             note = "not byte-equal to the catalogue (another revision of the files, or a damaged one; the first load will tell): " + "; ".join(diffs)
     exact = bool(by_name) and len(sizes) == len(by_name) and sorted(x[1] for x in sizes) == sorted(by_name.values())       # per-file byte equality with the catalogue, whatever the files are called (critic mi6)
     if not exact and not note and by_name:      # critic MA1: a single file, or a renamed set, within tolerance but not byte-equal: said by total (the names do not match the catalogue's)
         cat_total = sum(by_name.values())
-        if cat_total != got:
+        if cat_total == got:      # n1: the total is equal but the per-file sizes are not (renamed or re-split shards): still not byte-equal, said plainly
+            note = ("not byte-equal to the catalogue (the files are named differently or split differently, and their sizes do not match the catalogue's one by one; "
+                    "the total is the same, " + f"{int(got):,} bytes; the first load will tell)")
+        else:
             note = (f"not byte-equal to the catalogue (another revision of the file, or a damaged one; the first load will tell): {int(got):,} bytes here, the catalogue's "
-                    f"{cat_total:,} ({abs(int(got) - cat_total):,} bytes {'less' if got < cat_total else 'more'})")
+                    f"{cat_total:,} ({nbytes(abs(int(got) - cat_total))} {'less' if got < cat_total else 'more'})")
     return ("exact" if exact else "ok"), note
+
+
+def nbytes(n):
+    """'1 byte' / '2,048 bytes' (n2: no '1 bytes')."""
+    return f"{n:,} byte" + ("" if n == 1 else "s")
 
 
 def local_note(k, path):
@@ -634,7 +648,7 @@ def download_conflicts(k, folder):
 def conflict_text(conflicts, folder):
     """The refusal sentence for download_conflicts() (same words in `launch` and `pick`), with the way forward."""
     p_, sz, b = conflicts[0]
-    what = ("is not a file" if sz < 0 else f"has {sz:,} bytes, the catalogue's file has {b:,} ({abs(sz - b):,} bytes {'less' if sz < b else 'more'}: another build, a cut-off or damaged download, or a finetune)")
+    what = ("is not a file" if sz < 0 else f"has {sz:,} bytes, the catalogue's file has {b:,} ({nbytes(abs(sz - b))} {'less' if sz < b else 'more'}: another build, a cut-off or damaged download, or a finetune)")
     return (f"Not downloading: {p_} already exists in {folder} and {what}. A download never replaces or deletes a file of yours. "
             f"Move it away and run this again, or use that file as it is with --model PATH.")
 
@@ -972,7 +986,8 @@ def recommend(spec, use, model=None):
     if spec.get("avx2") is False:
         warn.append("this CPU has no AVX2: llama.cpp's CPU kernels are much slower; untested")
     if not spec.get("vram"):
-        warn.append("no GPU with its own memory found: everything runs on the CPU (set --vram if the GPU was not detected)")
+        warn.append("no GPU with its own memory found: everything runs on the CPU (set --vram if the GPU was not detected)"
+                    + (f"; nvidia-smi is installed but failed: \"{GPU_PROBLEM[0]}\" (a driver and library that do not match usually clears with a reboot or a reload of the nvidia modules)" if GPU_PROBLEM[0] else ""))
     if use == "agents" and not spec.get("vram"):
         warn.append("agents send 5-20k-token prompts; without a GPU the first answer can take minutes (untested at 64k on such a machine)")
     kv = kv_estimate(k, ctx, local.get(k))

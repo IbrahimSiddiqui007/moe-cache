@@ -729,6 +729,38 @@ with tempfile.TemporaryDirectory() as tG8:
         e8 = str(e_)
     check("uses it as it is" in e8 and "not byte-equal" in e8 and os.path.getsize(p8) == f8["bytes"] - 1 and pk.find_local([tG8], []).get(k8), f"m8: the page's download says the launcher uses a within-tolerance file as it is, with the note ({e8[:70]})")
 
+# n5: --mmproj auto is the launcher's pick (listed); --mmproj FILE, -nkvo and -cmoe are yours (hidden, in any spelling)
+_b = ["llama-server", "-m", "M.gguf", "--n-cpu-moe", "40", "--mmproj", "/x/mmproj.gguf", "--no-kv-offload", "-fa", "on"]
+check("--mmproj /x/mmproj.gguf" in mc.exact_launcher_flags(_b, ["M.gguf", "--mmproj", "auto"]), "n5: --mmproj auto: the launcher's file is listed")
+check(not any(x.startswith("--mmproj") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--mmproj", "/x/mmproj.gguf"])), "n5: --mmproj FILE is yours: not listed")
+check(not any(x.startswith("--no-kv-offload") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--", "-nkvo"])), "n5: -nkvo hides --no-kv-offload")
+check(not any(x.startswith("--n-cpu-moe") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--", "-cmoe"])), "n5: -cmoe hides the launcher's --n-cpu-moe")
+class _A: exact = True; agent = False
+_l = "\n".join(mc.server_default_lines(_A(), _b, False, ["M.gguf", "--", "-fa", "off"]))
+check("flash attention" not in _l.split("--exact:")[-1], "n5: the flash-attention clause is not printed when you set -fa yourself")
+_l = "\n".join(mc.server_default_lines(_A(), _b, False, ["M.gguf"]))
+check("flash attention (-fa on)" in _l.split("--exact:")[-1] and "last digits" not in _l and "environment settings are not in this list" in _l, "n5: the --exact note names its scope and the flash-attention clause only when -fa on is listed")
+# n3: the page's file list shows a within-tolerance file as here (not 'to fetch'), and a click on Download does not refuse for it
+with tempfile.TemporaryDirectory() as tG9:
+    f9 = pk.CAT[k8]["files"][0]; p9 = os.path.join(tG9, *f9["path"].split("/")); os.makedirs(os.path.dirname(p9), exist_ok=True)
+    open(p9, "wb").write(b"GGUF"); sparsefile.truncate_path(p9, f9["bytes"] - 1)
+    d9 = dl.describe(k8, dl.catalogue()[k8], tG9)
+    check(d9["complete"] and d9["files"][0]["complete"] and d9["files"][0]["as_is"] and d9["missing"] == 0, "n3: the page lists a within-tolerance file as here, not as to fetch")
+# n2: '1 byte', and the joined sentence of the download refusal
+check(pk.nbytes(1) == "1 byte" and pk.nbytes(2) == "2 bytes" and pk.nbytes(1500) == "1,500 bytes", "n2: nbytes is singular for 1")
+check(not re.search(r"(?<![\d,])1 bytes", e8) and "not byte-equal" in e8 and ". Nothing is downloaded" in e8 and ".. " not in e8, f"n2: the refusal sentences are joined cleanly ({e8[-120:]})")
+with tempfile.TemporaryDirectory() as tS:
+    check("1 byte less" in pk.file_state(single(tS, -1), pk.MODELS["qwen3.6-35b"], "qwen3.6-35b")[1] and not re.search(r"(?<![\d,])1 bytes", pk.file_state(single(tS, -1), pk.MODELS["qwen3.6-35b"], "qwen3.6-35b")[1]), "n2: one byte off says '1 byte less'")
+# n1: renamed shards with the same total but other per-file sizes are not silent
+with tempfile.TemporaryDirectory() as tS:
+    sizes_ = [int(fe["bytes"]) for fe in qf]
+    if len(sizes_) >= 2 and sizes_[0] > 4096:
+        sizes_[0] -= 1000; sizes_[1] += 1000
+        for i_, sz_ in enumerate(sizes_, 1):
+            pth = os.path.join(tS, f"Qwen4-35B-A3B-renamed-0000{i_}-of-0000{len(qf)}.gguf"); open(pth, "wb").write(b"GGUF"); sparsefile.truncate_path(pth, sz_)
+        st_ = pk.file_state(os.path.join(tS, f"Qwen4-35B-A3B-renamed-00001-of-0000{len(qf)}.gguf"), pk.MODELS["qwen4-35b"], "qwen4-35b")
+        check(st_[0] == "ok" and "not byte-equal" in st_[1], f"n1: renamed shards, equal total, other per-file sizes get a note ({st_})")
+
 if fails:
     print(f"\n{len(fails)} FAILED")
     sys.exit(1)

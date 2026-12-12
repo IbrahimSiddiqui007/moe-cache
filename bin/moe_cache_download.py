@@ -59,16 +59,19 @@ def entry_files(entry):
             for f in entry["files"]]
 
 
-def state_of(entry, folder):
+def state_of(entry, folder, k=None):
     """What is on disk for one catalogue entry: per file complete / partial bytes, and what is still to fetch."""
     files = []
     for f in entry_files(entry):
         p = file_path(folder, f["path"])
         part = 0
         done = os.path.isfile(p) and os.path.getsize(p) == f["bytes"]
+        as_is = False
+        if not done and k in pk.MODELS and os.path.isfile(p) and pk.file_state(p, pk.MODELS[k], k)[0] == "ok":
+            done = as_is = True          # critic n3: a file at its catalogue path within the size tolerance is used by the launcher as it is: the page shows it as here, not as to fetch
         if not done and os.path.isfile(p + ".part"):
             part = min(os.path.getsize(p + ".part"), f["bytes"])
-        files.append(dict(f, complete=done, part=part, have=f["bytes"] if done else part))
+        files.append(dict(f, complete=done, as_is=as_is, part=part, have=f["bytes"] if done else part))
     total = sum(f["bytes"] for f in files)
     have = sum(f["have"] for f in files)
     return {"files": files, "bytes": total, "have": have, "missing": total - have, "complete": all(f["complete"] for f in files)}
@@ -84,7 +87,7 @@ def need_free(entry, folder, spare=None):
 
 
 def describe(k, entry, folder):
-    st = state_of(entry, folder)
+    st = state_of(entry, folder, k)
     free = free_disk(folder)
     need = need_free(entry, folder)
     return {"id": k, "name": entry.get("name", k), "license": entry.get("license"), "repo": (entry.get("hf") or {}).get("repo"),
@@ -148,18 +151,18 @@ class Downloads:
         with self.lock:
             if self.job and self.job.status in ("downloading", "verifying"):
                 raise ValueError(f"a download is already running ({self.job.entry.get('name', self.job.k)}); cancel it first")
-            st = state_of(entry, folder)
+            st = state_of(entry, folder, k)
             todo = [f["path"] for f in st["files"] if not f["complete"]]
             if not todo:
-                raise ValueError("every file of this model is already here")
+                asx = [f for f in st["files"] if f.get("as_is")]
+                raise ValueError("every file of this model is already here" + "".join(
+                    f"; {file_path(folder, f['path'])} is not byte-equal to the catalogue and the launcher uses it as it is (within 10 % of the catalogue's size). "
+                    + (pk.local_note(k, file_path(folder, f["path"])) or "The first load will tell.").rstrip().rstrip(".") + ". Nothing is downloaded; move the file away if you want the catalogue's file."
+                    for f in asx))
             if sorted(confirmed or []) != sorted(todo):
                 raise ValueError("the confirmed files are not the files still to fetch: " + ", ".join(todo))
-            for fe_ in pk.catalogue_files(k):          # critic m8: same as launch: a file at its catalogue path within the size tolerance is used as it is (with the note), not refused and not fetched
-                p_ = file_path(folder, fe_["path"])
-                if os.path.isfile(p_) and os.path.getsize(p_) != fe_["bytes"] and pk.file_state(p_, pk.MODELS[k], k)[0] == "ok":
-                    raise ValueError(f"{p_} is already here and the launcher uses it as it is (within 10 % of the catalogue's size). " + (pk.local_note(k, p_) or "It is not byte-equal to the catalogue; the first load will tell.")
-                                     + " Nothing is downloaded; move the file away if you want the catalogue's file.")
-            conf = pk.download_conflicts(k, folder)          # the hard rule: a final-name file that is not byte-exact is never replaced (the page shows this text)
+            asis_ = {file_path(folder, f['path']) for f in st['files'] if f.get('as_is')}
+            conf = [c for c in pk.download_conflicts(k, folder) if c[0] not in asis_]          # n3: an as-is file is not a conflict: it is kept and not fetched; the hard rule: a final-name file that is not byte-exact is never replaced (the page shows this text)
             if conf:
                 raise ValueError(pk.conflict_text(conf, folder))
             free, need = free_disk(folder), need_free(entry, folder)

@@ -836,6 +836,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     const size_t free_low = gpu_free;
     if (s.gpu_giveback && mcgiveback::drop_held(gpu_free, gpu_tot, held, headroom, shp.shared)) {
         ggml_backend_synchronize(c->gpu);
+        mcgiveback::drop_kept_graphs(c->tmpls, [](moe_cache_backend_ctx::gpu_tmpl_t & tm) { ggml_free(tm.ctx); });      // PLUGIN-1484: kept graphs (MOE_CACHE_GPU_TMPL=1) were allocated from the buffer freed next
         ggml_gallocr_free(c->galloc);
         c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
         given_back = held;

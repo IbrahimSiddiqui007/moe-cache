@@ -11,6 +11,7 @@
 
    python3 tests/on_demand_test.py
 """
+import io, contextlib
 import atexit, http.client, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -584,6 +585,15 @@ if os.name != "nt":
     check("PID file: mode 0600", (os.stat(od.PID_FILE).st_mode & 0o777) == 0o600, oct(os.stat(od.PID_FILE).st_mode))
 check("PID file: no leftover temp file", not [f for f in os.listdir(mc.CACHE_DIR) if f.endswith(".tmp")], os.listdir(mc.CACHE_DIR))
 os.unlink(od.PID_FILE)
+
+# --status with no model chosen yet says so and exits 0 (it ended in a traceback, exit 1)
+_saved = open(od.CHOICE_FILE).read() if os.path.exists(od.CHOICE_FILE) else None
+if _saved is not None: os.unlink(od.CHOICE_FILE)
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    _rc = od.on_demand(["--status"])
+check("--status with nothing chosen: exit 0 and says no model is chosen", _rc == 0 and "no model chosen yet" in _buf.getvalue(), (_rc, _buf.getvalue()))
+if _saved is not None: open(od.CHOICE_FILE, "w").write(_saved)
 
 print("FAILED: " + ", ".join(fails) if fails else "all on-demand tests passed")
 sys.exit(1 if fails else 0)

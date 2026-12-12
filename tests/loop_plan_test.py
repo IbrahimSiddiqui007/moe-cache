@@ -225,11 +225,8 @@ _old_rule = os.environ.get("MOE_CACHE_PLAN_RULE")
 os.environ["MOE_CACHE_PLAN_RULE"] = "1"
 try:
     for cap, plug in ((256, False), (128, True)):
-        try:
-            t = gguf_plan.tune(INK, 131072, free=13.44 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=cap, plugin=plug)
-            check(t["ub"] == cap, f"MOE_CACHE_PLAN_RULE=1: compact plan capped at -ub {cap} (plugin {plug}) is planned at {t['ub']}")
-        except Exception as e:       # the rule may need llama-fit-params; a refusal is not a silent 512
-            check("fit" in str(e).lower(), f"MOE_CACHE_PLAN_RULE=1 compact cap {cap}: unexpected error {e!r}")
+        t = gguf_plan.tune(INK, 131072, free=13.44 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=cap, plugin=plug)      # no except: any error is a failure of the test, not a pass
+        check(t["ub"] == cap, f"MOE_CACHE_PLAN_RULE=1: compact plan capped at -ub {cap} (plugin {plug}) is planned at {t['ub']}")
 finally:
     if _old_rule is None: os.environ.pop("MOE_CACHE_PLAN_RULE", None)
     else: os.environ["MOE_CACHE_PLAN_RULE"] = _old_rule

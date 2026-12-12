@@ -44,6 +44,12 @@ chk("prealloc_size_y = ctx->prealloc_y ? ctx->prealloc_y->size : 0;" in p93, "PL
 p96 = rd("patches/llama.cpp/0096-vulkan-generated-epilogue-fusion.patch")
 chk("std::max<size_t>(128, ctx->device->properties.limits.minStorageBufferOffsetAlignment)" not in p96, "PLUGIN-1398: 0096 must not change the alignment unconditionally")
 chk("if (ggml_vk_codegen_enabled(ctx->device)) {\n+        align = std::max<size_t>(128, align);" in p96, "PLUGIN-1398: the 128-byte alignment only with the codegen switch on")
+# PLUGIN-1484: the give-back drops the kept graphs (MOE_CACHE_GPU_TMPL=1) before it frees the allocator they were allocated from
+be = rd("src/mc_backend.inl")
+gb = be[be.index("mcgiveback::drop_held("):]
+gb = gb[:gb.index("given_back = held;")]
+chk("mcgiveback::drop_kept_graphs(c->tmpls" in gb and gb.index("drop_kept_graphs") < gb.index("ggml_gallocr_free(c->galloc)") and gb.index("ggml_gallocr_free(c->galloc)") < gb.index("ggml_gallocr_new"),
+    "PLUGIN-1484: give-back frees c->tmpls before the allocator is freed and recreated")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")

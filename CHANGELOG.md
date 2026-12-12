@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+| Area | Change |
+|---|---|
+| Plugin / GPU give-back (PLUGIN-1484) | When the long-prompt block gives its GPU buffer back, the block graphs kept by the opt-in `MOE_CACHE_GPU_TMPL=1` are dropped with it (they pointed into the freed buffer). Found by reading the code, not measured on a GPU; unit test only. |
+| Models / downloads | A renamed or re-split file set with the same total size but other per-file sizes now gets the "not byte-equal" note. The notes say "1 byte", not "1 bytes". The page lists a file the launcher uses as it is (within 10 % of the catalogue's size) as here, not as to fetch, and Download no longer refuses for it. |
+| Launcher / `--exact` note | The note says "flags", says environment settings are not in the list, names the flash-attention clause only when `-fa on` is in the list (a `-fa` you typed hides it), no longer claims "the last digits", lists the launcher's file for `--mmproj auto`, and treats `-nkvo` and `-cmoe` as spellings of the flags they replace. |
+| Launcher / on-demand | `on-demand --status` with no model chosen says so and exits 0. |
+| Launcher / pick | When `nvidia-smi` is installed but fails (for example a driver / library version mismatch), the "no GPU" warning names its message. |
+
 ## 0.3.10.1 (2026-12-12)
 
 | Area | Change |

@@ -7235,7 +7235,7 @@ def llama_arg_env_lines(cmd, environ=None):
 
 EXACT_FLAG_ALIASES = tuple(LLAMA_ARG_ENV) + (("--no-warmup", "--warmup"), ("--jinja", "--no-jinja"), ("--mmproj", "-mm"), ("--no-mmap", "--mmap"),      # critic 3a5c59bb: an opposite flag you typed replaces ours
                                             ("-C", "--cpu-mask"), ("-Cb", "--cpu-mask-batch"), ("-tb", "--threads-batch"), ("--cpu-strict",), ("--cpu-strict-batch",),
-                                            ("--mlock",))
+                                            ("--mlock",), ("--no-kv-offload", "-nkvo"), ("--cpu-moe", "-cmoe"))      # n5: -nkvo and -cmoe are spellings of flags the launcher may also put on the command
 EXACT_FLAG_DEFAULTS = {"-ub": "512", "-b": str(LLAMA_DEFAULT_BATCH)}      # llama-server's own values (common/common.h n_ubatch / n_batch): not the launcher's choice
 EXACT_FLAG_TOLD = ("-m", "-c", "--port", "--host")       # the model, the context (its own start line) and where it listens: not a placement or speed choice
 
@@ -7244,7 +7244,7 @@ def exact_launcher_flags(cmd, user_args=()):
     """The flags the launcher put on the llama-server command (cmd[0] is the program), from its own plan or from a launcher option you gave (--ub, --agent ...): every
     flag on it, by its first spelling, less the llama flags you typed yourself in any spelling (`-- -lm none` counts as --load-mode; `--cache-ram=4096` too), the
     model / context / port / host, and values equal to llama-server's own default. Launcher options are not mapped to flags on purpose (critic cbbe8687: a mapping
-    hid flags the plan set by itself); the start line says "settings the launcher added", which holds for both.
+    hid flags the plan set by itself); the start line says "flags the launcher added", which holds for both.
     A repeated flag (-ot) is shown once with its count; a long value is cut. Used by the --exact start line (critics 9bbbccb3, 858ac81a)."""
     group = {}
     for names in EXACT_FLAG_ALIASES:
@@ -7252,7 +7252,11 @@ def exact_launcher_flags(cmd, user_args=()):
             group.setdefault(n, names[0])
     canon = lambda f: group.get(f.split("=", 1)[0], f.split("=", 1)[0])
     upos = flag_positions(list(user_args))
-    users = {canon(x) for i, x in enumerate(user_args) if i in upos and x.startswith("-")}
+    ua = list(user_args)
+    # n5: `--mmproj auto` is the launcher's own option: the file on the command is the launcher's pick, so it is not "yours"; `--mmproj FILE` is yours
+    users = {canon(x) for i, x in enumerate(ua) if i in upos and x.startswith("-") and not (canon(x) == "--mmproj" and i + 1 < len(ua) and ua[i + 1] == "auto")}
+    if "--cpu-moe" in users:      # your --cpu-moe / -cmoe replaces the launcher's --n-cpu-moe
+        users.add(canon("--n-cpu-moe"))
     pos = flag_positions(list(cmd))
     seen, order = {}, []
     for i, f in enumerate(cmd):
@@ -7291,8 +7295,9 @@ def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     if getattr(a, "exact", False):      # AUDIT-PUBLIC 7: --exact keeps the token-changing modes off, but the command is still not plain llama-server's; say which flags are ours
         ours = exact_launcher_flags(cmd, user_args)      # v0.3.10.1 critics 9bbbccb3 / 858ac81a: every launcher flag on the real command, not a fixed list
         if ours:
-            out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries settings the launcher added (" + ", ".join(ours) + "): "
-                       "flash attention can differ from the unfused path in the last digits; to change one, pass your own value (or the opposite flag, such as --warmup) after --")
+            fa = ("flash attention (-fa on) is a different compute path from the unfused one, so answers can differ slightly from it; " if "-fa on" in ours else "")
+            out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries flags the launcher added (" + ", ".join(ours) + "; environment settings are not in this list): "
+                       + fa + "to change one, pass your own value (or the opposite flag, such as --warmup) after --")
     return out
 
 

@@ -873,6 +873,10 @@ def say(msg):
 def status(c):
     """--status: the remembered choice, whether the listener runs and the model server's state."""
     pid = running_pid()
+    if not c:      # no model chosen yet: say so and exit 0 (it used to end in a traceback, exit 1)
+        say("on-demand: no model chosen yet (moe_cache.py on-demand MODEL.gguf [launcher options])")
+        say(f"on-demand: listener {'running, PID ' + str(pid) if pid else 'not running'}")
+        return 0
     say(f"on-demand: model {c['model']}  options {' '.join(c.get('args', [])) or '-'}  port {c.get('port', 8080)}  idle stop {c.get('idle', 15):g} min")
     for e in c.get("extra") or []:
         say(f"on-demand: also {model_alias(e['model'], e.get('args', []))}: {e['model']}  options {' '.join(e.get('args', [])) or '-'}")
@@ -1005,6 +1009,8 @@ def on_demand(argv):
                    if old.get("extra") else ""))
         if a.remember_only:
             return 0
+    elif not c and a.status:
+        return status(None)          # --status with nothing chosen is an answer, not an error
     elif not c:
         from moe_cache_pick import pick_missing
         raise SystemExit("no model chosen yet: moe_cache.py on-demand MODEL.gguf [launcher options] (" +
