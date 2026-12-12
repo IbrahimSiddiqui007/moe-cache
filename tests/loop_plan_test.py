@@ -239,6 +239,34 @@ for cap in (256, 128):
     t = gguf_plan.tune(INK, 131072, free=5.0 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=cap, plugin=False)
     check(t["ub"] == cap and int(t["n_cpu_moe"]) == 24, f"one-entry ladder -ub {cap}, room negative at 5 GiB: planned at {t['ub']}, {t['n_cpu_moe']} CPU layers (all)")
 
+# 10. INKLING-1250 critic m-4 (12-11): the compact-bias buffer on the PC (Windows AMD Vulkan) is the fit of its recorded loads, +15 %; elsewhere the older sizing stays
+for ctx, u, real in ((8192, 512, 193.5), (65536, 512, 367.6), (65536, 1024, 726.0), (131072, 128, 140.4), (131072, 128, 142.31)):
+    f = gguf_plan.loop_compact_mib(ctx, u, fit=True)
+    check(real <= f <= real * 1.2, f"PC fit {ctx} -ub {u}: {f:.1f} MiB covers the recorded {real} by at most 20 %")
+    check(abs(gguf_plan.loop_compact_fit_mib(ctx, u) / gguf_plan.LOOP_COMPACT_FIT_MARGIN / real - 1) < 0.02, f"PC fit {ctx} -ub {u}: the line itself within 2 % of {real}")
+check(abs(gguf_plan.loop_compact_mib(131072, 512, fit=True) - 648.8) < 1 and abs(gguf_plan.loop_compact_mib(131072, 256, fit=True) - 324.4) < 1,
+      "128k: 649 MiB at -ub 512, 324 at -ub 256 (the old sizing: 1270 / 635)")
+check(gguf_plan.loop_compact_mib(131072, 512) > 1200, "without fit the older sizing is unchanged (errs high)")
+for f in (12.8, 13.44):
+    o = gguf_plan.tune(INK, 131072, free=f * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)
+    n = gguf_plan.tune(INK, 131072, free=f * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False, loop_compact_fit=True)
+    note_ = next((x for x in n["inputs"] if x["setting"] == "gpu_compute_mib"), {})
+    check(n["ub"] == 512 and abs(n["compute_mib"] - gguf_plan.loop_compact_mib(131072, 512, fit=True)) < 1.5 and int(n["n_cpu_moe"]) <= int(o["n_cpu_moe"])
+          and "our PC's fit of its recorded loads" in str(note_.get("why", "")), f"tune with the PC fit at {f} GiB: {n['compute_mib']:.0f} MiB, {n['n_cpu_moe']} CPU layers (old {o['n_cpu_moe']}); {str(note_.get('why', ''))[:120]}")
+VK0 = ("Vulkan1", "AMD Radeon RX 9070 XT", 15419, 16304)
+for env_, g, win, want in ((None, VK0, True, True), (None, VK0, False, False), (None, ("CUDA0", "NVIDIA GeForce RTX 4060 Laptop GPU", 7600, 7806), True, False),
+                           (None, ("Vulkan0", "NVIDIA GeForce RTX 4060 Laptop GPU", 7600, 7806), True, False), (None, None, True, False),
+                           ("0", VK0, True, False), ("1", ("CUDA0", "RTX 4060", 7600, 7806), False, True)):
+    if env_ is None:
+        os.environ.pop("MOE_CACHE_LOOP_COMPACT_FIT", None)
+    else:
+        os.environ["MOE_CACHE_LOOP_COMPACT_FIT"] = env_
+    on, why = mc.loop_compact_fit_why(g, windows=win)
+    check(on is want and (why is None) == (env_ is None), f"loop_compact_fit_why({env_}, {g and g[1]}, windows {win}) = {on}, {why}")
+os.environ.pop("MOE_CACHE_LOOP_COMPACT_FIT", None)
+src_ = open(mc.__file__).read()
+check('kw["loop_compact_fit"], _lcf_why = loop_compact_fit_why(gpu)' in src_, "tune_launch passes the scope rule to the planner for every compact-bias plan")
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("loop plan checks: " + (f"{fails} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

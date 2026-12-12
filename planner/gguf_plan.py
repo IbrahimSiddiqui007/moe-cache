@@ -1404,10 +1404,34 @@ def loop_once_layers(path):
         return None
 
 
-def loop_compact_mib(ctx, ub):
+# INKLING-1250 critic m-4 (12-11): the compact-bias compute buffer on the PC (RX 9070 XT, Windows AMD Vulkan driver 32.0.32015.7029, llama.cpp b12931+ builds, -fa on, f16 KV),
+# fitted to the five recorded loads of that regime (launcher loads.json 'buffers', llama-server's own 'compute buffer size' lines; chain31 ink_rel128_plans/compute_buffer_lines.txt):
+#   Inkling 2 Mini UD-Q2_K_XL   8k -ub  512: 193.5 MiB (12-08)    fit 193.2 (-0.2 %)
+#   Inkling 2 Mini UD-IQ4_XS   64k -ub  512: 367.6 MiB (12-10, x2) fit 366.3 (-0.3 %)
+#   Inkling 2 Mini UD-Q2_K_XL  64k -ub 1024: 726.0 MiB (12-05)    fit 732.6 (+0.9 %)
+#   Inkling 2 Mini UD-IQ4_XS  128k -ub  128: 140.4 MiB (12-11 load record), 142.31 (12-11 23:08 server log, plugin)   fit 141.0 (+0.5 % / -0.9 %)
+# MiB = -ub/128 x (fixed + per context token), least squares on the relative error. The old sizing (loop_base_mib: the dense-bias era's PC fit, grown with -ub) gave 3-4x
+# these (1270 MiB at 128k -ub 512 where this line gives 564). No load at -ub 256 (between two measured -ub, the line is linear in -ub in every record) and no load
+# with op-offload's staging (counted apart, loop_stage_mib). Two quants of one model on one card: a fit of our PC, used only inside that scope (loop_compact_fit_why in
+# the launcher: Windows, a Vulkan AMD GPU), with LOOP_COMPACT_FIT_MARGIN.
+LOOP_COMPACT_FIT = (42.11, 0.0007548)
+LOOP_COMPACT_FIT_MARGIN = 1.15        # the fit's largest error is 0.9 %; the 15 % (the margin of every looped-model formula here) is for what the records do not cover: other
+                                      # quants and contexts of the model, -ub 256, driver and build changes. A recorded load of this model, context and -ub replaces it anyway.
+
+
+def loop_compact_fit_mib(ctx, ub):
+    """The PC fit of the compact-bias compute buffer (LOOP_COMPACT_FIT, +LOOP_COMPACT_FIT_MARGIN), MiB."""
+    a, b = LOOP_COMPACT_FIT
+    return max(ub, 128) / 128 * (a + b * ctx) * LOOP_COMPACT_FIT_MARGIN
+
+
+def loop_compact_mib(ctx, ub, fit=False):
     """PATCH-1336: a looped model's GPU compute buffer when llama.cpp builds the compact (indexed) relative-position bias (b12931+, Vulkan/CUDA flash attention): no
-    dense n_kv x n_tokens x n_head term. Linear in -ub and flat in the context on the laptop (LOOP_COMPACT_MIB128); the PC fit (loop_base_mib, also grown with -ub) is
-    taken when it is larger, +15 %. Errs high: one model, one card per figure."""
+    dense n_kv x n_tokens x n_head term. fit=True (the launcher: Windows + a Vulkan AMD GPU, where the records are): the PC fit of the recorded loads (loop_compact_fit_mib).
+    Elsewhere (not measured): the larger of the laptop's line (linear in -ub, flat in the context, LOOP_COMPACT_MIB128) and the old dense-era PC fit (loop_base_mib), +15 %.
+    That one errs high: on the PC it was 3-4x the recorded loads (critic m-4)."""
+    if fit:
+        return loop_compact_fit_mib(ctx, ub)
     return max(loop_base_mib(ctx, ub), LOOP_COMPACT_MIB128 * max(ub, 128) / 128 * LOOP_BASE_MARGIN)
 
 
@@ -1513,7 +1537,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1664,9 +1688,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         if mbuf.get(u, {}).get("compute_mib"):
             # measured at the last load with this context, micro-batch and KV type. The record does not say whether op-offload ran then, so with room asked for its copies
             # the estimate is the floor (INKLING-1250: never under-reserve)
-            return max(mbuf[u]["compute_mib"], loop_compact_mib(ctx, u) + loop_stage_mib) if loop_stage_mib else mbuf[u]["compute_mib"]
+            return max(mbuf[u]["compute_mib"], loop_compact_mib(ctx, u, loop_compact_fit) + loop_stage_mib) if loop_stage_mib else mbuf[u]["compute_mib"]
         if loop_compact and u <= LOOP_COMPACT_MAX_UB:
-            return loop_compact_mib(ctx, u) + loop_stage_mib         # PATCH-1336: compact bias (b12931+): measured line, no dense term; + op-offload's staging (INKLING-1250)
+            return loop_compact_mib(ctx, u, loop_compact_fit) + loop_stage_mib         # PATCH-1336: compact bias (b12931+): measured line, no dense term; + op-offload's staging (INKLING-1250)
         if loop_n_head and u <= 512:
             return loop_base_mib(ctx, u)            # a looped model at the rule's -ub 128..512: the part besides the bias (loop_base_mib; the Flash-Next table was 13x too high)
         table = compute_buffer_guess_mib(ctx, u) if guess else compute_buffer_mib(ctx, u)       # also says whether u is a candidate at this context
@@ -1782,8 +1806,10 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     if mbuf.get(ub, {}).get("compute_mib"):
         note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
     elif loop_compact and ub <= LOOP_COMPACT_MAX_UB:
-        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: looped model with the compact bias, {LOOP_COMPACT_MIB128} MiB per 128 of -ub "
-             "(laptop 4060 Vulkan, b12931, n=1) or the PC fit, the larger, +15 %" + (f"; plus {loop_stage_mib:.0f} MiB for the experts op-offload copies to the GPU "
+        note("gpu_compute_mib", comp or 0, "constant", (f"compute buffer at -ub {ub}: looped model with the compact bias, our PC's fit of its recorded loads (RX 9070 XT, "
+             f"Windows Vulkan, Inkling 2 Mini, 8k-128k, -ub 128-1024: -ub/128 x ({LOOP_COMPACT_FIT[0]} + {LOOP_COMPACT_FIT[1]} x context) MiB, +{LOOP_COMPACT_FIT_MARGIN - 1:.0%})"
+             if loop_compact_fit else f"compute buffer at -ub {ub}: looped model with the compact bias, {LOOP_COMPACT_MIB128} MiB per 128 of -ub "
+             "(laptop 4060 Vulkan, b12931, n=1) or the dense-era PC fit, the larger, +15 % (errs high: not measured on this kind of GPU)") + (f"; plus {loop_stage_mib:.0f} MiB for the experts op-offload copies to the GPU "
              "(the largest once-used layer, file header)" if loop_stage_mib else ""))
     elif not rule and shape_buffer(ub):
         own = shape_buffer(ub)

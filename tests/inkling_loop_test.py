@@ -489,13 +489,29 @@ for _kw, _bumped, _l in (({}, False, "the PC's case: 13.66 GiB, 14 CPU layers"),
     check("layout measured on our test PC" in place and ("1 layer more on the CPU than needed here" in place) is _bumped, f"the placement line names the measured layout [{place[:300]}]")
     check("minus the plan's GPU total 12707 MiB" in line and "668 MiB" in line and "477 MiB" in line and "= 1145 MiB" in line and "which also covers the experts of both CPU-held loop layers together (1094 MiB, an estimate that errs high, never measured)" in line and "about 543 MiB more than the plan" in line and "128k context quality not measured" in line,
           f"the line prints the sum and its source [{line[:600]}]")
+# critic m-4 (12-11): with the PC fit of the compute buffer a room 0.15 GiB above the PC's own gave the planner 12 CPU layers (every once-used layer, no loop layer)
+# and the launch fell to the plugin: the measured layout is now taken there too, two layers more on the CPU than needed
+a, ex, r = _stage(free=14200, n="12")
+place = next((x for x in _said if "expert placement" in x), "")
+check(r == ("512", "0") and ex[ex.index("-ot") + 1] == _B and a.loop_wide_ok and a.loop_opo and "2 layers more on the CPU than needed here" in place,
+      f"128k, the planner's 12 CPU layers (more room than the PC's case): the measured layout, op-offload on [{r}, {place[:200]}]")
+# critic m-4 (12-11): under the PC fit of the compute buffer the 128k bar counts the experts of BOTH CPU-held loop layers (1094 MiB) + the reserve: the old sizing's
+# 3-4x compute estimate hid what op-offload held beyond the plan (13251 against the fit's 12087 MiB in the measured run)
+_tf = {"compute_mib": 649, "loop_stage_dropped": True, "inputs": [{"setting": k, "value": v} for k, v in
+       (("gpu_weights_mib", 1139), ("gpu_kv_mib", 4831), ("gpu_compute_mib", 649), ("gpu_overhead_mib", 0), ("gpu_reserve_mib", 477))]}
+for _free, _ok in ((13763, True), (13312, False)):
+    a, ex, r = _stage(free=_free, tuned=_tf, loop_compact_fit=True)
+    line = next((x for x in _said if "op-offload" in x), "")
+    check(a.loop_wide_ok is _ok and ("= 1571 MiB" in line if _ok else True), f"PC fit, free {_free} MiB: the both-loop-layers bar (1571 MiB) {'passes' if _ok else 'fails'} [{line[:300]}]")
+a, ex, r = _stage(free=13312, tuned=_tf)
+check(a.loop_wide_ok, "the same free figure without the fit flag: the old bar (1145 MiB) passes, as before")
 _bytes = mc.__dict__["loop_stage_headroom"]
 _by = sys.modules["gguf_plan"].model_layout("m.gguf")["expert_bytes_by_layer"]
 check(max(_by[i] for i in mc.loop_wide_layout(24, 6, 18)) / MiB + 477 >= (_by[6] + _by[7]) / MiB, "the bar (largest layer + reserve) is not below both CPU-held loop layers together")
 a, ex, r = _stage(free=13853)
 check(a.loop_wide_ok, "1146 MiB left: enough")
 for _kw, _l in (({"free": 13851}, "1144 MiB left is under 668 + 477"), ({"free": None}, "no free GPU figure"), ({"n": "15"}, "three loop layers on the CPU"),
-                ({"n": "12", "free": 14700}, "no loop layer on the CPU: a bigger card, not measured"),
+                ({"n": "11", "free": 14700}, "fewer than the once-used layers on the CPU: a bigger card, not measured"),
                 ({"ctx": 65536}, "64k keeps the old rule"), ({"ctx": 262144}, "above 128k"), ({"ub": "256", "extra": ["-ub", "256"]}, "-ub 256"),
                 ({"extra": ["-ub", "512", "-ub", "256"]}, "your -ub 256 after --"), ({"tuned": _t(False)}, "a plan that did not drop the staging room"),
                 ({"extra": ["-ub", "512", "-ot", _B]}, "your own -ot"), ({"extra": ["-ub", "512", "--no-op-offload"], "n": "13", "free": 14080}, "your --no-op-offload: the planner's own layout")):
