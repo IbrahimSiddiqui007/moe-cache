@@ -73,3 +73,5 @@ archive/website-ef7a4d	archived	local archive tag on the laptop clone, not on or
 *claude/router-rec	open	DECODE-1442: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	186369a72,1d9936155,32bf489b3,bfebbe687,c6db5af2a,f97299c72
 *claude/sparse-kv	open	DECODE-1481: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	a2a20c410
 *claude/vk-device-order	open	claude/vk-device-order: open work at the v0.3.10 tag (main38 decision 2026-12-12): reviewed, then merged or dropped after it	452c41980,f44d9c24d,f509047db
+*claude/hot-experts*	open	CACHE-1421 hot experts (redesign B/C, patch 0098/0099): open work at the v0.3.10.2 tag; PC deciding tests tonight, then merged or archived (main38 2026-12-12)
+*claude/kv27b	open	LAUNCHER-1067 / DECODE-1335 27B 4-bit KV options (opt-in): open work at the v0.3.10.2 tag; critic and PC tests pending (main38 2026-12-12)

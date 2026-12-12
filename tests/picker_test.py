@@ -195,7 +195,7 @@ r = pk.recommend(machine(32, 16, disk_gb=500, kind="HDD", build=12012), "chat")
 check(all(a["id"] != "deepseek-v41-flash" for a in r["alternatives"]), "DeepSeek is not offered as an alternative on an HDD")
 # the link step on this OS, and the files found in a model folder (only the first shard counts)
 fdir = os.path.join(TMP, "dsmodels"); os.makedirs(fdir)
-# small stand-in sizes (1/4096 of the catalogue's): the size rules are relative, and 240 GB + 63 GB of fake files filled the hosted Windows
+# small stand-in sizes (1/4096 of the catalogue's): the size rules are relative, and 231 GB + 63 GB of fake files filled the hosted Windows
 # runner's disk (v0.3.10.1 CI, "No space left on device"); restored after the find_local checks
 _size_saved = ([dict(f) for f in pk.CAT["deepseek-v41-flash"]["files"]], pk.MODELS["gpt-oss-120b"]["size"], pk.MODELS["deepseek-v41-flash"]["size"])
 for f in pk.CAT["deepseek-v41-flash"]["files"]:
@@ -519,6 +519,52 @@ check("our test PC" in pk.recommend(machine(32, 16), "agents")["measured"], "the
 
 if _sr is None: os.environ.pop("SystemRoot", None)
 else: os.environ["SystemRoot"] = _sr
+
+# a failing nvidia-smi (driver / library mismatch) is named in the "no GPU" warning, not hidden
+class _R:
+    returncode = 18; stdout = "Failed to initialize NVML: Driver/library version mismatch\nNVML library version: 620.85\n"; stderr = ""
+_run = pk.subprocess.run
+pk.subprocess.run = lambda *a, **k: _R()
+try:
+    _n, _v = pk.dedicated_vram()
+    _prob = pk.GPU_PROBLEM[0]
+    _w = pk.recommend(dict(machine(32, 0), gpu_problem=pk.GPU_PROBLEM[0], gpu_exit=pk.GPU_EXIT[0]), "chat")
+    _ws = " | ".join(_w.get("warnings", []))
+finally:
+    pk.subprocess.run = _run
+check("mismatch" in _prob and "Driver/library version mismatch" in _ws and "no GPU with its own memory found" in _ws, f"nvidia-smi failing: the no-GPU warning names the reason ({_prob!r})")
+pk.dedicated_vram()
+class _R2:
+    returncode = 18; stdout = "\n"; stderr = "Failed to initialize NVML: Driver/library version mismatch\n"
+pk.subprocess.run = lambda *a, **k: _R2()
+try:
+    pk.dedicated_vram(); _prob2 = pk.GPU_PROBLEM[0]
+    _ws2 = " | ".join(pk.recommend(dict(machine(32, 0), gpu_problem=pk.GPU_PROBLEM[0], gpu_exit=pk.GPU_EXIT[0]), "chat").get("warnings", []))
+finally:
+    pk.subprocess.run = _run
+check("mismatch" in _prob2 and "usually clears" not in _ws2 and "nvidia-smi is installed but failed and said" in _ws2 and "reboot" not in _ws2, f"nvidia-smi: whitespace stdout + stderr message is still named ({_prob2!r})")
+class _R3:
+    returncode = 9; stdout = "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\n"; stderr = ""
+class _R4:
+    returncode = 18; stdout = "stdout line\n"; stderr = "\nFailed to initialize NVML: Unknown Error\n"
+for _rr, _want in ((_R3, "couldn't communicate"), (_R4, "Unknown Error")):
+    pk.subprocess.run = lambda *a, _rr=_rr, **k: _rr()
+    try:
+        pk.dedicated_vram(); _p3 = pk.GPU_PROBLEM[0]
+        _w3 = " | ".join(pk.recommend(dict(machine(32, 0), gpu_problem=pk.GPU_PROBLEM[0], gpu_exit=pk.GPU_EXIT[0]), "chat").get("warnings", []))
+    finally:
+        pk.subprocess.run = _run
+    check(_want in _p3 and "stdout line" not in _p3 and _want in _w3 and "mismatch" not in _w3 and "reboot" not in _w3, f"nvidia-smi failure (no mismatch): said verbatim, stderr first, no invented cause ({_p3!r})")
+class _R5:
+    returncode = 18; stdout = ""; stderr = "  \n"
+pk.subprocess.run = lambda *a, **k: _R5()
+try:
+    pk.dedicated_vram()
+    _w5 = " | ".join(pk.recommend(dict(machine(32, 0), gpu_problem=pk.GPU_PROBLEM[0], gpu_exit=pk.GPU_EXIT[0]), "chat").get("warnings", []))
+finally:
+    pk.subprocess.run = _run
+check("failed (exit 18, no message)" in _w5 and "said" not in _w5, f"nvidia-smi failing with no output: our exit code is not quoted as its words")
+pk.dedicated_vram()
 
 print("picker test:", "PASS" if not fails else f"FAIL ({len(fails)})")
 sys.exit(1 if fails else 0)

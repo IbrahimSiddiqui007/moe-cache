@@ -685,7 +685,7 @@ rd = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
 old33 = subprocess.run(["git", "-C", HERE, "show", "8bb961f2:README.md"], capture_output=True, text=True).stdout.split("\n")
 sent = next((l for l in old33 if l.startswith("**What's new in v0.3.10.**")), None)
 check(sent is None or sent in rd, "MA2: README keeps the v0.3.10 sentence word for word")
-check("[release notes v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md)" in rd and "[Release notes v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 200, "MA2: the release-notes links say the file they point at; README under 200 lines")
+check("[release notes v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md)" in rd and "[Release notes v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 200, "MA2: the release-notes links say the file they point at; README under 200 lines")
 # MA3: PLUGIN-1383 b has an off switch, a start line, documented, and honest text
 src_b = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read(); src_x = open(os.path.join(HERE, "src", "mc_exec.inl"), encoding="utf-8").read()
 cfg = open(os.path.join(HERE, "docs", "reference", "configuration.md"), encoding="utf-8").read(); cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
@@ -728,6 +728,134 @@ with tempfile.TemporaryDirectory() as tG8:
     except ValueError as e_:
         e8 = str(e_)
     check("uses it as it is" in e8 and "not byte-equal" in e8 and os.path.getsize(p8) == f8["bytes"] - 1 and pk.find_local([tG8], []).get(k8), f"m8: the page's download says the launcher uses a within-tolerance file as it is, with the note ({e8[:70]})")
+
+# n5: --mmproj auto is the launcher's pick (listed); --mmproj FILE, -nkvo and -cmoe are yours (hidden, in any spelling)
+_b = ["llama-server", "-m", "M.gguf", "--n-cpu-moe", "40", "--mmproj", "/x/mmproj.gguf", "--no-kv-offload", "-fa", "on"]
+check("--mmproj /x/mmproj.gguf" in mc.exact_launcher_flags(_b, ["M.gguf", "--mmproj", "auto"]), "n5: --mmproj auto: the launcher's file is listed")
+check(not any(x.startswith("--mmproj") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--mmproj", "/x/mmproj.gguf"])), "n5: --mmproj FILE is yours: not listed")
+check(not any(x.startswith("--no-kv-offload") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--", "-nkvo"])), "n5: -nkvo hides --no-kv-offload")
+check(any(x.startswith("--n-cpu-moe") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--", "-cmoe"])), "n5: -cmoe does not hide the launcher's --n-cpu-moe (llama.cpp adds both overrides; the flag is still on the command)")
+check(not any(x.startswith("--n-cpu-moe") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--", "-ncmoe", "20"])), "n5: -ncmoe is a spelling of --n-cpu-moe")
+class _A: exact = True; agent = False
+_l = "\n".join(mc.server_default_lines(_A(), _b, False, ["M.gguf", "--", "-fa", "off"]))
+check("flash attention" not in _l.split("--exact:")[-1], "n5: the flash-attention clause is not printed when you set -fa yourself")
+_l = "\n".join(mc.server_default_lines(_A(), _b, False, ["M.gguf"]))
+check("flash attention (-fa on)" in _l.split("--exact:")[-1] and "last digits" not in _l and "environment settings are not in this list" in _l, "n5: the --exact note names its scope and the flash-attention clause only when -fa on is listed")
+# n3: the page's file list shows a within-tolerance file as here (not 'to fetch'), and a click on Download does not refuse for it
+with tempfile.TemporaryDirectory() as tG9:
+    f9 = pk.CAT[k8]["files"][0]; p9 = os.path.join(tG9, *f9["path"].split("/")); os.makedirs(os.path.dirname(p9), exist_ok=True)
+    open(p9, "wb").write(b"GGUF"); sparsefile.truncate_path(p9, f9["bytes"] - 1)
+    d9 = dl.describe(k8, dl.catalogue()[k8], tG9)
+    check(d9["complete"] and d9["files"][0]["complete"] and d9["files"][0]["as_is"] and d9["missing"] == 0, "n3: the page lists a within-tolerance file as here, not as to fetch")
+# n3 / critic F2: shard sets. All shards here, one 5 % short: as is, named in the note, nothing fetched. A shard missing: not as is, Download refuses (hard rule)
+with tempfile.TemporaryDirectory() as tG11:
+    k11 = "qwen4-35b"; fs11 = pk.CAT[k11]["files"]
+    if len(fs11) >= 2:
+        paths11 = [os.path.join(tG11, *f["path"].split("/")) for f in fs11]; os.makedirs(os.path.dirname(paths11[0]), exist_ok=True)
+        for i_, (pp_, f_) in enumerate(zip(paths11, fs11)):
+            open(pp_, "wb").write(b"GGUF"); sparsefile.truncate_path(pp_, int(f_["bytes"] * (0.95 if i_ == 0 else 1)))
+        dl.free_disk = lambda f_: 10 ** 13
+        st11 = dl.state_of(dl.catalogue()[k11], tG11, k11)
+        check(st11["files"][0]["as_is"] and not st11["files"][1].get("as_is") and st11["complete"], "n3/F2: a shard 5 % short in a complete set is as is, the exact shard is not marked")
+        note11 = pk.local_note(k11, paths11[0])
+        check(os.path.basename(paths11[0]) in note11, f"n3/F2: the note names the short shard ({note11[:90]})")
+        try:
+            dl.Downloads().start(k11, tG11, []); e11 = ""
+        except ValueError as e_:
+            e11 = str(e_)
+        check("every file" in e11 and os.path.basename(paths11[0]) in e11, f"n3/F2: Download names the kept short shard ({e11[:100]})")
+        os.unlink(paths11[1])
+        st11 = dl.state_of(dl.catalogue()[k11], tG11, k11)
+        check(not any(f.get("as_is") for f in st11["files"]), "n3/F2: with a shard missing nothing is marked as is")
+        D11 = dl.Downloads(); D11.run = lambda j: None
+        try:
+            D11.start(k11, tG11, [f["path"] for f in st11["files"] if not f["complete"]]); e11 = ""
+        except ValueError as e_:
+            e11 = str(e_)
+        check(e11 != "" and os.path.getsize(paths11[0]) == int(fs11[0]["bytes"] * 0.95), f"n3/F2: a short shard beside a missing one: Download refuses and keeps the file ({e11[:80]})")
+# critic aac85b4d: a set whose total is right but whose shards are 0.85x and 1.31x of their own sizes: neither shard is as is (the per-shard check, not the total)
+with tempfile.TemporaryDirectory() as tG12:
+    k12 = "qwen4-35b"; fs12 = pk.CAT[k12]["files"]
+    if len(fs12) == 2:
+        tot12 = int(fs12[0]["bytes"]) + int(fs12[1]["bytes"]); a12 = int(fs12[0]["bytes"] * 0.85); b12 = tot12 - a12
+        for pp_, sz_ in zip((os.path.join(tG12, *f["path"].split("/")) for f in fs12), (a12, b12)):
+            os.makedirs(os.path.dirname(pp_), exist_ok=True); open(pp_, "wb").write(b"GGUF"); sparsefile.truncate_path(pp_, sz_)
+        st12 = dl.state_of(dl.catalogue()[k12], tG12, k12)
+        check([f.get("as_is") for f in st12["files"]] == [False, False], f"F2: shards at 0.85x and {b12 / fs12[1]['bytes']:.2f}x with the right total are not as is ({[f.get('as_is') for f in st12['files']]})")
+# critic 7abfde22 items 1, 3, 4: the page's per-file note, the conflict filter with a two-file entry, the positive shard path
+import copy
+_e2 = copy.deepcopy(pk.CAT["qwen3.6-35b"]); _e2["id"] = "fake2"; _e2["files"] = [dict(_e2["files"][0], path="A.gguf", name="A.gguf", bytes=4_000_000_000), dict(_e2["files"][0], path="B.gguf", name="B.gguf", bytes=3_000_000_000)]
+_e2["bytes"] = 4_000_000_000      # the set size file_state compares a file with: only the first file is judged as the model file (a fixture for the conflict filter, which is otherwise defensive)
+pk.CAT["fake2"] = _e2; pk.MODELS["fake2"] = pk.cat.legacy(_e2)
+try:
+    with tempfile.TemporaryDirectory() as tG13:
+        pa_ = os.path.join(tG13, "A.gguf"); open(pa_, "wb").write(b"GGUF"); sparsefile.truncate_path(pa_, 4_000_000_000 - 1)
+        dl.free_disk = lambda f_: 10 ** 13
+        d13 = dl.describe("fake2", _e2, tG13)
+        fa_ = [f for f in d13["files"] if f["path"] == "A.gguf"][0]
+        check(fa_["as_is"] and "not byte-equal" in fa_["note"] and not [f for f in d13["files"] if f["path"] == "B.gguf"][0].get("note"), f"item 1: describe() carries the not-byte-equal note on the as-is file only ({fa_.get('note', '')[:60]})")
+        check("f.note" in open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read(), "item 1: the page shows the per-file note")
+        D13 = dl.Downloads(); D13.run = lambda j: None
+        try:
+            D13.start("fake2", tG13, ["B.gguf"]); e13 = ""
+        except ValueError as e_:
+            e13 = str(e_)
+        check(e13 == "" and os.path.getsize(pa_) == 4_000_000_000 - 1 and D13.job.files == ["B.gguf"], f"item 3: an as-is file beside a missing file is no conflict: only B is fetched, A is kept ({e13[:80]})")
+finally:
+    pk.CAT.pop("fake2", None); pk.MODELS.pop("fake2", None)
+with tempfile.TemporaryDirectory() as tG14:
+    fs14 = pk.CAT["qwen4-35b"]["files"]
+    assert len(fs14) == 2, f"qwen4-35b is a 2-shard set in the catalogue ({len(fs14)} files)"
+    p0_ = os.path.join(tG14, *fs14[0]["path"].split("/")); os.makedirs(os.path.dirname(p0_), exist_ok=True)
+    open(p0_, "wb").write(b"GGUF"); sparsefile.truncate_path(p0_, int(fs14[0]["bytes"]))
+    D14 = dl.Downloads(); D14.run = lambda j: None
+    try:
+        D14.start("qwen4-35b", tG14, [fs14[1]["path"]]); e14 = ""
+    except ValueError as e_:
+        e14 = str(e_)
+    check(e14 == "" and D14.job.files == [fs14[1]["path"]] and D14.job.total == int(fs14[1]["bytes"]), f"item 4: every present shard exact + one missing: only the missing shard is fetched ({e14[:80]})")
+# critic ccfb6ac6 item 1: when local_note has nothing to say, the page's note says what happened (unreadable / 0 bytes), not "not byte-equal"
+for what_, act_, want_ in (("unreadable", os.unlink, "could not be read"), ("zero bytes", lambda q: sparsefile.truncate_path(q, 0), "0 bytes")):
+    with tempfile.TemporaryDirectory() as tG16:
+        f16 = pk.CAT["qwen3.6-35b"]["files"][0]; p16 = os.path.join(tG16, *f16["path"].split("/")); os.makedirs(os.path.dirname(p16), exist_ok=True)
+        open(p16, "wb").write(b"GGUF"); sparsefile.truncate_path(p16, f16["bytes"] - 1)
+        _ln = pk.local_note
+        pk.local_note = lambda k_, q_, _a=act_: (_a(q_), "")[1]
+        try:
+            n16 = [f for f in dl.describe("qwen3.6-35b", pk.CAT["qwen3.6-35b"], tG16)["files"] if f.get("as_is")]
+        finally:
+            pk.local_note = _ln
+        check(n16 and want_ in n16[0]["note"] and "not byte-equal" not in n16[0]["note"], f"ccfb6ac6 1: {what_}: the note says what happened ({n16 and n16[0]['note']})")
+# critic 7abfde22 item 5: the no-GPU warning takes the nvidia-smi reason from the spec of the same machine_specs call, not from a module global
+class _R6:
+    returncode = 18; stdout = ""; stderr = "Failed to initialize NVML: Driver/library version mismatch\n"
+_run6 = pk.subprocess.run; pk.subprocess.run = lambda *a, **k: _R6()
+try:
+    with tempfile.TemporaryDirectory() as tG15:
+        sp15 = pk.machine_specs([tG15])
+finally:
+    pk.subprocess.run = _run6
+pk.GPU_PROBLEM[0] = "STALE GLOBAL"; pk.GPU_EXIT[0] = 99
+_w15 = " | ".join(pk.recommend(dict(sp15, vram=None), "chat").get("warnings", []))
+pk.GPU_PROBLEM[0] = ""; pk.GPU_EXIT[0] = 0
+check("version mismatch" in sp15.get("gpu_problem", "") and "Driver/library version mismatch" in _w15 and "STALE" not in _w15, f"item 5: the warning's nvidia-smi reason comes from the spec ({sp15.get('gpu_problem')!r})")
+# critic 7abfde22 item 6: --mmproj=auto is the launcher's own option like --mmproj auto
+_bm = ["llama-server", "-m", "M.gguf", "--mmproj", "/x/mmproj.gguf"]
+check("--mmproj /x/mmproj.gguf" in mc.exact_launcher_flags(_bm, ["M.gguf", "--mmproj=auto"]) and not any(x.startswith("--mmproj") for x in mc.exact_launcher_flags(_bm, ["M.gguf", "--mmproj=/x/mmproj.gguf"])), "item 6: --mmproj=auto is listed, --mmproj=FILE is yours")
+# n2: '1 byte', and the joined sentence of the download refusal
+check(pk.nbytes(1) == "1 byte" and pk.nbytes(2) == "2 bytes" and pk.nbytes(1500) == "1,500 bytes", "n2: nbytes is singular for 1")
+check(not re.search(r"(?<![\d,])1 bytes", e8) and "not byte-equal" in e8 and ". Nothing is downloaded" in e8 and ".. " not in e8, f"n2: the refusal sentences are joined cleanly ({e8[-120:]})")
+with tempfile.TemporaryDirectory() as tS:
+    check("1 byte less" in pk.file_state(single(tS, -1), pk.MODELS["qwen3.6-35b"], "qwen3.6-35b")[1] and not re.search(r"(?<![\d,])1 bytes", pk.file_state(single(tS, -1), pk.MODELS["qwen3.6-35b"], "qwen3.6-35b")[1]), "n2: one byte off says '1 byte less'")
+# n1: renamed shards with the same total but other per-file sizes are not silent
+with tempfile.TemporaryDirectory() as tS:
+    sizes_ = [int(fe["bytes"]) for fe in qf]
+    if len(sizes_) >= 2 and sizes_[0] > 4096:
+        sizes_[0] -= 1000; sizes_[1] += 1000
+        for i_, sz_ in enumerate(sizes_, 1):
+            pth = os.path.join(tS, f"Qwen4-35B-A3B-renamed-0000{i_}-of-0000{len(qf)}.gguf"); open(pth, "wb").write(b"GGUF"); sparsefile.truncate_path(pth, sz_)
+        st_ = pk.file_state(os.path.join(tS, f"Qwen4-35B-A3B-renamed-00001-of-0000{len(qf)}.gguf"), pk.MODELS["qwen4-35b"], "qwen4-35b")
+        check(st_[0] == "ok" and "not byte-equal" in st_[1], f"n1: renamed shards, equal total, other per-file sizes get a note ({st_})")
 
 if fails:
     print(f"\n{len(fails)} FAILED")

@@ -4,6 +4,7 @@
 #include "mc_giveback.h"
 #include <algorithm>
 #include <cstdio>
+#include <vector>
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -66,6 +67,13 @@ int main() {
     CHECK(!mcgiveback::drop_held(0, 8192 * MiB, 0, HEAD, false));
     CHECK(!mcgiveback::drop_held(0, 8192 * MiB, 600 * MiB, HEAD, true));
     CHECK(!mcgiveback::drop_held(0, 0, 600 * MiB, HEAD, false));
+    // PLUGIN-1484: the kept graphs (MOE_CACHE_GPU_TMPL=1) are freed, each once, and the list is empty afterwards: none can be reused against the new buffer
+    struct fake_tmpl { int id; };
+    std::vector<fake_tmpl> kept = {{1}, {2}, {3}};
+    std::vector<int> freed;
+    const size_t dropped = mcgiveback::drop_kept_graphs(kept, [&](fake_tmpl & t) { freed.push_back(t.id); });
+    CHECK(dropped == 3 && kept.empty() && freed == std::vector<int>({1, 2, 3}));
+    CHECK(mcgiveback::drop_kept_graphs(kept, [&](fake_tmpl &) { freed.push_back(-1); }) == 0 && freed.size() == 3);      // nothing kept (TMPL off): nothing freed
     if (fails) {
         return 1;
     }

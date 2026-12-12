@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirnam
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
 from moe_cache_llama_flags import LLAMA_VALUE_FLAGS  # noqa: E402  (bin/: llama-server flags that take a value, LAUNCHER-1464 follow-up)
 
-VERSION = "0.3.10.1"                    # tools/set_version.sh fills this in with the release's version
+VERSION = "0.3.10.2"                    # tools/set_version.sh fills this in with the release's version
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOWS = os.name == "nt"
 
@@ -4027,20 +4027,93 @@ def find_mmproj(model):
     return os.path.join(d, close[0]) if len(close) == 1 else None
 
 
+MMPROJ_FLAGS = ("--mmproj", "-mm")
+MMPROJ_OPT_OUT = ("--no-mmproj", "--no-mmproj-auto", "--mmproj-url", "-mmu")      # llama.cpp (common/arg.cpp): no projector, or one fetched from a URL: the launcher adds none beside them
+
+
+def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
+    """ONE place for every spelling of the projector (critics 7a70bb23, cc3ed9ea): -> (extra without any projector token, the projector file or None, error text or None).
+    User tokens after `--` in all four spellings (`--mmproj X`, `--mmproj=X`, `-mm X`, `-mm=X`) are found with the shared flag parser; a dangling flag or an empty value is an
+    error (also the launcher's own `--mmproj ""`). A value that starts with "-" is taken when that file exists. The LAST value wins (llama.cpp's rule), else the launcher's;
+    "auto" (any case) is resolved by `finder()` (None = no single projector next to the model). `--no-mmproj`, `--no-mmproj-auto`, `--mmproj-url` / `-mmu` after `--` are the
+    user's choice: the launcher adds no projector and says so (their tokens and values are never read as projector tokens). An earlier value that loses is named in one line
+    (after every error check, with the file `auto` resolved to). A relative file is looked for in the current folder, then in `base_dir` (the model's folder); a file whose
+    name starts with "-" is taken when it exists, with one line saying so. The caller appends exactly one `--mmproj FILE`."""
+    def resolve(v):
+        if os.path.isfile(v):
+            return v, "the current folder"
+        if base_dir and not os.path.isabs(v) and os.path.isfile(os.path.join(base_dir, v)):
+            return os.path.join(base_dir, v), "the model's folder"
+        return None
+    dashed = set()
+    if launcher_value is not None and not launcher_value:
+        return list(extra), None, "--mmproj: no projector file given (pass a file, or auto, as --mmproj auto)"
+    pos = flag_positions(list(extra))
+    vals, spells, drop, opt_out, i = [], [], set(), None, 0
+    while i < len(extra):
+        x = extra[i]
+        name = x.split("=", 1)[0]
+        if i in pos and name in MMPROJ_OPT_OUT and opt_out is None:
+            opt_out = name
+        if i in pos and name in MMPROJ_FLAGS and (x == name or "=" in x):
+            drop.add(i)
+            if "=" in x:
+                v = x.split("=", 1)[1]
+                if v.startswith("-"):
+                    dashed.add(v)
+            elif i + 1 < len(extra) and (not extra[i + 1].startswith("-") or resolve(extra[i + 1])):
+                v = extra[i + 1]; drop.add(i + 1); i += 1
+                if v.startswith("-"):
+                    dashed.add(v)
+            else:
+                v = ""
+            if not v:
+                return list(extra), None, f"{name} after --: no projector file given (pass a file, or auto, as --mmproj auto)"
+            vals.append(v)
+            spells.append(x if "=" in x else f"{x} {v}")      # the user's own spelling, for the lines below
+        elif i in pos and name in ("--mmproj-url", "-mmu") and x == name and i + 1 < len(extra):
+            i += 1                                      # the URL is the flag's value, never a projector token
+        i += 1
+    rest = [x for n, x in enumerate(extra) if n not in drop]
+    if opt_out:      # your choice: no projector from the launcher and none of your own --mmproj tokens beside it (the opt-out flag and the URL stay)
+        if launcher_value:
+            say(f"moe-cache: --mmproj {launcher_value} not added: {opt_out} after -- is your choice (no projector from the launcher)")
+        for sp in spells:
+            say(f"moe-cache: {sp} dropped: {opt_out} after -- is your choice")
+        return rest, None, None
+    chosen = vals[-1] if vals else launcher_value
+    if not chosen:
+        return rest, None, None
+    where = None
+    if chosen.lower() == "auto":
+        f = finder()
+        if not f or not os.path.isfile(f):
+            return rest, None, "--mmproj auto: no single mmproj*.gguf next to the model; pass the file: --mmproj FILE"
+    else:
+        hit = resolve(chosen)
+        if not hit:
+            return rest, None, f"--mmproj {chosen}: file not found: {chosen}"
+        f, where = hit
+    if where and (chosen in dashed or where == "the model's folder"):
+        say(f"moe-cache: --mmproj takes the file {f} ({'its name starts with - and it is a file in ' + where if chosen in dashed else 'found in ' + where})")
+    for sp in spells[:-1] + ([f"--mmproj {launcher_value}"] if vals and launcher_value else []):      # only after every error check
+        say(f"moe-cache: {sp} ignored: a later --mmproj wins ({f})")
+    return rest, f, None
+
+
 def vision_dense_start(a, extra, model, stock, size, avail):
     """Two jobs. (1) --mmproj (PROTOTYPE, MM6): find the projector (`--mmproj auto` or a file), pass it to llama-server, count its size in the RAM decision
     (added to the model's size) and report it for the VRAM plan. (2) Every launch (LAUNCHER-732): read the GGUF header and detect a dense model (no experts), which gets
     the dense route. Returns (mmproj file, its bytes, dense, stock, size)."""
     planner_path()
     mm, mmb = None, 0
-    if a.mmproj:
-        have = arg_after(extra, "--mmproj", "-mm")
-        mm = have or (find_mmproj(model) if a.mmproj == "auto" else a.mmproj)
-        if not mm or not os.path.isfile(mm):
-            raise SystemExit(f"--mmproj {a.mmproj}: " + ("no single mmproj*.gguf next to the model; pass the file: --mmproj FILE" if a.mmproj == "auto" else f"file not found: {a.mmproj}"))
+    new_extra, mm_want, mm_err = normalize_mmproj(a.mmproj, extra, lambda: find_mmproj(model), os.path.dirname(os.path.abspath(model)))
+    if mm_err:
+        raise SystemExit(mm_err)
+    extra[:] = new_extra + (["--mmproj", mm_want] if mm_want else [])       # every non-error path: exactly one --mmproj on the command, or none (opt-out); llama.cpp logs "specified multiple times" otherwise
+    if mm_want:
+        mm = mm_want
         mmb = os.path.getsize(mm)
-        if not have:
-            extra += ["--mmproj", mm]
         size = (size or 0) + mmb
         if not a.stock and not (a.fast or a.hybrid or a.always_plugin) and size and avail:
             stock = size + STOCK_HEADROOM <= avail
@@ -7356,7 +7429,7 @@ def llama_arg_env_lines(cmd, environ=None):
 
 EXACT_FLAG_ALIASES = tuple(LLAMA_ARG_ENV) + (("--no-warmup", "--warmup"), ("--jinja", "--no-jinja"), ("--mmproj", "-mm"), ("--no-mmap", "--mmap"),      # critic 3a5c59bb: an opposite flag you typed replaces ours
                                             ("-C", "--cpu-mask"), ("-Cb", "--cpu-mask-batch"), ("-tb", "--threads-batch"), ("--cpu-strict",), ("--cpu-strict-batch",),
-                                            ("--mlock",))
+                                            ("--mlock",), ("--no-kv-offload", "-nkvo"), ("--cpu-moe", "-cmoe"))      # n5: -nkvo and -cmoe are spellings of flags the launcher may also put on the command
 EXACT_FLAG_DEFAULTS = {"-ub": "512", "-b": str(LLAMA_DEFAULT_BATCH)}      # llama-server's own values (common/common.h n_ubatch / n_batch): not the launcher's choice
 EXACT_FLAG_TOLD = ("-m", "-c", "--port", "--host")       # the model, the context (its own start line) and where it listens: not a placement or speed choice
 
@@ -7365,7 +7438,7 @@ def exact_launcher_flags(cmd, user_args=()):
     """The flags the launcher put on the llama-server command (cmd[0] is the program), from its own plan or from a launcher option you gave (--ub, --agent ...): every
     flag on it, by its first spelling, less the llama flags you typed yourself in any spelling (`-- -lm none` counts as --load-mode; `--cache-ram=4096` too), the
     model / context / port / host, and values equal to llama-server's own default. Launcher options are not mapped to flags on purpose (critic cbbe8687: a mapping
-    hid flags the plan set by itself); the start line says "settings the launcher added", which holds for both.
+    hid flags the plan set by itself); the start line says "flags the launcher added", which holds for both.
     A repeated flag (-ot) is shown once with its count; a long value is cut. Used by the --exact start line (critics 9bbbccb3, 858ac81a)."""
     group = {}
     for names in EXACT_FLAG_ALIASES:
@@ -7373,7 +7446,10 @@ def exact_launcher_flags(cmd, user_args=()):
             group.setdefault(n, names[0])
     canon = lambda f: group.get(f.split("=", 1)[0], f.split("=", 1)[0])
     upos = flag_positions(list(user_args))
-    users = {canon(x) for i, x in enumerate(user_args) if i in upos and x.startswith("-")}
+    ua = list(user_args)
+    # n5: `--mmproj auto` is the launcher's own option: the file on the command is the launcher's pick, so it is not "yours"; `--mmproj FILE` is yours
+    mm_auto = lambda i, x: canon(x) == "--mmproj" and ((x.split("=", 1)[1].lower() == "auto") if "=" in x else (i + 1 < len(ua) and ua[i + 1].lower() == "auto"))      # `--mmproj auto` and `--mmproj=auto`
+    users = {canon(x) for i, x in enumerate(ua) if i in upos and x.startswith("-") and not mm_auto(i, x)}
     pos = flag_positions(list(cmd))
     seen, order = {}, []
     for i, f in enumerate(cmd):
@@ -7412,8 +7488,9 @@ def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     if getattr(a, "exact", False):      # AUDIT-PUBLIC 7: --exact keeps the token-changing modes off, but the command is still not plain llama-server's; say which flags are ours
         ours = exact_launcher_flags(cmd, user_args)      # v0.3.10.1 critics 9bbbccb3 / 858ac81a: every launcher flag on the real command, not a fixed list
         if ours:
-            out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries settings the launcher added (" + ", ".join(ours) + "): "
-                       "flash attention can differ from the unfused path in the last digits; to change one, pass your own value (or the opposite flag, such as --warmup) after --")
+            fa = ("flash attention (-fa on) is a different compute path from the unfused one, so answers can differ slightly from it; " if "-fa on" in ours else "")
+            out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries flags the launcher added (" + ", ".join(ours) + "; environment settings are not in this list): "
+                       + fa + "to change one, pass your own value (or the opposite flag, such as --warmup) after --")
     return out
 
 
