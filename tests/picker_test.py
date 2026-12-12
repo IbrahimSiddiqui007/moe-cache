@@ -542,7 +542,19 @@ try:
     _ws2 = " | ".join(pk.recommend(machine(32, 0), "chat").get("warnings", []))
 finally:
     pk.subprocess.run = _run
-check("mismatch" in _prob2 and "usually clears" not in _ws2 and "reboot after a driver update" in _ws2, f"nvidia-smi: whitespace stdout + stderr message is still named ({_prob2!r})")
+check("mismatch" in _prob2 and "usually clears" not in _ws2 and "nvidia-smi is installed but failed and said" in _ws2 and "reboot" not in _ws2, f"nvidia-smi: whitespace stdout + stderr message is still named ({_prob2!r})")
+class _R3:
+    returncode = 9; stdout = "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\n"; stderr = ""
+class _R4:
+    returncode = 18; stdout = "stdout line\n"; stderr = "\nFailed to initialize NVML: Unknown Error\n"
+for _rr, _want in ((_R3, "couldn't communicate"), (_R4, "Unknown Error")):
+    pk.subprocess.run = lambda *a, _rr=_rr, **k: _rr()
+    try:
+        pk.dedicated_vram(); _p3 = pk.GPU_PROBLEM[0]
+        _w3 = " | ".join(pk.recommend(machine(32, 0), "chat").get("warnings", []))
+    finally:
+        pk.subprocess.run = _run
+    check(_want in _p3 and "stdout line" not in _p3 and _want in _w3 and "mismatch" not in _w3 and "reboot" not in _w3, f"nvidia-smi failure (no mismatch): said verbatim, stderr first, no invented cause ({_p3!r})")
 pk.dedicated_vram()
 
 print("picker test:", "PASS" if not fails else f"FAIL ({len(fails)})")

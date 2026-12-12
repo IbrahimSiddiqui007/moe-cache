@@ -746,6 +746,32 @@ with tempfile.TemporaryDirectory() as tG9:
     open(p9, "wb").write(b"GGUF"); sparsefile.truncate_path(p9, f9["bytes"] - 1)
     d9 = dl.describe(k8, dl.catalogue()[k8], tG9)
     check(d9["complete"] and d9["files"][0]["complete"] and d9["files"][0]["as_is"] and d9["missing"] == 0, "n3: the page lists a within-tolerance file as here, not as to fetch")
+# n3 / critic F2: shard sets. All shards here, one 5 % short: as is, named in the note, nothing fetched. A shard missing: not as is, Download refuses (hard rule)
+with tempfile.TemporaryDirectory() as tG11:
+    k11 = "qwen4-35b"; fs11 = pk.CAT[k11]["files"]
+    if len(fs11) >= 2:
+        paths11 = [os.path.join(tG11, *f["path"].split("/")) for f in fs11]; os.makedirs(os.path.dirname(paths11[0]), exist_ok=True)
+        for i_, (pp_, f_) in enumerate(zip(paths11, fs11)):
+            open(pp_, "wb").write(b"GGUF"); sparsefile.truncate_path(pp_, int(f_["bytes"] * (0.95 if i_ == 0 else 1)))
+        dl.free_disk = lambda f_: 10 ** 13
+        st11 = dl.state_of(dl.catalogue()[k11], tG11, k11)
+        check(st11["files"][0]["as_is"] and not st11["files"][1].get("as_is") and st11["complete"], "n3/F2: a shard 5 % short in a complete set is as is, the exact shard is not marked")
+        note11 = pk.local_note(k11, paths11[0])
+        check(os.path.basename(paths11[0]) in note11, f"n3/F2: the note names the short shard ({note11[:90]})")
+        try:
+            dl.Downloads().start(k11, tG11, []); e11 = ""
+        except ValueError as e_:
+            e11 = str(e_)
+        check("every file" in e11 and os.path.basename(paths11[0]) in e11, f"n3/F2: Download names the kept short shard ({e11[:100]})")
+        os.unlink(paths11[1])
+        st11 = dl.state_of(dl.catalogue()[k11], tG11, k11)
+        check(not any(f.get("as_is") for f in st11["files"]), "n3/F2: with a shard missing nothing is marked as is")
+        D11 = dl.Downloads(); D11.run = lambda j: None
+        try:
+            D11.start(k11, tG11, [f["path"] for f in st11["files"] if not f["complete"]]); e11 = ""
+        except ValueError as e_:
+            e11 = str(e_)
+        check(e11 != "" and os.path.getsize(paths11[0]) == int(fs11[0]["bytes"] * 0.95), f"n3/F2: a short shard beside a missing one: Download refuses and keeps the file ({e11[:80]})")
 # n2: '1 byte', and the joined sentence of the download refusal
 check(pk.nbytes(1) == "1 byte" and pk.nbytes(2) == "2 bytes" and pk.nbytes(1500) == "1,500 bytes", "n2: nbytes is singular for 1")
 check(not re.search(r"(?<![\d,])1 bytes", e8) and "not byte-equal" in e8 and ". Nothing is downloaded" in e8 and ".. " not in e8, f"n2: the refusal sentences are joined cleanly ({e8[-120:]})")

@@ -82,8 +82,8 @@ def dedicated_vram():
         r = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=10)
         if r.returncode != 0:
-            said = ((r.stdout or "") + " " + (r.stderr or "")).strip()
-            GPU_PROBLEM[0] = said.splitlines()[0][:160] if said else f"exit {r.returncode}"
+            lines_ = [x.strip() for x in (r.stderr or "").splitlines() if x.strip()] or [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]      # what nvidia-smi said, verbatim: stderr's first line, else stdout's
+            GPU_PROBLEM[0] = lines_[0][:160] if lines_ else f"exit {r.returncode}"
         if r.returncode == 0 and r.stdout.strip():
             best = max((l.rsplit(",", 1) for l in r.stdout.strip().splitlines()), key=lambda x: float(x[1]))
             return best[0].strip(), float(best[1]) * 2**20
@@ -988,7 +988,7 @@ def recommend(spec, use, model=None):
         warn.append("this CPU has no AVX2: llama.cpp's CPU kernels are much slower; untested")
     if not spec.get("vram"):
         warn.append("no GPU with its own memory found: everything runs on the CPU (set --vram if the GPU was not detected)"
-                    + (f"; nvidia-smi is installed but failed: \"{GPU_PROBLEM[0]}\" (a driver / library version mismatch: reboot after a driver update)" if GPU_PROBLEM[0] else ""))
+                    + (f"; nvidia-smi is installed but failed and said: \"{GPU_PROBLEM[0]}\"" if GPU_PROBLEM[0] else ""))
     if use == "agents" and not spec.get("vram"):
         warn.append("agents send 5-20k-token prompts; without a GPU the first answer can take minutes (untested at 64k on such a machine)")
     kv = kv_estimate(k, ctx, local.get(k))

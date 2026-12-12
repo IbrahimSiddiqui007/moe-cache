@@ -67,7 +67,8 @@ def state_of(entry, folder, k=None):
         part = 0
         done = os.path.isfile(p) and os.path.getsize(p) == f["bytes"]
         as_is = False
-        if not done and k in pk.MODELS and os.path.isfile(p) and pk.file_state(p, pk.MODELS[k], k)[0] == "ok":
+        if (not done and k in pk.MODELS and os.path.isfile(p) and abs(os.path.getsize(p) - f["bytes"]) <= pk.SIZE_TOLERANCE * f["bytes"]      # each file against its OWN catalogue size, not only the set's total
+                and pk.file_state(p, pk.MODELS[k], k)[0] == "ok"):
             done = as_is = True          # critic n3: a file at its catalogue path within the size tolerance is used by the launcher as it is: the page shows it as here, not as to fetch
         if not done and os.path.isfile(p + ".part"):
             part = min(os.path.getsize(p + ".part"), f["bytes"])
