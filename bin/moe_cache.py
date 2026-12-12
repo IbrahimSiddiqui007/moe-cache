@@ -3992,7 +3992,7 @@ def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
     if launcher_value is not None and not launcher_value:
         return list(extra), None, "--mmproj: no projector file given (pass a file, or auto, as --mmproj auto)"
     pos = flag_positions(list(extra))
-    vals, drop, opt_out, i = [], set(), None, 0
+    vals, spells, drop, opt_out, i = [], [], set(), None, 0
     while i < len(extra):
         x = extra[i]
         name = x.split("=", 1)[0]
@@ -4013,6 +4013,7 @@ def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
             if not v:
                 return list(extra), None, f"{name} after --: no projector file given (pass a file, or auto, as --mmproj auto)"
             vals.append(v)
+            spells.append(x if "=" in x else f"{x} {v}")      # the user's own spelling, for the lines below
         elif i in pos and name in ("--mmproj-url", "-mmu") and x == name and i + 1 < len(extra):
             i += 1                                      # the URL is the flag's value, never a projector token
         i += 1
@@ -4020,8 +4021,8 @@ def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
     if opt_out:      # your choice: no projector from the launcher and none of your own --mmproj tokens beside it (the opt-out flag and the URL stay)
         if launcher_value:
             say(f"moe-cache: --mmproj {launcher_value} not added: {opt_out} after -- is your choice (no projector from the launcher)")
-        for v in vals:
-            say(f"moe-cache: --mmproj {v} dropped: {opt_out} after -- is your choice")
+        for sp in spells:
+            say(f"moe-cache: {sp} dropped: {opt_out} after -- is your choice")
         return rest, None, None
     chosen = vals[-1] if vals else launcher_value
     if not chosen:
@@ -4038,8 +4039,8 @@ def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
         f, where = hit
     if where and (chosen in dashed or where == "the model's folder"):
         say(f"moe-cache: --mmproj takes the file {f} ({'its name starts with - and it is a file in ' + where if chosen in dashed else 'found in ' + where})")
-    for v in vals[:-1] + ([launcher_value] if vals and launcher_value else []):      # only after every error check
-        say(f"moe-cache: --mmproj {v} ignored: a later --mmproj wins ({f})")
+    for sp in spells[:-1] + ([f"--mmproj {launcher_value}"] if vals and launcher_value else []):      # only after every error check
+        say(f"moe-cache: {sp} ignored: a later --mmproj wins ({f})")
     return rest, f, None
 
 

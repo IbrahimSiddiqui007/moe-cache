@@ -302,6 +302,10 @@ with tempfile.TemporaryDirectory() as tmp:
         check(err is None and f == "-eq.gguf" and "takes the file" in out, f"2aae3cd0: --mmproj=-name from the current folder gets the same line ({out.strip()[-90:]})")
     finally:
         os.chdir(_c3)
+    rest, f, err, toks, out = nm(None, ["-mm=" + fb_, "-mm=auto"])
+    check(f == fa_ and f"-mm={fb_} ignored" in out, f"release: the ignored line prints the user's own spelling ({out.strip()[:90]})")
+    rest, f, err, toks, out = nm(None, ["-mm=" + fb_, "--no-mmproj"])
+    check(f"-mm={fb_} dropped" in out, "release: the dropped line prints the user's own spelling")
     for ex_ in (["-mm=" + fa_], ["--mmproj", "auto", "--mmproj", fa_]):          # through the whole launcher: one projector token on the real command
         rz = lp.run_case("linux", ["--ram", "12"], ex_, dense, tmp)
         check(rz["rc"] == 0 and sum(1 for x in cmdline(rz).split() if x in ("--mmproj", "-mm") or x.startswith(("--mmproj=", "-mm="))) == 1, f"whole launch -- {' '.join(ex_)}: one --mmproj on the command")
