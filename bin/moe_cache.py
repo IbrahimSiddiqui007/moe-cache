@@ -9032,8 +9032,13 @@ def put_env_line(env_file, name, value):
     """AGENTS-036: set NAME=value in a .env file (mode 0600, other lines kept, one line for NAME) without the value ever being on a command line."""
     try:
         lines = open(env_file, encoding="utf-8").read().splitlines()
-    except OSError:
-        lines = []
+    except FileNotFoundError:
+        lines = []                       # no .env yet: ours is the first line
+    except (OSError, UnicodeDecodeError) as e:
+        # LAUNCHER-1429 #16 (R22): an .env that exists but cannot be read (permissions, not UTF-8) used to count as empty and was REPLACED by our one line, which lost the
+        # user's other keys. Nothing is written now.
+        raise SystemExit(f"{env_file} exists but cannot be read ({type(e).__name__}: {e}); nothing was changed, so your other settings in it are safe. "
+                         f"Fix the file (or its permissions) and run the command again, or add {name}=... to it by hand.")
     shown = value if re.fullmatch(r"[A-Za-z0-9._~+/=:@-]+", value) else '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     mine = re.compile(r"\s*(export\s+)?" + re.escape(name) + r"\s*=")
     out, done = [], False

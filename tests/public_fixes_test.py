@@ -901,3 +901,24 @@ try:
 finally:
     _ui.mc.port_busy = _orig_busy
 print("  ok   TEST-1439: pick_free_port, learn's default port, AuditJob.free_port with a busy range")
+
+# LAUNCHER-1429 #16: put_env_line never replaces an .env it cannot read (it used to count it as empty and drop the user's other lines)
+import tempfile as _tf
+_d = _tf.mkdtemp(); _f = os.path.join(_d, ".env")
+open(_f, "wb").write(b"OTHER_KEY=keep\xff\xfe\n")                    # not UTF-8
+try:
+    _mc.put_env_line(_f, "MOE_CACHE_API_KEY", "abc"); raise AssertionError("a non-UTF-8 .env must be refused")
+except SystemExit as _e:
+    assert "nothing was changed" in str(_e)
+assert open(_f, "rb").read() == b"OTHER_KEY=keep\xff\xfe\n", "the unreadable .env is untouched"
+_g = os.path.join(_d, "new.env"); _mc.put_env_line(_g, "MOE_CACHE_API_KEY", "abc"); assert open(_g).read() == "MOE_CACHE_API_KEY=abc\n", "a missing .env is created"
+open(_g, "w").write("A=1\nMOE_CACHE_API_KEY=old\nB=2\n"); _mc.put_env_line(_g, "MOE_CACHE_API_KEY", "new")
+assert open(_g).read() == "A=1\nMOE_CACHE_API_KEY=new\nB=2\n", "other lines kept, ours replaced in place"
+if os.name != "nt" and os.geteuid() != 0:
+    _h = os.path.join(_d, "locked.env"); open(_h, "w").write("K=1\n"); os.chmod(_h, 0)
+    try:
+        _mc.put_env_line(_h, "MOE_CACHE_API_KEY", "abc"); raise AssertionError("an unreadable .env must be refused")
+    except SystemExit:
+        pass
+    os.chmod(_h, 0o600); assert open(_h).read() == "K=1\n"
+print("  ok   LAUNCHER-1429 #16: an unreadable .env is refused and left alone; a missing one is created; other lines are kept")
