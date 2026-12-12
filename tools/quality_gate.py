@@ -102,7 +102,7 @@ def judge(kld, top, floor_kld, floor_top, kld_max, top_min):
 def kld_host_gib(vocab, window):
     """KV27B-2: host RAM (GiB) one llama-perplexity --kl-divergence chunk needs for its logits, from tools/perplexity/perplexity.cpp (b12969 kl_divergence): the logits of the scored second half
     (n_ctx - n_ctx/2 rows x n_vocab float32 = 2 bytes per vocab entry per window token) plus log_probs_uint16 ((n_ctx - 1 - n_ctx/2) rows x ~n_vocab uint16 = 1 byte per entry per window token)
-    = about 3 bytes x vocab x window. Qwen3.8-27B (vocab 248320): 8k 6.1 GiB, 16k 12.1 GiB, 32k 24.2 GiB. This is what stopped the 12-12 runs (n1212k16 / n1212k32: commit guard, raw available RAM under 0.5 GB)."""
+    = about 3 bytes x vocab x window. Qwen3.8-27B (vocab 248320): 8k 5.7 GiB, 16k 11.4 GiB, 32k 22.7 GiB. This is what stopped the 12-12 runs (n1212k16 / n1212k32: commit guard, raw available RAM under 0.5 GB)."""
     return 3.0 * float(vocab) * float(window) / 2**30
 
 

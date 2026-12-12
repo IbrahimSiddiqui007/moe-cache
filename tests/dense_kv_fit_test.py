@@ -129,6 +129,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check("-ctk q4_0" in cmd(z_off) or "-ctk q8_0 -ctv q4_0" in cmd(z_off), "...your own -np keeps the 4-slot estimate: the 4-bit step is taken")
     z_sized = z_wrun(z_n4 - 0.5, ["--kv-4bit"]); check("sized with -np 1 -ub 256" in out(z_sized), "...the plan line says the estimate was sized with -np 1 -ub 256")
 
+    # GLM R21 items 7-9: labels name the flag the user passed; --kv-v-type is never silently ignored
+    kf4 = run((q8_need + mx_need) / 2, ["--kv-k8v4"]); kfi = run((q8_need + mx_need) / 2, ["--kv-k8v4", "--kv-v-type", "iq4_nl"])
+    check("-ctk q8_0 -ctv q4_0" in cmd(kf4) and "does not spill" in out(kf4) and "approximate (--kv-k8v4)" in out(kf4) and "--kv-4bit)" not in out(kf4), "--kv-k8v4 where the mix fits: the quality line names --kv-k8v4 (not --kv-4bit)")
+    check("-ctk q8_0 -ctv iq4_nl" in cmd(kfi) and "approximate (--kv-k8v4)" in out(kfi) and "decode 1.31x" in out(kfi) and "not measured yet" not in out(kfi), "--kv-k8v4 --kv-v-type iq4_nl where the mix fits: names the flag and carries the 128k figure")
+    kv_only = run((q8_need + mx_need) / 2, ["--kv-v-type", "iq4_nl"]); kv_both = run((q8_need + mx_need) / 2, ["--kv-4bit", "--kv-k8v4", "--kv-v-type", "iq4_nl"])
+    check("--kv-v-type iq4_nl is ignored" in out(kv_only) and "it was not given" in out(kv_only) and "-ctv iq4_nl" not in cmd(kv_only), "--kv-v-type without --kv-k8v4: said, ignored")
+    check("--kv-v-type iq4_nl is ignored" in out(kv_both) and "--kv-4bit is also given" in out(kv_both) and "-ctv iq4_nl" not in cmd(kv_both), "--kv-v-type with --kv-4bit: said, ignored")
     q8ok = run((f16_need + q8_need) / 2)
     check("-ctk q8_0 -ctv q8_0" in cmd(q8ok) and "q4_0" not in cmd(q8ok), "dry run, q8_0/q8_0 fits: it stays the choice (q4_0 only when q8_0 would spill)")
     # owner 2026-11-20: the two 4-bit steps are off by default and come only with --kv-4bit (or your own -ctk/-ctv)
