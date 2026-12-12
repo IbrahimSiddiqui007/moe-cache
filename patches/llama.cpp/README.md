@@ -180,3 +180,14 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 - The bank branch costs 3.6 / 5.2 / 6.8 ms per token at 1 / 2 / 3 hits of 8 per layer pass, against 14.6 ms before.
 - That is about 1 ms above the lower bound of sending only the hits.
 - When no id is -1 (every ordinary model), test-backend-ops perf MUL_MAT_ID shows the vec cases about 1 % slower (median +1.1 % in both old/new pairs; old vs old and new vs new about 0 %; the matrix-matrix control 0 %). Not measured in a model decode.
+
+## 0100-ho-timers (CACHE-1421, TEST CODE for one PC run, throwaway kit only, never on a release branch)
+
+**What:**
+- `GGML_SCHED_HO_TIMERS=1` (off by default) times the scheduler's host-side work for each decode graph:
+  - on the normal path: input sync + copy per GPU or CPU split, and the graph_compute call for small GPU splits, large GPU splits (400 nodes or more) and CPU splits;
+  - on the 0098 hand-over path: pre-issue of small and large GPU splits, event wait, host run, gate signal.
+- It prints one `moe-cache: ho-timers:` line every 4096 decode graphs, with no per-step lines. A graph whose step is over 200 ms (a prompt chunk, or idle time) is counted as skipped.
+- `GGML_SCHED_HANDOVER_MAX_NODES=N` (0100): with the hand-over on, a GPU split of more than N nodes is not pre-issued behind the gate. It is issued after the host run, as on the normal path.
+
+**Why:** n1212ho1 measured the hand-over at -8.6 % on the PC (Inkling 2 Mini 64k). The suspect is the 8482-node GPU split: it is recorded in full behind the gate before the CPU split runs, which removes Vulkan's record/execute overlap. These timers and the cap test that suspect.
