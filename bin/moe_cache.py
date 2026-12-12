@@ -3977,11 +3977,25 @@ def vision_dense_start(a, extra, model, stock, size, avail):
     planner_path()
     mm, mmb = None, 0
     if a.mmproj:
+        mm_at = [i for i, x in enumerate(extra) if x in ("--mmproj", "-mm") or x.startswith(("--mmproj=", "-mm="))]
+        for i in mm_at:      # after --: `--mmproj=` and a dangling `--mmproj` name no file: said, not appended to silently
+            v_ = extra[i].split("=", 1)[1] if "=" in extra[i] else (extra[i + 1] if i + 1 < len(extra) and not extra[i + 1].startswith("-") else None)
+            if not v_:
+                raise SystemExit(f"{extra[i].split('=', 1)[0]} after --: no projector file given (pass a file, or auto, as --mmproj auto)")
         have = arg_after(extra, "--mmproj", "-mm")
         want = have if have else a.mmproj          # the projector you named: after -- it wins over the launcher option
         if want == "auto":
-            have = None                            # `--mmproj auto` / `-- --mmproj auto`: the launcher finds the file and its own --mmproj FILE comes last, so it wins
+            have = None                            # `--mmproj auto` / `-- --mmproj auto`: the launcher finds the file and puts its own --mmproj FILE on the command
             mm = find_mmproj(model)
+            keep, skip = [], False                 # llama.cpp logs "DEPRECATED ... specified multiple times": your auto tokens go, the command carries one --mmproj
+            for i, x in enumerate(extra):
+                if skip:
+                    skip = False
+                elif i in mm_at:
+                    skip = "=" not in x
+                else:
+                    keep.append(x)
+            extra[:] = keep
         else:
             mm = want
         if not mm or not os.path.isfile(mm):

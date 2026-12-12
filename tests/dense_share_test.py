@@ -193,6 +193,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r4["rc"] not in (0, None) and "file not found: nope.gguf" in r4["stderr"] and "no single" not in r4["stderr"], f"--mmproj auto with -- --mmproj nope.gguf: the error names the missing file ({r4['stderr'][-120:]})")
     r5 = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], ["--mmproj=auto"], dense, tmp)
     check(r5["rc"] == 0 and "mmproj-vision-7b-f16.gguf" in cmdline(r5), "--mmproj auto with -- --mmproj=auto: the launcher's projector is found and passed")
+    _cnt = lambda r_: sum(1 for x in cmdline(r_).split() if x in ("--mmproj", "-mm") or x.startswith(("--mmproj=", "-mm=")))
+    check(_cnt(r5) == 1, f"--mmproj auto with -- --mmproj=auto: the command carries exactly one --mmproj ({_cnt(r5)})")
+    for ex_ in (["--mmproj", "auto"], ["-mm", "auto"], ["-mm=auto"]):
+        r5b = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], ex_, dense, tmp)
+        check(r5b["rc"] == 0 and _cnt(r5b) == 1 and "mmproj-vision-7b-f16.gguf" in cmdline(r5b), f"-- {' '.join(ex_)}: one --mmproj on the command, the launcher's file ({_cnt(r5b)})")
+    for ex_ in (["--mmproj="], ["--mmproj"], ["-mm"]):
+        r7 = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], ex_, dense, tmp)
+        check(r7["rc"] not in (0, None) and "no projector file given" in r7["stderr"], f"-- {' '.join(ex_)}: a clear error ({r7['stderr'][-100:]})")
     r6 = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], ["--mmproj=auto"], moe, tmp)
     check(r6["rc"] not in (0, None) and "no single mmproj" in r6["stderr"] and "--mmproj auto:" in r6["stderr"], f"--mmproj auto with -- --mmproj=auto and no projector: says no projector was found ({r6['stderr'][-120:]})")
     # RAM floor: a model that just fits stock without the projector no longer fits with it
