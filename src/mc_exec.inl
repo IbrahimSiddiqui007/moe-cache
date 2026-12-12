@@ -768,6 +768,7 @@ void print_capabilities(state_t & s) {
         }
     }
     if (s.gpu_dev) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start
+        o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; MOE_CACHE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(MOE_CACHE_GPU_GIVEBACK=0)";
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
     }
     if (s.gpu_dev) {

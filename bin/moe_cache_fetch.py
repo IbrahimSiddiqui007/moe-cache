@@ -101,6 +101,8 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
     if os.path.isfile(dest) and os.path.getsize(dest) == size:
         say(f"     {os.path.basename(dest)} is already here ({gb(size)}); not downloaded again")
         return None
+    if os.path.lexists(dest):          # the hard rule: only .part files are resumed; a final-name file that is not the expected one is never replaced
+        return (f"{dest} already exists and is not the expected file (expected {size:,} bytes); it is not replaced. Move it away and run again, or use it as it is with --model PATH")
     have = os.path.getsize(part) if os.path.isfile(part) else 0
     if have > size:
         say(f"     the old partial file is bigger than the expected {size} bytes; starting again")
@@ -181,4 +183,6 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
         if h != sha256.lower():
             os.remove(part)         # a resumed corrupt prefix would stay corrupt: start clean next time
             return f"{os.path.basename(dest)}: sha256 {h} but the catalogue says {sha256}; the partial file was deleted, run again"
+    if os.path.lexists(dest):          # re-checked right before the rename (critic m4): a file that appeared meanwhile is never replaced; the .part is kept
+        return f"{dest} appeared while downloading and is not replaced; the .part file is kept. Move that file away and run again"
     return _replace(part, dest, sleep=sleep)

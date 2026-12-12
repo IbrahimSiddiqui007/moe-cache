@@ -9,7 +9,9 @@ P = ["Write a Python function that merges overlapping intervals and explain its 
 if os.environ.get("IDENT_LONG"):
     # long prompts (many hundreds of tokens): these take the batched path that llama.cpp may hand to the GPU
     txt = (pathlib.Path(__file__).resolve().parent.parent / "README.md").read_text().splitlines(True)
-    P = ["Summarize this text in two sentences:\n\n" + "".join(txt[a:b]) for a, b in [(0, 45), (40, 85)]]
+    # each chunk capped at 9000 characters (about 2.5k tokens): the long step runs at --ctx 4096, and a longer README must not push the
+    # prompt past the context (v0.3.10.1 CI: README +900 characters gave HTTP 400 from the stock server)
+    P = ["Summarize this text in two sentences:\n\n" + "".join(txt[a:b])[:9000] for a, b in [(0, 45), (40, 85)]]
 if os.environ.get("IDENT_FILL"):
     # pad each prompt with distinct filler text to about N tokens (long-context test)
     import random

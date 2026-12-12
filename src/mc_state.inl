@@ -144,7 +144,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
 
     state_t() {
         stats = mcenv::env_on("MOE_CACHE_STATS");
-        fprintf(stderr, "moe-cache: plugin v0.3.10 (ggml backend API %d, build api" MC_STR(MC_API_TAG) ", file %s) build %s, running with ggml %s (%s)\n", GGML_BACKEND_API_VERSION, mc_own_file().c_str(), MC_BUILD_COMMIT_STR, ggml_version(), ggml_commit());
+        fprintf(stderr, "moe-cache: plugin v0.3.10.1 (ggml backend API %d, build api" MC_STR(MC_API_TAG) ", file %s) build %s, running with ggml %s (%s)\n", GGML_BACKEND_API_VERSION, mc_own_file().c_str(), MC_BUILD_COMMIT_STR, ggml_version(), ggml_commit());
         if (!mctest::from_environment().empty()) {      // TRAPS-E: every MOE_CACHE_TEST_* switch that is set, named once at start
             fprintf(stderr, "%s\n", mctest::warning_line(mctest::from_environment()).c_str());
         }
@@ -420,6 +420,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         const char * direct_env = getenv("MOE_CACHE_DIRECT");   // 1 / 0 forces it; unset = on when the model does not fit (decided below)
         direct_ok = mcenv::is_set(direct_env) && mcenv::flag_value(direct_env, false);     // TRAPS-D: blank = unset (auto), off / false / no = off
         gpu_check = mcenv::env_flag("MOE_CACHE_GPU_CHECK", true);
+        gpu_giveback = mcenv::env_flag("MOE_CACHE_GPU_GIVEBACK", true);
         if (const char * v = getenv("MOE_CACHE_TEST_POISON_GPU_BLOCK")) {
             test_poison_gpu = atoi(v);
         }

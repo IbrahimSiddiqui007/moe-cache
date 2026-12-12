@@ -104,9 +104,15 @@ check(rc == 2 and f.downloaded == [] and f.started == [] and "--download" in f.t
 f = Fake()
 rc = run(f, "--yes", "--model", "bolt", "--download")
 check(rc == 0 and f.downloaded == ["bolt"] and f.started, "--download is the explicit yes")
+_nh = L.needs_hf
+L.needs_hf = lambda r: True           # a catalogue row without sha256 + bytes still goes through `hf`
 f = Fake(hf=False, answers=["", "1", "y"])
 rc = run(f)
-check(rc == 2 and f.downloaded == [] and "pip install -U huggingface_hub" in f.text(), "no hf tool: says how to get it, downloads nothing")
+check(rc == 2 and f.downloaded == [] and "pip install -U huggingface_hub" in f.text(), "no hf tool (row fetched by `hf`): says how to get it, downloads nothing")
+L.needs_hf = _nh
+f = Fake(hf=False, answers=["", "1", "y"])
+rc = run(f)
+check("pip install -U huggingface_hub" not in f.text() and f.downloaded, "no hf tool, row with sha256 + bytes: our own resumable download runs, `hf` is not asked for (critic m8)")
 f = Fake(answers=["", "1"])
 f.recs[0]["fits_disk"] = False; f.recs[0]["download"] = None; f.recs[0]["disk_missing"] = 30e9
 rc = run(f)
@@ -209,7 +215,7 @@ lines = []
 r_ = {"id": "t", "download": {"folder": D}}
 check(real.verify(r_, lines.append) is None, "Deps.verify: a file with the right sha256 passes")
 L.pk.CAT = {"t": {"files": [{"name": "a.gguf", "path": "a.gguf", "bytes": 11, "sha256": "0" * 64}]}}
-check("does not match" in (real.verify(r_, lines.append) or ""), "Deps.verify: a wrong sha256 is reported")
+check("do not match" in (real.verify(r_, lines.append) or ""), "Deps.verify: a wrong sha256 is reported")
 L.pk.CAT = {"t": {"files": [{"name": "b.gguf", "path": "b.gguf", "bytes": 11, "sha256": good}]}}
 check("missing" in (real.verify(r_, lines.append) or ""), "Deps.verify: a missing file is reported")
 L.pk.CAT = orig

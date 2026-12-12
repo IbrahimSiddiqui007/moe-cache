@@ -145,17 +145,19 @@ def gate_records(root=None):
     return out
 
 
-def mode_status(mode_id, model_name, records=()):
+def mode_status(mode_id, model_name, records=(), dense=False):
     """-> "verified" | "unverified" | "failed" for this mode and this model file name (lower-cased substring match)."""
     n = (model_name or "").lower()
     for r in records:
         if str(r["match"]).lower() in n and mode_id in r["modes"]:
             return "verified" if r["modes"][mode_id].get("pass") else "failed"
     pats = MODES[mode_id]["verified"]
+    if dense and "*" not in pats:
+        return "unverified"          # critic M1: the lists name MoE families by file name; a dense file of that name (Qwen3.6-27B) was never gate-checked
     return "verified" if "*" in pats or any(p in n for p in pats) else "unverified"
 
 
-def resolve(tier, model_name, off=(), unverified=False, user_fast=None, records=None):
+def resolve(tier, model_name, off=(), unverified=False, user_fast=None, records=None, dense=False):
     """The settings a tier turns on. -> dict(tier, fast (None|"1"|"2"|"kv"), kv (bool: 8-bit KV even without --fast), spec (bool: ask for MTP where the model has the head),
     modes (list of dicts id/status/switch/plain), lines (what to say), gate (level name)).
     off: mode ids removed from the tier (--approx-off). unverified: allow modes without a gate record for this model (--approx-unverified).
@@ -172,7 +174,7 @@ def resolve(tier, model_name, off=(), unverified=False, user_fast=None, records=
     chosen = [m for m in t["modes"] if m not in off]
     lines, modes, bad = [], [], []
     for m in chosen:
-        st = mode_status(m, model_name, recs)
+        st = mode_status(m, model_name, recs, dense=dense)
         modes.append(dict(id=m, status=st, switch=MODES[m]["switch"], plain=MODES[m]["plain"], gate=MODES[m]["gate"], measured=MODES[m]["measured"]))
         if st == "failed":
             bad.append(f"{m} (a gate record for this model says it FAILED)")

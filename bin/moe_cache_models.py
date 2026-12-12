@@ -37,9 +37,10 @@ def rows(spec, use, ctx, with_all):
         if f["verdict"] == "no" and not with_all:
             continue
         loc = (spec.get("local") or {}).get(k)
-        free = spec.get("disk_free")
-        need = pk.need_free(k)
-        out.append({"id": k, "name": e["name"], "fit": f, "bytes": pk.size_of(k, spec.get("local") or {}), "downloaded": bool(loc), "path": loc,
+        free = (spec.get("partial_free") or {}).get(k) if (spec.get("partial") or {}).get(k) else spec.get("download_free", spec.get("disk_free"))
+        part = (spec.get("partial") or {}).get(k)
+        need = pk.need_free(k, part)
+        out.append({"id": k, "need": need, "name": e["name"], "fit": f, "bytes": pk.size_of(k, spec.get("local") or {}), "downloaded": bool(loc), "path": loc, "note": pk.local_note(k, loc) if loc else "",
                     "disk_ok": bool(loc) or free is None or free >= need, "speed": headline(k, spec), "license": e.get("license"),
                     "mtp": e.get("mtp"), "uses": e["uses"], "warnings": e["warnings"], "source": f"https://huggingface.co/{e['hf']['repo']}"})
     out.sort(key=lambda r: (ORDER[r["fit"]["verdict"]], r["bytes"]))
@@ -53,10 +54,12 @@ def lines(spec, use, ctx, rs, hidden):
            + f", disk {gb(spec['disk_free'])} free ({spec['disk_kind'] or 'type unknown'})",
            f"verdicts are for {pk.USE_SHORT[use]} at context {ctx} (--use, --ctx change that); fits = measured on a PC like this one, tight = runs but outside what we measured, no = will not run"]
     for r in rs:
-        here = f"downloaded: {r['path']}" if r["downloaded"] else ("not downloaded" + ("" if r["disk_ok"] else f" (disk too small: needs {gb(pk.need_free(r['id']))} free)"))
+        here = f"downloaded: {r['path']}" if r["downloaded"] else ("not downloaded" + ("" if r["disk_ok"] else f" (disk too small: needs {gb(r['need'])} free)"))
         out.append(f"{r['fit']['verdict'].upper():5} {r['id']:20} {gb(r['bytes']):>9}   {here}")
         out.append(f"      {r['name']}: " + (r["speed"]["text"] if r["speed"] else "speed: not measured on a PC like this one"))
         out.append(f"      {r['fit']['reason']}")
+        if r.get("note"):
+            out.append(f"      note: {r['note']}")
     if hidden:
         out.append(f"({hidden} more do not fit this PC: --all lists them)")
     out.append("pick one for a use: moe_cache.py pick --use agents|chat|docs [--model ID]; the whole catalogue: models.json, docs/reference/models.md")

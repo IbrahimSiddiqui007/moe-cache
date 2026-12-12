@@ -591,6 +591,56 @@ def windows_amd_rules(gpu, path, agent=False, windows=WINDOWS):
     return reasons
 
 
+def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
+    """AUDIT-PUBLIC 2 / critic M2: the page's verdict for a dense GGUF (no expert tensors). The launcher runs it as plain llama-server: it fits the GPU or the memory the server
+    may use, or llama.cpp's --fit puts the layers that do not fit on the CPU (no plugin: nothing to cache). vram: GiB text from the page, or None (the free VRAM read now).
+    Never "cannot plan this model"."""
+    R = out["reasons"]
+    try:
+        vb = float(vram) * GIB if vram else system_info().get("vram_free")      # None = no GPU / unknown, 0 = a GPU with nothing free (critic m-g)
+    except (TypeError, ValueError):
+        vb = None
+    try:
+        mc.planner_path()
+        from gguf_plan import kv_bytes, shards
+        kvb = kv_bytes(shards(path)[0], int(ctx))
+    except Exception:
+        kvb = None
+    key, words = picker.dense_fit_words(size, avail, vb, kvb, vram_free=True) if avail else ("unknown", "")
+    if key == "gpu":
+        out.update(kind="dense", verdict="dense model: plain llama-server (fits in GPU memory)" if kvb else "dense model: plain llama-server (weights fit in GPU memory)")
+    elif key == "ram" or (key == "unknown" and stock_fits):
+        out.update(kind="dense", verdict="dense model: plain llama-server (fits in RAM)")
+    elif key == "split":
+        out.update(kind="dense", verdict="dense model: bigger than RAM alone, part of the layers run on the CPU")
+    elif key == "drive":
+        out.update(kind="dense", verdict="dense model: bigger than free RAM and GPU, layers run from the drive")
+    else:
+        out.update(kind="dense", verdict="dense model: plain llama-server")
+    R.append("a dense model has no experts, so the expert cache has nothing to manage: the launcher starts plain llama-server and llama.cpp's --fit places the layers by free GPU memory"
+             + (f" ({words})" if words else ""))
+    if key in ("split", "drive"):
+        R.append("a dense model runs every layer for every token: layers on the CPU (or read from the drive) make it slow, and moe-cache cannot change that; a smaller quant or more memory can")
+    R.append("the launcher keeps the FFN weights of the last layers in RAM instead of a plain layer split when the model is bigger than the GPU and this helps (its start lines say which); "
+             "--approx, --fast and --hybrid do not apply to it")
+    if not words:       # critic m6: say what is not known instead of ending the sentence there
+        words = "the memory this server may use is not known here, so whether it fits is not judged" if key == "unknown" and not stock_fits else "fits in RAM"
+    out["summary"] = ("Dense model: no expert layers, so the cache has nothing to do. " + (words[0].upper() + words[1:] + "." if words else "")
+                      + (" The launcher still starts it (llama.cpp's --fit)." if key in ("split", "drive") else ""))
+    return out
+
+
+def running_model_kind(args, s):
+    """"dense" / "moe" / "" for the model of the server these arguments start (its -m, else the first plain argument, else the page's model); "" when no file is known."""
+    mp = next((args[i + 1] for i, x in enumerate(args) if x in ("-m", "--model") and i + 1 < len(args)), None)
+    if not mp:
+        mp = next((x for x in args if x.lower().endswith(".gguf")), None) or (s or {}).get("model")
+    try:
+        return model_kind(mp) if mp and os.path.isfile(mp) else ""
+    except Exception:
+        return ""
+
+
 def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False, engine="auto", mtp=None, ls=None, leave_room=False, no_long_prompt=False, approx=""):
     """Verdict, mode and the reasons for one model under these settings. ram in GB, vram in GiB (the launcher's units).
     engine: auto (the launcher decides), plugin (--always-plugin) or stock (--stock). mtp: None (auto), True, False; ls: llama-server for its MTP check."""
@@ -620,6 +670,8 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
         lp = launcher_view(path, ram, vram, ctx, mode, agent, engine, mtp, ls, leave_room, no_long_prompt)     # engine, GPU layers, micro-batch, KV: what the launcher would start with
         plan, tuned, stock = lp.planner_info, lp.tuned, lp.engine == "stock"
     except Exception as e:
+        if model_kind(path) == "dense":
+            return dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram)         # AUDIT-PUBLIC 2: the launcher plans a dense model by --fit; the page says so
         stock = mc.decide(path, ram, plugin_wanted=engine == "plugin" or mode in ("fast", "hybrid"), stock_wanted=engine == "stock")[0]
         out.update(kind="stock" if stock else "error", verdict=("stock llama-server" + ("" if stock_fits else ", as asked (--stock)")) if stock else "cannot plan this model")
         R.append(f"planner: {e}" + (" (not a MoE model: moe-cache has nothing to manage; llama-server runs it stock)" if "MoE" in str(e) else ""))
@@ -1658,7 +1710,10 @@ class Runner:
         plan = monitor.plan_from_args(args, kv_env=kv_env)
         if env:
             plan["env"] = env
-        plan.update({"mode": self.mode, "mtp": bool(self.mtp), "agent": bool(s.get("agent")), "approx": s.get("approx") or "", "decisions": list(self.decisions)})
+        plan["model_kind"] = running_model_kind(args, s)          # critic M3: the Monitor hides expert views from the RUNNING server's model, not from the page's selection
+        asked = s.get("approx") or ""
+        applied = "" if plan.get("model_kind") == "dense" else asked          # critic mi4: the launcher does not apply a tier to a dense model
+        plan.update({"mode": self.mode, "mtp": bool(self.mtp), "agent": bool(s.get("agent")), "approx": applied or (f"{asked} (not applied: dense model)" if asked else ""), "decisions": list(self.decisions)})
         sysi = system_info()
         cap = sysi.get("server_may_use")          # the whole-server memory cap: the launcher's own line says it ("memory cap 27.0 GiB ..."), else the rule's value
         for line in self.decisions:
@@ -1674,7 +1729,7 @@ class Runner:
             ctx_max = int(s.get("ctx")) if s.get("ctx") else None
         except (TypeError, ValueError):
             ctx_max = None
-        return self.mon.payload(since, log_seq, ctx_max=ctx_max, plan=plan, cap=cap, totals=totals, tail=tail, modes=token_mode_status(plan, bool(self.mtp), s), req_after=req_after, layers=layers)
+        return self.mon.payload(since, log_seq, ctx_max=ctx_max, plan=plan, cap=cap, totals=totals, tail=tail, modes=token_mode_status(plan, bool(self.mtp), dict(s, approx=applied)), req_after=req_after, layers=layers)
 
     def poll(self, p):
         api_key = self.key()

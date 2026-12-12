@@ -131,6 +131,10 @@ check(p["kind"] == "gpu" and "nothing to do" in p["summary"], f"every expert lay
 TUNE["n_cpu_moe"] = 38
 _planner[0] = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no expert tensors (blk.N.ffn_{gate,up,down,gate_up}_exps) found: this does not look like a MoE GGUF"))
 p = ui.plan_model(small["path"], ram="1")
+check(p["kind"] == "dense" and "cannot plan" not in p["verdict"] and p["summary"].startswith("Dense model"), f"AUDIT-PUBLIC 2: a dense model the planner cannot plan gets the dense verdict ({p['verdict']})")
+_mk = ui.model_kind; ui.model_kind = lambda path: "moe"         # a MoE file whose planner failed keeps the old error verdict
+p = ui.plan_model(small["path"], ram="1")
+ui.model_kind = _mk
 check(p["kind"] == "error" and any("not a MoE model" in r for r in p["reasons"]), "planner error: shown with the planner's own words")
 check(p["summary"].startswith("The planner could not read"), f"summary: planner error ({p['summary']})")
 _planner[0] = lambda path, ctx, ram, vram, kv="f16": dict(PLAN)
@@ -659,7 +663,7 @@ check(ui.server_args({"model": "m.gguf", "agent": True, "no_warm": True})[:-2][-
       "Don't restore: --no-warm (agent mode only)")
 _ap = ui.server_args({"model": "m.gguf", "approx": "careful"})
 check("--approx" in _ap and _ap[_ap.index("--approx") + 1] == "careful" and "--exact" not in _ap and "--approx" not in ui.server_args({"model": "m.gguf"}), "QUALITY-970: the page's tier becomes --approx TIER (no --exact with it); no tier: no flag")
-check('id="approx"' in _html and "NOT identical" in _html and "approx: $(\"approx\").value" in _html, "QUALITY-970: the control page has the tier choice and says plainly that answers are not identical")
+check('id="approx"' in _html and "NOT identical" in _html and "$(\"approx\").value" in _html and "approx: tierSent()" in _html, "QUALITY-970: the control page has the tier choice and says plainly that answers are not identical")
 check("--no-long-prompt" in ui.server_args({"model": "m.gguf", "no_long_prompt": True}) and "--no-long-prompt" not in ui.server_args({"model": "m.gguf"}) and "--long-prompt" not in ui.server_args({"model": "m.gguf"}),
       "Long-prompt mode is the default: --no-long-prompt on the Start command only when unticked (2026-11-08), no --long-prompt")
 check('id="longprompt" checked' in _html and 'no_long_prompt: !$("longprompt").checked' in _html and "&no_long_prompt=" in _html and "last.no_long_prompt" in _html and "for agents and documents" in _html,

@@ -4,7 +4,7 @@
 One download at a time, file by file, only for the files the owner confirmed. Each file is written to <name>.part and renamed when its size is
 right, so a cut-off download (cancel, closed page, lost connection) continues from the bytes already on disk (HTTP Range). When every file is here
 the sha256 of each is checked with the picker's own verify_download (the same check `moe-cache launch` makes); a file that does not match is moved
-to <name>.bad so a retry starts clean.
+to <name>.bad (or <name>.bad2, .bad3 ... when one exists: nothing is overwritten) so a retry starts clean.
 
 The catalogue is models.json (bin/moe_cache_pick.py CAT); the source is huggingface.co/<repo>/resolve/<revision>/<path>. Tests point BASE at a local
 fake server and replace catalogue() with a one-file model; no real model is ever fetched by a test."""
@@ -154,6 +154,14 @@ class Downloads:
                 raise ValueError("every file of this model is already here")
             if sorted(confirmed or []) != sorted(todo):
                 raise ValueError("the confirmed files are not the files still to fetch: " + ", ".join(todo))
+            for fe_ in pk.catalogue_files(k):          # critic m8: same as launch: a file at its catalogue path within the size tolerance is used as it is (with the note), not refused and not fetched
+                p_ = file_path(folder, fe_["path"])
+                if os.path.isfile(p_) and os.path.getsize(p_) != fe_["bytes"] and pk.file_state(p_, pk.MODELS[k], k)[0] == "ok":
+                    raise ValueError(f"{p_} is already here and the launcher uses it as it is (within 10 % of the catalogue's size). " + (pk.local_note(k, p_) or "It is not byte-equal to the catalogue; the first load will tell.")
+                                     + " Nothing is downloaded; move the file away if you want the catalogue's file.")
+            conf = pk.download_conflicts(k, folder)          # the hard rule: a final-name file that is not byte-exact is never replaced (the page shows this text)
+            if conf:
+                raise ValueError(pk.conflict_text(conf, folder))
             free, need = free_disk(folder), need_free(entry, folder)
             if free is not None and free < need:
                 raise ValueError(f"not enough free disk: {gb(free)} free, {gb(need)} needed ({gb(st['missing'])} to fetch + {gb(SPARE)} spare)")
@@ -206,6 +214,8 @@ class Downloads:
             with j.lock:
                 j.cur_done = f["bytes"]
             return
+        if os.path.lexists(dest):          # the hard rule again, inside the job (the file may have appeared after start)
+            raise RuntimeError(f"{dest} already exists and is not the catalogue's file ({f['bytes']:,} bytes); it is not replaced. Move it away and press Download again")
         fails = 0
         while True:
             have = os.path.getsize(part) if os.path.isfile(part) else 0
@@ -238,6 +248,8 @@ class Downloads:
                     time.sleep(min(0.1, BACKOFF))
         if os.path.getsize(part) != f["bytes"]:
             raise RuntimeError(f"{f['path']}: size is {os.path.getsize(part)}, the catalogue says {f['bytes']}")
+        if os.path.lexists(dest):          # re-check right before the rename: a file that appeared meanwhile is never replaced; the .part stays
+            raise RuntimeError(f"{dest} appeared while downloading and is not replaced; the .part file is kept. Move that file away and press Download again")
         os.replace(part, dest)
         with j.lock:
             j.message = ""
@@ -291,7 +303,12 @@ class Downloads:
             rel = pr.split(":", 1)[0]
             p = file_path(j.folder, rel)
             if os.path.isfile(p) and "sha256" in pr:
-                os.replace(p, p + ".bad")
+                bad_ = p + ".bad"
+                n_ = 1
+                while os.path.lexists(bad_):          # critic m6: an earlier .bad is never overwritten
+                    n_ += 1
+                    bad_ = f"{p}.bad{n_}"
+                os.replace(p, bad_)
         link = entry.get("link")
         if not problems and isinstance(link, dict):
             a, b = file_path(j.folder, link["file"]), file_path(j.folder, link["target"])
