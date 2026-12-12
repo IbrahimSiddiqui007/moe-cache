@@ -494,10 +494,14 @@ for _kw, _bumped, _l in (({}, False, "the PC's case: 13.66 GiB, 14 CPU layers"),
           f"the line prints the sum and its source [{line[:600]}]")
 # critic m-4 (12-11): with the PC fit of the compute buffer a room 0.15 GiB above the PC's own gave the planner 12 CPU layers (every once-used layer, no loop layer)
 # and the launch fell to the plugin: the measured layout is now taken there too, two layers more on the CPU than needed
-a, ex, r = _stage(free=14200, n="12")
+a, ex, r = _stage(free=14400, n="12", loop_compact_fit=True)
 place = next((x for x in _said if "expert placement" in x), "")
 check(r == ("512", "0") and ex[ex.index("-ot") + 1] == _B and a.loop_wide_ok and a.loop_opo and "2 layers more on the CPU than needed here" in place,
       f"128k, the planner's 12 CPU layers (more room than the PC's case): the measured layout, op-offload on [{r}, {place[:200]}]")
+# R19 (critic of a1662324, F2): the same 12 CPU layers WITHOUT the PC fit of the compute buffer stay outside the measured range: no measured layout is taken
+a, ex, r = _stage(free=14400, n="12")
+check(not getattr(a, "loop_wide_ok", False) and "layout measured on our test PC" not in next((x for x in _said if "expert placement" in x), ""),
+      f"128k, the planner's 12 CPU layers with the compact fit off: the measured layout is not taken [{r}]")
 # critic m-4 (12-11): under the PC fit of the compute buffer the 128k bar counts the experts of BOTH CPU-held loop layers (1094 MiB) + the reserve: the old sizing's
 # 3-4x compute estimate hid what op-offload held beyond the plan (13251 against the fit's 12087 MiB in the measured run)
 _tf = {"compute_mib": 649, "loop_stage_dropped": True, "inputs": [{"setting": k, "value": v} for k, v in

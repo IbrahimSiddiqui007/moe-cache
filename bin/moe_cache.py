@@ -6662,7 +6662,9 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
             # the planner puts every once-used layer on the CPU (and none, one or both of the first loop layers): the measured layout keeps up to two more on the CPU than
             # needed. Before 12-11 only "one or two loop layers" counted; with the compute buffer sized by the PC fit (critic m-4) a room 0.15 GiB above the PC's own
             # (13.62 GiB) put 12 there and the launch fell to the plugin, which the same PC measured far slower (prompt about 3.6x, decode +38 % for this layout).
-            if min(len(measured) - 1, n_l - (le_ - ls_)) <= n <= len(measured):
+            # the lower bound below len(measured) - 1 was seen only with the PC fit of the compute buffer: without that fit the old range (one or two loop layers) holds (R19)
+            _lo = min(len(measured) - 1, n_l - (le_ - ls_)) if getattr(a, "loop_compact_fit", False) else len(measured) - 1
+            if _lo <= n <= len(measured):
                 a.loop_wide_ok, wide_sums = loop_stage_headroom(tuned, getattr(a, "plan_free_mib", None), getattr(a, "plan_free_source", None), by, measured, (ls_, le_),
                                                                 fit=bool(getattr(a, "loop_compact_fit", False)))
                 a.loop_wide_sums = wide_sums

@@ -469,7 +469,7 @@
             // DECODE-1402 / audit row 8 counters. Process-wide totals (prompt and decode together). For a per-token figure take the difference between two live JSON
             // snapshots at idle boundaries around an isolated decode window and divide by the server's generated tokens of that window.
             // split_inputs_read and async_in are different populations (see mc_state_times.h): they give no share of blocking copies.
-            if (async_in || ext_sync_drains || flush_attempts || split_inputs_read) {
+            if (stats && (async_in || ext_sync_drains || flush_attempts || split_inputs_read)) {        // N2: the line is for MOE_CACHE_STATS=1 runs; without it nothing new is printed
                 fprintf(stderr, "moe-cache: sync counters: drains of queued GPU reads by synchronize calls from outside our compute (scheduler per input, backend-wide and direct syncs) %llu; "
                         "small-node flush attempts %llu; our compute calls %llu\n",
                         (unsigned long long) ext_sync_drains.load(), (unsigned long long) flush_attempts.load(), (unsigned long long) graphs.load());
