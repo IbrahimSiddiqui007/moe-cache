@@ -7245,10 +7245,15 @@ def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     if getattr(a, "exact", False):      # AUDIT-PUBLIC 7: --exact keeps the token-changing modes off, but the command is still not plain llama-server's; say which flags are ours
         mine = lambda *names: arg_after(user_args, *names) is None and not any(x.startswith(n + "=") for x in user_args for n in names if n.startswith("--"))      # critic m9: not a value you passed
         ub_ = arg_after(cmd, "-ub", "--ubatch-size")
-        ours = [f"{n} {v}".strip() for n, v, own in (("-fa", arg_after(cmd, "-fa", "--flash-attn"), mine("-fa", "--flash-attn")), ("-fitt", arg_after(cmd, "-fitt", "--fit-target"), mine("-fitt", "--fit-target")),
+        b_ = arg_after(cmd, "-b", "--batch-size")
+        ours = [f"{n} {v}".strip() for n, v, own in (("-ngl", arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers"), mine("-ngl", "--n-gpu-layers", "--gpu-layers")),      # v0.3.10.1 critic 9bbbccb3: placement too
+                                                  ("--n-cpu-moe", arg_after(cmd, "--n-cpu-moe", "-ncmoe"), mine("--n-cpu-moe", "-ncmoe")), ("--device", arg_after(cmd, "--device", "-dev"), mine("--device", "-dev")),
+                                                  ("-fa", arg_after(cmd, "-fa", "--flash-attn"), mine("-fa", "--flash-attn")), ("-fitt", arg_after(cmd, "-fitt", "--fit-target"), mine("-fitt", "--fit-target")),
                                                   ("--load-mode", arg_after(cmd, "--load-mode"), mine("--load-mode")), ("--no-warmup", "" if "--no-warmup" in cmd else None, "--no-warmup" not in user_args),
-                                                  ("-C", arg_after(cmd, "-C", "--cpu-mask"), mine("-C", "--cpu-mask")), ("-t", arg_after(cmd, "-t", "--threads"), mine("-t", "--threads")),
+                                                  ("-C", arg_after(cmd, "-C", "--cpu-mask"), mine("-C", "--cpu-mask")), ("--cpu-strict", arg_after(cmd, "--cpu-strict"), mine("--cpu-strict")),
+                                                  ("-t", arg_after(cmd, "-t", "--threads"), mine("-t", "--threads")),
                                                   ("-ub", None if ub_ == "512" else ub_, mine("-ub", "--ubatch-size")),          # 512 is llama-server's own default
+                                                  ("-b", None if b_ == "2048" else b_, mine("-b", "--batch-size")),              # 2048 is llama-server's own default
                                                   ("--cache-ram", arg_after(cmd, "--cache-ram"), mine("--cache-ram"))) if v is not None and own]
         if ours:
             out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries the launcher's own settings (" + ", ".join(ours) + "): placement, speed and "

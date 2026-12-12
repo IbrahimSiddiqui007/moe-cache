@@ -191,6 +191,10 @@ with tempfile.TemporaryDirectory() as tmp:
         return r["stdout"] + r["stderr"], cmd
     out, cmd = run(["--exact"])
     check("--exact: no token-changing mode is on" in out and "-fa on" in out.split("--exact: no token-changing mode is on")[1].split("\n")[0], "7: --exact names the launcher's own flags (-fa on ...)")
+    _line = out.split("--exact: no token-changing mode is on")[1].split("\n")[0] if "--exact: no token-changing mode is on" in out else ""
+    _w = cmd.split()
+    _miss = [f for f in ("-ngl", "--n-cpu-moe", "--device", "-fa", "-fitt", "--load-mode", "--no-warmup", "-C", "--cpu-strict", "-t", "--cache-ram") if f in _w and f + (" " + _w[_w.index(f) + 1] if f != "--no-warmup" else "") not in _line]
+    check(not _miss, f"7: --exact lists every launcher flag on the command (critic 9bbbccb3; missing: {_miss})")
     out, cmd = run([])
     check("--exact: no token-changing mode" not in out, "7: without --exact that line is not printed")
     check("Nothing else to tune for a dense model" in out, "10: a dense start says there is nothing else to tune, and what --ctx does")
