@@ -285,6 +285,23 @@ with tempfile.TemporaryDirectory() as tmp:
         check(err is None and f == os.path.join(tmp, "mmB.gguf") and "found in the model's folder" in out, f"N5: a relative file is looked for in the model's folder too ({out.strip()[-100:]})")
     finally:
         os.chdir(_cwd2)
+    # critic 2aae3cd0: whole launches, projector tokens counted on the FINAL command (not the function's return value)
+    _pt = lambda r_: [x for x in cmdline(r_).split() if x in ("--mmproj", "-mm") or x.startswith(("--mmproj=", "-mm="))]
+    for L_, ex_, want_ in ((["--mmproj", "auto"], ["--no-mmproj", "--mmproj", fa_], 0), ([], ["--no-mmproj", "--mmproj", fa_], 0),
+                           ([], ["-mm", fa_, "-mmu", "http://h/x"], 0), ([], ["-mm=" + fa_, "--no-mmproj-auto"], 0), (["--mmproj", "auto"], ["--no-mmproj"], 0),
+                           (["--mmproj", "auto"], ["--mmproj-url", "http://h/x"], 0),
+                           ([], ["--mmproj", fa_], 1), (["--mmproj", "auto"], ["-mm", fa_, "-mm", fa_], 1), ([], ["-mm=" + fa_, "--mmproj", fa_], 1), (["--mmproj", "auto"], [], 1)):
+        rw_ = lp.run_case("linux", ["--ram", "12"] + L_, ex_, dense, tmp)
+        check(rw_["rc"] == 0 and len(_pt(rw_)) == want_, f"whole launch {L_} -- {' '.join(ex_)}: {want_} projector token(s) on the final command ({_pt(rw_)})")
+    rw_ = lp.run_case("linux", ["--ram", "12"], ["-mmu", "http://h/x"], dense, tmp)
+    check("-mmu" in cmdline(rw_) and "http://h/x" in cmdline(rw_), "whole launch: the user's -mmu and its URL stay on the command")
+    _c3 = os.getcwd(); os.chdir(tmp)
+    try:
+        open("-eq.gguf", "wb").write(b"GGUF")
+        rest, f, err, toks, out = nm(None, ["--mmproj=-eq.gguf"])
+        check(err is None and f == "-eq.gguf" and "takes the file" in out, f"2aae3cd0: --mmproj=-name from the current folder gets the same line ({out.strip()[-90:]})")
+    finally:
+        os.chdir(_c3)
     for ex_ in (["-mm=" + fa_], ["--mmproj", "auto", "--mmproj", fa_]):          # through the whole launcher: one projector token on the real command
         rz = lp.run_case("linux", ["--ram", "12"], ex_, dense, tmp)
         check(rz["rc"] == 0 and sum(1 for x in cmdline(rz).split() if x in ("--mmproj", "-mm") or x.startswith(("--mmproj=", "-mm="))) == 1, f"whole launch -- {' '.join(ex_)}: one --mmproj on the command")

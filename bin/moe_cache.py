@@ -4002,6 +4002,8 @@ def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
             drop.add(i)
             if "=" in x:
                 v = x.split("=", 1)[1]
+                if v.startswith("-"):
+                    dashed.add(v)
             elif i + 1 < len(extra) and (not extra[i + 1].startswith("-") or resolve(extra[i + 1])):
                 v = extra[i + 1]; drop.add(i + 1); i += 1
                 if v.startswith("-"):
@@ -4050,8 +4052,8 @@ def vision_dense_start(a, extra, model, stock, size, avail):
     new_extra, mm_want, mm_err = normalize_mmproj(a.mmproj, extra, lambda: find_mmproj(model), os.path.dirname(os.path.abspath(model)))
     if mm_err:
         raise SystemExit(mm_err)
+    extra[:] = new_extra + (["--mmproj", mm_want] if mm_want else [])       # every non-error path: exactly one --mmproj on the command, or none (opt-out); llama.cpp logs "specified multiple times" otherwise
     if mm_want:
-        extra[:] = new_extra + ["--mmproj", mm_want]       # exactly one --mmproj on the command (llama.cpp logs "specified multiple times" otherwise)
         mm = mm_want
         mmb = os.path.getsize(mm)
         size = (size or 0) + mmb
