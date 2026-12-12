@@ -528,7 +528,7 @@ pk.subprocess.run = lambda *a, **k: _R()
 try:
     _n, _v = pk.dedicated_vram()
     _prob = pk.GPU_PROBLEM[0]
-    _w = pk.recommend(machine(32, 0), "chat")
+    _w = pk.recommend(dict(machine(32, 0), gpu_problem=pk.GPU_PROBLEM[0], gpu_exit=pk.GPU_EXIT[0]), "chat")
     _ws = " | ".join(_w.get("warnings", []))
 finally:
     pk.subprocess.run = _run
@@ -539,7 +539,7 @@ class _R2:
 pk.subprocess.run = lambda *a, **k: _R2()
 try:
     pk.dedicated_vram(); _prob2 = pk.GPU_PROBLEM[0]
-    _ws2 = " | ".join(pk.recommend(machine(32, 0), "chat").get("warnings", []))
+    _ws2 = " | ".join(pk.recommend(dict(machine(32, 0), gpu_problem=pk.GPU_PROBLEM[0], gpu_exit=pk.GPU_EXIT[0]), "chat").get("warnings", []))
 finally:
     pk.subprocess.run = _run
 check("mismatch" in _prob2 and "usually clears" not in _ws2 and "nvidia-smi is installed but failed and said" in _ws2 and "reboot" not in _ws2, f"nvidia-smi: whitespace stdout + stderr message is still named ({_prob2!r})")
@@ -551,7 +551,7 @@ for _rr, _want in ((_R3, "couldn't communicate"), (_R4, "Unknown Error")):
     pk.subprocess.run = lambda *a, _rr=_rr, **k: _rr()
     try:
         pk.dedicated_vram(); _p3 = pk.GPU_PROBLEM[0]
-        _w3 = " | ".join(pk.recommend(machine(32, 0), "chat").get("warnings", []))
+        _w3 = " | ".join(pk.recommend(dict(machine(32, 0), gpu_problem=pk.GPU_PROBLEM[0], gpu_exit=pk.GPU_EXIT[0]), "chat").get("warnings", []))
     finally:
         pk.subprocess.run = _run
     check(_want in _p3 and "stdout line" not in _p3 and _want in _w3 and "mismatch" not in _w3 and "reboot" not in _w3, f"nvidia-smi failure (no mismatch): said verbatim, stderr first, no invented cause ({_p3!r})")
@@ -560,7 +560,7 @@ class _R5:
 pk.subprocess.run = lambda *a, **k: _R5()
 try:
     pk.dedicated_vram()
-    _w5 = " | ".join(pk.recommend(machine(32, 0), "chat").get("warnings", []))
+    _w5 = " | ".join(pk.recommend(dict(machine(32, 0), gpu_problem=pk.GPU_PROBLEM[0], gpu_exit=pk.GPU_EXIT[0]), "chat").get("warnings", []))
 finally:
     pk.subprocess.run = _run
 check("failed (exit 18, no message)" in _w5 and "said" not in _w5, f"nvidia-smi failing with no output: our exit code is not quoted as its words")

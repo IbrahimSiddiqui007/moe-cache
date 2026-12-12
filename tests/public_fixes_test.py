@@ -782,6 +782,54 @@ with tempfile.TemporaryDirectory() as tG12:
             os.makedirs(os.path.dirname(pp_), exist_ok=True); open(pp_, "wb").write(b"GGUF"); sparsefile.truncate_path(pp_, sz_)
         st12 = dl.state_of(dl.catalogue()[k12], tG12, k12)
         check([f.get("as_is") for f in st12["files"]] == [False, False], f"F2: shards at 0.85x and {b12 / fs12[1]['bytes']:.2f}x with the right total are not as is ({[f.get('as_is') for f in st12['files']]})")
+# critic 7abfde22 items 1, 3, 4: the page's per-file note, the conflict filter with a two-file entry, the positive shard path
+import copy
+_e2 = copy.deepcopy(pk.CAT["qwen3.6-35b"]); _e2["id"] = "fake2"; _e2["files"] = [dict(_e2["files"][0], path="A.gguf", name="A.gguf", bytes=4_000_000_000), dict(_e2["files"][0], path="B.gguf", name="B.gguf", bytes=3_000_000_000)]
+_e2["bytes"] = 4_000_000_000      # the set size file_state compares a file with: only the first file is judged as the model file (a fixture for the conflict filter, which is otherwise defensive)
+pk.CAT["fake2"] = _e2; pk.MODELS["fake2"] = pk.cat.legacy(_e2)
+try:
+    with tempfile.TemporaryDirectory() as tG13:
+        pa_ = os.path.join(tG13, "A.gguf"); open(pa_, "wb").write(b"GGUF"); sparsefile.truncate_path(pa_, 4_000_000_000 - 1)
+        dl.free_disk = lambda f_: 10 ** 13
+        d13 = dl.describe("fake2", _e2, tG13)
+        fa_ = [f for f in d13["files"] if f["path"] == "A.gguf"][0]
+        check(fa_["as_is"] and "not byte-equal" in fa_["note"] and not [f for f in d13["files"] if f["path"] == "B.gguf"][0].get("note"), f"item 1: describe() carries the not-byte-equal note on the as-is file only ({fa_.get('note', '')[:60]})")
+        check("f.note" in open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read(), "item 1: the page shows the per-file note")
+        D13 = dl.Downloads(); D13.run = lambda j: None
+        try:
+            D13.start("fake2", tG13, ["B.gguf"]); e13 = ""
+        except ValueError as e_:
+            e13 = str(e_)
+        check(e13 == "" and os.path.getsize(pa_) == 4_000_000_000 - 1 and D13.job.files == ["B.gguf"], f"item 3: an as-is file beside a missing file is no conflict: only B is fetched, A is kept ({e13[:80]})")
+finally:
+    pk.CAT.pop("fake2", None); pk.MODELS.pop("fake2", None)
+with tempfile.TemporaryDirectory() as tG14:
+    fs14 = pk.CAT["qwen4-35b"]["files"]
+    if len(fs14) == 2:
+        p0_ = os.path.join(tG14, *fs14[0]["path"].split("/")); os.makedirs(os.path.dirname(p0_), exist_ok=True)
+        open(p0_, "wb").write(b"GGUF"); sparsefile.truncate_path(p0_, int(fs14[0]["bytes"]))
+        D14 = dl.Downloads(); D14.run = lambda j: None
+        try:
+            D14.start("qwen4-35b", tG14, [fs14[1]["path"]]); e14 = ""
+        except ValueError as e_:
+            e14 = str(e_)
+        check(e14 == "" and D14.job.files == [fs14[1]["path"]] and D14.job.total == int(fs14[1]["bytes"]), f"item 4: every present shard exact + one missing: only the missing shard is fetched ({e14[:80]})")
+# critic 7abfde22 item 5: the no-GPU warning takes the nvidia-smi reason from the spec of the same machine_specs call, not from a module global
+class _R6:
+    returncode = 18; stdout = ""; stderr = "Failed to initialize NVML: Driver/library version mismatch\n"
+_run6 = pk.subprocess.run; pk.subprocess.run = lambda *a, **k: _R6()
+try:
+    with tempfile.TemporaryDirectory() as tG15:
+        sp15 = pk.machine_specs([tG15])
+finally:
+    pk.subprocess.run = _run6
+pk.GPU_PROBLEM[0] = "STALE GLOBAL"; pk.GPU_EXIT[0] = 99
+_w15 = " | ".join(pk.recommend(dict(sp15, vram=None), "chat").get("warnings", []))
+pk.GPU_PROBLEM[0] = ""; pk.GPU_EXIT[0] = 0
+check("version mismatch" in sp15.get("gpu_problem", "") and "Driver/library version mismatch" in _w15 and "STALE" not in _w15, f"item 5: the warning's nvidia-smi reason comes from the spec ({sp15.get('gpu_problem')!r})")
+# critic 7abfde22 item 6: --mmproj=auto is the launcher's own option like --mmproj auto
+_bm = ["llama-server", "-m", "M.gguf", "--mmproj", "/x/mmproj.gguf"]
+check("--mmproj /x/mmproj.gguf" in mc.exact_launcher_flags(_bm, ["M.gguf", "--mmproj=auto"]) and not any(x.startswith("--mmproj") for x in mc.exact_launcher_flags(_bm, ["M.gguf", "--mmproj=/x/mmproj.gguf"])), "item 6: --mmproj=auto is listed, --mmproj=FILE is yours")
 # n2: '1 byte', and the joined sentence of the download refusal
 check(pk.nbytes(1) == "1 byte" and pk.nbytes(2) == "2 bytes" and pk.nbytes(1500) == "1,500 bytes", "n2: nbytes is singular for 1")
 check(not re.search(r"(?<![\d,])1 bytes", e8) and "not byte-equal" in e8 and ". Nothing is downloaded" in e8 and ".. " not in e8, f"n2: the refusal sentences are joined cleanly ({e8[-120:]})")

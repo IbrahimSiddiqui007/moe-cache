@@ -7254,7 +7254,8 @@ def exact_launcher_flags(cmd, user_args=()):
     upos = flag_positions(list(user_args))
     ua = list(user_args)
     # n5: `--mmproj auto` is the launcher's own option: the file on the command is the launcher's pick, so it is not "yours"; `--mmproj FILE` is yours
-    users = {canon(x) for i, x in enumerate(ua) if i in upos and x.startswith("-") and not (canon(x) == "--mmproj" and i + 1 < len(ua) and ua[i + 1] == "auto")}
+    mm_auto = lambda i, x: canon(x) == "--mmproj" and ((x.split("=", 1)[1] == "auto") if "=" in x else (i + 1 < len(ua) and ua[i + 1] == "auto"))      # `--mmproj auto` and `--mmproj=auto`
+    users = {canon(x) for i, x in enumerate(ua) if i in upos and x.startswith("-") and not mm_auto(i, x)}
     pos = flag_positions(list(cmd))
     seen, order = {}, []
     for i, f in enumerate(cmd):

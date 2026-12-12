@@ -877,6 +877,7 @@ function paintDownload() {
   const ticked = new Set([...document.querySelectorAll("#dlfiles input:checked")].map(x => x.value));
   $("dlfiles").innerHTML = todo.length ? `<div class="small" style="margin-top:6px">Tick each file to allow it:</div>` + todo.map(f => `<label class="f"><input type="checkbox" value="${esc(f.path)}"${ticked.has(f.path) ? " checked" : ""}${running ? " disabled" : ""}><span>${esc(f.path)} · ${fmtGB(f.bytes)}${f.part ? ` · ${fmtGB(f.part)} here` : ""}</span></label>`).join("")
     : `<div class="small" style="margin-top:6px">Every file is here.</div>`;
+  $("dlfiles").innerHTML += m.files.filter(f => f.as_is).map(f => `<div class="small" style="margin-top:6px">${esc(f.path)}: used as it is by the launcher. ${esc(f.note || "")}</div>`).join("");
   const all = () => todo.length && todo.every(f => document.querySelector(`#dlfiles input[value="${CSS.escape(f.path)}"]`).checked);
   const upd = () => { $("dlgo").disabled = !!running || !all() || !m.fits_disk; };
   document.querySelectorAll("#dlfiles input").forEach(x => x.onchange = upd); upd();

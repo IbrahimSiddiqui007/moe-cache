@@ -552,7 +552,8 @@ def machine_specs(folders=None, ls=None):
     return {"os": "Windows" if WINDOWS else sys.platform, "ram_total": mc.mem_total(), "ram_cap": mc.mem_cap(), "gpu": name, "vram": vram,
             "disk_path": disk_at, "disk_free": free, "disk_kind": disk_kind(disk_at), "avx2": avx2, "avx512": avx512,
             "llama_build": llama_build(ls or mc.default_llama_server()), "local": find_local(folders),
-            "partial": partial, "partial_free": pfree, "download_free": dfree, "download_path": default_download_folder()}
+            "partial": partial, "partial_free": pfree, "download_free": dfree, "download_path": default_download_folder(),
+            "gpu_problem": GPU_PROBLEM[0], "gpu_exit": GPU_EXIT[0]}      # read in the same call as `name, vram` above (the warning takes them from the spec, not from a module global)
 
 
 # ---- the rules (pure: unit-tested with fake specs, tests/picker_test.py) ----
@@ -991,7 +992,7 @@ def recommend(spec, use, model=None):
         warn.append("this CPU has no AVX2: llama.cpp's CPU kernels are much slower; untested")
     if not spec.get("vram"):
         warn.append("no GPU with its own memory found: everything runs on the CPU (set --vram if the GPU was not detected)"
-                    + (f"; nvidia-smi is installed but failed and said: \"{GPU_PROBLEM[0]}\"" if GPU_PROBLEM[0] else f"; nvidia-smi is installed but failed (exit {GPU_EXIT[0]}, no message)" if GPU_EXIT[0] else ""))
+                    + (f"; nvidia-smi is installed but failed and said: \"{spec['gpu_problem']}\"" if spec.get("gpu_problem") else f"; nvidia-smi is installed but failed (exit {spec['gpu_exit']}, no message)" if spec.get("gpu_exit") else ""))
     if use == "agents" and not spec.get("vram"):
         warn.append("agents send 5-20k-token prompts; without a GPU the first answer can take minutes (untested at 64k on such a machine)")
     kv = kv_estimate(k, ctx, local.get(k))

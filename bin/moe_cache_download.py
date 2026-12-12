@@ -89,6 +89,9 @@ def need_free(entry, folder, spare=None):
 
 def describe(k, entry, folder):
     st = state_of(entry, folder, k)
+    for f in st["files"]:
+        if f.get("as_is"):      # critic 7abfde22: a file used as it is shows its not-byte-equal note on the page, not only after a Download click
+            f["note"] = pk.local_note(k, file_path(folder, f["path"])) or "not byte-equal to the catalogue; the first load will tell"
     free = free_disk(folder)
     need = need_free(entry, folder)
     return {"id": k, "name": entry.get("name", k), "license": entry.get("license"), "repo": (entry.get("hf") or {}).get("repo"),
