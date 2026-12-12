@@ -875,7 +875,7 @@ void be_sync_impl(ggml_backend_t backend, bool in_compute) {
     }
     c->async_src.clear();
     if (count) {
-        if (S().stats || g_cnt_seg_times) {        // critic of 991a5da8 (X1): counted only when a stats switch is on
+        if (S().stats || g_cnt_seg_times) {        // critic of 991a5da8 (X1): counted only when a stats switch is on; the OR is intended: MOE_CACHE_STATS or MOE_CACHE_SEG_TIMES (the timed report needs the count beside it)
             S().ext_sync_drains.fetch_add(1, std::memory_order_relaxed);
         }
         if (g_cnt_seg_times) {

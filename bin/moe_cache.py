@@ -4306,15 +4306,16 @@ def loop_compact_fit_why(gpu, windows=None):
     """INKLING-1250 critic m-4 (12-11), scope narrowed after the critic of 991a5da8 (N-A, R19): (use the PC fit, why or None) for the compact-bias compute buffer
     (gguf_plan.loop_compact_fit_mib). The fit comes from loads recorded on one RX 9070 XT (16 GB) under Windows' AMD Vulkan driver, so it is on by default only for that
     class of card: Windows, a Vulkan device whose name says AMD / Radeon, and 15.5 to 16.5 GiB of total VRAM. Anywhere else the older sizing stays (errs high: 2.2-4.7x the PC's
-    records) and the reason is said. MOE_CACHE_LOOP_COMPACT_FIT=0 turns the fit off, =1 uses it on any GPU. why is None only when the default applies as measured (or no GPU is known)."""
+    records) and the reason is said. MOE_CACHE_LOOP_COMPACT_FIT=0 turns the fit off, =1 uses it on any GPU. why is None only when the default applies as measured."""
     want = os.environ.get("MOE_CACHE_LOOP_COMPACT_FIT", "").strip().lower()
     if want in ("0", "false", "no", "off"):
         return False, "the older formula (MOE_CACHE_LOOP_COMPACT_FIT=0; errs high, 2.2-4.7x the loads recorded on our PC)"
     if want in ("1", "true", "yes", "on"):
         return True, "our PC's fit of its recorded loads (MOE_CACHE_LOOP_COMPACT_FIT=1: used outside the GPU class it was measured on, Windows + AMD Vulkan with 15.5-16.5 GiB of VRAM)"
     windows = WINDOWS if windows is None else windows
-    if not gpu and windows:
-        return False, None              # Windows but no device answered: nothing to say about the card
+    if not gpu and windows:             # Windows but no device answered: the older sizing, and the line says so (R22)
+        return False, ("the older formula (errs high, 2.2-4.7x the loads recorded on our PC): no GPU listing, so it is not known whether this is the card our PC's fit was measured on "
+                       "(one RX 9070 XT, 16 GB, Windows, AMD Vulkan). MOE_CACHE_LOOP_COMPACT_FIT=1 uses the fit anyway (not measured here)")
     problems = []
     if not windows:                     # Linux: tune_launch has no device list (gpu is None there), and the answer does not depend on one
         problems.append("not Windows")

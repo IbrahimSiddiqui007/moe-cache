@@ -1405,13 +1405,13 @@ def loop_once_layers(path):
 
 
 # INKLING-1250 critic m-4 (12-11): the compact-bias compute buffer on the PC (RX 9070 XT, Windows AMD Vulkan driver 32.0.32015.7029, llama.cpp b12931+ builds, -fa on, f16 KV),
-# fitted to the five recorded loads of that regime (launcher loads.json 'buffers', llama-server's own 'compute buffer size' lines; chain31 ink_rel128_plans/compute_buffer_lines.txt):
+# fitted to the five recorded loads (four points: 64k -ub 512 was loaded twice) of that regime (launcher loads.json 'buffers', llama-server's own 'compute buffer size' lines; chain31 ink_rel128_plans/compute_buffer_lines.txt):
 #   Inkling 2 Mini UD-Q2_K_XL   8k -ub  512: 193.5 MiB (12-08)    fit 193.2 (-0.2 %)
 #   Inkling 2 Mini UD-IQ4_XS   64k -ub  512: 367.6 MiB (12-10, x2) fit 366.3 (-0.3 %)
 #   Inkling 2 Mini UD-Q2_K_XL  64k -ub 1024: 726.0 MiB (12-05)    fit 732.6 (+0.9 %)
 #   Inkling 2 Mini UD-IQ4_XS  128k -ub  128: 140.4 MiB (12-11 load record), 142.31 (12-11 23:08 server log, plugin)   fit 141.0 (+0.5 % / -0.9 %)
-# MiB = -ub/128 x (fixed + per context token), least squares on the relative error. The old sizing (loop_base_mib: the dense-bias era's PC fit, grown with -ub) gave 2.2-4.7x
-# these (4.7x at 8k -ub 512, 2.5x at 64k, 2.2x at 128k -ub 128; 1270 MiB at 128k -ub 512 where this line gives 564). No load at -ub 256 (between two measured -ub, the line is linear in -ub in every record) and no load
+# MiB = -ub/128 x (fixed + per context token), least squares on the relative error. The old sizing (loop_compact_mib with the fit off: the larger of the laptop line and loop_base_mib, the dense-bias era's PC fit grown with -ub, +15 %) gave 2.2-4.7x
+# these (4.7x at 8k -ub 512, 2.5x at 64k, 2.2x at 128k -ub 128; loop_base_mib alone gives 1.5-2.3x; 1270 MiB at 128k -ub 512 where this line gives 564). No load at -ub 256 (between two measured -ub, the line is linear in -ub in every record) and no load
 # with op-offload's staging (counted apart, loop_stage_mib). Two quants of one model on one card: a fit of our PC, used only inside that scope (loop_compact_fit_why in
 # the launcher: Windows, a Vulkan AMD GPU), with LOOP_COMPACT_FIT_MARGIN.
 LOOP_COMPACT_FIT = (42.11, 0.0007548)
