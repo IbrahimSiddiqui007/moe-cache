@@ -187,7 +187,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 - `GGML_SCHED_HO_TIMERS=1` (off by default) times the scheduler's host-side work for each decode graph:
   - on the normal path: input sync + copy per GPU or CPU split, and the graph_compute call for small GPU splits, large GPU splits (400 nodes or more) and CPU splits;
   - on the 0098 hand-over path: pre-issue of small and large GPU splits, event wait, host run, gate signal.
-- It prints one `moe-cache: ho-timers:` line every 4096 decode graphs, with no per-step lines. A graph whose step is over 200 ms (a prompt chunk, or idle time) is counted as skipped.
+- It prints one `moe-cache: ho-timers:` line every 4096 decode graphs (GGML_SCHED_HO_TIMERS=N with N >= 2: every N, for short test runs), with no per-step lines. A graph whose step is over 200 ms (a prompt chunk, or idle time) is counted as skipped.
 - `GGML_SCHED_HANDOVER_MAX_NODES=N` (0100): with the hand-over on, a GPU split of more than N nodes is not pre-issued behind the gate. It is issued after the host run, as on the normal path.
 
 **Why:** n1212ho1 measured the hand-over at -8.6 % on the PC (Inkling 2 Mini 64k). The suspect is the 8482-node GPU split: it is recorded in full behind the gate before the CPU split runs, which removes Vulkan's record/execute overlap. These timers and the cap test that suspect.
