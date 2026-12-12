@@ -4,11 +4,12 @@
   1. first-launch key race        2. stored key never goes to a remote URL      3. concurrent chat saves
   4. on-demand custom key          5. CORS loopback check (127.attacker.example)  6. saved state of another model is not restored
    python3 tests/security_test.py"""
-import json, os, sys, tempfile, threading, time
+import atexit, json, os, shutil, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="security-test-")
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # on success, a failed check or an exception (TOOLS-1440: /tmp filled up)
 os.environ["XDG_CACHE_HOME"] = os.path.join(TMP, "cache")
 os.environ["XDG_CONFIG_HOME"] = os.path.join(TMP, "config")
 sys.path.insert(0, os.path.join(ROOT, "bin"))

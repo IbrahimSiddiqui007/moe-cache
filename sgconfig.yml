@@ -1,0 +1,4 @@
+# .inl parts and the plugin headers are C++ (ast-grep would skip .inl and read .h as C)
+ruleDirs: []
+languageGlobs:
+  cpp: ["*.inl", "*.h"]

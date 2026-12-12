@@ -1,0 +1,25 @@
+# A branch that changes our llama.cpp patches or the pin must compile on Windows before it is merged (TOOLS-1441: a patch that only MSVC rejects
+# showed up first in a kit build). Runs llama_patched.yml's two Windows jobs for the patched build only: llama-server and ggml-vulkan.
+# The pin (LLAMA_COMMIT) lives in llama_patched.yml, so that file is on the list. Other pushes do not start it.
+name: patch-check
+on:
+  push:
+    branches: ['claude/**']
+    paths:
+      - 'patches/llama.cpp/**'
+      - 'tools/apply_llama_patches.sh'
+      - '.github/workflows/llama_patched.yml'
+      - '.github/workflows/patch_check.yml'
+
+concurrency:
+  group: patch-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-compile:
+    uses: ./.github/workflows/llama_patched.yml
+    with:
+      compile_only: true
