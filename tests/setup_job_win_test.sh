@@ -1,6 +1,7 @@
 #!/bin/bash
-# SERVER-1375 Windows half: runs tests/setup_job_win_test.c (a launcher stand-in that puts itself in a KILL_ON_JOB_CLOSE job; its child dies when it is terminated)
-# under wine; skips (exit 0, says so) without mingw or wine. Negative control done by hand 2026-12-13: without AssignProcessToJobObject the child outlives the launcher.
+# SERVER-1375 Windows half: runs tests/setup_job_win_test.c (a launcher stand-in that puts itself in a KILL_ON_JOB_CLOSE job). Two scenarios: (1) a child started
+# inside the job dies when the launcher is terminated; (2) after the job is released (flag cleared, as release_setup_job_windows does) a child started later survives.
+# Runs under wine; skips (exit 0, says so) without mingw or wine. LOCAL ONLY: the CI runner has neither, so CI skips this test (critic 24a25897 L2); run it on a laptop with both. Negative control done by hand 2026-12-13: without AssignProcessToJobObject the child outlives the launcher.
 set -u
 cd "$(dirname "$0")/.."
 M=x86_64-w64-mingw32-gcc

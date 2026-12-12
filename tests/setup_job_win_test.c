@@ -42,7 +42,7 @@ static int scenario(int release) {
     DWORD cpid = 0;
     for (int i = 0; i < 100 && !cpid; i++) { FILE *f = fopen(pidfile, "r"); if (f) { if (fscanf(f, "%lu", &cpid) != 1) cpid = 0; fclose(f); } if (!cpid) Sleep(100); }
     if (!cpid) { printf("FAIL: no child pid\n"); TerminateProcess(pi.hProcess, 1); return 1; }
-    HANDLE ch = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION, FALSE, cpid);
+    HANDLE ch = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION | PROCESS_TERMINATE, FALSE, cpid);
     if (!ch) { printf("FAIL: OpenProcess %lu\n", GetLastError()); return 1; }
     if (WaitForSingleObject(ch, 300) != WAIT_TIMEOUT) { printf("FAIL: child already dead\n"); return 1; }
     TerminateProcess(pi.hProcess, 1);            /* the launcher is killed */
