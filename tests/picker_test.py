@@ -534,6 +534,16 @@ finally:
     pk.subprocess.run = _run
 check("mismatch" in _prob and "Driver/library version mismatch" in _ws and "no GPU with its own memory found" in _ws, f"nvidia-smi failing: the no-GPU warning names the reason ({_prob!r})")
 pk.dedicated_vram()
+class _R2:
+    returncode = 18; stdout = "\n"; stderr = "Failed to initialize NVML: Driver/library version mismatch\n"
+pk.subprocess.run = lambda *a, **k: _R2()
+try:
+    pk.dedicated_vram(); _prob2 = pk.GPU_PROBLEM[0]
+    _ws2 = " | ".join(pk.recommend(machine(32, 0), "chat").get("warnings", []))
+finally:
+    pk.subprocess.run = _run
+check("mismatch" in _prob2 and "usually clears" not in _ws2 and "reboot after a driver update" in _ws2, f"nvidia-smi: whitespace stdout + stderr message is still named ({_prob2!r})")
+pk.dedicated_vram()
 
 print("picker test:", "PASS" if not fails else f"FAIL ({len(fails)})")
 sys.exit(1 if fails else 0)
