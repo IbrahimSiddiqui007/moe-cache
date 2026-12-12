@@ -3971,45 +3971,58 @@ def find_mmproj(model):
 
 
 MMPROJ_FLAGS = ("--mmproj", "-mm")
+MMPROJ_OPT_OUT = ("--no-mmproj", "--no-mmproj-auto", "--mmproj-url", "-mmu")      # llama.cpp (common/arg.cpp): no projector, or one fetched from a URL: the launcher adds none beside them
 
 
 def normalize_mmproj(launcher_value, extra, finder):
-    """ONE place for every spelling of the projector (critic 7a70bb23): -> (extra without any projector token, the projector file or None, error text or None).
+    """ONE place for every spelling of the projector (critics 7a70bb23, cc3ed9ea): -> (extra without any projector token, the projector file or None, error text or None).
     User tokens after `--` in all four spellings (`--mmproj X`, `--mmproj=X`, `-mm X`, `-mm=X`) are found with the shared flag parser; a dangling flag or an empty value is an
-    error whether or not the launcher has its own --mmproj. The LAST value wins (llama.cpp's rule), else the launcher's (`--mmproj auto` or FILE); "auto" is resolved by
-    `finder()` (None = no single projector next to the model). An earlier value that loses is named in one line. The caller appends exactly one `--mmproj FILE`."""
+    error (also the launcher's own `--mmproj ""`). A value that starts with "-" is taken when that file exists. The LAST value wins (llama.cpp's rule), else the launcher's;
+    "auto" (any case) is resolved by `finder()` (None = no single projector next to the model). `--no-mmproj`, `--no-mmproj-auto`, `--mmproj-url` / `-mmu` after `--` are the
+    user's choice: the launcher adds no projector and says so (their tokens and values are never read as projector tokens). An earlier value that loses is named in one line
+    (after every error check, with the file `auto` resolved to). The caller appends exactly one `--mmproj FILE`."""
+    if launcher_value is not None and not launcher_value:
+        return list(extra), None, "--mmproj: no projector file given (pass a file, or auto, as --mmproj auto)"
     pos = flag_positions(list(extra))
-    vals, drop, i = [], set(), 0
+    vals, drop, opt_out, i = [], set(), None, 0
     while i < len(extra):
         x = extra[i]
         name = x.split("=", 1)[0]
+        if i in pos and name in MMPROJ_OPT_OUT and opt_out is None:
+            opt_out = name
         if i in pos and name in MMPROJ_FLAGS and (x == name or "=" in x):
             drop.add(i)
             if "=" in x:
                 v = x.split("=", 1)[1]
-            elif i + 1 < len(extra) and not extra[i + 1].startswith("-"):
+            elif i + 1 < len(extra) and (not extra[i + 1].startswith("-") or os.path.exists(extra[i + 1])):
                 v = extra[i + 1]; drop.add(i + 1); i += 1
             else:
                 v = ""
             if not v:
                 return list(extra), None, f"{name} after --: no projector file given (pass a file, or auto, as --mmproj auto)"
             vals.append(v)
+        elif i in pos and name in ("--mmproj-url", "-mmu") and x == name and i + 1 < len(extra):
+            i += 1                                      # the URL is the flag's value, never a projector token
         i += 1
+    if opt_out:
+        if launcher_value or vals:
+            say(f"moe-cache: --mmproj {vals[-1] if vals else launcher_value} not added: {opt_out} after -- is your choice (no projector from the launcher)")
+        return list(extra), None, None
     rest = [x for n, x in enumerate(extra) if n not in drop]
     chosen = vals[-1] if vals else launcher_value
-    ignored = vals[:-1] + ([launcher_value] if vals and launcher_value else [])
-    for v in ignored:
-        say(f"moe-cache: --mmproj {v} ignored: a later --mmproj wins ({chosen})")
     if not chosen:
         return rest, None, None
-    if chosen == "auto":
+    if chosen.lower() == "auto":
         f = finder()
         if not f or not os.path.isfile(f):
             return rest, None, "--mmproj auto: no single mmproj*.gguf next to the model; pass the file: --mmproj FILE"
-        return rest, f, None
-    if not os.path.isfile(chosen):
+    elif not os.path.isfile(chosen):
         return rest, None, f"--mmproj {chosen}: file not found: {chosen}"
-    return rest, chosen, None
+    else:
+        f = chosen
+    for v in vals[:-1] + ([launcher_value] if vals and launcher_value else []):      # only after every error check
+        say(f"moe-cache: --mmproj {v} ignored: a later --mmproj wins ({f})")
+    return rest, f, None
 
 
 def vision_dense_start(a, extra, model, stock, size, avail):
