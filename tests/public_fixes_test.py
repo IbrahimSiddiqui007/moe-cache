@@ -191,10 +191,17 @@ with tempfile.TemporaryDirectory() as tmp:
         return r["stdout"] + r["stderr"], cmd
     out, cmd = run(["--exact"])
     check("--exact: no token-changing mode is on" in out and "-fa on" in out.split("--exact: no token-changing mode is on")[1].split("\n")[0], "7: --exact names the launcher's own flags (-fa on ...)")
-    _line = out.split("--exact: no token-changing mode is on")[1].split("\n")[0] if "--exact: no token-changing mode is on" in out else ""
-    _w = cmd.split()
-    _miss = [f for f in ("-ngl", "--n-cpu-moe", "--device", "-fa", "-fitt", "--load-mode", "--no-warmup", "-C", "--cpu-strict", "-t", "--cache-ram") if f in _w and f + (" " + _w[_w.index(f) + 1] if f != "--no-warmup" else "") not in _line]
-    check(not _miss, f"7: --exact lists every launcher flag on the command (critic 9bbbccb3; missing: {_miss})")
+    # critics 9bbbccb3 / 858ac81a: the list is read from the real command, not a fixed set; a value you passed in any spelling is yours
+    _cmd = ["llama-server", "-m", "M.gguf", "-ngl", "99", "--n-cpu-moe", "24", "-c", "131072", "-fa", "on", "--load-mode", "mmap", "--no-warmup", "--port", "8080",
+            "-C", "0x1", "--cpu-strict", "1", "-Cb", "0x3", "--cpu-strict-batch", "1", "-tb", "4", "--device", "Vulkan0", "-ub", "512", "-b", "2048", "--cache-ram", "0",
+            "-ot", "blk\\.(0|1|2|3|4|5|6|7|8|9|10|11|12)\\.ffn_.*=CPU", "-ot", "x=CPU", "--ctx-checkpoints", "0", "--moe-cache-mib", "900",
+            "-lm", "none", "-cram", "4096"]
+    _got = mc.exact_launcher_flags(_cmd, ["--", "-lm", "none", "-cram", "4096"])
+    _want = ["-ngl 99", "--n-cpu-moe 24", "-fa on", "--no-warmup", "-C 0x1", "--cpu-strict 1", "-Cb 0x3", "--cpu-strict-batch 1", "-tb 4", "--device Vulkan0",
+             "-ot x2", "--ctx-checkpoints 0", "--moe-cache-mib 900"]
+    check(_got == _want, f"7: --exact lists every launcher flag from the command; -lm / -cram you passed are yours; -ub 512 / -b 2048 are llama-server's own ({_got})")
+    _got = mc.exact_launcher_flags(["llama-server", "-ot", "a" * 60 + "=CPU", "--cache-ram=0"], ["--cache-ram=4096"])
+    check(_got == ["-ot " + "a" * 37 + "..."], f"7: a long value is cut; --cache-ram=N you passed is yours ({_got})")
     out, cmd = run([])
     check("--exact: no token-changing mode" not in out, "7: without --exact that line is not printed")
     check("Nothing else to tune for a dense model" in out, "10: a dense start says there is nothing else to tune, and what --ctx does")

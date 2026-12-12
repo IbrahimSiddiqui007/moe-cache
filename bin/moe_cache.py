@@ -7233,6 +7233,49 @@ def llama_arg_env_lines(cmd, environ=None):
     return out
 
 
+EXACT_FLAG_ALIASES = tuple(LLAMA_ARG_ENV) + (("-C", "--cpu-mask"), ("-Cb", "--cpu-mask-batch"), ("-tb", "--threads-batch"), ("--cpu-strict",), ("--cpu-strict-batch",),
+                                            ("--no-warmup",), ("--mlock",), ("--no-mmap",), ("--mmap",))
+EXACT_FLAG_DEFAULTS = {"-ub": "512", "-b": str(LLAMA_DEFAULT_BATCH)}      # llama-server's own values (common/common.h n_ubatch / n_batch): not the launcher's choice
+EXACT_FLAG_TOLD = ("-m", "-c", "--port", "--host")       # the model, the context (its own start line) and where it listens: not a placement or speed choice
+
+
+def exact_launcher_flags(cmd, user_args=()):
+    """The flags the launcher itself put on the llama-server command (cmd[0] is the program): every flag on it, by its first spelling, less the ones the user passed
+    in any spelling (`-- -lm none` counts as --load-mode; `--cache-ram=4096` too), the model / context / port / host, and values equal to llama-server's own default.
+    A repeated flag (-ot) is shown once with its count; a long value is cut. Used by the --exact start line (critics 9bbbccb3, 858ac81a)."""
+    group = {}
+    for names in EXACT_FLAG_ALIASES:
+        for n in names:
+            group.setdefault(n, names[0])
+    canon = lambda f: group.get(f.split("=", 1)[0], f.split("=", 1)[0])
+    upos = flag_positions(list(user_args))
+    users = {canon(x) for i, x in enumerate(user_args) if i in upos and x.startswith("-")}
+    pos = flag_positions(list(cmd))
+    seen, order = {}, []
+    for i, f in enumerate(cmd):
+        if i == 0 or i not in pos or not f.startswith("-") or f == "--":
+            continue
+        c = canon(f)
+        if c in users or c in EXACT_FLAG_TOLD:
+            continue
+        v = f.split("=", 1)[1] if "=" in f else (cmd[i + 1] if f in LLAMA_VALUE_FLAGS and i + 1 < len(cmd) else "")
+        if EXACT_FLAG_DEFAULTS.get(c) == v:
+            continue
+        if c not in seen:
+            order.append(c)
+            seen[c] = []
+        seen[c].append(v)
+    out = []
+    for c in order:
+        vs = seen[c]
+        if len(vs) > 1:
+            out.append(f"{c} x{len(vs)}")
+        else:
+            v = vs[0] if len(vs[0]) <= 40 else vs[0][:37] + "..."
+            out.append(f"{c} {v}".strip())
+    return out
+
+
 def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     """LAUNCHER-1464 (trap 14): the settings the launcher passes where llama.cpp would pick another value by itself, said once at start."""
     out = []
@@ -7243,18 +7286,7 @@ def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     if arg_after(cmd, "-fa", "--flash-attn") == "on":
         out.append("moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)")
     if getattr(a, "exact", False):      # AUDIT-PUBLIC 7: --exact keeps the token-changing modes off, but the command is still not plain llama-server's; say which flags are ours
-        mine = lambda *names: arg_after(user_args, *names) is None and not any(x.startswith(n + "=") for x in user_args for n in names if n.startswith("--"))      # critic m9: not a value you passed
-        ub_ = arg_after(cmd, "-ub", "--ubatch-size")
-        b_ = arg_after(cmd, "-b", "--batch-size")
-        ours = [f"{n} {v}".strip() for n, v, own in (("-ngl", arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers"), mine("-ngl", "--n-gpu-layers", "--gpu-layers")),      # v0.3.10.1 critic 9bbbccb3: placement too
-                                                  ("--n-cpu-moe", arg_after(cmd, "--n-cpu-moe", "-ncmoe"), mine("--n-cpu-moe", "-ncmoe")), ("--device", arg_after(cmd, "--device", "-dev"), mine("--device", "-dev")),
-                                                  ("-fa", arg_after(cmd, "-fa", "--flash-attn"), mine("-fa", "--flash-attn")), ("-fitt", arg_after(cmd, "-fitt", "--fit-target"), mine("-fitt", "--fit-target")),
-                                                  ("--load-mode", arg_after(cmd, "--load-mode"), mine("--load-mode")), ("--no-warmup", "" if "--no-warmup" in cmd else None, "--no-warmup" not in user_args),
-                                                  ("-C", arg_after(cmd, "-C", "--cpu-mask"), mine("-C", "--cpu-mask")), ("--cpu-strict", arg_after(cmd, "--cpu-strict"), mine("--cpu-strict")),
-                                                  ("-t", arg_after(cmd, "-t", "--threads"), mine("-t", "--threads")),
-                                                  ("-ub", None if ub_ == "512" else ub_, mine("-ub", "--ubatch-size")),          # 512 is llama-server's own default
-                                                  ("-b", None if b_ == "2048" else b_, mine("-b", "--batch-size")),              # 2048 is llama-server's own default
-                                                  ("--cache-ram", arg_after(cmd, "--cache-ram"), mine("--cache-ram"))) if v is not None and own]
+        ours = exact_launcher_flags(cmd, user_args)      # v0.3.10.1 critics 9bbbccb3 / 858ac81a: every launcher flag on the real command, not a fixed list
         if ours:
             out.append("moe-cache: --exact: no token-changing mode is on, but the command still carries the launcher's own settings (" + ", ".join(ours) + "): placement, speed and "
                        "memory choices, not plain llama-server's defaults (flash attention can differ from the unfused path in the last digits); pass your own value after -- to replace one")
