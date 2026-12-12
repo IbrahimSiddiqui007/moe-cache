@@ -834,7 +834,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // again from what is free, so it splits into smaller parts or stays on the CPU instead of leaving llama.cpp's next allocation to fail
     size_t given_back = 0;
     const size_t free_low = gpu_free;
-    if (mcgiveback::drop_held(gpu_free, gpu_tot, held, headroom, shp.shared)) {
+    if (s.gpu_giveback && mcgiveback::drop_held(gpu_free, gpu_tot, held, headroom, shp.shared)) {
         ggml_backend_synchronize(c->gpu);
         ggml_gallocr_free(c->galloc);
         c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));

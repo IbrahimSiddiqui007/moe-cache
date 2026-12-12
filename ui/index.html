@@ -768,10 +768,10 @@ function paintModels() {
 }
 function paintPlan() {
   const p = S.sel && S.plans[planKey(S.sel)];
-  if (p) {          // critic M3/M4: only the settings block that holds --approx follows the selected model; a dense model sends no --approx tier and shows none
+  if (p) {          // critic M3/M4: only the settings block that holds --approx follows the selected model; a dense model still sends the chosen tier and the launcher prints that it is NOT applied (R22), the page shows it as not applied
     const dense = p.kind == "dense", box = $("approx").parentElement;
     box.classList.toggle("dense-model", dense);
-    (S.kinds = S.kinds || {})[S.sel] = p.kind;          // critic m4: the choice in the dropdown is kept (never wiped); settings() sends no tier for a model known to be dense
+    (S.kinds = S.kinds || {})[S.sel] = p.kind;          // critic m4: the choice in the dropdown is kept (never wiped); settings() still sends it, the launcher says it is not applied; the kind only drives the labels
     $("densehint").textContent = "This model is dense (no expert layers): the expert cache, the approximate speed tiers (--approx) and the expert views of the Monitor do not apply to it. llama.cpp places its layers."
       + ($("approx").value ? ` Your --approx choice (${$("approx").value}) is kept; the launcher prints that it is not applied to a dense model, and it applies again to a MoE model.` : "");
   }

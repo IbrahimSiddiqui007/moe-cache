@@ -95,7 +95,7 @@ class Deps:
             err = fx.free_check(d["folder"], pk.need_free(rec["id"]) - fx.MARGIN, fx.MARGIN)
             if err:
                 return err
-            rc = subprocess.call(["hf", "download", m["repo"], "--include", *pk.includes(m), "--local-dir", d["folder"]])
+            rc = subprocess.call(["hf", "download", m["repo"], "--include", *([fe["path"] for fe in pk.catalogue_files(rec["id"])] or pk.includes(m)), "--local-dir", d["folder"]])          # critic m5: the exact catalogue files, no glob
             if rc:
                 return f"the download failed (exit {rc}); nothing was changed. {pk.DOWNLOAD_HINT}"
         if m.get("link"):

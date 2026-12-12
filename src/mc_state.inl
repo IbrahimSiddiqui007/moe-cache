@@ -420,6 +420,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         const char * direct_env = getenv("MOE_CACHE_DIRECT");   // 1 / 0 forces it; unset = on when the model does not fit (decided below)
         direct_ok = mcenv::is_set(direct_env) && mcenv::flag_value(direct_env, false);     // TRAPS-D: blank = unset (auto), off / false / no = off
         gpu_check = mcenv::env_flag("MOE_CACHE_GPU_CHECK", true);
+        gpu_giveback = mcenv::env_flag("MOE_CACHE_GPU_GIVEBACK", true);
         if (const char * v = getenv("MOE_CACHE_TEST_POISON_GPU_BLOCK")) {
             test_poison_gpu = atoi(v);
         }

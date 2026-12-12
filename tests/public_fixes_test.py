@@ -643,6 +643,75 @@ with tempfile.TemporaryDirectory() as tQ:
         pass
     check(any("still to fetch" in x and "now? [y/N]" in x for x in qd.prompts), f"m2: the download question shows the GB still to fetch ({qd.prompts[-1:]})")
 
+# ---- batch critic 7e05131e: MA1-MA3, m1-m8 ----
+q36 = pk.CAT["qwen3.6-35b"]["files"][0]
+def single(root, delta=0, name=None):
+    pth = os.path.join(root, name or os.path.basename(q36["path"])); open(pth, "wb").write(b"GGUF"); sparsefile.truncate_path(pth, int(q36["bytes"]) + delta); return pth
+for lab_, dl_ in (("-1 byte", -1), ("+5 %", int(q36["bytes"] * 0.05)), ("-5 %", -int(q36["bytes"] * 0.05))):
+    with tempfile.TemporaryDirectory() as tS:
+        p_ = single(tS, dl_); st_ = pk.file_state(p_, pk.MODELS["qwen3.6-35b"], "qwen3.6-35b")
+        check(st_[0] == "ok" and "not byte-equal" in st_[1] and pk.local_note("qwen3.6-35b", p_) == st_[1], f"MA1: a single file {lab_} from the catalogue is 'ok' with the not-byte-equal note ({st_[1][:60]})")
+with tempfile.TemporaryDirectory() as tS:
+    check(pk.file_state(single(tS), pk.MODELS["qwen3.6-35b"], "qwen3.6-35b") == ("exact", ""), "MA1: the byte-exact single file has no note")
+with tempfile.TemporaryDirectory() as tS:        # a renamed shard set, one shard a little short
+    for i_, fe in enumerate(qf, 1):
+        pth = os.path.join(tS, f"Qwen4-35B-A3B-renamed-0000{i_}-of-0000{len(qf)}.gguf"); open(pth, "wb").write(b"GGUF"); sparsefile.truncate_path(pth, int(fe["bytes"] * (0.97 if i_ == 2 else 1)))
+    st_ = pk.file_state(os.path.join(tS, f"Qwen4-35B-A3B-renamed-00001-of-0000{len(qf)}.gguf"), pk.MODELS["qwen4-35b"], "qwen4-35b")
+    check(st_[0] == "ok" and "not byte-equal" in st_[1], f"MA1: a renamed shard set within tolerance but not byte-equal gets the note ({st_})")
+with tempfile.TemporaryDirectory() as tS:        # reaches pick, launch and the models list through one function
+    p_ = single(tS, -1)
+    sp_ = dict(spec, local=pk.find_local([tS], []), partial={}, partial_free={}, download_free=1e13, download_path=tS)
+    r_ = pk.recommend(sp_, "agents", "qwen3.6-35b")
+    check("not byte-equal" in r_["local_note"] and "not byte-equal" in "\n".join(ML.candidate_lines(1, r_, True)) and any(x["note"] for x in mm.rows(sp_, "agents", 65536, True) if x["id"] == "qwen3.6-35b"), "MA1: pick, launch and the models list all carry the note for a -1 byte single file")
+# MA2: README line 33 holds the v0.3.10 sentence word for word; links say what they point at
+rd = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
+old33 = subprocess.run(["git", "-C", HERE, "show", "8bb961f2:README.md"], capture_output=True, text=True).stdout.split("\n")
+sent = next((l for l in old33 if l.startswith("**What's new in v0.3.10.**")), None)
+check(sent is None or sent in rd, "MA2: README keeps the v0.3.10 sentence word for word")
+check("[release notes v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md)" in rd and "[Release notes v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 200, "MA2: the release-notes links say the file they point at; README under 200 lines")
+# MA3: PLUGIN-1383 b has an off switch, a start line, documented, and honest text
+src_b = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read(); src_x = open(os.path.join(HERE, "src", "mc_exec.inl"), encoding="utf-8").read()
+cfg = open(os.path.join(HERE, "docs", "reference", "configuration.md"), encoding="utf-8").read(); cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
+rn = open(os.path.join(HERE, "docs", "releases", "RELEASE_NOTES_v0.3.10.1.md"), encoding="utf-8").read()
+check("s.gpu_giveback && mcgiveback::drop_held(" in src_b and "MOE_CACHE_GPU_GIVEBACK" in open(os.path.join(HERE, "src", "mc_state.inl"), encoding="utf-8").read() and "gpu_block_giveback=on" in src_x and "`MOE_CACHE_GPU_GIVEBACK=0`" in cfg, "MA3: give-back has its off switch, a start line and a configuration row")
+check("new default, not measured on a PC" in cl and "MOE_CACHE_GPU_GIVEBACK=0" in cl and "not measured on a PC" in rn and "MOE_CACHE_GPU_GIVEBACK=0" in rn, "MA3: CHANGELOG and release notes say it is a new default, not measured, with the off switch")
+# m1, m2, m3, m4, m5, m7
+i_h = src_p.index("Nothing was started. Run the same command again"); check("hf download" not in src_p[i_h:i_h + 330], "m1: the own-fetch failure hint does not talk about hf")
+check("names which sampling keys" in cl and "general.sampling.temp" in cl and "not print their values" in cl, "m2: CHANGELOG says the line names the keys, as the code prints")
+check("Known bug in 0.3.10" not in cfg and "Do not use it on Vulkan" not in cfg and "fixed in 0.3.10.1" in cfg, "m3: configuration.md says the GPU_COMPACT split bug is fixed in 0.3.10.1")
+check("fix's first build" in cl and "fix's first build" in cfg, "m4: the 1383a laptop check is labelled as the first build")
+check('*([fe["path"] for fe in catalogue_files(r["id"])]' in src_p and '*([fe["path"] for fe in pk.catalogue_files(rec["id"])]' in src_l and "*includes(m_)" not in src_p, "m5: the hf branches pass the exact catalogue file list")
+html_ = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
+check("a dense model sends no --approx tier" not in html_ and "settings() sends no tier" not in html_, "m7: the stale GUI comments are gone")
+# m6: the GUI .bad rename never overwrites
+with tempfile.TemporaryDirectory() as tB6:
+    kb = "qwen3.6-35b"; fb = pk.CAT[kb]["files"][0]; pb = os.path.join(tB6, *fb["path"].split("/")); os.makedirs(os.path.dirname(pb), exist_ok=True)
+    open(pb + ".bad", "wb").write(b"EARLIER BAD")
+    with open(pb, "wb") as f_:
+        f_.write(b"NEW"); f_.truncate(fb["bytes"])
+    dl.free_disk = lambda f_: 10 ** 13
+    Dm = dl.Downloads(); Dm.get = lambda j, url, part, have, want: None
+    _vd = pk.verify_download; pk.verify_download = lambda k_, folder_, say=None, files=None: ([f"{fb['path']}: sha256 x is not the expected y"], 1)
+    try:
+        class _J: pass
+        jj = dl.Job(kb, pk.CAT[kb], tB6, [fb["path"]]); Dm.verify(jj)
+    except Exception:
+        pass
+    finally:
+        pk.verify_download = _vd
+    check(open(pb + ".bad", "rb").read() == b"EARLIER BAD" and os.path.exists(pb + ".bad2"), "m6: an existing .bad is never overwritten (the new one is .bad2)")
+# m8: GUI and launch agree on an exact-name, within-tolerance, non-exact single file
+with tempfile.TemporaryDirectory() as tG8:
+    k8 = "qwen3.6-35b"; f8 = pk.CAT[k8]["files"][0]; p8 = os.path.join(tG8, *f8["path"].split("/")); os.makedirs(os.path.dirname(p8), exist_ok=True)
+    open(p8, "wb").write(b"GGUF"); sparsefile.truncate_path(p8, f8["bytes"] - 1)
+    dl.free_disk = lambda f_: 10 ** 13
+    D8 = dl.Downloads()
+    try:
+        D8.start(k8, tG8, [f8["path"]]); e8 = ""
+    except ValueError as e_:
+        e8 = str(e_)
+    check("uses it as it is" in e8 and "not byte-equal" in e8 and os.path.getsize(p8) == f8["bytes"] - 1 and pk.find_local([tG8], []).get(k8), f"m8: the page's download says the launcher uses a within-tolerance file as it is, with the note ({e8[:70]})")
+
 if fails:
     print(f"\n{len(fails)} FAILED")
     sys.exit(1)

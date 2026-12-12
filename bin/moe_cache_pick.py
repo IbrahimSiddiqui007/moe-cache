@@ -295,6 +295,11 @@ def file_state(path, m, k=None):
         if diffs:
             note = "not byte-equal to the catalogue (another revision of the files, or a damaged one; the first load will tell): " + "; ".join(diffs)
     exact = bool(by_name) and len(sizes) == len(by_name) and sorted(x[1] for x in sizes) == sorted(by_name.values())       # per-file byte equality with the catalogue, whatever the files are called (critic mi6)
+    if not exact and not note and by_name:      # critic MA1: a single file, or a renamed set, within tolerance but not byte-equal: said by total (the names do not match the catalogue's)
+        cat_total = sum(by_name.values())
+        if cat_total != got:
+            note = (f"not byte-equal to the catalogue (another revision of the file, or a damaged one; the first load will tell): {int(got):,} bytes here, the catalogue's "
+                    f"{cat_total:,} ({abs(int(got) - cat_total):,} bytes {'less' if got < cat_total else 'more'})")
     return ("exact" if exact else "ok"), note
 
 
@@ -1291,12 +1296,12 @@ def pick(argv):
             if own_fetch(r["id"]):          # critic pe1: the same resumable, sha256-checked fetch as `launch`, no `hf` needed
                 err = fetch_catalogue_files(r["id"], d["folder"], mc.say, fetched)
                 if err:
-                    raise SystemExit(f"{err}\nNothing was started. {DOWNLOAD_HINT}")
+                    raise SystemExit(f"{err}\nNothing was started. Run the same command again: the download continues from the .part file(s) already here. If it fails again, a proxy or VPN may be in the way: set HTTPS_PROXY, or switch the VPN off.")
             else:
                 conf_ = download_conflicts(r["id"], d["folder"])          # the hard rule holds for the hf branch too (critic m7)
                 if conf_:
                     raise SystemExit(conflict_text(conf_, d["folder"]))
-                rc = subprocess.call(["hf", "download", m_["repo"], "--include", *includes(m_), "--local-dir", d["folder"]])
+                rc = subprocess.call(["hf", "download", m_["repo"], "--include", *([fe["path"] for fe in catalogue_files(r["id"])] or includes(m_)), "--local-dir", d["folder"]])          # critic m5: the exact catalogue files, no glob
                 if rc:
                     raise SystemExit(f"download failed (exit {rc}); nothing was changed. {DOWNLOAD_HINT}")
             if not a.no_verify:

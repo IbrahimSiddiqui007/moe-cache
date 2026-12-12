@@ -21,9 +21,9 @@
 | Downloads (launch, pick) | Own resumable fetch, exact file list (no glob), partial sets continued, free disk measured at the folder the download goes to, a file already checked while writing is not hashed again. | Unit tests; no real download run |
 | Picker and models list | Catalogue checks (size, shards, bytes, finetune words); imatrix, adapter, projector and draft-head files are not taken for a model; other `.gguf` files of yours are listed with kind, size and a fit verdict; a used file that is not byte-equal prints a note (also at server start, `launch --model PATH` and the page's plan). | Unit tests |
 | Dense models | `--approx` not applied (line printed); GPU fit counts the KV cache and free VRAM, labelled as an estimate; the page labels dense models. | Unit and node tests; not run on a PC with a dense model |
-| Start lines | With no model card the GGUF's own sampling values are printed. | Unit tests |
-| Plugin, split GPU block | `MOE_CACHE_GPU_COMPACT=1` (off by default) no longer gives garbage text on Vulkan (PLUGIN-1383). | Checked on one laptop (RTX 4060, Vulkan, one prompt); test `tests/compact_shape_test.cpp` |
-| Plugin, long-prompt GPU block | The block's buffer is released when less than 256 MiB of GPU memory is free, so a long prompt no longer ends in `CUDA error: out of memory` on an 8 GB card (PLUGIN-1383). | Model-free replay test; not run on a PC |
+| Start lines | With no model card the line names the sampling keys the GGUF carries (llama.cpp applies them). | Unit tests |
+| Plugin, split GPU block | `MOE_CACHE_GPU_COMPACT=1` (off by default) no longer gives garbage text on Vulkan (PLUGIN-1383). | Checked on one laptop (RTX 4060, Vulkan, one prompt) on the fix's first build, not the final one; test `tests/compact_shape_test.cpp` |
+| Plugin, long-prompt GPU block | **New default, not measured on a PC.** The block's buffer is released when less than 256 MiB of GPU memory is free, so a long prompt should no longer end in `CUDA error: out of memory` on an 8 GB card (PLUGIN-1383). `MOE_CACHE_GPU_GIVEBACK=0` turns it off; the start line names it. | Model-free replay test; not run on a PC |
 
 The full list is in `CHANGELOG.md`.
 
