@@ -5166,9 +5166,9 @@ def kv_quantized(cmd):
     return any(q(t) for t in kv) if isinstance(kv, (tuple, list)) else q(kv)       # bf16 / f32 are not quantized (DeepSeek 7ad814bb note 2)
 
 
-KV_4BIT_COST = ("floor-corrected on Qwen3-30B-A3B MoE, a different model, laptop, one run each: K q8_0 / V q4_0 +0.003 to +0.006 KL, q4_0 / q4_0 +0.022 to +0.040 KL (limit 0.015), same top token up to 5.8 points under f16; "
-               "the dense 27B is not measured with a floor")
-KV_K8V4 = ("q8_0", "q4_0")          # LAUNCHER-1063: K q8_0 / V q4_0 (laptop, 27B, against f16: top-1 94.6 % between q8/q8 96.5 % and q4/q4 92.9 %: K matters more than V)
+KV_4BIT_COST = ("measured on our test PC (RX 9070 XT), Qwen3.8-27B UD-IQ4_XS, against the f16 KV cache in 16k-token windows (2 chunks, forecast: one run each, not measured at 128k positions, 64k, other models or other GPUs): "
+               "same top token q8_0 / q8_0 97.3 %, K q8_0 / V q4_0 96.1 % (mean KLD 0.0037), q4_0 / q4_0 95.3 % (KLD 0.0065; 95.9 % at 8k, so it falls with context); the quality gate's limits are KLD 0.015 and 95 % same top token")
+KV_K8V4 = ("q8_0", "q4_0")          # LAUNCHER-1063: K q8_0 / V q4_0 (laptop, 27B, against f16: top-1 94.6 % between q8/q8 96.5 % and q4/q4 92.9 %: K matters more than V); PC 16k 2026-12-12: 96.1 % between 97.3 % and 95.3 % (KV_4BIT_COST)
 
 
 KV_QUANT = ("q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl")      # the quantized KV types of llama.cpp (kv_quantized)
