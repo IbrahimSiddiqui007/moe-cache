@@ -4379,7 +4379,9 @@ def loop_compact_fit_why(gpu, windows=None):
     """INKLING-1250 critic m-4 (12-11), scope narrowed after the critic of 991a5da8 (N-A, R19): (use the PC fit, why or None) for the compact-bias compute buffer
     (gguf_plan.loop_compact_fit_mib). The fit comes from loads recorded on one RX 9070 XT (16 GB) under Windows' AMD Vulkan driver, so it is on by default only for that
     class of card: Windows, a Vulkan device whose name says AMD / Radeon, and 15.5 to 16.5 GiB of total VRAM. Anywhere else the older sizing stays (errs high: 2.2-4.7x the PC's
-    records) and the reason is said. MOE_CACHE_LOOP_COMPACT_FIT=0 turns the fit off, =1 uses it on any GPU. why is None only when the default applies as measured."""
+    records) and the reason is said. MOE_CACHE_LOOP_COMPACT_FIT=0 turns the fit off, =1 uses it on any GPU. why is None only when the default applies as measured.
+    Model scope (critic a1662324 N3): the only caller is the looped-model branch of tune_launch (a GGUF with loop.start / loop.end: today Inkling 2); the fit's records are Inkling 2 Mini only,
+    two quants, so for another looped model it is an extrapolation (the 15 % margin and the printed line say so)."""
     want = os.environ.get("MOE_CACHE_LOOP_COMPACT_FIT", "").strip().lower()
     if want in ("0", "false", "no", "off"):
         return False, "the older formula (MOE_CACHE_LOOP_COMPACT_FIT=0; errs high, 2.2-4.7x the loads recorded on our PC)"
@@ -7439,7 +7441,7 @@ def exact_launcher_flags(cmd, user_args=()):
     flag on it, by its first spelling, less the llama flags you typed yourself in any spelling (`-- -lm none` counts as --load-mode; `--cache-ram=4096` too), the
     model / context / port / host, and values equal to llama-server's own default. Launcher options are not mapped to flags on purpose (critic cbbe8687: a mapping
     hid flags the plan set by itself); the start line says "flags the launcher added", which holds for both.
-    A repeated flag (-ot) is shown once with its count; a long value is cut. Used by the --exact start line (critics 9bbbccb3, 858ac81a)."""
+    A repeated flag (-ot) is shown once with its count; a long value is cut, except a path (it has a slash), which is shown whole. Used by the --exact start line (critics 9bbbccb3, 858ac81a)."""
     group = {}
     for names in EXACT_FLAG_ALIASES:
         for n in names:
@@ -7471,7 +7473,7 @@ def exact_launcher_flags(cmd, user_args=()):
         if len(vs) > 1:
             out.append(f"{c} x{len(vs)}")
         else:
-            v = vs[0] if len(vs[0]) <= 40 else vs[0][:37] + "..."
+            v = vs[0] if len(vs[0]) <= 40 or re.search(r"[\\/]", vs[0]) else vs[0][:37] + "..."      # a path (a projector file, a chat template) is shown whole: a cut one hides which file it is (critic fba96906)
             out.append(f"{c} {v}".strip())
     return out
 

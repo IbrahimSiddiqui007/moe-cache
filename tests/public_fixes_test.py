@@ -202,6 +202,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check(_got == _want, f"7: --exact lists every launcher flag from the command; -lm / -cram you passed are yours; -ub 512 / -b 2048 are llama-server's own ({_got})")
     _got = mc.exact_launcher_flags(["llama-server", "-ot", "a" * 60 + "=CPU", "--cache-ram=0"], ["--cache-ram=4096"])
     check(_got == ["-ot " + "a" * 37 + "..."], f"7: a long value is cut; --cache-ram=N you passed is yours ({_got})")
+    _got = mc.exact_launcher_flags(["llama-server", "--mmproj", "/some/long/folder/" + "x" * 50 + ".gguf", "--chat-template-file", "C:\\a\\" + "y" * 50 + ".jinja"], ["M.gguf"])
+    check(_got == ["--mmproj /some/long/folder/" + "x" * 50 + ".gguf", "--chat-template-file C:\\a\\" + "y" * 50 + ".jinja"], f"7: a long path is shown whole, not cut ({_got})")
     _got = mc.exact_launcher_flags(["llama-server", "-m", "M.gguf", "-ub", "1024", "-ngl", "99", "--n-cpu-moe", "40", "--ctx-checkpoints", "0", "-t", "8", "-c", "8192"],
                                    ["M.gguf", "--ub", "1024", "--agent", "--gpu-cache", "900", "--leave-room"])
     check(_got == ["-ub 1024", "-ngl 99", "--n-cpu-moe 40", "--ctx-checkpoints 0", "-t 8"],

@@ -272,7 +272,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(err is None and f is None and rest == ["--no-mmproj"] and out == "", "7a749826 F3: --no-mmproj alone, no launcher projector: nothing is printed")
     for au_ in ("AUTO", "Auto"):
         for ex_ in (["--mmproj", au_], ["--mmproj=" + au_], ["-mm", au_], ["-mm=" + au_]):
-            fa_shown_ = fa_ if len(fa_) <= 40 else fa_[:37] + "..."        # the --exact list cuts a value over 40 characters; the quick suite's own temp folder (TOOLS-1440) makes this path longer than that
+            fa_shown_ = fa_        # the --exact list cuts a value over 40 characters; the quick suite's own temp folder (TOOLS-1440) makes this path longer than that
             check("--mmproj " + fa_shown_ in mc.exact_launcher_flags(["llama-server", "-m", "M.gguf", "--mmproj", fa_], ["M.gguf"] + ex_), f"7a749826 F2: user {ex_} counts as auto in the --exact list")
     rest, f, err, toks, out = nm(None, ["--mmproj", "-dash2.gguf"], base=tmp)
     check(f is None and err and "no projector file given" in err, "N5: a dash name that exists nowhere is still a dangling flag")

@@ -1405,7 +1405,7 @@ def loop_once_layers(path):
 
 
 # INKLING-1250 critic m-4 (12-11): the compact-bias compute buffer on the PC (RX 9070 XT, Windows AMD Vulkan driver 32.0.32015.7029, llama.cpp b12931+ builds, -fa on, f16 KV),
-# fitted to the five recorded loads (four points: 64k -ub 512 was loaded twice) of that regime (launcher loads.json 'buffers', llama-server's own 'compute buffer size' lines; chain31 ink_rel128_plans/compute_buffer_lines.txt):
+# fitted to the five recorded loads (four points: 64k -ub 512 was loaded twice) of that regime (launcher loads.json 'buffers', llama-server's own 'compute buffer size' lines; the record is kept with ledger row INKLING-1250):
 #   Inkling 2 Mini UD-Q2_K_XL   8k -ub  512: 193.5 MiB (12-08)    fit 193.2 (-0.2 %)
 #   Inkling 2 Mini UD-IQ4_XS   64k -ub  512: 367.6 MiB (12-10, x2) fit 366.3 (-0.3 %)
 #   Inkling 2 Mini UD-Q2_K_XL  64k -ub 1024: 726.0 MiB (12-05)    fit 732.6 (+0.9 %)
@@ -1415,7 +1415,7 @@ def loop_once_layers(path):
 # with op-offload's staging (counted apart, loop_stage_mib). Two quants of one model on one card: a fit of our PC, used only inside that scope (loop_compact_fit_why in
 # the launcher: Windows, a Vulkan AMD GPU), with LOOP_COMPACT_FIT_MARGIN.
 LOOP_COMPACT_FIT = (42.11, 0.0007548)
-LOOP_COMPACT_FIT_MARGIN = 1.15        # the fit's largest error is 0.9 %; the 15 % (the margin of every looped-model formula here) is for what the records do not cover: other
+LOOP_COMPACT_FIT_MARGIN = 1.15        # the fit's largest error is 0.9 %; the 15 % (the same as LOOP_BASE_MARGIN, the other looped-model sizing; SCALE_MARGIN's 10 % is for another case) is for what the records do not cover: other
                                       # quants and contexts of the model, -ub 256, driver and build changes. A recorded load of this model, context and -ub replaces it anyway.
 
 
