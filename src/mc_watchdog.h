@@ -1,0 +1,93 @@
+// UPSTREAM-659 (R22): a graph that runs for ever. Upstream llama.cpp issue 29926: after a GPU fault the Vulkan fence wait has no timeout, so llama_decode
+// spins at 100 % CPU and no exception is raised (the plugin's exception guard cannot see it). A fence cannot be cancelled from here, so this watchdog does
+// the part that can be done: it NOTICES a graph that has run longer than a limit, says so on stderr once per graph (and again at every doubling of the
+// time), and with MOE_CACHE_GRAPH_WATCHDOG_ACTION=exit ends the process with that message so a supervisor restarts the server instead of leaving it spinning.
+// Default: limit 900 s (a real 4096-token micro-batch on the CPU needs minutes at 256k), action = log only. MOE_CACHE_GRAPH_WATCHDOG_S=0 turns it off.
+// A graph that returns late is NOT failed (it may have been correct, only slow). Header-only, no ggml: tests/watchdog_test.cpp.
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
+
+namespace mcwatch {
+
+struct watchdog_t {
+    std::atomic<uint64_t> started_ms{0};      // steady-clock ms of the running graph's start; 0 = no graph running
+    std::atomic<uint64_t> graph_id{0};
+    std::atomic<uint64_t> reports{0};         // lines printed since start (tests, stats)
+    uint64_t limit_ms = 900000;               // 0 = off
+    bool exit_action = false;
+    std::function<void(const char *)> say;    // the output line; default stderr
+    std::function<void()> do_exit;            // default abort via std::_Exit(3) after the line
+
+    static uint64_t now_ms() {
+        return (uint64_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() + 1;
+    }
+    // called by the compute entry: arm at graph start (returns the id), disarm at its end
+    uint64_t arm() { started_ms.store(now_ms(), std::memory_order_release); return graph_id.fetch_add(1) + 1; }
+    void disarm() { started_ms.store(0, std::memory_order_release); }
+
+    // one poll: true when it printed. `last_report_ms` is the watcher's own memory of the last line for this graph (doubles each time)
+    bool poll(uint64_t now, uint64_t & last_gid, uint64_t & next_ms) {
+        const uint64_t st = started_ms.load(std::memory_order_acquire);
+        const uint64_t gid = graph_id.load();
+        if (!limit_ms || !st) { return false; }
+        if (gid != last_gid) { last_gid = gid; next_ms = limit_ms; }
+        const uint64_t ran = now > st ? now - st : 0;
+        if (ran < next_ms) { return false; }
+        char b[400];
+        snprintf(b, sizeof(b), "moe-cache: a graph has been running for %.0f s (limit %.0f s): the GPU may be hung (upstream llama.cpp issue 29926: the Vulkan fence wait has no timeout, "
+                 "so decode spins with no error). Nothing can cancel it from here; %s", ran / 1000.0, limit_ms / 1000.0,
+                 exit_action ? "ending the process now (MOE_CACHE_GRAPH_WATCHDOG_ACTION=exit) so a supervisor can restart it" : "restart the server if it does not return (MOE_CACHE_GRAPH_WATCHDOG_ACTION=exit does that on its own)");
+        if (say) { say(b); } else { fprintf(stderr, "%s\n", b); }
+        reports.fetch_add(1);
+        next_ms = ran * 2;
+        if (exit_action) { if (do_exit) { do_exit(); } else { fflush(stderr); std::_Exit(3); } }
+        return true;
+    }
+};
+
+// The watcher thread: polls every `period_ms`, stops when `stop` is set (joined by the owner). Not started at all when the limit is 0.
+struct runner_t {
+    watchdog_t & w;
+    std::thread th;
+    std::mutex mu; std::condition_variable cv; bool stop = false;
+    explicit runner_t(watchdog_t & ww, unsigned period_ms = 1000) : w(ww) {
+        if (!w.limit_ms) { return; }
+        th = std::thread([this, period_ms] {
+            uint64_t gid = 0, next = 0;
+            std::unique_lock<std::mutex> lk(mu);
+            while (!stop) {
+                cv.wait_for(lk, std::chrono::milliseconds(period_ms), [this] { return stop; });
+                if (stop) { break; }
+                w.poll(watchdog_t::now_ms(), gid, next);
+            }
+        });
+    }
+    ~runner_t() {
+        { std::lock_guard<std::mutex> lk(mu); stop = true; }
+        cv.notify_all();
+        if (th.joinable()) { th.join(); }
+    }
+};
+
+// The plugin's own use: a detached watcher on a watchdog that is never destroyed (no join under the Windows loader lock: PLUGIN-1416; the system ends the
+// thread with the process). Started once; nothing starts when the limit is 0.
+inline void start_detached(watchdog_t * w, unsigned period_ms = 1000) {
+    if (!w->limit_ms) { return; }
+    std::thread([w, period_ms] {
+        uint64_t gid = 0, next = 0;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(period_ms));
+            w->poll(watchdog_t::now_ms(), gid, next);
+        }
+    }).detach();
+}
+
+}  // namespace mcwatch

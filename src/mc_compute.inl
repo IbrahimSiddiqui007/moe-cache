@@ -826,8 +826,34 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
 
 // CACHE-271 / audit row 10: a read that failed for good (after the retries) no longer ends the server. The experts it could not fill are evicted (they must
 // never be served as resident) and this graph returns GGML_STATUS_FAILED: llama.cpp fails the request, the next request reads the experts again.
+// UPSTREAM-659: the graph watchdog (src/mc_watchdog.h): one per process, never destroyed; MOE_CACHE_GRAPH_WATCHDOG_S (default 900, 0 = off) and
+// MOE_CACHE_GRAPH_WATCHDOG_ACTION=exit. Compute calls can nest (a split inside a split run), so only the outermost call arms and disarms.
+static mcwatch::watchdog_t & graph_watch() {
+    static mcwatch::watchdog_t * w = [] {
+        auto * p = new mcwatch::watchdog_t;
+        const std::string sec = mcenv::trimmed(getenv("MOE_CACHE_GRAPH_WATCHDOG_S"));
+        char * end = nullptr;
+        const double v = sec.empty() ? 900.0 : strtod(sec.c_str(), &end);
+        p->limit_ms = (sec.empty() || (end && *end == '\0' && v >= 0)) ? (uint64_t) (v * 1000.0) : 900000;
+        p->exit_action = mcenv::trimmed(getenv("MOE_CACHE_GRAPH_WATCHDOG_ACTION")) == "exit";
+        mcwatch::start_detached(p);
+        return p;
+    }();
+    return *w;
+}
+static thread_local int g_watch_depth = 0;
+struct watch_scope_t {          // RAII: an exception out of the compute call still disarms
+    mcwatch::watchdog_t & w; const bool outer;
+    explicit watch_scope_t(mcwatch::watchdog_t & ww) : w(ww), outer(g_watch_depth++ == 0 && ww.limit_ms != 0) { if (outer) { w.arm(); } }
+    ~watch_scope_t() { g_watch_depth--; if (outer) { w.disarm(); } }
+};
+
 enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
-    const enum ggml_status st = be_compute_run(backend, cg);
+    enum ggml_status st;
+    {
+        watch_scope_t ws(graph_watch());
+        st = be_compute_run(backend, cg);
+    }
     state_t & s = S();
     std::vector<mcreadfail::registry_t::range_t> bad;
     if (!s.read_fails.take(bad)) {
