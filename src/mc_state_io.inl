@@ -134,6 +134,8 @@
     }
 
     // one line of cumulative counters on stderr (see MOE_CACHE_STATS_SIGNAL)
+    // R17 (DECODE-1402 follow-up): a counter that was not counted in this run prints null ("not recorded"), not 0: ext_sync_drains needs MOE_CACHE_STATS or MOE_CACHE_SEG_TIMES,
+    // flush_attempts needs MOE_CACHE_STATS, the ns_* ones need MOE_CACHE_SEG_TIMES (sync_counters_timed says which)
     void print_snapshot() {
         std::string j;
         {
@@ -157,7 +159,7 @@
                  ",\"exec_mismatch\":" + std::to_string(exec_mismatch.load()) + ",\"idle_releases\":" + std::to_string(idle_releases) +
                  ",\"pool_parks\":" + std::to_string(pool ? pool->parks.load() : 0) + ",\"async_in\":" + std::to_string(async_in.load()) +
                  ",\"gpu_up_saved\":" + std::to_string(gpu_up_saved.load()) + ",\"ns_ssd_wait\":" + std::to_string(ns_ssd_wait.load()) + ",\"n_ssd_wait\":" + std::to_string(n_ssd_wait.load()) +
-                 ",\"ns_gap\":" + std::to_string(ns_gap.load()) + ",\"ns_sync\":" + std::to_string(ns_sync.load()) + ",\"ext_sync_drains\":" + std::to_string(ext_sync_drains.load()) + ",\"ns_ext_sync_drains\":" + std::to_string(ns_ext_sync_drains.load()) + ",\"flush_attempts\":" + std::to_string(flush_attempts.load()) + ",\"ns_flush_attempts_whole\":" + std::to_string(ns_flush_attempts.load()) + ",\"split_inputs_read\":" + std::to_string(split_inputs_read.load()) + ",\"sync_counters_timed\":" + std::to_string(g_cnt_seg_times ? 1 : 0) + ",\"ns_gpu_seg\":" + std::to_string(ns_gpu_seg.load()) +
+                 ",\"ns_gap\":" + std::to_string(ns_gap.load()) + ",\"ns_sync\":" + std::to_string(ns_sync.load()) + ",\"ext_sync_drains\":" + (stats || g_cnt_seg_times ? std::to_string(ext_sync_drains.load()) : std::string("null")) + ",\"ns_ext_sync_drains\":" + (g_cnt_seg_times ? std::to_string(ns_ext_sync_drains.load()) : std::string("null")) + ",\"flush_attempts\":" + (stats ? std::to_string(flush_attempts.load()) : std::string("null")) + ",\"ns_flush_attempts_whole\":" + (g_cnt_seg_times ? std::to_string(ns_flush_attempts.load()) : std::string("null")) + ",\"split_inputs_read\":" + std::to_string(split_inputs_read.load()) + ",\"sync_counters_timed\":" + std::to_string(g_cnt_seg_times ? 1 : 0) + ",\"ns_gpu_seg\":" + std::to_string(ns_gpu_seg.load()) +
                  ",\"defer_evict\":" + std::to_string(defer_evict ? 1 : 0) + ",\"rel_deferred\":" + std::to_string(defer_st.deferred.load()) +
                  ",\"rel_inline_full\":" + std::to_string(defer_st.inline_full.load()) + ",\"rel_cancelled\":" + std::to_string(defer_st.cancelled.load()) +
                  ",\"rel_done\":" + std::to_string(defer_st.done.load()) + ",\"ns_release\":" + std::to_string(defer_st.ns_release.load()) +
