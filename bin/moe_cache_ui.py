@@ -2139,10 +2139,10 @@ class AuditJob:
         self.cancel_flag.set()
 
     def free_port(self, near):
-        for p in list(range(8190, 8200)) + [near + 10]:
+        for p in range(8190, 8200):
             if not mc.port_busy(p):
                 return p
-        raise ValueError("no free port between 8190 and 8199 for the exact-mode server")
+        return mc.pick_free_port(near + 10)         # TEST-1439: all of 8190-8199 busy: near + 10 when free, else a port the system hands out (no error for a busy range)
 
     def run(self, runner, s, messages, answer, reasoning=""):
         import moe_cache_audit as au

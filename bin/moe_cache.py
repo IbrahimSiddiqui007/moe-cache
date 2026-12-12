@@ -10089,9 +10089,11 @@ def learn(argv):
                                  "moe-cache-server loads it automatically (same default path)")
     ap.add_argument("model"); ap.add_argument("--name", default=""); ap.add_argument("--ram", type=gb_arg, help="GB the server may use (default: what this machine can give, at most 20)"); ap.add_argument("--n-cpu-moe", default="999")
     ap.add_argument("--tokens", type=int, default=150); ap.add_argument("--prompts", default=os.path.join(HERE, "tools", "learn_prompts.txt"))
-    ap.add_argument("--out"); ap.add_argument("--llama-server", default=default_llama_server()); ap.add_argument("--port", type=int, default=8097)
+    ap.add_argument("--out"); ap.add_argument("--llama-server", default=default_llama_server()); ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--load-method", default="auto", choices=["auto", "preload", "path"])
     a = ap.parse_args(argv)
+    if a.port is None:
+        a.port = pick_free_port(LEARN_DEFAULT_PORT)         # TEST-1439: the default 8097 gives way to a free port when something else holds it; a port you pass is used as given
     if not WINDOWS:
         os.umask(0o077)
     if not os.path.isfile(a.model):
@@ -10567,9 +10569,28 @@ def fit_line(size_gb, lim_gb, dense=False):
     return False, f"model ({size_gb:.1f} GB) fits in {lim_gb:.1f} GB (after the RAM cap): you get about stock speed unless layers stay on the CPU; the gain is when memory is short"
 
 
-def run_check(lsp, model, load, port=8097):
+LEARN_DEFAULT_PORT = 8097
+
+
+def pick_free_port(preferred):
+    """TEST-1439: `preferred` when nothing listens there, else a free port the system hands out (bound on 127.0.0.1 and released at once: the usual small window before
+    the server binds it, which the caller's own busy check and the server's start error cover). Never raises."""
+    try:
+        if not port_busy(preferred):
+            return preferred
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            return sk.getsockname()[1]
+    except Exception:
+        return preferred
+
+
+def run_check(lsp, model, load, port=None):
     """Start llama-server with the plugin in cache mode (0.25 GiB cache, experts on the CPU, the rest on the CPU too, small context) for one 8-token
-    request (idea I26: the Claw's check said "plugin loads: yes" while cache mode crashed at the first request). (passed, message)."""
+    request (idea I26: the Claw's check said "plugin loads: yes" while cache mode crashed at the first request). (passed, message).
+    TEST-1439: without a port the check takes 8097 when it is free, else a free one; a port passed in is used as given."""
+    if port is None:
+        port = pick_free_port(LEARN_DEFAULT_PORT)
     if port_busy(port):
         return False, f"port {port} is in use: stop what runs there and try again"
     env = dict(os.environ, **dict(load), MOE_CACHE_SIZE_GIB="0.25", MOE_CACHE_GGUF=model, MOE_CACHE_STATS="1")

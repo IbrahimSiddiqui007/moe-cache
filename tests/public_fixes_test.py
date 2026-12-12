@@ -877,3 +877,27 @@ assert _mc.hybrid_cuda_refusal(True, _cuda, 12969) is None, "another build: not 
 assert _mc.hybrid_cuda_refusal(True, _vk, 12207) is None, "not CUDA: not refused"
 assert _mc.hybrid_cuda_refusal(True, None, 12207) is None and _mc.hybrid_cuda_refusal(True, _cuda, None) is None, "unknown listing or build: not refused"
 print("  ok   CACHE-1199: --hybrid on a CUDA b12207 llama-server is refused with the reason; other builds, backends and unknown values are not")
+
+# TEST-1439: pick_free_port (learn / run_check defaults) and AuditJob.free_port give way to a free port; a busy range is not an error any more
+import socket as _sock
+_hold = _sock.socket(); _hold.bind(("127.0.0.1", 0)); _hold.listen(1); _busy = _hold.getsockname()[1]
+_got = _mc.pick_free_port(_busy)
+assert _got != _busy and not _mc.port_busy(_got), ("a busy preferred port gives a free one", _busy, _got)
+_k = _sock.socket(); _k.bind(("127.0.0.1", 0)); _free = _k.getsockname()[1]; _k.close()
+assert _mc.pick_free_port(_free) == _free, "a free preferred port is kept"
+_hold.close()
+import inspect as _insp
+assert "default=None" in _insp.getsource(_mc.learn).split('"--port"')[1].split(")")[0] + ")", "learn --port no longer pins 8097"
+_sys_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
+if _sys_path not in sys.path: sys.path.insert(0, _sys_path)
+import moe_cache_ui as _ui
+_orig_busy = _ui.mc.port_busy
+try:
+    _ui.mc.port_busy = lambda p: 8190 <= p <= 8199 or p == 8090          # the whole range and near + 10 busy
+    _fp = _ui.AuditJob().free_port(8080)
+    assert not (8190 <= _fp <= 8199) and _fp != 8090, ("a fully busy 8190-8199 gives another port, not an error", _fp)
+    _ui.mc.port_busy = lambda p: p in (8190, 8191)
+    assert _ui.AuditJob().free_port(8080) == 8192, "the first free port of the range"
+finally:
+    _ui.mc.port_busy = _orig_busy
+print("  ok   TEST-1439: pick_free_port, learn's default port, AuditJob.free_port with a busy range")
