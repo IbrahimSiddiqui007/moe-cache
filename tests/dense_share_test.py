@@ -189,6 +189,12 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r2["rc"] not in (0, None) and "not found" in r2["stderr"], "a missing projector file is an error, not a silent run")
     r3 = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], [], moe, tmp)
     check(r3["rc"] not in (0, None), "--mmproj auto with no projector next to the model: an error that says to pass the file")
+    r4 = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], ["--mmproj", "nope.gguf"], moe, tmp)
+    check(r4["rc"] not in (0, None) and "file not found: nope.gguf" in r4["stderr"] and "no single" not in r4["stderr"], f"--mmproj auto with -- --mmproj nope.gguf: the error names the missing file ({r4['stderr'][-120:]})")
+    r5 = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], ["--mmproj=auto"], dense, tmp)
+    check(r5["rc"] == 0 and "mmproj-vision-7b-f16.gguf" in cmdline(r5), "--mmproj auto with -- --mmproj=auto: the launcher's projector is found and passed")
+    r6 = lp.run_case("linux", ["--ram", "12", "--mmproj", "auto"], ["--mmproj=auto"], moe, tmp)
+    check(r6["rc"] not in (0, None) and "no single mmproj" in r6["stderr"] and "--mmproj auto:" in r6["stderr"], f"--mmproj auto with -- --mmproj=auto and no projector: says no projector was found ({r6['stderr'][-120:]})")
     # RAM floor: a model that just fits stock without the projector no longer fits with it
     sz = os.path.getsize(dense)
     fit = str(round((sz + mc.STOCK_HEADROOM) / 1e9 + 0.05, 2))

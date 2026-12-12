@@ -91,7 +91,14 @@ def describe(k, entry, folder):
     st = state_of(entry, folder, k)
     for f in st["files"]:
         if f.get("as_is"):      # critic 7abfde22: a file used as it is shows its not-byte-equal note on the page, not only after a Download click
-            f["note"] = pk.local_note(k, file_path(folder, f["path"])) or "not byte-equal to the catalogue; the first load will tell"
+            pth_ = file_path(folder, f["path"])
+            f["note"] = pk.local_note(k, pth_)
+            if not f["note"]:      # local_note has nothing to say (the size could not be read, or it is 0): say what happened, not "not byte-equal"
+                try:
+                    sz_ = os.path.getsize(pth_)
+                    f["note"] = "the file has 0 bytes" if sz_ == 0 else "not byte-equal to the catalogue; the first load will tell"
+                except OSError as e_:
+                    f["note"] = f"the file could not be read ({e_.strerror or e_})"
     free = free_disk(folder)
     need = need_free(entry, folder)
     return {"id": k, "name": entry.get("name", k), "license": entry.get("license"), "repo": (entry.get("hf") or {}).get("repo"),

@@ -805,15 +805,27 @@ finally:
     pk.CAT.pop("fake2", None); pk.MODELS.pop("fake2", None)
 with tempfile.TemporaryDirectory() as tG14:
     fs14 = pk.CAT["qwen4-35b"]["files"]
-    if len(fs14) == 2:
-        p0_ = os.path.join(tG14, *fs14[0]["path"].split("/")); os.makedirs(os.path.dirname(p0_), exist_ok=True)
-        open(p0_, "wb").write(b"GGUF"); sparsefile.truncate_path(p0_, int(fs14[0]["bytes"]))
-        D14 = dl.Downloads(); D14.run = lambda j: None
+    assert len(fs14) == 2, f"qwen4-35b is a 2-shard set in the catalogue ({len(fs14)} files)"
+    p0_ = os.path.join(tG14, *fs14[0]["path"].split("/")); os.makedirs(os.path.dirname(p0_), exist_ok=True)
+    open(p0_, "wb").write(b"GGUF"); sparsefile.truncate_path(p0_, int(fs14[0]["bytes"]))
+    D14 = dl.Downloads(); D14.run = lambda j: None
+    try:
+        D14.start("qwen4-35b", tG14, [fs14[1]["path"]]); e14 = ""
+    except ValueError as e_:
+        e14 = str(e_)
+    check(e14 == "" and D14.job.files == [fs14[1]["path"]] and D14.job.total == int(fs14[1]["bytes"]), f"item 4: every present shard exact + one missing: only the missing shard is fetched ({e14[:80]})")
+# critic ccfb6ac6 item 1: when local_note has nothing to say, the page's note says what happened (unreadable / 0 bytes), not "not byte-equal"
+for what_, act_, want_ in (("unreadable", os.unlink, "could not be read"), ("zero bytes", lambda q: sparsefile.truncate_path(q, 0), "0 bytes")):
+    with tempfile.TemporaryDirectory() as tG16:
+        f16 = pk.CAT["qwen3.6-35b"]["files"][0]; p16 = os.path.join(tG16, *f16["path"].split("/")); os.makedirs(os.path.dirname(p16), exist_ok=True)
+        open(p16, "wb").write(b"GGUF"); sparsefile.truncate_path(p16, f16["bytes"] - 1)
+        _ln = pk.local_note
+        pk.local_note = lambda k_, q_, _a=act_: (_a(q_), "")[1]
         try:
-            D14.start("qwen4-35b", tG14, [fs14[1]["path"]]); e14 = ""
-        except ValueError as e_:
-            e14 = str(e_)
-        check(e14 == "" and D14.job.files == [fs14[1]["path"]] and D14.job.total == int(fs14[1]["bytes"]), f"item 4: every present shard exact + one missing: only the missing shard is fetched ({e14[:80]})")
+            n16 = [f for f in dl.describe("qwen3.6-35b", pk.CAT["qwen3.6-35b"], tG16)["files"] if f.get("as_is")]
+        finally:
+            pk.local_note = _ln
+        check(n16 and want_ in n16[0]["note"] and "not byte-equal" not in n16[0]["note"], f"ccfb6ac6 1: {what_}: the note says what happened ({n16 and n16[0]['note']})")
 # critic 7abfde22 item 5: the no-GPU warning takes the nvidia-smi reason from the spec of the same machine_specs call, not from a module global
 class _R6:
     returncode = 18; stdout = ""; stderr = "Failed to initialize NVML: Driver/library version mismatch\n"

@@ -3978,9 +3978,14 @@ def vision_dense_start(a, extra, model, stock, size, avail):
     mm, mmb = None, 0
     if a.mmproj:
         have = arg_after(extra, "--mmproj", "-mm")
-        mm = have or (find_mmproj(model) if a.mmproj == "auto" else a.mmproj)
+        want = have if have else a.mmproj          # the projector you named: after -- it wins over the launcher option
+        if want == "auto":
+            have = None                            # `--mmproj auto` / `-- --mmproj auto`: the launcher finds the file and its own --mmproj FILE comes last, so it wins
+            mm = find_mmproj(model)
+        else:
+            mm = want
         if not mm or not os.path.isfile(mm):
-            raise SystemExit(f"--mmproj {a.mmproj}: " + ("no single mmproj*.gguf next to the model; pass the file: --mmproj FILE" if a.mmproj == "auto" else f"file not found: {a.mmproj}"))
+            raise SystemExit(f"--mmproj {want}: " + ("no single mmproj*.gguf next to the model; pass the file: --mmproj FILE" if want == "auto" else f"file not found: {want}"))
         mmb = os.path.getsize(mm)
         if not have:
             extra += ["--mmproj", mm]
