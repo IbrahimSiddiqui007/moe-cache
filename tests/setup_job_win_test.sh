@@ -8,5 +8,5 @@ command -v $M >/dev/null && command -v wine >/dev/null || { echo "skip: mingw gc
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 $M -O1 -o "$T/t.exe" tests/setup_job_win_test.c || { echo "FAIL: build"; exit 1; }
 out=$(cd "$T" && WINEDEBUG=-all timeout 120 wine t.exe 2>/dev/null | tr -d "\r"); echo "$out"
-echo "$out" | grep -q "^ok: the child died with its launcher" && { echo "setup_job: ok"; exit 0; }
+echo "$out" | grep -q "^ok: the child died with its launcher" && echo "$out" | grep -q "^ok: a child started after the release survives its launcher" && { echo "setup_job: ok"; exit 0; }
 echo "setup_job: FAIL"; exit 1

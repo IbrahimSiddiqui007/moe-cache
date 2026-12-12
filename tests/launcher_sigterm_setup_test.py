@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """TEST-1439 / SERVER-1375 (R22): SIGTERM while the launcher is still in its setup (it asks llama-server for its version and device list, here a stand-in that hangs on every
-call) ends it at once, by the signal, with no traceback. Linux only (skips elsewhere). The probe it was waiting on keeps its own time limit; this test pins that the launcher
-itself does not hang or print a traceback."""
+call) ends it by the signal (the probe child gets SIGTERM first, SIGKILL after a 2 s grace) with no traceback, and the probe child is dead afterwards. Linux only (skips
+elsewhere)."""
 import os, signal, subprocess, sys, tempfile, time
 if not sys.platform.startswith("linux"):
     print("skip: Linux only"); sys.exit(0)
