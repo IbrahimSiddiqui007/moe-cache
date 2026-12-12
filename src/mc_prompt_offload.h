@@ -10,7 +10,7 @@
 
 namespace mcpo {
 
-// MOE_CACHE_PROMPT_OFFLOAD: unset or "0" = off (0); "1" / "on" = on, batches of more than exec_maxcol tokens leave the plugin; a number N >= 2
+// MOE_CACHE_PROMPT_OFFLOAD: mcenv::is_off_word() = off (0); "1" / "on" = on, batches of more than exec_maxcol tokens leave the plugin; a number N >= 2
 // = batches of N tokens or more leave it (never below 2: the executor's single-token path stays ours). Returns the threshold in tokens, 0 = off.
 inline int threshold(const char * v, int exec_maxcol) {
     if (!mcenv::is_set(v) || mcenv::is_off_word(v)) {        // TRAPS-D: the shared parse (no / any case / blanks are off too)

@@ -359,6 +359,9 @@ check(mc.loop_keeps_stock(A(loop_armed=False), [], "m.gguf", "ls", None, _M(), 6
 check(mc.loop_keeps_stock(A(long_prompt=True), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --long-prompt: the old engine choice")
 os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = "1"
 check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is False, "MOE_CACHE_PROMPT_OFFLOAD set: the old engine choice")
+for _off in ("0", "off", "No", " "):
+    os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = _off
+    check(mc.loop_keeps_stock(A(), [], "m.gguf", "ls", None, _M(), 65536) is True, f"MOE_CACHE_PROMPT_OFFLOAD={_off!r} asks for nothing: stays on the stock engine")
 del os.environ["MOE_CACHE_PROMPT_OFFLOAD"]
 check(mc.loop_keeps_stock(A(gpu_cache="4"), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --gpu-cache: the old engine choice")
 check(mc.loop_keeps_stock(A(n_cpu_moe="5"), [], "m.gguf", "ls", None, _M(), 65536) is False, "your --n-cpu-moe: the old engine choice")

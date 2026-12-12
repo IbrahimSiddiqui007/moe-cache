@@ -1193,11 +1193,65 @@ def ram_gib(ram_gb):
     return f"{float(ram_gb) * 1e9 / 2**30:.3f}"
 
 
-def leading_number(v):
+C_SPACE = " \t\n\v\f\r"      # C isspace(): what the plugin trims
+
+
+def c_atoi(v):
+    """C atoi(), as the plugin reads a count: leading blanks, a sign, the digits there are; no digits = 0."""
+    m = re.match(r"[ \t\n\v\f\r]*([+-]?[0-9]+)", str(v))
+    return int(m.group(1)) if m else 0
+
+
+def plugin_flag_value(v, default):
+    """src/mc_env.h flag_value as the plugin reads a MOE_CACHE_* boolean (TRAPS-D): blank = default; off / false / no = off; on / true / yes = on; a whole number is on when above 0;
+    anything else = on."""
+    s = (v or "").strip(C_SPACE).lower()
+    if not s:
+        return default
+    if s in ("off", "false", "no"):
+        return False
+    if s in ("on", "true", "yes"):
+        return True
+    try:
+        return int(s, 10) > 0
+    except ValueError:
+        return True
+
+
+def view_switch_on(v):
+    """MOE_CACHE_WIN_VIEW / MOE_CACHE_LINUX_VIEW as the plugin reads them (src/mc_env.h view_value): on unless the value says off (0 / off / false / no, any case)."""
+    return plugin_flag_value(v, True)
+
+
+def pack_wanted(v):
+    """MOE_CACHE_PACK as the plugin reads it (src/mc_env.h pack_value): unset, blank or off (0 / off / false / no, a number <= 0) = no pack."""
+    return bool((v or "").strip(C_SPACE)) and plugin_flag_value(v, True)
+
+
+def prompt_offload_wanted(v):
+    """MOE_CACHE_PROMPT_OFFLOAD as the plugin reads it (src/mc_prompt_offload.h threshold, mcenv::is_off_word): unset, blank, 0 / off / false / no (any case) = off."""
+    return (v or "").strip(C_SPACE).lower() not in ("", "0", "off", "false", "no")
+
+
+def env_ram_gib(env=None):
+    """The user's MOE_CACHE_RAM_GIB when the plugin can read it (a number of GiB, 0 to 1048576; src/mc_common.inl parse_gib), else None with one warning:
+    a typo must not switch the launcher's RAM sizing off while the plugin ignores the value too (TOOLS-1419)."""
+    v = (os.environ if env is None else env).get("MOE_CACHE_RAM_GIB")
+    if v is None or v == "":
+        return None
+    try:
+        leading_number(v, 1048576)
+        return v
+    except ValueError:
+        say_once("ram_gib_typo", f"moe-cache: MOE_CACHE_RAM_GIB={v!r} is not a number of GiB: ignored (as the plugin ignores it)")
+        return None
+
+
+def leading_number(v, hi=1e9):
     """LAUNCHER-005 (A3-22, redone 2026-11-16): the number a MOE_CACHE_MAX_RAM_GB text means, the way the plugin's mcargs::parse_number reads it: ALL of the text
     (white space around it allowed), a finite decimal, 0..1e9. "20GB", hex, inf, nan, "1_0" are typos here and there (the default cap is used). Raises ValueError."""
     t = str(v).strip(" \t\n\v\f\r")
-    if not re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", t) or not 0 <= float(t) <= 1e9:
+    if not re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", t) or not 0 <= float(t) <= hi:
         raise ValueError(v)
     return t
 
@@ -3461,6 +3515,9 @@ class Machine:
     def windows(self):
         return WINDOWS
 
+    def which(self, prog): return shutil.which(prog)
+    def ldd(self, path): return ldd(path)
+    def gpu_driver(self, name): return gpu_driver(name)
     def mem_total(self): return mem_total()
     def physical_cores(self): return physical_cores()
     def mem_cap(self): return mem_cap()
@@ -5364,15 +5421,38 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0)
             "than stock llama-server, but a later re-run on the release code did not reproduce that, so on your machine it can be slower). --stock runs plain llama-server instead (MOE_CACHE_STOCK_WHEN_FITS=1 does the same)")
 
 
+def plugin_lib_choice(ls, machine):
+    """The plugin library for this llama-server, for the launch and for `check` alike: (library, replaced). MOE_CACHE_LIB, else the build the launcher picks;
+    a MOE_CACHE_LIB built for another ggml backend API than the server uses gives way to the matching build (audit A4-01: moe-cache.bat sets it to the first
+    DLL it finds, which an older llama-server refuses to load), and then replaced = (the MOE_CACHE_LIB value, its API, the server's API), else None."""
+    lib = os.environ.get("MOE_CACHE_LIB")
+    if not lib:
+        return machine.pick_lib(ls), None
+    want, have = machine.ls_api(ls), machine.lib_api(lib)
+    if want and have and want != have:
+        alt = machine.pick_lib(ls)
+        if alt != lib and machine.lib_exists(alt) and machine.lib_api(alt) == want:
+            return alt, (lib, have, want)
+    return lib, None
+
+
+def api_fallback(ls, machine, argv=()):
+    """LAUNCHER-1224, for the launch and for `check` alike: None when no ggml backend API mismatch stops the plugin on this llama-server, else
+    (the server's API, the build's API, the build, matching_pair or None, switch): switch = the launch moves to the pair's llama-server."""
+    m = plugin_api_mismatch(ls, machine)
+    if not m:
+        return None
+    # first choice: another installed llama-server that a plugin build here fits (the kit's own bundled / patched one first); plain llama.cpp without the cache is the last resort
+    pair = matching_pair(ls, machine)
+    return m + (pair, bool(pair) and not ls_chosen_by_user(ls, argv))
+
+
 def plugin_api_mismatch(ls, machine):
     """LAUNCHER-1224: (llama-server's ggml backend API, the plugin build's API, the build) when the build plugin_lib_stage would use is for another API and no build for the
     server's API is found, else None (also when either API cannot be read: nothing is assumed)."""
-    lib = os.environ.get("MOE_CACHE_LIB") or machine.pick_lib(ls)
+    lib = plugin_lib_choice(ls, machine)[0]
     want, have = machine.ls_api(ls), machine.lib_api(lib)
     if not (want and have and want != have):
-        return None
-    alt = machine.pick_lib(ls)                # plugin_lib_stage lets a matching build replace an env value built for another API
-    if machine.lib_exists(alt) and machine.lib_api(alt) == want:
         return None
     return want, have, lib
 
@@ -5411,13 +5491,11 @@ def api_mismatch_stage(a, ls, machine, argv=()):
     (expert layers on the CPU for the cache, plugin settings) while plain llama.cpp ran it. Now the plan is made for stock llama-server, with one line that says why and how to
     get the matching build; when the user asked for something only the plugin does (--fast, --hybrid, --always-plugin) the start stops with that advice instead.
     Returns True when the plan must take the stock path (a.api_stock holds the line stock_env_stage prints)."""
-    m = plugin_api_mismatch(ls, machine)
-    if not m:
+    fb = api_fallback(ls, machine, argv)
+    if not fb:
         return False
-    want, have, lib = m
-    # first choice: another installed llama-server that a plugin build here fits (the kit's own bundled / patched one first); plain llama.cpp without the cache is the last resort
-    pair = matching_pair(ls, machine)
-    if pair and not ls_chosen_by_user(ls, argv):
+    want, have, lib, pair, switch = fb
+    if switch:
         say(f"moe-cache: {ls} needs plugin build api{want}, which is not here; using {pair[0]} (needs build api{machine.ls_api(pair[0])}) with {pair[1]} instead, so the expert "
             f"cache runs (--llama-server PATH chooses another)", err=True)
         a.llama_server = pair[0]
@@ -5433,18 +5511,9 @@ def api_mismatch_stage(a, ls, machine, argv=()):
 
 def plugin_lib_stage(ls, dry, stock, win, machine):
     """ENGINE-029, stage "plugin build": which plugin library goes with this llama-server (MOE_CACHE_LIB gives way to the matching build when its backend API differs), and the refusals: llama-server missing, plugin not built, API mismatch. Returns the library path."""
-    lib = os.environ.get("MOE_CACHE_LIB")
-    if lib:
-        # moe-cache.bat sets MOE_CACHE_LIB to the first DLL it finds (the api3 one); for an older llama-server (ggml 0.24 / 0.25) that build refuses to load.
-        # An env value built for another API than the server uses gives way to the matching build the launcher finds itself (audit A4-01)
-        want, have = machine.ls_api(ls), machine.lib_api(lib)
-        if want and have and want != have:
-            alt = machine.pick_lib(ls)
-            if alt != lib and machine.lib_exists(alt) and machine.lib_api(alt) == want:
-                say(f"moe-cache: MOE_CACHE_LIB {lib} is plugin build api{have}, {ls} needs build api{want}: using {alt} instead", err=True)
-                lib = alt
-    else:
-        lib = machine.pick_lib(ls)
+    lib, replaced = plugin_lib_choice(ls, machine)
+    if replaced:
+        say(f"moe-cache: MOE_CACHE_LIB {replaced[0]} is plugin build api{replaced[1]}, {ls} needs build api{replaced[2]}: using {lib} instead", err=True)
     if not dry and not (os.path.isfile(ls) or shutil.which(ls)):
         # before the plugin check: without llama-server the build that fits is unknown, and "plugin not built: run ./build.sh" sent kit and
         # tarball users the wrong way (audit 2026-10-29 K2)
@@ -5663,7 +5732,7 @@ def avail_reserve_gib(a, machine, stock=False, model=None):
         sg = RAM_STREAM_GIB
     if getattr(a, "exact", False):
         size = None                       # --exact: exactly the figure of before the stream term
-    d = ram_cap_decision(avail, total, windows=windows, ram_flag=a.ram, env_ram=os.environ.get("MOE_CACHE_RAM_GIB"), stock=stock, cgroup_limit=limit, model_bytes=size, stream_gib=sg)
+    d = ram_cap_decision(avail, total, windows=windows, ram_flag=a.ram, env_ram=env_ram_gib(), stock=stock, cgroup_limit=limit, model_bytes=size, stream_gib=sg)
     return (d["gib"], d["avail"], d["keep"], d) if d else None
 
 
@@ -5688,24 +5757,21 @@ def avail_limit_gb(decision, cap):
 def live_follow_off_path(machine, stock=False):
     """LAUNCHER-1277: True when the plugin will NOT follow the system's RAM while running because it keeps its experts as file mappings: Linux's default path (MOE_CACHE_LINUX_VIEW
     not 0; the plugin's mclive::follows(file_view, is_windows) is the same rule). The plugin's own start-up line is the final word (a pack or a failed mapping uses private memory)."""
-    return (not stock and not bool(getattr(machine, "windows", False)) and sys.platform.startswith("linux") and os.environ.get("MOE_CACHE_LINUX_VIEW", "") != "0"
-            and not os.environ.get("MOE_CACHE_PACK"))
+    return (not stock and not bool(getattr(machine, "windows", False)) and sys.platform.startswith("linux") and view_switch_on(os.environ.get("MOE_CACHE_LINUX_VIEW"))
+            and not pack_wanted(os.environ.get("MOE_CACHE_PACK")))
 
 
 def _prefetch_switch_on(v):
     """MOE_CACHE_PREFETCH_EXPERTS as the plugin reads it (src/mc_env.h flag_value, default on here): unset or blank = on; 0 / off / no / false = off; 1 / on / yes / true = on;
     a whole number is on when it is above 0 (so 00 and -1 are off); any other text = on."""
-    s = (v or "").strip().lower()
+    s = (v or "").strip(C_SPACE).lower()
     if not s:
         return True
     if s in ("off", "false", "no"):
         return False
     if s in ("on", "true", "yes"):
         return True
-    try:
-        return int(s, 10) > 0
-    except ValueError:
-        return True
+    return int(s, 10) > 0 if re.fullmatch(r"[+-]?[0-9]+", s) else True      # strtoll over all of it: "0_0" is a word, not the number 0
 
 
 def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
@@ -6459,7 +6525,7 @@ def loop_keeps_stock(a, extra, model, ls, listing, machine, ctx=None):
     MOE_CACHE_LOOP_UB and every other case outside loop_default_on keep the old engine choice."""
     if not getattr(a, "loop_armed", False):
         return False                               # only inside _loop_switch_plan's checked pass (fail closed: a direct call or an unchecked path keeps the old choice)
-    if getattr(a, "long_prompt", False) or os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "").strip():
+    if getattr(a, "long_prompt", False) or prompt_offload_wanted(os.environ.get("MOE_CACHE_PROMPT_OFFLOAD")):
         a.loop_switch_why = "your --long-prompt / MOE_CACHE_PROMPT_OFFLOAD asks for the plugin's prompt paths"
         return False                               # your --long-prompt / prompt offload asks for the plugin's prompt paths: the old engine choice
     own = ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe", "-ot", "--override-tensor")
@@ -6740,7 +6806,7 @@ def gpu_chunks_off(env=()):
     for k, x in env or ():
         if k == "MOE_CACHE_GPU_CHUNKS":
             v = x
-    return v is not None and str(v).strip() == "0"
+    return v is not None and c_atoi(v) == 0                  # the plugin reads it with atoi (src/mc_env.h gpu_chunks_value): any text without a number is 0 = never split
 
 
 def block_cut_on(a, env=()):
@@ -6994,7 +7060,7 @@ def prompt_offload_stage(a, env, stock, gcache="off"):
     Not with --exact (R19: everything off), --stock, --hybrid, --fast or a GPU expert cache. Sets a.prompt_offload; appends to env."""
     a.prompt_offload = False
     want = os.environ.get("MOE_CACHE_PROMPT_OFFLOAD", "")
-    if not want or want.lower() in ("0", "off", "false", "no"):
+    if not prompt_offload_wanted(want):
         return env
     why = ("--stock or a model that runs stock" if stock else "--exact" if a.exact else ("it needs the launcher's own partial-offload path for a model that fits in RAM, which --always-plugin does not take" if getattr(a, "always_plugin", False) else "it is only for the launcher's partial-offload path (a model that fits in RAM and runs the plugin for its own reasons)")
            if not getattr(a, "partial_offload", False) else "--hybrid" if a.hybrid else "--fast" if a.fast else "a GPU expert cache" if gcache != "off" else None)
@@ -8407,7 +8473,7 @@ def _launch_plan(a, extra, argv, machine):
     # longer bounds the cache at all, only llama.cpp's own GPU memory (--ram 16 on the PC: "ggml_vulkan: Device memory allocation ... failed",
     # RESULTS 60). A Linux cgroup does not count GPU memory either. So the job limit is set only for the private-memory cache
     # (MOE_CACHE_WIN_VIEW=0); --ram still sizes the cache (MOE_CACHE_RAM_GIB).
-    win_view = os.environ.get("MOE_CACHE_WIN_VIEW", "1") != "0"
+    win_view = view_switch_on(os.environ.get("MOE_CACHE_WIN_VIEW"))
     win_limit = float(a.ram) * 1e9 if (win and a.ram and method != "none (stock)" and not win_view) else None
     if a.project and not dry:
         write_server_id(slotdir, model, ctx, cmd)        # after the long-prompt stage: the KV types in cmd are final
@@ -10065,20 +10131,23 @@ def gpu_driver(name):
     return ""
 
 
-def gpu_summary(listing, ok):
+def gpu_summary(listing, ok, machine=None):
     """moe-cache-check, MG3: when llama.cpp lists more than one device, say which ones it will use and which it leaves out (one line, nothing for one device)."""
     planner_path()
     import multigpu
     listed = multigpu.DEVICE_RE.findall(listing or "")
     if len(listed) < 2:
         return
-    cards = multigpu.list_cards(listing, win_dedicated_vram() if WINDOWS else None)
+    cards = multigpu.list_cards(listing, (machine or Machine()).win_dedicated_vram() if WINDOWS else None)
     left = multigpu.skipped_igpus(listing, cards)
     ok("gpus", ", ".join(f"{c['name']} ({c['free_mib'] / 1024:.1f} GiB free)" for c in cards) + (" (llama.cpp splits layers across them; `--multi-gpu` plans the split, prototype)" if len(cards) > 1 else "")
        + (f"; left out: {', '.join(left)}" if left else ""))
 
 
-def check(argv):
+def check(argv, machine=None):
+    """`check` / `doctor`. Every fact about the computer comes from `machine` and the plugin / llama-server choice from the functions the launch uses
+    (plugin_lib_choice, api_fallback), so the two cannot answer differently (TOOLS-1419)."""
+    machine = machine or Machine()
     ap = argparse.ArgumentParser(prog="moe_cache.py check", description="check that this machine, your llama-server and your model are ready for moe-cache. Changes nothing.")
     ap.add_argument("model", nargs="?"); ap.add_argument("--llama-server", default=default_llama_server()); ap.add_argument("--ram", type=gb_arg)
     ap.add_argument("--run", action="store_true", help="also start llama-server with the plugin and a small cache for one short request (about a minute): "
@@ -10120,22 +10189,26 @@ def check(argv):
         ok("cpu pinning", "not a hybrid Intel CPU: no pinning needed")
     else:
         try:
-            hm = hybrid_masks(win_cores())
+            hm = hybrid_masks(machine.win_cores())
         except Exception:
             hm = None
         if hm:
             ok("cpu pinning", "hybrid CPU: threads are pinned to the performance cores automatically")
-        elif getattr(win_cores, "groups", 1) > 1:
+        elif machine.win_core_groups() > 1:
             ok("cpu pinning", WIN_GROUPS_NOTE)
         else:
             ok("cpu pinning", "no hybrid cores: no pinning")
-    lsp = shutil.which(a.llama_server)
+    lsp = machine.which(a.llama_server)
+    fb = api_fallback(lsp, machine, argv) if lsp else None
+    if fb and fb[4]:             # the launch moves to another installed llama-server: check that one
+        warn("llama-server", f"{lsp} uses ggml backend API {fb[0]}, which no plugin build here fits: a start uses {fb[3][0]} instead (--llama-server PATH chooses another)")
+        lsp = fb[3][0]
     if not lsp:
-        fail("llama-server", f"not found ('{a.llama_server}'); looked: {ls_looked()}; pass --llama-server PATH" +
+        fail("llama-server", f"not found ('{a.llama_server}'); looked: {machine.ls_looked()}; pass --llama-server PATH" +
              (r' (or unpack the official llama.cpp release to C:\llama, or set it once: setx LLAMA_SERVER "D:\path\to\llama-server.exe" and open a new window)' if WINDOWS else " (or run ./install.sh, or put llama-server on the PATH)"))
     else:
         try:
-            v = subprocess.run([lsp, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            v = machine.run([lsp, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             vtxt = v.stdout + v.stderr
             m = re.search(r"commit [0-9a-f]+", vtxt)
         except Exception:
@@ -10154,17 +10227,21 @@ def check(argv):
                  ("b11669, b11966, b12064, b12207, b12651 and b12969 on Windows" if WINDOWS else "three llama.cpp commits on Linux (998200491 = b12207, f5e6915c2 = b12651 and 74e7f4465 = b12969)") +
                  ". Other builds usually work; if the plugin does not load, the lines below say so (moe_cache.py update --check shows the newest build)")
         if not WINDOWS:
-            if "libggml-base" in ldd(lsp):
+            if "libggml-base" in machine.ldd(lsp):
                 ok("shared ggml", "libggml-base is a shared library")
             else:
                 fail("shared ggml", "this llama-server has ggml built in; the plugin cannot be loaded (use a build with BUILD_SHARED_LIBS=ON)")
-    lib = os.environ.get("MOE_CACHE_LIB") or (pick_lib(lsp) if lsp else default_lib())
-    if not os.path.isfile(lib):
+    lib, replaced = plugin_lib_choice(lsp, machine) if lsp else (os.environ.get("MOE_CACHE_LIB") or default_lib(), None)
+    if replaced:
+        warn("MOE_CACHE_LIB", f"{replaced[0]} is plugin build api{replaced[1]}, this llama-server needs build api{replaced[2]}: a start uses {lib} instead")
+    if not machine.lib_exists(lib):
         if dense_model:
             info("plugin", "not built, and not needed: this model is dense (no expert tensors), so llama-server runs it without the plugin")
         elif not lsp:
             warn("plugin", "not checked: which build fits depends on llama-server, which was not found (see above)")
-        elif WINDOWS and shipped_apis() and not ls_api(lsp):
+        elif os.environ.get("MOE_CACHE_LIB"):
+            fail("plugin", f"MOE_CACHE_LIB points to a file that does not exist: {lib}")
+        elif WINDOWS and shipped_apis() and not machine.ls_api(lsp):
             fail("plugin", f"could not tell which plugin build {lsp} needs (no known version in its ggml-base.dll), so no plugin DLL was picked: "
                  f"set MOE_CACHE_LIB to the kit's ggml-moe-cache-api3.dll or -api4.dll (API {'/'.join(sorted(shipped_apis()))} ship here)")
         elif WINDOWS:
@@ -10176,16 +10253,16 @@ def check(argv):
     else:
         ok("plugin", lib)
         facts["moe-cache"] = f"{VERSION}, plugin {os.path.basename(lib)}"
-        want, have = (ls_api(lsp), lib_api(lib)) if lsp else (None, None)
+        want, have = (machine.ls_api(lsp), machine.lib_api(lib)) if lsp else (None, None)
         if want and have and want != have:      # the docs send tarball / kit users here to learn which build fits (audit 2026-10-29 V1)
             fail("plugin build", f"build api{have}, this llama-server needs build api{want}: {api_advice(want)}")
         elif want and have:
             ok("plugin build", f"build api{have}, the one this llama-server needs")
         if lsp:
-            load, method = load_env(lsp, lib)
+            load, method = machine.load_env(lsp, lib)
             probe = ""
             try:
-                out = subprocess.run([lsp, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=dict(os.environ, **dict(load)))
+                out = machine.run([lsp, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=dict(os.environ, **dict(load)))
                 probe = out.stdout + out.stderr
             except Exception:
                 pass
@@ -10198,12 +10275,12 @@ def check(argv):
                 why = [l.strip() for l in probe.splitlines() if "load_backend" in l or "moe-cache:" in l][:3]
                 fail("plugin loads", f"llama-server did not list the MOE_CACHE device (method tried: {method})" + ("; llama-server said: " + " | ".join(why) if why else "")
                      + ("; on Windows an empty 'failed to load' reason usually means a missing DLL dependency or a DLL built for another ggml" if WINDOWS else ""))
-            devlist = list_devices(lsp)
-            g = pick_gpu(devlist)
+            devlist = machine.list_devices(lsp)
+            g = machine.pick_gpu(devlist)
             if g:
                 ok("gpu", f"{g[0]}: {g[1]}" + (f", {g[2]} MiB free" if g[2] else ""))
-                gpu_summary(devlist, ok)
-                drv = gpu_driver(g[1])
+                gpu_summary(devlist, ok, machine)
+                drv = machine.gpu_driver(g[1])
                 facts["gpu"] = f"{g[1]} ({g[0]})" + (f", {g[2]} MiB free" if g[2] else "") + (f", driver {drv}" if drv else "")
                 if "AMD" in g[1] and WINDOWS and drv and driver_older(drv):
                     warn("gpu driver", f"AMD driver {drv} is older than 32.0.32015.7029: Flash-Next checkpoints crash it (the launcher turns them off); update Adrenalin")
@@ -10214,22 +10291,15 @@ def check(argv):
                     warn("gpu (HIP)", hip)
                 warn("gpu", "no GPU backend in this llama-server: CPU-only mode (works, slower). For a GPU: " +
                      ("the llama.cpp release zip ...-bin-win-vulkan-x64.zip" if WINDOWS else "./install.sh --vulkan, or a llama.cpp built with -DGGML_VULKAN=ON / -DGGML_CUDA=ON"))
-    memav = cg = None
-    if WINDOWS:
-        t, av = win_memory()
-        memav = av / 1e9 if av else None
-    try:
-        for line in open("/proc/meminfo"):
-            if line.startswith("MemAvailable"):
-                memav = int(line.split()[1]) * 1024 / 1e9
-    except OSError:
-        pass
-    lim = cgroup_mem_limit()
+    av = machine.mem_free()
+    memav = av / 1e9 if av else None
+    lim = machine.cgroup_limit()
     cg = lim / 1e9 if lim else None
-    tot = win_memory()[0] / 1e9 if WINDOWS and win_memory()[0] else meminfo_total_gb()
+    tot = machine.mem_total()
+    tot = tot / 1e9 if tot else None
     facts["ram"] = (f"{tot:.0f} GB total, " if tot else "") + (f"{memav:.1f} GB available" if memav else "available unknown") + (f", cgroup limit {cg:.1f} GB" if cg else "")
     ok("memory", (f"--ram {a.ram} GB; " if a.ram else "") + (f"available {memav:.1f} GB" if memav else "available: unknown") + (f", cgroup limit {cg:.1f} GB" if cg else ""))
-    ctot, cfree = win_commit()
+    ctot, cfree = machine.win_commit()
     if ctot and cfree is not None:      # XA-3: Windows refuses memory when commit (RAM + page file) is used up, even with RAM free; llama-server then stops
         facts["ram"] += f"; commit {cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB"
         (ok if cfree >= 20e9 else warn)("commit", f"{cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)" + ("" if cfree >= 20e9 else
@@ -10303,7 +10373,7 @@ def check(argv):
                 ok("drive speed", f"{gbs:.1f} GB/s (random 1 MiB reads, 4 s)")
             # LAUNCHER-1234 row 9: the same memory and the same headroom as the launcher's stock-or-plugin decision (mem_for_server: --ram, the cgroup limit, the 7/8 cap; STOCK_HEADROOM)
             try:
-                mfs = mem_for_server(float(a.ram) if a.ram else None)
+                mfs = machine.mem_for_server(float(a.ram) if a.ram else None)
             except Exception:
                 mfs = None
             lim = (mfs / 1e9) if mfs else (float(a.ram) if a.ram else (cg or memav))

@@ -318,7 +318,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // File-view pages cost no commit; a hard working-set minimum (update_ws_min) keeps the resident ones in RAM. Which experts are resident,
         // prefetch and the executor work exactly as on Linux; only loading (touch the view instead of reading into private pages) and eviction
         // (drop the pages from the working set; they stay in the file cache) differ.
-        win_view = mcenv::env_flag("MOE_CACHE_WIN_VIEW", true);
+        win_view = mcenv::view_value(getenv("MOE_CACHE_WIN_VIEW"));
         if (pack_on) {
             win_view = false;       // the pack's reads fill private memory
         }
@@ -382,7 +382,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // cache like private memory, so the budget (tune(): RssAnon + view_bytes) is unchanged; no mlock (RLIMIT_MEMLOCK), the kernel may reclaim
         // resident experts. Laptop ABBA (Qwen3.6, 10 GB cgroup): steady decode +4.7 % (every pair +0.8 to +8.4 %), first request +49 %, tokens
         // identical (RESULTS 66); kept under the owner's rule of 2026-10-28 (every repeatable exact gain).
-        win_view = mcenv::env_flag("MOE_CACHE_LINUX_VIEW", true);
+        win_view = mcenv::view_value(getenv("MOE_CACHE_LINUX_VIEW"));
         if (pack_on) {
             win_view = false;       // the pack's reads fill private memory
         }

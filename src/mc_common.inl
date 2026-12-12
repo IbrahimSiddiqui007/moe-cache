@@ -244,19 +244,13 @@ bool load_usage(const char * path, usage_t & u, uint64_t * fp) {
 // process (llama.cpp's host buffers, KV, compute). It is a sizing target, not a guarantee: pages of the memory-mapped model file that the cache does not hold (Windows file views) are not counted here, so the whole server can use more. (size_t) -1 when off or unknown.
 size_t ram_cap() {
     static const size_t cap = [] {
-        if (const char * v = getenv("MOE_CACHE_MAX_RAM_GB")) {
-            double gb = 0.0;
-            if (mcargs::parse_number(v, 0.0, 1e9, gb)) {        // finite, whole text; a typo keeps the default cap below, as the launcher does
-                return gb > 0 ? (size_t) (gb * 1e9) : (size_t) -1;
-            }
+        const char * v = getenv("MOE_CACHE_MAX_RAM_GB");
+        bool typo = false;
+        const size_t c = mcram::cap_of(v, plat::mem_total(), &typo);
+        if (typo) {
             fprintf(stderr, "moe-cache: MOE_CACHE_MAX_RAM_GB=%s is not a number of GB: the default cap is used\n", v);
         }
-        const size_t total = plat::mem_total();
-        if (!total) {
-            return (size_t) -1;
-        }
-        const size_t keep = std::max<size_t>((size_t) 4 << 30, total / 8);
-        return total > keep ? total - keep : total / 2;
+        return c;
     }();
     return cap;
 }
