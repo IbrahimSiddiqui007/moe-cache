@@ -26,4 +26,21 @@ check(rc == -9, f"the child that ignores TERM ended by SIGKILL (return code {rc}
 try: polite.wait(timeout=3); alive = False
 except subprocess.TimeoutExpired: alive = True
 check(not alive, "the polite child is gone")
+# L-e: the group leader exits on TERM, a member of its group ignores TERM: it is still killed
+mark2 = os.path.join(T, "member.pid")
+leader = subprocess.Popen(["bash", "-c", f"(trap '' TERM; echo $BASHPID > {mark2}; while true; do sleep 0.1; done) & trap 'exit 0' TERM; wait"], start_new_session=True)
+for _ in range(100):
+    if os.path.exists(mark2) and open(mark2).read().strip(): break
+    time.sleep(0.1)
+member = int(open(mark2).read().strip())
+mc.kill_my_children(grace=1.0)
+time.sleep(0.3)
+try: os.kill(member, 0); alive = True
+except OSError: alive = False
+try: leader.wait(timeout=2)
+except subprocess.TimeoutExpired: pass
+# a killed member is a zombie of init/the subreaper at worst: check its state instead of kill(0)
+try: st = open(f"/proc/{member}/stat").read().rsplit(")", 1)[1].split()[0]
+except OSError: st = "gone"
+check(st in ("Z", "gone", "X"), f"L-e: a group member that ignored TERM is killed after its leader left (state {st})")
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

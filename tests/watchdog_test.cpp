@@ -35,6 +35,13 @@ int main() {
       m.disarm(b);
       int full[mcwatch::watchdog_t::SLOTS + 1]; for (int i = 0; i <= mcwatch::watchdog_t::SLOTS; i++) { full[i] = m.arm(); } CHECK(full[mcwatch::watchdog_t::SLOTS] == -1);   // all slots busy: not watched, no crash
       for (int i = 0; i <= mcwatch::watchdog_t::SLOTS; i++) { m.disarm(full[i]); } CHECK(m.oldest_ms() == 0); }
+    // N1 (critic 2aed5a88): many fast arm/disarm pairs must not push the start stamps ahead of the clock: a graph armed afterwards is reported at start + limit
+    { mcwatch::watchdog_t f; f.limit_ms = 1000; std::vector<std::string> fl; f.say = [&](const char * s) { fl.push_back(s); }; uint64_t g = 0, x = 0;
+      for (int i = 0; i < 200000; i++) { f.disarm(f.arm()); }
+      const uint64_t before = mcwatch::watchdog_t::now_ms(); int a = f.arm(); const uint64_t st = f.oldest_ms(); const uint64_t after = mcwatch::watchdog_t::now_ms();
+      CHECK(a >= 0 && st >= before && st <= after);                                  // the stamp is the real clock, not ahead of it
+      CHECK(!f.poll(st + 999, g, x) && f.poll(st + 1000, g, x) && fl.size() == 1);   // and the alarm comes at the limit
+      f.disarm(a); }
     // the limit 0 = off
     mcwatch::watchdog_t off; off.limit_ms = 0; int n = 0; off.say = [&](const char *) { n++; };
     uint64_t g2 = 0, x2 = 0; off.arm(); CHECK(!off.poll(off.oldest_ms() + 10000000, g2, x2) && n == 0);

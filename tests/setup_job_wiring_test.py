@@ -54,6 +54,13 @@ check(k.assigned and k.assigned[0][1].value == 2**64 - 1 and isinstance(k.assign
 check(k.flags == [0x2000] and k.AssignProcessToJobObject.argtypes == [wintypes.HANDLE, wintypes.HANDLE], "KILL_ON_JOB_CLOSE set; argtypes set")
 check(m.release_setup_job_windows() is True and k.flags == [0x2000, 0], "after setup the flag is cleared (a browser started by --open outlives the launcher)")
 check(m.release_setup_job_windows() is True, "clearing again is harmless")
+# L-a: tied, but Windows refuses to clear the flag afterwards: ONE line, False
+m = load(); lines = []; m.say = lambda msg, err=False: lines.append(msg); k = K32()
+m.tie_setup_children_to_launcher_windows(k); k.set_ok = 0
+k._set = lambda h, cls, buf, size: 0
+k.SetInformationJobObject = Fn(k, "SetInformationJobObject", lambda h, cls, buf, size: 0, (0,)); k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+m._SETUP_JOB_STATE["k32"] = k
+check(m.release_setup_job_windows() is False and len(lines) == 1 and "could not release" in lines[0], "release refused after a tie: False and exactly one line")
 # a refusal
 m = load(); lines = []; m.say = lambda msg, err=False: lines.append(msg); k = K32(assign_ok=0)
 check(m.tie_setup_children_to_launcher_windows(k) is False and len(lines) == 1 and "could not tie" in lines[0] and "\n" not in lines[0], "refused assign: False, exactly one line")

@@ -3839,9 +3839,17 @@ def kill_my_children(grace=2.0):
     shut down cleanly and write what it learned), and SIGKILL after `grace` seconds for any that is still there. Linux only: Windows has no /proc; there the launcher is tied to
     its children with a job object instead (tie_setup_children_to_launcher_windows). Returns the pids it signalled."""
     pids = my_child_pids()
+    mine = os.getpgid(os.getpid())
+    groups = {}
+    for pid in pids:
+        try:
+            groups[pid] = os.getpgid(pid)
+        except OSError:
+            pass
     def send(pid, sig):
         try:
-            os.killpg(os.getpgid(pid), sig) if os.getpgid(pid) != os.getpgid(os.getpid()) else os.kill(pid, sig)
+            g = groups.get(pid)
+            os.killpg(g, sig) if g is not None and g != mine else os.kill(pid, sig)
         except (OSError, ProcessLookupError):
             pass
     for pid in pids:
@@ -3854,14 +3862,17 @@ def kill_my_children(grace=2.0):
                 done, _ = os.waitpid(pid, os.WNOHANG)
                 if done:
                     left.discard(pid)
-            except ChildProcessError:
-                left.discard(pid)          # reaped elsewhere (the Popen object): gone
             except OSError:
-                left.discard(pid)
+                left.discard(pid)          # reaped elsewhere (the Popen object): gone
         if left:
             time.sleep(0.05)
     for pid in left:
         send(pid, signal.SIGKILL)
+    for g in {g for g in groups.values() if g != mine}:       # critic 2aed5a88 L-e: members of a child's group that ignored TERM are killed even when the leader is already gone
+        try:
+            os.killpg(g, signal.SIGKILL)
+        except OSError:
+            pass
     return pids
 
 
@@ -3925,15 +3936,20 @@ def tie_setup_children_to_launcher_windows(k32=None):
 
 def release_setup_job_windows():
     """Setup is over: the launcher's own job no longer kills on close (a browser opened by --open, or anything else the launcher starts later, outlives it; llama-server has its
-    own job from _kill_with_parent_windows). Returns True when the flag was cleared, False when there was nothing to clear or Windows refused (silent)."""
+    own job from _kill_with_parent_windows). Returns True when the flag was cleared, False when there was nothing to clear. When the launcher is tied but Windows refuses to
+    clear the flag it prints ONE line (a browser opened by --open would then end with the launcher) and returns False."""
     st = _SETUP_JOB_STATE
     if _SETUP_JOB is None or not st:
         return False
     try:
         st["info"].Basic.LimitFlags = 0
-        return bool(st["k32"].SetInformationJobObject(st["H"](_SETUP_JOB), 9, st["ctypes"].byref(st["info"]), st["ctypes"].sizeof(st["info"])))
-    except Exception:
-        return False
+        if st["k32"].SetInformationJobObject(st["H"](_SETUP_JOB), 9, st["ctypes"].byref(st["info"]), st["ctypes"].sizeof(st["info"])):
+            return True
+        why = "Windows refused"
+    except Exception as e:
+        why = f"{type(e).__name__}: {e}"
+    say(f"moe-cache: note: the launcher could not release its setup job ({why}): a browser opened by --open will end with the launcher", err=True)
+    return False
 
 
 def install_setup_sigterm(a=None):
