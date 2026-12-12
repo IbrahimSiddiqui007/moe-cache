@@ -195,6 +195,13 @@ r = pk.recommend(machine(32, 16, disk_gb=500, kind="HDD", build=12012), "chat")
 check(all(a["id"] != "deepseek-v41-flash" for a in r["alternatives"]), "DeepSeek is not offered as an alternative on an HDD")
 # the link step on this OS, and the files found in a model folder (only the first shard counts)
 fdir = os.path.join(TMP, "dsmodels"); os.makedirs(fdir)
+# small stand-in sizes (1/4096 of the catalogue's): the size rules are relative, and 240 GB + 63 GB of fake files filled the hosted Windows
+# runner's disk (v0.3.10.1 CI, "No space left on device"); restored after the find_local checks
+_size_saved = ([dict(f) for f in pk.CAT["deepseek-v41-flash"]["files"]], pk.MODELS["gpt-oss-120b"]["size"], pk.MODELS["deepseek-v41-flash"]["size"])
+for f in pk.CAT["deepseek-v41-flash"]["files"]:
+    f["bytes"] = int(f["bytes"]) // 4096
+pk.MODELS["gpt-oss-120b"]["size"] = int(pk.MODELS["gpt-oss-120b"]["size"]) // 4096
+pk.MODELS["deepseek-v41-flash"]["size"] = sum(int(f["bytes"]) for f in pk.CAT["deepseek-v41-flash"]["files"])
 for i_ in range(1, 7):         # critic m8: a shard set counts only when every shard is there and the sizes add up to the catalogue's
     n_ = os.path.join(fdir, f"DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-{i_:05d}-of-00006.gguf")
     _fb = {f["name"]: f["bytes"] for f in pk.CAT["deepseek-v41-flash"]["files"]}
@@ -208,6 +215,7 @@ check(any(x[4].startswith("incomplete: 2 of 6") for x in pk.catalogue_skips([inc
 sparsefile.truncate_path(os.path.join(fdir, "gpt-oss-120b-MXFP4.gguf"), int(pk.MODELS["gpt-oss-120b"]["size"]))       # critic m3: a single file carries its catalogue size
 loc = pk.find_local([fdir])
 check(set(loc) == {"deepseek-v41-flash", "gpt-oss-120b"} and loc["deepseek-v41-flash"].endswith("00001-of-00006.gguf"), f"find_local: the first DeepSeek shard and gpt-oss ({sorted(loc)})")
+pk.CAT["deepseek-v41-flash"]["files"][:] = _size_saved[0]; pk.MODELS["gpt-oss-120b"]["size"], pk.MODELS["deepseek-v41-flash"]["size"] = _size_saved[1], _size_saved[2]
 
 # llama-server's build number from --version (the PC's own output, and a distro build with no number)
 import subprocess
