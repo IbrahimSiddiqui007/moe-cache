@@ -4876,6 +4876,7 @@ def real_room_stage(a, g, machine):
         if room is None or room >= (driver - 256 if why_ceil else driver):
             return
         a.room_gib = room / 1024
+        a.room_driver_gib = driver / 1024      # KV27B-1: llama-server's own free figure, which its --fit places layers against (the dense 4-bit plan raises -fitt by the difference)
         if why_ceil:
             say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
                 f"trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room` shows what was learned, `moe_cache.py room --reset` forgets it, MOE_CACHE_LEARN_ROOM=0 turns it off)")
@@ -7296,6 +7297,20 @@ def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     return out
 
 
+def kv4_room_fitt_mib(a):
+    """KV27B-1: extra --fit-target MiB for an opt-in 4-bit KV plan (--kv-4bit chose a q4_0 step) on a card whose real room (a.room_gib, real_room_stage) is smaller than llama-server's
+    free figure (a.room_driver_gib): the difference. 0 in every other case (default plans are unchanged; MOE_CACHE_KV4_ROOM_FITT=0 turns it off)."""
+    try:
+        if os.environ.get("MOE_CACHE_KV4_ROOM_FITT") == "0" or not getattr(a, "kv_4bit", False) or not getattr(a, "dense_kv_types", None):
+            return 0
+        room, drv = getattr(a, "room_gib", None), getattr(a, "room_driver_gib", None)
+        if not room or not drv or drv <= room or "q4_0" not in tuple(a.dense_kv_types):
+            return 0
+        return int(round((drv - room) * 1024))
+    except Exception:
+        return 0
+
+
 def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8=False, mm_bytes=0):
     """ENGINE-029, stage "command": CPU-only mode (--device none, -ngl 0), the llama-server command line with the placement and the pinning, --auto-fit for a dense model, and the line that says what the cache will manage. Returns (the command, the arguments for llama-server)."""
     cpu_only, cpu_why = cpu_only_decision(a.cpu_only, extra, machine.list_devices(ls) if not a.cpu_only else "", bool(vram_user))
@@ -7323,6 +7338,15 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
             else:
                 mib = int(a.gpu_margin * 1024) if a.gpu_margin is not None else DENSE_FIT_TARGET_MIB
                 cmd += ["-fitt", str(mib)]; margin = f" and keeps {mib} MiB of GPU memory free (--fit-target; --gpu-margin GiB changes it)"
+                extra_mib = kv4_room_fitt_mib(a)
+                if extra_mib:
+                    # KV27B-1 (opt-in, --kv-4bit only): llama-server's --fit counts the driver's free figure, but the card keeps only the room in dedicated memory (the desktop holds the rest) and the driver
+                    # pages the difference into shared memory (PC 2026-12-12, 27B 128k q4_0 KV: 1.8 GiB shared, -fitt 256). Leave that difference free so --fit puts the layers on the CPU instead.
+                    old_mib = int(cmd[cmd.index("-fitt") + 1]); cmd[cmd.index("-fitt") + 1] = str(old_mib + extra_mib)
+                    a.kv4_fitt_note = (f"KV q4_0 plan: llama-server's free figure is {a.room_driver_gib:.2f} GiB but the card keeps {a.room_gib:.2f} GiB in dedicated memory, so --fit-target is raised "
+                                       f"from {old_mib} to {old_mib + extra_mib} MiB: --fit then keeps about {extra_mib / 1024:.1f} GiB more of the model on the CPU rather than letting the driver spill it into shared GPU memory "
+                                       "(expected shared-memory use 0, a planner estimate, not measured; PC test pending)")
+                    say("moe-cache: " + a.kv4_fitt_note)
         except Exception:
             margin = " (the llama-server's help could not be read: no --fit-target of ours)"
         # AUDIT-PUBLIC 8: the margin text above is built from what was really added to cmd (never printed for a flag that is not on the command line)

@@ -159,5 +159,16 @@ mc._GPU_PROC[:] = [0.0, ""]
 mc.win_gpu_process_text(); mc.win_gpu_process_text()
 check(len(reads) == 4, "a failed read ('') is not kept: the next plan tries again")
 gp.counters_text = _ct
+# --- KV27B-1: the opt-in 4-bit KV plan raises -fitt by the difference between llama-server's free figure and the real room ---
+a, said = stage()
+check(abs(a.room_driver_gib - 15400 / 1024) < 0.01, "gpu_stage records llama-server's own free figure beside the room (a.room_driver_gib)")
+a.dense_kv_types, a.kv_4bit = ("q4_0", "q4_0"), True
+extra_mib = mc.kv4_room_fitt_mib(a)
+check(abs(extra_mib - round((15400 / 1024 - a.room_gib) * 1024)) <= 1 and 2000 < extra_mib < 2800, f"kv4_room_fitt_mib: q4_0/q4_0 with --kv-4bit -> the difference ({extra_mib} MiB)")
+a.dense_kv_types = ("q8_0", "q4_0"); check(mc.kv4_room_fitt_mib(a) == extra_mib, "...K q8_0 / V q4_0 (also a 4-bit step) gets the same difference")
+a.dense_kv_types = ("q4_0", "q4_0"); a.kv_4bit = False; check(mc.kv4_room_fitt_mib(a) == 0, "...without --kv-4bit (default plans): 0")
+a.kv_4bit = True; os.environ["MOE_CACHE_KV4_ROOM_FITT"] = "0"; check(mc.kv4_room_fitt_mib(a) == 0, "...MOE_CACHE_KV4_ROOM_FITT=0: 0"); del os.environ["MOE_CACHE_KV4_ROOM_FITT"]
+b, _ = stage("15.0"); b.dense_kv_types, b.kv_4bit = ("q4_0", "q4_0"), True
+check(mc.kv4_room_fitt_mib(b) == 0, "...the user's own --vram: no room, 0")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)
