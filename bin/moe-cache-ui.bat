@@ -29,10 +29,13 @@ for /f "delims=" %%P in ('%WHERE% $PATH:python.exe 2^>nul') do if not defined PY
 )
 if defined PY goto have_python
 echo Python 3.8 or newer is needed: install it from https://www.python.org/downloads/ (tick "Add python.exe to PATH"), then start this again.
-pause
+if "%~1"=="" pause
 exit /b 1
 
 :have_python
+rem --version / -V: the launcher answers (the control page has no such option); other arguments go to "moe_cache.py ui"
+if /i "%~1"=="--version" goto version
+if /i "%~1"=="-V" goto version
 if defined MOE_CACHE_LIB goto have_lib
 for %%F in ("%HERE%ggml-moe-cache-api4.dll" "%HERE%..\ggml-moe-cache-api4.dll" "%HERE%ggml-moe-cache-api3.dll" "%HERE%..\ggml-moe-cache-api3.dll" "%HERE%ggml-moe-cache.dll" "%HERE%..\ggml-moe-cache.dll" "%HERE%..\build\win-api4\ggml-moe-cache.dll" "%HERE%..\build\win-api3\ggml-moe-cache.dll" "%HERE%..\build\win\ggml-moe-cache.dll") do (
   if not defined MOE_CACHE_LIB if exist "%%~fF" set "MOE_CACHE_LIB=%%~fF"
@@ -44,7 +47,12 @@ rem llama-server: the launcher looks itself (LLAMA_SERVER also as stored in the 
 if defined LLAMA_SERVER echo llama-server: "%LLAMA_SERVER%"
 
 %PY% "%HERE%moe_cache.py" ui %*
-if errorlevel 1 pause
+rem pause (so a double-clicked window can be read) only when no arguments were given: a script that passes arguments must not wait for a key
+if errorlevel 1 if "%~1"=="" pause
+exit /b
+
+:version
+%PY% "%HERE%moe_cache.py" --version
 exit /b
 
 :shortcut

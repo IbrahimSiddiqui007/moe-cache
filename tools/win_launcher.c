@@ -9,14 +9,7 @@
 #define MC_VERSION "unknown"      /* tools/make_windows_kit.sh passes -DMC_VERSION='"X.Y.Z"' */
 #endif
 
-static int same(const wchar_t *a, const wchar_t *b) { return !wcscmp(a, b); }
-
-static const wchar_t *skip_program_name(const wchar_t *c) {      /* the rest of our own command line, as Windows gave it */
-    if (*c == L'"') { c++; while (*c && *c != L'"') c++; if (*c) c++; }
-    else while (*c && *c != L' ' && *c != L'\t') c++;
-    while (*c == L' ' || *c == L'\t') c++;
-    return c;
-}
+#include "win_launcher_args.h"
 
 int wmain(void) {
     wchar_t self[32768], real[32768], sysdir[MAX_PATH], cmd[40000];
@@ -36,9 +29,9 @@ int wmain(void) {
     }
     /* WINDOWS-675: --version and --help answer here and exit; every other argument goes to moe-cache.bat (which opens the control page) */
     {
-        const wchar_t *a = skip_program_name(GetCommandLineW());
-        if (same(a, L"--version") || same(a, L"-V")) { printf("moe-cache %s\n", MC_VERSION); return 0; }
-        if (same(a, L"--help") || same(a, L"-h") || same(a, L"/?")) {
+        const wchar_t *a = mc_skip_program_name(GetCommandLineW());
+        if (mc_arg_is(a, L"--version") || mc_arg_is(a, L"-v")) { printf("moe-cache %s\n", MC_VERSION); return 0; }
+        if (mc_arg_is(a, L"--help") || mc_arg_is(a, L"-h") || mc_arg_is(a, L"/?")) {
             printf("moe-cache %s\n\n"
                    "moe-cache.exe starts the moe-cache control page (the same as moe-cache.bat) and passes its arguments on.\n"
                    "  moe-cache.exe --version   print the version and exit\n"
@@ -55,7 +48,7 @@ int wmain(void) {
     UINT s = GetSystemDirectoryW(sysdir, MAX_PATH);
     if (!s || s >= MAX_PATH) return 1;
     /* cmd /d /c ""DIR\moe-cache.bat" ARGS": /d skips AutoRun; the outer quotes are the ones cmd /c strips */
-    int k = _snwprintf(cmd, 40000, L"\"%ls\\cmd.exe\" /d /c \"\"%lsmoe-cache.bat\" %ls\"", sysdir, dir, skip_program_name(GetCommandLineW()));
+    int k = _snwprintf(cmd, 40000, L"\"%ls\\cmd.exe\" /d /c \"\"%lsmoe-cache.bat\" %ls\"", sysdir, dir, mc_skip_program_name(GetCommandLineW()));
     if (k < 0 || k >= 40000) { fwprintf(stderr, L"moe-cache: command line too long\n"); return 1; }
     wchar_t app[MAX_PATH + 16];
     _snwprintf(app, MAX_PATH + 16, L"%ls\\cmd.exe", sysdir);

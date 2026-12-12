@@ -10,6 +10,16 @@ for w in STARTF_USESTDHANDLES hStdInput hStdOutput hStdError GetStdHandle HANDLE
   grep -q "$w" tools/win_launcher.c || { echo "FAIL: tools/win_launcher.c does not use $w (std handles are not passed to cmd.exe)"; exit 1; }
 done
 echo "ok: win_launcher.c passes the std handles on"
+# the argument rules (tools/win_launcher_args.h) run natively: no Windows, no wine (the PC smoke saw --version fall through to the control page)
+NCC="${CC_NATIVE:-cc}"
+if command -v "$NCC" >/dev/null 2>&1; then
+  "$NCC" -std=c11 -Wall -Wextra -Werror -Itools tests/win_launcher_args_test.c -o /tmp/win_launcher_args_test.$$ && /tmp/win_launcher_args_test.$$ || { rm -f /tmp/win_launcher_args_test.$$; echo "FAIL: win_launcher_args_test"; exit 1; }
+  rm -f /tmp/win_launcher_args_test.$$
+else echo "SKIP: no native C compiler for win_launcher_args_test"; fi
+# the batch file: no pause for a scripted call (arguments given), and --version / -V reach moe_cache.py itself
+grep -q 'if errorlevel 1 if "%~1"=="" pause' bin/moe-cache-ui.bat || { echo "FAIL: moe-cache-ui.bat pauses after an error even when arguments were given"; exit 1; }
+grep -q 'moe_cache.py" --version' bin/moe-cache-ui.bat || { echo "FAIL: moe-cache-ui.bat does not answer --version"; exit 1; }
+echo "ok: moe-cache-ui.bat pauses only for a double-click and answers --version"
 if ! command -v "$CC" >/dev/null 2>&1; then echo "SKIP: win_launcher_test needs $CC (mingw-w64); nothing checked"; exit 0; fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 "$CC" -x c -O2 -Wall -Werror -municode -static -DMC_VERSION='"9.9.9"' -o "$T/moe-cache.exe" tools/win_launcher.c || { echo "FAIL: win_launcher.c does not compile"; exit 1; }
@@ -23,7 +33,11 @@ trap 'wineserver -k >/dev/null 2>&1; wineserver -w >/dev/null 2>&1; rm -rf "$T"'
 cd "$T"
 # WINDOWS-675: --version and --help print and exit without starting the batch file
 wine ./moe-cache.exe --version 2>/dev/null | tr -d '\r' | grep -q '^moe-cache 9.9.9$' || { echo "FAIL: moe-cache.exe --version"; exit 1; }
-echo "ok: moe-cache.exe --version prints and exits"
+for a in "--version " " --version" "-V" "--VERSION"; do
+  wine ./moe-cache.exe $a 2>/dev/null | tr -d '\r' | grep -q '^moe-cache 9.9.9$' || { echo "FAIL: moe-cache.exe [$a] did not print the version"; exit 1; }
+done
+wine ./moe-cache.exe "--version " 2>/dev/null | tr -d '\r' | grep -q '^moe-cache 9.9.9$' || { echo "FAIL: moe-cache.exe with a trailing blank did not print the version"; exit 1; }
+echo "ok: moe-cache.exe --version prints and exits (also with blanks and in capitals)"
 echo hello | wine ./moe-cache.exe xyz > out.txt 2> err.txt
 rc=$?
 fail=0
