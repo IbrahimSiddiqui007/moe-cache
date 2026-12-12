@@ -3974,13 +3974,21 @@ MMPROJ_FLAGS = ("--mmproj", "-mm")
 MMPROJ_OPT_OUT = ("--no-mmproj", "--no-mmproj-auto", "--mmproj-url", "-mmu")      # llama.cpp (common/arg.cpp): no projector, or one fetched from a URL: the launcher adds none beside them
 
 
-def normalize_mmproj(launcher_value, extra, finder):
+def normalize_mmproj(launcher_value, extra, finder, base_dir=None):
     """ONE place for every spelling of the projector (critics 7a70bb23, cc3ed9ea): -> (extra without any projector token, the projector file or None, error text or None).
     User tokens after `--` in all four spellings (`--mmproj X`, `--mmproj=X`, `-mm X`, `-mm=X`) are found with the shared flag parser; a dangling flag or an empty value is an
     error (also the launcher's own `--mmproj ""`). A value that starts with "-" is taken when that file exists. The LAST value wins (llama.cpp's rule), else the launcher's;
     "auto" (any case) is resolved by `finder()` (None = no single projector next to the model). `--no-mmproj`, `--no-mmproj-auto`, `--mmproj-url` / `-mmu` after `--` are the
     user's choice: the launcher adds no projector and says so (their tokens and values are never read as projector tokens). An earlier value that loses is named in one line
-    (after every error check, with the file `auto` resolved to). The caller appends exactly one `--mmproj FILE`."""
+    (after every error check, with the file `auto` resolved to). A relative file is looked for in the current folder, then in `base_dir` (the model's folder); a file whose
+    name starts with "-" is taken when it exists, with one line saying so. The caller appends exactly one `--mmproj FILE`."""
+    def resolve(v):
+        if os.path.isfile(v):
+            return v, "the current folder"
+        if base_dir and not os.path.isabs(v) and os.path.isfile(os.path.join(base_dir, v)):
+            return os.path.join(base_dir, v), "the model's folder"
+        return None
+    dashed = set()
     if launcher_value is not None and not launcher_value:
         return list(extra), None, "--mmproj: no projector file given (pass a file, or auto, as --mmproj auto)"
     pos = flag_positions(list(extra))
@@ -3994,8 +4002,10 @@ def normalize_mmproj(launcher_value, extra, finder):
             drop.add(i)
             if "=" in x:
                 v = x.split("=", 1)[1]
-            elif i + 1 < len(extra) and (not extra[i + 1].startswith("-") or os.path.exists(extra[i + 1])):
+            elif i + 1 < len(extra) and (not extra[i + 1].startswith("-") or resolve(extra[i + 1])):
                 v = extra[i + 1]; drop.add(i + 1); i += 1
+                if v.startswith("-"):
+                    dashed.add(v)
             else:
                 v = ""
             if not v:
@@ -4004,22 +4014,28 @@ def normalize_mmproj(launcher_value, extra, finder):
         elif i in pos and name in ("--mmproj-url", "-mmu") and x == name and i + 1 < len(extra):
             i += 1                                      # the URL is the flag's value, never a projector token
         i += 1
-    if opt_out:
-        if launcher_value or vals:
-            say(f"moe-cache: --mmproj {vals[-1] if vals else launcher_value} not added: {opt_out} after -- is your choice (no projector from the launcher)")
-        return list(extra), None, None
     rest = [x for n, x in enumerate(extra) if n not in drop]
+    if opt_out:      # your choice: no projector from the launcher and none of your own --mmproj tokens beside it (the opt-out flag and the URL stay)
+        if launcher_value:
+            say(f"moe-cache: --mmproj {launcher_value} not added: {opt_out} after -- is your choice (no projector from the launcher)")
+        for v in vals:
+            say(f"moe-cache: --mmproj {v} dropped: {opt_out} after -- is your choice")
+        return rest, None, None
     chosen = vals[-1] if vals else launcher_value
     if not chosen:
         return rest, None, None
+    where = None
     if chosen.lower() == "auto":
         f = finder()
         if not f or not os.path.isfile(f):
             return rest, None, "--mmproj auto: no single mmproj*.gguf next to the model; pass the file: --mmproj FILE"
-    elif not os.path.isfile(chosen):
-        return rest, None, f"--mmproj {chosen}: file not found: {chosen}"
     else:
-        f = chosen
+        hit = resolve(chosen)
+        if not hit:
+            return rest, None, f"--mmproj {chosen}: file not found: {chosen}"
+        f, where = hit
+    if where and (chosen in dashed or where == "the model's folder"):
+        say(f"moe-cache: --mmproj takes the file {f} ({'its name starts with - and it is a file in ' + where if chosen in dashed else 'found in ' + where})")
     for v in vals[:-1] + ([launcher_value] if vals and launcher_value else []):      # only after every error check
         say(f"moe-cache: --mmproj {v} ignored: a later --mmproj wins ({f})")
     return rest, f, None
@@ -4031,7 +4047,7 @@ def vision_dense_start(a, extra, model, stock, size, avail):
     the dense route. Returns (mmproj file, its bytes, dense, stock, size)."""
     planner_path()
     mm, mmb = None, 0
-    new_extra, mm_want, mm_err = normalize_mmproj(a.mmproj, extra, lambda: find_mmproj(model))
+    new_extra, mm_want, mm_err = normalize_mmproj(a.mmproj, extra, lambda: find_mmproj(model), os.path.dirname(os.path.abspath(model)))
     if mm_err:
         raise SystemExit(mm_err)
     if mm_want:
@@ -7308,7 +7324,7 @@ def exact_launcher_flags(cmd, user_args=()):
     upos = flag_positions(list(user_args))
     ua = list(user_args)
     # n5: `--mmproj auto` is the launcher's own option: the file on the command is the launcher's pick, so it is not "yours"; `--mmproj FILE` is yours
-    mm_auto = lambda i, x: canon(x) == "--mmproj" and ((x.split("=", 1)[1] == "auto") if "=" in x else (i + 1 < len(ua) and ua[i + 1] == "auto"))      # `--mmproj auto` and `--mmproj=auto`
+    mm_auto = lambda i, x: canon(x) == "--mmproj" and ((x.split("=", 1)[1].lower() == "auto") if "=" in x else (i + 1 < len(ua) and ua[i + 1].lower() == "auto"))      # `--mmproj auto` and `--mmproj=auto`
     users = {canon(x) for i, x in enumerate(ua) if i in upos and x.startswith("-") and not mm_auto(i, x)}
     pos = flag_positions(list(cmd))
     seen, order = {}, []

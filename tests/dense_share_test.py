@@ -206,10 +206,10 @@ with tempfile.TemporaryDirectory() as tmp:
     for q_ in (fa_, fb_): open(q_, "wb").write(b"GGUF")
     found_ = lambda: fa_                                  # what the launcher's finder returns for `auto`
     nofind_ = lambda: None
-    def nm(launcher, extra, finder=found_):
+    def nm(launcher, extra, finder=found_, base=None):
         buf_ = io.StringIO()
         with contextlib.redirect_stdout(buf_):
-            rest, f, err = mc.normalize_mmproj(launcher, list(extra), finder)
+            rest, f, err = mc.normalize_mmproj(launcher, list(extra), finder, base)
         toks = [t for t in rest if t in ("--mmproj", "-mm") or t.startswith(("--mmproj=", "-mm="))]
         return rest, f, err, toks, buf_.getvalue()
     for launcher in (None, "auto", fb_):
@@ -256,11 +256,35 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         open("-dash.gguf", "wb").write(b"GGUF")
         rest, f, err, toks, out = nm(None, ["--mmproj", "-dash.gguf", "-t", "4"])
-        check(err is None and f == "-dash.gguf" and rest == ["-t", "4"], f"N5: an existing file whose name starts with - is a value ({f}, {err})")
+        check(err is None and f == "-dash.gguf" and rest == ["-t", "4"] and "takes the file" in out, f"N5: an existing file whose name starts with - is a value ({f}, {err})")
         rest, f, err, toks, out = nm(None, ["--mmproj", "-nofile.gguf"])
         check(f is None and err and "no projector file given" in err, "N5: a -name that is no file is a dangling flag")
     finally:
         os.chdir(_cwd)
+    # critic 7a749826 F1-F3 and the next-batch N5 line
+    rest, f, err, toks, out = nm(None, ["--no-mmproj", "--mmproj", fb_])
+    check(err is None and f is None and rest == ["--no-mmproj"] and "dropped" in out, f"7a749826 F1: --no-mmproj --mmproj Y: no projector token left ({rest})")
+    rest, f, err, toks, out = nm(None, ["-mm", fb_, "-mmu", "http://h/x"])
+    check(err is None and f is None and rest == ["-mmu", "http://h/x"], f"7a749826 F1: -mm Y -mmu U: only -mmu U stays ({rest})")
+    rest, f, err, toks, out = nm("auto", ["-mm", fa_, "-mm", fb_, "--no-mmproj-auto"])
+    check(err is None and f is None and rest == ["--no-mmproj-auto"] and "not added" in out and out.count("dropped") == 2, f"7a749826 F1: two -mm values + opt-out: both dropped, launcher's not added ({rest})")
+    rest, f, err, toks, out = nm(None, ["--no-mmproj"])
+    check(err is None and f is None and rest == ["--no-mmproj"] and out == "", "7a749826 F3: --no-mmproj alone, no launcher projector: nothing is printed")
+    for au_ in ("AUTO", "Auto"):
+        for ex_ in (["--mmproj", au_], ["--mmproj=" + au_], ["-mm", au_], ["-mm=" + au_]):
+            check("--mmproj " + fa_ in mc.exact_launcher_flags(["llama-server", "-m", "M.gguf", "--mmproj", fa_], ["M.gguf"] + ex_), f"7a749826 F2: user {ex_} counts as auto in the --exact list")
+    rest, f, err, toks, out = nm(None, ["--mmproj", "-dash2.gguf"], base=tmp)
+    check(f is None and err and "no projector file given" in err, "N5: a dash name that exists nowhere is still a dangling flag")
+    open(os.path.join(tmp, "--jinja"), "wb").write(b"GGUF")
+    sub_ = os.path.join(tmp, "elsewhere"); os.makedirs(sub_, exist_ok=True)
+    _cwd2 = os.getcwd(); os.chdir(sub_)
+    try:
+        rest, f, err, toks, out = nm(None, ["--mmproj", "--jinja"], base=tmp)
+        check(err is None and f == os.path.join(tmp, "--jinja") and "takes the file" in out and "model's folder" in out, f"N5: a file named --jinja in the model's folder is taken, with a line ({out.strip()[-100:]})")
+        rest, f, err, toks, out = nm(None, ["--mmproj", "mmB.gguf"], base=tmp)
+        check(err is None and f == os.path.join(tmp, "mmB.gguf") and "found in the model's folder" in out, f"N5: a relative file is looked for in the model's folder too ({out.strip()[-100:]})")
+    finally:
+        os.chdir(_cwd2)
     for ex_ in (["-mm=" + fa_], ["--mmproj", "auto", "--mmproj", fa_]):          # through the whole launcher: one projector token on the real command
         rz = lp.run_case("linux", ["--ram", "12"], ex_, dense, tmp)
         check(rz["rc"] == 0 and sum(1 for x in cmdline(rz).split() if x in ("--mmproj", "-mm") or x.startswith(("--mmproj=", "-mm="))) == 1, f"whole launch -- {' '.join(ex_)}: one --mmproj on the command")
