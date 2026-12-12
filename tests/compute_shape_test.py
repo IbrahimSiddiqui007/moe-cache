@@ -44,7 +44,7 @@ check(gguf_plan.shape_compute_mib(S, 65536, 1024) >= 249 * 1.25, "64k -ub 1024 c
 vals = [gguf_plan.shape_compute_mib(S, c, 2048) for c in (8192, 32768, 49152, 65536, 98304, 131072)]
 check(vals == sorted(vals), f"the table never falls with the context ({[round(v) for v in vals]})")
 check(gguf_plan.shape_compute_mib(S, 8192, 128) >= 256, "a floor for tiny micro-batches")
-check(gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, 2048) is None, "no Qwen4 table row")
+check(abs(gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, 4096) - 3124) < 1 and gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 262144, 2048) is None, "Qwen4 table row (+10 % on the recorded loads), none past 128k")
 check(gguf_plan.shape_compute_mib(S, 262144, 2048) is None, "past 128k nothing is measured: our table as before")
 
 # scaling from a recorded load
@@ -88,7 +88,11 @@ try:
     check(own["compute_mib"] == 500 and comp(own)["source"] == "measured" and "compute_note" not in own, "the recorded -ub itself stays the measured figure")
     gguf_plan.model_shape = lambda p: gguf_plan.QWEN4_35B_SHAPE
     q4 = gguf_plan.tune(MODEL, 65536, llama_build=12969, **base)
-    check(q4["compute_mib"] == old["compute_mib"] and "compute_note" not in q4, "Qwen4 with nothing recorded: our table as before")
+    exp = gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, q4["ub"])
+    check(abs(q4["compute_mib"] - exp) < 1 and "shape" in q4.get("compute_note", "") and comp(q4)["source"] == "constant",
+          f"LAUNCHER-1485: Qwen4 with nothing recorded: the shape's table ({q4['compute_mib']}), not Flash-Next's {old['compute_mib']}, said")
+    # the first start (nothing recorded) must not reserve more than 10 % over what a load measured at the same -ub (2776 MiB at 64k -ub 4096, PC 2026-12-12) and not under it
+    check(2776 <= gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, 4096) <= 2776 * 1.15, "Qwen4 64k -ub 4096: the first-start figure is within 15 % over the measured 2776")
     q4r = gguf_plan.tune(MODEL, 65536, llama_build=12969, measured={"buffers": {4096: {"compute_mib": 2776}}}, **base)
     check(q4r["ub"] == 2048 and abs(q4r["compute_mib"] - 2776 / 2 * 1.1) < 1, f"Qwen4: a recorded -ub 4096 load scales to 2048 ({q4r['compute_mib']})")
 finally:

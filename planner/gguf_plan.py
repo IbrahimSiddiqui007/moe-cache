@@ -1494,11 +1494,15 @@ QWEN35B_SHAPE = ("qwen35moe", 40, 2048, 256, 8)          # (arch, block_count, e
 QWEN4_35B_SHAPE = ("qwen4exp", 41, 2048, 256, 8)         # Qwen3.8-Flash-Next is qwen4exp too, with another shape: not covered
 SCALABLE_SHAPES = (QWEN35B_SHAPE, QWEN4_35B_SHAPE)       # shapes whose buffer was measured linear in -ub
 # MiB at -ub 2048 by context, each +25 %: 32k = the laptop's 361 times the PC / laptop ratio at 64k (676 / 489; no PC figure at 32k), 64k and 128k = the PC's figure (676, 816).
-# No row past 128k (nothing measured there: our table as before) and no Qwen4 row (no figure from our PC yet).
+# No row past 128k (nothing measured there: our table as before).
 # Scaling a recorded load linearly in -ub (+10 %) is not below any measured figure of either model from any other measured -ub (tests/compute_shape_test.py).
 # The load record has no engine in its buffer key: a stock llama-server load needed more than the plugin's on the laptop (64k, -ub 2048: Qwen3.6 714 against 489,
 # Qwen4 1436 against 1420, 2026-12-05), so a stock record scaled into a plugin plan reserves too much, not too little.
-_SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020))}
+# LAUNCHER-1485: a Qwen4-35B-A3B row, +10 % (SCALE_MARGIN) on the recorded plugin loads at -ub 2048: 812 / 1420 / 2541 MiB at 32k / 64k / 128k (tests/compute_shape_test.py MEASURED;
+# 64k at -ub 4096 was 2776 on the PC, 2026-12-12 n1212m, one run = forecast). Without a row the first start after an update planned with Flash-Next's 4660 MiB at 64k -ub 4096
+# (2776 measured), reserved about 1.9 GiB too much and started with --n-cpu-moe 37 where the second start (a stored load) took 32: 12 % slower prompts, 9 % slower decode.
+_SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020)),
+                       QWEN4_35B_SHAPE: ((32768, 893), (65536, 1562), (131072, 2795))}
 _SHAPE_FLOOR_MIB = 256
 SCALE_MARGIN = 1.10                                      # on a buffer scaled from a load recorded at another -ub
 
