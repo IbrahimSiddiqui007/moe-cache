@@ -17,8 +17,11 @@ if command -v "$NCC" >/dev/null 2>&1; then
   rm -f /tmp/win_launcher_args_test.$$
 else echo "SKIP: no native C compiler for win_launcher_args_test"; fi
 # the batch file: no pause for a scripted call (arguments given), and --version / -V reach moe_cache.py itself
-grep -q 'if errorlevel 1 if "%~1"=="" pause' bin/moe-cache-ui.bat || { echo "FAIL: moe-cache-ui.bat pauses after an error even when arguments were given"; exit 1; }
+grep -qF 'if errorlevel 1 if [%1]==[] pause' bin/moe-cache-ui.bat || { echo "FAIL: moe-cache-ui.bat pauses after an error even when arguments were given"; exit 1; }
 grep -q 'moe_cache.py" --version' bin/moe-cache-ui.bat || { echo "FAIL: moe-cache-ui.bat does not answer --version"; exit 1; }
+# L7 (critic 644ebfd7): no %~1 test left (an argument with an embedded quote broke the if lines); the bracket forms are used, also for the quoted spelling
+grep -q '%~1' bin/moe-cache-ui.bat && { echo "FAIL: moe-cache-ui.bat still tests %~1"; exit 1; }
+grep -qF 'if /i [%1]==["--version"] goto version' bin/moe-cache-ui.bat || { echo "FAIL: the quoted --version spelling is not handled"; exit 1; }
 echo "ok: moe-cache-ui.bat pauses only for a double-click and answers --version"
 if ! command -v "$CC" >/dev/null 2>&1; then echo "SKIP: win_launcher_test needs $CC (mingw-w64); nothing checked"; exit 0; fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

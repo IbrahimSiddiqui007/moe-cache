@@ -844,9 +844,9 @@ static mcwatch::watchdog_t & graph_watch() {
 }
 static thread_local int g_watch_depth = 0;
 struct watch_scope_t {          // RAII: an exception out of the compute call still disarms
-    mcwatch::watchdog_t & w; const bool outer;
-    explicit watch_scope_t(mcwatch::watchdog_t & ww) : w(ww), outer(g_watch_depth++ == 0 && ww.limit_ms != 0) { if (outer) { w.arm(); } }
-    ~watch_scope_t() { g_watch_depth--; if (outer) { w.disarm(); } }
+    mcwatch::watchdog_t & w; const bool outer; int slot = -1;
+    explicit watch_scope_t(mcwatch::watchdog_t & ww) : w(ww), outer(g_watch_depth++ == 0 && ww.limit_ms != 0) { if (outer) { slot = w.arm(); } }
+    ~watch_scope_t() { g_watch_depth--; if (outer) { w.disarm(slot); } }
 };
 
 enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {

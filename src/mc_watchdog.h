@@ -22,9 +22,12 @@
 namespace mcwatch {
 
 struct watchdog_t {
-    std::atomic<uint64_t> started_ms{0};      // steady-clock ms of the running graph's start; 0 = no graph running
+    static const int SLOTS = 32;
+    std::atomic<uint64_t> slot[SLOTS];       // steady-clock ms of the start of each graph running on some thread; 0 = free (critic 644ebfd7 L3: one slot per running graph, so two threads cannot disarm each other)
     std::atomic<uint64_t> graph_id{0};
+    std::atomic<uint64_t> last_t{0};          // start times are strictly increasing, so two graphs never share one (a graph is told apart by it)
     std::atomic<uint64_t> reports{0};         // lines printed since start (tests, stats)
+    watchdog_t() { for (auto & x : slot) { x.store(0); } }
     uint64_t limit_ms = 900000;               // 0 = off
     bool exit_action = false;
     std::function<void(const char *)> say;    // the output line; default stderr
@@ -33,14 +36,22 @@ struct watchdog_t {
     static uint64_t now_ms() {
         return (uint64_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() + 1;
     }
-    // called by the compute entry: arm at graph start (returns the id), disarm at its end
-    uint64_t arm() { started_ms.store(now_ms(), std::memory_order_release); return graph_id.fetch_add(1) + 1; }
-    void disarm() { started_ms.store(0, std::memory_order_release); }
+    // called by the compute entry: arm at graph start (returns the slot to pass to disarm; -1 when all slots are busy = this graph is not watched), disarm at its end
+    int arm() {
+        graph_id.fetch_add(1);
+        uint64_t t = now_ms(), prev = last_t.load();
+        do { if (t <= prev) { t = prev + 1; } } while (!last_t.compare_exchange_weak(prev, t));
+        for (int i = 0; i < SLOTS; i++) { uint64_t z = 0; if (slot[i].compare_exchange_strong(z, t, std::memory_order_acq_rel)) { return i; } }
+        return -1;
+    }
+    void disarm(int i) { if (i >= 0 && i < SLOTS) { slot[i].store(0, std::memory_order_release); } }
+    // the start of the oldest graph still running; 0 = none
+    uint64_t oldest_ms() const { uint64_t m = 0; for (const auto & x : slot) { const uint64_t v = x.load(std::memory_order_acquire); if (v && (!m || v < m)) { m = v; } } return m; }
 
     // one poll: true when it printed. `last_report_ms` is the watcher's own memory of the last line for this graph (doubles each time)
     bool poll(uint64_t now, uint64_t & last_gid, uint64_t & next_ms) {
-        const uint64_t st = started_ms.load(std::memory_order_acquire);
-        const uint64_t gid = graph_id.load();
+        const uint64_t st = oldest_ms();
+        const uint64_t gid = st;                  // a graph is told apart by its start time
         if (!limit_ms || !st) { return false; }
         if (gid != last_gid) { last_gid = gid; next_ms = limit_ms; }
         const uint64_t ran = now > st ? now - st : 0;

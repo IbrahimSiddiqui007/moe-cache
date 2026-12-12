@@ -3833,17 +3833,35 @@ def my_child_pids():
     return out
 
 
-def kill_my_children():
+def kill_my_children(grace=2.0):
     """SERVER-1375 / TEST-1439 (R22): a SIGTERM while the launcher is still in its setup used to end it at once and leave the probe it was waiting on (llama-server --version
-    / --list-devices) running to its own time limit. The launcher's own children (and their groups) get SIGKILL first. Linux only: Windows has no /proc; there the launcher is tied to
+    / --list-devices) running to its own time limit. The launcher's own children (and their groups) get SIGTERM first (critic 644ebfd7 L4: a server that was just started can
+    shut down cleanly and write what it learned), and SIGKILL after `grace` seconds for any that is still there. Linux only: Windows has no /proc; there the launcher is tied to
     its children with a job object instead (tie_setup_children_to_launcher_windows). Returns the pids it signalled."""
     pids = my_child_pids()
+    def send(pid, sig):
+        try:
+            os.killpg(os.getpgid(pid), sig) if os.getpgid(pid) != os.getpgid(os.getpid()) else os.kill(pid, sig)
+        except (OSError, ProcessLookupError):
+            pass
     for pid in pids:
-        for sig in (signal.SIGKILL,):
+        send(pid, signal.SIGTERM)
+    end = time.time() + grace
+    left = set(pids)
+    while left and time.time() < end:
+        for pid in list(left):
             try:
-                os.killpg(os.getpgid(pid), sig) if os.getpgid(pid) != os.getpgid(os.getpid()) else os.kill(pid, sig)
-            except (OSError, ProcessLookupError):
-                pass
+                done, _ = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    left.discard(pid)
+            except ChildProcessError:
+                left.discard(pid)          # reaped elsewhere (the Popen object): gone
+            except OSError:
+                left.discard(pid)
+        if left:
+            time.sleep(0.05)
+    for pid in left:
+        send(pid, signal.SIGKILL)
     return pids
 
 

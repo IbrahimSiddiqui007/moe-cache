@@ -14,30 +14,39 @@ int main() {
     std::vector<std::string> lines; w.say = [&](const char * s) { lines.push_back(s); };
     uint64_t gid = 0, next = 0;
     CHECK(!w.poll(mcwatch::watchdog_t::now_ms(), gid, next));                 // nothing running
-    w.arm();
-    const uint64_t t0 = w.started_ms.load();
+    int s0 = w.arm();
+    const uint64_t t0 = w.oldest_ms();
     CHECK(!w.poll(t0 + 999, gid, next));                                      // under the limit
     CHECK(w.poll(t0 + 1000, gid, next) && lines.size() == 1);                 // at the limit: one line
     CHECK(lines[0].find("29926") != std::string::npos && lines[0].find("restart") != std::string::npos);
     CHECK(!w.poll(t0 + 1500, gid, next));                                     // not again before the time doubles
     CHECK(w.poll(t0 + 2000, gid, next) && lines.size() == 2);                 // again at twice the time
-    w.disarm();
+    w.disarm(s0);
     CHECK(!w.poll(t0 + 5000, gid, next));                                     // finished graphs are quiet
-    w.arm(); const uint64_t t1 = w.started_ms.load();
+    int s1 = w.arm(); const uint64_t t1 = w.oldest_ms();
     CHECK(!w.poll(t1 + 500, gid, next) && w.poll(t1 + 1000, gid, next) && lines.size() == 3);   // a new graph starts from the limit again
-    w.disarm();
+    w.disarm(s1);
+    // L3: two graphs at once (two threads): the first one finishing does not hide the second; the second finishing does not hide the first
+    { mcwatch::watchdog_t m; m.limit_ms = 1000; std::vector<std::string> ml; m.say = [&](const char * s) { ml.push_back(s); }; uint64_t g = 0, x = 0;
+      int a = m.arm(), b = m.arm(); const uint64_t ta = m.oldest_ms(); CHECK(a != b && a >= 0 && b >= 0);
+      m.disarm(b); CHECK(m.oldest_ms() == ta && m.poll(ta + 1000, g, x) && ml.size() == 1);   // b ended: a is still watched
+      m.disarm(a); CHECK(m.oldest_ms() == 0);
+      a = m.arm(); b = m.arm(); m.disarm(a); const uint64_t tb = m.oldest_ms(); uint64_t g2 = 0, x2 = 0; CHECK(tb != 0 && m.poll(tb + 1000, g2, x2));   // a ended: b is still watched
+      m.disarm(b);
+      int full[mcwatch::watchdog_t::SLOTS + 1]; for (int i = 0; i <= mcwatch::watchdog_t::SLOTS; i++) { full[i] = m.arm(); } CHECK(full[mcwatch::watchdog_t::SLOTS] == -1);   // all slots busy: not watched, no crash
+      for (int i = 0; i <= mcwatch::watchdog_t::SLOTS; i++) { m.disarm(full[i]); } CHECK(m.oldest_ms() == 0); }
     // the limit 0 = off
     mcwatch::watchdog_t off; off.limit_ms = 0; int n = 0; off.say = [&](const char *) { n++; };
-    uint64_t g2 = 0, x2 = 0; off.arm(); CHECK(!off.poll(off.started_ms.load() + 10000000, g2, x2) && n == 0);
+    uint64_t g2 = 0, x2 = 0; off.arm(); CHECK(!off.poll(off.oldest_ms() + 10000000, g2, x2) && n == 0);
     // the exit action: the line first, then the exit hook (not the real exit)
     mcwatch::watchdog_t ex; ex.limit_ms = 100; ex.exit_action = true; std::vector<std::string> el; bool exited = false;
     ex.say = [&](const char * s) { el.push_back(s); }; ex.do_exit = [&] { exited = true; };
-    uint64_t g3 = 0, x3 = 0; ex.arm(); CHECK(ex.poll(ex.started_ms.load() + 100, g3, x3) && exited && el.size() == 1 && el[0].find("ending the process") != std::string::npos);
+    uint64_t g3 = 0, x3 = 0; ex.arm(); CHECK(ex.poll(ex.oldest_ms() + 100, g3, x3) && exited && el.size() == 1 && el[0].find("ending the process") != std::string::npos);
     // the real thread: a graph that stays armed gets reported, and the runner joins cleanly
     mcwatch::watchdog_t rw; rw.limit_ms = 60; int got = 0; rw.say = [&](const char *) { got++; };
-    { mcwatch::runner_t r(rw, 10); rw.arm(); std::this_thread::sleep_for(std::chrono::milliseconds(400)); rw.disarm(); }
+    { mcwatch::runner_t r(rw, 10); int r1 = rw.arm(); std::this_thread::sleep_for(std::chrono::milliseconds(400)); rw.disarm(r1); }
     CHECK(got >= 1);
-    { mcwatch::runner_t r(rw, 10); rw.arm(); std::this_thread::sleep_for(std::chrono::milliseconds(15)); rw.disarm(); }   // a short graph: no new line
+    { mcwatch::runner_t r(rw, 10); int r2 = rw.arm(); std::this_thread::sleep_for(std::chrono::milliseconds(15)); rw.disarm(r2); }   // a short graph: no new line
     printf(fails ? "watchdog: FAIL\n" : "watchdog: ok\n");
     return fails ? 1 : 0;
 }

@@ -10,7 +10,7 @@ def check(ok, m):
     global bad
     print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
 check("watch_scope_t ws(graph_watch());" in c and re.search(r"watch_scope_t ws\(graph_watch\(\)\);\s*st = be_compute_run\(backend, cg\);", c) is not None, "be_compute runs be_compute_run inside the watch scope")
-check("~watch_scope_t() { g_watch_depth--; if (outer) { w.disarm(); } }" in c, "the scope disarms on any exit, exceptions included")
+check("~watch_scope_t() { g_watch_depth--; if (outer) { w.disarm(slot); } }" in c, "the scope disarms on any exit, exceptions included")
 check(".detach()" in h and "start_detached" in c, "the watcher thread is detached (never joined at unload)")
 check("MOE_CACHE_GRAPH_WATCHDOG_S" in c and "MOE_CACHE_GRAPH_WATCHDOG_ACTION" in c, "both switches are read")
 d = rd("docs", "reference", "configuration.md") if os.path.isfile(os.path.join(R, "docs", "reference", "configuration.md")) else ""
