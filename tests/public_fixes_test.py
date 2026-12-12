@@ -734,7 +734,8 @@ _b = ["llama-server", "-m", "M.gguf", "--n-cpu-moe", "40", "--mmproj", "/x/mmpro
 check("--mmproj /x/mmproj.gguf" in mc.exact_launcher_flags(_b, ["M.gguf", "--mmproj", "auto"]), "n5: --mmproj auto: the launcher's file is listed")
 check(not any(x.startswith("--mmproj") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--mmproj", "/x/mmproj.gguf"])), "n5: --mmproj FILE is yours: not listed")
 check(not any(x.startswith("--no-kv-offload") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--", "-nkvo"])), "n5: -nkvo hides --no-kv-offload")
-check(not any(x.startswith("--n-cpu-moe") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--", "-cmoe"])), "n5: -cmoe hides the launcher's --n-cpu-moe")
+check(any(x.startswith("--n-cpu-moe") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--", "-cmoe"])), "n5: -cmoe does not hide the launcher's --n-cpu-moe (llama.cpp adds both overrides; the flag is still on the command)")
+check(not any(x.startswith("--n-cpu-moe") for x in mc.exact_launcher_flags(_b, ["M.gguf", "--", "-ncmoe", "20"])), "n5: -ncmoe is a spelling of --n-cpu-moe")
 class _A: exact = True; agent = False
 _l = "\n".join(mc.server_default_lines(_A(), _b, False, ["M.gguf", "--", "-fa", "off"]))
 check("flash attention" not in _l.split("--exact:")[-1], "n5: the flash-attention clause is not printed when you set -fa yourself")
@@ -772,6 +773,15 @@ with tempfile.TemporaryDirectory() as tG11:
         except ValueError as e_:
             e11 = str(e_)
         check(e11 != "" and os.path.getsize(paths11[0]) == int(fs11[0]["bytes"] * 0.95), f"n3/F2: a short shard beside a missing one: Download refuses and keeps the file ({e11[:80]})")
+# critic aac85b4d: a set whose total is right but whose shards are 0.85x and 1.31x of their own sizes: neither shard is as is (the per-shard check, not the total)
+with tempfile.TemporaryDirectory() as tG12:
+    k12 = "qwen4-35b"; fs12 = pk.CAT[k12]["files"]
+    if len(fs12) == 2:
+        tot12 = int(fs12[0]["bytes"]) + int(fs12[1]["bytes"]); a12 = int(fs12[0]["bytes"] * 0.85); b12 = tot12 - a12
+        for pp_, sz_ in zip((os.path.join(tG12, *f["path"].split("/")) for f in fs12), (a12, b12)):
+            os.makedirs(os.path.dirname(pp_), exist_ok=True); open(pp_, "wb").write(b"GGUF"); sparsefile.truncate_path(pp_, sz_)
+        st12 = dl.state_of(dl.catalogue()[k12], tG12, k12)
+        check([f.get("as_is") for f in st12["files"]] == [False, False], f"F2: shards at 0.85x and {b12 / fs12[1]['bytes']:.2f}x with the right total are not as is ({[f.get('as_is') for f in st12['files']]})")
 # n2: '1 byte', and the joined sentence of the download refusal
 check(pk.nbytes(1) == "1 byte" and pk.nbytes(2) == "2 bytes" and pk.nbytes(1500) == "1,500 bytes", "n2: nbytes is singular for 1")
 check(not re.search(r"(?<![\d,])1 bytes", e8) and "not byte-equal" in e8 and ". Nothing is downloaded" in e8 and ".. " not in e8, f"n2: the refusal sentences are joined cleanly ({e8[-120:]})")

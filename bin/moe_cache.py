@@ -7255,8 +7255,6 @@ def exact_launcher_flags(cmd, user_args=()):
     ua = list(user_args)
     # n5: `--mmproj auto` is the launcher's own option: the file on the command is the launcher's pick, so it is not "yours"; `--mmproj FILE` is yours
     users = {canon(x) for i, x in enumerate(ua) if i in upos and x.startswith("-") and not (canon(x) == "--mmproj" and i + 1 < len(ua) and ua[i + 1] == "auto")}
-    if "--cpu-moe" in users:      # your --cpu-moe / -cmoe replaces the launcher's --n-cpu-moe
-        users.add(canon("--n-cpu-moe"))
     pos = flag_positions(list(cmd))
     seen, order = {}, []
     for i, f in enumerate(cmd):

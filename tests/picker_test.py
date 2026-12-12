@@ -555,6 +555,15 @@ for _rr, _want in ((_R3, "couldn't communicate"), (_R4, "Unknown Error")):
     finally:
         pk.subprocess.run = _run
     check(_want in _p3 and "stdout line" not in _p3 and _want in _w3 and "mismatch" not in _w3 and "reboot" not in _w3, f"nvidia-smi failure (no mismatch): said verbatim, stderr first, no invented cause ({_p3!r})")
+class _R5:
+    returncode = 18; stdout = ""; stderr = "  \n"
+pk.subprocess.run = lambda *a, **k: _R5()
+try:
+    pk.dedicated_vram()
+    _w5 = " | ".join(pk.recommend(machine(32, 0), "chat").get("warnings", []))
+finally:
+    pk.subprocess.run = _run
+check("failed (exit 18, no message)" in _w5 and "said" not in _w5, f"nvidia-smi failing with no output: our exit code is not quoted as its words")
 pk.dedicated_vram()
 
 print("picker test:", "PASS" if not fails else f"FAIL ({len(fails)})")
