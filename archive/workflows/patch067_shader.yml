@@ -1,5 +1,5 @@
 # PATCH-067 re-check kit (owner approved 2026-11-25): Windows Vulkan test-backend-ops + llama-bench at llama.cpp b12207,
-# variant plain = no patch, variant shader = only the four shader patches 0101-0104 (ci/patch067/). Not part of any release.
+# variant plain = no patch, variant shader = only the four shader patches 0101-0104 (archive/llama.cpp/patch067/; they were in ci/patch067/). Not part of any release.
 # Runs on a push to claude/patch067-b12207 only. A CI runner has no GPU: the PC measures (handover/sessions/main32_2026-11-25/files/PATCH-067_pc_plan.md).
 name: patch067-shader
 on:
@@ -36,7 +36,7 @@ jobs:
       - name: Apply the four shader patches (0101-0104 only)
         if: matrix.variant == 'shader'
         shell: bash
-        run: LLAMA_PATCH_DIR="$PWD/ci/patch067" LLAMA_BASE_COMMIT="$LLAMA_COMMIT" tools/apply_llama_patches.sh llama.cpp
+        run: LLAMA_PATCH_DIR="$PWD/archive/llama.cpp/patch067" LLAMA_BASE_COMMIT="$LLAMA_COMMIT" tools/apply_llama_patches.sh llama.cpp
       - name: Cache restore (Vulkan SDK installer)
         id: vksdk
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4

@@ -157,7 +157,7 @@
                  ",\"exec_mismatch\":" + std::to_string(exec_mismatch.load()) + ",\"idle_releases\":" + std::to_string(idle_releases) +
                  ",\"pool_parks\":" + std::to_string(pool ? pool->parks.load() : 0) + ",\"async_in\":" + std::to_string(async_in.load()) +
                  ",\"gpu_up_saved\":" + std::to_string(gpu_up_saved.load()) + ",\"ns_ssd_wait\":" + std::to_string(ns_ssd_wait.load()) + ",\"n_ssd_wait\":" + std::to_string(n_ssd_wait.load()) +
-                 ",\"ns_gap\":" + std::to_string(ns_gap.load()) + ",\"ns_sync\":" + std::to_string(ns_sync.load()) + ",\"ns_gpu_seg\":" + std::to_string(ns_gpu_seg.load()) +
+                 ",\"ns_gap\":" + std::to_string(ns_gap.load()) + ",\"ns_sync\":" + std::to_string(ns_sync.load()) + ",\"ext_sync_drains\":" + std::to_string(ext_sync_drains.load()) + ",\"ns_ext_sync_drains\":" + std::to_string(ns_ext_sync_drains.load()) + ",\"flush_attempts\":" + std::to_string(flush_attempts.load()) + ",\"ns_flush_attempts_whole\":" + std::to_string(ns_flush_attempts.load()) + ",\"split_inputs_read\":" + std::to_string(split_inputs_read.load()) + ",\"sync_counters_timed\":" + std::to_string(g_cnt_seg_times ? 1 : 0) + ",\"ns_gpu_seg\":" + std::to_string(ns_gpu_seg.load()) +
                  ",\"defer_evict\":" + std::to_string(defer_evict ? 1 : 0) + ",\"rel_deferred\":" + std::to_string(defer_st.deferred.load()) +
                  ",\"rel_inline_full\":" + std::to_string(defer_st.inline_full.load()) + ",\"rel_cancelled\":" + std::to_string(defer_st.cancelled.load()) +
                  ",\"rel_done\":" + std::to_string(defer_st.done.load()) + ",\"ns_release\":" + std::to_string(defer_st.ns_release.load()) +
@@ -230,6 +230,7 @@
             for (size_t i = 0; i < layer_misses.size(); i++) { j += (i ? "," : "") + std::to_string(layer_misses[i]); }
             j += "]}";
         }
+        j.insert(j.size() - 1, mcds::json_member());     // DECODE-830: "" unless MOE_CACHE_DECODE_STATS=1
         j = "moe-cache-stats " + j + "\n";
 #ifdef _WIN32
         // one write, so llama-server's own log lines (another C runtime, same file) cannot land inside the JSON (seen in the Windows CI)
@@ -350,6 +351,7 @@
 
     // the profile save and the summary lines (no thread is needed for either)
     void finish() {
+        mcds::print_summary();      // DECODE-830: nothing unless MOE_CACHE_DECODE_STATS=1
         if (trace_f) {
             fclose(trace_f);
         }
@@ -463,6 +465,21 @@
             fprintf(stderr, "moe-cache: reads straight into place %llu, via bounce buffer %llu, repacked %llu\n", (unsigned long long) direct_jobs, (unsigned long long) bounce_jobs, (unsigned long long) repack_jobs);
             if (async_in) {
                 fprintf(stderr, "moe-cache: inputs read from the GPU asynchronously: %llu\n", (unsigned long long) async_in);
+            }
+            // DECODE-1402 / audit row 8 counters. Process-wide totals (prompt and decode together). For a per-token figure take the difference between two live JSON
+            // snapshots at idle boundaries around an isolated decode window and divide by the server's generated tokens of that window.
+            // split_inputs_read and async_in are different populations (see mc_state_times.h): they give no share of blocking copies.
+            if (stats && (async_in || ext_sync_drains || flush_attempts || split_inputs_read)) {        // N2: the line is for MOE_CACHE_STATS=1 runs; without it nothing new is printed
+                fprintf(stderr, "moe-cache: sync counters: drains of queued GPU reads by synchronize calls from outside our compute (scheduler per input, backend-wide and direct syncs) %llu; "
+                        "small-node flush attempts %llu; our compute calls %llu\n",
+                        (unsigned long long) ext_sync_drains.load(), (unsigned long long) flush_attempts.load(), (unsigned long long) graphs.load());
+                if (g_cnt_seg_times) {
+                    fprintf(stderr, "moe-cache: sync counters, timed: those drains %.3fs (whole drain loop); flush attempts %.3fs (whole attempt: setup, CPU compute, cleanup); "
+                            "input copies named in our compute graphs (any source, distinct per call) %llu; reads queued by our hook (a separate count) %llu\n",
+                            ns_ext_sync_drains / 1e9, ns_flush_attempts / 1e9, (unsigned long long) split_inputs_read.load(), (unsigned long long) async_in.load());
+                } else {
+                    fprintf(stderr, "moe-cache: sync counters: times and split inputs are not counted (set MOE_CACHE_SEG_TIMES=1)\n");
+                }
             }
             fprintf(stderr, "moe-cache: time evict=%.3fs (decode %.3fs, %llu decode calls) of prep %.2fs\n",
                     evict_t.ns.load() / 1e9, evict_t.ns_dec.load() / 1e9, (unsigned long long) evict_t.calls_dec.load(), ns_prep / 1e9);

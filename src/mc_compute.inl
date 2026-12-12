@@ -355,11 +355,34 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
 void be_sync(ggml_backend_t backend);
 void be_forward_abort(moe_cache_backend_ctx * c);
 
+void be_sync_impl(ggml_backend_t backend, bool in_compute);   // defined below (DECODE-1402 counters)
+
+// DECODE-1402: the scheduler input copies named by this split's nodes, distinct per call. The scheduler names a copy "<destination backend>#<tensor>#<n>".
+// Fixed storage, nothing can throw; a call with more than 256 distinct inputs counts 256.
+static void count_split_inputs(ggml_backend_t backend, ggml_cgraph * cg) noexcept {
+    const char * me = ggml_backend_name(backend);
+    const size_t len = strlen(me);
+    const ggml_tensor * seen[256];
+    size_t n_seen = 0;
+    const int n = ggml_graph_n_nodes(cg);
+    for (int i = 0; i < n; i++) {
+        const ggml_tensor * node = ggml_graph_node(cg, i);
+        for (int k = 0; k < GGML_MAX_SRC; k++) {
+            const ggml_tensor * src = node->src[k];
+            if (src && n_seen < 256 && strncmp(src->name, me, len) == 0 && src->name[len] == '#' && std::find(seen, seen + n_seen, src) == seen + n_seen) {
+                seen[n_seen++] = src;
+            }
+        }
+    }
+    S().split_inputs_read.fetch_add(n_seen, std::memory_order_relaxed);
+}
+
 enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     auto * c = (moe_cache_backend_ctx *) backend->context;
     state_t & s = S();
     static const bool seg_times = mcenv::env_on("MOE_CACHE_SEG_TIMES");
     static const bool e1 = seg_times && mcenv::env_on("MOE_CACHE_E1_TIMES");
+    const mcds::scope_t ds_scope(mcds::CPU_PLUGIN);   // DECODE-830: off unless MOE_CACHE_DECODE_STATS=1 on a patched llama.cpp
     auto now_ns = [] { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     if (seg_times) {
         const uint64_t t = now_ns(), last = s.last_exit_ns.load();
@@ -382,7 +405,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
     const uint64_t sy0 = seg_times ? now_ns() : 0;
-    be_sync(backend);   // N15: inputs read asynchronously from the GPU (be_cpy_tensor_async) must have arrived
+    be_sync_impl(backend, true);   // N15: inputs read asynchronously from the GPU (be_cpy_tensor_async) must have arrived
     if (seg_times) {
         s.ns_sync += now_ns() - sy0;
     }
@@ -398,6 +421,9 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     }
     mcabort::begin_graph(mcabort::global());
     be_forward_abort(c);
+    if (g_cnt_seg_times) {
+        count_split_inputs(backend, cg);     // after the drain and the abort forwarding, outside the ns_sync timer
+    }
     if (c->tp_n != c->n_threads && c->tp2 && c->tp2_n == c->n_threads && CPU().set_tp) {
         // back to the other thread count (-t for decode, -tb for prompts): reuse its threadpool instead of joining and starting all threads again
         std::swap(c->tp, c->tp2);
@@ -839,12 +865,27 @@ bool async_in_on(ggml_backend_t src) {
     return strncmp(ggml_backend_name(src), "Vulkan", 6) == 0 && desc && (strstr(desc, "AMD") || strstr(desc, "Radeon"));
 }
 
-void be_sync(ggml_backend_t backend) {
+// in_compute: the call inside our own compute (the one drain that is needed); every other caller is counted as "from outside our compute" (DECODE-1402)
+void be_sync_impl(ggml_backend_t backend, bool in_compute) {
     auto * c = (moe_cache_backend_ctx *) backend->context;
+    const bool count = !in_compute && !c->async_src.empty();
+    const auto t0 = count && g_cnt_seg_times ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     for (ggml_backend_t b : c->async_src) {
         ggml_backend_synchronize(b);
     }
     c->async_src.clear();
+    if (count) {
+        if (S().stats || g_cnt_seg_times) {        // critic of 991a5da8 (X1): counted only when a stats switch is on; the OR is intended: MOE_CACHE_STATS or MOE_CACHE_SEG_TIMES (the timed report needs the count beside it)
+            S().ext_sync_drains.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (g_cnt_seg_times) {
+            S().ns_ext_sync_drains.fetch_add((uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
+        }
+    }
+}
+
+void be_sync(ggml_backend_t backend) {
+    be_sync_impl(backend, false);
 }
 
 bool be_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst, const ggml_tensor * src, ggml_tensor * dst) {

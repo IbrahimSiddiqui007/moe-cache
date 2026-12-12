@@ -829,7 +829,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // does not fit, its used experts are split into parts that fit the buffer already held: each part runs the same graph (ids of the other parts point at
     // the part's first expert and those rows are thrown away) and its rows are copied into the output. Every row comes from the same expert matrix and
     // input row as in one block. MOE_CACHE_GPU_CHUNKS=0: off (old behaviour), =N: always N parts (identity checks).
-    static const int chunks_env = getenv("MOE_CACHE_GPU_CHUNKS") ? atoi(getenv("MOE_CACHE_GPU_CHUNKS")) : -1;
+    static const int chunks_env = mcenv::gpu_chunks_value(getenv("MOE_CACHE_GPU_CHUNKS"));
     const size_t headroom = (size_t) 256 << 20;                                  // pool buffers, graph, fragmentation
     card_guard card_back{c};
     ggml_backend_dev_t gdev = s.gpu_dev;                                          // the card this block runs on (the second one only with MOE_CACHE_GPU_DEV2)
@@ -843,6 +843,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     const size_t free_low = gpu_free;
     if (s.gpu_giveback && mcgiveback::drop_held(gpu_free, gpu_tot, held, headroom, shp.shared)) {
         ggml_backend_synchronize(c->gpu);
+        mcgiveback::drop_kept_graphs(c->tmpls, [](moe_cache_backend_ctx::gpu_tmpl_t & tm) { ggml_free(tm.ctx); });      // PLUGIN-1484: kept graphs (MOE_CACHE_GPU_TMPL=1) were allocated from the buffer freed next
         ggml_gallocr_free(c->galloc);
         c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
         given_back = held;

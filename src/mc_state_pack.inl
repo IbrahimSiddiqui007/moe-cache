@@ -9,7 +9,7 @@
         // not used on its own: in CI a leftover pack silently replaced the file-view cache in a later step (tokens stayed identical, 4/4), so a user
         // who did not ask for the pack gets the tested default path
         const char * env = getenv("MOE_CACHE_PACK");
-        if (shard_paths.empty() || !mcenv::is_on(env)) {        // TRAPS-D: off / false / no are off too (MOE_CACHE_PACK=off looked for a file "off")
+        if (shard_paths.empty() || !mcenv::pack_value(env)) {      // TRAPS-D: off / false / no are off too (MOE_CACHE_PACK=off looked for a file "off")
             return;
         }
         const bool named = !mcenv::is_yes_word(env) && mcenv::trimmed(env) != "auto";

@@ -38,7 +38,7 @@ inline bool parse_number(const char * txt, double lo, double hi, double & out) {
     if (end == txt) {
         return false;
     }
-    while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') {
+    while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r' || *end == '\v' || *end == '\f') {
         end++;
     }
     if (*end != 0 || !std::isfinite(v) || v < lo || v > hi) {

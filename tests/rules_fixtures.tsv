@@ -1,0 +1,119 @@
+# TOOLS-1419: rules written twice, in the launcher (bin/moe_cache.py) and in the plugin (src/). tests/rules_parity_test.py runs BOTH over every row.
+# Columns, tab separated: rule, input, launcher answer, plugin answer, why they differ (only when they may). Different answers without a reason fail.
+# Input: \t \n \v \f \r \\ are escapes, <unset> = the variable is not set, <empty> = set to nothing. Add a row for every new case; never edit an answer to
+# make the test pass without changing the code on purpose.
+#
+# ggml version -> backend API / plugin build tag
+api	0.23.0	-	2	known: below the oldest supported ggml the launcher picks no build; the plugin's gate still reads it as API 2 and the layout check refuses a mismatch
+api	0.24.0	2	2
+api	0.25.9	2	2
+api	0.26.0	3	3
+api	0.27.0	3	3
+api	0.29.0	3	3
+api	0.99.0	3	3
+api	1.0.0	4	3	known: the launcher answers the plugin BUILD to use (api4 = ggml 1.x headers), the plugin answers the backend API
+api	1.1.0	4	3	known: as 1.0
+api	1.2.0	-	-
+api	2.0.0	-	-
+api	junk	-	-
+# MOE_CACHE_MAX_RAM_GB and physical RAM (input: text|total bytes) -> cap in bytes, or off
+ramcap	<unset>|34359738368	30064771072	30064771072
+ramcap	<unset>|68719476736	60129542144	60129542144
+ramcap	<unset>|17179869184	12884901888	12884901888
+ramcap	<unset>|3221225472	1610612736	1610612736
+ramcap	<unset>|0	off	off
+ramcap	<empty>|34359738368	30064771072	30064771072
+ramcap	0|34359738368	off	off
+ramcap	-0|34359738368	off	off
+ramcap	20|34359738368	20000000000	20000000000
+ramcap	 20.5 |34359738368	20500000000	20500000000
+ramcap	20GB|34359738368	30064771072	30064771072
+ramcap	inf|34359738368	30064771072	30064771072
+ramcap	-1|34359738368	30064771072	30064771072
+ramcap	0x10|34359738368	30064771072	30064771072
+ramcap	20|0	20000000000	20000000000
+# number text, range 0..1e9 -> value or typo
+number	4	4	4
+number	 2.5 \n	2.5	2.5
+number	\t7\r	7	7
+number	5\v	5	5
+number	5\f	5	5
+number	\v5	5	5
+number	1e1	10	10
+number	+5	5	5
+number	.5	0.5	0.5
+number	5.	5	5
+number	1e-999	0	0
+number	1e999	typo	typo
+number	512M	typo	typo
+number	4 GiB	typo	typo
+number	<empty>	typo	typo
+number	 	typo	typo
+number	abc	typo	typo
+number	inf	typo	typo
+number	nan	typo	typo
+number	0x10	typo	typo
+number	1_0	typo	typo
+number	-0.1	typo	typo
+number	1,5	typo	typo
+number	2000000000	typo	typo
+# MOE_CACHE_RAM_GIB / AVAIL_KEEP_GIB style GiB values, range 0..1048576
+gib	20	20	20
+gib	20G	typo	typo
+gib	1048576	1048576	1048576
+gib	1048577	typo	typo
+# MOE_CACHE_PREFETCH_EXPERTS (a default-on switch here)
+prefetch	<unset>	on	on
+prefetch	<empty>	on	on
+prefetch	0	off	off
+prefetch	 OFF 	off	off
+prefetch	No	off	off
+prefetch	false	off	off
+prefetch	00	off	off
+prefetch	-1	off	off
+prefetch	0_0	on	on
+prefetch	1	on	on
+prefetch	yes	on	on
+prefetch	junk	on	on
+prefetch	 0 	on	on
+prefetch	　off	on	on
+# MOE_CACHE_PROMPT_OFFLOAD
+offload	<unset>	off	off
+offload	<empty>	off	off
+offload	 	off	off
+offload	0	off	off
+offload	off	off	off
+offload	OFF	off	off
+offload	no	off	off
+offload	False	off	off
+offload	 0 	off	off
+offload	1	on	on
+offload	on	on	on
+offload	64	on	on
+offload	junk	on	on
+# MOE_CACHE_PACK
+pack	<unset>	off	off
+pack	<empty>	off	off
+pack	0	off	off
+pack	off	off	off
+pack	False	off	off
+pack	1	on	on
+pack	auto	on	on
+pack	/tmp/m.moepack	on	on
+# MOE_CACHE_WIN_VIEW / MOE_CACHE_LINUX_VIEW
+view	<unset>	on	on
+view	<empty>	on	on
+view	0	off	off
+view	off	off	off
+view	FALSE	off	off
+view	 No 	off	off
+view	1	on	on
+# MOE_CACHE_GPU_CHUNKS: off = the long-prompt block is never split
+chunks	<unset>	split	split
+chunks	0	whole	whole
+chunks	 0 	whole	whole
+chunks	off	whole	whole
+chunks	<empty>	whole	whole
+chunks	2	split	split
+chunks	2x	split	split
+chunks	-1	split	split

@@ -18,6 +18,8 @@ if ! command -v wine >/dev/null 2>&1; then echo "SKIP: wine not found, redirect 
 # a stand-in kit: the batch file prints a line to stdout, a line to stderr, and echoes what it reads from stdin
 printf '@echo off\r\necho OUT-%%1\r\necho ERR-%%1 1>&2\r\nset /p L=\r\necho IN-%%L%%\r\n' > "$T/moe-cache.bat"
 export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+# stop this throwaway prefix's wineserver and services at exit, they stay running otherwise (TOOLS-1275). Only set after WINEPREFIX: -k acts on that prefix.
+trap 'wineserver -k >/dev/null 2>&1; wineserver -w >/dev/null 2>&1; rm -rf "$T"' EXIT
 cd "$T"
 # WINDOWS-675: --version and --help print and exit without starting the batch file
 wine ./moe-cache.exe --version 2>/dev/null | tr -d '\r' | grep -q '^moe-cache 9.9.9$' || { echo "FAIL: moe-cache.exe --version"; exit 1; }

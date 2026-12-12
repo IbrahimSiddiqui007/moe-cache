@@ -117,6 +117,9 @@ check(ch and "-ot" in c3 and "-fitt" not in c3 and c3[c3.index("-ngl") + 1] == "
 check(cg.layout_from_cmd(c3, [], f)["ffn_off"] == 10, "...and reads back as 10 layers")
 Lm = cg.layout_from_cmd([x if x != "mmap" else "none" for x in cmd], [("MOE_CACHE_WIN_VIEW", "0"), ("MOE_CACHE_RAM_GIB", "9")], moe())
 check(Lm["copy_weights"] and Lm["plugin_private_gib"] == 9.0, "--load-mode none is a copy; MOE_CACHE_WIN_VIEW=0 makes the plugin cache private memory")
+for _v, _want in (("off", 9.0), ("OFF", 9.0), (" no ", 9.0), ("false", 9.0), ("-1", 9.0), ("on", 0.0), ("1", 0.0), ("", 0.0)):
+    _L = cg.layout_from_cmd([x if x != "mmap" else "none" for x in cmd], [("MOE_CACHE_WIN_VIEW", _v), ("MOE_CACHE_RAM_GIB", "9")], moe())
+    check(_L["plugin_private_gib"] == _want, f"MOE_CACHE_WIN_VIEW={_v!r} reads MOE_CACHE_RAM_GIB like =0 does when it says off (X2): {_L['plugin_private_gib']} vs {_want}")
 
 print("runtime guard")
 class Rig:

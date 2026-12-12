@@ -14,4 +14,16 @@ inline bool drop_held(size_t driver_free, size_t total, size_t held, size_t head
     return !shared && total > 0 && held > 0 && driver_free < headroom;
 }
 
+// PLUGIN-1484: the held buffer is the allocator's; graphs kept from it (MOE_CACHE_GPU_TMPL=1) point into it, so they go with it. `free_one` frees one kept graph's context.
+// Header-only on purpose (tests/giveback_test.cpp counts the frees with a fake graph type).
+template <class Vec, class FreeOne>
+inline size_t drop_kept_graphs(Vec & kept, FreeOne free_one) {
+    const size_t n = kept.size();
+    for (auto & t : kept) {
+        free_one(t);
+    }
+    kept.clear();
+    return n;
+}
+
 }  // namespace mcgiveback

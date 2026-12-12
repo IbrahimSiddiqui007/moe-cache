@@ -79,6 +79,12 @@ chk("c->on_alt = !c->on_alt;" in sw and "blocks_ran" not in sw, "PLUGIN-1454: ca
 mg = rd("src/mc_galloc.h"); fn = mg[mg.index("replace_after_failed_alloc("):]
 chk(fn.index("ggml_free(k.ctx)") < fn.index("kept.clear()") < fn.index("ggml_gallocr_free(galloc)") < fn.index("ggml_gallocr_new(buft)"), "PLUGIN-1454: kept graphs are freed before the old allocator, then a new one is made")
 chk('#include "mc_galloc.h"' in rd("src/moe_cache_plugin.cpp"), "PLUGIN-1454: the plugin includes mc_galloc.h")
+# PLUGIN-1484: the give-back drops the kept graphs (MOE_CACHE_GPU_TMPL=1) before it frees the allocator they were allocated from
+be = rd("src/mc_backend.inl")
+gb = be[be.index("mcgiveback::drop_held("):]
+gb = gb[:gb.index("given_back = held;")]
+chk("mcgiveback::drop_kept_graphs(c->tmpls" in gb and gb.index("drop_kept_graphs") < gb.index("ggml_gallocr_free(c->galloc)") and gb.index("ggml_gallocr_free(c->galloc)") < gb.index("ggml_gallocr_new"),
+    "PLUGIN-1484: give-back frees c->tmpls before the allocator is freed and recreated")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")

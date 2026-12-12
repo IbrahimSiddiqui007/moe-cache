@@ -1,0 +1,6 @@
+{
+  "include": ["bin", "planner", "tools"],
+  "exclude": ["**/__pycache__"],
+  "extraPaths": ["bin", "planner", "tools"],
+  "typeCheckingMode": "basic"
+}
