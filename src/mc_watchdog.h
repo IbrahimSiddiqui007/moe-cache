@@ -10,6 +10,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include <functional>
 #include <mutex>
 #include <condition_variable>
@@ -42,13 +46,17 @@ struct watchdog_t {
         const uint64_t ran = now > st ? now - st : 0;
         if (ran < next_ms) { return false; }
         char b[400];
-        snprintf(b, sizeof(b), "moe-cache: a graph has been running for %.0f s (limit %.0f s): the GPU may be hung (upstream llama.cpp issue 29926: the Vulkan fence wait has no timeout, "
+        snprintf(b, sizeof(b), "moe-cache: a graph computed by the plugin's backend has been running for %.0f s (limit %.0f s): the GPU, or a CPU expert read, may be hung (upstream llama.cpp issue 29926: the Vulkan fence wait has no timeout, "
                  "so decode spins with no error). Nothing can cancel it from here; %s", ran / 1000.0, limit_ms / 1000.0,
                  exit_action ? "ending the process now (MOE_CACHE_GRAPH_WATCHDOG_ACTION=exit) so a supervisor can restart it" : "restart the server if it does not return (MOE_CACHE_GRAPH_WATCHDOG_ACTION=exit does that on its own)");
         if (say) { say(b); } else { fprintf(stderr, "%s\n", b); }
         reports.fetch_add(1);
         next_ms = ran * 2;
-        if (exit_action) { if (do_exit) { do_exit(); } else { fflush(stderr); std::_Exit(3); } }
+        if (exit_action) { if (do_exit) { do_exit(); } else { fflush(stderr);
+#ifdef _WIN32
+            TerminateProcess(GetCurrentProcess(), 3);      // ExitProcess would run DLL detach code that can hang on the very driver that hung (critic 644ebfd7 L2)
+#endif
+            std::_Exit(3); } }
         return true;
     }
 };

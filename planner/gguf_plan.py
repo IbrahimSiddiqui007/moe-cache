@@ -1498,7 +1498,7 @@ SCALABLE_SHAPES = (QWEN35B_SHAPE, QWEN4_35B_SHAPE)       # shapes whose buffer w
 # Scaling a recorded load linearly in -ub (+10 %) is not below any measured figure of either model from any other measured -ub (tests/compute_shape_test.py).
 # The load record has no engine in its buffer key: a stock llama-server load needed more than the plugin's on the laptop (64k, -ub 2048: Qwen3.6 714 against 489,
 # Qwen4 1436 against 1420, 2026-12-05), so a stock record scaled into a plugin plan reserves too much, not too little.
-# LAUNCHER-1485: a Qwen4-35B-A3B row, +10 % (SCALE_MARGIN) on the recorded plugin loads at -ub 2048: 812 / 1420 / 2541 MiB at 32k / 64k / 128k (tests/compute_shape_test.py MEASURED;
+# LAUNCHER-1485: a Qwen4-35B-A3B row, +10 % (SCALE_MARGIN) on the recorded plugin loads at -ub 2048 (SOURCE: the LAPTOP's plugin loads, not the PC's; the Qwen3.6 row above uses PC figures with +25 %; the margins differ because the sources do): 812 / 1420 / 2541 MiB at 32k / 64k / 128k (tests/compute_shape_test.py MEASURED;
 # 64k at -ub 4096 was 2776 on the PC, 2026-12-12 n1212m, one run = forecast). Without a row the first start after an update planned with Flash-Next's 4660 MiB at 64k -ub 4096
 # (2776 measured), reserved about 1.9 GiB too much and started with --n-cpu-moe 37 where the second start (a stored load) took 32: 12 % slower prompts, 9 % slower decode.
 _SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020)),

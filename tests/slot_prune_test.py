@@ -40,8 +40,8 @@ os.environ["MOE_CACHE_SLOT_SAVE_DAYS"] = "50"
 check(mc.prune_old_slot_saves(D, "cur-xyz", emit=lambda m: None)[0] >= 1 and not os.path.exists(os.path.join(D, "other-ccc-s0.bin")), "MOE_CACHE_SLOT_SAVE_DAYS=50 changes the days")
 del os.environ["MOE_CACHE_SLOT_SAVE_DAYS"]
 check(mc.slot_save_days() == 30, "default is 30 days")
-# wiring: only the launcher's own folder, never under --exact
+# wiring: only the folder the launcher chose itself, never under --exact (the launch path itself is run in slot_prune_launch_test.py)
 src = open(os.path.join(R, "bin", "moe_cache.py")).read()
 i = src.index("prune_old_slot_saves(slotdir")
-check("not a.exact" in src[i - 300:i] and 'CACHE_DIR, "slots"' in src[i - 300:i], "the call is skipped under --exact and outside CACHE_DIR/slots")
+check("not a.exact" in src[i - 300:i] and "SLOT_DIR_OURS[0] == slotdir" in src[i - 300:i], "the call is skipped under --exact and for any folder the user gave")
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

@@ -826,7 +826,8 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
 
 // CACHE-271 / audit row 10: a read that failed for good (after the retries) no longer ends the server. The experts it could not fill are evicted (they must
 // never be served as resident) and this graph returns GGML_STATUS_FAILED: llama.cpp fails the request, the next request reads the experts again.
-// UPSTREAM-659: the graph watchdog (src/mc_watchdog.h): one per process, never destroyed; MOE_CACHE_GRAPH_WATCHDOG_S (default 900, 0 = off) and
+// UPSTREAM-659: the graph watchdog (src/mc_watchdog.h). SCOPE: only graphs computed by THIS backend's be_compute (the plugin's CPU experts and its long-prompt GPU block);
+// the main GPU backend's own graph compute and the scheduler's synchronize are not wrapped (critic 644ebfd7 M2; arming it from the patched llama.cpp is a follow-up). One per process, never destroyed; MOE_CACHE_GRAPH_WATCHDOG_S (default 900, 0 = off) and
 // MOE_CACHE_GRAPH_WATCHDOG_ACTION=exit. Compute calls can nest (a split inside a split run), so only the outermost call arms and disarms.
 static mcwatch::watchdog_t & graph_watch() {
     static mcwatch::watchdog_t * w = [] {
@@ -834,7 +835,7 @@ static mcwatch::watchdog_t & graph_watch() {
         const std::string sec = mcenv::trimmed(getenv("MOE_CACHE_GRAPH_WATCHDOG_S"));
         char * end = nullptr;
         const double v = sec.empty() ? 900.0 : strtod(sec.c_str(), &end);
-        p->limit_ms = (sec.empty() || (end && *end == '\0' && v >= 0)) ? (uint64_t) (v * 1000.0) : 900000;
+        p->limit_ms = (sec.empty() || (end && *end == '\0' && v >= 0 && v <= 1e7)) ? (uint64_t) (v * 1000.0) : 900000;      // inf, nan and absurd values: the default (L2: the cast of inf is undefined)
         p->exit_action = mcenv::trimmed(getenv("MOE_CACHE_GRAPH_WATCHDOG_ACTION")) == "exit";
         mcwatch::start_detached(p);
         return p;

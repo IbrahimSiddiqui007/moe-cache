@@ -3848,18 +3848,23 @@ def kill_my_children():
 
 
 _SETUP_JOB = None
+_SETUP_JOB_STATE = {}
 
 
 def tie_setup_children_to_launcher_windows(k32=None):
     """SERVER-1375 / TEST-1439, the Windows half (R22): the probes of the setup stages (llama-server --version / --list-devices) are children of the launcher; when the
     launcher is killed (task manager, a closed window, a script's TerminateProcess) they used to run on to their own time limit. The launcher puts ITSELF into a job object
     with KILL_ON_JOB_CLOSE: every child it starts afterwards is born inside that job, and when the launcher ends by any means the last handle closes and Windows kills them.
-    A launcher already inside another job (Windows 8 and later nest jobs) keeps that job too. The server's own job (_kill_with_parent_windows) is made later, inside this one.
-    Best effort: returns True when the launcher is tied; when Windows refuses (a parent job that forbids nesting or breakaway, no rights) it prints ONE line and returns False,
-    the launch goes on (the probes then keep their time limit, as before). `k32` = a stand-in for ctypes.windll.kernel32 (tests)."""
+    The flag is cleared again when setup ends (release_setup_job_windows): a browser started by --open must outlive the launcher. A launcher already inside another job
+    (Windows 8 and later nest jobs) keeps that job too. Not Windows: returns False silently. When Windows refuses (a parent job that forbids nesting or breakaway, no
+    rights) it prints ONE line and returns False, the launch goes on (the probes then keep their time limit, as before). `k32` = a stand-in for ctypes.windll.kernel32 (tests).
+    Every handle goes through wintypes.HANDLE with argtypes set: a bare Python int is converted to a 32-bit C long on Windows and the pseudo-handle -1 of GetCurrentProcess
+    overflows it (critic 644ebfd7 H2)."""
     global _SETUP_JOB
     if _SETUP_JOB is not None:
         return True
+    if k32 is None and sys.platform != "win32":
+        return False
     try:
         import ctypes
         from ctypes import wintypes
@@ -3873,17 +3878,26 @@ def tie_setup_children_to_launcher_windows(k32=None):
             _fields_ = [("Basic", BASIC), ("Io", IOC), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
                         ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
         k32 = k32 or ctypes.windll.kernel32
-        k32.CreateJobObjectW.restype = wintypes.HANDLE
-        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        H = wintypes.HANDLE
+        k32.CreateJobObjectW.restype = H
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k32.GetCurrentProcess.restype = H
+        k32.GetCurrentProcess.argtypes = []
+        k32.SetInformationJobObject.argtypes = [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.SetInformationJobObject.restype = wintypes.BOOL
+        k32.AssignProcessToJobObject.argtypes = [H, H]
+        k32.AssignProcessToJobObject.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [H]
         job = k32.CreateJobObjectW(None, None)
         info = EXT()
         info.Basic.LimitFlags = 0x2000           # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if job and k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info)) and \
-                k32.AssignProcessToJobObject(wintypes.HANDLE(job), k32.GetCurrentProcess()):
-            _SETUP_JOB = job            # never closed: it closes when the launcher ends
+        if job and k32.SetInformationJobObject(H(job), 9, ctypes.byref(info), ctypes.sizeof(info)) and \
+                k32.AssignProcessToJobObject(H(job), H(k32.GetCurrentProcess())):
+            _SETUP_JOB = job            # kept open for the launcher's life (the handle closes when it ends)
+            _SETUP_JOB_STATE.update(k32=k32, info=info, H=H, ctypes=ctypes)
             return True
         if job:
-            k32.CloseHandle(wintypes.HANDLE(job))
+            k32.CloseHandle(H(job))
         why = "Windows refused the job object"
     except Exception as e:
         why = f"{type(e).__name__}: {e}"
@@ -3891,10 +3905,26 @@ def tie_setup_children_to_launcher_windows(k32=None):
     return False
 
 
-def install_setup_sigterm():
+def release_setup_job_windows():
+    """Setup is over: the launcher's own job no longer kills on close (a browser opened by --open, or anything else the launcher starts later, outlives it; llama-server has its
+    own job from _kill_with_parent_windows). Returns True when the flag was cleared, False when there was nothing to clear or Windows refused (silent)."""
+    st = _SETUP_JOB_STATE
+    if _SETUP_JOB is None or not st:
+        return False
+    try:
+        st["info"].Basic.LimitFlags = 0
+        return bool(st["k32"].SetInformationJobObject(st["H"](_SETUP_JOB), 9, st["ctypes"].byref(st["info"]), st["ctypes"].sizeof(st["info"])))
+    except Exception:
+        return False
+
+
+def install_setup_sigterm(a=None):
     """The SIGTERM handler for the launcher's setup stages (before the server is started and run_child installs its own): kill the probe children, then end by the signal
-    as before (default action, return code -15). Windows: no signal; the launcher is tied to its children with a job object instead."""
+    as before (default action, return code -15). Windows: no signal; on a real start the launcher is tied to its children with a job object instead (not for --dry-run,
+    --plan-json or --print-systemd, which start nothing)."""
     if WINDOWS:
+        if a is None or a.dry_run or a.plan_json or a.print_systemd:
+            return False
         return tie_setup_children_to_launcher_windows()
     if threading.current_thread() is not threading.main_thread():
         return False
@@ -3909,7 +3939,7 @@ def install_setup_sigterm():
 def server(argv):
     full_argv = list(argv)
     a, extra, argv = parse_server(argv)
-    install_setup_sigterm()          # SERVER-1375 / TEST-1439: a SIGTERM during setup also ends the probe child; run_child replaces it once the server runs
+    install_setup_sigterm(a)         # SERVER-1375 / TEST-1439: a SIGTERM during setup also ends the probe child; run_child replaces it once the server runs
     if a.print_systemd:
         if not a.model:
             raise SystemExit("--print-systemd needs the model: moe-cache-server /path/MODEL.gguf --agent --print-systemd")
@@ -5039,8 +5069,10 @@ def agent_stage(a, extra, model):
             if arg_after(extra, "--slot-save-path") is None:
                 slotdir = os.path.join(CACHE_DIR, "slots", "agent"); os.makedirs(slotdir, exist_ok=True)
                 extra += ["--slot-save-path", slotdir]
+                SLOT_DIR_OURS[0] = slotdir          # LAUNCHER-1429 #13: only this folder, the one the launcher chose, is ever pruned
             else:
                 slotdir = arg_after(extra, "--slot-save-path")
+                SLOT_DIR_OURS[0] = None
     return alias, slotdir
 
 
@@ -7558,7 +7590,7 @@ def exact_launcher_flags(cmd, user_args=()):
     flag on it, by its first spelling, less the llama flags you typed yourself in any spelling (`-- -lm none` counts as --load-mode; `--cache-ram=4096` too), the
     model / context / port / host, and values equal to llama-server's own default. Launcher options are not mapped to flags on purpose (critic cbbe8687: a mapping
     hid flags the plan set by itself); the start line says "flags the launcher added", which holds for both.
-    A repeated flag (-ot) is shown once with its count; a long value is cut, except a path (it has a slash), which is shown whole. Used by the --exact start line (critics 9bbbccb3, 858ac81a)."""
+    A repeated flag (-ot) is shown once with its count; a long value is cut, except a file or folder that exists (it has a slash), which is shown whole; a URL or inline text is cut. Used by the --exact start line (critics 9bbbccb3, 858ac81a)."""
     group = {}
     for names in EXACT_FLAG_ALIASES:
         for n in names:
@@ -7590,7 +7622,7 @@ def exact_launcher_flags(cmd, user_args=()):
         if len(vs) > 1:
             out.append(f"{c} x{len(vs)}")
         else:
-            v = vs[0] if len(vs[0]) <= 40 or re.search(r"[\\/]", vs[0]) else vs[0][:37] + "..."      # a path (a projector file, a chat template) is shown whole: a cut one hides which file it is (critic fba96906)
+            v = vs[0] if len(vs[0]) <= 40 or (re.search(r"[\\/]", vs[0]) and os.path.exists(vs[0])) else vs[0][:37] + "..."      # a path (a projector file, a chat template) is shown whole: a cut one hides which file it is (critic fba96906)
             out.append(f"{c} {v}".strip())
     return out
 
@@ -8764,8 +8796,8 @@ def run_launch_plan(plan):
         # a saved state is only valid for the same model file, context and KV settings: all of them go into the name
         ident = model_identity(model, ctx, *kv_given(cmd))          # the final command, and your LLAMA_ARG_CACHE_TYPE_K / _V: a state is never reused across KV types (DeepSeek c203654e note 4)
         tag = re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}")      # file name + size + content fingerprint + ctx + KV types: files of another model never match
-        if ident and not a.exact and slotdir and os.path.realpath(slotdir).startswith(os.path.realpath(os.path.join(CACHE_DIR, "slots")) + os.sep):
-            prune_old_slot_saves(slotdir, tag.rstrip("-_"))      # LAUNCHER-1429 #13: only the launcher's own slot folder; a --slot-save-path of yours is never pruned
+        if ident and not a.exact and slotdir and SLOT_DIR_OURS[0] == slotdir:
+            prune_old_slot_saves(slotdir, tag.rstrip("-_"))      # LAUNCHER-1429 #13: only the folder the launcher chose itself; any --slot-save-path of yours (even one under the cache) is never pruned
         if ident: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag.rstrip("-_")), daemon=True).start()
     if a.agent:
         def snippets():
@@ -8904,6 +8936,7 @@ def run_launch_plan(plan):
         _LOAD_RECORDER[0] = make_load_recorder(plan)          # every load is a measurement (planner map fix 1)
     except Exception:
         _LOAD_RECORDER[0] = None
+    release_setup_job_windows()          # critic 644ebfd7 M1: setup is over, the launcher's own job stops killing on close (llama-server gets its own job)
     return run_child(cmd, dict(os.environ, **dict(env + key_env)), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
                      allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry)
 
@@ -8936,6 +8969,7 @@ def clean_stale_saves(slotdir, tag, older_than=120):
 
 
 SLOT_SAVE_DAYS_DEFAULT = 30
+SLOT_DIR_OURS = [None]      # the slot folder the launcher chose itself (no --slot-save-path from the user); never a folder of yours
 
 
 def slot_save_days():
@@ -8981,7 +9015,7 @@ def prune_old_slot_saves(slotdir, keep_tag, days=None, now=None, emit=None):
         except OSError:
             continue
         n += 1; freed += size
-        emit(f"moe-cache: slot saves: deleted {name} ({size / 2**20:.0f} MiB, {age / 86400:.0f} days old; other model, older than {days:g} days)")
+        emit(f"moe-cache: slot saves: deleted {name} ({size / 2**20:.0f} MiB, {age / 86400:.0f} days old; another model or other context / KV settings, older than {days:g} days)")
     if n:
         emit(f"moe-cache: slot saves: deleted {n} file(s), {freed / 2**20:.0f} MiB in total (--exact or MOE_CACHE_SLOT_SAVE_DAYS=0 turns this off)")
     return n, freed
