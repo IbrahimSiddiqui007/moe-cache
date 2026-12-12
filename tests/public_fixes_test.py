@@ -685,7 +685,7 @@ rd = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
 old33 = subprocess.run(["git", "-C", HERE, "show", "8bb961f2:README.md"], capture_output=True, text=True).stdout.split("\n")
 sent = next((l for l in old33 if l.startswith("**What's new in v0.3.10.**")), None)
 check(sent is None or sent in rd, "MA2: README keeps the v0.3.10 sentence word for word")
-check("[release notes v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md)" in rd and "[Release notes v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 200, "MA2: the release-notes links say the file they point at; README under 200 lines")
+check("[release notes v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md)" in rd and "[Release notes v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 200, "MA2: the release-notes links say the file they point at; README under 200 lines")
 # MA3: PLUGIN-1383 b has an off switch, a start line, documented, and honest text
 src_b = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read(); src_x = open(os.path.join(HERE, "src", "mc_exec.inl"), encoding="utf-8").read()
 cfg = open(os.path.join(HERE, "docs", "reference", "configuration.md"), encoding="utf-8").read(); cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
