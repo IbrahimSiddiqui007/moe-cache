@@ -205,6 +205,9 @@ with tempfile.TemporaryDirectory() as tmp:
     _got = mc.exact_launcher_flags(["llama-server", "-m", "M.gguf", "-ub", "1024", "-ngl", "99", "-ctk", "q8_0", "-ctv", "q4_0", "--moe-cache-mib", "900", "-c", "8192"],
                                    ["M.gguf", "--ub", "1024", "--kv-4bit", "--gpu-cache", "900"])
     check(_got == ["-ngl 99"], f"7: launcher options you typed (--ub, --kv-4bit, --gpu-cache) make their llama flags yours (critic 6add578b; {_got})")
+    _got = mc.exact_launcher_flags(["llama-server", "-m", "M.gguf", "--n-cpu-moe", "999", "--moe-cache-mib", "900", "--jinja", "--alias", "a", "--ctx-checkpoints", "0",
+                                    "--slot-save-path", "/s", "-t", "6", "-fa", "on"], ["M.gguf", "--gpu-cache", "900", "--agent", "--project", "p", "--leave-room"])
+    check(_got == ["-fa on"], f"7: --gpu-cache, --agent, --project, --leave-room make the flags they add yours (critic 990de659; {_got})")
     out, cmd = run([])
     check("--exact: no token-changing mode" not in out, "7: without --exact that line is not printed")
     check("Nothing else to tune for a dense model" in out, "10: a dense start says there is nothing else to tune, and what --ctx does")
