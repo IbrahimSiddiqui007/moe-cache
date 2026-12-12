@@ -638,6 +638,19 @@ inline bool process_exiting() {
     return false;
 #endif
 }
+// PLUGIN-1416: keep this module loaded for the life of the process (Windows). An explicit FreeLibrary of the plugin would run the static state guard's
+// destructor under the loader lock, where joining the reader, stats, save, idle and read-ahead threads can hang the unload when a thread needs the lock
+// to exit. Pinned, FreeLibrary does nothing to the module (its reference count no longer unloads it); the process exit path (process_exiting, which
+// leaves the threads to the system) is the only teardown. addr = any address inside the module. Returns true when the module is pinned. No-op on Linux.
+inline bool pin_module(const void * addr) {
+#ifdef _WIN32
+    HMODULE h = nullptr;
+    return GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCSTR) addr, &h) != 0;
+#else
+    (void) addr;
+    return false;
+#endif
+}
 // idle release (N3): drop the hard working-set minimum and empty the working set; file-view pages move to the standby list (still in RAM).
 // The same two calls as the PC measurement (the PC measurement script); no-op on Linux
 inline void ws_release() {

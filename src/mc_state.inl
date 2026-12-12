@@ -911,6 +911,8 @@ struct state_exit_t {
 state_t & S() {
     static state_t * s = new state_t;
     static state_exit_t guard{ s };
+    static const bool pinned = plat::pin_module((const void *) &S);        // PLUGIN-1416: no unload by FreeLibrary (Windows); the exit path is the only teardown
+    (void) pinned;
     return *s;
 }
 
