@@ -26,6 +26,12 @@ int main(void) {
     CHECK(ver(L"\"D:\\kits\\moe-cache.exe\" -v"));
     CHECK(mc_arg_is(mc_skip_program_name(L"moe-cache.exe /?"), L"/?"));
     CHECK(mc_arg_is(mc_skip_program_name(L"moe-cache.exe --help "), L"--help"));
+    // the exact command lines the PC gave cmdline_echo.exe under Start-Process -ArgumentList (chain31 probe 2026-12-12, len 47 / 40 / 44): the path in quotes, one blank,
+    // the argument, and ONE TRAILING BLANK (0x0020) that Start-Process adds. The old exact comparison failed on that blank and fell through to the control page.
+    CHECK(ver(L"\"C:\\dl\\c31_winexe1\\cmdline_echo.exe\" --version "));
+    CHECK(mc_arg_is(mc_skip_program_name(L"\"C:\\dl\\c31_winexe1\\cmdline_echo.exe\" -V "), L"-v"));
+    CHECK(mc_arg_is(mc_skip_program_name(L"\"C:\\dl\\c31_winexe1\\cmdline_echo.exe\" --help "), L"--help"));
+    CHECK(wcslen(L"\"C:\\dl\\c31_winexe1\\cmdline_echo.exe\" --version ") == 47);
     // what must still go to the batch file (the control page and its options)
     CHECK(!ver(L"moe-cache.exe"));
     CHECK(!ver(L"moe-cache.exe --ui-port 8071"));
