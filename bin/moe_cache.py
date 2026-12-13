@@ -4200,7 +4200,8 @@ def approx_canary(plan):
             rec = ax.stamp_read(stampdir, key)
             if rec and "kld" in rec:
                 return rec["kld"], rec["top1"]
-            say(f"moe-cache: --approx {tier}: startup canary (about 256 tokens against the exact setting; the first start of this model and kit only)")
+            say(f"moe-cache: --approx {tier}: startup canary (about 256 tokens against the exact setting; the first start of this model and kit only; "
+                "a minute or two on a GPU, at most 1 h; --no-approx-canary skips it)")
             got = raw(tier)
             if got:
                 ax.stamp_write(stampdir, key, {"kld": got[0], "top1": got[1], "tier": tier, "model": os.path.basename(plan.model), "time": int(time.time())})
