@@ -1086,6 +1086,7 @@ def list_devices(ls, ttl=60.0):
     except Exception:
         return ""
     rc_ = getattr(out, "returncode", 0)
+    _LIST_DEVICES_RC[ls] = rc_              # LAUNCHER-1519: the fallback below accepts a list only from a probe that exited with 0
     if text and rc_ != 0 and list_devices_crash_note(ls, rc_, text) is None:
         return ""                    # LAUNCHER-1519 (critic 5d329e56): a failed or partial probe is unknown, not an inventory (a complete list followed by a crash at exit is kept: the note below)
     if text:
@@ -1098,6 +1099,7 @@ def list_devices(ls, ttl=60.0):
 
 
 _LIST_DEVICES_CRASH_SHOWN = set()
+_LIST_DEVICES_RC = {}          # llama-server path -> exit code of its last --list-devices probe
 
 
 def list_devices_crash_note(ls, rc, text):
@@ -4871,7 +4873,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["long_prompt"] = True
             kw["plugin"] = getattr(a, "plan_plugin", True)          # the long-prompt GPU block only when the plugin runs (LAUNCHER-1177)
             from gguf_plan import model_shape, SCALABLE_SHAPES
-            kw["stock_row_ok"] = not kw["plugin"] and not getattr(a, "prompt_offload", False)          # the prompt-offload prototype is not the measured stock path
+            kw["stock_row_ok"] = not kw["plugin"] and not getattr(a, "prompt_offload", False) and fa_on_in(extra)          # the prompt-offload prototype is not the measured stock path
             if model_shape(model) in SCALABLE_SHAPES:          # LAUNCHER-1382: only these ask llama-server for its build; LAUNCHER-1323: the stock path too (its one measured point)
                 kw["llama_build"] = ls_build_cached(ls)
             kw["keep_ub"] = bool(getattr(a, "cuda_listing", False))        # CUDA llama-server: a stock cache keeps -ub 2048 (CACHE-1187); other backends keep the old 1024 rule
@@ -5329,9 +5331,17 @@ def gpu_stage(a, ls, win, machine, extra=None):
                 pinned = gpu_pinned(extra)
                 lst = None if pinned else machine.list_devices(ls)
                 # every device the list names counts, whether or not its memory figures are usable (critic 5d329e56: a second card with a missing or impossible figure was not counted)
-                named = re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+?)(?: \(\d+ MiB, \d+ MiB free\))?\s*$", lst or "", re.M)
+                # llama.cpp prints rows while it queries each device's memory (arg.cpp), so a probe that died after one row looks like a complete one-card list: only exit code 0 counts
+                # here (the LAUNCHER-1471 crash-at-exit case stays valid for the other callers). Every row under the header is a GPU unless its name says integrated, whatever its backend
+                # prefix is (an unknown one such as GPUOpenCL0 counts), and a CPU row is not a GPU.
+                named = [d for d in re.findall(r"^\s+([A-Za-z]\w*?\d*): (.+?)(?: \(\d+ MiB, \d+ MiB free\))?\s*$", lst or "", re.M) if not d[0].upper().startswith("CPU")]
                 real = [d for d in named if not is_igpu_name(d[1].strip())]
-                if pinned:
+                if lst and _LIST_DEVICES_RC.get(ls, 0) != 0:
+                    lst = None
+                    a.gpu_why = "the server's device probe did not exit cleanly: its list is not trusted"
+                if a.gpu_why:
+                    pass
+                elif pinned:
                     a.gpu_why = "a GPU was chosen with --device / --main-gpu / --split-mode / --tensor-split or LLAMA_ARG_DEVICE and its relatives: not guessed from the device list"
                 elif not lst:
                     a.gpu_why = "the server's device list could not be read"
@@ -5962,6 +5972,18 @@ def cpu_placement_note(line, cpu_run=False):
 
 IGPU_NAME_RE = re.compile(r"(Radeon(?:\(TM\))? Graphics|Radeon\s+\d{3}M|Radeon\s+80[56]0S|UHD Graphics|Iris|Intel\(R\) Graphics|Graphics(?: \(.*\))?$)", re.I)
 ARC_NAME_RE = re.compile(r"\bArc(?:\(TM\))?\s+(?:Pro\s+)?[AB]\d{2,3}", re.I)       # a discrete card: Arc A770, Arc B580, Arc Pro A60; `Intel(R) Arc(TM) Graphics` (Core Ultra) stays integrated
+
+
+def fa_on_in(extra):
+    """The launcher's own command has `-fa on` (the stock rows were measured with flash attention on); the user's own -fa / --flash-attn (the last one wins) may turn it off or leave it to auto."""
+    v = None
+    ex = list(extra or [])
+    for i, x in enumerate(ex):
+        if x in ("-fa", "--flash-attn"):
+            v = ex[i + 1] if i + 1 < len(ex) else ""
+        elif str(x).startswith("--flash-attn="):
+            v = str(x).split("=", 1)[1]
+    return v is None or str(v).strip().lower() in ("on", "1", "true", "enabled")
 
 
 GPU_PIN_FLAGS = ("--device", "-dev", "-ts", "--tensor-split", "-sm", "--split-mode", "--main-gpu", "-mg")

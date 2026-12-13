@@ -275,5 +275,26 @@ with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.St
 mc.default_llama_server = _dls
 check(a_.llama_server == f2 and a_.vram == "15.53", f"launch_plan swapped to the matching server ({os.path.basename(a_.llama_server)}) and took ITS list's figure: {a_.vram}")
 
+# ---- critic 8b06a8f6
+mc._LIST_DEVICES_RC["llama-server"] = 139
+a, s = stage_x(M(ROCM, False), [])
+check(a.vram is None and any("did not exit cleanly" in x for x in s), f"1. a probe that died (exit 139) after printing a row: not a list to trust: {s[:1]}")
+mc._LIST_DEVICES_RC["llama-server"] = 0
+a, s = stage_x(M(ROCM, False), [])
+check(a.vram == "15.53", "1. the same list from a probe that exited 0: used")
+UNK = "Available devices:\n  ROCm1: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\n  GPUOpenCL0: Some Accelerator\n"
+a, s = stage_x(M(UNK, False), [])
+check(a.vram is None and any("2 discrete GPUs" in x for x in s), "2. an unknown backend name (GPUOpenCL0) counts as a GPU: no guess")
+CPUROW = ROCM + "  CPU: AMD Ryzen 9 7950X (32768 MiB, 32000 MiB free)\n"
+a, s = stage_x(M(CPUROW, False), [])
+check(a.vram == "15.53", "2. a CPU row is not a GPU")
+check(mc.fa_on_in([]) and mc.fa_on_in(["-fa", "on"]) and not mc.fa_on_in(["-fa", "off"]) and not mc.fa_on_in(["--flash-attn=auto"]) and not mc.fa_on_in(["-fa", "on", "--flash-attn", "off"]) and mc.fa_on_in(["--flash-attn", "on"]),
+      "3. fa_on_in: the launcher's -fa on stays unless the user's last -fa is not on")
+mc._LS_BUILD.clear()
+a_, ex_, argv_ = mc.parse_server([mdl, "--llama-server", fake_server(12969), "--ctx", "65536", "--ram", "24", "--", "-fa", "off"])
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    _pf = mc.launch_plan(a_, ex_, argv_, machine=lpt.FakeMachine(tmp, 16304, 15400), quiet=True)
+check(_pf.tuned.get("compute_mib") == 1750, f"3. the cold launch with the user's -fa off takes the old row: {_pf.tuned.get('compute_mib')} MiB")
+
 print("FAILED" if bad else "ALL PASSED", bad)
 sys.exit(1 if bad else 0)
