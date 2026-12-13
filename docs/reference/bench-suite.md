@@ -36,7 +36,7 @@ Records are written to the `suites` folder under `benchmarks` in a checkout (git
 - Pass counts show the number of tasks (`n=`) and are marked better or worse only when their 95 % intervals (Wilson) do not overlap: 20 against 24 of 27 is not a difference. A loop or cap-hit count 0 against 1 is not either.
 - The KL rows between two *different* models carry no mark: each is the cost of its own KV cache against its own f16 run.
 - The `loops` count tests only the final answer (after the think block) with a strict rule (a 32-token window seen four times); a text cut inside the thinking is tested on its last quarter. The old 12 x 3 rule over the whole text flagged every task of the 27B calibration, passes included. Repetition inside the thinking is reported apart (`think_repeat_share`, `think_loops`; the run file keeps the repeat count and the repeated token ids per task so it can be recounted). `loops_in_passed` counts loops in tasks that passed anyway.
-- An answer is accepted only after the last `</think>`; a text cut inside the think block is a *cut*, not a pass, and counts as a cap hit. A model whose template has no think tag shows 0 thinking tokens.
+- An answer is accepted only after the last `</think>`; a text cut inside the think block is a *cut*, not a pass, and counts as a cap hit. The hard set runs with thinking on: a text with no `</think>` has no answer and all its tokens count as thinking, so a model that does not think needs `--no-think` (`tools/hard_tasks_run.py`); the suite's own run does not pass it yet.
 
 ## Fair comparisons
 

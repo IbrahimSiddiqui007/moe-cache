@@ -29,10 +29,10 @@ def repeat_stats(toks, n=32):
 
 
 def final_answer(text, stop="", thinking=True):
-    """The last `ANSWER: ...` line after the last </think> (None when there is none). With thinking on (the default) a text with no </think> that ended by cap, timeout or EOS, or that opened <think>, held only
-    thinking: a draft inside it is not accepted (the template opens the block in the prompt). With thinking=False (--no-think) the plain text is read whole."""
-    if thinking and "</think>" not in text and (stop in ("limit", "timeout") or "<think>" in text or stop == "eos"):
-        return None          # the template opens the think block in the prompt: text with no </think> that ended in the thinking (cap, timeout, EOS) holds only a draft; --no-think runs are read whole
+    """The last `ANSWER: ...` line after the last </think> (None when there is none). With thinking on (the default) a text with no </think> holds only thinking: a draft inside it is not accepted
+    (a model without a think tag needs --no-think). With thinking=False (--no-think) the plain text is read whole."""
+    if thinking and "</think>" not in text:
+        return None          # one rule (as on experimental): the template opens the think block in the prompt, so with thinking on a text with no </think> holds only thinking, whatever the stop reason; --no-think runs are read whole
     body = text.split("</think>")[-1]
     m = re.findall(r"ANSWER:\s*(.+)", body)
     return m[-1].strip().strip("`*. ") if m else None
@@ -54,12 +54,12 @@ def check(task, answer):
 
 
 def think_tokens(url, text, n_tokens, stop, thinking=True):
-    """Number of tokens before </think> (the template opens the think block in the prompt); all of them when the text was cut before the think block closed; 0 when it ended without any think tag
-    (a model or template without that tag: nothing can be said about its thinking)."""
+    """Number of tokens before </think> (the template opens the think block in the prompt); all of them when the think block never closed (any stop reason: with thinking on, no </think> means
+    the whole text is thinking); 0 with --no-think."""
     if not thinking:
         return 0          # --no-think: nothing is thinking
     if "</think>" not in text:
-        return n_tokens if (stop in ("limit", "timeout", "eos") or "<think>" in text) else 0
+        return n_tokens
     head = text.split("</think>")[0]
     try:
         return len(Y.post(url, "/tokenize", {"content": head, "add_special": False}, 600)["tokens"])
