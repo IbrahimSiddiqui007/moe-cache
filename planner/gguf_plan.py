@@ -1525,6 +1525,22 @@ def room_bytes(free, compute_mib, reserve_gb, block=0):
 # (RX 9070 XT, b12651, 2026-11-28); linear in -ub (1024 / 4096 at 64k: 249 / 969). Qwen4-35B Q4_K_M, laptop only: 812 / 1420 / 2541, 4096 at 64k 2776.
 SMALL_OUTPUTS_BUILD = 12651                              # the oldest llama.cpp build these figures were measured on
 QWEN35B_SHAPE = ("qwen35moe", 40, 2048, 256, 8)          # (arch, block_count, embedding_length, expert_count, expert_used_count)
+# LAUNCHER-1323 (critic 5d329e56): the stock rows were measured on this exact layout (attention widths and the layer pattern, not only the five shape fields) on cards with 8 GiB (laptop) and
+# 16 GiB (PC); a card with less free memory than STOCK_ROW_MIN_FREE keeps the old table. The quant is not part of the key: the buffer is activations, and both stock loads used IQ3_XXS
+# (not measured on another quant; the plugin loads of the Q4_K_M file at 256k fit the same table).
+QWEN35B_DIMS = {"head_count": 16, "head_count_kv": 2, "key_length": 256, "value_length": 256, "expert_feed_forward_length": 512, "full_attention_interval": 4}
+STOCK_ROW_MIN_FREE = 6e9
+
+
+def qwen35b_dims_ok(path):
+    """The attention widths and layer pattern of the Qwen3.6-35B-A3B file the stock rows were measured on."""
+    try:
+        m = read_meta(shards(path)[0])
+        return all(m.get(f"qwen35moe.{k}", m.get(f"qwen35moe.attention.{k}")) == v for k, v in QWEN35B_DIMS.items())
+    except Exception:
+        return False
+
+
 QWEN4_35B_SHAPE = ("qwen4exp", 41, 2048, 256, 8)         # Qwen3.8-Flash-Next is qwen4exp too, with another shape: not covered
 SCALABLE_SHAPES = (QWEN35B_SHAPE, QWEN4_35B_SHAPE)       # shapes whose buffer was measured linear in -ub
 # MiB at -ub 2048 by context, each +25 %: 32k = the laptop's 361 times the PC / laptop ratio at 64k (676 / 489; no PC figure at 32k), 64k and 128k = the PC's figure (676, 816).
@@ -1577,7 +1593,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, mtp_head_loaded=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1707,7 +1723,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # engine ONLY where those two loads were taken: the Qwen3.6-35B shape (not Qwen4), f16 KV, context 65536, -ub 2048, build >= SMALL_OUTPUTS_BUILD (shape_buffer below).
     # Nothing else of the stock path changes: no scaling from a record, no other context, -ub or shape (critic ea87ab03).
     new_build = bool(llama_build and llama_build >= SMALL_OUTPUTS_BUILD)
-    stock_row = bool(not plugin and model_shape(path) == QWEN35B_SHAPE and ctx == 65536 and kv_q8 in (False, "f16"))
+    stock_row = bool(stock_row_ok and not plugin and model_shape(path) == QWEN35B_SHAPE and qwen35b_dims_ok(path) and (free or 0) >= STOCK_ROW_MIN_FREE
+                     and ctx == 65536 and kv_q8 in (False, "f16"))
     shape = model_shape(path) if new_build and (plugin or stock_row) and not rule and not loop_n_head and not loop_compact else None
     shape = shape if shape in SCALABLE_SHAPES else None
     own_table = bool(shape and kv_q8 in (False, "f16"))

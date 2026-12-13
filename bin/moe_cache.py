@@ -1085,8 +1085,9 @@ def list_devices(ls, ttl=60.0):
         text = out.stdout + out.stderr
     except Exception:
         return ""
-    if text and getattr(out, "returncode", 0) != 0 and not re.search(r"\(\d+ MiB, \d+ MiB free\)", text):
-        return ""                    # LAUNCHER-1519: a failed probe with no device row (an error text) is not a device list
+    rc_ = getattr(out, "returncode", 0)
+    if text and rc_ != 0 and list_devices_crash_note(ls, rc_, text) is None:
+        return ""                    # LAUNCHER-1519 (critic 5d329e56): a failed or partial probe is unknown, not an inventory (a complete list followed by a crash at exit is kept: the note below)
     if text:
         _LIST_DEVICES_CACHE[ls] = (now, text)
         note = list_devices_crash_note(ls, getattr(out, "returncode", 0), text)
@@ -4870,6 +4871,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["long_prompt"] = True
             kw["plugin"] = getattr(a, "plan_plugin", True)          # the long-prompt GPU block only when the plugin runs (LAUNCHER-1177)
             from gguf_plan import model_shape, SCALABLE_SHAPES
+            kw["stock_row_ok"] = not kw["plugin"] and not getattr(a, "prompt_offload", False)          # the prompt-offload prototype is not the measured stock path
             if model_shape(model) in SCALABLE_SHAPES:          # LAUNCHER-1382: only these ask llama-server for its build; LAUNCHER-1323: the stock path too (its one measured point)
                 kw["llama_build"] = ls_build_cached(ls)
             kw["keep_ub"] = bool(getattr(a, "cuda_listing", False))        # CUDA llama-server: a stock cache keeps -ub 2048 (CACHE-1187); other backends keep the old 1024 rule
@@ -5324,25 +5326,29 @@ def gpu_stage(a, ls, win, machine, extra=None):
             f = machine.free_vram_bytes()                        # ONE probe: the figure and its source are used below by the plan line too
             a.gpu_probe = (f, machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)
             if not f:
-                pinned = any(x in ("--device", "-dev", "-ts", "--tensor-split", "-sm", "--split-mode", "--main-gpu", "-mg") or x.startswith(("--device=", "--tensor-split=", "--split-mode=", "--main-gpu="))
-                             for x in (extra or []))
+                pinned = gpu_pinned(extra)
                 lst = None if pinned else machine.list_devices(ls)
-                rows = [d for d in re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+?) \((\d+) MiB, (\d+) MiB free\)", lst or "", re.M) if int(d[3]) <= int(d[2])]
-                real = [d for d in rows if not is_igpu_name(d[1].strip())]
+                # every device the list names counts, whether or not its memory figures are usable (critic 5d329e56: a second card with a missing or impossible figure was not counted)
+                named = re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+?)(?: \(\d+ MiB, \d+ MiB free\))?\s*$", lst or "", re.M)
+                real = [d for d in named if not is_igpu_name(d[1].strip())]
                 if pinned:
-                    a.gpu_why = "a GPU was chosen with --device / --main-gpu / --split-mode / --tensor-split: not guessed from the device list"
+                    a.gpu_why = "a GPU was chosen with --device / --main-gpu / --split-mode / --tensor-split or LLAMA_ARG_DEVICE and its relatives: not guessed from the device list"
+                elif not lst:
+                    a.gpu_why = "the server's device list could not be read"
                 elif len(real) > 1:
-                    a.gpu_why = f"the server's device list has {len(real)} discrete GPUs: which one it uses is not guessed"
-                elif real and int(real[0][3]) > 0:
+                    a.gpu_why = f"the server's device list names {len(real)} discrete GPUs: which one it uses is not guessed"
+                elif len(real) == 1:
                     g = machine.pick_gpu_full(lst)
-                    if g and g[2] > 0 and not is_igpu_name(g[1]):        # an integrated GPU lists shared system RAM as its memory: not counted, as on Windows
+                    if g and g[2] > 0 and g[3] > 0 and not is_igpu_name(g[1]) and g[1].strip() == real[0][1].strip():     # an integrated GPU lists shared system RAM as its memory: not counted, as on Windows
                         listing, gpu = lst, g
                         a.vram = f"{g[2] / 1024:.2f}"
                         a.vram_from_list = True
                         say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (read from the server's --list-devices: no nvidia-smi and no amdgpu sysfs figure on this machine; --vram GiB to override)")
                         said_gpu = True
+                    else:
+                        a.gpu_why = "the one discrete GPU in the server's device list has no usable memory figure"
                 else:
-                    a.gpu_why = "the server's device list has no discrete GPU with free memory" if lst else "the server's device list could not be read"
+                    a.gpu_why = "the server's device list has no discrete GPU"
         except Exception:
             pass
     if not said_gpu and not getattr(a, "cpu_only", False):
@@ -5958,6 +5964,17 @@ IGPU_NAME_RE = re.compile(r"(Radeon(?:\(TM\))? Graphics|Radeon\s+\d{3}M|Radeon\s
 ARC_NAME_RE = re.compile(r"\bArc(?:\(TM\))?\s+(?:Pro\s+)?[AB]\d{2,3}", re.I)       # a discrete card: Arc A770, Arc B580, Arc Pro A60; `Intel(R) Arc(TM) Graphics` (Core Ultra) stays integrated
 
 
+GPU_PIN_FLAGS = ("--device", "-dev", "-ts", "--tensor-split", "-sm", "--split-mode", "--main-gpu", "-mg")
+GPU_PIN_ENV = ("LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU")
+
+
+def gpu_pinned(extra):
+    """LAUNCHER-1519 (critic 5d329e56): the user chose the GPU(s) the server uses, with a flag or with llama.cpp's own environment variable (LLAMA_ARG_DEVICE=none included)."""
+    if any(x in GPU_PIN_FLAGS or x.startswith(("--device=", "--tensor-split=", "--split-mode=", "--main-gpu=")) for x in (extra or [])):
+        return True
+    return any(os.environ.get(k) not in (None, "") for k in GPU_PIN_ENV)
+
+
 def is_igpu_name(name):
     """Audit 2026-12-06 row 6: integrated by name. Mesa/RADV names a Ryzen iGPU `AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)` (no `(TM)`, a codename after it: a card is
     `AMD Radeon RX 9070 XT (RADV GFX1201)`), and a discrete Intel Arc is `Intel(R) Arc(TM) A770 Graphics`, which the trailing `Graphics` would flag: an Arc with a model letter+number is a card (the Core Ultra iGPU is plain `Intel(R) Arc(TM) Graphics`)."""
@@ -5971,7 +5988,7 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
     -sm / --main-gpu), or the CPU / the multi-GPU prototype is wanted."""
     if cpu_only or multi_gpu or not listing:
         return None
-    if any(x in ("--device", "-dev", "-ts", "--tensor-split", "-sm", "--split-mode", "--main-gpu", "-mg") or x.startswith(("--device=", "--tensor-split=", "--split-mode=", "--main-gpu=")) for x in extra):
+    if gpu_pinned(extra):
         return None
     devs = re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL)\d*): (.+?) \((\d+) MiB, (\d+) MiB free\)", listing, re.M)
     igpu = [d for d in devs if is_igpu_name(d[1].strip())]
@@ -9006,7 +9023,7 @@ def _launch_plan(a, extra, argv, machine):
         stock = True                  # LAUNCHER-1224: the plugin cannot load into this llama-server: plan the stock path, not a plugin-shaped plan that plain llama.cpp would run
     if a.llama_server != ls:          # LAUNCHER-1224 follow-up: switched to an installed server that a plugin build fits
         ls = a.llama_server
-        if win or getattr(a, "vram_from_list", False):                       # critic of 59abd70: on Windows the device listing, the picked GPU (and --device below) come from llama-server itself: read them from the new one (LAUNCHER-1519: Linux too when the figure came from the list)
+        if win or not vram_user:                       # critic of 59abd70: on Windows the device listing, the picked GPU (and --device below) come from llama-server itself: read them from the new one (LAUNCHER-1519: Linux too when the figure came from the list)
             a.vram = vram_user
             vram_user, listing, gpu = gpu_stage(a, ls, win, machine, extra)
             a.plan_gpu_ident = f"listdev:{gpu[1]}:{int(gpu[3])}" if gpu and len(gpu) > 3 and gpu[3] else ""

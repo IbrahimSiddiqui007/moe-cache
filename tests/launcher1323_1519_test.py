@@ -3,9 +3,9 @@
 
 1323 (R19, a measured loss of our default): the stock engine at 64k used the Flash-Next compute table (1750 MiB) for the Qwen3.6-35B-A3B shape although the PC's own stock load of
 that file measured 676 MiB (b12651, 2026-11-28) and the laptop's 714 MiB (b12969): about 900 MiB of reserve = 2 expert layers left on the CPU. The shape row (845 MiB at 64k) now also
-serves the stock engine above 32k up to 64k; nothing else changes.
+serves the stock engine only at that measured point (Qwen3.6-35B layout, f16 KV, context 65536, -ub 2048, build >= 12651, 6 GB or more free, stock_row_ok from the launcher: not the prompt-offload prototype); nothing else changes.
 1519 (R19): Linux with no nvidia-smi and no readable amdgpu sysfs (a ROCm / HIP build, Intel Arc, ...) planned every expert layer on the CPU; the server's own device list now gives the
-figure, and the plan line says where every GPU memory figure came from. (Windows already read it from the device list; checked here with a ROCm listing.)"""
+figure when it names exactly one discrete GPU and the user chose no device, and the plan line says where every GPU memory figure came from. (Windows already read it from the device list; checked here with a ROCm listing.)"""
 import contextlib, io, os, stat, struct, sys, tempfile, types
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(R, "planner")); sys.path.insert(0, os.path.join(R, "bin")); sys.path.insert(0, os.path.join(R, "tests"))
@@ -51,7 +51,7 @@ p = qwen36(os.path.join(T, "q36.gguf"))
 
 
 def plan(ctx, plugin, build=12969, kv_q8=False, free=14.9e9):
-    return gguf_plan.tune(p, ctx=ctx, free=free, want_cache=True, ub=2048, plugin=plugin, free_source="test", llama_build=build, kv_q8=kv_q8)
+    return gguf_plan.tune(p, ctx=ctx, free=free, want_cache=True, ub=2048, plugin=plugin, free_source="test", llama_build=build, kv_q8=kv_q8, stock_row_ok=True)
 
 
 # ---- LAUNCHER-1323
@@ -68,11 +68,19 @@ check(plan(131072, False)["compute_mib"] == plan(131072, False, build=None)["com
 check(plan(32768, False)["compute_mib"] == plan(32768, False, build=None)["compute_mib"], "stock at 32k: unchanged (no stock load measured there)")
 check(plan(65536, False, kv_q8=True)["compute_mib"] == plan(65536, False, build=None, kv_q8=True)["compute_mib"], "stock with a q8_0 KV cache: unchanged (the rows were measured with f16)")
 check(plan(49152, False)["compute_mib"] == plan(49152, False, build=None)["compute_mib"], "stock at 48k: unchanged (only the measured 64k point; critic ea87ab03)")
-check(plan(65536, False, free=4e9)["compute_mib"] == 845, "stock at 64k -ub 2048: the row")
-_u = gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=1024, plugin=False, free_source="test", llama_build=12969)
+check(plan(65536, False, free=4e9)["compute_mib"] == 1750, "stock at 64k on a card with under 6 GB free: the old table")
+check(plan(65536, False)["compute_mib"] == 845, "stock at 64k -ub 2048: the row")
+check(gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=12969)["compute_mib"] == 1750, "stock without the launcher's stock_row_ok (the prompt-offload prototype, any other caller): the old table")
+_d = os.path.join(T, "wide.gguf")
+_m = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 40, "qwen35moe.nextn_predict_layers": 0, "qwen35moe.context_length": 262144, "qwen35moe.embedding_length": 2048,
+      "qwen35moe.attention.head_count": 32, "qwen35moe.attention.head_count_kv": 2, "qwen35moe.attention.key_length": 256, "qwen35moe.attention.value_length": 256, "qwen35moe.expert_count": 256,
+      "qwen35moe.expert_used_count": 8, "qwen35moe.expert_feed_forward_length": 512, "qwen35moe.full_attention_interval": 4}
+write_gguf(_d, _m, [("token_embd.weight", 250 * MiB)] + [(f"blk.{b}.ffn_gate_exps.weight", 100 * MiB) for b in range(40)])
+check(gguf_plan.model_shape(_d) == gguf_plan.QWEN35B_SHAPE and not gguf_plan.qwen35b_dims_ok(_d) and gguf_plan.qwen35b_dims_ok(p), "same five shape fields but other attention widths: not the measured layout, no stock row")
+_u = gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=1024, plugin=False, free_source="test", llama_build=12969, stock_row_ok=True)
 check(_u["compute_mib"] == gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=1024, plugin=False, free_source="test", llama_build=None)["compute_mib"], "stock at -ub 1024: unchanged (no scaling on the stock path)")
 _rec = {"buffers": {4096: {"compute_mib": 900}}}
-_r1 = gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=12969, kv_q8=True, measured=_rec)
+_r1 = gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=12969, kv_q8=True, measured=_rec, stock_row_ok=True)
 _r0 = gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=None, kv_q8=True, measured=_rec)
 check(_r1["compute_mib"] == _r0["compute_mib"], "stock + q8_0 KV + a record at another -ub: unchanged")
 _q4 = gguf_plan.model_shape; gguf_plan.model_shape = lambda _p: gguf_plan.QWEN4_35B_SHAPE
@@ -110,6 +118,30 @@ pl_old, n_old = cold_plan(12000)
 pl_new, n_new = cold_plan(12969)
 check("--moe-cache-mib" not in pl_new.cmd and "--always-plugin" not in pl_new.cmd, "the 64k default for this 13.7 GB file on 24 GB of RAM is the stock engine (no plugin flags)")
 check(n_old - n_new >= 2, f"cold default stock launch at 64k: --n-cpu-moe {n_old} (build 12000, the old table) -> {n_new} (build 12969, the shape row)")
+
+# the final plan (plan.tuned): reserve, context and micro-batch, not only the layer count
+check(pl_new.tuned and pl_new.tuned.get("compute_mib") == 845 and pl_old.tuned.get("compute_mib") == 1750 and pl_new.tuned.get("ub") == 2048,
+      f"plan.tuned: compute reserve {pl_old.tuned.get('compute_mib')} -> {pl_new.tuned.get('compute_mib')} MiB at -ub {pl_new.tuned.get('ub')}")
+check(n_new == 1 and n_old == 4, f"the cold default launch gives exactly --n-cpu-moe {n_old} -> {n_new} on this synthetic header and 15.4 GiB free (forecast, built not measured)")
+_po, _ = None, None
+mc._LS_BUILD.clear()
+a_, ex_, argv_ = mc.parse_server([mdl, "--llama-server", fake_server(12969), "--ctx", "65536", "--ram", "24"])
+os.environ["MOE_CACHE_PROMPT_OFFLOAD"] = "1"
+_p, _err = None, None
+_pos = mc.prompt_offload_stage
+def _po_on(a, env, stock, gcache="off"):
+    a.prompt_offload = True; return None
+mc.prompt_offload_stage = _po_on          # the stage that decides it, forced on: the plan must not take the stock row
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    try:
+        _p = mc.launch_plan(a_, ex_, argv_, machine=lpt.FakeMachine(tmp, 16304, 15400), quiet=True)
+    except SystemExit as e:
+        _err = e
+check(_p is not None, f"prompt-offload launch planned ({_err})")
+if _p is not None:
+    check(getattr(a_, "prompt_offload", None) is True and _p.tuned.get("compute_mib") != 845, f"the prompt-offload prototype (prompt_offload={getattr(a_, 'prompt_offload', None)}) does not take the stock row: {_p.tuned.get('compute_mib')} MiB")
+mc.prompt_offload_stage = _pos
+os.environ.pop("MOE_CACHE_PROMPT_OFFLOAD", None)
 
 # ---- LAUNCHER-1519
 ROCM = "Available devices:\n  ROCm0: AMD Radeon(TM) Graphics (2048 MiB, 2000 MiB free)\n  ROCm1: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\n"
@@ -195,6 +227,53 @@ check(a.vram == "15.53" and a.vram_from_list, "first server: figure from its lis
 a.vram = None                                                  # what launch_plan does before it asks the replacement server (vram_user is the user's own --vram: none)
 mc.gpu_stage(a, "llama-server2", False, second, [])
 check(a.vram == "7.81", f"the replacement server's own list gives the figure ({a.vram})")
+
+# ---- critic 5d329e56 round 2
+SECOND_BAD = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\n  Vulkan1: AMD Radeon RX 7600\n"
+a, s = stage_x(M(SECOND_BAD, False), [])
+check(a.vram is None and any("2 discrete GPUs" in x for x in s), "a second discrete GPU WITHOUT memory figures still counts: no guess")
+a, s = stage_x(M(ROCM.replace("Vulkan", "ROCm") + "  ROCm2: AMD Radeon RX 7600 (4096 MiB, 8192 MiB free)\n", False), [])
+check(a.vram is None and any("2 discrete GPUs" in x for x in s), "a second discrete GPU with an impossible figure still counts: no guess")
+for k in ("LLAMA_ARG_DEVICE", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_TENSOR_SPLIT"):
+    os.environ[k] = "none" if k == "LLAMA_ARG_DEVICE" else "1"
+    a, s = stage_x(M(ROCM, False), [])
+    check(a.vram is None and any("LLAMA_ARG_DEVICE" in x for x in s), f"{k} set: not guessed")
+    del os.environ[k]
+os.environ["LLAMA_ARG_DEVICE"] = "ROCm1"
+check(mc.auto_gpu_device([], ROCM + "", False, False) is None, "auto_gpu_device honours LLAMA_ARG_DEVICE")
+del os.environ["LLAMA_ARG_DEVICE"]
+# a failed probe (non-zero exit) with a partial list is unknown, a complete list followed by a crash at exit is kept
+part_ls = os.path.join(tmp, "partls"); open(part_ls, "w").write("#!/bin/sh\necho 'Available devices:'\necho '  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)'\nexit 3\n"); os.chmod(part_ls, 0o755)
+mc._LIST_DEVICES_CACHE.pop(part_ls, None)
+check(mc.list_devices(part_ls) == "" and part_ls not in mc._LIST_DEVICES_CACHE, "a probe that exited with an error (even with a device row printed) is unknown, not cached")
+crash_ls = os.path.join(tmp, "crashls"); open(crash_ls, "w").write("#!/bin/sh\necho 'Available devices:'\necho '  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)'\nkill -SEGV $$\n"); os.chmod(crash_ls, 0o755)
+mc._LIST_DEVICES_CACHE.pop(crash_ls, None)
+check("15900 MiB free" in mc.list_devices(crash_ls), "a complete list followed by a crash at exit is kept (LAUNCHER-1471)")
+
+# the replacement server through the real launch path: the first server's list is unusable, the replacement's is fine
+class Swap(lpt.FakeMachine):
+    def __init__(self, tmp, first, second):
+        super().__init__(tmp); self.first, self.second = first, second
+    def nvidia_reports(self): return False
+    def free_vram_bytes(self): return None
+    def free_vram_source(self): return None
+    def gpu_total_free_bytes(self): return None
+    def ls_api(self, ls): return "4" if ls == self.first else "3"
+    def llama_candidates(self): return [self.first, self.second]
+    def lib_exists(self, lib): return True
+    def list_devices(self, ls): return "" if ls == self.first else ROCM
+mc._LS_BUILD.clear()
+f1, f2 = fake_server(12968), fake_server(12969)
+_dls = mc.default_llama_server; mc.default_llama_server = lambda refresh=False: f1          # found by the launcher's own search, not named by the user: it may switch
+mc._LS["source"] = "search"
+a_, ex_, argv_ = mc.parse_server([mdl, "--ctx", "65536", "--always-plugin", "--ram", "24"])
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    try:
+        mc.launch_plan(a_, ex_, argv_, machine=Swap(tmp, f1, f2), quiet=True)
+    except SystemExit as e:
+        print("   (launch_plan stopped: %s)" % e)
+mc.default_llama_server = _dls
+check(a_.llama_server == f2 and a_.vram == "15.53", f"launch_plan swapped to the matching server ({os.path.basename(a_.llama_server)}) and took ITS list's figure: {a_.vram}")
 
 print("FAILED" if bad else "ALL PASSED", bad)
 sys.exit(1 if bad else 0)
