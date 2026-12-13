@@ -1,0 +1,119 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 4cf455d6b..f3b1bffb8 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -25,6 +25,7 @@
+ #include <unordered_set>
+ #include <vector>
+ #include <atomic>
++#include <cmath>
+ #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+ #include <immintrin.h>   // _mm_pause (0098 part D)
+ #elif defined(_M_ARM64)
+@@ -2770,6 +2771,86 @@ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t
+     return ev;
+ }
+ 
++// ---- 0102 ho-nan tracer (TEST CODE, throwaway kit only; GGML_SCHED_HO_NAN=1, off by default) --------------------------------
++// CACHE-1518: the plugin + hand-over gave NaN logits at -ub 8. After each host split of a hand-over graph, its inputs (as the
++// host sees them) and its outputs are scanned: F32 / F16 non-finite values, the share of exact zeros, and I32 min / max.
++// One line per host split for the first GGML_SCHED_HO_NAN graphs (default 1 = 3 graphs), then only the first split that has a
++// non-finite value (inputs first: a bad input names the GPU split or read before it; a bad output names the host backend).
++static int ho_nan_env = -1;
++static uint64_t ho_nan_graph = 0;
++static bool ho_nan_reported = false;
++static int ggml_backend_sched_ho_nan_on(void) {
++    if (ho_nan_env < 0) {
++        const char * e = getenv("GGML_SCHED_HO_NAN");
++        ho_nan_env = e ? std::max(0, atoi(e)) : 0;
++        if (ho_nan_env > 0) {
++            fprintf(stderr, "moe-cache: ho-nan: on (patch 0102, test code): host split inputs and outputs are scanned for non-finite values\n");
++        }
++    }
++    return ho_nan_env;
++}
++struct ho_nan_stat { int64_t n = 0, bad = 0, zero = 0, first_bad = -1; int32_t imin = INT32_MAX, imax = INT32_MIN; bool scanned = false; };
++static ho_nan_stat ggml_backend_sched_ho_nan_scan(const struct ggml_tensor * t) {
++    ho_nan_stat st;
++    ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
++    if (buf == NULL || !ggml_backend_buffer_is_host(buf) || t->data == NULL || !ggml_is_contiguous(t)) {
++        return st;
++    }
++    st.n = ggml_nelements(t);
++    st.scanned = true;
++    for (int64_t i = 0; i < st.n; i++) {
++        if (t->type == GGML_TYPE_F32) {
++            const float v = ((const float *) t->data)[i];
++            if (!std::isfinite(v)) { if (st.first_bad < 0) st.first_bad = i; st.bad++; } else if (v == 0.0f) { st.zero++; }
++        } else if (t->type == GGML_TYPE_F16) {
++            const float v = ggml_fp16_to_fp32(((const ggml_fp16_t *) t->data)[i]);
++            if (!std::isfinite(v)) { if (st.first_bad < 0) st.first_bad = i; st.bad++; } else if (v == 0.0f) { st.zero++; }
++        } else if (t->type == GGML_TYPE_I32) {
++            const int32_t v = ((const int32_t *) t->data)[i];
++            st.imin = std::min(st.imin, v); st.imax = std::max(st.imax, v); if (v == 0) { st.zero++; }
++        } else {
++            st.scanned = false;
++            return st;
++        }
++    }
++    return st;
++}
++static void ggml_backend_sched_ho_nan_line(const char * what, int r, const char * bname, int j, const struct ggml_tensor * t, const ho_nan_stat & st) {
++    fprintf(stderr, "moe-cache: ho-nan: graph %llu split %d (%s) %s %d '%s' %s ne=[%lld,%lld,%lld,%lld] non-finite %lld (first at %lld) zeros %lld/%lld",
++            (unsigned long long) ho_nan_graph, r, bname, what, j, t->name, ggml_type_name(t->type),
++            (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3],
++            (long long) st.bad, (long long) st.first_bad, (long long) st.zero, (long long) st.n);
++    if (t->type == GGML_TYPE_I32) {
++        fprintf(stderr, " min %d max %d", st.imin, st.imax);
++    }
++    fprintf(stderr, "\n");
++}
++static void ggml_backend_sched_ho_nan_check(ggml_backend_sched_t sched, int r) {
++    struct ggml_backend_sched_split * sr = &sched->splits[r];
++    const char * bname = ggml_backend_name(sched->backends[sr->backend_id]);
++    const bool verbose = ho_nan_graph < (uint64_t) ggml_backend_sched_ho_nan_on() * 3;
++    for (int j = 0; j < sr->n_inputs; j++) {
++        struct ggml_tensor * input = sr->inputs[j];
++        const struct ggml_tensor * t = sched->hv_tensor_requires_copy[hash_id(input)] ? tensor_copy(input, sr->backend_id, 0) : input;
++        const ho_nan_stat st = ggml_backend_sched_ho_nan_scan(t);
++        if (!st.scanned) { continue; }
++        if (verbose || (st.bad && !ho_nan_reported)) {
++            ggml_backend_sched_ho_nan_line("input", r, bname, j, t, st);
++            if (st.bad) { ho_nan_reported = true; }
++        }
++    }
++    for (int i = 0; i < sr->graph.n_nodes; i++) {
++        const struct ggml_tensor * t = sr->graph.nodes[i];
++        const ho_nan_stat st = ggml_backend_sched_ho_nan_scan(t);
++        if (!st.scanned) { continue; }
++        if (verbose || (st.bad && !ho_nan_reported)) {
++            ggml_backend_sched_ho_nan_line("node", r, bname, i, t, st);
++            if (st.bad) { ho_nan_reported = true; }
++        }
++    }
++}
++// ---- end 0102 -------------------------------------------------------------------------------------------------------------
++
+ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_sched_t sched) {
+     const int gpu = sched->ho_gpu;
+     ggml_backend_t gb = sched->backends[gpu];
+@@ -2865,6 +2946,9 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+                 // host-side backends compute synchronously (CPU backend; the plugin reports no async), so no synchronize here:
+                 // the plugin's synchronize would wait for its queued GPU reads, which a gated graph must not have (host_split_ok)
+                 ec = ggml_backend_graph_compute_async(sched->backends[sr->backend_id], &sr->graph);
++                if (ec == GGML_STATUS_SUCCESS && ggml_backend_sched_ho_nan_on()) {
++                    ggml_backend_sched_ho_nan_check(sched, r);   // 0102: before the gate is signalled, so the GPU has not read the outputs yet
++                }
+             }
+             if (htc) { ht_add(HT_HCPU, htc); }
+         }
+@@ -2897,6 +2981,9 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+     if (ggml_backend_sched_ho_enabled(sched) && ggml_backend_sched_ho_check(sched)) {
+         if (sched->ho_debug) { fprintf(stderr, "HO graph: %d splits\n", sched->n_splits); }
+         ht_cur_ho = 1;
++        if (ggml_backend_sched_ho_nan_on()) {
++            ho_nan_graph++;
++        }
+         return ggml_backend_sched_compute_splits_handover(sched);
+     }
+     struct ggml_backend_sched_split * splits = sched->splits;

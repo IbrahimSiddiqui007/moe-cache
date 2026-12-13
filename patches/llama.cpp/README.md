@@ -203,3 +203,10 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 (Throwaway kit branch claude/hot-experts-d, 12-13: 0099-0101 are the former 0098-0100 of claude/hot-experts-c, renumbered after experimental's 0098-decode-time-stats; inside the patch text, comments still say 0098/0099/0100. Test code for PC runs, never on a release branch.)
 
 (12-13, after n1213ho4 never engaged: the plugin side of part P (src: ggml_backend_handover_host_split_ok export, pinned compute buffers, gated-GPU-call counter; from claude/hot-experts 68aa2c08 + 43cc7fe0) is now on this branch too, so the plugin backend counts as host-side and check 2 no longer refuses every graph. 0101 also prints one line per refusing check number ("a graph keeps the normal path (check N)"), so a hand-over that never engages is not silent. Laptop t0102: Inkling default launch, 128/128 decode graphs handed over, text identical.)
+
+## 0102-ho-nan-tracer (CACHE-1518, TEST CODE for one PC run, throwaway kit only, never on a release branch)
+
+`GGML_SCHED_HO_NAN=N` (off by default): after each host split of a hand-over graph, its inputs (as the host sees them, after the GPU reads) and
+its outputs are scanned before the gate is signalled: F32 / F16 non-finite values and exact zeros, I32 min / max. One line per host split for the
+first 3N hand-over graphs, then one line for the first split that holds a non-finite value. Finds where the NaN of the plugin + hand-over candidate
+at -ub 8 (n1214qgq4 / n1214qgq4d, 12-13) starts: a bad input names the GPU split or GPU read before it; a bad output names the host backend.
