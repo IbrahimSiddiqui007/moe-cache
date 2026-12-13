@@ -97,7 +97,7 @@ chk("section_hard: an errored task is counted in `errors`, not in n or pass", eh
 d = tempfile.mkdtemp(); fa, fb, fh = (os.path.join(d, x) for x in ("a.json", "b.json", "hard.json"))
 json.dump(A, open(fa, "w")); json.dump(B, open(fb, "w")); json.dump(S.section_hard(run, "abc"), open(fh, "w"))
 cli = lambda *a: subprocess.run([sys.executable, os.path.join(HERE, "bin", "moe_cache_suite.py"), *a], capture_output=True, text=True)
-r = cli("validate", fa, fb); chk("CLI validate: ok, exit 0", r.returncode == 0 and r.stdout.count("ok") == 2)
+r = cli("validate", fa, fb); chk("CLI validate: ok, exit 0", r.returncode == 0 and [l.endswith(": ok") for l in r.stdout.splitlines()] == [True, True])   # not count("ok"): a temp dir name can contain "ok" (CI flake)
 r = cli("compare", fa, fb); chk("CLI compare prints the table", r.returncode == 0 and "hard tasks passed of 27" in r.stdout)
 r = cli("compare", fa, fb, "--json"); chk("CLI compare --json is valid JSON with rows", r.returncode == 0 and json.loads(r.stdout)["rows"])
 out = os.path.join(d, "n.json"); r = cli("new", "--model", "m", "--quant", "Q4", "--section", f"hard={fh}", "--out", out)
