@@ -5621,6 +5621,22 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
     return ",".join(d[0] for d in real), ", ".join(d[1].strip() for d in real), [d[0] for d in devs]
 
 
+def vk_visible_pin(ag, environ=None):
+    """LAUNCHER-1501 (CACHE-1421 P2, PC 12-13): auto_gpu_device leaves the integrated GPU out with --device, but llama.cpp still sees every Vulkan device. With an iGPU
+    and the RX 9070 XT both visible, the CPU-side tensors of a split are not in memory the 9070 has mapped (ggml-backend check 12 of patch 0099), so the hand-over never
+    engaged in the user's real launch (n1213ho7), while with GGML_VK_VISIBLE_DEVICES=1 it gained +8.7 % (n1213ho5). Returns (GGML_VK_VISIBLE_DEVICES value, --device value)
+    for the picked Vulkan cards, renumbered from Vulkan0 as llama.cpp numbers the visible devices; None when a card is not Vulkan or your own GGML_VK_VISIBLE_DEVICES is
+    set (yours wins). Linux and Windows alike (an environment variable of llama.cpp's Vulkan backend)."""
+    env = os.environ if environ is None else environ
+    if not ag or (env.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return None
+    ids = ag[0].split(",")
+    m = [re.fullmatch(r"Vulkan(\d+)", x.strip()) for x in ids]
+    if not all(m):
+        return None
+    return ",".join(x.group(1) for x in m), ",".join(f"Vulkan{i}" for i in range(len(m)))
+
+
 def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0):
     """v0.3.8, laptop evidence (RTX 4060 8 GB, Qwen3.6-35B-A3B IQ3_XXS, 30 expert layers on the CPU, 32k chat, A B B A): a model that fits in RAM but not in VRAM decodes
     faster through the plugin's executor than through stock llama-server: +10 to +29 % in all six paired band comparisons (mean +15 %; 8k probe +26 %), prompt speed about 10 %
@@ -6043,6 +6059,8 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
             "(GGML_BACKEND_PATH): using static GPU expert layers instead", err=True)
         gcache = "off"
     env = load + [("MOE_CACHE_SIZE_GIB", "auto"), ("MOE_CACHE_GGUF", model), ("MOE_CACHE_PROFILE", profile)]
+    if getattr(a, "vk_visible", None):
+        env.append(("GGML_VK_VISIBLE_DEVICES", a.vk_visible))      # LAUNCHER-1501: the card auto_gpu_device picked, alone (stock and plugin alike)
     limit_env = [None]            # LAUNCHER-1249: the limit passed as MOE_CACHE_MAX_RAM_GB by this plan (decimal GB), shown by the cap line below
     if a.ram:
         env.append(("MOE_CACHE_RAM_GIB", ram_gib(a.ram)))
@@ -8612,9 +8630,17 @@ def _launch_plan(a, extra, argv, machine):
         ag = auto_gpu_device(extra, listing if listing is not None else machine.list_devices(ls), a.cpu_only, a.multi_gpu)
     except Exception:
         ag = None
+    a.vk_visible = None
     if ag:
-        extra += ["--device", ag[0]]
-        say(f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); --device after -- chooses otherwise")
+        pin = vk_visible_pin(ag)
+        if pin:
+            a.vk_visible = pin[0]                 # LAUNCHER-1501: memory_env_stage passes it to llama-server
+            extra += ["--device", pin[1]]
+            say(f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower) and hidden from llama.cpp "
+                f"(GGML_VK_VISIBLE_DEVICES={pin[0]}, so the card is {pin[1]} there; your own GGML_VK_VISIBLE_DEVICES wins); --device after -- chooses otherwise")
+        else:
+            extra += ["--device", ag[0]]
+            say(f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); --device after -- chooses otherwise")
     ncmoe_user = a.n_cpu_moe
     mg = multi_gpu_start(a, extra, machine, ls, listing, vram_user, win) if a.multi_gpu else None       # PROTOTYPE (--multi-gpu); None = off
     ncmoe = a.n_cpu_moe
