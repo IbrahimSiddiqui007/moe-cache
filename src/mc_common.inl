@@ -257,8 +257,7 @@ size_t ram_cap() {
 
 size_t read_mem_limit(size_t extra = 0) {
     const size_t lim = std::min(plat::mem_limit(), ram_cap());
-    const size_t avail = plat::mem_available();
-    return avail ? std::min(lim, avail + plat::rss_private() + extra) : lim;
+    return mcmem::limit_from(lim, plat::mem_available(), plat::rss_private(), extra);      // PLUGIN-1430 (audit 15): mc_memlimit.h says why Linux does not add `extra`
 }
 
 size_t read_rss_anon() {

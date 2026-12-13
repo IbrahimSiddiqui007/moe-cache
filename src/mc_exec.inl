@@ -395,9 +395,11 @@ bool exec_wait_loaded(state_t & s, const ggml_tensor * nd) {
                 continue;
             }
             const bool * f = &s.nodes[(size_t) (ti.node0 + e)].loading;
-            while (__atomic_load_n(f, __ATOMIC_ACQUIRE)) {
+            if (__atomic_load_n(f, __ATOMIC_ACQUIRE)) {
                 waited = true;
-                std::this_thread::yield();
+                if (!mcabort::wait_while_set(f, mcabort::global())) {      // PLUGIN-1430 (audit 13): cancelled while an expert is still being read
+                    return waited;
+                }
             }
         }
     }

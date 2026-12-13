@@ -2,6 +2,7 @@
 // skip it when a stop is requested, count it as done so the barrier ends).
 //   g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/abort_test.cpp -o /tmp/abort_test -lpthread && /tmp/abort_test
 #include "mc_abort.h"
+#include <chrono>
 #include <cstdio>
 #include <thread>
 #include <vector>
@@ -62,6 +63,24 @@ int main() {
     mcabort::begin_graph(a);
     done = 0;
     CHECK(run_job(a, 1000, 4, 1 << 30, done) == 1000 && done.load() == 1000);   // not cancelled: every chunk runs
+    // PLUGIN-1430 (audit 13): the wait for an expert still being read (mcabort::wait_while_set)
+    {
+        mcabort::state_t w;
+        bool flag = false;
+        CHECK(mcabort::wait_while_set(&flag, w));                       // flag already clear: returns at once
+        flag = true;
+        std::atomic<bool> stop{false};
+        mcabort::set(w, cb_flag, &stop);
+        std::thread t([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); __atomic_store_n(&flag, false, __ATOMIC_RELEASE); });
+        CHECK(mcabort::wait_while_set(&flag, w));                       // the read finishes: true, never cancelled
+        t.join();
+        flag = true;                                                    // a read that never finishes
+        std::thread t2([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); stop = true; });
+        const auto w0 = std::chrono::steady_clock::now();
+        CHECK(!mcabort::wait_while_set(&flag, w));                      // cancelled first: false, and it came back
+        CHECK(std::chrono::steady_clock::now() - w0 < std::chrono::seconds(10));
+        t2.join();
+    }
     if (fails) {
         fprintf(stderr, "%d checks failed\n", fails);
         return 1;
