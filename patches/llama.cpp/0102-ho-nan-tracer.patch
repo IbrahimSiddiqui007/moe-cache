@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 4cf455d6b..f3b1bffb8 100644
+index 4cf455d6b..ca63f45d3 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -25,6 +25,7 @@
@@ -107,8 +107,22 @@ index 4cf455d6b..f3b1bffb8 100644
              }
              if (htc) { ht_add(HT_HCPU, htc); }
          }
-@@ -2897,6 +2981,9 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
-     if (ggml_backend_sched_ho_enabled(sched) && ggml_backend_sched_ho_check(sched)) {
+@@ -2894,9 +2978,22 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+     if (ht_enabled()) {
+         ht_graph_begin(sched->n_splits);
+     }
+-    if (ggml_backend_sched_ho_enabled(sched) && ggml_backend_sched_ho_check(sched)) {
++    // 0102 (test): GGML_SCHED_HO_WARM=N keeps the first N graphs of this scheduler on the normal path, so the GPU backend's scratch buffers
++    // grow there and not while a submission waits behind the gate (CACHE-1518 experiment)
++    static const long ho_warm = [] { const char * e = getenv("GGML_SCHED_HO_WARM"); return e ? std::max(0L, atol(e)) : 0L; }();
++    static long ho_warm_seen = 0;
++    const bool ho_warming = ho_warm > 0 && ho_warm_seen < ho_warm;
++    if (ho_warm > 0 && ho_warm_seen < ho_warm) {
++        if (++ho_warm_seen == ho_warm) {
++            fprintf(stderr, "moe-cache: ho-nan: GGML_SCHED_HO_WARM=%ld: the first %ld graphs kept the normal path (patch 0102, test code)\n", ho_warm, ho_warm);
++        }
++    }
++    if (!ho_warming && ggml_backend_sched_ho_enabled(sched) && ggml_backend_sched_ho_check(sched)) {
          if (sched->ho_debug) { fprintf(stderr, "HO graph: %d splits\n", sched->n_splits); }
          ht_cur_ho = 1;
 +        if (ggml_backend_sched_ho_nan_on()) {
@@ -117,3 +131,16 @@ index 4cf455d6b..f3b1bffb8 100644
          return ggml_backend_sched_compute_splits_handover(sched);
      }
      struct ggml_backend_sched_split * splits = sched->splits;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 0a8cb91f7..2e9a97198 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -14529,7 +14529,7 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+     // Submit what is recorded, keep the old buffers alive until the next synchronize, and carry on in a new gated submission.
+     const bool retire = subctx && ctx->handover_wait.s;
+     if (retire) {
+-        static const bool ho_debug = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) >= 2; }();
++        static const bool ho_debug = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); const char * t = getenv("GGML_SCHED_HO_NAN"); return (e && atoi(e) >= 2) || (t && atoi(t) > 0); }();   // 0102: also with the ho-nan tracer
+         if (ho_debug) {
+             fprintf(stderr, "HO vk: scratch buffers grow while gated: old buffers retired until the graph ends\n");
+         }
