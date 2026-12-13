@@ -39,4 +39,6 @@ hy = open(os.path.join(R, "src", "mc_hybrid.inl"), encoding="utf-8").read()
 u = hy[hy.index("void hybrid_unwind("):hy.index("void hybrid_unwind(") + 700]
 check("hybrid_pg_clear(c)" in u and "ggml_backend_buffer_free(c->hb_buf)" in u and "c->hybrid_failed = true" in u and "->data = nullptr" in u, "audit 14 (critic f4fdfd51): a throw out of hybrid init releases the persistent graphs and the bank buffer, clears the tensor pointers and marks the bank failed")
 check("c->galloc = nullptr;" in hy[hy.index("bool hybrid_reload("):hy.index("bool hybrid_reload(") + 700], "hybrid_reload does not leave a freed allocator pointer if the new one throws")
+check("break;" in cp[cp.index("exec_one_op(s, nd);\n            if (mcabort::stop_requested"):cp.index("exec_one_op(s, nd);\n            if (mcabort::stop_requested") + 400] and cp.index("exec_one_op(s, nd);\n            if (mcabort::stop_requested") < cp.index("if (s.exec_check) {\n                const size_t nb"), "H2 (critic 6404c994): MOE_CACHE_EXEC_CHECK verification is not entered after a cancel")
+check("held_filled ? *held_filled : local_filled" in bk and "x.filled = true" not in bk, "H1 (critic 6404c994): the keeper's filled flag is published only by mcheld::upload_once, after the upload")
 print(f"hybrid guard wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)

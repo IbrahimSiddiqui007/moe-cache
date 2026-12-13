@@ -25,10 +25,10 @@ inline const char * no_window_reason(bool readback_pinned, bool seg_times, bool 
     return nullptr;
 }
 
-// false when the Vulkan backend of the pinned llama.cpp does not run graphs asynchronously: GGML_VK_DISABLE_ASYNC set (anything but empty or 0), or an Intel DG1
-// (its ggml_vk_* code disables async there): graph_compute then synchronizes inside, and the window would be an empty promise
+// false when the Vulkan backend of the pinned llama.cpp does not run graphs asynchronously: the variable GGML_VK_DISABLE_ASYNC exists at all (the backend only tests that it is
+// set, so "0" and an empty value disable it too: critic 6404c994), or an Intel DG1; graph_compute then synchronizes inside, and the window would be an empty promise
 inline bool backend_async(const char * disable_async_env, const char * device_description) {
-    if (disable_async_env && disable_async_env[0] && strcmp(disable_async_env, "0") != 0) { return false; }
+    if (disable_async_env) { return false; }
     if (device_description && strstr(device_description, "DG1")) { return false; }
     return true;
 }

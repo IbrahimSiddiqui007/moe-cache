@@ -9,8 +9,12 @@ namespace mcsum {
 inline bool claim(bool sum_on, bool tmpl_off, bool gpu_dev, bool last_unclaim) {
     return sum_on && tmpl_off && gpu_dev && !last_unclaim;
 }
-// the value the block leaves behind: true after a block run in parts or a failed block, false after an unsplit block that could take them
-inline bool unclaim_after_block(int n_chunk, bool failed) {
-    return failed || n_chunk > 1;
+// the value the block leaves behind (true = stop claiming). failed or split: stop. An unsplit success: while claiming, keep claiming only if the block really took the
+// sum nodes (took_sum); while not claiming those nodes are not in the block's graph, so a success is the only chance to try again (critic 6404c994).
+inline bool unclaim_after_block(int n_chunk, bool failed, bool was_unclaimed = true, bool took_sum = true) {
+    if (failed || n_chunk > 1) {
+        return true;
+    }
+    return was_unclaimed ? false : !took_sum;
 }
 }

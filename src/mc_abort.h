@@ -55,7 +55,7 @@ inline bool stop_requested(state_t & s) {
 
 // PLUGIN-1430 (audit 13): wait (yielding) while *flag is set, e.g. an expert still being read. A cancelled request must not wait for a slow read of an
 // expert it will not use: the cancel callback is asked every 256 turns; true = the flag cleared, false = cancelled first (the caller's result is then discarded
-// by the ABORTED graph, so it may go on with data that is not complete: the memory is committed before a read is queued).
+// the caller MUST NOT touch the expert's weights then (a reader may still be writing them) and ends its block or graph: ABORTED, or the GPU block's seg_fail.
 inline bool wait_while_set(const bool * flag, state_t & s) {
     for (unsigned spin = 0; __atomic_load_n(flag, __ATOMIC_ACQUIRE); spin++) {
         std::this_thread::yield();

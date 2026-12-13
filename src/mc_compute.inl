@@ -308,6 +308,10 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                 continue;
             }
             exec_one_op(s, nd);
+            if (mcabort::stop_requested(mcabort::global())) {      // critic 6404c994: a chunk may have been skipped for a cancelled load: the verification below would read the stock weights while a reader writes them
+                st = GGML_STATUS_ABORTED;
+                break;
+            }
             if (s.exec_check) {
                 const size_t nb = ggml_nbytes(nd);
                 std::vector<char> mine((const char *) nd->data, (const char *) nd->data + nb);

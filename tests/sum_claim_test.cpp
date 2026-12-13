@@ -16,6 +16,11 @@ int main() {
     un = mcsum::unclaim_after_block(4, false); CHECK(un && !mcsum::claim(true, true, true, un));
     un = mcsum::unclaim_after_block(1, false); CHECK(!un && mcsum::claim(true, true, true, un));
     un = mcsum::unclaim_after_block(1, true);  CHECK(un && !mcsum::claim(true, true, true, un));
+    // critic 6404c994: while claiming, an unsplit block that took no sum nodes stops the claim; after a stop one unsplit success tries again
+    un = false;
+    un = mcsum::unclaim_after_block(1, false, un, false); CHECK(un);                 // claimed, block took none: stop
+    un = mcsum::unclaim_after_block(1, false, un, false); CHECK(!un);                // not claiming: an unsplit success tries again
+    un = mcsum::unclaim_after_block(1, false, un, true);  CHECK(!un);                // claimed and the block took them: keep claiming
     printf(fails ? "sum_claim: FAIL\n" : "sum_claim: ok\n");
     return fails ? 1 : 0;
 }

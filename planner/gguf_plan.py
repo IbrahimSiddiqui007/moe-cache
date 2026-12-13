@@ -1332,6 +1332,15 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub):
 GAP_SOURCES = ("nvidia-smi", "nvidia-smi-free")  # free figures that overstate what llama.cpp can fill: nvidia-smi's (total - used) is ~0.4 GiB above CUDA's free on the RTX 4060 laptop
 
 
+def skip_mtp_head(lay, mtp, head_loaded):
+    """True when the weights estimate leaves out the MTP head's block: MTP drafting is off and this llama-server does not load the head then. head_loaded: True/False, or a
+    function asking the launcher whether this build loads it anyway (older builds); it is called only when the model has a head and MTP is off, so a model without one
+    costs no extra `llama-server --help` (critic 6404c994)."""
+    if mtp or not lay.get("mtp_other_bytes"):
+        return not mtp
+    return not (head_loaded() if callable(head_loaded) else bool(head_loaded))
+
+
 def gpu_fixed_weights_bytes(lay, skip_mtp=False):
     """The model's weights that live on the GPU besides the expert layers: everything but the experts and the tensors that stay on the CPU (token_embd). The one
     figure tune() and planner/multigpu.py count (follow-up 8). skip_mtp (LAUNCHER-1491): MTP drafting is off, and this llama.cpp does not load the MTP head's block
@@ -1547,7 +1556,7 @@ def scaled_compute_mib(mbuf, ub):
 
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
-         free_source=None, mtp=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
+         free_source=None, mtp=False, mtp_head_loaded=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
          loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
@@ -1610,7 +1619,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         weights = measured["non_expert_mib"] * MiB
         note("gpu_weights_mib", weights / MiB, "measured", "the model's weights on the GPU besides the expert layers, from llama-server's buffer lines at the last load on this machine and build")
     else:
-        weights = gpu_fixed_weights_bytes(lay, skip_mtp=not mtp)
+        weights = gpu_fixed_weights_bytes(lay, skip_mtp=skip_mtp_head(lay, mtp, mtp_head_loaded))
         note("gpu_weights_mib", weights / MiB, "probe", "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); "
              + (measured.get("miss_weights") or "no load of this model was recorded here"))      # LAUNCHER-1480: which stored load was skipped and why
     ctx_m = next((v["context_mib"] for v in mbuf.values() if v.get("context_mib")), None)

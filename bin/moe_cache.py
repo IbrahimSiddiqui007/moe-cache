@@ -4404,7 +4404,7 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     # (Windows commit: commit_stage counts the whole server after the plan; the old fixed 4 GiB cap of the pool is gone, LAUNCHER-991)
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}
     kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the first card keeps the full long-prompt block room, as the one-card plan does (LAUNCHER-1303/1236)
-    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra) if mtp_in_args(extra) else None, draft_model=user_draft_spec(a, extra, model))      # LAUNCHER-813
+    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra) if mtp_in_args(extra) else None, draft_model=user_draft_spec(a, extra, model), mtp_head_loaded=getattr(a, "mtp_head_always", True))      # LAUNCHER-813
     # LAUNCHER-1480 (Codex d061ace4 B2): the split is sized for the micro-batch the command will run: your -ub after -- (layers_stage returns no -ub for it) or --ub,
     # capped as llama.cpp caps it; else the launcher's own -ub
     bp = batch_plan(a, extra, ctx)
@@ -4831,6 +4831,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                     kw["llama_build"] = ls_build_cached(ls)
             kw["keep_ub"] = bool(getattr(a, "cuda_listing", False))        # CUDA llama-server: a stock cache keeps -ub 2048 (CACHE-1187); other backends keep the old 1024 rule
             kw["mtp"] = mtp_in_args(extra)
+            kw["mtp_head_loaded"] = a.mtp_head_always = mtp_head_loaded_lazy(ls, machine)          # critic 6404c994: the weights estimate drops the MTP head only on a build that really skips it
             kw["mtp_draft_ub"] = draft_ub_of(extra) if kw["mtp"] else None          # LAUNCHER-813: the draft's compute buffer follows its micro-batch
             kw["draft_model"] = user_draft_spec(a, extra, model)                   # LAUNCHER-813: a draft model you gave is counted too
             # LAUNCHER-1284/1303 (2026-11-25, default for looped models; was opt-in with MOE_CACHE_LOOP_FIT=1): when the looped-model rule will run a small -ub (inkling_loop_stage),
@@ -5287,11 +5288,44 @@ def dense_fit_free(a, machine):
         return None, 0.0
 
 
-def mtp_in_args(args):
-    """True when the command asks for MTP drafting: `draft-mtp` is one of the --spec-type values, also inside a list such as `ngram-simple,draft-mtp` (the pinned llama-server
-    sets load_mtp when DRAFT_MTP is among the speculative types, common/common.cpp: then the MTP layer is loaded, and the memory plan must count it). Exact-token matching
-    missed the comma form (critic f4fdfd51)."""
-    return any("draft-mtp" in str(x) for x in args)
+def mtp_in_args(args, env=None):
+    """True when the command asks for MTP drafting the way the pinned llama-server reads it: `draft-mtp` is one of the comma-separated values of --spec-type (also `--spec-type=...`),
+    or of LLAMA_ARG_SPEC_TYPE when the command has no --spec-type (the loader then sets load_mtp, common/common.cpp: the MTP layer is loaded and the memory plan must count it).
+    A model path or any other argument that merely contains the text does not count (critic 6404c994). Not detected: MTP inferred by llama-server from a draft repo's sidecar or a draft
+    model's GGUF metadata (it needs the draft file read; the plan then counts the head as not loaded)."""
+    args = [str(x) for x in args]
+    vals = []
+    for i, x in enumerate(args):
+        if x == "--spec-type" and i + 1 < len(args):
+            vals.append(args[i + 1])
+        elif x.startswith("--spec-type="):
+            vals.append(x.split("=", 1)[1])
+    if not vals:
+        e = os.environ if env is None else env
+        if e.get("LLAMA_ARG_SPEC_TYPE"):
+            vals.append(e["LLAMA_ARG_SPEC_TYPE"])
+    return any("draft-mtp" in [t.strip() for t in v.split(",")] for v in vals)
+
+
+def mtp_head_loaded_lazy(ls, machine):
+    """The question of mtp_head_always_loaded as a function that asks once and only when the plan needs the answer (a model with an MTP head and MTP off): no extra
+    `llama-server --help` for any other launch."""
+    memo = {}
+
+    def ask():
+        if "v" not in memo:
+            memo["v"] = mtp_head_always_loaded(ls, machine)
+        return memo["v"]
+    return ask
+
+
+def mtp_head_always_loaded(ls, machine):
+    """True when this llama-server does not know MTP drafting (`draft-mtp` not in its --help): older builds load the NextN layers with the model, so the plan must count them
+    (the same guard mtp_layer_skipped uses for the dense fit). Unreadable help counts as 'loaded' too: the safe side."""
+    try:
+        return "draft-mtp" not in ls_help(ls, machine.run)
+    except Exception:
+        return True
 
 
 def mtp_layer_skipped(ls, extra, machine):
@@ -8881,7 +8915,7 @@ def run_launch_plan(plan):
                 tf = free_now()
                 def tune_free(tf_):
                     free_b, reserve = oom_replan_free(a, tf_, plan.mm_bytes)
-                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=False, mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
+                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=False, mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
                              free_source=retry_free_source(machine))
                     return t["n_cpu_moe"], t["ub"]
                 def record_fail(mib, free_mib):
@@ -8920,7 +8954,7 @@ def run_launch_plan(plan):
                 return None
             free_b, reserve = oom_replan_free(a, tf, plan.mm_bytes)
             # the tables, not the load records, after an out-of-memory load (a record may be what was too tight); the same engine, free-figure and MTP terms as the plan
-            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
+            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
                      free_source=retry_free_source(machine), cut_block=block_cut_on(a))
             lay = model_layout(model)
             old_n = int(cmd[cmd.index("--n-cpu-moe") + 1])

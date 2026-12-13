@@ -1211,6 +1211,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // MOE_CACHE_GPU_SUM (mc_device.inl): the nodes right after the experts that the plugin claimed join the block, so only their sum is read back. A block split
     // into parts leaves them to the CPU (the row copy of a split block needs the expert output's shape), as does anything that does not match; the result is the same, only slower.
     static const bool tmpl_off = !mcenv::env_on("MOE_CACHE_GPU_TMPL");
+    bool sum_taken = false;       // PATCH-127: the block really took the router-weight multiply and the expert sum (critic 6404c994: an unsplit block that took none must not re-enable the claim)
     if (gpu_sum_on() && tmpl_off && n_chunk == 1 && last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out) {
         ggml_tensor * mul = ggml_graph_node(cg, last + 1);
         const ggml_tensor * w = mul->src[1];
@@ -1237,6 +1238,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 seg.push_back(n);
             }
             out = sum;
+            sum_taken = true;
         }
     }
     // idea P08 (MOE_CACHE_GPU_BUCKET=N, default off): the packed weight tensors are allocated for the part's expert count rounded up to a multiple of N, so
@@ -1735,26 +1737,30 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 continue;
             }
             if (ggml_is_contiguous(t)) {
-                bool held_has = false;
+                bool * held_filled = nullptr;                // the keeper's flag for this tensor, if it has one (GPU_KEEP)
                 if (!held_for.empty() && held_for.count(d)) {
                     for (auto & x : c->held) {
                         if (x.src == t) {
-                            held_has = x.filled;
-                            x.filled = true;
+                            held_filled = &x.filled;
                             break;
                         }
                     }
                 }
-                if (held_has) {
-                    s.gpu_up_saved += ggml_nbytes(d);          // the held copy already has these bytes
-                    continue;
-                }
-                if (!timed_wait(t, 0, t->ne[2])) {           // whole expert tensors (no-op for activations and ids)
+                bool local_filled = false;                   // no keeper: always upload
+                // critic 6404c994: `filled` is published only after the upload, never before the (cancellable) wait
+                const mcheld::result hr = mcheld::upload_once(held_filled ? *held_filled : local_filled,
+                    [&] { return timed_wait(t, 0, t->ne[2]); },          // whole expert tensors (no-op for activations and ids)
+                    [&] {
+                        ggml_backend_tensor_set(d, t->data, 0, ggml_nbytes(d));
+                        s.gpu_up_bytes += ggml_nbytes(d);
+                    });
+                if (hr == mcheld::result::cancelled) {
                     ctx_free(c, ctx);
                     return seg_fail(c, "cancelled while an expert was still being read");
                 }
-                ggml_backend_tensor_set(d, t->data, 0, ggml_nbytes(d));
-                s.gpu_up_bytes += ggml_nbytes(d);
+                if (hr == mcheld::result::saved) {
+                    s.gpu_up_saved += ggml_nbytes(d);        // the held copy already has these bytes
+                }
             } else {
                 // activations / ids that are views: pack row by row
                 const size_t es = ggml_type_size(t->type);
@@ -1905,7 +1911,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     if (n_chunk > 1) {
         s.gpu_split_blocks++;
     }
-    s.sum_unclaim.store(mcsum::unclaim_after_block((int) n_chunk, false), std::memory_order_relaxed);      // PATCH-127
+    s.sum_unclaim.store(mcsum::unclaim_after_block((int) n_chunk, false, s.sum_unclaim.load(std::memory_order_relaxed), sum_taken), std::memory_order_relaxed);      // PATCH-127: claim again only after an unsplit block that took the sum nodes
     if (e1) {
         const int k = n_chunk > 1 ? 1 : 0;
         const uint64_t rows = pack_ids ? (uint64_t) (pack_ids->ne[0] * pack_ids->ne[1]) : 0;

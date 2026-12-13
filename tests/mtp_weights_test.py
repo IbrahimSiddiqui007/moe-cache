@@ -43,15 +43,24 @@ check(w(p_on) - w(p_off) == 75, f"tune: MTP off plans with {w(p_off)} MiB of wei
 # critic f4fdfd51: MTP asked in any --spec-type form (also "ngram-simple,draft-mtp"), by the same helper everywhere the plan reads it; the multi-GPU plan counts it like tune()
 import ast
 src = open(os.path.join(R, "bin", "moe_cache.py"), encoding="utf-8").read()
-fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "mtp_in_args")
-ns = {}; exec(compile(ast.Module([fn], []), "mtp_in_args", "exec"), ns)
+fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "mtp_in_args"]
+ns = {"os": os}; exec(compile(ast.Module(fns, []), "mtp_in_args", "exec"), ns)
 f = ns["mtp_in_args"]
-check(f(["--spec-type", "draft-mtp"]) and f(["--spec-type", "ngram-simple,draft-mtp"]) and f(["--spec-type=draft-mtp"]) and not f(["--spec-type", "ngram-simple"]) and not f([]), "mtp_in_args: draft-mtp as a value, in a list, or after '='")
+check(f(["--spec-type", "draft-mtp"]) and f(["--spec-type", "ngram-simple,draft-mtp"]) and f(["--spec-type=draft-mtp"]) and not f(["--spec-type", "ngram-simple"]) and not f([]), "mtp_in_args: draft-mtp as a --spec-type value, in a list, or after '='")
+check(not f(["-m", "/models/draft-mtp-test.gguf"]) and not f(["--alias", "draft-mtp"]), "a model path or another argument that merely contains the text is not MTP (critic 6404c994)")
+check(f([], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}) and not f([], {"LLAMA_ARG_SPEC_TYPE": "ngram-simple"}) and not f(["--spec-type", "ngram-simple"], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}), "LLAMA_ARG_SPEC_TYPE counts when the command has no --spec-type (the command line wins, as llama-server reads it)")
 check('"draft-mtp" in extra' not in src and '"draft-mtp" in cmd' not in src, "no exact-token MTP test is left in the launcher")
 import multigpu
 cards = [{"free_mib": 12000}]
 m_off = multigpu.plan(pm, 65536, [12000 * MiB], mtp=False)
+# an older llama-server loads the head whatever MTP says: the estimate keeps it
+w_old = next(i for i in gguf_plan.tune(pm, 65536, mtp=False, mtp_head_loaded=True, free=12 * 2**30, want_cache=False)["inputs"] if i["setting"] == "gpu_weights_mib")["value"]
+calls = []
+chk = lambda lay, m, h: gguf_plan.skip_mtp_head(lay, m, h)
+check(chk(ln, False, lambda: calls.append(1) or True) and calls == [], "a model with no MTP head never asks whether the build loads it (no extra llama-server --help)")
+check(not chk(lm, False, lambda: calls.append(1) or True) and calls == [1], "a model with a head and MTP off asks once")
+check(w_old == w(p_on), f"mtp_head_loaded: an old build keeps the head's block in the weights estimate ({w_old} MiB, same as MTP on)")
 m_on = multigpu.plan(pm, 65536, [12000 * MiB], mtp=True)
-check(m_off is not None and m_on is not None and "gpu_fixed_weights_bytes(lay, skip_mtp=not mtp)" in open(os.path.join(R, "planner", "multigpu.py"), encoding="utf-8").read(), "multigpu plan counts the MTP head only when MTP is asked, like tune()")
+check(m_off is not None and m_on is not None and "skip_mtp=gguf_plan.skip_mtp_head(lay, mtp, mtp_head_loaded)" in open(os.path.join(R, "planner", "multigpu.py"), encoding="utf-8").read(), "multigpu plan counts the MTP head only when MTP is asked, like tune()")
 import shutil; shutil.rmtree(T, ignore_errors=True)
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

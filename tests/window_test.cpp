@@ -27,8 +27,8 @@ int main() {
     }
     // the Vulkan backend of the pinned llama.cpp: no async with GGML_VK_DISABLE_ASYNC or on a DG1 (critic f4fdfd51)
     CHECK(mcwin::backend_async(nullptr, "AMD Radeon RX 9070 XT"));
-    CHECK(mcwin::backend_async("", "NVIDIA GeForce RTX 4070"));
-    CHECK(mcwin::backend_async("0", nullptr));
+    CHECK(!mcwin::backend_async("", "NVIDIA GeForce RTX 4070"));       // the Vulkan backend only asks whether it is set
+    CHECK(!mcwin::backend_async("0", nullptr));
     CHECK(!mcwin::backend_async("1", "AMD Radeon RX 9070 XT"));
     CHECK(!mcwin::backend_async(nullptr, "Intel(R) Iris(R) Xe Graphics DG1"));
     CHECK(!mcwin::async_compute(true, false, true, 0, 4, false));
