@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LAUNCHER-1389 / LAUNCHER-813 (mtp-budget): the plan counts the MTP draft's GPU memory at a long context, with the numbers the PC measured.
 
-Measured (PC, Qwen3.6-35B-A3B Q4_K_M, patched kit v0.3.10.1, MTP on, -ub 2048, server logs sp_1213 (256k) and spill_20261206 (128k), one load each, forecast for other models):
+Measured (PC, Qwen3.6-35B-A3B Q4_K_M, patched kit v0.3.10.1, MTP on, -ub 2048, server logs: 128k in chain31 records t1bisect_20261206/run1_A/server-1-mc.err.log:259 (also n1207_pf/run4_A), 256k in sp_1213/n1213sp_spill_draft_1_A and spill_20261206/run1_A (two loads), forecast for other models):
   draft KV 512 MiB at 256k (256 MiB at 128k), draft compute buffer 1196.06 MiB at 256k and 682.06 MiB at 128k (514 MiB per 128k = 2 B x 2048 x 131072), h_nextn 16.03 MiB,
   MTP head weights 525.4 MiB on the GPU (Vulkan1 model buffer 3820.12 with the head, 3294.74 without). The estimate used to be 660 MiB of compute at every context.
 Synthetic header of that model (sparse file: only the sizes of the tensors are in it)."""
@@ -65,6 +65,6 @@ row = {r["setting"]: r for r in on["inputs"]}.get("mtp_draft_mib")
 check(row is not None and row["value"] > 1900 and row["source"] in ("constant", "estimate") and "attention mask" in row["why"] and "KV cache 512 MiB" in row["why"],
       f"plan row mtp_draft_mib at 256k: {row and row['value']} MiB, source {row and row['source']}, words name the KV, compute and mask")
 check(on["n_cpu_moe"] >= off["n_cpu_moe"] + 3, f"256k, 14.6 GiB card: with the draft {on['n_cpu_moe']} expert layers stay on the CPU, without {off['n_cpu_moe']} (the draft's memory is not free)")
-check(on["n_cpu_moe"] >= 36, f"the plan keeps at least the 36 CPU expert layers of the measured arm (peak 13885 MiB, shared memory grew): {on['n_cpu_moe']}")
+check(on["n_cpu_moe"] >= 36, f"the plan keeps at least the 36 CPU expert layers of the measured arm (the sp_1213 arm, device peaks 13521 and 13491 MiB per n1213sp_spill_draft.log, spilled to shared memory): {on['n_cpu_moe']}")
 print("mtp_budget_test:", "ok" if not bad else f"{bad} failure(s)")
 sys.exit(1 if bad else 0)
