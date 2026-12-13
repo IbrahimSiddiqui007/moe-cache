@@ -25,6 +25,14 @@ int main() {
         const bool a = mcwin::async_compute(rb, sg, st, 0, 4);
         CHECK(a == (mcwin::no_window_reason(rb, sg, st, 4) == nullptr));
     }
+    // the Vulkan backend of the pinned llama.cpp: no async with GGML_VK_DISABLE_ASYNC or on a DG1 (critic f4fdfd51)
+    CHECK(mcwin::backend_async(nullptr, "AMD Radeon RX 9070 XT"));
+    CHECK(mcwin::backend_async("", "NVIDIA GeForce RTX 4070"));
+    CHECK(mcwin::backend_async("0", nullptr));
+    CHECK(!mcwin::backend_async("1", "AMD Radeon RX 9070 XT"));
+    CHECK(!mcwin::backend_async(nullptr, "Intel(R) Iris(R) Xe Graphics DG1"));
+    CHECK(!mcwin::async_compute(true, false, true, 0, 4, false));
+    CHECK(mcwin::no_window_reason(true, false, true, 4, false) && strstr(mcwin::no_window_reason(true, false, true, 4, false), "synchronously"));
     if (fails) { return 1; }
     printf("window checks passed\n");
     return 0;

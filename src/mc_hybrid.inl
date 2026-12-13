@@ -206,6 +206,22 @@ void hybrid_adapt(moe_cache_backend_ctx * c, state_t & s) {
     s.hyb_swap_ns += (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// PLUGIN-1430 (critic f4fdfd51): a throw out of hybrid_init / hybrid_reload (a Vulkan allocation on a full card, the adaptive setup) can leave the bank half built: persistent
+// graphs pointing into it, the bank buffer still holding VRAM, the bank tensors pointing at it. The guard's catch calls this: everything is released, the bank is never tried again.
+void hybrid_unwind(moe_cache_backend_ctx * c) {
+    hybrid_pg_clear(c);
+    if (c->hb_buf) {
+        ggml_backend_buffer_free(c->hb_buf);
+        c->hb_buf = nullptr;
+    }
+    for (auto & h : c->hb) {
+        h.second.first->data = nullptr;
+        h.second.first->buffer = nullptr;
+    }
+    c->hb_dropped = false;
+    c->hybrid_failed = true;
+}
+
 // Same bank as before the long prompt: release the long-prompt block's GPU buffer first (it holds about one layer of experts), then upload the bank again.
 bool hybrid_reload(moe_cache_backend_ctx * c, state_t & s) {
     const auto t0 = std::chrono::steady_clock::now();
@@ -215,6 +231,7 @@ bool hybrid_reload(moe_cache_backend_ctx * c, state_t & s) {
     }
     c->tmpls.clear();
     ggml_gallocr_free(c->galloc);
+    c->galloc = nullptr;                // a throw from the allocator below must not leave the freed pointer for the next block or the teardown
     c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
     c->hb_buf = ggml_backend_alloc_ctx_tensors(c->hb_ctx, c->gpu);
     if (!c->hb_buf) {

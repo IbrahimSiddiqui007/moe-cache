@@ -6,20 +6,31 @@
 // for the compute on purpose), a next part to prepare, and staging tensors to prepare it with.
 #pragma once
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
 
 namespace mcwin {
 
-inline bool async_compute(bool readback_pinned, bool seg_times, bool have_stage_tensors, size_t part, size_t n_parts) {
-    return readback_pinned && !seg_times && have_stage_tensors && part + 1 < n_parts;
+inline bool async_compute(bool readback_pinned, bool seg_times, bool have_stage_tensors, size_t part, size_t n_parts, bool async_backend = true) {
+    return async_backend && readback_pinned && !seg_times && have_stage_tensors && part + 1 < n_parts;
 }
 
 // why a block cannot use the switches (null: it can); printed once so a switch that was asked for is never ignored silently
-inline const char * no_window_reason(bool readback_pinned, bool seg_times, bool have_stage_tensors, size_t n_parts) {
+inline const char * no_window_reason(bool readback_pinned, bool seg_times, bool have_stage_tensors, size_t n_parts, bool async_backend = true) {
     if (n_parts <= 1) { return "the block is not split into parts, so there is no next part to prepare"; }
     if (!have_stage_tensors) { return "this block has no packed expert weights to stage"; }
     if (!readback_pinned) { return "the pinned result read-back is off or failed, and the window needs it"; }
+    if (!async_backend) { return "the GPU backend runs graphs synchronously (GGML_VK_DISABLE_ASYNC, or a device the Vulkan backend never runs asynchronously)"; }
     if (seg_times) { return "MOE_CACHE_SEG_TIMES waits for every part's compute on purpose"; }
     return nullptr;
+}
+
+// false when the Vulkan backend of the pinned llama.cpp does not run graphs asynchronously: GGML_VK_DISABLE_ASYNC set (anything but empty or 0), or an Intel DG1
+// (its ggml_vk_* code disables async there): graph_compute then synchronizes inside, and the window would be an empty promise
+inline bool backend_async(const char * disable_async_env, const char * device_description) {
+    if (disable_async_env && disable_async_env[0] && strcmp(disable_async_env, "0") != 0) { return false; }
+    if (device_description && strstr(device_description, "DG1")) { return false; }
+    return true;
 }
 
 }  // namespace mcwin

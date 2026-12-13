@@ -1,6 +1,6 @@
 /* SERVER-1375 Windows half (R22): the mechanism moe_cache.py's tie_setup_children_to_launcher_windows() uses: a process puts ITSELF into a job object with
    KILL_ON_JOB_CLOSE; a child it starts afterwards dies when the process is terminated. Modes: (none) driver, "tied" the launcher stand-in, "sleep" the probe stand-in.
-   Same API calls and the same limit flag as the Python code (checked by setup_job_wiring_test.py). Runs under wine on Linux CI. */
+   Same API calls and the same limit flag as the Python code (checked by setup_job_wiring_test.py). Runs under wine on a laptop only (CI has no wine: the .sh skips there). */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -46,6 +46,7 @@ static int scenario(int release) {
     if (!ch) { printf("FAIL: OpenProcess %lu\n", GetLastError()); return 1; }
     if (WaitForSingleObject(ch, 300) != WAIT_TIMEOUT) { printf("FAIL: child already dead\n"); return 1; }
     TerminateProcess(pi.hProcess, 1);            /* the launcher is killed */
+    if (WaitForSingleObject(pi.hProcess, 5000) != WAIT_OBJECT_0) { printf("FAIL: the launcher stand-in did not end\n"); TerminateProcess(ch, 1); return 1; }   /* critic f4fdfd51: a survival check means nothing unless the launcher really ended */
     if (release) {                               /* N5: the job was released after setup, THEN the child was started: it must survive its launcher */
         DWORD w = WaitForSingleObject(ch, 3000);
         printf(w == WAIT_TIMEOUT ? "ok: a child started after the release survives its launcher\n" : "FAIL: a child started after the release died with its launcher\n");

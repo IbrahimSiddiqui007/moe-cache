@@ -40,5 +40,18 @@ kw = dict(free=12 * 2**30, want_cache=False)
 p_off = gguf_plan.tune(pm, 65536, mtp=False, **kw); p_on = gguf_plan.tune(pm, 65536, mtp=True, **kw)
 w = lambda t: next(i for i in t["inputs"] if i["setting"] == "gpu_weights_mib")["value"]
 check(w(p_on) - w(p_off) == 75, f"tune: MTP off plans with {w(p_off)} MiB of weights, MTP on with {w(p_on)} (75 MiB more)")
+# critic f4fdfd51: MTP asked in any --spec-type form (also "ngram-simple,draft-mtp"), by the same helper everywhere the plan reads it; the multi-GPU plan counts it like tune()
+import ast
+src = open(os.path.join(R, "bin", "moe_cache.py"), encoding="utf-8").read()
+fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "mtp_in_args")
+ns = {}; exec(compile(ast.Module([fn], []), "mtp_in_args", "exec"), ns)
+f = ns["mtp_in_args"]
+check(f(["--spec-type", "draft-mtp"]) and f(["--spec-type", "ngram-simple,draft-mtp"]) and f(["--spec-type=draft-mtp"]) and not f(["--spec-type", "ngram-simple"]) and not f([]), "mtp_in_args: draft-mtp as a value, in a list, or after '='")
+check('"draft-mtp" in extra' not in src and '"draft-mtp" in cmd' not in src, "no exact-token MTP test is left in the launcher")
+import multigpu
+cards = [{"free_mib": 12000}]
+m_off = multigpu.plan(pm, 65536, [12000 * MiB], mtp=False)
+m_on = multigpu.plan(pm, 65536, [12000 * MiB], mtp=True)
+check(m_off is not None and m_on is not None and "gpu_fixed_weights_bytes(lay, skip_mtp=not mtp)" in open(os.path.join(R, "planner", "multigpu.py"), encoding="utf-8").read(), "multigpu plan counts the MTP head only when MTP is asked, like tune()")
 import shutil; shutil.rmtree(T, ignore_errors=True)
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

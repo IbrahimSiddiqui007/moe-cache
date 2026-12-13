@@ -514,10 +514,12 @@ bool gpu_graph_supported(moe_cache_backend_ctx * c, ggml_cgraph * g) {
 }
 
 // N23-F3: experts e0..e0+n of weight t may still be filled by the reader threads (cache fill queued, not waited for): wait for their flags
-static void wait_experts(state_t & s, const ggml_tensor * t, int64_t e0, int64_t n) {
+// PLUGIN-1430 (audit 13): false = the request was cancelled before every expert was complete; the caller must not touch the weights (a reader may still be
+// writing them: the reader keeps its 'loading' flag until it ends, so the next request waits for it as usual) and ends the block.
+static bool wait_experts(state_t & s, const ggml_tensor * t, int64_t e0, int64_t n) {
     const auto it = s.by_tensor.find(t);
     if (it == s.by_tensor.end()) {
-        return;
+        return true;
     }
     const tinfo_t & ti = *s.tensors[it->second];
     for (int64_t e = e0; e < e0 + n && e < ti.n_expert; e++) {
@@ -530,10 +532,11 @@ static void wait_experts(state_t & s, const ggml_tensor * t, int64_t e0, int64_t
             s.ns_ssd_wait += (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
             s.n_ssd_wait++;
             if (!done) {
-                return;
+                return false;
             }
         }
     }
+    return true;
 }
 
 // R2-05 (MOE_CACHE_VRAM_LINE=1, default off, log only): the lowest free GPU memory seen before a long-prompt block, and the block compute times of the prompt.
@@ -1157,7 +1160,12 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                             while (k + r < hi && pack_used[k + r] == pack_used[k] + (int32_t) r) {
                                 r++;
                             }
-                            wait_experts(s, t, pack_used[k], (int64_t) r);
+                            if (!wait_experts(s, t, pack_used[k], (int64_t) r)) {
+                                ggml_backend_synchronize(c->gpu);
+                                ctx_free(c, pctx);
+                                ctx_free(c, ctx);
+                                return seg_fail(c, "cancelled while an expert was still being read");
+                            }
                             ggml_backend_tensor_set(d, (const char *) t->data + (size_t) pack_used[k] * nb2, (k - lo) * nb2, r * nb2);
                             k += r;
                         }
@@ -1465,7 +1473,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             continue;
         }
         const tinfo_t & ti = *s.tensors[it->second];
-        wait_experts(s, u.first, 0, ti.n_expert);      // N23-F3: not under the lock (the readers take it to clear the flags)
+        if (!wait_experts(s, u.first, 0, ti.n_expert)) {      // N23-F3: not under the lock (the readers take it to clear the flags)
+            ctx_free(c, ctx);
+            return seg_fail(c, "cancelled while an expert was still being read");
+        }
         std::lock_guard<std::mutex> lk(s.mu);
         for (int64_t e = 0; e < ti.n_expert; e++) {
             const auto & nd = s.nodes[(size_t) ti.node0 + (size_t) e];
@@ -1548,13 +1559,20 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             stage = (char *) ggml_backend_buffer_get_base(c->up_buf);
         }
     }
+    bool wait_cancelled = false;               // PLUGIN-1430 (audit 13): a wait ended by a cancel; nothing was copied after it
     auto stage_part = [&](size_t pch) {         // wait for and copy the part's experts into the staging buffer
         const size_t plo = pch * per_chunk, phi = std::min(pack_used.size(), plo + per_chunk);
         // idea P10 (MOE_CACHE_GPU_INTERLEAVE=1, default off): by run of neighbouring experts, all of its weight tensors (gate, up, down) before the next run,
         // instead of one whole tensor after the other, so the first runs are complete while the reads of the later ones still go on
         static const bool interleave = mcenv::env_on("MOE_CACHE_GPU_INTERLEAVE");
         auto do_run = [&](const std::pair<const ggml_tensor *, size_t> & st, size_t k, size_t r) {
-            wait_experts(s, st.first, pack_used[k], (int64_t) r);
+            if (wait_cancelled) {
+                return;
+            }
+            if (!wait_experts(s, st.first, pack_used[k], (int64_t) r)) {
+                wait_cancelled = true;
+                return;
+            }
             if (stage) {
                 char * dst = stage + st.second + (k - plo) * st.first->nb[2];
                 const char * src = (const char *) st.first->data + (size_t) pack_used[k] * st.first->nb[2];
@@ -1585,7 +1603,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 }
             }
         }
-        if (stage) {
+        if (stage && !wait_cancelled) {
             staged_ch = pch;
         }
     };
@@ -1605,7 +1623,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         ggml_backend_synchronize(c->gpu);
     };
     auto next_window = [&](size_t ch) {         // the result copy of part ch is queued: use the GPU's compute time to prepare part ch + 1
-        if (rb && ch + 1 < n_chunk && !stage_tensors.empty()) {
+        if (rb && ch + 1 < n_chunk && !stage_tensors.empty() && !wait_cancelled) {
             stage_part(ch + 1);
         }
     };
@@ -1619,10 +1637,11 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     double wait_ns = 0;
     uint64_t up_faults = 0;
     auto timed_wait = [&](const ggml_tensor * t, int64_t e0, int64_t n) {
-        if (!e1) { wait_experts(s, t, e0, n); return; }
+        if (!e1) { return wait_experts(s, t, e0, n); }
         const auto w0 = std::chrono::steady_clock::now();
-        wait_experts(s, t, e0, n);
+        const bool w_ok = wait_experts(s, t, e0, n);
         wait_ns += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - w0).count();
+        return w_ok;
     };
     std::vector<uint8_t> pack, part;
     const auto t_first_up = std::chrono::steady_clock::now();
@@ -1632,6 +1651,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const uint64_t f_up0 = e1 ? state_t::process_faults() : 0;
         if (stage && staged_ch != ch) {
             stage_part(ch);
+            if (wait_cancelled) {
+                ctx_free(c, ctx);
+                return seg_fail(c, "cancelled while an expert was still being read");
+            }
         }
         for (auto & u : uploads) {
             const ggml_tensor * t = u.first;
@@ -1681,7 +1704,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 }
                 for (const auto & q : runs) {
                     const size_t k = q.first, r = q.second;
-                    timed_wait(t, pack_used[k], (int64_t) r);
+                    if (!timed_wait(t, pack_used[k], (int64_t) r)) {
+                        ctx_free(c, ctx);
+                        return seg_fail(c, "cancelled while an expert was still being read");
+                    }
                     ggml_backend_tensor_set(d, (const char *) t->data + (size_t) pack_used[k] * nb2, (k - lo) * nb2, r * nb2);
                 }
                 s.gpu_up_bytes += (hi - lo) * nb2;
@@ -1723,7 +1749,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                     s.gpu_up_saved += ggml_nbytes(d);          // the held copy already has these bytes
                     continue;
                 }
-                timed_wait(t, 0, t->ne[2]);           // whole expert tensors (no-op for activations and ids)
+                if (!timed_wait(t, 0, t->ne[2])) {           // whole expert tensors (no-op for activations and ids)
+                    ctx_free(c, ctx);
+                    return seg_fail(c, "cancelled while an expert was still being read");
+                }
                 ggml_backend_tensor_set(d, t->data, 0, ggml_nbytes(d));
                 s.gpu_up_bytes += ggml_nbytes(d);
             } else {
@@ -1753,10 +1782,11 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const auto t_c0 = std::chrono::steady_clock::now();
         // PROMPT-1406: with MOE_CACHE_GPU_STAGE / MOE_CACHE_GPU_OVERLAP the compute is only handed to the GPU here (ggml_backend_graph_compute would wait for it):
         // the result copy is queued behind it on the same stream, next_window() prepares the next part meanwhile, sync_result() waits for both. Default path unchanged.
-        const bool async_c = (stage_env || overlap_env) && mcwin::async_compute(rb != nullptr, seg_times, !stage_tensors.empty(), ch, n_chunk);
+        static const bool async_be = mcwin::backend_async(getenv("GGML_VK_DISABLE_ASYNC"), ggml_backend_dev_description(gdev));
+        const bool async_c = (stage_env || overlap_env) && mcwin::async_compute(rb != nullptr, seg_times, !stage_tensors.empty(), ch, n_chunk, async_be);
         if ((stage_env || overlap_env) && ch == 0 && !async_c && n_chunk > 1) {
             static std::atomic<int> said_nw{0};
-            if (const char * why = mcwin::no_window_reason(rb != nullptr, seg_times, !stage_tensors.empty(), n_chunk)) {
+            if (const char * why = mcwin::no_window_reason(rb != nullptr, seg_times, !stage_tensors.empty(), n_chunk, async_be)) {
                 if (said_nw++ == 0) {
                     fprintf(stderr, "moe-cache: MOE_CACHE_GPU_STAGE / MOE_CACHE_GPU_OVERLAP: no overlap window for a split block (%s): the switch does nothing for it\n", why);
                 }
@@ -1797,11 +1827,19 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             flush();
             next_window(ch);
             sync_result();
+            if (wait_cancelled) {                // the next part's wait was cancelled: this part's compute and copy are done, nothing more is touched
+                ctx_free(c, ctx);
+                return seg_fail(c, "cancelled while an expert was still being read");
+            }
             res = (const char *) rb;
         } else if (rb) {
             ggml_backend_tensor_get_async(c->gpu, gout, rb, 0, out_bytes);
             next_window(ch);
             sync_result();
+            if (wait_cancelled) {                // the next part's wait was cancelled: this part's compute and copy are done, nothing more is touched
+                ctx_free(c, ctx);
+                return seg_fail(c, "cancelled while an expert was still being read");
+            }
             res = (const char *) rb;
         } else if (n_chunk > 1) {
             part.resize(out_bytes);

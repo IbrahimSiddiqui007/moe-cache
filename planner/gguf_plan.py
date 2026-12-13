@@ -1532,6 +1532,8 @@ def shape_compute_mib(shape, ctx, ub):
     else:
         (c0, v0), (c1, v1) = next((a, b) for a, b in zip(pts, pts[1:]) if a[0] <= ctx <= b[0])
         v = v0 + (v1 - v0) * (ctx - c0) / (c1 - c0)
+        if c0 >= 131072 and c1 > c0 + 65536:
+            v = v1       # LAUNCHER-1491 (critic f4fdfd51): between 128k and 256k there is one measured end and no point in between: take the 256k figure, never an interpolation below it
     return max(_SHAPE_FLOOR_MIB, v * ub / 2048)
 
 

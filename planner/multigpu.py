@@ -75,7 +75,7 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
     # the plugin's long-prompt block: tune()'s own function; on the first card only. cut_block False: the full room (ctx None), as tune() keeps it
     block = gguf_plan.long_prompt_block_bytes(lay, u, ctx if cut_block else None, gguf_plan.loop_bias_bytes(ctx, u, gguf_plan.loop_heads(path)) if layout is None else 0)
     caps = [gguf_plan.room_bytes(f, buf / MIB, reserve_gb, block if k == 0 else 0) for k, f in enumerate(frees)]       # tune()'s own subtraction, per card
-    light = (gguf_plan.gpu_fixed_weights_bytes(lay) + kv) / (L + 1)      # the same fixed part tune() counts (token_embd stays on the CPU), spread over the slots
+    light = (gguf_plan.gpu_fixed_weights_bytes(lay, skip_mtp=not mtp) + kv) / (L + 1)      # the same fixed part tune() counts (token_embd stays on the CPU), spread over the slots
     by = lay.get("expert_bytes_by_layer") or {}
     expert = [by.get(i, e) for i in range(L)]                              # the real size of each layer's experts, as tune() counts them (gpu_expert_bytes)
     heavy = [light + x for x in expert]

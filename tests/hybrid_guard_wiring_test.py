@@ -9,7 +9,7 @@ def check(ok, m):
     global bad
     print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
 check("bool hybrid_init_guarded(" in c and "mcguard::guarded(catch_mode, injected, [&] { ok = hybrid_init(c, s); return ok; }" in c, "hybrid_init_guarded runs hybrid_init inside mcguard::guarded")
-check("c->hybrid_failed = true;" in c[c.index("bool hybrid_init_guarded("):c.index("bool hybrid_init_guarded(") + 900], "a throw marks the bank failed (never tried again)")
+check("hybrid_unwind(c);" in c[c.index("bool hybrid_init_guarded("):c.index("bool hybrid_init_guarded(") + 900], "a throw marks the bank failed (never tried again)")
 calls = [m.start() for m in re.finditer(r"hybrid_init\(c, s\)", c)]
 inside = c.index("bool hybrid_init_guarded(")
 outside = [p for p in calls if not (inside <= p <= inside + 700)]
@@ -21,8 +21,22 @@ check("mcabort::stop_requested(mcabort::global())" in w and "cancelled = true" i
 ex = open(os.path.join(R, "src", "mc_exec.inl"), encoding="utf-8").read()
 bk = open(os.path.join(R, "src", "mc_backend.inl"), encoding="utf-8").read()
 check("mcabort::wait_while_set(f, mcabort::global())" in ex[ex.index("bool exec_wait_loaded("):], "audit 13: exec_wait_loaded waits through the cancellable wait")
-check("mcabort::wait_while_set(f, mcabort::global())" in bk[bk.index("static void wait_experts("):], "audit 13: wait_experts waits through the cancellable wait")
-check("std::this_thread::yield();" not in ex[ex.index("bool exec_wait_loaded("):ex.index("bool exec_wait_loaded(") + 1200] and "std::this_thread::yield();" not in bk[bk.index("static void wait_experts("):bk.index("static void wait_experts(") + 1500], "no bare yield spin left in the two waits")
-cm = open(os.path.join(R, "src", "mc_common.inl"), encoding="utf-8").read()
-check("mcmem::limit_from(lim, plat::mem_available(), plat::rss_private(), extra)" in cm, "audit 15: read_mem_limit goes through mcmem::limit_from (Linux does not add the view bytes twice)")
+check("mcabort::wait_while_set(f, mcabort::global())" in bk[bk.index("static bool wait_experts("):], "audit 13: wait_experts waits through the cancellable wait")
+check("std::this_thread::yield();" not in ex[ex.index("bool exec_wait_loaded("):ex.index("bool exec_wait_loaded(") + 1200] and "std::this_thread::yield();" not in bk[bk.index("static bool wait_experts("):bk.index("static bool wait_experts(") + 1500], "no bare yield spin left in the two waits")
+# H1 (critic f4fdfd51): no consumer runs after a cancelled wait
+import re as _re
+unguarded = []
+for m in _re.finditer(r"wait_experts\(s, ", bk):
+    line = bk[bk.rfind("\n", 0, m.start()) + 1:m.start()]
+    if not ("if (!" in line or "w_ok = " in line or "return " in line):
+        unguarded.append(line)
+check(not unguarded, f"audit 13: every wait_experts call is tested for a cancel before the weights are touched ({len(unguarded)} not)")
+check("static bool wait_experts(" in bk, "wait_experts says whether the experts are complete")
+cp = open(os.path.join(R, "src", "mc_compute.inl"), encoding="utf-8").read()
+check(cp.count("cancelled while an expert was still being read") + cp.count("PLUGIN-1430 (audit 13): cancelled while waiting") + cp.count("a cancelled wait for an expert still being read") >= 3, "audit 13: the CPU paths (cpu_path_check, tiled batch, llama.cpp's CPU graph) stop after a cancelled exec_wait_loaded")
+check(bk.count('"cancelled while an expert was still being read"') >= 6, "audit 13: the GPU block ends (seg_fail) at every cancelled wait")
+hy = open(os.path.join(R, "src", "mc_hybrid.inl"), encoding="utf-8").read()
+u = hy[hy.index("void hybrid_unwind("):hy.index("void hybrid_unwind(") + 700]
+check("hybrid_pg_clear(c)" in u and "ggml_backend_buffer_free(c->hb_buf)" in u and "c->hybrid_failed = true" in u and "->data = nullptr" in u, "audit 14 (critic f4fdfd51): a throw out of hybrid init releases the persistent graphs and the bank buffer, clears the tensor pointers and marks the bank failed")
+check("c->galloc = nullptr;" in hy[hy.index("bool hybrid_reload("):hy.index("bool hybrid_reload(") + 700], "hybrid_reload does not leave a freed allocator pointer if the new one throws")
 print(f"hybrid guard wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)

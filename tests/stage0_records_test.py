@@ -102,7 +102,7 @@ check(all(k in snap for k in ('\\"gpu_up_saved\\":', '\\"ns_ssd_wait\\":', '\\"n
 cnt = open(os.path.join(HERE, "src", "mc_state_counters.h")).read()
 check("std::atomic<uint64_t>" in cnt and re.search(r"ns_ssd_wait\{0\}", cnt) and re.search(r"n_ssd_wait\{0\}", cnt), "the SSD-wait counters are plain atomics")
 be = open(os.path.join(HERE, "src", "mc_backend.inl")).read()
-body = be[be.index("static void wait_experts("):]
+body = be[be.index("static bool wait_experts("):]
 body = body[:body.index("\n}\n")]
 check("ns_ssd_wait +=" in body and "lock_guard" not in body and "mutex" not in body and "unique_lock" not in body, "wait_experts counts the wait without a lock")
 check(body.index("steady_clock::now()") > body.index("if (__atomic_load_n(f"), "the clock is read only after the flag was seen set (a flag already clear costs one atomic load, as before)")

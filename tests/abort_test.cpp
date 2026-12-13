@@ -80,6 +80,22 @@ int main() {
         CHECK(!mcabort::wait_while_set(&flag, w));                      // cancelled first: false, and it came back
         CHECK(std::chrono::steady_clock::now() - w0 < std::chrono::seconds(10));
         t2.join();
+        // H1 (critic f4fdfd51): a cancelled wait does not take the expert over. The reader keeps its flag until it ends (here: still set after the cancel),
+        // and the NEXT request waits for it as usual and gets the finished data. The "consumer" below copies only after a true answer.
+        std::atomic<int> buf{0};                                        // what the reader writes (the expert)
+        bool loading = true;
+        std::thread reader([&] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); buf = 42; __atomic_store_n(&loading, false, __ATOMIC_RELEASE); });
+        std::atomic<bool> stop2{true};                                  // the request is already cancelled
+        mcabort::state_t w2;
+        mcabort::set(w2, cb_flag, &stop2);
+        int copied = -1;
+        if (mcabort::wait_while_set(&loading, w2)) { copied = buf; }    // consumer: touches the data only when the wait says it is complete
+        CHECK(copied == -1);                                            // cancelled: the consumer never ran
+        CHECK(__atomic_load_n(&loading, __ATOMIC_ACQUIRE));              // the reader still owns the expert
+        mcabort::state_t w3;                                            // the next request: not cancelled
+        CHECK(mcabort::wait_while_set(&loading, w3));
+        CHECK(buf == 42);                                               // and sees the complete expert
+        reader.join();
     }
     if (fails) {
         fprintf(stderr, "%d checks failed\n", fails);

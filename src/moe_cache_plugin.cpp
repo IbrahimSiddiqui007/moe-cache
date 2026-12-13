@@ -64,7 +64,6 @@
 #include "mc_galloc.h"
 #include "mc_seg_readers.h"
 #include "mc_abort.h"
-#include "mc_memlimit.h"
 #include "mc_window.h"
 #include "mc_lru_rule.h"
 #include "mc_names.h"

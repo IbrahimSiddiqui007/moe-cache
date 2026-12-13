@@ -103,6 +103,9 @@ bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * c
     static bool injected = false;
     return mcguard::guarded(catch_mode, injected, [&] {
         const bool ok = gpu_segment(c, s, cg, first, last, seg);
+        if (!ok) {
+            s.sum_unclaim.store(true, std::memory_order_relaxed);      // PATCH-127: every block that stays on the CPU (allocation failure, rejected output, cancel, ...) stops the sum claim until a block runs on the GPU again
+        }
         shared_gpu_account(c, s);       // CACHE-149: no-op unless the GPU shares system RAM
         return ok;
     }, [&](const char * what) {
@@ -138,7 +141,7 @@ bool hybrid_init_guarded(moe_cache_backend_ctx * c, state_t & s) {
     bool ok = false;
     mcguard::guarded(catch_mode, injected, [&] { ok = hybrid_init(c, s); return ok; }, [&](const char * what) {
         fprintf(stderr, "moe-cache: the hybrid bank allocation threw (%s): the bank is not used any more, this run goes on without it (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
-        c->hybrid_failed = true;
+        hybrid_unwind(c);                 // critic f4fdfd51: whatever the throw left half built (bank buffer, persistent graphs, tensor pointers) is released
         ok = false;
     });
     return ok;
@@ -161,6 +164,9 @@ void cpu_path_check(state_t & s, ggml_cgraph * cg) {
 #ifndef MOE_CACHE_TEST_MUTANT_NO_STEPASIDE_WAIT     // CI only: the mutant drops every wait before llama.cpp's CPU path, this one too (else it masks the missing step-aside wait)
         exec_wait_loaded(s, nd);
 #endif
+        if (mcabort::stop_requested(mcabort::global())) {      // PLUGIN-1430 (audit 13): cancelled while an expert was still being read: nothing below touches the weights; the caller ends the graph
+            return;
+        }
         const tinfo_t & ti = *s.tensors[(size_t) it->second];
         const ggml_tensor * ids = nd->src[2];
         std::vector<int> cnt((size_t) ti.n_expert, 0);
@@ -356,6 +362,9 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
 #endif
             batch.push_back(i);
         }
+    }
+    if (st == GGML_STATUS_SUCCESS && mcabort::stop_requested(mcabort::global())) {      // PLUGIN-1430 (audit 13): a cancelled wait for an expert still being read: the batch must not read it
+        st = GGML_STATUS_ABORTED;
     }
     if (st == GGML_STATUS_SUCCESS) {
         st = exec_run_nodes(c, cg, batch);
@@ -821,8 +830,14 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             }
         }
     }
+    if (mcabort::stop_requested(mcabort::global())) {      // PLUGIN-1430 (audit 13): cancelled while waiting for experts a reader is still writing: llama.cpp's CPU path must not read them
+        return GGML_STATUS_ABORTED;
+    }
     if (s.cache_on) {
         cpu_path_check(s, cg);
+        if (mcabort::stop_requested(mcabort::global())) {
+            return GGML_STATUS_ABORTED;
+        }
     }
     const auto c0 = std::chrono::steady_clock::now();
 #ifdef _WIN32

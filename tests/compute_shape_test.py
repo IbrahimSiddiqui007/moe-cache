@@ -45,6 +45,7 @@ vals = [gguf_plan.shape_compute_mib(S, c, 2048) for c in (8192, 32768, 49152, 65
 check(vals == sorted(vals), f"the table never falls with the context ({[round(v) for v in vals]})")
 check(gguf_plan.shape_compute_mib(S, 8192, 128) >= 256, "a floor for tiny micro-batches")
 check(abs(gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, 4096) - 3124) < 1 and gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 262144, 2048) is None, "Qwen4 table row (+10 % on the recorded loads), none past 128k")
+check(abs(gguf_plan.shape_compute_mib(S, 196608, 2048) - 1645) < 1 and abs(gguf_plan.shape_compute_mib(S, 131073, 2048) - 1645) < 1 and abs(gguf_plan.shape_compute_mib(S, 131072, 2048) - 1020) < 1 and abs(gguf_plan.shape_compute_mib(S, 100000, 2048) - 1020) > 1, "critic f4fdfd51: between 128k and 256k the 256k figure is used (no interpolation below the only measured end); below 128k still interpolated")
 check(abs(gguf_plan.shape_compute_mib(S, 262144, 2048) - 1645) < 1 and abs(gguf_plan.shape_compute_mib(S, 262144, 1024) - 822.5) < 1 and gguf_plan.shape_compute_mib(S, 262145, 2048) is None, "LAUNCHER-1491: Qwen3.6 256k row = the PC's 1316 +25 % (822 at -ub 1024, the PC measured 660); past 256k nothing is measured: our table as before")
 
 # scaling from a recorded load
