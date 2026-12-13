@@ -223,6 +223,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check("-fitt" not in cmd.replace("--fit-target", "") and "keeps 256 MiB" not in out and "your own --fit" in out, "8: your own --fit-target: no -fitt of ours and no 256 MiB text")
     out, cmd = run([])
     check("-fitt" not in cmd and "keeps 256" not in out and "no --fit-target" in out, "8: a llama-server without --fit-target: no flag, no 256 MiB text, the line says why")
+    # critic fda6e34e L7: a help that failed to run says so, not "has no --fit-target" (the build may well have it)
+    _lh = mc.ls_help
+    mc.ls_help = lambda ls, run=None: mc.FailedHelp("")
+    try:
+        out, cmd = run([], help_extra="  --fit-target MiB\n")
+    finally:
+        mc.ls_help = _lh
+    check("-fitt" not in cmd and "has no --fit-target" not in out and "help could not be read" in out, "L7: a failed --help: no -fitt, and the line says the help could not be read")
     out, cmd = run([], extra=["-fit", "off"], help_extra="  --fit-target MiB\n")
     check("keeps 256" not in out and "-fitt 256" not in cmd, "8: your own -fit off: no -fitt added, no text")
 

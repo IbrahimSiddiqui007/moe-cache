@@ -43,13 +43,15 @@ check(w(p_on) - w(p_off) == 75, f"tune: MTP off plans with {w(p_off)} MiB of wei
 # critic f4fdfd51: MTP asked in any --spec-type form (also "ngram-simple,draft-mtp"), by the same helper everywhere the plan reads it; the multi-GPU plan counts it like tune()
 import ast, io, contextlib, shutil
 src = open(os.path.join(R, "bin", "moe_cache.py"), encoding="utf-8").read()
-want = {"llama_config_ini_paths", "config_ini_spec_types", "hf_draft_cached_ggufs", "mtp_in_args"}
-fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in want]
+want = {"llama_config_ini_paths", "parse_llama_ini", "config_ini_spec_options", "config_ini_spec_types", "hf_cache_base", "hf_draft_cached_ggufs", "mtp_in_args"}
+fns = [n for n in ast.parse(src).body if (isinstance(n, ast.FunctionDef) and n.name in want) or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "_SPEC_OPT_KEYS")]
 import glob as _glob, re as _re
 ns = {"os": os, "re": _re, "sys": sys, "glob": _glob, "LLAMA_SYSTEM_CONFIG": "/nonexistent/config.ini", "_MTP_NOTE_SHOWN": set()}
 sys.path.insert(0, os.path.join(R, "planner")); exec(compile(ast.Module(fns, []), "mtp_in_args", "exec"), ns)
 HOMEDIR = os.path.join(T, "home"); os.makedirs(HOMEDIR, exist_ok=True)      # hermetic: no real config.ini, no real env
-f = lambda a, e=None: ns["mtp_in_args"](a, {"HOME": HOMEDIR} if e is None else {"HOME": HOMEDIR, **e})
+# critic fda6e34e L5: every home / config variable of both platforms points into the temp folder (no real environment, same result on Windows and Linux)
+BASEENV = {"HOME": HOMEDIR, "USERPROFILE": HOMEDIR, "APPDATA": os.path.join(HOMEDIR, "appdata"), "XDG_CONFIG_HOME": os.path.join(HOMEDIR, ".config")}
+f = lambda a, e=None: ns["mtp_in_args"](a, dict(BASEENV) if e is None else {**BASEENV, **e})
 check(f(["--spec-type", "draft-mtp"]) and f(["--spec-type", "ngram-simple,draft-mtp"]) and f(["--spec-type=draft-mtp"]) and not f(["--spec-type", "ngram-simple"]) and not f([]), "mtp_in_args: draft-mtp as a --spec-type value, in a list, or after '='")
 check(not f(["-m", "/models/draft-mtp-test.gguf"]) and not f(["--alias", "draft-mtp"]), "a model path or another argument that merely contains the text is not MTP (critic 6404c994)")
 check(f([], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}) and not f([], {"LLAMA_ARG_SPEC_TYPE": "ngram-simple"}) and f(["--spec-type", "ngram-simple"], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}) and f(["--spec_type", "draft-mtp"]) and f(["--spec_type=ngram-simple,draft-mtp"]) and not f(["--spec-type", "ngram-simple"], {}), "LLAMA_ARG_SPEC_TYPE and the command line add up (the same append handler: env draft-mtp + CLI ngram-simple keeps MTP); --spec_type too")
@@ -74,8 +76,7 @@ check(gguf_plan.draft_gguf_is_mtp(dm) and not gguf_plan.draft_gguf_is_mtp(dn) an
 sys.path.insert(0, os.path.join(R, "bin"))
 check(f(["-md", dm]) and f(["--spec-draft-model=" + dm]) and not f(["-md", dn]) and not f(["-md", dm, "--spec-type", "ngram-simple"]), "mtp_in_args: a local MTP draft file counts when no --spec-type is given; an explicit --spec-type wins")
 # critic 86226883 M2: config.ini presets (default / * sections and keys before a section; other sections and other keys do not count), and the cached file of -hfd
-cfgdir = os.path.join(HOMEDIR, ".config", "llama.cpp"); os.makedirs(cfgdir, exist_ok=True)
-cfg = os.path.join(cfgdir, "config.ini")
+cfg = ns["llama_config_ini_paths"](BASEENV)[-1]; cfgdir = os.path.dirname(cfg); os.makedirs(cfgdir, exist_ok=True)
 open(cfg, "w").write("spec-type = draft-mtp  ; comment\n[other-model]\nspec-type = draft-mtp\n")
 check(f([]), "config.ini: a key before any section counts")
 open(cfg, "w").write("[other-model]\nspec-type = draft-mtp\n[*]\nctx-size = 4096\n")
@@ -86,12 +87,36 @@ ns["LLAMA_SYSTEM_CONFIG"] = cfg; os.remove(cfg)
 open(os.path.join(HOMEDIR, "sys.ini"), "w").write("[default]\nLLAMA_ARG_SPEC_TYPE=draft-mtp\n"); ns["LLAMA_SYSTEM_CONFIG"] = os.path.join(HOMEDIR, "sys.ini")
 check(f([]), "config.ini: the system file counts too")
 ns["LLAMA_SYSTEM_CONFIG"] = "/nonexistent/config.ini"
-snap = os.path.join(HOMEDIR, ".cache", "huggingface", "hub", "models--acme--drafty", "snapshots", "abc"); os.makedirs(snap)
+hubdir = ns["hf_cache_base"](BASEENV)
+snap = os.path.join(hubdir, "models--acme--drafty", "snapshots", "abc"); os.makedirs(snap)
 shutil.copy(dm, os.path.join(snap, "drafty-Q4_K_M.gguf"))
 err = io.StringIO()
 check(f(["-hfd", "acme/drafty:Q4_K_M"]) and not f(["-hfd", "acme/drafty:Q8_0"]) and f(["--hf-repo-draft=acme/drafty"]), "-hfd: the downloaded file is read for the MTP head")
 with contextlib.redirect_stderr(err):
     r = f(["-hfd", "acme/other"])
 check(not r and "not downloaded yet" in err.getvalue(), "-hfd not downloaded: one line says the plan cannot know")
+# critic fda6e34e L1: a draft model given only by the environment or by config.ini is read too (the server applies config, then env, then the command line)
+open(cfg, "w").write("")
+check(f([], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dm}) and not f([], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dn}) and f([], {"LLAMA_ARG_SPEC_DRAFT_HF_REPO": "acme/drafty"}), "L1: LLAMA_ARG_SPEC_DRAFT_MODEL / _HF_REPO from the environment are read")
+check(not f(["-md", dn], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dm}) and f(["-md", dm], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dn}), "L1: the command line replaces the environment's draft model")
+open(cfg, "w").write("[*]\nmd = " + dm + "\n")
+check(f([]) and not f([], {"LLAMA_ARG_SPEC_DRAFT_MODEL": dn}), "L1: a draft model from config.ini counts; the environment replaces it")
+open(cfg, "w").write("spec-draft-hf = acme/drafty\n")
+check(f([]), "L1: a draft repo from config.ini counts")
+# L2: -md beside -hfd names the file inside that repo: only that file is read, not every GGUF the repo has
+shutil.copy(dn, os.path.join(snap, "drafty-plain.gguf"))
+open(cfg, "w").write("")
+check(not f(["-hfd", "acme/drafty", "-md", "drafty-plain.gguf"]) and f(["-hfd", "acme/drafty", "-md", "drafty-Q4_K_M.gguf"]), "L2: -md with -hfd reads only the named file of the repo")
+# L3: a comment starts at the first ; or # (no blank needed), a repeated key keeps its last value, the same key twice in one section is not counted twice
+open(cfg, "w").write("spec-type = draft-mtp;c\n")
+check(f([]), "L3: 'draft-mtp;c' is draft-mtp (comment cut without a blank)")
+open(cfg, "w").write("spec-type = draft-mtp\nspec-type = ngram-simple\n")
+check(not f([]), "L3: a repeated key keeps its last value")
+open(cfg, "w").write("[default]\nspec-type = draft-mtp\n[default]\nctx-size = 8\n")
+check(not f([]), "L3: a repeated [default] header starts the section again")
+# L4: on Windows the server's HF cache lives under USERPROFILE, not HOME (a Git Bash HOME differs)
+other = os.path.join(T, "githome")
+want_home = "USERPROFILE" if os.name == "nt" else "HOME"
+check(ns["hf_cache_base"]({**BASEENV, want_home: other}).startswith(other), f"L4: the HF cache default follows {want_home} on this OS")
 shutil.rmtree(T, ignore_errors=True)
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

@@ -26,14 +26,16 @@ int main() {
     // later; only a graph scheduled with the claim (offered=true) that cannot take them latches.
     {
         bool unc = true, latched = false; int flips = 0;     // scheduled while sum_unclaim=true: nodes not offered
-        const bool offered_old_graph = false;
+        const bool offered_old_graph = mcsum::offered(true, true, false);      // critic fda6e34e L6: the real rule: this graph was scheduled without the nodes (unclaimed), so nothing is offered
+        CHECK(!offered_old_graph);
         for (int i = 0; i < 100; i++) {
             if (i == 0) { unc = mcsum::unclaim_after_block(1, false); }       // an unsplit block clears the flag
             if (mcsum::latch_off(1, false, offered_old_graph, false)) { latched = true; }   // reused old graph: executes unsplit, takes nothing
         }
         CHECK(!latched && !unc && flips == 0);        // no false latch
         // a graph scheduled while claiming whose pattern does not match: latch once, then claims stop
-        const bool offered_new_graph = mcsum::claim(true, true, true, unc, latched);
+        const bool offered_new_graph = mcsum::claim(true, true, true, unc, latched) && mcsum::offered(true, true, true);
+        CHECK(!mcsum::offered(false, true, true) && !mcsum::offered(true, false, true));     // sum off or a template block: never offered
         CHECK(offered_new_graph);
         if (mcsum::latch_off(1, false, offered_new_graph, false)) { latched = true; }
         CHECK(latched && !mcsum::claim(true, true, true, unc, latched));

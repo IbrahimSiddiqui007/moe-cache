@@ -9,6 +9,12 @@ sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache as mc  # noqa: E402
 
 mc.CACHE_DIR = os.path.join(TMP, "cache")
+# critic fda6e34e L5: hermetic. The launcher reads llama-server's config.ini, the HF cache and the LLAMA_ARG_* variables: none of the real ones may reach this test, on Linux or on Windows
+for _k in [k for k in os.environ if k.startswith(("LLAMA_ARG_", "LLAMA_"))] + ["HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME"]:
+    os.environ.pop(_k, None)
+for _k in ("HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "PROGRAMDATA"):
+    os.environ[_k] = os.path.join(TMP, "home-" + _k.lower())
+mc.LLAMA_SYSTEM_CONFIG = os.path.join(TMP, "no-system-config.ini")
 fails = []
 def check(ok, what):
     print(("  ok   " if ok else "  FAIL ") + what)

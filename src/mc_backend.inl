@@ -1212,7 +1212,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // into parts leaves them to the CPU (the row copy of a split block needs the expert output's shape), as does anything that does not match; the result is the same, only slower.
     static const bool tmpl_off = !mcenv::env_on("MOE_CACHE_GPU_TMPL");
     // critic 86226883 M1: the evidence that the nodes were claimed is where the scheduler put them (the weighted multiply sits in THIS graph right after the experts), not the current flags: a reused graph keeps the placement it was scheduled with
-    const bool sum_offered = gpu_sum_on() && tmpl_off && last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out;
+    const bool sum_offered = mcsum::offered(gpu_sum_on(), tmpl_off, last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out);
     bool sum_taken = false;       // PATCH-127: the block really took the router-weight multiply and the expert sum (critic 6404c994: an unsplit block that took none must not re-enable the claim)
     if (gpu_sum_on() && tmpl_off && n_chunk == 1 && last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out) {
         ggml_tensor * mul = ggml_graph_node(cg, last + 1);

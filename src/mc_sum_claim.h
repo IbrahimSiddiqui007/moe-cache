@@ -14,6 +14,11 @@ inline bool claim(bool sum_on, bool tmpl_off, bool gpu_dev, bool last_unclaim, b
 inline bool unclaim_after_block(int n_chunk, bool failed) {
     return failed || n_chunk > 1;
 }
+// critic fda6e34e L6: "offered" is computed here, by the function mc_backend.inl calls, so tests/sum_claim_test.cpp drives the real rule: the nodes count as offered when the sum is on, no template
+// block is used and THIS graph holds the weighted multiply right after the experts (graph_has_nodes, read from the scheduled graph, never from the claim flags of the moment).
+inline bool offered(bool sum_on, bool tmpl_off, bool graph_has_nodes) {
+    return sum_on && tmpl_off && graph_has_nodes;
+}
 // critic 0c0c8e32 / 86226883: an unsplit block whose graph HAS the nodes (offered: the scheduler placed the weighted multiply with the experts, whatever the flags say now; a reused graph keeps its scheduled placement) and that did not take them means the pattern does not match this graph: stop for good, instead of
 // flipping with every reused graph (claim, miss, unclaim, one success, claim ...). A graph scheduled while not claiming has no such nodes, so nothing is learned from it.
 inline bool latch_off(int n_chunk, bool failed, bool offered, bool took_sum) {

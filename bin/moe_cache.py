@@ -5318,48 +5318,87 @@ def llama_config_ini_paths(env):
     return paths
 
 
-def config_ini_spec_types(env):
-    """Values of spec-type in the default / `*` sections (and before any section) of the config files: the server appends them like CLI values (critic 86226883 M2)."""
-    out = []
-    for path in llama_config_ini_paths(env):
-        try:
-            lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
-        except OSError:
+_SPEC_OPT_KEYS = {
+    "spec-type": ("spec-type", "LLAMA_ARG_SPEC_TYPE"),
+    "model": ("spec-draft-model", "md", "model-draft", "LLAMA_ARG_SPEC_DRAFT_MODEL"),
+    "hf": ("spec-draft-hf", "hfd", "hfrd", "hf-repo-draft", "LLAMA_ARG_SPEC_DRAFT_HF_REPO"),
+}
+
+
+def parse_llama_ini(text):
+    """The pinned server's config.ini parser (common/preset.cpp parse_ini_from_file): {section: {key: value}}. Lines before any header belong to `default`; a header
+    resets that section; a repeated key keeps its LAST value; a value ends at the first `;` or `#` (no whitespace needed before it), trailing blanks dropped (critic fda6e34e L3)."""
+    out, sec = {"default": {}}, "default"
+    for ln in text.splitlines():
+        s = ln.strip(" \t")
+        if not s or s[0] in ";#":
             continue
-        sec = "default"
-        for ln in lines:
-            s = ln.strip()
-            if s.startswith("[") and "]" in s:
-                sec = s[1:s.index("]")].strip()
-                continue
-            if "=" not in s or s[0] in ";#":
-                continue
-            k, v = s.split("=", 1)
-            if sec not in ("default", "*", "") or k.strip() not in ("spec-type", "LLAMA_ARG_SPEC_TYPE"):
-                continue
-            v = re.split(r"\s[;#]", v.strip(), 1)[0].strip()
-            if v:
-                out.append(v)
+        if s[0] == "[" and "]" in s:
+            sec = s[1:s.index("]")]
+            out[sec] = {}
+            continue
+        if "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        out[sec][k.strip(" \t")] = re.split(r"[;#]", v, 1)[0].strip(" \t")
     return out
 
 
-def hf_draft_cached_ggufs(spec, env):
-    """The GGUF files already downloaded for `-hfd user/model[:quant]` (the server's HF cache layout; the first run has none)."""
+def config_ini_spec_options(env):
+    """What the config files give the speculative options, in the order the server applies them (system file, then user file; in each the `*` section, then `default`):
+    {"spec-type": [every value, they add up], "model": last, "hf": last}. The server holds one value per option in a section (two keys of one option: the one that sorts last)."""
+    types, last = [], {}
+    for path in llama_config_ini_paths(env):
+        try:
+            ini = parse_llama_ini(open(path, encoding="utf-8", errors="replace").read())
+        except OSError:
+            continue
+        for sec in ("*", "default"):
+            kv = ini.get(sec) or {}
+            for opt, keys in _SPEC_OPT_KEYS.items():
+                ks = sorted(k for k in kv if k in keys)
+                v = kv[ks[-1]] if ks else ""
+                if not v:
+                    continue
+                if opt == "spec-type":
+                    types.append(v)
+                else:
+                    last[opt] = v
+    return {"spec-type": types, **last}
+
+
+def config_ini_spec_types(env):
+    """Values of spec-type in the config files (the server appends them like CLI values, critic 86226883 M2)."""
+    return config_ini_spec_options(env)["spec-type"]
+
+
+def hf_cache_base(env):
+    """The HF cache folder the pinned llama-server reads (common/hf-cache.cpp): LLAMA_CACHE, HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, HF_HOME/hub, XDG_CACHE_HOME/huggingface/hub, then
+    <home>/.cache/huggingface/hub where home is USERPROFILE on Windows and HOME elsewhere (a Git Bash HOME is not what the Windows server reads; critic fda6e34e L4)."""
+    for var, sub in (("LLAMA_CACHE", ()), ("HF_HUB_CACHE", ()), ("HUGGINGFACE_HUB_CACHE", ()), ("HF_HOME", ("hub",)), ("XDG_CACHE_HOME", ("huggingface", "hub"))):
+        if env.get(var):
+            return os.path.join(env[var], *sub)
+    home = env.get("USERPROFILE" if os.name == "nt" else "HOME") or os.path.expanduser("~")
+    return os.path.join(home, ".cache", "huggingface", "hub") if home else None
+
+
+def hf_draft_cached_ggufs(spec, env, hf_file=None):
+    """The GGUF files already downloaded for `-hfd user/model[:quant]` (the server's HF cache layout; the first run has none). With `-md NAME` beside it (the server then takes NAME as
+    the file inside the repo, arg.cpp -md handler), only that file counts, not every GGUF of the repo (critic fda6e34e L2)."""
     repo, _, quant = spec.partition(":")
     if "/" not in repo:
         return []
-    home = env.get("HOME") or os.path.expanduser("~")
-    cands = [env.get("LLAMA_CACHE"), env.get("HF_HUB_CACHE"), env.get("HUGGINGFACE_HUB_CACHE"),
-             os.path.join(env["HF_HOME"], "hub") if env.get("HF_HOME") else None,
-             os.path.join(env["XDG_CACHE_HOME"], "huggingface", "hub") if env.get("XDG_CACHE_HOME") else None,
-             os.path.join(home, ".cache", "huggingface", "hub")]
-    base = next((c for c in cands if c), None)
+    base = hf_cache_base(env)
     if not base:
         return []
     import glob
-    fs = glob.glob(os.path.join(base, "models--" + repo.replace("/", "--"), "snapshots", "*", "**", "*.gguf"), recursive=True)
+    root = os.path.join(base, "models--" + repo.replace("/", "--"), "snapshots")
+    fs = glob.glob(os.path.join(root, "*", "**", "*.gguf"), recursive=True)
     fs = [f for f in fs if "mmproj" not in os.path.basename(f).lower()]
-    if quant:
+    if hf_file:
+        want = hf_file.replace("\\", "/").lstrip("/")
+        fs = [f for f in fs if f.replace("\\", "/").split("/snapshots/", 1)[-1].split("/", 1)[-1] == want or os.path.basename(f) == os.path.basename(want)]
+    elif quant:
         fs = [f for f in fs if quant.lower() in os.path.basename(f).lower()]
     return sorted(fs)
 
@@ -5385,7 +5424,14 @@ def mtp_in_args(args, env=None):
     vals.extend(config_ini_spec_types(e))
     if vals:
         return any("draft-mtp" in [t.strip() for t in v.split(",")] for v in vals)
-    md = hfd = None
+    # the draft model: config.ini first, then the environment, then the command line: each later source replaces the earlier one (arg.cpp: config applied first, then env, then CLI)
+    cfg = config_ini_spec_options(e)
+    md = cfg.get("model") or None
+    hfd = cfg.get("hf") or None
+    if e.get("LLAMA_ARG_SPEC_DRAFT_MODEL"):
+        md = e["LLAMA_ARG_SPEC_DRAFT_MODEL"]
+    if e.get("LLAMA_ARG_SPEC_DRAFT_HF_REPO"):
+        hfd = e["LLAMA_ARG_SPEC_DRAFT_HF_REPO"]
     for i, x in enumerate(args):
         if x in ("-md", "--model-draft", "--spec-draft-model") and i + 1 < len(args):
             md = args[i + 1]
@@ -5396,13 +5442,13 @@ def mtp_in_args(args, env=None):
         elif x.startswith(("-hfd=", "-hfrd=", "--hf-repo-draft=", "--spec-draft-hf=")):
             hfd = x.split("=", 1)[1]
     files = []
-    if md and os.path.isfile(md):
-        files = [md]
-    elif hfd:
-        files = hf_draft_cached_ggufs(hfd, e)
+    if hfd:
+        files = hf_draft_cached_ggufs(hfd, e, md)         # with -hfd the -md value names the file inside the repo
         if not files and hfd not in _MTP_NOTE_SHOWN:
             _MTP_NOTE_SHOWN.add(hfd)
             print(f"moe-cache: draft repo {hfd} is not downloaded yet, so whether it carries an MTP head is not known to the memory plan; add --spec-type draft-mtp if it does", file=sys.stderr)
+    elif md and os.path.isfile(md):
+        files = [md]
     if files:
         try:
             from gguf_plan import draft_gguf_is_mtp
@@ -7852,7 +7898,9 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         try:
             if any(x in ("-fitt", "--fit-target", "--fit", "-fit") or x.startswith(("--fit-target=", "--fit=")) for x in extra):
                 margin = " (your own --fit / --fit-target after -- stands)"
-            elif "--fit-target" not in ls_help(ls, machine.run):
+            elif isinstance((fit_help := ls_help(ls, machine.run)), FailedHelp):
+                margin = " (the llama-server's help could not be read: no --fit-target of ours; its own 1 GiB margin applies)"      # critic fda6e34e L7: not "has no --fit-target"
+            elif "--fit-target" not in fit_help:
                 margin = " (this llama-server has no --fit-target: its own 1 GiB margin applies)"
             else:
                 mib = int(a.gpu_margin * 1024) if a.gpu_margin is not None else DENSE_FIT_TARGET_MIB
