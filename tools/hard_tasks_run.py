@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """MODELS-1141: runs tools/hard_tasks.json against a llama-server and scores it: pass (objective check), thinking tokens, total tokens, loops, prompts that hit the cap.
 Standard library only (+ tools/quality_yardstick.py for the request helpers and the loop test).
-  hard_tasks_run.py run     --url http://127.0.0.1:8080 --out OUT.json [--label L] [--tasks tools/hard_tasks.json] [--cap 0] [--workers 1] [--only ID,ID] [--no-think] [--resume] [--task-seconds N]
+  hard_tasks_run.py run     --url http://127.0.0.1:8080 --out OUT.json [--label L] [--tasks tools/hard_tasks.json] [--cap 0] [--workers 1] [--only ID,ID] [--no-think] [--timeout N] [--resume] [--task-seconds N]
   hard_tasks_run.py summary OUT.json [OUT2.json ...]         one table per run (pass, thinking tokens median/mean/p90/max, loops, cap hits, by category)
   hard_tasks_run.py compare A.json B.json                    per task: pass and thinking tokens of both runs, and the totals
 --cap 0 = no answer cap (the server's context is the only limit; a prompt that fills it stops with stop=limit and counts as a cap hit).
@@ -29,8 +29,8 @@ def repeat_stats(toks, n=32):
 
 
 def final_answer(text, stop="", thinking=True):
-    """The last `ANSWER: ...` line after the last </think> (None when there is none). A text that was cut (stop=limit or timeout) before it closed an opened think block has no answer: a draft
-    inside unfinished thinking is not accepted. A text with no think tag at all (a model that does not think) is read whole."""
+    """The last `ANSWER: ...` line after the last </think> (None when there is none). With thinking on (the default) a text with no </think> that ended by cap, timeout or EOS, or that opened <think>, held only
+    thinking: a draft inside it is not accepted (the template opens the block in the prompt). With thinking=False (--no-think) the plain text is read whole."""
     if thinking and "</think>" not in text and (stop in ("limit", "timeout") or "<think>" in text or stop == "eos"):
         return None          # the template opens the think block in the prompt: text with no </think> that ended in the thinking (cap, timeout, EOS) holds only a draft; --no-think runs are read whole
     body = text.split("</think>")[-1]
@@ -59,7 +59,7 @@ def think_tokens(url, text, n_tokens, stop, thinking=True):
     if not thinking:
         return 0          # --no-think: nothing is thinking
     if "</think>" not in text:
-        return n_tokens if (stop in ("limit", "timeout") or "<think>" in text) else 0
+        return n_tokens if (stop in ("limit", "timeout", "eos") or "<think>" in text) else 0
     head = text.split("</think>")[0]
     try:
         return len(Y.post(url, "/tokenize", {"content": head, "add_special": False}, 600)["tokens"])
