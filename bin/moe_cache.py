@@ -943,7 +943,7 @@ def pick_gpu_full(listing):
     """(device, name, free MiB, total MiB) of the GPU llama.cpp will use, from `llama-server --list-devices` output; None without a GPU.
     llama.cpp skips an integrated GPU when a discrete one exists, but --list-devices lists both (on a Ryzen 7000 desktop the built-in Radeon
     comes first and reports shared RAM as its memory). Windows: the adapter with the most dedicated VRAM in the registry wins; else the most free memory."""
-    devs = re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+?) \((\d+) MiB, (\d+) MiB free\)", listing, re.M)
+    devs = [d for d in re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+?) \((\d+) MiB, (\d+) MiB free\)", listing, re.M) if int(d[3]) <= int(d[2])]      # LAUNCHER-1519: free above total is no figure
     if not devs:
         m = re.search(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+)$", listing, re.M)     # a device line without memory figures
         return (m.group(1), m.group(2).strip(), 0, 0) if m else None
@@ -1085,6 +1085,8 @@ def list_devices(ls, ttl=60.0):
         text = out.stdout + out.stderr
     except Exception:
         return ""
+    if text and getattr(out, "returncode", 0) != 0 and not re.search(r"\(\d+ MiB, \d+ MiB free\)", text):
+        return ""                    # LAUNCHER-1519: a failed probe with no device row (an error text) is not a device list
     if text:
         _LIST_DEVICES_CACHE[ls] = (now, text)
         note = list_devices_crash_note(ls, getattr(out, "returncode", 0), text)
@@ -4867,10 +4869,9 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             if getattr(a, "long_prompt", False) and not (ub_asked or "").isdigit() and getattr(a, "lp_kv", False):
                 kw["long_prompt"] = True
             kw["plugin"] = getattr(a, "plan_plugin", True)          # the long-prompt GPU block only when the plugin runs (LAUNCHER-1177)
-            if kw["plugin"]:
-                from gguf_plan import model_shape, SCALABLE_SHAPES
-                if model_shape(model) in SCALABLE_SHAPES:          # LAUNCHER-1382: only these ask llama-server for its build
-                    kw["llama_build"] = ls_build_cached(ls)
+            from gguf_plan import model_shape, SCALABLE_SHAPES
+            if model_shape(model) in SCALABLE_SHAPES:          # LAUNCHER-1382: only these ask llama-server for its build; LAUNCHER-1323: the stock path too (its one measured point)
+                kw["llama_build"] = ls_build_cached(ls)
             kw["keep_ub"] = bool(getattr(a, "cuda_listing", False))        # CUDA llama-server: a stock cache keeps -ub 2048 (CACHE-1187); other backends keep the old 1024 rule
             kw["mtp"] = mtp_in_args(extra)
             kw["mtp_head_loaded"] = a.mtp_head_always = mtp_head_loaded_lazy(ls, machine)          # critic 6404c994: the weights estimate drops the MTP head only on a build that really skips it
@@ -5274,17 +5275,18 @@ def gpu_memory_line(a, vram_user, machine):
         if vram_user:
             say(f"moe-cache: GPU memory: planning with {float(vram_user):.1f} GiB, as you gave with --vram")
             return
-        f = machine.free_vram_bytes()
+        pr = getattr(a, "gpu_probe", None)
+        f, fsrc = pr if pr else (machine.free_vram_bytes(), machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)       # the probe gpu_stage already made
         if f:
-            src = {"nvidia-smi-free": "nvidia-smi (memory.free)", "nvidia-smi": "nvidia-smi (total - used)", "amd-sysfs": "the AMD GPU's sysfs (mem_info_vram_total - used)"}.get(machine.free_vram_source() if hasattr(machine, "free_vram_source") else None, "nvidia-smi or the AMD GPU's sysfs")      # LAUNCHER-1519 (R19): the source, not both
+            src = {"nvidia-smi-free": "nvidia-smi (memory.free)", "nvidia-smi": "nvidia-smi (total - used)", "amd-sysfs": "the AMD GPU's sysfs (mem_info_vram_total - used)"}.get(fsrc, "nvidia-smi or the AMD GPU's sysfs")      # LAUNCHER-1519 (R19): the source, not both
             say(f"moe-cache: GPU memory: planning with {f / 2**30:.1f} GiB free (read now from {src}; --vram GiB sets it by hand)")
         else:
-            say("moe-cache: GPU memory: no figure could be read (no NVIDIA GPU through nvidia-smi, no AMD GPU through sysfs, no usable card in the server's device list): planning without GPU memory; --vram GiB sets it by hand")
+            say("moe-cache: GPU memory: no figure could be read (no NVIDIA GPU through nvidia-smi, no AMD GPU through sysfs" + ("; " + a.gpu_why if getattr(a, "gpu_why", "") else "") + "): planning without GPU memory; --vram GiB sets it by hand")
     except Exception:
         pass
 
 
-def gpu_stage(a, ls, win, machine):
+def gpu_stage(a, ls, win, machine, extra=None):
     """ENGINE-029, stage "GPU facts": which GPU llama-server will use and how much of its memory is free. On Windows with an AMD or Intel GPU nothing else answers, so --list-devices does (an integrated GPU plans without dedicated VRAM; Vulkan allocations are charged to the free commit). Sets a.vram when it found the figure. Returns (the --vram the user gave, the device listing or None, the picked GPU or None)."""
     vram_user = a.vram
     said_gpu = False
@@ -5311,18 +5313,36 @@ def gpu_stage(a, ls, win, machine):
                 REAL_ROOM["ls"] = ls          # the llama-server binary a measurement belongs to (planner/real_room.py exe_ident)
             # (Vulkan's GPU allocations are charged to Windows commit on AMD / Intel drivers: commit_stage estimates the whole server after the plan; LAUNCHER-991
             # replaced the old cap of the GPU plan, free commit minus a fixed 4 GiB, which ignored the KV cache and the compute buffers)
+    a.vram_from_list = False
+    a.gpu_probe = None
+    a.gpu_why = ""
     if not win and not a.vram and not getattr(a, "cpu_only", False):
         # LAUNCHER-1519: Linux with no nvidia-smi and no readable amdgpu sysfs (a ROCm / HIP build in a container or on a driver without sysfs memory files, Intel Arc, a non-AMD
-        # Vulkan card) planned every expert layer on the CPU. The server's own device list names the card and its free memory for every backend, so it answers here too.
+        # Vulkan card) planned every expert layer on the CPU. The server's own device list names the card and its free memory for every backend, so it answers here too, but only
+        # when it is unambiguous which card the server will use: ONE discrete GPU listed and no --device / --main-gpu / --split-mode / --tensor-split given (critic ea87ab03).
         try:
-            if not machine.free_vram_bytes():
-                lst = machine.list_devices(ls)
-                g = machine.pick_gpu_full(lst) if lst else None
-                if g and g[2] > 0 and not is_igpu_name(g[1]):        # an integrated GPU lists shared system RAM as its memory: not counted, as on Windows
-                    listing, gpu = lst, g
-                    a.vram = f"{g[2] / 1024:.2f}"
-                    say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (read from the server's --list-devices: no nvidia-smi and no amdgpu sysfs figure on this machine; --vram GiB to override)")
-                    said_gpu = True
+            f = machine.free_vram_bytes()                        # ONE probe: the figure and its source are used below by the plan line too
+            a.gpu_probe = (f, machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)
+            if not f:
+                pinned = any(x in ("--device", "-dev", "-ts", "--tensor-split", "-sm", "--split-mode", "--main-gpu", "-mg") or x.startswith(("--device=", "--tensor-split=", "--split-mode=", "--main-gpu="))
+                             for x in (extra or []))
+                lst = None if pinned else machine.list_devices(ls)
+                rows = [d for d in re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL|Metal)\d*): (.+?) \((\d+) MiB, (\d+) MiB free\)", lst or "", re.M) if int(d[3]) <= int(d[2])]
+                real = [d for d in rows if not is_igpu_name(d[1].strip())]
+                if pinned:
+                    a.gpu_why = "a GPU was chosen with --device / --main-gpu / --split-mode / --tensor-split: not guessed from the device list"
+                elif len(real) > 1:
+                    a.gpu_why = f"the server's device list has {len(real)} discrete GPUs: which one it uses is not guessed"
+                elif real and int(real[0][3]) > 0:
+                    g = machine.pick_gpu_full(lst)
+                    if g and g[2] > 0 and not is_igpu_name(g[1]):        # an integrated GPU lists shared system RAM as its memory: not counted, as on Windows
+                        listing, gpu = lst, g
+                        a.vram = f"{g[2] / 1024:.2f}"
+                        a.vram_from_list = True
+                        say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (read from the server's --list-devices: no nvidia-smi and no amdgpu sysfs figure on this machine; --vram GiB to override)")
+                        said_gpu = True
+                else:
+                    a.gpu_why = "the server's device list has no discrete GPU with free memory" if lst else "the server's device list could not be read"
         except Exception:
             pass
     if not said_gpu and not getattr(a, "cpu_only", False):
@@ -5934,7 +5954,7 @@ def cpu_placement_note(line, cpu_run=False):
     return None
 
 
-IGPU_NAME_RE = re.compile(r"(Radeon(?:\(TM\))? Graphics|Radeon\s+\d{3}M|UHD Graphics|Iris|Intel\(R\) Graphics|Graphics(?: \(.*\))?$)", re.I)
+IGPU_NAME_RE = re.compile(r"(Radeon(?:\(TM\))? Graphics|Radeon\s+\d{3}M|Radeon\s+80[56]0S|UHD Graphics|Iris|Intel\(R\) Graphics|Graphics(?: \(.*\))?$)", re.I)
 ARC_NAME_RE = re.compile(r"\bArc(?:\(TM\))?\s+(?:Pro\s+)?[AB]\d{2,3}", re.I)       # a discrete card: Arc A770, Arc B580, Arc Pro A60; `Intel(R) Arc(TM) Graphics` (Core Ultra) stays integrated
 
 
@@ -8966,7 +8986,7 @@ def _launch_plan(a, extra, argv, machine):
     mm_file, mm_bytes, dense, stock, size = vision_dense_start(a, extra, model, stock, size, avail)
     # LAUNCHER-1382: --always-plugin only forces the engine; whether the model fits in RAM still decides the long-prompt default (it was switched on for a fitting model)
     a.forced_plugin_fits = bool(a.always_plugin and size and avail and size + STOCK_HEADROOM <= avail)
-    vram_user, listing, gpu = gpu_stage(a, ls, win, machine)         # the GPU facts first: the engine below is chosen with the memory the plan will have (follow-up 5)
+    vram_user, listing, gpu = gpu_stage(a, ls, win, machine, extra)         # the GPU facts first: the engine below is chosen with the memory the plan will have (follow-up 5)
     a.vram_user = vram_user           # a.vram may now be the launcher's own reading (Windows --list-devices, --multi-gpu): only this one is the user's
     a.plan_gpu_ident = f"listdev:{gpu[1]}:{int(gpu[3])}" if gpu and len(gpu) > 3 and gpu[3] else ""        # Windows AMD / Intel: no nvidia-smi, no sysfs
     if a.plan_gpu_ident:
@@ -8986,9 +9006,9 @@ def _launch_plan(a, extra, argv, machine):
         stock = True                  # LAUNCHER-1224: the plugin cannot load into this llama-server: plan the stock path, not a plugin-shaped plan that plain llama.cpp would run
     if a.llama_server != ls:          # LAUNCHER-1224 follow-up: switched to an installed server that a plugin build fits
         ls = a.llama_server
-        if win:                       # critic of 59abd70: on Windows the device listing, the picked GPU (and --device below) come from llama-server itself: read them from the new one
+        if win or getattr(a, "vram_from_list", False):                       # critic of 59abd70: on Windows the device listing, the picked GPU (and --device below) come from llama-server itself: read them from the new one (LAUNCHER-1519: Linux too when the figure came from the list)
             a.vram = vram_user
-            vram_user, listing, gpu = gpu_stage(a, ls, win, machine)
+            vram_user, listing, gpu = gpu_stage(a, ls, win, machine, extra)
             a.plan_gpu_ident = f"listdev:{gpu[1]}:{int(gpu[3])}" if gpu and len(gpu) > 3 and gpu[3] else ""
             if a.plan_gpu_ident:
                 try:
