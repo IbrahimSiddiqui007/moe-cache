@@ -50,6 +50,10 @@ try:
     mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(-1073741819)
     t, out = quiet(mc.list_devices, "/x/ls")
     check("0xC0000005" in out and "signal" not in out, "1471 L1: a signed NTSTATUS code is labelled in hex, never as a signal number")
+    for rc in (-2, -9):
+        mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(rc)
+        t, out = quiet(mc.list_devices, "/x/ls")
+        check("crashed" not in out, f"1471 round 2 L4: {rc} (Ctrl-C / kill) is not a driver crash")
     for txt in ("warning: failed to load something\n", "error: vkCreateInstance failed\n", "Note: x\n", "Available devices:\n"):
         mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(-11, txt)
         t, out = quiet(mc.list_devices, "/x/ls")
@@ -85,15 +89,51 @@ try:
     sp = mc.user_draft_spec(A, ["-hfd", "acme/dr:Q4_K_M"], "/m/model.gguf")
     check(sp and sp["path"].endswith("dr-Q4_K_M.gguf"), "M2: a downloaded -hfd draft is sized from its cached file")
     check(mc.user_draft_spec(A, ["-hfd", "acme/other"], "/m/model.gguf") is None, "M2: a draft repo not downloaded yet cannot be sized: none")
-    # L2: the repo path, not the basename; L3: the line names the missing file
-    os.makedirs(os.path.join(snap, "other")); open(os.path.join(snap, "other", "x.gguf"), "wb").write(b"GGUF")
-    os.makedirs(os.path.join(snap, "sub")); open(os.path.join(snap, "sub", "x.gguf"), "wb").write(b"GGUF")
-    got = mc.hf_draft_cached_ggufs("acme/dr", os.environ, "sub/x.gguf")
-    check(len(got) == 1 and got[0].endswith(os.path.join("sub", "x.gguf")), f"L2: -md sub/x.gguf matches that repo path only ({[os.path.relpath(g, snap) for g in got]})")
-    check(len(mc.hf_draft_cached_ggufs("acme/dr", os.environ, "x.gguf")) == 2, "L2: a bare name matches at any depth")
+    # critic 1b730f7e M1: the file llama-server picks from a cached draft repo (download.cpp find_best_model / find_best_sibling), not the first by name
+    def mkrepo(name, files):
+        sn = os.path.join(mc.hf_cache_base(os.environ), "models--" + name.replace("/", "--"), "snapshots", "abc")
+        for f in files:
+            os.makedirs(os.path.dirname(os.path.join(sn, f)), exist_ok=True); open(os.path.join(sn, f), "wb").write(b"GGUF")
+        return sn
+    def pick(spec, md=None, types=()):
+        path, kind = mc.hf_draft_cached(spec, os.environ, md, types)
+        return [os.path.relpath(path, mc.hf_cache_base(os.environ)).split("snapshots/abc/")[-1] if path else None, kind]
+    mkrepo("a/b", ["B-BF16.gguf", "B-Q4_K_M.gguf"])
+    check(pick("a/b")[0] == "B-Q4_K_M.gguf", "M1: no tag: Q4_K_M before the first name (the server loads Q4_K_M, not BF16)")
+    mkrepo("a/c", ["C-Q4_K_M.gguf", "C-Q8_0.gguf"])
+    check(pick("a/c:Q4_K")[0] is None, "M1: a tag is a whole token: Q4_K does not match Q4_K_M")
+    check(pick("a/c:q8_0")[0] == "C-Q8_0.gguf", "M1: the tag matches in any case")
+    mkrepo("a/d", ["D-Q4_K_M.gguf", "mtp-D-Q8_0.gguf"])
+    check(pick("a/d") == ["mtp-D-Q8_0.gguf", "mtp"], "M1: a repo with an mtp- sidecar resolves to the sidecar when no type is given")
+    check(pick("a/d", None, ["draft-mtp"])[1] == "mtp" and pick("a/d", None, ["draft-dflash"]) == ["D-Q4_K_M.gguf", ""], "M1: a sidecar only when its type is asked (or no type at all)")
+    check(pick("a/d", "D-Q4_K_M.gguf")[0] == "D-Q4_K_M.gguf" and pick("a/d", "D-Q4_K_M.gguf")[1] == "", "M1: -md names the file: no sidecar resolution")
+    mkrepo("a/e", ["E-imatrix.gguf", "E-F16.gguf", "E-Q8_0-00002-of-00002.gguf", "E-Q8_0-00001-of-00002.gguf"])
+    check(pick("a/e")[0] == "E-Q8_0-00001-of-00002.gguf", "M1: imatrix is no model; Q8_0 after Q4_K_M; a split model resolves to part 1")
+    mkrepo("a/f", ["z-F16.gguf", "a-F32.gguf"])
+    check(pick("a/f")[0] == "a-F32.gguf", "M1: no Q4_K_M or Q8_0: the first model file")
+    # the MTP decision uses the same pick
+    mkrepo("a/g", ["G-Q4_K_M.gguf"])
+    check(mc.mtp_in_args(["-hfd", "a/d"], dict(os.environ)) is True and mc.mtp_in_args(["-hfd", "a/d", "--spec-type", "draft-dflash"], dict(os.environ)) is False,
+          "M1: mtp_in_args: an mtp- sidecar in the draft repo means MTP; an explicit other type does not")
+    # L2: -md names the exact repo path (download.cpp: f.path == hf_file)
+    mkrepo("acme/dr", ["sub/x.gguf", "other/x.gguf"])
+    check(pick("acme/dr", "sub/x.gguf")[0] == "sub/x.gguf" and pick("acme/dr", "x.gguf")[0] is None, "L2: -md must be the exact repo path; a bare name at the wrong depth does not match")
+    # L1 / L3: a draft that cannot be sized is said; the line names the missing file of a downloaded repo
+    mc._MTP_NOTE_SHOWN.clear()
+    _, msg = quiet(mc.mtp_in_args, ["--spec-type", "draft-simple", "-hfd", "acme/nothere"])
+    check("not downloaded yet" in msg, "L1: a --spec-type does not hide that a -hfd repo is not downloaded")
+    mc._MTP_NOTE_SHOWN.clear()
+    _, msg = quiet(mc.user_draft_spec, A, ["-hfd", "acme/nothere2"], "/m/model.gguf")
+    check("not downloaded yet" in msg, "L1: user_draft_spec says it too")
     mc._MTP_NOTE_SHOWN.clear()
     _, msg = quiet(mc.mtp_in_args, ["-hfd", "acme/dr", "-md", "missing.gguf"])
-    check("file missing.gguf of draft repo acme/dr is not in the cache" in msg and "not downloaded yet" not in msg, "L3: the line names the missing file of a downloaded repo")
+    check("file missing.gguf of draft repo acme/dr is not in the cache" in msg and "not downloaded yet" not in msg, "L3 (round 1): the line names the missing file of a downloaded repo")
+    # L3 (round 2): an empty LLAMA_ARG_SPEC_DRAFT_MODEL= replaces a config.ini draft
+    open(cfgp, "w").write("md = " + D + "\n")
+    check(mc.user_draft_spec(A, [], "/m/model.gguf")["path"] == D, "config.ini draft is read")
+    os.environ["LLAMA_ARG_SPEC_DRAFT_MODEL"] = ""
+    check(mc.user_draft_spec(A, [], "/m/model.gguf") is None, "L3: the variable set but empty replaces the config.ini draft, as on the server")
+    del os.environ["LLAMA_ARG_SPEC_DRAFT_MODEL"]; os.remove(cfgp)
     # L4: blanks after "[" are skipped, as the server does
     ini = mc.parse_llama_ini("[ default]\nspec-type = draft-mtp\n")
     check(ini.get("default", {}).get("spec-type") == "draft-mtp", "L4: '[ default]' is the default section")

@@ -43,7 +43,7 @@ check(w(p_on) - w(p_off) == 75, f"tune: MTP off plans with {w(p_off)} MiB of wei
 # critic f4fdfd51: MTP asked in any --spec-type form (also "ngram-simple,draft-mtp"), by the same helper everywhere the plan reads it; the multi-GPU plan counts it like tune()
 import ast, io, contextlib, shutil
 src = open(os.path.join(R, "bin", "moe_cache.py"), encoding="utf-8").read()
-want = {"llama_config_ini_paths", "parse_llama_ini", "config_ini_spec_options", "config_ini_spec_types", "hf_cache_base", "hf_draft_cached_ggufs", "resolve_draft_model", "mtp_in_args"}
+want = {"llama_config_ini_paths", "parse_llama_ini", "config_ini_spec_options", "config_ini_spec_types", "hf_cache_base", "hf_pick_draft_file", "hf_draft_cached", "draft_repo_missing_line", "spec_type_values", "resolve_draft_model", "mtp_in_args"}
 fns = [n for n in ast.parse(src).body if (isinstance(n, ast.FunctionDef) and n.name in want) or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "_SPEC_OPT_KEYS")]
 import glob as _glob, re as _re
 ns = {"os": os, "re": _re, "sys": sys, "glob": _glob, "LLAMA_SYSTEM_CONFIG": "/nonexistent/config.ini", "_MTP_NOTE_SHOWN": set()}

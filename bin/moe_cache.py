@@ -1100,7 +1100,7 @@ def list_devices_crash_note(ls, rc, text):
     if u == 0xC000013A:
         return None                  # STATUS_CONTROL_C_EXIT: a Ctrl-C (say_exit treats it as quiet), not a crash
     # POSIX: killed by a signal (negative) or the shell's 128+signal (134 abort, 139 segfault). Windows: an NTSTATUS error code (0xC...), except STATUS_CONTROL_C_EXIT (a Ctrl-C, not a crash)
-    crashed = rc < 0 or rc in (134, 139) or u >= 0xC0000000
+    crashed = rc in (-11, -6, -7, -4, -8, 134, 139) or (u >= 0xC0000000 and (rc > 0 or rc < -(1 << 20)))      # SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE (and 128+): not -2 (Ctrl-C) or -9 (kill)
     # the server's own header, then a device row (arg.cpp: "Available devices:" and "  NAME: DESC (N MiB, M MiB free)"): a `warning:` or `error:` line is not a device
     if not crashed or not re.search(r"^Available devices:[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]+\S+: .*\d+ MiB", text, re.M):
         return None
@@ -1472,8 +1472,9 @@ def user_draft_spec(a, extra, model):
     launcher itself adds with --mtp is not yours: its bytes are counted with the projector (mtp_sidecar_planned)."""
     md, hfd = resolve_draft_model(extra, os.environ)          # config.ini, environment and command line, as llama-server resolves them
     if hfd:
-        files = hf_draft_cached_ggufs(hfd, os.environ, md)
-        md = files[0] if files else None                      # a draft repo not downloaded yet cannot be sized (mtp_in_args prints that line)
+        md, _ = hf_draft_cached(hfd, os.environ, md, spec_type_values(extra, os.environ))     # the file llama-server picks from the cached repo
+        if not md:
+            draft_repo_missing_line(hfd, resolve_draft_model(extra, os.environ)[0])      # not downloaded: cannot be sized, and it is said
     if not md:
         return None
     try:
@@ -5407,25 +5408,101 @@ def hf_cache_base(env):
     return os.path.join(home, ".cache", "huggingface", "hub") if home else None
 
 
-def hf_draft_cached_ggufs(spec, env, hf_file=None):
-    """The GGUF files already downloaded for `-hfd user/model[:quant]` (the server's HF cache layout; the first run has none). With `-md NAME` beside it (the server then takes NAME as
-    the file inside the repo, arg.cpp -md handler), only that file counts, not every GGUF of the repo (critic fda6e34e L2)."""
-    repo, _, quant = spec.partition(":")
-    if "/" not in repo:
-        return []
-    base = hf_cache_base(env)
+def hf_pick_draft_file(files, tag, md, types):
+    """(repo path, kind) of the file llama-server loads for a draft repo (`-hfd REPO[:TAG]`) out of `files` (the repo paths of its GGUFs, '/'-separated), or (None, None).
+    A port of common/download.cpp (b12969) find_best_model / find_best_sibling / get_hf_plan and arg.cpp's sidecar handling, critic 1b730f7e M1:
+      - `-md NAME` beside -hfd: the file with exactly that repo path (nothing else, no sidecars);
+      - else the model: the TAG as a whole token (`(^|[-./])TAG[.-]`, any case), without a tag Q4_K_M, then Q8_0, then the first model file; imatrix files and files named
+        mmproj- / mtp- / dflash- / eagle3- / dspark- are not models; of a split model only part 1;
+      - then the draft sidecars the speculative types ask for (all four when no type is given): the server resolves the repo to the sidecar instead of the model, mtp before
+        dspark before dflash before eagle3. kind is that sidecar's name, or "" for a model file. `types`: the --spec-type values (any source), [] when none."""
+    import re as _re
+    kws = ("mmproj", "mtp-", "dflash-", "eagle3-", "dspark-")
+    def split_info(path):
+        pre = path[:-5] if path.endswith(".gguf") else path
+        idx = cnt = 1
+        m = _re.match(r"^(.+)-([0-9]{5})-of-([0-9]{5})$", pre, _re.I)
+        if m:
+            idx, cnt, pre = int(m.group(2)), int(m.group(3)), m.group(1)
+        t = _re.search(r"[-.]([A-Z0-9_]+)$", pre, _re.I)
+        return (t.group(1).upper() if t else ""), idx, cnt
+    def bits(path):
+        t = split_info(path)[0]
+        m = _re.search(r"[0-9]", t)
+        if not m:
+            return 0
+        n = _re.match(r"[0-9]+", t[m.start():])
+        return int(n.group(0))
+    def is_model(path):
+        base = path.rsplit("/", 1)[-1]
+        return path.endswith(".gguf") and "imatrix" not in base and not any(k in base for k in kws)
+    def first_part(path):
+        _, i, c = split_info(path)
+        return not (c > 1 and i != 1)
+    files = sorted(set(files))
+    primary = None
+    if md:
+        if md in files:
+            return md, ""
+        return None, None
+    for t in ([tag] if tag else ["Q4_K_M", "Q8_0"]):
+        pat = _re.compile("(^|[-./])" + _re.escape(t) + "[.-]", _re.I)
+        primary = next((f for f in files if is_model(f) and pat.search(f) and first_part(f)), None)
+        if primary:
+            break
+    if not primary and not tag:
+        primary = next((f for f in files if is_model(f) and first_part(f)), None)
+    def sibling(model, kw):
+        tag_up = tag.upper()
+        m = _re.search(r"[0-9]", tag_up)
+        model_bits = (int(_re.match(r"[0-9]+", tag_up[m.start():]).group(0)) if m else 0) if tag_up else bits(model)
+        mdirs = model.split("/")[:-1]
+        best = None; best_depth = 0; best_diff = 0; best_exact = False
+        for f in files:
+            if kw not in f:
+                continue
+            sd = f.split("/")[:-1]
+            if len(sd) > len(mdirs) or mdirs[:len(sd)] != sd:
+                continue
+            depth, diff = len(sd), abs(bits(f) - model_bits)
+            exact = bool(tag_up) and ("-" + tag_up + ".") in f.upper()
+            if best is None or depth > best_depth or (depth == best_depth and exact and not best_exact) or (depth == best_depth and exact == best_exact and diff < best_diff):
+                best, best_depth, best_diff, best_exact = f, depth, diff, exact
+        return best
+    asked = {"mtp": "draft-mtp" in types, "dspark": "draft-dspark" in types, "dflash": any(t in types for t in ("draft-dflash", "draft-dflash2", "draft-lilicorr")),
+             "eagle3": "draft-eagle3" in types}
+    for kind, kw in (("mtp", "mtp-"), ("dspark", "dspark-"), ("dflash", "dflash-"), ("eagle3", "eagle3-")):
+        if asked[kind] or not types:
+            sib = sibling(primary or "", kw)
+            if sib:
+                return sib, kind
+    return (primary, "") if primary else (None, None)
+
+
+def hf_draft_cached(spec, env, md=None, types=()):
+    """(absolute path, kind) of the cached GGUF llama-server loads for `-hfd user/model[:tag]` (the server's HF cache layout; the first run has none), by hf_pick_draft_file; (None, None)
+    when the repo or that file is not in the cache."""
+    repo, _, tag = spec.partition(":")
+    base = hf_cache_base(env) if "/" in repo else None
     if not base:
-        return []
+        return None, None
     import glob
     root = os.path.join(base, "models--" + repo.replace("/", "--"), "snapshots")
-    fs = glob.glob(os.path.join(root, "*", "**", "*.gguf"), recursive=True)
-    fs = [f for f in fs if "mmproj" not in os.path.basename(f).lower()]
-    if hf_file:
-        want = hf_file.replace("\\", "/").lstrip("/")
-        fs = [f for f in fs if f.replace("\\", "/").split("/snapshots/", 1)[-1].split("/", 1)[-1] == want or ("/" not in want and os.path.basename(f) == want)]      # the repo path; a bare name matches at any depth
-    elif quant:
-        fs = [f for f in fs if quant.lower() in os.path.basename(f).lower()]
-    return sorted(fs)
+    found = {}
+    for f in sorted(glob.glob(os.path.join(root, "*", "**", "*.gguf"), recursive=True)):
+        rel = os.path.relpath(f, root).replace("\\", "/").split("/", 1)[-1]      # the repo path: without the snapshot folder
+        found.setdefault(rel, f)
+    rel, kind = hf_pick_draft_file(list(found), tag, md, list(types))
+    return (found[rel], kind) if rel else (None, None)
+
+
+def draft_repo_missing_line(hfd, md):
+    """The one line (per repo and file) that says a draft repo is not in the cache, so the memory plan counts neither its size nor its MTP head."""
+    if (hfd, md) in _MTP_NOTE_SHOWN:
+        return
+    _MTP_NOTE_SHOWN.add((hfd, md))
+    what = f"file {md} of draft repo {hfd} is not in the cache" if md else f"draft repo {hfd} is not downloaded yet"
+    print(f"moe-cache: {what}, so the memory plan counts neither the draft model's size nor whether it carries an MTP head; add --spec-type draft-mtp if it does", file=sys.stderr)
 
 
 _MTP_NOTE_SHOWN = set()
@@ -5439,10 +5516,10 @@ def resolve_draft_model(args, env):
     cfg = config_ini_spec_options(env)
     md = cfg.get("model") or None
     hfd = cfg.get("hf") or None
-    if env.get("LLAMA_ARG_SPEC_DRAFT_MODEL"):
-        md = env["LLAMA_ARG_SPEC_DRAFT_MODEL"]
-    if env.get("LLAMA_ARG_SPEC_DRAFT_HF_REPO"):
-        hfd = env["LLAMA_ARG_SPEC_DRAFT_HF_REPO"]
+    if "LLAMA_ARG_SPEC_DRAFT_MODEL" in env:          # set but empty still replaces the config.ini value (arg.cpp: getenv non-null runs the handler)
+        md = env["LLAMA_ARG_SPEC_DRAFT_MODEL"] or None
+    if "LLAMA_ARG_SPEC_DRAFT_HF_REPO" in env:
+        hfd = env["LLAMA_ARG_SPEC_DRAFT_HF_REPO"] or None
     for i, x in enumerate(args):
         if x in ("-md", "--model-draft", "--spec-draft-model") and i + 1 < len(args):
             md = args[i + 1]
@@ -5455,11 +5532,8 @@ def resolve_draft_model(args, env):
     return md, hfd
 
 
-def mtp_in_args(args, env=None):
-    """True when the launch will load the MTP head, as the pinned llama-server decides it: `draft-mtp` is one of the comma-separated values of --spec-type (also `--spec-type=...`
-    and the underscore spelling --spec_type), of LLAMA_ARG_SPEC_TYPE, or of spec-type in a config.ini preset: all go through the same append handler, so they add up
-    (critic 6404c994, 0c0c8e32, 86226883). With no type at all the server infers MTP from the draft model's GGUF (blk.N-1.nextn.eh_proj.weight): a local file given by
-    -md / --model-draft / --spec-draft-model, or the cached file of -hfd, is read here. A -hfd draft not downloaded yet cannot be read: one line says so."""
+def spec_type_values(args, env):
+    """Every --spec-type value the server will see: the command line (also --spec_type and '='), LLAMA_ARG_SPEC_TYPE and the config files; they add up."""
     args = [str(x) for x in args]
     vals = []
     for i, x in enumerate(args):
@@ -5467,26 +5541,41 @@ def mtp_in_args(args, env=None):
             vals.append(args[i + 1])
         elif x.startswith(("--spec-type=", "--spec_type=")):
             vals.append(x.split("=", 1)[1])
+    if env.get("LLAMA_ARG_SPEC_TYPE"):
+        vals.append(env["LLAMA_ARG_SPEC_TYPE"])
+    vals.extend(config_ini_spec_types(env))
+    return [t.strip() for v in vals for t in v.split(",") if t.strip()]
+
+
+def mtp_in_args(args, env=None):
+    """True when the launch will load the MTP head, as the pinned llama-server decides it: `draft-mtp` is one of the comma-separated values of --spec-type (also `--spec-type=...`
+    and the underscore spelling --spec_type), of LLAMA_ARG_SPEC_TYPE, or of spec-type in a config.ini preset: all go through the same append handler, so they add up
+    (critic 6404c994, 0c0c8e32, 86226883). With no type at all the server infers MTP from the draft: a repo that ships an `mtp-` sidecar, or the draft model's GGUF
+    (blk.N-1.nextn.eh_proj.weight): a local file given by -md / --model-draft / --spec-draft-model, or the file llama-server picks from the cached -hfd repo (hf_pick_draft_file),
+    is read here. A -hfd draft not downloaded yet cannot be read: one line says so."""
+    args = [str(x) for x in args]
     e = os.environ if env is None else env
-    if e.get("LLAMA_ARG_SPEC_TYPE"):
-        vals.append(e["LLAMA_ARG_SPEC_TYPE"])
-    vals.extend(config_ini_spec_types(e))
-    if vals:
-        return any("draft-mtp" in [t.strip() for t in v.split(",")] for v in vals)
+    types = spec_type_values(args, e)
     md, hfd = resolve_draft_model(args, e)
-    files = []
+    if types:
+        if hfd and not hf_draft_cached(hfd, e, md, types)[0]:
+            draft_repo_missing_line(hfd, md)           # critic 1b730f7e L1: a draft that cannot be sized is said, also when a type is given
+        return "draft-mtp" in types
+    path = kind = None
     if hfd:
-        files = hf_draft_cached_ggufs(hfd, e, md)         # with -hfd the -md value names the file inside the repo
-        if not files and (hfd, md) not in _MTP_NOTE_SHOWN:
-            _MTP_NOTE_SHOWN.add((hfd, md))
-            what = f"file {md} of draft repo {hfd} is not in the cache" if md else f"draft repo {hfd} is not downloaded yet"
-            print(f"moe-cache: {what}, so whether it carries an MTP head is not known to the memory plan; add --spec-type draft-mtp if it does", file=sys.stderr)
+        path, kind = hf_draft_cached(hfd, e, md, types)
+        if not path:
+            draft_repo_missing_line(hfd, md)
+        elif kind == "mtp":
+            return True                                # the repo ships an mtp- sidecar: the server infers draft-mtp
+        elif kind:
+            return False                               # another sidecar (dspark, dflash, eagle3)
     elif md and os.path.isfile(md):
-        files = [md]
-    if files:
+        path = md
+    if path:
         try:
             from gguf_plan import draft_gguf_is_mtp
-            return any(draft_gguf_is_mtp(f) for f in files)
+            return bool(draft_gguf_is_mtp(path))
         except Exception:
             return False
     return False
