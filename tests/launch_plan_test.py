@@ -167,6 +167,7 @@ def fake_machine(m, tmp):
     mc.win_driver_version = lambda name: m["driver"]
     mc.win_cores = lambda: m["cores"]
     mc.list_devices = lambda ls, ttl=60.0: m["listing"]
+    mc._VK_RAW_CACHE.clear()              # LAUNCHER-1501: each case is a new launch (the probe is memoized per server + listing)
     mc.list_devices_env = lambda ls, env: m["raw_env"](env) if "raw_env" in m else (1, "")      # LAUNCHER-1501: the raw Vulkan order (no machine has one unless a test sets it)
     mc.nvidia_reports = lambda: m["nvidia"]
     mc.ls_found_line = lambda ls: None
@@ -336,6 +337,8 @@ def vk_pin_test(model):
             case("--cpu-only -> no variable", "win_igpu", ["--cpu-only"], [], HO, [], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
             case("--multi-gpu -> no variable", "win_igpu", ["--multi-gpu"], [], HO, [], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
             case("--exact -> no variable", "win_igpu", ["--exact"], [], HO, ["--device Vulkan1"], ["llama.cpp sees only"])
+            case("your own GGML_VK_VISIBLE_DEVICES, hand-over off -> nothing said", "win_igpu", [], [], dict(GGML_VK_VISIBLE_DEVICES="1"),
+                 [], ["is kept", "llama.cpp sees only"])
             case("your own GGML_VK_VISIBLE_DEVICES -> kept, said", "win_igpu", [], [], dict(HO, GGML_VK_VISIBLE_DEVICES="1"),
                  ["your GGML_VK_VISIBLE_DEVICES=1 is kept"], ["llama.cpp sees only"])
             MACHINES["win_dup"] = dict(MACHINES["win"], listing=igpu_first, raw_env=raw_env(raw_devs + [raw_devs[1]]))
