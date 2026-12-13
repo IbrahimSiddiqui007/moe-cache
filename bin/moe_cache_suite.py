@@ -46,12 +46,13 @@ def pctl(v, p):
 def section_hard(run, tasks_hash="", ctx=None):
     """From a tools/hard_tasks_run.py output. Tasks that ended in an error (not a wrong answer) are counted in `errors` and are not in n or pass. ctx = the context the server ran with: with no cap the
     context is the only limit, so it is part of the protocol."""
-    it = [x for x in run["items"] if x and not x.get("error")]; err = sum(1 for x in run["items"] if x and x.get("error")); th = [x["think_tokens"] for x in it]; cats = {}
+    it = [x for x in run["items"] if x and not x.get("error")]; err = sum(1 for x in run["items"] if x and x.get("error")); th = [x["think_tokens"] for x in it if not x.get("timed_out")]; cats = {}
     for x in it:
         c = cats.setdefault(x["category"], [0, 0]); c[0] += int(x["pass"]); c[1] += 1
     return {"protocol": protocol_hash(kind="hard", tasks=tasks_hash, cap=run.get("cap", 0), ctx=ctx, loop=run.get("loop_rule", "weak-12x3"), temp=0), "n": len(it), "pass": sum(x["pass"] for x in it), "errors": err,
             "think_median": statistics.median(th) if th else 0, "think_p90": pctl(th, .9), "think_max": max(th) if th else 0, "loops": sum(x["loop"] for x in it), "loops_in_passed": sum(1 for x in it if x["loop"] and x["pass"]), "think_loops": sum(1 for x in it if x.get("think_loop")), "think_repeat_share_median": round(statistics.median(x.get("think_repeat_share", 0) for x in it), 3) if it else 0,
-            "cap_hits": sum(x["cap_hit"] for x in it), "timeouts": sum(1 for x in it if x.get("stop") == "timeout"), "no_think_tag": sum(1 for x in it if x.get("think_tag") is False), "cap": run.get("cap", 0), "by_category": cats}
+            "cap_hits": sum(x["cap_hit"] for x in it), "timeouts": sum(1 for x in it if x.get("stop") == "timeout"),    # timed-out tasks are not in think_median / p90 / max (F4)
+             "no_think_tag": sum(1 for x in it if x.get("think_tag") is False), "cap": run.get("cap", 0), "by_category": cats}
 
 
 def task_answer_ok(text, patterns, stop="", think="off"):

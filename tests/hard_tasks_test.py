@@ -73,5 +73,18 @@ chk("each item stores its repetition inside the thinking (share, max repeat, pos
 chk("a loop in the thinking of a task that finished is not a loop verdict; the verdict tests the final answer", not items[0]["loop"] and not items[4]["loop"])
 chk("results are on disk as tasks finish: OUT.json and OUT.json.partial both exist, the final one says complete", os.path.exists(out + ".partial") and json.load(open(out))["complete"] is True)
 chk("the task file: 27 tasks, unique ids, known check kinds, an ANSWER instruction in every prompt", len(TASKS) == 27 and len(set(ids)) == 27 and all(t["check"]["kind"] in ("int", "word", "exact") and "ANSWER:" in t["prompt"] and t["why_hard"] for t in TASKS))
+_ok = lambda i, tt: {"id": i, "category": "c", "pass": True, "loop": False, "cap_hit": False, "think_tokens": tt, "n_tokens": tt + 5, "stop": "eos", "think_repeat_share": 0.0}
+_to = {"id": "t", "category": "c", "pass": False, "loop": False, "cap_hit": True, "timed_out": True, "think_tokens": 0, "n_tokens": 0, "stop": "timeout", "error": ""}
+_txt = HR.summary_text({"items": [_ok("a", 1000), _ok("b", 3000), _to], "cap": 0, "label": "x"})
+chk("a timed-out task stays out of the thinking statistics (median 2000, not 1000) and is counted", "median 2000" in _txt and "timed out 1" in _txt and "1/3" not in _txt)
+_old = {"items": [_ok("a", 1000)], "n_tasks": 1, "loop_rule": "weak-12x3", "task_seconds": 0}; _new = dict(_old, loop_rule="final-32x4", task_seconds=900)
+import io, contextlib, json as _j, tempfile as _t
+_fa, _fb = (os.path.join(_t.mkdtemp(), n) for n in ("a.json", "b.json")); _j.dump(_old, open(_fa, "w")); _j.dump(_new, open(_fb, "w"))
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    HR.cmd_compare(type("A", (), {"a": _fa, "b": _fb})())
+chk("compare warns when the loop rule or the task time budget differ", "differ in loop_rule" in _buf.getvalue() and "differ in task_seconds" in _buf.getvalue())
+
 print("hard_tasks_test: " + ("FAIL" if fails else "PASS"))
 sys.exit(1 if fails else 0)
+# critic F4: a task that ran out of its time budget is not "0 thinking tokens": it stays out of the token statistics and is counted apart

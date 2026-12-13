@@ -111,7 +111,7 @@ def cmd_run(a):
             rec = {"id": t["id"], "category": t["category"], "error": f"{type(ex).__name__}: {str(ex)[:200]}", "stop": "timeout" if timed_out else "error", "seconds": round(time.time() - s), "pass": False, "loop": False,
                    "cap_hit": False, "think_tokens": 0, "n_tokens": 0}
             if timed_out:
-                rec["error"] = ""; rec["cap_hit"] = True            # over its time budget: counted like a cap hit (no answer), not as an error
+                rec["error"] = ""; rec["cap_hit"] = True; rec["timed_out"] = True            # over its time budget: counted like a cap hit (no answer), not as an error
         else:
             ans = final_answer(text, stop, not a.no_think); tt = think_tokens(a.url, text, len(toks), stop, not a.no_think); closed = "</think>" in text
             th_part, fin = (toks[:tt], toks[tt:]) if closed else ([], toks) if tt == 0 else (toks, [])
@@ -139,14 +139,18 @@ def summary_text(run):
     it = [x for x in run["items"] if x and not x.get("error")]
     if not it:
         return f"run {run.get('label') or run.get('model','')}: no finished items" + (f" ({errs} errors)" if errs else "")
-    th = [x["think_tokens"] for x in it]; tot = [x["n_tokens"] for x in it]
-    lines = [f"run {run.get('label') or run.get('model','')}: {sum(x['pass'] for x in it)}/{len(it)} pass, loops {sum(x['loop'] for x in it)}, cap hits {sum(x['cap_hit'] for x in it)} (cap {run.get('cap') or 'none'}), errors {errs}, {run.get('seconds', 0)} s",
-             f"  thinking tokens: median {int(statistics.median(th))} mean {int(statistics.mean(th))} p90 {pct(th, .9)} max {max(th)}; total tokens: median {int(statistics.median(tot))} max {max(tot)}; tasks over 8k thinking: {sum(1 for v in th if v > 8000)}; thinking repetition share median {statistics.median(x.get('think_repeat_share', 0) for x in it):.2f}, tasks with a repeated 32-token window 4+ times inside the thinking: {sum(1 for x in it if x.get('think_loop'))}"]
+    meas = [x for x in it if not x.get("timed_out")]      # a timed-out task has no token counts (it ran its whole budget): it stays in pass and cap hits, not in the token statistics
+    tmo = len(it) - len(meas)
+    if not meas:
+        return f"run {run.get('label') or run.get('model','')}: {sum(x['pass'] for x in it)}/{len(it)} pass, every finished task timed out ({tmo}), no token statistics"
+    th = [x["think_tokens"] for x in meas]; tot = [x["n_tokens"] for x in meas]
+    lines = [f"run {run.get('label') or run.get('model','')}: {sum(x['pass'] for x in it)}/{len(it)} pass, loops {sum(x['loop'] for x in it)}, cap hits {sum(x['cap_hit'] for x in it)} (cap {run.get('cap') or 'none'}), errors {errs}, timed out {tmo} (not in the token statistics), {run.get('seconds', 0)} s",
+             f"  thinking tokens: median {int(statistics.median(th))} mean {int(statistics.mean(th))} p90 {pct(th, .9)} max {max(th)}; total tokens: median {int(statistics.median(tot))} max {max(tot)}; tasks over 8k thinking: {sum(1 for v in th if v > 8000)}; thinking repetition share median {statistics.median(x.get('think_repeat_share', 0) for x in meas):.2f}, tasks with a repeated 32-token window 4+ times inside the thinking: {sum(1 for x in meas if x.get('think_loop'))}"]
     cats = {}
     for x in it:
         cats.setdefault(x["category"], []).append(x)
     for c, xs in sorted(cats.items()):
-        lines.append(f"  {c:20s} pass {sum(y['pass'] for y in xs)}/{len(xs)}  think median {int(statistics.median(y['think_tokens'] for y in xs))}  loops {sum(y['loop'] for y in xs)}")
+        lines.append(f"  {c:20s} pass {sum(y['pass'] for y in xs)}/{len(xs)}  think median {int(statistics.median([y['think_tokens'] for y in xs if not y.get('timed_out')] or [0]))}  loops {sum(y['loop'] for y in xs)}")
     return "\n".join(lines)
 
 
@@ -157,7 +161,7 @@ def cmd_summary(a):
 
 def cmd_compare(a):
     A, B = (json.load(open(f)) for f in (a.a, a.b)); ia = {x["id"]: x for x in A["items"] if x and not x.get('error')}; ib = {x["id"]: x for x in B["items"] if x and not x.get('error')}
-    for k in ("model", "build", "no_think", "cap", "n_ctx", "n_tasks"):
+    for k in ("model", "build", "no_think", "cap", "n_ctx", "n_tasks", "loop_rule", "task_seconds"):
         if A.get(k) != B.get(k):
             print(f"WARNING: runs differ in {k}: {A.get(k)!r} vs {B.get(k)!r} (totals below are not a like-for-like comparison)")
     print(f"{'task':16s} | {'A pass':6s} {'A think':>8s} {'A loop':6s} | {'B pass':6s} {'B think':>8s} {'B loop':6s}")
