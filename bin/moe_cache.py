@@ -1094,10 +1094,17 @@ def list_devices_crash_note(ls, rc, text):
     """LAUNCHER-1471 (R22): `llama-server --list-devices` printed its device list and then died at exit on a signal (seen on NVIDIA with the Vulkan build: SIGSEGV in the driver's
     libnvidia-glvkspirv thread, three core dumps in one day; the plugin is not loaded by this probe). The list is complete and is used; the crash happens after it. One line says so,
     so a crash notice from the desktop (apport, coredumpctl, Windows error report) is not taken for a failed start. None when the probe ended normally or printed no device."""
-    crashed = isinstance(rc, int) and (rc < 0 or rc in (139, 134) or rc >= 0xC0000000 or rc in (-1073741819, 3221225477))
-    if not crashed or not re.search(r"^\s*[A-Za-z]+\d*:\s", text, re.M):
+    if not isinstance(rc, int):
         return None
-    code = f"signal {-rc}" if rc < 0 else f"exit code {rc}"
+    u = rc & 0xFFFFFFFF
+    if u == 0xC000013A:
+        return None                  # STATUS_CONTROL_C_EXIT: a Ctrl-C (say_exit treats it as quiet), not a crash
+    # POSIX: killed by a signal (negative) or the shell's 128+signal (134 abort, 139 segfault). Windows: an NTSTATUS error code (0xC...), except STATUS_CONTROL_C_EXIT (a Ctrl-C, not a crash)
+    crashed = rc < 0 or rc in (134, 139) or u >= 0xC0000000
+    # the server's own header, then a device row (arg.cpp: "Available devices:" and "  NAME: DESC (N MiB, M MiB free)"): a `warning:` or `error:` line is not a device
+    if not crashed or not re.search(r"^Available devices:[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]+\S+: .*\d+ MiB", text, re.M):
+        return None
+    code = f"signal {-rc}" if -64 < rc < 0 else f"exit code 0x{u:08X}" if u >= 0x80000000 else f"exit code {rc}"
     return (f"moe-cache: note: `{os.path.basename(ls)} --list-devices` listed the devices and then crashed while exiting ({code}). The list is complete and is used; the crash is after it, in the "
             f"graphics driver or llama.cpp's shutdown (known with the NVIDIA Vulkan driver), not in this start. A crash report from your system for that probe is this one")
 
@@ -1463,11 +1470,10 @@ def draft_memory_line(tuned):
 def user_draft_spec(a, extra, model):
     """LAUNCHER-813: the draft model you gave with -md / --model-draft / --spec-draft-model (gguf_plan.user_draft_mib's spec), or None. The separate MTP head file the
     launcher itself adds with --mtp is not yours: its bytes are counted with the projector (mtp_sidecar_planned)."""
-    md = arg_after(extra, "-md", "--model-draft", "--spec-draft-model")
-    for x in extra:
-        for f in ("--model-draft=", "--spec-draft-model=", "-md="):
-            if x.startswith(f):
-                md = x[len(f):]
+    md, hfd = resolve_draft_model(extra, os.environ)          # config.ini, environment and command line, as llama-server resolves them
+    if hfd:
+        files = hf_draft_cached_ggufs(hfd, os.environ, md)
+        md = files[0] if files else None                      # a draft repo not downloaded yet cannot be sized (mtp_in_args prints that line)
     if not md:
         return None
     try:
@@ -5353,7 +5359,7 @@ def parse_llama_ini(text):
         if not s or s[0] in ";#":
             continue
         if s[0] == "[" and "]" in s:
-            sec = s[1:s.index("]")]
+            sec = s[1:s.index("]")].lstrip(" \t")      # the server skips blanks after "[" and keeps the ones before "]"
             out[sec] = {}
             continue
         if "=" not in s:
@@ -5416,13 +5422,37 @@ def hf_draft_cached_ggufs(spec, env, hf_file=None):
     fs = [f for f in fs if "mmproj" not in os.path.basename(f).lower()]
     if hf_file:
         want = hf_file.replace("\\", "/").lstrip("/")
-        fs = [f for f in fs if f.replace("\\", "/").split("/snapshots/", 1)[-1].split("/", 1)[-1] == want or os.path.basename(f) == os.path.basename(want)]
+        fs = [f for f in fs if f.replace("\\", "/").split("/snapshots/", 1)[-1].split("/", 1)[-1] == want or ("/" not in want and os.path.basename(f) == want)]      # the repo path; a bare name matches at any depth
     elif quant:
         fs = [f for f in fs if quant.lower() in os.path.basename(f).lower()]
     return sorted(fs)
 
 
 _MTP_NOTE_SHOWN = set()
+
+
+def resolve_draft_model(args, env):
+    """(md, hfd): the draft model file and the draft HF repo llama-server ends up with: config.ini first, then the environment (LLAMA_ARG_SPEC_DRAFT_MODEL /
+    _HF_REPO), then the command line; each later source replaces the earlier one (arg.cpp: config applied first, then env, then CLI). One resolver for the MTP decision
+    (mtp_in_args) and for the draft model's own memory (user_draft_spec), critic c4ea6270 M2."""
+    args = [str(x) for x in args]
+    cfg = config_ini_spec_options(env)
+    md = cfg.get("model") or None
+    hfd = cfg.get("hf") or None
+    if env.get("LLAMA_ARG_SPEC_DRAFT_MODEL"):
+        md = env["LLAMA_ARG_SPEC_DRAFT_MODEL"]
+    if env.get("LLAMA_ARG_SPEC_DRAFT_HF_REPO"):
+        hfd = env["LLAMA_ARG_SPEC_DRAFT_HF_REPO"]
+    for i, x in enumerate(args):
+        if x in ("-md", "--model-draft", "--spec-draft-model") and i + 1 < len(args):
+            md = args[i + 1]
+        elif x.startswith(("-md=", "--model-draft=", "--spec-draft-model=")):
+            md = x.split("=", 1)[1]
+        elif x in ("-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf") and i + 1 < len(args):
+            hfd = args[i + 1]
+        elif x.startswith(("-hfd=", "-hfrd=", "--hf-repo-draft=", "--spec-draft-hf=")):
+            hfd = x.split("=", 1)[1]
+    return md, hfd
 
 
 def mtp_in_args(args, env=None):
@@ -5443,29 +5473,14 @@ def mtp_in_args(args, env=None):
     vals.extend(config_ini_spec_types(e))
     if vals:
         return any("draft-mtp" in [t.strip() for t in v.split(",")] for v in vals)
-    # the draft model: config.ini first, then the environment, then the command line: each later source replaces the earlier one (arg.cpp: config applied first, then env, then CLI)
-    cfg = config_ini_spec_options(e)
-    md = cfg.get("model") or None
-    hfd = cfg.get("hf") or None
-    if e.get("LLAMA_ARG_SPEC_DRAFT_MODEL"):
-        md = e["LLAMA_ARG_SPEC_DRAFT_MODEL"]
-    if e.get("LLAMA_ARG_SPEC_DRAFT_HF_REPO"):
-        hfd = e["LLAMA_ARG_SPEC_DRAFT_HF_REPO"]
-    for i, x in enumerate(args):
-        if x in ("-md", "--model-draft", "--spec-draft-model") and i + 1 < len(args):
-            md = args[i + 1]
-        elif x.startswith(("-md=", "--model-draft=", "--spec-draft-model=")):
-            md = x.split("=", 1)[1]
-        elif x in ("-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf") and i + 1 < len(args):
-            hfd = args[i + 1]
-        elif x.startswith(("-hfd=", "-hfrd=", "--hf-repo-draft=", "--spec-draft-hf=")):
-            hfd = x.split("=", 1)[1]
+    md, hfd = resolve_draft_model(args, e)
     files = []
     if hfd:
         files = hf_draft_cached_ggufs(hfd, e, md)         # with -hfd the -md value names the file inside the repo
-        if not files and hfd not in _MTP_NOTE_SHOWN:
-            _MTP_NOTE_SHOWN.add(hfd)
-            print(f"moe-cache: draft repo {hfd} is not downloaded yet, so whether it carries an MTP head is not known to the memory plan; add --spec-type draft-mtp if it does", file=sys.stderr)
+        if not files and (hfd, md) not in _MTP_NOTE_SHOWN:
+            _MTP_NOTE_SHOWN.add((hfd, md))
+            what = f"file {md} of draft repo {hfd} is not in the cache" if md else f"draft repo {hfd} is not downloaded yet"
+            print(f"moe-cache: {what}, so whether it carries an MTP head is not known to the memory plan; add --spec-type draft-mtp if it does", file=sys.stderr)
     elif md and os.path.isfile(md):
         files = [md]
     if files:

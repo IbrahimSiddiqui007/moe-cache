@@ -39,12 +39,71 @@ try:
         check("crashed" not in out, f"1471: exit code {rc} is not a crash")
     mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(3221225477)
     t, out = quiet(mc.list_devices, "/x/ls")
-    check("exit code 3221225477" in out, "1471: a Windows access violation code is named")
+    check("exit code 0xC0000005" in out, "1471: a Windows access violation code is named in hex")
     mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(-11, "ggml_vulkan: no devices\n")
     t, out = quiet(mc.list_devices, "/x/ls")
     check("crashed" not in out, "1471: a crash with no device line printed is a different problem: no claim that the list is complete")
+    for rc in (3221225786, -1073741510):
+        mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(rc)
+        t, out = quiet(mc.list_devices, "/x/ls")
+        check("crashed" not in out, f"1471 L1: {rc} is STATUS_CONTROL_C_EXIT (Ctrl-C), not a crash")
+    mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(-1073741819)
+    t, out = quiet(mc.list_devices, "/x/ls")
+    check("0xC0000005" in out and "signal" not in out, "1471 L1: a signed NTSTATUS code is labelled in hex, never as a signal number")
+    for txt in ("warning: failed to load something\n", "error: vkCreateInstance failed\n", "Note: x\n", "Available devices:\n"):
+        mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_CRASH_SHOWN.clear(); mc.subprocess.run = fake_run(-11, txt)
+        t, out = quiet(mc.list_devices, "/x/ls")
+        check("listed the devices" not in out, f"1471 M1: a crash after only {txt.strip()!r} is no complete device list (no claim)")
 finally:
     mc.subprocess.run = saved
+
+# ---- critic c4ea6270 M2: the draft model's own memory reads the same draft model as the MTP decision (config.ini, environment, command line) ----
+sys.path.insert(0, os.path.join(HERE, "tests"))
+D = os.path.join(TMP, "draft.gguf"); open(D, "wb").write(b"GGUF")
+A = types.SimpleNamespace(mtp=None)
+saved_env = {k: os.environ.get(k) for k in ("LLAMA_ARG_SPEC_DRAFT_MODEL", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA", "LLAMA_CACHE", "HF_HOME", "HF_HUB_CACHE")}
+for k in ("LLAMA_ARG_SPEC_DRAFT_HF_REPO", "LLAMA_CACHE", "HF_HOME", "HF_HUB_CACHE"):
+    os.environ.pop(k, None)
+for k in ("HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME"):
+    os.environ[k] = os.path.join(TMP, "h-" + k)
+old_cfg = mc.LLAMA_SYSTEM_CONFIG; mc.LLAMA_SYSTEM_CONFIG = os.path.join(TMP, "none.ini")
+try:
+    os.environ["LLAMA_ARG_SPEC_DRAFT_MODEL"] = D
+    sp = mc.user_draft_spec(A, [], "/m/model.gguf")
+    check(sp and sp["path"] == D, "M2: a draft model given only by LLAMA_ARG_SPEC_DRAFT_MODEL is sized")
+    sp = mc.user_draft_spec(A, ["-md", os.path.join(TMP, "cli.gguf")], "/m/model.gguf")
+    check(sp and sp["path"].endswith("cli.gguf"), "M2: the command line replaces the environment")
+    del os.environ["LLAMA_ARG_SPEC_DRAFT_MODEL"]
+    check(mc.user_draft_spec(A, [], "/m/model.gguf") is None, "M2: no draft anywhere: none")
+    cfgp = mc.llama_config_ini_paths(os.environ)[-1]; os.makedirs(os.path.dirname(cfgp), exist_ok=True)
+    open(cfgp, "w").write("[*]\nmd = " + D + "\n")
+    sp = mc.user_draft_spec(A, [], "/m/model.gguf")
+    check(sp and sp["path"] == D, "M2: a draft model from config.ini is sized")
+    os.remove(cfgp)
+    snap = os.path.join(mc.hf_cache_base(os.environ), "models--acme--dr", "snapshots", "abc"); os.makedirs(snap)
+    open(os.path.join(snap, "dr-Q4_K_M.gguf"), "wb").write(b"GGUF")
+    sp = mc.user_draft_spec(A, ["-hfd", "acme/dr:Q4_K_M"], "/m/model.gguf")
+    check(sp and sp["path"].endswith("dr-Q4_K_M.gguf"), "M2: a downloaded -hfd draft is sized from its cached file")
+    check(mc.user_draft_spec(A, ["-hfd", "acme/other"], "/m/model.gguf") is None, "M2: a draft repo not downloaded yet cannot be sized: none")
+    # L2: the repo path, not the basename; L3: the line names the missing file
+    os.makedirs(os.path.join(snap, "other")); open(os.path.join(snap, "other", "x.gguf"), "wb").write(b"GGUF")
+    os.makedirs(os.path.join(snap, "sub")); open(os.path.join(snap, "sub", "x.gguf"), "wb").write(b"GGUF")
+    got = mc.hf_draft_cached_ggufs("acme/dr", os.environ, "sub/x.gguf")
+    check(len(got) == 1 and got[0].endswith(os.path.join("sub", "x.gguf")), f"L2: -md sub/x.gguf matches that repo path only ({[os.path.relpath(g, snap) for g in got]})")
+    check(len(mc.hf_draft_cached_ggufs("acme/dr", os.environ, "x.gguf")) == 2, "L2: a bare name matches at any depth")
+    mc._MTP_NOTE_SHOWN.clear()
+    _, msg = quiet(mc.mtp_in_args, ["-hfd", "acme/dr", "-md", "missing.gguf"])
+    check("file missing.gguf of draft repo acme/dr is not in the cache" in msg and "not downloaded yet" not in msg, "L3: the line names the missing file of a downloaded repo")
+    # L4: blanks after "[" are skipped, as the server does
+    ini = mc.parse_llama_ini("[ default]\nspec-type = draft-mtp\n")
+    check(ini.get("default", {}).get("spec-type") == "draft-mtp", "L4: '[ default]' is the default section")
+finally:
+    mc.LLAMA_SYSTEM_CONFIG = old_cfg
+    for k, v in saved_env.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
 
 print("FAIL" if bad else "ok")
 sys.exit(1 if bad else 0)
