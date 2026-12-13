@@ -24,7 +24,9 @@ GIB = 1 << 30
 k, w = pk.dense_fit_words(16.5e9, 30e9, 16 * GIB, kv=1e9)
 check(k == "spill" and "not in" in w and "slower" in w and "28.8" in w and "35.0" in w and "forecast" in w, f"16.5 GB dense on a 16 GiB card, 30 GB RAM -> spill, with the measurement: {k}")
 check(pk.dense_fit_words(13.5e9, 30e9, 16 * GIB, kv=1e9)[0] == "gpu", "a 13.5 GB file with its KV cache fits the card -> gpu")
-check(pk.dense_fit_words(16.5e9, 30e9, None)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, 0)[0] == "ram", "no GPU memory known (None / 0): fits in RAM, no spill claim")
+check(pk.dense_fit_words(16.5e9, 30e9, None)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, 0)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, None, vram_free=True)[0] == "ram", "no GPU known (None, or a total of 0 from the picker): fits in RAM, no spill claim")
+k0, w0 = pk.dense_fit_words(16.5e9, 30e9, 0, vram_free=True)
+check(k0 == "spill" and "free GPU memory" in w0, f"LAUNCHER-1514 N2: a GPU with 0 bytes free (free memory read) -> spill, not plain 'fits in RAM': {k0}")
 check(pk.dense_fit_words(30e9, 20e9, 12 * GIB)[0] == "split" and pk.dense_fit_words(60e9, 20e9, 8 * GIB)[0] == "drive", "bigger than RAM: split / drive as before")
 ui_src = open(os.path.join(HERE, "bin", "moe_cache_ui.py"), encoding="utf-8").read()
 check('elif key == "spill":' in ui_src and 'key in ("spill", "split", "drive")' in ui_src, "the control page's dense verdict has a spill branch and says layers on the CPU are slow")
@@ -54,11 +56,12 @@ check("resolved_plan" in next(csv.reader(open(os.path.join(HERE, "benchmarks", "
 
 # BENCH-1294
 bd = open(os.path.join(HERE, "benchmarks", "README.md"), encoding="utf-8").read()
+check("`resolved_plan`" in bd and "plan_hash" in bd, "benchmarks/README.md documents resolved_plan next to plan_hash")
+
 # DECODE-817 (long-prompt default excludes dense models)
 src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
 m = re.search(r"a\.long_prompt = a\.lp_explicit or \(ax\.default_on\(\"long-prompt\"\)[^\n]*", src)
 check(m is not None and " not dense " in m.group(0), "DECODE-817: the long-prompt default is off for dense models (moe_cache.py, 'not dense' in the long_prompt default line)")
-check("`resolved_plan`" in bd and "plan_hash" in bd, "benchmarks/README.md documents resolved_plan next to plan_hash")
 
 print("bugrows_test:", "ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

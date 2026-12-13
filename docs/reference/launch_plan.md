@@ -12,7 +12,7 @@ A real start writes `<cache dir>/plans/port-<PORT>.json` and prints a short summ
 | `user` | your own flag or environment value; it wins over the launcher | not judged |
 | `llama` | llama.cpp's own default; the launcher passes nothing | not judged |
 
-A `constant` row is the launcher's answer to "was this measured on a machine like yours?": **no**. The launcher does not refuse such a start (your flags and `--exact` win, and a plan that cannot load fails with its own message); it prints the row so the value is never silent. Refusing unmeasured settings would be a change of defaults and is the owner's decision.
+A `constant` row is the launcher's answer to "was this measured on a machine like yours?": **no**. The launcher does not refuse such a start (your flags and `--exact` win, and a plan that cannot load fails with its own message); it prints the row so the value is never silent. Refusing unmeasured settings would be a change of defaults, so it is not done.
 
 ## The settings
 
