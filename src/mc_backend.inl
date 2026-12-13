@@ -1751,7 +1751,18 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
         if (e1) { up_faults += state_t::process_faults() - f_up0; }
         const auto t_c0 = std::chrono::steady_clock::now();
-        const enum ggml_status st = ggml_backend_graph_compute(c->gpu, g);
+        // PROMPT-1406: with MOE_CACHE_GPU_STAGE / MOE_CACHE_GPU_OVERLAP the compute is only handed to the GPU here (ggml_backend_graph_compute would wait for it):
+        // the result copy is queued behind it on the same stream, next_window() prepares the next part meanwhile, sync_result() waits for both. Default path unchanged.
+        const bool async_c = (stage_env || overlap_env) && mcwin::async_compute(rb != nullptr, seg_times, !stage_tensors.empty(), ch, n_chunk);
+        if ((stage_env || overlap_env) && ch == 0 && !async_c && n_chunk > 1) {
+            static std::atomic<int> said_nw{0};
+            if (const char * why = mcwin::no_window_reason(rb != nullptr, seg_times, !stage_tensors.empty(), n_chunk)) {
+                if (said_nw++ == 0) {
+                    fprintf(stderr, "moe-cache: MOE_CACHE_GPU_STAGE / MOE_CACHE_GPU_OVERLAP: no overlap window for a split block (%s): the switch does nothing for it\n", why);
+                }
+            }
+        }
+        const enum ggml_status st = async_c ? ggml_backend_graph_compute_async(c->gpu, g) : ggml_backend_graph_compute(c->gpu, g);
         if (!rb || seg_times) {
             ggml_backend_synchronize(c->gpu);     // seg_times: the compute is timed on its own
         }
