@@ -744,6 +744,7 @@ void print_capabilities(state_t & s) {
     o += std::string(" q2_0_kernel=") + (!fast_kernels_enabled() ? (q2_0_library_is_plain() ? "off(MOE_CACHE_FAST_KERNELS=0 or no AVX2)"
                                                                 : upstream_q2_0_enabled() ? "executor(column sums, exact to llama.cpp's #30447)" : "off(llama.cpp's own)")
                                                                : preload ? "on(interposed)" : "executor only(not preloaded)");
+    o += " exec_prefetch=" + std::to_string(mcpf::parse_rows(getenv("MOE_CACHE_EXEC_PREFETCH"))) + (mcpf::parse_rows(getenv("MOE_CACHE_EXEC_PREFETCH")) ? "rows" : "(off)");   // TEST-1510: the log shows which arm ran
     o += std::string(" iq3_xxs_kernel=") + (fast_iq3_dot() ? "on(executor)" : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)");
 #endif
 #ifdef _WIN32
