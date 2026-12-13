@@ -169,7 +169,7 @@ The **📈 Monitor** button in the top bar opens a full-screen view of the runni
 
 **Cost.** The view reads data the page already collects; the extra work is one `/metrics` request and one memory reading every 2 seconds. `MOE_CACHE_MONITOR=0` turns the sampling off (the view then shows only the log). The page answers on this machine only: `/api/monitor` is not part of what `--ui-lan` allows.
 
-**Compare models.** The **⚖ Compare** button opens the benchmark-suite view: records of measured models side by side, one card per model, run a suite, import a record ([BENCH_SUITE](BENCH_SUITE.md)).
+**Compare models.** The **⚖ Compare** button opens the benchmark-suite view: records of measured models side by side, one card per model, run a suite, import a record ([BENCH_SUITE](../reference/bench-suite.md)).
 
 ## 6. Chat
 

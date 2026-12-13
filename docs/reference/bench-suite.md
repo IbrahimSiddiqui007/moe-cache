@@ -24,7 +24,7 @@ Each model is started through the launcher on its own free port, one at a time, 
 
 Time: measured on a laptop with a 1B-class model, `quick` took under a minute. Big models take much longer (decode speed decides): `standard` is an hour or more, `night` many hours (the hard set has no answer cap; a task that runs over its time budget (the context decoded at the measured speed, times 1.5, 30 min to 6 h) counts as a cap hit and the run goes on). Each finished section is saved at once to a `.partial` file next to the records; if a run fails or is cancelled, a record marked *partial* with what was measured is written, and running the same command again resumes after the last finished section (`--fresh` starts over). The hard set resumes per task.
 
-Records are written to `benchmarks/suites/` in a checkout (git-ignored) or to `~/.local/share/moe-cache/suites/` (Windows: `%LOCALAPPDATA%\moe-cache\suites\`).
+Records are written to the `suites` folder under `benchmarks` in a checkout (git-ignored) or to `~/.local/share/moe-cache/suites/` (Windows: `%LOCALAPPDATA%\moe-cache\suites\`).
 
 ## In the control page
 
@@ -44,4 +44,4 @@ Every section carries a protocol hash (task file, windows file, request settings
 
 Two models measured in two separate runs were measured at different times (laptop temperature, other programs, file cache); run both on a quiet machine and treat small speed differences with care.
 
-Schema: [suite_record.schema.json](suite_record.schema.json). The hard set: `tools/hard_tasks.json` (`tools/hard_tasks_make.py` rebuilds it; `--verify` re-derives every answer from its own prompt text for all eight categories). It has some well-known puzzles (SEND+MORE=MONEY, the Collatz start 837799) that a model may know by heart: they test memory as much as reasoning.
+Schema: [suite_record.schema.json](../suite_record.schema.json). The hard set: `tools/hard_tasks.json` (`tools/hard_tasks_make.py` rebuilds it; `--verify` re-derives every answer from its own prompt text for all eight categories). It has some well-known puzzles (SEND+MORE=MONEY, the Collatz start 837799) that a model may know by heart: they test memory as much as reasoning.
