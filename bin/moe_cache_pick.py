@@ -412,7 +412,7 @@ DENSE_GPU_MARGIN = (0.5 + 0.3) * GIB      # critic m-h: the plan's 0.5 GiB margi
 
 
 def dense_fit_words(size, ram_cap, vram=None, kv=None, vram_free=False):
-    """(key, words) for a dense file of `size` bytes: where it fits. key: gpu | ram | split | drive | unknown. ram_cap: bytes the server may use; vram: GPU bytes (None = no GPU
+    """(key, words) for a dense file of `size` bytes: where it fits. key: gpu | spill (fits RAM, not the GPU, a GPU is there) | ram | split | drive | unknown. ram_cap: bytes the server may use; vram: GPU bytes (None = no GPU
     or unknown, 0 = a GPU with nothing free), FREE bytes when vram_free else the card's TOTAL (the picker does not read free memory: the words say which). The GPU fit is an
     ESTIMATE: f16 KV cache for kv bytes plus DENSE_GPU_MARGIN (critic m-b, m-g, m-h). A dense model bigger than RAM alone is not 'read from the drive' while RAM and the GPU together hold it (critic M2)."""
     if not ram_cap:
@@ -423,6 +423,10 @@ def dense_fit_words(size, ram_cap, vram=None, kv=None, vram_free=False):
     if vram and size + (kv or 0) + DENSE_GPU_MARGIN <= vram:
         return "gpu", (f"estimate: weights and f16 KV cache fit in {which}" if kv else f"estimate: weights fit in {which} (the KV cache for your context is not counted)")
     if need <= ram_cap:
+        if vram:       # MODELS-731 (R22): a GPU is there and the file does not fit it: llama.cpp keeps the rest of the layers on the CPU / in shared memory, which is slow
+            return "spill", (f"fits in RAM but not in {which} with the KV cache: part of the layers run on the CPU or in shared memory, which is much slower "
+                             "(measured once, 27B dense on a 16 GB card after 20k tokens: a 16.5 GB file 16.9 tok/s, a 13-14 GB file that fits the card 35.0; one PC, a forecast); "
+                             "a smaller quant that fits the card is faster")
         return "ram", "fits in RAM"
     if vram and need <= ram_cap + vram:          # critic m2: the same headroom as the RAM step
         return "split", f"bigger than RAM alone, fits RAM and {which} together: part of the layers run on the CPU (slower)"

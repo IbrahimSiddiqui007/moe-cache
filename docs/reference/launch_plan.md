@@ -1,0 +1,37 @@
+# The launch plan file: what the launcher decided, and where each value came from
+
+A real start writes `<cache dir>/plans/port-<PORT>.json` and prints a short summary (`--plan-file PATH` writes it elsewhere; `--plan-json` shows the same under `settings`). Every setting the launcher decides has a value, a **source** and one plain line of why. The file only describes the plan; it changes no decision and no command.
+
+## What the sources mean
+
+| Source | Meaning | Measured on this machine? |
+|---|---|---|
+| `probe` | read from this machine at start (free GPU memory, the llama-server's help text, the model header) | yes, at start |
+| `measured` | a real load or the auto-tune on this machine picked it | yes |
+| `constant` | a rule or number of ours, **not** read from your machine; it was measured on our test PCs or laptops only, within the scope the start line names | no: treat it as unmeasured here |
+| `user` | your own flag or environment value; it wins over the launcher | not judged |
+| `llama` | llama.cpp's own default; the launcher passes nothing | not judged |
+
+A `constant` row is the launcher's answer to "was this measured on a machine like yours?": **no**. The launcher does not refuse such a start (your flags and `--exact` win, and a plan that cannot load fails with its own message); it prints the row so the value is never silent. Refusing unmeasured settings would be a change of defaults and is the owner's decision.
+
+## The settings
+
+| Setting | What it is |
+|---|---|
+| `engine` | stock llama-server or the plugin build |
+| `context` | the context length (`--ctx`) |
+| `kv_type` | KV cache types (K/V) |
+| `n_cpu_moe` | expert layers kept on the CPU (MoE models) |
+| `ub` | the micro-batch (`-ub`) |
+| `ub_runs` | the micro-batch llama.cpp really runs with (the smallest of `-ub` and `-b`, default 512) |
+| `b` | the logical batch (`-b`) |
+| `slots` | parallel slots (`-np`) |
+| `threads` | CPU threads and the CPU mask |
+| `load_mode` | how the model file is loaded (`--load-mode`) |
+| `cache_ram_mib` | llama-server's prompt cache size (`--cache-ram`) |
+| `mtp` | MTP drafting on or off |
+| `offload_min_batch` | stock run with CPU expert layers: batches below this stay on the CPU (`GGML_OP_OFFLOAD_MIN_BATCH`; never set for a dense model) |
+| `ram_lock` | the plugin's RAM lock |
+| `ram_for_server_gib` | the RAM the server may use (RAM minus a reserve, or `--ram`) |
+| `free_gpu_gib` | the free GPU memory the plan was made for |
+| `load_record` | whether a stored load record was used |

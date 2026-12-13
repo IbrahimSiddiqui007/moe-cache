@@ -611,6 +611,8 @@ def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
     key, words = picker.dense_fit_words(size, avail, vb, kvb, vram_free=True) if avail else ("unknown", "")
     if key == "gpu":
         out.update(kind="dense", verdict="dense model: plain llama-server (fits in GPU memory)" if kvb else "dense model: plain llama-server (weights fit in GPU memory)")
+    elif key == "spill":
+        out.update(kind="dense", verdict="dense model: plain llama-server (fits in RAM, not in GPU memory: part of the layers run on the CPU, slower)")
     elif key == "ram" or (key == "unknown" and stock_fits):
         out.update(kind="dense", verdict="dense model: plain llama-server (fits in RAM)")
     elif key == "split":
@@ -621,14 +623,14 @@ def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
         out.update(kind="dense", verdict="dense model: plain llama-server")
     R.append("a dense model has no experts, so the expert cache has nothing to manage: the launcher starts plain llama-server and llama.cpp's --fit places the layers by free GPU memory"
              + (f" ({words})" if words else ""))
-    if key in ("split", "drive"):
+    if key in ("spill", "split", "drive"):
         R.append("a dense model runs every layer for every token: layers on the CPU (or read from the drive) make it slow, and moe-cache cannot change that; a smaller quant or more memory can")
     R.append("the launcher keeps the FFN weights of the last layers in RAM instead of a plain layer split when the model is bigger than the GPU and this helps (its start lines say which); "
              "--approx, --fast and --hybrid do not apply to it")
     if not words:       # critic m6: say what is not known instead of ending the sentence there
         words = "the memory this server may use is not known here, so whether it fits is not judged" if key == "unknown" and not stock_fits else "fits in RAM"
     out["summary"] = ("Dense model: no expert layers, so the cache has nothing to do. " + (words[0].upper() + words[1:] + "." if words else "")
-                      + (" The launcher still starts it (llama.cpp's --fit)." if key in ("split", "drive") else ""))
+                      + (" The launcher still starts it (llama.cpp's --fit)." if key in ("spill", "split", "drive") else ""))
     return out
 
 
