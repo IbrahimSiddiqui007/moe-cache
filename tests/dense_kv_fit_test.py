@@ -194,6 +194,12 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.auto_gpu_device([], "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n") is None, "auto GPU: one GPU -> nothing to choose")
     only_i = "Available devices:\n  Vulkan0: Intel(R) Arc(TM) Graphics (20000 MiB, 19000 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (24000 MiB, 23000 MiB free)\n"
     check(mc.auto_gpu_device([], only_i) is None, "auto GPU: only integrated GPUs -> nothing is left out, used as before")
+    # LAUNCHER-1501: the picked Vulkan card is also the only one llama.cpp sees (GGML_VK_VISIBLE_DEVICES), renumbered from Vulkan0; your own variable wins
+    check(mc.vk_visible_pin(ag, {}) == ("1", "Vulkan0"), "vk pin: iGPU Vulkan0 + 9070 Vulkan1 -> GGML_VK_VISIBLE_DEVICES=1, --device Vulkan0")
+    check(mc.vk_visible_pin(mc.auto_gpu_device([], two), {}) == ("1,2", "Vulkan0,Vulkan1"), "vk pin: two real cards -> both visible, renumbered")
+    check(mc.vk_visible_pin(ag, {"GGML_VK_VISIBLE_DEVICES": "0"}) is None, "vk pin: your own GGML_VK_VISIBLE_DEVICES wins (nothing set by us)")
+    check(mc.vk_visible_pin(("CUDA0", "RTX 4060", ["CUDA0", "Vulkan0"]), {}) is None, "vk pin: a CUDA card -> no Vulkan variable")
+    check(mc.vk_visible_pin(None, {}) is None, "vk pin: nothing picked -> nothing set")
     cc = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n  CUDA1: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n"
     check(mc.auto_gpu_device([], cc) is None, "auto GPU: two real cards, no integrated GPU -> nothing added (llama.cpp splits)")
     check(mc.pick_gpu_full(listing)[0] == "Vulkan1", "pick_gpu_full (plan and control page): a card that is not integrated comes first even on Linux")
