@@ -424,8 +424,8 @@ def dense_fit_words(size, ram_cap, vram=None, kv=None, vram_free=False):
         return "gpu", (f"estimate: weights and f16 KV cache fit in {which}" if kv else f"estimate: weights fit in {which} (the KV cache for your context is not counted)")
     if need <= ram_cap:
         if vram:       # MODELS-731 (R22): a GPU is there and the file does not fit it: llama.cpp keeps the rest of the layers on the CPU / in shared memory, which is slow
-            return "spill", (f"fits in RAM but not in {which} with the KV cache: part of the layers run on the CPU or in shared memory, which is much slower "
-                             "(measured once, 27B dense on a 16 GB card after 20k tokens: a 16.5 GB file 16.9 tok/s, a 13-14 GB file that fits the card 35.0; one PC, a forecast); "
+            return "spill", (f"fits in RAM but not in {which}" + (" with the KV cache" if kv else " (the KV cache is not counted)") + ": part of the layers run on the CPU or in shared memory, which is much slower "
+                             "(measured once on our test PC with an older launcher, 27B dense, 16 GB card, after 20k tokens: a 16.5 GB file 16.9 tok/s, a 14.3 GB file 28.8, a 13.2 GB file 35.0; a forecast); "
                              "a smaller quant that fits the card is faster")
         return "ram", "fits in RAM"
     if vram and need <= ram_cap + vram:          # critic m2: the same headroom as the RAM step

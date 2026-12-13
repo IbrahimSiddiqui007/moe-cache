@@ -59,7 +59,7 @@ chk("a cap of 512 is sent as n_predict 512", r2.returncode == 0 and SEEN == [512
 s = subprocess.run([sys.executable, "-I", os.path.join(HERE, "tools", "hard_tasks_run.py"), "summary", out], capture_output=True, text=True)
 chk("summary prints pass count and thinking tokens", "1/1 pass" in s.stdout and "thinking tokens" in s.stdout)
 sys.path.insert(0, os.path.join(HERE, "tools")); import hard_tasks_run as HR
-chk("thinking never closed (cut): a draft ANSWER inside it is no answer; a text with no think tag is read whole (a --no-think run)", HR.final_answer("<think>draft ANSWER: 5", "limit") is None and HR.final_answer("x</think>ANSWER: 5") == "5" and HR.final_answer("ANSWER: 5", "stop") == "5")
+chk("thinking never closed (cut, EOS inside the thinking): a draft ANSWER is no answer; --no-think reads the plain text; no think tag + clean stop reads whole", HR.final_answer("<think>draft ANSWER: 5", "limit") is None and HR.final_answer("reasoning ANSWER: 5 maybe", "eos") is None and HR.final_answer("x</think>ANSWER: 5") == "5" and HR.final_answer("ANSWER: 5", "limit", False) == "5" and HR.think_tokens("", "ANSWER: 5", 9, "limit", False) == 0)
 chk("a summary of a run with no finished items does not crash", "no finished items" in HR.summary_text({"label": "x", "items": [None]}))
 ids = [t["id"] for t in TASKS]
 sys.path.insert(0, os.path.join(HERE, "tools")); import hard_tasks_run as HR, quality_yardstick as YY

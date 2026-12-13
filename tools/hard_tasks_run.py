@@ -28,11 +28,11 @@ def repeat_stats(toks, n=32):
     return {"share": round(rep / tot, 4), "max_repeat": len(v), "first_at": v[0], "ngram": list(toks[v[0]:v[0] + n])}
 
 
-def final_answer(text, stop=""):
+def final_answer(text, stop="", thinking=True):
     """The last `ANSWER: ...` line after the last </think> (None when there is none). A text that was cut (stop=limit or timeout) before it closed an opened think block has no answer: a draft
     inside unfinished thinking is not accepted. A text with no think tag at all (a model that does not think) is read whole."""
-    if stop in ("limit", "timeout") and "</think>" not in text and ("<think>" in text or stop == "limit"):
-        return None
+    if thinking and "</think>" not in text and (stop in ("limit", "timeout") or "<think>" in text or stop == "eos"):
+        return None          # the template opens the think block in the prompt: text with no </think> that ended in the thinking (cap, timeout, EOS) holds only a draft; --no-think runs are read whole
     body = text.split("</think>")[-1]
     m = re.findall(r"ANSWER:\s*(.+)", body)
     return m[-1].strip().strip("`*. ") if m else None
@@ -53,9 +53,11 @@ def check(task, answer):
     raise ValueError(c["kind"])
 
 
-def think_tokens(url, text, n_tokens, stop):
+def think_tokens(url, text, n_tokens, stop, thinking=True):
     """Number of tokens before </think> (the template opens the think block in the prompt); all of them when the text was cut before the think block closed; 0 when it ended without any think tag
     (a model or template without that tag: nothing can be said about its thinking)."""
+    if not thinking:
+        return 0          # --no-think: nothing is thinking
     if "</think>" not in text:
         return n_tokens if (stop in ("limit", "timeout") or "<think>" in text) else 0
     head = text.split("</think>")[0]
@@ -70,7 +72,7 @@ def cmd_run(a):
     if a.only:
         keep = set(a.only.split(",")); tasks = [t for t in tasks if t["id"] in keep]
     props = Y.get(a.url, "/props")
-    out = {"label": a.label or "", "url": a.url, "cap": a.cap, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "model": props.get("model_path", ""), "no_think": a.no_think, "tasks_file": os.path.basename(a.tasks), "n_ctx": (props.get("default_generation_settings") or {}).get("n_ctx", ""), "build": props.get("build_info", ""), "build": props.get("build_info", ""), "items": [None] * len(tasks)}
+    out = {"label": a.label or "", "url": a.url, "cap": a.cap, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "model": props.get("model_path", ""), "no_think": a.no_think, "tasks_file": os.path.basename(a.tasks), "n_ctx": (props.get("default_generation_settings") or {}).get("n_ctx", ""), "build": props.get("build_info", ""), "n_tasks": len(tasks), "timeout": a.timeout, "items": [None] * len(tasks)}
     lock = threading.Lock(); done = [0]; t0 = time.time()
 
     prev = {}
@@ -102,7 +104,7 @@ def cmd_run(a):
         try:
             prompt = Y.post(a.url, "/apply-template", body)["prompt"]
             r = Y.post(a.url, "/completion", {"prompt": prompt, "n_predict": a.cap if a.cap > 0 else -1, "temperature": 0, "top_k": 1, "top_p": 1.0, "min_p": 0.0, "repeat_penalty": 1.0,
-                                               "presence_penalty": 0.0, "seed": 1, "cache_prompt": False, "return_tokens": True, "stream": False}, timeout=a.task_seconds or 86400)
+                                               "presence_penalty": 0.0, "seed": 1, "cache_prompt": False, "return_tokens": True, "stream": False}, timeout=a.task_seconds or a.timeout)
             text = r.get("content", ""); toks = r.get("tokens", []); stop = r.get("stop_type", "")
         except Exception as ex:      # one failed request (HTTP error, a dropped connection, the time budget) is one task's error, not the end of the run
             timed_out = "timed out" in str(ex).lower()
@@ -111,7 +113,7 @@ def cmd_run(a):
             if timed_out:
                 rec["error"] = ""; rec["cap_hit"] = True            # over its time budget: counted like a cap hit (no answer), not as an error
         else:
-            ans = final_answer(text, stop); tt = think_tokens(a.url, text, len(toks), stop); closed = "</think>" in text
+            ans = final_answer(text, stop, not a.no_think); tt = think_tokens(a.url, text, len(toks), stop, not a.no_think); closed = "</think>" in text
             th_part, fin = (toks[:tt], toks[tt:]) if closed else ([], toks) if tt == 0 else (toks, [])
             rs = repeat_stats(th_part) if th_part else {"share": 0.0, "max_repeat": 1, "first_at": None, "ngram": []}
             loop = Y.has_loop(fin, 32, 4) if fin else (Y.has_loop(th_part[-max(32, len(th_part) // 4):], 32, 4) if th_part and not closed else False)
@@ -170,6 +172,6 @@ def cmd_compare(a):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); sp = ap.add_subparsers(dest="cmd", required=True)
     r = sp.add_parser("run"); r.add_argument("--url", required=True); r.add_argument("--out", required=True); r.add_argument("--label", default=""); r.add_argument("--tasks", default=os.path.join(HERE, "hard_tasks.json"))
-    r.add_argument("--cap", type=int, default=0); r.add_argument("--workers", type=int, default=1); r.add_argument("--only", default=""); r.add_argument("--no-think", action="store_true"); r.add_argument("--resume", action="store_true", help="skip the tasks already finished in OUT.json.partial"); r.add_argument("--task-seconds", type=int, default=0, help="time budget per task (0 = none); a task over it counts as a cap hit")
+    r.add_argument("--cap", type=int, default=0); r.add_argument("--workers", type=int, default=1); r.add_argument("--only", default=""); r.add_argument("--no-think", action="store_true"); r.add_argument("--timeout", type=int, default=7200, help="seconds per request when --task-seconds is 0 (default 2 h)"); r.add_argument("--resume", action="store_true", help="skip the tasks already finished in OUT.json.partial"); r.add_argument("--task-seconds", type=int, default=0, help="time budget per task (0 = none); a task over it counts as a cap hit")
     s = sp.add_parser("summary"); s.add_argument("files", nargs="+"); c = sp.add_parser("compare"); c.add_argument("a"); c.add_argument("b")
     a = ap.parse_args(); {"run": cmd_run, "summary": cmd_summary, "compare": cmd_compare}[a.cmd](a)

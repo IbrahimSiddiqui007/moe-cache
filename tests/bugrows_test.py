@@ -22,7 +22,7 @@ GIB = 1 << 30
 
 # MODELS-731
 k, w = pk.dense_fit_words(16.5e9, 30e9, 16 * GIB, kv=1e9)
-check(k == "spill" and "not in" in w and "slower" in w and "35.0" in w and "forecast" in w, f"16.5 GB dense on a 16 GiB card, 30 GB RAM -> spill, with the measurement: {k}")
+check(k == "spill" and "not in" in w and "slower" in w and "28.8" in w and "35.0" in w and "forecast" in w, f"16.5 GB dense on a 16 GiB card, 30 GB RAM -> spill, with the measurement: {k}")
 check(pk.dense_fit_words(13.5e9, 30e9, 16 * GIB, kv=1e9)[0] == "gpu", "a 13.5 GB file with its KV cache fits the card -> gpu")
 check(pk.dense_fit_words(16.5e9, 30e9, None)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, 0)[0] == "ram", "no GPU memory known (None / 0): fits in RAM, no spill claim")
 check(pk.dense_fit_words(30e9, 20e9, 12 * GIB)[0] == "split" and pk.dense_fit_words(60e9, 20e9, 8 * GIB)[0] == "drive", "bigger than RAM: split / drive as before")
@@ -31,8 +31,10 @@ check('elif key == "spill":' in ui_src and 'key in ("spill", "split", "drive")' 
 
 # DECODE-816 (launcher half)
 a = types.SimpleNamespace(stock=True, api_stock=None, loop_min_batch=None)
-env, _ = mc.stock_env_stage(a, [], True, "0", 20e9, 40e9, "plugin", dense=True)
-check(not any(n == "GGML_OP_OFFLOAD_MIN_BATCH" for n, _ in env), "dense stock plan: no GGML_OP_OFFLOAD_MIN_BATCH, so llama.cpp's own threshold (32) is below the spill rule's -ub 256")
+os.environ.pop("GGML_OP_OFFLOAD_MIN_BATCH", None)
+env, _ = mc.stock_env_stage(a, [], True, "7", 20e9, 40e9, "plugin", dense=True)
+env_moe, _ = mc.stock_env_stage(a, [], True, "7", 20e9, 40e9, "plugin", dense=False)
+check(not any(n == "GGML_OP_OFFLOAD_MIN_BATCH" for n, _ in env) and ("GGML_OP_OFFLOAD_MIN_BATCH", "512") in env_moe, "dense stock plan (CPU layers): no GGML_OP_OFFLOAD_MIN_BATCH, a MoE one gets 512; so llama.cpp's own 32 is below the spill rule's -ub 256")
 check(mc.DENSE_SPILL_UB == 256 and mc.DENSE_SPILL_UB > 32 and mc.STOCK_OFFLOAD_MIN_BATCH == 512, "constants: -ub 256 > llama.cpp's op-offload minimum 32; 512 is set only for MoE stock runs with CPU expert layers")
 
 # DOCS-002
@@ -46,7 +48,9 @@ check(all(f"`{s}`" in doc for s in pf.SOURCES), "launch_plan.md explains every s
 
 # DOCS-742
 readme = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
-check(re.search(r"Start-up is slower with the plugin.*21-22 s against 13-14 s", readme) is not None, "README: start-up time of the plugin on a model that fits in RAM, labelled (our test PC, one run each, a forecast)")
+check(re.search(r"Start-up is slower with the plugin.*our test PC.*2026-11-06.*two runs per arm.*21.1 and 22.1 s.*13.9 and 12.8 s", readme) is not None, "README: start-up time of the plugin on a model that fits in RAM, with machine, date, runs and both stock values")
+import csv
+check("resolved_plan" in next(csv.reader(open(os.path.join(HERE, "benchmarks", "reference.csv"), encoding="utf-8"))), "benchmarks/reference.csv has the resolved_plan column")
 
 # BENCH-1294
 bd = open(os.path.join(HERE, "benchmarks", "README.md"), encoding="utf-8").read()
