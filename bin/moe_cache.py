@@ -1080,7 +1080,7 @@ def list_devices(ls, ttl=60.0):
         return ""
     if text:
         _LIST_DEVICES_CACHE[ls] = (now, text)
-        note = list_devices_crash_note(ls, out.returncode, text)
+        note = list_devices_crash_note(ls, getattr(out, "returncode", 0), text)
         if note and ls not in _LIST_DEVICES_CRASH_SHOWN:
             _LIST_DEVICES_CRASH_SHOWN.add(ls)
             say(note, err=True)
