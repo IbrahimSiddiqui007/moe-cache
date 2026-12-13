@@ -194,12 +194,32 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.auto_gpu_device([], "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n") is None, "auto GPU: one GPU -> nothing to choose")
     only_i = "Available devices:\n  Vulkan0: Intel(R) Arc(TM) Graphics (20000 MiB, 19000 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (24000 MiB, 23000 MiB free)\n"
     check(mc.auto_gpu_device([], only_i) is None, "auto GPU: only integrated GPUs -> nothing is left out, used as before")
-    # LAUNCHER-1501: the picked Vulkan card is also the only one llama.cpp sees (GGML_VK_VISIBLE_DEVICES), renumbered from Vulkan0; your own variable wins
-    check(mc.vk_visible_pin(ag, {}) == ("1", "Vulkan0"), "vk pin: iGPU Vulkan0 + 9070 Vulkan1 -> GGML_VK_VISIBLE_DEVICES=1, --device Vulkan0")
-    check(mc.vk_visible_pin(mc.auto_gpu_device([], two), {}) == ("1,2", "Vulkan0,Vulkan1"), "vk pin: two real cards -> both visible, renumbered")
-    check(mc.vk_visible_pin(ag, {"GGML_VK_VISIBLE_DEVICES": "0"}) is None, "vk pin: your own GGML_VK_VISIBLE_DEVICES wins (nothing set by us)")
-    check(mc.vk_visible_pin(("CUDA0", "RTX 4060", ["CUDA0", "Vulkan0"]), {}) is None, "vk pin: a CUDA card -> no Vulkan variable")
-    check(mc.vk_visible_pin(None, {}) is None, "vk pin: nothing picked -> nothing set")
+    # LAUNCHER-1501: while the hand-over is on, the picked Vulkan card(s) are the only ones llama.cpp sees; GGML_VK_VISIBLE_DEVICES takes Vulkan's RAW order,
+    # read by listing with GGML_VK_VISIBLE_DEVICES=0..M, and each card must match exactly one raw device by name and total MiB
+    IG, RX, RX2, LP = ("AMD Radeon(TM) Graphics", 24000), ("AMD Radeon RX 9070 XT", 16304), ("AMD Radeon RX 7900 XT", 20000), ("llvmpipe (LLVM 19.1.7, 256 bits)", 32000)
+    class RawMachine:
+        def __init__(self, raw): self.raw, self.calls = raw, []
+        def list_devices_env(self, ls, env):
+            want = [int(x) for x in env["GGML_VK_VISIBLE_DEVICES"].split(",")]
+            self.calls.append(env["GGML_VK_VISIBLE_DEVICES"])
+            if max(want) >= len(self.raw):
+                return 134, "Invalid Vulkan device index"
+            return 0, "Available devices:\n" + "".join(f"  Vulkan{k}: {self.raw[i][0]} ({self.raw[i][1]} MiB, 100 MiB free)\n" for k, i in enumerate(want))
+    HO = {"GGML_SCHED_HANDOVER": "1"}
+    pc = RawMachine([IG, RX])
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, HO) == ("1", "Vulkan0", None) and pc.calls == ["0,1", "0,1,2"], "vk pin: iGPU first (the PC) -> raw 1, --device Vulkan0; two listings")
+    check(mc.vk_visible_pin(ag, listing, "ls", RawMachine([LP, IG, RX]), HO) == ("2", "Vulkan0", None), "vk pin: lavapipe first in the raw order (skipped by the listing) -> raw 2, not the listed 1")
+    check(mc.vk_visible_pin(ag, listing, "ls", RawMachine([RX, IG]), HO) == ("0", "Vulkan0", None), "vk pin: raw order differs from the listing -> matched by name")
+    dup = mc.vk_visible_pin(ag, listing, "ls", RawMachine([IG, RX, RX]), HO)
+    check(dup[0] is None and "matches 2" in dup[2], "vk pin: one GPU through two drivers (RADV + AMDVLK) -> no pin, the reason says so")
+    check(mc.vk_visible_pin(ag, listing, "ls", RawMachine([]), HO)[0] is None, "vk pin: no raw listing -> no pin")
+    check(mc.vk_visible_pin(mc.auto_gpu_device([], two), two, "ls", RawMachine([IG, RX, RX2]), HO) == ("1,2", "Vulkan0,Vulkan1", None), "vk pin: iGPU + two real cards -> both, renumbered")
+    check(mc.vk_visible_pin(mc.auto_gpu_device([], two), two, "ls", RawMachine([RX2, LP, IG, RX]), HO) == ("3,0", "Vulkan0,Vulkan1", None), "vk pin: two cards, mixed raw order -> each by name, listed order kept")
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, {}) is None, "vk pin: hand-over off -> nothing (the measured scope only, R19)")
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, dict(HO, GGML_VK_VISIBLE_DEVICES="0")) is None, "vk pin: your own GGML_VK_VISIBLE_DEVICES wins")
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, HO, exact=True) is None, "vk pin: --exact -> nothing")
+    check(mc.vk_visible_pin(("CUDA0", "RTX 4060", ["CUDA0", "Vulkan0"]), listing, "ls", pc, HO) is None, "vk pin: a CUDA card -> no Vulkan variable")
+    check(mc.vk_visible_pin(None, listing, "ls", pc, HO) is None, "vk pin: nothing picked -> nothing set")
     cc = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n  CUDA1: NVIDIA GeForce RTX 3090 (24000 MiB, 23000 MiB free)\n"
     check(mc.auto_gpu_device([], cc) is None, "auto GPU: two real cards, no integrated GPU -> nothing added (llama.cpp splits)")
     check(mc.pick_gpu_full(listing)[0] == "Vulkan1", "pick_gpu_full (plan and control page): a card that is not integrated comes first even on Linux")

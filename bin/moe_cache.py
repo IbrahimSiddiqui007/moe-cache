@@ -1065,6 +1065,13 @@ def hip_missing_hint(ls, listing, windows=None, find=None, names=None):
 _LIST_DEVICES_CACHE = {}    # ls -> (time, output) — every plan stage asked for the device list again, each one a full `--list-devices` spawn (1-10 s per launch on a Vulkan box)
 
 
+def list_devices_env(ls, env):
+    """LAUNCHER-1501: (exit code, text) of `--list-devices` with extra environment (not memoized: each env gives a different list)."""
+    out = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                         env=dict(os.environ, **dict(sycl_sysman_env(ls)), **env))
+    return out.returncode, out.stdout + out.stderr
+
+
 def list_devices(ls, ttl=60.0):
     """ the `--list-devices` text of this llama-server, memoized for `ttl` seconds: one spawn per launch instead of one per stage.
     A failed or empty run is not cached: a server still unpacking may answer nothing once and fine the next time."""
@@ -3540,6 +3547,7 @@ class Machine:
     def win_cores(self): return win_cores()
     def win_core_groups(self): return getattr(win_cores, "groups", 1)      # set by win_cores() on its last call
     def list_devices(self, ls): return list_devices(ls)
+    def list_devices_env(self, ls, env): return list_devices_env(ls, env)
     def pick_gpu(self, listing): return pick_gpu(listing)
     def pick_gpu_full(self, listing): return pick_gpu_full(listing)
     def nvidia_reports(self): return nvidia_reports()
@@ -5769,21 +5777,47 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
     return ",".join(d[0] for d in real), ", ".join(d[1].strip() for d in real), [d[0] for d in devs]
 
 
-def vk_visible_pin(ag, environ=None):
-    """LAUNCHER-1501 (CACHE-1421 P2, PC 12-13): auto_gpu_device leaves the integrated GPU out with --device, but llama.cpp still sees every Vulkan device. With an iGPU
-    and the RX 9070 XT both visible, the CPU-side tensors of a split are not in memory the 9070 has mapped (ggml-backend check 12 of patch 0099), so the hand-over never
-    engaged in the user's real launch (n1213ho7), while with GGML_VK_VISIBLE_DEVICES=1 it gained +8.7 % (n1213ho5). Returns (GGML_VK_VISIBLE_DEVICES value, --device value)
-    for the picked Vulkan cards, renumbered from Vulkan0 as llama.cpp numbers the visible devices; None when a card is not Vulkan or your own GGML_VK_VISIBLE_DEVICES is
-    set (yours wins). Linux and Windows alike (an environment variable of llama.cpp's Vulkan backend)."""
-    env = os.environ if environ is None else environ
-    if not ag or (env.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
-        return None
-    ids = ag[0].split(",")
-    m = [re.fullmatch(r"Vulkan(\d+)", x.strip()) for x in ids]
-    if not all(m):
-        return None
-    return ",".join(x.group(1) for x in m), ",".join(f"Vulkan{i}" for i in range(len(m)))
+VK_DEV_RE = r"^\s+(Vulkan\d+): (.+?) \((\d+) MiB, (\d+) MiB free\)"
 
+
+def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=16):
+    """LAUNCHER-1501 (CACHE-1421 P2, PC 12-13): auto_gpu_device leaves the integrated GPU out with --device, but llama.cpp still sees every Vulkan device, and the
+    hand-over (patch 0099, GGML_SCHED_HANDOVER=1) then refuses every graph at its check 12 (PC n1213ho7: RX 9070 XT + iGPU, never engaged; with only the 9070
+    visible it engaged, n1213ho5). So, ONLY while the hand-over is on (the measured scope, R19; stock and plugin speed without it were not measured with the pin)
+    and not under --exact, the picked Vulkan card(s) become the only ones llama.cpp sees.
+    GGML_VK_VISIBLE_DEVICES takes Vulkan's RAW device order (vkEnumeratePhysicalDevices), while the VulkanN of --list-devices skips CPU / software devices
+    (lavapipe) and merges a GPU seen through two drivers (critic of 0194c389, ggml-vulkan.cpp env path vs default path). The raw order is read by listing the
+    devices with GGML_VK_VISIBLE_DEVICES=0..M (M grows until llama.cpp refuses the index), and each picked card is matched by name AND total MiB to exactly one
+    raw device. Returns (value, --device value, None) or (None, None, why) or None when nothing applies (hand-over off, --exact, your own variable, no Vulkan pick)."""
+    env = os.environ if environ is None else environ
+    if not ag or exact or env.get("GGML_SCHED_HANDOVER") != "1" or (env.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return None
+    ids = [x.strip() for x in ag[0].split(",")]
+    if not all(re.fullmatch(r"Vulkan\d+", x) for x in ids):
+        return None
+    listed = {d[0]: (d[1].strip(), int(d[2])) for d in re.findall(VK_DEV_RE, listing or "", re.M)}
+    if not all(x in listed for x in ids):
+        return None, None, "the picked card is not in the device listing"
+    raw = None
+    for m in range(len(listed) - 1, max_raw):
+        try:
+            rc, text = machine.list_devices_env(ls, {"GGML_VK_VISIBLE_DEVICES": ",".join(str(i) for i in range(m + 1))})
+        except Exception as e:
+            return None, None, f"the device listing failed ({type(e).__name__}: {e})"
+        devs = re.findall(VK_DEV_RE, text or "", re.M)
+        if rc != 0 or len(devs) != m + 1:
+            break
+        raw = [(d[1].strip(), int(d[2])) for d in devs]
+    if not raw:
+        return None, None, "llama-server could not list the Vulkan devices by their raw index"
+    pick = []
+    for x in ids:
+        hits = [i for i, d in enumerate(raw) if d == listed[x]]
+        if len(hits) != 1:
+            return None, None, (f"{listed[x][0]} ({listed[x][1]} MiB) matches {len(hits)} of the {len(raw)} raw Vulkan devices"
+                                + (" (one GPU through two drivers?)" if hits else ""))
+        pick.append(hits[0])
+    return ",".join(str(i) for i in pick), ",".join(f"Vulkan{i}" for i in range(len(pick))), None
 
 def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0):
     """v0.3.8, laptop evidence (RTX 4060 8 GB, Qwen3.6-35B-A3B IQ3_XXS, 30 expert layers on the CPU, 32k chat, A B B A): a model that fits in RAM but not in VRAM decodes
@@ -8783,15 +8817,28 @@ def _launch_plan(a, extra, argv, machine):
         ag = None
     a.vk_visible = None
     if ag:
-        pin = vk_visible_pin(ag)
-        if pin:
+        gpu_line = (f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); "
+                    "--device after -- chooses otherwise")
+        pin = vk_visible_pin(ag, listing if listing is not None else machine.list_devices(ls), ls, machine, exact=getattr(a, "exact", False))
+        user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
+        if pin and pin[0]:
             a.vk_visible = pin[0]                 # LAUNCHER-1501: memory_env_stage passes it to llama-server
             extra += ["--device", pin[1]]
-            say(f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower) and hidden from llama.cpp "
-                f"(GGML_VK_VISIBLE_DEVICES={pin[0]}, so the card is {pin[1]} there; your own GGML_VK_VISIBLE_DEVICES wins); --device after -- chooses otherwise")
+            say(gpu_line)
+            say(f"moe-cache: the hand-over is on (GGML_SCHED_HANDOVER=1): llama.cpp sees only {ag[1]} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order), "
+                + (f"so it is {pin[1]} there; " if pin[1] != ag[0] else "")
+                + "with the integrated GPU also visible the hand-over stayed off on our test PC (n1213ho7, RX 9070 XT + iGPU). "
+                  "Your own GGML_VK_VISIBLE_DEVICES or --device wins")
         else:
             extra += ["--device", ag[0]]
-            say(f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); --device after -- chooses otherwise")
+            say(gpu_line)
+            if pin:
+                say(f"moe-cache: the hand-over is on, but the integrated GPU stays visible to llama.cpp: {pin[2]}; the hand-over may then stay off "
+                    "(it did on our test PC, n1213ho7). Set GGML_VK_VISIBLE_DEVICES to the card's Vulkan index yourself to hide it", err=True)
+    else:
+        user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
+    if user_vk:
+        say(f"moe-cache: your GGML_VK_VISIBLE_DEVICES={user_vk} is kept; the device names above follow its numbering")
     ncmoe_user = a.n_cpu_moe
     mg = multi_gpu_start(a, extra, machine, ls, listing, vram_user, win) if a.multi_gpu else None       # PROTOTYPE (--multi-gpu); None = off
     ncmoe = a.n_cpu_moe
