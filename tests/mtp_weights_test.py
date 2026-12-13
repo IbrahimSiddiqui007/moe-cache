@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""LAUNCHER-1491: with MTP drafting off the header estimate of the model's GPU weights leaves out the MTP head's block (this llama.cpp does not load it then): the PC
+measured 805 MiB non-expert weights on Qwen3.6-35B-A3B Q4_K_M against the header's 1330 (525 MiB over, 6 expert layers at 256k). Synthetic header: 2 main blocks + 1 MTP
+block (blk.2.nextn.*), the same plan with MTP on counts it, off does not; a model with no MTP block is unchanged."""
+import os, struct, sys, tempfile
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(R, "planner"))
+import gguf_plan
+bad = 0
+def check(ok, m):
+    global bad
+    print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
+def write_gguf(path, meta, tensors):
+    def s(x):
+        b = x.encode(); return struct.pack("<Q", len(b)) + b
+    kv = [s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<I", 4) + struct.pack("<I", v)) for k, v in meta.items()]
+    infos, off = [], 0
+    for name, size in tensors:
+        infos.append(s(name) + struct.pack("<I", 1) + struct.pack("<Q", 1) + struct.pack("<IQ", 0, off)); off += size
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv)) + b"".join(kv) + b"".join(infos)
+    head += b"\0" * ((-len(head)) % 32)
+    with open(path, "wb") as f:
+        f.write(head); f.seek(len(head) + off + 63); f.write(b"\0")      # sparse: the sizes are only in the header
+MiB = 1 << 20
+T = tempfile.mkdtemp()
+meta = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 3, "qwen35moe.nextn_predict_layers": 1}
+base = [("token_embd.weight", 100 * MiB), ("output.weight", 50 * MiB), ("blk.0.attn_q.weight", 40 * MiB), ("blk.0.ffn_gate_exps.weight", 300 * MiB),
+        ("blk.1.attn_q.weight", 40 * MiB), ("blk.1.ffn_gate_exps.weight", 300 * MiB)]
+mtp = [("blk.2.nextn.eh_proj.weight", 10 * MiB), ("blk.2.attn_q.weight", 40 * MiB), ("blk.2.shared_exp.weight", 25 * MiB), ("blk.2.ffn_gate_exps.weight", 300 * MiB)]
+pm, pn = os.path.join(T, "with_mtp.gguf"), os.path.join(T, "no_mtp.gguf")
+write_gguf(pm, meta, base + mtp); write_gguf(pn, dict(meta, **{"qwen35moe.nextn_predict_layers": 0, "qwen35moe.block_count": 2}), base)
+lm, ln = gguf_plan.model_layout(pm), gguf_plan.model_layout(pn)
+check(lm["mtp_blocks"] == 1 and lm["mtp_other_bytes"] == 75 * MiB, f"layout: the MTP block's non-expert tensors are counted apart ({lm['mtp_other_bytes'] / MiB} MiB)")
+check(ln["mtp_blocks"] == 0 and ln["mtp_other_bytes"] == 0, "layout: a model with no MTP block has none")
+on = gguf_plan.gpu_fixed_weights_bytes(lm)
+off = gguf_plan.gpu_fixed_weights_bytes(lm, skip_mtp=True)
+check(on - off == 75 * MiB and off == gguf_plan.gpu_fixed_weights_bytes(ln), f"skip_mtp drops exactly the head's block ({(on - off) / MiB} MiB), the rest equals the same model without the head")
+check(gguf_plan.gpu_fixed_weights_bytes(ln, skip_mtp=True) == gguf_plan.gpu_fixed_weights_bytes(ln), "no head: skip_mtp changes nothing")
+kw = dict(free=12 * 2**30, want_cache=False)
+p_off = gguf_plan.tune(pm, 65536, mtp=False, **kw); p_on = gguf_plan.tune(pm, 65536, mtp=True, **kw)
+w = lambda t: next(i for i in t["inputs"] if i["setting"] == "gpu_weights_mib")["value"]
+check(w(p_on) - w(p_off) == 75, f"tune: MTP off plans with {w(p_off)} MiB of weights, MTP on with {w(p_on)} (75 MiB more)")
+import shutil; shutil.rmtree(T, ignore_errors=True)
+print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

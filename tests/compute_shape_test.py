@@ -45,7 +45,7 @@ vals = [gguf_plan.shape_compute_mib(S, c, 2048) for c in (8192, 32768, 49152, 65
 check(vals == sorted(vals), f"the table never falls with the context ({[round(v) for v in vals]})")
 check(gguf_plan.shape_compute_mib(S, 8192, 128) >= 256, "a floor for tiny micro-batches")
 check(abs(gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, 4096) - 3124) < 1 and gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 262144, 2048) is None, "Qwen4 table row (+10 % on the recorded loads), none past 128k")
-check(gguf_plan.shape_compute_mib(S, 262144, 2048) is None, "past 128k nothing is measured: our table as before")
+check(abs(gguf_plan.shape_compute_mib(S, 262144, 2048) - 1645) < 1 and abs(gguf_plan.shape_compute_mib(S, 262144, 1024) - 822.5) < 1 and gguf_plan.shape_compute_mib(S, 262145, 2048) is None, "LAUNCHER-1491: Qwen3.6 256k row = the PC's 1316 +25 % (822 at -ub 1024, the PC measured 660); past 256k nothing is measured: our table as before")
 
 # scaling from a recorded load
 v, m = gguf_plan.scaled_compute_mib({4096: {"compute_mib": 2776}}, 2048)
@@ -56,7 +56,7 @@ check(gguf_plan.scaled_compute_mib({}, 2048) == (None, None) and gguf_plan.scale
 check(gguf_plan.scaled_compute_mib({1024: {"compute_mib": 249}, 3072: {"compute_mib": 729}}, 2048)[1] == 3072, "equally near: the larger recorded micro-batch")
 
 # every measured plugin load, scaled from every other measured -ub of the same model and context, never comes out below the measurement (critic round 2)
-MEASURED = {("Qwen3.6", 32768): {2048: 361, 4096: 713}, ("Qwen3.6", 65536): {1024: 249, 2048: 489, 4096: 969}, ("Qwen3.6", 131072): {2048: 746, 4096: 1482},
+MEASURED = {("Qwen3.6", 32768): {2048: 361, 4096: 713}, ("Qwen3.6", 65536): {1024: 249, 2048: 489, 4096: 969}, ("Qwen3.6", 262144): {1024: 660, 2048: 1316}, ("Qwen3.6", 131072): {2048: 746, 4096: 1482},
             ("Qwen4", 32768): {2048: 812, 4096: 1559}, ("Qwen4", 65536): {2048: 1420, 4096: 2776}, ("Qwen4", 131072): {1024: 1224, 2048: 2541}}
 under = [(k, a, b) for k, pts in MEASURED.items() for a in pts for b in pts if a != b and gguf_plan.scaled_compute_mib({a: {"compute_mib": pts[a]}}, b)[0] < pts[b]]
 check(not under, f"scaled from any measured -ub covers every other measured one ({under})")
@@ -83,7 +83,9 @@ try:
     rec = gguf_plan.tune(MODEL, 65536, llama_build=12969, measured={"buffers": {2048: {"compute_mib": 500}}}, long_prompt=True, **base)
     check(rec["ub"] == 4096 and abs(rec["compute_mib"] - 1100) < 1 and "scaled" in rec.get("compute_note", ""), f"a recorded -ub 2048 load scales to 4096 ({rec['compute_mib']})")
     big = gguf_plan.tune(MODEL, 262144, llama_build=12969, **base)
-    check("compute_note" not in big, "256k: not the shape's table")
+    check("shape" in big.get("compute_note", "") and big["compute_mib"] < 2000, f"256k: the shape's table now ({big['compute_mib']} MiB at -ub {big['ub']}), said (LAUNCHER-1491: it was Flash-Next's 2983 at -ub 1024, the PC measured 660)")
+    huge = gguf_plan.tune(MODEL, 524288, llama_build=12969, **base)
+    check("compute_note" not in huge, "512k: past the table, not the shape's table")
     own = gguf_plan.tune(MODEL, 65536, llama_build=12969, measured={"buffers": {2048: {"compute_mib": 500}}}, **base)
     check(own["compute_mib"] == 500 and comp(own)["source"] == "measured" and "compute_note" not in own, "the recorded -ub itself stays the measured figure")
     gguf_plan.model_shape = lambda p: gguf_plan.QWEN4_35B_SHAPE

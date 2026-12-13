@@ -241,6 +241,7 @@ def model_layout(path):
     """-> dict(n_layers, expert_bytes_per_layer, other_bytes, total_bytes, mtp_blocks). n_layers counts the MTP head's block (blk.N.nextn.*) when it
     has experts (Qwen3.6: 41 = 40 + 1); mtp_blocks says how many of the highest blocks are that head."""
     layers, other, table, mtp, emb, has_output = {}, 0, 0, set(), 0, False
+    other_by_block = {}
     for p in shards(path):
         for name, size in read_tensors(p):
             mm = re.match(r"blk\.(\d+)\.nextn\.", name)
@@ -253,6 +254,9 @@ def model_layout(path):
                 table += size              # n-gram lookup table (qwen4exp): read from the file when needed, never on the GPU (same rule as planner/plan.py)
             else:
                 other += size
+                mb = re.match(r"blk\.(\d+)\.", name)
+                if mb:
+                    other_by_block[int(mb.group(1))] = other_by_block.get(int(mb.group(1)), 0) + size
                 if name == "token_embd.weight":
                     emb += size
                 elif name == "output.weight":
@@ -262,7 +266,7 @@ def model_layout(path):
     # token_embd stays on the CPU (llama.cpp keeps the input layer there; laptop 35B log: CUDA0 model buffer 5116.81 MiB = the other weights minus token_embd plus the
     # GPU expert layers, to the MiB). A model without output.weight reuses token_embd as its output layer, which then IS on the GPU.
     return {"n_layers": n, "expert_bytes_per_layer": per, "other_bytes": other, "table_bytes": table, "total_bytes": other + table + sum(layers.values()),
-            "mtp_blocks": len(mtp & set(layers)), "expert_bytes_by_layer": dict(sorted(layers.items())), "cpu_only_bytes": emb if has_output else 0}
+            "mtp_blocks": len(mtp & set(layers)), "mtp_other_bytes": sum(other_by_block.get(b, 0) for b in mtp), "expert_bytes_by_layer": dict(sorted(layers.items())), "cpu_only_bytes": emb if has_output else 0}
 
 
 def gpu_expert_bytes(lay, n_cpu_moe):
@@ -1328,10 +1332,11 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub):
 GAP_SOURCES = ("nvidia-smi", "nvidia-smi-free")  # free figures that overstate what llama.cpp can fill: nvidia-smi's (total - used) is ~0.4 GiB above CUDA's free on the RTX 4060 laptop
 
 
-def gpu_fixed_weights_bytes(lay):
+def gpu_fixed_weights_bytes(lay, skip_mtp=False):
     """The model's weights that live on the GPU besides the expert layers: everything but the experts and the tensors that stay on the CPU (token_embd). The one
-    figure tune() and planner/multigpu.py count (follow-up 8)."""
-    return lay["other_bytes"] - lay.get("cpu_only_bytes", 0)
+    figure tune() and planner/multigpu.py count (follow-up 8). skip_mtp (LAUNCHER-1491): MTP drafting is off, and this llama.cpp does not load the MTP head's block
+    then, so that block's non-expert tensors take no GPU memory (PC 2026-12-13, Qwen3.6-35B-A3B Q4_K_M: header estimate 1330 MiB against 805 MiB measured at the load)."""
+    return lay["other_bytes"] - lay.get("cpu_only_bytes", 0) - (lay.get("mtp_other_bytes", 0) if skip_mtp else 0)
 
 
 # LAUNCHER-1303/1236: below this context the long-prompt block's room keeps only a share of one expert layer's weights (block_weight_share). The plugin
@@ -1494,14 +1499,14 @@ QWEN35B_SHAPE = ("qwen35moe", 40, 2048, 256, 8)          # (arch, block_count, e
 QWEN4_35B_SHAPE = ("qwen4exp", 41, 2048, 256, 8)         # Qwen3.8-Flash-Next is qwen4exp too, with another shape: not covered
 SCALABLE_SHAPES = (QWEN35B_SHAPE, QWEN4_35B_SHAPE)       # shapes whose buffer was measured linear in -ub
 # MiB at -ub 2048 by context, each +25 %: 32k = the laptop's 361 times the PC / laptop ratio at 64k (676 / 489; no PC figure at 32k), 64k and 128k = the PC's figure (676, 816).
-# No row past 128k (nothing measured there: our table as before).
+# 256k (LAUNCHER-1491): the PC's 1316 MiB at -ub 2048 (RX 9070 XT, b12969, Q4_K_M, 2026-12-13 n1212d; 660 at -ub 1024; one run per ub = forecast) +25 % = 1645. No row past 256k (our table as before).
 # Scaling a recorded load linearly in -ub (+10 %) is not below any measured figure of either model from any other measured -ub (tests/compute_shape_test.py).
 # The load record has no engine in its buffer key: a stock llama-server load needed more than the plugin's on the laptop (64k, -ub 2048: Qwen3.6 714 against 489,
 # Qwen4 1436 against 1420, 2026-12-05), so a stock record scaled into a plugin plan reserves too much, not too little.
 # LAUNCHER-1485: a Qwen4-35B-A3B row, +10 % (SCALE_MARGIN) on the recorded plugin loads at -ub 2048 (SOURCE: the LAPTOP's plugin loads, not the PC's; the Qwen3.6 row above uses PC figures with +25 %; the margins differ because the sources do): 812 / 1420 / 2541 MiB at 32k / 64k / 128k (tests/compute_shape_test.py MEASURED;
 # 64k at -ub 4096 was 2776 on the PC, 2026-12-12 n1212m, one run = forecast). Without a row the first start after an update planned with Flash-Next's 4660 MiB at 64k -ub 4096
 # (2776 measured), reserved about 1.9 GiB too much and started with --n-cpu-moe 37 where the second start (a stored load) took 32: 12 % slower prompts, 9 % slower decode.
-_SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020)),
+_SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020), (262144, 1645)),
                        QWEN4_35B_SHAPE: ((32768, 893), (65536, 1562), (131072, 2795))}
 _SHAPE_FLOOR_MIB = 256
 SCALE_MARGIN = 1.10                                      # on a buffer scaled from a load recorded at another -ub
@@ -1603,7 +1608,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         weights = measured["non_expert_mib"] * MiB
         note("gpu_weights_mib", weights / MiB, "measured", "the model's weights on the GPU besides the expert layers, from llama-server's buffer lines at the last load on this machine and build")
     else:
-        weights = gpu_fixed_weights_bytes(lay)
+        weights = gpu_fixed_weights_bytes(lay, skip_mtp=not mtp)
         note("gpu_weights_mib", weights / MiB, "probe", "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); "
              + (measured.get("miss_weights") or "no load of this model was recorded here"))      # LAUNCHER-1480: which stored load was skipped and why
     ctx_m = next((v["context_mib"] for v in mbuf.values() if v.get("context_mib")), None)
