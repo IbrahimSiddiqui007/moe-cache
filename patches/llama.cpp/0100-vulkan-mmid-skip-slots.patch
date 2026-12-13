@@ -1,0 +1,237 @@
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec.comp
+index 0d5321f6b..2ad4446c8 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec.comp
+@@ -142,6 +142,7 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     const uint tid = gl_LocalInvocationID.x;
+ 
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+     const bool is_aligned_nonquant =
+         p.batch_stride_b % 4 == 0 && p.ncols % 4 == 0 &&
+         a_offset % 4 == 0 && b_offset % 4 == 0 &&
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+index cb7df6072..925587161 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+@@ -101,6 +101,28 @@ layout (constant_id = 0) const uint BLOCK_SIZE = 32;
+ layout (constant_id = 1) const uint NUM_ROWS = 1;
+ layout (constant_id = 2) const uint NUM_COLS = 1;
+ 
++#ifdef MUL_MAT_ID
++// A slot with id -1 is skipped without reading its weights. One workgroup computes rows of one slot
++// only (gl_WorkGroupID.y), so expert_skip is the same for all its threads and the exit comes before
++// any barrier. Thread 0 stores the zeros that the full path would store, through the same hook.
++bool mul_mat_id_skip_slot(const uint d_offset, const uint first_row, const uint num_rows) {
++    if (!expert_skip) {
++        return false;
++    }
++    if (gl_LocalInvocationID.x == 0) { // the same thread as tid == 0 in reduce_result
++        [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++            for (uint n = 0; n < num_rows; ++n) {
++                store_result(j*p.batch_stride_d + d_offset + first_row + n, 0.0);
++            }
++        }
++    }
++    return true;
++}
++#define MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows) if (mul_mat_id_skip_slot(d_offset, first_row, num_rows)) { return; }
++#else
++#define MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
++#endif
++
+ #ifdef MUL_MAT_ID
+ #define WEIGHT_SCALE_INDEX(row) (((p.fusion_flags & MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D) != 0) ? (expert_id * p.stride_d + (row)) : (((p.fusion_flags & MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC) != 0) ? expert_id : 0u))
+ #else
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq1_m.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq1_m.comp
+index 3ea24a76c..b8bb06077 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq1_m.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq1_m.comp
+@@ -94,6 +94,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint ib32,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq1_s.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq1_s.comp
+index fd953c8fa..0f30897a3 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq1_s.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq1_s.comp
+@@ -57,6 +57,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint ib32,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_s.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_s.comp
+index b4f6d1d6b..773b3cb7a 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_s.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_s.comp
+@@ -52,6 +52,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xs.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xs.comp
+index d8dafe5f7..5e438ee9c 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xs.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xs.comp
+@@ -67,6 +67,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp
+index f75dcf833..c4750818d 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq2_xxs.comp
+@@ -49,6 +49,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_s.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_s.comp
+index 42f52b4a1..038d18f26 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_s.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_s.comp
+@@ -55,6 +55,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
+index bf16bd784..d1c2f275a 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
+@@ -127,6 +127,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq4_xs.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq4_xs.comp
+index a2b99d9ab..ca3ab149f 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq4_xs.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq4_xs.comp
+@@ -59,6 +59,7 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+ 
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q2_k.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q2_k.comp
+index 975cec801..44c0c650c 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q2_k.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q2_k.comp
+@@ -81,6 +81,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q3_k.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q3_k.comp
+index 93e48b790..b070fed19 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q3_k.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q3_k.comp
+@@ -76,6 +76,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint ix, co
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q4_k.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q4_k.comp
+index 93fbacc62..55503a7f7 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q4_k.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q4_k.comp
+@@ -87,6 +87,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint v_im,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q5_k.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q5_k.comp
+index 54d7e1bcd..11ba7a005 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q5_k.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q5_k.comp
+@@ -119,6 +119,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint v_im,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp
+index 3e89d91cb..cda90de9b 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_q6_k.comp
+@@ -79,6 +79,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+ void compute_outputs(const uint first_row, const uint num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq1_0.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq1_0.comp
+index 2c99a268e..90b3284cd 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq1_0.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq1_0.comp
+@@ -12,6 +12,7 @@ FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+     const uint tid = gl_LocalInvocationID.x;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq2_0.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq2_0.comp
+index 689cfc42a..274715769 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq2_0.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_tq2_0.comp
+@@ -59,6 +59,7 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint v_im,
+ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     uint a_offset, b_offset, d_offset;
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+ 
+     const uint num_blocks_per_row = p.ncols / QUANT_K;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+index c18c0bf10..e5bbb76d0 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+@@ -104,6 +104,7 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+     const uint tid = gl_LocalInvocationID.x;
+ 
+     get_offsets(a_offset, b_offset, d_offset);
++    MUL_MAT_ID_SKIP_SLOT(d_offset, first_row, num_rows)
+     a_offset *= QUANT_K / QUANT_K_Q8_1;
+     b_offset /= QUANT_K_Q8_1;
+ 
