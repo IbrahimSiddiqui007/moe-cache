@@ -167,6 +167,7 @@ def fake_machine(m, tmp):
     mc.win_driver_version = lambda name: m["driver"]
     mc.win_cores = lambda: m["cores"]
     mc.list_devices = lambda ls, ttl=60.0: m["listing"]
+    mc.list_devices_env = lambda ls, env: m["raw_env"](env) if "raw_env" in m else (1, "")      # LAUNCHER-1501: the raw Vulkan order (no machine has one unless a test sets it)
     mc.nvidia_reports = lambda: m["nvidia"]
     mc.ls_found_line = lambda ls: None
     mc.ls_looked = lambda: "(fake)"
@@ -294,6 +295,54 @@ def injection_test(model):
             bad += not ok
         finally:
             mc.CACHE_DIR, mc.KEY_FILE, mc.default_llama_server, mc.WINDOWS = saved
+    return bad
+
+
+def vk_pin_test(model):
+    """LAUNCHER-1501 through the whole plan (critic of 0194c389, finding 2): the PC layout (iGPU listed as Vulkan0, the 9070 as Vulkan1; raw order the same, plus a
+    lavapipe device first in one case) with the hand-over on, and every case where the pin must stay off."""
+    raw_devs = [("AMD Radeon(TM) Graphics", 512), ("AMD Radeon RX 9070 XT", 16304)]
+    def raw_env(devs):
+        def f(env):
+            want = [int(x) for x in env["GGML_VK_VISIBLE_DEVICES"].split(",")]
+            if max(want) >= len(devs):
+                return 134, "Invalid Vulkan device index"
+            return 0, "Available devices:\n" + "".join(f"  Vulkan{k}: {devs[i][0]} ({devs[i][1]} MiB, 100 MiB free)\n" for k, i in enumerate(want))
+        return f
+    igpu_first = ("Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (512 MiB, 400 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n")
+    MACHINES["win_igpu"] = dict(MACHINES["win"], listing=igpu_first, raw_env=raw_env(raw_devs))
+    MACHINES["win_lavapipe"] = dict(MACHINES["win"], listing=igpu_first, raw_env=raw_env([("llvmpipe (LLVM 19.1.7, 256 bits)", 32000)] + raw_devs))
+    bad = 0
+    def env(**kv):
+        return lambda: os.environ.update(kv)
+    HO = dict(GGML_SCHED_HANDOVER="1")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            def case(name, mach, opts, extra, setenv, want, no):
+                nonlocal bad
+                r = run_case(mach, ["--ram", "12"] + opts, extra, model, tmp, call=env(**setenv))
+                text = r["stdout"] + r["stderr"]
+                miss = [w for w in want if w not in text]
+                extra_ = [w for w in no if w in text]
+                ok = r["rc"] in (0, None) and not miss and not extra_
+                print(("  ok   " if ok else "  FAIL ") + f"vk pin plan: {name}" + ("" if ok else f" (rc {r['rc']}; missing {miss}; unwanted {extra_})"))
+                bad += 0 if ok else 1
+            case("PC layout, hand-over on -> raw 1, --device Vulkan0, said", "win_igpu", [], [], HO,
+                 ["GGML_VK_VISIBLE_DEVICES=1", "--device Vulkan0", "llama.cpp sees only AMD Radeon RX 9070 XT", "so it is Vulkan0 there"], ["--device Vulkan1"])
+            case("lavapipe first in the raw order -> raw 2", "win_lavapipe", [], [], HO, ["GGML_VK_VISIBLE_DEVICES=2", "--device Vulkan0"], ["GGML_VK_VISIBLE_DEVICES=1"])
+            case("hand-over off -> the old plan, no variable", "win_igpu", [], [], {}, ["--device Vulkan1"], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
+            case("your --device after -- -> yours, no variable", "win_igpu", [], ["--device", "Vulkan0"], HO, [], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
+            case("your -ts after -- -> no variable", "win_igpu", [], ["-ts", "1,1"], HO, [], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
+            case("--cpu-only -> no variable", "win_igpu", ["--cpu-only"], [], HO, [], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
+            case("--multi-gpu -> no variable", "win_igpu", ["--multi-gpu"], [], HO, [], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
+            case("--exact -> no variable", "win_igpu", ["--exact"], [], HO, ["--device Vulkan1"], ["llama.cpp sees only"])
+            case("your own GGML_VK_VISIBLE_DEVICES -> kept, said", "win_igpu", [], [], dict(HO, GGML_VK_VISIBLE_DEVICES="1"),
+                 ["your GGML_VK_VISIBLE_DEVICES=1 is kept"], ["llama.cpp sees only"])
+            MACHINES["win_dup"] = dict(MACHINES["win"], listing=igpu_first, raw_env=raw_env(raw_devs + [raw_devs[1]]))
+            case("one GPU through two drivers -> no pin, the reason printed", "win_dup", [], [], HO, ["--device Vulkan1", "matches 2 of the 3 raw Vulkan devices"], ["llama.cpp sees only"])
+    finally:
+        for k in ("win_igpu", "win_lavapipe", "win_dup"):
+            MACHINES.pop(k, None)
     return bad
 
 
@@ -555,7 +604,7 @@ def main():
             for cname, opts, extra in CASES:
                 results[f"{mname}/{cname}"] = run_case(mname, opts, extra, model, tmp)
     fp = fingerprint(model)
-    inj_bad = injection_test(model) + lib_env_test(model) + api_mismatch_test(model) + leave_room_test(model) + page_test(model)
+    inj_bad = injection_test(model) + vk_pin_test(model) + lib_env_test(model) + api_mismatch_test(model) + leave_room_test(model) + page_test(model)
     # --plan-json is the same plan as --dry-run: the lines the page shows (dry_run_lines) are the dry run's lines in the same order, nothing else is printed
     consistent_bad = 0
     with tempfile.TemporaryDirectory() as tmp:
