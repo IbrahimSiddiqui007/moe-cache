@@ -5947,6 +5947,7 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
 
 
 VK_DEV_RE = r"^\s+(Vulkan\d+): (.+?) \((\d+) MiB, (\d+) MiB free\)"
+_VK_RAW_CACHE = {}             # LAUNCHER-1501 low B: (server, listing) -> (time, raw Vulkan order)
 
 
 def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=16):
@@ -5967,16 +5968,26 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
     listed = {d[0]: (d[1].strip(), int(d[2])) for d in re.findall(VK_DEV_RE, listing or "", re.M)}
     if not all(x in listed for x in ids):
         return None, None, "the picked card is not in the device listing"
-    raw = None
-    for m in range(len(listed) - 1, max_raw):
-        try:
-            rc, text = machine.list_devices_env(ls, {"GGML_VK_VISIBLE_DEVICES": ",".join(str(i) for i in range(m + 1))})
-        except Exception as e:
-            return None, None, f"the device listing failed ({type(e).__name__}: {e})"
-        devs = re.findall(VK_DEV_RE, text or "", re.M)
-        if rc != 0 or len(devs) != m + 1:
-            break
-        raw = [(d[1].strip(), int(d[2])) for d in devs]
+    # low B (critic round 2): the raw order is probed once per launch (memoized 60 s like the device listing, keyed by server and listing). The probe
+    # ends with one refused index: that is how the end of the raw list is found, since a device after the listed ones (a second driver's copy of the
+    # same GPU) would otherwise be missed and the pin could pick the wrong copy.
+    key = (ls, tuple(sorted(listed.items())))
+    hit = _VK_RAW_CACHE.get(key)
+    if hit and time.time() - hit[0] < 60:
+        raw = hit[1]
+    else:
+        raw = None
+        for m in range(len(listed) - 1, max_raw):
+            try:
+                rc, text = machine.list_devices_env(ls, {"GGML_VK_VISIBLE_DEVICES": ",".join(str(i) for i in range(m + 1))})
+            except Exception as e:
+                return None, None, f"the device listing failed ({type(e).__name__}: {e})"
+            devs = re.findall(VK_DEV_RE, text or "", re.M)
+            if rc != 0 or len(devs) != m + 1:
+                break
+            raw = [(d[1].strip(), int(d[2])) for d in devs]
+        if raw:
+            _VK_RAW_CACHE[key] = (time.time(), raw)
     if not raw:
         return None, None, "llama-server could not list the Vulkan devices by their raw index"
     pick = []
@@ -9008,7 +9019,7 @@ def _launch_plan(a, extra, argv, machine):
                     "(it did on our test PC, n1213ho7). Set GGML_VK_VISIBLE_DEVICES to the card's Vulkan index yourself to hide it", err=True)
     else:
         user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
-    if user_vk:
+    if user_vk and os.environ.get("GGML_SCHED_HANDOVER") == "1":      # low A (critic round 2): said only where the launcher would otherwise set it
         say(f"moe-cache: your GGML_VK_VISIBLE_DEVICES={user_vk} is kept; the device names above follow its numbering")
     ncmoe_user = a.n_cpu_moe
     mg = multi_gpu_start(a, extra, machine, ls, listing, vram_user, win) if a.multi_gpu else None       # PROTOTYPE (--multi-gpu); None = off
