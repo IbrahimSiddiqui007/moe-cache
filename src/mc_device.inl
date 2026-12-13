@@ -113,7 +113,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
     }
     // PATCH-127: claimed only when a block will take them (not after a split or failed block, not with the template block); else they stay on the GPU backend
     static const bool tmpl_off = !mcenv::env_on("MOE_CACHE_GPU_TMPL");
-    if (mcsum::claim(gpu_sum_on(), tmpl_off, S().gpu_dev != nullptr, S().sum_unclaim.load(std::memory_order_relaxed)) && (is_weighted_experts(op) || is_expert_sum(op))) {
+    if (mcsum::claim(gpu_sum_on(), tmpl_off, S().gpu_dev != nullptr, S().sum_unclaim.load(std::memory_order_relaxed), S().sum_latched_off.load(std::memory_order_relaxed)) && (is_weighted_experts(op) || is_expert_sum(op))) {
         return true;
     }
     if (mcenv::env_on("MOE_CACHE_TRACE")) {

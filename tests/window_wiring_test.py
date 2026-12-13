@@ -23,4 +23,5 @@ check(body.index("ggml_backend_graph_compute_async") < g < body.index("next_wind
 check("if (!rb || seg_times) {\n            ggml_backend_synchronize(c->gpu);" in body, "no extra synchronize after the compute when the read-back is on (it is queued behind it)")
 check("no overlap window for a split block" in body, "a switch that cannot apply says so once")
 check("mcwin::backend_async(getenv(\"GGML_VK_DISABLE_ASYNC\")" in b and ", async_be)" in body, "the window is off where the Vulkan backend runs graphs synchronously (GGML_VK_DISABLE_ASYNC, DG1)")
+check("static const bool async_be" not in b, "the Vulkan async answer is asked per device, not cached from the first card (MOE_CACHE_GPU_DEV2)")
 print(f"window wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)

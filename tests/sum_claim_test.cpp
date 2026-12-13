@@ -16,11 +16,22 @@ int main() {
     un = mcsum::unclaim_after_block(4, false); CHECK(un && !mcsum::claim(true, true, true, un));
     un = mcsum::unclaim_after_block(1, false); CHECK(!un && mcsum::claim(true, true, true, un));
     un = mcsum::unclaim_after_block(1, true);  CHECK(un && !mcsum::claim(true, true, true, un));
-    // critic 6404c994: while claiming, an unsplit block that took no sum nodes stops the claim; after a stop one unsplit success tries again
-    un = false;
-    un = mcsum::unclaim_after_block(1, false, un, false); CHECK(un);                 // claimed, block took none: stop
-    un = mcsum::unclaim_after_block(1, false, un, false); CHECK(!un);                // not claiming: an unsplit success tries again
-    un = mcsum::unclaim_after_block(1, false, un, true);  CHECK(!un);                // claimed and the block took them: keep claiming
+    // critic 0c0c8e32: stable. The claim state depends only on the last block; "claimed but not taken" latches off for good (no flipping on reused graphs)
+    CHECK(!mcsum::claim(true, true, true, false, true));                              // latched off: never claimed again
+    CHECK(mcsum::latch_off(1, false, true, false));                                   // claiming, unsplit block, sum not taken: latch
+    CHECK(!mcsum::latch_off(1, false, true, true));                                   // took them: keep claiming
+    CHECK(!mcsum::latch_off(1, false, false, false));                                 // not claiming: nothing learned
+    CHECK(!mcsum::latch_off(4, false, true, false) && !mcsum::latch_off(1, true, true, false));   // split or failed blocks are not evidence about the pattern
+    // a long run of reused unsplit blocks that take nothing: one latch, then no change at all
+    bool unc = false, latched = false; int flips = 0;
+    for (int i = 0; i < 100; i++) {
+        const bool claiming = mcsum::claim(true, true, true, unc, latched);
+        const bool was = unc;
+        if (mcsum::latch_off(1, false, claiming, false)) { latched = true; }
+        unc = mcsum::unclaim_after_block(1, false);
+        flips += (unc != was) ? 1 : 0;
+    }
+    CHECK(latched && flips == 0);
     printf(fails ? "sum_claim: FAIL\n" : "sum_claim: ok\n");
     return fails ? 1 : 0;
 }

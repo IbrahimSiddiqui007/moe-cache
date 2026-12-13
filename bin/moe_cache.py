@@ -444,8 +444,10 @@ def ls_help(ls, run=None):
         hit = data.get(fp[0][0])
         if isinstance(hit, dict) and hit.get("fp") == fp and isinstance(hit.get("help"), str):
             return hit["help"]
-    text = (run or subprocess.run)([ls, "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30).stdout
-    if fp and text:
+    res = (run or subprocess.run)([ls, "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    text = res.stdout
+    ok = getattr(res, "returncode", 0) in (0, None)      # critic 0c0c8e32: a failed run (crash, missing library) may print part of the help: used now, never remembered
+    if fp and text and ok:
         data[fp[0][0]] = {"fp": fp, "help": text}
         for old in list(data)[:-PROBE_CACHE_KEEP]:
             del data[old]
@@ -5289,21 +5291,21 @@ def dense_fit_free(a, machine):
 
 
 def mtp_in_args(args, env=None):
-    """True when the command asks for MTP drafting the way the pinned llama-server reads it: `draft-mtp` is one of the comma-separated values of --spec-type (also `--spec-type=...`),
-    or of LLAMA_ARG_SPEC_TYPE when the command has no --spec-type (the loader then sets load_mtp, common/common.cpp: the MTP layer is loaded and the memory plan must count it).
-    A model path or any other argument that merely contains the text does not count (critic 6404c994). Not detected: MTP inferred by llama-server from a draft repo's sidecar or a draft
-    model's GGUF metadata (it needs the draft file read; the plan then counts the head as not loaded)."""
+    """True when the command asks for MTP drafting the way the pinned llama-server reads it: `draft-mtp` is one of the comma-separated values of --spec-type (also `--spec-type=...`
+    and the underscore spelling --spec_type), or of LLAMA_ARG_SPEC_TYPE: the environment and the command line go through the same append handler, so both add up (env draft-mtp
+    with CLI ngram-simple keeps MTP). The loader then sets load_mtp (common/common.cpp): the MTP layer is loaded and the memory plan must count it. A model path or any other
+    argument that merely contains the text does not count (critic 6404c994). Not detected: MTP that llama-server infers from a draft repo's sidecar or a draft model's GGUF metadata
+    (it needs the draft file read)."""
     args = [str(x) for x in args]
     vals = []
     for i, x in enumerate(args):
-        if x == "--spec-type" and i + 1 < len(args):
+        if x in ("--spec-type", "--spec_type") and i + 1 < len(args):
             vals.append(args[i + 1])
-        elif x.startswith("--spec-type="):
+        elif x.startswith(("--spec-type=", "--spec_type=")):
             vals.append(x.split("=", 1)[1])
-    if not vals:
-        e = os.environ if env is None else env
-        if e.get("LLAMA_ARG_SPEC_TYPE"):
-            vals.append(e["LLAMA_ARG_SPEC_TYPE"])
+    e = os.environ if env is None else env
+    if e.get("LLAMA_ARG_SPEC_TYPE"):
+        vals.append(e["LLAMA_ARG_SPEC_TYPE"])
     return any("draft-mtp" in [t.strip() for t in v.split(",")] for v in vals)
 
 

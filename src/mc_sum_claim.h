@@ -5,16 +5,18 @@
 #pragma once
 namespace mcsum {
 // sum_on: MOE_CACHE_GPU_SUM; tmpl_off: MOE_CACHE_GPU_TMPL is not set (a template block never takes them); gpu_dev: the plugin has a GPU device;
-// last_unclaim: the last block was split in parts or the GPU blocks failed (state_t::sum_unclaim)
-inline bool claim(bool sum_on, bool tmpl_off, bool gpu_dev, bool last_unclaim) {
-    return sum_on && tmpl_off && gpu_dev && !last_unclaim;
+// last_unclaim: the last block was split in parts or the GPU blocks failed (state_t::sum_unclaim); latched_off: a block that had the sum nodes claimed did not take them
+// (state_t::sum_latched_off, never cleared in the process: the graph shape does not match, so claiming them only costs a CPU round trip)
+inline bool claim(bool sum_on, bool tmpl_off, bool gpu_dev, bool last_unclaim, bool latched_off = false) {
+    return sum_on && tmpl_off && gpu_dev && !last_unclaim && !latched_off;
 }
-// the value the block leaves behind (true = stop claiming). failed or split: stop. An unsplit success: while claiming, keep claiming only if the block really took the
-// sum nodes (took_sum); while not claiming those nodes are not in the block's graph, so a success is the only chance to try again (critic 6404c994).
-inline bool unclaim_after_block(int n_chunk, bool failed, bool was_unclaimed = true, bool took_sum = true) {
-    if (failed || n_chunk > 1) {
-        return true;
-    }
-    return was_unclaimed ? false : !took_sum;
+// the value the block leaves behind (true = stop claiming for now): a failed or split block stops; the next unsplit success claims again. Stable: it depends only on this block.
+inline bool unclaim_after_block(int n_chunk, bool failed) {
+    return failed || n_chunk > 1;
+}
+// critic 0c0c8e32: an unsplit block that ran while the nodes WERE claimed and did not take them means the pattern does not match this graph: stop for good, instead of
+// flipping with every reused graph (claim, miss, unclaim, one success, claim ...). While not claiming the nodes are not in the block's graph, so nothing is learned then.
+inline bool latch_off(int n_chunk, bool failed, bool was_claiming, bool took_sum) {
+    return !failed && n_chunk == 1 && was_claiming && !took_sum;
 }
 }

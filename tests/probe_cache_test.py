@@ -84,4 +84,14 @@ if os.name != "nt":
         check(len(seen) == 2, "after the memo time ldd runs again (a long-lived control page)")
     finally:
         subprocess.run = real
+# critic 0c0c8e32: a failed `--help` (non-zero exit, partial output) is used now but never remembered
+ls2 = os.path.join(TMP, "llama-server-bad")
+open(ls2, "w").write("y")
+n0 = len(calls)
+def bad_run(cmd, **kw):
+    calls.append(cmd)
+    return types.SimpleNamespace(returncode=139, stdout="--cache-ram N\n(partial", stderr="crash")
+x1 = mc.ls_help(ls2, bad_run)
+x2 = mc.ls_help(ls2, bad_run)
+check(x1 == "--cache-ram N\n(partial" and len(calls) - n0 == 2, "a failed help is not cached: the second ask runs llama-server again")
 sys.exit(1 if fails else 0)

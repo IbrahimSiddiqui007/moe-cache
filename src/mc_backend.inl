@@ -1788,7 +1788,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         const auto t_c0 = std::chrono::steady_clock::now();
         // PROMPT-1406: with MOE_CACHE_GPU_STAGE / MOE_CACHE_GPU_OVERLAP the compute is only handed to the GPU here (ggml_backend_graph_compute would wait for it):
         // the result copy is queued behind it on the same stream, next_window() prepares the next part meanwhile, sync_result() waits for both. Default path unchanged.
-        static const bool async_be = mcwin::backend_async(getenv("GGML_VK_DISABLE_ASYNC"), ggml_backend_dev_description(gdev));
+        const bool async_be = mcwin::backend_async(getenv("GGML_VK_DISABLE_ASYNC"), ggml_backend_dev_description(gdev));      // not static: with MOE_CACHE_GPU_DEV2 gdev is the first or the second card (critic 0c0c8e32)
         const bool async_c = (stage_env || overlap_env) && mcwin::async_compute(rb != nullptr, seg_times, !stage_tensors.empty(), ch, n_chunk, async_be);
         if ((stage_env || overlap_env) && ch == 0 && !async_c && n_chunk > 1) {
             static std::atomic<int> said_nw{0};
@@ -1911,7 +1911,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     if (n_chunk > 1) {
         s.gpu_split_blocks++;
     }
-    s.sum_unclaim.store(mcsum::unclaim_after_block((int) n_chunk, false, s.sum_unclaim.load(std::memory_order_relaxed), sum_taken), std::memory_order_relaxed);      // PATCH-127: claim again only after an unsplit block that took the sum nodes
+    if (gpu_sum_on() && tmpl_off && mcsum::latch_off((int) n_chunk, false, !s.sum_unclaim.load(std::memory_order_relaxed), sum_taken) && !s.sum_latched_off.exchange(true)) {
+        fprintf(stderr, "moe-cache: GPU sum: a block that had the router-weight multiply and expert sum claimed did not take them: they stay on the CPU for the rest of this run (MOE_CACHE_GPU_SUM=0 hides this line)\n");
+    }
+    s.sum_unclaim.store(mcsum::unclaim_after_block((int) n_chunk, false), std::memory_order_relaxed);      // PATCH-127: a split block stops the claim until an unsplit one succeeds
     if (e1) {
         const int k = n_chunk > 1 ? 1 : 0;
         const uint64_t rows = pack_ids ? (uint64_t) (pack_ids->ne[0] * pack_ids->ne[1]) : 0;
