@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""bugrows (2026-12-13, R22): tests for the parked rows that turned out to be bugs.
+MODELS-731  the picker / control page no longer say "fits in RAM" for a dense file that does not fit the GPU (part of the layers then run on the CPU: measured 16.9 against 35 tok/s)
+DECODE-816  closes the launcher half: a dense plan never gets GGML_OP_OFFLOAD_MIN_BATCH=512 (llama.cpp's own 32 stays), so the dense spill rule's -ub 256 still reaches the op offload
+DOCS-002    docs/reference/launch_plan.md lists every setting the plan file writes
+DOCS-742    the README row for the plugin on models that fit in RAM carries the start-up time
+BENCH-1294  benchmarks/README.md documents the resolved_plan column (the chainkit side is tested in handover/tools/chainkit/tests/test_testfixes.py)"""
+import os, re, sys, types
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc            # noqa: E402
+import moe_cache_pick as pk       # noqa: E402
+
+fails = 0
+def check(c, what):
+    global fails
+    if not c:
+        fails += 1; print("FAIL:", what)
+    else:
+        print("  ok  ", what)
+GIB = 1 << 30
+
+# MODELS-731
+k, w = pk.dense_fit_words(16.5e9, 30e9, 16 * GIB, kv=1e9)
+check(k == "spill" and "not in" in w and "slower" in w and "35.0" in w and "forecast" in w, f"16.5 GB dense on a 16 GiB card, 30 GB RAM -> spill, with the measurement: {k}")
+check(pk.dense_fit_words(13.5e9, 30e9, 16 * GIB, kv=1e9)[0] == "gpu", "a 13.5 GB file with its KV cache fits the card -> gpu")
+check(pk.dense_fit_words(16.5e9, 30e9, None)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, 0)[0] == "ram", "no GPU memory known (None / 0): fits in RAM, no spill claim")
+check(pk.dense_fit_words(30e9, 20e9, 12 * GIB)[0] == "split" and pk.dense_fit_words(60e9, 20e9, 8 * GIB)[0] == "drive", "bigger than RAM: split / drive as before")
+ui_src = open(os.path.join(HERE, "bin", "moe_cache_ui.py"), encoding="utf-8").read()
+check('elif key == "spill":' in ui_src and 'key in ("spill", "split", "drive")' in ui_src, "the control page's dense verdict has a spill branch and says layers on the CPU are slow")
+
+# DECODE-816 (launcher half)
+a = types.SimpleNamespace(stock=True, api_stock=None, loop_min_batch=None)
+env, _ = mc.stock_env_stage(a, [], True, "0", 20e9, 40e9, "plugin", dense=True)
+check(not any(n == "GGML_OP_OFFLOAD_MIN_BATCH" for n, _ in env), "dense stock plan: no GGML_OP_OFFLOAD_MIN_BATCH, so llama.cpp's own threshold (32) is below the spill rule's -ub 256")
+check(mc.DENSE_SPILL_UB == 256 and mc.DENSE_SPILL_UB > 32 and mc.STOCK_OFFLOAD_MIN_BATCH == 512, "constants: -ub 256 > llama.cpp's op-offload minimum 32; 512 is set only for MoE stock runs with CPU expert layers")
+
+# DOCS-002
+import moe_cache_planfile as pf
+src = open(os.path.join(HERE, "bin", "moe_cache_planfile.py"), encoding="utf-8").read()
+doc = open(os.path.join(HERE, "docs", "reference", "launch_plan.md"), encoding="utf-8").read()
+names = sorted(set(re.findall(r'_row\("([a-z_]+)"', src)))
+miss = [n for n in names if f"| `{n}` |" not in doc]
+check(not miss, f"launch_plan.md lists all {len(names)} settings of the plan file (missing: {miss})")
+check(all(f"`{s}`" in doc for s in pf.SOURCES), "launch_plan.md explains every source word")
+
+# DOCS-742
+readme = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
+check(re.search(r"Start-up is slower with the plugin.*21-22 s against 13-14 s", readme) is not None, "README: start-up time of the plugin on a model that fits in RAM, labelled (our test PC, one run each, a forecast)")
+
+# BENCH-1294
+bd = open(os.path.join(HERE, "benchmarks", "README.md"), encoding="utf-8").read()
+check("`resolved_plan`" in bd and "plan_hash" in bd, "benchmarks/README.md documents resolved_plan next to plan_hash")
+
+print("bugrows_test:", "ok" if not fails else f"{fails} failure(s)")
+sys.exit(1 if fails else 0)
