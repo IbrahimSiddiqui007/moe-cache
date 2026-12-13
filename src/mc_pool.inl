@@ -129,11 +129,21 @@ struct exec_pool_t {
     #ifndef MOE_CACHE_TEST_MUTANT_NO_EXEC_WAIT     // CI only: a build without this wait must fail the delayed-read Q2_0 gpt-oss step
                 if (t.flag) {
                     const uint64_t f0 = tm && __atomic_load_n(t.flag, __ATOMIC_ACQUIRE) ? exec_now_ns() : 0;
-                    while (__atomic_load_n(t.flag, __ATOMIC_ACQUIRE)) {
+                    // PLUGIN-1430 (audit 13): a cancelled request must not wait for a slow read of an expert it will not use: check the cancel flag now and then while spinning
+                    bool cancelled = false;
+                    for (unsigned spin = 0; __atomic_load_n(t.flag, __ATOMIC_ACQUIRE); spin++) {
                         cpu_relax();
+                        if ((spin & 0xFFFu) == 0xFFFu && mcabort::stop_requested(mcabort::global())) {
+                            cancelled = true;
+                            break;
+                        }
                     }
                     if (f0) {
                         fw += exec_now_ns() - f0;
+                    }
+                    if (cancelled) {            // counted as done so the barrier ends; the graph returns ABORTED, nothing computed from this chunk is used
+                        fin++;
+                        continue;
                     }
                 }
     #endif

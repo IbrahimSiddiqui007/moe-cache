@@ -130,6 +130,20 @@ bool hybrid_group_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * 
     return ok;
 }
 
+// PLUGIN-1430 (audit 14): hybrid_init / hybrid_reload allocate the GPU bank (a Vulkan allocation throws on a full card) and were called outside every guard: the
+// throw left be_compute and ended the server. Now a throw turns the hybrid bank off for the run (the executor / stock path computes the group) and says so once.
+bool hybrid_init_guarded(moe_cache_backend_ctx * c, state_t & s) {
+    static const int catch_mode = mcguard::catch_mode(getenv("MOE_CACHE_GPU_CATCH"));
+    static bool injected = false;
+    bool ok = false;
+    mcguard::guarded(catch_mode, injected, [&] { ok = hybrid_init(c, s); return ok; }, [&](const char * what) {
+        fprintf(stderr, "moe-cache: the hybrid bank allocation threw (%s): the bank is not used any more, this run goes on without it (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
+        c->hybrid_failed = true;
+        ok = false;
+    });
+    return ok;
+}
+
 // Last check before llama.cpp's own kernels read the experts: every expert a MUL_MAT_ID of this graph uses must be complete and in RAM. Waits for
 // experts still being read; an expert that is not in RAM at all (should never happen: eviction protects the whole graph) is loaded again with a
 // one-time message instead of being read as decommitted memory (Windows: access violation, PC 2026-10-27) or zeros (Linux: wrong output).
@@ -252,7 +266,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
             break;
         }
         ggml_tensor * nd = ggml_graph_node(cg, i);
-        if (nd->op == GGML_OP_MUL_MAT_ID && s.by_tensor.find(nd->src[0]) != s.by_tensor.end() && !c->hybrid_failed && hybrid_init(c, s)) {
+        if (nd->op == GGML_OP_MUL_MAT_ID && s.by_tensor.find(nd->src[0]) != s.by_tensor.end() && !c->hybrid_failed && hybrid_init_guarded(c, s)) {
             st = exec_run_nodes(c, cg, batch);
             batch.clear();
             if (st != GGML_STATUS_SUCCESS) {
