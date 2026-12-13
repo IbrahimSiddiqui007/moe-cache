@@ -42,13 +42,13 @@ MTP_LOG = ["llama_context: n_ctx         = 32768", "llama_context: n_ubatch     
            "llama_kv_cache:    Vulkan1 KV buffer size =    64.00 MiB", "sched_reserve:    Vulkan1 compute buffer size =   226.41 MiB",
            "srv    load_model: initializing, n_slots = 4, n_ctx_slot = 32768, kv_unified = 'true'"]
 rec = lr.parse_log(MTP_LOG)
-check(rec.get("draft_ubatch") == 512 and rec.get("n_ubatch") == 2048, f"parse_log: draft micro-batch 512 told apart from the target's 2048 [{rec.get('draft_ubatch')} {rec.get('n_ubatch')}]")
+check(rec.get("draft_n_ubatch") == 512 and rec.get("n_ubatch") == 2048, f"parse_log: draft micro-batch 512 told apart from the target's 2048 [{rec.get('draft_n_ubatch')} {rec.get('n_ubatch')}]")
 ent = lr.entries(rec, 32768, 2048, False, "plugin", True, 0, 7000, "nvidia-smi")
 check(ent.get("drafts", {}).get("draft_ub") == 512 and abs(ent["drafts"]["draft_mib"] - 290.4) < 0.5, f"entries: drafts carry draft_ub 512 and 64+226 MiB [{ent.get('drafts')}]")
 CD = tempfile.mkdtemp(prefix="loadrec-draft-")
 lr.save(CD, "m", "b", "mod", 32768, 2048, False, "plugin", True, ent)
 look = lambda dub: lr.lookup(CD, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=dub).get("draft_mib")
-check(look(512) and look(None) and abs(look(512) - 290.4) < 0.5, "lookup: a 512 draft record serves a 512 plan (and a plan that names none)")
+check(look(512) and abs(look(512) - 290.4) < 0.5 and look(None) is None, "lookup: a 512 draft record serves a 512 plan, not a plan that names none (its draft runs at the target's 2048: the record would undercount; LAUNCHER-1480)")
 check(look(1024) is None, "lookup: a 512 draft record is not used for a 1024 draft plan (it would undercount)")
 old = {"drafts": {"draft_mib": 940.0, "at": "2026-12-09 12:00"}}      # an older record: no draft_ub, the draft then took the target's -ub
 CO = tempfile.mkdtemp(prefix="loadrec-draft-old-")
@@ -78,7 +78,7 @@ def real_log(draft_ub, draft_comp):
             "I sched_reserve:    Vulkan1 compute buffer size =   811.70 MiB"]
 for dub, dcomp, want in ((512, 226.41, 370.53), (2048, 659.82, 803.94)):
     rec = lr.parse_log(real_log(dub, dcomp))
-    check(abs((rec.get("draft_mib") or 0) - want) < 0.1 and rec.get("draft_ubatch") == dub, f"parse_log (real lines, draft ub {dub}): draft {want} MiB [{rec.get('draft_mib')}]")
+    check(abs((rec.get("draft_mib") or 0) - want) < 0.1 and rec.get("draft_n_ubatch") == dub, f"parse_log (real lines, draft ub {dub}): draft {want} MiB [{rec.get('draft_mib')}]")
     r = lr.Recorder({"cache_dir": tempfile.mkdtemp(prefix="loadrec-real-"), "machine": "m", "build": "b", "model": "mod", "ctx": 32768, "ub": 2048, "kv": False,
                      "engine": "plugin", "mtp": True, "gpu_expert_mib": 3000, "free_plan_mib": 7000, "free_source": "nvidia-smi", "n_cpu_moe": 38, "free_now_mib": 6900})
     for line in real_log(dub, dcomp):

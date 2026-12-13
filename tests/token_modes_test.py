@@ -122,6 +122,7 @@ try:
         raise OSError("no server")
     mc.ls_help = boom
     check(mc.mtp_draft_ub_args("ls", []) == [], "help text unreadable: flag not added")
+    mc.ls_help = lambda ls: "--spec-type draft-mtp"
     ax.token_mode("mtp")["status"] = "won"
     check(mc.mtp_args(None, True, "ls", "m.gguf", []) == mc.MTP_ARGS, "the table still decides: were the row won, agent mode would turn it on")
 finally:
