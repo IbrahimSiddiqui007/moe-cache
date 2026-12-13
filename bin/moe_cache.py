@@ -1080,7 +1080,26 @@ def list_devices(ls, ttl=60.0):
         return ""
     if text:
         _LIST_DEVICES_CACHE[ls] = (now, text)
+        note = list_devices_crash_note(ls, out.returncode, text)
+        if note and ls not in _LIST_DEVICES_CRASH_SHOWN:
+            _LIST_DEVICES_CRASH_SHOWN.add(ls)
+            say(note, err=True)
     return text
+
+
+_LIST_DEVICES_CRASH_SHOWN = set()
+
+
+def list_devices_crash_note(ls, rc, text):
+    """LAUNCHER-1471 (R22): `llama-server --list-devices` printed its device list and then died at exit on a signal (seen on NVIDIA with the Vulkan build: SIGSEGV in the driver's
+    libnvidia-glvkspirv thread, three core dumps in one day; the plugin is not loaded by this probe). The list is complete and is used; the crash happens after it. One line says so,
+    so a crash notice from the desktop (apport, coredumpctl, Windows error report) is not taken for a failed start. None when the probe ended normally or printed no device."""
+    crashed = isinstance(rc, int) and (rc < 0 or rc in (139, 134) or rc >= 0xC0000000 or rc in (-1073741819, 3221225477))
+    if not crashed or not re.search(r"^\s*[A-Za-z]+\d*:\s", text, re.M):
+        return None
+    code = f"signal {-rc}" if rc < 0 else f"exit code {rc}"
+    return (f"moe-cache: note: `{os.path.basename(ls)} --list-devices` listed the devices and then crashed while exiting ({code}). The list is complete and is used; the crash is after it, in the "
+            f"graphics driver or llama.cpp's shutdown (known with the NVIDIA Vulkan driver), not in this start. A crash report from your system for that probe is this one")
 
 def parse_core_records(buf, groups=None):
     """Cores from a GetLogicalProcessorInformationEx(RelationProcessorCore) buffer: [(efficiency_class, [logical CPUs])], processor group 0 only
