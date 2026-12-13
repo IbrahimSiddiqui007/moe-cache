@@ -5276,9 +5276,10 @@ def gpu_memory_line(a, vram_user, machine):
             return
         f = machine.free_vram_bytes()
         if f:
-            say(f"moe-cache: GPU memory: planning with {f / 2**30:.1f} GiB free (read now from nvidia-smi or the AMD GPU's sysfs; --vram GiB sets it by hand)")
+            src = {"nvidia-smi-free": "nvidia-smi (memory.free)", "nvidia-smi": "nvidia-smi (total - used)", "amd-sysfs": "the AMD GPU's sysfs (mem_info_vram_total - used)"}.get(machine.free_vram_source() if hasattr(machine, "free_vram_source") else None, "nvidia-smi or the AMD GPU's sysfs")      # LAUNCHER-1519 (R19): the source, not both
+            say(f"moe-cache: GPU memory: planning with {f / 2**30:.1f} GiB free (read now from {src}; --vram GiB sets it by hand)")
         else:
-            say("moe-cache: GPU memory: no figure could be read (no NVIDIA GPU through nvidia-smi, no AMD GPU through sysfs): planning without GPU memory; --vram GiB sets it by hand")
+            say("moe-cache: GPU memory: no figure could be read (no NVIDIA GPU through nvidia-smi, no AMD GPU through sysfs, no usable card in the server's device list): planning without GPU memory; --vram GiB sets it by hand")
     except Exception:
         pass
 
@@ -5310,6 +5311,20 @@ def gpu_stage(a, ls, win, machine):
                 REAL_ROOM["ls"] = ls          # the llama-server binary a measurement belongs to (planner/real_room.py exe_ident)
             # (Vulkan's GPU allocations are charged to Windows commit on AMD / Intel drivers: commit_stage estimates the whole server after the plan; LAUNCHER-991
             # replaced the old cap of the GPU plan, free commit minus a fixed 4 GiB, which ignored the KV cache and the compute buffers)
+    if not win and not a.vram and not getattr(a, "cpu_only", False):
+        # LAUNCHER-1519: Linux with no nvidia-smi and no readable amdgpu sysfs (a ROCm / HIP build in a container or on a driver without sysfs memory files, Intel Arc, a non-AMD
+        # Vulkan card) planned every expert layer on the CPU. The server's own device list names the card and its free memory for every backend, so it answers here too.
+        try:
+            if not machine.free_vram_bytes():
+                lst = machine.list_devices(ls)
+                g = machine.pick_gpu_full(lst) if lst else None
+                if g and g[2] > 0 and not is_igpu_name(g[1]):        # an integrated GPU lists shared system RAM as its memory: not counted, as on Windows
+                    listing, gpu = lst, g
+                    a.vram = f"{g[2] / 1024:.2f}"
+                    say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (read from the server's --list-devices: no nvidia-smi and no amdgpu sysfs figure on this machine; --vram GiB to override)")
+                    said_gpu = True
+        except Exception:
+            pass
     if not said_gpu and not getattr(a, "cpu_only", False):
         gpu_memory_line(a, vram_user, machine)         # LAUNCHER-1153: which GPU memory figure the plan uses, on NVIDIA and Linux too
     return vram_user, listing, gpu

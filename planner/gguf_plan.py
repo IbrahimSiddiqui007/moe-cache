@@ -1702,7 +1702,12 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
 
     # LAUNCHER-1382: measured on plugin loads of llama.cpp builds >= SMALL_OUTPUTS_BUILD only (older builds sized the buffer otherwise: no scaling there either)
     new_build = bool(llama_build and llama_build >= SMALL_OUTPUTS_BUILD)
-    shape = model_shape(path) if new_build and plugin and not rule and not loop_n_head and not loop_compact else None
+    # LAUNCHER-1323: the stock engine (plugin off: the launcher's pick at 64k for this model on the PC) used the Flash-Next table (1750 MiB at 64k) although the same file's
+    # stock load on the PC measured 676 MiB at 64k -ub 2048 (b12651, 2026-11-28; the laptop's stock load 714 MiB, b12969): about 900 MiB too much reserve = 2 expert layers left
+    # on the CPU. The shape row (845 MiB at 64k, +25 % on the PC figure, above both stock loads) now also serves the stock engine, for contexts above 32k up to 64k only:
+    # no stock load was measured at 32k (the laptop's stock / plugin ratio there would need more than the 32k row) or above 64k (no stock figure at 128k).
+    stock_ok = bool(not plugin and 32768 < ctx <= 65536)
+    shape = model_shape(path) if new_build and (plugin or stock_ok) and not rule and not loop_n_head and not loop_compact else None
     shape = shape if shape in SCALABLE_SHAPES else None
     own_table = bool(shape and kv_q8 in (False, "f16"))
 
