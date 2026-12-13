@@ -226,7 +226,7 @@ try:
     gguf_plan.mtp_draft_kv_bytes = lambda path, ctx: ctx * 2560.0           # a long-context draft KV (2.5 KiB per token: 640 MiB at 256k)
     lo, hi = plan(32768, mtp=True), plan(262144, mtp=True)
     nm = lambda t: {r["setting"]: r for r in t["inputs"]}["mtp_draft_mib"]
-    check(nm(lo)["value"] == 870 and abs(nm(hi)["value"] - (640 + 64.1 + 81.7 + 0.2826 * hi["ub"])) < 1 and nm(hi)["value"] > 870 and "KV cache 640 MiB" in nm(hi)["why"],
+    check(nm(lo)["value"] == 870 and abs(nm(hi)["value"] - (640 + 64.1 + 81.7 + 0.2826 * hi["ub"] + hi["ub"] * (262144 - 32768) * 2 / MIB)) < 1 and nm(hi)["value"] > 870 and "KV cache 640 MiB" in nm(hi)["why"],
           f"the plan counts the draft's KV at the context: {nm(lo)['value']} MiB at 32k, {nm(hi)['value']} MiB at 256k ({nm(hi)['why']})")
     off256 = plan(262144)
     check(hi["ub"] == off256["ub"] and abs((off256["room_mib"] - hi["room_mib"]) - nm(hi)["value"]) <= 2 and hi["n_cpu_moe"] >= off256["n_cpu_moe"],
