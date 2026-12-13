@@ -20,18 +20,26 @@ int main() {
     CHECK(!mcsum::claim(true, true, true, false, true));                              // latched off: never claimed again
     CHECK(mcsum::latch_off(1, false, true, false));                                   // claiming, unsplit block, sum not taken: latch
     CHECK(!mcsum::latch_off(1, false, true, true));                                   // took them: keep claiming
-    CHECK(!mcsum::latch_off(1, false, false, false));                                 // not claiming: nothing learned
+    CHECK(!mcsum::latch_off(1, false, false, false));                                 // nodes not in the graph: nothing learned
     CHECK(!mcsum::latch_off(4, false, true, false) && !mcsum::latch_off(1, true, true, false));   // split or failed blocks are not evidence about the pattern
-    // a long run of reused unsplit blocks that take nothing: one latch, then no change at all
-    bool unc = false, latched = false; int flips = 0;
-    for (int i = 0; i < 100; i++) {
-        const bool claiming = mcsum::claim(true, true, true, unc, latched);
-        const bool was = unc;
-        if (mcsum::latch_off(1, false, claiming, false)) { latched = true; }
-        unc = mcsum::unclaim_after_block(1, false);
-        flips += (unc != was) ? 1 : 0;
+    // critic 86226883 M1: placement is modelled apart from policy. A graph scheduled while unclaimed has no sum nodes (offered=false) however the flags change
+    // later; only a graph scheduled with the claim (offered=true) that cannot take them latches.
+    {
+        bool unc = true, latched = false; int flips = 0;     // scheduled while sum_unclaim=true: nodes not offered
+        const bool offered_old_graph = false;
+        for (int i = 0; i < 100; i++) {
+            if (i == 0) { unc = mcsum::unclaim_after_block(1, false); }       // an unsplit block clears the flag
+            if (mcsum::latch_off(1, false, offered_old_graph, false)) { latched = true; }   // reused old graph: executes unsplit, takes nothing
+        }
+        CHECK(!latched && !unc && flips == 0);        // no false latch
+        // a graph scheduled while claiming whose pattern does not match: latch once, then claims stop
+        const bool offered_new_graph = mcsum::claim(true, true, true, unc, latched);
+        CHECK(offered_new_graph);
+        if (mcsum::latch_off(1, false, offered_new_graph, false)) { latched = true; }
+        CHECK(latched && !mcsum::claim(true, true, true, unc, latched));
+        // an offered graph that took them never latches, and a split block is no evidence
+        CHECK(!mcsum::latch_off(1, false, true, true) && !mcsum::latch_off(4, false, true, false));
     }
-    CHECK(latched && flips == 0);
     printf(fails ? "sum_claim: FAIL\n" : "sum_claim: ok\n");
     return fails ? 1 : 0;
 }

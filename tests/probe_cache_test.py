@@ -94,4 +94,21 @@ def bad_run(cmd, **kw):
 x1 = mc.ls_help(ls2, bad_run)
 x2 = mc.ls_help(ls2, bad_run)
 check(x1 == "--cache-ram N\n(partial" and len(calls) - n0 == 2, "a failed help is not cached: the second ask runs llama-server again")
+# critic 86226883 L1: the partial output of a failed help carries no decision: not even "draft-mtp" in its text
+bad_run2 = lambda cmd, **kw: types.SimpleNamespace(returncode=139, stdout="--spec-type draft-mtp\n", stderr="")
+h = mc.ls_help(ls2, bad_run2)
+class _M: run = staticmethod(bad_run2)
+check("draft-mtp" not in h and mc.mtp_head_always_loaded(ls2, _M) is True and mc.mtp_layer_skipped(ls2, [], _M) is False, "a failed help: head counted as loaded (safe side), layer not claimed skipped")
+good = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout="--spec-type draft-mtp\n", stderr="")
+ls3 = os.path.join(TMP, "llama-server-good"); open(ls3, "w").write("z")
+class _G: run = staticmethod(good)
+check(mc.mtp_head_always_loaded(ls3, _G) is False and mc.mtp_layer_skipped(ls3, [], _G) is True, "a good help: unchanged answers")
+# critic 86226883 L2: env-only MTP is MTP for the dense-fit guard, and the env + flag warning says they add up
+os.environ["LLAMA_ARG_SPEC_TYPE"] = "draft-mtp"
+try:
+    check(mc.mtp_layer_skipped(ls3, [], _G) is False, "env-only draft-mtp: the dense fit does not skip the layer")
+    ln = mc.llama_arg_env_lines(["llama-server", "--spec-type", "ngram-simple"])
+    check(ln and "adds the two lists together" in ln[0] and "NOT used" not in ln[0], "the env + flag line says both are used")
+finally:
+    del os.environ["LLAMA_ARG_SPEC_TYPE"]
 sys.exit(1 if fails else 0)

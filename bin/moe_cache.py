@@ -428,6 +428,12 @@ def ls_fingerprint(ls):
         return None
 
 
+class FailedHelp(str):
+    """The partial output of a `--help` run that exited nonzero: usable as text, never trusted for a decision: it contains no flag name (critic 86226883 L1)."""
+    def __contains__(self, item):
+        return False
+
+
 def ls_help(ls, run=None):
     """The text of `llama-server --help` (starting it costs 0.3 s, a third of a dry-run launch), remembered in memory and in CACHE_DIR/probe-cache.json
     while the binary and its libraries are unchanged (PACKAGING-027). `run` replaces subprocess.run (tests, Machine.run)."""
@@ -459,7 +465,7 @@ def ls_help(ls, run=None):
             os.replace(tmp, path)
         except OSError:
             pass
-    return text
+    return text if ok else FailedHelp(text)
 
 
 SYSTEM_LIB_DIRS = ("/usr/lib", "/lib", "/usr/lib64", "/lib64", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/local/lib")
@@ -5290,12 +5296,82 @@ def dense_fit_free(a, machine):
         return None, 0.0
 
 
+LLAMA_SYSTEM_CONFIG = None      # tests point this at a file; None = the pinned server's own system path
+
+
+def llama_config_ini_paths(env):
+    """The config files the pinned llama-server applies before env and CLI (common/arg.cpp common_params_apply_system_config): system-wide, then user-level."""
+    paths = []
+    if LLAMA_SYSTEM_CONFIG is not None:
+        paths.append(LLAMA_SYSTEM_CONFIG)
+    elif os.name == "nt":
+        if env.get("PROGRAMDATA"):
+            paths.append(os.path.join(env["PROGRAMDATA"], "llama.cpp", "config.ini"))
+    else:
+        paths.append("/etc/llama.cpp/config.ini")
+    if os.name == "nt":
+        base = env.get("APPDATA")
+    else:
+        base = env.get("XDG_CONFIG_HOME") or (os.path.join(env.get("HOME") or os.path.expanduser("~"), ".config"))
+    if base:
+        paths.append(os.path.join(base, "llama.cpp", "config.ini"))
+    return paths
+
+
+def config_ini_spec_types(env):
+    """Values of spec-type in the default / `*` sections (and before any section) of the config files: the server appends them like CLI values (critic 86226883 M2)."""
+    out = []
+    for path in llama_config_ini_paths(env):
+        try:
+            lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+        except OSError:
+            continue
+        sec = "default"
+        for ln in lines:
+            s = ln.strip()
+            if s.startswith("[") and "]" in s:
+                sec = s[1:s.index("]")].strip()
+                continue
+            if "=" not in s or s[0] in ";#":
+                continue
+            k, v = s.split("=", 1)
+            if sec not in ("default", "*", "") or k.strip() not in ("spec-type", "LLAMA_ARG_SPEC_TYPE"):
+                continue
+            v = re.split(r"\s[;#]", v.strip(), 1)[0].strip()
+            if v:
+                out.append(v)
+    return out
+
+
+def hf_draft_cached_ggufs(spec, env):
+    """The GGUF files already downloaded for `-hfd user/model[:quant]` (the server's HF cache layout; the first run has none)."""
+    repo, _, quant = spec.partition(":")
+    if "/" not in repo:
+        return []
+    home = env.get("HOME") or os.path.expanduser("~")
+    cands = [env.get("LLAMA_CACHE"), env.get("HF_HUB_CACHE"), env.get("HUGGINGFACE_HUB_CACHE"),
+             os.path.join(env["HF_HOME"], "hub") if env.get("HF_HOME") else None,
+             os.path.join(env["XDG_CACHE_HOME"], "huggingface", "hub") if env.get("XDG_CACHE_HOME") else None,
+             os.path.join(home, ".cache", "huggingface", "hub")]
+    base = next((c for c in cands if c), None)
+    if not base:
+        return []
+    import glob
+    fs = glob.glob(os.path.join(base, "models--" + repo.replace("/", "--"), "snapshots", "*", "**", "*.gguf"), recursive=True)
+    fs = [f for f in fs if "mmproj" not in os.path.basename(f).lower()]
+    if quant:
+        fs = [f for f in fs if quant.lower() in os.path.basename(f).lower()]
+    return sorted(fs)
+
+
+_MTP_NOTE_SHOWN = set()
+
+
 def mtp_in_args(args, env=None):
-    """True when the command asks for MTP drafting the way the pinned llama-server reads it: `draft-mtp` is one of the comma-separated values of --spec-type (also `--spec-type=...`
-    and the underscore spelling --spec_type), or of LLAMA_ARG_SPEC_TYPE: the environment and the command line go through the same append handler, so both add up (env draft-mtp
-    with CLI ngram-simple keeps MTP). The loader then sets load_mtp (common/common.cpp): the MTP layer is loaded and the memory plan must count it. A model path or any other
-    argument that merely contains the text does not count (critic 6404c994). Not detected: MTP that llama-server infers from a draft repo's sidecar or a draft model's GGUF metadata
-    (it needs the draft file read)."""
+    """True when the launch will load the MTP head, as the pinned llama-server decides it: `draft-mtp` is one of the comma-separated values of --spec-type (also `--spec-type=...`
+    and the underscore spelling --spec_type), of LLAMA_ARG_SPEC_TYPE, or of spec-type in a config.ini preset: all go through the same append handler, so they add up
+    (critic 6404c994, 0c0c8e32, 86226883). With no type at all the server infers MTP from the draft model's GGUF (blk.N-1.nextn.eh_proj.weight): a local file given by
+    -md / --model-draft / --spec-draft-model, or the cached file of -hfd, is read here. A -hfd draft not downloaded yet cannot be read: one line says so."""
     args = [str(x) for x in args]
     vals = []
     for i, x in enumerate(args):
@@ -5306,7 +5382,34 @@ def mtp_in_args(args, env=None):
     e = os.environ if env is None else env
     if e.get("LLAMA_ARG_SPEC_TYPE"):
         vals.append(e["LLAMA_ARG_SPEC_TYPE"])
-    return any("draft-mtp" in [t.strip() for t in v.split(",")] for v in vals)
+    vals.extend(config_ini_spec_types(e))
+    if vals:
+        return any("draft-mtp" in [t.strip() for t in v.split(",")] for v in vals)
+    md = hfd = None
+    for i, x in enumerate(args):
+        if x in ("-md", "--model-draft", "--spec-draft-model") and i + 1 < len(args):
+            md = args[i + 1]
+        elif x.startswith(("-md=", "--model-draft=", "--spec-draft-model=")):
+            md = x.split("=", 1)[1]
+        elif x in ("-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf") and i + 1 < len(args):
+            hfd = args[i + 1]
+        elif x.startswith(("-hfd=", "-hfrd=", "--hf-repo-draft=", "--spec-draft-hf=")):
+            hfd = x.split("=", 1)[1]
+    files = []
+    if md and os.path.isfile(md):
+        files = [md]
+    elif hfd:
+        files = hf_draft_cached_ggufs(hfd, e)
+        if not files and hfd not in _MTP_NOTE_SHOWN:
+            _MTP_NOTE_SHOWN.add(hfd)
+            print(f"moe-cache: draft repo {hfd} is not downloaded yet, so whether it carries an MTP head is not known to the memory plan; add --spec-type draft-mtp if it does", file=sys.stderr)
+    if files:
+        try:
+            from gguf_plan import draft_gguf_is_mtp
+            return any(draft_gguf_is_mtp(f) for f in files)
+        except Exception:
+            return False
+    return False
 
 
 def mtp_head_loaded_lazy(ls, machine):
@@ -5325,7 +5428,8 @@ def mtp_head_always_loaded(ls, machine):
     """True when this llama-server does not know MTP drafting (`draft-mtp` not in its --help): older builds load the NextN layers with the model, so the plan must count them
     (the same guard mtp_layer_skipped uses for the dense fit). Unreadable help counts as 'loaded' too: the safe side."""
     try:
-        return "draft-mtp" not in ls_help(ls, machine.run)
+        h = ls_help(ls, machine.run)
+        return True if isinstance(h, FailedHelp) else "draft-mtp" not in h
     except Exception:
         return True
 
@@ -5335,7 +5439,8 @@ def mtp_layer_skipped(ls, extra, machine):
     (draft-mtp in its --help: builds with it load the NextN layers only when MTP is on, `load_mtp`; older builds load them with the model, so nothing is skipped there). Checked
     by loading Qwen3.8-27B with and without MTP on the pinned build (model buffer size) (one model, one build: not measured on the PC fit boundary)."""
     try:
-        return not any("draft-mtp" in x for x in extra) and "draft-mtp" in ls_help(ls, machine.run)
+        h = ls_help(ls, machine.run)
+        return not isinstance(h, FailedHelp) and not mtp_in_args(extra) and "draft-mtp" in h
     except Exception:
         return False
 
@@ -7626,7 +7731,10 @@ def llama_arg_env_lines(cmd, environ=None):
         # critic finding 12 and second critic finding 1: LLAMA_ARG_NO_HOST is --no-host's own variable, and -fa has no negated variable)
         neg = "LLAMA_ARG_" + name[len("LLAMA_ARG_NO_"):] if name.startswith("LLAMA_ARG_NO_") else None
         pos = neg if neg in LLAMA_ARG_NEG_ENV else name
-        if pos in passed:
+        if pos == "LLAMA_ARG_SPEC_TYPE" and pos in passed:      # critic 86226883 L2: --spec-type and LLAMA_ARG_SPEC_TYPE go through the same append handler: both are used
+            out.append(f"moe-cache: {name}={environ[name]} is set and the launcher passes {passed[pos]} {arg_after(cmd, passed[pos]) or ''}".rstrip()
+                       + ": llama-server adds the two lists together, so both are used (MTP is on if either has draft-mtp)")
+        elif pos in passed:
             v = arg_after(cmd, passed[pos]) or ""
             v = "" if re.match(r"--?[A-Za-z]", v) else v            # a switch (--jinja): the next token is another flag, not its value
             flag = ("--no-" + passed[pos].lstrip("-")) if pos != name else (f"{passed[pos]} VALUE" if v else passed[pos])     # a switch takes no value (third critic, finding 2)
@@ -7639,7 +7747,7 @@ def llama_arg_env_lines(cmd, environ=None):
             out.append(f"moe-cache: {name} is set but empty: ignored")
         elif name in KV_ENV_DRAFT:            # exact per path (Codex aa551d2b note 6, 3a3f83f4 note 3)
             md = arg_after(cmd, "-md", "--model-draft", "--spec-draft-model") or next((x for x in cmd if x.startswith(("-md=", "--model-draft=", "--spec-draft-model="))), None)
-            mtp = any("draft-mtp" in str(x) for x in cmd)
+            mtp = mtp_in_args(cmd, environ)
             how = ("the memory plan counts the draft model's weights and the MTP draft estimate, which sizes the draft KV cache as f16, not as this type" if md and mtp
                    else "the memory plan sizes the draft model's KV cache (-md) with it" if md
                    else "the MTP draft estimate sizes the draft KV cache as f16, not as this type" if mtp

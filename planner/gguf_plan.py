@@ -414,6 +414,21 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
         return None
 
 
+def draft_gguf_is_mtp(path):
+    """llama-server's own inference (common_speculative_types_from_gguf): a draft model file whose last block has `nextn.eh_proj.weight` is an MTP draft, so MTP drafting is on
+    when no --spec-type was given. False for an unreadable file or a dflash-architecture draft (that one is a different type)."""
+    try:
+        m = read_meta(shards(path)[0])
+        arch = m.get("general.architecture")
+        n = m.get(f"{arch}.block_count")
+        if not arch or arch == "dflash" or not isinstance(n, int) or n < 1:
+            return False
+        want = f"blk.{n - 1}.nextn.eh_proj.weight"
+        return any(name == want for name, _ in read_tensors(shards(path)[0]))
+    except Exception:
+        return False
+
+
 def read_meta(path):
     """-> {key: value} of the GGUF header: numbers and strings, arrays of numbers up to 4096 entries as lists (longer arrays are skipped)."""
     out = {}

@@ -41,11 +41,15 @@ p_off = gguf_plan.tune(pm, 65536, mtp=False, **kw); p_on = gguf_plan.tune(pm, 65
 w = lambda t: next(i for i in t["inputs"] if i["setting"] == "gpu_weights_mib")["value"]
 check(w(p_on) - w(p_off) == 75, f"tune: MTP off plans with {w(p_off)} MiB of weights, MTP on with {w(p_on)} (75 MiB more)")
 # critic f4fdfd51: MTP asked in any --spec-type form (also "ngram-simple,draft-mtp"), by the same helper everywhere the plan reads it; the multi-GPU plan counts it like tune()
-import ast
+import ast, io, contextlib, shutil
 src = open(os.path.join(R, "bin", "moe_cache.py"), encoding="utf-8").read()
-fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "mtp_in_args"]
-ns = {"os": os}; exec(compile(ast.Module(fns, []), "mtp_in_args", "exec"), ns)
-f = ns["mtp_in_args"]
+want = {"llama_config_ini_paths", "config_ini_spec_types", "hf_draft_cached_ggufs", "mtp_in_args"}
+fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in want]
+import glob as _glob, re as _re
+ns = {"os": os, "re": _re, "sys": sys, "glob": _glob, "LLAMA_SYSTEM_CONFIG": "/nonexistent/config.ini", "_MTP_NOTE_SHOWN": set()}
+sys.path.insert(0, os.path.join(R, "planner")); exec(compile(ast.Module(fns, []), "mtp_in_args", "exec"), ns)
+HOMEDIR = os.path.join(T, "home"); os.makedirs(HOMEDIR, exist_ok=True)      # hermetic: no real config.ini, no real env
+f = lambda a, e=None: ns["mtp_in_args"](a, {"HOME": HOMEDIR} if e is None else {"HOME": HOMEDIR, **e})
 check(f(["--spec-type", "draft-mtp"]) and f(["--spec-type", "ngram-simple,draft-mtp"]) and f(["--spec-type=draft-mtp"]) and not f(["--spec-type", "ngram-simple"]) and not f([]), "mtp_in_args: draft-mtp as a --spec-type value, in a list, or after '='")
 check(not f(["-m", "/models/draft-mtp-test.gguf"]) and not f(["--alias", "draft-mtp"]), "a model path or another argument that merely contains the text is not MTP (critic 6404c994)")
 check(f([], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}) and not f([], {"LLAMA_ARG_SPEC_TYPE": "ngram-simple"}) and f(["--spec-type", "ngram-simple"], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}) and f(["--spec_type", "draft-mtp"]) and f(["--spec_type=ngram-simple,draft-mtp"]) and not f(["--spec-type", "ngram-simple"], {}), "LLAMA_ARG_SPEC_TYPE and the command line add up (the same append handler: env draft-mtp + CLI ngram-simple keeps MTP); --spec_type too")
@@ -62,5 +66,32 @@ check(not chk(lm, False, lambda: calls.append(1) or True) and calls == [1], "a m
 check(w_old == w(p_on), f"mtp_head_loaded: an old build keeps the head's block in the weights estimate ({w_old} MiB, same as MTP on)")
 m_on = multigpu.plan(pm, 65536, [12000 * MiB], mtp=True)
 check(m_off is not None and m_on is not None and "skip_mtp=gguf_plan.skip_mtp_head(lay, mtp, mtp_head_loaded)" in open(os.path.join(R, "planner", "multigpu.py"), encoding="utf-8").read(), "multigpu plan counts the MTP head only when MTP is asked, like tune()")
-import shutil; shutil.rmtree(T, ignore_errors=True)
+# critic 0c0c8e32: a local draft GGUF with the MTP head switches MTP on when no --spec-type is given (llama-server's own inference)
+dm = os.path.join(T, "draft_mtp.gguf"); dn = os.path.join(T, "draft_plain.gguf")
+write_gguf(dm, meta, base[:2] + [("blk.2.nextn.eh_proj.weight", 10 * MiB)])
+write_gguf(dn, meta, base[:2])
+check(gguf_plan.draft_gguf_is_mtp(dm) and not gguf_plan.draft_gguf_is_mtp(dn) and not gguf_plan.draft_gguf_is_mtp(os.path.join(T, "missing.gguf")), "draft_gguf_is_mtp: the last block's nextn.eh_proj.weight marks an MTP draft")
+sys.path.insert(0, os.path.join(R, "bin"))
+check(f(["-md", dm]) and f(["--spec-draft-model=" + dm]) and not f(["-md", dn]) and not f(["-md", dm, "--spec-type", "ngram-simple"]), "mtp_in_args: a local MTP draft file counts when no --spec-type is given; an explicit --spec-type wins")
+# critic 86226883 M2: config.ini presets (default / * sections and keys before a section; other sections and other keys do not count), and the cached file of -hfd
+cfgdir = os.path.join(HOMEDIR, ".config", "llama.cpp"); os.makedirs(cfgdir, exist_ok=True)
+cfg = os.path.join(cfgdir, "config.ini")
+open(cfg, "w").write("spec-type = draft-mtp  ; comment\n[other-model]\nspec-type = draft-mtp\n")
+check(f([]), "config.ini: a key before any section counts")
+open(cfg, "w").write("[other-model]\nspec-type = draft-mtp\n[*]\nctx-size = 4096\n")
+check(not f([]), "config.ini: a named section and other keys do not count")
+open(cfg, "w").write("[*]\nspec-type = ngram-simple, draft-mtp\n")
+check(f([]) and f(["--spec-type", "ngram-simple"]), "config.ini: [*] spec-type adds up with the command line")
+ns["LLAMA_SYSTEM_CONFIG"] = cfg; os.remove(cfg)
+open(os.path.join(HOMEDIR, "sys.ini"), "w").write("[default]\nLLAMA_ARG_SPEC_TYPE=draft-mtp\n"); ns["LLAMA_SYSTEM_CONFIG"] = os.path.join(HOMEDIR, "sys.ini")
+check(f([]), "config.ini: the system file counts too")
+ns["LLAMA_SYSTEM_CONFIG"] = "/nonexistent/config.ini"
+snap = os.path.join(HOMEDIR, ".cache", "huggingface", "hub", "models--acme--drafty", "snapshots", "abc"); os.makedirs(snap)
+shutil.copy(dm, os.path.join(snap, "drafty-Q4_K_M.gguf"))
+err = io.StringIO()
+check(f(["-hfd", "acme/drafty:Q4_K_M"]) and not f(["-hfd", "acme/drafty:Q8_0"]) and f(["--hf-repo-draft=acme/drafty"]), "-hfd: the downloaded file is read for the MTP head")
+with contextlib.redirect_stderr(err):
+    r = f(["-hfd", "acme/other"])
+check(not r and "not downloaded yet" in err.getvalue(), "-hfd not downloaded: one line says the plan cannot know")
+shutil.rmtree(T, ignore_errors=True)
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

@@ -14,9 +14,9 @@ inline bool claim(bool sum_on, bool tmpl_off, bool gpu_dev, bool last_unclaim, b
 inline bool unclaim_after_block(int n_chunk, bool failed) {
     return failed || n_chunk > 1;
 }
-// critic 0c0c8e32: an unsplit block that ran while the nodes WERE claimed and did not take them means the pattern does not match this graph: stop for good, instead of
-// flipping with every reused graph (claim, miss, unclaim, one success, claim ...). While not claiming the nodes are not in the block's graph, so nothing is learned then.
-inline bool latch_off(int n_chunk, bool failed, bool was_claiming, bool took_sum) {
-    return !failed && n_chunk == 1 && was_claiming && !took_sum;
+// critic 0c0c8e32 / 86226883: an unsplit block whose graph HAS the nodes (offered: the scheduler placed the weighted multiply with the experts, whatever the flags say now; a reused graph keeps its scheduled placement) and that did not take them means the pattern does not match this graph: stop for good, instead of
+// flipping with every reused graph (claim, miss, unclaim, one success, claim ...). A graph scheduled while not claiming has no such nodes, so nothing is learned from it.
+inline bool latch_off(int n_chunk, bool failed, bool offered, bool took_sum) {
+    return !failed && n_chunk == 1 && offered && !took_sum;
 }
 }
