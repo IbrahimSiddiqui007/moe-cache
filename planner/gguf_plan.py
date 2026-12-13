@@ -1681,8 +1681,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     def draft_measured(u):
         """The draft context's MiB recorded at a load with MTP on at the target micro-batch u, or None. measured["drafts"] = {ub: MiB} (the launcher's lookup per -ub);
         a bare measured["draft_mib"] without it (older callers, tests) counts at every -ub."""
-        if mtp_draft_ub and int(mtp_draft_ub) != int(u):
-            return None             # the record has no draft micro-batch: a draft run at its own size is planned from the estimate (LAUNCHER-813, critic finding 4)
+        # LAUNCHER-1433: no guard on the draft micro-batch here: the launcher's lookup (load_record.lookup) hands over a recorded draft only when it was measured at a draft micro-batch
+        # at least as large as the plan's, so a plan with --spec-draft-n-ubatch 512 uses its own record and a smaller record never reaches this point
         by_ub = measured.get("drafts")
         if isinstance(by_ub, dict):
             v = by_ub.get(u, by_ub.get(str(u)))

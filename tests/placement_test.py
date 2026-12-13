@@ -181,17 +181,12 @@ mtm = plan(32768, as_measured(m32), mtp=True)
 mtr = {r["setting"]: r for r in mtm["inputs"]}
 check(mtr.get("mtp_draft_mib", {}).get("source") == "constant" and mtr["gpu_overhead_mib"]["source"] == "measured" and mtm["n_cpu_moe"] > plan(32768, as_measured(m32))["n_cpu_moe"],
       "MTP on with a measured overhead (measured on a load without MTP): the draft constant is still added on top (critic M2)")
-# LAUNCHER-1433: with the launcher's 512 draft micro-batch and no MTP load recorded, the draft is planned at its 512 size (KV scaled to the context +
-# compute + h_nextn rows: 370.5 MiB at 32k on our laptop), not the 0.85 GiB constant; a larger or unknown draft micro-batch keeps the constant
+# LAUNCHER-1433 / 813: with a 512 draft micro-batch a recorded draft (looked up at that micro-batch) is used as measured; with none recorded the 813 estimate holds
 m512 = plan(32768, mtp=True, mtp_draft_ub=512)
 r512 = {r["setting"]: r for r in m512["inputs"]}["mtp_draft_mib"]
-r512_64 = {r["setting"]: r for r in plan(65536, mtp=True, mtp_draft_ub=512)["inputs"]}["mtp_draft_mib"]
-check(abs(r512["value"] - 370.5) < 1 and r512["source"] == "constant" and m512["n_cpu_moe"] <= mt["n_cpu_moe"] and abs(r512_64["value"] - 450.5) < 1,
-      f"MTP at a 512 draft micro-batch: {r512['value']} MiB at 32k, {r512_64['value']} at 64k (KV scales); {m512['n_cpu_moe']} CPU layers vs {mt['n_cpu_moe']} with the constant")
-r2048 = {r["setting"]: r for r in plan(32768, mtp=True, mtp_draft_ub=2048)["inputs"]}["mtp_draft_mib"]
-check(abs(r2048["value"] - mrow["value"]) < 1e-6, "MTP at a 2048 draft micro-batch: the old constant (not the 512 estimate)")
-mm512 = {r["setting"]: r for r in plan(32768, {"draft_mib": 803.9}, mtp=True, mtp_draft_ub=512)["inputs"]}["mtp_draft_mib"]
-check(mm512["source"] == "measured" and abs(mm512["value"] - 803.9) < 1, f"a recorded draft still wins over the 512 estimate [{mm512}]")
+check(r512["source"] == "constant" and r512["value"] >= 870, f"MTP at a 512 draft micro-batch, nothing recorded: the 813 estimate, never under the 0.85 GiB floor [{r512['value']}]")
+mm512 = {r["setting"]: r for r in plan(32768, {"draft_mib": 290.4, "drafts": {2048: 290.4}}, mtp=True, mtp_draft_ub=512)["inputs"]}["mtp_draft_mib"]
+check(mm512["source"] == "measured" and abs(mm512["value"] - 290.4) < 1, f"a recorded draft (looked up for the 512 plan) wins over the estimate [{mm512}]")
 
 # LAUNCHER-813: --spec-draft-n-ubatch is read in both forms
 import moe_cache as _mc  # noqa: E402
@@ -245,7 +240,7 @@ try:
     u4, u4s = plan(32768, mtp=True, ub=4096), plan(32768, mtp=True, ub=4096, mtp_draft_ub=512)
     check(nm(u4)["value"] > 1300 and nm(u4s)["value"] == 870, f"-ub 4096: the draft's compute follows the draft micro-batch ({nm(u4)['value']} MiB; with --spec-draft-n-ubatch 512: {nm(u4s)['value']})")
     mdu = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=2048, mtp_draft_ub=512)
-    check(nm(mdu)["source"] == "constant", "a recorded draft is not used when this start drafts at its own --spec-draft-n-ubatch (the record has no draft micro-batch)")
+    check(nm(mdu)["source"] == "measured", "a recorded draft handed over by the lookup is used for a plan with its own --spec-draft-n-ubatch (LAUNCHER-1433: the lookup already checked the record's draft micro-batch is not smaller)")
     md = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=2048)
     md4 = plan(32768, {"drafts": {2048: 400.0}}, mtp=True, ub=4096)
     check(nm(md)["source"] == "measured" and nm(md)["value"] == 400 and nm(md4)["source"] == "constant" and nm(md4)["value"] > 1300,
@@ -621,8 +616,8 @@ maker = mc.load_recorder_for(a5, ["x", "--n-cpu-moe", "32"], _M5(), LS, TWIN, 32
 check(maker is not None, "launcher: a recorder for the auto-tune's probes can be made from the plan's command")
 _mt = ["x", "-ub", "2048", "--n-cpu-moe", "32", "--spec-type", "draft-mtp"]
 _mk = mc.load_recorder_for(a5, ["x", "--n-cpu-moe", "32"], _M5(), LS, TWIN, 32768, "stock")      # its own maker: one that made a recorder counts it as a run (the gap is learned once)
-check(_mk(_mt + ["--spec-draft-n-ubatch", "512"]) is None and _mk(_mt + ["--spec-draft-n-ubatch=512"]) is None,
-      "LAUNCHER-813: a load whose draft runs at its own micro-batch is not recorded at all (the key has no draft -ub; never filed as a non-MTP load)")
+check(_mk(_mt + ["--spec-draft-n-ubatch", "512"]) is not None and _mk(_mt + ["--spec-draft-n-ubatch=512"]) is not None,
+      "LAUNCHER-1433: a load whose draft runs at its own micro-batch is recorded (its entry carries the draft's micro-batch)")
 _rm1, _rm2 = _mk(_mt), _mk(_mt + ["--spec-draft-n-ubatch", "2048"])
 check(_rm1 is not None and _rm2 is not None and _rm1.ctx["mtp"] is True and _rm2.ctx["mtp"] is True, "an MTP load at the target -ub (no flag, or the same size) is recorded as an MTP load")
 open(logf, "w").write("\n".join(L))

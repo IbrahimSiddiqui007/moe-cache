@@ -3115,8 +3115,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
         if any(x in RECORD_SKIP_FLAGS or x.startswith(tuple(f + "=" for f in RECORD_SKIP_FLAGS)) for x in cmd) or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") not in (None, "99", "999"):
             return None                     # the user's own tensor placement or GPU split: the weights figure would not be the plan's (critic M4)
         ub_run = ub_of_cmd(cmd, ctx)            # LAUNCHER-1480: the micro-batch llama.cpp runs (your -ub capped by -b and the context): the record's key
-        if mtp_in_args(cmd) and draft_ub_of(cmd) is not None and draft_ub_of(cmd) != ub_run:
-            return None                     # LAUNCHER-813: the draft ran at its own --spec-draft-n-ubatch; the record key has no draft micro-batch, so nothing is recorded (critic 27b0c837 #1)
+        # LAUNCHER-1433: a draft at its own --spec-draft-n-ubatch IS recorded now: the entry carries the draft's micro-batch (draft_ub, from its log line) and the lookup uses it only for plans that give the draft at least that
         runs[0] += 1
         free_plan = getattr(a, "plan_free_mib", None)
         if runs[0] == 1 and free_plan and getattr(a, "plan_free_source", None) in ("nvidia-smi", "nvidia-smi-free"):
@@ -5083,7 +5082,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
         ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
         for u in ubs:
-            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=(draft_ub or MTP_DRAFT_UB) if mtp else None)
+            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
                 if k in m:
                     out[k] = m[k]
@@ -8890,15 +8889,6 @@ def _max_floor(*floors):
     """The highest of the fit limits given (None = none)."""
     f = [x for x in floors if x is not None]
     return max(f) if f else None
-
-
-def draft_ub_of(cmd):
-    """The MTP draft's micro-batch the command sets (--spec-draft-n-ubatch N or =N), or None (not set, or not a number): the same reading for the load record
-    and the edge lookup, so a served failure is found again under the key it was stored with."""
-    v = arg_after(cmd, "--spec-draft-n-ubatch")
-    if v is None:
-        v = next((str(x).split("=", 1)[1] for x in cmd if str(x).startswith("--spec-draft-n-ubatch=")), None)
-    return int(v) if (v or "").isdigit() and int(v) > 0 else None
 
 
 def served_oom_line(line):
