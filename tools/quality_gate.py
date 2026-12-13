@@ -213,13 +213,25 @@ def main():
                 for p in [os.path.join(ROOT, "README.md")] + sorted(os.path.join(ROOT, "docs", d, x) for d in ("", "guides", "reference", "results") for x in os.listdir(os.path.join(ROOT, "docs", d)) if x.endswith(".md")):
                     f.write(open(p, encoding="utf-8", errors="replace").read())
         base = os.path.join(a.cache_dir or a.out, "base_plugin.kld" if a.plugin_base else "base.kld")
-        if os.path.isfile(base):
+        # a plugin base is reused only with its .ok mark, written after the plugin was seen active in it: a base left by a run where the plugin
+        # disabled itself was reused once and voided a gate (n1214qgq4, 12-13 18:16)
+        base_ok = base + ".ok"
+        if os.path.isfile(base) and a.plugin_base and not os.path.isfile(base_ok):
+            print(f"1. KL: {base} has no {os.path.basename(base_ok)} mark (the plugin was not seen active when it was written): not reused, written again")
+        if os.path.isfile(base) and (not a.plugin_base or os.path.isfile(base_ok)):
             print(f"1. KL: {bname} base logits reused from", base)
         else:
             print(f"1. KL: {bname} (f16 KV) writes the base logits")
+            if a.plugin_base and os.path.isfile(base_ok):
+                os.remove(base_ok)
             btxt = run_ppl(a, base, False, base_env, [], os.path.join(a.out, "kl_plugin_base.log" if a.plugin_base else "kl_stock.log"))
             if a.plugin_base and not re.search(r"moe-cache: (cache mode|pass-through mode)", btxt or ""):
-                print("FAIL: the plugin was not active in the base run (--base-lib)"); sys.exit(2)
+                if os.path.isfile(base):
+                    os.replace(base, base + ".VOID")
+                print(f"FAIL: the plugin was not active in the base run (--base-lib); its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
+            if a.plugin_base:
+                with open(base_ok, "w", encoding="utf-8") as f:
+                    f.write("the plugin was active in the base run that wrote " + os.path.basename(base) + "\n")
         if a.stock_only:
             print("stock KL base ready"); a.no_kl = True
     if not a.no_kl:
