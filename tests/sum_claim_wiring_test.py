@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""PATCH-127: the claim rule (tests/sum_claim_test.cpp) is the one supports_op uses, a split block and a failed GPU block stop the claim, an unsplit block restores it."""
+import os, re, subprocess, sys, tempfile
+import atexit as _ae, shutil as _sh, tempfile as _tf
+_mk, _made = _tf.mkdtemp, []
+_tf.mkdtemp = lambda *a, **k: (_made.append(_mk(*a, **k)) or _made[-1])      # every temp folder this test makes is removed when it ends
+_ae.register(lambda: [_sh.rmtree(d, ignore_errors=True) for d in _made])
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+rd = lambda *p: open(os.path.join(R, *p), encoding="utf-8").read()
+dev, be, comp, st = rd("src", "mc_device.inl"), rd("src", "mc_backend.inl"), rd("src", "mc_compute.inl"), rd("src", "mc_state_gpu.h")
+bad = 0
+def check(ok, m):
+    global bad
+    print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
+check("mcsum::claim(gpu_sum_on(), tmpl_off, S().gpu_dev != nullptr, S().sum_unclaim.load(" in dev, "dev_supports_op claims the sum nodes through mcsum::claim")
+check("std::atomic<bool> sum_unclaim" in st, "the state keeps the flag")
+check(re.search(r"s\.gpu_split_blocks\+\+;\s*s\.sum_unclaim\.store\(true", be) is not None, "the split-in-parts return path stops the claim")
+check("s.sum_unclaim.store(mcsum::unclaim_after_block((int) n_chunk, false)" in be, "the normal end of a block sets the flag from its chunk count (whole -> claim again)")
+check(re.search(r"void gpu_failed_cleanup\([^)]*\) \{\s*s\.sum_unclaim\.store\(true", comp) is not None, "a failed GPU block stops the claim")
+t = tempfile.mkdtemp(); exe = os.path.join(t, "sc")
+r = subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I" + os.path.join(R, "src"), os.path.join(R, "tests", "sum_claim_test.cpp"), "-o", exe], capture_output=True, text=True)
+check(r.returncode == 0, "sum_claim_test.cpp builds" + ((": " + r.stderr[:200]) if r.returncode else ""))
+if r.returncode == 0:
+    r2 = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    check(r2.returncode == 0 and "sum_claim: ok" in r2.stdout, "sum_claim_test passes")
+print(f"sum claim wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)

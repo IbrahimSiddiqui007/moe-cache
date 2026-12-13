@@ -2,6 +2,10 @@
 """critic 644ebfd7 L4: kill_my_children sends SIGTERM first (a child that traps it gets to finish: it writes a marker) and SIGKILL only after the grace time to a child
 that ignores TERM. Linux only."""
 import importlib.util, os, subprocess, sys, tempfile, time
+import atexit as _ae, shutil as _sh, tempfile as _tf
+_mk, _made = _tf.mkdtemp, []
+_tf.mkdtemp = lambda *a, **k: (_made.append(_mk(*a, **k)) or _made[-1])      # every temp folder this test makes is removed when it ends
+_ae.register(lambda: [_sh.rmtree(d, ignore_errors=True) for d in _made])
 if not sys.platform.startswith("linux"):
     print("skip: Linux only"); sys.exit(0)
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

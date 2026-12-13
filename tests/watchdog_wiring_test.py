@@ -2,6 +2,10 @@
 """UPSTREAM-659: the graph watchdog is wired into be_compute (outermost call arms and disarms through an RAII scope), the thread is detached (no join under the
 Windows loader lock), and the two switches are documented. The behaviour itself: tests/watchdog_test.cpp (g++ -std=c++17 -Isrc tests/watchdog_test.cpp)."""
 import os, re, subprocess, sys, tempfile
+import atexit as _ae, shutil as _sh, tempfile as _tf
+_mk, _made = _tf.mkdtemp, []
+_tf.mkdtemp = lambda *a, **k: (_made.append(_mk(*a, **k)) or _made[-1])      # every temp folder this test makes is removed when it ends
+_ae.register(lambda: [_sh.rmtree(d, ignore_errors=True) for d in _made])
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 rd = lambda *p: open(os.path.join(R, *p), encoding="utf-8").read()
 c, h = rd("src", "mc_compute.inl"), rd("src", "mc_watchdog.h")

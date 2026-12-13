@@ -17,6 +17,7 @@ struct state_gpu_t {
     std::atomic<uint64_t> hyb_ens_ns{0}, hyb_set_ns{0};   // hybrid_put: time making sure the expert is in RAM (a read from the SSD if it was evicted) / uploading it to the bank
     std::atomic<uint64_t> hyb_ph_ns[7] = {};            // hybrid_group phase time: scan, build graph, input copies, launch, CPU misses, GPU wait, read-back (ns, summed over layer steps)
     std::atomic<uint64_t> gpu_segments{0}, gpu_fallbacks{0}, gpu_nomem{0}, gpu_split_blocks{0};   // gpu_nomem: blocks kept on the CPU because the GPU had too little free memory; gpu_split_blocks: blocks run in parts (N23)
+    std::atomic<bool> sum_unclaim{false};               // PATCH-127 (mc_sum_claim.h): the last GPU block was split or failed: supports_op does not claim the router-weight MUL / expert-sum ADD
     std::atomic<uint64_t> gpu_up_bytes{0}, gpu_up_saved{0};     // gpu_up_saved: idea P11, bytes whose upload a held GPU copy made unnecessary
     // LAUNCHER-1462 (mc_block_check.h): the result of every GPU long-prompt block is checked for NaN / inf; a bad one is computed again on the CPU
     bool   gpu_giveback = true;                         // MOE_CACHE_GPU_GIVEBACK=0 turns the PLUGIN-1383 b give-back of the block buffer off

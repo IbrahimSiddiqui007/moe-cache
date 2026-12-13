@@ -4,6 +4,10 @@ started with a stand-in llama-server against a cache folder holding old saves. C
 a new one stays; a `--slot-save-path` of yours stays unpruned even when it lies under the cache's slots/ folder; MOE_CACHE_SLOT_SAVE_DAYS=0 and --exact keep everything.
 Linux only (skips elsewhere)."""
 import os, signal, subprocess, sys, tempfile, time
+import atexit as _ae, shutil as _sh, tempfile as _tf
+_mk, _made = _tf.mkdtemp, []
+_tf.mkdtemp = lambda *a, **k: (_made.append(_mk(*a, **k)) or _made[-1])      # every temp folder this test makes is removed when it ends
+_ae.register(lambda: [_sh.rmtree(d, ignore_errors=True) for d in _made])
 if not sys.platform.startswith("linux"):
     print("skip: Linux only"); sys.exit(0)
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -38,6 +38,7 @@ void note_gpu_fallback(state_t & s, const char * why) {
 // PLUGIN-1404: the GPU blocks are not off for good: they wait a growing number of graphs (mcguard::throw_backoff_graphs) and are tried again; the hybrid
 // bank (its allocator may be in an unknown state) stays off. After too many throws the GPU blocks stay off.
 void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
+    s.sum_unclaim.store(true, std::memory_order_relaxed);        // PATCH-127: the GPU blocks failed: the sum nodes are not claimed until a block runs again
     unsigned long long wait = mcguard::throw_backoff_graphs(++c->gpu_throw_fails);
     if (c->galloc_in_alloc) {
         wait = 0;                       // an allocation-time throw ends the GPU blocks (see below)

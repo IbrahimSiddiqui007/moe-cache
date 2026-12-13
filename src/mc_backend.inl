@@ -1195,6 +1195,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             }
             s.gpu_segments++;
             s.gpu_split_blocks++;
+            s.sum_unclaim.store(true, std::memory_order_relaxed);        // PATCH-127: a split block leaves the sum nodes to the CPU: stop claiming them
             return true;
         }
     }
@@ -1854,6 +1855,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     if (n_chunk > 1) {
         s.gpu_split_blocks++;
     }
+    s.sum_unclaim.store(mcsum::unclaim_after_block((int) n_chunk, false), std::memory_order_relaxed);      // PATCH-127
     if (e1) {
         const int k = n_chunk > 1 ? 1 : 0;
         const uint64_t rows = pack_ids ? (uint64_t) (pack_ids->ne[0] * pack_ids->ne[1]) : 0;

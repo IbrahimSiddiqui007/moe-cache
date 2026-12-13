@@ -2,6 +2,10 @@
 """LAUNCHER-1429 #13: slot saves of OTHER model tags older than 30 days are deleted at start (one line per file + a total); the current tag's saves, new files, anything
 that is a symlink or points out of the folder, and a --slot-save-path outside the launcher's cache are never touched; --exact and MOE_CACHE_SLOT_SAVE_DAYS=0 turn it off."""
 import importlib.util, os, sys, tempfile, time
+import atexit as _ae, shutil as _sh, tempfile as _tf
+_mk, _made = _tf.mkdtemp, []
+_tf.mkdtemp = lambda *a, **k: (_made.append(_mk(*a, **k)) or _made[-1])      # every temp folder this test makes is removed when it ends
+_ae.register(lambda: [_sh.rmtree(d, ignore_errors=True) for d in _made])
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sp = importlib.util.spec_from_file_location("mc", os.path.join(R, "bin", "moe_cache.py")); mc = importlib.util.module_from_spec(sp); sp.loader.exec_module(mc)
 bad = 0
