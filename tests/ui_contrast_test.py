@@ -31,6 +31,9 @@ for name, th in (("light", light), ("dark", dark)):
         check(fg in th and bg in th, f"{name}: --{fg} / --{bg} exist")
         if fg in th and bg in th:
             check(ratio(th[fg], th[bg]) >= 4.5, f"{name}: {fg} on {bg} is {ratio(th[fg], th[bg]):.2f}:1 (AA needs 4.5)")
+# every text use of the accent colour (a `color:var(--accent` that is not a background / border) must be --accent-text (DOCS-031, critic F7)
+bad = [m.group(0) for m in re.finditer(r"(?<![-a-z])color:\s*var\(--accent[,)]", html)]
+check(not bad, f"no text colour uses the bare --accent (below AA): {bad}")
 for sel in ("a", ".chip.tps", "#log .u", "#monlogbox .src.plugin"):
     m = re.search(re.escape(sel) + r" \{ color:var\(--([a-z-]+)\)", html)
     check(m and m.group(1) == "accent-text", f"{sel} uses --accent-text for its text colour")

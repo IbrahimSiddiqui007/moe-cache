@@ -48,12 +48,16 @@ check(all(f"`{s}`" in doc for s in pf.SOURCES), "launch_plan.md explains every s
 
 # DOCS-742
 readme = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
-check(re.search(r"Start-up is slower with the plugin.*our test PC.*2026-11-06.*two runs per arm.*21.1 and 22.1 s.*13.9 and 12.8 s", readme) is not None, "README: start-up time of the plugin on a model that fits in RAM, with machine, date, runs and both stock values")
+check(re.search(r"Start-up through the launcher is slower.*our test PC.*2026-11-06.*two runs per arm.*21.1 and 22.1 s.*13.9 and 12.8 s", readme) is not None, "README: start-up time of the plugin on a model that fits in RAM, with machine, date, runs and both stock values")
 import csv
 check("resolved_plan" in next(csv.reader(open(os.path.join(HERE, "benchmarks", "reference.csv"), encoding="utf-8"))), "benchmarks/reference.csv has the resolved_plan column")
 
 # BENCH-1294
 bd = open(os.path.join(HERE, "benchmarks", "README.md"), encoding="utf-8").read()
+# DECODE-817 (long-prompt default excludes dense models)
+src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+m = re.search(r"a\.long_prompt = a\.lp_explicit or \(ax\.default_on\(\"long-prompt\"\)[^\n]*", src)
+check(m is not None and " not dense " in m.group(0), "DECODE-817: the long-prompt default is off for dense models (moe_cache.py, 'not dense' in the long_prompt default line)")
 check("`resolved_plan`" in bd and "plan_hash" in bd, "benchmarks/README.md documents resolved_plan next to plan_hash")
 
 print("bugrows_test:", "ok" if not fails else f"{fails} failure(s)")
