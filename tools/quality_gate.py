@@ -145,6 +145,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--llama-server", required=True); ap.add_argument("--perplexity", required=True); ap.add_argument("--model", required=True)
     ap.add_argument("--lib", default="", help="the plugin library (libggml-moe-cache.so / ggml-moe-cache.dll); not needed with --no-plugin")
+    ap.add_argument("--base-lib", "--plugin-base", dest="plugin_base", action="store_true",
+                    help="CACHE-1421: the base (KL logits and task answers) also runs the plugin (--lib, same memory settings) WITHOUT the level, --env and --args: "
+                         "isolates a candidate setting on the plugin path, and fits a model bigger than RAM, where a stock base would page the whole file. "
+                         "Its own cache files (base_plugin.kld, tasks_plugin_base.json)")
     ap.add_argument("--no-plugin", action="store_true", help="candidate = stock llama.cpp with --args (e.g. upstream --moe-cache-mib 1024), no plugin: measures a llama.cpp option against stock")
     ap.add_argument("--level", required=True, choices=sorted(LEVELS)); ap.add_argument("--smoke", action="store_true", help="CI smoke limits (small model)")
     ap.add_argument("--n-cpu-moe", default="999"); ap.add_argument("--ngl", default="99"); ap.add_argument("--ctx", type=int, default=4096)
@@ -166,6 +170,8 @@ def main():
         sys.exit("--stock-only needs --cache-dir")
     if not a.lib and not a.no_plugin:
         sys.exit("--lib is needed unless --no-plugin")
+    if a.plugin_base and a.no_plugin:
+        sys.exit("--base-lib runs the plugin in the base; --no-plugin has no plugin: choose one")
     a.out = a.out or tempfile.mkdtemp(prefix="qgate_")
     os.makedirs(a.out, exist_ok=True)
     if a.cache_dir:
@@ -195,7 +201,10 @@ def main():
                 print(f"memory: whole-server cap {lim:.1f} GB for the plugin runs (the launcher's limit; MOE_CACHE_MAX_RAM_GB or --ram-env changes it)")
     print(f"quality gate, level {a.level}{' (smoke limits)' if a.smoke else ''}: KLD <= {kld_max}, top-1 >= {top_min} %, tasks >= stock - {tol}; out {a.out}")
     print(f"candidate: env {cand_env}, args {cand_args}")
-    res, fails = {"level": a.level, "smoke": a.smoke, "model": os.path.basename(a.model), "env": cand_env, "args": cand_args, "no_plugin": a.no_plugin, "window": a.window, "chunks": a.chunks}, []
+    base_env = dict(plug) if a.plugin_base else {}
+    bname = "plugin base (the plugin, without the candidate's settings)" if a.plugin_base else "stock"
+    print(f"base: {bname}")
+    res, fails = {"base": "plugin" if a.plugin_base else "stock", "level": a.level, "smoke": a.smoke, "model": os.path.basename(a.model), "env": cand_env, "args": cand_args, "no_plugin": a.no_plugin, "window": a.window, "chunks": a.chunks}, []
     res["max_ram_gb"] = (plug.get("MOE_CACHE_MAX_RAM_GB") or os.environ.get("MOE_CACHE_MAX_RAM_GB") or "plugin default") if not a.no_plugin else None     # LAUNCHER-1249: the whole-server cap the plugin runs had (None: no plugin run)
     if not a.no_kl:
         if not a.text:
@@ -203,12 +212,14 @@ def main():
             with open(a.text, "w", encoding="utf-8") as f:
                 for p in [os.path.join(ROOT, "README.md")] + sorted(os.path.join(ROOT, "docs", d, x) for d in ("", "guides", "reference", "results") for x in os.listdir(os.path.join(ROOT, "docs", d)) if x.endswith(".md")):
                     f.write(open(p, encoding="utf-8", errors="replace").read())
-        base = os.path.join(a.cache_dir or a.out, "base.kld")
+        base = os.path.join(a.cache_dir or a.out, "base_plugin.kld" if a.plugin_base else "base.kld")
         if os.path.isfile(base):
-            print("1. KL: stock base logits reused from", base)
+            print(f"1. KL: {bname} base logits reused from", base)
         else:
-            print("1. KL: stock (f16 KV) writes the base logits")
-            run_ppl(a, base, False, {}, [], os.path.join(a.out, "kl_stock.log"))
+            print(f"1. KL: {bname} (f16 KV) writes the base logits")
+            btxt = run_ppl(a, base, False, base_env, [], os.path.join(a.out, "kl_plugin_base.log" if a.plugin_base else "kl_stock.log"))
+            if a.plugin_base and not re.search(r"moe-cache: (cache mode|pass-through mode)", btxt or ""):
+                print("FAIL: the plugin was not active in the base run (--base-lib)"); sys.exit(2)
         if a.stock_only:
             print("stock KL base ready"); a.no_kl = True
     if not a.no_kl:
@@ -238,14 +249,17 @@ def main():
             print("   old absolute rule (kept for continuity): " + ("would fail: " + "; ".join(absolute) if absolute else "would pass"))
         fails.extend(fl)
     if not a.no_tasks:
-        s_out = os.path.join(a.cache_dir, "tasks_stock.json") if a.cache_dir else ""
+        tname = "tasks_plugin_base.json" if a.plugin_base else "tasks_stock.json"
+        s_out = os.path.join(a.cache_dir, tname) if a.cache_dir else ""
         if s_out and os.path.isfile(s_out):
-            print("3. tasks: stock run reused from", s_out)
+            print(f"3. tasks: {bname} run reused from", s_out)
         else:
-            print("3. tasks: stock server")
-            s_out, _ = serve_and_run_tasks(a, {}, [], "stock", a.port)
+            print(f"3. tasks: {bname} server")
+            s_out, blog = serve_and_run_tasks(a, base_env, [], "plugin_base" if a.plugin_base else "stock", a.port)
+            if a.plugin_base and not re.search(r"moe-cache: (cache mode|pass-through mode)", blog or ""):
+                print("FAIL: the plugin was not active in the base server (--base-lib)"); sys.exit(2)
             if a.cache_dir:
-                shutil.copy(s_out, os.path.join(a.cache_dir, "tasks_stock.json"))
+                shutil.copy(s_out, os.path.join(a.cache_dir, tname))
         if a.stock_only:
             print("stock task run ready"); sys.exit(0)
         print("4. tasks: candidate server")

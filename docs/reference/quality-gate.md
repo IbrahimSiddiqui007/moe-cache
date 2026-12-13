@@ -15,6 +15,8 @@ so they pass this gate instead: *the meaning has to match* (rule of 2026-10-29).
 | Task score | the 202 exact-answer tasks of `tools/quality_tasks.json`, greedy, through `llama-server` (`tools/quality_yardstick.py run --tasks-only`) | the same tasks on the stock server |
 | Loops (IQ2 failure mode) | the yardstick's repeat detector on the task answers | stock |
 
+`--base-lib` (CACHE-1421): the base (KL logits and task answers) runs the same plugin with the same memory settings, without the level, `--env` and `--args`. It judges one setting on the plugin path alone (for example `--env GGML_SCHED_HANDOVER=1`), and it fits a model bigger than RAM, where a stock base would page the whole file. Its cache files are `base_plugin.kld` and `tasks_plugin_base.json`; `gate.json` records `"base": "plugin"`.
+
 ## Levels and thresholds
 
 A level = the settings of one approximate package. A run passes when **all three** limits hold.
