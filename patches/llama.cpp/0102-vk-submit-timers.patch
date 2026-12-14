@@ -1,0 +1,113 @@
+# 0102 vk-submit-timers (TEST CODE, throwaway kit only): GGML_VK_SUBMIT_TIMERS=N splits ggml-vulkan graph_compute host time into record / submit / ready, small (<400 nodes) vs large. DECODE-1346 D2 kill test (minmax-research-1, 12-14).
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 0a8cb91f7..76ee097aa 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -987,10 +987,47 @@ static vk_command_buffer* ggml_vk_create_cmd_buffer(vk_device& device, vk_comman
+     return &p.cmd_buffers[p.cmd_buffers.size()-1];
+ }
+ 
++// ---- 0102 vk-submit-timers (TEST CODE, throwaway kit only; GGML_VK_SUBMIT_TIMERS=N, off by default) ----------------------
++// Splits the host time of ggml_backend_vk_graph_compute (what the scheduler's ho-timers count as issue_small / issue_large)
++// into: submit = the driver's queue submit call (vkQueueSubmit), ready = waiting for a submission's ready flag before it,
++// record = the rest (building and recording the command buffers, descriptor updates, bookkeeping). Small = under 400 nodes
++// (the ho-timers line). One stderr line every N small calls (N >= 2; 1 = every 4096). Main-thread calls only.
++#include <chrono>
++static int      vst_on = -1;
++static uint64_t vst_every = 4096;
++static bool     vst_in_gc = false;
++static double   vst_cur_submit_us, vst_cur_ready_us;
++static uint64_t vst_cur_nsub;
++struct vst_acc { uint64_t calls; double nodes, total_us, submit_us, ready_us, nsub; };
++static vst_acc  vst_small, vst_large;
++static inline int64_t vst_now(void) {
++    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++static bool vst_enabled(void) {
++    if (vst_on < 0) {
++        const char * e = getenv("GGML_VK_SUBMIT_TIMERS");
++        vst_on = (e && atoi(e) != 0) ? 1 : 0;
++        if (vst_on && atoi(e) >= 2) { vst_every = (uint64_t) atoi(e); }
++        if (vst_on) {
++            fprintf(stderr, "moe-cache: vk-submit-timers: on (patch 0102, test code), one line per %llu small graph_compute calls, us per call\n", (unsigned long long) vst_every);
++        }
++    }
++    return vst_on == 1;
++}
++static void vst_print_acc(const char * name, const vst_acc & a) {
++    const double c = a.calls ? (double) a.calls : 1.0;
++    const double rec = (a.total_us - a.submit_us - a.ready_us) / c;
++    fprintf(stderr, " %s: calls %llu nodes/call %.1f total %.1f record %.1f submit %.1f ready %.1f submits/call %.2f;",
++            name, (unsigned long long) a.calls, a.nodes / c, a.total_us / c, rec, a.submit_us / c, a.ready_us / c, a.nsub / c);
++}
++// ---- end 0102 ---------------------------------------------------------------------------------------------------------
++
+ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+     if (ctx->seqs.empty()) {
+         if (fence) {
++            const int64_t vs0 = vst_in_gc ? vst_now() : 0;
+             ctx->p->q->handle->submit({}, fence);
++            if (vs0) { vst_cur_submit_us += (double) (vst_now() - vs0) * 1e-3; vst_cur_nsub++; }
+         }
+         return;
+     }
+@@ -1023,9 +1060,11 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+     for (const auto& sequence : ctx->seqs) {
+         for (const auto& submission : sequence) {
+             if (submission.ready) {
++                const int64_t vr0 = vst_in_gc ? vst_now() : 0;
+                 while (submission.ready->load(std::memory_order_acquire) < submission.ready_value) {
+                     YIELD();
+                 }
++                if (vr0) { vst_cur_ready_us += (double) (vst_now() - vr0) * 1e-3; }
+             }
+             stage_flags.push_back({});
+             idx++;
+@@ -1064,7 +1103,9 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+         }
+     }
+ 
++    const int64_t vs0 = vst_in_gc ? vst_now() : 0;
+     ctx->p->q->handle->submit(submit_infos, fence);
++    if (vs0) { vst_cur_submit_us += (double) (vst_now() - vs0) * 1e-3; vst_cur_nsub++; }
+ 
+     ctx->seqs.clear();
+ }
+@@ -17646,9 +17687,36 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
+     return status;
+ }
+ 
++static ggml_status ggml_backend_vk_graph_compute_timed(ggml_backend_t backend, ggml_cgraph * cgraph) {
++    if (!vst_enabled()) {
++        return ggml_backend_vk_graph_compute_impl(backend, cgraph);
++    }
++    vst_cur_submit_us = 0.0; vst_cur_ready_us = 0.0; vst_cur_nsub = 0;
++    vst_in_gc = true;
++    const int64_t t0 = vst_now();
++    ggml_status st;
++    try {
++        st = ggml_backend_vk_graph_compute_impl(backend, cgraph);
++    } catch (...) {
++        vst_in_gc = false;
++        throw;
++    }
++    const double total = (double) (vst_now() - t0) * 1e-3;
++    vst_in_gc = false;
++    vst_acc & a = cgraph->n_nodes < 400 ? vst_small : vst_large;
++    a.calls++; a.nodes += cgraph->n_nodes; a.total_us += total; a.submit_us += vst_cur_submit_us; a.ready_us += vst_cur_ready_us; a.nsub += (double) vst_cur_nsub;
++    if (cgraph->n_nodes < 400 && vst_small.calls % vst_every == 0) {
++        fprintf(stderr, "moe-cache: vk-submit-timers: us/call;");
++        vst_print_acc("small", vst_small);
++        vst_print_acc("large", vst_large);
++        fprintf(stderr, "\n");
++    }
++    return st;
++}
++
+ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+     try {
+-        return ggml_backend_vk_graph_compute_impl(backend, cgraph);
++        return ggml_backend_vk_graph_compute_timed(backend, cgraph);
+     } catch (const vk::OutOfDeviceMemoryError & e) {
+         return ggml_vk_compute_failure(backend, e.what(), GGML_STATUS_ALLOC_FAILED);
+     } catch (const vk::OutOfHostMemoryError & e) {
