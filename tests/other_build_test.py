@@ -23,6 +23,7 @@ import gguf_plan            # noqa: E402
 import load_record as lr    # noqa: E402
 
 MIB = 1048576
+kv_name_ = lambda kv: lr.kv_name(kv)
 fails = []
 
 
@@ -33,7 +34,7 @@ def check(cond, msg):
 
 
 if os.name == "nt":
-    print("other build checks: run on Linux and macOS only")
+    print("SKIP other build checks: run on Linux and macOS only (the header twin is a sparse file)")
     sys.exit(0)
 
 from twin35b import make_twin   # noqa: E402
@@ -73,10 +74,11 @@ def rows(measured):
     return {r["setting"]: r for r in t["inputs"]}, t
 
 
-def store(ls, tag, at="2026-12-14T12:39:00", scale=1.0):
-    ent = lr.entries(lv4, 32768, 2048, ("f16", "f16"), "plugin", False, gguf_plan.gpu_expert_bytes(lay, 27) / MIB, None, "room", n_cpu_moe=27)
+def store(ls, tag, at="2026-12-14T12:39:00", scale=1.0, engine="plugin", mtp=False, fa="on", ctx=32768, ub=2048, kv=("f16", "f16"), gid=GID):
+    ent = lr.entries(lv4, ctx, ub, kv, engine, False, gguf_plan.gpu_expert_bytes(lay, 27) / MIB, None, "room", n_cpu_moe=27)
     ent["buffers"] = dict(ent["buffers"], at=at, compute_mib=ent["buffers"]["compute_mib"] * scale)
-    lr.save(CACHE, GID, lr.build_id(ls), MID, 32768, 2048, ("f16", "f16"), "plugin", False, ent, free_source="room", base=tag)
+    ent["at_ub"], ent["at_kv"] = ub, kv_name_(kv)
+    lr.save(CACHE, gid, lr.build_id(ls), MID, ctx, ub, kv, engine, mtp, ent, free_source="room", base=tag, fa=fa)
 
 
 def fresh():
@@ -85,25 +87,34 @@ def fresh():
     mc.CACHE_DIR = CACHE
 
 
-def ml(ls):
-    return mc.measured_loads(A, ls, TWIN, 32768, False, _M(), True, False, None, "room")
+class _M2(_M):
+    def gpu_identity(self): return GID + "-other"
+
+
+def ml(ls, plugin=True, mtp=False, fa="on", ctx=32768, kv=False, machine=None):
+    return mc.measured_loads(A, ls, TWIN, ctx, kv, machine or _M(), plugin, mtp, None, "room", fa=fa)
 
 
 KA = kit("kit-a", "b12969", "build a")
 KB = kit("kit-b", "b12969", "build b")
 KC = kit("kit-c", "b13000", "build c")
+KD = kit("kit-d", "b12969", "build d")             # a third build of the same tag
+KG = kit("kit-g", "b12969x", "build g")            # a garbage tag: no match of the tag pattern, so no tag
+KH = kit("kit-h", None, "build h")
+open(os.path.join(os.path.dirname(KH), "PATCHES-moe-cache.txt"), "w").write("something else b12969\n")
 KN = kit("kit-n", None, "build n")
-check(len({lr.build_id(k) for k in (KA, KB, KC, KN)}) == 4, "four different build ids")
-check(mc.llama_base_tag(KA) == "b12969" and mc.llama_base_tag(KN) == "", "the base tag comes from PATCHES-moe-cache.txt ('' without it)")
+check(len({lr.build_id(k) for k in (KA, KB, KC, KD, KG, KH, KN)}) == 7, "seven different build ids")
+check(mc.llama_base_tag(KA) == "b12969" and mc.llama_base_tag(KN) == "" and mc.llama_base_tag(KG) == "" and mc.llama_base_tag(KH) == "",
+      "the base tag comes from PATCHES-moe-cache.txt ('' without it, with a suffixed tag or with another first line)")
 
 # 1
 fresh()
-store(KA, "b12969")
-raw = 660.02
+store(KA, "b12969", scale=3.0)
+raw = 660.02 * 3.0
 want = raw + max(raw * 0.10, 256.0)
 m = ml(KB)
 got = m.get("buffers", {}).get(2048, {}).get("compute_mib")
-check(got is not None and abs(got - want) < 0.05, f"build B (same tag) plans from build A's compute buffer + max(10 %, 256 MiB): {got} vs {want:.2f}")
+check(got is not None and abs(got - want) < 0.1, f"build B (same tag) plans from build A's compute buffer + max(10 %, 256 MiB): {got} vs {want:.2f}")
 r, t = rows(m)
 row = r["gpu_compute_mib"]
 check(row["source"] == "measured" and "measured on build" in row["why"] and lr.build_id(KA)[:8] in row["why"] and "2026-12-14" in row["why"] and "+256 MiB margin" in row["why"],
@@ -115,7 +126,7 @@ lr.save(CACHE, GID, lr.build_id(KB), MID, 32768, 2048, ("f16", "f16"), "plugin",
 r_own, t_own = rows(ml(KB))
 check(t["n_cpu_moe"] == t_own["n_cpu_moe"], f"--n-cpu-moe of the fallback plan ({t['n_cpu_moe']}) equals the plan from a load of build B's own at that figure ({t_own['n_cpu_moe']})")
 r_tab, t_tab = rows({"miss": "x"})
-check(t["n_cpu_moe"] <= t_tab["n_cpu_moe"], f"...and is not more careful than the table's plan ({t_tab['n_cpu_moe']})")
+check(t["n_cpu_moe"] != t_tab["n_cpu_moe"], f"...and differs from the table's plan ({t['n_cpu_moe']} vs {t_tab['n_cpu_moe']}: the fallback really sized it)")
 
 # 2
 fresh()
@@ -135,13 +146,49 @@ check("buffers" not in ml(KN), "a build with no tag does not borrow another buil
 
 # 4
 fresh()
+raw1 = 660.02
+want1 = raw1 + max(raw1 * 0.10, 256.0)
 store(KA, "b12969", at="2026-12-13T10:00:00", scale=2.0)
-store(KC, "b12969", at="2026-12-14T09:00:00", scale=1.0)           # the same tag under another build id: the newest of the two
+store(KD, "b12969", at="2026-12-14T09:00:00", scale=1.0)           # the same tag under another build id: the newest of the two
 mw = ml(KB)
-check(abs(mw["buffers"][2048]["compute_mib"] - want) < 0.05, f"the newest other-build load wins ({mw['buffers'][2048]['compute_mib']:.1f})")
+check(abs(mw["buffers"][2048]["compute_mib"] - want1) < 0.05, f"the newest other-build load wins ({mw['buffers'][2048]['compute_mib']:.1f})")
 store(KB, "b12969", at="2026-12-14T11:00:00", scale=1.5)
 mo = ml(KB)
 check(abs(mo["buffers"][2048]["compute_mib"] - 660.02 * 1.5) < 0.05 and "from_build" not in mo["buffers"][2048], "this build's own load wins, with no margin and no 'measured on build' note")
+
+# 6: what must match (critic 96f8753e F1-F3, F6): each mismatch alone sends the plan to the table
+fresh()
+store(KA, "b12969")
+check(ml(KB).get("buffers", {}).get(2048, {}).get("compute_mib"), "baseline: the matching record is used")
+for what, kw in (("engine (a stock plan, a plugin record)", dict(plugin=False)), ("MTP (an MTP plan, a record without)", dict(mtp=True)),
+                 ("flash attention (-fa off plan, -fa on record)", dict(fa="off")), ("no -fa figure in the plan", dict(fa=None)),
+                 ("context (65536)", dict(ctx=65536)), ("KV type (q8_0)", dict(kv=True)), ("GPU (another identity)", dict(machine=_M2()))):
+    got = ml(KB, **kw)
+    check(not got.get("buffers", {}).get(2048, {}).get("compute_mib"), f"{what}: not used ({sorted(got)})")
+fresh()
+store(KA, "b12969", engine="stock")
+check("buffers" not in ml(KB), "a stock record does not feed a plugin plan")
+check(ml(KB, plugin=False).get("buffers", {}).get(2048, {}).get("compute_mib"), "...and feeds a stock plan")
+fresh()
+store(KA, "b12969", mtp=True)
+check("buffers" not in ml(KB), "an MTP record does not feed a plan without MTP")
+fresh()
+store(KA, "b12969", fa="off")
+check("buffers" not in ml(KB) and ml(KB, fa="off").get("buffers", {}).get(2048), "a -fa off record feeds only a -fa off plan")
+fresh()
+store(KA, "b12969", ub=4096)
+check(2048 not in ml(KB).get("buffers", {}) and 4096 in ml(KB).get("buffers", {}), "a record at -ub 4096 sizes only -ub 4096")
+fresh()
+store(KA, "b12969")
+check("buffers" not in ml(KG) and "buffers" not in ml(KH), "a build with a garbage tag (b12969x, another first line) borrows nothing")
+fresh()
+store(KA, "b12969")
+d = lr._read(CACHE)
+for k in d["buffers"]:
+    for f in ("engine", "mtp", "fa"):
+        d["buffers"][k].pop(f, None)
+lr._write(CACHE, d)
+check("buffers" not in ml(KB), "an entry that does not say its engine, MTP and -fa (older store) is not used")
 
 # 5
 check(lr.other_build_margin(100) == 256.0 and abs(lr.other_build_margin(4000) - 400.0) < 1e-9, "the margin is max(10 %, 256 MiB)")

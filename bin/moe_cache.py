@@ -3257,7 +3257,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
             except Exception:
                 free_plan = None
         mtp = mtp_in_args(cmd)            # an MTP load is recorded with the draft context told apart (follow-up 1); its gap is not learned (planner/load_record.py: entries)
-        return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "base": llama_base_tag(ls), "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
+        return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "base": llama_base_tag(ls), "fa": fa_key(cmd, "auto"), "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
                             "ub": ub_run or 0,
                             "kv": kv_key(cmd),
                             "engine": engine, "mtp": mtp, "draft_ub": draft_ub_of(cmd, ls) if mtp else None, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
@@ -5123,7 +5123,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                     say(f"moe-cache: looped model: compute buffer of the compact bias sized by {_lcf_why}")
                     a.loop_compact_fit_said = True
             kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the full long-prompt block room at every context (LAUNCHER-1303/1236)
-            kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"], draft_ub=kw["mtp_draft_ub"])
+            kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], ub_asked, kw["free_source"], draft_ub=kw["mtp_draft_ub"], fa=fa_key(extra, "on"))
             a.plan_free_mib = (free / 2**20) if free else None
             a.plan_free_source = kw["free_source"]
             tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
@@ -5133,7 +5133,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 u = next((x for x in (4096, 2048, 1024, 512) if x <= cap), cap)
                 say(f"moe-cache: your batch size {bp['user_b']} ({bp['b_src']}) caps the micro-batch: planned at -ub {u}, not the -ub {tuned['ub']} the plan would pick")
                 kw["ub"] = u
-                kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], str(u), kw["free_source"], draft_ub=kw["mtp_draft_ub"])
+                kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], str(u), kw["free_source"], draft_ub=kw["mtp_draft_ub"], fa=fa_key(extra, "on"))
                 tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
             if kw["mtp"] and kw["mtp_draft_ub"] is None and int(tuned.get("ub") or 0) > 2048 and not getattr(a, "cpu_only", False):
                 # critic f7c54b6b M2 / a36c155b N3: the draft then runs at the target's -ub, and past 2048 its size is an extrapolation that was short on the PC (Qwen4-35B-A3B, 64k, -ub 4096: about 1.9 GiB planned,
@@ -5146,7 +5146,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 if not (ub_asked or "").isdigit():
                     say(f"moe-cache: MTP draft at the target's -ub: {cause}; planned at -ub 2048 instead of {tuned['ub']} (the draft's size is measured up to -ub 2048 only; --ub N asks for another)")
                     kw["ub"] = 2048
-                    kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], "2048", kw["free_source"], draft_ub=kw["mtp_draft_ub"])
+                    kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], "2048", kw["free_source"], draft_ub=kw["mtp_draft_ub"], fa=fa_key(extra, "on"))
                     tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
                 else:
                     say(f"moe-cache: WARNING: the MTP draft runs at -ub {tuned['ub']} ({cause}); its GPU memory is planned from a line measured at -ub 512 and 2048 only and may be short here: --ub 2048 or --no-mtp avoids it", err=True)
@@ -5245,7 +5245,7 @@ def load_record_on():
     return os.environ.get("MOE_CACHE_LOAD_RECORD", "1") != "0"
 
 
-def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None, draft_ub=None):
+def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None, draft_ub=None, fa=None):
     """What the last real loads of this model on this machine and llama.cpp build measured (planner/load_record.py), in the form gguf_plan.tune takes. Nothing measured
     (the record is off with MOE_CACHE_LOAD_RECORD=0, --vram was given, the GPU is unknown, nothing recorded): no sizes, and LAUNCHER-1480 (R22) "miss" says why; "miss_by_ub"
     says it per micro-batch that found no buffers (a plan at -ub 4096 with a record only at 2048 names it), "miss_weights" for the weights."""
@@ -5270,7 +5270,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
         ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
         for u in ubs:
-            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
+            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
                 if k in m:
                     out[k] = m[k]
@@ -6243,6 +6243,15 @@ def fa_value(extra):
         elif k in ("-fa", "--flash-attn"):
             v = (val if eq else (ex[i + 1] if i + 1 < len(ex) else "")).strip().lower()
     return v
+
+
+def fa_key(args, default):
+    """LAUNCHER-1521: flash attention as the load record names it: "on" / "off" / the other value given (auto). default: what no -fa in args means (the launcher's own command
+    has -fa on: "on" for a plan's `extra`; llama.cpp's own default for a finished command: "auto")."""
+    v = fa_value(args)
+    if v is None:
+        return default
+    return "on" if v in ("on", "1", "true", "enabled") else "off" if v in ("off", "0", "false", "disabled") else v
 
 
 def fa_on_in(extra):

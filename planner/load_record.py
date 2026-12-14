@@ -359,13 +359,15 @@ def other_build_margin(mib):
     return max(mib * OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB)
 
 
-def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None, base=None):
+def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None, base=None, fa=None):
     """The measured parts for this plan: {"non_expert_mib", "compute_mib", "context_mib", "gap_mib", "draft_mib"} (any may be missing), each with its record time
     under "<name>_at". {} when nothing was recorded, or the machine, build or model is unknown. free_source: where the plan's free GPU figure comes from; the gap is
     only taken from loads planned against the same kind of figure. draft_mib is looked up when mtp is on.
     LAUNCHER-1521: base = the llama.cpp base tag of this build ("b12969", from the kit's PATCHES file; "" / None when unknown). With no compute buffer recorded for THIS build,
     the newest one recorded for the same machine, model, context, micro-batch and KV type on ANOTHER build of the same base tag is used, plus other_build_margin (our patches can
-    change the size): out["compute_from"] = {"build", "at", "raw_mib", "margin_mib"}. Never across base tags, and never without a tag on both sides."""
+    change the size): out["compute_from"] = {"build", "at", "raw_mib", "margin_mib"}. Never across base tags, and never without a tag on both sides. The other load must also match
+    the engine (plugin / stock), MTP on / off and the flash-attention setting `fa` ("on" / "off" / "auto": critic 96f8753e F1-F3; none of them is in the buffers key, so the entry
+    carries them); an entry that does not say (older store) or a plan with no `fa` is not used. Machine, model, context, micro-batch and KV type are in the key."""
     if not (machine and build and model):
         return {}
     d = _read(cache_dir)
@@ -378,7 +380,7 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
     for k in ("compute_mib", "context_mib"):
         if b and isinstance(b.get(k), (int, float)) and b[k] > 0:
             out[k], out[k + "_at"] = float(b[k]), b.get("at")
-    if base and "compute_mib" not in out:
+    if base and fa and "compute_mib" not in out:
         best = None
         for k2, e2 in d["buffers"].items():
             try:
@@ -387,6 +389,7 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
                 continue
             if (isinstance(v, list) and len(v) == 6 and v[0] == machine and v[1] != build and v[2] == model and v[3] == int(ctx) and v[4] == int(ub or 0)
                     and v[5] == kv_name(kv) and isinstance(e2, dict) and e2.get("base") == base
+                    and e2.get("engine") == engine and e2.get("mtp") is bool(mtp) and e2.get("fa") == fa
                     and isinstance(e2.get("compute_mib"), (int, float)) and e2["compute_mib"] > 0):
                 if best is None or str(e2.get("at") or "") > str(best[1].get("at") or ""):
                     best = (v[1], e2)
@@ -453,7 +456,8 @@ def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
                     if name == "machine":
                         diffs.append(f"another GPU or driver ({_short(v[j])}; now {_short(want[j])}): a new driver is measured again")
                     elif name == "build":
-                        diffs.append("another llama.cpp build (llama-server and its libraries changed; each build's buffers are measured again)")
+                        diffs.append("another llama.cpp build (llama-server and its libraries changed; each build's buffers are measured again)"
+                                     + ("" if kind != "buffers" or (isinstance(e, dict) and e.get("base")) else "; that load has no llama.cpp base tag, so another build of the same tag cannot use it"))
                     elif name == "ctx":
                         diffs.append(f"context {v[j]} (this plan: {want[j]})")
                     elif name == "kv":
@@ -689,7 +693,7 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
     return out
 
 
-def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None):
+def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
         return False
@@ -700,7 +704,7 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
             bkey = _key(machine, build, model, int(ctx), run_ub, run_kv)
             ekey = _key(machine, build, model, int(ctx), run_ub, run_kv, engine, bool(mtp))
             if base and isinstance(ent.get("buffers"), dict):
-                ent["buffers"]["base"] = base                      # LAUNCHER-1521: the llama.cpp base tag this load was measured on (lookup's other-build fallback)
+                ent["buffers"].update(base=base, engine=engine, mtp=bool(mtp), fa=fa)      # LAUNCHER-1521: what this load was measured on, none of it in the key (lookup's other-build fallback matches it)
             for kind, key in (("weights", _key(machine, build, model, bool(mtp))), ("buffers", bkey), ("overhead", _key(machine, build, engine, bool(mtp), free_source)),
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
@@ -754,7 +758,7 @@ class Recorder:
         ent = entries(rec, c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), c.get("gpu_expert_mib"), c.get("free_plan_mib"), c.get("free_source"),
                       n_cpu_moe=c.get("n_cpu_moe"), free_now_mib=c.get("free_now_mib"))
         self.note = ent.get("why_not") or self.note
-        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source"), base=c.get("base")):
+        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source"), base=c.get("base"), fa=c.get("fa")):
             self.saved += 1
         if self.loaded and c.get("cache_mib"):
             save_cache_ok(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("kv"), c.get("engine"), c["cache_mib"])     # LAUNCHER-1200
