@@ -663,6 +663,16 @@ def empty_decode_band_warnings(bands_list):
             for b in bands_list if b["turns"] > 0 and b["decode_turns"] == 0]
 
 
+def answers_sha256(run):
+    """TOOLS-1522: the record's answer-text hash is a hash of what the MODEL ANSWERED (every turn's answer_sha256, in order), never of the user turns: the user turns are the same
+    for every model, so two different models got the same 'text_sha256' and the identical-answers check could not tell them apart. 'not recorded' when a turn has no answer hash."""
+    import moe_cache_record as rr
+    hs = [(t or {}).get("answer_sha256") for t in run.get("turns") or []]
+    if not hs or not all(hs):
+        return rr.NR
+    return hashlib.sha256("|".join(hs).encode("utf-8")).hexdigest()[:16]
+
+
 def overall(run):
     """Whole-run numbers for the record: weighted prompt and decode tok/s, median ttft, cache reuse."""
     ts = [t for t in run["turns"] if not t["error"]]
@@ -787,7 +797,7 @@ def build_record(runs, a):
                                                            "prompt_tokens": run["final_depth"], "cache_hit_pct": o["cache_hit_pct"],
                                                            "load_s": run.get("load_s"), "disk_read_gb": run.get("disk_read_gb"), "gpu_blocks": run.get("gpu_blocks"),
                                                            "error": run["stop_reason"] if run["stop_reason"].startswith("error") else "",
-                                                           "text_sha256": run["user_turns_sha256"]}, run.get("monitor"))
+                                                           "text_sha256": answers_sha256(run)}, run.get("monitor"))
         e["hit_rate_dec_pct"] = rr.rnd(o["hit_rate_dec_pct"], 1) if o["hit_rate_dec_pct"] is not None else ("n/a (no cache)" if run["arm"] == "stock" else rr.NR)
         e["disk_read_source"] = run.get("disk_read_source", rr.NR)
         for k in ("disk_read_process_gb", "disk_read_process_source", "gpu_up_saved_gb", "ssd_wait_s"):

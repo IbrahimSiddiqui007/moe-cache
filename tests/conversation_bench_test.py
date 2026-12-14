@@ -490,5 +490,10 @@ r24 = cb.run_conversation(u24, "stock", 8192, 32, 42, "", "m", 30, None, 2, None
 check(all(q["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "none"} for q in S24.requests) and r24["reasoning_effort_sent"] == "none",
       "the launcher's fixed Inkling template still reads reasoning_effort: the bench sends enable_thinking false and reasoning_effort none, as a client would")
 
+# TOOLS-1522: the record's text hash follows the ANSWERS, not the user turns (two models, same questions, different answers -> different hash)
+ra = {"user_turns_sha256": "same", "turns": [{"answer_sha256": "aaaa"}, {"answer_sha256": "bbbb"}]}
+rb = {"user_turns_sha256": "same", "turns": [{"answer_sha256": "aaaa"}, {"answer_sha256": "cccc"}]}
+check(cb.answers_sha256(ra) != cb.answers_sha256(rb) and cb.answers_sha256(ra) == cb.answers_sha256(json.loads(json.dumps(ra))), "text_sha256: two different answer sets give two hashes, equal answers equal")
+check(cb.answers_sha256({"turns": [{"answer_sha256": "a"}, {}]}) == rr.NR and cb.answers_sha256({"turns": []}) == rr.NR, "text_sha256: a turn without an answer hash is 'not recorded', never a made-up hash")
 print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)
