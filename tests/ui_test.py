@@ -1714,6 +1714,21 @@ try:
     got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine((15.5 + 2) * GiB + 1500 * 2**20), True, True, state_parts=small, ctx=131072)
     check(got == "1500" and any("2048 -> 1500 MiB" in m for m in _pc_said) and not any("-> 0 MiB" in m for m in _pc_said),
           "Windows commit trim: room for 1500 MiB holds a 4k conversation: 1500 kept, the plain trim line")
+    # PREFILL-093: MOE_CACHE_PROMPT_CACHE_MIB=fit sizes the cache to one full-context conversation (opt-in; the rule above is unchanged without it)
+    _pc_said.clear(); _ex = []
+    os.environ["MOE_CACHE_PROMPT_CACHE_MIB"] = "fit"
+    mid = (100.0, 0.05)             # 128k: 100 + 0.05 x 131072 + (3 + 16) x 100 = 8554 MiB (checkpoints capped at the default 32: 3 + 131072 // 8192 = 19)
+    got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine(), False, True, state_parts=mid, ctx=131072)
+    check(got == "7629" and _ex[-2:] == ["--cache-ram", "7629"], f"cache fit: a 128k conversation (checkpoints included) sets --cache-ram to the estimate capped at a quarter of 32 GB ({got})")
+    check(any("MOE_CACHE_PROMPT_CACHE_MIB=fit" in m for m in _pc_said), "cache fit: one start line names the setting")
+    _pc_said.clear(); _ex = []
+    got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine(), False, True, state_parts=None, ctx=131072)
+    check(got == "2048" and any("state size is unknown" in m for m in _pc_said), "cache fit: no state size known -> the usual 2048 and a line saying so")
+    check(mc.prompt_cache_fit_mib((100.0, 0.05), 131072, [], None) == 8554,
+          "cache fit: no memory cap -> the full estimate")
+    check(mc.prompt_cache_fit_mib((100.0, 0.05), 131072, ["--ctx-checkpoints", "8"], None) < mc.prompt_cache_fit_mib((100.0, 0.05), 131072, [], None),
+          "cache fit: --ctx-checkpoints 8 holds fewer checkpoints than the default 32, so the cache is smaller")
+    os.environ.pop("MOE_CACHE_PROMPT_CACHE_MIB", None)
 finally:
     mc.say, mc.ls_help = _pc_say, _pc_help
     if _pc_pcm is not None:
