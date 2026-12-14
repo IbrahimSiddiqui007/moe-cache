@@ -5176,10 +5176,10 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
                 say(f"moe-cache: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
+            _lay_ub, _lay_fa = layout_record_keys(tuned, kw, ub_asked, extra)
             a.mtp_layout = mtp_layout_alt(a, tuned, kw, lambda **k: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **k),
                                           # critic d6743bfa: the --no-mtp plan reads the load records of MTP-off loads (non_expert_mib / gap_mib are MTP-keyed), same fa and -ub
-                                          remeasure=lambda: measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], False, str(kw["ub"]) if kw.get("ub") else ub_asked,
-                                                                           kw["free_source"], draft_ub=None, fa=fa_key(extra, "on")))
+                                          remeasure=lambda: measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], False, _lay_ub, kw["free_source"], draft_ub=None, fa=_lay_fa))
             try:            # the walk's limit never costs the placement (critic F3)
                 a.walk_floor = walk_floor(tune, model, ctx, free, kv_plan, kw, tuned, a, spill=bool(getattr(machine, "windows", False)), use_room=use_room)
             except Exception as e:
@@ -5212,12 +5212,20 @@ def ub_too_big(a, extra, tuned, ub_asked, retune):
     return retune(fit), str(fit)
 
 
+def layout_record_keys(tuned, kw, ub_asked, extra):
+    """(-ub as text or None, fa key) the --no-mtp layout plan and its load-record lookup use: the -ub the server RUNS (the final plan's tuned["ub"], which ub_too_big may
+    have made smaller than your --ub; critic d636ebeb FIX-1), else the planned / asked one; fa as the MTP plan's own lookup reads it."""
+    ub = (tuned or {}).get("ub") or kw.get("ub")
+    return (str(ub) if ub else ub_asked), fa_key(extra, "on")
+
+
 def mtp_layout_alt(a, tuned, kw, retune, remeasure=None):
     """DEFAULTS-1478 (MTP layout auto-pick, owner 2026-12-14): with MTP on, the --n-cpu-moe the planner gives the same start with MTP off (the --no-mtp placement), next to
     the MTP plan's. The auto-tune measures both layouts and keeps the faster (moe_cache_autotune.layout_candidate). None when MTP is off, --exact / --cpu-only, the plan has a
     GPU expert cache or no static expert layers, or both plans place the same layers. Never raises (the plan as it is runs).
     remeasure(): the load records for MTP OFF (measured_loads with mtp=False): the records of MTP-on loads count the draft, so the --no-mtp plan must not reuse them
-    (critic d6743bfa). Every case with MTP on and no layout to measure says why (R22), once per start."""
+    (critic d6743bfa). A plan with MTP on and static expert layers that ends with no layout to measure says why (R22), once per start; --exact, --cpu-only and an
+    unreadable plan (said elsewhere) stay silent here."""
     def no_choice(why):
         if not getattr(a, "mtp_layout_said", False) and not getattr(a, "lp_retune", False):
             say(f"moe-cache: MTP layout: only the MTP plan is used: {why}", err=True)
@@ -5232,6 +5240,8 @@ def mtp_layout_alt(a, tuned, kw, retune, remeasure=None):
         if not 0 < n_m < 999:
             return no_choice("no expert layer is on the CPU" if n_m <= 0 else "the plan has no static expert-layer count")
         kw_off = dict(kw, mtp=False, mtp_draft_ub=None)
+        if tuned.get("ub"):
+            kw_off["ub"] = int(tuned["ub"])          # critic d636ebeb FIX-1: the layout candidate runs at the MTP plan's final -ub, so the --no-mtp placement is planned there
         if remeasure is not None:
             kw_off["measured"] = remeasure()
         alt = retune(**kw_off)

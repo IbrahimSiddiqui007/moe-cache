@@ -136,6 +136,14 @@ try:
     check(not said, "MTP off: nothing said")
 finally:
     mc.say = _say
+# critic d636ebeb FIX-1: your --ub 4096 did not fit, ub_too_big planned at 2048 (tuned["ub"]) while kw["ub"] kept 4096: the record lookup and the --no-mtp plan use 2048
+check(mc.layout_record_keys({"ub": 2048, "ub_fit": 2048}, {"ub": 4096}, "2048", ["-fa", "on"]) == ("2048", mc.fa_key(["-fa", "on"], "on")),
+      "the remeasure looks the records up at the -ub the server runs (2048), not your 4096")
+check(mc.layout_record_keys({}, {"ub": 1024}, None, [])[0] == "1024" and mc.layout_record_keys({}, {}, "512", [])[0] == "512" and mc.layout_record_keys(None, {}, None, [])[0] is None,
+      "without a final plan -ub: the planned one, else the asked one, else none")
+seen.clear()
+mc.mtp_layout_alt(A(), {"n_cpu_moe": 23, "ub": 2048, "ub_fit": 2048}, {"mtp": True, "ub": 4096}, retune)
+check(seen and seen[-1]["ub"] == 2048, f"the --no-mtp plan is made at the final -ub 2048, not the asked 4096 ({seen[-1].get('ub') if seen else None})")
 def boom(**kw):
     raise ValueError("x")
 said = []
