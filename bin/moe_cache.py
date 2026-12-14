@@ -1460,7 +1460,7 @@ def arg_after(args, *names):
     return v
 
 
-def draft_ub_of(args):
+def draft_ub_of(args, ls=None):
     """LAUNCHER-813: the draft micro-batch given with --spec-draft-n-ubatch (`N` or `=N`), else None (the server then drafts at the target's -ub)."""
     v = arg_after(args, "--spec-draft-n-ubatch")
     for x in args:
@@ -1471,8 +1471,10 @@ def draft_ub_of(args):
             return int(v) if int(v) > 0 else None
     except ValueError:
         return None
+    if ls is None or not server_has_draft_ub(ls):
+        return None                     # P1: a server without the flag ignores the environment value and drafts at the target's -ub; no server given: the command line only
     try:
-        return draft_ub_env()           # N2: your environment value counts when the flag is not on the command (your own --spec-type, or the launcher added none)
+        return draft_ub_env()           # N2: your environment value counts when the flag is not on the command (your own --spec-type, or the launcher added none) on a server that has the flag
     except SystemExit:
         return None
 
@@ -1484,7 +1486,7 @@ def draft_memory_line(tuned):
             say(f"moe-cache: draft memory planned: {r['value']} MiB ({r['source']}): {r['why']}")
 
 
-def user_draft_spec(a, extra, model):
+def user_draft_spec(a, extra, model, ls=None):
     """LAUNCHER-813: the draft model you gave with -md / --model-draft / --spec-draft-model (gguf_plan.user_draft_mib's spec), or None. The separate MTP head file the
     launcher itself adds with --mtp is not yours: its bytes are counted with the projector (mtp_sidecar_planned)."""
     md, hfd = resolve_draft_model(extra, os.environ)          # config.ini, environment and command line, as llama-server resolves them
@@ -1504,7 +1506,7 @@ def user_draft_spec(a, extra, model):
     devd = arg_after(extra, "-devd", "--device-draft", "--spec-draft-device")
     n = 0 if devd == "none" else (-1 if ngl in (None, "auto") else -2 if ngl == "all" else int(ngl) if str(ngl).lstrip("-").isdigit() else -1)
     k, v = (t or "f16" for t in kv_given(extra, draft=True))          # flags, else LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K / _V (DeepSeek e4692071 note 8)
-    return {"path": md, "ngl": n, "kv": (k, v) if (k, v) != ("f16", "f16") else False, "ub": draft_ub_of(extra), "weights_only": mtp_in_args(extra)}
+    return {"path": md, "ngl": n, "kv": (k, v) if (k, v) != ("f16", "f16") else False, "ub": draft_ub_of(extra, ls), "weights_only": mtp_in_args(extra)}
 
 
 def bind_host(extra):
@@ -3158,7 +3160,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
         return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
                             "ub": ub_run or 0,
                             "kv": kv_key(cmd),
-                            "engine": engine, "mtp": mtp, "draft_ub": draft_ub_of(cmd) if mtp else None, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
+                            "engine": engine, "mtp": mtp, "draft_ub": draft_ub_of(cmd, ls) if mtp else None, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
                             "gpu_expert_mib": gpu_expert_bytes(lay, min(int(n), lay["n_layers"])) / 2**20,
                             # a load that runs out of GPU memory is a failed edge at this value (follow-up 7): with the free memory read just before this load, not the plan's
                             # (a plan with a GPU cache does not walk --n-cpu-moe: no edge from it)
@@ -4512,7 +4514,7 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     # (Windows commit: commit_stage counts the whole server after the plan; the old fixed 4 GiB cap of the pool is gone, LAUNCHER-991)
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}
     kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the first card keeps the full long-prompt block room, as the one-card plan does (LAUNCHER-1303/1236)
-    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra) if mtp_in_args(extra) else None, draft_model=user_draft_spec(a, extra, model), mtp_head_loaded=getattr(a, "mtp_head_always", True))      # LAUNCHER-813
+    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra, ls) if mtp_in_args(extra) else None, draft_model=user_draft_spec(a, extra, model, ls), mtp_head_loaded=getattr(a, "mtp_head_always", True))      # LAUNCHER-813
     # LAUNCHER-1480 (Codex d061ace4 B2): the split is sized for the micro-batch the command will run: your -ub after -- (layers_stage returns no -ub for it) or --ub,
     # capped as llama.cpp caps it; else the launcher's own -ub
     bp = batch_plan(a, extra, ctx)
@@ -4940,8 +4942,8 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             kw["keep_ub"] = bool(getattr(a, "cuda_listing", False))        # CUDA llama-server: a stock cache keeps -ub 2048 (CACHE-1187); other backends keep the old 1024 rule
             kw["mtp"] = mtp_in_args(extra)
             kw["mtp_head_loaded"] = a.mtp_head_always = mtp_head_loaded_lazy(ls, machine)          # critic 6404c994: the weights estimate drops the MTP head only on a build that really skips it
-            kw["mtp_draft_ub"] = draft_ub_of(extra) if kw["mtp"] else None          # LAUNCHER-813: the draft's compute buffer follows its micro-batch
-            kw["draft_model"] = user_draft_spec(a, extra, model)                   # LAUNCHER-813: a draft model you gave is counted too
+            kw["mtp_draft_ub"] = draft_ub_of(extra, ls) if kw["mtp"] else None          # LAUNCHER-813: the draft's compute buffer follows its micro-batch
+            kw["draft_model"] = user_draft_spec(a, extra, model, ls)                   # LAUNCHER-813: a draft model you gave is counted too
             # LAUNCHER-1284/1303 (2026-11-25, default for looped models; was opt-in with MOE_CACHE_LOOP_FIT=1): when the looped-model rule will run a small -ub (inkling_loop_stage),
             # the planner plans at that -ub (loop_ubs, loop_plan) and counts the model's dense bias buffer there. Only on a Vulkan llama-server, where the bias is a dense buffer
             # (PC buffer lines); on CUDA it is not (laptop 4060, -ub 2048, 4k: 547 MiB of compute in all), so other backends keep the old plan, as do --exact / --cpu-only.
@@ -5009,7 +5011,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                     kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], "2048", kw["free_source"], draft_ub=kw["mtp_draft_ub"])
                     tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
                 else:
-                    say(f"moe-cache: WARNING: the MTP draft runs at -ub {tuned['ub']} ({cause}); its GPU memory is planned from a line measured at -ub 512 and 2048 and may be short here (a PC load at -ub 4096 needed about 0.7 GiB more): --ub 2048 or --no-mtp avoids it", err=True)
+                    say(f"moe-cache: WARNING: the MTP draft runs at -ub {tuned['ub']} ({cause}); its GPU memory is planned from a line measured at -ub 512 and 2048 only and may be short here: --ub 2048 or --no-mtp avoids it", err=True)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
                     "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
@@ -8989,7 +8991,7 @@ def known_failed_edge(a, machine, ls, model, ctx, cmd, engine):
         kv = kv_key(cmd)
         free = free_before_load(machine, getattr(a, "plan_free_mib", None))        # the same kind of reading as the one stored with the edge
         return lr.lookup_edge(CACHE_DIR, gid, build, mid, int(arg_after(cmd, "-c", "--ctx-size") or ctx), ub or 0, kv, engine,
-                              mtp_in_args(cmd), free_now_mib=free, draft_ub=draft_ub_of(cmd))
+                              mtp_in_args(cmd), free_now_mib=free, draft_ub=draft_ub_of(cmd, ls))
     except Exception:
         return None
 
@@ -9468,7 +9470,7 @@ def run_launch_plan(plan):
                 tf = free_now()
                 def tune_free(tf_):
                     free_b, reserve = oom_replan_free(a, tf_, plan.mm_bytes)
-                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=False, mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
+                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=False, mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd, ls) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
                              free_source=retry_free_source(machine))
                     return t["n_cpu_moe"], t["ub"]
                 def record_fail(mib, free_mib):
@@ -9507,7 +9509,7 @@ def run_launch_plan(plan):
                 return None
             free_b, reserve = oom_replan_free(a, tf, plan.mm_bytes)
             # the tables, not the load records, after an out-of-memory load (a record may be what was too tight); the same engine, free-figure and MTP terms as the plan
-            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
+            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd, ls) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model), fit_params=plan_fit_params(ls),
                      free_source=retry_free_source(machine), cut_block=block_cut_on(a))
             lay = model_layout(model)
             old_n = int(cmd[cmd.index("--n-cpu-moe") + 1])

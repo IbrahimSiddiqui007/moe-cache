@@ -87,5 +87,28 @@ check(ub_of(pl) == "4096" and "WARNING: the MTP draft runs at -ub 4096" in txt a
 # 5. server with the flag, launcher's own MTP: draft at 512, no cap line
 pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
 check("--spec-draft-n-ubatch" in pl.cmd and ub_of(pl) == "4096" and "MTP draft at the target's -ub" not in txt, f"server with the flag, launcher's MTP: -ub 4096 kept, draft micro-batch added ({ub_of(pl)})")
+# 6. P1: LLAMA_ARG_SPEC_DRAFT_N_UBATCH=512 and a server WITHOUT the flag: the server ignores it and drafts at the target's -ub, so the cap fires
+os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "512"
+try:
+    pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "ignores it" in txt and "planned at -ub 2048 instead of 4096" in txt, f"env 512 + server without the flag: the variable is ignored (said) and -ub is capped at 2048 ({ub_of(pl)})")
+    # 7. env 512 and a server WITH the flag: planned at 512, no cap, the flag is on the command
+    pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+    i = pl.cmd.index("--spec-draft-n-ubatch") if "--spec-draft-n-ubatch" in pl.cmd else -1
+    check(i >= 0 and pl.cmd[i + 1] == "512" and ub_of(pl) == "4096" and "MTP draft at the target's -ub" not in txt, f"env 512 + server with the flag: draft planned at 512, no cap ({ub_of(pl)})")
+    # 8. env + own --spec-type on a flagless server: still the cap (the reader ignores the variable there)
+    pl, txt = run(fake_server("ls_noflag", False), ["--long-prompt", "--", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
+    check(ub_of(pl) == "2048", f"env 512 + own --spec-type + server without the flag: capped at 2048 ({ub_of(pl)})")
+    check(mc.draft_ub_of(["--spec-type", "draft-mtp"], fake_server("ls_noflag", False)) is None and mc.draft_ub_of(["--spec-type", "draft-mtp"], fake_server("ls_flag", True)) == 512 and mc.draft_ub_of(["--spec-type", "draft-mtp"]) is None,
+          "draft_ub_of: the environment value only on a server that has the flag")
+finally:
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+# 9. P5: the cap also holds when the auto-tune is off
+os.environ["MOE_CACHE_NO_AUTOTUNE"] = "1"
+try:
+    pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "planned at -ub 2048 instead of 4096" in txt, f"MOE_CACHE_NO_AUTOTUNE=1: the cap still holds ({ub_of(pl)})")
+finally:
+    os.environ.pop("MOE_CACHE_NO_AUTOTUNE")
 print("mtp_cap_test:", "ok" if not bad else f"{bad} failure(s)")
 sys.exit(1 if bad else 0)
