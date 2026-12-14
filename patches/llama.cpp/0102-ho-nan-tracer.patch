@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 4cf455d6b..ca63f45d3 100644
+index 4cf455d6b..05bba875c 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -25,6 +25,7 @@
@@ -10,7 +10,59 @@ index 4cf455d6b..ca63f45d3 100644
  #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
  #include <immintrin.h>   // _mm_pause (0098 part D)
  #elif defined(_M_ARM64)
-@@ -2770,6 +2771,86 @@ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t
+@@ -2716,6 +2717,15 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
+ 
+ // submit GPU split k (its CPU-side inputs are copied by the GPU, from mapped memory, when it runs), then record the reads
+ // of the next CPU split's inputs and an event; returns the event (NULL if there is no next CPU split)
++// 0103 (test, CACHE-1518): GGML_SCHED_HO_DIAG=bits removes one suspect per bit; any bit also keeps every GPU split un-gated (no pre-issue)
++//   1 = synchronize the GPU after each GPU split   2 = blocking host->GPU input copies   4 = blocking GPU->host reads
++//   8 = synchronize each input's source backend before its copy
++static int ggml_backend_sched_ho_diag() {
++    static const int d = [] { const char * e = getenv("GGML_SCHED_HO_DIAG"); const int v = e ? atoi(e) : 0;
++        if (v) { fprintf(stderr, "moe-cache: ho-diag: GGML_SCHED_HO_DIAG=%d (patch 0103, test code)\n", v); } return v; }();
++    return d;
++}
++
+ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t sched, int k, int * n_done, enum ggml_status * ec) {
+     struct ggml_backend_sched_split * split = &sched->splits[k];
+     if (sched->ho_debug) {
+@@ -2731,12 +2741,23 @@ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t
+         // source backend: the host-side backend the input was assigned to (only the CPU-copy shortcut reads it; off while gated)
+         const int src_id = tensor_backend_id(input);
+         ggml_backend_t src_backend = src_id >= 0 && src_id < sched->n_backends ? sched->backends[src_id] : sched->backends[sched->n_backends - 1];
++        if (ggml_backend_sched_ho_diag() & 8) {
++            ggml_backend_synchronize(src_backend);
++        }
++        if (ggml_backend_sched_ho_diag() & 2) {
++            ggml_backend_synchronize(gb);
++            ggml_backend_tensor_copy(input, input_cpy);
++            continue;
++        }
+         if (!gb->iface.cpy_tensor_async(src_backend, gb, input, input_cpy)) {
+             *ec = GGML_STATUS_FAILED;
+             return NULL;
+         }
+     }
+     *ec = ggml_backend_graph_compute_async(gb, &split->graph);
++    if (*ec == GGML_STATUS_SUCCESS && (ggml_backend_sched_ho_diag() & 1)) {
++        ggml_backend_synchronize(gb);
++    }
+     if (*ec != GGML_STATUS_SUCCESS || k + 1 >= sched->n_splits) {
+         return NULL;
+     }
+@@ -2749,6 +2770,11 @@ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t
+                 continue;
+             }
+             struct ggml_tensor * input_cpy = tensor_copy(input, next->backend_id, 0);
++            if (ggml_backend_sched_ho_diag() & 4) {
++                ggml_backend_synchronize(gb);
++                ggml_backend_tensor_get(input, input_cpy->data, 0, ggml_nbytes(input));
++                continue;
++            }
+             gb->iface.get_tensor_async(gb, input, input_cpy->data, 0, ggml_nbytes(input));
+         }
+     }
+@@ -2770,6 +2796,86 @@ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t
      return ev;
  }
  
@@ -97,7 +149,16 @@ index 4cf455d6b..ca63f45d3 100644
  static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_sched_t sched) {
      const int gpu = sched->ho_gpu;
      ggml_backend_t gb = sched->backends[gpu];
-@@ -2865,6 +2946,9 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2801,7 +2907,7 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+         // submit GPU split m+1 behind the gate first, so it is recorded while the GPU and the host work
+         bool gated = false;
+         ggml_backend_event_t ev_next = NULL;
+-        const bool capped = m + 1 < sched->n_splits && ggml_backend_sched_ho_max_nodes() > 0 && sched->splits[m + 1].graph.n_nodes > ho_max_nodes;
++        const bool capped = m + 1 < sched->n_splits && ((ggml_backend_sched_ho_max_nodes() > 0 && sched->splits[m + 1].graph.n_nodes > ho_max_nodes) || ggml_backend_sched_ho_diag() != 0);
+         if (capped) {
+             ht_cur_capped++;
+         }
+@@ -2865,6 +2971,9 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
                  // host-side backends compute synchronously (CPU backend; the plugin reports no async), so no synchronize here:
                  // the plugin's synchronize would wait for its queued GPU reads, which a gated graph must not have (host_split_ok)
                  ec = ggml_backend_graph_compute_async(sched->backends[sr->backend_id], &sr->graph);
@@ -107,7 +168,7 @@ index 4cf455d6b..ca63f45d3 100644
              }
              if (htc) { ht_add(HT_HCPU, htc); }
          }
-@@ -2894,9 +2978,22 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2894,9 +3003,22 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
      if (ht_enabled()) {
          ht_graph_begin(sched->n_splits);
      }

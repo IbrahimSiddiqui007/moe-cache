@@ -211,4 +211,5 @@ its outputs are scanned before the gate is signalled: F32 / F16 non-finite value
 first 3N hand-over graphs, then one line for the first split that holds a non-finite value. Finds where the NaN of the plugin + hand-over candidate
 at -ub 8 (n1214qgq4 / n1214qgq4d, 12-13) starts: a bad input names the GPU split or GPU read before it; a bad output names the host backend.
 `GGML_SCHED_HO_WARM=N` (0102): the first N graphs keep the normal path, so the GPU backend's scratch buffers grow there and not behind the gate; with the tracer on, the Vulkan backend also prints each scratch-buffer growth while gated.
+`GGML_SCHED_HO_DIAG=bits` (0102, CACHE-1518 step 2, test code): each bit removes one suspect, and any bit keeps every GPU split un-gated: 1 = synchronize the GPU after each GPU split, 2 = blocking host-to-GPU input copies, 4 = blocking GPU-to-host reads, 8 = synchronize each input's source backend before its copy. The plugin's executor is switched off with `MOE_CACHE_EXEC=0`.
 (n1214qgq4n 12-13 20:28: the first NaN was the output of GPU split 1 in hand-over graph 4, at -ub 8 and at -ub 1; the scratch buffers grew while gated in graphs 1-2.)
