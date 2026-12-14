@@ -26,7 +26,7 @@ check(k == "spill" and "not in" in w and "slower" in w and "28.8" in w and "35.0
 check(pk.dense_fit_words(13.5e9, 30e9, 16 * GIB, kv=1e9)[0] == "gpu", "a 13.5 GB file with its KV cache fits the card -> gpu")
 check(pk.dense_fit_words(16.5e9, 30e9, None)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, 0)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, None, vram_free=True)[0] == "ram", "no GPU known (None, or a total of 0 from the picker): fits in RAM, no spill claim")
 k0, w0 = pk.dense_fit_words(16.5e9, 30e9, 0, vram_free=True)
-check(k0 == "spill" and "no free GPU memory right now" in w0 and "all layers" in w0 and "part of the layers" not in w0 and "smaller quant" not in w0,
+check(k0 == "spill" and "no free GPU memory right now" in w0 and "the plan keeps all layers on the CPU" in w0 and "part of the layers" not in w0 and "smaller quant" not in w0,
       f"LAUNCHER-1514 N2/C1: a GPU with 0 bytes free (free memory read) -> spill, with its own words (all layers, no 'smaller quant'): {k0}")
 # C3: the control page's verdict at 0 bytes free reaches the spill line
 import moe_cache_ui as ui_mod
@@ -37,7 +37,7 @@ try:
     ui_mod.dense_verdict(_out, "x.gguf", 16.5e9, 30e9, False, None, 8192, None)
 finally:
     ui_mod.system_info = _si
-check(_out.get("kind") == "dense" and "no free GPU memory right now: all layers run on the CPU" in str(_out.get("verdict")), f"LAUNCHER-1514 C3: dense_verdict with 0 free VRAM says spill ({_out.get('verdict')})")
+check(_out.get("kind") == "dense" and "no free GPU memory right now: the plan keeps all layers on the CPU" in str(_out.get("verdict")), f"LAUNCHER-1514 C3: dense_verdict with 0 free VRAM says spill ({_out.get('verdict')})")
 check(pk.dense_fit_words(30e9, 20e9, 12 * GIB)[0] == "split" and pk.dense_fit_words(60e9, 20e9, 8 * GIB)[0] == "drive", "bigger than RAM: split / drive as before")
 ui_src = open(os.path.join(HERE, "bin", "moe_cache_ui.py"), encoding="utf-8").read()
 check('elif key == "spill":' in ui_src and 'key in ("spill", "split", "drive")' in ui_src, "the control page's dense verdict has a spill branch and says layers on the CPU are slow")
