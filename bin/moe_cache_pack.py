@@ -52,6 +52,15 @@ def round_up(x, a=PAGE):
 
 
 def read_header(path):
+    try:
+        return _read_header(path)
+    except (struct.error, ValueError) as e:
+        if isinstance(e, ValueError) and "past the end of the file" not in str(e):
+            raise
+        raise SystemExit(f"{path}: truncated header (the file ends inside the GGUF header)") from None
+
+
+def _read_header(path):
     """-> (align, data_start, [(name, dims, type, offset)])"""
     with open(path, "rb") as f:
         if f.read(4) != b"GGUF":

@@ -25,12 +25,13 @@ def kv(key, t, v, it=None):
         return h + (b"".join(s(x) for x in v) if it == STR else b"".join(struct.pack({U32: "<I", F32: "<f"}[it], x) for x in v))
     return h + struct.pack({U32: "<I", I32: "<i", U64: "<Q", F32: "<f"}[t], v)
 
-def make(path, version=3, kvs=(), tensors=(("a.weight", [64, 2], 0, 0), ("b.weight", [64, 2], 0, 512)), align=32, trailing=None, truncate=None, magic=b"GGUF"):
+def make(path, version=3, kvs=(), tensors=(("a.weight", [64, 2], 0, 0), ("b.weight", [64, 2], 0, 512)), align=32, trailing=None, truncate=None, magic=b"GGUF", tensor_cut=False):
     blob = magic + struct.pack("<I", version) + struct.pack("<QQ", len(tensors), len(kvs)) + b"".join(kvs)
     for n, dims, ty, off in tensors:
         blob += s(n) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims) + struct.pack("<IQ", ty, off)
     pad = (-len(blob)) % align if align and align & (align - 1) == 0 else 0
     blob += b"\0" * pad + b"\0" * (trailing if trailing is not None else 1024)
+    if tensor_cut: blob = blob[:blob.index(b"b.weight") + 12]      # ends inside the second tensor's info
     if truncate is not None: blob = blob[:truncate]
     open(path, "wb").write(blob)
 
@@ -51,6 +52,7 @@ CASES = {
     "array_5000_num": dict(kvs=ARCH + [kv("demo.big", ARR, list(range(5000)), U32)]),
     "arch_with_dotdot": dict(kvs=[kv("general.architecture", STR, "a..b"), kv("a..b.block_count", U32, 4), kv("a..b.expert_count", U32, 8)]),
     "no_arch": dict(kvs=[kv("demo.block_count", U32, 4)]),
+    "truncated_in_tensors": dict(kvs=ARCH, truncate=None, tensor_cut=True),
     "tensor_9_dims": dict(kvs=ARCH, tensors=(("x", [1] * 9, 0, 0),)),
 }
 
@@ -103,6 +105,21 @@ if __name__ == "__main__":
             fails.append(c); print(f"  FAIL {c}: {got} != {EXPECT.get(c)}")
         else:
             print(f"  ok   {c}")
+    # R22 (main 12-15): a file that ends inside the header is refused with a clear message naming the file and 'truncated header', never a raw struct.error
+    with tempfile.TemporaryDirectory() as d:
+        for c in ("truncated_mid_kv", "truncated_in_tensors"):
+            p = os.path.join(d, c + ".gguf"); make(p, **CASES[c])
+            gp._KV.clear(); gp._TENSORS.clear()
+            msgs = {}
+            for name, fn in (("mm", lambda: mm.parse_header(p)), ("pack", lambda: pk.read_header(p)), ("gp.read_meta", lambda: gp.read_meta(p)),
+                             ("gp.read_tensors", lambda: gp.read_tensors(p)), ("MiniGGUF", lambda: pl.MiniGGUF(p))):
+                try:
+                    fn(); msgs[name] = "NO ERROR"
+                except BaseException as e:
+                    msgs[name] = str(e)
+            bad = [k for k, v in msgs.items() if not (c + ".gguf" in v and "truncated header" in v) and not (c == "truncated_in_tensors" and k == "gp.read_meta" and v == "NO ERROR")]      # read_meta walks only the key/values: a cut tensor table is not its business
+            print(("  ok   " if not bad else "  FAIL ") + f"{c}: every reader names the file and says 'truncated header'" + (f" (bad: {bad}: {[msgs[k] for k in bad]})" if bad else ""))
+            if bad: fails.append(c + ":msg")
     # figures that callers rely on must agree where the readers all accept the file
     for c in ("v3_basic", "v2_basic", "align_u32_64"):
         o = res[c]

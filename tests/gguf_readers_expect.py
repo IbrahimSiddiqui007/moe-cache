@@ -6,7 +6,7 @@ EXPECT = {
     "v1_old": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ValueError'},
     "v4_new": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ok'},
     "bad_magic": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ValueError', 'gp.read_tensors': 'ValueError', 'gp.model_key': 'None', 'plan.MiniGGUF': 'ValueError'},
-    "truncated_mid_kv": {'mm.parse_header': 'error', 'pack.read_header': 'error', 'gp.read_meta': 'error', 'gp.read_tensors': 'error', 'gp.model_key': 'error', 'plan.MiniGGUF': 'error'},
+    "truncated_mid_kv": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ValueError', 'gp.read_tensors': 'ValueError', 'gp.model_key': 'ValueError', 'plan.MiniGGUF': 'ValueError'},
     "align_u32_64": {'mm.parse_header': 'ok', 'pack.read_header': 'ok', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ok'},
     "align_u64_64": {'mm.parse_header': 'ok', 'pack.read_header': 'ok', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ok'},
     "align_zero": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ValueError', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ValueError'},
@@ -16,5 +16,6 @@ EXPECT = {
     "array_5000_num": {'mm.parse_header': 'ok', 'pack.read_header': 'ok', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ok'},
     "arch_with_dotdot": {'mm.parse_header': 'ok', 'pack.read_header': 'ok', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'None', 'plan.MiniGGUF': 'ok'},
     "no_arch": {'mm.parse_header': 'ok', 'pack.read_header': 'ok', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'None', 'plan.MiniGGUF': 'ok'},
+    "truncated_in_tensors": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ValueError', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ValueError'},
     "tensor_9_dims": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ValueError', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ValueError'},
 }
