@@ -142,5 +142,16 @@ try:
     check(ub_of(pl) == "2048" and "spec-draft-n-ubatch = 0 in the llama.cpp config.ini makes the draft" in txt, f"config.ini = 0: capped at 2048 with its own cause ({ub_of(pl)})")
 finally:
     mc.LLAMA_SYSTEM_CONFIG = _old_sys
+# 13. critic 6ab969f4: a 0 on the command line ("--spec-draft-n-ubatch 0", "=0", "00") and "00" in the variable name themselves
+pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt", "--", "--spec-draft-n-ubatch", "0"])
+check(ub_of(pl) == "2048" and "--spec-draft-n-ubatch 0 on the command line makes the draft run at the target's -ub" in txt and "your own MTP settings" not in txt, f"command-line 0: named ({ub_of(pl)})")
+pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt", "--", "--spec-draft-n-ubatch=00"])
+check(ub_of(pl) == "2048" and "on the command line makes the draft run at the target's -ub" in txt, f"command-line =00: named ({ub_of(pl)})")
+os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "00"
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=00 makes the draft run at the target's -ub" in txt, f"variable 00: named ({ub_of(pl)})")
+finally:
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
 print("mtp_cap_test:", "ok" if not bad else f"{bad} failure(s)")
 sys.exit(1 if bad else 0)

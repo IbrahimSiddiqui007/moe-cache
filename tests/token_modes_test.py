@@ -187,6 +187,21 @@ try:
     try:
         _a = mc.mtp_off_advice(["x"], {})
         check("config.ini" in _a, f"advice: MTP from a config.ini is named [{_a}]")
+        mc.LLAMA_SYSTEM_CONFIG = "/nonexistent/config.ini"          # no config.ini source for the cases below
+        mc.LAUNCHER_ADDED_MTP[0] = False
+        _a = mc.mtp_off_advice(["x", "-md", "/m/draft.gguf"], {})
+        check("-md /m/draft.gguf" in _a and "--no-mtp does not" in _a, f"advice: MTP inferred from your draft model is named [{_a}]")
+        _a = mc.mtp_off_advice(["x"], {})
+        check("--no-mtp" in _a and "does not" not in _a.split("--no-mtp")[0] and "Restart with --no-mtp" not in _a, f"advice: no source found and not the launcher's: never promises --no-mtp [{_a}]")
+        mc.LAUNCHER_ADDED_MTP[0] = True
+        check(mc.mtp_off_advice(["x"], {}) == "Restart with --no-mtp", "advice: launcher's own MTP, nothing else: --no-mtp")
+        # critic 6ab969f4: LAUNCHER_ADDED_MTP is reset by every mtp_args call
+        mc.LAUNCHER_ADDED_MTP[0] = True
+        try:
+            mc.mtp_args(False, False, "ls", "m.gguf", [], exact=True)
+        except Exception:
+            pass
+        check(mc.LAUNCHER_ADDED_MTP[0] is False, "mtp_args resets LAUNCHER_ADDED_MTP at its start")
     finally:
         mc.LLAMA_SYSTEM_CONFIG = _o2; mc.LAUNCHER_ADDED_MTP[0] = _la
     # F2: spec-draft-n-ubatch in a config.ini counts like the variable (the command line beats both; the variable beats the file)

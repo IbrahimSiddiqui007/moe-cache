@@ -2445,23 +2445,34 @@ def mtp_off_advice(cmd, env=None):
     config.ini stays on until you remove it there, so name each source that is set."""
     env = os.environ if env is None else env
     srcs = []
-    if "draft-mtp" in spec_type_values([], {"LLAMA_ARG_SPEC_TYPE": env.get("LLAMA_ARG_SPEC_TYPE", "")}):
+    if "draft-mtp" in [t.strip() for t in str(env.get("LLAMA_ARG_SPEC_TYPE", "")).split(",")]:       # one source each: spec_type_values would add the config.ini to every call
         srcs.append("LLAMA_ARG_SPEC_TYPE in the environment")
     try:
         if "draft-mtp" in [t.strip() for v in config_ini_spec_types(env) for t in v.split(",")]:
             srcs.append("spec-type in the llama.cpp config.ini")
     except Exception:
         pass
-    if not LAUNCHER_ADDED_MTP[0] and "draft-mtp" in spec_type_values(list(cmd), {}):
+    _argv = [str(x) for x in cmd]
+    _cli = [v for k, x in enumerate(_argv) for v in ([_argv[k + 1]] if x in ("--spec-type", "--spec_type") and k + 1 < len(_argv) else [x.split("=", 1)[1]] if x.startswith(("--spec-type=", "--spec_type=")) else [])]
+    if not LAUNCHER_ADDED_MTP[0] and "draft-mtp" in [t.strip() for v in _cli for t in v.split(",")]:
         srcs.append("the --spec-type on your command line")
+    try:
+        md, hfd = resolve_draft_model([str(x) for x in cmd], env)       # MTP the server infers from a draft model (-md, a -hfd repo's sidecar) with no spec-type anywhere
+    except Exception:
+        md = hfd = None
+    if (md or hfd) and not LAUNCHER_ADDED_MTP[0] and not any("spec-type" in x or "SPEC_TYPE" in x for x in srcs):
+        srcs.append(f"your draft model {'-md ' + str(md) if md else '-hfd ' + str(hfd)}")
     if not srcs:
-        return "Restart with --no-mtp"
+        if LAUNCHER_ADDED_MTP[0]:
+            return "Restart with --no-mtp"
+        return "Restart without the MTP settings you gave (a draft model, --spec-type, LLAMA_ARG_SPEC_TYPE or a config.ini); --no-mtp only removes the flags the launcher adds"
     return ("Restart with --no-mtp" if LAUNCHER_ADDED_MTP[0] else "Restart") + f"; MTP is also set by {', '.join(srcs)}: remove it there, --no-mtp does not"
 
 
 def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
     has a head, llama-server --help."""
+    LAUNCHER_ADDED_MTP[0] = False       # per call: a later launch in the same process must not inherit it (critic 6ab969f4 Low)
     user_spec = arg_after(extra, "--spec-type", "--model-draft", "-md") is not None
     if exact:                       # LAUNCHER-984: --exact turns every token-changing mode off (an explicit --mtp is refused in approx_stage)
         return []
@@ -2520,17 +2531,32 @@ def draft_ub_env(ls=None):
     return int(raw) or None
 
 
-def draft_ub_zero_source():
-    """Where a draft micro-batch of 0 comes from (the target's -ub is then the draft's), else None: the variable, or a config.ini."""
-    if os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip() == "0":
-        return "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=0"
-    if not os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip():
-        try:
-            if str(config_ini_spec_options(os.environ).get("draft_ub") or "").strip() == "0":
-                return "spec-draft-n-ubatch = 0 in the llama.cpp config.ini"
-        except Exception:
-            pass
-    return None
+def _is_zero(v):
+    """One numeric reader for the draft micro-batch's three sources: a whole number that is 0 ("0", "00", " 0 ")."""
+    v = str(v if v is not None else "").strip()
+    return v.isdigit() and int(v) == 0
+
+
+def draft_ub_zero_source(extra=()):
+    """Where a draft micro-batch of 0 comes from (the target's -ub is then the draft's), else None, in the server's order: the command line (flag or `=` form; the last one wins), the
+    variable, then a config.ini. One numeric reader for all three (critic 6ab969f4: "00" and a command-line 0 count)."""
+    extra = [str(x) for x in extra]
+    cli = None
+    for k, x in enumerate(extra):
+        if x == "--spec-draft-n-ubatch" and k + 1 < len(extra):
+            cli = extra[k + 1]
+        elif x.startswith("--spec-draft-n-ubatch="):
+            cli = x.split("=", 1)[1]
+    if cli is not None:
+        return f"--spec-draft-n-ubatch {cli.strip()} on the command line" if _is_zero(cli) else None
+    raw = os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip()
+    if raw:
+        return f"LLAMA_ARG_SPEC_DRAFT_N_UBATCH={raw}" if _is_zero(raw) else None
+    try:
+        v = config_ini_spec_options(os.environ).get("draft_ub")
+    except Exception:
+        v = None
+    return f"spec-draft-n-ubatch = {str(v).strip()} in the llama.cpp config.ini" if v is not None and _is_zero(v) else None
 
 
 def mtp_draft_ub_args(ls, extra):
@@ -5097,7 +5123,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 # critic f7c54b6b M2 / a36c155b N3: the draft then runs at the target's -ub, and past 2048 its size is an extrapolation that was short on the PC (Qwen4-35B-A3B, 64k, -ub 4096: about 1.9 GiB planned,
                 # about 2.6 GiB loaded). The launcher's own pick is capped at the measured-safe 2048; a -ub you asked for stays, with the warning. The cause is named: no flag on the server, or your own MTP flags.
                 own = arg_after(extra, "--model-draft", "-md") is not None or bool(spec_type_values(extra, os.environ))          # P4: --spec-type, LLAMA_ARG_SPEC_TYPE and a config.ini spec-type are all your own
-                zero = draft_ub_zero_source() if server_has_draft_ub(ls) else None
+                zero = draft_ub_zero_source(extra) if server_has_draft_ub(ls) else None
                 cause = (f"{zero} makes the draft run at the target's -ub: unset it, or give a number" if zero
                          else "you gave your own MTP settings (--spec-type / -md, LLAMA_ARG_SPEC_TYPE or a config.ini spec-type), so the launcher added no --spec-draft-n-ubatch: add --spec-draft-n-ubatch 512 yourself" if own and server_has_draft_ub(ls)
                          else "this llama-server has no --spec-draft-n-ubatch (a newer build has it)")
