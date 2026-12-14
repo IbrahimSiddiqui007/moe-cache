@@ -680,6 +680,96 @@ static bool seg_fail(moe_cache_backend_ctx * c, const char * why) {
     return false;
 }
 
+// SPLIT-SUM (main38 assigns the row; found 12-14, laptop CUDA): a block split into parts used to leave the router-weight multiply and the expert sum to the
+// CPU backend even when they were claimed for this graph (MOE_CACHE_GPU_SUM), and on CUDA the CPU does not give the GPU's bits: the first answer token's
+// logprobs moved by 0.29 against stock while the whole block and the parts themselves were bit-exact (MOE_CACHE_GPU_SUM=0: whole == split == stock).
+// After the parts, this runs those nodes as their own small GPU graph, built like the whole block's tail (same ops, same order), reading the parts'
+// assembled result `out` and writing `sum` on the host. false: nothing was written (the caller says so once and leaves them to the CPU as before).
+static bool split_tail_on_gpu(moe_cache_backend_ctx * c, state_t & s, ggml_tensor * out, const std::vector<ggml_tensor *> & tail, ggml_tensor * sum) {
+    const size_t n_slots = tail.size() * 2 + 16;
+    ggml_init_params ip { ggml_tensor_overhead() * (tail.size() + 16) + ggml_graph_overhead_custom(n_slots, false), nullptr, true };
+    ggml_context * x = ctx_new(c, ip);
+    if (!x) {
+        return false;
+    }
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> cl;
+    std::vector<std::pair<const ggml_tensor *, ggml_tensor *>> ins;
+    bool bad = false;
+    auto in = [&](const ggml_tensor * t) -> ggml_tensor * {
+        auto it = cl.find(t);
+        if (it != cl.end()) {
+            return it->second;
+        }
+        if (!t->data || !ggml_is_contiguous(t) || t->view_src) {      // only whole host tensors can be uploaded as they are
+            bad = true;
+            return nullptr;
+        }
+        ggml_tensor * nt = ggml_new_tensor(x, t->type, GGML_MAX_DIMS, t->ne);
+        if (!nt) {
+            bad = true;
+            return nullptr;
+        }
+        ggml_set_input(nt);
+        cl[t] = nt;
+        ins.emplace_back(t, nt);
+        return nt;
+    };
+    in(out);
+    for (ggml_tensor * n : tail) {
+        if (bad) {
+            break;
+        }
+        if (n->op == GGML_OP_VIEW) {
+            auto it = cl.find(n->view_src);
+            cl[n] = it == cl.end() ? nullptr : ggml_view_2d(x, it->second, n->ne[0], n->ne[1], n->nb[1], n->view_offs);
+            bad = !cl[n];
+            continue;
+        }
+        ggml_tensor * nn = ggml_new_tensor(x, n->type, GGML_MAX_DIMS, n->ne);
+        if (!nn) {
+            bad = true;
+            break;
+        }
+        nn->op = n->op;
+        memcpy(nn->op_params, n->op_params, sizeof(nn->op_params));
+        for (int k = 0; k < GGML_MAX_SRC && !bad; k++) {
+            if (n->src[k]) {
+                auto it = cl.find(n->src[k]);
+                nn->src[k] = it != cl.end() ? it->second : in(n->src[k]);
+            }
+        }
+        cl[n] = nn;
+    }
+    if (bad || !cl.count(sum) || !cl[sum] || !ggml_is_contiguous(sum) || !sum->data) {
+        ctx_free(c, x);
+        return false;
+    }
+    ggml_tensor * gs = cl[sum];
+    ggml_set_output(gs);
+    ggml_cgraph * g = ggml_new_graph_custom(x, n_slots, false);
+    if (!g || !graph_fits(gs, n_slots)) {
+        ctx_free(c, x);
+        return false;
+    }
+    ggml_build_forward_expand(g, gs);
+    ggml_cgraph * ga = gpu_graph_supported(c, g) ? gpu_alloc_rules(c, s, x, g) : nullptr;
+    if (!ga || !galloc_alloc_graph(c, ga)) {
+        ctx_free(c, x);
+        return false;
+    }
+    for (auto & u : ins) {
+        ggml_backend_tensor_set(u.second, u.first->data, 0, ggml_nbytes(u.first));
+    }
+    const ggml_status st = ggml_backend_graph_compute(c->gpu, ga);
+    if (st == GGML_STATUS_SUCCESS) {
+        ggml_backend_tensor_get(gs, sum->data, 0, ggml_nbytes(sum));
+    } else {
+        ggml_backend_synchronize(c->gpu);
+    }
+    ctx_free(c, x);
+    return st == GGML_STATUS_SUCCESS;
+}
+
 bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int last, std::vector<ggml_tensor *> & seg) {
     const auto t_fn0 = std::chrono::steady_clock::now();     // MOE_CACHE_E1_TIMES: start of the block (before the graph is built)
     const int n_all = ggml_graph_n_nodes(cg);
@@ -1229,12 +1319,15 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
     }
     // MOE_CACHE_GPU_SUM (mc_device.inl): the nodes right after the experts that the plugin claimed join the block, so only their sum is read back. A block split
-    // into parts leaves them to the CPU (the row copy of a split block needs the expert output's shape), as does anything that does not match; the result is the same, only slower.
+    // into parts runs them after its parts as a small GPU graph of their own (SPLIT-SUM, split_tail_on_gpu: on the CPU they were not bit-exact on CUDA); anything that does not
+    // match stays on the CPU.
     static const bool tmpl_off = !mcenv::env_on("MOE_CACHE_GPU_TMPL");
     // critic 86226883 M1: the evidence that the nodes were claimed is where the scheduler put them (the weighted multiply sits in THIS graph right after the experts), not the current flags: a reused graph keeps the placement it was scheduled with
     const bool sum_offered = mcsum::offered(gpu_sum_on(), tmpl_off, last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out);
     bool sum_taken = false;       // PATCH-127: the block really took the router-weight multiply and the expert sum (critic 6404c994: an unsplit block that took none must not re-enable the claim)
-    if (gpu_sum_on() && tmpl_off && n_chunk == 1 && last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out) {
+    std::vector<ggml_tensor *> split_tail;       // SPLIT-SUM: a split block's claimed tail, run on the GPU after the parts (split_tail_on_gpu)
+    ggml_tensor * split_sum = nullptr;
+    if (gpu_sum_on() && tmpl_off && last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out) {
         ggml_tensor * mul = ggml_graph_node(cg, last + 1);
         const ggml_tensor * w = mul->src[1];
         std::vector<ggml_tensor *> tail { mul };
@@ -1254,7 +1347,12 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         for (int i = 0; i < n_all; i++) {
             all_nodes.insert(ggml_graph_node(cg, i));
         }
-        if (sum && ggml_is_contiguous(sum) && w && w->type == GGML_TYPE_F32 && !w->view_src && !all_nodes.count(w)) {
+        if (n_chunk > 1) {
+            if (sum && ggml_is_contiguous(sum) && w && w->type == GGML_TYPE_F32 && !w->view_src && !all_nodes.count(w)) {
+                split_tail = tail;
+                split_sum = sum;
+            }
+        } else if (sum && ggml_is_contiguous(sum) && w && w->type == GGML_TYPE_F32 && !w->view_src && !all_nodes.count(w)) {
             for (ggml_tensor * n : tail) {
                 inside.insert(n);
                 seg.push_back(n);
@@ -1917,6 +2015,21 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     if (gpu_result_bad(c, s, out, seg, gdev)) {
         ctx_free(c, ctx);
         return false;
+    }
+    if (split_sum) {
+        if (split_tail_on_gpu(c, s, out, split_tail, split_sum)) {
+            for (ggml_tensor * n : split_tail) {
+                inside.insert(n);
+                seg.push_back(n);          // done: the caller silences them like the block's own nodes
+            }
+            sum_taken = true;
+        } else {
+            static std::atomic<int> said_st{0};
+            if (said_st++ == 0) {
+                fprintf(stderr, "moe-cache: a split long-prompt block could not run its router-weight multiply and expert sum on the GPU: they run on the CPU "
+                                "(the output may differ in the last bits from an unsplit block; SPLIT-SUM, please report this line)\n");
+            }
+        }
     }
     if (g_vram_watch.on) {
         g_vram_watch.block(gpu_free, gpu_tot, comp_ns / 1e6);

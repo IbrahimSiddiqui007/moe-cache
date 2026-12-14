@@ -15,9 +15,10 @@ PY_TESTS="headroom_wiring_test bugrows_test mtp_budget_test mtp_served_edge_test
 SH_TESTS="setup_job_win_test pin_module_test reproducible_test apply_llama_patches_test release_gate_test release_src_test set_version_test friend_scrub_test win_launcher_test build_api_test"
 CPP_TESTS="headroom fallback_note test_switches ctx_size prompt_offload seg_readers gpu_fallback abort lru_rule names devpick ramguard livecap release_rule cat open_hint pack_rule split_ids compact_shape giveback block_check test_skip warm_plan sum_claim window held"       # PREFILL-172 (GPU error -> CPU result, no half-written state), SERVER-012 (abort callback stops the plugin's chunks)
 # tests that exist but are not part of the list above, with the reason
-NOT_QUICK="require_node_test gpu_block_test gpu_squeeze_test"      # run below only when CI or REQUIRE_NODE is set: it fails on a machine without node (ui_test would skip its JS checks silently)
+NOT_QUICK="require_node_test gpu_block_test gpu_squeeze_test split_exact_test"      # run below only when CI or REQUIRE_NODE is set: it fails on a machine without node (ui_test would skip its JS checks silently)
 # gpu_block_test (LAUNCHER-1462): needs a GPU build of llama-server and a model file; run by hand on a machine with a GPU before a release (tests/gpu_block_test.sh MODEL --llama-server PATH)
 # gpu_squeeze_test (CACHE-1523 T3): the same, with the block's GPU room capped (tests/gpu_squeeze_test.sh MODEL --llama-server PATH)
+# split_exact_test (SPLIT-SUM): a split block must match stock bit for bit (tests/split_exact_test.sh MODEL --llama-server PATH)
 
 if [ "$1" = "--list" ]; then echo $PY_TESTS $SH_TESTS $CPP_TESTS; exit 0; fi
 
