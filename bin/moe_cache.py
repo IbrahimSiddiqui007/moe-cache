@@ -1469,8 +1469,13 @@ def draft_ub_of(args):
         if x.startswith("--spec-draft-n-ubatch="):
             v = x.split("=", 1)[1]
     try:
-        return int(v) if v is not None and int(v) > 0 else None
+        if v is not None:
+            return int(v) if int(v) > 0 else None
     except ValueError:
+        return None
+    try:
+        return draft_ub_env()           # N2: your environment value counts when the flag is not on the command (your own --spec-type, or the launcher added none)
+    except SystemExit:
         return None
 
 
@@ -2453,26 +2458,44 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False)
     dub = mtp_draft_ub_args(ls, extra) if on else []
     if why:
         # the MTP-on line names MTP_ARGS; the draft micro-batch is added after it, so say it too (the line must match what runs; critic b0566eb2 #4)
-        say(why + (f"; plus {' '.join(dub)} (the draft context's micro-batch: less GPU memory)" if dub else ""))
+        say(why + (f"; plus {' '.join(dub)} (the draft context's micro-batch{': less GPU memory' if dub[1] == str(MTP_DRAFT_UB) else ''})" if dub else ""))
     if not on:
         return []
     return (MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
             + dub
             + (["-md", side[0]] if side else []))
 
+def server_has_draft_ub(ls):
+    try:
+        return "--spec-draft-n-ubatch" in ls_help(ls)
+    except Exception:
+        return False
+
+
+def draft_ub_env():
+    """LLAMA_ARG_SPEC_DRAFT_N_UBATCH as a positive number, None when unset; a value that is not one is refused (it would be dropped or replaced silently otherwise)."""
+    env = os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip()
+    if not env:
+        return None
+    if not env.isdigit() or int(env) <= 0:
+        raise SystemExit(f"LLAMA_ARG_SPEC_DRAFT_N_UBATCH={env!r} is not a positive number of tokens: unset it or give a number (the MTP draft's micro-batch)")
+    return int(env)
+
+
 def mtp_draft_ub_args(ls, extra):
-    """["--spec-draft-n-ubatch", "512"] when llama-server has the flag and the user gave neither it nor its `=` form, else []."""
+    """["--spec-draft-n-ubatch", "512"] when llama-server has the flag and the user gave neither it nor its `=` form, else []. Your LLAMA_ARG_SPEC_DRAFT_N_UBATCH is kept (given as
+    the flag, so the plan sizes the draft at it) on a server that has the flag; a server without it ignores the variable (said), and the draft runs at the target's -ub."""
     if arg_after(extra, "--spec-draft-n-ubatch") is not None or any(str(x).startswith("--spec-draft-n-ubatch=") for x in extra):
         return []
-    env = os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip()
-    if env.isdigit() and int(env) > 0:
-        # LAUNCHER-1433 (critic f7c54b6b M3, R22): your environment value is yours: not replaced by 512. It is also given as the flag, so the plan sizes the draft at it and the start line shows it
-        say(f"moe-cache: LLAMA_ARG_SPEC_DRAFT_N_UBATCH={env} is set: the MTP draft's micro-batch stays {env} (the launcher's own 512 is not added); the plan counts the draft at {env}")
-        return ["--spec-draft-n-ubatch", env]
-    try:
-        has = "--spec-draft-n-ubatch" in ls_help(ls)
-    except Exception:
-        has = False
+    env = draft_ub_env()
+    has = server_has_draft_ub(ls)
+    if env is not None:
+        if not has:
+            say(f"moe-cache: LLAMA_ARG_SPEC_DRAFT_N_UBATCH={env} is set but this llama-server has no --spec-draft-n-ubatch: it ignores it and drafts at the target's -ub (the plan counts that)")
+            return []
+        # LAUNCHER-1433 (R22): your environment value is yours: not replaced by 512
+        say(f"moe-cache: LLAMA_ARG_SPEC_DRAFT_N_UBATCH={env} is set: the MTP draft's micro-batch stays {env} (the launcher's own {MTP_DRAFT_UB} is not added); the plan counts the draft at {env}")
+        return ["--spec-draft-n-ubatch", str(env)]
     return ["--spec-draft-n-ubatch", str(MTP_DRAFT_UB)] if has else []
 
 def win_request_save(pid, path, timeout=60.0, proc=None):
@@ -5008,8 +5031,18 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], str(u), kw["free_source"], draft_ub=kw["mtp_draft_ub"])
                 tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
             if kw["mtp"] and kw["mtp_draft_ub"] is None and int(tuned.get("ub") or 0) > 2048 and not getattr(a, "cpu_only", False):
-                # critic f7c54b6b M2: a server without --spec-draft-n-ubatch drafts at the target's -ub; past 2048 the draft estimate is an extrapolation and was short on the PC (Qwen4-35B-A3B, 64k, -ub 4096: about 1.9 GiB planned, about 2.6 GiB loaded)
-                say(f"moe-cache: WARNING: this llama-server has no --spec-draft-n-ubatch, so the MTP draft runs at -ub {tuned['ub']}; its GPU memory is planned from a line measured at -ub 512 and 2048 and may be short here (a PC load at -ub 4096 needed about 0.7 GiB more): a newer llama-server, a smaller -ub (--ub 2048) or --no-mtp avoids it", err=True)
+                # critic f7c54b6b M2 / a36c155b N3: the draft then runs at the target's -ub, and past 2048 its size is an extrapolation that was short on the PC (Qwen4-35B-A3B, 64k, -ub 4096: about 1.9 GiB planned,
+                # about 2.6 GiB loaded). The launcher's own pick is capped at the measured-safe 2048; a -ub you asked for stays, with the warning. The cause is named: no flag on the server, or your own MTP flags.
+                own = arg_after(extra, "--spec-type", "--model-draft", "-md") is not None or bool(os.environ.get("LLAMA_ARG_SPEC_TYPE"))
+                cause = ("you gave your own MTP flags (--spec-type / -md), so the launcher added no --spec-draft-n-ubatch: add --spec-draft-n-ubatch 512 yourself" if own and server_has_draft_ub(ls)
+                         else "this llama-server has no --spec-draft-n-ubatch (a newer build has it)")
+                if not (ub_asked or "").isdigit():
+                    say(f"moe-cache: MTP draft at the target's -ub: {cause}; planned at -ub 2048 instead of {tuned['ub']} (the draft's size is measured up to -ub 2048 only; --ub N asks for another)")
+                    kw["ub"] = 2048
+                    kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], "2048", kw["free_source"], draft_ub=kw["mtp_draft_ub"])
+                    tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
+                else:
+                    say(f"moe-cache: WARNING: the MTP draft runs at -ub {tuned['ub']} ({cause}); its GPU memory is planned from a line measured at -ub 512 and 2048 and may be short here (a PC load at -ub 4096 needed about 0.7 GiB more): --ub 2048 or --no-mtp avoids it", err=True)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
                     "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
