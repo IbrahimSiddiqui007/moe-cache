@@ -200,7 +200,7 @@ try:
         try:
             _gp.draft_gguf_is_mtp = lambda path: True
             _a = mc.mtp_off_advice(["x", "-md", _md], {})
-            check(f"-md {_md}" in _a and "--no-mtp does not" in _a, f"advice: MTP inferred from your draft model (an MTP head) is named [{_a}]")
+            check(f"your draft model ({_md}" in _a and "--no-mtp does not" in _a, f"advice: MTP inferred from your draft model (an MTP head) is named [{_a}]")
             _gp.draft_gguf_is_mtp = lambda path: False
             _a = mc.mtp_off_advice(["x", "-md", _md], {})
             check("your draft model" not in _a, f"advice: a draft model that is not an MTP head is not named as the MTP source [{_a}]")

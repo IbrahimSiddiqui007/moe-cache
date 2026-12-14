@@ -2462,7 +2462,7 @@ def mtp_off_advice(cmd, env=None, launcher_added=None):
     except Exception:
         md = hfd = None
     if (md or hfd) and not added and not any("spec-type" in x or "SPEC_TYPE" in x for x in srcs) and mtp_in_args([str(x) for x in cmd], env):      # L: only a draft that is an MTP head (as mtp_in_args reads it) is named
-        srcs.append(f"your draft model {'-md ' + str(md) if md else '-hfd ' + str(hfd)}")
+        srcs.append(f"your draft model ({md or hfd}; set by -md/-hfd, its environment variable or the config.ini)")
     if not srcs:
         if added:
             return "Restart with --no-mtp"
@@ -2897,18 +2897,18 @@ def cache_record_ident(a, machine, ls, model):
         return None
 
 
-def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, oom_retry=None, kv_retry=None, tune_retry=None):
+def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, oom_retry=None, kv_retry=None, tune_retry=None, mtp_added=None):
     """run_child_once, and when llama-server stops before it is ready because the GPU ran out of memory at load (another program took the memory
     after the plan was made: desktop PC 2026-10-30, the control page planned with 13.4 GiB free), ask `oom_retry()` for a new command (it measures the
     free GPU memory again and plans again) and start once more. One retry only."""
     global STOP_ASKED
     STOP_ASKED = False        # DeepSeek c3fbbc69 F1: a stop from an earlier call in this process does not block this one's retries
     with OwnsPort(port):
-        return _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry, tune_retry)
+        return _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry, tune_retry, mtp_added)
 
 
-def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry=None, tune_retry=None):
-    rc, seen = run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep)
+def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry=None, tune_retry=None, mtp_added=None):
+    rc, seen = run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, mtp_added=mtp_added)
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)
     quiet = quiet or bool(seen.get("user_stop"))       # audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
     def stopped():
@@ -2926,18 +2926,18 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
         # (LAUNCHER-1200: so a cache plan can make three loads in the worst case: picked plan, plan as it is, no cache)
         new = tune_retry(rc, seen)
         if new and not stopped():
-            return _run_child(new[0], new[1], port, expect_plugin, mem_limit, allow_sleep, oom_retry, None if "--moe-cache-mib" in new[0] else kv_retry, None)
+            return _run_child(new[0], new[1], port, expect_plugin, mem_limit, allow_sleep, oom_retry, None if "--moe-cache-mib" in new[0] else kv_retry, None, mtp_added)
     if rc not in (0, None) and not stopped() and kv_retry and seen.get("kvabort") and not seen["ready"]:
         # The known abort (Granite 1B, 63a07fa) prints only "ggml-impl.h:NNN: fatal error", nothing about the KV type, so the text cannot be narrowed further; the retry is
         # limited instead to: an abort before the server was ready, a q8_0 KV cache this launcher chose (kv_retry is None otherwise), and ONE retry. The matched line is logged.
         new = kv_retry()
         if new and not stopped():
             say(f"moe-cache: abort line that triggered the f16 KV retry: {seen['kvabort']}", err=True)
-            return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True)[0]
+            return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True, mtp_added=mtp_added)[0]
     if rc not in (0, None) and not stopped() and oom_retry and seen["oom"] and not seen["ready"]:
         new = oom_retry()
         if new and not stopped():
-            return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True)[0]
+            return run_child_once(new, env, port, expect_plugin, mem_limit, allow_sleep, final=True, mtp_added=mtp_added)[0]
     if STOP_ASKED:
         seen = dict(seen, user_stop=True)       # DeepSeek c3fbbc69 F3: the exit line knows a stop came
     say_exit(rc, seen, expect_plugin and port)
@@ -3267,7 +3267,7 @@ STOP_ASKED = False        # a SIGTERM reached the launcher during this run_child
 SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
 
 
-def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False):
+def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False, mtp_added=None):
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
     The child dies with the launcher. Its log is passed through; when the plugin was meant to load and the server becomes ready without a single
     'moe-cache:' line, a warning says it is running stock (found on the MSI Claw, 2026-10-15: the plugin failed to load and nothing said so)."""
@@ -3418,7 +3418,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                         saved = rec.served_oom()
                     except Exception:
                         saved = False
-                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. " + mtp_off_advice(cmd)
+                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. " + mtp_off_advice(cmd, launcher_added=mtp_added)
                     + (", or restart: the next start with this plan takes one more expert layer on the CPU unless you set --n-cpu-moe" if saved else ""), err=True)
             if b"buffer size" in line or b"offloaded " in line:           # LAUNCHER-1131: the load's own buffer lines (a measurement of this plan)
                 seen.setdefault("buf", []).append(line.decode(errors="replace").strip()) if len(seen.get("buf", ())) < 400 else None
@@ -5139,7 +5139,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 # critic 54829abb F1: a draft micro-batch you set above 2048 is yours and stays; its GPU memory is the extrapolated estimate. No cap: the target's -ub does not change the draft's size
                 # (the draft is sized by its own micro-batch), so capping the target would not help; the warning names the measured risk instead.
                 say(f"moe-cache: WARNING: the MTP draft micro-batch is {kw['mtp_draft_ub']} (set by you): its GPU memory is planned from a line measured up to 2048 only, and on the PC (Qwen4-35B-A3B UD-Q4_K_M, 64k, "
-                    f"the draft at the target's 4096) it was short: the plugin fell back to the CPU for expert blocks (8 CPU-block lines in one run, forecast, n=1; with the draft at 512 the same card had none, also n=1). --spec-draft-n-ubatch 512 (the launcher's own) avoids it; "
+                    f"the draft at the target's 4096) it was short: the plugin fell back to the CPU for expert blocks (8 CPU-block lines in one run; with the draft at 512 the same card had none, but the compared runs also placed a different number of expert layers on the CPU (35 against 36), so the draft size alone is not shown; forecast, n=1 each). --spec-draft-n-ubatch 512 (the launcher's own) avoids it; "
                     f"the plan is not changed here, your value stays", err=True)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
@@ -9519,7 +9519,6 @@ def run_launch_plan(plan):
     """--dry-run: print the plan's command; otherwise start llama-server with it and keep it running (warm-keeper, snippets, OOM retry)."""
     a, extra, machine = plan.a, plan.extra, plan.machine
     model, ls, port, ctx, host = plan.model, plan.ls, plan.port, plan.ctx, plan.host
-    LAUNCHER_ADDED_MTP[0] = bool(getattr(plan, "mtp_added", False))          # the served-OOM advice reads it while this plan runs
     cmd, env, key_env, method, win_limit = plan.cmd, plan.env, plan.key_env, plan.method, plan.win_limit
     api_key, alias, slotdir, kv_q8, ncmoe_user = plan.api_key, plan.alias, plan.slotdir, plan.kv_q8, plan.ncmoe_user
     if plan.commit_refusal and not a.dry_run:
@@ -9703,7 +9702,7 @@ def run_launch_plan(plan):
         _LOAD_RECORDER[0] = None
     release_setup_job_windows()          # critic 644ebfd7 M1: setup is over, the launcher's own job stops killing on close (llama-server gets its own job)
     return run_child(cmd, dict(os.environ, **dict(env + key_env)), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
-                     allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry)
+                     allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=getattr(plan, "mtp_added", None))
 
 
 def warm_save_wait(n_tokens, last_tokens, bytes_per_token, poll=10, idle_polls=2, per_gb=20, small_wait=180, small_per_gb=30, small_cap=600):

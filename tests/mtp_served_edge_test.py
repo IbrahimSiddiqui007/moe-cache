@@ -104,22 +104,36 @@ class _Rec:
     def feed(self, line): pass
     def served_oom(self): _Rec.calls += 1; return True
     note = None
-def live(extra, env_type=None):
+def live(extra, env_type=None, added=None, text=False):
     _Rec.calls = 0
     _old = (mc._LOAD_RECORDER[0], mc.healthy, os.environ.get("LLAMA_ARG_SPEC_TYPE"))
     mc._LOAD_RECORDER[0] = lambda cmd: _Rec(); mc.healthy = lambda port: True
     if env_type: os.environ["LLAMA_ARG_SPEC_TYPE"] = env_type
     out = []; _say = mc.say; mc.say = lambda t, err=False: out.append(t)
     try:
-        mc.run_child_once([sys.executable, _fake] + extra, dict(os.environ), port=65000)
+        mc.run_child_once([sys.executable, _fake] + extra, dict(os.environ), port=65000, mtp_added=added)
     finally:
         mc.say = _say; mc._LOAD_RECORDER[0], mc.healthy = _old[0], _old[1]
         os.environ.pop("LLAMA_ARG_SPEC_TYPE", None)
         if _old[2] is not None: os.environ["LLAMA_ARG_SPEC_TYPE"] = _old[2]
+    if text: return " ".join(out)
     return _Rec.calls, any("ran out of GPU memory while serving" in t for t in out)
 check(live(["--spec-type", "draft-mtp"]) == (1, True), "L2: the live hook stores and says it for an MTP server (argv)")
 check(live(["--spec-type", "draft-mtp,ngram-simple"]) == (1, True), "L2: ... and for a comma list")
 check(live([], env_type="draft-mtp") == (1, True), "L2: ... and for MTP set only by LLAMA_ARG_SPEC_TYPE")
 check(live([]) == (0, False), "L2: no MTP: the hook stays silent")
+# critic 60aa879e F1/F2: the plan's own answer reaches the served-OOM advice through run_child_once(mtp_added=...)
+mc.LAUNCHER_ADDED_MTP[0] = False
+_t = live(["--spec-type", "draft-mtp"], added=True, text=True)
+check("Restart with --no-mtp" in _t and "also set by" not in _t.split("Restart with --no-mtp")[0], f"F2: mtp_added=True (launcher put the flags) says --no-mtp [{_t[-160:]}]")
+mc.LAUNCHER_ADDED_MTP[0] = True
+_t = live(["--spec-type", "draft-mtp"], added=False, text=True)
+check("--no-mtp does not" in _t, f"F2: mtp_added=False beats a stale global True: the --spec-type is named as yours [{_t[-200:]}]")
+mc.LAUNCHER_ADDED_MTP[0] = False
+# the wiring from the plan: run_launch_plan hands plan.mtp_added to run_child
+import inspect
+_src = inspect.getsource(mc.run_launch_plan)
+check('mtp_added=getattr(plan, "mtp_added", None)' in _src, "F2: run_launch_plan passes plan.mtp_added to run_child")
+check("LAUNCHER_ADDED_MTP[0] =" not in _src, "F2: run_launch_plan no longer writes the process-global")
 print("FAILED: " + "; ".join(fails) if fails else "mtp_served_edge_test: all passed")
 sys.exit(1 if fails else 0)

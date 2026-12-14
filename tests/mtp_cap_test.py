@@ -155,7 +155,7 @@ finally:
     os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
 # 14. critic 54829abb F1: a draft micro-batch you set above 2048 is kept, with a warning naming the measured risk; 512 and 0 give none
 pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt", "--", "--spec-draft-n-ubatch", "4096"])
-check(ub_of(pl) == "4096" and "the MTP draft micro-batch is 4096 (set by you)" in txt and "--spec-draft-n-ubatch 512" in txt and "forecast, n=1; with the draft at 512 the same card had none, also n=1" in txt, f"draft ub 4096 set by you: kept, warned ({ub_of(pl)})")
+check(ub_of(pl) == "4096" and "the MTP draft micro-batch is 4096 (set by you)" in txt and "--spec-draft-n-ubatch 512" in txt and "the compared runs also placed a different number of expert layers on the CPU (35 against 36)" in txt, f"draft ub 4096 set by you: kept, warned ({ub_of(pl)})")
 pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt", "--", "--spec-draft-n-ubatch", "512"])
 check("the MTP draft micro-batch is" not in txt, "draft ub 512 set by you: no warning")
 os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "4096"
