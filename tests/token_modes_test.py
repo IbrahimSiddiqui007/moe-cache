@@ -122,6 +122,13 @@ try:
         raise OSError("no server")
     mc.ls_help = boom
     check(mc.mtp_draft_ub_args("ls", []) == [], "help text unreadable: flag not added")
+    # critic f7c54b6b M3: the user's environment value is kept, given as the flag (so the plan sizes the draft at it), and said
+    mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
+    os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "1024"
+    check(mc.mtp_draft_ub_args("ls", []) == ["--spec-draft-n-ubatch", "1024"], "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=1024: kept, not replaced by 512")
+    check(mc.mtp_draft_ub_args("ls", ["--spec-draft-n-ubatch", "256"]) == [], "the CLI flag still wins over the environment")
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+    check(mc.mtp_draft_ub_args("ls", []) == ["--spec-draft-n-ubatch", "512"], "no environment value: 512 again")
     mc.ls_help = lambda ls: "--spec-type draft-mtp"
     ax.token_mode("mtp")["status"] = "won"
     check(mc.mtp_args(None, True, "ls", "m.gguf", []) == mc.MTP_ARGS, "the table still decides: were the row won, agent mode would turn it on")
