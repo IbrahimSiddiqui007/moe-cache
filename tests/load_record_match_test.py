@@ -194,6 +194,20 @@ A6 = types.SimpleNamespace(ub="auto", fast=None, vram=None, gpu_margin=None, ram
 ex = ["-ub", "4096"]
 ub_, n_, _ = mc.layers_stage(A6, ex, TWIN, 65536, "30", None, "off", False, {"n_cpu_moe": 30, "ub": 2048, "why": ["x"]}, None, None)
 check(mc.arg_after(ex, "-b") == "4096" and mc.arg_after(ex, "-ub") == "4096", f"layers_stage adds the -b for your own -ub ({ex})")
+# LAUNCHER-1182 (b): the plan-time q8_0 hint (fast_kv_hint) takes the same free figure as the plan: plan_vram_bytes (exact MiB) minus the projector's share
+import gguf_plan as _gp
+_seen = []
+_real_hint = _gp.fast_kv_hint
+_gp.fast_kv_hint = lambda path, ctx, free=None, **kw: (_seen.append(free), None)[1]
+try:
+    for _mm in (0, 3 * 2**30):
+        _A = types.SimpleNamespace(ub="auto", fast=None, vram="15.04", vram_mib=15400, gpu_margin=None, ram=None, room_gib=None)
+        _MH = types.SimpleNamespace(free_vram_bytes=lambda: 9 * 2**30)
+        mc.layers_stage(_A, [], TWIN, 262144, "30", None, "off", False, {"n_cpu_moe": 30, "ub": 2048, "why": ["x"]}, None, _MH, mm_bytes=_mm)
+finally:
+    _gp.fast_kv_hint = _real_hint
+check(len(_seen) == 2 and _seen[0] == 15400 * 2**20, f"fast_kv_hint free = the plan's exact figure, 15400 MiB ({_seen[:1]})")
+check(len(_seen) == 2 and _seen[0] - _seen[1] == 3 * 2**30 + mc.MMPROJ_VRAM_HEADROOM, f"fast_kv_hint: the vision projector's weights + headroom come off like the plan's ({_seen})")
 
 # ---- 5. the room input ----
 TOTAL, DRIVER = 16304.0, 15421.0        # RX 9070 XT: --list-devices total and free (15.06 GiB)

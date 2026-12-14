@@ -7372,7 +7372,7 @@ def user_batch_stage(extra, a=None, ctx=None):
     return line
 
 
-def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls=None):
+def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls=None, mm_bytes=0):
     """ENGINE-029, stage "micro-batch and static layers": -ub from the tuner (or the user), and without a GPU cache the number of static expert layers from the same decision (the planner alone assumes a small compute buffer, RESULTS 61); the hint for --fast=kv; the MTP warning for an --n-cpu-moe that puts more layers on the GPU than planned. Returns (ub as text, n_cpu_moe as text, whether the tuner had no GPU memory figure)."""
     ub = a.ub
     if ub == "auto":
@@ -7401,8 +7401,8 @@ def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, 
             # the hint is about an f16 KV cache the launcher chose: your own -ctk / -ctv (or LLAMA_ARG_CACHE_TYPE_K / _V) win over --fast=kv; one rule with the dense path (kv_user_set)
             try:
                 from gguf_plan import fast_kv_hint, plan_free_bytes
-                # LAUNCHER-1182 (c): the same free figure as the plan (the measured room when it is the smaller one), through the one shared calculation
-                h = fast_kv_hint(model, ctx, free=plan_free_bytes(float(a.vram) * 2**30 if a.vram else machine.free_vram_bytes(), getattr(a, "room_gib", None) if a.vram else None)[0], ub=int(ub) if (ub or "").isdigit() else None, fit_params=plan_fit_params(ls),
+                # LAUNCHER-1182 (b)+(c): the same free figure as the plan (plan_vram_bytes, the measured room when it is the smaller one, the projector's share off), through the one shared calculation
+                h = fast_kv_hint(model, ctx, free=plan_free_bytes(plan_vram_bytes(a, machine), getattr(a, "room_gib", None) if a.vram else None, (mm_bytes + MMPROJ_VRAM_HEADROOM) if mm_bytes else 0)[0], ub=int(ub) if (ub or "").isdigit() else None, fit_params=plan_fit_params(ls),
                                  **({"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else ({"reserve_gb": desk_kw} if desk_kw else {})))
                 if h:
                     say("moe-cache: " + h)
@@ -9632,7 +9632,7 @@ def _launch_plan(a, extra, argv, machine):
     kv_q8, tuned, desk_kw, ub_asked = kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, dense)
     kv_q8, tuned, desk_kw, ub_asked = long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked)
     draft_memory_line(tuned)
-    ub, ncmoe, no_vram = layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls)
+    ub, ncmoe, no_vram = layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, desk_kw, machine, ls, mm_bytes)
     # LAUNCHER-1285 (loop-speed-2): the looped-model stage runs on the ncmoe the GPU-cache stage resolved (a cache too small to keep becomes the planner's static N, a normal spilled
     # placement that gets the use-count order; a real cache plan, 999, stays untouched). That order changes the CUDA auto-cache fallback command (-ub 2048 + op-offload -> -ub 128 +
     # --no-op-offload; critic, unmeasured), so it is opt-in with MOE_CACHE_LOOP_FIT=1; without it the old order stands (stage first, owner rule: defaults stay as today).
