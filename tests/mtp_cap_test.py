@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""LAUNCHER-1433 (critic a36c155b M2 / N3): an MTP start whose draft runs at the target's -ub (a llama-server without --spec-draft-n-ubatch, or your own --spec-type so the launcher
+adds no flag) is planned at -ub 2048 when the launcher picks the micro-batch, with the cause named; a -ub you asked for stays, with the warning. Laptop only, synthetic GGUF + a fake
+server whose --help text decides what it "has"."""
+import contextlib, io, os, sys, tempfile
+R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(R, "planner")); sys.path.insert(0, os.path.join(R, "bin")); sys.path.insert(0, os.path.join(R, "tests"))
+import moe_cache as mc
+import launch_plan_test as lpt
+import struct
+
+bad = 0
+
+
+def check(ok, m):
+    global bad
+    print(("  ok   " if ok else "  FAIL ") + m); bad += (not ok)
+
+
+tmp = tempfile.mkdtemp()
+mdl = os.path.join(tmp, "q36mtp.gguf")
+MiB = 1 << 20
+
+
+def write_gguf(path, meta, tensors):
+    def s(x):
+        b = x.encode(); return struct.pack("<Q", len(b)) + b
+    kv = [s(k) + (struct.pack("<I", 8) + s(v) if isinstance(v, str) else struct.pack("<I", 4) + struct.pack("<I", v)) for k, v in meta.items()]
+    infos, off = [], 0
+    for name, size in tensors:
+        infos.append(s(name) + struct.pack("<I", 1) + struct.pack("<Q", 1) + struct.pack("<IQ", 0, off)); off += size
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv)) + b"".join(kv) + b"".join(infos)
+    head += b"\0" * ((-len(head)) % 32)
+    with open(path, "wb") as f:
+        f.write(head); f.seek(len(head) + off + 63); f.write(b"\0")
+
+
+meta = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 41, "qwen35moe.nextn_predict_layers": 1, "qwen35moe.context_length": 262144,
+        "qwen35moe.embedding_length": 2048, "qwen35moe.attention.head_count": 16, "qwen35moe.attention.head_count_kv": 2, "qwen35moe.attention.key_length": 256,
+        "qwen35moe.attention.value_length": 256, "qwen35moe.expert_count": 256, "qwen35moe.expert_used_count": 8, "qwen35moe.expert_feed_forward_length": 512,
+        "qwen35moe.full_attention_interval": 4}
+t = [("token_embd.weight", 250 * MiB), ("output.weight", 300 * MiB)]
+for b in range(41):
+    t += [(f"blk.{b}.attn_q.weight", 12 * MiB), (f"blk.{b}.ffn_gate_exps.weight", 100 * MiB), (f"blk.{b}.ffn_up_exps.weight", 100 * MiB), (f"blk.{b}.ffn_down_exps.weight", 100 * MiB)]
+t += [("blk.40.nextn.eh_proj.weight", 10 * MiB), ("blk.40.nextn.enorm.weight", 1 * MiB)]
+write_gguf(mdl, meta, t)
+open(os.path.join(tmp, "libggml-moe-cache.so"), "w").close()
+mc.CACHE_DIR = os.path.join(tmp, "cache"); mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key"); mc.WINDOWS = False
+
+
+def fake_server(name, has_flag):
+    f = os.path.join(tmp, name)
+    help_ = "--spec-type draft-mtp" + (" --spec-draft-n-ubatch N" if has_flag else "")
+    open(f, "w").write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'version: 12969 (abcdef0)'; fi\nif [ \"$1\" = \"--help\" ]; then echo '%s'; fi\n" % help_)
+    os.chmod(f, 0o755)
+    return f
+
+
+def run(ls, args):
+    mc._LS_BUILD.clear()
+    for k in list(getattr(mc, "_HELP_CACHE", {})):
+        mc._HELP_CACHE.pop(k, None)
+    a, ex, argv = mc.parse_server([mdl, "--llama-server", ls, "--ctx", "65536", "--ram", "24", *args])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        pl = mc.launch_plan(a, ex, argv, machine=lpt.FakeMachine(tmp, 16304, 15400), quiet=False)
+    return pl, out.getvalue()
+
+
+def ub_of(pl):
+    return pl.cmd[pl.cmd.index("-ub") + 1] if "-ub" in pl.cmd else None
+
+
+# 1. server WITHOUT the flag, the launcher picks -ub (long-prompt mode picks 4096 otherwise): capped at 2048, cause: the server
+pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--long-prompt"])
+check(ub_of(pl) == "2048" and "planned at -ub 2048 instead of 4096" in txt and "has no --spec-draft-n-ubatch" in txt, f"no flag on the server: planned at -ub 2048 (not 4096), cause named ({ub_of(pl)})")
+# 2. same server, -ub asked: stays, with the warning naming the same cause
+pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--ub", "4096"])
+check(ub_of(pl) == "4096" and "WARNING: the MTP draft runs at -ub 4096" in txt and "has no --spec-draft-n-ubatch" in txt, f"no flag, -ub 4096 asked: stays 4096 with the warning ({ub_of(pl)})")
+# 3. server WITH the flag but your own --spec-type: no flag added by the launcher, the cap names the other cause
+pl, txt = run(fake_server("ls_flag", True), ["--long-prompt", "--", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
+check("--spec-draft-n-ubatch" not in pl.cmd and ub_of(pl) == "2048" and "you gave your own MTP flags" in txt and "has no --spec-draft-n-ubatch" not in txt,
+      f"own --spec-type on a server that has the flag: capped at 2048, cause is your own flags, not the server ({ub_of(pl)})")
+# 4. own --spec-type and -ub asked: stays with the warning naming your own flags
+pl, txt = run(fake_server("ls_flag", True), ["--ub", "4096", "--", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
+check(ub_of(pl) == "4096" and "WARNING: the MTP draft runs at -ub 4096" in txt and "you gave your own MTP flags" in txt, f"own --spec-type, -ub 4096 asked: stays with the warning naming your flags ({ub_of(pl)})")
+# 5. server with the flag, launcher's own MTP: draft at 512, no cap line
+pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+check("--spec-draft-n-ubatch" in pl.cmd and ub_of(pl) == "4096" and "MTP draft at the target's -ub" not in txt, f"server with the flag, launcher's MTP: -ub 4096 kept, draft micro-batch added ({ub_of(pl)})")
+print("mtp_cap_test:", "ok" if not bad else f"{bad} failure(s)")
+sys.exit(1 if bad else 0)
