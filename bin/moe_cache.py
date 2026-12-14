@@ -5040,6 +5040,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     tuned = None
     desk_kw = None
     a.walk_floor = None
+    a.mtp_layout = None           # DEFAULTS-1478: set by mtp_layout_alt for this plan only
     a.ub_over_line = None          # Codex aa551d2b note 3: the over-full warning of THIS tune; said once, for the final plan (over_full_line), not for a provisional one
     # LAUNCHER-1480 (Codex d061ace4 B1): the plan sizes, and looks up records at, the micro-batch llama.cpp will RUN: your -ub capped by your -b / LLAMA_ARG_BATCH and
     # the context size (a `-- -ub 4096 -b 2048` launch was sized at 4096 while its own load was recorded at 2048, so a warm start never used it)
@@ -5175,6 +5176,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
                 say(f"moe-cache: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
+            a.mtp_layout = mtp_layout_alt(a, tuned, kw, lambda **k: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **k))
             try:            # the walk's limit never costs the placement (critic F3)
                 a.walk_floor = walk_floor(tune, model, ctx, free, kv_plan, kw, tuned, a, spill=bool(getattr(machine, "windows", False)), use_room=use_room)
             except Exception as e:
@@ -5205,6 +5207,28 @@ def ub_too_big(a, extra, tuned, ub_asked, retune):
         elif x.startswith("--ubatch-size="):
             extra[i] = f"--ubatch-size={fit}"
     return retune(fit), str(fit)
+
+
+def mtp_layout_alt(a, tuned, kw, retune):
+    """DEFAULTS-1478 (MTP layout auto-pick, owner 2026-12-14): with MTP on, the --n-cpu-moe the planner gives the same start with MTP off (the --no-mtp placement), next to
+    the MTP plan's. The auto-tune measures both layouts and keeps the faster (moe_cache_autotune.layout_candidate). None when MTP is off, --exact / --cpu-only, the plan has a
+    GPU expert cache or no static expert layers, or both plans place the same layers. Never raises (the plan as it is runs)."""
+    try:
+        if not kw.get("mtp") or a.exact or getattr(a, "cpu_only", False) or not tuned or tuned.get("gpu_cache_mib"):
+            return None
+        n_m = int(tuned.get("n_cpu_moe", 999))
+        if not 0 < n_m < 999:
+            return None
+        alt = retune(**dict(kw, mtp=False, mtp_draft_ub=None))
+        if not alt or alt.get("gpu_cache_mib"):
+            return None
+        n_n = int(alt.get("n_cpu_moe", 999))
+        if not 0 <= n_n < n_m:
+            return None
+        return {"mtp_ncmoe": n_m, "nomtp_ncmoe": n_n}
+    except Exception as e:
+        say(f"moe-cache: MTP layout: the --no-mtp placement could not be planned ({type(e).__name__}: {e}): the MTP plan runs", err=True)       # R22: said, not silent
+        return None
 
 
 WALK_DESK_GIVE_GB = 0.25          # LAUNCHER-1182 (a): how much of the desk reserve the auto-tune walk's fit limit gives back
@@ -8740,6 +8764,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     limits.update({k.lower(): "1" for k in ("MOE_CACHE_TUNE_MTP", "MOE_CACHE_TUNE_THREADS") if os.environ.get(k) == "1"})
     if getattr(a, "spill_locked", False):
         limits["moe_cache_dense_spill_rule"] = "1"
+    if getattr(a, "mtp_layout", None) and "ncmoe" not in locked:
+        limits["mtp_layout"] = "1"           # DEFAULTS-1478: a tune with the layout candidate and the conversation score is kept apart from older MTP tunes
     limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", kv_given(cmd)[0]), ("ctv", autotune_ctv_key(*kv_given(cmd))), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
     if vram_user is not _VRAM_AS_GIVEN:
         # gpu_stage / multi_gpu_start overwrite a.vram with the free memory of the moment (Windows AMD / Intel: "14.65"); keyed on that, a stored pick was found again only when free
@@ -8892,6 +8918,12 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
     probe = runner or default_probe
     walk = at.walk_start(cmd, locked)          # planner map fix 2: --n-cpu-moe is walked down from the plan to the edge, one layer per load
     cands = at.build_candidates(cmd, env, locked, ctx, n_layers, walk=walk is not None, mtp=tune_mtp_ok(a, cmd), threads=tune_threads_of(cmd))
+    lay = getattr(a, "mtp_layout", None) if "ncmoe" not in locked else None
+    lay_c = at.layout_candidate(lay["mtp_ncmoe"], lay["nomtp_ncmoe"]) if lay else None
+    if lay_c is not None and str(at.flag_value(cmd, "--n-cpu-moe", "-ncmoe")) == str(lay["mtp_ncmoe"]):
+        cands = cands[:1] + [lay_c] + cands[1:]          # DEFAULTS-1478: the --no-mtp placement with MTP on, measured against the MTP plan (C0)
+    else:
+        lay_c = None
     cands, vetoed = never_filter(cands, getattr(a, "plan_facts", None) or {"ctx": ctx})       # LAUNCHER-1225: a setting measured as a loss in this scope is never tried
     if vetoed:
         say_fn("moe-cache: auto-tune: not tried (measured as a loss, or changes answers without a passed quality gate; planner/never_list.json): " + ", ".join(vetoed))
@@ -8951,7 +8983,10 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
         return r
     res = at.tune(cands, run, agent=bool(a.agent), say=lambda t: say_fn("moe-cache: auto-tune:   " + t), progress=lambda t: say_fn("moe-cache: auto-tune: " + t),
                   walk=walk, check=walk_check, floor=_max_floor(getattr(a, "walk_floor", None), edge_floor),
-                  floor_edge=edge_floor if (edge_floor is not None and (getattr(a, "walk_floor", None) is None or edge_floor > a.walk_floor)) else None)
+                  floor_edge=edge_floor if (edge_floor is not None and (getattr(a, "walk_floor", None) is None or edge_floor > a.walk_floor)) else None,
+                  conv=lay_c is not None)
+    if lay_c is not None:
+        res["mtp_layout"] = dict(lay)
     if free_vram:
         res["free_vram_mib"] = int(free_vram / 2**20)       # what a pick that puts more on the GPU is later compared with (apply_stored)
     if walk is not None:
