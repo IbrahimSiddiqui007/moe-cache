@@ -858,6 +858,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // again from what is free, so it splits into smaller parts or stays on the CPU instead of leaving llama.cpp's next allocation to fail
     size_t given_back = 0;
     const size_t free_low = gpu_free;
+    // the give-back keeps the fixed 256 MiB on purpose (critic 85cef325 #2): it protects llama.cpp's own next allocation, whose size does not follow the block's
     if (s.gpu_giveback && mcgiveback::drop_held(gpu_free, gpu_tot, held, headroom, shp.shared)) {
         ggml_backend_synchronize(c->gpu);
         mcgiveback::drop_kept_graphs(c->tmpls, [](moe_cache_backend_ctx::gpu_tmpl_t & tm) { ggml_free(tm.ctx); });      // PLUGIN-1484: kept graphs (MOE_CACHE_GPU_TMPL=1) were allocated from the buffer freed next
@@ -880,7 +881,8 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // a block that needs no more than the held buffer allocates nothing, so it needs no headroom (with chunks off: the old rule, headroom always)
     auto fits = [&](size_t need) {
         const size_t extra = need > held ? need - held : 0;
-        return gpu_tot == 0 || (chunks_env != 0 && extra == 0) || gpu_free >= extra + mchead::for_need(need);      // CACHE-1523: headroom scales with the part
+        // CACHE-1523: with chunks on the headroom scales with the part (src/mc_headroom.h); MOE_CACHE_GPU_CHUNKS=0 keeps the old fixed 256 MiB (critic 85cef325 #1)
+        return gpu_tot == 0 || (chunks_env != 0 && extra == 0) || gpu_free >= extra + (chunks_env != 0 ? mchead::for_need(need) : headroom);
     };
     // N3/MG5 (MOE_CACHE_GPU_DEV2): the first card is short of room for the block as a whole; if the second card holds it without splitting, the block runs there
     // (the weights are uploaded to it from the host, the result comes back the same way). The first card keeps its buffers and its place: the next block tries it first.
@@ -908,7 +910,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             }
         }
         const size_t extra = need > h2 ? need - h2 : 0;
-        if (!c->gpu || !(t2 == 0 || extra == 0 || f2 >= extra + mchead::for_need(need))) {
+        if (!c->gpu || !(t2 == 0 || extra == 0 || f2 >= extra + (chunks_env != 0 ? mchead::for_need(need) : headroom))) {
             card_swap(c);                     // no room there either: back to the first card, which splits the block
             return false;
         }
@@ -1317,6 +1319,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             g = t.g;
             ga = t.ga;
             mctmpl::forget_alloc(ctx);              // PLUGIN-1469: the kept addresses may be in a buffer the allocator has freed since: place every tensor again
+                                                    // (no keeper tensor is in a template: tmpl_env is off whenever MOE_CACHE_GPU_KEEP_MIB > 0, same test as keeper_on)
             node_clones = t.node_clones;
             std::unordered_set<const ggml_tensor *> seen;
             size_t ei = 0;
@@ -1486,8 +1489,8 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             if (!c->hb_buf && (nm & (nm + 1)) == 0) {     // the 1st, 2nd, 4th, 8th ... time: the free figure over the prompt shows whether memory comes back
                 fprintf(stderr, "moe-cache: a long-prompt block needs %.0f MiB of GPU memory (weights %.0f + inputs %.0f + results %.0f, %.0f MiB already held, "
                                 "plus %.0f MiB headroom) but only %.0f MiB are free: it stays on the CPU (fallback %llu; a smaller --moe-cache-mib or --gpu-margin leaves room)\n",
-                        (extra + mchead::for_need(need)) / 1048576.0, need_w / 1048576.0, need_in / 1048576.0, need_act / 1048576.0, held / 1048576.0,
-                        mchead::for_need(need) / 1048576.0, fr / 1048576.0, (unsigned long long) (nm + 1));
+                        (extra + (chunks_env != 0 ? mchead::for_need(need) : headroom)) / 1048576.0, need_w / 1048576.0, need_in / 1048576.0, need_act / 1048576.0, held / 1048576.0,
+                        (chunks_env != 0 ? mchead::for_need(need) : headroom) / 1048576.0, fr / 1048576.0, (unsigned long long) (nm + 1));
             }
             if (shp.shared) {
                 fprintf(stderr, "moe-cache: (shared-memory GPU: the block's copy in system RAM is capped at %.0f MiB; MOE_CACHE_GPU_SHARED_CAP_MIB raises it)\n", shp.cap / 1048576.0);

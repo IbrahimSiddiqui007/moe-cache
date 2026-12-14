@@ -1369,12 +1369,12 @@ def gpu_fixed_weights_bytes(lay, skip_mtp=False):
 
 
 # LAUNCHER-1303/1236: below this context the long-prompt block's room keeps only a share of one expert layer's weights (block_weight_share). The plugin
-# splits a block that does not fit into up to 16 parts that each fit the room (src/mc_backend.inl, N23 "chunks", on by default), so a partial room keeps
+# splits a block that does not fit into up to 32 parts (16 before CACHE-1523) that each fit the room (src/mc_backend.inl, N23 "chunks", on by default), so a partial room keeps
 # prompt batches on the GPU. A split costs prompt speed on EVERY batch of MOE_CACHE_GPU_MIN_TOKENS+ tokens (each part runs the whole batch; MOE_CACHE_GPU_COMPACT is
 # off), at any context: the trade is that cost against one more static expert layer for every decoded token, which weighs more when the context (so the
 # prompt work per conversation) is short. NOT MEASURED: neither the split's cost nor the trade; the 32k line and the 1/4 floor are rules of ours.
-# The weight room is never cut below BLOCK_MIN_WEIGHT_SHARE (about a 2-4 part split when the batch's results are as estimated; the plugin allows 16) and
-# the batch's results and the plugin's 256 MiB headroom are kept in full.
+# The weight room is never cut below BLOCK_MIN_WEIGHT_SHARE (about a 2-4 part split when the batch's results are as estimated; the plugin allows 32) and
+# the batch's results and the plugin's headroom (256 MiB here; the plugin now asks a quarter of a part, 128-256 MiB, CACHE-1523) are kept in full.
 # PC 2026-11-25 (chain29 item 020, RX 9070 XT, Inkling 2 Mini UD-IQ4_XS, ctx 4096, n=1 per arm = forecast): stock with no block and 2 more GPU layers
 # was 5.5 % faster on decode AND 6.7 % faster on prompts than the plugin plan with a full block. The share itself is a rule of ours, not measured.
 BLOCK_FULL_CTX = 32768
