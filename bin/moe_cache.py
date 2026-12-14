@@ -4098,6 +4098,18 @@ def _settle_view(cmd, env):
     return c, sorted((k, v) for k, v in env if k not in SETTLE_LIVE_ENV)
 
 
+def settle_line(engine, n1, n2):
+    """LAUNCHER-1521 (R22; critic 3e6f02eb M1): what runs after a first-start settle changed --n-cpu-moe from n1 to n2 (None = no flag: all experts on the GPU); None when it did not change.
+    Only the plugin engine printed "experts of N layers stay on the CPU and are managed by the cache" for the first plan, so only there is a number to correct; the stock engine says it once."""
+    if (n1 or 0) == (n2 or 0):
+        return None
+    what = f"experts of {n2} layers stay on the CPU" if n2 else "all experts fit on the GPU"
+    if engine == "plugin":
+        return (f"moe-cache: {what}" + (" and are managed by the cache" if n2 else "")
+                + (f" (not the {n1} named above: the auto-tune's loads measured this machine)" if n1 else " (the auto-tune's loads measured this machine)"))
+    return f"moe-cache: after measuring, {what}" + (f" (the plan first said {n1})" if n1 else "")
+
+
 def settle_first_start(plan, replan):
     """LAUNCHER-1323 (R19): the first start of a model on a machine plans with our compute-buffer table; the auto-tune's own probe loads then record llama-server's real buffer sizes
     (planner/load_record), and the NEXT start plans from them. PC RX 9070 XT, 35B UD-IQ3_XXS (records 2026-11-28, chain30 day_b): compute buffer 1750 -> 676 MiB at 64k, 3150 -> 816 at
@@ -4153,9 +4165,9 @@ def settle_first_start(plan, replan):
         return keep()
     say("moe-cache: auto-tune: first start: the tune's own loads measured this machine (llama-server's buffer sizes), so the server starts with the plan the next start would make: "
         + ", ".join(diff))
-    if n1 is not None and n2 is not None and n1 != n2:
-        # LAUNCHER-1521 (R22): the "experts of N layers stay on the CPU" line above was printed for the first plan; say what runs
-        say(f"moe-cache: experts of {n2} layers stay on the CPU and are managed by the cache (not the {n1} named above: the auto-tune's loads measured this machine)")
+    line = settle_line(getattr(plan, "engine", None), n1, n2)
+    if line:
+        say(line)
     return p2
 
 
@@ -4783,8 +4795,19 @@ def plan_placement(a, model, ctx, ncmoe, machine):
     return ncmoe, planner_info, planner_error
 
 
+def plan_vram_bytes(a, machine):
+    """The free GPU bytes the plan starts from: --vram / the figure gpu_stage read (GiB text), else the machine's own reading. A figure read from the server's device list is used in its
+    exact MiB while --vram still holds its rounded text (LAUNCHER-1323 L-D: the 6 GB stock-row cutoff and the layer count are not decided on a 2-decimal GiB figure)."""
+    if not a.vram:
+        return machine.free_vram_bytes()
+    vmib = getattr(a, "vram_mib", None)
+    if vmib and a.vram == f"{vmib / 1024:.2f}":
+        return vmib * 2**20
+    return float(a.vram) * 2**30
+
+
 def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
-    """The GPU memory the placement plans with, the one place it is worked out (follow-ups 4, 5, 9, 11): the free figure (--vram, the Windows AMD / Intel room, or the machine's
+    """The GPU memory the placement plans with, the one place it is worked out (follow-ups 4, 5, 9, 11): the free figure (--vram, the exact figure of the server's device list, the Windows AMD / Intel room, or the machine's
     own reading; the projector's share off), the reserve to keep free next to everything the tuner places (the user's --gpu-margin, else what the desktop and other programs
     hold, else --leave-room's 2 GB, else the tuner's own 0.5 GB), and where the figure came from. On the room figure the tuner's default 0.5 GB stays on top of the room's own
     growth reserve (ROOM_RESERVE_MIB): dropping it (follow-up 4) is HELD for the owner (decision (b)); a --gpu-margin is the user's number and stays as given, --leave-room
@@ -4792,8 +4815,7 @@ def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
     Returns {"free": bytes or None, "kw": the tune() arguments reserve_gb / free_source, "desk_kw": GB the desktop forced or None, "use_room": bool}."""
     planner_path()
     from gguf_plan import plan_free_bytes
-    vmib = getattr(a, "vram_mib", None)
-    fresh = (vmib * 2**20 if vmib and a.vram == f"{vmib / 1024:.2f}" else float(a.vram) * 2**30) if a.vram else machine.free_vram_bytes()          # an exact list figure only while --vram still holds its rounded text          # GiB, the same unit as the planner's --vram-gib; None: unknown, as the tuner's own probe
+    fresh = plan_vram_bytes(a, machine)
     mmb = (mm_bytes + MMPROJ_VRAM_HEADROOM) if mm_bytes else 0        # MM6: the projector's weights and its compute buffer sit in VRAM too
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}     # default: the tuner's own 0.5 GB
     desk_kw = None

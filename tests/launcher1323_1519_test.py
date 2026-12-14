@@ -343,10 +343,24 @@ a, s_ = stage_x(M2(ROCM, "  note: something odd from a driver\n"), [])
 check(a.vram == "15.53", "L-A: an indented `word: text` line on stderr is not a device (the rows come from stdout only)")
 a, s_ = stage_x(M2(ROCM, ""), ["--rpc", "host:50052"])
 check(a.vram is None and any("--rpc" in x and "LLAMA_ARG_RPC" in x for x in s_), "L-C: the pin reason names --rpc and LLAMA_ARG_RPC")
-# L-D: the exact figure of the list (MiB) is what the plan compares with the 6 GB cutoff
+# L-D: the exact figure of the list (MiB) is what the plan compares with the 6 GB cutoff (5722 MiB is 5.59 GiB as text: 5.59 * 2**30 = 6002 MB would pass 6e9, the exact 5722 MiB = 6000 MB must not be rounded up)
 _pm = types.SimpleNamespace(vram=None, cpu_only=False)
 mc.gpu_stage(_pm, "llama-server", False, M("Available devices:\n  ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 5722 MiB free)\n", False), [])
 check(getattr(_pm, "vram_mib", None) == 5722, f"L-D: the list's exact free figure is kept next to the rounded text ({getattr(_pm, 'vram_mib', None)} MiB, text {_pm.vram})")
+check(mc.plan_vram_bytes(_pm, M("", False)) == 5722 * 2**20 and mc.plan_vram_bytes(_pm, M("", False)) != float(_pm.vram) * 2**30,
+      "L-D: the plan starts from the exact MiB, not from the rounded GiB text")
+_pm.vram = "5.6"          # a --vram you set afterwards is used as given
+check(mc.plan_vram_bytes(_pm, M("", False)) == 5.6 * 2**30, "L-D: --vram given by the user is used as given")
+# L-A, through the real Machine.list_devices_stdout: a real probe script prints rows on stdout and an indented line on stderr
+_sd = tempfile.mkdtemp(); _ps = os.path.join(_sd, "probe")
+open(_ps, "w").write("#!/bin/sh\nif [ \"$1\" = --list-devices ]; then printf 'Available devices:\\n  ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\\n'; printf '  note: odd driver line\\n' >&2; fi\nexit 0\n")
+os.chmod(_ps, 0o755)
+class M3(M):
+    def list_devices(self, ls): return mc.list_devices(ls)
+mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_RC.clear(); mc._LIST_DEVICES_STDOUT.clear()
+_a3 = types.SimpleNamespace(vram=None, cpu_only=False)
+mc.gpu_stage(_a3, _ps, False, M3("", False), [])
+check("note:" not in M3("", False).list_devices_stdout(_ps) and "note:" in M3("", False).list_devices(_ps) and _a3.vram == "15.53", "L-A: the real probe's stderr line is not a device row (real Machine.list_devices_stdout)")
 # L-E: exact numbers
 check(old["static_n_cpu_moe"] == 7 and new["static_n_cpu_moe"] == 4, f"L-E: planner CPU layers exactly 7 -> 4 ({old['static_n_cpu_moe']} -> {new['static_n_cpu_moe']})")
 check(pl_new.ctx == 65536 and pl_old.ctx == 65536, f"L-E: the final plans are at context 65536 ({pl_old.ctx}, {pl_new.ctx})")

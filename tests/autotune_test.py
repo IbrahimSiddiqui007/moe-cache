@@ -1066,6 +1066,12 @@ try:
         finally:
             mc.say = old_say
         check(r5 is not p1 and at.flag_value(r5.cmd, "--n-cpu-moe") == str(n2) and any("the plan the next start would make" in t for t in out5), "real path: settle_first_start hands back the re-plan and says so")
+        check(mc.settle_line("plugin", 27, 23) == "moe-cache: experts of 23 layers stay on the CPU and are managed by the cache (not the 27 named above: the auto-tune's loads measured this machine)"
+              and mc.settle_line("stock", 7, 4) == "moe-cache: after measuring, experts of 4 layers stay on the CPU (the plan first said 7)"
+              and "managed by the cache" not in mc.settle_line("stock", 7, 4) and "named above" not in mc.settle_line("stock", 7, 4)
+              and mc.settle_line("stock", 3, 0) == "moe-cache: after measuring, all experts fit on the GPU (the plan first said 3)"
+              and mc.settle_line("plugin", None, 5) == "moe-cache: experts of 5 layers stay on the CPU and are managed by the cache (the auto-tune's loads measured this machine)"
+              and mc.settle_line("stock", 4, 4) is None and mc.settle_line("stock", None, 0) is None, "LAUNCHER-1521: the settle line has its own true wording on the stock engine and for the 0 cases")
         check(any(f"experts of {n2} layers stay on the CPU" in t for t in out5), "LAUNCHER-1521: after a settle the start says how many layers stay on the CPU now")
     mc.LAUNCHER_CACHE[0], mc.EXPECT_CPU_WORK[0], mc.LOAD_NONE_BY_RULE[0] = False, False, False
     def _leaky():
