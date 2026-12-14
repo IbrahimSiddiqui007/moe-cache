@@ -1,9 +1,52 @@
-# 0102 vk-submit-timers (TEST CODE, throwaway kit only): GGML_VK_SUBMIT_TIMERS=N splits ggml-vulkan graph_compute host time into record / submit / ready, small (<400 nodes) vs large. DECODE-1346 D2 kill test (minmax-research-1, 12-14).
+# 0102 vk-submit-timers (TEST CODE, throwaway kit only): GGML_VK_SUBMIT_TIMERS=N splits ggml-vulkan graph_compute host time into record / submit / ready (small <400 nodes vs large) and sums submits outside graph_compute; with GGML_SCHED_HO_TIMERS the ho-timers line also splits issue_small into is_in / is_gc / is_tail. DECODE-1346 D2 kill test (minmax-research-1, 12-14).
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 4cf455d6b..5ba5c21b4 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2404,8 +2404,9 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+ // Also GGML_SCHED_HANDOVER_MAX_NODES=N (0100): with the hand-over on, a GPU split with more than N nodes is not pre-issued behind
+ // the gate; it is issued after the host run, as on the normal path, so its chunked submits overlap GPU work again.
+ #include <chrono>
+-enum { HT_STEP, HT_IN_GPU, HT_IN_CPU, HT_GC_GPU_S, HT_GC_GPU_L, HT_GC_CPU, HT_ISSUE_S, HT_ISSUE_L, HT_WAIT, HT_HCPU, HT_SIGNAL, HT_N };
+-static const char * ht_name[HT_N] = { "step", "in_gpu", "in_cpu", "gc_gpu_small", "gc_gpu_large", "gc_cpu", "issue_small", "issue_large", "wait", "host_cpu", "signal" };
++enum { HT_STEP, HT_IN_GPU, HT_IN_CPU, HT_GC_GPU_S, HT_GC_GPU_L, HT_GC_CPU, HT_ISSUE_S, HT_ISSUE_L, HT_WAIT, HT_HCPU, HT_SIGNAL, HT_IS_IN, HT_IS_GC, HT_IS_TAIL, HT_N };
++static const char * ht_name[HT_N] = { "step", "in_gpu", "in_cpu", "gc_gpu_small", "gc_gpu_large", "gc_cpu", "issue_small", "issue_large", "wait", "host_cpu", "signal", "is_in", "is_gc", "is_tail" };
++// 0102: is_in / is_gc / is_tail split issue_small (small GPU splits only): input copies, graph_compute_async, and the tail (reads, barrier, doorbell, event record)
+ static const int ht_large = 400;   // nodes: a GPU split at or over this is "large"
+ static int      ht_on = -1;
+ static uint64_t ht_every = 4096;
+@@ -2722,6 +2723,8 @@ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t
+         fprintf(stderr, "HO issue gpu split %d/%d (inputs %d, nodes %d)\n", k, sched->n_splits, split->n_inputs, split->graph.n_nodes);
+     }
+     ggml_backend_t gb = sched->backends[sched->ho_gpu];
++    const bool ht_sm = ht_on == 1 && split->graph.n_nodes < ht_large;   // 0102
++    int64_t ht_t = ht_sm ? ht_now() : 0;
+     for (int j = 0; j < split->n_inputs; j++) {
+         struct ggml_tensor * input = split->inputs[j];
+         if (!sched->hv_tensor_requires_copy[hash_id(input)] || ggml_nbytes(input) == 0) {
+@@ -2736,7 +2739,9 @@ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t
+             return NULL;
+         }
+     }
++    if (ht_t) { ht_add(HT_IS_IN, ht_t); ht_t = ht_now(); }
+     *ec = ggml_backend_graph_compute_async(gb, &split->graph);
++    if (ht_t) { ht_add(HT_IS_GC, ht_t); ht_t = ht_now(); }
+     if (*ec != GGML_STATUS_SUCCESS || k + 1 >= sched->n_splits) {
+         return NULL;
+     }
+@@ -2767,6 +2772,7 @@ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t
+         }
+     }
+     ggml_backend_event_record(ev, gb);
++    if (ht_t) { ht_add(HT_IS_TAIL, ht_t); }
+     return ev;
+ }
+ 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 0a8cb91f7..76ee097aa 100644
+index 0a8cb91f7..ae8bd5f8c 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -987,10 +987,47 @@ static vk_command_buffer* ggml_vk_create_cmd_buffer(vk_device& device, vk_comman
+@@ -987,10 +987,51 @@ static vk_command_buffer* ggml_vk_create_cmd_buffer(vk_device& device, vk_comman
      return &p.cmd_buffers[p.cmd_buffers.size()-1];
  }
  
@@ -11,13 +54,17 @@ index 0a8cb91f7..76ee097aa 100644
 +// Splits the host time of ggml_backend_vk_graph_compute (what the scheduler's ho-timers count as issue_small / issue_large)
 +// into: submit = the driver's queue submit call (vkQueueSubmit), ready = waiting for a submission's ready flag before it,
 +// record = the rest (building and recording the command buffers, descriptor updates, bookkeeping). Small = under 400 nodes
-+// (the ho-timers line). One stderr line every N small calls (N >= 2; 1 = every 4096). Main-thread calls only.
++// (the ho-timers line). One stderr line every N small calls (N >= 2; 1 = every 4096). Submits outside graph_compute (event record,
++// async copies, synchronize) are summed apart, per small call. With GGML_SCHED_HO_TIMERS the scheduler line also splits issue_small
++// into is_in / is_gc / is_tail (patch 0102, ggml-backend.cpp).
 +#include <chrono>
 +static int      vst_on = -1;
 +static uint64_t vst_every = 4096;
 +static bool     vst_in_gc = false;
 +static double   vst_cur_submit_us, vst_cur_ready_us;
 +static uint64_t vst_cur_nsub;
++static double   vst_out_submit_us;   // submits outside graph_compute (event record, async copies, synchronize)
++static uint64_t vst_out_nsub;
 +struct vst_acc { uint64_t calls; double nodes, total_us, submit_us, ready_us, nsub; };
 +static vst_acc  vst_small, vst_large;
 +static inline int64_t vst_now(void) {
@@ -45,13 +92,13 @@ index 0a8cb91f7..76ee097aa 100644
  void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
      if (ctx->seqs.empty()) {
          if (fence) {
-+            const int64_t vs0 = vst_in_gc ? vst_now() : 0;
++            const int64_t vs0 = vst_on == 1 ? vst_now() : 0;
              ctx->p->q->handle->submit({}, fence);
-+            if (vs0) { vst_cur_submit_us += (double) (vst_now() - vs0) * 1e-3; vst_cur_nsub++; }
++            if (vs0) { if (vst_in_gc) { vst_cur_submit_us += (double) (vst_now() - vs0) * 1e-3; vst_cur_nsub++; } else { vst_out_submit_us += (double) (vst_now() - vs0) * 1e-3; vst_out_nsub++; } }
          }
          return;
      }
-@@ -1023,9 +1060,11 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+@@ -1023,9 +1064,11 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
      for (const auto& sequence : ctx->seqs) {
          for (const auto& submission : sequence) {
              if (submission.ready) {
@@ -63,17 +110,17 @@ index 0a8cb91f7..76ee097aa 100644
              }
              stage_flags.push_back({});
              idx++;
-@@ -1064,7 +1103,9 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+@@ -1064,7 +1107,9 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
          }
      }
  
-+    const int64_t vs0 = vst_in_gc ? vst_now() : 0;
++    const int64_t vs0 = vst_on == 1 ? vst_now() : 0;
      ctx->p->q->handle->submit(submit_infos, fence);
-+    if (vs0) { vst_cur_submit_us += (double) (vst_now() - vs0) * 1e-3; vst_cur_nsub++; }
++    if (vs0) { if (vst_in_gc) { vst_cur_submit_us += (double) (vst_now() - vs0) * 1e-3; vst_cur_nsub++; } else { vst_out_submit_us += (double) (vst_now() - vs0) * 1e-3; vst_out_nsub++; } }
  
      ctx->seqs.clear();
  }
-@@ -17646,9 +17687,36 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
+@@ -17646,9 +17691,37 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
      return status;
  }
  
@@ -99,7 +146,8 @@ index 0a8cb91f7..76ee097aa 100644
 +        fprintf(stderr, "moe-cache: vk-submit-timers: us/call;");
 +        vst_print_acc("small", vst_small);
 +        vst_print_acc("large", vst_large);
-+        fprintf(stderr, "\n");
++        fprintf(stderr, " outside graph_compute: submit %.1f us and %.2f submits per small call (event record, copies, synchronize)\n",
++                vst_out_submit_us / (double) vst_small.calls, (double) vst_out_nsub / (double) vst_small.calls);
 +    }
 +    return st;
 +}
