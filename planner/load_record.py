@@ -420,7 +420,35 @@ def _short(x, n=40):
 NO_LOAD_YET = "no load of this model was recorded on this machine yet (the first real start records it)"
 
 
-def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
+def _build_reason(kind, e, base, engine, fa, mtp):
+    """LAUNCHER-1521: why a stored load of ANOTHER build was not used. Weights have no other-build fallback: the generic text. For the buffers: this build has no base tag; the load
+    has none (older store); another base tag; or the same tag with another engine, MTP setting or flash attention (the real reason, not "another build")."""
+    generic = "another llama.cpp build (llama-server and its libraries changed; each build's buffers are measured again)"
+    if kind != "buffers" or not isinstance(e, dict):
+        return generic
+    eb = e.get("base")
+    if not base:
+        return generic + "; this build has no llama.cpp base tag (no PATCHES-moe-cache.txt next to it), so no other build's load is used"
+    if not eb:
+        return generic + "; that load has no llama.cpp base tag, so another build of the same tag cannot use it"
+    if eb != base:
+        return f"{generic}; that load is of llama.cpp {eb}, this build is {base}: only the same base tag is used"
+    why = []
+    if e.get("engine") is None or e.get("fa") is None or e.get("mtp") is None:
+        why.append("it does not say its engine, MTP setting and flash attention (older store)")
+    else:
+        if engine is not None and e["engine"] != engine:
+            why.append(f"engine {e['engine']} (this plan: {engine})")
+        if bool(e["mtp"]) != bool(mtp):
+            why.append(f"MTP {'on' if e['mtp'] else 'off'} (this plan: MTP {'on' if mtp else 'off'})")
+        if fa is not None and e["fa"] != fa:
+            why.append(f"flash attention {e['fa']} (this plan: {fa})")
+        if fa is None:
+            why.append("this plan has no flash-attention figure")
+    return (("a load of another build of the same llama.cpp base tag (%s) was not used: " % base) + "; ".join(why)) if why else ""
+
+
+def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp, base=None, engine=None, fa=None):
     """LAUNCHER-1480 (R22: no silent fallback): why the plan found no recorded load to use. Returns {"buffers": text, "weights": text} for the parts that found
     nothing (a key is missing when that part was found, or nothing explains it). The text names the stored load of this model that came closest and each field
     that kept it out: another GPU or driver, another llama.cpp build (buffers are measured again for each build), another context, micro-batch or KV type,
@@ -456,8 +484,9 @@ def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
                     if name == "machine":
                         diffs.append(f"another GPU or driver ({_short(v[j])}; now {_short(want[j])}): a new driver is measured again")
                     elif name == "build":
-                        diffs.append("another llama.cpp build (llama-server and its libraries changed; each build's buffers are measured again)"
-                                     + ("" if kind != "buffers" or (isinstance(e, dict) and e.get("base")) else "; that load has no llama.cpp base tag, so another build of the same tag cannot use it"))
+                        d_ = _build_reason(kind, e, base, engine, fa, mtp)
+                        if d_:
+                            diffs.append(d_)
                     elif name == "ctx":
                         diffs.append(f"context {v[j]} (this plan: {want[j]})")
                     elif name == "kv":

@@ -5286,7 +5286,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         missing = [u for u in ubs if not bufs.get(u, {}).get("compute_mib")]
         if missing or "non_expert_mib" not in out:
             # LAUNCHER-1480 (R22): a part with no record says why: which stored load of this model was skipped and for what (the plan rows gpu_* print it)
-            why = lr.explain_miss(CACHE_DIR, gid, build, mid, ctx, ubs, kv_q8, mtp)
+            why = lr.explain_miss(CACHE_DIR, gid, build, mid, ctx, ubs, kv_q8, mtp, base=base_tag, engine=engine, fa=fa)
             if not bufs and why.get("buffers"):
                 out["miss"] = why["buffers"]
             if missing:
@@ -6336,7 +6336,7 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
         pick.append(hits[0])
     return ",".join(str(i) for i in pick), ",".join(f"Vulkan{i}" for i in range(len(pick))), None
 
-def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0):
+def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0, extra=None):
     """v0.3.8, laptop evidence (RTX 4060 8 GB, Qwen3.6-35B-A3B IQ3_XXS, 30 expert layers on the CPU, 32k chat, A B B A): a model that fits in RAM but not in VRAM decodes
     faster through the plugin's executor than through stock llama-server: +10 to +29 % in all six paired band comparisons (mean +15 %; 8k probe +26 %), prompt speed about 10 %
     lower (-22 % in the short-answer chat); NOT reproduced on the release code (audit 2026-11-12: decode -4 %, prompt -19 %): the user-facing text no longer claims the gain (LAUNCHER-1129). Returns the line to say when the plugin should run although the model fits in RAM, else None. --stock turns it off.
@@ -6365,7 +6365,7 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0)
         inp = gpu_room_inputs(a, machine, gpu, mm_bytes)
         lay_n = machine.planner_answer(model, ctx, ram_gib, float(a.vram) if a.vram else None)["layers"]       # raises for a dense model: stock stays
         t = tune(model, ctx, free=inp["free"], want_cache=False, plugin=False, fit_params=plan_fit_params(ls), **inp["kw"],
-                 measured=measured_loads(a, ls, model, ctx, False, machine, False, False, None, inp["kw"]["free_source"]))      # as stock runs it: does every expert fit the GPU?
+                 measured=measured_loads(a, ls, model, ctx, False, machine, False, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on")))      # as stock runs it: does every expert fit the GPU?
         ncmoe = min(int(t["n_cpu_moe"]), int(lay_n))
         if ncmoe > 0:
             # LAUNCHER-1236: the plugin keeps room free for its long-prompt GPU block, which moves expert layers to the CPU. Same inputs, plugin on, f16 KV, usual micro-batch:
@@ -6376,7 +6376,7 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0)
             # LAUNCHER-1382: no llama_build here on purpose: which ENGINE runs stays decided as before (the shape's smaller buffer is not measured as an engine choice); the plan may then
             # place more layers on the GPU than this check assumed
             tp = tune(model, ctx, free=inp["free"], want_cache=False, plugin=True, fit_params=plan_fit_params(ls), cut_block=cut, **inp["kw"],
-                      measured=measured_loads(a, ls, model, ctx, False, machine, True, False, None, inp["kw"]["free_source"]))
+                      measured=measured_loads(a, ls, model, ctx, False, machine, True, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on")))
             ncmoe_p = min(int(tp["n_cpu_moe"]), int(lay_n))
     except Exception as e:
         say(f"moe-cache: not using the expert executor: the stock check failed ({type(e).__name__}: {e})", err=True)      # "stock stays" was silent — a tuner bug looked like a normal dense-model answer
@@ -9345,7 +9345,7 @@ def _launch_plan(a, extra, argv, machine):
         except Exception as e:
             say(f"moe-cache: could not read the GPU driver version ({type(e).__name__}: {e}): the plan keeps no driver tag", err=True)      # the version was lost silently
     if stock and not dense and not a.stock:
-        why = plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes)
+        why = plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes, extra)
         if why and loop_keeps_stock(a, extra, model, ls, listing, machine, ctx):
             why = None                    # INKLING-1250: only where the plugin would have run; _loop_switch_plan keeps it only inside the measured case
         if why:

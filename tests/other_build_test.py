@@ -190,6 +190,33 @@ for k in d["buffers"]:
 lr._write(CACHE, d)
 check("buffers" not in ml(KB), "an entry that does not say its engine, MTP and -fa (older store) is not used")
 
+# 7: the row says the real reason (critic 9653046d N1, L1, L2)
+def why(ls, **kw):
+    g = ml(ls, **kw)
+    return g.get("miss") or " ".join((g.get("miss_by_ub") or {}).values())
+fresh()
+store(KA, "b12969", engine="stock")
+w = why(KB)
+check("engine stock (this plan: plugin)" in w and "same llama.cpp base tag (b12969)" in w and "libraries changed" not in w, f"a stock record, a plugin plan: the row names the engine ({w[:160]})")
+fresh()
+store(KA, "b12969", fa="off")
+w = why(KB)
+check("flash attention off (this plan: on)" in w and "libraries changed" not in w, f"a -fa off record: the row names flash attention ({w[:160]})")
+fresh()
+store(KA, "b12969", mtp=True)
+w = why(KB)
+check("MTP on (this plan: MTP off)" in w, f"an MTP record: the row names MTP ({w[:160]})")
+fresh()
+store(KA, "b12969")
+w = why(KC)
+check("b12969, this build is b13000" in w, f"another base tag: the row names both tags ({w[:200]})")
+w = why(KN)
+check("this build has no llama.cpp base tag" in w, f"a build with no tag: the row says so ({w[:200]})")
+fresh()
+store(KA, None)
+w = why(KB)
+check("that load has no llama.cpp base tag" in w, f"a record with no tag: the row says so ({w[:200]})")
+
 # 5
 check(lr.other_build_margin(100) == 256.0 and abs(lr.other_build_margin(4000) - 400.0) < 1e-9, "the margin is max(10 %, 256 MiB)")
 
