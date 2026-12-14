@@ -2493,6 +2493,19 @@ def draft_ub_env(ls=None):
     return int(raw) or None
 
 
+def draft_ub_zero_source():
+    """Where a draft micro-batch of 0 comes from (the target's -ub is then the draft's), else None: the variable, or a config.ini."""
+    if os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip() == "0":
+        return "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=0"
+    if not os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip():
+        try:
+            if str(config_ini_spec_options(os.environ).get("draft_ub") or "").strip() == "0":
+                return "spec-draft-n-ubatch = 0 in the llama.cpp config.ini"
+        except Exception:
+            pass
+    return None
+
+
 def mtp_draft_ub_args(ls, extra):
     """["--spec-draft-n-ubatch", "512"] when llama-server has the flag and the user gave neither it nor its `=` form, nor an environment / config.ini value, else []. Your own value (the
     variable LLAMA_ARG_SPEC_DRAFT_N_UBATCH, or spec-draft-n-ubatch in a config.ini) is kept and given as the flag when it is a number above 0 (so the plan sizes the draft at it); 0 means the
@@ -3351,7 +3364,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                         saved = rec.served_oom()
                     except Exception:
                         saved = False
-                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. Restart with --no-mtp"
+                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. Restart with --no-mtp (MTP you set yourself with --spec-type, LLAMA_ARG_SPEC_TYPE or a config.ini stays on until you remove it)"
                     + (", or restart: the next start with this plan takes one more expert layer on the CPU unless you set --n-cpu-moe" if saved else ""), err=True)
             if b"buffer size" in line or b"offloaded " in line:           # LAUNCHER-1131: the load's own buffer lines (a measurement of this plan)
                 seen.setdefault("buf", []).append(line.decode(errors="replace").strip()) if len(seen.get("buf", ())) < 400 else None
@@ -5057,7 +5070,9 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 # critic f7c54b6b M2 / a36c155b N3: the draft then runs at the target's -ub, and past 2048 its size is an extrapolation that was short on the PC (Qwen4-35B-A3B, 64k, -ub 4096: about 1.9 GiB planned,
                 # about 2.6 GiB loaded). The launcher's own pick is capped at the measured-safe 2048; a -ub you asked for stays, with the warning. The cause is named: no flag on the server, or your own MTP flags.
                 own = arg_after(extra, "--model-draft", "-md") is not None or bool(spec_type_values(extra, os.environ))          # P4: --spec-type, LLAMA_ARG_SPEC_TYPE and a config.ini spec-type are all your own
-                cause = ("you gave your own MTP settings (--spec-type / -md, LLAMA_ARG_SPEC_TYPE or a config.ini spec-type), so the launcher added no --spec-draft-n-ubatch: add --spec-draft-n-ubatch 512 yourself" if own and server_has_draft_ub(ls)
+                zero = draft_ub_zero_source() if server_has_draft_ub(ls) else None
+                cause = (f"{zero} makes the draft run at the target's -ub (set a number such as 512 to size it separately)" if zero
+                         else "you gave your own MTP settings (--spec-type / -md, LLAMA_ARG_SPEC_TYPE or a config.ini spec-type), so the launcher added no --spec-draft-n-ubatch: add --spec-draft-n-ubatch 512 yourself" if own and server_has_draft_ub(ls)
                          else "this llama-server has no --spec-draft-n-ubatch (a newer build has it)")
                 if not (ub_asked or "").isdigit():
                     say(f"moe-cache: MTP draft at the target's -ub: {cause}; planned at -ub 2048 instead of {tuned['ub']} (the draft's size is measured up to -ub 2048 only; --ub N asks for another)")

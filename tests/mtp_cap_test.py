@@ -128,5 +128,19 @@ try:
     check(ub_of(pl) == "4096" and "MTP draft at the target's -ub" not in txt, f"config.ini spec-draft-n-ubatch = 512 + spec-type: the draft is planned at 512, no cap ({ub_of(pl)})")
 finally:
     mc.LLAMA_SYSTEM_CONFIG = _old_sys
+# 12. critic dc2b260a: a draft micro-batch of 0 (variable or config.ini) names itself as the cause, not "your own MTP settings"
+os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "0"
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=0 makes the draft run at the target's -ub" in txt and "your own MTP settings" not in txt, f"variable = 0: capped at 2048 with its own cause ({ub_of(pl)})")
+finally:
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+open(_ini, "w").write("[*]\nspec-draft-n-ubatch = 0\n")
+mc.LLAMA_SYSTEM_CONFIG = _ini
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
+    check(ub_of(pl) == "2048" and "spec-draft-n-ubatch = 0 in the llama.cpp config.ini makes the draft" in txt, f"config.ini = 0: capped at 2048 with its own cause ({ub_of(pl)})")
+finally:
+    mc.LLAMA_SYSTEM_CONFIG = _old_sys
 print("mtp_cap_test:", "ok" if not bad else f"{bad} failure(s)")
 sys.exit(1 if bad else 0)
