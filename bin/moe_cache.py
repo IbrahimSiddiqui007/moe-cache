@@ -4514,7 +4514,7 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     # (Windows commit: commit_stage counts the whole server after the plan; the old fixed 4 GiB cap of the pool is gone, LAUNCHER-991)
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}
     kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the first card keeps the full long-prompt block room, as the one-card plan does (LAUNCHER-1303/1236)
-    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra, ls) if mtp_in_args(extra) else None, draft_model=user_draft_spec(a, extra, model, ls), mtp_head_loaded=getattr(a, "mtp_head_always", True))      # LAUNCHER-813
+    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra, getattr(a, "draft_ls", None)) if mtp_in_args(extra) else None, draft_model=user_draft_spec(a, extra, model, getattr(a, "draft_ls", None)), mtp_head_loaded=getattr(a, "mtp_head_always", True))      # LAUNCHER-813
     # LAUNCHER-1480 (Codex d061ace4 B2): the split is sized for the micro-batch the command will run: your -ub after -- (layers_stage returns no -ub for it) or --ub,
     # capped as llama.cpp caps it; else the launcher's own -ub
     bp = batch_plan(a, extra, ctx)
@@ -4942,6 +4942,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             kw["keep_ub"] = bool(getattr(a, "cuda_listing", False))        # CUDA llama-server: a stock cache keeps -ub 2048 (CACHE-1187); other backends keep the old 1024 rule
             kw["mtp"] = mtp_in_args(extra)
             kw["mtp_head_loaded"] = a.mtp_head_always = mtp_head_loaded_lazy(ls, machine)          # critic 6404c994: the weights estimate drops the MTP head only on a build that really skips it
+            a.draft_ls = ls          # the later stages (--multi-gpu) read the draft micro-batch with the same server
             kw["mtp_draft_ub"] = draft_ub_of(extra, ls) if kw["mtp"] else None          # LAUNCHER-813: the draft's compute buffer follows its micro-batch
             kw["draft_model"] = user_draft_spec(a, extra, model, ls)                   # LAUNCHER-813: a draft model you gave is counted too
             # LAUNCHER-1284/1303 (2026-11-25, default for looped models; was opt-in with MOE_CACHE_LOOP_FIT=1): when the looped-model rule will run a small -ub (inkling_loop_stage),
