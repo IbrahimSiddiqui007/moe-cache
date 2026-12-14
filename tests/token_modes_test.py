@@ -127,6 +127,24 @@ try:
     os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "1024"
     check(mc.mtp_draft_ub_args("ls", []) == ["--spec-draft-n-ubatch", "1024"], "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=1024: kept, not replaced by 512")
     check(mc.mtp_draft_ub_args("ls", ["--spec-draft-n-ubatch", "256"]) == [], "the CLI flag still wins over the environment")
+    # a36c155b N2: the environment value counts for the plan when the flag is not on the command (your own --spec-type)
+    check(mc.draft_ub_of(["--spec-type", "draft-mtp"]) == 1024 and mc.draft_ub_of(["--spec-draft-n-ubatch", "256"]) == 256, "N2: draft_ub_of falls back to the environment value; the flag still wins")
+    # N1: a server without the flag: the environment value is ignored by it, nothing is added (an unknown flag would stop the start)
+    mc.ls_help = lambda ls: "--spec-type draft-mtp"
+    _out = []; _say = mc.say; mc.say = lambda t, err=False: _out.append(t)
+    try:
+        check(mc.mtp_draft_ub_args("ls", []) == [] and any("ignores it" in t for t in _out), "N1: no flag on the server: the environment value adds nothing and is said to be ignored")
+    finally:
+        mc.say = _say
+    # N5: a value that is not a positive number is refused
+    for bad in ("0", "abc"):
+        os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = bad
+        try:
+            mc.mtp_draft_ub_args("ls", []); _ok = False
+        except SystemExit:
+            _ok = True
+        check(_ok, f"N5: LLAMA_ARG_SPEC_DRAFT_N_UBATCH={bad} is refused with a message")
+    mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
     os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
     check(mc.mtp_draft_ub_args("ls", []) == ["--spec-draft-n-ubatch", "512"], "no environment value: 512 again")
     mc.ls_help = lambda ls: "--spec-type draft-mtp"
