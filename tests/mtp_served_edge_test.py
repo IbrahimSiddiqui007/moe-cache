@@ -94,5 +94,32 @@ check(chain(["--spec-draft-n-ubatch=512"]) == (True, 40), "e2e: the =N form is r
 check(chain(["--spec-draft-n-ubatch", "2048"], ["--spec-draft-n-ubatch", "512"])[1] is None, "e2e: a failure at draft 2048 is not found for a 512-draft plan")
 check(chain(["--spec-draft-n-ubatch", "x"])[0] is True, "e2e: a non-number draft value still records (draft taken as the target's)")
 check(mc.draft_ub_of(["--spec-draft-n-ubatch", "x"]) is None and mc.draft_ub_of(["--spec-draft-n-ubatch=256"]) == 256, "draft_ub_of: number, =N, garbage")
+# critic 58d40489 L2: through the live log hook of run_child_once (a fake server that becomes healthy, then prints llama-server's Vulkan graph-compute OOM line)
+import subprocess, tempfile as _tf
+_fake = os.path.join(_tf.mkdtemp(), "fake_srv.py")
+open(_fake, "w").write("import sys, time\ntime.sleep(1.2)\nsys.stderr.write('ggml_vulkan: Device memory allocation failed\\n')\n"
+                       "sys.stderr.write('srv  process_single_task: graph compute failed: ErrorOutOfDeviceMemory\\n'); sys.stderr.flush()\ntime.sleep(0.8)\n")
+class _Rec:
+    calls = 0
+    def feed(self, line): pass
+    def served_oom(self): _Rec.calls += 1; return True
+    note = None
+def live(extra, env_type=None):
+    _Rec.calls = 0
+    _old = (mc._LOAD_RECORDER[0], mc.healthy, os.environ.get("LLAMA_ARG_SPEC_TYPE"))
+    mc._LOAD_RECORDER[0] = lambda cmd: _Rec(); mc.healthy = lambda port: True
+    if env_type: os.environ["LLAMA_ARG_SPEC_TYPE"] = env_type
+    out = []; _say = mc.say; mc.say = lambda t, err=False: out.append(t)
+    try:
+        mc.run_child_once([sys.executable, _fake] + extra, dict(os.environ), port=65000)
+    finally:
+        mc.say = _say; mc._LOAD_RECORDER[0], mc.healthy = _old[0], _old[1]
+        os.environ.pop("LLAMA_ARG_SPEC_TYPE", None)
+        if _old[2] is not None: os.environ["LLAMA_ARG_SPEC_TYPE"] = _old[2]
+    return _Rec.calls, any("ran out of GPU memory while serving" in t for t in out)
+check(live(["--spec-type", "draft-mtp"]) == (1, True), "L2: the live hook stores and says it for an MTP server (argv)")
+check(live(["--spec-type", "draft-mtp,ngram-simple"]) == (1, True), "L2: ... and for a comma list")
+check(live([], env_type="draft-mtp") == (1, True), "L2: ... and for MTP set only by LLAMA_ARG_SPEC_TYPE")
+check(live([]) == (0, False), "L2: no MTP: the hook stays silent")
 print("FAILED: " + "; ".join(fails) if fails else "mtp_served_edge_test: all passed")
 sys.exit(1 if fails else 0)
