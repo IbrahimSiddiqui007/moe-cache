@@ -108,6 +108,34 @@ check(mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": False}, retune) is None,
 check(mc.mtp_layout_alt(types.SimpleNamespace(exact=True, cpu_only=False), {"n_cpu_moe": 23}, {"mtp": True}, retune) is None, "--exact: nothing")
 check(mc.mtp_layout_alt(A(), {"n_cpu_moe": 23, "gpu_cache_mib": 900}, {"mtp": True}, retune) is None, "a GPU expert cache plan: nothing")
 check(mc.mtp_layout_alt(A(), {"n_cpu_moe": 21}, {"mtp": True}, retune) is None, "same placement both ways: nothing")
+# critic d6743bfa: the --no-mtp plan reads the MTP-OFF load records (the MTP-on records count the draft: a bigger non-expert size and gap)
+REC_ON, REC_OFF = {"non_expert_mib": 3000, "gap_mib": 400, "mtp": True}, {"non_expert_mib": 2400, "gap_mib": 250, "mtp": False}
+def retune_by_record(**kw):
+    seen.append(kw)
+    return {"n_cpu_moe": 21 if kw.get("measured") is REC_OFF else 23}        # with the MTP-on record the --no-mtp plan looks as full as the MTP plan: no choice
+said = []
+_say = mc.say
+mc.say = lambda t, err=False: said.append(t)
+try:
+    got = mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": True, "measured": REC_ON}, retune_by_record, remeasure=lambda: REC_OFF)
+    check(got == {"mtp_ncmoe": 23, "nomtp_ncmoe": 21} and seen[-1]["measured"] is REC_OFF, f"the --no-mtp plan is made from the MTP-off load records ({got})")
+    said.clear()
+    got = mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": True, "measured": REC_ON}, retune_by_record)
+    check(got is None and any("only the MTP plan is used" in t and "--n-cpu-moe 23 vs 23" in t for t in said),
+          f"with the MTP-on records the candidate drops out, and it says why (R22): {said}")
+    a_once = A()
+    said.clear()
+    mc.mtp_layout_alt(a_once, {"n_cpu_moe": 21}, {"mtp": True}, retune)
+    mc.mtp_layout_alt(a_once, {"n_cpu_moe": 21}, {"mtp": True}, retune)
+    check(len([t for t in said if "MTP layout" in t]) == 1, "the no-choice line is said once per start")
+    said.clear()
+    mc.mtp_layout_alt(A(), {"n_cpu_moe": 23, "gpu_cache_mib": 900}, {"mtp": True}, retune)
+    check(any("GPU expert cache" in t for t in said), "a GPU-cache plan says why there is no layout choice")
+    said.clear()
+    mc.mtp_layout_alt(A(), {"n_cpu_moe": 23}, {"mtp": False}, retune)
+    check(not said, "MTP off: nothing said")
+finally:
+    mc.say = _say
 def boom(**kw):
     raise ValueError("x")
 said = []

@@ -5176,7 +5176,10 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 tuned, ub_asked = ub_too_big(a, extra, tuned, ub_asked, lambda u: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **dict(kw, ub=u)))
             if tuned.get("compute_note") and not getattr(a, "lp_retune", False):          # LAUNCHER-1382: a figure that is not this -ub's own measurement is said
                 say(f"moe-cache: GPU {tuned['compute_note']} ({tuned.get('compute_mib') or 0:.0f} MiB)")
-            a.mtp_layout = mtp_layout_alt(a, tuned, kw, lambda **k: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **k))
+            a.mtp_layout = mtp_layout_alt(a, tuned, kw, lambda **k: tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **k),
+                                          # critic d6743bfa: the --no-mtp plan reads the load records of MTP-off loads (non_expert_mib / gap_mib are MTP-keyed), same fa and -ub
+                                          remeasure=lambda: measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], False, str(kw["ub"]) if kw.get("ub") else ub_asked,
+                                                                           kw["free_source"], draft_ub=None, fa=fa_key(extra, "on")))
             try:            # the walk's limit never costs the placement (critic F3)
                 a.walk_floor = walk_floor(tune, model, ctx, free, kv_plan, kw, tuned, a, spill=bool(getattr(machine, "windows", False)), use_room=use_room)
             except Exception as e:
@@ -5209,22 +5212,34 @@ def ub_too_big(a, extra, tuned, ub_asked, retune):
     return retune(fit), str(fit)
 
 
-def mtp_layout_alt(a, tuned, kw, retune):
+def mtp_layout_alt(a, tuned, kw, retune, remeasure=None):
     """DEFAULTS-1478 (MTP layout auto-pick, owner 2026-12-14): with MTP on, the --n-cpu-moe the planner gives the same start with MTP off (the --no-mtp placement), next to
     the MTP plan's. The auto-tune measures both layouts and keeps the faster (moe_cache_autotune.layout_candidate). None when MTP is off, --exact / --cpu-only, the plan has a
-    GPU expert cache or no static expert layers, or both plans place the same layers. Never raises (the plan as it is runs)."""
+    GPU expert cache or no static expert layers, or both plans place the same layers. Never raises (the plan as it is runs).
+    remeasure(): the load records for MTP OFF (measured_loads with mtp=False): the records of MTP-on loads count the draft, so the --no-mtp plan must not reuse them
+    (critic d6743bfa). Every case with MTP on and no layout to measure says why (R22), once per start."""
+    def no_choice(why):
+        if not getattr(a, "mtp_layout_said", False) and not getattr(a, "lp_retune", False):
+            say(f"moe-cache: MTP layout: only the MTP plan is used: {why}", err=True)
+            a.mtp_layout_said = True
+        return None
     try:
-        if not kw.get("mtp") or a.exact or getattr(a, "cpu_only", False) or not tuned or tuned.get("gpu_cache_mib"):
+        if not kw.get("mtp") or a.exact or getattr(a, "cpu_only", False) or not tuned:
             return None
+        if tuned.get("gpu_cache_mib"):
+            return no_choice("the plan uses a GPU expert cache, not static expert layers")
         n_m = int(tuned.get("n_cpu_moe", 999))
         if not 0 < n_m < 999:
-            return None
-        alt = retune(**dict(kw, mtp=False, mtp_draft_ub=None))
+            return no_choice("no expert layer is on the CPU" if n_m <= 0 else "the plan has no static expert-layer count")
+        kw_off = dict(kw, mtp=False, mtp_draft_ub=None)
+        if remeasure is not None:
+            kw_off["measured"] = remeasure()
+        alt = retune(**kw_off)
         if not alt or alt.get("gpu_cache_mib"):
-            return None
+            return no_choice("the --no-mtp plan uses a GPU expert cache" if alt else "the --no-mtp plan could not be made")
         n_n = int(alt.get("n_cpu_moe", 999))
         if not 0 <= n_n < n_m:
-            return None
+            return no_choice(f"the --no-mtp plan puts as many or more expert layers on the CPU (--n-cpu-moe {n_n} vs {n_m})")
         return {"mtp_ncmoe": n_m, "nomtp_ncmoe": n_n}
     except Exception as e:
         say(f"moe-cache: MTP layout: the --no-mtp placement could not be planned ({type(e).__name__}: {e}): the MTP plan runs", err=True)       # R22: said, not silent
