@@ -5639,7 +5639,10 @@ def gpu_stage(a, ls, win, machine, extra=None):
                         say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (read from the server's --list-devices: no nvidia-smi and no amdgpu sysfs figure on this machine; --vram GiB to override)")
                         said_gpu = True
                     else:
-                        a.gpu_why = "the one discrete GPU in the server's device list has no usable memory figure"
+                        if g and g[2] == 0 and g[3] > 0 and not is_igpu_name(g[1]):
+                            a.gpu_why = f"the one discrete GPU in the server's device list ({g[1]}) reports 0 MiB free of {g[3]} MiB right now: no usable memory figure to plan with (free some GPU memory and start again, or --vram GiB)"      # LAUNCHER-1514 F2': 0 free is said as 0 free, not as 'no figure'
+                        else:
+                            a.gpu_why = "the one discrete GPU in the server's device list has no usable memory figure"
                 else:
                     a.gpu_why = "the server's device list has no discrete GPU"
         except Exception:
