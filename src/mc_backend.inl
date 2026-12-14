@@ -686,8 +686,9 @@ static bool seg_fail(moe_cache_backend_ctx * c, const char * why) {
 // After the parts, this runs those nodes as their own small GPU graph, built like the whole block's tail (same ops, same order), reading the parts'
 // assembled result `out` and writing `sum` on the host. false: nothing was written (the caller says so once and leaves them to the CPU as before).
 static bool split_tail_on_gpu(moe_cache_backend_ctx * c, state_t & s, ggml_tensor * out, const std::vector<ggml_tensor *> & tail, ggml_tensor * sum) {
-    const size_t n_slots = tail.size() * 2 + 16;
-    ggml_init_params ip { ggml_tensor_overhead() * (tail.size() + 16) + ggml_graph_overhead_custom(n_slots, false), nullptr, true };
+    // sized like the block's own graph (critic ec849634 #1): every node and source a tensor of its own, plus what gpu_alloc_rules' graph copy takes
+    const size_t n_slots = mcctx::slots(tail.size() + 1, GGML_MAX_SRC);
+    ggml_init_params ip { mcctx::bytes(n_slots, ggml_tensor_overhead(), ggml_graph_overhead_custom(n_slots, false)) + gpu_dep_bytes(n_slots), nullptr, true };
     ggml_context * x = ctx_new(c, ip);
     if (!x) {
         return false;
@@ -700,7 +701,10 @@ static bool split_tail_on_gpu(moe_cache_backend_ctx * c, state_t & s, ggml_tenso
         if (it != cl.end()) {
             return it->second;
         }
-        if (!t->data || !ggml_is_contiguous(t) || t->view_src) {      // only whole host tensors can be uploaded as they are
+        // critic ec849634 #3: the inputs (`out` and the router weights) are read from host memory. They are always in our buffer type: the plugin's device
+        // accepts no other (dev_supports_buft = is_our_buft), so the scheduler copies any input from elsewhere into it, and our buffers are plugin RAM even
+        // when they report "not host" (buft_is_host). Anything else is refused here (the tail then stays on the CPU, said once by the caller).
+        if (!t->data || !ggml_is_contiguous(t) || t->view_src || !t->buffer || !is_our_buft(ggml_backend_buffer_get_type(t->buffer))) {
             bad = true;
             return nullptr;
         }
@@ -1351,6 +1355,12 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             if (sum && ggml_is_contiguous(sum) && w && w->type == GGML_TYPE_F32 && !w->view_src && !all_nodes.count(w)) {
                 split_tail = tail;
                 split_sum = sum;
+            } else {
+                static std::atomic<int> said_sc{0};       // critic ec849634 #2 (R22): not silent
+                if (said_sc++ == 0) {
+                    fprintf(stderr, "moe-cache: a split long-prompt block's router-weight multiply and expert sum do not have the expected shape: they run on the CPU "
+                                    "(the output may differ in the last bits from an unsplit block; SPLIT-SUM, please report this line with the model name)\n");
+                }
             }
         } else if (sum && ggml_is_contiguous(sum) && w && w->type == GGML_TYPE_F32 && !w->view_src && !all_nodes.count(w)) {
             for (ggml_tensor * n : tail) {
