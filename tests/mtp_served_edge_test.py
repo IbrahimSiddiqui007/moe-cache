@@ -137,10 +137,13 @@ _hc2 = _tf.mkdtemp(); os.environ["HF_HUB_CACHE"] = _hc2
 try:
     _calls, _said = live(["-hfd", "org/nope"])
     _t = live(["-hfd", "org/nope"], text=True)
-    check(_calls == 0 and "with a draft model (-hfd org/nope) that was not checked for an MTP head" in _t and "MTP ran out of GPU memory" not in _t and "not checked yet" in _t, f"unchecked -hfd: worded without the MTP claim, nothing stored [{_t[:260]}]")
+    check(_calls == 0 and "with a draft model (-hfd org/nope) that was not checked for an MTP head" in _t and "MTP ran out of GPU memory" not in _t and "not found in the launcher's HF cache" in _t, f"unchecked -hfd: worded without the MTP claim, nothing stored [{_t[:260]}]")
     _snap = os.path.join(_hc2, "models--org--cached", "snapshots", "abc"); os.makedirs(_snap); open(os.path.join(_snap, "plain.gguf"), "wb").write(b"x")
     _t = live(["-hfd", "org/cached"], text=True)
     check("ran out of GPU memory" not in _t and "not checked" not in _t, "a cached -hfd repo (no MTP file picked): silent, not 'unchecked'")
+    _sub = os.path.join(_hc2, "models--org--subonly", "snapshots", "abc", "sub"); os.makedirs(_sub); open(os.path.join(_sub, "mtp-head.gguf"), "wb").write(b"x")
+    _t = live(["-hfd", "org/subonly"], text=True)
+    check("ran out of GPU memory" not in _t and "not checked" not in _t, "a cached -hfd repo whose only sidecar is in a subfolder (no file picked, the server skips it too): silent through the served branch")
 finally:
     os.environ.pop("HF_HUB_CACHE", None)
 print("FAILED: " + "; ".join(fails) if fails else "mtp_served_edge_test: all passed")

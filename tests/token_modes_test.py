@@ -215,7 +215,8 @@ try:
             mc.hf_draft_cached = lambda *a_, **k_: (None, None)
             _oc = mc.hf_repo_in_cache; mc.hf_repo_in_cache = lambda repo, env: False
             _a = mc.mtp_off_advice(["x", "-hfd", "org/repo"], {})
-            check("-hfd org/repo" in _a and "not checked yet" in _a, f"advice: an uncached -hfd draft is named as not checked yet [{_a}]")
+            check("-hfd org/repo" in _a and "was not checked for an MTP head" in _a, f"advice: an uncached -hfd draft is named as not checked yet [{_a}]")
+            check("MTP is also set by" not in _a, "advice: no MTP claim for an unchecked draft")
             check(mc.mtp_head_unchecked(["x", "-hfd", "org/repo"], {}) == "org/repo" and mc.mtp_head_unchecked(["x", "--spec-type", "ngram-simple", "-hfd", "org/repo"], {}) is None, "mtp_head_unchecked: only with no spec-type and nothing downloaded")
         finally:
             mc.hf_draft_cached, mc.resolve_draft_model = _o3
@@ -223,6 +224,8 @@ try:
         # a repo that IS cached but where no file was picked is not "unchecked" (finding 1b): real cache layout
         _hc = __import__("tempfile").mkdtemp(); _snap = os.path.join(_hc, "models--org--cached", "snapshots", "abc"); os.makedirs(_snap); open(os.path.join(_snap, "x.gguf"), "wb").write(b"x")
         _env = {"HF_HUB_CACHE": _hc}
+        _snap2 = os.path.join(_hc, "models--org--subonly", "snapshots", "abc", "sub"); os.makedirs(_snap2); open(os.path.join(_snap2, "mtp-head.gguf"), "wb").write(b"x")
+        check(mc.hf_pick_draft_file(["sub/mtp-head.gguf"], "", None, []) == (None, None) and mc.mtp_head_unchecked(["x", "-hfd", "org/subonly"], _env) is None, "a repo with only a subfolder sidecar: no file picked (the server skips it too), not unchecked")
         check(mc.hf_repo_in_cache("org/cached", _env) is True and mc.hf_repo_in_cache("org/other", _env) is False, "hf_repo_in_cache: cached vs not")
         check(mc.mtp_head_unchecked(["x", "-hfd", "org/cached"], _env) is None and mc.mtp_head_unchecked(["x", "-hfd", "org/other"], _env) == "org/other", "mtp_head_unchecked: a cached repo is not unchecked, an uncached one is")
     finally:
