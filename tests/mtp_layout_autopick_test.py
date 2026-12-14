@@ -89,8 +89,12 @@ check(at.pick_edits(res, ["llama-server", "--n-cpu-moe", "23"], floor=22) == [{"
       "Windows: the MTP plan's walk floor (22) does not clamp the --no-mtp layout pick (21)")
 _walk = dict(res, picked="ncmoe-2")
 _walk["rows"] = res["rows"] + [{"id": "ncmoe-2", "status": "measured", "edits": [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}]}]
-check(at.pick_edits(_walk, ["llama-server", "--n-cpu-moe", "23"], floor=22) == [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": 0}] or
-      at.pick_edits(_walk, ["llama-server", "--n-cpu-moe", "23"], floor=22) == [], "a walk pick is still clamped by the floor (unchanged behaviour)")
+check(at.pick_edits(_walk, ["llama-server", "--n-cpu-moe", "23"], floor=22) == [], "a walk pick is still clamped by the floor: 21 is lifted to 23 (floor + 1), no edit (unchanged behaviour)")
+# critic 0b9234a7 F1: a stored layout pick replayed on a later plan of 22 runs at 21 (23 - 2, re-based on the MTP plan it was measured on), never 20, and the line says what runs
+_l = dict(res, base_ncmoe=23)
+check(at.pick_edits(_l, ["llama-server", "--n-cpu-moe", "22"], floor=21) == [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -1}], "a later plan of 22: the layout pick runs at 21, not 20")
+check("this start runs" not in " ".join(at.layout_lines(_l, ran="21")) and "this start runs --n-cpu-moe 20" in " ".join(at.layout_lines(_l, ran="20")),
+      "the layout line names the --n-cpu-moe that runs when it differs from the measured one")
 
 # --- mtp_layout_alt (plan side) ---
 A = lambda **k: types.SimpleNamespace(exact=False, cpu_only=False, **k)
@@ -151,6 +155,29 @@ try:
     check(at.flag_value(cmd, "--n-cpu-moe") == "21" and info.get("picked") == at.LAYOUT_ID, f"Windows-style walk floor 22: the measured --no-mtp layout still runs at 21 ({at.flag_value(cmd, '--n-cpu-moe')})")
     cmd2, info2, out2 = stage_run(lay, lambda c, n: {"ok": False, "error": "must not be called"}, walk_floor=22)
     check(info2.get("state") == "cached" and at.flag_value(cmd2, "--n-cpu-moe") == "21", f"... and is replayed at 21 at the next start ({at.flag_value(cmd2, '--n-cpu-moe')})")
+    # critic 0b9234a7 F1 end to end: a layout tune WITHOUT a walk (the walk floor blocks it) stores base_ncmoe; replayed on a later plan of 22 it runs at 21 and says 21
+    cmd, info, out = stage_run(lay, by_nc(Q36), retune=True, walk_floor=23)
+    check(info.get("picked") == at.LAYOUT_ID and info.get("base_ncmoe") == 23 and not info.get("walk", {}).get("steps"), f"a tune with no walk step stores base_ncmoe 23 ({info.get('base_ncmoe')}, walk {info.get('walk')})")
+    _cmd22 = [t if t != "23" else "22" for t in CMD]
+    a22 = types.SimpleNamespace(exact=False, stock=False, retune=False, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True,
+                                mtp=True, mtp_layout=lay, walk_floor=21)
+    o22 = []
+    c22, e22, i22 = mc.autotune_stage(a22, ["--mtp"], _cmd22, [], [], model, 65536, ls, M(tmp), "plugin", 40, say_fn=lambda t, err=False: o22.append(t), runner=lambda c, e, l, n: {"ok": False})
+    lay_line = [l for l in o22 if l.startswith("moe-cache: MTP layout:")]
+    check(i22.get("state") == "cached" and at.flag_value(c22, "--n-cpu-moe") == "21" and lay_line and "--n-cpu-moe 21" in lay_line[0] and "this start runs" not in lay_line[0],
+          f"replayed on a later plan of 22 (floor 21): runs at 21 and the line says 21 ({at.flag_value(c22, '--n-cpu-moe')}; {lay_line[:1]})")
+    # NO_AUTOTUNE: the tuner is off, nothing of the layout runs (critic F6)
+    os.environ["MOE_CACHE_NO_AUTOTUNE"] = "1"
+    try:
+        cmd, info, out = stage_run(lay, by_nc(Q36), retune=True)
+        check(info.get("state") == "off" and at.flag_value(cmd, "--n-cpu-moe") == "23" and not any("MTP layout" in l for l in out), "MOE_CACHE_NO_AUTOTUNE=1: the tuner is off, the MTP plan runs")
+    finally:
+        os.environ.pop("MOE_CACHE_NO_AUTOTUNE", None)
+    # an older store (no layout choice: the key has no mtp_layout) still loads (critic F6)
+    shutil.rmtree(os.path.join(mc.CACHE_DIR, "autotune"), ignore_errors=True)
+    stage_run(None, by_nc(Q36))
+    cmd, info, out = stage_run(None, lambda c, n: {"ok": False, "error": "must not be called"})
+    check(info.get("state") == "cached" and "mtp_layout" not in info["key_parts"]["limits"], "a start with no layout choice keeps the old key: a store from before this change is still read")
     cmd, info, out = stage_run(lay, by_nc(Q4), retune=True)
     check(at.flag_value(cmd, "--n-cpu-moe") == "23" and info.get("picked") == "C0", f"Qwen4 numbers: the MTP plan stays ({at.flag_value(cmd, '--n-cpu-moe')}, {info.get('picked')})")
     cmd, info, out = stage_run(lay, by_nc(Q36), argv=("--mtp", "--n-cpu-moe", "23"), retune=True)

@@ -8792,7 +8792,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
             return cmd, env, dict(stored, state="bad", lines=[line], locked=locked, key=at.key_of(parts), changed=False)
         edits, held = at.replay_edits(cmd, stored, autotune_free_vram(a, machine), floor=getattr(a, "walk_floor", None))      # LAUNCHER-994 review: a part that puts more on the GPU needs as much free GPU memory as when it was measured
         new_cmd, new_env, skipped = at.apply_edits(cmd, env, edits, locked)
-        lines = at.summary_lines(stored, cached=True, skipped=skipped, locked=locked)
+        lines = at.summary_lines(stored, cached=True, skipped=skipped, locked=locked, ran=at.flag_value(new_cmd, "--n-cpu-moe", "-ncmoe"))
         lines = [lines[0]] + [l for l in lines[1:] if "picked" in l or "stays" in l or "left alone" in l or "not applied" in l or "--retune" in l]       # the table is in the control page / --plan-json
         if held:
             lines.append("moe-cache: auto-tune: " + held)
@@ -8991,6 +8991,8 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
         res["free_vram_mib"] = int(free_vram / 2**20)       # what a pick that puts more on the GPU is later compared with (apply_stored)
     if walk is not None:
         res["base_ncmoe"] = walk                            # the plan's --n-cpu-moe the deltas were measured from (a later plan that learned from loads may differ)
+    elif lay_c is not None:
+        res["base_ncmoe"] = int(lay["mtp_ncmoe"])           # critic 0b9234a7 F1: a layout tune without a walk re-bases its delta on the MTP plan it was measured from too
     try:
         if res.get("state") == "too_slow" and getattr(a, "_cut_prev", None):
             pass                    # LAUNCHER-1466: a re-measure of a held cut pick that measured nothing does not overwrite the pick
@@ -9007,7 +9009,7 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
     except OSError as e:
         say_fn(f"moe-cache: auto-tune: could not store the result ({e}); it is measured again at the next start", err=True)
     new_cmd, new_env, skipped = at.apply_edits(cmd, env, at.pick_edits(res, cmd, getattr(a, "walk_floor", None)), locked)
-    lines = [l for l in at.summary_lines(res, locked=locked) if not l.startswith("moe-cache: auto-tune:   ")]
+    lines = [l for l in at.summary_lines(res, locked=locked, ran=at.flag_value(new_cmd, "--n-cpu-moe", "-ncmoe")) if not l.startswith("moe-cache: auto-tune:   ")]
     for l in lines:
         say_fn(l)
     return new_cmd, new_env, dict(res, lines=lines, locked=locked, key=at.key_of(parts), key_parts=parts, before=(list(cmd), list(env)))

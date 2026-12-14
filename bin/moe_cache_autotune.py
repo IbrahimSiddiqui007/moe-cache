@@ -375,8 +375,10 @@ def layout_candidate(mtp_ncmoe, nomtp_ncmoe):
     return c
 
 
-def layout_lines(res):
-    """The line that says which MTP layout runs and where that came from (DEFAULTS-1478, R19); [] when the tune had no layout choice."""
+def layout_lines(res, ran=None):
+    """The line that says which MTP layout runs and where that came from (DEFAULTS-1478, R19); [] when the tune had no layout choice.
+    ran: the --n-cpu-moe this start really runs (after the replay re-based the pick on the plan of the day, or held part of it back); said when it differs from the
+    count the pick was measured at (critic 0b9234a7 F1: the line must name what runs)."""
     lay = res.get("mtp_layout")
     if not lay:
         return []
@@ -386,12 +388,17 @@ def layout_lines(res):
     a, b = rows.get("C0"), rows.get(LAYOUT_ID)
     nums = (f" (conversation on fixed work, {CONV_PROMPT_TOKENS} prompt + {CONV_DECODE_TOKENS} generated tokens at the probe's speeds: MTP plan {a['score_s']:.1f} s, "
             f"--no-mtp placement {b['score_s']:.1f} s; a forecast from a short probe, not a 64k figure)") if (a and b and a.get("score_s") and b.get("score_s")) else ""
+    expect = None
     if picked == LAYOUT_ID:
-        what = f"the --no-mtp placement (--n-cpu-moe {lay['nomtp_ncmoe']}) with MTP on"
+        expect = lay['nomtp_ncmoe']
+        what = f"the --no-mtp placement (--n-cpu-moe {expect}) with MTP on"
     elif picked == "C0" or not str(picked or "").startswith("ncmoe"):
-        what = f"the MTP plan (--n-cpu-moe {lay['mtp_ncmoe']}, room for the draft)"
+        expect = lay['mtp_ncmoe']
+        what = f"the MTP plan (--n-cpu-moe {expect}, room for the draft)"
     else:
         what = f"the auto-tune's own pick {picked} (from the MTP plan's --n-cpu-moe {lay['mtp_ncmoe']})"
+    if ran is not None and expect is not None and str(ran) != str(expect):
+        what += f"; this start runs --n-cpu-moe {ran} (this start's plan differs from the one the pick was measured on, or part of the pick was held back)"
     if b is None:
         src = "the --no-mtp placement could not be measured (see the rows); the MTP plan stays"
     else:
@@ -790,7 +797,9 @@ def pick_edits(result, cmd=None, floor=None):
     for e in edits:
         if e.get("flag") == "--n-cpu-moe" and "delta" in e:
             target = max(0, int(base) + int(e["delta"]))
-            if floor is not None and int(e["delta"]) < 0 and result.get("picked") != LAYOUT_ID:      # DEFAULTS-1478: the --no-mtp placement is a plan of its own, measured; the MTP plan's walk floor does not apply to it
+            # DEFAULTS-1478: the --no-mtp placement is a plan of its own, measured; the MTP plan's walk floor does not apply to it. Kept on purpose (main38 12-14, critic
+            # 0b9234a7 F3): it is a measured pick, the commit check passes it before it is loaded, and a spill shows as a slow probe and is not picked
+            if floor is not None and int(e["delta"]) < 0 and result.get("picked") != LAYOUT_ID:
                 target = max(target, min(int(floor) + 1, int(cur)))      # the step at the fit limit keeps no reserve: never replayed (as in the walk)
             d = target - int(cur)
             if d < 0 or (int(e["delta"]) > 0 and d > 0):
@@ -800,7 +809,7 @@ def pick_edits(result, cmd=None, floor=None):
     return out
 
 
-def summary_lines(result, cached=False, skipped=(), locked=None):
+def summary_lines(result, cached=False, skipped=(), locked=None, ran=None):
     """The lines the launcher prints and the control page shows."""
     head = "moe-cache: auto-tune: " + ("cached result" + (f" from {result.get('tuned_at')}" if result.get("tuned_at") else "") + " for this model, machine and context (--retune measures again)"
                                       if cached else f"measured {len([r for r in result['rows'] if r['status'] == 'measured'])} of {len(result['rows'])} plans in {result['total_s']:.0f} s "
@@ -824,5 +833,5 @@ def summary_lines(result, cached=False, skipped=(), locked=None):
         out.append("moe-cache: auto-tune: left alone (yours or not applicable): " + ", ".join(f"{d} ({w})" for d, w in sorted(locked.items())))
     if skipped:
         out.append("moe-cache: auto-tune: not applied (your flags win): " + ", ".join(skipped))
-    out += layout_lines(result)
+    out += layout_lines(result, ran)
     return out
