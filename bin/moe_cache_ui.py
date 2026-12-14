@@ -612,7 +612,7 @@ def dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram):
     if key == "gpu":
         out.update(kind="dense", verdict="dense model: plain llama-server (fits in GPU memory)" if kvb else "dense model: plain llama-server (weights fit in GPU memory)")
     elif key == "spill":
-        out.update(kind="dense", verdict=("dense model: plain llama-server (fits in RAM, no free GPU memory right now: the plan keeps all layers on the CPU, slower)" if vb == 0
+        out.update(kind="dense", verdict=("dense model: plain llama-server (fits in RAM, no free GPU memory right now: llama.cpp's --fit places the layers, likely few on the GPU, slower)" if vb == 0
                                           else "dense model: plain llama-server (fits in RAM, not in GPU memory: part of the layers run on the CPU, slower)"))
     elif key == "ram" or (key == "unknown" and stock_fits):
         out.update(kind="dense", verdict="dense model: plain llama-server (fits in RAM)")

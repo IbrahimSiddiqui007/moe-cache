@@ -6328,7 +6328,7 @@ def fa_key(args, default):
     if v is None:
         return default
     if v == "" or v.startswith("-"):
-        return "on"          # LAUNCHER-1521 L2: a bare -fa (nothing after it, or the next flag) is flash attention on, not "no figure"
+        return "on"          # LAUNCHER-1521 L2: a bare -fa (nothing after it, or the next flag) is an ERROR in llama.cpp b12969 (arg.cpp:1746-1760; warned at start); "on" is only the record's label
     return "on" if v in ("on", "1", "true", "enabled") else "off" if v in ("off", "0", "false", "disabled") else v
 
 

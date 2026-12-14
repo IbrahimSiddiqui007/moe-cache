@@ -424,7 +424,7 @@ def dense_fit_words(size, ram_cap, vram=None, kv=None, vram_free=False):
         return "gpu", (f"estimate: weights and f16 KV cache fit in {which}" if kv else f"estimate: weights fit in {which} (the KV cache for your context is not counted)")
     if need <= ram_cap:
         if vram_free and vram == 0:        # LAUNCHER-1514 C1: nothing free on the card right now: all layers, not "part of them", and no quant fits a full card
-            return "spill", ("fits in RAM, but there is no free GPU memory right now, so the plan keeps all layers on the CPU or in shared memory, which is much slower; "
+            return "spill", ("fits in RAM, but there is no free GPU memory right now: the launcher leaves the placement to llama.cpp's --fit, which can then put few or no layers on the GPU, so expect it to run mostly on the CPU or in shared memory, which is much slower; "
                              "free GPU memory (close the programs that hold it) and check again")
         if vram or (vram_free and vram == 0):       # MODELS-731 (R22): a GPU is there (LAUNCHER-1514 N2: free memory 0 = a GPU with nothing free; the picker's total 0 = no GPU) and the file does not fit it: llama.cpp keeps the rest of the layers on the CPU / in shared memory, which is slow
             return "spill", (f"fits in RAM but not in {which}" + (" with the KV cache" if kv else " (the KV cache is not counted)") + ": part of the layers run on the CPU or in shared memory, which is much slower "
