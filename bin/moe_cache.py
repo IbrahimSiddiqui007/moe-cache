@@ -6322,6 +6322,8 @@ def fa_key(args, default):
     v = fa_value(args)
     if v is None:
         return default
+    if v == "" or v.startswith("-"):
+        return "on"          # LAUNCHER-1521 L2: a bare -fa (nothing after it, or the next flag) is flash attention on, not "no figure"
     return "on" if v in ("on", "1", "true", "enabled") else "off" if v in ("off", "0", "false", "disabled") else v
 
 
