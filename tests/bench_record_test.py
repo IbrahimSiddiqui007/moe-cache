@@ -194,6 +194,23 @@ check(rr.validate(guess, schema), "a guessed text in a number field is refused (
 check(rec["outputs"]["identical_to_baseline"] == "yes" and rec["summary"]["moe-cache"]["decode_tps"] == 22.5 and rec["summary"]["stock"]["decode_tps"] == 10.2, "summary: means per arm, text identical to baseline")
 runs2 = json.loads(json.dumps(runs)); runs2[1]["text_sha256"] = "ffff"
 check(rr.outputs_from(runs2)["identical_to_baseline"] == "no", "a different text hash -> identical no")
+# critic 4082b866 F1: a run without a text hash makes the WHOLE set 'not recorded' (it used to be dropped: a partial A B B A set read 'yes')
+runs3_ = json.loads(json.dumps(runs)); runs3_[2]["text_sha256"] = rr.NR
+import io as _io, contextlib as _cl
+_err = _io.StringIO()
+with _cl.redirect_stderr(_err):
+    o3 = rr.outputs_from(runs3_)
+check(o3["identical_to_baseline"] == "not recorded" and o3["runs_without_text_hash"] == ["moe-cache#3"] and "failed or have no answer-text hash" in _err.getvalue(), "a missing text hash -> identical 'not recorded' for the whole set, the run is named and one line is printed")
+runs4_ = json.loads(json.dumps(runs)); runs4_[1]["ok"] = False
+with _cl.redirect_stderr(_io.StringIO()):
+    check(rr.outputs_from(runs4_)["identical_to_baseline"] == "not recorded", "a failed run (ok false) also makes the set 'not recorded'")
+runs5_ = [json.loads(json.dumps(r)) for r in runs if r["arm"] == "stock"]; runs5_[1]["text_sha256"] = rr.NR
+_e5 = _io.StringIO()
+with _cl.redirect_stderr(_e5):
+    o5 = rr.outputs_from(runs5_)
+check(o5["runs_without_text_hash"] == ["stock#2"] and o5["identical_to_baseline"] == "not checked" and "failed or have no answer-text hash" in _e5.getvalue(), "a single-arm set with a missing hash is not dropped silently: named and printed")
+check(rr.outputs_from(runs)["identical_to_baseline"] == "yes" and "runs_without_text_hash" not in rr.outputs_from(runs), "a complete set is unchanged")
+check(rr.validate({**rec, "outputs": o3}, schema) == [], "the 'not recorded' record still validates against the schema")
 d = rr.details_lines(rec, section=80, date="11-03")
 check(len(d) == 4 and d[0].startswith("GPU expert layers: 9 (n-cpu-moe 39) · -ub 2048") and "VRAM peak 7.8 GiB" in d[2] and "launcher abc123def, DLL 0123456" in d[3] and d[3].endswith("11-03 · §80")
       and "ctx 65536" in d[1] and "order ABBA" in d[1] and "cold file cache" in d[1], f"card detail lines: {d}")

@@ -554,7 +554,8 @@
      "enum": [
       "yes",
       "no",
-      "not checked"
+      "not checked",
+      "not recorded"
      ]
     },
     "baseline_arm": {
