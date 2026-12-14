@@ -2437,6 +2437,28 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense,
     return on, why, side
 
 
+LAUNCHER_ADDED_MTP = [False]        # set when mtp_args put the MTP flags on the command: the served-OOM advice then tells --no-mtp from your own settings
+
+
+def mtp_off_advice(cmd, env=None):
+    """What stops MTP at the next start, for the served-OOM line (critic 8c86cfaa): --no-mtp removes only the flags the launcher added; MTP from your own --spec-type, LLAMA_ARG_SPEC_TYPE or a
+    config.ini stays on until you remove it there, so name each source that is set."""
+    env = os.environ if env is None else env
+    srcs = []
+    if "draft-mtp" in spec_type_values([], {"LLAMA_ARG_SPEC_TYPE": env.get("LLAMA_ARG_SPEC_TYPE", "")}):
+        srcs.append("LLAMA_ARG_SPEC_TYPE in the environment")
+    try:
+        if "draft-mtp" in [t.strip() for v in config_ini_spec_types(env) for t in v.split(",")]:
+            srcs.append("spec-type in the llama.cpp config.ini")
+    except Exception:
+        pass
+    if not LAUNCHER_ADDED_MTP[0] and "draft-mtp" in spec_type_values(list(cmd), {}):
+        srcs.append("the --spec-type on your command line")
+    if not srcs:
+        return "Restart with --no-mtp"
+    return ("Restart with --no-mtp" if LAUNCHER_ADDED_MTP[0] else "Restart") + f"; MTP is also set by {', '.join(srcs)}: remove it there, --no-mtp does not"
+
+
 def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
     has a head, llama-server --help."""
@@ -2463,6 +2485,7 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False)
         say(why + (f"; plus {' '.join(dub)} (the draft context's micro-batch{': less GPU memory' if dub[1] == str(MTP_DRAFT_UB) else ''})" if dub else ""))
     if not on:
         return []
+    LAUNCHER_ADDED_MTP[0] = True
     return (MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
             + dub
             + (["-md", side[0]] if side else []))
@@ -2480,6 +2503,10 @@ def draft_ub_env(ls=None):
     target's -ub). A value that is not a whole number >= 0 is refused, but only on a server that has the flag (an older one ignores it)."""
     raw = os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip()
     src = "LLAMA_ARG_SPEC_DRAFT_N_UBATCH"
+    if "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" in os.environ and not raw:
+        if ls is not None and not server_has_draft_ub(ls):
+            return None
+        raise SystemExit("LLAMA_ARG_SPEC_DRAFT_N_UBATCH is set but empty: llama-server refuses to start with that. Unset it or give a number (the MTP draft's micro-batch; 0 = the target's -ub)")
     if not raw:
         try:
             raw = str(config_ini_spec_options(os.environ).get("draft_ub") or "").strip()
@@ -2523,7 +2550,7 @@ def mtp_draft_ub_args(ls, extra):
     if mine and not has:
         say(f"moe-cache: {where}={mine} is set but this llama-server has no --spec-draft-n-ubatch: it ignores it and drafts at the target's -ub (the plan counts that)")
         return []
-    if mine:
+    if mine or (has and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" in os.environ):
         env = draft_ub_env(ls)            # refuses a value that is not a number
         if env is None:
             say(f"moe-cache: {where}={mine}: the MTP draft runs at the target's -ub (the launcher's own {MTP_DRAFT_UB} is not added; the plan counts that)")
@@ -3364,7 +3391,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                         saved = rec.served_oom()
                     except Exception:
                         saved = False
-                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. Restart with --no-mtp (MTP you set yourself with --spec-type, LLAMA_ARG_SPEC_TYPE or a config.ini stays on until you remove it)"
+                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. " + mtp_off_advice(cmd)
                     + (", or restart: the next start with this plan takes one more expert layer on the CPU unless you set --n-cpu-moe" if saved else ""), err=True)
             if b"buffer size" in line or b"offloaded " in line:           # LAUNCHER-1131: the load's own buffer lines (a measurement of this plan)
                 seen.setdefault("buf", []).append(line.decode(errors="replace").strip()) if len(seen.get("buf", ())) < 400 else None
@@ -5071,7 +5098,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 # about 2.6 GiB loaded). The launcher's own pick is capped at the measured-safe 2048; a -ub you asked for stays, with the warning. The cause is named: no flag on the server, or your own MTP flags.
                 own = arg_after(extra, "--model-draft", "-md") is not None or bool(spec_type_values(extra, os.environ))          # P4: --spec-type, LLAMA_ARG_SPEC_TYPE and a config.ini spec-type are all your own
                 zero = draft_ub_zero_source() if server_has_draft_ub(ls) else None
-                cause = (f"{zero} makes the draft run at the target's -ub (set a number such as 512 to size it separately)" if zero
+                cause = (f"{zero} makes the draft run at the target's -ub: unset it, or give a number" if zero
                          else "you gave your own MTP settings (--spec-type / -md, LLAMA_ARG_SPEC_TYPE or a config.ini spec-type), so the launcher added no --spec-draft-n-ubatch: add --spec-draft-n-ubatch 512 yourself" if own and server_has_draft_ub(ls)
                          else "this llama-server has no --spec-draft-n-ubatch (a newer build has it)")
                 if not (ub_asked or "").isdigit():

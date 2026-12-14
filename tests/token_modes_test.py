@@ -161,6 +161,34 @@ try:
         check(mc.mtp_draft_ub_args("ls", []) == [] and mc.draft_ub_of(["--spec-type", "draft-mtp"], "ls") is None, "F1: 'abc' on a server without the flag: ignored, no abort")
     finally:
         mc.say = _say
+    # critic 8c86cfaa Low: a set-but-empty variable is refused like the server does, on a server that has the flag only
+    mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
+    os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = ""
+    try:
+        mc.mtp_draft_ub_args("ls", []); _ok = False
+    except SystemExit as _e:
+        _ok = "set but empty" in str(_e)
+    check(_ok, "LLAMA_ARG_SPEC_DRAFT_N_UBATCH='' (set, empty): refused with a message on a server that has the flag")
+    mc.ls_help = lambda ls: "--spec-type draft-mtp"
+    check(mc.mtp_draft_ub_args("ls", []) == [], "... and ignored on a server without the flag")
+    mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+    # critic 8c86cfaa: the served-OOM advice names where MTP is set
+    _la = mc.LAUNCHER_ADDED_MTP[0]
+    mc.LAUNCHER_ADDED_MTP[0] = True
+    check(mc.mtp_off_advice(["x", "--spec-type", "draft-mtp"], {}) == "Restart with --no-mtp", "advice: the launcher's own MTP flags: --no-mtp is enough")
+    mc.LAUNCHER_ADDED_MTP[0] = False
+    _a = mc.mtp_off_advice(["x", "--spec-type", "draft-mtp"], {})
+    check("--spec-type on your command line" in _a and "--no-mtp does not" in _a and "Restart with --no-mtp" not in _a, f"advice: MTP from your own --spec-type is named, --no-mtp is not promised [{_a}]")
+    _a = mc.mtp_off_advice(["x"], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp,ngram-simple"})
+    check("LLAMA_ARG_SPEC_TYPE" in _a, f"advice: MTP from the environment (comma list) is named [{_a}]")
+    _ini2 = os.path.join(__import__("tempfile").mkdtemp(), "config.ini"); open(_ini2, "w").write("[*]\nspec-type = draft-mtp\n")
+    _o2 = mc.LLAMA_SYSTEM_CONFIG; mc.LLAMA_SYSTEM_CONFIG = _ini2
+    try:
+        _a = mc.mtp_off_advice(["x"], {})
+        check("config.ini" in _a, f"advice: MTP from a config.ini is named [{_a}]")
+    finally:
+        mc.LLAMA_SYSTEM_CONFIG = _o2; mc.LAUNCHER_ADDED_MTP[0] = _la
     # F2: spec-draft-n-ubatch in a config.ini counts like the variable (the command line beats both; the variable beats the file)
     import tempfile as _tf
     _ini = os.path.join(_tf.mkdtemp(), "config.ini"); open(_ini, "w").write("[*]\nspec-draft-n-ubatch = 4096\n")

@@ -132,7 +132,7 @@ finally:
 os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "0"
 try:
     pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
-    check(ub_of(pl) == "2048" and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=0 makes the draft run at the target's -ub" in txt and "your own MTP settings" not in txt, f"variable = 0: capped at 2048 with its own cause ({ub_of(pl)})")
+    check(ub_of(pl) == "2048" and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=0 makes the draft run at the target's -ub: unset it, or give a number" in txt and "your own MTP settings" not in txt and "add --spec-draft-n-ubatch 512" not in txt, f"variable = 0: capped at 2048 with its own cause ({ub_of(pl)})")
 finally:
     os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
 open(_ini, "w").write("[*]\nspec-draft-n-ubatch = 0\n")
