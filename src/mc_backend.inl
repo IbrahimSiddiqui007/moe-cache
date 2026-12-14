@@ -880,7 +880,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // a block that needs no more than the held buffer allocates nothing, so it needs no headroom (with chunks off: the old rule, headroom always)
     auto fits = [&](size_t need) {
         const size_t extra = need > held ? need - held : 0;
-        return gpu_tot == 0 || (chunks_env != 0 && extra == 0) || gpu_free >= extra + headroom;
+        return gpu_tot == 0 || (chunks_env != 0 && extra == 0) || gpu_free >= extra + mchead::for_need(need);      // CACHE-1523: headroom scales with the part
     };
     // N3/MG5 (MOE_CACHE_GPU_DEV2): the first card is short of room for the block as a whole; if the second card holds it without splitting, the block runs there
     // (the weights are uploaded to it from the host, the result comes back the same way). The first card keeps its buffers and its place: the next block tries it first.
@@ -908,7 +908,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             }
         }
         const size_t extra = need > h2 ? need - h2 : 0;
-        if (!c->gpu || !(t2 == 0 || extra == 0 || f2 >= extra + headroom)) {
+        if (!c->gpu || !(t2 == 0 || extra == 0 || f2 >= extra + mchead::for_need(need))) {
             card_swap(c);                     // no room there either: back to the first card, which splits the block
             return false;
         }
@@ -926,7 +926,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         return true;
     };
     struct split_stat_t { double ema = 0; int n = 0; };
-    static split_stat_t split_stat[17];     // idea P12: per number of parts, nanoseconds per used expert
+    static split_stat_t split_stat[33];     // idea P12: per number of parts, nanoseconds per used expert
     size_t n_chunk = 1;
     if (chunks_env != 0 && full_ids && out->ne[1] == full_ids->ne[0] && out->ne[2] == full_ids->ne[1] && out->ne[3] == 1) {
         auto need_for = [&](size_t n_w) {      // bytes of the block's graph with n_w experts per weight tensor (0: whole tensors)
@@ -948,7 +948,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (chunks_env > 1) {
             n_chunk = (size_t) chunks_env;
         } else if (!fits(need_for(pack_ids ? pack_used.size() : 0)) && !try_second_card(need_for(pack_ids ? pack_used.size() : 0))) {
-            for (size_t k = 2; k <= 16; k++) {
+            for (size_t k = 2; k <= 32; k++) {         // CACHE-1523: up to 32 parts (was 16)
                 if (fits(need_for((full_used.size() + k - 1) / k))) {
                     n_chunk = k;
                     break;
@@ -960,7 +960,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             if (adapt && n_chunk > 1) {
                 size_t pick = 0;
                 double bestv = 0;
-                for (size_t k = n_chunk; k <= std::min<size_t>(n_chunk + 2, 16); k++) {
+                for (size_t k = n_chunk; k <= std::min<size_t>(n_chunk + 2, 32); k++) {
                     if (!fits(need_for((full_used.size() + k - 1) / k))) {
                         continue;
                     }
@@ -1462,23 +1462,32 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     {
         // a whole layer of expert weights is uploaded for this block: with a GPU expert cache next to it the card can be full.
         // Check first and keep the block on the CPU instead of letting the allocation (or the CUDA pool) fail hard.
-        size_t need = 0;
+        size_t need = 0, need_w = 0, need_in = 0, need_act = 0;     // CACHE-1523: the parts are printed, so a fallback says what did not fit
+        std::unordered_set<const ggml_tensor *> weight_src;
+        for (ggml_tensor * n : seg) {
+            if (n->op == GGML_OP_MUL_MAT_ID && n->src[0]) {
+                weight_src.insert(n->src[0]);
+            }
+        }
         for (auto & u : uploads) {
-            need += ggml_nbytes(u.second);
+            (weight_src.count(u.first) ? need_w : need_in) += ggml_nbytes(u.second);
         }
         for (ggml_tensor * n : seg) {
             if (n->op != GGML_OP_VIEW && n->op != GGML_OP_MUL && n->op != GGML_OP_ADD) {    // MOE_CACHE_GPU_SUM's nodes reuse the memory of the node before them
-                need += ggml_nbytes(clone[n]);
+                need_act += ggml_nbytes(clone[n]);
             }
         }
+        need = need_w + need_in + need_act;
         const size_t extra = need > held ? need - held : 0;
         const size_t fr = gpu_free;
         if (!fits(need)) {
             c->seg_nomem = true;
-            if (!c->hb_buf && s.gpu_nomem++ == 0) {
-                fprintf(stderr, "moe-cache: a long-prompt block needs %.0f MiB of GPU memory but only %.0f MiB are free: it stays on the CPU "
-                                "(a smaller --moe-cache-mib or --gpu-margin leaves room; about %.0f MiB per layer for this model)\n",
-                        (extra + headroom) / 1048576.0, fr / 1048576.0, need / 1048576.0);
+            const uint64_t nm = s.gpu_nomem++;
+            if (!c->hb_buf && (nm & (nm + 1)) == 0) {     // the 1st, 2nd, 4th, 8th ... time: the free figure over the prompt shows whether memory comes back
+                fprintf(stderr, "moe-cache: a long-prompt block needs %.0f MiB of GPU memory (weights %.0f + inputs %.0f + results %.0f, %.0f MiB already held, "
+                                "plus %.0f MiB headroom) but only %.0f MiB are free: it stays on the CPU (fallback %llu; a smaller --moe-cache-mib or --gpu-margin leaves room)\n",
+                        (extra + mchead::for_need(need)) / 1048576.0, need_w / 1048576.0, need_in / 1048576.0, need_act / 1048576.0, held / 1048576.0,
+                        mchead::for_need(need) / 1048576.0, fr / 1048576.0, (unsigned long long) (nm + 1));
             }
             if (shp.shared) {
                 fprintf(stderr, "moe-cache: (shared-memory GPU: the block's copy in system RAM is capped at %.0f MiB; MOE_CACHE_GPU_SHARED_CAP_MIB raises it)\n", shp.cap / 1048576.0);
@@ -1909,7 +1918,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     if (g_vram_watch.on) {
         g_vram_watch.block(gpu_free, gpu_tot, comp_ns / 1e6);
     }
-    if (n_chunk > 1 && n_chunk <= 16 && !pack_used.empty()) {
+    if (n_chunk > 1 && n_chunk <= 32 && !pack_used.empty()) {
         split_stat_t & ss = split_stat[n_chunk];
         const double v = (up_ns + comp_ns + get_ns) / (double) pack_used.size();
         ss.ema = ss.n == 0 ? v : 0.7 * ss.ema + 0.3 * v;

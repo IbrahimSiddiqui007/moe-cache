@@ -64,6 +64,7 @@
 #include "mc_galloc.h"
 #include "mc_tmpl.h"
 #include "mc_graph_count.h"
+#include "mc_headroom.h"
 #include "mc_seg_readers.h"
 #include "mc_abort.h"
 #include "mc_window.h"
