@@ -84,6 +84,13 @@ check(len(ll) == 1 and "--no-mtp placement (--n-cpu-moe 21) with MTP on" in ll[0
 check(any("MTP layout" in l for l in at.summary_lines(res)), "summary_lines carries the layout line")
 check(at.layout_lines({"rows": [], "picked": "C0"}) == [], "no layout line without a layout choice")
 check(at.pick_edits(res, ["llama-server", "--n-cpu-moe", "23"]) == [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}], "the stored layout pick replays as its --n-cpu-moe delta")
+res["base_ncmoe"] = 23
+check(at.pick_edits(res, ["llama-server", "--n-cpu-moe", "23"], floor=22) == [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}],
+      "Windows: the MTP plan's walk floor (22) does not clamp the --no-mtp layout pick (21)")
+_walk = dict(res, picked="ncmoe-2")
+_walk["rows"] = res["rows"] + [{"id": "ncmoe-2", "status": "measured", "edits": [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}]}]
+check(at.pick_edits(_walk, ["llama-server", "--n-cpu-moe", "23"], floor=22) == [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": 0}] or
+      at.pick_edits(_walk, ["llama-server", "--n-cpu-moe", "23"], floor=22) == [], "a walk pick is still clamped by the floor (unchanged behaviour)")
 
 # --- mtp_layout_alt (plan side) ---
 A = lambda **k: types.SimpleNamespace(exact=False, cpu_only=False, **k)
@@ -119,9 +126,9 @@ class M(lpt.FakeMachine):
     def other_llama_servers(self): return []
     def list_devices(self, ls): return "Available devices:\n  CUDA0: Fake GPU (8188 MiB, 7600 MiB free)\n"
 CMD = ["llama-server", "-m", "m.gguf", "--port", "8080", "-c", "65536", "-ub", "2048", "-b", "2048", "--n-cpu-moe", "23", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
-def stage_run(layout, runner, argv=("--mtp",), retune=False, exact=False):
+def stage_run(layout, runner, argv=("--mtp",), retune=False, exact=False, walk_floor=None):
     a = types.SimpleNamespace(exact=exact, stock=False, retune=retune, agent=False, project=None, ub="auto", n_cpu_moe=None, hybrid=False, port=8080, autotune_probe=True,
-                              mtp=True, mtp_layout=layout)
+                              mtp=True, mtp_layout=layout, walk_floor=walk_floor)
     out = []
     cmd, env, info = mc.autotune_stage(a, list(argv), list(CMD), [], [], model, 65536, ls, M(tmp), "plugin", 40, say_fn=lambda t, err=False: out.append(t), runner=lambda c, e, l, n: runner(c, n))
     return cmd, info, out
@@ -140,6 +147,10 @@ try:
     cmd2, info2, out2 = stage_run(lay, lambda c, n: {"ok": False, "error": "must not be called"})
     check(info2.get("state") == "cached" and at.flag_value(cmd2, "--n-cpu-moe") == "21" and any(l.startswith("moe-cache: MTP layout:") for l in out2),
           "the next start replays the stored layout without measuring, and prints the source again")
+    cmd, info, out = stage_run(lay, by_nc(Q36), retune=True, walk_floor=22)
+    check(at.flag_value(cmd, "--n-cpu-moe") == "21" and info.get("picked") == at.LAYOUT_ID, f"Windows-style walk floor 22: the measured --no-mtp layout still runs at 21 ({at.flag_value(cmd, '--n-cpu-moe')})")
+    cmd2, info2, out2 = stage_run(lay, lambda c, n: {"ok": False, "error": "must not be called"}, walk_floor=22)
+    check(info2.get("state") == "cached" and at.flag_value(cmd2, "--n-cpu-moe") == "21", f"... and is replayed at 21 at the next start ({at.flag_value(cmd2, '--n-cpu-moe')})")
     cmd, info, out = stage_run(lay, by_nc(Q4), retune=True)
     check(at.flag_value(cmd, "--n-cpu-moe") == "23" and info.get("picked") == "C0", f"Qwen4 numbers: the MTP plan stays ({at.flag_value(cmd, '--n-cpu-moe')}, {info.get('picked')})")
     cmd, info, out = stage_run(lay, by_nc(Q36), argv=("--mtp", "--n-cpu-moe", "23"), retune=True)

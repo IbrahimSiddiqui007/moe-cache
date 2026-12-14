@@ -790,7 +790,7 @@ def pick_edits(result, cmd=None, floor=None):
     for e in edits:
         if e.get("flag") == "--n-cpu-moe" and "delta" in e:
             target = max(0, int(base) + int(e["delta"]))
-            if floor is not None and int(e["delta"]) < 0:
+            if floor is not None and int(e["delta"]) < 0 and result.get("picked") != LAYOUT_ID:      # DEFAULTS-1478: the --no-mtp placement is a plan of its own, measured; the MTP plan's walk floor does not apply to it
                 target = max(target, min(int(floor) + 1, int(cur)))      # the step at the fit limit keeps no reserve: never replayed (as in the walk)
             d = target - int(cur)
             if d < 0 or (int(e["delta"]) > 0 and d > 0):
