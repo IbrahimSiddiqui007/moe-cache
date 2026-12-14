@@ -639,7 +639,7 @@ class _PMach:
     def gpu_total_free_bytes(self): return self.tf
     def free_vram_source(self): return self.src
 mc.say = lambda *a_, **k_: None
-def room_a(**kw): return types.SimpleNamespace(**{**dict(vram="14.65", vram_user=None, room_gib=12.9, room_used_gib=2.4, gpu_margin=None, leave_room=False), **kw})
+def room_a(**kw): return types.SimpleNamespace(**{**dict(vram="14.65", vram_user=None, room_gib=12.9, room_used_gib=2.4, gpu_margin=None, leave_room=False, room_fresh=True), **kw})
 gpu_w = (0, "Vulkan0", 15000, 16304)
 i0 = mc.gpu_room_inputs(room_a(), _PMach(), gpu_w, 0)
 check(i0["use_room"] and "reserve_gb" not in i0["kw"] and i0["kw"]["free_source"] == "room" and abs(i0["free"] / 2**30 - 12.9) < 0.01,
@@ -668,6 +668,15 @@ check(len(_said) == 1 and "MOE_CACHE_ROOM_RESERVE=single" in _said[0] and "your 
 check(abs(i5m["kw"]["reserve_gb"] - 2**30 / 1e9) < 1e-6 and abs(i5l["kw"]["reserve_gb"] - (mc.LEAVE_ROOM_VRAM_GB - 300 * MIB / 1e9)) < 1e-6, "single: --gpu-margin and --leave-room still win")
 check("reserve_gb" not in i5n["kw"] or i5n["kw"]["reserve_gb"] >= 0.5, "single: no effect without the room figure (other paths keep their reserve)")
 check("reserve_gb" not in mc.gpu_room_inputs(room_a(), _PMach(), gpu_w, 0)["kw"], "unset: the default is unchanged (0.5 GB)")
+_said2 = []
+os.environ["MOE_CACHE_ROOM_RESERVE"] = "single"
+try:
+    i6 = mc.gpu_room_inputs(room_a(room_fresh=False), _PMach(), gpu_w, 0, say_desk=_said2.append)
+    i7 = mc.gpu_room_inputs(types.SimpleNamespace(vram="14.65", vram_user=None, room_gib=12.9, room_used_gib=2.4, gpu_margin=None, leave_room=False), _PMach(), gpu_w, 0)
+finally:
+    del os.environ["MOE_CACHE_ROOM_RESERVE"]
+check("reserve_gb" not in i6["kw"] and i6["desk_kw"] is None and len(_said2) == 1 and "learned" in _said2[0], "single with a LEARNED ceiling (room_fresh False): not used, the 0.5 GB stays, said (Codex e2e23c66)")
+check("reserve_gb" not in i7["kw"], "single with no room source recorded: not used (fresh only)")
 
 # 5 + 9. the engine check plans with the same room and desk reserve as the plan (and runs after the GPU facts)
 seen_t = {}

@@ -5008,15 +5008,17 @@ def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
                 desk_kw = kw["reserve_gb"]
                 if say_leave:
                     say_leave(f"moe-cache: --leave-room: {LEAVE_ROOM_VRAM_GB:.0f} GB of GPU memory kept free for the desktop (the room's own {ROOM_RESERVE_MIB} MiB reserve counts toward them)")
-            elif os.environ.get("MOE_CACHE_ROOM_RESERVE", "").strip().lower() == "single":
+            elif os.environ.get("MOE_CACHE_ROOM_RESERVE", "").strip().lower() == "single" and getattr(a, "room_fresh", False):
                 # placement-1 (LAUNCHER-1236, opt-in, default OFF): the room figure already holds the other programs and a 300 MiB growth reserve; the tuner's own 0.5 GB on top is a
                 # SECOND growth reserve (n1214l1323 PC plan: room 13.85 GiB, peak use 13795 of ~16300 MiB at 3 CPU layers). One reserve = the room's 300 MiB + 0.25 GB here.
-                # Not measured: the PC pair is staged (specs/placement1_room_reserve.yaml); the default stays the owner's (decision (b) above).
+                # Not measured: the PC pair is staged as spec placement1_ncm, item 030, in the maintainers' private notes; the default stays the owner's (decision (b) above).
                 kw["reserve_gb"] = ROOM_RESERVE_SINGLE_GB
                 desk_kw = kw["reserve_gb"]
                 if say_desk:
                     say_desk(f"moe-cache: MOE_CACHE_ROOM_RESERVE=single: the plan keeps {ROOM_RESERVE_SINGLE_GB:.2f} GB free on top of the room's own {ROOM_RESERVE_MIB} MiB growth reserve "
                              f"(default {0.5:.2f} GB; source: your setting, forecast: about one more expert layer on the GPU; watch for GPU memory spilling into shared memory)")
+            elif os.environ.get("MOE_CACHE_ROOM_RESERVE", "").strip().lower() == "single" and say_desk:
+                say_desk("moe-cache: MOE_CACHE_ROOM_RESERVE=single is not used: the GPU room is a ceiling learned from an earlier start (it holds no fresh growth reserve), so the usual 0.5 GB stays")
     if a.gpu_margin is None and not use_room:
         # the margin grows with the VRAM other programs (desktop, browser) already hold: their use grows while the server runs
         from gguf_plan import desk_reserve_gb
@@ -5530,6 +5532,7 @@ def real_room_stage(a, g, machine):
             say("moe-cache: GPU room: the other programs' GPU memory use could not be read (Windows counters): planning with llama-server's free figure as before")
             if ceil_ and ceil_ < driver - 256:
                 a.room_gib = ceil_ / 1024
+                a.room_fresh = False          # placement-1: a learned ceiling, not a fresh measurement
                 say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room --reset` forgets it)")
             return
         a.room_used_gib = others / 1024
@@ -5550,6 +5553,7 @@ def real_room_stage(a, g, machine):
         if room is None or room >= (driver - 256 if why_ceil else driver):
             return
         a.room_gib = room / 1024
+        a.room_fresh = not why_ceil          # placement-1 (Codex e2e23c66): MOE_CACHE_ROOM_RESERVE=single only on a fresh measurement (others' use + 300 MiB reserve), not a learned ceiling
         if why_ceil:
             say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
                 f"trusted for {const_label('ROOM_KEEP_S')} unless the room changes; `moe_cache.py room` shows what was learned, `moe_cache.py room --reset` forgets it, MOE_CACHE_LEARN_ROOM=0 turns it off)")
@@ -6391,11 +6395,10 @@ VK_DEV_RE = r"^\s+(Vulkan\d+): (.+?) \((\d+) MiB, (\d+) MiB free\)"
 
 
 def _handover_on(v):
-    """patch 0099 reads GGML_SCHED_HANDOVER with atoi: 1 = on, 2 and more = on with debug lines (the PC pairs ran 2). LAUNCHER-1501 pinned only the exact text "1"."""
-    try:
-        return int(str(v or "").strip()) >= 1
-    except ValueError:
-        return False
+    """patch 0099 reads GGML_SCHED_HANDOVER with atoi: optional leading white space, an optional sign, then the decimal digits; the rest of the text is ignored ("2debug" is 2, "0_2" is 0,
+    "x" is 0). 1 = on, 2 and more = on with debug lines (the PC pairs ran 2). LAUNCHER-1501 pinned only the exact text "1"; Codex e2e23c66: same prefix rule as the patch."""
+    m = re.match(r"\s*([+-]?\d+)", str(v or ""))
+    return bool(m) and int(m.group(1)) >= 1
 
 
 def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=16):
@@ -9503,7 +9506,7 @@ def _launch_plan(a, extra, argv, machine):
             a.vk_visible = pin[0]                 # LAUNCHER-1501: memory_env_stage passes it to llama-server
             extra += ["--device", pin[1]]
             say(gpu_line)
-            say(f"moe-cache: the hand-over is on (GGML_SCHED_HANDOVER=1): llama.cpp sees only {ag[1]} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order), "
+            say(f"moe-cache: the hand-over is on (GGML_SCHED_HANDOVER={(os.environ.get('GGML_SCHED_HANDOVER') or '').strip()}): llama.cpp sees only {ag[1]} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order), "
                 + (f"so it is {pin[1]} there; " if pin[1] != ag[0] else "")
                 + "with the integrated GPU also visible the hand-over stayed off on our test PC (n1213ho7, RX 9070 XT + iGPU). "
                   "Your own GGML_VK_VISIBLE_DEVICES or --device wins")
