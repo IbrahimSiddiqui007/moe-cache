@@ -79,7 +79,11 @@ class R:
 def gate(extra, env_in=None, limit=20.0):
     runs, out = [], io.StringIO()
     def fake(cmd, env=None, **kw):
-        runs.append((cmd, dict(env or {}))); return R()
+        runs.append((cmd, dict(env or {})))
+        c = list(cmd)
+        if "--kl-divergence-base" in c and "--kl-divergence" not in c:   # a base run writes its logits, as the real tool does (the gate checks them)
+            open(c[c.index("--kl-divergence-base") + 1], "w").write("logits")
+        return R()
     saved = (subprocess_run := qg.subprocess.run, qg.machine_limit_gb, sys.argv)
     qg.subprocess.run, qg.machine_limit_gb = fake, (lambda *_: limit)
     old_env = dict(os.environ); os.environ.update(env_in or {})
