@@ -4146,6 +4146,9 @@ def settle_first_start(plan, replan):
         return keep()
     say("moe-cache: auto-tune: first start: the tune's own loads measured this machine (llama-server's buffer sizes), so the server starts with the plan the next start would make: "
         + ", ".join(diff))
+    if n1 is not None and n2 is not None and n1 != n2:
+        # LAUNCHER-1521 (R22): the "experts of N layers stay on the CPU" line above was printed for the first plan; say what runs
+        say(f"moe-cache: experts of {n2} layers stay on the CPU and are managed by the cache (not the {n1} named above: the auto-tune's loads measured this machine)")
     return p2
 
 

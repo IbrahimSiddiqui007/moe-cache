@@ -1066,6 +1066,7 @@ try:
         finally:
             mc.say = old_say
         check(r5 is not p1 and at.flag_value(r5.cmd, "--n-cpu-moe") == str(n2) and any("the plan the next start would make" in t for t in out5), "real path: settle_first_start hands back the re-plan and says so")
+        check(any(f"experts of {n2} layers stay on the CPU" in t for t in out5), "LAUNCHER-1521: after a settle the start says how many layers stay on the CPU now")
     mc.LAUNCHER_CACHE[0], mc.EXPECT_CPU_WORK[0], mc.LOAD_NONE_BY_RULE[0] = False, False, False
     def _leaky():
         mc.LAUNCHER_CACHE[0], mc.EXPECT_CPU_WORK[0], mc.LOAD_NONE_BY_RULE[0] = True, True, True
