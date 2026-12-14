@@ -71,7 +71,8 @@ for f in sorted((R / "src").glob("*")):
     wrapped[f.name] = [re.sub(r"\s+", " ", x).strip() for x in re.findall(r"(?<![\w])(?<!bool )galloc_alloc_graph\s*\(([^)]*)\)", t)]      # the definition is not a call; whitespace before ( still counts
 direct = {k: v for k, v in direct.items() if v}; wrapped = {k: v for k, v in wrapped.items() if v}
 chk(direct == {"mc_backend.inl": ["c->galloc, g"], "mc_hybrid.inl": ["own_ga, ga_rules"], "mc_galloc.h": []} or direct == {"mc_backend.inl": ["c->galloc, g"], "mc_hybrid.inl": ["own_ga, ga_rules"]}, "PLUGIN-1454: the only direct ggml_gallocr_alloc_graph calls are the wrapper's (c->galloc) and the persistent hybrid layer's private allocator (own_ga): " + str(direct))
-chk(wrapped == {"mc_backend.inl": ["c, pga", "c, ga"], "mc_hybrid.inl": ["c, ga_rules"]}, "PLUGIN-1454: the packed, main and non-persistent hybrid graphs all go through galloc_alloc_graph(c, ...): " + str(wrapped))
+# SPLIT-SUM: split_tail_on_gpu (the split block's router-weight multiply and expert sum, defined above gpu_segment) is the first "c, ga"
+chk(wrapped == {"mc_backend.inl": ["c, ga", "c, pga", "c, ga"], "mc_hybrid.inl": ["c, ga_rules"]}, "PLUGIN-1454: the split tail, packed, main and non-persistent hybrid graphs all go through galloc_alloc_graph(c, ...): " + str(wrapped))
 hy = rd("src/mc_hybrid.inl")
 chk("own_ga = ggml_gallocr_new(" in hy and "(own_ga ? ggml_gallocr_alloc_graph(own_ga, ga_rules) : galloc_alloc_graph(c, ga_rules))" in hy and "if (own_ga) { ggml_gallocr_free(own_ga); }" in hy, "PLUGIN-1454: the hybrid path uses either its own private allocator (freed on failure) or the wrapper, never c->galloc directly")
 sw = be[be.index("void card_swap("):be.index("// gives the first card's state back")]

@@ -1585,10 +1585,12 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             c->seg_nomem = true;
             const uint64_t nm = s.gpu_nomem++;
             if (!c->hb_buf && (nm & (nm + 1)) == 0) {     // the 1st, 2nd, 4th, 8th ... time: the free figure over the prompt shows whether memory comes back
-                fprintf(stderr, "moe-cache: a long-prompt block needs %.0f MiB of GPU memory (weights %.0f + inputs %.0f + results %.0f, %.0f MiB already held, "
-                                "plus %.0f MiB headroom) but only %.0f MiB are free: it stays on the CPU (fallback %llu; a smaller --moe-cache-mib or --gpu-margin leaves room)\n",
-                        (extra + (chunks_env != 0 ? mchead::for_need(need) : headroom)) / 1048576.0, need_w / 1048576.0, need_in / 1048576.0, need_act / 1048576.0, held / 1048576.0,
-                        (chunks_env != 0 ? mchead::for_need(need) : headroom) / 1048576.0, fr / 1048576.0, (unsigned long long) (nm + 1));
+                // the first sentence is read by the launcher (slow_path_note, tests/slow_path_test.py): keep it as it is; CACHE-1523's breakdown follows it
+                fprintf(stderr, "moe-cache: a long-prompt block needs %.0f MiB of GPU memory but only %.0f MiB are free: it stays on the CPU "
+                                "(a smaller --moe-cache-mib or --gpu-margin leaves room; about %.0f MiB per layer for this model) "
+                                "[fallback %llu: weights %.0f + inputs %.0f + results %.0f MiB, %.0f MiB already held, %.0f MiB headroom]\n",
+                        (extra + (chunks_env != 0 ? mchead::for_need(need) : headroom)) / 1048576.0, fr / 1048576.0, need / 1048576.0, (unsigned long long) (nm + 1),
+                        need_w / 1048576.0, need_in / 1048576.0, need_act / 1048576.0, held / 1048576.0, (chunks_env != 0 ? mchead::for_need(need) : headroom) / 1048576.0);
             }
             if (shp.shared) {
                 fprintf(stderr, "moe-cache: (shared-memory GPU: the block's copy in system RAM is capped at %.0f MiB; MOE_CACHE_GPU_SHARED_CAP_MIB raises it)\n", shp.cap / 1048576.0);
