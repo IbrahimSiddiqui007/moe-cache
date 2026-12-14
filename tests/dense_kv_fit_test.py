@@ -117,8 +117,11 @@ with tempfile.TemporaryDirectory() as tmp:
     z_wrun = lambda vram, opts=(), extra=(): lp.run_case("win", ["--ram", "12", "--vram", f"{vram:.3f}", "--ctx", str(z_c128)] + list(opts), list(extra), model, tmp)
     z_n4 = gp.dense_gpu_fit(model, z_c128, 64 * GIB, True, 0.0, 0.0, 0.20)["need_gib"]
     z_n1 = gp.dense_gpu_fit(model, z_c128, 64 * GIB, True, 0.0, 0.0, 0.20, False, None, True, mc.DENSE_SPILL_UB_SAVES_GIB)["need_gib"]
-    check(abs((z_n4 - z_n1) - mc.DENSE_SPILL_UB_SAVES_GIB) < 0.01 or z_n4 - z_n1 > mc.DENSE_SPILL_UB_SAVES_GIB, f"planner: one_slot sizing is smaller by the -ub saving (+ the slot state): {z_n4:.3f} -> {z_n1:.3f} GiB")
+    z_d4 = gp.dense_gpu_fit(model, z_c128, 64 * GIB, True, 0.0, 0.0, 0.20); z_d1 = gp.dense_gpu_fit(model, z_c128, 64 * GIB, True, 0.0, 0.0, 0.20, False, None, True, mc.DENSE_SPILL_UB_SAVES_GIB)
+    check(abs((z_d4["fixed_gib"] - z_d1["fixed_gib"]) - mc.DENSE_SPILL_UB_SAVES_GIB) < 1e-9 and z_d1["kv_gib"] <= z_d4["kv_gib"], f"planner: one_slot sizing takes exactly the -ub saving off the compute buffer and never adds KV: compute {z_d4['fixed_gib']:.3f} -> {z_d1['fixed_gib']:.3f}, KV {z_d4['kv_gib']:.3f} -> {z_d1['kv_gib']:.3f} GiB")  # critic F3
+    z_roomy = z_wrun(z_n4 + 3.0, ["--kv-4bit"]); check("sized with -np 1" not in out(z_roomy), "critic F1: the 4-slot estimate fits: the plan line does not claim -np 1 -ub 256 (the spill stage says not applied)")
     z_mid = (z_n4 + z_n1) / 2
+    check(gp.dense_gpu_fit(model, z_c128, (z_n4 + 3.0) * GIB, True, 0.0, 0.0, 0.20, False, None, True, mc.DENSE_SPILL_UB_SAVES_GIB)["one_slot"] is False and gp.dense_gpu_fit(model, z_c128, z_mid * GIB, True, 0.0, 0.0, 0.20, False, None, True, mc.DENSE_SPILL_UB_SAVES_GIB)["one_slot"] is True, "critic F1 (planner): one_slot is reported only when the 4-slot estimate does not fit")
     z_on = z_wrun(z_mid, ["--kv-4bit"]); z_off = z_wrun(z_mid, ["--kv-4bit"], ["-np", "4"])
     check("-ctk q4_0" not in cmd(z_on) and "-ctk q8_0 -ctv q4_0" not in cmd(z_on), "dry run, Windows 128k, q8_0 fits when sized with -np 1 -ub 256 (4 slots / -ub 512 would spill by a hair): no 4-bit step although --kv-4bit is given")
     check("-ctk q4_0" in cmd(z_off) or "-ctk q8_0 -ctv q4_0" in cmd(z_off), "...your own -np keeps the 4-slot estimate: the 4-bit step is taken")

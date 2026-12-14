@@ -6004,7 +6004,7 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
             fixed, m = 0.20, (a.gpu_margin if a.gpu_margin is not None else 0.0)
         else:
             fixed, m = None, (a.gpu_margin if a.gpu_margin is not None else 0.25)
-        pub = getattr(a, "plan_ub", None) or (int(a.ub) if str(getattr(a, "ub", "")).isdigit() else 512)       # the -ub this dense plan will run with (the user's, else llama.cpp's 512)
+        pub = (DENSE_SPILL_UB if rule else None) or getattr(a, "plan_ub", None) or (int(a.ub) if str(getattr(a, "ub", "")).isdigit() else 512)       # the -ub this dense plan will run with (the user's, else llama.cpp's 512)
         ms = [measured_need(model, ctx, rung, pub) for rung in (("f16", "f16"), ("q8_0", "q8_0"), KV_K8V4, ("q4_0", "q4_0"))]      # LAUNCHER-1131: what an earlier load of this exact plan needed
         f16 = dense_gpu_fit(model, ctx, free, False, m, gap, fixed, skip_mtp, ms[0], rule, DENSE_SPILL_UB_SAVES_GIB)
         q8 = dense_gpu_fit(model, ctx, free, True, m, gap, fixed, skip_mtp, ms[1], rule, DENSE_SPILL_UB_SAVES_GIB)
@@ -6258,7 +6258,7 @@ def load_mode_low_ram(a, cmd, extra, machine, model, spill_gib=None):
 def gpu_fit_words(r, kv_name):
     """The numbers behind a fit estimate, plain: model + KV + compute (+ margin) = need of free."""
     return (f"model {r['model_gib']:.1f} + {kv_name} KV {r['kv_gib']:.1f} + compute {r['fixed_gib']:.1f}" + (f" + margin {r['margin_gib']:.2f}" if r['margin_gib'] else "")
-            + f" = {r['need_gib']:.1f} GiB of {r['free_gib']:.1f} GiB free" + (" (sized with -np 1 -ub 256, what the 128k rule runs)" if r.get("one_slot") else ""))
+            + f" = {r['need_gib']:.1f} GiB of {r['free_gib']:.1f} GiB free" + (" (sized with -np 1 -ub 256, what the 128k rule runs" + ("; the earlier load's slot count is not adjusted" if r.get("one_slot_measured") else "") + ")" if r.get("one_slot") else ""))
 
 
 LOAD_NONE_BY_RULE = [False]   # set by command_stage when the launcher itself chose --load-mode none (fits-fully, small spill, low RAM): the commit check must not turn it back into mmap
