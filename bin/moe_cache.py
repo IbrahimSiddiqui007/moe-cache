@@ -25,6 +25,8 @@
 `moe_cache.py server --help` (and so on) lists the options. The bash scripts bin/moe-cache-server, -check, -learn and -project call this file.
 """
 import argparse, functools, glob, json, math, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+if __name__ == "__main__":          # LAUNCHER-1158 (critic): run as a script, `import moe_cache` in the helper modules would load a SECOND copy with its own quiet state and said-once set
+    sys.modules.setdefault("moe_cache", sys.modules["__main__"])
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
@@ -1208,6 +1210,9 @@ def physical_cores():
         except OSError:
             pass
     n = max(1, (os.cpu_count() or 2) // 2)
+    if WINDOWS and getattr(win_cores, "groups", 1) > 1:       # read fine, but not usable: say that, not "could not be read" (LAUNCHER-1158 critic)
+        say_once("physical_cores", f"moe-cache: {WIN_GROUPS_NOTE}; the thread count assumes {n} physical cores (half of the {os.cpu_count() or 2} logical CPUs), -t N in the server arguments sets it")
+        return n
     say_once("physical_cores", f"moe-cache: the CPU's core count could not be read: assuming {n} physical cores (half of the {os.cpu_count() or 2} logical CPUs; hyper-threading is the common case), so the thread count may be off (-t N in the server arguments sets it)")
     return n
 
