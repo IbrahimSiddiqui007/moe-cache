@@ -1062,6 +1062,7 @@ def hip_missing_hint(ls, listing, windows=None, find=None, names=None):
             + ": llama.cpp then loads the backend without a device")
 
 
+_LIST_DEVICES_STDOUT = {}   # ls -> (whole text, stdout alone) of the last probe (device rows are printed there; stderr has driver warnings)
 _LIST_DEVICES_CACHE = {}    # ls -> (time, output) — every plan stage asked for the device list again, each one a full `--list-devices` spawn (1-10 s per launch on a Vulkan box)
 
 
@@ -1083,6 +1084,7 @@ def list_devices(ls, ttl=60.0):
         out = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
                              env=dict(os.environ, **dict(sycl_sysman_env(ls))))
         text = out.stdout + out.stderr
+        _LIST_DEVICES_STDOUT[ls] = (text, out.stdout)
     except Exception:
         return ""
     rc_ = getattr(out, "returncode", 0)
@@ -3578,6 +3580,11 @@ class Machine:
     def win_cores(self): return win_cores()
     def win_core_groups(self): return getattr(win_cores, "groups", 1)      # set by win_cores() on its last call
     def list_devices(self, ls): return list_devices(ls)
+    def list_devices_stdout(self, ls):
+        """the device rows alone (stdout of the probe); the whole text when this text did not come from a probe that kept the two apart"""
+        text = self.list_devices(ls)
+        full, out = _LIST_DEVICES_STDOUT.get(ls, (None, None))
+        return out if full == text and out is not None else text
     def list_devices_env(self, ls, env): return list_devices_env(ls, env)
     def pick_gpu(self, listing): return pick_gpu(listing)
     def pick_gpu_full(self, listing): return pick_gpu_full(listing)
@@ -4785,7 +4792,8 @@ def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
     Returns {"free": bytes or None, "kw": the tune() arguments reserve_gb / free_source, "desk_kw": GB the desktop forced or None, "use_room": bool}."""
     planner_path()
     from gguf_plan import plan_free_bytes
-    fresh = float(a.vram) * 2**30 if a.vram else machine.free_vram_bytes()          # GiB, the same unit as the planner's --vram-gib; None: unknown, as the tuner's own probe
+    vmib = getattr(a, "vram_mib", None)
+    fresh = (vmib * 2**20 if vmib and a.vram == f"{vmib / 1024:.2f}" else float(a.vram) * 2**30) if a.vram else machine.free_vram_bytes()          # an exact list figure only while --vram still holds its rounded text          # GiB, the same unit as the planner's --vram-gib; None: unknown, as the tuner's own probe
     mmb = (mm_bytes + MMPROJ_VRAM_HEADROOM) if mm_bytes else 0        # MM6: the projector's weights and its compute buffer sit in VRAM too
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}     # default: the tuner's own 0.5 GB
     desk_kw = None
@@ -5313,6 +5321,7 @@ def gpu_stage(a, ls, win, machine, extra=None):
             g = None
         if g and g[2] > 0:
             a.vram = f"{g[2] / 1024:.2f}"
+            a.vram_mib = g[2]          # the exact figure the list gave (L-D: the 6 GB stock-row cutoff is compared on it, not on the 2-decimal GiB text)
             say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (llama-server --list-devices; --vram GiB to override)")
             said_gpu = True
             real_room_stage(a, g, machine)
@@ -5332,7 +5341,7 @@ def gpu_stage(a, ls, win, machine, extra=None):
             a.gpu_probe = (f, machine.free_vram_source() if hasattr(machine, "free_vram_source") else None)
             if not f:
                 pinned = gpu_pinned(extra)
-                lst = None if pinned else machine.list_devices(ls)
+                lst = None if pinned else (machine.list_devices_stdout(ls) if hasattr(machine, "list_devices_stdout") else machine.list_devices(ls))      # LAUNCHER-1519 (critic 4547f36d L-A): device rows are on stdout; an indented `word: text` line of the driver's stderr is not a device
                 # every device the list names counts, whether or not its memory figures are usable (critic 5d329e56: a second card with a missing or impossible figure was not counted)
                 # llama.cpp prints rows while it queries each device's memory (arg.cpp), so a probe that died after one row looks like a complete one-card list: only exit code 0 counts
                 # here (the LAUNCHER-1471 crash-at-exit case stays valid for the other callers). Every row under the header is a GPU unless its name says integrated, whatever its backend
@@ -5349,7 +5358,7 @@ def gpu_stage(a, ls, win, machine, extra=None):
                 if a.gpu_why:
                     pass
                 elif pinned:
-                    a.gpu_why = "a GPU was chosen with --device / --main-gpu / --split-mode / --tensor-split or LLAMA_ARG_DEVICE and its relatives: not guessed from the device list"
+                    a.gpu_why = "a GPU was chosen or added with --device / --main-gpu / --split-mode / --tensor-split / --rpc, or LLAMA_ARG_DEVICE / LLAMA_ARG_MAIN_GPU / LLAMA_ARG_SPLIT_MODE / LLAMA_ARG_TENSOR_SPLIT / LLAMA_ARG_RPC: not guessed from the device list"
                 elif not lst:
                     a.gpu_why = "the server's device list could not be read"
                 elif len(real) > 1:
@@ -5359,6 +5368,7 @@ def gpu_stage(a, ls, win, machine, extra=None):
                     if g and g[2] > 0 and g[3] > 0 and not is_igpu_name(g[1]) and g[1].strip() == real[0][1].strip():     # an integrated GPU lists shared system RAM as its memory: not counted, as on Windows
                         listing, gpu = lst, g
                         a.vram = f"{g[2] / 1024:.2f}"
+                        a.vram_mib = g[2]          # the exact figure the list gave (L-D: the 6 GB stock-row cutoff is compared on it, not on the 2-decimal GiB text)
                         a.vram_from_list = True
                         say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (read from the server's --list-devices: no nvidia-smi and no amdgpu sysfs figure on this machine; --vram GiB to override)")
                         said_gpu = True

@@ -332,5 +332,24 @@ check(_w["compute_mib"] == 1750, f"L7: tune() on a file with other attention wid
 check(mc.fa_value(["--no-flash-attn"]) == "off" and mc.flash_attn_off(["--no-flash-attn"]) and not mc.fa_on_in(["--no-flash-attn"]) and not mc.flash_attn_off(["-fa", "auto"]) and not mc.fa_on_in(["-fa", "auto"]) and mc.fa_on_in([]),
       "L8: fa_on_in and flash_attn_off read the flag the same way")
 
+# ---- B2: lows of critic 4547f36d (L-A, L-C, L-D, L-E)
+class M2(M):
+    """a machine whose probe has device rows on stdout and an indented `word: text` line on stderr (a driver warning)"""
+    def __init__(self, out, err):
+        M.__init__(self, out + err, False)
+        self.out = out
+    def list_devices_stdout(self, ls): return self.out
+a, s_ = stage_x(M2(ROCM, "  note: something odd from a driver\n"), [])
+check(a.vram == "15.53", "L-A: an indented `word: text` line on stderr is not a device (the rows come from stdout only)")
+a, s_ = stage_x(M2(ROCM, ""), ["--rpc", "host:50052"])
+check(a.vram is None and any("--rpc" in x and "LLAMA_ARG_RPC" in x for x in s_), "L-C: the pin reason names --rpc and LLAMA_ARG_RPC")
+# L-D: the exact figure of the list (MiB) is what the plan compares with the 6 GB cutoff
+_pm = types.SimpleNamespace(vram=None, cpu_only=False)
+mc.gpu_stage(_pm, "llama-server", False, M("Available devices:\n  ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 5722 MiB free)\n", False), [])
+check(getattr(_pm, "vram_mib", None) == 5722, f"L-D: the list's exact free figure is kept next to the rounded text ({getattr(_pm, 'vram_mib', None)} MiB, text {_pm.vram})")
+# L-E: exact numbers
+check(old["static_n_cpu_moe"] == 7 and new["static_n_cpu_moe"] == 4, f"L-E: planner CPU layers exactly 7 -> 4 ({old['static_n_cpu_moe']} -> {new['static_n_cpu_moe']})")
+check(pl_new.ctx == 65536 and pl_old.ctx == 65536, f"L-E: the final plans are at context 65536 ({pl_old.ctx}, {pl_new.ctx})")
+
 print("FAILED" if bad else "ALL PASSED", bad)
 sys.exit(1 if bad else 0)
