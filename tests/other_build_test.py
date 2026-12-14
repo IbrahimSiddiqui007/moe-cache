@@ -190,6 +190,26 @@ for k in d["buffers"]:
 lr._write(CACHE, d)
 check("buffers" not in ml(KB), "an entry that does not say its engine, MTP and -fa (older store) is not used")
 
+# 8: LAUNCHER-1521 L1/L2: an own-build record that says it ran with another -fa is not used; a bare -fa means on
+fresh()
+store(KB, "b12969", fa="off")
+check("buffers" not in ml(KB) and ml(KB, fa="off").get("buffers", {}).get(2048), "an own-build record made with -fa off does not feed a -fa on plan (and feeds a -fa off one)")
+w_ = (ml(KB).get("miss") or " ".join((ml(KB).get("miss_by_ub") or {}).values()))
+check("flash attention off (this plan: on)" in w_, f"...and the row names it ({w_[:140]})")
+fresh()
+store(KB, "b12969", fa="on")
+d_ = lr._read(CACHE)
+for k_ in d_["buffers"]:
+    d_["buffers"][k_].pop("fa", None)
+lr._write(CACHE, d_)
+check(ml(KB).get("buffers", {}).get(2048, {}).get("compute_mib"), "an own-build record that says nothing about -fa (older store) is used as before")
+check(mc.fa_key(["-fa"], "on") == "on" and mc.fa_key(["-fa", "-ub", "512"], "on") == "on" and mc.fa_key(["-fa", "off"], "on") == "off" and mc.fa_key([], "on") == "on"
+      and mc.fa_key(["--no-flash-attn"], "on") == "off", "a bare -fa (last token, or before another flag) is on, as -fa on; -fa off and --no-flash-attn are off")
+
+# the start-up warning for a bare -fa (source check: the warning is in main's flow)
+_src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+check("your -fa has no value (on, off or auto)" in _src and '(i_ + 1 >= len(ex_) or ex_[i_ + 1].startswith("-"))' in _src, "a bare -fa after -- gets a start-up warning (llama.cpp's -fa needs a value)")
+
 # 7: the row says the real reason (critic 9653046d N1, L1, L2)
 def why(ls, **kw):
     g = ml(ls, **kw)

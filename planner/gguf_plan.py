@@ -315,6 +315,8 @@ def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_so
             why.append("this is a MoE model"); return None
         if m.get(f"{arch}.full_attention_interval") or m.get(f"{arch}.ssm.inner_size") is not None:
             why.append("a hybrid model with recurrent layers (Qwen3.5/3.6/3.8 style): its plain layer split measured faster than FFN weights in RAM (27B: 1.88 vs 1.2 tok/s)"); return None
+        if free_bytes == 0:
+            why.append("the GPU reports no free memory right now (0 bytes free)"); return None
         if not free_bytes:
             why.append("the free GPU memory is unknown (no GPU found, or --vram not given)"); return None
         ffn, total, emb, n_blocks = {}, 0, 0, int(m.get(f"{arch}.block_count", 0))
