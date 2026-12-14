@@ -8192,7 +8192,11 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         from gguf_plan import dense_ffn_split
         free = float(a.vram) * 2**30 if a.vram else machine.free_vram_bytes()
         if free and mm_bytes:
+            free_before = free
             free = max(free - (mm_bytes + MMPROJ_VRAM_HEADROOM), 0.0)           # a vision projector's weights and compute buffer sit in VRAM too (same as the tuner)
+            if free == 0.0:      # LAUNCHER-1514: the projector took it all: say that, not "the GPU reports 0 free" (the card has memory)
+                say(f"moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: the free GPU memory ({free_before / 2**20:.0f} MiB) is all taken by the vision projector and its headroom ({(mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**20:.0f} MiB)")
+                return None
         kv_q8 = kv_plan_type(extra, kv_q8)       # your own cache type after -- counts; q4_0 is sized as q4_0 (LAUNCHER-1063)
         margin = a.gpu_margin if a.gpu_margin is not None else 0.25
         if getattr(a, "cpu_gpu_split", None):

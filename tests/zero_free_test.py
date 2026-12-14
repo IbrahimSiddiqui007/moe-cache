@@ -34,5 +34,18 @@ check(bool(_cmd) and " -ngl " not in _cmd[0] and " -ot " not in _cmd[0], "0 MiB 
 check("llama.cpp's --fit places the layers" in _o, "0 MiB free, dense: the plan says --fit places the layers")
 check("no GPU found" not in _o and "the GPU reports no free memory right now (0 bytes free)" in _o, "0 MiB free, dense: the FFN line says 0 free, never 'no GPU found'")
 
+# a card WITH free memory whose memory the vision projector + headroom takes: the line says so, never "0 bytes free"
+import types as _ty
+class _Gpu:
+    def free_vram_bytes(self): return 1 * 2**30
+_A = _ty.SimpleNamespace(vram=None, gpu_margin=None, no_ffn_ram=False)
+_buf = io.StringIO()
+with tempfile.TemporaryDirectory() as _t2:
+    _m2 = os.path.join(_t2, "dense-7b-Q4.gguf"); _ns["make_dense"](_m2)
+    with contextlib.redirect_stdout(_buf):
+        _res = mc.dense_ffn_override(_A, _m2, 8192, False, None, _Gpu(), [], mm_bytes=int(1.5 * 2**30))
+_b = _buf.getvalue()
+check(_res is None and "is all taken by the vision projector and its headroom" in _b and "1024 MiB" in _b and "0 bytes free" not in _b, "a vision projector takes all the free memory: the line says so (%s)" % _b.strip()[-160:])
+
 print("\nzero free VRAM checks: " + ("FAILED: " + "; ".join(fails) if fails else "all passed"))
 sys.exit(1 if fails else 0)
