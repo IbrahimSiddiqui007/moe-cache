@@ -165,6 +165,6 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Checked:** laptop, Vulkan device printed as `Intel(R) Graphics (RPL-P) (Intel open-source Mesa driver)`, b12969 + 0004-0098 + 0106, `test-backend-ops test -b Vulkan0` against the CPU, 2026-12-14: `-o ADD` 180/180 passed, including fused multi-add cases, `-o RMS_NORM_MUL_ADD` 152/152, `-o RMS_NORM` 121/121. These would pass without the fix too, since output does not change; they show nothing broke.
 
-**Shipped:** not in any shipped kit yet.
+**Shipped:** in no released kit yet; kits built after this merge include it.
 
 **Upstream:** offering it upstream is the owner's decision.
