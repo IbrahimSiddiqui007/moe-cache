@@ -405,7 +405,7 @@ static void count_split_inputs(ggml_backend_t backend, ggml_cgraph * cg) noexcep
     S().split_inputs_read.fetch_add(n_seen, std::memory_order_relaxed);
 }
 
-// ---- CACHE-1421 redesign B, part P: llama.cpp patch 0098 (GGML_SCHED_HANDOVER) asks per split whether our split can run behind its GPU gate ----
+// ---- CACHE-1421 redesign B, part P: llama.cpp patch 0099 (GGML_SCHED_HANDOVER) asks per split whether our split can run behind its GPU gate ----
 // While gated, llama.cpp's next GPU submission waits for the host to finish our split, and the GPU queue is shared: any GPU call of ours that waits
 // for the GPU would wait for itself. So a split is accepted only when it makes no GPU call; the scheduler then reads our GPU-side inputs itself.
 std::atomic<uint64_t> g_ho_accepted{0}, g_ho_refused{0}, g_ho_gpu_touch{0};

@@ -13,10 +13,10 @@ struct moe_cache_buffer_ctx {
     ggml_backend_buffer_t pin = nullptr;   // CACHE-1421 P (GGML_SCHED_HANDOVER): the memory is this pinned buffer of the GPU device (committed, owned here)
 };
 
-// CACHE-1421 redesign B, part P: with llama.cpp's patch 0098 hand-over on (GGML_SCHED_HANDOVER=1/2), our compute buffers (split inputs and outputs)
+// CACHE-1421 redesign B, part P: with llama.cpp's patch 0099 hand-over on (GGML_SCHED_HANDOVER=1/2), our compute buffers (split inputs and outputs)
 // must be memory the GPU has mapped, so the scheduler can copy to and from them inside its gated GPU submissions without a staging copy.
 bool ho_switch_on() {
-    static const bool on = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) >= 1; }();
+    static const bool on = [] { const char * e = getenv("GGML_SCHED_HANDOVER"); return e && atoi(e) != 0; }();   // the same rule as patch 0099 (any non-zero number)
     return on;
 }
 
