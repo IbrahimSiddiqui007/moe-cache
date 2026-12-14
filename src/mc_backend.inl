@@ -592,6 +592,19 @@ bool is_expert_sum(const ggml_tensor * t);
 // Run the expert block (MUL_MAT_ID / GLU nodes first..last) on the GPU: clone the nodes into a small graph, upload the weights and inputs
 // to a reusable staging area, compute there and copy the last node's result back. Returns false (nothing changed) if anything does not fit.
 // Contexts of the GPU block in progress. Every normal exit frees its own (ctx_free); a throw leaves them here and gpu_failed_cleanup frees them (once).
+// CACHE-988: count what ggml_build_forward_expand will add before calling it (src/mc_graph_count.h); the first refusal prints the counts once
+static bool graph_fits(const ggml_tensor * root, size_t size) {
+    mcgraph::counts_t n;
+    if (mcgraph::fits(root, size, &n)) {
+        return true;
+    }
+    static std::atomic<int> said{0};
+    if (said++ == 0) {
+        fprintf(stderr, "moe-cache: a long-prompt block's graph would hold %zu nodes and %zu inputs but has room for %zu: it stays on the CPU "
+                        "(CACHE-988; please report this line with the model name)\n", n.nodes, n.leafs, size);
+    }
+    return false;
+}
 ggml_context * ctx_new(moe_cache_backend_ctx * c, const ggml_init_params & ip) {
     ggml_context * x = ggml_init(ip);
     if (x) {
@@ -1143,6 +1156,11 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 }
                 ggml_tensor * pout = pc[out];
                 ggml_set_output(pout);
+                if (!graph_fits(pout, n_slots)) {         // CACHE-988: the assert would end the server
+                    ctx_free(c, pctx);
+                    ctx_free(c, ctx);
+                    return seg_fail(c, "the graph of a block part has more nodes than its graph holds (CACHE-988)");
+                }
                 ggml_build_forward_expand(pg, pout);
                 ggml_cgraph * pga = gpu_graph_supported(c, pg) ? gpu_alloc_rules(c, s, pctx, pg) : nullptr;       // LAUNCHER-1462: the backend's allocation rules
                 if (!pga || !galloc_alloc_graph(c, pga)) {
@@ -1423,6 +1441,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (!g) {
             ctx_free(c, ctx);
             return seg_fail(c, "the block's graph could not be built");
+        }
+        if (!graph_fits(gout, n_slots)) {                  // CACHE-988: the assert would end the server
+            ctx_free(c, ctx);
+            return seg_fail(c, "the block's graph has more nodes than its graph holds (CACHE-988)");
         }
         ggml_build_forward_expand(g, gout);
     }
