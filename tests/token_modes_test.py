@@ -187,10 +187,27 @@ try:
     try:
         _a = mc.mtp_off_advice(["x"], {})
         check("config.ini" in _a, f"advice: MTP from a config.ini is named [{_a}]")
+        check(_a.count("config.ini") == 1 and "LLAMA_ARG_SPEC_TYPE" not in _a and "command line" not in _a, f"advice: a config.ini spec-type is named exactly once and no other source is blamed [{_a}]")
+        mc.LAUNCHER_ADDED_MTP[0] = True
+        check("Restart with --no-mtp" not in mc.mtp_off_advice(["x"], {}, launcher_added=False), "advice: launcher_added=False beats a stale global True (the plan's own answer)")
+        mc.LAUNCHER_ADDED_MTP[0] = False
+        check(mc.mtp_off_advice(["x"], {}, launcher_added=True).startswith("Restart with --no-mtp"), "advice: launcher_added=True beats a stale global False")
         mc.LLAMA_SYSTEM_CONFIG = "/nonexistent/config.ini"          # no config.ini source for the cases below
         mc.LAUNCHER_ADDED_MTP[0] = False
-        _a = mc.mtp_off_advice(["x", "-md", "/m/draft.gguf"], {})
-        check("-md /m/draft.gguf" in _a and "--no-mtp does not" in _a, f"advice: MTP inferred from your draft model is named [{_a}]")
+        import gguf_plan as _gp, tempfile as _tf2
+        _md = os.path.join(_tf2.mkdtemp(), "draft.gguf"); open(_md, "wb").write(b"x")
+        _old_is = _gp.draft_gguf_is_mtp
+        try:
+            _gp.draft_gguf_is_mtp = lambda path: True
+            _a = mc.mtp_off_advice(["x", "-md", _md], {})
+            check(f"-md {_md}" in _a and "--no-mtp does not" in _a, f"advice: MTP inferred from your draft model (an MTP head) is named [{_a}]")
+            _gp.draft_gguf_is_mtp = lambda path: False
+            _a = mc.mtp_off_advice(["x", "-md", _md], {})
+            check("your draft model" not in _a, f"advice: a draft model that is not an MTP head is not named as the MTP source [{_a}]")
+        finally:
+            _gp.draft_gguf_is_mtp = _old_is
+        # config.ini named once, not three times (critic 54829abb Low), and the plan's own answer beats the global
+
         _a = mc.mtp_off_advice(["x"], {})
         check("--no-mtp" in _a and "does not" not in _a.split("--no-mtp")[0] and "Restart with --no-mtp" not in _a, f"advice: no source found and not the launcher's: never promises --no-mtp [{_a}]")
         mc.LAUNCHER_ADDED_MTP[0] = True

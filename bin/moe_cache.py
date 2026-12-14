@@ -2440,10 +2440,11 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense,
 LAUNCHER_ADDED_MTP = [False]        # set when mtp_args put the MTP flags on the command: the served-OOM advice then tells --no-mtp from your own settings
 
 
-def mtp_off_advice(cmd, env=None):
+def mtp_off_advice(cmd, env=None, launcher_added=None):
     """What stops MTP at the next start, for the served-OOM line (critic 8c86cfaa): --no-mtp removes only the flags the launcher added; MTP from your own --spec-type, LLAMA_ARG_SPEC_TYPE or a
     config.ini stays on until you remove it there, so name each source that is set."""
     env = os.environ if env is None else env
+    added = LAUNCHER_ADDED_MTP[0] if launcher_added is None else bool(launcher_added)         # the plan's own answer when the caller has it (run_launch_plan sets the flag from the plan)
     srcs = []
     if "draft-mtp" in [t.strip() for t in str(env.get("LLAMA_ARG_SPEC_TYPE", "")).split(",")]:       # one source each: spec_type_values would add the config.ini to every call
         srcs.append("LLAMA_ARG_SPEC_TYPE in the environment")
@@ -2454,19 +2455,19 @@ def mtp_off_advice(cmd, env=None):
         pass
     _argv = [str(x) for x in cmd]
     _cli = [v for k, x in enumerate(_argv) for v in ([_argv[k + 1]] if x in ("--spec-type", "--spec_type") and k + 1 < len(_argv) else [x.split("=", 1)[1]] if x.startswith(("--spec-type=", "--spec_type=")) else [])]
-    if not LAUNCHER_ADDED_MTP[0] and "draft-mtp" in [t.strip() for v in _cli for t in v.split(",")]:
+    if not added and "draft-mtp" in [t.strip() for v in _cli for t in v.split(",")]:
         srcs.append("the --spec-type on your command line")
     try:
         md, hfd = resolve_draft_model([str(x) for x in cmd], env)       # MTP the server infers from a draft model (-md, a -hfd repo's sidecar) with no spec-type anywhere
     except Exception:
         md = hfd = None
-    if (md or hfd) and not LAUNCHER_ADDED_MTP[0] and not any("spec-type" in x or "SPEC_TYPE" in x for x in srcs):
+    if (md or hfd) and not added and not any("spec-type" in x or "SPEC_TYPE" in x for x in srcs) and mtp_in_args([str(x) for x in cmd], env):      # L: only a draft that is an MTP head (as mtp_in_args reads it) is named
         srcs.append(f"your draft model {'-md ' + str(md) if md else '-hfd ' + str(hfd)}")
     if not srcs:
-        if LAUNCHER_ADDED_MTP[0]:
+        if added:
             return "Restart with --no-mtp"
         return "Restart without the MTP settings you gave (a draft model, --spec-type, LLAMA_ARG_SPEC_TYPE or a config.ini); --no-mtp only removes the flags the launcher adds"
-    return ("Restart with --no-mtp" if LAUNCHER_ADDED_MTP[0] else "Restart") + f"; MTP is also set by {', '.join(srcs)}: remove it there, --no-mtp does not"
+    return ("Restart with --no-mtp" if added else "Restart") + f"; MTP is also set by {', '.join(srcs)}: remove it there, --no-mtp does not"
 
 
 def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False):
@@ -5138,7 +5139,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 # critic 54829abb F1: a draft micro-batch you set above 2048 is yours and stays; its GPU memory is the extrapolated estimate. No cap: the target's -ub does not change the draft's size
                 # (the draft is sized by its own micro-batch), so capping the target would not help; the warning names the measured risk instead.
                 say(f"moe-cache: WARNING: the MTP draft micro-batch is {kw['mtp_draft_ub']} (set by you): its GPU memory is planned from a line measured up to 2048 only, and on the PC (Qwen4-35B-A3B UD-Q4_K_M, 64k, "
-                    f"the draft at the target's 4096) it was short: the plugin fell back to the CPU for expert blocks (8 CPU-block lines in one run, forecast, n=1). --spec-draft-n-ubatch 512 (the launcher's own) avoids it; "
+                    f"the draft at the target's 4096) it was short: the plugin fell back to the CPU for expert blocks (8 CPU-block lines in one run, forecast, n=1; with the draft at 512 the same card had none, also n=1). --spec-draft-n-ubatch 512 (the launcher's own) avoids it; "
                     f"the plan is not changed here, your value stays", err=True)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
@@ -9355,6 +9356,7 @@ def _launch_plan(a, extra, argv, machine):
     # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
     extra += template_own_note(a, extra, model) if (a.exact or a.stock) else template_stage(a, extra, model, dry)
     extra += mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False))
+    mtp_added = LAUNCHER_ADDED_MTP[0]          # this plan's own answer: carried on the plan, so another plan in the same process cannot change it
     extra += sampling_args(a.no_sampling_defaults or a.exact or a.stock, a.agent, model, extra)
     host = bind_host(extra)
     if not (host == "" or __import__("moe_cache_lan").is_loopback_host(host)) and not api_key:
@@ -9490,6 +9492,7 @@ def _launch_plan(a, extra, argv, machine):
     if a.project and not dry:
         write_server_id(slotdir, model, ctx, cmd)        # after the long-prompt stage: the KV types in cmd are final
     plan = LaunchPlan()
+    plan.mtp_added = mtp_added
     plan.a, plan.extra, plan.argv_in = a, extra, argv
     plan.model, plan.ls, plan.lib, plan.port, plan.ctx = model, ls, lib, port, ctx
     plan.stock, plan.size, plan.avail, plan.method = stock, size, avail, method
@@ -9516,6 +9519,7 @@ def run_launch_plan(plan):
     """--dry-run: print the plan's command; otherwise start llama-server with it and keep it running (warm-keeper, snippets, OOM retry)."""
     a, extra, machine = plan.a, plan.extra, plan.machine
     model, ls, port, ctx, host = plan.model, plan.ls, plan.port, plan.ctx, plan.host
+    LAUNCHER_ADDED_MTP[0] = bool(getattr(plan, "mtp_added", False))          # the served-OOM advice reads it while this plan runs
     cmd, env, key_env, method, win_limit = plan.cmd, plan.env, plan.key_env, plan.method, plan.win_limit
     api_key, alias, slotdir, kv_q8, ncmoe_user = plan.api_key, plan.alias, plan.slotdir, plan.kv_q8, plan.ncmoe_user
     if plan.commit_refusal and not a.dry_run:
