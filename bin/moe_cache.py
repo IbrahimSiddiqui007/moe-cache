@@ -4204,6 +4204,11 @@ def server(argv):
         for n in notes:
             say("moe-cache: " + n, err=True)
         return 0
+    ex_ = [str(x) for x in (extra or [])]
+    for i_, x_ in enumerate(ex_):          # LAUNCHER-1521 L2 (R22): llama.cpp's -fa takes on|off|auto; a bare -fa makes llama-server refuse to start, and said nothing here before
+        if x_ in ("-fa", "--flash-attn") and (i_ + 1 >= len(ex_) or ex_[i_ + 1].startswith("-")):
+            say("moe-cache: warning: your -fa has no value (on, off or auto): llama-server will refuse to start with it", err=True)
+            break
     a.autotune_probe = not (a.dry_run or a.plan_json)       # LAUNCHER-994: only a real start measures; everything that just describes the launch reads the stored pick
     plan = launch_plan(a, extra, argv, quiet=a.plan_json)
     if a.autotune_probe:
