@@ -296,5 +296,41 @@ with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.St
     _pf = mc.launch_plan(a_, ex_, argv_, machine=lpt.FakeMachine(tmp, 16304, 15400), quiet=True)
 check(_pf.tuned.get("compute_mib") == 1750, f"3. the cold launch with the user's -fa off takes the old row: {_pf.tuned.get('compute_mib')} MiB")
 
+# ---- B1: critic c3fb324a lows
+BLASL = ROCM + "  BLAS: OpenBLAS (0 MiB, 0 MiB free)\n"
+a, s_ = stage_x(M(BLASL, False), [])
+check(a.vram == "15.53", "L1: a BLAS row next to one card is no second GPU")
+RPCL = ROCM + "  RPC[192.168.1.5:50052]: RPC[192.168.1.5:50052] (8000 MiB, 7900 MiB free)\n"
+a, s_ = stage_x(M(RPCL, False), [])
+check(a.vram is None and any("2 discrete GPUs" in x for x in s_), "L4: an RPC device counts as a GPU: no guess")
+a, s_ = stage_x(M(ROCM, False), ["--rpc", "host:50052"])
+check(a.vram is None, "L4: --rpc is a pin: no guess")
+NOISE = "warning: something: odd (1 MiB, 1 MiB free)\n" + ROCM
+a, s_ = stage_x(M(NOISE, False), [])
+check(a.vram == "15.53", "L5: an indented-looking line before the header is not a device")
+# L2: the crash note says the fallback is stricter
+import subprocess as _sp
+_note = mc.list_devices_crash_note("llama-server", 139, ROCM)
+check(_note is not None and "stricter" in _note, "L2: the crash-at-exit note says the Linux fallback does not use that list")
+# L3: a real crashing probe through Machine.list_devices into gpu_stage
+_cd = tempfile.mkdtemp(); _cs = os.path.join(_cd, "crash_server")
+open(_cs, "w").write("#!/bin/sh\nif [ \"$1\" = --list-devices ]; then printf 'Available devices:\\n  ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\\n'; kill -SEGV $$; fi\nexit 0\n")
+os.chmod(_cs, 0o755)
+mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_RC.clear()
+_mach = mc.Machine() if hasattr(mc, "Machine") else None
+_txt = _mach.list_devices(_cs) if _mach else ""
+check(mc._LIST_DEVICES_RC.get(_cs) not in (0, None), f"L3: list_devices records the crashing probe's exit code ({mc._LIST_DEVICES_RC.get(_cs)})")
+# L6: --exact keeps the old row
+a_, ex_, argv_ = mc.parse_server([mdl, "--llama-server", fake_server(12969), "--ctx", "65536", "--ram", "24", "--exact"])
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    _pe = mc.launch_plan(a_, ex_, argv_, machine=lpt.FakeMachine(tmp, 16304, 15400), quiet=True)
+check(_pe.tuned.get("compute_mib") == 1750, f"L6: --exact takes the old 1750 MiB row ({_pe.tuned.get('compute_mib')})")
+# L7: tune() on the wide-attention file keeps 1750 even with stock_row_ok
+_w = gguf_plan.tune(_d, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=12969, stock_row_ok=True)
+check(_w["compute_mib"] == 1750, f"L7: tune() on a file with other attention widths: 1750 ({_w['compute_mib']})")
+# L8: one flash-attention reader
+check(mc.fa_value(["--no-flash-attn"]) == "off" and mc.flash_attn_off(["--no-flash-attn"]) and not mc.fa_on_in(["--no-flash-attn"]) and not mc.flash_attn_off(["-fa", "auto"]) and not mc.fa_on_in(["-fa", "auto"]) and mc.fa_on_in([]),
+      "L8: fa_on_in and flash_attn_off read the flag the same way")
+
 print("FAILED" if bad else "ALL PASSED", bad)
 sys.exit(1 if bad else 0)

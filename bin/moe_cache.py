@@ -1117,7 +1117,7 @@ def list_devices_crash_note(ls, rc, text):
     if not crashed or not re.search(r"^Available devices:[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]+\S+: .*\d+ MiB", text, re.M):
         return None
     code = f"signal {-rc}" if -64 < rc < 0 else f"exit code 0x{u:08X}" if u >= 0x80000000 else f"exit code {rc}"
-    return (f"moe-cache: note: `{os.path.basename(ls)} --list-devices` listed the devices and then crashed while exiting ({code}). The list is complete and is used; the crash is after it, in the "
+    return (f"moe-cache: note: `{os.path.basename(ls)} --list-devices` listed the devices and then crashed while exiting ({code}). The list is complete and is used for the plan's device choice (the Linux GPU-memory fallback is stricter and ignores a list from a probe that did not exit with 0); the crash is after it, in the "
             f"graphics driver or llama.cpp's shutdown (known with the NVIDIA Vulkan driver), not in this start. A crash report from your system for that probe is this one")
 
 def parse_core_records(buf, groups=None):
@@ -4873,7 +4873,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["long_prompt"] = True
             kw["plugin"] = getattr(a, "plan_plugin", True)          # the long-prompt GPU block only when the plugin runs (LAUNCHER-1177)
             from gguf_plan import model_shape, SCALABLE_SHAPES
-            kw["stock_row_ok"] = not kw["plugin"] and not getattr(a, "prompt_offload", False) and fa_on_in(extra)          # the prompt-offload prototype is not the measured stock path
+            kw["stock_row_ok"] = not kw["plugin"] and not a.exact and not getattr(a, "prompt_offload", False) and fa_on_in(extra)          # the prompt-offload prototype is not the measured stock path
             if model_shape(model) in SCALABLE_SHAPES:          # LAUNCHER-1382: only these ask llama-server for its build; LAUNCHER-1323: the stock path too (its one measured point)
                 kw["llama_build"] = ls_build_cached(ls)
             kw["keep_ub"] = bool(getattr(a, "cuda_listing", False))        # CUDA llama-server: a stock cache keeps -ub 2048 (CACHE-1187); other backends keep the old 1024 rule
@@ -5334,7 +5334,11 @@ def gpu_stage(a, ls, win, machine, extra=None):
                 # llama.cpp prints rows while it queries each device's memory (arg.cpp), so a probe that died after one row looks like a complete one-card list: only exit code 0 counts
                 # here (the LAUNCHER-1471 crash-at-exit case stays valid for the other callers). Every row under the header is a GPU unless its name says integrated, whatever its backend
                 # prefix is (an unknown one such as GPUOpenCL0 counts), and a CPU row is not a GPU.
-                named = [d for d in re.findall(r"^\s+([A-Za-z]\w*?\d*): (.+?)(?: \(\d+ MiB, \d+ MiB free\))?\s*$", lst or "", re.M) if not d[0].upper().startswith("CPU")]
+                # only the rows under the "Available devices:" header (not other indented `word: text` lines of the probe's output); an ACCEL backend (BLAS, ZenDNN, zDNN, AMX) lists 0 MiB and is no GPU;
+                # an RPC device (`RPC[host:port]`) is a GPU on another machine and counts
+                sect = re.split(r"^Available devices:[ \t]*\r?$", lst or "", maxsplit=1, flags=re.M)
+                named = [d for d in re.findall(r"^[ \t]+(\S+?): (.+?)(?: \(\d+ MiB, \d+ MiB free\))?[ \t]*$", sect[1] if len(sect) > 1 else "", re.M)
+                         if not re.match(r"(?i)(cpu|blas|zendnn|zdnn|amx)\d*$", d[0])]
                 real = [d for d in named if not is_igpu_name(d[1].strip())]
                 if lst and _LIST_DEVICES_RC.get(ls, 0) != 0:
                     lst = None
@@ -5974,20 +5978,28 @@ IGPU_NAME_RE = re.compile(r"(Radeon(?:\(TM\))? Graphics|Radeon\s+\d{3}M|Radeon\s
 ARC_NAME_RE = re.compile(r"\bArc(?:\(TM\))?\s+(?:Pro\s+)?[AB]\d{2,3}", re.I)       # a discrete card: Arc A770, Arc B580, Arc Pro A60; `Intel(R) Arc(TM) Graphics` (Core Ultra) stays integrated
 
 
-def fa_on_in(extra):
-    """The launcher's own command has `-fa on` (the stock rows were measured with flash attention on); the user's own -fa / --flash-attn (the last one wins) may turn it off or leave it to auto."""
+def fa_value(extra):
+    """Your own flash-attention setting after `--` (the last one wins, as in llama.cpp): the lower-cased value of -fa / --flash-attn[=V], "off" for --no-flash-attn, None when you gave none
+    (the launcher's own command then has `-fa on`)."""
     v = None
-    ex = list(extra or [])
+    ex = [str(x) for x in (extra or [])]
     for i, x in enumerate(ex):
-        if x in ("-fa", "--flash-attn"):
-            v = ex[i + 1] if i + 1 < len(ex) else ""
-        elif str(x).startswith("--flash-attn="):
-            v = str(x).split("=", 1)[1]
-    return v is None or str(v).strip().lower() in ("on", "1", "true", "enabled")
+        k, eq, val = x.partition("=")
+        if k == "--no-flash-attn":
+            v = "off"
+        elif k in ("-fa", "--flash-attn"):
+            v = (val if eq else (ex[i + 1] if i + 1 < len(ex) else "")).strip().lower()
+    return v
 
 
-GPU_PIN_FLAGS = ("--device", "-dev", "-ts", "--tensor-split", "-sm", "--split-mode", "--main-gpu", "-mg")
-GPU_PIN_ENV = ("LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU")
+def fa_on_in(extra):
+    """The stock rows were measured with flash attention on: yes when you gave no -fa (the launcher's own is `-fa on`) or the last one is on; off or auto is not."""
+    v = fa_value(extra)
+    return v is None or v in ("on", "1", "true", "enabled")
+
+
+GPU_PIN_FLAGS = ("--rpc", "--device", "-dev", "-ts", "--tensor-split", "-sm", "--split-mode", "--main-gpu", "-mg")
+GPU_PIN_ENV = ("LLAMA_ARG_RPC", "LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU")
 
 
 def gpu_pinned(extra):
@@ -7141,13 +7153,7 @@ LOOP_DEFAULT_UB = 512             # INKLING-1250 (2026-12-05): the micro-batch o
 
 def flash_attn_off(extra):
     """Your own flags after `--` that switch flash attention off (the compact bias exists only inside llama.cpp's flash attention)."""
-    for i, x in enumerate(extra):
-        k, _, v = x.partition("=")
-        if k == "--no-flash-attn":
-            return True
-        if k in ("-fa", "--flash-attn") and (v or (extra[i + 1] if i + 1 < len(extra) else "")).strip().lower() in ("off", "0", "false", "disabled"):
-            return True
-    return False
+    return fa_value(extra) in ("off", "0", "false", "disabled")
 
 
 def loop_default_on(a, extra, model, ls, stock):

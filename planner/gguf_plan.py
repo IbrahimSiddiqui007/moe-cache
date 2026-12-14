@@ -1722,7 +1722,6 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # stock load measured 676 MiB at 64k -ub 2048 on the PC (b12651, 2026-11-28) and 714 MiB on the laptop (b12969). The shape row (845 MiB, +25 % on the PC figure) serves the stock
     # engine ONLY where those two loads were taken: the Qwen3.6-35B shape (not Qwen4), f16 KV, context 65536, -ub 2048, build >= SMALL_OUTPUTS_BUILD (shape_buffer below).
     # Nothing else of the stock path changes: no scaling from a record, no other context, -ub or shape (critic ea87ab03).
-    new_build = bool(llama_build and llama_build >= SMALL_OUTPUTS_BUILD)
     stock_row = bool(stock_row_ok and not plugin and model_shape(path) == QWEN35B_SHAPE and qwen35b_dims_ok(path) and (free or 0) >= STOCK_ROW_MIN_FREE
                      and ctx == 65536 and kv_q8 in (False, "f16"))
     shape = model_shape(path) if new_build and (plugin or stock_row) and not rule and not loop_n_head and not loop_compact else None
