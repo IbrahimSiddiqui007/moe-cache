@@ -423,6 +423,9 @@ def dense_fit_words(size, ram_cap, vram=None, kv=None, vram_free=False):
     if vram and size + (kv or 0) + DENSE_GPU_MARGIN <= vram:
         return "gpu", (f"estimate: weights and f16 KV cache fit in {which}" if kv else f"estimate: weights fit in {which} (the KV cache for your context is not counted)")
     if need <= ram_cap:
+        if vram_free and vram == 0:        # LAUNCHER-1514 C1: nothing free on the card right now: all layers, not "part of them", and no quant fits a full card
+            return "spill", ("fits in RAM, but there is no free GPU memory right now: all layers run on the CPU or in shared memory, which is much slower; "
+                             "free GPU memory (close the programs that hold it) and check again")
         if vram or (vram_free and vram == 0):       # MODELS-731 (R22): a GPU is there (LAUNCHER-1514 N2: free memory 0 = a GPU with nothing free; the picker's total 0 = no GPU) and the file does not fit it: llama.cpp keeps the rest of the layers on the CPU / in shared memory, which is slow
             return "spill", (f"fits in RAM but not in {which}" + (" with the KV cache" if kv else " (the KV cache is not counted)") + ": part of the layers run on the CPU or in shared memory, which is much slower "
                              "(measured once on our test PC with an older launcher, 27B dense, 16 GB card, after 20k tokens: a 16.5 GB file 16.9 tok/s, a 14.3 GB file 28.8, a 13.2 GB file 35.0; a forecast); "
