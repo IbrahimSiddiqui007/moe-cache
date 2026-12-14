@@ -1872,7 +1872,12 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # LAUNCHER-1480 (Codex d061ace4 M): why no record sized the compute buffer at THIS -ub (another -ub may have one), or why none is used at all
     comp_miss = (measured.get("miss_by_ub") or {}).get(ub) or (measured.get("miss_by_ub") or {}).get(str(ub)) or measured.get("miss")
     if mbuf.get(ub, {}).get("compute_mib"):
-        note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
+        fb = mbuf[ub].get("from_build")
+        if fb:           # LAUNCHER-1521: no load of THIS build, so the same llama.cpp base tag's load of another build, plus a margin (our patches can change the size)
+            note("gpu_compute_mib", comp or 0, "measured", f"measured on build {fb['build'][:8]} ({str(fb.get('at') or 'time not recorded')[:10]}), +{fb['margin_mib']:.0f} MiB margin "
+                 f"(max of 10 % and 256 MiB; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub}): the same llama.cpp base tag, another build of it; this build's own load replaces it")
+        else:
+            note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
     elif loop_compact and ub <= LOOP_COMPACT_MAX_UB:
         note("gpu_compute_mib", comp or 0, "constant", (f"compute buffer at -ub {ub}: looped model with the compact bias, our PC's fit of its recorded loads (RX 9070 XT, "
              f"Windows Vulkan, Inkling 2 Mini, 8k-128k, -ub 128-1024: -ub/128 x ({LOOP_COMPACT_FIT[0]} + {LOOP_COMPACT_FIT[1]} x context) MiB, +{LOOP_COMPACT_FIT_MARGIN - 1:.0%})"
