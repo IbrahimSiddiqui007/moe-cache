@@ -399,12 +399,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
         need = (measured_gib if measured_gib else model + kv / GiB + fixed) + margin_gib
         kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1)
         out = {"np1_saves_gib": ((kv - kv1) / GiB if kv1 is not None else 0.0), "model_gib": model, "host_side_gib": emb / GiB, "mtp_skipped_gib": skipped, "kv_gib": kv / GiB, "fixed_gib": fixed, "margin_gib": margin_gib, "need_gib": need, "free_gib": free,
-               "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib), "one_slot": False}
-        if one_slot:           # critic F1: say 'sized with -np 1' only when the 4-slot estimate would NOT fit (then dense_spill_stage really runs -np 1 -ub 256)
-            kv4 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=4)
-            need4 = need + ((kv4 - kv) / GiB if kv4 is not None else 0.0) + fixed_saves_gib
-            out["one_slot"] = need4 > free
-            out["one_slot_measured"] = bool(measured_gib)
+               "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib), "one_slot": bool(one_slot)}
         if need > free:
             lo, hi = 0, ctx // 1024
             while lo < hi:                      # largest multiple of 1024 that fits (the KV bytes grow with the context)

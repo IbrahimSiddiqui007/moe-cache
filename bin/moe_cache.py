@@ -6004,12 +6004,24 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
             fixed, m = 0.20, (a.gpu_margin if a.gpu_margin is not None else 0.0)
         else:
             fixed, m = None, (a.gpu_margin if a.gpu_margin is not None else 0.25)
-        pub = (DENSE_SPILL_UB if rule else None) or getattr(a, "plan_ub", None) or (int(a.ub) if str(getattr(a, "ub", "")).isdigit() else 512)       # the -ub this dense plan will run with (the user's, else llama.cpp's 512)
-        ms = [measured_need(model, ctx, rung, pub) for rung in (("f16", "f16"), ("q8_0", "q8_0"), KV_K8V4, ("q4_0", "q4_0"))]      # LAUNCHER-1131: what an earlier load of this exact plan needed
-        f16 = dense_gpu_fit(model, ctx, free, False, m, gap, fixed, skip_mtp, ms[0], rule, DENSE_SPILL_UB_SAVES_GIB)
-        q8 = dense_gpu_fit(model, ctx, free, True, m, gap, fixed, skip_mtp, ms[1], rule, DENSE_SPILL_UB_SAVES_GIB)
-        kq8vq4 = dense_gpu_fit(model, ctx, free, KV_K8V4, m, gap, fixed, skip_mtp, ms[2], rule, DENSE_SPILL_UB_SAVES_GIB) if with_q4 else True
-        q4 = dense_gpu_fit(model, ctx, free, "q4_0", m, gap, fixed, skip_mtp, ms[3], rule, DENSE_SPILL_UB_SAVES_GIB) if with_q4 else True
+        pub = getattr(a, "plan_ub", None) or (int(a.ub) if str(getattr(a, "ub", "")).isdigit() else 512)       # the -ub this dense plan will run with (the user's, else llama.cpp's 512)
+        rungs = (("f16", "f16"), ("q8_0", "q8_0"), KV_K8V4, ("q4_0", "q4_0"))
+        kvs = (False, True, KV_K8V4, "q4_0")
+        ms = [measured_need(model, ctx, rung, pub) for rung in rungs]      # LAUNCHER-1131: what an earlier load of this exact plan needed
+
+        def sized(i):
+            # LAUNCHER-1487 (critic N1): ONE decision for the plan that runs. The default plan (-np 4, -ub 512 or the user's) is sized first, exactly as dense_spill_stage sizes it; only
+            # when that does not fit and the rule would run (rule=True), the -np 1 -ub 256 plan is sized (its own measured record, keyed on -ub 256) and the fit says one_slot.
+            f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i])
+            if not rule or not f4 or f4["fits"]:
+                return f4
+            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], DENSE_SPILL_UB), True, DENSE_SPILL_UB_SAVES_GIB)
+            if f1:
+                f1["one_slot_measured"] = bool(f1.get("measured"))
+            return f1 or f4
+        f16, q8 = sized(0), sized(1)
+        kq8vq4 = sized(2) if with_q4 else True
+        q4 = sized(3) if with_q4 else True
     except Exception:
         return None
     if not (f16 and q8 and kq8vq4 and q4):

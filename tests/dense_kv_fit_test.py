@@ -121,7 +121,22 @@ with tempfile.TemporaryDirectory() as tmp:
     check(abs((z_d4["fixed_gib"] - z_d1["fixed_gib"]) - mc.DENSE_SPILL_UB_SAVES_GIB) < 1e-9 and z_d1["kv_gib"] <= z_d4["kv_gib"], f"planner: one_slot sizing takes exactly the -ub saving off the compute buffer and never adds KV: compute {z_d4['fixed_gib']:.3f} -> {z_d1['fixed_gib']:.3f}, KV {z_d4['kv_gib']:.3f} -> {z_d1['kv_gib']:.3f} GiB")  # critic F3
     z_roomy = z_wrun(z_n4 + 3.0, ["--kv-4bit"]); check("sized with -np 1" not in out(z_roomy), "critic F1: the 4-slot estimate fits: the plan line does not claim -np 1 -ub 256 (the spill stage says not applied)")
     z_mid = (z_n4 + z_n1) / 2
-    check(gp.dense_gpu_fit(model, z_c128, (z_n4 + 3.0) * GIB, True, 0.0, 0.0, 0.20, False, None, True, mc.DENSE_SPILL_UB_SAVES_GIB)["one_slot"] is False and gp.dense_gpu_fit(model, z_c128, z_mid * GIB, True, 0.0, 0.0, 0.20, False, None, True, mc.DENSE_SPILL_UB_SAVES_GIB)["one_slot"] is True, "critic F1 (planner): one_slot is reported only when the 4-slot estimate does not fit")
+    check(gp.dense_gpu_fit(model, z_c128, 64 * GIB, True, 0.0, 0.0, 0.20, False, None, True, mc.DENSE_SPILL_UB_SAVES_GIB)["one_slot"] is True and gp.dense_gpu_fit(model, z_c128, 64 * GIB, True, 0.0, 0.0, 0.20)["one_slot"] is False, "planner: one_slot is what the caller asked for (the launcher decides it in one place)")
+    # critic N1: the ladder and dense_spill_stage decide from the SAME default-plan estimate (-np 4, -ub 512, its own measured record); a record taken at -ub 256 is only used for the -np 1 plan that runs
+    z_orig = mc.measured_need
+    try:
+        seen = []
+        def z_rec(model_, ctx_, rung_, ub_=512):
+            seen.append(ub_)
+            return z_n4 + 0.5 if ub_ == 512 else z_n1 - 0.1          # the -ub 512 record says the 4-slot plan needs more than the card has at z_mid; the -ub 256 record fits
+        mc.measured_need = z_rec
+        z_m = z_wrun(z_mid, ["--kv-4bit"])
+        check(512 in seen and 256 in seen and "-ctk q4_0" not in cmd(z_m), "N1 with records: the 4-slot plan is sized from the -ub 512 record first, the -np 1 plan from the -ub 256 record; q8_0 stays")
+        seen.clear(); mc.measured_need = lambda *a_, **k_: z_n1 - 0.1 if (a_[3] if len(a_) > 3 else k_.get("ub", 512)) == 256 else z_n4 - 0.2
+        z_m2 = z_wrun(z_mid, ["--kv-4bit"])
+        check("sized with -np 1" not in out(z_m2) and "not applied" in out(z_m2), "N1: the -ub 512 record says the 4-slot plan fits: no -np 1 label, and the spill stage says not applied (both read the same estimate)")
+    finally:
+        mc.measured_need = z_orig
     z_on = z_wrun(z_mid, ["--kv-4bit"]); z_off = z_wrun(z_mid, ["--kv-4bit"], ["-np", "4"])
     check("-ctk q4_0" not in cmd(z_on) and "-ctk q8_0 -ctv q4_0" not in cmd(z_on), "dry run, Windows 128k, q8_0 fits when sized with -np 1 -ub 256 (4 slots / -ub 512 would spill by a hair): no 4-bit step although --kv-4bit is given")
     check("-ctk q4_0" in cmd(z_off) or "-ctk q8_0 -ctv q4_0" in cmd(z_off), "...your own -np keeps the 4-slot estimate: the 4-bit step is taken")
