@@ -34,6 +34,16 @@ cmd, n = st(MTP, user=["--n-cpu-moe", "40"])
 check(n == "40", "the user's own --n-cpu-moe is left as given")
 cmd, n = st([x for x in MTP if x not in ("--spec-type", "draft-mtp")])
 check(n == "40", "no MTP: unchanged")
+# critic 58d40489 F3: MTP from the environment or a comma list counts as MTP, as the planner reads it
+_NOSPEC = [x for x in MTP if x not in ("--spec-type", "draft-mtp")]
+os.environ["LLAMA_ARG_SPEC_TYPE"] = "draft-mtp"
+try:
+    cmd, n = st(_NOSPEC)
+    check(n == "41", f"F3: MTP from LLAMA_ARG_SPEC_TYPE alone takes the recorded edge [{n}]")
+finally:
+    os.environ.pop("LLAMA_ARG_SPEC_TYPE")
+cmd, n = st(MTP[:-1] + ["draft-mtp,ngram-simple"])
+check(n == "41", f"F3: a comma list (draft-mtp,ngram-simple) is MTP too [{n}]")
 edge[0] = None
 cmd, n = st(MTP)
 check(n == "40", "nothing recorded: unchanged")

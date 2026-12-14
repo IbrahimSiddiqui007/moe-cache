@@ -79,11 +79,11 @@ pl, txt = run(fake_server("ls_noflag", False), ["--mtp", "--ub", "4096"])
 check(ub_of(pl) == "4096" and "WARNING: the MTP draft runs at -ub 4096" in txt and "has no --spec-draft-n-ubatch" in txt, f"no flag, -ub 4096 asked: stays 4096 with the warning ({ub_of(pl)})")
 # 3. server WITH the flag but your own --spec-type: no flag added by the launcher, the cap names the other cause
 pl, txt = run(fake_server("ls_flag", True), ["--long-prompt", "--", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
-check("--spec-draft-n-ubatch" not in pl.cmd and ub_of(pl) == "2048" and "you gave your own MTP flags" in txt and "has no --spec-draft-n-ubatch" not in txt,
+check("--spec-draft-n-ubatch" not in pl.cmd and ub_of(pl) == "2048" and "you gave your own MTP settings" in txt and "has no --spec-draft-n-ubatch" not in txt,
       f"own --spec-type on a server that has the flag: capped at 2048, cause is your own flags, not the server ({ub_of(pl)})")
 # 4. own --spec-type and -ub asked: stays with the warning naming your own flags
 pl, txt = run(fake_server("ls_flag", True), ["--ub", "4096", "--", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"])
-check(ub_of(pl) == "4096" and "WARNING: the MTP draft runs at -ub 4096" in txt and "you gave your own MTP flags" in txt, f"own --spec-type, -ub 4096 asked: stays with the warning naming your flags ({ub_of(pl)})")
+check(ub_of(pl) == "4096" and "WARNING: the MTP draft runs at -ub 4096" in txt and "you gave your own MTP settings" in txt, f"own --spec-type, -ub 4096 asked: stays with the warning naming your flags ({ub_of(pl)})")
 # 5. server with the flag, launcher's own MTP: draft at 512, no cap line
 pl, txt = run(fake_server("ls_flag", True), ["--mtp", "--long-prompt"])
 check("--spec-draft-n-ubatch" in pl.cmd and ub_of(pl) == "4096" and "MTP draft at the target's -ub" not in txt, f"server with the flag, launcher's MTP: -ub 4096 kept, draft micro-batch added ({ub_of(pl)})")
@@ -110,14 +110,22 @@ try:
     check(ub_of(pl) == "2048" and "planned at -ub 2048 instead of 4096" in txt, f"MOE_CACHE_NO_AUTOTUNE=1: the cap still holds ({ub_of(pl)})")
 finally:
     os.environ.pop("MOE_CACHE_NO_AUTOTUNE")
-# 10. P4 (critic 24d15b7c): a config.ini spec-type is your own MTP flag too: no --spec-draft-n-ubatch added, so the cap fires with the cause "your own MTP flags"
+# 10. P4 (critic 24d15b7c): a config.ini spec-type is your own MTP flag too: no --spec-draft-n-ubatch added, so the cap fires with the cause "your own MTP settings"
 _ini = os.path.join(tmp, "config.ini")
 open(_ini, "w").write("[*]\nspec-type = draft-mtp\n")
 _old_sys = mc.LLAMA_SYSTEM_CONFIG
 mc.LLAMA_SYSTEM_CONFIG = _ini
 try:
     pl, txt = run(fake_server("ls_flag", True), ["--long-prompt"])
-    check(ub_of(pl) == "2048" and "your own MTP flags" in txt, f"config.ini spec-type on a server with the flag: capped at 2048, cause is your own flags ({ub_of(pl)})")
+    check(ub_of(pl) == "2048" and "your own MTP settings" in txt, f"config.ini spec-type on a server with the flag: capped at 2048, cause is your own flags ({ub_of(pl)})")
+finally:
+    mc.LLAMA_SYSTEM_CONFIG = _old_sys
+# 11. F2 (critic 58d40489): a config.ini spec-draft-n-ubatch is the draft's real micro-batch: planned at it, so the target is not capped
+open(_ini, "w").write("[*]\nspec-type = draft-mtp\nspec-draft-n-ubatch = 512\n")
+mc.LLAMA_SYSTEM_CONFIG = _ini
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--long-prompt"])
+    check(ub_of(pl) == "4096" and "MTP draft at the target's -ub" not in txt, f"config.ini spec-draft-n-ubatch = 512 + spec-type: the draft is planned at 512, no cap ({ub_of(pl)})")
 finally:
     mc.LLAMA_SYSTEM_CONFIG = _old_sys
 print("mtp_cap_test:", "ok" if not bad else f"{bad} failure(s)")

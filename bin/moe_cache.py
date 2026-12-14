@@ -1476,7 +1476,7 @@ def draft_ub_of(args, ls=None):
     if ls is None or not server_has_draft_ub(ls):
         return None                     # P1: a server without the flag ignores the environment value and drafts at the target's -ub; no server given: the command line only
     try:
-        return draft_ub_env()           # N2: your environment value counts when the flag is not on the command (your own --spec-type, or the launcher added none) on a server that has the flag
+        return draft_ub_env(ls)           # N2: your environment value counts when the flag is not on the command (your own --spec-type, or the launcher added none) on a server that has the flag
     except SystemExit:
         return None
 
@@ -2474,29 +2474,49 @@ def server_has_draft_ub(ls):
         return False
 
 
-def draft_ub_env():
-    """LLAMA_ARG_SPEC_DRAFT_N_UBATCH as a positive number, None when unset; a value that is not one is refused (it would be dropped or replaced silently otherwise)."""
-    env = os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip()
-    if not env:
+def draft_ub_env(ls=None):
+    """The draft micro-batch you set outside the command line, as llama-server resolves it (critic 58d40489 F1/F2): LLAMA_ARG_SPEC_DRAFT_N_UBATCH, else `spec-draft-n-ubatch` in a config.ini;
+    the command-line flag beats both (the callers look at it first). None when neither is set, when the server has no such flag (it ignores them), and for 0 (the server then uses the
+    target's -ub). A value that is not a whole number >= 0 is refused, but only on a server that has the flag (an older one ignores it)."""
+    raw = os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip()
+    src = "LLAMA_ARG_SPEC_DRAFT_N_UBATCH"
+    if not raw:
+        try:
+            raw = str(config_ini_spec_options(os.environ).get("draft_ub") or "").strip()
+        except Exception:
+            raw = ""
+        src = "spec-draft-n-ubatch in the llama.cpp config.ini"
+    if not raw or (ls is not None and not server_has_draft_ub(ls)):
         return None
-    if not env.isdigit() or int(env) <= 0:
-        raise SystemExit(f"LLAMA_ARG_SPEC_DRAFT_N_UBATCH={env!r} is not a positive number of tokens: unset it or give a number (the MTP draft's micro-batch)")
-    return int(env)
+    if not raw.isdigit():
+        raise SystemExit(f"{src}={raw!r} is not a whole number of tokens: unset it or give a number (the MTP draft's micro-batch; 0 = the target's -ub)")
+    return int(raw) or None
 
 
 def mtp_draft_ub_args(ls, extra):
-    """["--spec-draft-n-ubatch", "512"] when llama-server has the flag and the user gave neither it nor its `=` form, else []. Your LLAMA_ARG_SPEC_DRAFT_N_UBATCH is kept (given as
-    the flag, so the plan sizes the draft at it) on a server that has the flag; a server without it ignores the variable (said), and the draft runs at the target's -ub."""
+    """["--spec-draft-n-ubatch", "512"] when llama-server has the flag and the user gave neither it nor its `=` form, nor an environment / config.ini value, else []. Your own value (the
+    variable LLAMA_ARG_SPEC_DRAFT_N_UBATCH, or spec-draft-n-ubatch in a config.ini) is kept and given as the flag when it is a number above 0 (so the plan sizes the draft at it); 0 means the
+    target's -ub and adds nothing. A server without the flag ignores them (said), and the draft runs at the target's -ub."""
     if arg_after(extra, "--spec-draft-n-ubatch") is not None or any(str(x).startswith("--spec-draft-n-ubatch=") for x in extra):
         return []
-    env = draft_ub_env()
     has = server_has_draft_ub(ls)
-    if env is not None:
-        if not has:
-            say(f"moe-cache: LLAMA_ARG_SPEC_DRAFT_N_UBATCH={env} is set but this llama-server has no --spec-draft-n-ubatch: it ignores it and drafts at the target's -ub (the plan counts that)")
+    raw = os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip()
+    try:
+        cfg = str(config_ini_spec_options(os.environ).get("draft_ub") or "").strip()
+    except Exception:
+        cfg = ""
+    mine = raw or cfg
+    where = "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" if raw else "spec-draft-n-ubatch in the llama.cpp config.ini"
+    if mine and not has:
+        say(f"moe-cache: {where}={mine} is set but this llama-server has no --spec-draft-n-ubatch: it ignores it and drafts at the target's -ub (the plan counts that)")
+        return []
+    if mine:
+        env = draft_ub_env(ls)            # refuses a value that is not a number
+        if env is None:
+            say(f"moe-cache: {where}={mine}: the MTP draft runs at the target's -ub (the launcher's own {MTP_DRAFT_UB} is not added; the plan counts that)")
             return []
-        # LAUNCHER-1433 (R22): your environment value is yours: not replaced by 512
-        say(f"moe-cache: LLAMA_ARG_SPEC_DRAFT_N_UBATCH={env} is set: the MTP draft's micro-batch stays {env} (the launcher's own {MTP_DRAFT_UB} is not added); the plan counts the draft at {env}")
+        # LAUNCHER-1433 (R22): your value is yours: not replaced by 512
+        say(f"moe-cache: {where}={env} is set: the MTP draft's micro-batch stays {env} (the launcher's own {MTP_DRAFT_UB} is not added); the plan counts the draft at {env}")
         return ["--spec-draft-n-ubatch", str(env)]
     return ["--spec-draft-n-ubatch", str(MTP_DRAFT_UB)] if has else []
 
@@ -3323,7 +3343,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             # Vulkan's text only (served_oom_line); CUDA / ROCm say it differently and are not caught here (untested there, and on Windows). Any graph's failure
             # counts, the target's own too (conservative: one more CPU layer). Limits: one served entry per plan key (a failure with another draft micro-batch
             # replaces it); it does not expire on free-memory change, only after EDGE_MAX_AGE_DAYS or with the user's own --n-cpu-moe.
-            if seen["ready"] and not seen.get("served_oom") and served_oom_line(line) and "draft-mtp" in " ".join(cmd):
+            if seen["ready"] and not seen.get("served_oom") and served_oom_line(line) and mtp_in_args(cmd):
                 seen["served_oom"] = True
                 saved = False
                 if rec is not None:
@@ -5037,7 +5057,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 # critic f7c54b6b M2 / a36c155b N3: the draft then runs at the target's -ub, and past 2048 its size is an extrapolation that was short on the PC (Qwen4-35B-A3B, 64k, -ub 4096: about 1.9 GiB planned,
                 # about 2.6 GiB loaded). The launcher's own pick is capped at the measured-safe 2048; a -ub you asked for stays, with the warning. The cause is named: no flag on the server, or your own MTP flags.
                 own = arg_after(extra, "--model-draft", "-md") is not None or bool(spec_type_values(extra, os.environ))          # P4: --spec-type, LLAMA_ARG_SPEC_TYPE and a config.ini spec-type are all your own
-                cause = ("you gave your own MTP flags (--spec-type / -md), so the launcher added no --spec-draft-n-ubatch: add --spec-draft-n-ubatch 512 yourself" if own and server_has_draft_ub(ls)
+                cause = ("you gave your own MTP settings (--spec-type / -md, LLAMA_ARG_SPEC_TYPE or a config.ini spec-type), so the launcher added no --spec-draft-n-ubatch: add --spec-draft-n-ubatch 512 yourself" if own and server_has_draft_ub(ls)
                          else "this llama-server has no --spec-draft-n-ubatch (a newer build has it)")
                 if not (ub_asked or "").isdigit():
                     say(f"moe-cache: MTP draft at the target's -ub: {cause}; planned at -ub 2048 instead of {tuned['ub']} (the draft's size is measured up to -ub 2048 only; --ub N asks for another)")
@@ -5523,6 +5543,7 @@ _SPEC_OPT_KEYS = {
     "spec-type": ("spec-type", "LLAMA_ARG_SPEC_TYPE"),
     "model": ("spec-draft-model", "md", "model-draft", "LLAMA_ARG_SPEC_DRAFT_MODEL"),
     "hf": ("spec-draft-hf", "hfd", "hfrd", "hf-repo-draft", "LLAMA_ARG_SPEC_DRAFT_HF_REPO"),
+    "draft_ub": ("spec-draft-n-ubatch", "LLAMA_ARG_SPEC_DRAFT_N_UBATCH"),
 }
 
 
@@ -8981,7 +9002,7 @@ def mtp_served_edge_stage(a, cmd, ncmoe, user_args, machine, ls, model, ctx, eng
     load_record.save_served_oom) takes one layer more than that value. Only with MTP on, only when the user did not set --n-cpu-moe, and also when auto-tune
     did not run (a model bigger than the memory the server may use is never tuned, so the walk's own edge floor never applies to it). -> (cmd, ncmoe)."""
     try:
-        if ("draft-mtp" not in cmd or arg_after(user_args, "--n-cpu-moe", "-ncmoe") is not None
+        if (not mtp_in_args(cmd) or arg_after(user_args, "--n-cpu-moe", "-ncmoe") is not None
                 or any(str(x).startswith(("--n-cpu-moe=", "-ncmoe=")) for x in user_args)):
             return cmd, ncmoe
         cur = arg_after(cmd, "--n-cpu-moe", "-ncmoe")

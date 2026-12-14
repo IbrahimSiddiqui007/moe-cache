@@ -137,16 +137,50 @@ try:
         check(mc.mtp_draft_ub_args("ls", []) == [] and any("ignores it" in t for t in _out), "N1: no flag on the server: the environment value adds nothing and is said to be ignored")
     finally:
         mc.say = _say
-    # N5: a value that is not a positive number is refused
-    for bad in ("0", "abc"):
+    # N5 (critic 58d40489 F1): a value that is not a whole number is refused on a server that has the flag; 0 is valid (the server then drafts at the target's -ub)
+    mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
+    for bad in ("abc", "-5", "1.5"):
         os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = bad
         try:
             mc.mtp_draft_ub_args("ls", []); _ok = False
         except SystemExit:
             _ok = True
         check(_ok, f"N5: LLAMA_ARG_SPEC_DRAFT_N_UBATCH={bad} is refused with a message")
+    os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "0"
+    _out = []; _say = mc.say; mc.say = lambda t, err=False: _out.append(t)
+    try:
+        check(mc.mtp_draft_ub_args("ls", []) == [] and mc.draft_ub_of(["--spec-type", "draft-mtp"], "ls") is None and any("target's -ub" in t for t in _out),
+              "F1: LLAMA_ARG_SPEC_DRAFT_N_UBATCH=0 is accepted: adds no flag, the draft is planned at the target's -ub, said")
+    finally:
+        mc.say = _say
+    # F1: a stale non-number does not stop a server that ignores it
+    mc.ls_help = lambda ls: "--spec-type draft-mtp"
+    os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "abc"
+    _out = []; mc.say = lambda t, err=False: _out.append(t)
+    try:
+        check(mc.mtp_draft_ub_args("ls", []) == [] and mc.draft_ub_of(["--spec-type", "draft-mtp"], "ls") is None, "F1: 'abc' on a server without the flag: ignored, no abort")
+    finally:
+        mc.say = _say
+    # F2: spec-draft-n-ubatch in a config.ini counts like the variable (the command line beats both; the variable beats the file)
+    import tempfile as _tf
+    _ini = os.path.join(_tf.mkdtemp(), "config.ini"); open(_ini, "w").write("[*]\nspec-draft-n-ubatch = 4096\n")
+    _old = mc.LLAMA_SYSTEM_CONFIG; mc.LLAMA_SYSTEM_CONFIG = _ini
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", None)
     mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
-    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+    _out = []; mc.say = lambda t, err=False: _out.append(t)
+    try:
+        check(mc.draft_ub_of(["--spec-type", "draft-mtp"], "ls") == 4096 and mc.mtp_draft_ub_args("ls", []) == ["--spec-draft-n-ubatch", "4096"] and any("config.ini" in t for t in _out),
+              "F2: spec-draft-n-ubatch = 4096 in a config.ini is planned at 4096 and kept (not replaced by 512), said")
+        os.environ["LLAMA_ARG_SPEC_DRAFT_N_UBATCH"] = "256"
+        check(mc.draft_ub_of(["--spec-type", "draft-mtp"], "ls") == 256, "F2: the variable beats the file")
+        check(mc.draft_ub_of(["--spec-draft-n-ubatch", "128"], "ls") == 128, "F2: the flag beats both")
+        os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+        mc.ls_help = lambda ls: "--spec-type draft-mtp"
+        check(mc.draft_ub_of(["--spec-type", "draft-mtp"], "ls") is None and mc.mtp_draft_ub_args("ls", []) == [], "F2: a server without the flag ignores the file value too")
+    finally:
+        mc.say = _say; mc.LLAMA_SYSTEM_CONFIG = _old
+    mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
+    os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", None)
     check(mc.mtp_draft_ub_args("ls", []) == ["--spec-draft-n-ubatch", "512"], "no environment value: 512 again")
     mc.ls_help = lambda ls: "--spec-type draft-mtp"
     ax.token_mode("mtp")["status"] = "won"

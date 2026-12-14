@@ -50,6 +50,11 @@ lr.save(CD, "m", "b", "mod", 32768, 2048, False, "plugin", True, ent)
 look = lambda dub: lr.lookup(CD, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=dub).get("draft_mib")
 check(look(512) and abs(look(512) - 290.4) < 0.5 and look(None) is None, "lookup: a 512 draft record serves a 512 plan, not a plan that names none (its draft runs at the target's 2048: the record would undercount; LAUNCHER-1480)")
 check(look(1024) is None, "lookup: a 512 draft record is not used for a 1024 draft plan (it would undercount)")
+ent1k = lr.entries(rec, 32768, 2048, False, "plugin", True, 0, 7000, "nvidia-smi"); ent1k["drafts"] = dict(ent1k["drafts"], draft_ub=1024)
+CK = tempfile.mkdtemp(prefix="loadrec-draft-1k-")
+lr.save(CK, "m", "b", "mod", 32768, 2048, False, "plugin", True, ent1k)
+check(lr.lookup(CK, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") is not None and lr.lookup(CK, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=1024).get("draft_mib") is not None
+      and lr.lookup(CK, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=2048).get("draft_mib") is None, "lookup (critic 58d40489 Low): a larger-draft record serves a smaller plan (>=, not ==) and not a larger one")
 old = {"drafts": {"draft_mib": 940.0, "at": "2026-12-09 12:00"}}      # an older record: no draft_ub, the draft then took the target's -ub
 CO = tempfile.mkdtemp(prefix="loadrec-draft-old-")
 lr.save(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, old)
