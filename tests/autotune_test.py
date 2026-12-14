@@ -1066,6 +1066,7 @@ try:
         finally:
             mc.say = old_say
         check(r5 is not p1 and at.flag_value(r5.cmd, "--n-cpu-moe") == str(n2) and any("the plan the next start would make" in t for t in out5), "real path: settle_first_start hands back the re-plan and says so")
+        check(any("managed by the cache" in t and f"experts of {n2} layers" in t for t in out5), "real path (plugin): the settle says how many layers stay on the CPU and that the cache manages them (critic dc358b25 N2)")
         check(mc.settle_line("plugin", 27, 23) == "moe-cache: experts of 23 layers stay on the CPU and are managed by the cache (not the 27 named above: the auto-tune's loads measured this machine)"
               and mc.settle_line("stock", 7, 4) == "moe-cache: after measuring, experts of 4 layers stay on the CPU (the plan first said 7)"
               and "managed by the cache" not in mc.settle_line("stock", 7, 4) and "named above" not in mc.settle_line("stock", 7, 4)

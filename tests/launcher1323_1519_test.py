@@ -349,6 +349,8 @@ mc.gpu_stage(_pm, "llama-server", False, M("Available devices:\n  ROCm0: AMD Rad
 check(getattr(_pm, "vram_mib", None) == 5722, f"L-D: the list's exact free figure is kept next to the rounded text ({getattr(_pm, 'vram_mib', None)} MiB, text {_pm.vram})")
 check(mc.plan_vram_bytes(_pm, M("", False)) == 5722 * 2**20 and mc.plan_vram_bytes(_pm, M("", False)) != float(_pm.vram) * 2**30,
       "L-D: the plan starts from the exact MiB, not from the rounded GiB text")
+_pm.gpu_margin = None; _pm.leave_room = False
+check(mc.gpu_room_inputs(_pm, M("", False), None, 0)["free"] == 5722 * 2**20, "L-D (critic dc358b25 N1): gpu_room_inputs, the one place the placement's free figure is made, starts from the exact 5722 MiB")
 _pm.vram = "5.6"          # a --vram you set afterwards is used as given
 check(mc.plan_vram_bytes(_pm, M("", False)) == 5.6 * 2**30, "L-D: --vram given by the user is used as given")
 # L-A, through the real Machine.list_devices_stdout: a real probe script prints rows on stdout and an indented line on stderr
