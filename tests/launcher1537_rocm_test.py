@@ -2,12 +2,12 @@
 """LAUNCHER-1537 (rocm-1, 2026-12-15): a HIP / ROCm build must give the launcher a GPU memory figure, so the plan puts expert layers on the GPU.
 Laptop only. The device line is BUILT from the PC's own ROCm server log (chain31 records rocm_1214: `llama_prepare_model_devices: using device ROCm1 (AMD Radeon RX 9070 XT) - 16152 MiB free`
 and `common_memory_breakdown_print: ROCm1 (RX 9070 XT) | 16304 = 16140 + ...`) in llama.cpp's --list-devices row format; no raw `--list-devices` capture of a ROCm build exists in the PC records
-(R9: the format is the one the Vulkan rows of the same build print and the one tests/hip_hint_test.py uses; a raw capture is the first step of the staged PC spec). Checks: Windows and Linux pick the
+(R9: the format is the one the Vulkan rows of the same build print and the one tests/hip_hint_test.py uses; a raw capture is still missing. Staged (not run) PC spec, outside this repo: handover/tools/chainkit/specs/n1215rocmid.yaml (generator handover/sessions/rocm-1/files/make_n1215rocmid.py); binary C:\\dl\\hip_b12969\\bin\\llama-server.exe (official b12969 HIP). Capture command, owner's PC yes first (R1), PC idle: `C:\\dl\\hip_b12969\\bin\\llama-server.exe --list-devices > rocm_list_devices.txt`; the file replaces LIST here. Spec pass criteria: plugin log + ROCm1 and no Vulkan device; greedy B == A and A == A2; A != A2 is inconclusive (WINDOWS-1529), never a plugin pass). Checks: Windows and Linux pick the
 discrete card (ROCm1) over the iGPU (ROCm0), the figure is the FREE column, the plan line names the source, the planner puts experts on the GPU with that figure (not all on the CPU), a missing
 figure plans on the CPU and says why."""
-import os, struct, sys, tempfile, types
+import contextlib, io, os, struct, sys, tempfile, types
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(R, "planner"), os.path.join(R, "bin")]
+sys.path[:0] = [os.path.join(R, "planner"), os.path.join(R, "bin"), os.path.join(R, "tests")]
 import gguf_plan
 import moe_cache as mc
 bad = 0
@@ -52,6 +52,8 @@ a, s = stage(M(LIST, False), False)
 check(a.vram == "15.77" and any("ROCm1" in x and "read from the server's --list-devices" in x for x in s), f"Linux without sysfs: {a.vram} GiB from the list, source named: {s[:1]}")
 a, s = stage(M("Available devices:\n  ROCm1: AMD Radeon RX 9070 XT\n", True), True)
 check(a.vram is None, "a ROCm row with no memory figures: no figure (plans without GPU memory, does not invent one)")
+a, s = stage(M("Available devices:\n  ROCm1: AMD Radeon RX 9070 XT\n", False), False)
+check(a.vram is None and any("planning without GPU memory" in x for x in s), f"Linux, row with no memory figures: the printed reason says planning without GPU memory ({s[:1]})")
 
 # the plan uses the figure: 40 layers, ~13.7 GB experts file class (as launcher1323_1519_test): not all experts on the CPU
 def write_gguf(path, meta, tensors):
@@ -77,6 +79,33 @@ free = g[2] * MiB
 with_fig = gguf_plan.tune(p, ctx=65536, free=free, want_cache=True, ub=2048, plugin=False, free_source="test")
 no_fig = gguf_plan.tune(p, ctx=65536, free=0, want_cache=True, ub=2048, plugin=False, free_source="test")
 nc = lambda r: r["static_n_cpu_moe"]
-check(nc(with_fig) is not None and nc(no_fig) is not None and nc(with_fig) < nc(no_fig) and nc(no_fig) == 40,
+check(nc(with_fig) is not None and nc(no_fig) is not None and nc(with_fig) == 1 and nc(no_fig) == 40,
       f"planner: with the 16152 MiB figure {nc(with_fig)} layers keep experts on the CPU; with no figure {nc(no_fig)} (all 40): the bug, now avoided")
+
+# the normal launch path (parse_server + launch_plan, Linux, no nvidia-smi / sysfs): the detected figure reaches the placement
+import launch_plan_test as lpt
+mc.say = lambda x, *k, **kw: said.append(x)
+class Rocm(lpt.FakeMachine):
+    def __init__(self, tmp, listing):
+        super().__init__(tmp); self.lst = listing
+    def nvidia_reports(self): return False
+    def free_vram_bytes(self): return None
+    def free_vram_source(self): return None
+    def gpu_total_free_bytes(self): return None
+    def list_devices(self, ls): return self.lst
+    def list_devices_stdout(self, ls): return self.lst
+fs = os.path.join(os.path.dirname(p), "ls12969"); open(fs, "w").write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'version: 12969 (abcdef0)'; fi\n"); os.chmod(fs, 0o755)
+def launch(listing):
+    mc._LS_BUILD.clear(); mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_RC.clear(); said.clear()
+    a_, ex_, argv_ = mc.parse_server([p, "--llama-server", fs, "--ctx", "65536", "--ram", "24"])
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        pl = mc.launch_plan(a_, ex_, argv_, machine=Rocm(os.path.dirname(p), listing), quiet=True)
+    return a_, pl, list(said)
+a_, pl, s = launch(LIST)
+n = int(pl.cmd[pl.cmd.index("--n-cpu-moe") + 1]) if "--n-cpu-moe" in pl.cmd else None
+check(a_.vram == "15.77" and getattr(a_, "vram_from_list", False) and any("ROCm1" in x and "read from the server's --list-devices" in x for x in s), f"launch_plan: the figure {a_.vram} GiB comes from the ROCm list and its source is printed")
+check(n == 0, f"launch_plan on the ROCm list: --n-cpu-moe {n} (synthetic 40-layer header on 24 GB RAM, forecast)")
+a2, pl2, s2 = launch("Available devices:\n  ROCm1: AMD Radeon RX 9070 XT\n")
+n2 = int(pl2.cmd[pl2.cmd.index("--n-cpu-moe") + 1]) if "--n-cpu-moe" in pl2.cmd else None
+check(a2.vram is None and any("planning without GPU memory" in x for x in s2) and (n2 is None or n2 >= 38), f"launch_plan on a row with no figure: reason printed, --n-cpu-moe {n2} (all experts on the CPU: the old bug shape)")
 print("ALL PASSED" if not bad else f"{bad} FAILED"); sys.exit(1 if bad else 0)
