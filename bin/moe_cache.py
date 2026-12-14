@@ -6969,6 +6969,23 @@ def approx_stage(a, model):
     a.approx_info = {"tier": r["tier"], "gate": r["gate"], "modes": r["modes"], "canary": None}
 
 
+def dense_kv_unknown_note(model, ctx):
+    """DENSE-SWA (R22: no silent skip): the start line for a dense model whose KV cache layout the planner does not model (kv_bytes() is None: MLA, a sliding-window
+    architecture not read at the llama.cpp source, chunked windows), so the f16 -> q8_0 KV step cannot be checked; None when the layout is known (the fit was skipped for
+    another reason, e.g. no GPU memory figure, which gpu_stage reports) or the header cannot be read."""
+    try:
+        planner_path()
+        import gguf_plan as gp_
+        if gp_.kv_bytes(model, int(ctx)) is not None:
+            return None
+        arch = gp_.read_meta(gp_.shards(model)[0]).get("general.architecture", "?")
+    except Exception:
+        return None
+    return (f"moe-cache: context {int(ctx) // 1024}k: the launcher cannot size the KV cache of this model's layout ({arch}: not modelled), so it does not check that the f16 KV "
+            "cache fits the GPU next to the model and keeps f16; llama.cpp's --fit places the layers and may move some to the CPU (slower decode). "
+            "If decode is slow, -- -ctk q8_0 -ctv q8_0 halves the KV cache (answers can differ slightly)")
+
+
 def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     """ENGINE-029, stage "KV cache". LAUNCHER-1354 (owner 2026-12-03): the KV cache stays f16 (full precision) by default at every context; users report that Qwen3.8-Flash-Next
     "lobotomizes" with even an 8-bit KV cache in real use. It becomes q8_0 only when f16 cannot fit the card at all (the kv-fit row of TOKEN_MODES: a dense model here, in
@@ -6996,6 +7013,10 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         if triple and triple[0].get("mtp_skipped_gib", 0) > 0.05:
             say(f"moe-cache: MTP is off, so llama-server does not load the model's MTP layer: its {triple[0]['mtp_skipped_gib']:.2f} GiB is not counted against the GPU")
         pair = triple[:2] if triple else None
+        if triple is None:
+            note = dense_kv_unknown_note(a.model, ctx)
+            if note:
+                say(note)
         if pair and not pair[0]["fits"]:
             a.fast, a.dense_kv = "kv", True
             if not pair[1]["fits"]:

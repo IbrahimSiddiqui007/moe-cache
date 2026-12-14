@@ -535,6 +535,9 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
     lk = loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8, n_seq)
     if lk is not None:
         return lk
+    sk = swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8, n_seq)
+    if sk is not None:
+        return sk
     if not isinstance(blocks, int) or not isinstance(heads, int) or (isinstance(kvh, list) and kv_list is None) or \
             g("attention.key_length_mla") is not None or g("attention.kv_lora_rank") is not None or g("attention.sliding_window") is not None:
         return None
@@ -595,6 +598,78 @@ def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4):
     if isinstance(lc, int) and lc > 1:
         total += passes * (lc - 1) * 3 * (g("embedding_length") or 0) * 4 * n_seq      # 3 x n_embd per row: 15.2 MiB here vs 14.62 MiB measured (errs high)
     return total
+
+
+# DENSE-SWA (minmax-research-1 12-15): the sliding-window pattern llama.cpp uses when the GGUF has no attention.sliding_window_pattern key, per architecture
+# (llama.cpp b12969 src/models/<arch>.cpp: load_swa_pattern(ml, n_pattern, dense_first), all LLAMA_SWA_TYPE_STANDARD). Only architectures read at the source are listed;
+# any other sliding-window architecture keeps the old answer (None: unknown layout), even with a per-layer pattern array: Gemma 4 / Gemma 3n share KV layers and
+# Gemma 4 has separate window head sizes (gemma4.cpp: attention.shared_kv_layers, key_length_swa), which this formula does not model.
+SWA_DEFAULT_PATTERN = {"gemma2": (2, False), "gemma3": (6, False), "cohere2": (4, False), "exaone4": (4, False)}
+SWA_NOT_STANDARD = ("llama4", "gemma-embedding", "gemma-embedding2", "gemma3n")      # chunked / symmetric windows or shared KV layers: not this formula
+
+
+def swa_layers(arch, g, n_layer):
+    """Which of the first n_layer layers use the sliding window (architectures of SWA_DEFAULT_PATTERN only), as llama.cpp's load_swa_pattern() decides it (llama-model.cpp:4269, llama-hparams.cpp:8): the GGUF's
+    attention.sliding_window_pattern array (one bool per layer), else its integer n (or the architecture's default n): with dense_first False a layer is SWA when
+    il % n < n - 1 (the last layer of each group of n is full), with dense_first True when il % n != 0; n == 0 makes every layer SWA. None when unknown."""
+    pat = g("attention.sliding_window_pattern")
+    if arch not in SWA_DEFAULT_PATTERN:
+        return None
+    if isinstance(pat, list):
+        if len(pat) < n_layer or not all(isinstance(x, (bool, int)) for x in pat[:n_layer]):
+            return None
+        return [bool(x) for x in pat[:n_layer]]
+    default = SWA_DEFAULT_PATTERN.get(arch)
+    if default is None:
+        return None
+    n, dense_first = default
+    if isinstance(pat, int) and not isinstance(pat, bool) and pat >= 0:
+        n = pat
+    if n == 0:
+        return [True] * n_layer
+    return [(il % n != 0) if dense_first else (il % n < n - 1) for il in range(n_layer)]
+
+
+def swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4):
+    """DENSE-SWA: KV cache of a (non-looped) model with sliding-window attention layers, as llama.cpp's llama_kv_cache_iswa sizes it (llama-kv-cache-iswa.cpp:73): full
+    layers keep ctx cells, window layers min(ctx, pad256(window x n_seq + n_ubatch)) cells (llama-server's default: 4 slots, unified cache, no --swa-full).
+    Gemma 3 12B at 128k: about 8 GiB f16 on its 8 global layers plus ~1.4 GiB on its 40 window layers, against 48 x 128k cells (~48 GiB) if every layer kept the full context.
+    None when the model has no sliding window, is not one of SWA_DEFAULT_PATTERN's architectures (read at the llama.cpp source), shares KV layers, or the header lacks what the formula needs (then the caller's old 'unknown' path)."""
+    win = g("attention.sliding_window")
+    if win is None or arch in SWA_NOT_STANDARD or arch not in SWA_DEFAULT_PATTERN or not isinstance(blocks, int) or blocks <= 0:
+        return None
+    if g("attention.shared_kv_layers") or g("attention.key_length_swa") is not None or g("attention.value_length_swa") is not None:
+        return None
+    if g("attention.key_length_mla") is not None or g("attention.kv_lora_rank") is not None or g("ssm.inner_size") is not None or g("full_attention_interval"):
+        return None
+    if not isinstance(win, int) or isinstance(win, bool) or win < 0:
+        return None
+    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+    if win == 0:
+        if arch != "gemma3":            # gemma3: a zero window is no sliding window (gemma3.cpp:5); other architectures: not read, unknown
+            return None
+        is_swa = [False] * n_main
+    else:
+        is_swa = swa_layers(arch, g, n_main)
+        if is_swa is None:
+            return None
+    if not isinstance(heads, int) or heads <= 0:
+        return None
+    if isinstance(kvh, list):
+        if kv_list is None:
+            return None
+        per_layer_kvh = kv_list[:n_main]
+        if len(per_layer_kvh) < n_main:
+            return None
+    else:
+        per_layer_kvh = [int(kvh or heads)] * n_main
+    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
+    v_len = g("attention.value_length") or k_len
+    if not k_len:
+        return None
+    ek, ev = kv_elems(kv_q8)
+    swa_cells = min(ctx, -(-(win * n_seq + SWA_KV_UB) // 256) * 256)
+    return sum((swa_cells if is_swa[i] else ctx) * per_layer_kvh[i] * (k_len * ek + v_len * ev) for i in range(n_main) if per_layer_kvh[i] > 0)
 
 
 def _kv_or_flat(path, ctx, kv_q8=False):
