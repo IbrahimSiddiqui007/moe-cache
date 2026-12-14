@@ -213,11 +213,18 @@ try:
         try:
             mc.resolve_draft_model = lambda args, env=None: (None, "org/repo")
             mc.hf_draft_cached = lambda *a_, **k_: (None, None)
+            _oc = mc.hf_repo_in_cache; mc.hf_repo_in_cache = lambda repo, env: False
             _a = mc.mtp_off_advice(["x", "-hfd", "org/repo"], {})
             check("-hfd org/repo" in _a and "not checked yet" in _a, f"advice: an uncached -hfd draft is named as not checked yet [{_a}]")
-            check(mc.mtp_head_unchecked(["x", "-hfd", "org/repo"], {}) is True and mc.mtp_head_unchecked(["x", "--spec-type", "ngram-simple", "-hfd", "org/repo"], {}) is False, "mtp_head_unchecked: only with no spec-type and nothing downloaded")
+            check(mc.mtp_head_unchecked(["x", "-hfd", "org/repo"], {}) == "org/repo" and mc.mtp_head_unchecked(["x", "--spec-type", "ngram-simple", "-hfd", "org/repo"], {}) is None, "mtp_head_unchecked: only with no spec-type and nothing downloaded")
         finally:
             mc.hf_draft_cached, mc.resolve_draft_model = _o3
+            mc.hf_repo_in_cache = _oc
+        # a repo that IS cached but where no file was picked is not "unchecked" (finding 1b): real cache layout
+        _hc = __import__("tempfile").mkdtemp(); _snap = os.path.join(_hc, "models--org--cached", "snapshots", "abc"); os.makedirs(_snap); open(os.path.join(_snap, "x.gguf"), "wb").write(b"x")
+        _env = {"HF_HUB_CACHE": _hc}
+        check(mc.hf_repo_in_cache("org/cached", _env) is True and mc.hf_repo_in_cache("org/other", _env) is False, "hf_repo_in_cache: cached vs not")
+        check(mc.mtp_head_unchecked(["x", "-hfd", "org/cached"], _env) is None and mc.mtp_head_unchecked(["x", "-hfd", "org/other"], _env) == "org/other", "mtp_head_unchecked: a cached repo is not unchecked, an uncached one is")
     finally:
         mc.LLAMA_SYSTEM_CONFIG = _o2
     # F2: spec-draft-n-ubatch in a config.ini counts like the variable (the command line beats both; the variable beats the file)

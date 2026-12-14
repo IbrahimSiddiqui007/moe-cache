@@ -2465,12 +2465,9 @@ def mtp_off_advice(cmd, env=None, launcher_added=False):
         md = hfd = None
     if (md or hfd) and not added and not any("spec-type" in x or "SPEC_TYPE" in x for x in srcs) and mtp_in_args([str(x) for x in cmd], env):      # L: only a draft that is an MTP head (as mtp_in_args reads it) is named
         srcs.append(f"your draft model ({md or hfd}; set by -md/-hfd, its environment variable or the config.ini)")
-    if not srcs and not added and mtp_head_unchecked([str(x) for x in cmd], env):
-        try:
-            _md2, _hfd2 = resolve_draft_model([str(x) for x in cmd], env)
-        except Exception:
-            _hfd2 = None
-        srcs.append(f"your draft model (-hfd {_hfd2}), not checked yet: it is not downloaded, so it is not known whether it is an MTP head")
+    _unk = None if (srcs or added) else mtp_head_unchecked([str(x) for x in cmd], env)
+    if _unk:
+        srcs.append(f"your draft model (-hfd {_unk}), not checked yet: it is not downloaded, so it is not known whether it is an MTP head")
     if not srcs:
         if added:
             return "Restart with --no-mtp"
@@ -3418,16 +3415,20 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             # Vulkan's text only (served_oom_line); CUDA / ROCm say it differently and are not caught here (untested there, and on Windows). Any graph's failure
             # counts, the target's own too (conservative: one more CPU layer). Limits: one served entry per plan key (a failure with another draft micro-batch
             # replaces it); it does not expire on free-memory change, only by age (EDGE_MAX_AGE_DAYS); a user --n-cpu-moe only skips the stage that applies it, the entry stays stored.
-            if seen["ready"] and not seen.get("served_oom") and served_oom_line(line) and (mtp_in_args(cmd) or mtp_head_unchecked(cmd)):
-                seen["served_oom"] = True
-                saved = False
-                if rec is not None:
-                    try:
-                        saved = rec.served_oom()
-                    except Exception:
-                        saved = False
-                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. " + mtp_off_advice(cmd, launcher_added=bool(mtp_added))
-                    + (", or restart: the next start with this plan takes one more expert layer on the CPU unless you set --n-cpu-moe" if saved else ""), err=True)
+            if seen["ready"] and not seen.get("served_oom") and served_oom_line(line):
+                _is_mtp = mtp_in_args(cmd, env)
+                _unk = None if _is_mtp else mtp_head_unchecked(cmd, env)
+                if _is_mtp or _unk:
+                    seen["served_oom"] = True
+                    saved = False
+                    if rec is not None and _is_mtp:           # the stored layer is an MTP-draft fact: not stored for a draft that is not known to be an MTP head (it could be the target's own failure)
+                        try:
+                            saved = rec.served_oom()
+                        except Exception:
+                            saved = False
+                    say(("moe-cache: MTP ran out of GPU memory while serving" if _is_mtp else f"moe-cache: the GPU ran out of memory while serving, with a draft model (-hfd {_unk}) that was not checked for an MTP head")
+                        + ": this request failed and later ones may too. " + mtp_off_advice(cmd, env, launcher_added=bool(mtp_added))
+                        + (", or restart: the next start with this plan takes one more expert layer on the CPU unless you set --n-cpu-moe" if saved else ""), err=True)
             if b"buffer size" in line or b"offloaded " in line:           # LAUNCHER-1131: the load's own buffer lines (a measurement of this plan)
                 seen.setdefault("buf", []).append(line.decode(errors="replace").strip()) if len(seen.get("buf", ())) < 400 else None
             cpn = None if EXPECT_CPU_WORK[0] else cpu_placement_note(line, cpu_run=("--device none" in " ".join(cmd) or " -ngl 0 " in " ".join(cmd) + " "))
@@ -5147,7 +5148,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 # critic 54829abb F1: a draft micro-batch you set above 2048 is yours and stays; its GPU memory is the extrapolated estimate. No cap: the target's -ub does not change the draft's size
                 # (the draft is sized by its own micro-batch), so capping the target would not help; the warning names the measured risk instead.
                 say(f"moe-cache: WARNING: the MTP draft micro-batch is {kw['mtp_draft_ub']} (set by you): its GPU memory is planned from a line measured up to 2048 only, and on the PC (Qwen4-35B-A3B UD-Q4_K_M, 64k, "
-                    f"the draft at the target's 4096) it was short: the plugin fell back to the CPU for expert blocks (8 CPU-block lines in one run; with the draft at 512 the same card had none, but the compared runs also placed a different number of expert layers on the CPU (35 against 36), so the draft size alone is not shown; forecast, n=1 each). --spec-draft-n-ubatch 512 (the launcher's own) avoids it; "
+                    f"the draft at the target's 4096) it was short: the plugin fell back to the CPU for expert blocks (one PC run, with the draft at 512 the same card had none, but those runs also placed a different number of expert layers on the CPU, so the draft size alone is not shown; forecast, n=1 each; numbers: CHANGELOG, LAUNCHER-1433 row). --spec-draft-n-ubatch 512 (the launcher's own) avoids it; "
                     f"the plan is not changed here, your value stays", err=True)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
@@ -5860,16 +5861,29 @@ def mtp_in_args(args, env=None):
     return False
 
 
+def hf_repo_in_cache(repo, env):
+    """True when the HF cache holds any GGUF of `user/model` (a repo that is downloaded, whether or not hf_pick_draft_file picks one of its files)."""
+    import glob
+    base = hf_cache_base(env) if "/" in repo else None
+    if not base:
+        return False
+    root = os.path.join(base, "models--" + repo.partition(":")[0].replace("/", "--"), "snapshots")
+    return bool(glob.glob(os.path.join(root, "*", "**", "*.gguf"), recursive=True))
+
+
 def mtp_head_unchecked(args, env=None):
-    """True when no spec-type is given and the draft is a -hfd repo that is not downloaded yet: whether it is an MTP head cannot be read (mtp_in_args says False then). The served-OOM advice names it as unchecked rather than say nothing."""
+    """The -hfd repo (text) when no spec-type is given and that repo is not in the HF cache at all: whether its draft is an MTP head cannot be read (mtp_in_args says False then). None otherwise,
+    also for a repo that IS cached but where no file was picked (that is a known 'not an MTP head', not an unknown). The served-OOM line then says the draft model ran out of memory, with no MTP claim."""
     try:
         args = [str(x) for x in args]
         e = os.environ if env is None else env
         types = spec_type_values(args, e)
         md, hfd = resolve_draft_model(args, e)
-        return bool(hfd) and not types and not hf_draft_cached(hfd, e, md, types)[0]
+        if hfd and not types and not hf_repo_in_cache(hfd, e):
+            return hfd
     except Exception:
-        return False
+        pass
+    return None
 
 
 def mtp_head_loaded_lazy(ls, machine):

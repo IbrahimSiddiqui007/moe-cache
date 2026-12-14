@@ -132,5 +132,16 @@ import inspect
 _src = inspect.getsource(mc.run_launch_plan)
 check('mtp_added=bool(getattr(plan, "mtp_added", False))' in _src, "F2: run_launch_plan passes plan.mtp_added to run_child")
 check("LAUNCHER_ADDED_MTP" not in _src and not hasattr(mc, "LAUNCHER_ADDED_MTP"), "F2: no process-global")
+# critic 175180b3 finding 1: a served OOM with an unchecked (uncached) -hfd draft: said without the MTP claim, no layer stored; a cached repo with no file picked stays silent
+_hc2 = _tf.mkdtemp(); os.environ["HF_HUB_CACHE"] = _hc2
+try:
+    _calls, _said = live(["-hfd", "org/nope"])
+    _t = live(["-hfd", "org/nope"], text=True)
+    check(_calls == 0 and "with a draft model (-hfd org/nope) that was not checked for an MTP head" in _t and "MTP ran out of GPU memory" not in _t and "not checked yet" in _t, f"unchecked -hfd: worded without the MTP claim, nothing stored [{_t[:260]}]")
+    _snap = os.path.join(_hc2, "models--org--cached", "snapshots", "abc"); os.makedirs(_snap); open(os.path.join(_snap, "plain.gguf"), "wb").write(b"x")
+    _t = live(["-hfd", "org/cached"], text=True)
+    check("ran out of GPU memory" not in _t and "not checked" not in _t, "a cached -hfd repo (no MTP file picked): silent, not 'unchecked'")
+finally:
+    os.environ.pop("HF_HUB_CACHE", None)
 print("FAILED: " + "; ".join(fails) if fails else "mtp_served_edge_test: all passed")
 sys.exit(1 if fails else 0)
