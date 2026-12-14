@@ -3287,6 +3287,28 @@ SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTER
 _CHILD = threading.local()
 
 
+def stop_child_safely(p, grace=10.0):
+    """Codex critic 12-15 fix 2: terminate, then kill, then reap, and a Ctrl-C (or any exception) during this cleanup neither skips the kill nor replaces the error being
+    handled: a further Ctrl-C only shortens the wait for the SIGTERM."""
+    end = time.monotonic() + grace
+    termed = killed = False
+    for _ in range(1000000):
+        try:
+            if p.poll() is not None:
+                return
+            if not termed:
+                termed = True
+                p.terminate()
+            elif not killed and time.monotonic() >= end:
+                killed = True
+                p.kill()
+            time.sleep(0.05)
+        except KeyboardInterrupt:
+            end = 0.0            # a second Ctrl-C: no more waiting for SIGTERM
+        except OSError:
+            return
+
+
 def guard_child(f):
     """LAUNCHER-1431: an exception out of run_child_once (a thread that cannot start, say) leaves neither llama-server running nor the Ctrl-C hold handler installed."""
     @functools.wraps(f)
@@ -3297,12 +3319,10 @@ def guard_child(f):
             return f(*args, **kwargs)
         except BaseException:
             p = _CHILD.p
-            if p is not None and p.poll() is None:
-                p.terminate()
-                try:
-                    p.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    p.kill()
+            if threading.current_thread() is threading.main_thread() and before is signal.default_int_handler:
+                signal.signal(signal.SIGINT, before)      # the hold handler goes first: a Ctrl-C during the cleanup is then seen (and shortens the wait) instead of swallowed
+            if p is not None:
+                stop_child_safely(p)
             raise
         finally:
             if threading.current_thread() is threading.main_thread() and before is signal.default_int_handler:
@@ -6443,7 +6463,6 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
 
 
 VK_DEV_RE = r"^\s+(Vulkan\d+): (.+?) \((\d+) MiB, (\d+) MiB free\)"
-_VK_RAW_CACHE = {}             # LAUNCHER-1501 low B: (server, listing) -> (time, raw Vulkan order)
 
 
 def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=16):
@@ -6467,23 +6486,38 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
     # low B (critic round 2): the raw order is probed once per launch (memoized 60 s like the device listing, keyed by server and listing). The probe
     # ends with one refused index: that is how the end of the raw list is found, since a device after the listed ones (a second driver's copy of the
     # same GPU) would otherwise be missed and the pin could pick the wrong copy.
+    # Codex critic 12-15 (24d0b2bf) fix 1: the memo lives on the machine object (one launch, not the process: a changed raw order behind an identical filtered listing is
+    # re-probed by the next launch) and only a VERIFIED-COMPLETE enumeration is kept: the refused index must be refused again on a second probe, so a transient failure,
+    # an exception or the max_raw limit never caches a partial list that could hide a duplicate device.
+    memo = getattr(machine, "_vk_raw_cache", None)
+    if memo is None:
+        memo = {}
+        try:
+            machine._vk_raw_cache = memo
+        except Exception:
+            pass
     key = (ls, tuple(sorted(listed.items())))
-    hit = _VK_RAW_CACHE.get(key)
-    if hit and time.time() - hit[0] < 60:
-        raw = hit[1]
-    else:
-        raw = None
+    raw = memo.get(key)
+    if raw is None:
+        verified = False
         for m in range(len(listed) - 1, max_raw):
-            try:
-                rc, text = machine.list_devices_env(ls, {"GGML_VK_VISIBLE_DEVICES": ",".join(str(i) for i in range(m + 1))})
-            except Exception as e:
-                return None, None, f"the device listing failed ({type(e).__name__}: {e})"
-            devs = re.findall(VK_DEV_RE, text or "", re.M)
-            if rc != 0 or len(devs) != m + 1:
+            ids_m = {"GGML_VK_VISIBLE_DEVICES": ",".join(str(i) for i in range(m + 1))}
+            devs = None
+            for _try in (1, 2):        # a refusal is the end of the list only when it repeats: one transient failure is not
+                try:
+                    rc, text = machine.list_devices_env(ls, ids_m)
+                except Exception as e:
+                    return None, None, f"the device listing failed ({type(e).__name__}: {e})"
+                found = re.findall(VK_DEV_RE, text or "", re.M)
+                if rc == 0 and len(found) == m + 1:
+                    devs = found
+                    break
+            if devs is None:
+                verified = bool(raw)
                 break
             raw = [(d[1].strip(), int(d[2])) for d in devs]
-        if raw:
-            _VK_RAW_CACHE[key] = (time.time(), raw)
+        if raw and verified:
+            memo[key] = raw
     if not raw:
         return None, None, "llama-server could not list the Vulkan devices by their raw index"
     pick = []

@@ -167,7 +167,6 @@ def fake_machine(m, tmp):
     mc.win_driver_version = lambda name: m["driver"]
     mc.win_cores = lambda: m["cores"]
     mc.list_devices = lambda ls, ttl=60.0: m["listing"]
-    mc._VK_RAW_CACHE.clear()              # LAUNCHER-1501: each case is a new launch (the probe is memoized per server + listing)
     mc.list_devices_env = lambda ls, env: m["raw_env"](env) if "raw_env" in m else (1, "")      # LAUNCHER-1501: the raw Vulkan order (no machine has one unless a test sets it)
     mc.nvidia_reports = lambda: m["nvidia"]
     mc.ls_found_line = lambda ls: None

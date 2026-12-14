@@ -230,7 +230,6 @@ with tempfile.TemporaryDirectory() as tmp:
     class RawMachine:
         def __init__(self, raw):
             self.raw, self.calls = raw, []
-            mc._VK_RAW_CACHE.clear()          # each fake machine is a new launch
         def list_devices_env(self, ls, env):
             want = [int(x) for x in env["GGML_VK_VISIBLE_DEVICES"].split(",")]
             self.calls.append(env["GGML_VK_VISIBLE_DEVICES"])
@@ -239,7 +238,7 @@ with tempfile.TemporaryDirectory() as tmp:
             return 0, "Available devices:\n" + "".join(f"  Vulkan{k}: {self.raw[i][0]} ({self.raw[i][1]} MiB, 100 MiB free)\n" for k, i in enumerate(want))
     HO = {"GGML_SCHED_HANDOVER": "1"}
     pc = RawMachine([IG, RX])
-    check(mc.vk_visible_pin(ag, listing, "ls", pc, HO) == ("1", "Vulkan0", None) and pc.calls == ["0,1", "0,1,2"], "vk pin: iGPU first (the PC) -> raw 1, --device Vulkan0; two listings")
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, HO) == ("1", "Vulkan0", None) and pc.calls == ["0,1", "0,1,2", "0,1,2"], "vk pin: iGPU first (the PC) -> raw 1, --device Vulkan0; two listings (the end of the list is asked twice)")
     check(mc.vk_visible_pin(ag, listing, "ls", RawMachine([LP, IG, RX]), HO) == ("2", "Vulkan0", None), "vk pin: lavapipe first in the raw order (skipped by the listing) -> raw 2, not the listed 1")
     check(mc.vk_visible_pin(ag, listing, "ls", RawMachine([RX, IG]), HO) == ("0", "Vulkan0", None), "vk pin: raw order differs from the listing -> matched by name")
     dup = mc.vk_visible_pin(ag, listing, "ls", RawMachine([IG, RX, RX]), HO)
@@ -249,7 +248,29 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.vk_visible_pin(mc.auto_gpu_device([], two), two, "ls", RawMachine([RX2, LP, IG, RX]), HO) == ("3,0", "Vulkan0,Vulkan1", None), "vk pin: two cards, mixed raw order -> each by name, listed order kept")
     memo = RawMachine([IG, RX])
     first, second = mc.vk_visible_pin(ag, listing, "ls", memo, HO), mc.vk_visible_pin(ag, listing, "ls", memo, HO)
-    check(first == second == ("1", "Vulkan0", None) and memo.calls == ["0,1", "0,1,2"], f"vk pin: a second call in the same launch reuses the probe (spawns {memo.calls})")
+    check(first == second == ("1", "Vulkan0", None) and memo.calls == ["0,1", "0,1,2", "0,1,2"], f"vk pin: a second call in the same launch reuses the probe (spawns {memo.calls})")
+    # Codex critic 12-15 fix 1: the memo is one launch (one machine object): a changed raw order behind the same filtered listing is probed again by the next launch
+    l1, l2 = mc.vk_visible_pin(ag, listing, "ls", RawMachine([IG, RX]), HO), mc.vk_visible_pin(ag, listing, "ls", RawMachine([RX, IG]), HO)
+    check(l1 == ("1", "Vulkan0", None) and l2 == ("0", "Vulkan0", None), f"vk pin: next launch, raw order changed, identical filtered listing -> re-probed ({l1}, {l2})")
+    # ... and only a verified-complete enumeration is kept: a refusal that does not repeat (transient) is not the end of the list, and nothing is cached
+    class Flaky(RawMachine):
+        def __init__(self, raw):
+            RawMachine.__init__(self, raw); self.refused = 0
+        def list_devices_env(self, ls, env):
+            if env["GGML_VK_VISIBLE_DEVICES"] == "0,1,2" and self.refused == 0:
+                self.refused = 1
+                return 1, ""
+            return RawMachine.list_devices_env(self, ls, env)
+    fl = Flaky([IG, RX, RX])
+    f1 = mc.vk_visible_pin(ag, listing, "ls", fl, HO)
+    check(f1[0] is None and "matches 2" in f1[2], f"vk pin: a transient refusal does not hide the duplicate device (the repeat probe finds it) ({f1})")
+    class Boom(RawMachine):
+        def list_devices_env(self, ls, env):
+            if env["GGML_VK_VISIBLE_DEVICES"] == "0,1,2":
+                raise OSError("probe failed")
+            return RawMachine.list_devices_env(self, ls, env)
+    bm = Boom([IG, RX])
+    check(mc.vk_visible_pin(ag, listing, "ls", bm, HO)[0] is None and not getattr(bm, "_vk_raw_cache", {}), "vk pin: a failed probe gives no pin and caches nothing")
     check(mc.vk_visible_pin(ag, listing, "ls", pc, {}) is None, "vk pin: hand-over off -> nothing (the measured scope only, R19)")
     check(mc.vk_visible_pin(ag, listing, "ls", pc, dict(HO, GGML_VK_VISIBLE_DEVICES="0")) is None, "vk pin: your own GGML_VK_VISIBLE_DEVICES wins")
     check(mc.vk_visible_pin(ag, listing, "ls", pc, HO, exact=True) is None, "vk pin: --exact -> nothing")

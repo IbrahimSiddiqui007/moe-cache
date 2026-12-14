@@ -158,8 +158,11 @@ if sys.platform.startswith("linux"):
         end = time.monotonic() + 10
         while time.monotonic() < end and not any("IN-SETUP" in x for x in list(l.lines)):
             time.sleep(0.05)
-        for _ in range(presses):
-            l.send_signal(signal.SIGINT); time.sleep(0.2)
+        seen = any("IN-SETUP" in x for x in list(l.lines))
+        check(seen, f"{label}: the IN-SETUP marker appeared (the Ctrl-C lands inside the setup, not in the normal wait loop)")   # Codex critic 12-15 fix 3
+        if seen:
+            for _ in range(presses):
+                l.send_signal(signal.SIGINT); time.sleep(0.2)
         stopped(l, label)
         time.sleep(0.3)
         check(any("LAUNCHER-DONE" in x for x in l.lines), f"{label}: the launcher ran to its end (no traceback)")
@@ -475,6 +478,43 @@ except subprocess.TimeoutExpired:
     child_proc.kill()
 check(raised and gone, "a setup exception after the spawn: it reaches the caller and the server is stopped")
 check(handler is signal.default_int_handler, "a setup exception after the spawn: Ctrl-C works again (the hold handler is not left installed)")
+
+# Codex critic 12-15 fix 2: a SECOND Ctrl-C during that cleanup, with a server that ignores SIGTERM, still ends in the kill, reaps it and keeps the original error
+stubborn = "import time; time.sleep(60)"        # SIGTERM is ignored from the start (preexec_fn below: SIG_IGN survives exec, no race with the child's own start-up)
+spawned2, real_handler2 = [], signal.getsignal(signal.SIGINT)
+def keep_popen2(*a, **k):
+    pre = k.pop("preexec_fn", None)
+    def both():
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if pre:
+            pre()
+    spawned2.append(real_popen(*a, preexec_fn=both, **k))
+    return spawned2[-1]
+def ctrl_c_later():
+    time.sleep(0.6)
+    os.kill(os.getpid(), signal.SIGINT)
+try:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    threading.Thread.start, mc.subprocess.Popen = no_pump, keep_popen2
+    threading.Thread(target=ctrl_c_later, daemon=True).start()
+    t0 = time.time()
+    try:
+        mc.run_child_once([sys.executable, "-c", stubborn], dict(os.environ), allow_sleep=True)
+        err2 = None
+    except BaseException as e:
+        err2 = e
+    took = time.time() - t0
+finally:
+    threading.Thread.start, mc.subprocess.Popen = real_start, real_popen
+    signal.signal(signal.SIGINT, real_handler2)
+c2 = spawned2[-1]
+try:
+    c2.wait(timeout=3); gone2 = True
+except subprocess.TimeoutExpired:
+    gone2 = False
+    c2.kill()
+check(isinstance(err2, RuntimeError) and "new thread" in str(err2), f"cleanup + second Ctrl-C: the ORIGINAL setup error reaches the caller ({err2!r})")
+check(gone2 and c2.returncode == -9 and took < 5, f"cleanup + second Ctrl-C: the server that ignores SIGTERM is killed and reaped ({c2.returncode}, {took:.1f} s, not the 10 s grace)")
 
 # row 9 (critic): a server ended after Ctrl-C is never retried
 calls = []
