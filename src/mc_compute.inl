@@ -445,7 +445,7 @@ bool ho_host_split_ok(ggml_backend_t backend, ggml_cgraph * cg) {
     } else if (s.cache_on && s.gpu_dev && !c->gpu_failed && s.gpu_min_tokens > 0) {
         for (int i = 0; i < ggml_graph_n_nodes(cg) && !why; i++) {
             const ggml_tensor * nd = ggml_graph_node(cg, i);
-            if (nd->op == GGML_OP_MUL_MAT_ID && nd->src[1] && nd->src[1]->ne[2] >= s.gpu_min_tokens) {
+            if (nd->op == GGML_OP_MUL_MAT_ID && mccompact::mmid_tokens(nd) >= s.gpu_min_tokens) {   // CACHE-1535: the block's own count (ids->ne[1])
                 why = "long batch (GPU block)";
             }
         }
