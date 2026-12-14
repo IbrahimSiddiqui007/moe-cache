@@ -3278,6 +3278,25 @@ STOP_ASKED = False        # a SIGTERM reached the launcher during this run_child
 SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
 
 
+def dense_placement_line(buf_lines):
+    """DENSE-PLACE: the start line that says where llama.cpp's --fit put a dense model, from the load's buffer lines (planner/real_room.py parse_load_buffers): layers on the GPU,
+    model weights in GPU memory and in system RAM (the token embedding always stays in RAM). None when no buffer line was seen."""
+    try:
+        planner_path()
+        import real_room as rr
+        b = rr.parse_load_buffers(buf_lines)
+    except Exception:
+        return None
+    if not b:
+        return None
+    gm, cm = b["gpu"].get("model", 0.0), b["cpu"].get("model", 0.0)
+    off = b.get("offloaded")
+    layers = f"{off[0]} of {off[1]} layers on the GPU, " if off else ""
+    return (f"moe-cache: llama.cpp's --fit placed this dense model: {layers}{gm:.0f} MiB of weights in GPU memory and {cm:.0f} MiB in system RAM "
+            f"(the token embedding stays in RAM by design; more than that in RAM means part of the model runs on the CPU and decodes slower); "
+            f"KV cache {b['gpu'].get('kv', 0.0) + b['cpu'].get('kv', 0.0):.0f} MiB, compute buffers {b['gpu'].get('compute', 0.0):.0f} MiB on the GPU")
+
+
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False, mtp_added=None):
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
     The child dies with the launcher. Its log is passed through; when the plugin was meant to load and the server becomes ready without a single
@@ -3291,8 +3310,10 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             rec = _LOAD_RECORDER[0](cmd)
         except Exception:
             rec = None
-    if rec is not None and not user_set_log_verbosity(cmd, env):
-        # llama-server prints its buffer sizes only at verbosity 4: raised through the environment (the command stays as planned), the extra lines are kept off the terminal
+    place_watch = DENSE_PLACEMENT_WATCH[0] and "--device none" not in " ".join(cmd)
+    if (rec is not None or place_watch) and not user_set_log_verbosity(cmd, env):
+        # llama-server prints its buffer sizes (and 'offloaded N/M layers') only at verbosity 4: raised through the environment (the command stays as planned), the extra
+        # lines are kept off the terminal. DENSE-PLACE: a dense --fit plan too, so its placement is shown and the LAUNCHER-983 offload warning can fire
         env, hide_extra = dict(env, LLAMA_ARG_LOG_VERBOSITY="4"), True
     kw = {"env": env, "stderr": subprocess.PIPE}
     low = env.get("MOE_CACHE_LEAVE_ROOM", "0") not in ("", "0")       # --leave-room: the user's own programs come first
@@ -3408,6 +3429,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                             say(f"moe-cache: load record: {rec.note}", err=True)
                 except Exception:
                     pass
+            if place_watch and b"model loaded" in line and not seen.get("place_said"):
+                seen["place_said"] = True
+                pl = dense_placement_line(seen.get("buf", []))
+                say(pl or ("moe-cache: llama.cpp's --fit chose the layer split, but llama-server printed no buffer sizes (verbosity set by you, or an older build): "
+                           "the split is not shown"), err=True)
             # a verbosity-4 line the user did not ask for (it was fed to the recorder above) is not printed; the checks below still read every line
             if out is not None and not (hide_extra and not shown.show(line.decode(errors="replace"))):
                 try:
@@ -6283,6 +6309,10 @@ def gpu_fit_words(r, kv_name):
 
 LOAD_NONE_BY_RULE = [False]   # set by command_stage when the launcher itself chose --load-mode none (fits-fully, small spill, low RAM): the commit check must not turn it back into mmap
 EXPECT_CPU_WORK = [False]     # set by command_stage: the plan itself puts work on the CPU (the log scan then stays quiet)
+# DENSE-PLACE (R22, minmax-research-1 12-15): set by command_stage for a dense model placed by llama.cpp's --fit. Such a plan has no load recorder (it places no experts), so
+# llama-server stayed at verbosity 3, where it prints neither 'offloaded N/M layers' nor its buffer sizes (PC record rel27b_20261206: none in 135 lines): the
+# LAUNCHER-983 'only N of M layers are on the GPU' warning could never fire and the layer split --fit chose was never shown or recorded (TEST-1245).
+DENSE_PLACEMENT_WATCH = [False]
 CPU_ATTN_RE = re.compile(r"layer\s+(\d+) is assigned to device (\S+) but Flash Attention over K/V rows is assigned to device CPU")
 OFFLOADED_RE = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
 
@@ -8540,6 +8570,7 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
             + ". Nothing else to tune for a dense model: no experts, so --n-cpu-moe, the cache and --fast do not apply; --ctx N changes how much context (KV cache) must fit")
     # LAUNCHER-983: tell the log scan whether work on the CPU is part of this plan (experts on the CPU by design, FFN weights in RAM, CPU-only, a dense model the estimate says is over the GPU)
     expect = bool(cpu_only or (not dense and ncmoe not in (None, "0")) or (dense and ("-ot" in cmd or "--override-tensor" in cmd)))
+    DENSE_PLACEMENT_WATCH[0] = bool(dense and not cpu_only and "-ngl" not in cmd)       # --fit decides the layers: read and print what it chose
     r = None
     if dense and not expect:
         pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine))
