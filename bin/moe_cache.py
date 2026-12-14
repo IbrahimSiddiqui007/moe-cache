@@ -11880,7 +11880,7 @@ def run_plain_child(cmd, env):
                 pass
 
 
-def diffusion_plan(a, extra, cli, lib, stock, size, avail):
+def diffusion_plan(a, extra, cli, lib, stock, size, avail, machine=None):
     """Command, environment and notes for one llama-diffusion-cli run (no side effects, so tests can call it). A diffusion step is a prefill of
     the whole canvas with no KV cache (every expert of a layer is used in every step: cache hit rate ~0 %, RESULTS 70); what the plugin still
     gives is merged expert reads and the GPU block that computes a layer's experts after one upload. llama-diffusion-cli ignores --n-cpu-moe
@@ -11902,6 +11902,18 @@ def diffusion_plan(a, extra, cli, lib, stock, size, avail):
             env.append(("MOE_CACHE_RAM_GIB", ram_gib(a.ram)))
         if a.max_ram:
             env.append(("MOE_CACHE_MAX_RAM_GB", a.max_ram))
+        elif not a.ram and not os.environ.get("MOE_CACHE_MAX_RAM_GB"):
+            # LAUNCHER-1249 (follow-up, R22): the diffusion run gets the same whole-server limit as a server start (available RAM now minus the reserve, never under 4 GiB), so the
+            # plugin's own cap (physical RAM - 12.5 %) cannot exceed it on a busy machine; the user's --ram / --max-ram / MOE_CACHE_MAX_RAM_GB win
+            try:
+                m = machine or Machine()
+                ar = avail_reserve_gib(a, m, stock, a.model)
+                lim = avail_limit_gb(ar[3], m.mem_cap()) if ar else None
+            except Exception:
+                lim = None
+            if lim is not None:
+                env.append(("MOE_CACHE_MAX_RAM_GB", f"{lim:.3f}"))
+                notes.append(f"moe-cache: memory: the plugin may use at most {lim:.1f} GB of the whole process (available RAM now minus the reserve kept for your programs; --max-ram GB sets it by hand)")
     cmd = [cli, "-m", a.model, "-ngl", str(a.ngl), "-ub", str(a.canvas), "-b", str(a.canvas), "-c", str(a.canvas), "-fa", "on", "-lm", "mmap",
            "-s", str(a.seed), "--temp", str(a.temp), "--diffusion-steps", str(a.steps),
            "--diffusion-algorithm", str(a.algorithm)] + (["--diffusion-eps", str(a.eps)] if a.eps else ["--diffusion-block-length", str(a.block)])

@@ -125,5 +125,26 @@ finally:
     qg.sys.modules["moe_cache"] = _old
 lim = qg.machine_limit_gb()
 check(lim is None or lim > 0, f"machine_limit_gb() on this machine: {lim and round(lim, 1)} GB")
+# (c) LAUNCHER-1249 follow-up: the diffusion run gets the same whole-server limit (the diffusion path was not covered)
+def diff_env(avail, win, **kw):
+    a = types.SimpleNamespace(model="m.gguf", ngl=0, canvas=256, block=32, eps=0.0, steps=64, seed=42, temp=0.0, algorithm=4, prompt="hi", ram=None, max_ram=None,
+                              load_method="auto", stock=False, always_plugin=True, exact=False)
+    for k, v in kw.items(): setattr(a, k, v)
+    orig = mc.load_env; mc.load_env = lambda cli, lib, method="auto": ([("LD_PRELOAD", lib)], "preload")
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return mc.diffusion_plan(a, [], "cli", "lib.so", bool(a.stock), 20 * GIB, avail, M(avail, win))
+    finally:
+        mc.load_env = orig
+for win in (True, False):
+    n = "Windows" if win else "Linux"
+    cmd_, env_, notes_, _ = diff_env(17.4 * GIB, win)
+    got = [v for k, v in env_ if k == "MOE_CACHE_MAX_RAM_GB"]
+    check(len(got) == 1 and abs(float(got[0]) - 13.4 * GIB / 1e9) < 0.01, f"diffusion {n}: 17.4 GiB available -> MOE_CACHE_MAX_RAM_GB {got}")
+    check(any("at most" in x and "GB of the whole process" in x for x in notes_), f"diffusion {n}: the limit is said in a line")
+    check(not any(k == "MOE_CACHE_MAX_RAM_GB" for k, _ in diff_env(31.1 * GIB, win)[1]), f"diffusion {n}: nothing added when the limit is not under the default cap")
+    check([v for k, v in diff_env(17.4 * GIB, win, max_ram="20")[1] if k == "MOE_CACHE_MAX_RAM_GB"] == ["20"], f"diffusion {n}: --max-ram 20 wins")
+    check(not any(k == "MOE_CACHE_MAX_RAM_GB" for k, _ in diff_env(17.4 * GIB, win, ram="12")[1]), f"diffusion {n}: --ram 12 adds no launcher limit")
+    check(not any(k == "MOE_CACHE_MAX_RAM_GB" for k, _ in diff_env(17.4 * GIB, win, stock=True)[1]), f"diffusion {n}: stock run: no plugin variables")
 print("PASS (0 failed)" if not FAILS else f"FAIL ({len(FAILS)} failed)")
 sys.exit(1 if FAILS else 0)
