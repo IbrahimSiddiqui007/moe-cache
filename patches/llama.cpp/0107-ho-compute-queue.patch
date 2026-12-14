@@ -1,0 +1,103 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 4cf455d6b..0e37178b8 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1370,6 +1370,7 @@ struct ggml_backend_sched {
+     bool (*ho_gate_wait)(ggml_backend_t, ggml_backend_event_t, uint64_t);
+     void (*ho_gate_signal)(ggml_backend_t, ggml_backend_event_t, uint64_t);
+     void (*ho_read_barrier)(ggml_backend_t);
++    void (*ho_begin)(ggml_backend_t);         // 0107: optional, the GPU backend keeps a hand-over graph's async copies on its compute queue
+     bool (*ho_host_ptr_ok)(ggml_backend_t, const void *, size_t);
+     // host-side backends other than the CPU backend (the moe-cache plugin): looked up by name, per backend; NULL = not host-side
+     bool (*ho_host_ok[GGML_SCHED_MAX_BACKENDS])(ggml_backend_t, struct ggml_cgraph *);
+@@ -2638,6 +2639,7 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
+         sched->ho_gate_wait    = (bool (*)(ggml_backend_t, ggml_backend_event_t, uint64_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_gate_wait");
+         sched->ho_gate_signal  = (void (*)(ggml_backend_t, ggml_backend_event_t, uint64_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_gate_signal");
+         sched->ho_read_barrier = (void (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_host_read_barrier");
++        sched->ho_begin        = (void (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_begin");   // 0107, optional
+         sched->ho_host_ptr_ok  = (bool (*)(ggml_backend_t, const void *, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_host_ptr_ok");
+         sched->ho_doorbell     = (const volatile uint32_t * (*)(ggml_backend_t, uint32_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_doorbell");
+         if (sched->ho_door_env < 0) {
+@@ -2778,6 +2780,10 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+     bool pre_issued = false;               // the current GPU split was already submitted
+     enum ggml_status ec = GGML_STATUS_SUCCESS;
+     ggml_backend_event_t door_pending = NULL;   // part D: event answered by the doorbell, still to be synchronized
++    static const bool ho_begin_on = [] { const char * e = getenv("GGML_SCHED_HO_BEGIN"); return !(e && atoi(e) == 0); }();   // =0: test control only
++    if (sched->ho_begin && ho_begin_on) {
++        sched->ho_begin(gb);   // 0107 (CACHE-1518): the GPU backend keeps this graph's async copies on the queue the hand-over waits for
++    }
+ 
+     for (int k = 0; k < sched->n_splits; k++) {
+         struct ggml_backend_sched_split * split = &sched->splits[k];
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index de3ac49b1..5a74ae0c5 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1416,6 +1416,9 @@ struct ggml_backend_vk_context {
+     uint64_t transfer_semaphore_last_submitted {};
+     // 0098 sched-handover: while set, every new submission waits for this host-signaled timeline value
+     vk_semaphore handover_wait {};
++    // 0107 (CACHE-1518): set by the scheduler's hand-over for the current graph (cleared at the graph's synchronize): async copies stay on
++    // the compute queue, so the hand-over's compute-queue events and gate also cover them (AMD discrete cards use a separate transfer queue)
++    bool handover_graph = false;
+     // 0098: scratch buffers replaced while a submission waits for the host; freed at the next synchronize
+     std::vector<vk_buffer> handover_retired;
+     // 0098 part D (GGML_SCHED_HANDOVER_DOORBELL): a host-visible coherent word the next event_record fills with a sequence number after its
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 450f95642..6a7bc2641 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -15265,6 +15265,7 @@ void ggml_vk_compute_forward(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph
+ void ggml_vk_graph_cleanup(ggml_backend_vk_context * ctx) {
+     VK_LOG_DEBUG("ggml_vk_graph_cleanup()");
+     ctx->handover_retired.clear();
++    ctx->handover_graph = false;
+     ctx->prealloc_y_last_pipeline_used = {};
+     ctx->prealloc_y_last_tensor_used = nullptr;
+     ctx->prealloc_y_last_k_padded = false;
+@@ -15702,7 +15703,7 @@ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_ten
+ 
+     vk_context cpy_ctx;
+ 
+-    if (ctx->device->async_use_transfer_queue) {
++    if (ctx->device->async_use_transfer_queue && !ctx->handover_graph) {   // 0107: not during a hand-over graph
+         cpy_ctx = ggml_vk_get_transfer_ctx(ctx);
+     } else {
+         cpy_ctx = ggml_vk_get_compute_ctx(ctx);
+@@ -15865,7 +15866,7 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
+         }
+ 
+         vk_context cpy_ctx;
+-        if (ctx->device->async_use_transfer_queue) {
++        if (ctx->device->async_use_transfer_queue && !ctx->handover_graph) {   // 0107: not during a hand-over graph
+             cpy_ctx = ggml_vk_get_transfer_ctx(ctx);
+         } else {
+             cpy_ctx = ggml_vk_get_compute_ctx(ctx);
+@@ -18320,6 +18321,17 @@ static void ggml_backend_vk_handover_gate_signal(ggml_backend_t backend, ggml_ba
+ }
+ 
+ // 0098: make the GPU's writes so far visible to host reads that follow a wait on the next event_record (event_synchronize)
++// 0107 (CACHE-1518): the scheduler starts a hand-over graph: until this backend's next synchronize, its async copies use the compute
++// queue. The hand-over waits for compute-queue events and gates compute-queue submissions; a copy on the separate transfer queue (AMD
++// discrete cards, GGML_VK_ASYNC_USE_TRANSFER_QUEUE) was outside both, so the host or the next split could read a copy before it finished.
++static void ggml_backend_vk_handover_begin(ggml_backend_t backend) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++    if (!ctx->handover_graph && ctx->device->async_use_transfer_queue) {
++        ggml_vk_submit_transfer_ctx(ctx);   // anything already queued there goes out first; the compute queue waits for it
++    }
++    ctx->handover_graph = true;
++}
++
+ static void ggml_backend_vk_handover_host_read_barrier(ggml_backend_t backend) {
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+     vk_context compute_ctx = ggml_vk_get_compute_ctx(ctx);
+@@ -19492,6 +19504,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+     if (strcmp(name, "ggml_backend_handover_gate_signal") == 0) {
+         return (void *) ggml_backend_vk_handover_gate_signal;
+     }
++    if (strcmp(name, "ggml_backend_handover_begin") == 0) {
++        return (void *)ggml_backend_vk_handover_begin;
++    }
+     if (strcmp(name, "ggml_backend_handover_host_read_barrier") == 0) {
+         return (void *) ggml_backend_vk_handover_host_read_barrier;
+     }
