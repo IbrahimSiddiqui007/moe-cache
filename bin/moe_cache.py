@@ -5901,7 +5901,7 @@ def hf_draft_cached(spec, env, md=None, types=()):
     root = os.path.join(base, "models--" + repo.replace("/", "--"), "snapshots")
     found = {}
     for f in sorted(glob.glob(os.path.join(hf_snapshot_dir(root), "**", "*.gguf"), recursive=True)):
-        rel = os.path.relpath(f, hf_snapshot_dir(root)).replace("\\", "/")      # the repo path: relative to the snapshot folder
+        rel = os.path.relpath(f, root).replace("\\", "/").split("/", 1)[-1]      # the repo path: without the snapshot folder
         found.setdefault(rel, f)
     rel, kind = hf_pick_draft_file(list(found), tag, md, list(types))
     return (found[rel], kind) if rel else (None, None)
