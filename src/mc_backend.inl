@@ -701,9 +701,10 @@ static bool split_tail_on_gpu(moe_cache_backend_ctx * c, state_t & s, ggml_tenso
         if (it != cl.end()) {
             return it->second;
         }
-        // critic ec849634 #3: the inputs (`out` and the router weights) are read from host memory. They are always in our buffer type: the plugin's device
-        // accepts no other (dev_supports_buft = is_our_buft), so the scheduler copies any input from elsewhere into it, and our buffers are plugin RAM even
-        // when they report "not host" (buft_is_host). Anything else is refused here (the tail then stays on the CPU, said once by the caller).
+        // critic ec849634 #3 / e7923352: the inputs (`out` and the router weights) are read straight from `data`, so they must be in host memory. What
+        // guarantees that is this check: only a tensor in our buffer type (plugin RAM, even when buft_is_host says "not host") is used; anything else is
+        // refused and the tail stays on the CPU, said once by the caller. Expected to pass: our device accepts only our buffer type (dev_supports_buft),
+        // so the scheduler normally copies inputs from elsewhere into it, but that is the scheduler's behaviour, not something this code relies on.
         if (!t->data || !ggml_is_contiguous(t) || t->view_src || !t->buffer || !is_our_buft(ggml_backend_buffer_get_type(t->buffer))) {
             bad = true;
             return nullptr;
