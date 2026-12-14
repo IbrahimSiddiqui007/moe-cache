@@ -6,7 +6,7 @@ Per arm (shape x checkpoint flags): turn 1 = M messages; turn 2 = turn 1 + reply
 conversation with one word of message (len - d) changed, each sent on a fresh copy of the same state (the server is restarted per arm, the
 turns are sent in the same order for every arm).  Usage: edit_depth_repro.py OUT SERVER MODEL M_MESSAGES TOKENS_PER_MESSAGE ARM [ARM ...]
 ARM = shape:ctxcp:minstep  (minstep 0 = server default).  Env SWAP_EXTRA = more server flags, SWAP_PORT.  Live check, not a CI suite."""
-import copy, json, os, subprocess, sys, time, urllib.request
+import copy, json, os, subprocess, sys, time, urllib.error, urllib.request
 
 PORT = int(os.environ.get("SWAP_PORT", "8393"))
 WORDS = ("river stone lamp orchard violet copper meadow signal harbor quiet amber window falcon ledger thunder pencil garden marble "
@@ -20,8 +20,11 @@ def text(n, seed):
 def call(path, body=None, timeout=3600):
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=None if body is None else json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="GET" if body is None else "POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read()[:400]!r}")
 
 
 def build(shape, m, words):
@@ -53,6 +56,8 @@ def ask(msgs):
 
 def run_arm(out, server, model, m, words, arm):
     shape, cp, step = arm.split(":")
+    if shape == "agent" and m % 2 == 0:
+        m += 1                      # the last message must be a tool result (the server refuses a request that ends on an assistant tool call)
     d = os.path.join(out, arm.replace(":", "_"))
     os.makedirs(d, exist_ok=True)
     cmd = [server, "-m", model, "-c", str(m * words * 3 + 8000), "-np", "1", "-fa", "on", "--no-warmup", "--jinja", "--port", str(PORT), "--host", "127.0.0.1",
