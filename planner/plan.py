@@ -2,7 +2,7 @@
 """Placement planner. Reads the GGUF header, looks at free VRAM and RAM, and prints the llama-server settings:
 how many layers keep their experts on the GPU (--n-cpu-moe), how big the expert cache is, and the warm start settings.
 usage: plan.py MODEL.gguf [--ctx 32768] [--kv f16|q8_0] [--mtp] [--vram-gib X] [--ram-gib X] [--profile FILE] [--check NCMOE] [--json]
-Constants are calibrated on one machine (see doc.md): CUDA context + compute buffers ~0.65 GiB, safety margin 1.0 GiB (llama.cpp auto-fit uses 1 GiB), process RAM overhead 3.0 GiB."""
+Constants are calibrated on one machine (the 8 GB-GPU laptop; no separate calibration document exists, CLEANUP-1087): CUDA context + compute buffers ~0.65 GiB, safety margin 1.0 GiB (llama.cpp auto-fit uses 1 GiB), process RAM overhead 3.0 GiB."""
 import argparse, glob, json, os, re, subprocess, sys, collections
 try:
     import gguf
