@@ -2464,6 +2464,11 @@ def mtp_draft_ub_args(ls, extra):
     """["--spec-draft-n-ubatch", "512"] when llama-server has the flag and the user gave neither it nor its `=` form, else []."""
     if arg_after(extra, "--spec-draft-n-ubatch") is not None or any(str(x).startswith("--spec-draft-n-ubatch=") for x in extra):
         return []
+    env = os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "").strip()
+    if env.isdigit() and int(env) > 0:
+        # LAUNCHER-1433 (critic f7c54b6b M3, R22): your environment value is yours: not replaced by 512. It is also given as the flag, so the plan sizes the draft at it and the start line shows it
+        say(f"moe-cache: LLAMA_ARG_SPEC_DRAFT_N_UBATCH={env} is set: the MTP draft's micro-batch stays {env} (the launcher's own 512 is not added); the plan counts the draft at {env}")
+        return ["--spec-draft-n-ubatch", env]
     try:
         has = "--spec-draft-n-ubatch" in ls_help(ls)
     except Exception:
@@ -5000,8 +5005,11 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 u = next((x for x in (4096, 2048, 1024, 512) if x <= cap), cap)
                 say(f"moe-cache: your batch size {bp['user_b']} ({bp['b_src']}) caps the micro-batch: planned at -ub {u}, not the -ub {tuned['ub']} the plan would pick")
                 kw["ub"] = u
-                kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], str(u), kw["free_source"])
+                kw["measured"] = measured_loads(a, ls, model, ctx, kv_plan, machine, kw["plugin"], kw["mtp"], str(u), kw["free_source"], draft_ub=kw["mtp_draft_ub"])
                 tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
+            if kw["mtp"] and kw["mtp_draft_ub"] is None and int(tuned.get("ub") or 0) > 2048 and not getattr(a, "cpu_only", False):
+                # critic f7c54b6b M2: a server without --spec-draft-n-ubatch drafts at the target's -ub; past 2048 the draft estimate is an extrapolation and was short on the PC (Qwen4-35B-A3B, 64k, -ub 4096: about 1.9 GiB planned, about 2.6 GiB loaded)
+                say(f"moe-cache: WARNING: this llama-server has no --spec-draft-n-ubatch, so the MTP draft runs at -ub {tuned['ub']}; its GPU memory is planned from a line measured at -ub 512 and 2048 and may be short here (a PC load at -ub 4096 needed about 0.7 GiB more): a newer llama-server, a smaller -ub (--ub 2048) or --no-mtp avoids it", err=True)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
                     "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
