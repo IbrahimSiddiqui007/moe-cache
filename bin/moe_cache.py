@@ -1122,7 +1122,7 @@ def list_devices_crash_note(ls, rc, text):
     if u == 0xC000013A:
         return None                  # STATUS_CONTROL_C_EXIT: a Ctrl-C (say_exit treats it as quiet), not a crash
     # POSIX: killed by a signal (negative) or the shell's 128+signal (134 abort, 139 segfault). Windows: an NTSTATUS error code (0xC...), except STATUS_CONTROL_C_EXIT (a Ctrl-C, not a crash)
-    crashed = rc in (-11, -6, -7, -4, -8, 134, 139) or (u >= 0xC0000000 and (rc > 0 or rc < -(1 << 20)))      # SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE (and 128+): not -2 (Ctrl-C) or -9 (kill)
+    crashed = rc in (-11, -6, -7, -4, -8, 132, 134, 135, 136, 139) or (u >= 0xC0000000 and (rc > 0 or rc < -(1 << 20)))      # SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE as -N or as the shell codes 128+N (132 134 135 136 139): not -2 (Ctrl-C) or -9 (kill)
     # the server's own header, then a device row (arg.cpp: "Available devices:" and "  NAME: DESC (N MiB, M MiB free)"): a `warning:` or `error:` line is not a device
     if not crashed or not re.search(r"^Available devices:[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]+\S+: .*\d+ MiB", text, re.M):
         return None
@@ -5867,12 +5867,27 @@ def hf_pick_draft_file(files, tag, md, types):
         return best
     asked = {"mtp": "draft-mtp" in types, "dspark": "draft-dspark" in types, "dflash": any(t in types for t in ("draft-dflash", "draft-dflash2", "draft-lilicorr")),
              "eagle3": "draft-eagle3" in types}
-    for kind, kw in (("mtp", "mtp-"), ("dspark", "dspark-"), ("dflash", "dflash-"), ("eagle3", "eagle3-")):
+    # LAUNCHER-1497 L2: with explicit types the server runs its sidecar tasks in the order mtp, dflash, eagle3, dspark and the first sets the draft path;
+    # with none it infers one from the repo's files (mtp > dspark > dflash > eagle3)
+    for kind, kw in ((("mtp", "mtp-"), ("dflash", "dflash-"), ("eagle3", "eagle3-"), ("dspark", "dspark-")) if types else
+                     (("mtp", "mtp-"), ("dspark", "dspark-"), ("dflash", "dflash-"), ("eagle3", "eagle3-"))):
         if asked[kind] or not types:
             sib = sibling(primary or "", kw)
             if sib:
                 return sib, kind
     return (primary, "") if primary else (None, None)
+
+
+def hf_snapshot_dir(root):
+    """LAUNCHER-1497 L1: the snapshot folder the server reads from a cache: the commit named by refs/main (hf-cache.cpp), else every snapshot ('*', the first copy of a
+    path wins). The online repo list the server prefers when it can reach the hub may differ: this is what the cache holds."""
+    try:
+        ref = open(os.path.join(os.path.dirname(root), "refs", "main"), encoding="utf-8").read().strip()
+        if ref and os.path.isdir(os.path.join(root, ref)):
+            return os.path.join(root, ref)
+    except OSError:
+        pass
+    return os.path.join(root, "*")
 
 
 def hf_draft_cached(spec, env, md=None, types=()):
@@ -5885,8 +5900,8 @@ def hf_draft_cached(spec, env, md=None, types=()):
     import glob
     root = os.path.join(base, "models--" + repo.replace("/", "--"), "snapshots")
     found = {}
-    for f in sorted(glob.glob(os.path.join(root, "*", "**", "*.gguf"), recursive=True)):
-        rel = os.path.relpath(f, root).replace("\\", "/").split("/", 1)[-1]      # the repo path: without the snapshot folder
+    for f in sorted(glob.glob(os.path.join(hf_snapshot_dir(root), "**", "*.gguf"), recursive=True)):
+        rel = os.path.relpath(f, hf_snapshot_dir(root)).replace("\\", "/")      # the repo path: relative to the snapshot folder
         found.setdefault(rel, f)
     rel, kind = hf_pick_draft_file(list(found), tag, md, list(types))
     return (found[rel], kind) if rel else (None, None)
@@ -5897,7 +5912,7 @@ def draft_repo_missing_line(hfd, md):
     if (hfd, md) in _MTP_NOTE_SHOWN:
         return
     _MTP_NOTE_SHOWN.add((hfd, md))
-    what = f"file {md} of draft repo {hfd} is not in the cache" if md else f"draft repo {hfd} is not downloaded yet"
+    what = f"file {md} of draft repo {hfd} is not in the cache" if md else (f"draft repo {hfd} has no file for that tag in the cache (not downloaded yet)" if ":" in hfd else f"draft repo {hfd} is not downloaded yet")
     print(f"moe-cache: {what}, so the memory plan counts neither the draft model's size nor whether it carries an MTP head; add --spec-type draft-mtp if it does", file=sys.stderr)
 
 
@@ -5984,7 +5999,7 @@ def hf_repo_in_cache(repo, env):
     if not base:
         return False
     root = os.path.join(base, "models--" + repo.partition(":")[0].replace("/", "--"), "snapshots")
-    return bool(glob.glob(os.path.join(root, "*", "**", "*.gguf"), recursive=True))
+    return bool(glob.glob(os.path.join(hf_snapshot_dir(root), "**", "*.gguf"), recursive=True))
 
 
 def mtp_head_unchecked(args, env=None):
