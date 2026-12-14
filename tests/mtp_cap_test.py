@@ -110,5 +110,15 @@ try:
     check(ub_of(pl) == "2048" and "planned at -ub 2048 instead of 4096" in txt, f"MOE_CACHE_NO_AUTOTUNE=1: the cap still holds ({ub_of(pl)})")
 finally:
     os.environ.pop("MOE_CACHE_NO_AUTOTUNE")
+# 10. P4 (critic 24d15b7c): a config.ini spec-type is your own MTP flag too: no --spec-draft-n-ubatch added, so the cap fires with the cause "your own MTP flags"
+_ini = os.path.join(tmp, "config.ini")
+open(_ini, "w").write("[*]\nspec-type = draft-mtp\n")
+_old_sys = mc.LLAMA_SYSTEM_CONFIG
+mc.LLAMA_SYSTEM_CONFIG = _ini
+try:
+    pl, txt = run(fake_server("ls_flag", True), ["--long-prompt"])
+    check(ub_of(pl) == "2048" and "your own MTP flags" in txt, f"config.ini spec-type on a server with the flag: capped at 2048, cause is your own flags ({ub_of(pl)})")
+finally:
+    mc.LLAMA_SYSTEM_CONFIG = _old_sys
 print("mtp_cap_test:", "ok" if not bad else f"{bad} failure(s)")
 sys.exit(1 if bad else 0)
