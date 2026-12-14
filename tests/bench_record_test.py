@@ -200,10 +200,15 @@ import io as _io, contextlib as _cl
 _err = _io.StringIO()
 with _cl.redirect_stderr(_err):
     o3 = rr.outputs_from(runs3_)
-check(o3["identical_to_baseline"] == "not recorded" and o3["runs_without_text_hash"] == ["moe-cache#3"] and "not recorded" in _err.getvalue(), "a missing text hash -> identical 'not recorded' for the whole set, the run is named and one line is printed")
+check(o3["identical_to_baseline"] == "not recorded" and o3["runs_without_text_hash"] == ["moe-cache#3"] and "failed or have no answer-text hash" in _err.getvalue(), "a missing text hash -> identical 'not recorded' for the whole set, the run is named and one line is printed")
 runs4_ = json.loads(json.dumps(runs)); runs4_[1]["ok"] = False
 with _cl.redirect_stderr(_io.StringIO()):
     check(rr.outputs_from(runs4_)["identical_to_baseline"] == "not recorded", "a failed run (ok false) also makes the set 'not recorded'")
+runs5_ = [json.loads(json.dumps(r)) for r in runs if r["arm"] == "stock"]; runs5_[1]["text_sha256"] = rr.NR
+_e5 = _io.StringIO()
+with _cl.redirect_stderr(_e5):
+    o5 = rr.outputs_from(runs5_)
+check(o5["runs_without_text_hash"] == ["stock#2"] and o5["identical_to_baseline"] == "not checked" and "failed or have no answer-text hash" in _e5.getvalue(), "a single-arm set with a missing hash is not dropped silently: named and printed")
 check(rr.outputs_from(runs)["identical_to_baseline"] == "yes" and "runs_without_text_hash" not in rr.outputs_from(runs), "a complete set is unchanged")
 check(rr.validate({**rec, "outputs": o3}, schema) == [], "the 'not recorded' record still validates against the schema")
 d = rr.details_lines(rec, section=80, date="11-03")

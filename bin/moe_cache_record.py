@@ -1186,10 +1186,12 @@ def outputs_from(runs, baseline_arm="stock"):
     if baseline_arm in per and len(per) > 1:
         ident = "yes" if all(v == per[baseline_arm] and len(v) == 1 for v in per.values()) else "no"
     out = {"text_sha256_by_arm": {a: sorted(v) for a, v in per.items()} or NR, "identical_to_baseline": ident, "baseline_arm": baseline_arm}
-    if missing and len({r["arm"] for r in runs}) > 1:
-        out["identical_to_baseline"] = "not recorded"
+    if missing:
         out["runs_without_text_hash"] = missing
-        print(f"moe-cache record: identical_to_baseline is 'not recorded': run(s) {', '.join(missing)} have no answer-text hash, so the set cannot be compared", file=sys.stderr)
+        if len({r["arm"] for r in runs}) > 1:
+            out["identical_to_baseline"] = "not recorded"
+        print(f"moe-cache record: run(s) {', '.join(missing)} are failed or have no answer-text hash"
+              + ("; identical_to_baseline is 'not recorded' (the set cannot be compared)" if out["identical_to_baseline"] == "not recorded" else ""), file=sys.stderr)
     return out
 
 

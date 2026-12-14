@@ -490,7 +490,7 @@ r24 = cb.run_conversation(u24, "stock", 8192, 32, 42, "", "m", 30, None, 2, None
 check(all(q["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "none"} for q in S24.requests) and r24["reasoning_effort_sent"] == "none",
       "the launcher's fixed Inkling template still reads reasoning_effort: the bench sends enable_thinking false and reasoning_effort none, as a client would")
 
-# F3 (critic 4082b866): end to end through build_record -> outputs_from: the same questions, different answers per arm -> different text hashes per arm, never the user-turn hash
+# F3 (critic 4082b866): build_record keeps each run's own answer hash (conversation_bench itself never calls outputs_from; its record says 'not checked'): the same questions, different answers per arm -> different text hashes per arm, never the user-turn hash
 def with_answers(run, answers):
     r = json.loads(json.dumps(run)); r["settings"] = run.get("settings")
     for tn, a in zip(r["turns"], answers): tn["answer_sha256"] = a
