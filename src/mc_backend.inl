@@ -1298,6 +1298,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             ctx = t.ctx;
             g = t.g;
             ga = t.ga;
+            mctmpl::forget_alloc(ctx);              // PLUGIN-1469: the kept addresses may be in a buffer the allocator has freed since: place every tensor again
             node_clones = t.node_clones;
             std::unordered_set<const ggml_tensor *> seen;
             size_t ei = 0;
