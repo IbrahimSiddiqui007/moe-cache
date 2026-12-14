@@ -174,10 +174,7 @@ try:
     mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
     os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
     # critic 8c86cfaa: the served-OOM advice names where MTP is set
-    _la = mc.LAUNCHER_ADDED_MTP[0]
-    mc.LAUNCHER_ADDED_MTP[0] = True
-    check(mc.mtp_off_advice(["x", "--spec-type", "draft-mtp"], {}) == "Restart with --no-mtp", "advice: the launcher's own MTP flags: --no-mtp is enough")
-    mc.LAUNCHER_ADDED_MTP[0] = False
+    check(mc.mtp_off_advice(["x", "--spec-type", "draft-mtp"], {}, launcher_added=True) == "Restart with --no-mtp", "advice: the launcher's own MTP flags: --no-mtp is enough")
     _a = mc.mtp_off_advice(["x", "--spec-type", "draft-mtp"], {})
     check("--spec-type on your command line" in _a and "--no-mtp does not" in _a and "Restart with --no-mtp" not in _a, f"advice: MTP from your own --spec-type is named, --no-mtp is not promised [{_a}]")
     _a = mc.mtp_off_advice(["x"], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp,ngram-simple"})
@@ -188,12 +185,9 @@ try:
         _a = mc.mtp_off_advice(["x"], {})
         check("config.ini" in _a, f"advice: MTP from a config.ini is named [{_a}]")
         check(_a.count("config.ini") == 1 and "LLAMA_ARG_SPEC_TYPE" not in _a and "command line" not in _a, f"advice: a config.ini spec-type is named exactly once and no other source is blamed [{_a}]")
-        mc.LAUNCHER_ADDED_MTP[0] = True
-        check("Restart with --no-mtp" not in mc.mtp_off_advice(["x"], {}, launcher_added=False), "advice: launcher_added=False beats a stale global True (the plan's own answer)")
-        mc.LAUNCHER_ADDED_MTP[0] = False
-        check(mc.mtp_off_advice(["x"], {}, launcher_added=True).startswith("Restart with --no-mtp"), "advice: launcher_added=True beats a stale global False")
+        check("Restart with --no-mtp" not in mc.mtp_off_advice(["x"], {}, launcher_added=False), "advice: launcher_added=False: --no-mtp is not promised")
+        check(mc.mtp_off_advice(["x"], {}, launcher_added=True).startswith("Restart with --no-mtp"), "advice: launcher_added=True: --no-mtp")
         mc.LLAMA_SYSTEM_CONFIG = "/nonexistent/config.ini"          # no config.ini source for the cases below
-        mc.LAUNCHER_ADDED_MTP[0] = False
         import gguf_plan as _gp, tempfile as _tf2
         _md = os.path.join(_tf2.mkdtemp(), "draft.gguf"); open(_md, "wb").write(b"x")
         _old_is = _gp.draft_gguf_is_mtp
@@ -210,17 +204,22 @@ try:
 
         _a = mc.mtp_off_advice(["x"], {})
         check("--no-mtp" in _a and "does not" not in _a.split("--no-mtp")[0] and "Restart with --no-mtp" not in _a, f"advice: no source found and not the launcher's: never promises --no-mtp [{_a}]")
-        mc.LAUNCHER_ADDED_MTP[0] = True
-        check(mc.mtp_off_advice(["x"], {}) == "Restart with --no-mtp", "advice: launcher's own MTP, nothing else: --no-mtp")
-        # critic 6ab969f4: LAUNCHER_ADDED_MTP is reset by every mtp_args call
-        mc.LAUNCHER_ADDED_MTP[0] = True
+        check(mc.mtp_off_advice(["x"], {}, launcher_added=True) == "Restart with --no-mtp", "advice: launcher's own MTP, nothing else: --no-mtp")
+        # the answer travels with mtp_args' result, no global
+        check(getattr(mc.mtp_args(True, False, "ls", "m.gguf", []), "added", False) is True and getattr(mc.mtp_args(False, False, "ls", "m.gguf", []), "added", False) is False and getattr(mc.mtp_args(True, False, "ls", "m.gguf", ["--spec-type", "ngram-simple"]), "added", False) is False, "mtp_args(...).added: True when the launcher put the flags on, False otherwise")
+        check(not hasattr(mc, "LAUNCHER_ADDED_MTP"), "no process-global LAUNCHER_ADDED_MTP")
+        # an uncached -hfd draft is named as not checked yet
+        _o3 = (mc.hf_draft_cached, mc.resolve_draft_model)
         try:
-            mc.mtp_args(False, False, "ls", "m.gguf", [], exact=True)
-        except Exception:
-            pass
-        check(mc.LAUNCHER_ADDED_MTP[0] is False, "mtp_args resets LAUNCHER_ADDED_MTP at its start")
+            mc.resolve_draft_model = lambda args, env=None: (None, "org/repo")
+            mc.hf_draft_cached = lambda *a_, **k_: (None, None)
+            _a = mc.mtp_off_advice(["x", "-hfd", "org/repo"], {})
+            check("-hfd org/repo" in _a and "not checked yet" in _a, f"advice: an uncached -hfd draft is named as not checked yet [{_a}]")
+            check(mc.mtp_head_unchecked(["x", "-hfd", "org/repo"], {}) is True and mc.mtp_head_unchecked(["x", "--spec-type", "ngram-simple", "-hfd", "org/repo"], {}) is False, "mtp_head_unchecked: only with no spec-type and nothing downloaded")
+        finally:
+            mc.hf_draft_cached, mc.resolve_draft_model = _o3
     finally:
-        mc.LLAMA_SYSTEM_CONFIG = _o2; mc.LAUNCHER_ADDED_MTP[0] = _la
+        mc.LLAMA_SYSTEM_CONFIG = _o2
     # F2: spec-draft-n-ubatch in a config.ini counts like the variable (the command line beats both; the variable beats the file)
     import tempfile as _tf
     _ini = os.path.join(_tf.mkdtemp(), "config.ini"); open(_ini, "w").write("[*]\nspec-draft-n-ubatch = 4096\n")

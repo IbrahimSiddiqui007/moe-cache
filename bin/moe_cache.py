@@ -2437,14 +2437,16 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense,
     return on, why, side
 
 
-LAUNCHER_ADDED_MTP = [False]        # set when mtp_args put the MTP flags on the command: the served-OOM advice then tells --no-mtp from your own settings
+class MtpArgs(list):
+    """mtp_args' result: the --spec-* arguments, and .added = True when the launcher put the MTP flags on (the served-OOM advice then tells --no-mtp from your own settings). The answer travels with the plan; there is no process-global."""
+    added = False
 
 
-def mtp_off_advice(cmd, env=None, launcher_added=None):
+def mtp_off_advice(cmd, env=None, launcher_added=False):
     """What stops MTP at the next start, for the served-OOM line (critic 8c86cfaa): --no-mtp removes only the flags the launcher added; MTP from your own --spec-type, LLAMA_ARG_SPEC_TYPE or a
     config.ini stays on until you remove it there, so name each source that is set."""
     env = os.environ if env is None else env
-    added = LAUNCHER_ADDED_MTP[0] if launcher_added is None else bool(launcher_added)         # the plan's own answer when the caller has it (run_launch_plan sets the flag from the plan)
+    added = bool(launcher_added)         # the plan's own answer (mtp_args(...).added), passed by every caller
     srcs = []
     if "draft-mtp" in [t.strip() for t in str(env.get("LLAMA_ARG_SPEC_TYPE", "")).split(",")]:       # one source each: spec_type_values would add the config.ini to every call
         srcs.append("LLAMA_ARG_SPEC_TYPE in the environment")
@@ -2463,6 +2465,12 @@ def mtp_off_advice(cmd, env=None, launcher_added=None):
         md = hfd = None
     if (md or hfd) and not added and not any("spec-type" in x or "SPEC_TYPE" in x for x in srcs) and mtp_in_args([str(x) for x in cmd], env):      # L: only a draft that is an MTP head (as mtp_in_args reads it) is named
         srcs.append(f"your draft model ({md or hfd}; set by -md/-hfd, its environment variable or the config.ini)")
+    if not srcs and not added and mtp_head_unchecked([str(x) for x in cmd], env):
+        try:
+            _md2, _hfd2 = resolve_draft_model([str(x) for x in cmd], env)
+        except Exception:
+            _hfd2 = None
+        srcs.append(f"your draft model (-hfd {_hfd2}), not checked yet: it is not downloaded, so it is not known whether it is an MTP head")
     if not srcs:
         if added:
             return "Restart with --no-mtp"
@@ -2473,7 +2481,6 @@ def mtp_off_advice(cmd, env=None, launcher_added=None):
 def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
     has a head, llama-server --help."""
-    LAUNCHER_ADDED_MTP[0] = False       # per call: a later launch in the same process must not inherit it (critic 6ab969f4 Low)
     user_spec = arg_after(extra, "--spec-type", "--model-draft", "-md") is not None
     if exact:                       # LAUNCHER-984: --exact turns every token-changing mode off (an explicit --mtp is refused in approx_stage)
         return []
@@ -2497,10 +2504,11 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False)
         say(why + (f"; plus {' '.join(dub)} (the draft context's micro-batch{': less GPU memory' if dub[1] == str(MTP_DRAFT_UB) else ''})" if dub else ""))
     if not on:
         return []
-    LAUNCHER_ADDED_MTP[0] = True
-    return (MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
+    r = MtpArgs(MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
             + dub
             + (["-md", side[0]] if side else []))
+    r.added = True
+    return r
 
 def server_has_draft_ub(ls):
     try:
@@ -3410,7 +3418,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             # Vulkan's text only (served_oom_line); CUDA / ROCm say it differently and are not caught here (untested there, and on Windows). Any graph's failure
             # counts, the target's own too (conservative: one more CPU layer). Limits: one served entry per plan key (a failure with another draft micro-batch
             # replaces it); it does not expire on free-memory change, only by age (EDGE_MAX_AGE_DAYS); a user --n-cpu-moe only skips the stage that applies it, the entry stays stored.
-            if seen["ready"] and not seen.get("served_oom") and served_oom_line(line) and mtp_in_args(cmd):
+            if seen["ready"] and not seen.get("served_oom") and served_oom_line(line) and (mtp_in_args(cmd) or mtp_head_unchecked(cmd)):
                 seen["served_oom"] = True
                 saved = False
                 if rec is not None:
@@ -3418,7 +3426,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                         saved = rec.served_oom()
                     except Exception:
                         saved = False
-                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. " + mtp_off_advice(cmd, launcher_added=mtp_added)
+                say("moe-cache: MTP ran out of GPU memory while serving: this request failed and later ones may too. " + mtp_off_advice(cmd, launcher_added=bool(mtp_added))
                     + (", or restart: the next start with this plan takes one more expert layer on the CPU unless you set --n-cpu-moe" if saved else ""), err=True)
             if b"buffer size" in line or b"offloaded " in line:           # LAUNCHER-1131: the load's own buffer lines (a measurement of this plan)
                 seen.setdefault("buf", []).append(line.decode(errors="replace").strip()) if len(seen.get("buf", ())) < 400 else None
@@ -5850,6 +5858,18 @@ def mtp_in_args(args, env=None):
         except Exception:
             return False
     return False
+
+
+def mtp_head_unchecked(args, env=None):
+    """True when no spec-type is given and the draft is a -hfd repo that is not downloaded yet: whether it is an MTP head cannot be read (mtp_in_args says False then). The served-OOM advice names it as unchecked rather than say nothing."""
+    try:
+        args = [str(x) for x in args]
+        e = os.environ if env is None else env
+        types = spec_type_values(args, e)
+        md, hfd = resolve_draft_model(args, e)
+        return bool(hfd) and not types and not hf_draft_cached(hfd, e, md, types)[0]
+    except Exception:
+        return False
 
 
 def mtp_head_loaded_lazy(ls, machine):
@@ -9355,8 +9375,9 @@ def _launch_plan(a, extra, argv, machine):
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
     # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
     extra += template_own_note(a, extra, model) if (a.exact or a.stock) else template_stage(a, extra, model, dry)
-    extra += mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False))
-    mtp_added = LAUNCHER_ADDED_MTP[0]          # this plan's own answer: carried on the plan, so another plan in the same process cannot change it
+    _mtp = mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False))
+    extra += _mtp
+    mtp_added = bool(getattr(_mtp, "added", False))          # this plan's own answer: carried on the plan
     extra += sampling_args(a.no_sampling_defaults or a.exact or a.stock, a.agent, model, extra)
     host = bind_host(extra)
     if not (host == "" or __import__("moe_cache_lan").is_loopback_host(host)) and not api_key:
@@ -9702,7 +9723,7 @@ def run_launch_plan(plan):
         _LOAD_RECORDER[0] = None
     release_setup_job_windows()          # critic 644ebfd7 M1: setup is over, the launcher's own job stops killing on close (llama-server gets its own job)
     return run_child(cmd, dict(os.environ, **dict(env + key_env)), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
-                     allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=getattr(plan, "mtp_added", None))
+                     allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=bool(getattr(plan, "mtp_added", False)))
 
 
 def warm_save_wait(n_tokens, last_tokens, bytes_per_token, poll=10, idle_polls=2, per_gb=20, small_wait=180, small_per_gb=30, small_cap=600):
