@@ -121,7 +121,12 @@ with tempfile.TemporaryDirectory() as tmp:
     rg = ui.plan_model(big, ram="4", vram="16", ctx=8192)
     check("fits in GPU memory" in rg["verdict"], f"M2: fits the GPU: says so ({rg['verdict']})")
     check("not a MoE" not in " ".join(r["reasons"]) and r["summary"].startswith("Dense model"), "2: its summary is the dense one")
-    r2 = ui.plan_model(d27, ram="40", ctx=8192)
+    _si = ui.system_info                    # the page reads the machine's free GPU memory: with a card that has room the 27B file fits it ("fits in GPU memory"), so the test pins "no GPU found"
+    ui.system_info = lambda *a_, **k_: dict(_si(*a_, **k_), vram_free=None)
+    try:
+        r2 = ui.plan_model(d27, ram="40", ctx=8192)
+    finally:
+        ui.system_info = _si
     check(r2["kind"] == "dense" and "fits in RAM" in r2["verdict"], f"2: dense model that fits: plain llama-server verdict ({r2['verdict']})")
     html = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
     check('dense-model' in html and html.count("moe-only") >= 8 and 'id="approx" class="moe-only"' in html and 'p.kind == "dense"' in html,
