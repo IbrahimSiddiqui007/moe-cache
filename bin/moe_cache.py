@@ -4204,6 +4204,11 @@ def server(argv):
         for n in notes:
             say("moe-cache: " + n, err=True)
         return 0
+    ex_ = [str(x) for x in (extra or [])]
+    for i_, x_ in enumerate(ex_):          # LAUNCHER-1521 L2 (R22): llama.cpp's -fa takes on|off|auto; a bare -fa makes llama-server refuse to start, and said nothing here before
+        if x_ in ("-fa", "--flash-attn") and (i_ + 1 >= len(ex_) or ex_[i_ + 1].startswith("-")):
+            say("moe-cache: warning: your -fa has no value (on, off or auto): llama-server will refuse to start with it", err=True)
+            break
     a.autotune_probe = not (a.dry_run or a.plan_json)       # LAUNCHER-994: only a real start measures; everything that just describes the launch reads the stored pick
     plan = launch_plan(a, extra, argv, quiet=a.plan_json)
     if a.autotune_probe:
@@ -5634,7 +5639,10 @@ def gpu_stage(a, ls, win, machine, extra=None):
                         say(f"moe-cache: GPU {g[1]} ({g[0]}): {a.vram} GiB free (read from the server's --list-devices: no nvidia-smi and no amdgpu sysfs figure on this machine; --vram GiB to override)")
                         said_gpu = True
                     else:
-                        a.gpu_why = "the one discrete GPU in the server's device list has no usable memory figure"
+                        if g and g[2] == 0 and g[3] > 0 and not is_igpu_name(g[1]):
+                            a.gpu_why = f"the one discrete GPU in the server's device list ({g[1]}) reports 0 MiB free of {g[3]} MiB right now: no usable memory figure to plan with (free some GPU memory and start again, or --vram GiB)"      # LAUNCHER-1514 F2': 0 free is said as 0 free, not as 'no figure'
+                        else:
+                            a.gpu_why = "the one discrete GPU in the server's device list has no usable memory figure"
                 else:
                     a.gpu_why = "the server's device list has no discrete GPU"
         except Exception:
@@ -6322,6 +6330,8 @@ def fa_key(args, default):
     v = fa_value(args)
     if v is None:
         return default
+    if v == "" or v.startswith("-"):
+        return "on"          # LAUNCHER-1521 L2: a bare -fa (nothing after it, or the next flag) is an ERROR in llama.cpp b12969 (arg.cpp:1746-1760; warned at start); "on" is only the record's label
     return "on" if v in ("on", "1", "true", "enabled") else "off" if v in ("off", "0", "false", "disabled") else v
 
 
@@ -8182,7 +8192,11 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         from gguf_plan import dense_ffn_split
         free = float(a.vram) * 2**30 if a.vram else machine.free_vram_bytes()
         if free and mm_bytes:
+            free_before = free
             free = max(free - (mm_bytes + MMPROJ_VRAM_HEADROOM), 0.0)           # a vision projector's weights and compute buffer sit in VRAM too (same as the tuner)
+            if free == 0.0:      # LAUNCHER-1514: the projector took it all: say that, not "the GPU reports 0 free" (the card has memory)
+                say(f"moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: the free GPU memory ({free_before / 2**20:.0f} MiB) is all taken by the vision projector and its headroom ({(mm_bytes + MMPROJ_VRAM_HEADROOM) / 2**20:.0f} MiB)")
+                return None
         kv_q8 = kv_plan_type(extra, kv_q8)       # your own cache type after -- counts; q4_0 is sized as q4_0 (LAUNCHER-1063)
         margin = a.gpu_margin if a.gpu_margin is not None else 0.25
         if getattr(a, "cpu_gpu_split", None):
@@ -8192,7 +8206,10 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         say(f"moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers ({type(e).__name__}: {e})")       # R22: never a silent skip
         return None
     if not r:
-        say("moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: " + ("; ".join(why) or "the plan did not apply"))
+        _why = "; ".join(why) or "the plan did not apply"
+        if "reports 0 MiB free" in (getattr(a, "gpu_why", None) or ""):
+            _why = _why.replace("the free GPU memory is unknown (no GPU found, or --vram not given)", "the card reports 0 MiB free right now (see the GPU memory line above)")      # LAUNCHER-1514: 0 free is said as 0 free, not as 'no GPU found'
+        say("moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: " + _why)
         return None
     if r["n_off"] is None:
         say(f"moe-cache: dense model: the KV cache for {ctx} tokens ({r['kv_gib']:.1f} GiB) leaves too little GPU memory even with every FFN weight in RAM; llama.cpp's --fit places the layers"

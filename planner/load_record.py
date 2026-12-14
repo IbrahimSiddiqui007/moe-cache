@@ -377,6 +377,8 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         out["non_expert_mib"], out["non_expert_mib_at"] = float(w["non_expert_mib"]), w.get("at")
     bkey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv))
     b = d["buffers"].get(bkey)
+    if b and fa and b.get("fa") and b["fa"] != fa:
+        b = None            # LAUNCHER-1521 L1: flash attention is not in the key, but a load that says it ran with another setting is not this plan's (an entry that says nothing, an older store, is used as before)
     for k in ("compute_mib", "context_mib"):
         if b and isinstance(b.get(k), (int, float)) and b[k] > 0:
             out[k], out[k + "_at"] = float(b[k]), b.get("at")
@@ -493,6 +495,8 @@ def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp, base=None,
                         diffs.append(f"KV type {v[j]} (this plan: {want[j]})")
                     elif name == "mtp":
                         diffs.append(("MTP on" if v[j] else "MTP off") + f" (this plan: MTP {'on' if want[j] else 'off'}; with MTP on llama.cpp also loads the MTP layer, so the weights differ)")
+            if not diffs and kind == "buffers" and fa and isinstance(e, dict) and e.get("fa") and e["fa"] != fa:
+                diffs.append(f"flash attention {e['fa']} (this plan: {fa})")          # same key, recorded with another -fa
             score = (len(diffs), -i)
             if diffs and (best is None or score < best[0]):
                 best = (score, diffs, e.get("at"))
