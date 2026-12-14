@@ -1,4 +1,4 @@
-# 0102 vk-submit-timers (TEST CODE, throwaway kit only): GGML_VK_SUBMIT_TIMERS=N splits ggml-vulkan graph_compute host time into record / submit / ready (small <400 nodes vs large) and sums submits outside graph_compute; with GGML_SCHED_HO_TIMERS the ho-timers line also splits issue_small into is_in / is_gc / is_tail. DECODE-1346 D2 kill test (minmax-research-1, 12-14).
+# 0103 vk-submit-timers (was 0102; renumbered: claude/hot-experts-d has 0102-ho-nan-tracer) (TEST CODE, throwaway kit only): GGML_VK_SUBMIT_TIMERS=N splits ggml-vulkan graph_compute host time into record / submit / ready (small <400 nodes vs large) and sums submits outside graph_compute; with GGML_SCHED_HO_TIMERS the ho-timers line also splits issue_small into is_in / is_gc / is_tail. DECODE-1346 D2 kill test (minmax-research-1, 12-14).
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
 index 4cf455d6b..5ba5c21b4 100644
 --- a/ggml/src/ggml-backend.cpp

@@ -1,0 +1,388 @@
+# 0104 vk-replay-ceiling (TEST CODE, throwaway kit only; OUTPUT CORRECTNESS NOT KEPT): GGML_VK_REPLAY_CEIL=1 records each small graph (< 400 nodes, stable uid) once into a secondary command buffer with its own descriptor sets and replays it; GGML_VK_DISPATCH_HASH=1 counts per uid whether the dispatch stream repeats; the vk-submit-timers line gains a split line (FA / no-FA graphs, replay and hash counts). Adds tests/test-vk-replay.cpp. DECODE-1346 D2 ceiling (plan review 37ba1307, minmax-research-1 12-14).
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-common.h b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+index 21662ccc3..88b5b3033 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-common.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+@@ -75,6 +75,14 @@ size_t vk_tensor_offset(const ggml_tensor * tensor);
+ uint32_t get_misalign_bytes(const ggml_backend_vk_context * ctx, const ggml_tensor * t);
+ void ggml_vk_wait_for_fence(ggml_backend_vk_context * ctx);
+ void ggml_pipeline_request_descriptor_sets(ggml_backend_vk_context *ctx, vk_pipeline& pipeline, uint32_t n);
++// 0104 (test code): dispatch hash, GGML_VK_DISPATCH_HASH=1
++extern bool vk_dh_on;
++extern uint64_t vk_dh_cur;
++static inline uint64_t vk_dh_fnv(uint64_t h, const void * p, size_t n) {
++    const uint8_t * b = (const uint8_t *) p;
++    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
++    return h;
++}
+ void ggml_pipeline_allocate_descriptor_sets(ggml_backend_vk_context * ctx);
+ void ggml_vk_submit(vk_context& ctx, vk::Fence fence);
+ uint32_t ggml_vk_find_queue_family_index(std::vector<vk::QueueFamilyProperties>& queue_family_props, const vk::QueueFlags& required, const vk::QueueFlags& avoid, int32_t compute_index, uint32_t min_num_queues);
+@@ -320,6 +328,19 @@ inline void ggml_vk_dispatch_pipeline(ggml_backend_vk_context* ctx, vk_context&
+     GGML_ASSERT(pipeline->parameter_count == descriptor_buffer_infos.size());
+     GGML_ASSERT(pipeline->push_constant_size == push_constant_size(push_constants));
+ 
++    if (vk_dh_on) {   // 0104 dispatch hash (test code): pipeline, push constants, descriptor ranges, workgroups
++        const VkPipeline pp = pipeline->pipeline;
++        vk_dh_cur = vk_dh_fnv(vk_dh_cur, &pp, sizeof(pp));
++        vk_dh_cur = vk_dh_fnv(vk_dh_cur, push_constant_data(push_constants), push_constant_size(push_constants));
++        for (const vk::DescriptorBufferInfo & b : descriptor_buffer_infos) {
++            const VkBuffer bb = b.buffer;
++            const uint64_t o[2] = { (uint64_t) b.offset, (uint64_t) b.range };
++            vk_dh_cur = vk_dh_fnv(vk_dh_cur, &bb, sizeof(bb));
++            vk_dh_cur = vk_dh_fnv(vk_dh_cur, o, sizeof(o));
++        }
++        const uint32_t w[3] = { wg0, wg1, wg2 };
++        vk_dh_cur = vk_dh_fnv(vk_dh_cur, w, sizeof(w));
++    }
+     const uint32_t descriptor_set_idx = ctx->descriptor_set_idx++;
+     vk::DescriptorSet& descriptor_set = ctx->descriptor_sets[descriptor_set_idx];
+ 
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index ae8bd5f8c..b376c6810 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1003,7 +1003,7 @@ static uint64_t vst_cur_nsub;
+ static double   vst_out_submit_us;   // submits outside graph_compute (event record, async copies, synchronize)
+ static uint64_t vst_out_nsub;
+ struct vst_acc { uint64_t calls; double nodes, total_us, submit_us, ready_us, nsub; };
+-static vst_acc  vst_small, vst_large;
++static vst_acc  vst_small, vst_large, vst_small_fa, vst_small_nofa;
+ static inline int64_t vst_now(void) {
+     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+ }
+@@ -1026,6 +1026,58 @@ static void vst_print_acc(const char * name, const vst_acc & a) {
+ }
+ // ---- end 0102 ---------------------------------------------------------------------------------------------------------
+ 
++// ---- 0104 vk-replay-ceiling (TEST CODE, throwaway kit only; CORRECTNESS NOT KEPT) ------------------------------------------
++// GGML_VK_REPLAY_CEIL=1: a small graph (< 400 nodes) seen 3 times with the same uid is recorded once into a secondary command
++// buffer with its own descriptor sets (full barriers before and after); later calls with the same uid, node count and buffer
++// generation execute it from today's primary buffer and skip ggml_vk_build_graph. Measures only what skipping recording is
++// worth (DECODE-1346 D2 ceiling, plan review 37ba1307). Host-side staging copies and cross-call barrier state are NOT replayed.
++// GGML_VK_DISPATCH_HASH=1: on the normal path, hash every dispatch (pipeline, push constants, descriptor ranges, workgroups) per
++// graph_compute call and count, per uid, how often the stream equals the previous call of the same uid (FA / no-FA graphs apart).
++#include <map>
++#include <tuple>
++#include <unordered_map>
++bool     vk_dh_on = false;
++uint64_t vk_dh_cur = 0;
++static int vrc_on = -1;
++static bool vrc_last_skipped = false;    // the last graph_compute call was a replay
++static bool vrc_active = false;            // recording redirected into vrc_sb
++static bool vrc_in_last = false;           // the build of the graph's last node is running
++static bool vrc_ok = false;                // the redirect was closed by the last node's ctx_end
++static void * vrc_ctx_raw = nullptr;
++static vk::CommandBuffer vrc_primary, vrc_sb;
++struct vrc_entry { vk::CommandBuffer sb; vk::DescriptorPool pool; bool ok = false; };
++static std::map<std::tuple<uint64_t, int, uint64_t>, vrc_entry> vrc_cache;
++static std::unordered_map<uint64_t, uint32_t> vrc_seen;
++static vk::CommandPool vrc_cmd_pool;
++static uint64_t vrc_hits[2], vrc_records[2], vrc_bad[2];
++static std::unordered_map<uint64_t, uint64_t> vdh_last;
++static uint64_t vdh_same[2], vdh_diff[2], vdh_first[2];
++static bool vrc_enabled(void) {
++    if (vrc_on < 0) {
++        const char * e = getenv("GGML_VK_REPLAY_CEIL");
++        vrc_on = (e && atoi(e) != 0) ? 1 : 0;
++        const char * h = getenv("GGML_VK_DISPATCH_HASH");
++        vk_dh_on = h && atoi(h) != 0;
++        if (vrc_on) { fprintf(stderr, "moe-cache: vk-replay-ceiling: ON (patch 0104, TEST CODE, output correctness not kept)\n"); }
++        if (vk_dh_on) { fprintf(stderr, "moe-cache: vk-dispatch-hash: on (patch 0104, test code)\n"); }
++    }
++    return vrc_on == 1;
++}
++static void vrc_full_barrier(vk::CommandBuffer cb) {
++    const vk::AccessFlags a = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite;
++    cb.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, { vk::MemoryBarrier{ a, a } }, {}, {});
++}
++// close the redirect: end the secondary, give the context its primary back, execute the secondary from it, full barrier after
++static void vrc_finish(vk_context_struct * c) {
++    vrc_sb.end();
++    c->s->buffer->buf = vrc_primary;
++    vrc_primary.executeCommands({ vrc_sb });
++    vrc_full_barrier(vrc_primary);
++    vrc_ok = vrc_in_last;
++    vrc_active = false;
++}
++// ---- end 0104 (globals) -------------------------------------------------------------------------------------------------
++
+ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+     if (ctx->seqs.empty()) {
+         if (fence) {
+@@ -7018,6 +7070,9 @@ void ggml_vk_ctx_end(vk_context& ctx) {
+     if (ctx->s == nullptr) {
+         return;
+     }
++    if (vrc_active && ctx.get() == vrc_ctx_raw) {   // 0104: close the recording redirect before the primary ends
++        vrc_finish(ctx.get());
++    }
+ 
+     // close open labels so this buffer is balanced; reopened in ggml_vk_ctx_begin
+     if (vk_instance.debug_utils_support) {
+@@ -17184,6 +17239,75 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+         ggml_vk_sync_buffers(ctx, compute_ctx);
+     }
+ 
++    // ---- 0104 vk-replay-ceiling: replay a recorded small graph, or start recording one ----
++    bool vrc_skip = false, vrc_recording = false;
++    vrc_last_skipped = false;
++    std::vector<vk::DescriptorSet> vrc_saved_sets;
++    std::vector<std::vector<vk::DescriptorBufferInfo>> vrc_saved_bindings;
++    uint32_t vrc_saved_idx = 0, vrc_saved_req = 0;
++    vrc_entry * vrc_e = nullptr;
++    int vrc_cls = 0;
++    if (vrc_enabled() && !vk_perf_logger_enabled && !ctx->device->serialize_submissions && cgraph->uid != 0 && cgraph->n_nodes < 400) {
++        for (int k = 0; k < cgraph->n_nodes; k++) { if (cgraph->nodes[k]->op == GGML_OP_FLASH_ATTN_EXT) { vrc_cls = 1; break; } }
++        const auto key = std::make_tuple(cgraph->uid, cgraph->n_nodes, ctx->device->buffer_destroy_count.load(std::memory_order_acquire));
++        auto it = vrc_cache.find(key);
++        if (it != vrc_cache.end() && it->second.ok) {
++            compute_ctx = ggml_vk_get_compute_ctx(ctx);
++            ggml_vk_sync_buffers(ctx, compute_ctx);
++            compute_ctx->s->buffer->buf.executeCommands({ it->second.sb });
++            ggml_vk_sync_buffers(ctx, compute_ctx);
++            ctx->unsynced_nodes_written.clear(); ctx->unsynced_nodes_written_expensive.clear(); ctx->unsynced_nodes_read.clear();
++            ctx->tensor_ctxs[0] = compute_ctx;
++            ggml_vk_ctx_end(compute_ctx);
++            compute_ctx->exit_tensor_idx = 0;
++            ctx->compute_ctx.reset();
++            ggml_vk_compute_forward(ctx, cgraph, cgraph->nodes[0], 0, false);
++            vrc_hits[vrc_cls]++;
++            vrc_skip = true;
++            vrc_last_skipped = true;
++        } else if (it == vrc_cache.end() && ++vrc_seen[cgraph->uid] >= 3 && vrc_cache.size() < 256) {
++            vk_device & dev = ctx->device;
++            if (!vrc_cmd_pool) {
++                vrc_cmd_pool = dev->device.createCommandPool(vk::CommandPoolCreateInfo({}, dev->compute_queue->queue_family_index));
++            }
++            vrc_entry & e = vrc_cache[key];
++            const uint32_t n_sets = 1024;
++            vk::DescriptorPoolSize ps(vk::DescriptorType::eStorageBuffer, NUM_DESCRIPTOR_BINDINGS * n_sets);
++            e.pool = dev->device.createDescriptorPool(vk::DescriptorPoolCreateInfo({}, n_sets, ps));
++            std::vector<vk::DescriptorSetLayout> layouts(n_sets, dev->dsl);
++            std::vector<vk::DescriptorSet> sets = dev->device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(e.pool, n_sets, layouts.data()));
++            const vk::DescriptorBufferInfo iq_grid_info{ dev->iq_grid_buf->buffer, 0, VK_WHOLE_SIZE };
++            std::vector<vk::WriteDescriptorSet> iq_writes;
++            for (const vk::DescriptorSet & set : sets) {
++                iq_writes.push_back({ set, IQ_GRID_BINDING, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &iq_grid_info });
++            }
++            dev->device.updateDescriptorSets(iq_writes, {});
++            e.sb = dev->device.allocateCommandBuffers(vk::CommandBufferAllocateInfo(vrc_cmd_pool, vk::CommandBufferLevel::eSecondary, 1))[0];
++            vk::CommandBufferInheritanceInfo inh{};
++            vk::CommandBufferBeginInfo bi(vk::CommandBufferUsageFlagBits::eSimultaneousUse, &inh);
++            e.sb.begin(bi);
++            // own descriptor sets for the recording, every set written (empty binding cache)
++            vrc_saved_sets.swap(ctx->descriptor_sets);
++            ctx->descriptor_sets = std::move(sets);
++            vrc_saved_bindings.swap(ctx->descriptor_set_bindings);
++            ctx->descriptor_set_bindings.assign(n_sets, {});
++            vrc_saved_idx = ctx->descriptor_set_idx; ctx->descriptor_set_idx = 0;
++            vrc_saved_req = ctx->pipeline_descriptor_set_requirements; ctx->pipeline_descriptor_set_requirements = 0;
++            // redirect the open primary into the secondary, after a full barrier in the primary
++            compute_ctx = ggml_vk_get_compute_ctx(ctx);
++            ggml_vk_sync_buffers(ctx, compute_ctx);
++            ctx->unsynced_nodes_written.clear(); ctx->unsynced_nodes_written_expensive.clear(); ctx->unsynced_nodes_read.clear();
++            vrc_primary = compute_ctx->s->buffer->buf;
++            vrc_sb = e.sb;
++            compute_ctx->s->buffer->buf = e.sb;
++            vrc_ctx_raw = compute_ctx.get();
++            vrc_active = true; vrc_ok = false; vrc_in_last = false;
++            vrc_recording = true;
++            vrc_e = &e;
++        }
++    }
++    // ---- end 0104 decision ----
++
+     // Submit after enough work has accumulated, to overlap CPU cmdbuffer generation with GPU execution.
+     // Estimate the amount of compute work using flops, and submit every 200 GFLOP
+     // (and scaled down based on total graph flops, so smaller models submit earlier).
+@@ -17205,6 +17329,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+     // small graphs gain nothing from splitting, each submit costs CPU time
+     uint64_t flops_per_submit = ctx->last_total_flops < 1'000'000'000ULL ? 0 :
+         std::clamp(ctx->last_total_flops / 40u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
++    if (vrc_recording) { flops_per_submit = 0; }   // 0104: one submit at the last node while recording
+ 
+     auto const submit_after = [&](int start, int end) {
+         if (ctx->device->serialize_submissions) {
+@@ -17236,7 +17361,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+         submit_count++;
+     };
+ 
+-    for (int i = 0; i < cgraph->n_nodes; i++) {
++    for (int i = 0; !vrc_skip && i < cgraph->n_nodes; i++) {
+         if (first_node_in_batch) {
+             submit_node_idx = i;
+         }
+@@ -17534,6 +17659,10 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+                       (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
+                       (i + ctx->num_additional_fused_ops >= last_node) ||
+                       (almost_ready && !ctx->almost_ready_fence_pending);
++        if (vrc_recording) {   // 0104
++            submit = i + ctx->num_additional_fused_ops >= last_node;
++            vrc_in_last = submit;
++        }
+ 
+         bool enqueued = ggml_vk_build_graph(ctx, cgraph, i, cgraph->nodes[submit_node_idx], submit_node_idx, i + ctx->num_additional_fused_ops >= last_node, almost_ready, submit);
+ 
+@@ -17581,7 +17710,23 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+         ctx->fused_ops_write_mask = 0;
+     }
+ 
+-    ctx->last_total_flops = total_flops;
++    if (vrc_recording) {   // 0104: close the redirect if the last node did not, give the shared descriptor sets back
++        if (vrc_active) {
++            vk_context c = ggml_vk_get_compute_ctx(ctx);
++            vrc_finish(c.get());
++            vrc_ok = false;
++        }
++        vrc_saved_sets.swap(ctx->descriptor_sets);
++        vrc_saved_bindings.swap(ctx->descriptor_set_bindings);
++        ctx->descriptor_set_idx = vrc_saved_idx;
++        ctx->pipeline_descriptor_set_requirements = vrc_saved_req;
++        ctx->unsynced_nodes_written.clear(); ctx->unsynced_nodes_written_expensive.clear(); ctx->unsynced_nodes_read.clear();
++        vrc_e->ok = vrc_ok;
++        if (vrc_ok) { vrc_records[vrc_cls]++; } else { vrc_bad[vrc_cls]++; }
++    }
++    if (!vrc_skip) {
++        ctx->last_total_flops = total_flops;
++    }
+ 
+     if (vk_perf_logger_enabled) {
+         // End the command buffer and submit/wait
+@@ -17692,12 +17837,17 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
+ }
+ 
+ static ggml_status ggml_backend_vk_graph_compute_timed(ggml_backend_t backend, ggml_cgraph * cgraph) {
+-    if (!vst_enabled()) {
++    const bool vst = vst_enabled();
++    vrc_enabled();   // reads GGML_VK_REPLAY_CEIL and GGML_VK_DISPATCH_HASH once
++    if (!vst && !vk_dh_on) {
+         return ggml_backend_vk_graph_compute_impl(backend, cgraph);
+     }
++    int cls = 0;   // 0104: 1 = the graph holds a FLASH_ATTN_EXT
++    for (int k = 0; k < cgraph->n_nodes; k++) { if (cgraph->nodes[k]->op == GGML_OP_FLASH_ATTN_EXT) { cls = 1; break; } }
++    vk_dh_cur = 1469598103934665603ULL;
+     vst_cur_submit_us = 0.0; vst_cur_ready_us = 0.0; vst_cur_nsub = 0;
+-    vst_in_gc = true;
+-    const int64_t t0 = vst_now();
++    vst_in_gc = vst;
++    const int64_t t0 = vst ? vst_now() : 0;
+     ggml_status st;
+     try {
+         st = ggml_backend_vk_graph_compute_impl(backend, cgraph);
+@@ -17705,16 +17855,37 @@ static ggml_status ggml_backend_vk_graph_compute_timed(ggml_backend_t backend, g
+         vst_in_gc = false;
+         throw;
+     }
+-    const double total = (double) (vst_now() - t0) * 1e-3;
+     vst_in_gc = false;
++    if (vk_dh_on && !vrc_last_skipped && cgraph->uid != 0 && cgraph->n_nodes < 400) {
++        auto it = vdh_last.find(cgraph->uid);
++        if (it == vdh_last.end()) { vdh_first[cls]++; vdh_last[cgraph->uid] = vk_dh_cur; }
++        else if (it->second == vk_dh_cur) { vdh_same[cls]++; }
++        else { vdh_diff[cls]++; it->second = vk_dh_cur; }
++    }
++    if (!vst) {
++        return st;
++    }
++    const double total = (double) (vst_now() - t0) * 1e-3;
+     vst_acc & a = cgraph->n_nodes < 400 ? vst_small : vst_large;
+     a.calls++; a.nodes += cgraph->n_nodes; a.total_us += total; a.submit_us += vst_cur_submit_us; a.ready_us += vst_cur_ready_us; a.nsub += (double) vst_cur_nsub;
++    if (cgraph->n_nodes < 400) {
++        vst_acc & b = cls ? vst_small_fa : vst_small_nofa;
++        b.calls++; b.nodes += cgraph->n_nodes; b.total_us += total; b.submit_us += vst_cur_submit_us; b.ready_us += vst_cur_ready_us; b.nsub += (double) vst_cur_nsub;
++    }
+     if (cgraph->n_nodes < 400 && vst_small.calls % vst_every == 0) {
+         fprintf(stderr, "moe-cache: vk-submit-timers: us/call;");
+         vst_print_acc("small", vst_small);
+         vst_print_acc("large", vst_large);
+         fprintf(stderr, " outside graph_compute: submit %.1f us and %.2f submits per small call (event record, copies, synchronize)\n",
+                 vst_out_submit_us / (double) vst_small.calls, (double) vst_out_nsub / (double) vst_small.calls);
++        fprintf(stderr, "moe-cache: vk-submit-timers-split: us/call;");
++        vst_print_acc("small_fa", vst_small_fa);
++        vst_print_acc("small_nofa", vst_small_nofa);
++        fprintf(stderr, " replay: hits fa %llu nofa %llu, recorded fa %llu nofa %llu, bad fa %llu nofa %llu; dispatch-hash same/diff/first: fa %llu/%llu/%llu nofa %llu/%llu/%llu\n",
++                (unsigned long long) vrc_hits[1], (unsigned long long) vrc_hits[0], (unsigned long long) vrc_records[1], (unsigned long long) vrc_records[0],
++                (unsigned long long) vrc_bad[1], (unsigned long long) vrc_bad[0],
++                (unsigned long long) vdh_same[1], (unsigned long long) vdh_diff[1], (unsigned long long) vdh_first[1],
++                (unsigned long long) vdh_same[0], (unsigned long long) vdh_diff[0], (unsigned long long) vdh_first[0]);
+     }
+     return st;
+ }
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 13de81422..e27480ba4 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -375,6 +375,7 @@ if (GGML_METAL AND NOT GGML_BACKEND_DL)
+ endif()
+ 
+ llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
++llama_build(test-vk-replay.cpp LINK ggml)
+ 
+ llama_build_and_test(test-backend-tensor.cpp LINK ggml)
+ llama_build_and_test(test-sleep.cpp LINK ggml)
+diff --git a/tests/test-vk-replay.cpp b/tests/test-vk-replay.cpp
+new file mode 100644
+index 000000000..039ec0f72
+--- /dev/null
++++ b/tests/test-vk-replay.cpp
+@@ -0,0 +1,59 @@
++// 0104 test (test code): the same small graph computed 20 times on Vulkan with new input data each time; output must match the
++// CPU backend every time. Run with GGML_VK_REPLAY_CEIL=1 (replays from the 4th call) and without.
++#include "ggml.h"
++#include "ggml-alloc.h"
++#include "ggml-backend.h"
++#include "ggml-cpu.h"
++#include "../ggml/src/ggml-impl.h"
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++
++static ggml_cgraph * build(ggml_context * ctx, ggml_tensor ** in, ggml_tensor ** w, ggml_tensor ** out) {
++    *w  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 256, 128);
++    *in = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 256);
++    ggml_tensor * x = ggml_mul_mat(ctx, *w, *in);           // 128
++    x = ggml_rms_norm(ctx, x, 1e-6f);
++    x = ggml_add(ctx, x, ggml_scale(ctx, x, 0.5f));
++    x = ggml_silu(ctx, x);
++    for (int i = 0; i < 40; i++) { x = ggml_add(ctx, ggml_scale(ctx, x, 0.9f), ggml_sqr(ctx, ggml_scale(ctx, x, 0.01f))); }
++    *out = x;
++    ggml_cgraph * g = ggml_new_graph(ctx);
++    ggml_build_forward_expand(g, x);
++    return g;
++}
++
++int main() {
++    ggml_backend_t gpu = ggml_backend_init_by_name("Vulkan0", nullptr);
++    if (!gpu) { printf("no GPU backend\n"); return 1; }
++    ggml_backend_t cpu = ggml_backend_cpu_init();
++    ggml_backend_t be[2] = { gpu, cpu };
++    ggml_context * cx[2]; ggml_tensor *in[2], *w[2], *out[2]; ggml_cgraph * g[2]; ggml_backend_buffer_t buf[2];
++    for (int b = 0; b < 2; b++) {
++        ggml_init_params p = { 64 * 1024 * 1024, nullptr, true };
++        cx[b] = ggml_init(p);
++        g[b] = build(cx[b], &in[b], &w[b], &out[b]);
++        buf[b] = ggml_backend_alloc_ctx_tensors(cx[b], be[b]);
++    }
++    g[0]->uid = 4242;   // what the scheduler does for a reused split
++    std::vector<float> wv(256 * 128), iv(256), o0(128), o1(128);
++    srand(1);
++    for (auto & v : wv) v = (rand() / (float) RAND_MAX - 0.5f) * 0.1f;
++    for (int b = 0; b < 2; b++) ggml_backend_tensor_set(w[b], wv.data(), 0, wv.size() * 4);
++    int bad = 0;
++    for (int it = 0; it < 20; it++) {
++        for (auto & v : iv) v = rand() / (float) RAND_MAX - 0.5f;
++        for (int b = 0; b < 2; b++) {
++            ggml_backend_tensor_set(in[b], iv.data(), 0, iv.size() * 4);
++            ggml_backend_graph_compute(be[b], g[b]);
++        }
++        ggml_backend_tensor_get(out[0], o0.data(), 0, 128 * 4);
++        ggml_backend_tensor_get(out[1], o1.data(), 0, 128 * 4);
++        double md = 0; for (int i = 0; i < 128; i++) md = fmax(md, fabs(o0[i] - o1[i]));
++        if (md > 1e-3) { bad++; }
++        printf("iter %2d max|gpu-cpu| %.2e %s\n", it, md, md > 1e-3 ? "MISMATCH" : "ok");
++    }
++    printf("%s: %d mismatches of 20\n", bad ? "FAIL" : "PASS", bad);
++    return bad ? 1 : 0;
++}
