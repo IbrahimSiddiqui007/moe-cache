@@ -228,7 +228,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # read by listing with GGML_VK_VISIBLE_DEVICES=0..M, and each card must match exactly one raw device by name and total MiB
     IG, RX, RX2, LP = ("AMD Radeon(TM) Graphics", 24000), ("AMD Radeon RX 9070 XT", 16304), ("AMD Radeon RX 7900 XT", 20000), ("llvmpipe (LLVM 19.1.7, 256 bits)", 32000)
     class RawMachine:
-        def __init__(self, raw): self.raw, self.calls = raw, []
+        def __init__(self, raw):
+            self.raw, self.calls = raw, []
+            mc._VK_RAW_CACHE.clear()          # each fake machine is a new launch
         def list_devices_env(self, ls, env):
             want = [int(x) for x in env["GGML_VK_VISIBLE_DEVICES"].split(",")]
             self.calls.append(env["GGML_VK_VISIBLE_DEVICES"])
@@ -245,6 +247,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.vk_visible_pin(ag, listing, "ls", RawMachine([]), HO)[0] is None, "vk pin: no raw listing -> no pin")
     check(mc.vk_visible_pin(mc.auto_gpu_device([], two), two, "ls", RawMachine([IG, RX, RX2]), HO) == ("1,2", "Vulkan0,Vulkan1", None), "vk pin: iGPU + two real cards -> both, renumbered")
     check(mc.vk_visible_pin(mc.auto_gpu_device([], two), two, "ls", RawMachine([RX2, LP, IG, RX]), HO) == ("3,0", "Vulkan0,Vulkan1", None), "vk pin: two cards, mixed raw order -> each by name, listed order kept")
+    memo = RawMachine([IG, RX])
+    first, second = mc.vk_visible_pin(ag, listing, "ls", memo, HO), mc.vk_visible_pin(ag, listing, "ls", memo, HO)
+    check(first == second == ("1", "Vulkan0", None) and memo.calls == ["0,1", "0,1,2"], f"vk pin: a second call in the same launch reuses the probe (spawns {memo.calls})")
     check(mc.vk_visible_pin(ag, listing, "ls", pc, {}) is None, "vk pin: hand-over off -> nothing (the measured scope only, R19)")
     check(mc.vk_visible_pin(ag, listing, "ls", pc, dict(HO, GGML_VK_VISIBLE_DEVICES="0")) is None, "vk pin: your own GGML_VK_VISIBLE_DEVICES wins")
     check(mc.vk_visible_pin(ag, listing, "ls", pc, HO, exact=True) is None, "vk pin: --exact -> nothing")
