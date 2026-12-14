@@ -2527,7 +2527,7 @@ def draft_ub_env(ls=None):
     if not raw or (ls is not None and not server_has_draft_ub(ls)):
         return None
     if not raw.isdigit():
-        raise SystemExit(f"{src}={raw!r} is not a whole number of tokens: unset it or give a number (the MTP draft's micro-batch; 0 = the target's -ub)")
+        raise SystemExit(f"{src}={raw!r} is not a whole number of tokens: unset it or give a number (the MTP draft's micro-batch; 0 = the target's -ub)")      # stricter than the server's std::stoi, which also takes "512abc" and "+512": a start the launcher refuses is not one the server would have refused
     return int(raw) or None
 
 
@@ -3408,7 +3408,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             # ones). Said once; stored so the next start with this plan takes one more CPU layer (load_record.save_served_oom). No restart from here.
             # Vulkan's text only (served_oom_line); CUDA / ROCm say it differently and are not caught here (untested there, and on Windows). Any graph's failure
             # counts, the target's own too (conservative: one more CPU layer). Limits: one served entry per plan key (a failure with another draft micro-batch
-            # replaces it); it does not expire on free-memory change, only after EDGE_MAX_AGE_DAYS or with the user's own --n-cpu-moe.
+            # replaces it); it does not expire on free-memory change, only by age (EDGE_MAX_AGE_DAYS); a user --n-cpu-moe only skips the stage that applies it, the entry stays stored.
             if seen["ready"] and not seen.get("served_oom") and served_oom_line(line) and mtp_in_args(cmd):
                 seen["served_oom"] = True
                 saved = False
@@ -5134,6 +5134,12 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                     tuned = tune(model, ctx, free=free, want_cache=gcache != "off", kv_q8=kv_plan, **kw)
                 else:
                     say(f"moe-cache: WARNING: the MTP draft runs at -ub {tuned['ub']} ({cause}); its GPU memory is planned from a line measured at -ub 512 and 2048 only and may be short here: --ub 2048 or --no-mtp avoids it", err=True)
+            if kw["mtp"] and (kw["mtp_draft_ub"] or 0) > 2048 and not getattr(a, "cpu_only", False):
+                # critic 54829abb F1: a draft micro-batch you set above 2048 is yours and stays; its GPU memory is the extrapolated estimate. No cap: the target's -ub does not change the draft's size
+                # (the draft is sized by its own micro-batch), so capping the target would not help; the warning names the measured risk instead.
+                say(f"moe-cache: WARNING: the MTP draft micro-batch is {kw['mtp_draft_ub']} (set by you): its GPU memory is planned from a line measured up to 2048 only, and on the PC (Qwen4-35B-A3B UD-Q4_K_M, 64k, "
+                    f"the draft at the target's 4096) it was short: the plugin fell back to the CPU for expert blocks (8 CPU-block lines in one run, forecast, n=1). --spec-draft-n-ubatch 512 (the launcher's own) avoids it; "
+                    f"the plan is not changed here, your value stays", err=True)
             if tuned.get("ub_nofit"):
                 say(f"moe-cache: WARNING: -ub {ub_asked} leaves no room on the GPU for the long-prompt block ({tuned.get('block_mib', 0)} MiB) and no smaller -ub fits "
                     "either: long prompts are read on the CPU (fewer GPU expert layers, --gpu-margin or a smaller context leave room)", err=True)
