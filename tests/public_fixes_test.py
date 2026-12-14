@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory() as tmp:
     rg = ui.plan_model(big, ram="4", vram="16", ctx=8192)
     check("fits in GPU memory" in rg["verdict"], f"M2: fits the GPU: says so ({rg['verdict']})")
     check("not a MoE" not in " ".join(r["reasons"]) and r["summary"].startswith("Dense model"), "2: its summary is the dense one")
-    _si = ui.system_info                    # the page reads the machine's free GPU memory: with a card that has room the 27B file fits it ("fits in GPU memory"), so the test pins "no GPU found"
+    _si = ui.system_info                    # the page reads the machine's free GPU memory: with a card that has room the 27B file fits it ("fits in GPU memory"), so the test pins the free-VRAM reading to None (no free-memory figure; the check wants the plain "fits in RAM" verdict)
     ui.system_info = lambda *a_, **k_: dict(_si(*a_, **k_), vram_free=None)
     try:
         r2 = ui.plan_model(d27, ram="40", ctx=8192)
