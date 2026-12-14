@@ -128,7 +128,8 @@ try:
     check(mc.mtp_draft_ub_args("ls", []) == ["--spec-draft-n-ubatch", "1024"], "LLAMA_ARG_SPEC_DRAFT_N_UBATCH=1024: kept, not replaced by 512")
     check(mc.mtp_draft_ub_args("ls", ["--spec-draft-n-ubatch", "256"]) == [], "the CLI flag still wins over the environment")
     # a36c155b N2: the environment value counts for the plan when the flag is not on the command (your own --spec-type)
-    check(mc.draft_ub_of(["--spec-type", "draft-mtp"]) == 1024 and mc.draft_ub_of(["--spec-draft-n-ubatch", "256"]) == 256, "N2: draft_ub_of falls back to the environment value; the flag still wins")
+    check(mc.draft_ub_of(["--spec-type", "draft-mtp"], "ls") == 1024 and mc.draft_ub_of(["--spec-draft-n-ubatch", "256"], "ls") == 256 and mc.draft_ub_of(["--spec-type", "draft-mtp"]) is None,
+      "N2: draft_ub_of falls back to the environment value on a server that has the flag (P1: not without a server); the flag still wins")
     # N1: a server without the flag: the environment value is ignored by it, nothing is added (an unknown flag would stop the start)
     mc.ls_help = lambda ls: "--spec-type draft-mtp"
     _out = []; _say = mc.say; mc.say = lambda t, err=False: _out.append(t)
