@@ -39,7 +39,7 @@ index 21662ccc3..88b5b3033 100644
      vk::DescriptorSet& descriptor_set = ctx->descriptor_sets[descriptor_set_idx];
  
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index ae8bd5f8c..b376c6810 100644
+index ae8bd5f8c..b03668857 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -1003,7 +1003,7 @@ static uint64_t vst_cur_nsub;
@@ -51,7 +51,7 @@ index ae8bd5f8c..b376c6810 100644
  static inline int64_t vst_now(void) {
      return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
  }
-@@ -1026,6 +1026,58 @@ static void vst_print_acc(const char * name, const vst_acc & a) {
+@@ -1026,6 +1026,59 @@ static void vst_print_acc(const char * name, const vst_acc & a) {
  }
  // ---- end 0102 ---------------------------------------------------------------------------------------------------------
  
@@ -94,7 +94,8 @@ index ae8bd5f8c..b376c6810 100644
 +}
 +static void vrc_full_barrier(vk::CommandBuffer cb) {
 +    const vk::AccessFlags a = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite;
-+    cb.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, { vk::MemoryBarrier{ a, a } }, {}, {});
++    // no vk::MemoryBarrier by name: windows.h defines MemoryBarrier as a macro (MSVC C2039); brace-init as ggml_vk_sync_buffers does
++    cb.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, { { a, a } }, {}, {});
 +}
 +// close the redirect: end the secondary, give the context its primary back, execute the secondary from it, full barrier after
 +static void vrc_finish(vk_context_struct * c) {
@@ -110,7 +111,7 @@ index ae8bd5f8c..b376c6810 100644
  void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
      if (ctx->seqs.empty()) {
          if (fence) {
-@@ -7018,6 +7070,9 @@ void ggml_vk_ctx_end(vk_context& ctx) {
+@@ -7018,6 +7071,9 @@ void ggml_vk_ctx_end(vk_context& ctx) {
      if (ctx->s == nullptr) {
          return;
      }
@@ -120,7 +121,7 @@ index ae8bd5f8c..b376c6810 100644
  
      // close open labels so this buffer is balanced; reopened in ggml_vk_ctx_begin
      if (vk_instance.debug_utils_support) {
-@@ -17184,6 +17239,75 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -17184,6 +17240,75 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
          ggml_vk_sync_buffers(ctx, compute_ctx);
      }
  
@@ -196,7 +197,7 @@ index ae8bd5f8c..b376c6810 100644
      // Submit after enough work has accumulated, to overlap CPU cmdbuffer generation with GPU execution.
      // Estimate the amount of compute work using flops, and submit every 200 GFLOP
      // (and scaled down based on total graph flops, so smaller models submit earlier).
-@@ -17205,6 +17329,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -17205,6 +17330,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
      // small graphs gain nothing from splitting, each submit costs CPU time
      uint64_t flops_per_submit = ctx->last_total_flops < 1'000'000'000ULL ? 0 :
          std::clamp(ctx->last_total_flops / 40u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
@@ -204,7 +205,7 @@ index ae8bd5f8c..b376c6810 100644
  
      auto const submit_after = [&](int start, int end) {
          if (ctx->device->serialize_submissions) {
-@@ -17236,7 +17361,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -17236,7 +17362,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
          submit_count++;
      };
  
@@ -213,7 +214,7 @@ index ae8bd5f8c..b376c6810 100644
          if (first_node_in_batch) {
              submit_node_idx = i;
          }
-@@ -17534,6 +17659,10 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -17534,6 +17660,10 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
                        (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
                        (i + ctx->num_additional_fused_ops >= last_node) ||
                        (almost_ready && !ctx->almost_ready_fence_pending);
@@ -224,7 +225,7 @@ index ae8bd5f8c..b376c6810 100644
  
          bool enqueued = ggml_vk_build_graph(ctx, cgraph, i, cgraph->nodes[submit_node_idx], submit_node_idx, i + ctx->num_additional_fused_ops >= last_node, almost_ready, submit);
  
-@@ -17581,7 +17710,23 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
+@@ -17581,7 +17711,23 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
          ctx->fused_ops_write_mask = 0;
      }
  
@@ -249,7 +250,7 @@ index ae8bd5f8c..b376c6810 100644
  
      if (vk_perf_logger_enabled) {
          // End the command buffer and submit/wait
-@@ -17692,12 +17837,17 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
+@@ -17692,12 +17838,17 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
  }
  
  static ggml_status ggml_backend_vk_graph_compute_timed(ggml_backend_t backend, ggml_cgraph * cgraph) {
@@ -270,7 +271,7 @@ index ae8bd5f8c..b376c6810 100644
      ggml_status st;
      try {
          st = ggml_backend_vk_graph_compute_impl(backend, cgraph);
-@@ -17705,16 +17855,37 @@ static ggml_status ggml_backend_vk_graph_compute_timed(ggml_backend_t backend, g
+@@ -17705,16 +17856,37 @@ static ggml_status ggml_backend_vk_graph_compute_timed(ggml_backend_t backend, g
          vst_in_gc = false;
          throw;
      }
