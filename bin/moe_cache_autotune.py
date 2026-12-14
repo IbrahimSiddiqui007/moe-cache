@@ -29,6 +29,16 @@ WIDE_FROM = 6               # LAUNCHER-1225: the walk moves two expert layers pe
 WALK_CUT_TRIES = 3          # LAUNCHER-1185: a walk the time budget cut is measured again at the next starts (warm page cache, faster loads), at most this many times in all
 WALK_MAX = 12               # the edge walk tries at most this many steps of one more expert layer on the GPU (each step is a load; the 180 s budget usually ends it first)
 RAMLOCK_ENV = (("MOE_CACHE_RAM_LOCK", "1"), ("MOE_CACHE_DROP_READAHEAD", "1"))
+# DEFAULTS-1478 (MTP layout auto-pick, owner 2026-12-14 box "Yes, auto-pick per machine"): with --mtp the launcher plans 2-3 more expert layers on the CPU than with
+# --no-mtp (room for the draft). Which layout is faster depends on the model and machine (PC 64k, sessions/chain31/files/records/mtpf_1214, forecast n=2 each: Qwen3.6-35B-A3B
+# the --no-mtp placement 61.0 s vs 63.5 s per conversation; Qwen4-35B-A3B the MTP plan 87.3 s vs 119.9 s). An MTP start therefore measures both and keeps the faster one by the
+# time of a whole conversation on fixed work (R23): every row of that tune is scored with the prompt and decode token counts of the standard 64k 6-turn test
+# (conversation_bench, Qwen3.6-35B-A3B 64k run mtp_g_q36_2_N: 59,293 new prompt tokens, 1,613 generated tokens), not with the chat weights below.
+CONV_PROMPT_TOKENS = 59300
+CONV_DECODE_TOKENS = 1600
+LAYOUT_MARGIN = 0.02        # the layout candidate needs this gain (or twice the baseline's spread, whichever is larger): both layouts are launcher plans, neither is a
+                            # departure from the default, so the bar is the noise, not the 5 % a new setting must clear
+LAYOUT_ID = "mtp-layout"
 
 
 def flag_value(cmd, *names):
@@ -340,12 +350,60 @@ def release_lock(cache_dir):
         pass
 
 
-def score(row, agent=False):
-    """Seconds to read a prompt and write DECODE_TOKENS tokens at this row's speeds (lower is better); None without both speeds."""
+def score(row, agent=False, conv=False):
+    """Seconds to read a prompt and write DECODE_TOKENS tokens at this row's speeds (lower is better); None without both speeds.
+    conv: the time of the standard conversation on fixed work instead (CONV_PROMPT_TOKENS + CONV_DECODE_TOKENS, R23; the MTP layout pick)."""
     pp, dec = row.get("prompt_tps"), row.get("decode_tps")
     if not pp or not dec or pp <= 0 or dec <= 0:
         return None
+    if conv:
+        return CONV_PROMPT_TOKENS / pp + CONV_DECODE_TOKENS / dec
     return (SCORE_PROMPT_AGENT if agent else SCORE_PROMPT) / pp + DECODE_TOKENS / dec
+
+
+def layout_candidate(mtp_ncmoe, nomtp_ncmoe):
+    """DEFAULTS-1478: the --no-mtp placement with MTP on, as an --n-cpu-moe delta from the MTP plan; None when the two plans place the same layers (or the MTP plan fewer)."""
+    try:
+        d = int(nomtp_ncmoe) - int(mtp_ncmoe)
+    except (TypeError, ValueError):
+        return None
+    if d >= 0:
+        return None
+    c = Candidate(LAYOUT_ID, f"the --no-mtp placement with MTP on (--n-cpu-moe {int(nomtp_ncmoe)} instead of the MTP plan's {int(mtp_ncmoe)})",
+                  [{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": d}])
+    c.first = True          # measured right after the plan as it is, before the edge walk (the walk may be cut by the budget)
+    return c
+
+
+def layout_lines(res, ran=None):
+    """The line that says which MTP layout runs and where that came from (DEFAULTS-1478, R19); [] when the tune had no layout choice.
+    ran: the --n-cpu-moe this start really runs (after the replay re-based the pick on the plan of the day, or held part of it back); said when it differs from the
+    count the pick was measured at (critic 0b9234a7 F1: the line must name what runs)."""
+    lay = res.get("mtp_layout")
+    if not lay:
+        return []
+    picked = res.get("picked")
+    when = f" on {res.get('tuned_at')}" if res.get("tuned_at") else ""
+    rows = {r["id"]: r for r in res.get("rows", []) if r.get("status") == "measured" and r["id"] not in ("C0b", "confirm")}
+    a, b = rows.get("C0"), rows.get(LAYOUT_ID)
+    nums = (f" (conversation on fixed work, {CONV_PROMPT_TOKENS} prompt + {CONV_DECODE_TOKENS} generated tokens at the probe's speeds: MTP plan {a['score_s']:.1f} s, "
+            f"--no-mtp placement {b['score_s']:.1f} s; a forecast from a short probe, not a 64k figure)") if (a and b and a.get("score_s") and b.get("score_s")) else ""
+    expect = None
+    if picked == LAYOUT_ID:
+        expect = lay['nomtp_ncmoe']
+        what = f"the --no-mtp placement (--n-cpu-moe {expect}) with MTP on"
+    elif picked == "C0" or not str(picked or "").startswith("ncmoe"):
+        expect = lay['mtp_ncmoe']
+        what = f"the MTP plan (--n-cpu-moe {expect}, room for the draft)"
+    else:
+        what = f"the auto-tune's own pick {picked} (from the MTP plan's --n-cpu-moe {lay['mtp_ncmoe']})"
+    if ran is not None and expect is not None and str(ran) != str(expect):
+        what += f"; this start runs --n-cpu-moe {ran} (this start's plan differs from the one the pick was measured on, or part of the pick was held back)"
+    if b is None:
+        src = "the --no-mtp placement could not be measured (see the rows); the MTP plan stays"
+    else:
+        src = "measured on this machine by the auto-tune" + when
+    return [f"moe-cache: MTP layout: {what}: {src}{nums}. --exact, MOE_CACHE_NO_AUTOTUNE=1 or your own --n-cpu-moe keep the launcher's MTP plan; --retune measures again"]
 
 
 def aborted_result(rows, cid, why, total, budget_s, agent):
@@ -354,7 +412,7 @@ def aborted_result(rows, cid, why, total, budget_s, agent):
             "why": f"the memory guard stopped the probe of {cid} ({str(why)[:160]}): the tuning was aborted, nothing was stored, the plan as it is runs. It is tried again at the next start"}
 
 
-def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, say=lambda t: None, progress=lambda t: None, walk=None, check=None, floor=None, floor_edge=None):
+def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, say=lambda t: None, progress=lambda t: None, walk=None, check=None, floor=None, floor_edge=None, conv=False):
     """Measure the candidates in order and pick. runner(cand, left_s, decode_tokens) -> {"ok", "load_s", "prompt_tps", "decode_tps", "decode_n", "error"}.
     C0 (the plan as it is) always runs first with whatever time there is; each later candidate starts only when the time left covers a load and probe like
     C0's. When C0 cannot be measured the result is `too_slow` and nothing is picked. Returns the result dict that is stored.
@@ -364,7 +422,9 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
     floor: the lowest --n-cpu-moe the planner says still fits the GPU with only the user's own margin kept (the walk's fit limit, critic H1): a step below it is not loaded.
     Where a model that does not fit spills into shared memory instead of failing to load (Windows), this is the only stop before the spill.
     floor_edge: the part of `floor` that comes from a recorded failed edge (follow-up 7): a load at floor - 2 ran out of GPU memory in an earlier tune and floor - 1 was
-    its edge (loaded, reserve eaten, never picked). Neither is loaded again, and the step at the floor is a normal one (it was picked before), not an edge."""
+    its edge (loaded, reserve eaten, never picked). Neither is loaded again, and the step at the floor is a normal one (it was picked before), not an edge.
+    conv: every row is scored by the standard conversation on fixed work (R23; an MTP start, DEFAULTS-1478). A candidate with .first = True (the MTP layout) runs right after
+    C0, before the walk, is not limited by `floor` (it is a plan of the launcher's own; the commit check still passes it first) and needs LAYOUT_MARGIN, not MARGIN."""
     t0 = clock()
     rows, base_cost = [], None
     aborted = lambda rows_, cid, why: aborted_result(rows_, cid, why, clock() - t0, budget_s, agent)
@@ -375,7 +435,7 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
         if walk_state["done"] or not rows or rows[0]["status"] != "measured":
             walk_state["done"] = True
             return None
-        last = rows[-1]
+        last = next((r for r in reversed(rows) if r["id"] == "C0" or (r["id"].startswith("ncmoe-") and walk_state["k"] > 0)), rows[-1])     # a .first candidate between C0 and the walk is not a walk step
         if walk_state.get("refining"):
             # the one-layer step back after a failed two-layer step: if it loads, it is the step right before a failed load (the edge); if not, the step before it is
             walk_state["refining"] = False
@@ -443,13 +503,16 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
         walk_state["stride"] = stride
         return c
 
-    queue = list(cands[1:])
+    queue = [c for c in cands[1:] if not getattr(c, "first", False)]
+    first = [c for c in cands[1:] if getattr(c, "first", False)]
     order = cands[:1]
     slow_load = [None]
 
     def next_cand():
         if not rows:
             return order[0]
+        if first and rows[0]["status"] == "measured":
+            return first.pop(0)
         w = walk_next()
         if w is not None:
             return w
@@ -493,7 +556,7 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
         if r.get("ok") and r.get("prompt_tps") and r.get("decode_tps"):
             row["status"] = "measured"
             row["short_probe"] = bool((r.get("decode_n") or n) < DECODE_TOKENS)
-            row["score_s"] = round(score(row, agent), 2)
+            row["score_s"] = round(score(row, agent, conv), 2)
             if c.id == "C0":
                 base_cost = max(took, 1e-3)      # a coarse clock (Windows, ~16 ms) reads 0.0 for an instant fake probe: 0 is falsy and skipped the second baseline run and the confirm run
         else:
@@ -525,7 +588,7 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
                 return aborted(rows, "C0b", r["guard_stop"])
             c0b.update({k: r.get(k) for k in ("load_s", "prompt_tps", "decode_tps", "decode_n", "error")})
             if r.get("ok") and r.get("prompt_tps") and r.get("decode_tps"):
-                c0b.update(status="measured", short_probe=False, score_s=round(score(c0b, agent), 2))
+                c0b.update(status="measured", short_probe=False, score_s=round(score(c0b, agent, conv), 2))
             else:
                 c0b["status"] = "failed"
             rows.append(c0b)
@@ -553,7 +616,7 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
                     return aborted(rows, "confirm", r["guard_stop"])
                 conf.update({k: r.get(k) for k in ("load_s", "prompt_tps", "decode_tps", "decode_n", "error")})
                 if r.get("ok") and r.get("prompt_tps") and r.get("decode_tps"):
-                    conf.update(status="measured", short_probe=bool((r.get("decode_n") or DECODE_TOKENS) < DECODE_TOKENS), score_s=round(score(conf, agent), 2))
+                    conf.update(status="measured", short_probe=bool((r.get("decode_n") or DECODE_TOKENS) < DECODE_TOKENS), score_s=round(score(conf, agent, conv), 2))
                 else:
                     conf["status"] = "failed"
                 rows.append(conf)
@@ -563,6 +626,8 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
     res = {"rows": rows, "total_s": round(total, 1), "budget_s": budget_s, "agent": agent, "prompt_tokens": PROMPT_TOKENS, "decode_tokens": DECODE_TOKENS,
            "tuned_at": time.strftime("%Y-%m-%d %H:%M"), "picked": "C0", "changed": False, "score_prompt": SCORE_PROMPT_AGENT if agent else SCORE_PROMPT,
            "tune_id": os.urandom(8).hex()}        # LAUNCHER-1466: one tune's identity (tuned_at is per minute)
+    if conv:
+        res["score"] = {"kind": "conversation", "prompt_tokens": CONV_PROMPT_TOKENS, "decode_tokens": CONV_DECODE_TOKENS}
     if walk is not None:
         res["walk"] = {"from": walk, "steps": walk_state.get("n", 0), "layers": walk_state["k"], "end": walk_state.get("end") or "not started (the plan as it is could not be measured)"}
         if walk_state.get("end") == "the time budget ran out":
@@ -605,11 +670,13 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
         best_score = None             # critic of 59abd70: a one-run leader is not picked (one run can be a lucky one); the plan as it is stays and --retune measures again
         confirm_note = "; not picked: no time was left for its confirm run (one run is not enough)"
     gain = (1 - best_score / base["score_s"] if best_score else 0.0) if best["id"] != "C0" else 0.0
-    need = max(MARGIN, 2 * res.get("baseline_spread", 0.0))      # LAUNCHER-1045 (margin part): a plan must beat the baseline by more than twice the baseline's own run-to-run spread
+    need = max(LAYOUT_MARGIN if best["id"] == LAYOUT_ID else MARGIN, 2 * res.get("baseline_spread", 0.0))      # LAUNCHER-1045 (margin part): a plan must beat the baseline by more than twice the baseline's own run-to-run spread
     if best["id"] != "C0" and gain >= need:
         res.update(picked=best["id"], changed=True, state="tuned",
-                   why=f"{best['id']} ({best['label']}) was {gain * 100:.0f} % faster than the plan as it is for a {SCORE_PROMPT_AGENT if agent else SCORE_PROMPT}-token prompt plus {DECODE_TOKENS} generated tokens "
-                       f"(prompt {best['prompt_tps']:.0f} vs {base['prompt_tps']:.0f} tok/s, decode {best['decode_tps']:.1f} vs {base['decode_tps']:.1f} tok/s)" + confirm_note + noise)
+                   why=f"{best['id']} ({best['label']}) was {gain * 100:.0f} % faster than the plan as it is for "
+                       + (f"a conversation of {CONV_PROMPT_TOKENS} prompt plus {CONV_DECODE_TOKENS} generated tokens (fixed work, R23) " if conv else
+                          f"a {SCORE_PROMPT_AGENT if agent else SCORE_PROMPT}-token prompt plus {DECODE_TOKENS} generated tokens ")
+                       + f"(prompt {best['prompt_tps']:.0f} vs {base['prompt_tps']:.0f} tok/s, decode {best['decode_tps']:.1f} vs {base['decode_tps']:.1f} tok/s)" + confirm_note + noise)
     else:
         # INKLING-1250 (r3b, 12-11): a lead with no confirm run used to print "at 0 %" after measuring prompt 200 vs 120 tok/s: its one-run figure is said as what it is
         one = (1 - best["score_s"] / base["score_s"]) if best["id"] != "C0" and base.get("score_s") else 0.0
@@ -730,7 +797,9 @@ def pick_edits(result, cmd=None, floor=None):
     for e in edits:
         if e.get("flag") == "--n-cpu-moe" and "delta" in e:
             target = max(0, int(base) + int(e["delta"]))
-            if floor is not None and int(e["delta"]) < 0:
+            # DEFAULTS-1478: the --no-mtp placement is a plan of its own, measured; the MTP plan's walk floor does not apply to it. Kept on purpose (main38 12-14, critic
+            # 0b9234a7 F3): it is a measured pick, the commit check passes it before it is loaded, and a spill shows as a slow probe and is not picked
+            if floor is not None and int(e["delta"]) < 0 and result.get("picked") != LAYOUT_ID:
                 target = max(target, min(int(floor) + 1, int(cur)))      # the step at the fit limit keeps no reserve: never replayed (as in the walk)
             d = target - int(cur)
             if d < 0 or (int(e["delta"]) > 0 and d > 0):
@@ -740,7 +809,7 @@ def pick_edits(result, cmd=None, floor=None):
     return out
 
 
-def summary_lines(result, cached=False, skipped=(), locked=None):
+def summary_lines(result, cached=False, skipped=(), locked=None, ran=None):
     """The lines the launcher prints and the control page shows."""
     head = "moe-cache: auto-tune: " + ("cached result" + (f" from {result.get('tuned_at')}" if result.get("tuned_at") else "") + " for this model, machine and context (--retune measures again)"
                                       if cached else f"measured {len([r for r in result['rows'] if r['status'] == 'measured'])} of {len(result['rows'])} plans in {result['total_s']:.0f} s "
@@ -764,4 +833,5 @@ def summary_lines(result, cached=False, skipped=(), locked=None):
         out.append("moe-cache: auto-tune: left alone (yours or not applicable): " + ", ".join(f"{d} ({w})" for d, w in sorted(locked.items())))
     if skipped:
         out.append("moe-cache: auto-tune: not applied (your flags win): " + ", ".join(skipped))
+    out += layout_lines(result, ran)
     return out

@@ -352,10 +352,22 @@ def kv_name(kv):
     return f"{kv}/{kv}"
 
 
-def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None):
+OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB = 0.10, 256.0      # LAUNCHER-1521: a compute buffer taken from another build of the same llama.cpp base tag gets max(10 %, 256 MiB) on top
+
+
+def other_build_margin(mib):
+    return max(mib * OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB)
+
+
+def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None, base=None, fa=None):
     """The measured parts for this plan: {"non_expert_mib", "compute_mib", "context_mib", "gap_mib", "draft_mib"} (any may be missing), each with its record time
     under "<name>_at". {} when nothing was recorded, or the machine, build or model is unknown. free_source: where the plan's free GPU figure comes from; the gap is
-    only taken from loads planned against the same kind of figure. draft_mib is looked up when mtp is on."""
+    only taken from loads planned against the same kind of figure. draft_mib is looked up when mtp is on.
+    LAUNCHER-1521: base = the llama.cpp base tag of this build ("b12969", from the kit's PATCHES file; "" / None when unknown). With no compute buffer recorded for THIS build,
+    the newest one recorded for the same machine, model, context, micro-batch and KV type on ANOTHER build of the same base tag is used, plus other_build_margin (our patches can
+    change the size): out["compute_from"] = {"build", "at", "raw_mib", "margin_mib"}. Never across base tags, and never without a tag on both sides. The other load must also match
+    the engine (plugin / stock), MTP on / off and the flash-attention setting `fa` ("on" / "off" / "auto": critic 96f8753e F1-F3; none of them is in the buffers key, so the entry
+    carries them); an entry that does not say (older store) or a plan with no `fa` is not used. Machine, model, context, micro-batch and KV type are in the key."""
     if not (machine and build and model):
         return {}
     d = _read(cache_dir)
@@ -368,6 +380,24 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
     for k in ("compute_mib", "context_mib"):
         if b and isinstance(b.get(k), (int, float)) and b[k] > 0:
             out[k], out[k + "_at"] = float(b[k]), b.get("at")
+    if base and fa and "compute_mib" not in out:
+        best = None
+        for k2, e2 in d["buffers"].items():
+            try:
+                v = json.loads(k2)
+            except ValueError:
+                continue
+            if (isinstance(v, list) and len(v) == 6 and v[0] == machine and v[1] != build and v[2] == model and v[3] == int(ctx) and v[4] == int(ub or 0)
+                    and v[5] == kv_name(kv) and isinstance(e2, dict) and e2.get("base") == base
+                    and e2.get("engine") == engine and e2.get("mtp") is bool(mtp) and e2.get("fa") == fa
+                    and isinstance(e2.get("compute_mib"), (int, float)) and e2["compute_mib"] > 0):
+                if best is None or str(e2.get("at") or "") > str(best[1].get("at") or ""):
+                    best = (v[1], e2)
+        if best:
+            raw = float(best[1]["compute_mib"])
+            mg = other_build_margin(raw)
+            out["compute_mib"], out["compute_mib_at"] = raw + mg, best[1].get("at")
+            out["compute_from"] = {"build": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg}
     o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
     if o and isinstance(o.get("gap_mib"), (int, float)):
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")
@@ -390,7 +420,35 @@ def _short(x, n=40):
 NO_LOAD_YET = "no load of this model was recorded on this machine yet (the first real start records it)"
 
 
-def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
+def _build_reason(kind, e, base, engine, fa, mtp):
+    """LAUNCHER-1521: why a stored load of ANOTHER build was not used. Weights have no other-build fallback: the generic text. For the buffers: this build has no base tag; the load
+    has none (older store); another base tag; or the same tag with another engine, MTP setting or flash attention (the real reason, not "another build")."""
+    generic = "another llama.cpp build (llama-server and its libraries changed; each build's buffers are measured again)"
+    if kind != "buffers" or not isinstance(e, dict):
+        return generic
+    eb = e.get("base")
+    if not base:
+        return generic + "; this build has no llama.cpp base tag (no PATCHES-moe-cache.txt next to it), so no other build's load is used"
+    if not eb:
+        return generic + "; that load has no llama.cpp base tag, so another build of the same tag cannot use it"
+    if eb != base:
+        return f"{generic}; that load is of llama.cpp {eb}, this build is {base}: only the same base tag is used"
+    why = []
+    if e.get("engine") is None or e.get("fa") is None or e.get("mtp") is None:
+        why.append("it does not say its engine, MTP setting and flash attention (older store)")
+    else:
+        if engine is not None and e["engine"] != engine:
+            why.append(f"engine {e['engine']} (this plan: {engine})")
+        if bool(e["mtp"]) != bool(mtp):
+            why.append(f"MTP {'on' if e['mtp'] else 'off'} (this plan: MTP {'on' if mtp else 'off'})")
+        if fa is not None and e["fa"] != fa:
+            why.append(f"flash attention {e['fa']} (this plan: {fa})")
+        if fa is None:
+            why.append("this plan has no flash-attention figure")
+    return (("a load of another build of the same llama.cpp base tag (%s) was not used: " % base) + "; ".join(why)) if why else ""
+
+
+def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp, base=None, engine=None, fa=None):
     """LAUNCHER-1480 (R22: no silent fallback): why the plan found no recorded load to use. Returns {"buffers": text, "weights": text} for the parts that found
     nothing (a key is missing when that part was found, or nothing explains it). The text names the stored load of this model that came closest and each field
     that kept it out: another GPU or driver, another llama.cpp build (buffers are measured again for each build), another context, micro-batch or KV type,
@@ -426,7 +484,9 @@ def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
                     if name == "machine":
                         diffs.append(f"another GPU or driver ({_short(v[j])}; now {_short(want[j])}): a new driver is measured again")
                     elif name == "build":
-                        diffs.append("another llama.cpp build (llama-server and its libraries changed; each build's buffers are measured again)")
+                        d_ = _build_reason(kind, e, base, engine, fa, mtp)
+                        if d_:
+                            diffs.append(d_)
                     elif name == "ctx":
                         diffs.append(f"context {v[j]} (this plan: {want[j]})")
                     elif name == "kv":
@@ -662,7 +722,7 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
     return out
 
 
-def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None):
+def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
         return False
@@ -672,6 +732,8 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
             run_ub, run_kv = int(ent.get("at_ub") or ub or 0), ent.get("at_kv") or kv_name(kv)      # LAUNCHER-1480: what really ran, for every keyed entry
             bkey = _key(machine, build, model, int(ctx), run_ub, run_kv)
             ekey = _key(machine, build, model, int(ctx), run_ub, run_kv, engine, bool(mtp))
+            if base and isinstance(ent.get("buffers"), dict):
+                ent["buffers"].update(base=base, engine=engine, mtp=bool(mtp), fa=fa)      # LAUNCHER-1521: what this load was measured on, none of it in the key (lookup's other-build fallback matches it)
             for kind, key in (("weights", _key(machine, build, model, bool(mtp))), ("buffers", bkey), ("overhead", _key(machine, build, engine, bool(mtp), free_source)),
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
@@ -725,7 +787,7 @@ class Recorder:
         ent = entries(rec, c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), c.get("gpu_expert_mib"), c.get("free_plan_mib"), c.get("free_source"),
                       n_cpu_moe=c.get("n_cpu_moe"), free_now_mib=c.get("free_now_mib"))
         self.note = ent.get("why_not") or self.note
-        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source")):
+        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source"), base=c.get("base"), fa=c.get("fa")):
             self.saved += 1
         if self.loaded and c.get("cache_mib"):
             save_cache_ok(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("kv"), c.get("engine"), c["cache_mib"])     # LAUNCHER-1200

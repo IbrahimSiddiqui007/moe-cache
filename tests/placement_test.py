@@ -678,8 +678,16 @@ _a9w = types.SimpleNamespace(**{**vars(_a9), "vram": "14.65", "room_gib": 12.9, 
 mc.plugin_for_partial_offload(_a9w, LS, TWIN, 32768, _PM2(), gpu_w, 0)
 check(abs(seen_t["free"] / 2**30 - 12.9) < 0.01 and seen_t.get("free_source") == "room" and "reserve_gb" not in seen_t, "engine check on Windows AMD: the room figure, not llama-server's 14.65 GiB")
 gguf_plan.tune = real_tune
+# LAUNCHER-1521 (critic 9653046d N2): both measured_loads calls of the engine check get the plan's flash-attention figure (the other-build fallback needs it)
+_fa_seen = []
+_real_ml = mc.measured_loads
+mc.measured_loads = lambda *a_, **k_: (_fa_seen.append(k_.get("fa", "MISSING")), _real_ml(*a_, **k_))[1]
+mc.plugin_for_partial_offload(_a9, LS, TWIN, 32768, _PM2(free=4 * 2**30, tf=(8 * 2**30, 4 * 2**30), src="nvidia-smi"), None, 0, ["-fa", "off"])
+mc.plugin_for_partial_offload(_a9, LS, TWIN, 32768, _PM2(free=4 * 2**30, tf=(8 * 2**30, 4 * 2**30), src="nvidia-smi"), None, 0)
+mc.measured_loads = _real_ml
+check(_fa_seen[:1] == ["off"] and "MISSING" not in _fa_seen and _fa_seen[-1] == "on", f"engine check: measured_loads gets fa (your -fa off, else on): {_fa_seen}")
 src_order = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
-i_g, i_p = src_order.index("vram_user, listing, gpu = gpu_stage(a, ls, win, machine, extra)"), src_order.index("plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes)")
+i_g, i_p = src_order.index("vram_user, listing, gpu = gpu_stage(a, ls, win, machine, extra)"), src_order.index("plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes, extra)")
 check(i_g < i_p, "launch order: the GPU facts (room) come before the engine choice")
 
 # 8. multigpu.py and tune() share the placement arithmetic
