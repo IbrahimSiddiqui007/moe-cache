@@ -32,6 +32,7 @@ check("reports 0 MiB free of 8188 MiB right now: no usable memory figure to plan
 _cmd = [l for l in _o.split("\n") if re.search(r"llama-server\S* -m ", l)]
 check(bool(_cmd) and " -ngl " not in _cmd[0] and " -ot " not in _cmd[0], "0 MiB free, dense: the command has no -ngl and no -ot (llama.cpp's --fit places the layers)")
 check("llama.cpp's --fit places the layers" in _o, "0 MiB free, dense: the plan says --fit places the layers")
+check("no GPU found" not in _o and "the GPU reports no free memory right now (0 bytes free)" in _o, "0 MiB free, dense: the FFN line says 0 free, never 'no GPU found'")
 
 print("\nzero free VRAM checks: " + ("FAILED: " + "; ".join(fails) if fails else "all passed"))
 sys.exit(1 if fails else 0)

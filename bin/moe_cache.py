@@ -8202,7 +8202,10 @@ def dense_ffn_override(a, model, ctx, kv_q8, vram_user, machine, extra, mm_bytes
         say(f"moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers ({type(e).__name__}: {e})")       # R22: never a silent skip
         return None
     if not r:
-        say("moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: " + ("; ".join(why) or "the plan did not apply"))
+        _why = "; ".join(why) or "the plan did not apply"
+        if "reports 0 MiB free" in (getattr(a, "gpu_why", None) or ""):
+            _why = _why.replace("the free GPU memory is unknown (no GPU found, or --vram not given)", "the card reports 0 MiB free right now (see the GPU memory line above)")      # LAUNCHER-1514: 0 free is said as 0 free, not as 'no GPU found'
+        say("moe-cache: dense model: no FFN-in-RAM placement, llama.cpp's --fit places the layers: " + _why)
         return None
     if r["n_off"] is None:
         say(f"moe-cache: dense model: the KV cache for {ctx} tokens ({r['kv_gib']:.1f} GiB) leaves too little GPU memory even with every FFN weight in RAM; llama.cpp's --fit places the layers"
