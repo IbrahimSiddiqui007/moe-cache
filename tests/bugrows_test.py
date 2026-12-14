@@ -26,7 +26,7 @@ check(k == "spill" and "not in" in w and "slower" in w and "28.8" in w and "35.0
 check(pk.dense_fit_words(13.5e9, 30e9, 16 * GIB, kv=1e9)[0] == "gpu", "a 13.5 GB file with its KV cache fits the card -> gpu")
 check(pk.dense_fit_words(16.5e9, 30e9, None)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, 0)[0] == "ram" and pk.dense_fit_words(16.5e9, 30e9, None, vram_free=True)[0] == "ram", "no GPU known (None, or a total of 0 from the picker): fits in RAM, no spill claim")
 k0, w0 = pk.dense_fit_words(16.5e9, 30e9, 0, vram_free=True)
-check(k0 == "spill" and "no free GPU memory right now" in w0 and "llama.cpp's --fit" in w0 and "few or no layers on the GPU" in w0 and "part of the layers" not in w0 and "the plan keeps" not in w0 and "smaller quant" not in w0,
+check(k0 == "spill" and "no free GPU memory right now" in w0 and "llama.cpp's --fit" in w0 and "few or no layers on the GPU" in w0 and "forecast, not measured" in w0 and "part of the layers" not in w0 and "the plan keeps" not in w0 and "smaller quant" not in w0,
       f"LAUNCHER-1514 N2/C1: a GPU with 0 bytes free (free memory read) -> spill, with its own words (all layers, no 'smaller quant'): {k0}")
 # C3: the control page's verdict at 0 bytes free reaches the spill line
 import moe_cache_ui as ui_mod
