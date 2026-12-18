@@ -429,7 +429,7 @@
    },
    "settings": {
     "batch": 2048,
-    "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/USER/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 256 -b 2048 --cache-ram 2048 -fitt 256 -np 1",
+    "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/<user>/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 256 -b 2048 --cache-ram 2048 -fitt 256 -np 1",
     "ctx": 131072,
     "environment": {
      "MOE_CACHE_LIB": "C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll",
@@ -990,7 +990,7 @@
    },
    "settings": {
     "batch": 2048,
-    "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/USER/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 512 -b 2048 --cache-ram 2048 -fitt 256",
+    "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/<user>/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 512 -b 2048 --cache-ram 2048 -fitt 256",
     "ctx": 131072,
     "environment": {
      "MOE_CACHE_DENSE_SPILL_RULE": "0",
@@ -1552,7 +1552,7 @@
    },
    "settings": {
     "batch": 2048,
-    "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/USER/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 512 -b 2048 --cache-ram 2048 -fitt 256",
+    "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/<user>/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 512 -b 2048 --cache-ram 2048 -fitt 256",
     "ctx": 131072,
     "environment": {
      "MOE_CACHE_DENSE_SPILL_RULE": "0",
@@ -2114,7 +2114,7 @@
    },
    "settings": {
     "batch": 2048,
-    "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/USER/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 256 -b 2048 --cache-ram 2048 -fitt 256 -np 1",
+    "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/<user>/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 256 -b 2048 --cache-ram 2048 -fitt 256 -np 1",
     "ctx": 131072,
     "environment": {
      "MOE_CACHE_LIB": "C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll",
@@ -2332,7 +2332,7 @@
  ],
  "settings": {
   "batch": 2048,
-  "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/USER/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 256 -b 2048 --cache-ram 2048 -fitt 256 -np 1",
+  "command_line": "env MOE_CACHE_LIB=C:\\dl\\kit039_fixed\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\models\\qwen38_27b\\Qwen3.8-27B-UD-IQ4_XS.gguf -c 131072 -fa on --load-mode mmap --no-warmup --port 8099 --alias spill128_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/<user>/.cache/moe-cache/templates/midsystem-6c38ea1cdec5.jinja -ctk q8_0 -ctv q8_0 -ub 256 -b 2048 --cache-ram 2048 -fitt 256 -np 1",
   "ctx": 131072,
   "environment": {
    "MOE_CACHE_DENSE_SPILL_RULE": "0 on rule-off runs, unset on rule-on runs",
