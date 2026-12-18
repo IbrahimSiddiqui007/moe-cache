@@ -4,12 +4,12 @@ Short answers to the questions people ask most. Setup is in [INSTALL](install.md
 
 ### How do I run a MoE model that is bigger than my RAM?
 
-Use moe-cache with llama.cpp: the plugin keeps the experts the model actually uses in RAM and reads the rest from your SSD, instead of letting the operating system re-read the whole file. Install, then `moe-cache launch` ([README](../../README.md#get-started)); `moe_cache.py pick` names the model that suits your RAM and graphics card.
+Use moe-cache with llama.cpp: the plugin keeps the experts the model actually uses in RAM and reads the rest from your SSD, instead of leaving it to the operating system, which keeps dropping weights and reading them from the disk again. Install, then `moe-cache launch` ([README](../../README.md#quick-start)); `moe_cache.py pick` names the model that suits your RAM and graphics card.
 
 ### Why is llama.cpp slow when the model does not fit in RAM?
 
 MoE models such as Qwen3, gpt-oss or DeepSeek only use a few "experts" per token, but stock llama.cpp keeps all expert weights in memory-mapped files.
-When they do not fit in RAM, the OS page cache thrashes and speed falls off a cliff.
+When they do not fit in RAM, the operating system keeps dropping weights from its page cache and reading the ones the next token needs from the disk again, and speed falls off a cliff.
 
 ### When to use something else
 
@@ -75,3 +75,15 @@ Yes: the control page (`bin/moe-cache-server --ui`, see [docs/guides/gui.md](gui
 ### Why not an own inference engine?
 
 moe-cache is a small layer for the MoE models stock llama.cpp runs (tested list in platforms.md), so a new model works as soon as llama.cpp runs it. The reasoning and our measurements are in the maintainers' private note ENGINE_DECISION.
+
+### Who is it for, and when does the launcher run plain llama.cpp?
+
+**Who it is for:** you have a PC with 32 GB RAM (16 GB for smaller models), perhaps a 16 GB graphics card (AMD, NVIDIA or Intel, Windows 11 or Linux), a fast SSD, and you want to run a large local Mixture-of-Experts model (60-120 GB file) for chat, long documents or a coding agent, and plain llama.cpp is too slow because the model does not fit in RAM. **Who it is not for:** if the whole model fits in RAM, or in your graphics card, plain llama.cpp is fine — stock is as good or better there, and for those the launcher runs stock when the model is dense, when all experts fit on the card and when it only nearly fits the GPU, and the plugin when part of the experts stay on the CPU (`--stock` opts out; see Known issues; [when to use something else](../guides/faq.md#when-to-use-something-else)). **Dense models:** any GGUF starts with `moe-cache-server MODEL.gguf`, a dense (non-MoE) one too, but moe-cache adds nothing to it: there are no experts to cache, so the launcher runs plain llama-server and llama.cpp's `--fit` (or the FFN-in-RAM rule below) places the layers. Our catalogue and the model picker name only MoE models (no measured plan for a dense one); `moe_cache.py pick` also lists the other `.gguf` files it finds in your model folders, with their type, size and whether they fit.
+
+MoE models (Qwen3, GLM, gpt-oss, DeepSeek) use only a few "experts" per token. When the file is bigger than your RAM, plain llama.cpp leaves it to the operating system, which keeps dropping weights and reading them from the disk again; moe-cache keeps the experts the model actually uses in RAM and reads only the rest. If your model already fits in RAM and all its experts fit on the graphics card, the launcher runs stock llama.cpp — stock is as good or better there. If it fits in RAM but some layers keep their experts on the CPU, it runs through the plugin by default (stock is usually the better choice there; `--stock` turns the plugin off); on the 8 GB laptop it was not faster than stock for models that fit in RAM (measured on the release code; the result is labelled laptop, and this text quotes no figures for it; an earlier claim that it was faster was retracted when it did not reproduce); since v0.3.9 a MoE model that only nearly fits the graphics card also runs stock ([when to use something else](../guides/faq.md#when-to-use-something-else)).
+
+### What happens on the first start, and can I use the PC while the model runs?
+
+If something is off, `python bin\moe_cache.py check D:\models\model.gguf` says what to fix. The first start of a model may spend up to 180 s auto-tuning (auto-tune now covers models that fit the memory the server may use, not only small ones; `--retune` measures again, `--exact` or your own flags skip it); on Windows the launcher may refuse to start when free memory commit is too low: close big programs or raise the page file as it says ([TROUBLESHOOTING](../guides/troubleshooting.md), `--no-commit-check` skips the check). Every install option: [docs/guides/install.md](../guides/install.md#windows-quick-start-experimental); Windows details: [docs/guides/windows.md](../guides/windows.md).
+
+**Using the PC while the model runs?** Tick **Leave room for me** on the control page (or `--leave-room`): the model leaves more RAM, GPU memory and CPU to your own programs and gets a little slower. A CPU with its own graphics: plug the monitor into the motherboard. The GPU also draws your desktop, and the screen flickers or the browser stutters while a long prompt runs? Reserve GPU memory for it with `--gpu-margin GiB` (for example `--gpu-margin 3`): the launcher plans fewer expert layers on the GPU and leaves that much free. Without the option it already keeps more free when other programs hold GPU memory at start.

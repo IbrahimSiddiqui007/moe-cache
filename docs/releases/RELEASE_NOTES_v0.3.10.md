@@ -31,6 +31,7 @@ Earlier test runs counted turns where the model only thought; these figures come
 
 - **It uses more RAM:** on an earlier build peak server RAM went from 9.1 to 16.1 GiB at 64k and from 12.3 to 16.4 GiB at 128k; not recorded for this release's runs (our test PC has 32 GB).
 - Other contexts between 64k and 128k use the same rule and were not run. The 64k runs used each kit's own default plan; the plans differ by design: v0.3.9.2 `-ub` 128 without op offload, this release `-ub` 512 with op offload (10 CPU expert layers on both).
+- **Correction 2026-12-18:** peak RAM was recorded for these runs at 64k (v0.3.9.2 15.9 GiB, v0.3.10 release candidate 2ba11ca9 16.1 GiB; GPU 11.6 -> 12.3 GiB), and v0.3.9.2 ran `-ub` 256 (its auto-tune pick over the planned 128) in both runs ([run record](../../benchmarks/runs/2026-12-11_pc_31e48e.json), claim `v0310-inkling-mini-64k`).
 - **Quality is not exact** (the GPU now computes the prompt of the CPU-held layers). On our test PC, mean KL divergence 0.0042, against 0.0040 for halving `-ub` alone. On one laptop (UD-Q2_K_XL, experts on the CPU), 0.0140 against 0.0036. A second PC check with more layers on the CPU gave 0.0045 against 0.0044. These are 2,048-token windows: **quality at 128k context was not measured**.
 - Above 128k, and on a card where the plan would put other layers on the CPU, nothing changes. CUDA, older llama.cpp builds and `--exact` are unchanged.
 

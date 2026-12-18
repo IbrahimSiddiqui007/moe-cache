@@ -12,7 +12,7 @@ No model yet? `python3 bin/moe_cache.py pick` names one for your machine and pri
 
 **Fastest way on a fresh Ubuntu / Debian machine:** `./install.sh` (see the README). The rest of this page is the manual route.
 
-You need: Linux, `python3`, and a MoE model in GGUF format. With the `-ggml0.26` release file (Option A in section 1) that is all: it includes llama.cpp (b12969 since v0.3.9.2, b12651 in v0.3.9; the official source plus moe-cache's patch set, every patch off), so no compiler and no separate `llama-server` are needed. Only if you build the plugin yourself (Option B) or use another llama.cpp do you also need `g++` and a `llama-server` from a **shared-library** llama.cpp build (a distro package or an official release).
+You need: Linux, `python3`, and a MoE model in GGUF format. With the `-ggml0.26` release file (Option A in section 1) that is all: it includes llama.cpp (b12969 since v0.3.9.2, b12651 in v0.3.9; the official source plus moe-cache's patch set: switch-gated patches off, the error-path fixes 0093 and 0094 without a switch), so no compiler and no separate `llama-server` are needed. Only if you build the plugin yourself (Option B) or use another llama.cpp do you also need `g++` and a `llama-server` from a **shared-library** llama.cpp build (a distro package or an official release).
 CI tests the plugin against llama.cpp b12969, b12651 and b12207 (see [platforms](../reference/platforms.md)), and **a plugin build only works with the ggml backend API it was compiled for**:
 
 | llama.cpp | ggml | backend API | build the plugin with |

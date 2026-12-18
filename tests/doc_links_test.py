@@ -19,8 +19,20 @@ r2 = subprocess.run([sys.executable, os.path.join(T, "tools", "check_doc_links.p
 ok2 = r2.returncode == 1 and "nope.md" in r2.stdout and "3 files" in r2.stdout and "docs/gone.md" in r2.stdout and "*.md" not in r2.stdout.replace("check", "")
 print(("  ok   " if ok2 else "  FAIL ") + f"no git: the folder is walked and the broken link is found ({r2.returncode}, {r2.stdout.strip()[:80]})")
 shutil.rmtree(T, ignore_errors=True)
+# DOCS-1546: anchors are checked the way GitHub spells headings (the README's old "#get-started" link went unnoticed)
+T = tempfile.mkdtemp(prefix="moe-doclinks-")
+os.makedirs(os.path.join(T, "tools")); shutil.copy(os.path.join(HERE, "tools", "check_doc_links.py"), os.path.join(T, "tools"))
+open(os.path.join(T, "A.md"), "w").write("[ok](B.md#quick-start) [ok2](B.md#modes-that-change-tokens-on-by-default-when-measured-as-a-win---exact-turns-all-off) [ok3](B.md#faq-1) [ok4](E.md#faq-2)\n[bad](B.md#get-started)\n")
+open(os.path.join(T, "B.md"), "w").write("## Quick start\n## Modes that change tokens: on by default when measured as a win, `--exact` turns all off\n## FAQ\n## FAQ\n")
+open(os.path.join(T, "C.md"), "w").write("# A title\n[self](#a-title) [self-bad](#nothing)\n")
+open(os.path.join(T, "D.md"), "w").write("# x\n")
+open(os.path.join(T, "E.md"), "w").write("## FAQ\n## FAQ-1\n## FAQ\n")      # GitHub: faq, faq-1, faq-2 (a repeat skips a slug that is taken)
+r3 = subprocess.run([sys.executable, os.path.join(T, "tools", "check_doc_links.py"), "A.md", "C.md"], capture_output=True, text=True, cwd=T)
+ok3 = r3.returncode == 1 and "B.md#get-started" in r3.stdout and "#nothing" in r3.stdout and "2 broken" in r3.stdout and "quick-start" not in r3.stdout and "faq-1" not in r3.stdout and "faq-2" not in r3.stdout
+print(("  ok   " if ok3 else "  FAIL ") + f"a missing heading anchor is reported, real ones (punctuation, repeats, a repeat that meets a taken slug, same file) pass ({r3.stdout.strip()[-60:]})")
+shutil.rmtree(T, ignore_errors=True)
 # a release kit has no .git and ships only part of the docs: its links into benchmarks/ and archive/ are not there, so outside a checkout only "files were seen" counts
 in_checkout = os.path.exists(os.path.join(HERE, ".git"))
 if not in_checkout and r.returncode != 0:
     print("  note: no git checkout (a release kit): broken links to folders that are not shipped are not an error here")
-sys.exit(0 if (r.returncode == 0 or not in_checkout) and n < 200 and ok2 else 1)
+sys.exit(0 if (r.returncode == 0 or not in_checkout) and n < 200 and ok2 and ok3 else 1)

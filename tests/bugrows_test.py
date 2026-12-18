@@ -60,8 +60,8 @@ check(not miss, f"launch_plan.md lists all {len(names)} settings of the plan fil
 check(all(f"`{s}`" in doc for s in pf.SOURCES), "launch_plan.md explains every source word")
 
 # DOCS-742
-readme = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
-check(re.search(r"Start-up through the launcher is slower.*our test PC.*2026-11-06.*two runs per arm.*21.1 and 22.1 s.*13.9 and 12.8 s", readme) is not None, "README: start-up time of the plugin on a model that fits in RAM, with machine, date, runs and both stock values")
+readme = open(os.path.join(HERE, "docs", "reference", "known-issues.md"), encoding="utf-8").read()    # DOCS-1546: the Known issues table moved out of the README
+check(re.search(r"Start-up through the launcher is slower.*our test PC.*2026-11-06.*two runs per arm.*21.1 and 22.1 s.*13.9 and 12.8 s", readme) is not None, "known-issues.md: start-up time of the plugin on a model that fits in RAM, with machine, date, runs and both stock values")
 import csv
 check("resolved_plan" in next(csv.reader(open(os.path.join(HERE, "benchmarks", "reference.csv"), encoding="utf-8"))), "benchmarks/reference.csv has the resolved_plan column")
 
