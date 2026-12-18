@@ -8,14 +8,15 @@
 #   PC      = windows.yml's `windows` job: the tests on real Windows (tools/pc_ci_windows.ps1); `--model` adds the Granite steps
 # Not covered: identity.yml (Linux, builds llama.cpp three times) and windows.yml's `installer` job (changes the real PATH / Start menu): GitHub only.
 # Refuses while a PC chain (C:\dl\afternoon\runner.pid) or any llama-server runs. Output: one table (step, result, minutes) and the log folder; exit 0 only if nothing failed.
-# Env: PC_HOST (default ibrrum@100.122.164.85), PC_CI_LOGS (default ~/.cache/pc_ci)
+# Env: PC_HOST (required unless --no-pc: user@host of the Windows PC), PC_CI_LOGS (default ~/.cache/pc_ci)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 REF=""; MODEL=0; NOPC=0
 for a in "$@"; do case "$a" in --model) MODEL=1 ;; --no-pc) NOPC=1 ;; -h|--help) sed -n 2,12p "$0"; exit 0 ;; -*) echo "unknown option $a" >&2; exit 2 ;; *) REF="$a" ;; esac; done
 [ -n "$REF" ] || { echo "usage: tools/pc_ci.sh REF [--model] [--no-pc]" >&2; exit 2; }
 SHA=$(git rev-parse --verify -q "$REF^{commit}" || git rev-parse --verify -q "origin/$REF^{commit}") || { echo "pc_ci: unknown ref $REF (fetch it first; nothing is fetched or pushed here)" >&2; exit 2; }
-PC="${PC_HOST:-ibrrum@100.122.164.85}"
+PC="${PC_HOST:-}"
+[ -n "$PC" ] || [ "$NOPC" = 1 ] || { echo "pc_ci: set PC_HOST=user@host for the Windows PC (or pass --no-pc)" >&2; exit 2; }
 STAMP=$(date +%Y%m%d_%H%M%S); NAME="${STAMP}_${SHA:0:10}"
 LOGDIR="${PC_CI_LOGS:-$HOME/.cache/pc_ci}/$NAME"; mkdir -p "$LOGDIR"
 ROWS="$LOGDIR/results.tsv"; : > "$ROWS"
