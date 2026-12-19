@@ -86,6 +86,13 @@ gb = be[be.index("mcgiveback::drop_held("):]
 gb = gb[:gb.index("given_back = held;")]
 chk("mcgiveback::drop_kept_graphs(c->tmpls" in gb and gb.index("drop_kept_graphs") < gb.index("ggml_gallocr_free(c->galloc)") and gb.index("ggml_gallocr_free(c->galloc)") < gb.index("ggml_gallocr_new"),
     "PLUGIN-1484: give-back frees c->tmpls before the allocator is freed and recreated")
+# PLUGIN-1455: the preload constructor takes the plugin's own LD_PRELOAD entry out (behaviour: tests/ldpreload_test.cpp, tests/preload_crash_test.sh) and says so (R22)
+dv = rd("src/mc_device.inl"); ac = dv[dv.index("static void moe_cache_autoload()"):]
+ac = ac[:ac.index("\n}\n")]
+chk("mcpreload::without_entry(pre, self.dli_fname)" in ac and ac.index("without_entry") < ac.index("unsetenv(\"LD_PRELOAD\")") and "setenv(\"LD_PRELOAD\", rest.c_str(), 1)" in ac,
+    "PLUGIN-1455: moe_cache_autoload removes the plugin's own LD_PRELOAD entry (unset when nothing is left)")
+chk("removed this plugin from LD_PRELOAD" in ac and ac.index("rest != pre") < ac.index("removed this plugin from LD_PRELOAD"), "PLUGIN-1455: the change is printed once, only when an entry was removed")
+chk('#include "mc_ldpreload.h"' in rd("src/moe_cache_plugin.cpp"), "PLUGIN-1455: the plugin includes mc_ldpreload.h")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")
