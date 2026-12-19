@@ -53,7 +53,7 @@ if SHADERC:
     check("LICENSE-shaderc.txt" in readme and "statically" in readme, "README names the statically linked Shaderc / glslang / SPIRV-Tools and their licence file")
 
 # ---- Windows: needs ggml-vulkan.dll ----
-wsrc = os.path.join(TMP, "win_src"); write(os.path.join(wsrc, "llama-server.exe")); write(os.path.join(wsrc, "llama-fit-params.exe")); write(os.path.join(wsrc, "ggml-base.dll"))
+wsrc = os.path.join(TMP, "win_src"); write(os.path.join(wsrc, "llama-server.exe")); write(os.path.join(wsrc, "llama-fit-params.exe")); write(os.path.join(wsrc, "llama-perplexity.exe")); write(os.path.join(wsrc, "ggml-base.dll"))
 r = subprocess.run(["bash", script, os.path.join(TMP, "win_dest"), wsrc, "win"], capture_output=True, text=True, env=env)
 check(r.returncode != 0 and "ggml-vulkan.dll" in r.stdout, "windows bundle without ggml-vulkan.dll is refused")
 write(os.path.join(wsrc, "ggml-vulkan.dll"))
@@ -76,6 +76,11 @@ for p in ("linux", "win"):
     os.remove(os.path.join(nosrc, "llama-fit-params" if p == "linux" else "llama-fit-params.exe"))
     r = subprocess.run(["bash", script, os.path.join(TMP, f"no_fit_{p}_dest"), nosrc, p], capture_output=True, text=True, env=env)
     check(r.returncode != 0 and "llama-fit-params" in r.stdout, f"{p} bundle without llama-fit-params is refused: " + (r.stderr or r.stdout)[-200:])
+# ---- TOOLS-1504: a Windows src without llama-perplexity.exe is refused (the quality gate and the --approx canary need the kit's own build) ----
+nosrc = os.path.join(TMP, "no_ppl_win_src"); shutil.copytree(wsrc, nosrc); os.remove(os.path.join(nosrc, "llama-perplexity.exe"))
+r = subprocess.run(["bash", script, os.path.join(TMP, "no_ppl_win_dest"), nosrc, "win"], capture_output=True, text=True, env=env)
+check(r.returncode != 0 and "llama-perplexity.exe" in r.stdout, "win bundle without llama-perplexity.exe is refused (TOOLS-1504)")
+check(os.path.isfile(os.path.join(wdest, "llama", "llama-perplexity.exe")), "llama-perplexity.exe is in llama\\ of the Windows bundle")
 r = subprocess.run(["bash", script, os.path.join(TMP, "x"), os.path.join(TMP, "nothing"), "linux"], capture_output=True, text=True, env=env)
 check(r.returncode != 0, "a missing source folder is refused")
 
