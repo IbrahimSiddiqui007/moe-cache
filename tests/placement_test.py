@@ -67,6 +67,11 @@ lv3 = [l for l in lines("laptop_35b_32k_ncmoe23_oom.txt")]
 check(len(kept) <= 50 and not any("<|im_start|>" in l for l in kept), f"the terminal at raised verbosity: {len(kept)} of {len(L)} lines, no chat-template dump (a verbosity-3 run of the same start shows about 45)")
 check(all(lr.LineFilter().show(l) for l in lv3), "a verbosity-3 log passes the filter unchanged")
 check(lr.LineFilter().show("moe-cache: plugin loaded"), "plugin lines always show")
+_f = lr.LineFilter(); _f.show("0.00.100.000 I load_tensors: CPU_Mapped model buffer size = 100 MiB\n")
+check(_f.show("ggml-cpu: IQ AVX-512 dot kernels on (default; iq3_xxs, iq3_s, iq2_xxs, iq2_xs, iq2_s; GGML_IQ_AVX512=0 turns them off)\n")
+      and _f.show("ggml-cpu: IQ AVX-512 dot kernels off (GGML_IQ_AVX512=0; unset it to use the default, on)\n")
+      and _f.show("ggml-cpu: GGML_IQ_AVX512 set but not available in this build (needs AVX-512 F/BW/VBMI/VNNI at compile time); the standard IQ kernels run\n"),
+      "patch 0108's on/off line shows even right after a hidden verbosity-4 line (ENGINE-1569, R22)")
 
 # ---- 3. the 35B header twin ----
 twin_dir = tempfile.mkdtemp(prefix="placement-")

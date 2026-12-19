@@ -81,4 +81,27 @@ for val, on in (("0", False), ("00", False), ("-1", False), (" OFF ", False), ("
     get_pf([], True, profile=PROF)
     check(("expert read-ahead" in OUT[0]) == on, "launcher line for MOE_CACHE_PREFETCH_EXPERTS=%r is %s (as the plugin reads it)" % (val, "shown" if on else "not shown"))
 os.environ.pop("MOE_CACHE_PREFETCH_EXPERTS", None)
+# ENGINE-1569 (owner 2026-12-19 "Turn AVX512 by default"): patch 0108 is on by default inside llama.cpp; --exact passes GGML_IQ_AVX512=0 (all platforms, both engines),
+# the user's own value wins, the plan line only where the server carries 0108.
+def get_iq(args, win, stock=False, ls="llama-server"):
+    a, _, _ = mc.parse_server(["m.gguf", "--no-pin"] + args)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        e = mc.memory_env_stage(a, ls, "lib.so", "m.gguf", "p", stock, "off", M(win))[3]
+    OUT[0] = buf.getvalue()
+    return [v for k, v in e if k == "GGML_IQ_AVX512"]
+os.environ.pop("GGML_IQ_AVX512", None)
+open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + moe-cache patches 0004,0097,0108 built in\n")
+check(get_iq([], True, ls=PL) == [] and "AVX-512 IQ" not in OUT[0], "default (Windows): GGML_IQ_AVX512 not passed (llama.cpp's own default, on), no launcher line")
+check(get_iq([], False, ls=PL) == [], "default (Linux): not passed")
+check(get_iq(["--exact"], True, ls=PL) == ["0"] and "AVX-512 IQ kernels off" in OUT[0], "--exact, server with 0108: GGML_IQ_AVX512=0 and the plan line")
+check(get_iq(["--exact"], False, ls=PL, stock=True) == ["0"], "--exact, Linux stock engine: also 0 (the kernels are in llama.cpp, not the plugin)")
+open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + moe-cache patches 0004,0097 built in\n")
+check(get_iq(["--exact"], True, ls=PL) == ["0"] and "AVX-512 IQ" not in OUT[0], "--exact, server without 0108: 0 passed (harmless), no plan line")
+os.environ["GGML_IQ_AVX512"] = "1"
+check(get_iq(["--exact"], True, ls=PL) == [], "--exact, user set 1, server without 0108: the user's word wins (nothing added)")
+open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + moe-cache patches 0004,0097,0108 built in\n")
+check(get_iq(["--exact"], True, ls=PL) == [] and "your GGML_IQ_AVX512='1' is kept" in OUT[0], "--exact, user set 1, server with 0108: nothing added and the plan line says the user's value is kept (R22)")
+check(get_iq([], True, ls=PL) == [] and "AVX-512 IQ" not in OUT[0], "no --exact, user set 1: nothing added, no launcher line (llama.cpp prints its own)")
+os.environ.pop("GGML_IQ_AVX512", None)
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)

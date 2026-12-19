@@ -7238,6 +7238,18 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         _pm = re.search(r"patches ([0-9,]+)", llama_patch_line(ls) or "")
         if _pm and "0097" in _pm.group(1).split(","):
             say("moe-cache: model load: no whole-file prefetch (LLAMA_NO_MMAP_PREFETCH=1, default on Windows: lower RAM peak while loading; LLAMA_NO_MMAP_PREFETCH=0 or --exact keeps llama.cpp's)")
+    # ENGINE-1569 (owner 2026-12-19: "Turn AVX512 by default"): the kit's llama.cpp (patch 0108) runs its AVX-512 IQ dot kernels by default in AVX-512 builds
+    # (bit-identical to the AVX2 ones: speed only) and prints its own on/off line. R19: --exact turns them off explicitly, unless you set GGML_IQ_AVX512 yourself.
+    if getattr(a, "exact", False):
+        _iq_user = os.environ.get("GGML_IQ_AVX512")
+        if _iq_user is None:
+            env.append(("GGML_IQ_AVX512", "0"))          # harmless on an official llama.cpp (it ignores it); the plan line only where the server carries patch 0108
+        _pm = re.search(r"patches ([0-9,]+)", llama_patch_line(ls) or "")
+        if _pm and "0108" in _pm.group(1).split(","):
+            if _iq_user is None:
+                say("moe-cache: --exact: llama.cpp's AVX-512 IQ kernels off (GGML_IQ_AVX512=0; they are on by default, bit-identical to the AVX2 ones)")
+            else:
+                say(f"moe-cache: --exact: your GGML_IQ_AVX512={_iq_user!r} is kept (--exact would set 0); llama.cpp prints whether its AVX-512 IQ kernels are on")
     # LAUNCHER-1396 (owner 2026-12-06, "Preload in background"): patch 0097 leaves the model file cold, so the plugin's warm start read about 12.6 GiB from disk inside turn 1
     # (35B at 128k, Windows: prompt -12 %). The plugin now asks the system to read exactly the warm start's file ranges in the background while llama.cpp loads
     # (MOE_CACHE_PREFETCH_EXPERTS; default on Windows, off on Linux, where llama.cpp keeps its own read-ahead; needs a plugin newer than v0.3.9.2, an older one ignores it).
