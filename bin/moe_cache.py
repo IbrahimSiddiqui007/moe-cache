@@ -3838,6 +3838,24 @@ PLUGIN_EXECUTOR_BEST_GAIN = 1.29    # LAUNCHER-1236: the best decode gain of the
 LP35_MIN_CTX, LP35_MAX_CTX = 65536, 131072     # LAUNCHER-1477: the contexts the Qwen3.6-35B-A3B -ub 4096 default was measured at (64k, 128k); 256k went over the RAM budget
 
 
+LP35_RAM_MIB = 15132 + 2048        # LAUNCHER-1477 M1: used RAM of the measured -ub 4096 run at 128k (15132 MiB, PC 12-19, against 12987 at -ub 2048) plus 2 GiB of margin
+
+
+def lp35_ram_ok(a, machine):
+    """(ok, why): the Qwen3.6-35B -ub 4096 default costs about 2.1 GB of host RAM at 128k; it is taken only when the memory this server may use (--ram, the cgroup limit or the machine's
+    own cap, mem_for_server) holds the measured peak plus a margin. Unknown budget: not taken (nothing to check it against)."""
+    try:
+        got = machine.mem_for_server(a.ram)
+    except Exception:
+        got = None
+    need = LP35_RAM_MIB * 1048576
+    if not got:
+        return False, "the memory budget for this server is unknown"
+    if got < need:
+        return False, f"this server may use {got / 2**30:.1f} GiB of RAM; the measured -ub 4096 run peaked at {LP35_RAM_MIB / 1024 - 2:.1f} GiB used (128k) and {LP35_RAM_MIB / 1024:.1f} GiB with margin are needed"
+    return True, None
+
+
 def gguf_plan_qwen35b(model):
     """True for a file with the Qwen3.6-35B-A3B shape the -ub 4096 default was measured on (planner/gguf_plan.qwen35b_dims_ok); False when unreadable."""
     try:
@@ -7373,7 +7391,11 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
             # type keeps the usual micro-batch. Windows is checked explicitly (the rule was measured on Windows + AMD Vulkan, R19); the RAM side is the 64k-128k context bound (256k went over the 24 GB budget).
             and not a.fast and not getattr(a, "approx_kv", False) and not own_kv and machine.windows
             and gguf_plan_qwen35b(a.model)):
-        a.long_prompt = a.lp_shape35 = True
+        _ram_ok, _ram_why = lp35_ram_ok(a, machine)
+        if _ram_ok:
+            a.long_prompt = a.lp_shape35 = True
+        else:
+            say(f"moe-cache: -ub 4096 for Qwen3.6-35B-A3B at {ctx // 1024}k not taken: {_ram_why}; -ub 2048 stays (--ub 4096 asks for it)")
     # LAUNCHER-1244b (R19): say where the OFF pick comes from. A model that fits in RAM (stock path, or the plugin for a partial offload) does not get the long-prompt default:
     # PC 2026-11-21, Qwen3.6-35B IQ3_XXS 64k, 6-turn, A B B A, one run each = forecast (item 351, LAUNCHER-1236 row): -ub 4096 + q8_0 KV prompt 1523/1534 vs 2650/2645 tok/s (-42 %), decode -4.5 %.
     # The mode is ON by default only for a model bigger than the memory it may use (Flash-Next 64k, item 361: prompt +50.7 %, decode +5.3 %, forecast, one A B B A, with q8_0 KV).
@@ -7384,6 +7406,12 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     # LAUNCHER-985: a token mode given by the user (--fast, --fast=2, --fast=fewer, --fast=kv, --approx) only adds its own settings (plugin environment, the q8_0 KV cache it implies) on top of the
     # normal plan: the long-prompt mode (-ub 4096) still applies. lp_with_fast marks that --fast was there first, so its KV cache is never undone and the mode is not switched off.
     a.lp_with_fast = bool(a.fast)
+    # LAUNCHER-1477 L2 (Opus critic #2): on the Qwen3.6-35B shape, --fast / --fast=kv / --approx give the q8_0 KV cache, and -ub 4096 with q8_0 read prompts 42 % slower (item 351): the
+    # long-prompt default does not add -ub 4096 there (--long-prompt itself still asks for it).
+    a.lp_q8_35 = bool(not a.lp_explicit and (a.fast or getattr(a, "approx_kv", False)) and not own_kv and getattr(a, "long_prompt", False) and gguf_plan_qwen35b(a.model))
+    if a.lp_q8_35:
+        a.long_prompt = False
+        say(f"moe-cache: long-prompt mode (-ub 4096) not added: --fast / --approx use the q8_0 KV cache and -ub 4096 with q8_0 read prompts 42 % slower on Qwen3.6-35B-A3B (one PC A B B A, forecast); -ub 2048 stays")
     if (getattr(a, "long_prompt", False) and (a.lp_explicit or ctx < 131072 or a.lp_with_fast or a.lp_shape35) and (not a.fast or a.lp_with_fast) and a.ub == "auto" and not any(x in ("-ub", "--ubatch-size") for x in extra)):
         if not own_kv and has_gpu():
             a.lp_kv = True                  # -ub 4096 is tried first by the tuner with the f16 KV cache; LAUNCHER-1354: a.fast is NOT set, the KV type stays f16
@@ -9478,7 +9506,7 @@ def dense_spill_ub(ctx):
     return DENSE_SPILL_UB_128K if int(ctx or 0) == DENSE_SPILL_DEFAULT_CTX else DENSE_SPILL_UB
 
 
-def dense_spill_pick_ub(ctx, np1_saves_gib, over_gib=None):
+def dense_spill_pick_ub(ctx, np1_saves_gib, over_gib=None, fits256=None):
     """The rule's micro-batch for this plan: 1024 at 128k exactly, but ONLY when the plan spills even with the memory-saving -ub 256 (Opus critic of 8d355ee9: the owner approved 1024 for a
     model that still spills; a plan that fits at -ub 256 stays there, 1024 would push it 0.41 GiB over). over_gib: how far the default plan (-np 4, -ub 512) is over the free memory
     (None: unknown, treated as spilling at 256 too). And the -ub 1024 compute buffer costs 0.27 GiB more than -ub 512, so it needs -np 1 to free at least that (the 27B: 0.44 GiB,
@@ -9486,7 +9514,9 @@ def dense_spill_pick_ub(ctx, np1_saves_gib, over_gib=None):
     ub = dense_spill_ub(ctx)
     if ub == DENSE_SPILL_UB:
         return ub
-    if over_gib is not None and over_gib - np1_saves_gib - dense_spill_ub_saves(DENSE_SPILL_UB) <= 0:
+    if fits256 is None and over_gib is not None:
+        fits256 = over_gib - np1_saves_gib - dense_spill_ub_saves(DENSE_SPILL_UB) <= 0
+    if fits256:
         return DENSE_SPILL_UB            # fits at 256: no spill, nothing to trade for speed
     return ub if np1_saves_gib + dense_spill_ub_saves(ub) >= 0 else DENSE_SPILL_UB
 
@@ -9528,7 +9558,16 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         say(f"moe-cache: dense spill rule ({why}): " + ("the plan does not spill: not applied" if fit else "no GPU memory estimate: not applied"), err=True)
         return cmd, ub
     new = [x for x in cmd]
-    rub = dense_spill_pick_ub(ctx, fit.get("np1_saves_gib", 0.0), fit.get("over_gib"))
+    # Opus critic #2 L1: "fits at -np 1 -ub 256" is read from the SAME sized plan the KV ladder uses (rule=True: its stored -np 1 -ub 256 record when there is one), so the two cannot disagree
+    fits256 = None
+    try:
+        tr = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), rule=True, swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
+        fr = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
+        if fr:
+            fits256 = bool(fr.get("one_slot") and fr.get("fits"))
+    except Exception:
+        fits256 = None
+    rub = dense_spill_pick_ub(ctx, fit.get("np1_saves_gib", 0.0), fit.get("over_gib"), fits256)
     new = set_cmd_flag(new, "-ub", str(rub), ("--ubatch-size",))
     new = set_cmd_flag(new, "-np", "1", ("--parallel",))
     a.spill_locked = True             # the auto-tune leaves -ub / -np alone (autotune_stage)

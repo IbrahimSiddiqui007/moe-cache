@@ -50,6 +50,7 @@ with tempfile.TemporaryDirectory() as t:
 check(mc.dense_spill_pick_ub(131072, 0.44, 0.5) == 256, "over 0.5 GiB, -np 1 frees 0.44 + 0.137 at 256: fits, stays -ub 256")
 check(mc.dense_spill_pick_ub(131072, 0.44, 2.0) == 1024, "over 2.0 GiB: spills even at 256: -ub 1024 (owner box 12-19)")
 check(mc.dense_spill_pick_ub(131072, 0.44) == 1024, "over unknown: treated as spilling")
+check(mc.dense_spill_pick_ub(131072, 0.44, 2.0, True) == 256 and mc.dense_spill_pick_ub(131072, 0.44, 0.1, False) == 1024, "L1: the ladder's own verdict (fits256) wins over the default plan's estimate")
 check(mc.dense_spill_pick_ub(65536, 0.44, 2.0) == 256, "not 128k exactly: 256")
 import gguf_plan
 FREE = 14.2
