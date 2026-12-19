@@ -2,7 +2,7 @@
 # Put moe-cache's PATCHED llama.cpp build (CI artifacts of .github/workflows/llama_patched.yml) into a kit folder: DEST/llama/.
 #   tools/bundle_llama_patched.sh DEST SRC_DIR linux|win [TAG]
 #     DEST    the kit's folder; the build goes to DEST/llama/
-#     SRC_DIR the unpacked CI build: linux = llama-server + llama-fit-params + the .so files (symlinks kept); win = llama-server.exe, llama-fit-params.exe, the CPU/ggml DLLs and ggml-vulkan.dll
+#     SRC_DIR the unpacked CI build: linux = llama-server + llama-fit-params + the .so files (symlinks kept); win = llama-server.exe, llama-fit-params.exe, llama-perplexity.exe, the CPU/ggml DLLs and ggml-vulkan.dll
 #     TAG     the llama.cpp base the patches apply to (default b12969)
 # Writes next to the server: PATCHES-moe-cache.txt (one line, read by the launcher and printed at start-up), README-moe-cache.txt, LICENSE-llama.cpp.txt.
 # With patch 0096 in patches/llama.cpp the source folder must hold LICENSE-shaderc.txt (copied as is with the build).
@@ -16,6 +16,7 @@ EXE=llama-server; [ "$P" = win ] && EXE=llama-server.exe
 [ -f "$S/$EXE" ] || { echo "FAIL: no $EXE in $S"; exit 1; }
 FIT=llama-fit-params; [ "$P" = win ] && FIT=llama-fit-params.exe
 [ -f "$S/$FIT" ] || { echo "FAIL: no $FIT in $S (the planner measures the compute buffer with it; LAUNCHER-1236)"; exit 1; }
+[ "$P" = linux ] || [ -f "$S/llama-perplexity.exe" ] || { echo "FAIL: no llama-perplexity.exe in $S (the quality gate and the --approx canary need the kit's own build; TOOLS-1504)"; exit 1; }
 [ "$P" = linux ] || [ -f "$S/ggml-vulkan.dll" ] || { echo "FAIL: no ggml-vulkan.dll in $S (the Vulkan artifact was not unpacked next to the server)"; exit 1; }
 NUMS="$(cd "$HERE/patches/llama.cpp" && ls -1 [0-9]*.patch | sed 's/-.*//' | paste -sd, -)"
 # Patch 0096 links shaderc (with glslang and SPIRV-Tools) into the Vulkan backend statically: its licence must ship with the build (llama_patched.yml copies it)
