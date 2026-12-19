@@ -10,6 +10,7 @@ R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(R, "planner"), os.path.join(R, "bin"), os.path.join(R, "tests")]
 import gguf_plan
 import moe_cache as mc
+import sparsefile                       # the big fake GGUF stays sparse on Windows too
 bad = 0
 MiB = 1 << 20
 def check(ok, m):
@@ -66,7 +67,7 @@ def write_gguf(path, meta, tensors):
     head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv)) + b"".join(kv) + b"".join(infos)
     head += b"\0" * ((-len(head)) % 32)
     with open(path, "wb") as f:
-        f.write(head); f.seek(len(head) + off + 63); f.write(b"\0")
+        f.write(head); sparsefile.truncate(f, len(head) + off + 64)
 meta = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 40, "qwen35moe.nextn_predict_layers": 0, "qwen35moe.context_length": 262144,
         "qwen35moe.embedding_length": 2048, "qwen35moe.attention.head_count": 16, "qwen35moe.attention.head_count_kv": 2, "qwen35moe.attention.key_length": 256,
         "qwen35moe.attention.value_length": 256, "qwen35moe.expert_count": 256, "qwen35moe.expert_used_count": 8, "qwen35moe.expert_feed_forward_length": 512,
@@ -74,7 +75,9 @@ meta = {"general.architecture": "qwen35moe", "qwen35moe.block_count": 40, "qwen3
 t = [("token_embd.weight", 250 * MiB), ("output.weight", 300 * MiB)]
 for b in range(40):
     t += [(f"blk.{b}.attn_q.weight", 12 * MiB)] + [(f"blk.{b}.ffn_{n}_exps.weight", 100 * MiB) for n in ("gate", "up", "down")]
-p = os.path.join(tempfile.mkdtemp(), "q36.gguf"); write_gguf(p, meta, t)
+_tmpdir = tempfile.TemporaryDirectory()          # Codex a69f7901 (low): removed at exit, with the fake server
+p = os.path.join(_tmpdir.name, "q36.gguf"); write_gguf(p, meta, t)
+mc.CACHE_DIR = os.path.join(_tmpdir.name, "cache"); mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key")   # the launch below must not read this machine's own load records
 free = g[2] * MiB
 with_fig = gguf_plan.tune(p, ctx=65536, free=free, want_cache=True, ub=2048, plugin=False, free_source="test")
 no_fig = gguf_plan.tune(p, ctx=65536, free=0, want_cache=True, ub=2048, plugin=False, free_source="test")
@@ -107,5 +110,6 @@ check(a_.vram == "15.77" and getattr(a_, "vram_from_list", False) and any("ROCm1
 check(n == 0, f"launch_plan on the ROCm list: --n-cpu-moe {n} (synthetic 40-layer header on 24 GB RAM, forecast)")
 a2, pl2, s2 = launch("Available devices:\n  ROCm1: AMD Radeon RX 9070 XT\n")
 n2 = int(pl2.cmd[pl2.cmd.index("--n-cpu-moe") + 1]) if "--n-cpu-moe" in pl2.cmd else None
-check(a2.vram is None and any("planning without GPU memory" in x for x in s2) and (n2 is None or n2 >= 38), f"launch_plan on a row with no figure: reason printed, --n-cpu-moe {n2} (all experts on the CPU: the old bug shape)")
+check(a2.vram is None and any("planning without GPU memory" in x for x in s2) and n2 == 40,
+      f"launch_plan on a row with no figure: reason printed, --n-cpu-moe {n2} = all 40 expert layers on the CPU, given on the command (Codex a69f7901: exactly 40, not 'missing or >= 38')")
 print("ALL PASSED" if not bad else f"{bad} FAILED"); sys.exit(1 if bad else 0)
