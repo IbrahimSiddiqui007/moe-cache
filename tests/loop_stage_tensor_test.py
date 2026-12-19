@@ -16,7 +16,7 @@ kw = dict(free=13.58 * 1024 ** 3, want_cache=False, loop_n_head=0, loop_compact=
 for ctx in (4096, 8192):
     o = gguf_plan.tune(REAL, ctx, loop_stage_mib=668, **kw)
     n = gguf_plan.tune(REAL, ctx, loop_stage_mib=668, loop_stage_by_tensor=True, **kw)
-    ok = int(n["n_cpu_moe"]) == int(o["n_cpu_moe"]) - 1 and abs((o["compute_mib"] - n["compute_mib"]) - (668 - 364.5 * 1.08)) < 3
+    ok = int(n["n_cpu_moe"]) == int(o["n_cpu_moe"]) - 1 and abs((o["compute_mib"] - n["compute_mib"]) - (668 - 364.5 * gguf_plan.LOOP_STAGE_MARGIN)) < 3
     print(("  ok   " if ok else "  FAIL ") + f"{ctx}: staging by tensor keeps one more layer on the GPU ({o['n_cpu_moe']} -> {n['n_cpu_moe']} CPU layers), compute {o['compute_mib']:.0f} -> {n['compute_mib']:.0f} MiB")
     if not ok:
         fails.append(ctx)

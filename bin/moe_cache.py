@@ -5063,7 +5063,7 @@ def _loop_case_why(t, cmd, model):
     if (t.loop_cpu_loop != 2) if wide else (t.loop_cpu_loop != 0):
         return f"{t.loop_cpu_loop} loop layer(s) on the CPU, not the measured {2 if wide else 0}", False
     ub = arg_after(cmd, "-ub", "--ubatch-size")
-    if str(ub) not in (str(LOOP_DEFAULT_UB), str(getattr(t, "loop_ub_step", None))):          # LAUNCHER-1303 (R22): a -ub other than the measured one (typed, or after --; the launcher itself only picks 512 or its step) moves the engine: say so
+    if ub is not None and str(ub) not in (str(LOOP_DEFAULT_UB), str(getattr(t, "loop_ub_step", None))):          # LAUNCHER-1303 (R22): a -ub other than the measured one (typed, or after --; the launcher itself only picks 512 or its step) moves the engine: say so
         return f"your -ub {ub} is not the measured -ub {LOOP_DEFAULT_UB} (a typed -ub keeps the plugin: the plain llama-server case was measured at -ub {LOOP_DEFAULT_UB} only)", False
     return (f"the final command left the measured case (-ub {ub}, op-offload {'off' if '--no-op-offload' in cmd else 'on'}, or the CPU layers changed by a later stage such "
             "as the commit check)"), False
@@ -5340,7 +5340,8 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             lm_ = loop_meta(model)
             ld_ = bool(lm_) and loop_default_on(a, extra, model, ls, not a.plan_plugin and not getattr(a, "prompt_offload", False))      # INKLING-1250: the compact-bias default
             _lrc_on, _lrc_off = loop_rule_compact_why(a, extra, ls, lm_) if (lm_ and not ld_ and kw.get("plugin")) else (False, None)
-            if _lrc_off and not getattr(a, "loop_compact_note_said", False) and not getattr(a, "lp_retune", False):
+            _over_scope = bool(_lrc_off) and getattr(a, "loop_ub_over", False) and bool(lm_) and bool(kw.get("plugin")) and loop_rule_compact_why(a, extra, ls, lm_, over_ok=True)[0]
+            if _lrc_off and not _over_scope and not getattr(a, "loop_compact_note_said", False) and not getattr(a, "lp_retune", False):
                 # INKLING-1250 critic d14a8412 (R22): the compact-bias sizing of the plugin path is skipped by a switch: said, not silent
                 say(f"moe-cache: looped model on the plugin engine: the compact-bias compute-buffer sizing at -ub {LOOP_RULE_UB} is not used ({_lrc_off}); the plan sizes the "
                     "compute buffer by that setting's own rule (see MOE_CACHE_LOOP_COMPACT_SIZING in docs/reference/configuration.md)")
@@ -5363,7 +5364,9 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["loop_n_head"] = 0
                 kw["loop_compact"] = True
                 kw["loop_compact_over"] = True
-                a.loop_over_compact = True
+                if not getattr(a, "loop_over_said", False) and not getattr(a, "lp_retune", False):
+                    say(f"moe-cache: looped model on the plugin engine: your -ub {ub_asked} is above the measured compact range (-ub {LOOP_COMPACT_MAX_UB}); the compute buffer is the compact-bias line carried up linearly in -ub, a forecast, not the dense bias (see the gpu_compute_mib line of the plan)")
+                    a.loop_over_said = True
             elif _lrc_on:
                 # INKLING-1250 (128k cliff, 12-11; review F9): the old rule's plan (the plugin engine) counted a DENSE relative-position bias (2 x ctx x -ub x heads x 4 B: 3 GiB
                 # at 128k -ub 128) that a Vulkan llama-server of b12931+ with flash attention on does not build (compact bias; the engine does not change llama.cpp's
@@ -8180,7 +8183,16 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
     elif wide_sums:
         why = f"no room for op-offload's copies in the layout measured above {LOOP_SWITCH_MAX_CTX} context: {wide_sums}"
     elif dflt:
-        room = loop_stage_bytes(model)
+        # critic-opus-8 M2: the plan keeps the largest expert TENSOR of the CPU-held layers x margin (gguf_plan.loop_stage_mib_for), not the largest once-used layer (668 MiB)
+        _sm = None
+        try:
+            from gguf_plan import loop_stage_mib_for
+            _sm = loop_stage_mib_for(model_parts(model)[0], 0, layers=[i for i in (cpu or []) if not ls_ <= i < le_])
+        except Exception:
+            _sm = None
+        room = int(_sm * 1048576) if _sm else loop_stage_bytes(model)
+        if _sm and not loop_cpu:
+            staged = room                    # nothing but once-used layers on the CPU: the copy is the one planned for
         if not by or not room:
             why = "the model's expert sizes could not be read, so op-offload's copies cannot be sized"
         elif isinstance(tuned, dict) and tuned.get("loop_stage_dropped"):

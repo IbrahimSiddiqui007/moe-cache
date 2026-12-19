@@ -1582,20 +1582,24 @@ def loop_once_layers(path):
         return None
 
 
-LOOP_STAGE_MARGIN = 1.08      # LAUNCHER-1303 (a): op-offload's staging copy measured 395 MiB at 4k / 8k / 16k with 364.5 MiB as the largest CPU-held expert tensor (+8 %)
+LOOP_STAGE_MARGIN = 1.16      # LAUNCHER-1303 (a): op-offload's staging copy 419 / 424 / 423 MiB at 4k / 8k / 16k (real compute buffer less the UNmargined compact fit) = 364.5 MiB, the largest CPU-held expert tensor, x 1.15-1.16 (critic-opus-8 M1: 1.08 left the 8k plan 1.5 MiB under its real buffer)
 
 
-def loop_stage_mib_for(path, n_cpu):
-    """LAUNCHER-1303 (a), R22: the room op-offload's staging copy needs when the first n_cpu once-used layers (index order: the order the plan puts them on the CPU) hold their experts
-    on the CPU: the largest single expert TENSOR among them plus 8 % (PC Inkling 2 Mini UD-IQ4_XS, -ub 512, op-offload on, 4k / 8k / 16k: compute buffer 600 / 617 / 641 MiB against the
-    fit's 222 / 222 / 251 MiB without op-offload = 376-395 MiB; the largest tensor of layers 0-5 is 364.5 MiB; the old figure was the largest once-used LAYER, 668 MiB, 273-278 MiB too
-    high at all three). None when the header does not say."""
+def loop_stage_mib_for(path, n_cpu, layers=None):
+    """LAUNCHER-1303 (a), R22: the room op-offload's staging copy needs when the first n_cpu once-used layers (index order: the order the plan puts them on the CPU; or exactly
+    `layers`) hold their experts on the CPU: the largest single expert TENSOR among them x LOOP_STAGE_MARGIN. Evidence (PC, Inkling 2 Mini UD-IQ4_XS, -ub 512, op-offload on, 2 loads
+    per context, identical): real compute buffer 599.8 / 617.3 / 641.3 MiB at 4k / 8k / 16k; the unmargined compact fit is 180.8 / 193.2 / 217.9 MiB (its +15 % margin: 207.9 / 222.1 /
+    250.6), so the staging residual is 419 / 424 / 423 MiB = 364.5 (largest tensor of layers 0-5) x 1.15-1.16. The old figure was the largest once-used LAYER, 668 MiB, 244-249 MiB
+    above that residual. Not counted: the ~150 MiB of process VRAM over the buffer sum seen on that card. None when the header does not say."""
     try:
         m = read_meta(shards(path)[0])
         a = m.get("general.architecture")
         n, st, en = (int(m[f"{a}.{k}"]) for k in ("block_count", "loop.start", "loop.end"))
         by = model_layout(path).get("expert_max_tensor_by_layer") or {}
-        once = [i for i in range(n) if not st <= i < en and i in by][:max(int(n_cpu), 0)]
+        if layers is not None:
+            once = [i for i in layers if not st <= i < en and i in by]
+        else:
+            once = [i for i in range(n) if not st <= i < en and i in by][:max(int(n_cpu), 0)]
         return (max((by[i] for i in once), default=0) * LOOP_STAGE_MARGIN) / 1048576 if by else None
     except Exception:
         return None
@@ -1793,18 +1797,18 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             return base
         once = loop_once_layers(path)
         if once is not None:
-            smib = loop_stage_mib
-            n_ = int(base["n_cpu_moe"])
-            for _ in range(3 if loop_stage_by_tensor else 0):                    # (a): the room is the largest tensor of the layers the plan puts on the CPU; the layer count follows the room: settle in at most 3 passes
+            full, n_ = None, int(base["n_cpu_moe"])
+            for _ in range(6 if loop_stage_by_tensor else 0):                    # (a): the room is the largest tensor of the layers the plan puts on the CPU; the layer count follows the room: iterate to a fixed point (fewer or equal layers than sized for = settled)
                 sm = loop_stage_mib_for(path, n_)
                 if sm is None:
                     break
-                smib = sm
-                full = tune(**dict(args, loop_stage_mib=0 if n_ > once else smib, loop_stage_checked=True))
-                if int(full["n_cpu_moe"]) <= n_:
+                cand = tune(**dict(args, loop_stage_mib=0 if n_ > once else sm, loop_stage_checked=True))
+                if int(cand["n_cpu_moe"]) <= n_:
+                    full = cand
                     break
-                n_ = int(full["n_cpu_moe"])
-            full = tune(**dict(args, loop_stage_mib=0 if int(base["n_cpu_moe"]) > once else smib, loop_stage_checked=True)) if smib == loop_stage_mib else full
+                n_ = int(cand["n_cpu_moe"])
+            if full is None:             # no per-tensor sizes, or no fixed point: the scalar room (the largest once-used layer, errs high)
+                full = tune(**dict(args, loop_stage_mib=0 if int(base["n_cpu_moe"]) > once else loop_stage_mib, loop_stage_checked=True))
             if int(base["n_cpu_moe"]) > once or int(full["n_cpu_moe"]) > once:
                 # a loop layer would be on the CPU: op-offload cannot run there (it would copy every CPU-held loop layer), so no room is kept for it
                 return dict(base, loop_stage_dropped=True)

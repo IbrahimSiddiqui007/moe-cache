@@ -201,6 +201,19 @@ o, n = gguf_plan.tune(INK, 32768, free=11 * GiB, want_cache=False, loop_n_head=0
 check(n["compute_mib"] > 770 and o["compute_mib"] <= 990, f"32k: the compact plan counts {n['compute_mib']:.0f} MiB at -ub {n['ub']} where the generic table said {o['compute_mib']:.0f} at -ub {o['ub']} (real 1585 at 1024)")
 check('kw["loop_compact"] = True' in src, "the launcher passes loop_compact when the opt-in compact rule is on")
 
+# 8b. LAUNCHER-1303 (a) (critic-opus-8 L2): the staging room by tensor, planned on the synthetic looped file (CI has no real Inkling file)
+for f in (11.0, 13.74, 15.06):
+    kw = dict(free=f * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)
+    sc, bt = gguf_plan.tune(INK, 65536, loop_stage_mib=668, **kw), gguf_plan.tune(INK, 65536, loop_stage_mib=668, loop_stage_by_tensor=True, **kw)
+    if bt.get("loop_stage_dropped") or sc.get("loop_stage_dropped") or int(bt["n_cpu_moe"]) == 0:
+        check(bt.get("loop_stage_dropped") == sc.get("loop_stage_dropped") or int(bt["n_cpu_moe"]) == 0, f"by tensor at {f} GiB: the dropped / nothing-on-the-CPU cases agree with the scalar plan")
+        continue
+    need = gguf_plan.loop_stage_mib_for(INK, int(bt["n_cpu_moe"]))
+    check(int(bt["n_cpu_moe"]) <= int(sc["n_cpu_moe"]) and need is not None and abs(bt["compute_mib"] - gguf_plan.loop_compact_mib(65536, bt["ub"]) - need) < 1.5,
+          f"by tensor at {f} GiB: {bt['n_cpu_moe']} CPU layers (scalar {sc['n_cpu_moe']}), compute {bt['compute_mib']:.0f} MiB holds the room for exactly those layers ({need:.0f} MiB)")
+check('kw["loop_stage_by_tensor"] = True' in src, "the launcher passes loop_stage_by_tensor with the staging room")
+check(abs(gguf_plan.LOOP_STAGE_MARGIN - 1.16) < 1e-9, "staging margin 1.16 (the residual against the unmargined fit is 1.15-1.16 x the largest tensor)")
+
 # 9. LAUNCHER-1598: a typed -ub above 1024 on a compact-bias build is planned with the compact line carried up in -ub, not the dense bias (48 GiB at 64k -ub 4096)
 _kw9 = dict(free=13.58 * GiB, want_cache=False, ub=4096, plugin=True, loop_compact_fit=True)
 _d = gguf_plan.tune(INK, 65536, loop_n_head=24, **_kw9)
@@ -210,6 +223,8 @@ check(_d["compute_mib"] > 40000 and abs(_c["compute_mib"] - gguf_plan.loop_compa
 _why = next((x.get("why", "") for x in _c["inputs"] if x["setting"] == "gpu_compute_mib"), "")
 check("above the largest measured -ub" in _why and "forecast" in _why, "the plan line says the figure is carried above the measured -ub (forecast)")
 src8 = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "moe_cache.py")).read()
+check("_over_scope" in src8 and "not _over_scope and not getattr(a, \"loop_compact_note_said\"" in src8, "the 'compact sizing is not used' note is skipped where the -ub-over branch applies (critic-opus-8 M3)")
+check("loop_stage_mib_for(model_parts(model)[0], 0, layers=" in src8, "the op-offload line and its room test use the by-tensor figure (critic-opus-8 M2)")
 check('kw["loop_compact_over"] = True' in src8 and "over_ok=True" in src8, "the launcher passes loop_compact_over for a typed -ub above 1024 inside the compact scope")
 
 # 8. INKLING-1250: the compact-bias default plans at -ub <= 512 and keeps room for op-offload's copies only when layers are on the CPU
