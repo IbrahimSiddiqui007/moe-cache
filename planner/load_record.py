@@ -151,6 +151,8 @@ class LineFilter:
             return not self.last_hidden
         if line.lstrip().startswith("moe-cache"):
             return True
+        if line.lstrip().startswith(("ggml-cpu: IQ AVX-512", "ggml-cpu: GGML_IQ_AVX512")):
+            return True                      # ENGINE-1569 (R22): llama.cpp's own line for patch 0108 (on / off / not available) has no log prefix and can follow a hidden line
         return not self.last_hidden
 
 

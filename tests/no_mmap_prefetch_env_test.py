@@ -99,6 +99,9 @@ check(get_iq(["--exact"], False, ls=PL, stock=True) == ["0"], "--exact, Linux st
 open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + moe-cache patches 0004,0097 built in\n")
 check(get_iq(["--exact"], True, ls=PL) == ["0"] and "AVX-512 IQ" not in OUT[0], "--exact, server without 0108: 0 passed (harmless), no plan line")
 os.environ["GGML_IQ_AVX512"] = "1"
-check(get_iq(["--exact"], True, ls=PL) == [], "--exact, user set 1: the user's word wins (nothing added)")
+check(get_iq(["--exact"], True, ls=PL) == [], "--exact, user set 1, server without 0108: the user's word wins (nothing added)")
+open(os.path.join(T, "PATCHES-moe-cache.txt"), "w").write("llama.cpp b12969 + moe-cache patches 0004,0097,0108 built in\n")
+check(get_iq(["--exact"], True, ls=PL) == [] and "your GGML_IQ_AVX512='1' is kept" in OUT[0], "--exact, user set 1, server with 0108: nothing added and the plan line says the user's value is kept (R22)")
+check(get_iq([], True, ls=PL) == [] and "AVX-512 IQ" not in OUT[0], "no --exact, user set 1: nothing added, no launcher line (llama.cpp prints its own)")
 os.environ.pop("GGML_IQ_AVX512", None)
 print("no_mmap_prefetch_env_test: " + ("FAIL" if FAILS else "PASS")); sys.exit(1 if FAILS else 0)
