@@ -2,7 +2,7 @@
 """Placement planner. Reads the GGUF header, looks at free VRAM and RAM, and prints the llama-server settings:
 how many layers keep their experts on the GPU (--n-cpu-moe), how big the expert cache is, and the warm start settings.
 usage: plan.py MODEL.gguf [--ctx 32768] [--kv f16|q8_0] [--mtp] [--vram-gib X] [--ram-gib X] [--profile FILE] [--check NCMOE] [--json]
-Constants are calibrated on one machine (see doc.md): CUDA context + compute buffers ~0.65 GiB, safety margin 1.0 GiB (llama.cpp auto-fit uses 1 GiB), process RAM overhead 3.0 GiB."""
+Constants are calibrated on one machine (the 8 GB-GPU laptop; no separate calibration document exists, CLEANUP-1087): CUDA context + compute buffers ~0.65 GiB, safety margin 1.0 GiB (llama.cpp auto-fit uses 1 GiB), process RAM overhead 3.0 GiB."""
 import argparse, glob, json, os, re, subprocess, sys, collections
 try:
     import gguf
@@ -26,6 +26,15 @@ class MiniGGUF:
     SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 
     def __init__(self, path):
+        import struct
+        try:
+            self._read(path)
+        except (struct.error, ValueError) as e:
+            if isinstance(e, ValueError) and "past the end of the file" not in str(e):
+                raise
+            raise ValueError(f"{path}: truncated header (the file ends inside the GGUF header)") from None
+
+    def _read(self, path):
         import struct, os
         self.fields, self.tensors = {}, []
         with open(path, "rb") as f:
@@ -37,7 +46,8 @@ class MiniGGUF:
                 f.seek(n, 1)
             def rstr():
                 n = rd("<Q")
-                if n > (1 << 24) or n > fsize - f.tell(): raise ValueError(f"{path}: GGUF header string of {n} bytes")
+                if n > fsize - f.tell(): raise ValueError(f"{path}: GGUF header string of {n} bytes runs past the end of the file")     # truncated (Codex fd421d2c)
+                if n > (1 << 24): raise ValueError(f"{path}: GGUF header string of {n} bytes")
                 return f.read(n).decode("utf-8", "replace")
             def rval(t):
                 if t in self.SCALAR: return rd(self.SCALAR[t])

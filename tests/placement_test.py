@@ -644,7 +644,7 @@ class _PMach:
     def gpu_total_free_bytes(self): return self.tf
     def free_vram_source(self): return self.src
 mc.say = lambda *a_, **k_: None
-def room_a(**kw): return types.SimpleNamespace(**{**dict(vram="14.65", vram_user=None, room_gib=12.9, room_used_gib=2.4, gpu_margin=None, leave_room=False), **kw})
+def room_a(**kw): return types.SimpleNamespace(**{**dict(vram="14.65", vram_user=None, room_gib=12.9, room_used_gib=2.4, gpu_margin=None, leave_room=False, room_fresh=True), **kw})
 gpu_w = (0, "Vulkan0", 15000, 16304)
 i0 = mc.gpu_room_inputs(room_a(), _PMach(), gpu_w, 0)
 check(i0["use_room"] and "reserve_gb" not in i0["kw"] and i0["kw"]["free_source"] == "room" and abs(i0["free"] / 2**30 - 12.9) < 0.01,
@@ -657,6 +657,51 @@ i3 = mc.gpu_room_inputs(types.SimpleNamespace(vram=None, vram_user=None, gpu_mar
 check(not i3["use_room"] and i3["kw"]["reserve_gb"] > 0.5 and i3["kw"]["free_source"] == "nvidia-smi", f"no room figure: the desk reserve for what other programs hold is kept ({i3['kw']['reserve_gb']:.2f} GB)")
 i4 = mc.gpu_room_inputs(types.SimpleNamespace(vram=None, vram_user=None, gpu_margin=None, leave_room=False), _PMach(free=7.5 * 2**30, tf=(8 * 2**30, 7.5 * 2**30), src="nvidia-smi"), None, 0)
 check("reserve_gb" not in i4["kw"], "an idle card: the tuner's own 0.5 GB (no reserve argument)")
+
+# placement-1 (LAUNCHER-1236): MOE_CACHE_ROOM_RESERVE=single (opt-in, default OFF) counts ONE growth reserve on the room figure: 0.25 GB instead of 0.5 GB on top of the room's 300 MiB
+_said = []
+os.environ["MOE_CACHE_ROOM_RESERVE"] = "single"
+try:
+    i5 = mc.gpu_room_inputs(room_a(), _PMach(), gpu_w, 0, say_desk=_said.append)
+    i5m = mc.gpu_room_inputs(room_a(gpu_margin=1.0), _PMach(), gpu_w, 0)
+    i5l = mc.gpu_room_inputs(room_a(leave_room=True), _PMach(), gpu_w, 0)
+    i5n = mc.gpu_room_inputs(types.SimpleNamespace(vram=None, vram_user=None, gpu_margin=None, leave_room=False), _PMach(free=7.5 * 2**30, tf=(8 * 2**30, 7.5 * 2**30), src="nvidia-smi"), None, 0)
+finally:
+    del os.environ["MOE_CACHE_ROOM_RESERVE"]
+check(i5["use_room"] and i5["kw"]["reserve_gb"] == mc.ROOM_RESERVE_SINGLE_GB == 0.25 and i5["desk_kw"] == 0.25, "MOE_CACHE_ROOM_RESERVE=single on the room figure: 0.25 GB reserve, passed on like a desk reserve")
+check(len(_said) == 1 and "MOE_CACHE_ROOM_RESERVE=single" in _said[0] and "your setting" in _said[0] and "forecast" in _said[0], "the plan line names the setting, its source and that the gain is a forecast (R19)")
+check(abs(i5m["kw"]["reserve_gb"] - 2**30 / 1e9) < 1e-6 and abs(i5l["kw"]["reserve_gb"] - (mc.LEAVE_ROOM_VRAM_GB - 300 * MIB / 1e9)) < 1e-6, "single: --gpu-margin and --leave-room still win")
+check("reserve_gb" not in i5n["kw"] or i5n["kw"]["reserve_gb"] >= 0.5, "single: no effect without the room figure (other paths keep their reserve)")
+check("reserve_gb" not in mc.gpu_room_inputs(room_a(), _PMach(), gpu_w, 0)["kw"], "unset: the default is unchanged (0.5 GB)")
+_said2 = []
+os.environ["MOE_CACHE_ROOM_RESERVE"] = "single"
+try:
+    i6 = mc.gpu_room_inputs(room_a(room_fresh=False), _PMach(), gpu_w, 0, say_desk=_said2.append)
+    i7 = mc.gpu_room_inputs(types.SimpleNamespace(vram="14.65", vram_user=None, room_gib=12.9, room_used_gib=2.4, gpu_margin=None, leave_room=False), _PMach(), gpu_w, 0)
+finally:
+    del os.environ["MOE_CACHE_ROOM_RESERVE"]
+check("reserve_gb" not in i6["kw"] and i6["desk_kw"] is None and len(_said2) == 1 and "learned" in _said2[0], "single with a LEARNED ceiling (room_fresh False): not used, the 0.5 GB stays, said (Codex e2e23c66)")
+check("reserve_gb" not in i7["kw"], "single with no room source recorded: not used (fresh only)")
+# Codex 1b6a5302 (low): room_fresh as real_room_stage sets it, not injected: a fresh measurement (the PC figures above) and a learned ceiling (no Windows counters)
+import real_room as _rr   # noqa: E402
+_saved_rr = (_rr.room_ceiling_info, _rr.enabled)
+try:
+    _rr.room_ceiling_info, _rr.enabled = (lambda d, dev: (11 * 1024, 3600)), (lambda: True)
+    _learned = types.SimpleNamespace()
+    mc.real_room_stage(_learned, (0, "Vulkan0", PC_DRIVER, PC_TOTAL), types.SimpleNamespace(gpu_process_text=lambda: ""))
+finally:
+    _rr.room_ceiling_info, _rr.enabled = _saved_rr
+check(getattr(_ra, "room_fresh", None) is True and getattr(_learned, "room_fresh", None) is False and abs(_learned.room_gib - 11.0) < 1e-9,
+      "real_room_stage: a fresh measurement sets room_fresh, a learned ceiling clears it")
+os.environ["MOE_CACHE_ROOM_RESERVE"] = "single"
+try:
+    _f = mc.gpu_room_inputs(room_a(room_fresh=_ra.room_fresh), _PMach(), gpu_w, 0)
+    _l = mc.gpu_room_inputs(room_a(room_fresh=_learned.room_fresh), _PMach(), gpu_w, 0)
+finally:
+    del os.environ["MOE_CACHE_ROOM_RESERVE"]
+check(_f["kw"].get("reserve_gb") == mc.ROOM_RESERVE_SINGLE_GB and "reserve_gb" not in _l["kw"], "single follows the stage's flag: used on the fresh room, not on the learned ceiling")
+for v, want in (("1", True), ("2debug", True), (" 2", True), ("0_2", False), ("x", False), ("\uff12", False), ("\u00a02", False), ("+1", True), ("-1", False)):
+    check(mc._handover_on(v) is want, f"_handover_on({v!r}) = {want} (atoi rules, ASCII digits and C white space only)")
 
 # 5 + 9. the engine check plans with the same room and desk reserve as the plan (and runs after the GPU facts)
 seen_t = {}

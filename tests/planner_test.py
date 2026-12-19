@@ -812,15 +812,7 @@ try:
     check(gguf_plan.kv_bytes("g.gguf", 65536, True) < gguf_plan.kv_bytes("g.gguf", 65536), "MLA: q8_0 KV is smaller than f16")
     gguf_plan.read_meta = lambda p: dict(_GLM, **{"glm.rope.dimension_count": None})
     check(gguf_plan.kv_bytes("g.gguf", 65536) is None, "MLA header without the rope size: None (the flat figure stays, said by the callers)")
-    _GP = {"general.architecture": "gptoss", "gptoss.block_count": 24, "gptoss.attention.head_count": 64, "gptoss.attention.head_count_kv": 8, "gptoss.attention.key_length": 64,
-           "gptoss.attention.value_length": 64, "gptoss.attention.sliding_window": 128, "gptoss.embedding_length": 2880}
-    gguf_plan.read_meta = lambda p: _GP
-    check(abs(gguf_plan.kv_bytes("x.gguf", 65536) - 24 * 65536 * 8 * 128 * 2) < 1, "sliding window, no pattern key: every layer counted full (errs high)")
-    gguf_plan.read_meta = lambda p: dict(_GP, **{"gptoss.attention.sliding_window_pattern": 2})
-    check(abs(gguf_plan.kv_bytes("x.gguf", 65536) - (12 * 65536 + 12 * 1024) * 8 * 128 * 2) < 1, "sliding window, pattern 2: half the layers keep min(ctx, pad256(window x 4 + 512)) = 1024 cells")
-    check(gguf_plan.kv_bytes("x.gguf", 512) == 24 * 512 * 8 * 128 * 2, "a context smaller than the window cells: all layers keep ctx cells")
-    gguf_plan.read_meta = lambda p: {k: v for k, v in _GP.items() if k != "gptoss.attention.head_count"}
-    check(gguf_plan.kv_bytes("x.gguf", 65536) is None, "sliding window header without head counts: None")
+    # (plain sliding-window models: swa-slots-1 on experimental owns swa_kv_bytes and its tests; the 741 g version of it was dropped in the merge)
 finally:
     gguf_plan.read_meta, gguf_plan.shards = _orig_meta, _orig_shards
 

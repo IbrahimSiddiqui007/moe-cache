@@ -30,7 +30,9 @@ def _skip(f, n):
 
 def _read_str(f):
     n = struct.unpack("<Q", f.read(8))[0]
-    if n > MAX_STR or n > _left(f):
+    if n > _left(f):              # revive-1 Codex fd421d2c: a file cut inside a string is a truncated header (the callers say so with the file name), not a bad length
+        raise ValueError(f"GGUF header: string of {n} bytes runs past the end of the file")
+    if n > MAX_STR:
         raise ValueError(f"GGUF header: string of {n} bytes")
     return f.read(n).decode("utf-8", "replace")
 
@@ -78,6 +80,15 @@ _KV = {}
 
 
 def _kv_index(path):
+    try:
+        return _kv_index_walk(path)
+    except (struct.error, ValueError) as e:
+        if isinstance(e, ValueError) and "past the end of the file" not in str(e):
+            raise
+        raise ValueError(f"{path}: truncated header (the file ends inside the GGUF header)") from None
+
+
+def _kv_index_walk(path):
     """-> (n_tensors, [(key, type, value offset)], offset after the key/value block) or None when the file is not GGUF. The header is walked ONCE per file
     (kept by path, size and modification time; a file rewritten in place to the same size with the same mtime would be served stale) and the readers below seek to the values they want: model_key, sampling_meta, mtp_layers, read_meta and
     read_tensors used to walk the tokenizer arrays one pass each (LAUNCHER-1186). Hostile headers raise ValueError exactly as before (nothing is cached then)."""
@@ -134,6 +145,15 @@ def read_tensors(path):
 
 
 def _read_tensors(path):
+    try:
+        return _read_tensors_walk(path)
+    except (struct.error, ValueError) as e:
+        if isinstance(e, ValueError) and "past the end of the file" not in str(e):
+            raise
+        raise ValueError(f"{path}: truncated header (the file ends inside the GGUF tensor table)") from None
+
+
+def _read_tensors_walk(path):
     idx = _kv_index(path)
     if idx is None:
         raise ValueError("not a GGUF file")
@@ -374,7 +394,8 @@ def nextn_bytes(path):
         return 0
 
 
-def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0):
+def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0,
+                  ub=None, swa_full=False, n_seq=4):
     """LAUNCHER-982: does a model WITHOUT experts (dense, including the hybrid recurrent Qwen3.5/3.6/3.8 layouts) fit the GPU together with its KV cache?
     -> dict(model_gib, kv_gib, fixed_gib, margin_gib, need_gib, free_gib, fits, over_gib, ctx_fit) or None (unknown KV layout: sliding window, MLA; no GPU memory figure).
     model = file minus the token embedding (it stays on the CPU, laptop-measured); kv = kv_bytes() as llama-server sizes it (attention layers + recurrent state); fixed = CUDA/Vulkan
@@ -383,7 +404,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
     (model + KV + recurrent state + compute buffers from llama-server's own log): it replaces the table's model + KV + fixed sum; the result says "measured": True. ctx_fit = the largest context (multiple of 1024, at most ctx) that fits all on the GPU with this KV type, 0 if none."""
     GiB = 2**30
     fixed = (DENSE_FIXED_GIB if fixed_gib is None else fixed_gib) - (fixed_saves_gib if one_slot else 0.0)
-    nseq = 1 if one_slot else 4
+    nseq = 1 if one_slot else max(1, int(n_seq or 4))          # main 12-19 N2: a user -np N plan has N slots
     if not free_bytes:
         return None
     try:
@@ -392,21 +413,21 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
             for name, size in read_tensors(pth):
                 total += size
                 emb += size if is_host_side(name) else 0
-        kv = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=nseq)
+        kv = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=nseq, ub=ub, swa_full=swa_full)       # ub / swa_full: the sliding-window cache as this plan runs it
         if kv is None:
             return None
         skipped = nextn_bytes(path) / GiB if skip_mtp else 0.0          # MTP is off and this llama-server does not load the MTP layer: it takes no GPU memory
         model = (total - emb) / GiB - skipped
         free = free_bytes / GiB - gap_gib
         need = (measured_gib if measured_gib else model + kv / GiB + fixed) + margin_gib
-        kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1)
+        kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1, ub=ub, swa_full=swa_full)
         out = {"np1_saves_gib": ((kv - kv1) / GiB if kv1 is not None else 0.0), "model_gib": model, "host_side_gib": emb / GiB, "mtp_skipped_gib": skipped, "kv_gib": kv / GiB, "fixed_gib": fixed, "margin_gib": margin_gib, "need_gib": need, "free_gib": free,
                "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib), "one_slot": bool(one_slot)}
         if need > free:
             lo, hi = 0, ctx // 1024
             while lo < hi:                      # largest multiple of 1024 that fits (the KV bytes grow with the context)
                 mid = (lo + hi + 1) // 2
-                k = kv_bytes(path, mid * 1024, kv_q8=kv_q8, n_seq=nseq)
+                k = kv_bytes(path, mid * 1024, kv_q8=kv_q8, n_seq=nseq, ub=ub, swa_full=swa_full)
                 if k is not None and model + k / GiB + fixed + margin_gib <= free:
                     lo = mid
                 else:
@@ -516,7 +537,7 @@ def kv_elems(kv):
     return e, e
 
 
-def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
+def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     """GPU memory of llama-server's KV cache for `ctx` tokens plus the recurrent state of n_seq slots (llama-server's default 4), from the header
     as llama.cpp sizes them: attention layers (every full_attention_interval-th layer on hybrid models) x KV heads x (key + value length), one
     indexer key per token on models with a sparse-attention indexer (Flash-Next), and per slot the SSM conv + state tensors (f32) of the other layers.
@@ -538,9 +559,9 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
     mla = _mla_kv_bytes(g, blocks, ctx, kv_q8)          # LAUNCHER-741 (g): MLA (DeepSeek / GLM style): the latent + rope cache, not the flat 40 KB per token
     if mla is not None:
         return mla
-    swa = _swa_kv_bytes(g, blocks, heads, kvh, kv_list, ctx, kv_q8, n_seq)      # LAUNCHER-741 (g): plain sliding-window models (gpt-oss, Gemma style), not the flat figure
-    if swa is not None:
-        return swa
+    sk = swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8, n_seq, ub=ub, swa_full=swa_full)
+    if sk is not None:
+        return sk
     if not isinstance(blocks, int) or not isinstance(heads, int) or (isinstance(kvh, list) and kv_list is None) or \
             g("attention.key_length_mla") is not None or g("attention.kv_lora_rank") is not None or g("attention.sliding_window") is not None:
         return None
@@ -585,39 +606,6 @@ def _mla_kv_bytes(g, blocks, ctx, kv_q8=False):
     return ctx * per_tok
 
 
-def _swa_kv_bytes(g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4):
-    """LAUNCHER-741 (g): KV cache of a model with sliding-window attention layers that is not a looped one (gpt-oss, Gemma style): a full layer keeps ctx cells, a window layer
-    min(ctx, pad256(window x n_seq + -ub)) cells (as loop_kv_bytes). Which layers are window layers: a per-layer list in `attention.sliding_window_pattern`, or an integer N
-    (every Nth layer is full, the rest window); no pattern in the header: every layer counted full (errs high: gpt-oss keeps no pattern key, half its layers are window layers).
-    None when the header lacks what the sum needs."""
-    win = g("attention.sliding_window")
-    if not (isinstance(win, int) and win > 0 and isinstance(blocks, int) and blocks > 0 and isinstance(heads, int) and heads > 0):
-        return None
-    if g("loop.count") or g("attention.kv_lora_rank") is not None or g("attention.key_length_mla") is not None:
-        return None
-    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
-    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
-    v_len = g("attention.value_length") or k_len
-    if not k_len:
-        return None
-    if isinstance(kvh, list):
-        if kv_list is None or len(kv_list) < n_main:
-            return None
-        per_layer_kv = list(kv_list[:n_main])
-    else:
-        per_layer_kv = [kvh or heads] * n_main
-    pat = g("attention.sliding_window_pattern")
-    if isinstance(pat, list) and len(pat) >= n_main:
-        is_win = [bool(x) for x in pat[:n_main]]
-    elif isinstance(pat, int) and pat > 1:
-        is_win = [(i % pat) < pat - 1 for i in range(n_main)]
-    else:
-        is_win = [False] * n_main
-    ek, ev = kv_elems(kv_q8)
-    swa_cells = min(ctx, -(-(win * n_seq + SWA_KV_UB) // 256) * 256)
-    return sum((swa_cells if w else ctx) * h * (k_len * ek + v_len * ev) for w, h in zip(is_win, per_layer_kv))
-
-
 SWA_KV_UB = 512          # the micro-batch the sliding-window cache size is counted with (llama.cpp adds n_ubatch; 512 errs high for the looped rule's -ub 128)
 
 
@@ -649,6 +637,79 @@ def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4):
     if isinstance(lc, int) and lc > 1:
         total += passes * (lc - 1) * 3 * (g("embedding_length") or 0) * 4 * n_seq      # 3 x n_embd per row: 15.2 MiB here vs 14.62 MiB measured (errs high)
     return total
+
+
+# DENSE-SWA (minmax-research-1 12-15): the sliding-window pattern llama.cpp uses when the GGUF has no attention.sliding_window_pattern key, per architecture
+# (llama.cpp b12969 src/models/<arch>.cpp: load_swa_pattern(ml, n_pattern, dense_first), all LLAMA_SWA_TYPE_STANDARD). Only architectures read at the source are listed;
+# any other sliding-window architecture keeps the old answer (None: unknown layout), even with a per-layer pattern array: Gemma 4 / Gemma 3n share KV layers and
+# Gemma 4 has separate window head sizes (gemma4.cpp: attention.shared_kv_layers, key_length_swa), which this formula does not model.
+SWA_DEFAULT_PATTERN = {"gemma2": (2, False), "gemma3": (6, False), "cohere2": (4, False), "exaone4": (4, False)}
+SWA_NOT_STANDARD = ("llama4", "gemma-embedding", "gemma-embedding2", "gemma3n")      # chunked / symmetric windows or shared KV layers: not this formula
+
+
+def swa_layers(arch, g, n_layer):
+    """Which of the first n_layer layers use the sliding window (architectures of SWA_DEFAULT_PATTERN only), as llama.cpp's load_swa_pattern() decides it (llama-model.cpp:4269, llama-hparams.cpp:8): the GGUF's
+    attention.sliding_window_pattern array (one bool per layer), else its integer n (or the architecture's default n): with dense_first False a layer is SWA when
+    il % n < n - 1 (the last layer of each group of n is full), with dense_first True when il % n != 0; n == 0 makes every layer SWA. None when unknown."""
+    pat = g("attention.sliding_window_pattern")
+    if arch not in SWA_DEFAULT_PATTERN:
+        return None
+    if isinstance(pat, list):
+        if len(pat) < n_layer or not all(isinstance(x, (bool, int)) for x in pat[:n_layer]):
+            return None
+        return [bool(x) for x in pat[:n_layer]]
+    default = SWA_DEFAULT_PATTERN.get(arch)
+    if default is None:
+        return None
+    n, dense_first = default
+    if isinstance(pat, int) and not isinstance(pat, bool) and pat >= 0:
+        n = pat
+    if n == 0:
+        return [True] * n_layer
+    return [(il % n != 0) if dense_first else (il % n < n - 1) for il in range(n_layer)]
+
+
+def swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
+    """DENSE-SWA: KV cache of a (non-looped) model with sliding-window attention layers, as llama.cpp's llama_kv_cache_iswa sizes it (llama-kv-cache-iswa.cpp:73): full
+    layers keep ctx cells, window layers min(ctx, pad256(window x n_seq + n_ubatch)) cells (llama-server's default: 4 slots, unified cache, no --swa-full).
+    Gemma 3 12B at 128k: about 8 GiB f16 on its 8 global layers plus ~1.4 GiB on its 40 window layers, against 48 x 128k cells (~48 GiB) if every layer kept the full context.
+    ub: the micro-batch the server runs (None: SWA_KV_UB, llama.cpp's default 512); swa_full: --swa-full given, every window layer keeps ctx cells too (critic 7d636f2a med 5).
+    None when the model has no sliding window, is not one of SWA_DEFAULT_PATTERN's architectures (read at the llama.cpp source), shares KV layers, or the header lacks what the formula needs (then the caller's old 'unknown' path)."""
+    win = g("attention.sliding_window")
+    if win is None or arch in SWA_NOT_STANDARD or arch not in SWA_DEFAULT_PATTERN or not isinstance(blocks, int) or blocks <= 0:
+        return None
+    if g("attention.shared_kv_layers") or g("attention.key_length_swa") is not None or g("attention.value_length_swa") is not None:
+        return None
+    if g("attention.key_length_mla") is not None or g("attention.kv_lora_rank") is not None or g("ssm.inner_size") is not None or g("full_attention_interval"):
+        return None
+    if not isinstance(win, int) or isinstance(win, bool) or win < 0:
+        return None
+    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+    if win == 0:
+        if arch != "gemma3":            # gemma3: a zero window is no sliding window (gemma3.cpp:5); other architectures: not read, unknown
+            return None
+        is_swa = [False] * n_main
+    else:
+        is_swa = swa_layers(arch, g, n_main)
+        if is_swa is None:
+            return None
+    if not isinstance(heads, int) or heads <= 0:
+        return None
+    if isinstance(kvh, list):
+        if kv_list is None:
+            return None
+        per_layer_kvh = kv_list[:n_main]
+        if len(per_layer_kvh) < n_main:
+            return None
+    else:
+        per_layer_kvh = [int(kvh or heads)] * n_main
+    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
+    v_len = g("attention.value_length") or k_len
+    if not k_len:
+        return None
+    ek, ev = kv_elems(kv_q8)
+    swa_cells = ctx if swa_full else min(ctx, -(-(win * n_seq + int(ub or SWA_KV_UB)) // 256) * 256)
+    return sum((swa_cells if is_swa[i] else ctx) * per_layer_kvh[i] * (k_len * ek + v_len * ev) for i in range(n_main) if per_layer_kvh[i] > 0)
 
 
 def _kv_or_flat(path, ctx, kv_q8=False):

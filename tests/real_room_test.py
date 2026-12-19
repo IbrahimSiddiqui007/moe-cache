@@ -104,6 +104,29 @@ mdl = os.path.join(TMP, "dense-7b-Q4.gguf"); make_dense(mdl)
 cmd = ["no-such-llama-server", "-m", mdl, "-c", "65536", "-ctk", "q4_0", "-ctv", "q4_0", "-ub", "512", "-np", "1", "--port", "8080"]
 check(rr.cmd_facts(cmd) == (mdl, 65536, "q4_0", "q4_0", 512, 1) and rr.cmd_facts(["x"]) is None and rr.cmd_facts(["-m", "a", "-c", "1024"])[2:4] == ("f16", "f16"),
       "cmd_facts: model, ctx, KV types (f16 default), ub, np")
+# main 12-19 N1: the slots the server really ran: 4 when -np is not given (or -1), else LLAMA_ARG_N_PARALLEL
+_np_env = os.environ.pop("LLAMA_ARG_N_PARALLEL", None)
+try:
+    n_def = rr.cmd_facts(["x", "-m", "m.gguf"])[5]; n_auto = rr.cmd_facts(["x", "-m", "m.gguf", "-np", "-1"])[5]
+    os.environ["LLAMA_ARG_N_PARALLEL"] = "2"
+    n_env = rr.cmd_facts(["x", "-m", "m.gguf"])[5]; n_flag = rr.cmd_facts(["x", "-m", "m.gguf", "-np", "3"])[5]
+finally:
+    os.environ.pop("LLAMA_ARG_N_PARALLEL", None)
+    if _np_env is not None:
+        os.environ["LLAMA_ARG_N_PARALLEL"] = _np_env
+check((n_def, n_auto, n_env, n_flag) == (4, 4, 2, 3), f"N1 cmd_facts np: default 4, -np -1 = 4, LLAMA_ARG_N_PARALLEL 2, the flag wins ({n_def}, {n_auto}, {n_env}, {n_flag})")
+# main 12-19 N4: a version-1 record is not used, and that is said once
+d4 = os.path.join(TMP, "v1note"); os.makedirs(d4, exist_ok=True)
+old = rr._measure_file(d4, rr.measure_key(mdl, 4096, "f16", "f16", "GPU X", version=1))
+os.makedirs(os.path.dirname(old), exist_ok=True)
+json.dump({"version": 1, "t": time.time(), "model_mib": 100.0}, open(old, "w"))
+import io as _io, contextlib as _cl
+_e = _io.StringIO()
+del rr._OLD_NOTE_SAID[:]
+with _cl.redirect_stderr(_e):
+    g1 = rr.measure_load(d4, mdl, 4096, "f16", "f16", "GPU X"); g2 = rr.measure_load(d4, mdl, 4096, "f16", "f16", "GPU X")
+check(g1 is None and g2 is None and _e.getvalue().count("older moe-cache (version 1) is not used") == 1,
+      f"N4: a version-1 measurement is not used and the note is printed once ({_e.getvalue()!r})")
 cd = os.path.join(TMP, "meas")
 key = rr.measure_save(cd, cmd, "Vulkan0 GPU", b, 13100, 80, now=5000)
 m = rr.measure_load(cd, mdl, 65536, "q4_0", "q4_0", "Vulkan0 GPU", now=5001)

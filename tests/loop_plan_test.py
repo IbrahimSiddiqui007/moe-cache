@@ -95,10 +95,7 @@ kv4, kv64 = gguf_plan.kv_bytes(INK, 4096) / MiB, gguf_plan.kv_bytes(INK, 65536) 
 check(782.6 <= kv4 <= 782.6 * 1.02, f"4k f16: {kv4:.1f} MiB vs 768 KV + 14.6 state = 782.6 measured on the PC (within +2 %, never under)")
 check(2742.6 <= kv64 <= 2742.6 * 1.03, f"64k f16: {kv64:.1f} MiB vs 2742.6 MiB recorded on the PC (within +3 %, never under)")
 check(gguf_plan.kv_bytes(INK, 4096, True) / MiB < kv4 * 0.6, "q8_0 KV: about half")
-# LAUNCHER-741 (g): a sliding-window model that is not looped is counted from its header (4 full layers keep ctx cells, 20 window layers min(ctx, 1024+...) cells), no longer the flat 40 KB per token
-_plain = gguf_plan.kv_bytes(PLAIN, 4096)
-_swa = min(4096, -(-(1024 * 4 + gguf_plan.SWA_KV_UB) // 256) * 256)
-check(_plain is not None and abs(_plain - (4 * 4096 + 20 * _swa) * 8 * (128 * 2 + 128 * 2)) < 1, f"a sliding-window model that is not looped: KV from its header ({(_plain or 0) / MiB:.1f} MiB), not the flat figure")
+check(gguf_plan.kv_bytes(PLAIN, 4096) is None, "a sliding-window model that is not looped keeps the old answer (None: flat 40 KB per token), unchanged")
 
 # 2. the bias is counted when asked (loop_plan's plans pass the header's head count), never twice
 free_pc = 15419 * MiB              # PC: Vulkan1 15419 MiB free at the 4k item (chain29 -lv 4)

@@ -490,6 +490,37 @@ try:
 finally:
     sys.stdin, pk.ask, pk.subprocess.call, pk.shutil.which, pk.machine_specs = _si, _ask, _call, _which, _ms
     pk.fetch_catalogue_files = _fcf
+# DOCS-1546 (Codex 11c56798 M): on a hard disk the alternatives follow the same rule: a model already here but bigger than RAM is not offered
+for use in ("agents", "chat", "docs"):
+    r_ = pk.recommend(machine(32, 16, kind="HDD", local={"flash-next-iq3_xxs": "/models/f.gguf"}), use)
+    big = [a["id"] for a in r_["alternatives"] if a["id"].startswith(("flash-next", "gpt-oss", "deepseek", "qwen3.5-122b"))]
+    check(r_["id"] == "bolt" and not big, f"HDD, 32 GB RAM + 16 GB GPU, Flash-Next here, {use}: Bolt, and no alternative bigger than RAM ({[a['id'] for a in r_['alternatives']]})")
+r_ = pk.recommend(machine(32, 16, kind="SSD", local={"flash-next-iq3_xxs": "/models/f.gguf"}), "agents")
+check(any(a["id"] == "flash-next-iq3_xxs" for a in r_["alternatives"]), "SSD: the Flash-Next file that is here is still offered as an alternative")
+# DOCS-1546 (Codex 2d40ec48 M): a result with no recommendation is never saved, by apply(), --apply or the question
+r_ = pk.recommend(machine(16, 0, kind="HDD", local={"qwen3.6-35b": "/models/q.gguf"}), "chat")
+st_ = {"last": {"model": "/models/old.gguf"}}
+try:
+    pk.apply(r_, st_); ok_ = False
+except ValueError:
+    ok_ = True
+check(r_.get("nothing_fits") and ok_ and st_ == {"last": {"model": "/models/old.gguf"}}, "apply(): a nothing-fits result is refused and the settings are untouched (also when the file is here)")
+_asked = []
+_si, _ask, _ms, _as = sys.stdin, pk.ask, pk.machine_specs, pk.apply
+sys.stdin, pk.ask = _TTY(), (lambda q, d="": _asked.append(q) or "y")
+pk.machine_specs = lambda dirs, ls: machine(16, 0, kind="HDD")
+pk.apply = lambda rec, settings=None: _asked.append("APPLIED")
+try:
+    try:
+        pk.pick(["--use", "chat", "--apply"]); refused = ""
+    except SystemExit as e:
+        refused = str(e)
+    check("nothing was saved" in refused and "APPLIED" not in _asked, f"pick --apply on an HDD where nothing fits: refused, nothing saved ({refused[:70]})")
+    _asked.clear()
+    rc_ = pk.pick(["--use", "chat"])
+    check(rc_ == 0 and not any("use it" in q for q in _asked) and "APPLIED" not in _asked, f"pick (interactive): no 'use it? [Y/n]' question for a nothing-fits result ({_asked})")
+finally:
+    sys.stdin, pk.ask, pk.machine_specs, pk.apply = _si, _ask, _ms, _as
     pk.CAT[k]["files"] = fake_files
 
 # ---- AUD-034: Windows helpers by full System32 path (fake SystemRoot) ----
@@ -515,6 +546,13 @@ for ram, vr in ((8, 0), (8, 4)):
         check("Nothing fits" in "\n".join(pk.rec_lines(r)) and "tok/s" not in "\n".join(pk.rec_lines(r)), f"{ram} GB, {use}: the CLI prints the plain message only")
 check(pk.recommend(machine(16, 6), "chat").get("nothing_fits") is False, "16 GB RAM + 6 GB VRAM still gets a recommendation")
 check(pk.recommend(machine(8, 0), "chat", "qwen3.6-35b").get("nothing_fits") is False, "8 GB: a model the user chose is only warned about, never refused")
+# DOCS-1546 (Codex 7144d059 M): on a hard disk nothing bigger than RAM is suggested, also when only the last (always-true) rule is left
+for use in ("agents", "chat", "docs"):
+    r = pk.recommend(machine(16, 0, kind="HDD"), use)
+    check(r.get("nothing_fits") is True and "hard disk" in r["why"][0] and r["download"] is None and r["alternatives"] == [] and r["untested"],
+          f"16 GB RAM (12 GiB cap), no GPU, HDD, {use}: no model bigger than RAM is suggested ({r['id']}, nothing_fits={r.get('nothing_fits')})")
+    check(pk.recommend(machine(16, 0, kind="SSD"), use).get("nothing_fits") is False, f"16 GB RAM (12 GiB cap), no GPU, SSD, {use}: still a recommendation")
+    check(pk.recommend(machine(16, 0, kind="HDD"), use, "qwen3.6-35b").get("nothing_fits") is False, f"HDD, {use}: a model the user chose is only warned about")
 check("our test PC" in pk.recommend(machine(32, 16), "agents")["measured"], "the PC's speeds are labelled 'our test PC'")
 
 if _sr is None: os.environ.pop("SystemRoot", None)

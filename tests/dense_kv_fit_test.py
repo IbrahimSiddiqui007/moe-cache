@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory() as tmp:
     z_orig = mc.measured_need
     try:
         seen = []
-        def z_rec(model_, ctx_, rung_, ub_=512):
+        def z_rec(model_, ctx_, rung_, ub_=512, swa_full_=False, n_seq_=4):
             seen.append(ub_)
             return z_n4 + 0.5 if ub_ == 512 else z_n1 - 0.1          # the -ub 512 record says the 4-slot plan needs more than the card has at z_mid; the -ub 256 record fits
         mc.measured_need = z_rec
@@ -239,6 +239,12 @@ with tempfile.TemporaryDirectory() as tmp:
     HO = {"GGML_SCHED_HANDOVER": "1"}
     pc = RawMachine([IG, RX])
     check(mc.vk_visible_pin(ag, listing, "ls", pc, HO) == ("1", "Vulkan0", None) and pc.calls == ["0,1", "0,1,2", "0,1,2"], "vk pin: iGPU first (the PC) -> raw 1, --device Vulkan0; two listings (the end of the list is asked twice)")
+    pc.calls.clear()
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, {"GGML_SCHED_HANDOVER": "2"}) == ("1", "Vulkan0", None), "vk pin: GGML_SCHED_HANDOVER=2 (the value the PC pairs ran; patch 0099 reads atoi >= 1) pins like 1")
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, {"GGML_SCHED_HANDOVER": "2debug"}) == ("1", "Vulkan0", None), "vk pin: '2debug' is 2 for atoi (patch 0099): pins")
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, {"GGML_SCHED_HANDOVER": "0_2"}) is None and mc.vk_visible_pin(ag, listing, "ls", pc, {"GGML_SCHED_HANDOVER": "-1"}) is None, "vk pin: '0_2' is 0 and '-1' is below 1 for atoi: no pin")
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, {"GGML_SCHED_HANDOVER": " +3"}) == ("1", "Vulkan0", None), "vk pin: ' +3' (leading space, sign) is 3 for atoi: pins")
+    check(mc.vk_visible_pin(ag, listing, "ls", pc, {"GGML_SCHED_HANDOVER": "0"}) is None and mc.vk_visible_pin(ag, listing, "ls", pc, {"GGML_SCHED_HANDOVER": "x"}) is None, "vk pin: hand-over 0 or not a number: no pin")
     check(mc.vk_visible_pin(ag, listing, "ls", RawMachine([LP, IG, RX]), HO) == ("2", "Vulkan0", None), "vk pin: lavapipe first in the raw order (skipped by the listing) -> raw 2, not the listed 1")
     check(mc.vk_visible_pin(ag, listing, "ls", RawMachine([RX, IG]), HO) == ("0", "Vulkan0", None), "vk pin: raw order differs from the listing -> matched by name")
     dup = mc.vk_visible_pin(ag, listing, "ls", RawMachine([IG, RX, RX]), HO)

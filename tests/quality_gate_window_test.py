@@ -43,5 +43,22 @@ f, ab = qg.judge(0.02, 96.0, None, None, 0.015, 95.0)
 check(len(f) == 1 and f == ab, "judge: no floor arm, KL over the limit -> fails as before")
 h = subprocess.run([sys.executable, os.path.join(HERE, "tools", "quality_gate.py"), "--help"], capture_output=True, text=True).stdout
 check("--no-floor" in h and "--batch" in h, "--batch and --no-floor are in --help")
+# --- KV27B-2: the host RAM of a long KL window, and the load mode of the long-window runs ---
+g = qg.kld_host_gib(248320, 16384)
+check(11.0 < g < 11.8 and 22.0 < qg.kld_host_gib(248320, 32768) < 23.5 and qg.kld_host_gib(248320, 8192) < 6.0, f"kld_host_gib: Qwen3.8-27B vocab 248320: 16k {g:.1f} GiB, 32k {qg.kld_host_gib(248320, 32768):.1f}, 8k {qg.kld_host_gib(248320, 8192):.1f}")
+b = types.SimpleNamespace(perplexity="ppl", model="m.gguf", text="t.txt", chunks=2, ngl="99", n_cpu_moe="999", common_args="", window=16384, ppl_load_mode="auto")
+c = qg.ppl_cmd(b, "b", True, [])
+check(c[c.index("--load-mode") + 1] == "none", "window 16384: --load-mode none (no mapped model pages beside the logits)")
+b.window = 8192; check("--load-mode" not in qg.ppl_cmd(b, "b", True, []), "window 8192: llama.cpp's own load mode (the 8k runs worked)")
+b.window = 16384; b.common_args = "--load-mode mmap"; check(qg.ppl_cmd(b, "b", True, []).count("--load-mode") == 1, "your own --load-mode in --common-args wins")
+b.common_args = ""; b.ppl_load_mode = "mmap"; c = qg.ppl_cmd(b, "b", True, []); check(c[c.index("--load-mode") + 1] == "mmap", "--ppl-load-mode mmap sets it")
+import tempfile, struct
+class Q: pass
+orig = qg.vocab_of
+qg.vocab_of = lambda m: 248320
+b.window = 32768; ok, line = qg.ram_check(b, avail_gib=22.0); check(not ok and "DOES NOT FIT" in line, "ram_check: 32k on 22 GiB available: refused before the first run")
+b.window = 16384; ok, line = qg.ram_check(b, avail_gib=22.0); check(ok and "fits" in line, "ram_check: 16k on 22 GiB: fits")
+qg.vocab_of = lambda m: None; ok, line = qg.ram_check(b, avail_gib=22.0); check(ok and "not checked" in line, "ram_check: vocabulary unreadable: said, not refused")
+qg.vocab_of = orig
 print("PASS (0 failed)" if not fails else f"FAIL ({fails} failed)")
 sys.exit(1 if fails else 0)

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Link check for the Markdown files (DOCS-restructure, v0.3.8): every relative link `[text](path)` and `href="path"` in README.md, CONTRIBUTING.md, docs/**.md,
-benchmarks/**.md, patches/**/README.md and archive/**.md must point at a file or folder that exists (an #anchor is not checked, http(s) and mailto are skipped,
+benchmarks/**.md, patches/**/README.md and archive/**.md must point at a file or folder that exists (http(s) and mailto are skipped,
 links inside code fences are skipped). DOCS-1003: a path in a code span (`docs/...`, `tools/...`, `bin/...`, `tests/...`, `src/...`, `benchmarks/...`,
 `patches/...`, `.github/...`, written from the repository root) must exist too, except a name with a glob or a placeholder (`*`, `<`, `{`, `X`) and the files listed in
-CODESPAN_SKIP (history that names files of older versions). Exit 1 and one line per broken link otherwise.
+CODESPAN_SKIP (history that names files of older versions). DOCS-1546: an #anchor into a Markdown file (or the same file) must match one of its headings
+as GitHub spells them (lowercase, punctuation dropped, spaces to hyphens, -1 / -2 for repeats) or an `id=` / `name=` in it; files under CODESPAN_SKIP are
+not checked for anchors (history). Exit 1 and one line per broken link otherwise.
     python3 tools/check_doc_links.py [FILE ...]"""
 import os, re, subprocess, sys
 
@@ -49,6 +51,39 @@ def broken_spans(path):
     return bad
 
 
+_ANCHORS = {}
+
+
+def slug(text):
+    t = re.sub(r"<[^>]+>", "", text).strip().lower()
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)        # a link in a heading keeps its text
+    t = re.sub(r"[^\w\- ]", "", t.replace("`", ""))
+    return t.replace(" ", "-")
+
+
+def anchors(p):
+    """The anchors GitHub makes in the Markdown file p (headings outside code fences, plus id= / name= attributes)."""
+    if p not in _ANCHORS:
+        out, seen, fence = set(), {}, False
+        for line in open(p, encoding="utf-8", errors="replace").read().split("\n"):
+            if line.lstrip().startswith("```"):
+                fence = not fence
+                continue
+            if fence:
+                continue
+            m = re.match(r"^#{1,6}\s+(.*?)\s*#*\s*$", line)
+            if m:
+                s_ = r_ = slug(m.group(1))        # GitHub's slugger: a repeat gets -1, -2, ... skipping a slug an earlier heading already has (FAQ, FAQ-1, FAQ -> faq, faq-1, faq-2)
+                while r_ in seen:
+                    seen[s_] += 1
+                    r_ = f"{s_}-{seen[s_]}"
+                seen[r_] = 0
+                out.add(r_)
+            out.update(re.findall(r"""(?:id|name)=["']([^"']+)["']""", line))
+        _ANCHORS[p] = out
+    return _ANCHORS[p]
+
+
 def broken(path):
     bad, fence = [], False
     base = os.path.dirname(os.path.join(ROOT, path))
@@ -59,12 +94,16 @@ def broken(path):
         if fence:
             continue
         for m in LINK.finditer(line):
-            t = (m.group(1) or m.group(2)).split("#")[0].split("?")[0]
-            if not t or re.match(r"^[a-z][a-z0-9+.-]*:", t, re.I) or t.startswith("//"):
+            full = m.group(1) or m.group(2)
+            t = full.split("#")[0].split("?")[0]
+            frag = full.split("#", 1)[1] if "#" in full else ""
+            if re.match(r"^[a-z][a-z0-9+.-]*:", t, re.I) or t.startswith("//") or (not t and not frag):
                 continue
-            p = os.path.normpath(os.path.join(ROOT, t.lstrip("/")) if t.startswith("/") else os.path.join(base, t))
+            p = os.path.normpath(os.path.join(ROOT, t.lstrip("/")) if t.startswith("/") else os.path.join(base, t)) if t else os.path.join(ROOT, path)
             if not os.path.exists(p):
                 bad.append((n, t))
+            elif frag and p.endswith(".md") and not path.startswith(CODESPAN_SKIP) and frag.lower() not in anchors(p):
+                bad.append((n, f"{t}#{frag} (no such heading)"))
     return bad
 
 
