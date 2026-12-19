@@ -15,7 +15,7 @@ index cc7779f..47c8872 100644
      // which the per-tensor estimates above do not cover for models with few tensors per layer
      if (cparams.moe_cache_size > 0) {
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 58d8628..ac078e8 100644
+index 58d8628..746f8de 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -27,6 +27,8 @@
@@ -27,7 +27,7 @@ index 58d8628..ac078e8 100644
  
  // dedup helpers
  
-@@ -2364,6 +2366,73 @@ ggml_tensor * llm_graph_context::build_ffn(
+@@ -2364,6 +2366,81 @@ ggml_tensor * llm_graph_context::build_ffn(
      return cur;
  }
  
@@ -68,7 +68,15 @@ index 58d8628..ac078e8 100644
 +        if (!buft || ggml_backend_buft_is_host(buft)) { return nullptr; }
 +        ggml_init_params ip = { /*.mem_size =*/ 16 * ggml_tensor_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
 +        ggml_context * kc = ggml_init(ip); // one context and one GPU buffer per layer, kept for the life of the process (test code)
-+        const int64_t n_hot = (int64_t) it->second.size();
++        int64_t n_hot = (int64_t) it->second.size();
++        // GGML_K1_MIB=<total MiB> (default off = one slot per listed expert): the GPU tensors get only as many slots as fit the budget (split over the layers of
++        // the set); the listed experts are mapped onto them with slot = rank % n_slots (aliased, so the real hit pattern is kept and the weights, all zero, do not matter)
++        if (const char * m = getenv("GGML_K1_MIB"); m && atoi(m) > 0) {
++            const double per_expert = (double) (ggml_nbytes(gate_exps) + ggml_nbytes(up_exps) + ggml_nbytes(down_exps)) / (double) gate_exps->ne[2];
++            const double per_layer  = (double) atoi(m) * 1048576.0 / (double) k1_set.size();
++            n_hot = std::max<int64_t>(1, std::min<int64_t>(n_hot, (int64_t) (per_layer / per_expert)));
++        }
++        const int64_t n_slots = n_hot;
 +        k1_layer L;
 +        L.gate  = ggml_new_tensor_3d(kc, gate_exps->type, gate_exps->ne[0], gate_exps->ne[1], n_hot);
 +        L.up    = ggml_new_tensor_3d(kc, up_exps->type,   up_exps->ne[0],   up_exps->ne[1],   n_hot);
@@ -80,7 +88,7 @@ index 58d8628..ac078e8 100644
 +        k1_layers[il] = L;
 +        for (ggml_tensor * t : { L.gate, L.up, L.down, k1_zero }) { if (t->buffer) { ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t)); } }
 +        std::vector<int32_t> tab(gate_exps->ne[2], -1);
-+        for (size_t i = 0; i < it->second.size(); i++) { if (it->second[i] < (int) tab.size()) { tab[it->second[i]] = (int32_t) i; } }
++        for (size_t i = 0; i < it->second.size(); i++) { if (it->second[i] < (int) tab.size()) { tab[it->second[i]] = (int32_t) (i % (size_t) n_slots); } }
 +        ggml_backend_tensor_set(L.table, tab.data(), 0, tab.size() * sizeof(int32_t));
 +    }
 +    const k1_layer & L = k1_layers[il];
@@ -101,7 +109,7 @@ index 58d8628..ac078e8 100644
  ggml_tensor * llm_graph_context::build_moe_ffn(
           ggml_tensor * cur,
           ggml_tensor * gate_inp,
-@@ -2766,6 +2835,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2766,6 +2843,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          return experts;
      };
  
@@ -115,7 +123,7 @@ index 58d8628..ac078e8 100644
      ggml_tensor * experts = cache.slots == nullptr ?
          build_experts(cur, selected_experts, nullptr, true) :
          moe_cache->build_experts(*this, cache, cur, selected_experts,
-@@ -2773,6 +2849,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2773,6 +2857,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                      return (*static_cast<decltype(build_experts) *>(user_data))(cur, ids, mm_ids, cached);
                  }, &build_experts);
  
