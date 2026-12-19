@@ -73,6 +73,17 @@ with tempfile.TemporaryDirectory() as tmp:
         lp.mc.gguf_plan_qwen35b = _real35
     p = plan("linux", twin, ["--vram", "15", "--ram", "12"])
     check(p["ub"] != "4096" and "RAM check for -ub 4096" in p["out"], f"the real 35B shape at --ram 12: the general default goes through the RAM check (-ub {p['ub']})")
+    # L2 (critic #5): --fast / --hybrid on a NON-35B model: a model that fits in RAM keeps the default off (-ub 2048); one bigger than the memory it may use keeps the default (-ub 4096)
+    _real35b = lp.mc.gguf_plan_qwen35b
+    lp.mc.gguf_plan_qwen35b = lambda path: False
+    try:
+        for mode in ("--fast", "--fast=kv", "--fast=2", "--hybrid"):
+            pf = plan("linux", twin, ["--vram", "15", mode])
+            check(pf["ub"] == "2048", f"non-35B model that fits in RAM, {mode}: the long-prompt default stays off (-ub {pf['ub']})")
+            pb = plan("linux", twin, ["--vram", "15", mode, "--ram", "12"])
+            check(pb["ub"] == "4096", f"non-35B model bigger than the memory it may use, {mode}: the default stays (-ub {pb['ub']})")
+    finally:
+        lp.mc.gguf_plan_qwen35b = _real35b
     if os.path.exists(FLASH):
         for m in ("win",):
             p = plan(m, FLASH, [])

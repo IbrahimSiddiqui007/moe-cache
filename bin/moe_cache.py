@@ -5048,7 +5048,10 @@ def _loop_case_why(t, cmd, model):
     only the GPU room failed in the 128k tier (the headroom bar, or more CPU layers than the measured layout): the case the -ub 256 step may fix."""
     wide = loop_wide_ctx(arg_after(cmd, "-c", "--ctx-size"))
     if not getattr(t, "loop_switched", False):
-        return "the switch's conditions do not hold: " + (getattr(t, "loop_switch_why", None) or "outside its scope (see loop_keeps_stock)"), False
+        # LAUNCHER-1303 (R22, misleading message): with --always-plugin / --fast / --hybrid the engine was asked for, loop_keeps_stock is never reached and the line said "outside its scope"
+        asked = [f for f, on in (("--always-plugin", getattr(t, "always_plugin", False)), ("--fast", getattr(t, "fast", None)), ("--hybrid", getattr(t, "hybrid", False))) if on]
+        return "the switch's conditions do not hold: " + (getattr(t, "loop_switch_why", None) or (
+            f"you asked for the plugin ({' / '.join(asked)}), so plain llama-server was not considered" if asked else "outside its scope (see loop_keeps_stock)")), False
     if wide and getattr(t, "loop_wide_n_fail", None):
         return t.loop_wide_n_fail, bool(getattr(t, "loop_wide_room_fail", False))
     if wide and getattr(t, "loop_wide_sums", None) and not getattr(t, "loop_wide_ok", False):
@@ -5058,6 +5061,8 @@ def _loop_case_why(t, cmd, model):
     if (t.loop_cpu_loop != 2) if wide else (t.loop_cpu_loop != 0):
         return f"{t.loop_cpu_loop} loop layer(s) on the CPU, not the measured {2 if wide else 0}", False
     ub = arg_after(cmd, "-ub", "--ubatch-size")
+    if str(getattr(t, "ub", "auto")) != "auto" and str(ub) != str(LOOP_DEFAULT_UB):          # LAUNCHER-1303 (R22): a typed -ub other than the measured one moves the engine: say so
+        return f"your -ub {ub} is not the measured -ub {LOOP_DEFAULT_UB} (a typed -ub keeps the plugin: the plain llama-server case was measured at -ub {LOOP_DEFAULT_UB} only)", False
     return (f"the final command left the measured case (-ub {ub}, op-offload {'off' if '--no-op-offload' in cmd else 'on'}, or the CPU layers changed by a later stage such "
             "as the commit check)"), False
 
@@ -7425,7 +7430,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         if not _ram_ok:
             a.long_prompt = False
             say(f"moe-cache: long-prompt mode (-ub 4096) not added for Qwen3.6-35B-A3B at {ctx // 1024}k: {_ram_line}; -ub 2048 stays (--long-prompt asks for it)")
-        else:
+        elif not ((a.fast or getattr(a, "approx_kv", False)) and not own_kv):          # L1 (critic #5): with --fast / --approx the q8_0 rule below drops the mode: one decision, one line, not "enough" then "not added"
             say("moe-cache: " + _ram_line)
     # LAUNCHER-1244b (R19): say where the OFF pick comes from. A model that fits in RAM (stock path, or the plugin for a partial offload) does not get the long-prompt default:
     # PC 2026-11-21, Qwen3.6-35B IQ3_XXS 64k, 6-turn, A B B A, one run each = forecast (item 351, LAUNCHER-1236 row): -ub 4096 + q8_0 KV prompt 1523/1534 vs 2650/2645 tok/s (-42 %), decode -4.5 %.

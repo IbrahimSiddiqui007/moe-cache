@@ -54,7 +54,13 @@ with tempfile.TemporaryDirectory() as t:
         rf = lp.run_case("win", ["--ram", "24", "--ctx", "65536", "--fast=kv"], [], m, t)
         check(ub(rf) == "2048" and "does not fit the memory" not in text(rf) and "off by default for a model that fits in RAM" in text(rf), f"H2/L9: --fast=kv on a 35B that fits the RAM budget: the general default is off (it fits), -ub {ub(rf)}, no false does-not-fit clause")
         # L7: the pass line also on the general long-prompt path; L8: below 64k the line says 64k figure
-        check("below 64k" in mc.lp35_ram_ok(type("A", (), {"ram": "24"})(), lp.fake_machine_for_tests() if hasattr(lp, "fake_machine_for_tests") else type("M", (), {"mem_for_server": lambda s, r: 24e9})(), 32768)[1], "L8: below 64k the line says it is the 64k figure")
+        class _M:                                       # a machine with a known 24 GB memory budget (no hasattr fallback)
+            @staticmethod
+            def mem_for_server(r): return 24e9
+        check("below 64k" in mc.lp35_ram_ok(type("A", (), {"ram": "24"})(), _M(), 32768)[1], "L8: below 64k the line says it is the 64k figure")
+        # L1 (critic #5): --approx safe on a fitting 35B: one decision, no 'enough' line followed by 'not added'
+        rq = lp.run_case("win", ["--ram", "24", "--ctx", "65536", "--approx", "safe"], [], mq, t)
+        check("not added" in text(rq) and ": enough" not in text(rq), "L1: --approx safe on the 35B: no 'RAM check: enough' line next to 'not added'")
         # M2 (Opus critic #3): the general long-prompt path (a model bigger than the memory it may use) gave this model -ub 4096 with a small --ram: the same RAM check closes it (64k needs 14.0 GiB, so 12 and 13 GB are refused; 16 passes)
         for ram_, want_taken in (("12", False), ("13", False)):
             rg = lp.run_case("win", ["--ram", ram_, "--ctx", "65536"], [], m, t)
