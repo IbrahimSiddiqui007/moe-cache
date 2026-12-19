@@ -40,18 +40,28 @@ with tempfile.TemporaryDirectory() as t:
             r = lp.run_case("win", base + ["--ctx", "65536"] + opts, [], m, t)
             check("default for Qwen3.6-35B-A3B" not in text(r) and (ub(r) != "4096" or opts == ["--ub", "1024"] and ub(r) == "1024"), f"{why}: the default is not taken ({ub(r)})")
         # L2 (Opus critic #2): the -ub actually chosen with the q8_0 KV cache of --fast / --fast=kv / --approx on the 35B shape is 2048, not 4096
-        for opts in (["--fast=kv"], ["--fast"], ["--approx", "safe"]):
+        for opts in (["--fast=kv"], ["--fast"]):          # (--approx safe is its own mode: it sets the long-prompt mode explicitly, a.lp_explicit, so the rule does not touch it)
             r = lp.run_case("win", base + ["--ctx", "65536"] + opts, [], m, t)
             check(ub(r) in ("2048", None) and ub(r) != "4096", f"{' '.join(opts)} on the 35B shape: the -ub in the command is {ub(r)}, not 4096 (q8_0 + 4096 read prompts 42 % slower)")
+        # M2 (Opus critic #3): the general long-prompt path (a model bigger than the memory it may use) gave this model -ub 4096 with a small --ram: the same RAM check closes it (64k needs 14.0 GiB, so 12 and 13 GB are refused; 16 passes)
+        for ram_, want_taken in (("12", False), ("13", False)):
+            rg = lp.run_case("win", ["--ram", ram_, "--ctx", "65536"], [], m, t)
+            check(ub(rg) != "4096" and "RAM check for -ub 4096" in text(rg) and "not enough" in text(rg), f"--ram {ram_} (general long-prompt path): -ub {ub(rg)}, not 4096, with the RAM line")
+        # L3: the pass line is printed too, with its label
+        rp = lp.run_case("win", base + ["--ctx", "65536"], [], m, t)
+        check("RAM check for -ub 4096 at 64k" in text(rp) and "on our test PC (Qwen3.6-35B-A3B Q4_K_M, --ram 24)" in text(rp) and ": enough" in text(rp) and ub(rp) == "4096", "L3: the check passes and says so, with the figures labelled 'on our test PC, Q4_K_M, --ram 24'")
+        # M2: the cost is per context (64k adds 0.8 GiB, 128k 2.1 GiB), not one 128k peak for all
+        p64, a64 = mc.lp35_ram_need_mib(65536); p128, a128 = mc.lp35_ram_need_mib(131072); pmid, _ = mc.lp35_ram_need_mib(98304)
+        check(abs(p64 - 12239) < 1 and abs(a64 - 825) < 1 and abs(p128 - 15132) < 1 and abs(a128 - 2145) < 1 and p64 < pmid < p128, f"the RAM need follows the context: 64k {p64:.0f} MiB, 96k {pmid:.0f}, 128k {p128:.0f}")
         # M1 (Opus critic #2): the planned-RAM check: the server's memory budget must hold the measured peak plus margin
         r24 = lp.run_case("win", base + ["--ctx", "65536"], [], m, t)
         check(ub(r24) == "4096", f"--ram 24 at 64k: the RAM budget holds the measured peak plus margin: taken ({ub(r24)})")
-        _real_ram = mc.LP35_RAM_MIB
+        _real_pts = mc.LP35_RAM_POINTS
         try:
-            mc.LP35_RAM_MIB = 40 * 1024          # a budget that cannot hold it (the synthetic plan keeps the rule's other conditions true)
+            mc.LP35_RAM_POINTS = ((65536, 40 * 1024, 825), (131072, 40 * 1024, 2145))          # a budget that cannot hold it (the synthetic plan keeps the rule's other conditions true)
             rno = lp.run_case("win", base + ["--ctx", "65536"], [], m, t)
         finally:
-            mc.LP35_RAM_MIB = _real_ram
+            mc.LP35_RAM_POINTS = _real_pts
         check(ub(rno) == "2048" and "not taken" in text(rno) and "may use" in text(rno) and "default for Qwen3.6-35B-A3B" not in text(rno), f"RAM budget too small: -ub 2048 and the line says why ({ub(rno)})")
         for opts, why in ((["--fast=kv"], "--fast=kv"), (["--fast"], "--fast"), (["--approx", "safe"], "--approx safe"), (["--", "-ctk", "q8_0", "-ctv", "q8_0"], "your own q8_0 KV type")):
             r = lp.run_case("win", base + ["--ctx", "65536"] + opts, [], m, t)

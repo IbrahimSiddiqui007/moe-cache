@@ -3838,22 +3838,35 @@ PLUGIN_EXECUTOR_BEST_GAIN = 1.29    # LAUNCHER-1236: the best decode gain of the
 LP35_MIN_CTX, LP35_MAX_CTX = 65536, 131072     # LAUNCHER-1477: the contexts the Qwen3.6-35B-A3B -ub 4096 default was measured at (64k, 128k); 256k went over the RAM budget
 
 
-LP35_RAM_MIB = 15132 + 2048        # LAUNCHER-1477 M1: used RAM of the measured -ub 4096 run at 128k (15132 MiB, PC 12-19, against 12987 at -ub 2048) plus 2 GiB of margin
+# LAUNCHER-1477 M1/M2: used RAM of the Qwen3.6-35B-A3B Q4_K_M runs on our test PC (--ram 24, Windows, Vulkan; n1219gain / l1477_ub_q36 records, PC 12-19, one run each = forecast): -ub 2048 against
+# -ub 4096 at 64k 11414 -> 12239 MiB (+825) and at 128k 12987 -> 15132 MiB (+2145); between the two contexts the figures are interpolated. The check keeps 2 GiB of margin.
+LP35_RAM_POINTS = ((65536, 11414, 825), (131072, 12987, 2145))      # (ctx, used RAM MiB at -ub 2048, what -ub 4096 adds MiB)
+LP35_RAM_MARGIN_MIB = 2048
 
 
-def lp35_ram_ok(a, machine):
-    """(ok, why): the Qwen3.6-35B -ub 4096 default costs about 2.1 GB of host RAM at 128k; it is taken only when the memory this server may use (--ram, the cgroup limit or the machine's
-    own cap, mem_for_server) holds the measured peak plus a margin. Unknown budget: not taken (nothing to check it against)."""
+def lp35_ram_need_mib(ctx):
+    """(peak MiB with -ub 4096, added MiB) for this context on our test PC's measurements, interpolated between 64k and 128k (clamped outside)."""
+    (c0, b0, d0), (c1, b1, d1) = LP35_RAM_POINTS
+    f = min(max((int(ctx or c0) - c0) / (c1 - c0), 0.0), 1.0)
+    base, add = b0 + (b1 - b0) * f, d0 + (d1 - d0) * f
+    return base + add, add
+
+
+def lp35_ram_ok(a, machine, ctx=65536):
+    """(ok, line): the Qwen3.6-35B -ub 4096 default adds host RAM (825 MiB at 64k, 2145 MiB at 128k on our test PC); it is taken only when the memory this server may use (--ram, the cgroup limit
+    or the machine's own cap, mem_for_server) holds that run's peak at this context plus 2 GiB. The line says the figures and where they come from, both when it passes and when it does not.
+    Unknown budget: not taken (nothing to check it against)."""
     try:
         got = machine.mem_for_server(a.ram)
     except Exception:
         got = None
-    need = LP35_RAM_MIB * 1048576
     if not got:
-        return False, "the memory budget for this server is unknown"
-    if got < need:
-        return False, f"this server may use {got / 2**30:.1f} GiB of RAM; the measured -ub 4096 run peaked at {LP35_RAM_MIB / 1024 - 2:.1f} GiB used (128k) and {LP35_RAM_MIB / 1024:.1f} GiB with margin are needed"
-    return True, None
+        return False, "RAM check for -ub 4096: the memory budget for this server is unknown"
+    peak, add = lp35_ram_need_mib(ctx)
+    need = (peak + LP35_RAM_MARGIN_MIB) * 1048576
+    line = (f"RAM check for -ub 4096 at {int(ctx) // 1024}k: this server may use {got / 2**30:.1f} GiB; on our test PC (Qwen3.6-35B-A3B Q4_K_M, --ram 24) the run peaked at {peak / 1024:.1f} GiB used "
+            f"(-ub 4096 adds {add / 1024:.1f} GiB over -ub 2048) and {need / 2**30:.1f} GiB with a {LP35_RAM_MARGIN_MIB // 1024} GiB margin are needed")
+    return got >= need, line + (": enough" if got >= need else ": not enough")
 
 
 def gguf_plan_qwen35b(model):
@@ -7391,11 +7404,19 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
             # type keeps the usual micro-batch. Windows is checked explicitly (the rule was measured on Windows + AMD Vulkan, R19); the RAM side is the 64k-128k context bound (256k went over the 24 GB budget).
             and not a.fast and not getattr(a, "approx_kv", False) and not own_kv and machine.windows
             and gguf_plan_qwen35b(a.model)):
-        _ram_ok, _ram_why = lp35_ram_ok(a, machine)
+        _ram_ok, _ram_line = lp35_ram_ok(a, machine, ctx)
         if _ram_ok:
             a.long_prompt = a.lp_shape35 = True
+            say("moe-cache: " + _ram_line)
         else:
-            say(f"moe-cache: -ub 4096 for Qwen3.6-35B-A3B at {ctx // 1024}k not taken: {_ram_why}; -ub 2048 stays (--ub 4096 asks for it)")
+            say(f"moe-cache: -ub 4096 for Qwen3.6-35B-A3B at {ctx // 1024}k not taken: {_ram_line}; -ub 2048 stays (--ub 4096 asks for it)")
+    # LAUNCHER-1477 M2 (Opus critic #3): the general long-prompt default (a model bigger than the memory it may use) also gave -ub 4096 to this model at --ram 16 / 18: the same RAM check
+    # applies there (the figures are this model's, measured on our test PC); --long-prompt asks for it anyway.
+    if (a.long_prompt and not a.lp_explicit and not a.lp_shape35 and not a.exact and not a.stock and gguf_plan_qwen35b(a.model)):
+        _ram_ok, _ram_line = lp35_ram_ok(a, machine, ctx)
+        if not _ram_ok:
+            a.long_prompt = False
+            say(f"moe-cache: long-prompt mode (-ub 4096) not added for Qwen3.6-35B-A3B at {ctx // 1024}k: {_ram_line}; -ub 2048 stays (--long-prompt asks for it)")
     # LAUNCHER-1244b (R19): say where the OFF pick comes from. A model that fits in RAM (stock path, or the plugin for a partial offload) does not get the long-prompt default:
     # PC 2026-11-21, Qwen3.6-35B IQ3_XXS 64k, 6-turn, A B B A, one run each = forecast (item 351, LAUNCHER-1236 row): -ub 4096 + q8_0 KV prompt 1523/1534 vs 2650/2645 tok/s (-42 %), decode -4.5 %.
     # The mode is ON by default only for a model bigger than the memory it may use (Flash-Next 64k, item 361: prompt +50.7 %, decode +5.3 %, forecast, one A B B A, with q8_0 KV).
@@ -7411,7 +7432,9 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     a.lp_q8_35 = bool(not a.lp_explicit and (a.fast or getattr(a, "approx_kv", False)) and not own_kv and getattr(a, "long_prompt", False) and gguf_plan_qwen35b(a.model))
     if a.lp_q8_35:
         a.long_prompt = False
-        say(f"moe-cache: long-prompt mode (-ub 4096) not added: --fast / --approx use the q8_0 KV cache and -ub 4096 with q8_0 read prompts 42 % slower on Qwen3.6-35B-A3B (one PC A B B A, forecast); -ub 2048 stays")
+        say("moe-cache: long-prompt mode (-ub 4096) not added: --fast / --approx use the q8_0 KV cache and -ub 4096 with q8_0 read prompts 42 % slower on Qwen3.6-35B-A3B (our test PC, a 35B that fits in RAM, 64k, one A B B A, forecast)"
+            + ("" if getattr(a, "partial_offload", False) else "; this model does not fit the memory this server may use, which is outside what was measured, so the figure is the closest one, not a measurement of this setup")
+            + "; -ub 2048 stays")
     if (getattr(a, "long_prompt", False) and (a.lp_explicit or ctx < 131072 or a.lp_with_fast or a.lp_shape35) and (not a.fast or a.lp_with_fast) and a.ub == "auto" and not any(x in ("-ub", "--ubatch-size") for x in extra)):
         if not own_kv and has_gpu():
             a.lp_kv = True                  # -ub 4096 is tried first by the tuner with the f16 KV cache; LAUNCHER-1354: a.fast is NOT set, the KV type stays f16
@@ -9563,8 +9586,8 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     try:
         tr = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), rule=True, swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
         fr = kv_fit_entry(tr, *kv_given(cmd), a.model) if tr else None
-        if fr:
-            fits256 = bool(fr.get("one_slot") and fr.get("fits"))
+        if fr and fr.get("one_slot"):
+            fits256 = bool(fr.get("fits"))          # L6: an entry that is not the -np 1 plan says nothing about -ub 256: stay unknown and use the default plan's estimate
     except Exception:
         fits256 = None
     rub = dense_spill_pick_ub(ctx, fit.get("np1_saves_gib", 0.0), fit.get("over_gib"), fits256)
