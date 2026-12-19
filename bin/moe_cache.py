@@ -5048,7 +5048,10 @@ def _loop_case_why(t, cmd, model):
     only the GPU room failed in the 128k tier (the headroom bar, or more CPU layers than the measured layout): the case the -ub 256 step may fix."""
     wide = loop_wide_ctx(arg_after(cmd, "-c", "--ctx-size"))
     if not getattr(t, "loop_switched", False):
-        return "the switch's conditions do not hold: " + (getattr(t, "loop_switch_why", None) or "outside its scope (see loop_keeps_stock)"), False
+        # LAUNCHER-1303 (R22, misleading message): with --always-plugin / --fast / --hybrid the engine was asked for, loop_keeps_stock is never reached and the line said "outside its scope"
+        asked = [f for f, on in (("--always-plugin", getattr(t, "always_plugin", False)), ("--fast", getattr(t, "fast", None)), ("--hybrid", getattr(t, "hybrid", False))) if on]
+        return "the switch's conditions do not hold: " + (getattr(t, "loop_switch_why", None) or (
+            f"you asked for the plugin ({' / '.join(asked)}), so plain llama-server was not considered" if asked else "outside its scope (see loop_keeps_stock)")), False
     if wide and getattr(t, "loop_wide_n_fail", None):
         return t.loop_wide_n_fail, bool(getattr(t, "loop_wide_room_fail", False))
     if wide and getattr(t, "loop_wide_sums", None) and not getattr(t, "loop_wide_ok", False):

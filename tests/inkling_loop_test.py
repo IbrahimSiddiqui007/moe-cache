@@ -687,5 +687,10 @@ check(mc.loop_rule_compact(_lrc, [], "ls", _lm2) is False, "an older build than 
 mc.ls_build_cached = lambda ls: 12969
 mc.loop_meta, mc.loop_default_on, mc.ls_build_cached, mc.say = _lm, _ld, _lb, _muted
 
+# LAUNCHER-1303 (R22): --always-plugin / --fast / --hybrid asked for the plugin: the plan line says so, not "outside its scope"
+for _kw, _word in (({"always_plugin": True}, "--always-plugin"), ({"fast": "kv"}, "--fast"), ({"hybrid": True}, "--hybrid"), ({}, "outside its scope")):
+    _w = mc._loop_case_why(types.SimpleNamespace(loop_switched=False, **_kw), ["-c", "16384"], "m.gguf")[0]
+    check(_word in _w, f"the loop-switch reason names {_word!r}: {_w[-70:]}")
+
 print("inkling_loop_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)
