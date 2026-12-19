@@ -312,7 +312,8 @@ def measure_save(cache_dir, cmd, device, buffers, ded=None, sha=None, now=None):
     model, ctx, ctk, ctv, ub, npar = f
     key = measure_key(model, ctx, ctk, ctv, device, cmd[0] if cmd else None)
     g = buffers["gpu"]
-    rec = {"version": MEASURE_VERSION, "t": now or time.time(), "device": device, "ctx": ctx, "ctk": ctk, "ctv": ctv, "ub": ub, "np": npar,
+    swa_full = "--swa-full" in (cmd or []) or os.environ.get("LLAMA_ARG_SWA_FULL", "").strip().lower() in ("1", "true", "on", "yes", "enabled")
+    rec = {"version": MEASURE_VERSION, "t": now or time.time(), "device": device, "ctx": ctx, "ctk": ctk, "ctv": ctv, "ub": ub, "np": npar, "swa_full": swa_full,
            "model_mib": g.get("model", 0.0), "kv_mib": g.get("kv", 0.0), "rs_mib": g.get("rs", 0.0), "compute_mib": g.get("compute", 0.0) + g.get("output", 0.0),
            "cpu_mib": sum((buffers.get("cpu") or {}).values())}
     if ded is not None:

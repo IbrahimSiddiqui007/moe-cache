@@ -108,7 +108,10 @@ COMPUTE_SWITCH_PREFIXES = ("GGML_SCHED_HANDOVER",)
 FP_ENV_PREFIXES = ("GGML_", "LLAMA_", "MOE_CACHE_", "LD_", "CUDA_", "HIP_", "HSA_", "ROCR_", "VK_", "MESA_", "RADV_", "AMD_", "OMP_", "GOMP_", "KMP_", "OPENBLAS_", "MKL_")
 # Credentials never go into a fingerprint manifest, gate.json or a printed line (critic 7d636f2a high 2): a manifest sits in a shared cache dir. By key name (as
 # bin/moe_cache_record.py does for LLAMA_API_KEY) and by the value of a command-line flag that carries one.
-SECRET_KEY_RE = re.compile(r"(API_?KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH)", re.I)
+SECRET_NAMES = {"LLAMA_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"}
+SECRET_SUFFIXES = ("_API_KEY", "_APIKEY", "_SECRET", "_SECRET_KEY", "_PASSWORD", "_PASSWD", "_ACCESS_TOKEN", "_AUTH_TOKEN", "_BEARER_TOKEN", "_CREDENTIALS")
+# never a credential: the engine's own settings (MOE_CACHE_GPU_MIN_TOKENS, MOE_CACHE_SCAN_TOKENS ... change what is computed and must stay in a fingerprint)
+SECRET_NEVER_PREFIXES = ("MOE_CACHE_", "GGML_")
 SECRET_FLAGS = ("--api-key", "--api-key-file", "--hf-token", "-hft", "--ssl-key-file")
 # The yardstick's fixed settings of a task run: part of the task fingerprint (critic 7d636f2a high 4: a changed scoring protocol must not reuse old answers)
 YARDSTICK_ARGS = ["--tasks-only", "--task-n-predict", "64"]
@@ -117,7 +120,12 @@ FP_FULL_HASH_MAX = 2 << 30                        # files up to 2 GiB are hashed
 
 
 def is_secret(k):
-    return bool(SECRET_KEY_RE.search(k))
+    """A credential by its exact name (SECRET_NAMES) or name ending (SECRET_SUFFIXES), case blind; never a key of the engine's own namespaces (critic b16e4ae9:
+    the old substring rule took MOE_CACHE_GPU_MIN_TOKENS for a token and dropped it from the fingerprint)."""
+    u = k.upper()
+    if u.startswith(SECRET_NEVER_PREFIXES):
+        return False
+    return u in SECRET_NAMES or u.endswith(SECRET_SUFFIXES)
 
 
 def redact_cmd(cmd):
@@ -144,7 +152,9 @@ def resolve_exe(p):
     out of the fingerprint because os.path.isfile() checked the bare name)."""
     if not p:
         return p
-    return p if os.path.isfile(p) else (shutil.which(p) or p)
+    if os.sep not in p and not (os.altsep and os.altsep in p):
+        return shutil.which(p) or p          # POSIX runs a bare name from PATH only (subprocess does not look in the working directory)
+    return p
 
 
 def pin(src, like=None):
@@ -339,7 +349,7 @@ def ram_check(a, avail_gib=None, overhead_gib=2.5):
 def run_ppl(a, base_file, test, env, extra, log, ub=None, drop=()):
     cmd = ppl_cmd(a, base_file, test, extra, ub)
     e = child_env(env, drop)
-    print("  $", " ".join(cmd), flush=True)
+    print("  $", " ".join(redact_cmd(cmd)), flush=True)
     t = time.time()
     p = subprocess.run(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
     open(log, "w", encoding="utf-8").write(p.stdout)
@@ -355,7 +365,7 @@ def num(text, pat):
 
 
 def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
-    out = os.path.join(a.out, f"tasks_{tag}.json")
+    out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json")) + ".json"
     cmd = [a.llama_server, "-m", a.model, "-ngl", str(a.ngl), "--n-cpu-moe", str(a.n_cpu_moe), "-c", str(a.ctx), "-np", "1", "-fa", "on",
            "--no-warmup", "--port", str(port), "--seed", "42"] + a.common_args.split() + extra
     logf = open(os.path.join(a.out, f"server_{tag}.log"), "w")
@@ -386,6 +396,11 @@ def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
             srv.kill()
         logf.close()
     log = open(logf.name, errors="replace").read()
+    # the usual name in --out gets a copy, swapped in by rename (never written in place: a reader may hold a pin of the old one); the base's name in the cache dir
+    # is published by the caller
+    canon = os.path.join(a.out, f"tasks_{tag}.json")
+    if os.path.isfile(out) and not (tag != "candidate" and a.cache_dir and os.path.abspath(a.cache_dir) == os.path.abspath(a.out)):
+        ctmp = tmp_name(canon); shutil.copy(out, ctmp); os.replace(ctmp, canon)
     return out, log
 
 
@@ -432,6 +447,8 @@ def main():
         sys.exit("--stock-only needs --cache-dir")
     if not a.lib and not a.no_plugin:
         sys.exit("--lib is needed unless --no-plugin")
+    if a.no_kl and a.no_tasks:
+        sys.exit("--no-kl with --no-tasks checks nothing: a gate with no evidence cannot pass; keep the KL run or the tasks")
     if a.plugin_base and a.no_plugin:
         sys.exit("--base-lib runs the plugin in the base; --no-plugin has no plugin: choose one")
     a.out = a.out or tempfile.mkdtemp(prefix="qgate_")
@@ -449,7 +466,7 @@ def main():
     # candidate's own env never overrides a shared one
     clash = sorted(k for k in set(cand_env) & set(both_env) if cand_env[k] != both_env[k])
     if clash:
-        sys.exit("these settings are given twice with different values (--env and --ram-env): " + ", ".join(f"{k}={cand_env[k]} vs {both_env[k]}" for k in clash) +
+        sys.exit("these settings are given twice with different values (--env and --ram-env): " + ", ".join(f"{k}={redact_env(cand_env)[k]} vs {redact_env(both_env)[k]}" for k in clash) +
                  "; give a setting for both arms once, with --ram-env")
     shared_sw = sorted(k for k in both_env if is_compute_switch(k))
     if shared_sw:     # critic 3bb9331f finding 4: --ram-env reaches the base too, so a compute switch there would be on in both arms
@@ -480,7 +497,7 @@ def main():
                 plug["MOE_CACHE_MAX_RAM_GB"] = f"{lim:.3f}"
                 print(f"memory: whole-server cap {lim:.1f} GB for the plugin runs (the launcher's limit; MOE_CACHE_MAX_RAM_GB or --ram-env changes it)")
     print(f"quality gate, level {a.level}{' (smoke limits)' if a.smoke else ''}: KLD <= {kld_max}, top-1 >= {top_min} %, tasks >= {'base' if a.plugin_base else 'stock'} - {tol}; out {a.out}")
-    print(f"candidate: env {cand_own} (shared by every plugin run: {plug if not a.no_plugin else {}}), args {cand_args}")
+    print(f"candidate: env {redact_env(cand_own)} (shared by every plugin run: {redact_env(plug) if not a.no_plugin else {}}), args {redact_cmd(cand_args)}")
     base_env = dict(plug) if a.plugin_base else dict(st_add)
     floor_drop = list(base_drop)          # the floor arm is a plugin run: it drops what the base drops, but not the stock-only list
     if not a.plugin_base:

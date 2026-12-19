@@ -26,7 +26,10 @@ class Fake(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def do_GET(self):
-        b = json.dumps({"default_generation_settings": {"n_ctx": 1 << 20}}).encode() if self.path == "/props" else b"{}"
+        props = {"default_generation_settings": {"n_ctx": 1 << 20}}
+        if getattr(self.server, "template", None):
+            props.update(chat_template=self.server.template, chat_template_caps={"reasoning_effort_levels": ["none", "low", "high"]})
+        b = json.dumps(props).encode() if self.path == "/props" else b"{}"
         self.send_response(200 if self.path == "/props" else 404); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
     def do_POST(self):
@@ -37,6 +40,9 @@ class Fake(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
         msgs = body["messages"]
         s.requests.append(msgs)
+        if s.fail_at is not None and len(s.requests) > s.fail_at:
+            b = b'{"error": {"message": "failed"}}'
+            self.send_response(500); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
         prev = next((m["content"].split()[1] for m in reversed(msgs) if m["role"] == "assistant"), "none")
         gamma = "GAMMA" if (s.flip and len(msgs) >= 6) else "gamma"
         answer = f"R{len(msgs)} {prev} alpha beta {gamma} delta"
@@ -51,9 +57,9 @@ class Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
 
-def start(flip):
+def start(flip, fail_at=None, template=None):
     s = Srv(("127.0.0.1", 0), Fake)
-    s.requests, s.flip = [], flip
+    s.requests, s.flip, s.fail_at, s.template = [], flip, fail_at, template
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s, f"http://127.0.0.1:{s.server_address[1]}"
 
@@ -115,6 +121,39 @@ json.dump(dict(saved, answers=saved["answers"][:2], attempts=saved["attempts"][:
 SS, us = start(False)
 rs = cb.run_conversation(us, "B", 1 << 20, 32, 42, "", "m", 30, None, N, None, False, False, quiet, force_answers=sp)
 check(len(rs["turns"]) == 2 and rs["stop_reason"] == "reference answers ended", f"the run stops where the reference ends, no free turns after it ({rs['stop_reason']})")
+
+# critic b16e4ae9 high 3: a reference that stopped on an error is never complete, so it cannot force a run
+ef = os.path.join(tmp, "err.json")
+SE, ue = start(False, fail_at=1)
+re_ = cb.run_conversation(ue, "A", 1 << 20, 32, 42, "", "m", 30, None, N, None, False, False, quiet, save_answers=ef)
+ej = json.load(open(ef))
+check(re_["stop_reason"].startswith("error") and len(ej["answers"]) == 1 and ej["complete"] is False, f"an error after one good turn: the answers file says complete False ({ej.get('complete')}, {re_['stop_reason']})")
+check("did not finish" in refused(ef), "and a forced run refuses it")
+# critic b16e4ae9 med: the effective reasoning setting, model and template are compared too, and a forced run cut short is not 'identical'
+TPL = "{% if reasoning_effort %}{{ reasoning_effort }}{% endif %}"
+rf_ = os.path.join(tmp, "eff.json")
+SR, ur = start(False, template=TPL)
+cb.run_conversation(ur, "A", 1 << 20, 32, 42, "", "m", 30, None, N, None, True, False, quiet, save_answers=rf_)
+check(json.load(open(rf_)).get("reasoning_effort_sent") == "none" and json.load(open(rf_)).get("template_sha256"), "the reference records the reasoning effort it sent and the template hash")
+try:
+    cb.run_conversation(start(False, template=TPL)[1], "B", 1 << 20, 32, 42, "", "m", 30, None, N, None, True, False, quiet, force_answers=rf_, reasoning_effort="high")
+    msg = ""
+except ValueError as ex:
+    msg = str(ex)
+check("reasoning_effort_sent" in msg, f"a forced run that would send another reasoning effort is refused ({msg[:120]})")
+try:
+    cb.run_conversation(start(False)[1], "B", 1 << 20, 32, 42, "", "other-model", 30, None, N, None, False, False, quiet, force_answers=f)
+    msg = ""
+except ValueError as ex:
+    msg = str(ex)
+check("model" in msg, "a forced run against another model name is refused")
+SC, uc = start(True)
+rc_ = cb.run_conversation(uc, "B", 1 << 20, 32, 42, "", "m", 30, None, 2, None, False, False, quiet, force_answers=f)
+check(len(rc_["turns"]) == 2 and rc_["forced_prompts_identical"] is False, "a forced run that stops after 2 of 6 reference turns is not called identical")
+# critic b16e4ae9 med: the record says the temperature the runs had
+check(cb.temp_of([{"temperature": 0.0}]) == 0.0 and cb.sampler_of([{"temperature": 0.0}]).startswith("greedy") and cb.sampler_of([{"temperature": 0.7}]) == "sampled at temperature 0.7"
+      and cb.temp_of([{"temperature": 0.0}, {"temperature": 0.7}]) == "mixed", "the protocol's temperature and sampler come from the runs, not a fixed 0 / greedy")
+check(rc_.get("temperature") == 0.0, "each run records its temperature")
 
 print("conversation bench answers test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

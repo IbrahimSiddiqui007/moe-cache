@@ -196,9 +196,36 @@ with tempfile.TemporaryDirectory() as t:
     check(code == 2 and "not active in the candidate run" in txt, "plugin arms: a run without the plugin fails")
     # critic 7d636f2a high 2: credentials stay out of the manifest and gate.json
     C = os.path.join(t, "cred")
-    gate(HO + ["--common-args", "--api-key sekrit-flag", "--env", "MY_TOKEN=sekrit-env", "--cache-dir", C], C, parent={"LLAMA_API_KEY": "sekrit-parent"}, tasks=True)
+    _, _, ctxt, _ = gate(HO + ["--common-args", "--api-key sekrit-flag", "--env", "MY_API_KEY=sekrit-env", "--env", "LLAMA_API_KEY=sekrit-env2", "--cache-dir", C], C,
+                         parent={"LLAMA_API_KEY": "sekrit-parent"}, tasks=True)
     blob = "".join(open(os.path.join(C, x), errors="replace").read() for x in os.listdir(C) if x.endswith((".json",)))
-    check("sekrit" not in blob and "<redacted>" in blob, "no credential (LLAMA_API_KEY, --api-key, a *_TOKEN setting) in a fingerprint manifest or gate.json")
+    check("sekrit" not in blob and "<redacted>" in blob, "no credential (LLAMA_API_KEY, --api-key, a *_API_KEY setting) in a fingerprint manifest or gate.json")
+    check("sekrit" not in ctxt and "<redacted>" in ctxt, "critic b16e4ae9 high 2: no credential in the printed output either (candidate line, commands)")
+    _, _, xt, xcode = gate(["--env", "MY_API_KEY=sekrit-a", "--ram-env", "MY_API_KEY=sekrit-b"], os.path.join(t, "clash"))
+    check("sekrit" not in str(xcode) + xt and "given twice" in str(xcode), "the --env / --ram-env clash message does not print a credential")
+    # critic b16e4ae9 high 1: the engine's own *_TOKENS settings stay in the fingerprint; credentials are matched by name, not by a substring
+    nsf = types.SimpleNamespace(model="m.gguf", lib="", text=None)
+    fa = qg.fingerprint("k", nsf, {"MOE_CACHE_GPU_MIN_TOKENS": "0"}, ["x"]); fb = qg.fingerprint("k", nsf, {"MOE_CACHE_GPU_MIN_TOKENS": "32"}, ["x"])
+    check(fa != fb and fa["env"] == {"MOE_CACHE_GPU_MIN_TOKENS": "0"}, f"a changed MOE_CACHE_GPU_MIN_TOKENS changes the fingerprint ({fa['env']})")
+    check(not qg.is_secret("MOE_CACHE_SCAN_TOKENS") and not qg.is_secret("GGML_X_TOKEN") and qg.is_secret("LLAMA_API_KEY") and qg.is_secret("HF_TOKEN")
+          and qg.is_secret("my_service_access_token") and not qg.is_secret("LLAMA_ARG_N_PREDICT_TOKENS"), "is_secret: exact names and endings only")
+    # critic b16e4ae9 high 5: a gate that runs nothing cannot pass
+    _, _, nt, ncode = gate(["--no-kl"], os.path.join(t, "none"))
+    check(ncode and "checks nothing" in str(ncode), f"--no-kl with --no-tasks is refused ({ncode})")
+    # critic b16e4ae9 med: a bare name is the PATH binary, as the OS runs it, even with a same-named file in the working directory
+    old_cwd = os.getcwd(); cwdd = os.path.join(t, "cwd"); os.makedirs(cwdd); open(os.path.join(cwdd, "pplq"), "w").write("not the binary")
+    bq = os.path.join(t, "binq"); os.makedirs(bq); exq = os.path.join(bq, "pplq"); open(exq, "w").write("#!/bin/sh\n"); os.chmod(exq, 0o755)
+    old_path = os.environ.get("PATH", ""); os.environ["PATH"] = bq + os.pathsep + old_path
+    try:
+        os.chdir(cwdd)
+        check(qg.resolve_exe("pplq") == exq and qg.resolve_exe("./pplq") == "./pplq", f"resolve_exe: a bare name comes from PATH ({qg.resolve_exe('pplq')}), a path stays a path")
+    finally:
+        os.chdir(old_cwd); os.environ["PATH"] = old_path
+    # critic b16e4ae9 med: the task answers are written under a name no other run uses, never in place under the cached name
+    src_qg = open(qg.__file__).read()
+    sv = src_qg[src_qg.index("def serve_and_run_tasks"):src_qg.index("def ", src_qg.index("def serve_and_run_tasks") + 10)]
+    check('out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json"))' in sv and "os.replace(ctmp, canon)" in sv,
+          "serve_and_run_tasks: the yardstick writes a private name; the usual name is swapped in by rename")
     # critic 7d636f2a high 4: a binary given by name is found through PATH and fingerprinted; the yardstick is part of the task fingerprint
     bind = os.path.join(t, "bin"); os.makedirs(bind)
     exe = os.path.join(bind, "pplx"); open(exe, "w").write("#!/bin/sh\n"); os.chmod(exe, 0o755)

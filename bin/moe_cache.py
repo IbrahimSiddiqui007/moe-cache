@@ -5508,7 +5508,21 @@ REAL_ROOM = {}        # LAUNCHER-1131: {"device": GPU name, "room_mib": pre-load
 DENSE_COMPUTE_BASE_GIB, DENSE_COMPUTE_PER_512_GIB = 0.20, 0.15      # the table's compute buffer of a dense plan (planner/commit_guard.py): 0.20 GiB at -ub 512, +0.15 GiB per further 512
 
 
-def measured_need(model, ctx, rung, ub=512):
+def measured_kv_applies(model, ctx, rung, m, ub, swa_full):
+    """critic b16e4ae9 (SWA): a stored load's KV figure holds for this plan only when the sliding-window cache would have the same size: a model with window layers sizes
+    them by -ub and --swa-full, so a load at another -ub or another --swa-full mode is not used (the formula sizes the plan instead). Models without window layers: always."""
+    try:
+        import gguf_plan as gp_
+        kvq = gp_.kv_type_of(*rung)[0]
+        n_seq = int(m.get("np") or 4)
+        now = gp_.kv_bytes(model, int(ctx), kvq, n_seq=n_seq, ub=ub, swa_full=swa_full)
+        then = gp_.kv_bytes(model, int(ctx), kvq, n_seq=n_seq, ub=int(m.get("ub") or 512), swa_full=bool(m.get("swa_full", False)))
+        return now == then
+    except Exception:
+        return bool(m.get("swa_full", False)) == bool(swa_full)
+
+
+def measured_need(model, ctx, rung, ub=512, swa_full=False):
     """LAUNCHER-1131 (every load is a measurement): GiB an earlier load of this model at this context with this KV type needed on the GPU (llama-server's own buffer lines), or None. Only on the
     Windows AMD / Intel path that knows the GPU (REAL_ROOM); never raises."""
     try:
@@ -5520,7 +5534,9 @@ def measured_need(model, ctx, rung, ub=512):
         if not enabled():
             return None
         m = measure_load(CACHE_DIR, model, ctx, rung[0], rung[1], dev, exe=REAL_ROOM.get("ls"))
-        ub = int(ub or 512)           # critic F1: the stored compute buffer belongs to the -ub it was measured with; another -ub takes the table's figure for THIS -ub
+        ub = int(ub or 512)
+        if m and not measured_kv_applies(model, ctx, rung, m, ub, swa_full):
+            return None           # critic F1: the stored compute buffer belongs to the -ub it was measured with; another -ub takes the table's figure for THIS -ub
         return measured_need_gib(m, ub, DENSE_COMPUTE_BASE_GIB + DENSE_COMPUTE_PER_512_GIB * max(0, ub - 512) / 512)[0] if m else None
     except Exception:
         return None
@@ -6065,7 +6081,7 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
         pub = getattr(a, "plan_ub", None) or (int(a.ub) if str(getattr(a, "ub", "")).isdigit() else 512)       # the -ub this dense plan will run with (the user's, else llama.cpp's 512)
         rungs = (("f16", "f16"), ("q8_0", "q8_0"), KV_K8V4, ("q4_0", "q4_0"))
         kvs = (False, True, KV_K8V4, "q4_0")
-        ms = [measured_need(model, ctx, rung, pub) for rung in rungs]      # LAUNCHER-1131: what an earlier load of this exact plan needed
+        ms = [measured_need(model, ctx, rung, pub, swa_full) for rung in rungs]      # LAUNCHER-1131: what an earlier load of this exact plan needed
 
         def sized(i):
             # LAUNCHER-1487 (critic N1): ONE decision for the plan that runs. The default plan (-np 4, -ub 512 or the user's) is sized first, exactly as dense_spill_stage sizes it; only
@@ -6073,7 +6089,7 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
             f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i], ub=pub, swa_full=swa_full)
             if not rule or not f4 or f4["fits"]:
                 return f4
-            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], DENSE_SPILL_UB), True, DENSE_SPILL_UB_SAVES_GIB,
+            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], DENSE_SPILL_UB, swa_full), True, DENSE_SPILL_UB_SAVES_GIB,
                                ub=DENSE_SPILL_UB, swa_full=swa_full)
             if f1:
                 f1["one_slot_measured"] = bool(f1.get("measured"))
