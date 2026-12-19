@@ -1,0 +1,8 @@
+# iq512: bit-identity test for patch 0108 (AVX-512 IQ3_XXS / IQ3_S dot kernels, ENGINE-1569)
+
+Compares the new kernels bit for bit with verbatim copies of the pin AVX2 kernels (ref_avx2.inc), on quantised rows, random blocks and raw q8 (including -128).
+- Without AVX-512: kernels run through iq512_shim.h (scalar emulation). Catches logic errors, not a misreading shared by kernel and shim.
+- On Zen 4 (-march=znver4): native; that run is the real check.
+
+Build against a patched pin tree L: gcc -O2 -mavx2 -mfma -mf16c -std=gnu11 iq512_test.c -I. -IL/ggml/include -IL/ggml/src -IL/ggml/src/ggml-cpu/arch/x86 -LL/build/bin -lggml -lggml-base -lggml-cpu -lm (emulated); clang -march=znver4 for native.
+Run: ./a.out [trials]; exit 0 only with 0 mismatches; env T=1 adds an A B B A per-core timing.
