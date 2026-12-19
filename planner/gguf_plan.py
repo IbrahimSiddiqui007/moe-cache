@@ -1958,7 +1958,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     elif rule:
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
-        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC); "
+        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC" + ("" if model_shape(path) in SCALABLE_SHAPES else "; NOT measured for this model's shape: a model with a wider hidden size or more layers can need more, "
+             "and llama-fit-params (MOE_CACHE_PLAN_RULE=1) measures it; a real start records this machine's own figure") + "); "
              + (comp_miss or "no recorded load was looked up for this plan"))      # LAUNCHER-1480: which stored load was skipped and why
     share = 1.0 if want_cache else block_weight_share(ctx)
     note("long_prompt_block_mib", block / MiB, "constant",

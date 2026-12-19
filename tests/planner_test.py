@@ -824,5 +824,11 @@ try:
 finally:
     gguf_plan.read_meta, gguf_plan.shards = _orig_meta, _orig_shards
 
+
+# LAUNCHER-741 (c): the Flash-Next table figure says it is not measured for a shape that has no row of its own (and says nothing of the kind for the two shapes that have one)
+_r_unknown = gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False)
+_cn = [n for n in _r_unknown.get("inputs", []) if n.get("setting") == "gpu_compute_mib"]
+check(_cn and "NOT measured for this model's shape" in str(_cn[0]), f"table fallback for an unknown shape is labelled ({str(_cn[:1])[:160]})")
+
 print(f"planner checks: {len(fails)} failed")
 sys.exit(1 if fails else 0)

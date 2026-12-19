@@ -2149,7 +2149,7 @@ MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 # at a fixed --n-cpu-moe 40 the 2048 draft ran out of GPU memory 2 of 2, 512 finished 2 of 2). A smaller draft micro-batch only splits the draft's
 # prompt pass and the target verifies every token (3 greedy prompts gave the same text with it as MTP without it; MTP itself differs from no MTP on 2 of 3). Added when llama-server knows the flag and the user did not set it.
 MTP_DRAFT_UB = 512
-MTP_GAIN = "faster decode on Qwen3.6, slower prompt processing; speed figures follow in a later release"
+MTP_GAIN = "faster decode (measured on Qwen3.6-35B-A3B and Qwen4-35B-A3B on our PC; not measured on other models), slower prompt processing; speed figures follow in a later release"
 
 
 MTP_DENSE_WHY = ("a dense model runs every layer for every token, and MTP measured slower on the Qwen3.8-27B (64k, and at 128k with part of the KV cache "
@@ -2227,7 +2227,8 @@ SAMPLING_CARDS = {
     "qwen3": ("Qwen-family dense (Qwen3-8B/32B)", {"think": (0.6, 0.95, 20, 0.0, None), "nothink": (0.7, 0.8, 20, 0.0, None)}),
     "glm": ("GLM", {"think": (1.0, 0.95, None, None, None)}),
 }
-DENSE_CARD_MODELS = {"qwen35": r"qwen3\.6[-_ ]?27b", "qwen3": r"qwen3[-_ ]?(8|32)b"}      # the models whose cards were read (critic m5)
+DENSE_CARD_MODELS = {"qwen35": r"qwen3\.6[-_ ]?27b", "qwen3": r"qwen3[-_ ]?(8|32)b",
+                     "glm": r"glm[-_ ]?5[._]?3"}      # the models whose cards were read (critic m5; LAUNCHER-741 a: the GLM card was read for GLM-5.3-Flash, every glm* architecture got it)
 SAMPLING_FLAGS = (("temp", ("--temp", "--temperature")), ("top_p", ("--top-p",)), ("top_k", ("--top-k",)), ("min_p", ("--min-p",)),
                   ("presence_penalty", ("--presence-penalty",)))
 # LAUNCHER-1462: the card's presence penalty is never passed as a server default. llama-server uses a server default for every field a request leaves
@@ -2263,7 +2264,7 @@ def sampling_decide(meta, filename, extra, agent):
     if arch == "qwen4exp":          # one architecture, several generations (Qwen3.8-Flash-Next, Qwen4): say the one the model's name gives
         gen = re.search(r"qwen[-_ ]?(3\.8|4)(?![.\d]*\d|exp)", names, re.I)     # only the two cards that were read
         label = f"Qwen{gen.group(1)}" if gen else "Qwen3.8 / Qwen4"
-    card_of = DENSE_CARD_MODELS.get(arch)       # critic m5: the dense cards were read for named models only; any other file of the architecture gets a note
+    card_of = DENSE_CARD_MODELS.get("glm" if arch.startswith("glm") else arch)       # critic m5: the dense cards were read for named models only; any other file of the architecture gets a note
     fam_note = ("; this is the card of another model in this family, so this file's own card may differ"          # critic m-a: its own clause after the card text
                 if card_of and not re.search(card_of, names, re.I) else "")
     kw = (arg_after(extra, "--chat-template-kwargs") or "").replace(" ", "")
