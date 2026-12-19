@@ -3,7 +3,7 @@
 so a hand-over switch is judged on the plugin path alone. Critic 46a103a7 fixes: a cached base (KL logits, task answers) is reused only when its fingerprint
 (command, env, model, text, binaries, plugin) matches and it is not empty, and is published atomically after validation; shared settings are resolved once
 (--env cannot override --ram-env) and an inherited compute switch or candidate key never reaches the base; the reference arm is labelled 'base', not 'stock'."""
-import contextlib, io, json, os, sys, tempfile, types
+import contextlib, io, json, os, re, sys, tempfile, types
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tools"))
 import quality_gate as qg  # noqa: E402
@@ -207,8 +207,21 @@ with tempfile.TemporaryDirectory() as t:
     nsf = types.SimpleNamespace(model="m.gguf", lib="", text=None)
     fa = qg.fingerprint("k", nsf, {"MOE_CACHE_GPU_MIN_TOKENS": "0"}, ["x"]); fb = qg.fingerprint("k", nsf, {"MOE_CACHE_GPU_MIN_TOKENS": "32"}, ["x"])
     check(fa != fb and fa["env"] == {"MOE_CACHE_GPU_MIN_TOKENS": "0"}, f"a changed MOE_CACHE_GPU_MIN_TOKENS changes the fingerprint ({fa['env']})")
-    check(not qg.is_secret("MOE_CACHE_SCAN_TOKENS") and not qg.is_secret("GGML_X_TOKEN") and qg.is_secret("LLAMA_API_KEY") and qg.is_secret("HF_TOKEN")
+    check(not qg.is_secret("MOE_CACHE_SCAN_TOKENS") and not qg.is_secret("MOE_CACHE_GPU_MIN_TOKENS") and qg.is_secret("LLAMA_API_KEY") and qg.is_secret("HF_TOKEN")
           and qg.is_secret("my_service_access_token") and not qg.is_secret("LLAMA_ARG_N_PREDICT_TOKENS"), "is_secret: exact names and endings only")
+    # critic c355c01f high 1: bare API_KEY / TOKEN are credentials, and the engine's prefixes give no blanket exemption
+    check(qg.is_secret("API_KEY") and qg.is_secret("TOKEN") and qg.is_secret("SECRET") and qg.is_secret("PASSWORD") and qg.is_secret("MOE_CACHE_API_KEY")
+          and qg.is_secret("GGML_X_TOKEN"), "is_secret: bare API_KEY / TOKEN / SECRET / PASSWORD, and credentials under MOE_CACHE_ / GGML_")
+    _, _, bt, _ = gate(HO + ["--env", "API_KEY=demo-cred", "--env", "TOKEN=sample-cred", "--env", "MOE_CACHE_API_KEY=mc-cred"], os.path.join(t, "bare"))
+    check("demo-cred" not in bt and "sample-cred" not in bt and "mc-cred" not in bt, "the gate prints none of API_KEY, TOKEN, MOE_CACHE_API_KEY")
+    nsc = types.SimpleNamespace(model="m.gguf", lib="", text=None)
+    check("MOE_CACHE_API_KEY" not in qg.fingerprint("k", nsc, {"MOE_CACHE_API_KEY": "x", "MOE_CACHE_SCAN_TOKENS": "64"}, ["x"])["env"]
+          and "MOE_CACHE_SCAN_TOKENS" in qg.fingerprint("k", nsc, {"MOE_CACHE_SCAN_TOKENS": "64"}, ["x"])["env"], "fingerprint: a credential out, an allow-listed compute key in")
+    import subprocess as _sp
+    names = set(re.findall(r"\b(?:MOE_CACHE|GGML)_[A-Z0-9_]+", _sp.run(["git", "-C", HERE, "grep", "-h", "-o", "-E", r"\b(MOE_CACHE|GGML)_[A-Z0-9_]+", "--", "src", "bin", "planner", "tools"],
+                                                                         capture_output=True, text=True).stdout))
+    flagged = sorted(n for n in names if qg.is_secret(n))
+    check(flagged == ["MOE_CACHE_API_KEY"], f"every engine setting name read in code is classified: only MOE_CACHE_API_KEY counts as a credential ({flagged})")
     # critic b16e4ae9 high 5: a gate that runs nothing cannot pass
     _, _, nt, ncode = gate(["--no-kl"], os.path.join(t, "none"))
     check(ncode and "checks nothing" in str(ncode), f"--no-kl with --no-tasks is refused ({ncode})")
@@ -221,10 +234,20 @@ with tempfile.TemporaryDirectory() as t:
         check(qg.resolve_exe("pplq") == exq and qg.resolve_exe("./pplq") == "./pplq", f"resolve_exe: a bare name comes from PATH ({qg.resolve_exe('pplq')}), a path stays a path")
     finally:
         os.chdir(old_cwd); os.environ["PATH"] = old_path
+    # critic c355c01f high 4: a data file is fingerprinted at its own path even when a PATH program has the same name
+    old_cwd = os.getcwd(); dd = os.path.join(t, "data"); os.makedirs(dd); open(os.path.join(dd, "corpus"), "w").write("the text")
+    bz = os.path.join(t, "binz"); os.makedirs(bz); open(os.path.join(bz, "corpus"), "w").write("#!/bin/sh\n"); os.chmod(os.path.join(bz, "corpus"), 0o755)
+    old_path = os.environ.get("PATH", ""); os.environ["PATH"] = bz + os.pathsep + old_path
+    try:
+        os.chdir(dd)
+        fz = qg.fingerprint("k", types.SimpleNamespace(model="m.gguf", lib="", text="corpus"), {}, ["x"], ["corpus"])
+        check(os.path.join(bz, "corpus") not in fz["files"] and "<text>" in fz["files"], f"a bare data name is the file in the working directory, not a PATH program ({sorted(fz['files'])})")
+    finally:
+        os.chdir(old_cwd); os.environ["PATH"] = old_path
     # critic b16e4ae9 med: the task answers are written under a name no other run uses, never in place under the cached name
     src_qg = open(qg.__file__).read()
     sv = src_qg[src_qg.index("def serve_and_run_tasks"):src_qg.index("def ", src_qg.index("def serve_and_run_tasks") + 10)]
-    check('out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json"))' in sv and "os.replace(ctmp, canon)" in sv,
+    check('out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json"))' in sv and "os.replace(ctmp, canon)" in sv and "atexit.register(lambda: os.path.exists(out) and os.remove(out))" in sv,
           "serve_and_run_tasks: the yardstick writes a private name; the usual name is swapped in by rename")
     # critic 7d636f2a high 4: a binary given by name is found through PATH and fingerprinted; the yardstick is part of the task fingerprint
     bind = os.path.join(t, "bin"); os.makedirs(bind)

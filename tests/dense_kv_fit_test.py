@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory() as tmp:
     z_orig = mc.measured_need
     try:
         seen = []
-        def z_rec(model_, ctx_, rung_, ub_=512, swa_full_=False):
+        def z_rec(model_, ctx_, rung_, ub_=512, swa_full_=False, n_seq_=4):
             seen.append(ub_)
             return z_n4 + 0.5 if ub_ == 512 else z_n1 - 0.1          # the -ub 512 record says the 4-slot plan needs more than the card has at z_mid; the -ub 256 record fits
         mc.measured_need = z_rec

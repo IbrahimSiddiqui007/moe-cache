@@ -124,8 +124,11 @@ def parse(text, n_q):
     for m in re.finditer(r"(?mi)^[ \t]*\**Q(\d+)\**[ \t]*[:.)-][ \t]*(.*?)[ \t]*$", text):
         n = int(m.group(1))
         v = m.group(2).strip().strip("`*. ")
-        if 1 <= n <= n_q and re.search(r"\w", v):
-            out[n] = v
+        if 1 <= n <= n_q:
+            if re.search(r"[A-Za-z0-9]", v):
+                out[n] = v
+            else:
+                out.pop(n, None)          # the last line for a number wins, an empty one too (critic c355c01f low)
     return out
 
 
@@ -176,6 +179,10 @@ SAME_KEYS = ("gen", "tokens", "questions", "model", "build", "n_ctx")      # wha
 
 def compare(ref, arms):
     """-> (lines, verdicts {label: 'PASS' | 'FAIL' | 'WEAK' | 'MISMATCH'}) by the BAR in the module docstring; ref is the q8_0/q8_0 run."""
+    labels = [arm["label"] for arm in arms]
+    dup = sorted({x for x in labels if labels.count(x) > 1})
+    if dup:              # critic c355c01f: verdicts are per label, so a second arm of the same name hid the first one's FAIL
+        raise ValueError("two arms have the same label: " + ", ".join(map(str, dup)) + "; give each run its own --label")
     lines, verdicts = [], {}
     rs = {s["seed"]: s for s in ref["seeds"]}
     lines.append(f"reference {ref['label']}: " + ", ".join(f"seed {s['seed']} {s['correct']}/{len(s['score'])}" for s in ref["seeds"]))
@@ -231,9 +238,14 @@ def main():
         return cmd_run(a)
     if a.cmd == "compare":
         load = lambda f: json.load(open(f, encoding="utf-8"))
-        lines, verdicts = compare(load(a.ref), [load(x) for x in a.arms])
+        arms = [load(x) for x in a.arms]
+        try:
+            lines, verdicts = compare(load(a.ref), arms)
+        except ValueError as ex:
+            print(f"depth_facts compare: {ex}"); return 2
         print("\n".join(lines))
-        return 0 if verdicts and all(v == "PASS" for v in verdicts.values()) else 1        # a script can act on the exit code: 0 only when every arm passed
+        per_arm = [verdicts.get(arm["label"]) for arm in arms]            # one verdict per arm given, in order
+        return 0 if per_arm and all(v == "PASS" for v in per_arm) else 1   # a script can act on the exit code: 0 only when every arm passed
     text, qs = make(a.seed, a.tokens, a.questions)
     print(text); print(json.dumps(qs, indent=1)); return 0
 

@@ -108,10 +108,12 @@ COMPUTE_SWITCH_PREFIXES = ("GGML_SCHED_HANDOVER",)
 FP_ENV_PREFIXES = ("GGML_", "LLAMA_", "MOE_CACHE_", "LD_", "CUDA_", "HIP_", "HSA_", "ROCR_", "VK_", "MESA_", "RADV_", "AMD_", "OMP_", "GOMP_", "KMP_", "OPENBLAS_", "MKL_")
 # Credentials never go into a fingerprint manifest, gate.json or a printed line (critic 7d636f2a high 2): a manifest sits in a shared cache dir. By key name (as
 # bin/moe_cache_record.py does for LLAMA_API_KEY) and by the value of a command-line flag that carries one.
-SECRET_NAMES = {"LLAMA_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"}
-SECRET_SUFFIXES = ("_API_KEY", "_APIKEY", "_SECRET", "_SECRET_KEY", "_PASSWORD", "_PASSWD", "_ACCESS_TOKEN", "_AUTH_TOKEN", "_BEARER_TOKEN", "_CREDENTIALS")
-# never a credential: the engine's own settings (MOE_CACHE_GPU_MIN_TOKENS, MOE_CACHE_SCAN_TOKENS ... change what is computed and must stay in a fingerprint)
-SECRET_NEVER_PREFIXES = ("MOE_CACHE_", "GGML_")
+SECRET_NAMES = {"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS", "LLAMA_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN",
+                "HUGGINGFACE_HUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"}
+SECRET_SUFFIXES = ("_API_KEY", "_APIKEY", "_TOKEN", "_SECRET", "_SECRET_KEY", "_PASSWORD", "_PASSWD", "_CREDENTIALS")
+# the engine's own settings whose names look like a credential's but change what is computed: kept in a fingerprint by name (critic c355c01f: no blanket
+# MOE_CACHE_ / GGML_ exemption, a credential under those prefixes, e.g. MOE_CACHE_API_KEY, is still one). Checked against every name the code reads.
+COMPUTE_NOT_SECRET = {"MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_SCAN_TOKENS"}
 SECRET_FLAGS = ("--api-key", "--api-key-file", "--hf-token", "-hft", "--ssl-key-file")
 # The yardstick's fixed settings of a task run: part of the task fingerprint (critic 7d636f2a high 4: a changed scoring protocol must not reuse old answers)
 YARDSTICK_ARGS = ["--tasks-only", "--task-n-predict", "64"]
@@ -123,7 +125,7 @@ def is_secret(k):
     """A credential by its exact name (SECRET_NAMES) or name ending (SECRET_SUFFIXES), case blind; never a key of the engine's own namespaces (critic b16e4ae9:
     the old substring rule took MOE_CACHE_GPU_MIN_TOKENS for a token and dropped it from the fingerprint)."""
     u = k.upper()
-    if u.startswith(SECRET_NEVER_PREFIXES):
+    if u in COMPUTE_NOT_SECRET:
         return False
     return u in SECRET_NAMES or u.endswith(SECRET_SUFFIXES)
 
@@ -221,12 +223,14 @@ def file_id(p):
         return {"sha256_samples": h.hexdigest(), "samples": FP_SAMPLES, "size": st.st_size, "mtime_ns": st.st_mtime_ns, "inode": st.st_ino}
 
 
-def fingerprint(kind, a, env, cmd, extra_files=()):
+def fingerprint(kind, a, env, cmd, extra_files=(), exes=()):
     """What a cached base depends on: its kind, the full command without the output path, the child's FINAL environment (every key that can change what it loads
     or computes, FP_ENV_PREFIXES) and the content of every model shard, the text, task list, binaries and plugin library, keyed by full path. A cached file is
     reused only when its stored fingerprint equals this one (critic 46a103a7 finding 1, critic 3bb9331f findings 1 and 3)."""
     text = getattr(a, "text", None)
-    paths = [resolve_exe(p) for p in model_parts(a.model) + [a.lib] + list(extra_files) if p]
+    # only the programs are looked up in PATH; a data file (model, text, tasks, library) is the file at its path (critic c355c01f: a bare data name that matched a
+    # PATH program fingerprinted the program)
+    paths = [p for p in model_parts(a.model) + [a.lib] + list(extra_files) if p] + [resolve_exe(p) for p in exes if p]
     # the KL text is keyed by its content, not its path: the default text is written into each run's own --out, so its path differs every run (critic 7d636f2a
     # med 2: the default KL cache was never reused across runs)
     files = {("<text>" if text and os.path.abspath(p) == os.path.abspath(text) else os.path.abspath(p)): file_id(p) for p in paths if os.path.isfile(p)}
@@ -401,6 +405,7 @@ def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     canon = os.path.join(a.out, f"tasks_{tag}.json")
     if os.path.isfile(out) and not (tag != "candidate" and a.cache_dir and os.path.abspath(a.cache_dir) == os.path.abspath(a.out)):
         ctmp = tmp_name(canon); shutil.copy(out, ctmp); os.replace(ctmp, canon)
+    atexit.register(lambda: os.path.exists(out) and os.remove(out))      # the private copy goes at exit (critic c355c01f low: they piled up); a pin keeps its own link
     return out, log
 
 
@@ -528,7 +533,7 @@ def main():
                 print("FAIL: " + line); sys.exit(2)
         # reused only when its fingerprint (command, env, model, text, binary, plugin) matches and it is not empty; written to a temp file, checked
         # (the plugin active in a plugin base), then published with its fingerprint (critic 46a103a7 finding 1; n1214qgq4 12-13 reused a plugin-off base)
-        kl_fp = fingerprint("kl-base-" + blabel, a, child_env(base_env, base_drop), [x for x in ppl_cmd(a, "<base>", False, []) if x != a.model], [a.text, a.perplexity])
+        kl_fp = fingerprint("kl-base-" + blabel, a, child_env(base_env, base_drop), [x for x in ppl_cmd(a, "<base>", False, []) if x != a.model], [a.text], exes=[a.perplexity])
         base_use, why = cached_pin(base, kl_fp)
         if base_use:
             print(f"1. KL: {bname} base logits reused from {base} ({why})")
@@ -582,7 +587,7 @@ def main():
         t_cmd = (["-ngl", str(a.ngl), "--n-cpu-moe", str(a.n_cpu_moe), "-c", str(a.ctx), "--seed", "42", "no_think=" + str(a.no_think)] + a.common_args.split()
                  + ["yardstick:"] + YARDSTICK_ARGS)
         t_fp = fingerprint("tasks-" + blabel, a, child_env(dict({"MOE_CACHE_STATS": "1"}, **base_env), base_drop), t_cmd,
-                           [a.tasks_file, a.llama_server, os.path.join(HERE, "quality_yardstick.py")])
+                           [a.tasks_file, os.path.join(HERE, "quality_yardstick.py")], exes=[a.llama_server])
         pinned, why = cached_pin(s_out, t_fp) if s_out else (None, "no cache dir")
         if pinned:
             print(f"3. tasks: {bname} run reused from {s_out} ({why})")

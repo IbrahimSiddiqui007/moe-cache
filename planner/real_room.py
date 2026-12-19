@@ -12,7 +12,7 @@ GPU_PAGED_MIB = 300         # shared use of our process above this, with dedicat
 ROOM_KEEP_S = 30 * 86400    # a learned ceiling is trusted for 30 days
 MEASURE_KEEP_S = 90 * 86400
 NEAR_ROOM_MIB = 1024        # dedicated memory this close to the room (or closer) means the card is full
-MEASURE_VERSION = 1
+MEASURE_VERSION = 2          # 2 (critic c355c01f): records carry swa_full; version-1 records (window mode unknown) are not read
 OTHERS_MOVED_MIB = 1024     # LAUNCHER-1154: other programs' dedicated GPU use that differs this much from what it was when the ceiling was stored: the ceiling is dropped and the room measured again
 
 # LAUNCHER-1154 (R19): every constant above comes from our test PC (Windows, AMD RX 9070 XT, one machine), not from the user's machine; the plan and `moe_cache.py room` say so where they use one.

@@ -5508,21 +5508,23 @@ REAL_ROOM = {}        # LAUNCHER-1131: {"device": GPU name, "room_mib": pre-load
 DENSE_COMPUTE_BASE_GIB, DENSE_COMPUTE_PER_512_GIB = 0.20, 0.15      # the table's compute buffer of a dense plan (planner/commit_guard.py): 0.20 GiB at -ub 512, +0.15 GiB per further 512
 
 
-def measured_kv_applies(model, ctx, rung, m, ub, swa_full):
+def measured_kv_applies(model, ctx, rung, m, ub, swa_full, n_seq=4):
     """critic b16e4ae9 (SWA): a stored load's KV figure holds for this plan only when the sliding-window cache would have the same size: a model with window layers sizes
     them by -ub and --swa-full, so a load at another -ub or another --swa-full mode is not used (the formula sizes the plan instead). Models without window layers: always."""
     try:
         import gguf_plan as gp_
         kvq = gp_.kv_type_of(*rung)[0]
-        n_seq = int(m.get("np") or 4)
-        now = gp_.kv_bytes(model, int(ctx), kvq, n_seq=n_seq, ub=ub, swa_full=swa_full)
-        then = gp_.kv_bytes(model, int(ctx), kvq, n_seq=n_seq, ub=int(m.get("ub") or 512), swa_full=bool(m.get("swa_full", False)))
+        if "swa_full" not in m:
+            return False             # a record that does not say its window mode
+        # this plan's slots against the record's (critic c355c01f: a one-slot load approved a four-slot plan)
+        now = gp_.kv_bytes(model, int(ctx), kvq, n_seq=int(n_seq), ub=ub, swa_full=swa_full)
+        then = gp_.kv_bytes(model, int(ctx), kvq, n_seq=int(m.get("np") or 1), ub=int(m.get("ub") or 512), swa_full=bool(m["swa_full"]))
         return now == then
-    except Exception:
-        return bool(m.get("swa_full", False)) == bool(swa_full)
+    except Exception:            # sizes not computable: only an exact match of the plan counts
+        return ("swa_full" in m and bool(m["swa_full"]) == bool(swa_full) and int(m.get("np") or 1) == int(n_seq) and int(m.get("ub") or 512) == int(ub))
 
 
-def measured_need(model, ctx, rung, ub=512, swa_full=False):
+def measured_need(model, ctx, rung, ub=512, swa_full=False, n_seq=4):
     """LAUNCHER-1131 (every load is a measurement): GiB an earlier load of this model at this context with this KV type needed on the GPU (llama-server's own buffer lines), or None. Only on the
     Windows AMD / Intel path that knows the GPU (REAL_ROOM); never raises."""
     try:
@@ -5535,7 +5537,7 @@ def measured_need(model, ctx, rung, ub=512, swa_full=False):
             return None
         m = measure_load(CACHE_DIR, model, ctx, rung[0], rung[1], dev, exe=REAL_ROOM.get("ls"))
         ub = int(ub or 512)
-        if m and not measured_kv_applies(model, ctx, rung, m, ub, swa_full):
+        if m and not measured_kv_applies(model, ctx, rung, m, ub, swa_full, n_seq):
             return None           # critic F1: the stored compute buffer belongs to the -ub it was measured with; another -ub takes the table's figure for THIS -ub
         return measured_need_gib(m, ub, DENSE_COMPUTE_BASE_GIB + DENSE_COMPUTE_PER_512_GIB * max(0, ub - 512) / 512)[0] if m else None
     except Exception:
@@ -6089,7 +6091,7 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
             f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i], ub=pub, swa_full=swa_full)
             if not rule or not f4 or f4["fits"]:
                 return f4
-            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], DENSE_SPILL_UB, swa_full), True, DENSE_SPILL_UB_SAVES_GIB,
+            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], DENSE_SPILL_UB, swa_full, 1), True, DENSE_SPILL_UB_SAVES_GIB,
                                ub=DENSE_SPILL_UB, swa_full=swa_full)
             if f1:
                 f1["one_slot_measured"] = bool(f1.get("measured"))

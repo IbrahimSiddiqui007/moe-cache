@@ -104,7 +104,7 @@ except ValueError:
 
 # critic 7d636f2a med 3: the reference file names its settings, picks and requests; a forced run never mixes in free turns
 check(saved.get("complete") is True and len(saved["attempts"]) == N and len(saved["prompt_sha256"]) == N, "--save-answers records the turn picks, request hashes and the end of the run")
-check(all(t.get("prompt_identical") for t in rt["turns"]) and rt.get("forced_prompts_identical") is True, "the forced run checks each request against the reference's hash")
+check(all(t.get("prompt_identical") for t in rt["turns"]), "the forced run checks each request against the reference's hash")
 def refused(path, **kw):
     try:
         cb.run_conversation(start(False)[1], "B", 1 << 20, 32, 42, "", "m", 30, None, N, None, False, False, quiet, force_answers=path, **kw)
@@ -149,8 +149,14 @@ except ValueError as ex:
 check("model" in msg, "a forced run against another model name is refused")
 SC, uc = start(True)
 rc_ = cb.run_conversation(uc, "B", 1 << 20, 32, 42, "", "m", 30, None, 2, None, False, False, quiet, force_answers=f)
+check(rt.get("forced_template_known") is False and rt["forced_prompts_identical"] is False,
+      "critic c355c01f: no template from /props on either run: the forced run is not called identical (no evidence of the same rendering)")
+SK, uk = start(True, template=TPL)
+rk = cb.run_conversation(uk, "B", 1 << 20, 32, 42, "", "m", 30, None, N, None, True, False, quiet, force_answers=rf_)
+check(rk.get("forced_template_known") is True and rk["forced_prompts_identical"] is True, "with the same known template on both runs a full replay is identical")
 check(len(rc_["turns"]) == 2 and rc_["forced_prompts_identical"] is False, "a forced run that stops after 2 of 6 reference turns is not called identical")
 # critic b16e4ae9 med: the record says the temperature the runs had
+check(cb.temp_of([{}]) == "not recorded" and "not recorded" in cb.sampler_of([{}]), "an older run file without a temperature: not recorded, not greedy (critic c355c01f low)")
 check(cb.temp_of([{"temperature": 0.0}]) == 0.0 and cb.sampler_of([{"temperature": 0.0}]).startswith("greedy") and cb.sampler_of([{"temperature": 0.7}]) == "sampled at temperature 0.7"
       and cb.temp_of([{"temperature": 0.0}, {"temperature": 0.7}]) == "mixed", "the protocol's temperature and sampler come from the runs, not a fixed 0 / greedy")
 check(rc_.get("temperature") == 0.0, "each run records its temperature")

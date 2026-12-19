@@ -72,6 +72,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.measured_kv_applies(g3, 131072, ("f16", "f16"), rec, 512, False), "measured load: same -ub and window mode -> used")
     check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), rec, 2048, False), "measured load at -ub 512 is not used for a -ub 2048 plan of a window model")
     check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), rec, 512, True), "measured load without --swa-full is not used for a --swa-full plan")
+    # critic c355c01f: the plan's own slot count, and records that do not say their window mode
+    one = {"ub": 512, "np": 1, "swa_full": False}
+    check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), one, 512, False, 4), "a one-slot load is not used for a four-slot plan of a window model")
+    check(mc.measured_kv_applies(g3, 131072, ("f16", "f16"), one, 512, False, 1), "a one-slot load is used for a one-slot plan")
+    check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), {"ub": 512, "np": 4}, 512, False, 4), "a record without swa_full (older) is not used")
+    import real_room as _rr
+    check(_rr.MEASURE_VERSION >= 2, "the measurement version moved on, so version-1 records are not read")
     check(mc.swa_full_in(["-c", "4096", "--swa-full"]) and not mc.swa_full_in(["-c", "4096"]), "swa_full_in reads --swa-full from the server arguments")
     check(q8 == 8 * 131072 * 8 * 256 * (ek + ev) + 40 * pad(4608) * 8 * 256 * (ek + ev), "gemma3 q8_0: the same cells at q8_0 bytes per value")
     full_would_be = 48 * 131072 * per_tok_layer

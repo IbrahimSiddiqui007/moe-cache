@@ -85,6 +85,15 @@ with _tf.TemporaryDirectory() as _d:
         with _cl.redirect_stdout(_io.StringIO()):
             codes.append(D.main())
     check(codes == [0, 1], f"compare CLI: exit 0 only when every arm passes ({codes})")
+    # critic c355c01f high 2: two arms with one label: refused (a later PASS hid the earlier FAIL)
+    fa2 = os.path.join(_d, "a2.json"); _j.dump(run2("a", 15), open(fa2, "w"))
+    sys.argv = ["depth_facts.py", "compare", fr, fa2, fa]
+    out = _io.StringIO()
+    with _cl.redirect_stdout(out):
+        dcode = D.main()
+    check(dcode == 2 and "same label" in out.getvalue(), f"compare CLI: two arms named 'a' (15/24 then 22/24) are refused, exit {dcode}")
+pz = D.parse("Q1: ___\nQ2: 123\nQ2: ...", 24)
+check(pz == {}, f"parse: underscores only is no answer, and a later empty Q2 line wins over the earlier 123 (critic c355c01f low) ({pz})")
 # critic 7d636f2a med 4: questions across the whole document
 for seed in (1, 2, 3):
     _, qs = D.make(seed, 20000)

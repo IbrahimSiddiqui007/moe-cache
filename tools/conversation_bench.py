@@ -424,12 +424,16 @@ def template_sha(url, api_key=""):
 
 def temp_of(runs):
     """The sampling temperature the runs had (critic b16e4ae9: it was written as 0 whatever --temperature said); 'mixed' when they differ."""
-    ts = {float(r.get("temperature", 0.0) or 0.0) for r in runs}
+    if not runs or any(r.get("temperature") is None for r in runs):
+        return "not recorded"           # an older run file: never invented as 0 (critic c355c01f low)
+    ts = {float(r["temperature"]) for r in runs}
     return ts.pop() if len(ts) == 1 else "mixed"
 
 
 def sampler_of(runs):
     t = temp_of(runs)
+    if t == "not recorded":
+        return "sampler not recorded (older run file)"
     return "greedy (temperature 0)" if t == 0.0 else ("MIXED temperatures across runs" if t == "mixed" else f"sampled at temperature {t:g}")
 
 
@@ -665,7 +669,10 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
         save_answers_file(save_answers, saved, dict(meta, attempts=picks[:len(saved)], prompt_sha256=req_sha, depth_after=depths, complete=stop in CLEAN_STOPS, stop_reason=stop))
     if forced is not None:
         # every reference turn was replayed and each request matched (a run cut short is not identical: critic b16e4ae9 med)
-        run["forced_prompts_identical"] = bool(turns) and len(turns) == len(forced) and all(t.get("prompt_identical") for t in turns)
+        # an unknown template (no /props template on either run) is no evidence of the same rendering (critic c355c01f)
+        run["forced_template_known"] = bool(meta.get("template_sha256")) and bool(refrun.get("template_sha256"))
+        run["forced_prompts_identical"] = (bool(turns) and len(turns) == len(forced) and all(t.get("prompt_identical") for t in turns)
+                                           and run["forced_template_known"])
         if not run["forced_prompts_identical"]:
             log("WARNING: --force-answers: not every request equalled the reference's: the agreement figures do not compare like with like")
     run["bands"] = bands(turns, ctx)
