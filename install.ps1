@@ -99,6 +99,9 @@ function Expand-Kit([string]$zipPath, [string]$stage) {
     # every entry must sit under one top folder (the kit folder) and stay inside $stage; the top folder is dropped
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $stageFull = [IO.Path]::GetFullPath($stage).TrimEnd('\') + '\'
+    # WINDOWS-193: a path over the old 260-character limit makes the unpack fail with a raw .NET error half way; say it first, with the two ways out (a shorter -Root, or Windows long paths)
+    $maxPath = 248; if ($env:MOE_CACHE_MAX_PATH -match '^\d+$') { $maxPath = [int]$env:MOE_CACHE_MAX_PATH }      # MOE_CACHE_MAX_PATH: tests only
+    $longOk = $false; try { $longOk = ([int](Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction Stop) -eq 1) -and -not $env:MOE_CACHE_MAX_PATH } catch { }
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         $n = 0; $total = 0
@@ -115,6 +118,7 @@ function Expand-Kit([string]$zipPath, [string]$stage) {
             $sub = ($parts | Select-Object -Skip 1) -join '\'
             $dest = [IO.Path]::GetFullPath((Join-Path $stage $sub))
             if (-not $dest.StartsWith($stageFull, [StringComparison]::OrdinalIgnoreCase)) { throw "REFUSED: the zip has a path that leaves the folder ($($e.FullName))" }
+            if ($dest.Length -ge $maxPath -and -not $longOk) { throw "REFUSED: the install folder is too deep: $dest is $($dest.Length) characters and Windows stops at 260. Use a shorter folder (-Root C:\moe-cache) or turn on Windows long paths (LongPathsEnabled). Nothing was installed." }
             if ($e.Name -eq '') { [void](New-Item -ItemType Directory -Force -Path $dest); continue }
             [void](New-Item -ItemType Directory -Force -Path (Split-Path $dest))
             [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)
@@ -128,6 +132,8 @@ function Install-MoeCache {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'      # Invoke-WebRequest is many times faster in Windows PowerShell without its progress bar
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+    # WINDOWS-193: behind a company proxy that asks for a sign-in, Windows PowerShell 5.1 sends no credentials by itself (HTTP 407): use the signed-in Windows user for the system proxy
+    try { $px = [Net.WebRequest]::GetSystemWebProxy(); $px.Credentials = [Net.CredentialCache]::DefaultCredentials; [Net.WebRequest]::DefaultWebProxy = $px } catch { }
     if (-not $Root) {
         if (-not $env:LOCALAPPDATA) { throw 'LOCALAPPDATA is not set: pass -Root DIR' }
         $Root = Join-Path $env:LOCALAPPDATA 'moe-cache'

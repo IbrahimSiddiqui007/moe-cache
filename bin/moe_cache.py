@@ -728,18 +728,24 @@ def drive_read_speed(path, seconds=4.0, block=1 << 20, threads=4):
     return sum(done) / (time.time() - t0) / 1e9 if sum(done) else None
 
 
+def _win_memstatus():
+    """CLEANUP-1087: the one GlobalMemoryStatusEx call of this file: the filled MEMORYSTATUSEX struct, or None when the call fails. Windows only (callers check WINDOWS)."""
+    import ctypes
+    class MS(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32), ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
+                    ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+    m = MS(); m.dwLength = ctypes.sizeof(MS)
+    return m if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+
+
 def win_memory():
     """(total, available) bytes on Windows (GlobalMemoryStatusEx); (None, None) elsewhere or on failure."""
     if not WINDOWS:
         return None, None
     try:
-        import ctypes
-        class MS(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32), ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
-                        ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
-                        ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
-        m = MS(); m.dwLength = ctypes.sizeof(MS)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+        m = _win_memstatus()
+        if m:
             return float(m.ullTotalPhys), float(m.ullAvailPhys)
     except Exception:
         pass
@@ -753,25 +759,12 @@ def win_commit():
     if not WINDOWS:
         return None, None
     try:
-        import ctypes
-        class MS(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32), ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
-                        ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
-                        ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
-        m = MS(); m.dwLength = ctypes.sizeof(MS)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+        m = _win_memstatus()
+        if m:
             return float(m.ullTotalPageFile), float(m.ullAvailPageFile)
     except Exception:
         pass
     return None, None
-
-
-def vram_for_commit(vram_gib, commit_free, host_gib=4.0):
-    """GPU memory (GiB) to plan when Vulkan's allocations count against Windows commit: at most the free commit minus llama-server's host side
-    (prompt cache, buffers, the process: host_gib); never below 0. commit_free None (not Windows / unknown): vram_gib unchanged. Pure, tested."""
-    if not commit_free:
-        return vram_gib
-    return max(0.0, min(vram_gib, commit_free / 2**30 - host_gib))
 
 
 def commit_plan(commit_free, vram_gib, cram_mib, margin_gib=2.0, min_state_mib=None):

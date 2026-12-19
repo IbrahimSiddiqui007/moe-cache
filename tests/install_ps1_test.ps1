@@ -261,6 +261,19 @@ try {
 
     $r = Run-Installer $good1 '9.9.1' @('-Uninstall')
     Check ($r.Code -eq 0 -and $r.Out -match 'nothing to remove') 'uninstall twice is harmless'
+
+    # WINDOWS-193: an accented user folder (the shim keeps no absolute path: %~dp0), a too-deep folder is refused with the way out, nothing left behind
+    $savedRoot = $script:root
+    $script:root = Join-Path $T ('Ren' + [char]0x00E9 + ' M' + [char]0x00FC + 'ller\mc')
+    $r = Run-Installer $good1 '9.9.1' @('-NoPath')
+    Check ($r.Code -eq 0 -and (Test-Path (Join-Path $script:root 'kit\bin\moe_cache.py')) -and (Test-Path (Join-Path $script:root 'bin\moe-cache.cmd'))) 'accented folder name: installs, kit and command present'
+    $r = Run-Installer $good1 '9.9.1' @('-Uninstall')
+    Check ($r.Code -eq 0 -and -not (Test-Path (Join-Path $script:root 'kit'))) '...(accented folder uninstalled again)'
+    $script:root = $savedRoot
+    $env:MOE_CACHE_MAX_PATH = '40'
+    $r = Run-Installer $good1 '9.9.1' @('-NoPath')
+    Remove-Item Env:\MOE_CACHE_MAX_PATH
+    Check ($r.Code -ne 0 -and $r.Out -match 'too deep' -and $r.Out -match 'LongPathsEnabled' -and -not (Test-Path (Join-Path $script:root 'kit'))) 'too-deep folder: refused with the way out, nothing installed'
 } finally {
     Set-UserPath $origPath
     Remove-Item -LiteralPath $T -Recurse -Force -ErrorAction SilentlyContinue

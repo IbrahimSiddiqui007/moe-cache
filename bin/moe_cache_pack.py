@@ -52,6 +52,15 @@ def round_up(x, a=PAGE):
 
 
 def read_header(path):
+    try:
+        return _read_header(path)
+    except (struct.error, ValueError) as e:
+        if isinstance(e, ValueError) and "past the end of the file" not in str(e):
+            raise
+        raise SystemExit(f"{path}: truncated header (the file ends inside the GGUF header)") from None
+
+
+def _read_header(path):
     """-> (align, data_start, [(name, dims, type, offset)])"""
     with open(path, "rb") as f:
         if f.read(4) != b"GGUF":
@@ -77,6 +86,8 @@ def read_header(path):
             dims = list(struct.unpack(f"<{nd}Q", f.read(8 * nd))) if nd else []
             ty, off = struct.unpack("<IQ", f.read(12))
             infos.append((name, dims, ty, off))
+        if not (1 <= align <= 1 << 16 and align & (align - 1) == 0):       # CLEANUP-1087 (differential test): align 0 was a ZeroDivisionError, 48 a silently wrong data_start; the other readers refuse both
+            raise SystemExit(f"{path}: GGUF alignment {align} is not a power of two")
         data_start = round_up(f.tell(), align)
     return align, data_start, infos
 
