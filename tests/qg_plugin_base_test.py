@@ -210,6 +210,11 @@ with tempfile.TemporaryDirectory() as t:
     check(not qg.is_secret("MOE_CACHE_SCAN_TOKENS") and not qg.is_secret("MOE_CACHE_GPU_MIN_TOKENS") and qg.is_secret("LLAMA_API_KEY") and qg.is_secret("HF_TOKEN")
           and qg.is_secret("my_service_access_token") and not qg.is_secret("LLAMA_ARG_N_PREDICT_TOKENS"), "is_secret: exact names and endings only")
     # critic c355c01f high 1: bare API_KEY / TOKEN are credentials, and the engine's prefixes give no blanket exemption
+    # critic bf6c89db high: a bare SECRET_KEY reached the console and gate.json
+    _, _, bs, _ = gate(HO + ["--env", "SECRET_KEY=sk-dummy-val", "--env", "AWS_SECRET_ACCESS_KEY=aws-dummy-val"], os.path.join(t, "skey"))
+    gj = open(os.path.join(t, "skey", "gate.json")).read() if os.path.exists(os.path.join(t, "skey", "gate.json")) else ""
+    check(qg.is_secret("SECRET_KEY") and qg.is_secret("PRIVATE_KEY") and qg.is_secret("aws_secret_access_key") and not qg.is_secret("MOE_CACHE_SORT_KEY")
+          and gj and "sk-dummy-val" not in bs + gj and "aws-dummy-val" not in bs + gj, "SECRET_KEY and *_ACCESS_KEY are kept out of the console and gate.json (a bare _KEY ending is not)")
     check(qg.is_secret("API_KEY") and qg.is_secret("TOKEN") and qg.is_secret("SECRET") and qg.is_secret("PASSWORD") and qg.is_secret("MOE_CACHE_API_KEY")
           and qg.is_secret("GGML_X_TOKEN"), "is_secret: bare API_KEY / TOKEN / SECRET / PASSWORD, and credentials under MOE_CACHE_ / GGML_")
     _, _, bt, _ = gate(HO + ["--env", "API_KEY=demo-cred", "--env", "TOKEN=sample-cred", "--env", "MOE_CACHE_API_KEY=mc-cred"], os.path.join(t, "bare"))

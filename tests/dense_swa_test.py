@@ -99,6 +99,13 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         mc.measured_need = _mn; mc.dense_fit_free = _ff
     check(pr and seen_ns and set(seen_ns) == {2}, f"N2: dense_gpu_fit_pair asks for the record of the plan's own slots ({seen_ns})")
+    _kb = gp.kv_bytes
+    try:
+        gp.kv_bytes = lambda *a_, **k_: None          # a layout whose KV size is unknown
+        check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), {"ub": 512, "np": 4, "swa_full": False}, 512, False, 4),
+              "critic bf6c89db low: an unknown KV size (None on both sides) never matches")
+    finally:
+        gp.kv_bytes = _kb
     import real_room as _rr
     check(_rr.MEASURE_VERSION >= 2, "the measurement version moved on, so version-1 records are not read")
     check(mc.swa_full_in(["-c", "4096", "--swa-full"]) and not mc.swa_full_in(["-c", "4096"]), "swa_full_in reads --swa-full from the server arguments")
