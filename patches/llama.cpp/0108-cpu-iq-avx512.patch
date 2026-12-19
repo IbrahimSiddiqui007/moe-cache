@@ -1,9 +1,9 @@
 diff --git a/ggml/src/ggml-cpu/arch/x86/iq-avx512.h b/ggml/src/ggml-cpu/arch/x86/iq-avx512.h
 new file mode 100644
-index 000000000..13762f511
+index 000000000..1495c5fdc
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/arch/x86/iq-avx512.h
-@@ -0,0 +1,712 @@
+@@ -0,0 +1,702 @@
 +// AVX-512 VBMI + VNNI dot kernels for IQ3_XXS, IQ3_S, IQ2_XXS, IQ2_XS and IQ2_S x Q8_K (moe-cache patch 0108, ENGINE-1569).
 +//
 +// Bit-identical to the AVX2 kernels in quants.c: the 8 int32 partial sums per 256-weight block
@@ -368,17 +368,7 @@ index 000000000..13762f511
 +};
 +
 +
-+static inline int iq512_enabled(void) {
-+    static int on = -1;                        // benign race: every thread computes the same value
-+    if (on < 0) {
-+        const char * e = getenv("GGML_IQ_AVX512");
-+        on = (e && e[0] && e[0] != '0') ? 1 : 0;
-+        if (on) {
-+            fprintf(stderr, "ggml-cpu: IQ AVX-512 dot kernels on (GGML_IQ_AVX512=1: iq3_xxs, iq3_s, iq2_xxs, iq2_xs, iq2_s)\n");
-+        }
-+    }
-+    return on;
-+}
++// The on/off switch (GGML_IQ_AVX512, read once) is iq512_enabled() in quants.c: it is shared with builds where this file is compiled out.
 +
 +// out_r (r = 0..3): dword i = (b0[16r+i], b1[16r+i], b2[16r+i], b3[16r+i]), i.e. grid entry 16r+i
 +static inline void iq512_interleave4(__m512i b0, __m512i b1, __m512i b2, __m512i b3, __m512i out[4]) {
@@ -717,10 +707,10 @@ index 000000000..13762f511
 +    *s = 0.125f * hsum_float_8(accumf);
 +}
 diff --git a/ggml/src/ggml-cpu/arch/x86/quants.c b/ggml/src/ggml-cpu/arch/x86/quants.c
-index 594da2683..372d83608 100644
+index 594da2683..e34a88951 100644
 --- a/ggml/src/ggml-cpu/arch/x86/quants.c
 +++ b/ggml/src/ggml-cpu/arch/x86/quants.c
-@@ -48,6 +48,11 @@ static inline float hsum_float_8(const __m256 x) {
+@@ -48,6 +48,12 @@ static inline float hsum_float_8(const __m256 x) {
      return _mm_cvtss_f32(res);
  }
  
@@ -729,10 +719,47 @@ index 594da2683..372d83608 100644
 +#include "iq-avx512.h"   // moe-cache patch 0108: AVX-512 VBMI dot kernels for IQ3_XXS / IQ3_S / IQ2_XXS / IQ2_XS / IQ2_S (bit-identical to AVX2)
 +#endif
 +
++
  // horizontally add 8 int32_t
  static inline int hsum_i32_8(const __m256i a) {
      const __m128i sum128 = _mm_add_epi32(_mm256_castsi256_si128(a), _mm256_extractf128_si256(a, 1));
-@@ -2752,6 +2757,13 @@ void ggml_vec_dot_iq2_xxs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const
+@@ -299,6 +305,35 @@ static inline float hsum_float_4x4(const __m128 a, const __m128 b, const __m128
+ #endif // __AVX__ || __AVX2__ || __AVX512F__
+ #endif // defined(__AVX__) || defined(__AVX2__) || defined(__AVX512F__) || defined(__SSSE3__)
+ 
++// moe-cache patch 0108: GGML_IQ_AVX512 is read once; the first thread to settle it prints one line.
++// A build without the AVX-512 kernels says so when the variable is set, instead of ignoring it.
++#if defined(_MSC_VER) && !defined(__clang__)
++#include <intrin.h>
++static volatile long iq512_state = -1;
++#define IQ512_LOAD()            (_InterlockedOr(&iq512_state, 0))
++#define IQ512_CAS(want)         (_InterlockedCompareExchange(&iq512_state, (want), -1) == -1)
++#else
++static int iq512_state = -1;
++#define IQ512_LOAD()            (__atomic_load_n(&iq512_state, __ATOMIC_RELAXED))
++#define IQ512_CAS(want)         __extension__ ({ int iq512_exp = -1; __atomic_compare_exchange_n(&iq512_state, &iq512_exp, (want), 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); })
++#endif
++static int iq512_enabled(void) {
++    const int v = (int) IQ512_LOAD();
++    if (v >= 0) return v;
++    const char * e = getenv("GGML_IQ_AVX512");
++    const int want = (e && e[0] && e[0] != '0') ? 1 : 0;
++#if defined(IQ512_ENABLED)
++    const int on = want;
++#else
++    const int on = 0;
++#endif
++    if (IQ512_CAS(on) && want) {
++        fprintf(stderr, on ? "ggml-cpu: IQ AVX-512 dot kernels on (GGML_IQ_AVX512=1: iq3_xxs, iq3_s, iq2_xxs, iq2_xs, iq2_s)\n"
++                           : "ggml-cpu: GGML_IQ_AVX512 set but not available in this build (needs AVX-512 F/BW/VBMI/VNNI at compile time); the standard IQ kernels run\n");
++    }
++    return on;
++}
++
+ void quantize_row_q8_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
+     assert(QK8_0 == 32);
+     assert(k % QK8_0 == 0);
+@@ -2752,6 +2787,15 @@ void ggml_vec_dot_iq2_xxs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const
  
      const int nb = n / QK_K;
  
@@ -741,12 +768,14 @@ index 594da2683..372d83608 100644
 +        ggml_vec_dot_iq2_xxs_q8_K_avx512(n, s, vx, vy);
 +        return;
 +    }
++#else
++    (void) iq512_enabled();   // prints the "not available" line once if GGML_IQ_AVX512 is set
 +#endif
 +
  #if defined(__AVX2__)
  
      const uint64_t * signs64 = (const uint64_t *)keven_signs_q2xs;
-@@ -2870,6 +2882,13 @@ void ggml_vec_dot_iq2_xs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const v
+@@ -2870,6 +2914,15 @@ void ggml_vec_dot_iq2_xs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const v
  
      const int nb = n / QK_K;
  
@@ -755,12 +784,14 @@ index 594da2683..372d83608 100644
 +        ggml_vec_dot_iq2_xs_q8_K_avx512(n, s, vx, vy);
 +        return;
 +    }
++#else
++    (void) iq512_enabled();   // prints the "not available" line once if GGML_IQ_AVX512 is set
 +#endif
 +
  #if defined(__AVX2__)
  
      const __m256i mone = _mm256_set1_epi8(1);
-@@ -3167,6 +3186,13 @@ void ggml_vec_dot_iq2_s_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
+@@ -3167,6 +3220,15 @@ void ggml_vec_dot_iq2_s_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
  
      const int nb = n / QK_K;
  
@@ -769,12 +800,14 @@ index 594da2683..372d83608 100644
 +        ggml_vec_dot_iq2_s_q8_K_avx512(n, s, vx, vy);
 +        return;
 +    }
++#else
++    (void) iq512_enabled();   // prints the "not available" line once if GGML_IQ_AVX512 is set
 +#endif
 +
  #if defined(__AVX2__)
  
     static const uint8_t k_mask1[32] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-@@ -3352,6 +3378,13 @@ void ggml_vec_dot_iq3_xxs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const
+@@ -3352,6 +3414,15 @@ void ggml_vec_dot_iq3_xxs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const
  
      const int nb = n / QK_K;
  
@@ -783,12 +816,14 @@ index 594da2683..372d83608 100644
 +        ggml_vec_dot_iq3_xxs_q8_K_avx512(n, s, vx, vy);
 +        return;
 +    }
++#else
++    (void) iq512_enabled();   // prints the "not available" line once if GGML_IQ_AVX512 is set
 +#endif
 +
  #if defined(__AVX2__)
  
      const uint64_t * signs64 = (const uint64_t *)keven_signs_q2xs;
-@@ -3476,6 +3509,13 @@ void ggml_vec_dot_iq3_s_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
+@@ -3476,6 +3547,15 @@ void ggml_vec_dot_iq3_s_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
  
      const int nb = n / QK_K;
  
@@ -797,6 +832,8 @@ index 594da2683..372d83608 100644
 +        ggml_vec_dot_iq3_s_q8_K_avx512(n, s, vx, vy);
 +        return;
 +    }
++#else
++    (void) iq512_enabled();   // prints the "not available" line once if GGML_IQ_AVX512 is set
 +#endif
 +
  #if defined(__AVX2__)
