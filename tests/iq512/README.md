@@ -1,6 +1,6 @@
-# iq512: bit-identity test for patch 0108 (AVX-512 IQ3_XXS / IQ3_S dot kernels, ENGINE-1569)
+# iq512: bit-identity test for patch 0108 (AVX-512 IQ3_XXS / IQ3_S / IQ2_XXS / IQ2_XS / IQ2_S dot kernels, ENGINE-1569)
 
-Compares the new kernels bit for bit with verbatim copies of the pin AVX2 kernels (ref_avx2.inc), on quantised rows, random blocks and raw q8 (including -128).
+Compares the new kernels bit for bit with verbatim copies of the pin AVX2 kernels (ref_avx2.inc, extracted by script from the pin's quants.c), on quantised rows, random blocks and raw q8 (including -128), row lengths 1 to 16 blocks (odd counts test the IQ2 pair tail).
 - Without AVX-512: kernels run through iq512_shim.h (scalar emulation). Catches logic errors, not a misreading shared by kernel and shim.
 - On Zen 4 (-march=znver4): native; that run is the real check.
 

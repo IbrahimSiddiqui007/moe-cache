@@ -1,4 +1,4 @@
-// Bit-identity test for the AVX-512 IQ3_XXS / IQ3_S dot kernels (moe-cache patch 0108, ENGINE-1569).
+// Bit-identity test for the AVX-512 IQ3_XXS / IQ3_S / IQ2_XXS / IQ2_XS / IQ2_S dot kernels (moe-cache patch 0108, ENGINE-1569).
 // Compares every result bit for bit with VERBATIM copies of the pin's AVX2 kernels (ref_avx2.inc).
 // On a machine without AVX-512 the kernels run through iq512_shim.h (scalar emulation); on an
 // AVX-512 VBMI/VNNI machine (Zen 4: -march=znver4) they run natively. Exit 0 only with 0 mismatches.
@@ -35,12 +35,12 @@ typedef void (*dot_t)(int, float *, const void *, const void *);
 typedef void (*ref_t)(int, float *, size_t, const void *, size_t, const void *, size_t, int);
 
 static int run(enum ggml_type T, ref_t ref, dot_t fast, int trials, const char * tn) {
-    const int ns[] = { 256, 512, 1024, 2048, 2560, 4096 };
+    const int ns[] = { 256, 512, 768, 1024, 1280, 2048, 2560, 4096 };   // odd block counts test the IQ2 pair tail
     int bad = 0, total = 0;
     for (int kind = 0; kind < 3; kind++) {   // 0 quantised normal weights, 1 random block bytes, 2 random bytes + extreme q8
         int kbad = 0;
         for (int t = 0; t < trials; t++) {
-            const int n = ns[t % 6];
+            const int n = ns[t % 8];
             const size_t wr = ggml_row_size(T, n), ar = ggml_row_size(GGML_TYPE_Q8_K, n);
             uint8_t * w = malloc(wr), * a = malloc(ar);
             float * f = malloc(n * sizeof(float));
@@ -93,7 +93,16 @@ int main(int argc, char ** argv) {
     int bad = 0;
     bad += run(GGML_TYPE_IQ3_XXS, ref_avx2_iq3_xxs_q8_K, ggml_vec_dot_iq3_xxs_q8_K_avx512, trials, "iq3_xxs");
     bad += run(GGML_TYPE_IQ3_S,   ref_avx2_iq3_s_q8_K,   ggml_vec_dot_iq3_s_q8_K_avx512,   trials, "iq3_s");
-    if (getenv("T")) { timing(GGML_TYPE_IQ3_XXS, ref_avx2_iq3_xxs_q8_K, ggml_vec_dot_iq3_xxs_q8_K_avx512, "iq3_xxs"); timing(GGML_TYPE_IQ3_S, ref_avx2_iq3_s_q8_K, ggml_vec_dot_iq3_s_q8_K_avx512, "iq3_s"); }
+    bad += run(GGML_TYPE_IQ2_XXS, ref_avx2_iq2_xxs_q8_K, ggml_vec_dot_iq2_xxs_q8_K_avx512, trials, "iq2_xxs");
+    bad += run(GGML_TYPE_IQ2_XS,  ref_avx2_iq2_xs_q8_K,  ggml_vec_dot_iq2_xs_q8_K_avx512,  trials, "iq2_xs");
+    bad += run(GGML_TYPE_IQ2_S,   ref_avx2_iq2_s_q8_K,   ggml_vec_dot_iq2_s_q8_K_avx512,   trials, "iq2_s");
+    if (getenv("T")) {
+        timing(GGML_TYPE_IQ3_XXS, ref_avx2_iq3_xxs_q8_K, ggml_vec_dot_iq3_xxs_q8_K_avx512, "iq3_xxs");
+        timing(GGML_TYPE_IQ3_S,   ref_avx2_iq3_s_q8_K,   ggml_vec_dot_iq3_s_q8_K_avx512,   "iq3_s");
+        timing(GGML_TYPE_IQ2_XXS, ref_avx2_iq2_xxs_q8_K, ggml_vec_dot_iq2_xxs_q8_K_avx512, "iq2_xxs");
+        timing(GGML_TYPE_IQ2_XS,  ref_avx2_iq2_xs_q8_K,  ggml_vec_dot_iq2_xs_q8_K_avx512,  "iq2_xs");
+        timing(GGML_TYPE_IQ2_S,   ref_avx2_iq2_s_q8_K,   ggml_vec_dot_iq2_s_q8_K_avx512,   "iq2_s");
+    }
     printf("%s: %d mismatches\n", bad ? "FAIL" : "PASS", bad);
     return bad ? 1 : 0;
 }
