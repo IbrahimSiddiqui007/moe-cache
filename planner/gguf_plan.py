@@ -1412,6 +1412,17 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub):
 GAP_SOURCES = ("nvidia-smi", "nvidia-smi-free")  # free figures that overstate what llama.cpp can fill: nvidia-smi's (total - used) is ~0.4 GiB above CUDA's free on the RTX 4060 laptop
 
 
+def loaded_layout(lay, mtp, head_loaded):
+    """The model as llama-server loads it (LAUNCHER-1577, LAUNCHER-1592): with MTP off and a server that does not load the head then, the head's blocks (the highest ones) are not
+    in memory, so neither their non-expert tensors nor their experts count. The planner (tune) and the load recorder (planner/load_record weights = model buffer minus the
+    experts placed on the GPU) must use this same layout: the recorder once subtracted the head's 528 MiB of experts that were never loaded, so a stored 'measured' figure was
+    566 MiB lower than the real non-expert weights (PC 12-19: 1914 against 2442 MiB, two to three expert layers moved on the second start)."""
+    if lay.get("mtp_blocks", 0) and skip_mtp_head(lay, mtp, head_loaded):
+        top = lay["n_layers"] - lay["mtp_blocks"]
+        return dict(lay, n_layers=top, mtp_blocks=0, expert_bytes_by_layer={k: v for k, v in (lay.get("expert_bytes_by_layer") or {}).items() if k < top})
+    return lay
+
+
 def skip_mtp_head(lay, mtp, head_loaded):
     """True when the weights estimate leaves out the MTP head's block: MTP drafting is off and this llama-server does not load the head then. head_loaded: True/False, or a
     function asking the launcher whether this build loads it anyway (older builds); it is called only when the model has a head and MTP is off, so a model without one
@@ -1917,10 +1928,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # LAUNCHER-1577: with MTP off (and a llama-server that does not load the head then) the MTP head's block is not in the model, so it cannot take a share of the GPU room:
     # counting it put 0.55 GiB of Qwen4-35B-A3B's room (one layer) on a layer that does not exist, and --n-cpu-moe was one too high (31 of 40 where 30 fits). `fit_lay` is the
     # model as it loads: the head's blocks (the highest ones) left out. With MTP on, or an older server that loads the head, nothing changes.
-    fit_lay = lay
-    if lay.get("mtp_blocks", 0) and skip_mtp_head(lay, mtp, mtp_head_loaded):
-        top = lay["n_layers"] - lay["mtp_blocks"]
-        fit_lay = dict(lay, n_layers=top, mtp_blocks=0, expert_bytes_by_layer={k: v for k, v in (lay.get("expert_bytes_by_layer") or {}).items() if k < top})
+    fit_lay = loaded_layout(lay, mtp, mtp_head_loaded)
     static_n = fit_lay["n_layers"] - gpu_layers_that_fit(fit_lay, room)       # the static answer for the same room (the launcher falls back to it when no cache size works out)
     if want_cache and expert_total > 0 and cache_mib >= 1536 and cache_mib * 1048576 >= 0.04 * expert_total:
         n_cpu_moe = 999

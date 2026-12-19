@@ -3249,7 +3249,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
         return None
     planner_path()
     import load_record as lr
-    from gguf_plan import model_layout, gpu_expert_bytes
+    from gguf_plan import model_layout, gpu_expert_bytes, loaded_layout
     gid = (machine.gpu_identity() if hasattr(machine, "gpu_identity") else "") or getattr(a, "plan_gpu_ident", "")
     build, mid = lr.build_id(ls), lr.model_id(model)
     if not (gid and build and mid):
@@ -3275,12 +3275,14 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
                     free_plan = None
             except Exception:
                 free_plan = None
+        # LAUNCHER-1592: the experts this load placed on the GPU are counted on the model as llama-server loads it (MTP off: the head's layer is not there), the same layout tune() uses
+        lay_run = loaded_layout(lay, mtp_in_args(cmd), getattr(a, "mtp_head_always", True))
         mtp = mtp_in_args(cmd)            # an MTP load is recorded with the draft context told apart (follow-up 1); its gap is not learned (planner/load_record.py: entries)
         return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "base": llama_base_tag(ls), "fa": fa_key(cmd, "auto"), "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
                             "ub": ub_run or 0,
                             "kv": kv_key(cmd),
                             "engine": engine, "mtp": mtp, "draft_ub": draft_ub_of(cmd, ls) if mtp else None, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
-                            "gpu_expert_mib": gpu_expert_bytes(lay, min(int(n), lay["n_layers"])) / 2**20,
+                            "gpu_expert_mib": gpu_expert_bytes(lay_run, min(int(n), lay_run["n_layers"])) / 2**20,
                             # a load that runs out of GPU memory is a failed edge at this value (follow-up 7): with the free memory read just before this load, not the plan's
                             # (a plan with a GPU cache does not walk --n-cpu-moe: no edge from it)
                             "n_cpu_moe": None if "--moe-cache-mib" in cmd else int(n), "free_now_mib": free_before_load(machine, getattr(a, "plan_free_mib", None)),

@@ -842,5 +842,22 @@ try:
 finally:
     gguf_plan.free_vram_bytes = _orig_fv
 
+
+# LAUNCHER-1592: the load recorder and tune() use ONE layout of the model as llama-server loads it. With MTP off the head's layer (experts and non-expert tensors) is not in
+# memory: the stored 'weights' (model buffer minus the experts placed on the GPU) must come out as the real non-expert weights, not that figure minus the head's experts.
+_p = os.path.join(_md, "mtpexp2.gguf"); _gguf(_p, 1, ["blk.0.ffn_up_exps.weight", "blk.1.ffn_up_exps.weight", "blk.1.nextn.eh_proj.weight"])
+_l = gguf_plan.model_layout(_p)                         # layers 0 and 1, layer 1 is the MTP head (blk.1.nextn.*)
+_lo = gguf_plan.loaded_layout(_l, False, True)
+_lh = gguf_plan.loaded_layout(_l, False, False)
+check(_lo is _l and gguf_plan.loaded_layout(_l, True, False) is _l, "1592: head loaded (an older server) or MTP on: the layout is the file's own")
+check(_lh["n_layers"] == 1 and _lh["mtp_blocks"] == 0 and 1 not in _lh["expert_bytes_by_layer"] and 0 in _lh["expert_bytes_by_layer"],
+      f"1592: MTP off, a server that skips the head: the head's layer is gone from the layout ({_lh['n_layers']} layers, {sorted(_lh['expert_bytes_by_layer'])})")
+_exp = gguf_plan.gpu_expert_bytes(_l, 0); _exp_ld = gguf_plan.gpu_expert_bytes(_lh, 0)
+check(_exp_ld < _exp, "1592: the experts counted on the GPU for the recorder shrink by the head layer's experts")
+_real_model_mib = (gguf_plan.gpu_fixed_weights_bytes(_l, skip_mtp=True) + _exp_ld) / 2**20       # what llama-server would report as the model buffer
+_stored = _real_model_mib - _exp_ld / 2**20
+_probe = gguf_plan.gpu_fixed_weights_bytes(_l, skip_mtp=True) / 2**20
+check(abs(_stored - _probe) < 0.3 * 1024, f"1592: stored 'measured' weights {_stored:.1f} MiB vs probe {_probe:.1f} MiB are within 0.3 GiB (before the fix the stored figure was {_real_model_mib - _exp / 2**20:.1f})")
+
 print(f"planner checks: {len(fails)} failed")
 sys.exit(1 if fails else 0)
