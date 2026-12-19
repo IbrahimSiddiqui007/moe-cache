@@ -6202,9 +6202,14 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
             f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i])
             if not rule or not f4 or f4["fits"]:
                 return f4
-            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], DENSE_SPILL_UB), True, DENSE_SPILL_UB_SAVES_GIB)
+            rub = dense_spill_ub(ctx)
+            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], rub), True, dense_spill_ub_saves(rub))
+            if f1 and rub != DENSE_SPILL_UB and f1.get("np1_saves_gib", 0.0) + dense_spill_ub_saves(rub) < 0:
+                rub = DENSE_SPILL_UB           # -np 1 frees less than the bigger micro-batch costs: the memory-saving -ub 256 (dense_spill_pick_ub)
+                f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], rub), True, dense_spill_ub_saves(rub))
             if f1:
                 f1["one_slot_measured"] = bool(f1.get("measured"))
+                f1["rule_ub"] = rub
             return f1 or f4
         f16, q8 = sized(0), sized(1)
         kq8vq4 = sized(2) if with_q4 else True
@@ -6459,7 +6464,7 @@ def load_mode_low_ram(a, cmd, extra, machine, model, spill_gib=None):
 def gpu_fit_words(r, kv_name):
     """The numbers behind a fit estimate, plain: model + KV + compute (+ margin) = need of free."""
     return (f"model {r['model_gib']:.1f} + {kv_name} KV {r['kv_gib']:.1f} + compute {r['fixed_gib']:.1f}" + (f" + margin {r['margin_gib']:.2f}" if r['margin_gib'] else "")
-            + f" = {r['need_gib']:.1f} GiB of {r['free_gib']:.1f} GiB free" + (" (sized with -np 1 -ub 256, what the 128k rule runs" + ("; the earlier load's slot count is not adjusted" if r.get("one_slot_measured") else "") + ")" if r.get("one_slot") else ""))
+            + f" = {r['need_gib']:.1f} GiB of {r['free_gib']:.1f} GiB free" + (" (sized with -np 1 -ub " + str(r.get("rule_ub") or DENSE_SPILL_UB) + ", what the 128k rule runs" + ("; the earlier load's slot count is not adjusted" if r.get("one_slot_measured") else "") + ")" if r.get("one_slot") else ""))
 
 
 LOAD_NONE_BY_RULE = [False]   # set by command_stage when the launcher itself chose --load-mode none (fits-fully, small spill, low RAM): the commit check must not turn it back into mmap
@@ -9305,13 +9310,31 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
 
 DENSE_SPILL_MIN_CTX = 65536          # the floor of the env override MOE_CACHE_DENSE_SPILL_RULE=1
 DENSE_SPILL_DEFAULT_CTX = 131072     # the default turns on from here (LAUNCHER-1225 items 607 + 614); below it the rule lost 49 % prompt at 64k (item 606_r)
-DENSE_SPILL_UB = 256
-DENSE_SPILL_UB_SAVES_GIB = 0.137     # 140 MiB, half the 280 MiB compute buffer, 27B on the PC, TEST-1121
+DENSE_SPILL_UB = 256                 # the rule's micro-batch above 128k (not measured against another there)
+DENSE_SPILL_UB_128K = 1024           # LAUNCHER-1225 (owner box 12-19, main v0.4): at 128k exactly, -ub 1024 (27B UD-IQ4_XS, PC RX 9070 XT, 6-turn A B B A, n=2/arm, forecast: prompt +24.7 %, decode -4.4 % (misses the 3 % decode bar), whole-conversation time -16.0 %; B wrote 1290 vs 1029 decode tokens; sessions/chain32/files/records/ub27b_1024_1219). The owner judged it by the whole-conversation time (R23) with those figures shown.
+DENSE_SPILL_UB_SAVES_GIB = 0.137     # 140 MiB, half the 280 MiB compute buffer, 27B on the PC, TEST-1121 (the saving of -ub 256 against the plan's -ub 512); a bigger -ub costs the same per token: see dense_spill_ub_saves
+
+
+def dense_spill_ub(ctx):
+    """The micro-batch of the dense spill rule at this context: 1024 at 128k exactly (measured), else 256."""
+    return DENSE_SPILL_UB_128K if int(ctx or 0) == DENSE_SPILL_DEFAULT_CTX else DENSE_SPILL_UB
+
+
+def dense_spill_pick_ub(ctx, np1_saves_gib):
+    """The rule's micro-batch for this plan: 1024 at 128k exactly, but only when the rule as a whole does not spill MORE than the plan it replaces: the -ub 1024 compute buffer costs
+    0.27 GiB more than -ub 512, so it needs -np 1 to free at least that (the 27B: 0.44 GiB, hybrid recurrent state). A model whose one slot frees less keeps -ub 256, which saves memory."""
+    ub = dense_spill_ub(ctx)
+    return ub if np1_saves_gib + dense_spill_ub_saves(ub) >= 0 else DENSE_SPILL_UB
+
+
+def dense_spill_ub_saves(ub):
+    """GiB of GPU memory the rule's -ub saves against the plan's -ub 512 (negative: it costs): the compute buffer is linear in -ub, 280 MiB at 512 (TEST-1121), so 0.137 GiB at 256 and -0.274 GiB at 1024."""
+    return DENSE_SPILL_UB_SAVES_GIB * (512 - int(ub)) / 256.0
 
 
 def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     """LAUNCHER-1067 / TEST-1205 arm D, default since LAUNCHER-1225 (items 607 + 614): a dense model that still spills out of GPU memory at 128k+ (after the KV ladder) on Windows gets
-    -np 1 (one slot: llama.cpp's per-slot buffers go; 449 MiB freed on the 27B) and -ub 256 (half the compute buffer). Measured (R19 scope): PC RX 9070 XT, 27B UD-IQ4_XS, 128k,
+    -np 1 (one slot: llama.cpp's per-slot buffers go; 449 MiB freed on the 27B) and -ub 256 (half the compute buffer; at 128k exactly -ub 1024, owner box 12-19: dense_spill_ub). Measured (R19 scope): PC RX 9070 XT, 27B UD-IQ4_XS, 128k,
     6-turn, one A and one B on a quiet PC (forecast): A 270.1 prompt / 8.57 decode, B 382.7 / 10.58 = +41.7 % / +23.5 %; quality gate item 357 passed (KLD ~0, top-1 100 %).
     Below 128k it is OFF by default: at 64k the 27B lost 49 % prompt (item 606_r, +9.4 % decode). The env switch overrides both ways: MOE_CACHE_DENSE_SPILL_RULE=1 forces it on
     from 64k up (the old test switch), =0 forces it off. Never with --exact, the user's own -np / --parallel / -ub / --ub, or a plan that does not spill. Returns (cmd, ub)."""
@@ -9341,16 +9364,18 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         say(f"moe-cache: dense spill rule ({why}): " + ("the plan does not spill: not applied" if fit else "no GPU memory estimate: not applied"), err=True)
         return cmd, ub
     new = [x for x in cmd]
-    new = set_cmd_flag(new, "-ub", str(DENSE_SPILL_UB), ("--ubatch-size",))
+    rub = dense_spill_pick_ub(ctx, fit.get("np1_saves_gib", 0.0))
+    new = set_cmd_flag(new, "-ub", str(rub), ("--ubatch-size",))
     new = set_cmd_flag(new, "-np", "1", ("--parallel",))
     a.spill_locked = True             # the auto-tune leaves -ub / -np alone (autotune_stage)
-    after = max(fit['over_gib'] - fit.get('np1_saves_gib', 0.0) - DENSE_SPILL_UB_SAVES_GIB, 0.0)
+    ub_saves = dense_spill_ub_saves(rub)
+    after = max(fit['over_gib'] - fit.get('np1_saves_gib', 0.0) - ub_saves, 0.0)
     a.dense_spill_after_gib = after
     say(f"moe-cache: dense spill rule ({why}): the plan spills {fit['over_gib']:.1f} GiB at {ctx // 1024}k (estimate with 4 slots and -ub 512): "
-        f"-np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state, from the GGUF header) and -ub {DENSE_SPILL_UB} (frees about {DENSE_SPILL_UB_SAVES_GIB:.2f} GiB, measured once on the 27B) "
+        f"-np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state, from the GGUF header) and -ub {rub} (" + (f"frees about {ub_saves:.2f} GiB" if ub_saves >= 0 else f"costs about {-ub_saves:.2f} GiB more than -ub 512: faster prompts, the memory estimate counts it") + ", compute buffer scaled from one measurement on the 27B) "
         f"leave about {after:.1f} GiB spilled (planner estimate, not measured on this run); GPU weights {fit['model_gib']:.1f} GiB = file minus token embedding {fit['host_side_gib']:.1f} GiB (kept on the CPU)"
-        + (f" minus MTP {fit['mtp_skipped_gib']:.1f} GiB (not loaded while MTP is off)" if fit['mtp_skipped_gib'] > 0 else "") + f"; rule tried on our test PC (27B UD-IQ4_XS, 128k); no speed figure is claimed")
-    return new, str(DENSE_SPILL_UB)
+        + (f" minus MTP {fit['mtp_skipped_gib']:.1f} GiB (not loaded while MTP is off)" if fit['mtp_skipped_gib'] > 0 else "") + (f"; -ub {rub} at 128k: PC 27B UD-IQ4_XS, forecast n=2 per arm: prompt +25 %, decode -4 %, whole conversation 16 % shorter; the owner chose it knowing decode loses 4 %; MOE_CACHE_DENSE_SPILL_RULE=0 turns the rule off" if rub == DENSE_SPILL_UB_128K else "; rule tried on our test PC (27B UD-IQ4_XS, 128k); no speed figure is claimed"))
+    return new, str(rub)
 
 
 def set_cmd_flag(cmd, name, value, also=()):
