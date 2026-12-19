@@ -1714,13 +1714,40 @@ try:
     got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine((15.5 + 2) * GiB + 1500 * 2**20), True, True, state_parts=small, ctx=131072)
     check(got == "1500" and any("2048 -> 1500 MiB" in m for m in _pc_said) and not any("-> 0 MiB" in m for m in _pc_said),
           "Windows commit trim: room for 1500 MiB holds a 4k conversation: 1500 kept, the plain trim line")
+    # PREFILL-093: MOE_CACHE_PROMPT_CACHE_MIB=fit sizes the cache to one full-context conversation (opt-in; the rule above is unchanged without it)
+    _pc_said.clear(); _ex = []
+    os.environ["MOE_CACHE_PROMPT_CACHE_MIB"] = "fit"
+    mid = (100.0, 0.05)             # 128k: 100 + 0.05 x 131072 + (3 + 16) x 100 = 8554 MiB (checkpoints capped at the default 32: 3 + 131072 // 8192 = 19)
+    got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine(), False, True, state_parts=mid, ctx=131072)
+    _pc_said_fit = list(_pc_said)
+    check(got == "7629" and _ex[-2:] == ["--cache-ram", "7629"], f"cache fit: a 128k conversation (checkpoints included) sets --cache-ram to the estimate capped at a quarter of 32 GB ({got})")
+    check(any("MOE_CACHE_PROMPT_CACHE_MIB=fit" in m for m in _pc_said), "cache fit: one start line names the setting")
+    _pc_said.clear(); _ex = []
+    got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine(), False, True, state_parts=None, ctx=131072)
+    check(got == "2048" and any("state size is unknown" in m for m in _pc_said), "cache fit: no state size known -> the usual 2048 and a line saying so")
+    check(mc.prompt_cache_fit_mib((100.0, 0.05), 131072, [], None) == 8554,
+          "cache fit: no memory cap -> the full estimate")
+    check(mc.prompt_cache_fit_mib((100.0, 0.05), 131072, ["--ctx-checkpoints", "8"], None) < mc.prompt_cache_fit_mib((100.0, 0.05), 131072, [], None),
+          "cache fit: --ctx-checkpoints 8 holds fewer checkpoints than the default 32, so the cache is smaller")
+    # Codex 65e992aa: the clipped case says the estimate, the allocation and the limit, and does not promise the full context back
+    clip = next((m for m in _pc_said_fit if "MOE_CACHE_PROMPT_CACHE_MIB=fit" in m), "")
+    check("7629 MiB, less than the 8554 MiB it needs" in clip and "limited by a quarter of the memory" in clip and "without being read again" not in clip.split("needs")[0]
+          and "comes back" not in clip, f"cache fit clipped: need 8554, allocation 7629 and the limit are said, no full-context promise ({clip})")
+    check("19 checkpoints (3 per chat prompt plus one per 8192 tokens, at most 32)" in clip, f"cache fit: the line explains the checkpoint count it gives (critic 7d636f2a low 1: 3 + 131072 / 8192 = 19) ({clip})")
+    check(any(m.startswith("moe-cache: prompt cache 7629 MiB holds a conversation of") for m in _pc_said_fit), "cache fit clipped: the reach line says about how long a conversation the cache holds")
+    # a lower --checkpoint-min-step keeps more checkpoints of a multi-turn chat: the fit budget counts them (Codex 65e992aa)
+    lo = mc.prompt_cache_fit_info((100.0, 0.05), 131072, ["--checkpoint-min-step", "2048"], None)
+    df = mc.prompt_cache_fit_info((100.0, 0.05), 131072, [], None)
+    check(lo["ckpt"] == 32 and df["ckpt"] == 19 and lo["need"] == 100 + int(0.05 * 131072) + 32 * 100 + 1 and lo["need"] > df["need"] and lo["step"] == 2048,
+          f"cache fit: --checkpoint-min-step 2048 counts 32 checkpoints (cap) against 19 at the default 8192 ({lo['need']} vs {df['need']} MiB)")
+    check(mc.cache_reach_tokens(8554, (100.0, 0.05), 32, chat=True, step=2048) < mc.cache_reach_tokens(8554, (100.0, 0.05), 32, chat=True),
+          "reach: a chat with a lower checkpoint interval fits fewer tokens in the same cache")
+    os.environ.pop("MOE_CACHE_PROMPT_CACHE_MIB", None)
 finally:
     mc.say, mc.ls_help = _pc_say, _pc_help
     if _pc_pcm is not None:
         os.environ["MOE_CACHE_PROMPT_CACHE_MIB"] = _pc_pcm
 check(mc.win_commit() == (None, None) or mc.WINDOWS, "win_commit: (None, None) off Windows")
-check(mc.vram_for_commit(15.5, 40 * GiB) == 15.5 and mc.vram_for_commit(15.5, None) == 15.5, "GPU plan: full when commit is plentiful or unknown")
-check(abs(mc.vram_for_commit(15.5, 12 * GiB) - 8.0) < 1e-9 and mc.vram_for_commit(15.5, 3 * GiB) == 0.0, "GPU plan: capped to free commit minus 4 GiB (8 GiB), never below 0")
 
 # ggml versions newer than the table keep API 3 (task Q: llama.cpp b11966 = ggml 0.28 got no plugin and `check` said the DLL was missing)
 check([mc.ggml_api_of(0, n) for n in (24, 25, 26, 27, 28, 31)] == ["2", "2", "3", "3", "3", "3"] and mc.ggml_api_of(0, 20) is None and mc.ggml_api_of(1, 0) == "4" and mc.ggml_api_of(1, 3) is None and mc.ggml_api_of(2, 0) is None,

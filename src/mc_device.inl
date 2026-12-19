@@ -295,8 +295,34 @@ extern "C" MOE_CACHE_EXPORT void moe_cache_register(void) {
 
 #ifndef _WIN32
 // LD_PRELOAD loading (Linux builds that link their backends directly); on Windows the library is loaded through GGML_BACKEND_PATH
+// A bare LD_PRELOAD name (no '/') is the plugin when the loader resolves that name to the object already loaded as this plugin (critic b16e4ae9: a bare alias of
+// another name was kept, a bare same-named other library would have been removed). RTLD_NOLOAD: nothing new is loaded.
+static bool moe_cache_bare_is_self(const char * entry, const char * lib) {
+    void * a = dlopen(entry, RTLD_NOLOAD | RTLD_LAZY);
+    void * b = dlopen(lib, RTLD_NOLOAD | RTLD_LAZY);
+    const bool same = a && b && a == b;
+    if (a) { dlclose(a); }
+    if (b) { dlclose(b); }
+    return same;
+}
+
 __attribute__((constructor)) static void moe_cache_autoload() {
     if (mcenv::env_on("MOE_CACHE_PRELOAD") && !mcenv::env_on("MOE_CACHE_DISABLE")) {
+        Dl_info self;       // PLUGIN-1455: the loader has read LD_PRELOAD; children (llama.cpp's crash handler starts gdb) must not preload the plugin too
+        const char * pre = getenv("LD_PRELOAD");
+        if (pre && dladdr((void *) &moe_cache_autoload, &self) && self.dli_fname) {
+            bool removed = false;
+            const std::string rest = mcpreload::without_entry(pre, self.dli_fname, &removed, moe_cache_bare_is_self);
+            if (removed) {
+                if (rest.empty()) {
+                    unsetenv("LD_PRELOAD");
+                } else {
+                    setenv("LD_PRELOAD", rest.c_str(), 1);
+                }
+                // R22: said once, because it changes what child processes get (llama-server's router mode starts its model servers without the plugin)
+                fprintf(stderr, "moe-cache: removed this plugin from LD_PRELOAD after loading, so programs the server starts (gdb for a crash backtrace, router-mode model servers) do not load it\n");
+            }
+        }
         const int api = moe_cache_api_of_ggml(ggml_version());
         if (api > 0 && api != GGML_BACKEND_API_VERSION) {   // registering would hand the server a struct of the wrong layout
             fprintf(stderr, "moe-cache: this plugin was built for ggml backend API %d but the server uses ggml %s (API %d): not loaded, the model loads the normal way. "

@@ -30,7 +30,9 @@ def _skip(f, n):
 
 def _read_str(f):
     n = struct.unpack("<Q", f.read(8))[0]
-    if n > MAX_STR or n > _left(f):
+    if n > _left(f):              # revive-1 Codex fd421d2c: a file cut inside a string is a truncated header (the callers say so with the file name), not a bad length
+        raise ValueError(f"GGUF header: string of {n} bytes runs past the end of the file")
+    if n > MAX_STR:
         raise ValueError(f"GGUF header: string of {n} bytes")
     return f.read(n).decode("utf-8", "replace")
 
@@ -78,6 +80,15 @@ _KV = {}
 
 
 def _kv_index(path):
+    try:
+        return _kv_index_walk(path)
+    except (struct.error, ValueError) as e:
+        if isinstance(e, ValueError) and "past the end of the file" not in str(e):
+            raise
+        raise ValueError(f"{path}: truncated header (the file ends inside the GGUF header)") from None
+
+
+def _kv_index_walk(path):
     """-> (n_tensors, [(key, type, value offset)], offset after the key/value block) or None when the file is not GGUF. The header is walked ONCE per file
     (kept by path, size and modification time; a file rewritten in place to the same size with the same mtime would be served stale) and the readers below seek to the values they want: model_key, sampling_meta, mtp_layers, read_meta and
     read_tensors used to walk the tokenizer arrays one pass each (LAUNCHER-1186). Hostile headers raise ValueError exactly as before (nothing is cached then)."""
@@ -134,6 +145,15 @@ def read_tensors(path):
 
 
 def _read_tensors(path):
+    try:
+        return _read_tensors_walk(path)
+    except (struct.error, ValueError) as e:
+        if isinstance(e, ValueError) and "past the end of the file" not in str(e):
+            raise
+        raise ValueError(f"{path}: truncated header (the file ends inside the GGUF tensor table)") from None
+
+
+def _read_tensors_walk(path):
     idx = _kv_index(path)
     if idx is None:
         raise ValueError("not a GGUF file")
@@ -374,7 +394,8 @@ def nextn_bytes(path):
         return 0
 
 
-def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0):
+def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0,
+                  ub=None, swa_full=False, n_seq=4):
     """LAUNCHER-982: does a model WITHOUT experts (dense, including the hybrid recurrent Qwen3.5/3.6/3.8 layouts) fit the GPU together with its KV cache?
     -> dict(model_gib, kv_gib, fixed_gib, margin_gib, need_gib, free_gib, fits, over_gib, ctx_fit) or None (unknown KV layout: sliding window, MLA; no GPU memory figure).
     model = file minus the token embedding (it stays on the CPU, laptop-measured); kv = kv_bytes() as llama-server sizes it (attention layers + recurrent state); fixed = CUDA/Vulkan
@@ -383,7 +404,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
     (model + KV + recurrent state + compute buffers from llama-server's own log): it replaces the table's model + KV + fixed sum; the result says "measured": True. ctx_fit = the largest context (multiple of 1024, at most ctx) that fits all on the GPU with this KV type, 0 if none."""
     GiB = 2**30
     fixed = (DENSE_FIXED_GIB if fixed_gib is None else fixed_gib) - (fixed_saves_gib if one_slot else 0.0)
-    nseq = 1 if one_slot else 4
+    nseq = 1 if one_slot else max(1, int(n_seq or 4))          # main 12-19 N2: a user -np N plan has N slots
     if not free_bytes:
         return None
     try:
@@ -392,21 +413,21 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
             for name, size in read_tensors(pth):
                 total += size
                 emb += size if is_host_side(name) else 0
-        kv = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=nseq)
+        kv = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=nseq, ub=ub, swa_full=swa_full)       # ub / swa_full: the sliding-window cache as this plan runs it
         if kv is None:
             return None
         skipped = nextn_bytes(path) / GiB if skip_mtp else 0.0          # MTP is off and this llama-server does not load the MTP layer: it takes no GPU memory
         model = (total - emb) / GiB - skipped
         free = free_bytes / GiB - gap_gib
         need = (measured_gib if measured_gib else model + kv / GiB + fixed) + margin_gib
-        kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1)
+        kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1, ub=ub, swa_full=swa_full)
         out = {"np1_saves_gib": ((kv - kv1) / GiB if kv1 is not None else 0.0), "model_gib": model, "host_side_gib": emb / GiB, "mtp_skipped_gib": skipped, "kv_gib": kv / GiB, "fixed_gib": fixed, "margin_gib": margin_gib, "need_gib": need, "free_gib": free,
                "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib), "one_slot": bool(one_slot)}
         if need > free:
             lo, hi = 0, ctx // 1024
             while lo < hi:                      # largest multiple of 1024 that fits (the KV bytes grow with the context)
                 mid = (lo + hi + 1) // 2
-                k = kv_bytes(path, mid * 1024, kv_q8=kv_q8, n_seq=nseq)
+                k = kv_bytes(path, mid * 1024, kv_q8=kv_q8, n_seq=nseq, ub=ub, swa_full=swa_full)
                 if k is not None and model + k / GiB + fixed + margin_gib <= free:
                     lo = mid
                 else:
@@ -516,7 +537,18 @@ def kv_elems(kv):
     return e, e
 
 
-def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
+def kv_is_mla(path):
+    """True when kv_bytes counts this file with the MLA rule (latent + rope per layer, no V cache)."""
+    try:
+        m = read_meta(shards(path)[0])
+        arch = m.get("general.architecture")
+        g = lambda k, d=None: m.get(f"{arch}.{k}", d)
+        return _mla_kv_bytes(g, g("block_count"), 1) is not None
+    except Exception:
+        return False
+
+
+def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     """GPU memory of llama-server's KV cache for `ctx` tokens plus the recurrent state of n_seq slots (llama-server's default 4), from the header
     as llama.cpp sizes them: attention layers (every full_attention_interval-th layer on hybrid models) x KV heads x (key + value length), one
     indexer key per token on models with a sparse-attention indexer (Flash-Next), and per slot the SSM conv + state tensors (f32) of the other layers.
@@ -535,6 +567,12 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
     lk = loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8, n_seq)
     if lk is not None:
         return lk
+    mla = _mla_kv_bytes(g, blocks, ctx, kv_q8)          # LAUNCHER-741 (g): MLA (DeepSeek / GLM style): the latent + rope cache, not the flat 40 KB per token
+    if mla is not None:
+        return mla
+    sk = swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8, n_seq, ub=ub, swa_full=swa_full)
+    if sk is not None:
+        return sk
     if not isinstance(blocks, int) or not isinstance(heads, int) or (isinstance(kvh, list) and kv_list is None) or \
             g("attention.key_length_mla") is not None or g("attention.kv_lora_rank") is not None or g("attention.sliding_window") is not None:
         return None
@@ -562,6 +600,21 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
         per_layer = rank * (inner // rank) * n_state * 4 + (conv - 1) * (inner + 2 * groups * n_state) * 4
         state = (n_main - n_attn) * per_layer * n_seq
     return ctx * per_tok + state
+
+
+def _mla_kv_bytes(g, blocks, ctx, kv_q8=False):
+    """LAUNCHER-741 (g): KV cache of an MLA model (kv_lora_rank in the header): per token and layer (kv_lora_rank + rope dims) values of the K type (the latent cache; the same
+    assumption mtp_draft_kv_bytes already makes: ASSUMED, not measured on a load), plus the indexer's keys when the header has them (2 x key_length per token and layer, as the
+    other indexer models). None when the header lacks the layer count, the latent size or the rope size (the flat 40 KB per token stays)."""
+    lora, rope = g("attention.kv_lora_rank"), g("rope.dimension_count")
+    if not (isinstance(lora, int) and lora > 0 and isinstance(rope, int) and rope > 0 and isinstance(blocks, int) and blocks > 0):
+        return None
+    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+    ek, ev = kv_elems(kv_q8)
+    per_tok = n_main * (lora + rope) * ek
+    if g("attention.indexer.key_length"):
+        per_tok += 2 * n_main * g("attention.indexer.key_length") * (ek + ev) / 2
+    return ctx * per_tok
 
 
 SWA_KV_UB = 512          # the micro-batch the sliding-window cache size is counted with (llama.cpp adds n_ubatch; 512 errs high for the looped rule's -ub 128)
@@ -595,6 +648,79 @@ def loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8=False, n_seq=4):
     if isinstance(lc, int) and lc > 1:
         total += passes * (lc - 1) * 3 * (g("embedding_length") or 0) * 4 * n_seq      # 3 x n_embd per row: 15.2 MiB here vs 14.62 MiB measured (errs high)
     return total
+
+
+# DENSE-SWA (minmax-research-1 12-15): the sliding-window pattern llama.cpp uses when the GGUF has no attention.sliding_window_pattern key, per architecture
+# (llama.cpp b12969 src/models/<arch>.cpp: load_swa_pattern(ml, n_pattern, dense_first), all LLAMA_SWA_TYPE_STANDARD). Only architectures read at the source are listed;
+# any other sliding-window architecture keeps the old answer (None: unknown layout), even with a per-layer pattern array: Gemma 4 / Gemma 3n share KV layers and
+# Gemma 4 has separate window head sizes (gemma4.cpp: attention.shared_kv_layers, key_length_swa), which this formula does not model.
+SWA_DEFAULT_PATTERN = {"gemma2": (2, False), "gemma3": (6, False), "cohere2": (4, False), "exaone4": (4, False)}
+SWA_NOT_STANDARD = ("llama4", "gemma-embedding", "gemma-embedding2", "gemma3n")      # chunked / symmetric windows or shared KV layers: not this formula
+
+
+def swa_layers(arch, g, n_layer):
+    """Which of the first n_layer layers use the sliding window (architectures of SWA_DEFAULT_PATTERN only), as llama.cpp's load_swa_pattern() decides it (llama-model.cpp:4269, llama-hparams.cpp:8): the GGUF's
+    attention.sliding_window_pattern array (one bool per layer), else its integer n (or the architecture's default n): with dense_first False a layer is SWA when
+    il % n < n - 1 (the last layer of each group of n is full), with dense_first True when il % n != 0; n == 0 makes every layer SWA. None when unknown."""
+    pat = g("attention.sliding_window_pattern")
+    if arch not in SWA_DEFAULT_PATTERN:
+        return None
+    if isinstance(pat, list):
+        if len(pat) < n_layer or not all(isinstance(x, (bool, int)) for x in pat[:n_layer]):
+            return None
+        return [bool(x) for x in pat[:n_layer]]
+    default = SWA_DEFAULT_PATTERN.get(arch)
+    if default is None:
+        return None
+    n, dense_first = default
+    if isinstance(pat, int) and not isinstance(pat, bool) and pat >= 0:
+        n = pat
+    if n == 0:
+        return [True] * n_layer
+    return [(il % n != 0) if dense_first else (il % n < n - 1) for il in range(n_layer)]
+
+
+def swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
+    """DENSE-SWA: KV cache of a (non-looped) model with sliding-window attention layers, as llama.cpp's llama_kv_cache_iswa sizes it (llama-kv-cache-iswa.cpp:73): full
+    layers keep ctx cells, window layers min(ctx, pad256(window x n_seq + n_ubatch)) cells (llama-server's default: 4 slots, unified cache, no --swa-full).
+    Gemma 3 12B at 128k: about 8 GiB f16 on its 8 global layers plus ~1.4 GiB on its 40 window layers, against 48 x 128k cells (~48 GiB) if every layer kept the full context.
+    ub: the micro-batch the server runs (None: SWA_KV_UB, llama.cpp's default 512); swa_full: --swa-full given, every window layer keeps ctx cells too (critic 7d636f2a med 5).
+    None when the model has no sliding window, is not one of SWA_DEFAULT_PATTERN's architectures (read at the llama.cpp source), shares KV layers, or the header lacks what the formula needs (then the caller's old 'unknown' path)."""
+    win = g("attention.sliding_window")
+    if win is None or arch in SWA_NOT_STANDARD or arch not in SWA_DEFAULT_PATTERN or not isinstance(blocks, int) or blocks <= 0:
+        return None
+    if g("attention.shared_kv_layers") or g("attention.key_length_swa") is not None or g("attention.value_length_swa") is not None:
+        return None
+    if g("attention.key_length_mla") is not None or g("attention.kv_lora_rank") is not None or g("ssm.inner_size") is not None or g("full_attention_interval"):
+        return None
+    if not isinstance(win, int) or isinstance(win, bool) or win < 0:
+        return None
+    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+    if win == 0:
+        if arch != "gemma3":            # gemma3: a zero window is no sliding window (gemma3.cpp:5); other architectures: not read, unknown
+            return None
+        is_swa = [False] * n_main
+    else:
+        is_swa = swa_layers(arch, g, n_main)
+        if is_swa is None:
+            return None
+    if not isinstance(heads, int) or heads <= 0:
+        return None
+    if isinstance(kvh, list):
+        if kv_list is None:
+            return None
+        per_layer_kvh = kv_list[:n_main]
+        if len(per_layer_kvh) < n_main:
+            return None
+    else:
+        per_layer_kvh = [int(kvh or heads)] * n_main
+    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
+    v_len = g("attention.value_length") or k_len
+    if not k_len:
+        return None
+    ek, ev = kv_elems(kv_q8)
+    swa_cells = ctx if swa_full else min(ctx, -(-(win * n_seq + int(ub or SWA_KV_UB)) // 256) * 256)
+    return sum((swa_cells if is_swa[i] else ctx) * per_layer_kvh[i] * (k_len * ek + v_len * ev) for i in range(n_main) if per_layer_kvh[i] > 0)
 
 
 def _kv_or_flat(path, ctx, kv_q8=False):
@@ -1245,7 +1371,7 @@ MTP_DRAFT_GIB = 0.85          # MTP's draft context on the GPU (planner/plan.py'
 MTP_DRAFT_FIT_CTX = 32768
 MTP_DRAFT_COMPUTE_MIB_AT0 = 81.7        # compute buffer line: MiB at a micro-batch of 0 ...
 MTP_DRAFT_COMPUTE_MIB_PER_UB = 0.2826   # ... plus MiB per token of the draft micro-batch
-MTP_DRAFT_HNEXTN_MIB = 64.1
+MTP_DRAFT_HNEXTN_MIB = 64.1             # h_nextn buffer at 32k; LAUNCHER-1516: it grows with the context (128.12 MiB at 64k, PC n1219gain 060, Qwen4-35B-A3B, sessions/chain32/files/records/l1516_q4_64k_1219), so it is scaled by ctx / 32k above 32k
 
 
 def mtp_draft_kv_bytes(path, ctx):
@@ -1344,15 +1470,29 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub):
     # has only 32k of. Measured on the PC (Qwen3.6-35B-A3B Q4_K_M, patched kit v0.3.10.1, -ub 2048, MTP on, server logs: 128k in chain31 records t1bisect_20261206/run1_A/server-1-mc.err.log:259, 256k in sp_1213/n1213sp_spill_draft_1_A and spill_20261206/run1_A): the draft's compute buffer was 682.06 MiB at 128k and 1196.06 MiB at
     # 256k, i.e. 514 MiB per 128k = exactly 2 B x 2048 x 131072. The old estimate (660 MiB at every context) was 488 MiB short at 256k.
     mask = draft_ub * (ctx - MTP_DRAFT_FIT_CTX) * 2 / 1048576 if ctx > MTP_DRAFT_FIT_CTX and not score else 0.0      # a model with an indexer keeps its (assumed, larger) score term alone: the two are not stacked on a guess
-    est = kv + MTP_DRAFT_HNEXTN_MIB + comp + score + mask
+    # LAUNCHER-1516: on a model with a sparse-attention indexer (Qwen4) h_nextn is 64.1 at 32k and 128.1 measured at 64k (two points, one model: a forecast for 128k+); Qwen3.6 (no indexer) was 16 MiB at 128k
+    # and 256k (tests/mtp_budget_test.py), so it keeps the constant
+    hn = MTP_DRAFT_HNEXTN_MIB * (max(1.0, ctx / MTP_DRAFT_FIT_CTX) if mtp_has_indexer(path) else 1.0)
+    est = kv + hn + comp + score + mask
     floor = MTP_DRAFT_GIB * 1024
-    parts = (f"{kv_text} + h_nextn {MTP_DRAFT_HNEXTN_MIB:.0f} + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
+    parts = (f"{kv_text} + h_nextn {hn:.0f}" + (" (grows with the context on a model with an indexer: 64 at 32k, 128 measured at 64k)" if hn != MTP_DRAFT_HNEXTN_MIB else "") + f" + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
              f"(our laptop, one model, 32k, -ub 512 and 2048: a forecast" + ("; -ub 4096 is past the measured points" if draft_ub > 2048 else "") + ")"
              + (f" + indexer scores {score:.0f} for the context above 32k (assumed: ub x ctx x 4 B, not measured; a mask of 2 B x ub x ctx may come on top of it on such a model, not checked: no draft log of one above 32k)" if score else "")
              + (f" + attention mask {mask:.0f} for the context above 32k (draft micro-batch x context x 2 B; measured on our PC at 128k and 256k, one model: a forecast for others, it errs high there by about 360 MiB)" if mask else "")
              + f" = {est:.0f} MiB" + (f", raised to the {floor:.0f} MiB floor (one model on our PC)" if est < floor else ""))
     return max(est, floor), parts
 GAP_SOURCES = ("nvidia-smi", "nvidia-smi-free")  # free figures that overstate what llama.cpp can fill: nvidia-smi's (total - used) is ~0.4 GiB above CUDA's free on the RTX 4060 laptop
+
+
+def loaded_layout(lay, mtp, head_loaded):
+    """The model as llama-server loads it (LAUNCHER-1577, LAUNCHER-1592): with MTP off and a server that does not load the head then, the head's blocks (the highest ones) are not
+    in memory, so neither their non-expert tensors nor their experts count. The planner (tune) and the load recorder (planner/load_record weights = model buffer minus the
+    experts placed on the GPU) must use this same layout: the recorder once subtracted the head's 528 MiB of experts that were never loaded, so a stored 'measured' figure was
+    566 MiB lower than the real non-expert weights (PC 12-19: 1914 against 2442 MiB, two to three expert layers moved on the second start)."""
+    if lay.get("mtp_blocks", 0) and skip_mtp_head(lay, mtp, head_loaded):
+        top = lay["n_layers"] - lay["mtp_blocks"]
+        return dict(lay, n_layers=top, mtp_blocks=0, expert_bytes_by_layer={k: v for k, v in (lay.get("expert_bytes_by_layer") or {}).items() if k < top})
+    return lay
 
 
 def skip_mtp_head(lay, mtp, head_loaded):
@@ -1596,7 +1736,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, mtp_head_loaded=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1643,7 +1783,10 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     if loop_n_head and loop_ubs and not ub:
         return loop_plan(dict(args, loop_n_head=loop_n_head))
     lay = model_layout(path)
-    free = free if free is not None else free_vram_bytes()
+    # LAUNCHER-1585: free=None means "the caller has no figure". The launcher passes reread=False: it has already asked its own machine (the one it plans for, and the card it
+    # will use), and a re-read here would look at this host's nvidia-smi instead (an NVIDIA card next to an AMD card with no figure: the plan used the NVIDIA card's memory).
+    # Other callers (the standalone planner, tests) keep the re-read.
+    free = free if free is not None else (free_vram_bytes() if reread else None)
     why = []
     if not lay["n_layers"] or free is None:
         return {"n_cpu_moe": 999, "ub": 512, "gpu_cache_mib": 0, "why": ["no GPU memory information: all experts stay on the CPU, default micro-batch"], "inputs": []}
@@ -1667,7 +1810,14 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         note("gpu_kv_mib", ctx_m, "measured", "KV cache and recurrent state at this context and KV type, from llama-server's buffer lines at the last load")
     else:
         kv = _kv_or_flat(path, ctx, kv_q8)
-        note("gpu_kv_mib", kv / MiB, "probe", "KV cache and recurrent state at this context and KV type, from the file's header")
+        mla_txt = ""
+        try:
+            if kv_is_mla(path):
+                mla_txt = ("; MLA cache counted as latent + rope per layer with no V cache (llama.cpp llama-kv-cache.cpp: has_v = !is_mla); the indexer keys and the layer split are ASSUMED, "
+                           "not measured on a load of this model")
+        except Exception:
+            pass
+        note("gpu_kv_mib", kv / MiB, "probe", "KV cache and recurrent state at this context and KV type, from the file's header" + mla_txt)
     fixed = weights + kv
     if measured.get("gap_mib") is not None:
         gap = measured["gap_mib"] * MiB
@@ -1854,18 +2004,22 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     cache_room = room
     cache_mib = int(cache_room // 1048576) if cache_room > 0 else 0
     expert_total = lay["expert_bytes_per_layer"] * lay["n_layers"]
-    static_n = lay["n_layers"] - gpu_layers_that_fit(lay, room)       # the static answer for the same room (the launcher falls back to it when no cache size works out)
+    # LAUNCHER-1577: with MTP off (and a llama-server that does not load the head then) the MTP head's block is not in the model, so it cannot take a share of the GPU room:
+    # counting it put 0.55 GiB of Qwen4-35B-A3B's room (one layer) on a layer that does not exist, and --n-cpu-moe was one too high (31 of 40 where 30 fits). `fit_lay` is the
+    # model as it loads: the head's blocks (the highest ones) left out. With MTP on, or an older server that loads the head, nothing changes.
+    fit_lay = loaded_layout(lay, mtp, mtp_head_loaded)
+    static_n = fit_lay["n_layers"] - gpu_layers_that_fit(fit_lay, room)       # the static answer for the same room (the launcher falls back to it when no cache size works out)
     if want_cache and expert_total > 0 and cache_mib >= 1536 and cache_mib * 1048576 >= 0.04 * expert_total:
         n_cpu_moe = 999
         why.append(f"GPU expert cache of {cache_mib} MiB ({100 * cache_mib * 1048576 / expert_total:.0f} % of the experts; "
                    f"{int(block // 1048576)} MiB kept free for the long-prompt GPU block)")
     else:
         cache_mib = 0
-        gpu_layers = gpu_layers_that_fit(lay, room)
-        n_cpu_moe = lay["n_layers"] - gpu_layers
+        gpu_layers = gpu_layers_that_fit(fit_lay, room)
+        n_cpu_moe = fit_lay["n_layers"] - gpu_layers
         # --n-cpu-moe counts from layer 0, so the MTP head's block (the last one) is the first to go to the GPU: say the model's own layers apart
-        mtpb = min(lay.get("mtp_blocks", 0), gpu_layers)
-        where = (f"{gpu_layers - mtpb} of {lay['n_layers'] - lay['mtp_blocks']} layers of experts, plus the MTP head's block (used only with --mtp), stay on the GPU"
+        mtpb = min(fit_lay.get("mtp_blocks", 0), gpu_layers)
+        where = (f"{gpu_layers - mtpb} of {fit_lay['n_layers'] - fit_lay['mtp_blocks']} layers of experts, plus the MTP head's block (used only with --mtp), stay on the GPU"
                  if mtpb else f"{gpu_layers} layers of experts stay on the GPU")
         why.append(f"{where} ({int(block // 1048576)} MiB kept free for the long-prompt GPU block"
                    + (")" if not want_cache else "; a cache would be under 1.5 GiB or under 4 % of the experts)"))
@@ -1894,7 +2048,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     elif rule:
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
-        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC); "
+        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC" + ("" if model_shape(path) in SCALABLE_SHAPES else "; NOT measured for this model's shape: a model with a wider hidden size or more layers can need more, "
+             "and llama-fit-params (MOE_CACHE_PLAN_RULE=1) measures it; a real start records this machine's own figure") + "); "
              + (comp_miss or "no recorded load was looked up for this plan"))      # LAUNCHER-1480: which stored load was skipped and why
     share = 1.0 if want_cache else block_weight_share(ctx)
     note("long_prompt_block_mib", block / MiB, "constant",

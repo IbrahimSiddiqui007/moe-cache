@@ -6,13 +6,14 @@
 2. Every load is a measurement: the buffer lines llama-server prints while loading (model, KV, recurrent state, compute per device) plus the counters are stored per machine + model + context
    + KV types; the dense fit prefers the stored values over its tables for that exact plan.
 No model, no GPU needed to test: the readers take injected text. Nothing here raises into the launcher (callers wrap it; the functions return None / '' on bad input)."""
-import hashlib, json, os, re, subprocess, time
+import hashlib, json, os, re, subprocess, sys, time
 
 GPU_PAGED_MIB = 300         # shared use of our process above this, with dedicated memory near the room: paging
 ROOM_KEEP_S = 30 * 86400    # a learned ceiling is trusted for 30 days
 MEASURE_KEEP_S = 90 * 86400
 NEAR_ROOM_MIB = 1024        # dedicated memory this close to the room (or closer) means the card is full
-MEASURE_VERSION = 1
+SERVER_DEFAULT_NP = 4        # llama-server's slots when -np is not given (or -1, auto)
+MEASURE_VERSION = 2          # 2 (critic c355c01f): records carry swa_full; version-1 records (window mode unknown) are not read
 OTHERS_MOVED_MIB = 1024     # LAUNCHER-1154: other programs' dedicated GPU use that differs this much from what it was when the ceiling was stored: the ceiling is dropped and the room measured again
 
 # LAUNCHER-1154 (R19): every constant above comes from our test PC (Windows, AMD RX 9070 XT, one machine), not from the user's machine; the plan and `moe_cache.py room` say so where they use one.
@@ -260,7 +261,9 @@ def _flag(cmd, *names):
 
 
 def cmd_facts(cmd):
-    """(model path, ctx, ctk, ctv, ub, np) of a llama-server command line (list of strings); None for a missing model. KV types default to f16, ub to 512, np to 1 (llama.cpp's defaults)."""
+    """(model path, ctx, ctk, ctv, ub, np) of a llama-server command line (list of strings); None for a missing model. KV types default to f16, ub to 512; np is the slots the server
+    ran: -np / --parallel, else LLAMA_ARG_N_PARALLEL, else 4 (llama-server's own default when none is given, also for -1 = auto; main 12-19 N1: recording 1 here made a default-path
+    measurement never match the 4-slot plan)."""
     model = _flag(cmd, "-m", "--model")
     if not model:
         return None
@@ -273,7 +276,9 @@ def cmd_facts(cmd):
             return int(x)
         except (TypeError, ValueError):
             return d
-    return model, num(_flag(cmd, "-c", "--ctx-size"), 0), ctk or "f16", ctv or "f16", num(_flag(cmd, "-ub", "--ubatch-size"), 512), num(_flag(cmd, "-np", "--parallel"), 1)
+    np_ = num(_flag(cmd, "-np", "--parallel") or os.environ.get("LLAMA_ARG_N_PARALLEL") or None, SERVER_DEFAULT_NP)
+    return (model, num(_flag(cmd, "-c", "--ctx-size"), 0), ctk or "f16", ctv or "f16", num(_flag(cmd, "-ub", "--ubatch-size"), 512),
+            np_ if np_ > 0 else SERVER_DEFAULT_NP)
 
 
 def exe_ident(path):
@@ -287,14 +292,14 @@ def exe_ident(path):
         return 0, 0
 
 
-def measure_key(model, ctx, ctk, ctv, device, exe=None):
+def measure_key(model, ctx, ctk, ctv, device, exe=None, version=None):
     """The key of one measurement: the model file (name, size, modification second), the context, the KV types, the GPU and the llama-server binary. ub / np are stored inside, not in the key."""
     try:
         st = os.stat(model)
         ident = (os.path.basename(model), st.st_size, int(st.st_mtime))
     except OSError:
         ident = (os.path.basename(model), 0, 0)
-    return hashlib.sha256(json.dumps([ident, ctx, ctk, ctv, device, list(exe_ident(exe)) if exe else [0, 0], MEASURE_VERSION]).encode()).hexdigest()[:20]
+    return hashlib.sha256(json.dumps([ident, ctx, ctk, ctv, device, list(exe_ident(exe)) if exe else [0, 0], MEASURE_VERSION if version is None else version]).encode()).hexdigest()[:20]
 
 
 def _measure_file(cache_dir, key):
@@ -312,7 +317,8 @@ def measure_save(cache_dir, cmd, device, buffers, ded=None, sha=None, now=None):
     model, ctx, ctk, ctv, ub, npar = f
     key = measure_key(model, ctx, ctk, ctv, device, cmd[0] if cmd else None)
     g = buffers["gpu"]
-    rec = {"version": MEASURE_VERSION, "t": now or time.time(), "device": device, "ctx": ctx, "ctk": ctk, "ctv": ctv, "ub": ub, "np": npar,
+    swa_full = "--swa-full" in (cmd or []) or os.environ.get("LLAMA_ARG_SWA_FULL", "").strip().lower() in ("1", "true", "on", "yes", "enabled")
+    rec = {"version": MEASURE_VERSION, "t": now or time.time(), "device": device, "ctx": ctx, "ctk": ctk, "ctv": ctv, "ub": ub, "np": npar, "swa_full": swa_full,
            "model_mib": g.get("model", 0.0), "kv_mib": g.get("kv", 0.0), "rs_mib": g.get("rs", 0.0), "compute_mib": g.get("compute", 0.0) + g.get("output", 0.0),
            "cpu_mib": sum((buffers.get("cpu") or {}).values())}
     if ded is not None:
@@ -322,9 +328,27 @@ def measure_save(cache_dir, cmd, device, buffers, ded=None, sha=None, now=None):
     return key if _write_json(_measure_file(cache_dir, key), rec) else None
 
 
+_OLD_NOTE_SAID = []
+
+
+def old_version_note(cache_dir, model, ctx, ctk, ctv, device, exe=None):
+    """main 12-19 N4: a measurement kept by an older version (no window mode, wrong slot count) is not used; say so once per run, so the next load measuring again is no surprise."""
+    if _OLD_NOTE_SAID:
+        return False
+    for v in range(1, MEASURE_VERSION):
+        if os.path.exists(_measure_file(cache_dir, measure_key(model, ctx, ctk, ctv, device, exe, version=v))):
+            _OLD_NOTE_SAID.append(v)
+            sys.stderr.write(f"moe-cache: a GPU memory measurement kept by an older moe-cache (version {v}) is not used: it did not record the window mode and slots; "
+                             "this load is measured again and kept\n")
+            return True
+    return False
+
+
 def measure_load(cache_dir, model, ctx, ctk, ctv, device, now=None, exe=None):
     """The stored measurement of this exact plan (model file, context, KV types, GPU), or None (missing, older than 90 days, other version)."""
     d = _read_json(_measure_file(cache_dir, measure_key(model, ctx, ctk, ctv, device, exe)))
+    if not d:
+        old_version_note(cache_dir, model, ctx, ctk, ctv, device, exe)
     try:
         if d.get("version") == MEASURE_VERSION and (now or time.time()) - float(d.get("t", 0)) <= MEASURE_KEEP_S and d.get("model_mib"):
             return d

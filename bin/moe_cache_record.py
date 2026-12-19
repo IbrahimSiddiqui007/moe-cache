@@ -22,6 +22,17 @@ SCHEMA_PATH = os.path.join(HERE, "..", "docs", "reference", "bench-record.schema
 MiB = 1024 * 1024
 
 
+def _win_memstatus():
+    """CLEANUP-1087: the one GlobalMemoryStatusEx call of this file: the filled MEMORYSTATUSEX struct, or None on failure. Windows only; callers catch exceptions."""
+    import ctypes
+    class MS(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32), ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
+                    ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+    m = MS(); m.dwLength = ctypes.sizeof(MS)
+    return m if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+
+
 def nr(v):
     """The value, or "not recorded" for None / empty."""
     return NR if v is None or v == "" or v == [] or v == {} else v
@@ -496,13 +507,8 @@ class WindowsProbe:
 
     def mem(self):
         try:
-            import ctypes
-            class MS(ctypes.Structure):
-                _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32), ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
-                            ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
-                            ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
-            m = MS(); m.dwLength = ctypes.sizeof(MS)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            m = _win_memstatus()
+            if m:
                 return {"total": m.ullTotalPhys, "available": m.ullAvailPhys}
         except Exception:
             pass
@@ -511,13 +517,8 @@ class WindowsProbe:
     def commit_free(self):
         """Free commit in bytes: ullAvailPageFile of GlobalMemoryStatusEx (commit limit minus commit charge)."""
         try:
-            import ctypes
-            class MS(ctypes.Structure):
-                _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32), ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
-                            ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
-                            ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
-            m = MS(); m.dwLength = ctypes.sizeof(MS)
-            return int(m.ullAvailPageFile) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+            m = _win_memstatus()
+            return int(m.ullAvailPageFile) if m else None
         except Exception:
             return None
 

@@ -34,6 +34,14 @@ r = lr.Recorder(dict(ctx))                                  # the running server
 r.feed("srv  load_model: model loaded"); r.feed(OOM_LINES[0])
 check("edges" not in r.finish(), "Recorder: an out-of-memory line after 'model loaded' records no edge")
 
+# 1a2. LAUNCHER-1182 (a): the real PC log of a Vulkan out-of-memory load (AMD 9070, Qwen3.8-27B Q3_K_XL, 2026-11-09, sessions/model-discussion_2026-11-09/files/model_screen/logs/code_chain_first.log lines 24-32, verbatim)
+REAL_OOM = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "load_logs", "pc_vulkan_oom_20261109.txt"), encoding="utf-8").read().splitlines()
+check(lr.parse_log(REAL_OOM).get("oom") is True, "parse_log (real PC log): out of memory recognised")
+rr_ = lr.Recorder(dict(ctx))
+for line in REAL_OOM:
+    rr_.feed(line)
+check(rr_.finish().get("edges", {}).get("fail_ncmoe") == 27, "Recorder (real PC log, no 'model loaded' line): a failed edge at --n-cpu-moe 27 is recorded")
+
 # 1b. LAUNCHER-1433: the MTP draft's own micro-batch is recorded with its buffers, and a draft recorded at a smaller micro-batch is not used for a larger one
 MTP_LOG = ["llama_context: n_ctx         = 32768", "llama_context: n_ubatch      = 2048",
            "llama_kv_cache:    Vulkan1 KV buffer size =   640.00 MiB", "sched_reserve:    Vulkan1 compute buffer size =   811.70 MiB",

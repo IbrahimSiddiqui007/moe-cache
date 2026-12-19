@@ -1213,6 +1213,16 @@ check(at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": 1}) and at.walk_cut
       and not at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": at.WALK_CUT_TRIES}) and not at.walk_cut_retry({"state": "tuned"}) and not at.walk_cut_retry(None),
       f"a cut pick is measured again until {at.WALK_CUT_TRIES} tunes were cut, then it stays")
 check(not at.walk_cut_retry({"walk_cut": True, "walk_cut_tries": 1, "bad": {"at": "x"}}), "a cut pick that failed to load (bad) is not measured again by this rule (--retune does it)")
+# LAUNCHER-1563: a plan at -ub 4096 / 2048 cannot be ranked against a bigger one by the 1500-token probe: the summary says so instead of looking tuned
+for u_, tuned_ in (("4096", True), ("2048", True), ("512", False)):
+    cmd_ = list(BASE_CMD); cmd_[cmd_.index("-ub") + 1] = u_
+    cs_ = at.build_candidates(cmd_, BASE_ENV, {}, 65536, n_layers=40)
+    flagged = getattr(cs_[0], "ub_untested", None)
+    res_ = {"rows": [], "ub_untested": flagged, "prompt_tokens": at.PROMPT_TOKENS, "total_s": 1.0, "budget_s": 1.0, "picked": "C0", "changed": False}
+    said_ = any("NOT tuned" in x for x in at.summary_lines(res_))
+    ub_in = at.flag_value(cmd_, "-ub", "--ubatch-size")
+    check(said_ == (int(ub_in) * 2 > at.PROMPT_TOKENS), f"-ub {ub_in}: the summary says the micro-batch was not tuned exactly when the probe cannot rank the next step up (said: {said_})")
+check(not any("NOT tuned" in x for x in at.summary_lines({"rows": [], "prompt_tokens": 1500, "total_s": 1.0, "budget_s": 1.0, "picked": "C0", "changed": False, "ub_untested": None})), "no note when -ub was tryable or yours")
 check(not hasattr(mc, "_without_port"), "_without_port is gone (unused)")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

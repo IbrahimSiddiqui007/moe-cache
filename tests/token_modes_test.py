@@ -118,6 +118,30 @@ try:
     check(mc.mtp_args(True, False, "ls", "m.gguf", ["--spec-draft-n-ubatch", "256"]) == mc.MTP_ARGS, "user's --spec-draft-n-ubatch N is left as given")
     check(mc.mtp_args(True, False, "ls", "m.gguf", ["--spec-draft-n-ubatch=256"]) == mc.MTP_ARGS, "user's --spec-draft-n-ubatch=N is left as given")
     check(mc.mtp_args(False, False, "ls", "m.gguf", []) == [], "--no-mtp: no draft micro-batch either")
+    # LAUNCHER-1565: --spec-draft-n-max is a launcher flag; the plan keeps the number and says it
+    a_, ex_, _ = mc.parse_server(["m.gguf", "--mtp", "--spec-draft-n-max", "4"])
+    check(a_.spec_draft_n_max == 4 and ex_ == ["--spec-draft-n-max", "4"], f"--spec-draft-n-max 4 as a launcher flag reaches the server flags ({ex_})")
+    a_, ex_, _ = mc.parse_server(["m.gguf", "--mtp", "--", "--spec-draft-n-max", "3"])
+    check(ex_ == ["--spec-draft-n-max", "3"], "the old way (after --) still works")
+    a_, ex_, _ = mc.parse_server(["m.gguf", "--spec-draft-n-max", "4", "--", "--spec-draft-n-max=4"])
+    check(a_.spec_draft_n_max == 4, "the same number given twice is accepted")
+    for bad, why in ((["m.gguf", "--spec-draft-n-max", "0"], "0"), (["m.gguf", "--spec-draft-n-max", "4", "--", "--spec-draft-n-max", "2"], "two different numbers")):
+        try:
+            mc.parse_server(bad); ok_ = False
+        except SystemExit:
+            ok_ = True
+        check(ok_, f"--spec-draft-n-max: {why} is refused")
+    r4 = mc.mtp_args(True, False, "ls", "m.gguf", ["--spec-draft-n-max", "4"])
+    check(r4 == ["--spec-type", "draft-mtp"] + (["--spec-draft-n-ubatch", "512"] if "--spec-draft-n-ubatch" in r4 else []), f"your draft length: the launcher adds none of its own ({list(r4)})")
+    os.environ["LLAMA_ARG_SPEC_DRAFT_N_MAX"] = "5"
+    try:
+        said = []
+        real_say = mc.say; mc.say = lambda m, **k: said.append(m)
+        r5 = mc.mtp_args(True, False, "ls", "m.gguf", [])
+        check("--spec-draft-n-max" not in r5, "LLAMA_ARG_SPEC_DRAFT_N_MAX is yours: no launcher flag over it")
+        check(any("--spec-draft-n-max 5 (yours)" in m for m in said), f"the MTP-on line names your draft length 5 ({said[:1]})")
+    finally:
+        mc.say = real_say; os.environ.pop("LLAMA_ARG_SPEC_DRAFT_N_MAX", None)
     def boom(ls):
         raise OSError("no server")
     mc.ls_help = boom
