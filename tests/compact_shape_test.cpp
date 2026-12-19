@@ -20,6 +20,36 @@ int main() {
         check(out[1] == ids[0] && out[2] == in[2], "the result is {n_out, n_ids, n_rows}", R);
         check(ids[0] * ids[1] == R && in[0] * in[1] * in[2] == 2048 * R, "element counts", R);
     }
+    // CACHE-1535: the hand-over gate counts a MUL_MAT_ID's tokens from its ids, as the GPU block does (mmid_tokens reads src[2]->ne[1], not src[1]->ne[2])
+    struct fake_t { int64_t ne[4]; fake_t * src[3]; };
+    for (int64_t T : { 1, 8, 31, 32, 512 }) {
+        fake_t ids = { { 8, T, 1, 1 }, { nullptr, nullptr, nullptr } };
+        fake_t b   = { { 2048, 1, T + 100, 1 }, { nullptr, nullptr, nullptr } };   // a wrong b on purpose: the count must not come from it
+        fake_t nd  = { { 5632, 8, T, 1 }, { nullptr, &b, &ids } };
+        check(mccompact::mmid_tokens(&nd) == T, "mmid_tokens reads the ids' ne[1]", T);
+        fake_t no_ids = { { 1, 1, 1, 1 }, { nullptr, &b, nullptr } };
+        check(mccompact::mmid_tokens(&no_ids) == 0, "a node without ids counts 0 tokens", T);
+    }
+    // CACHE-1535: the gate's decision just below and at the threshold, on the ids' count (b's ne[2] is wrong on purpose), and the block's rule
+    struct node_t { int op; int64_t ne[4]; node_t * src[3]; };
+    const int MMID = 7, OTHER = 3;
+    for (int MIN : { 1, 2, 32, 512 }) {
+        for (int64_t T : { (int64_t) MIN - 1, (int64_t) MIN }) {
+            node_t ids = { 0, { 8, T, 1, 1 }, { nullptr, nullptr, nullptr } };
+            node_t b   = { 0, { 2048, 1, T < MIN ? (int64_t) MIN + 5 : 0, 1 }, { nullptr, nullptr, nullptr } };
+            node_t nd  = { MMID, { 5632, 8, T, 1 }, { nullptr, &b, &ids } };
+            const bool want = T >= MIN;
+            check(mccompact::gpu_batch(T, MIN) == want, want ? "gpu_batch: at the threshold is a GPU batch" : "gpu_batch: one below the threshold is not", T);
+            check(mccompact::long_mmid(&nd, MMID, MIN) == want, want ? "gate: at the threshold refuses (long batch)" : "gate: one below the threshold accepts", T);
+            node_t other = nd; other.op = OTHER;
+            check(!mccompact::long_mmid(&other, MMID, MIN), "gate: a node that is not MUL_MAT_ID never counts", T);
+        }
+    }
+    for (int64_t T : { 0, 1, 4096 }) {
+        node_t ids = { 0, { 8, T, 1, 1 }, { nullptr, nullptr, nullptr } };
+        node_t nd  = { MMID, { 5632, 8, T, 1 }, { nullptr, nullptr, &ids } };
+        check(!mccompact::gpu_batch(T, 0) && !mccompact::long_mmid(&nd, MMID, 0), "min_tokens 0 = never a GPU batch", T);
+    }
     if (!fails) puts("compact_shape_test: all ok");
     return fails ? 1 : 0;
 }
