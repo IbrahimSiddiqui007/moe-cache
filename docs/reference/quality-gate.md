@@ -26,7 +26,7 @@ A level = the settings of one approximate package. A run passes when **all three
 | Level | Settings on top of exact | Mean KLD at most | Same top token at least | Tasks right, at least stock minus | Based on (measured earlier) |
 |---|---|---|---|---|---|
 | `exact` | none (plugin only) | 0.00001 | 100 % | 0 (identical) | RESULTS 25.3, CI identity |
-| `kv` | q8_0 KV cache (`-ctk q8_0 -ctv q8_0`) | 0.015 | 95 % | 2 | KL 0.0045 on its own, 0.012 on Vulkan (RESULTS 53, R11); Flash-Next Q2_0 4k: KL 0.0079, top-1 96.7 % (pass); Flash-Next IQ3_XXS 4k-8k: KL 0.014-0.015, top-1 94.1-94.8 % (**fails** the top-1 limit), a later 8k run KL 0.0108, top-1 95.5 % (passes, thin); longer real-chat windows: much higher KL in one laptop test (method not yet reviewed); nothing at 64k+ |
+| `kv` | q8_0 KV cache (`-ctk q8_0 -ctv q8_0`) | 0.015 | 95 % | 2 | KL 0.0045 on its own, 0.012 on Vulkan (RESULTS 53, R11); Flash-Next Q2_0 4k: KL 0.0079, top-1 96.7 % (pass); Flash-Next IQ3_XXS 4k-8k: KL 0.014-0.015, top-1 94.1-94.8 % (**fails** the top-1 limit), a later 8k run KL 0.0108, top-1 95.5 % (passes, thin; one run); Flash-Next 32k / 60k probe: KL 0.009 / 0.011; Qwen3-30B-A3B Q4_K_M (laptop) at 8k and 32k: at llama.cpp's own run-to-run floor (one run each); nothing at 64k+ |
 | `fast` | route skip + q8_0 KV (today's `--fast`) | 0.040 | 90 % | 4 | KL 0.025, top-1 93.6 % (25.3) |
 | `fewer` | `fast` + the lowest-ranked 2 experts dropped on CPU-held layers (B3) | 0.060 | 88 % | 5 | none: new; Q2_0 is already 80.6 % top-1 vs Q8_0 (a third-party figure, not re-measured by us), errors stack |
 
