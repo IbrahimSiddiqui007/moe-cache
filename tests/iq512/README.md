@@ -6,3 +6,4 @@ Compares the new kernels bit for bit with verbatim copies of the pin AVX2 kernel
 
 Build against a patched pin tree L: gcc -O2 -mavx2 -mfma -mf16c -std=gnu11 iq512_test.c -I. -IL/ggml/include -IL/ggml/src -IL/ggml/src/ggml-cpu/arch/x86 -LL/build/bin -lggml -lggml-base -lggml-cpu -lm (emulated); clang -march=znver4 for native.
 Run: ./a.out [trials]; exit 0 only with 0 mismatches; env T=1 adds an A B B A per-core timing.
+Windows exes (mingw-w64 gcc, for the PC item): build the pin's ggml and the test with `-Wa,-muse-unaligned-vector-move` and a toolchain file that sets `CMAKE_SYSTEM_PROCESSOR x86_64`. Without the first, gcc on Win64 spills AVX locals with aligned moves to a 16-byte-aligned stack and the exe crashes (seen under wine, 12-19); without the second, ggml silently builds the generic C code.

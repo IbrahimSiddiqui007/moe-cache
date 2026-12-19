@@ -87,6 +87,7 @@ static void timing(enum ggml_type T, ref_t ref, dot_t fast, const char * tn) {
 }
 
 int main(int argc, char ** argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);   // a crash must not lose the lines before it
     ggml_cpu_init();
     const int trials = argc > 1 ? atoi(argv[1]) : 3000;
     printf("iq512_test: kernels %s, %d trials per type and data kind\n", IQ512_MODE, trials);
