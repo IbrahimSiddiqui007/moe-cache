@@ -830,5 +830,17 @@ _r_unknown = gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False)
 _cn = [n for n in _r_unknown.get("inputs", []) if n.get("setting") == "gpu_compute_mib"]
 check(_cn and "NOT measured for this model's shape" in str(_cn[0]), f"table fallback for an unknown shape is labelled ({str(_cn[:1])[:160]})")
 
+
+# LAUNCHER-1585: free=None with reread=False (the launcher's call) never looks at this host's GPU; the default call (standalone planner, tests) still does
+_orig_fv = gguf_plan.free_vram_bytes
+try:
+    gguf_plan.free_vram_bytes = lambda: 24 * 2**30          # "this host has an NVIDIA card with 24 GiB free"
+    _no = gguf_plan.tune(_p, 4096, free=None, want_cache=False, reread=False)
+    check(_no["n_cpu_moe"] == 999 and any("no GPU memory information" in w for w in _no["why"]), f"1585: the launcher found no GPU figure: the plan does not borrow this host's card ({_no['n_cpu_moe']})")
+    _yes = gguf_plan.tune(_p, 4096, free=None, want_cache=False)
+    check(_yes["n_cpu_moe"] != 999, "1585: the standalone call (reread default) still reads the machine")
+finally:
+    gguf_plan.free_vram_bytes = _orig_fv
+
 print(f"planner checks: {len(fails)} failed")
 sys.exit(1 if fails else 0)

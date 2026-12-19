@@ -5191,6 +5191,7 @@ def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
                          (machine.free_vram_source() if hasattr(machine, "free_vram_source") else None))
     if use_room:
         kw["free_source"] = "room"
+    kw["reread"] = False      # LAUNCHER-1585: tune() must not look at this host's nvidia-smi when the launcher's own reading gave no figure
     return {"free": free, "kw": kw, "desk_kw": desk_kw, "use_room": use_room}
 
 

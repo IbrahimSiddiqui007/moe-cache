@@ -1653,7 +1653,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, mtp_head_loaded=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1700,7 +1700,10 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     if loop_n_head and loop_ubs and not ub:
         return loop_plan(dict(args, loop_n_head=loop_n_head))
     lay = model_layout(path)
-    free = free if free is not None else free_vram_bytes()
+    # LAUNCHER-1585: free=None means "the caller has no figure". The launcher passes reread=False: it has already asked its own machine (the one it plans for, and the card it
+    # will use), and a re-read here would look at this host's nvidia-smi instead (an NVIDIA card next to an AMD card with no figure: the plan used the NVIDIA card's memory).
+    # Other callers (the standalone planner, tests) keep the re-read.
+    free = free if free is not None else (free_vram_bytes() if reread else None)
     why = []
     if not lay["n_layers"] or free is None:
         return {"n_cpu_moe": 999, "ub": 512, "gpu_cache_mib": 0, "why": ["no GPU memory information: all experts stay on the CPU, default micro-batch"], "inputs": []}
