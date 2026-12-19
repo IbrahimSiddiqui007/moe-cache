@@ -673,7 +673,11 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
         run["forced_template_known"] = bool(meta.get("template_sha256")) and bool(refrun.get("template_sha256"))
         run["forced_prompts_identical"] = (bool(turns) and len(turns) == len(forced) and all(t.get("prompt_identical") for t in turns)
                                            and run["forced_template_known"])
-        if not run["forced_prompts_identical"]:
+        if not run["forced_template_known"]:
+            miss = [w for w, s in (("this run", meta.get("template_sha256")), ("the reference run", refrun.get("template_sha256"))) if not s]
+            log("WARNING: --force-answers: the chat template of " + " and ".join(miss) + " is unknown (no chat_template from /props), so the same rendering cannot be shown: "
+                "the run is not called identical")
+        elif not run["forced_prompts_identical"]:
             log("WARNING: --force-answers: not every request equalled the reference's: the agreement figures do not compare like with like")
     run["bands"] = bands(turns, ctx)
     run["thinking"] = not no_think

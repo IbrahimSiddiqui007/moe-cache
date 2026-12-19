@@ -149,6 +149,9 @@ except ValueError as ex:
 check("model" in msg, "a forced run against another model name is refused")
 SC, uc = start(True)
 rc_ = cb.run_conversation(uc, "B", 1 << 20, 32, 42, "", "m", 30, None, 2, None, False, False, quiet, force_answers=f)
+LOG = []
+cb.run_conversation(ut, "B", 1 << 20, 32, 42, "", "m", 30, None, N, None, False, False, lambda *a, **k: LOG.append(" ".join(map(str, a))), force_answers=f)
+check(any("chat template of this run and the reference run is unknown" in x for x in LOG), f"N3: the warning names whose template is unknown ({[x for x in LOG if 'template' in x][:2]})")
 check(rt.get("forced_template_known") is False and rt["forced_prompts_identical"] is False,
       "critic c355c01f: no template from /props on either run: the forced run is not called identical (no evidence of the same rendering)")
 SK, uk = start(True, template=TPL)

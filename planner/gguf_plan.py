@@ -395,7 +395,7 @@ def nextn_bytes(path):
 
 
 def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0,
-                  ub=None, swa_full=False):
+                  ub=None, swa_full=False, n_seq=4):
     """LAUNCHER-982: does a model WITHOUT experts (dense, including the hybrid recurrent Qwen3.5/3.6/3.8 layouts) fit the GPU together with its KV cache?
     -> dict(model_gib, kv_gib, fixed_gib, margin_gib, need_gib, free_gib, fits, over_gib, ctx_fit) or None (unknown KV layout: sliding window, MLA; no GPU memory figure).
     model = file minus the token embedding (it stays on the CPU, laptop-measured); kv = kv_bytes() as llama-server sizes it (attention layers + recurrent state); fixed = CUDA/Vulkan
@@ -404,7 +404,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
     (model + KV + recurrent state + compute buffers from llama-server's own log): it replaces the table's model + KV + fixed sum; the result says "measured": True. ctx_fit = the largest context (multiple of 1024, at most ctx) that fits all on the GPU with this KV type, 0 if none."""
     GiB = 2**30
     fixed = (DENSE_FIXED_GIB if fixed_gib is None else fixed_gib) - (fixed_saves_gib if one_slot else 0.0)
-    nseq = 1 if one_slot else 4
+    nseq = 1 if one_slot else max(1, int(n_seq or 4))          # main 12-19 N2: a user -np N plan has N slots
     if not free_bytes:
         return None
     try:

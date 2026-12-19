@@ -4,7 +4,7 @@ b12969 sizes it (src/llama-kv-cache-iswa.cpp:73: window layers keep min(ctx, pad
 src/llama-model.cpp:4269 and set_swa_pattern() in src/llama-hparams.cpp:8), and the start line for a dense layout the planner still cannot size (R22: no silent skip).
 Before this change kv_bytes() returned None for every model with attention.sliding_window, so the dense f16 -> q8_0 KV step never ran for them.
    python3 tests/dense_swa_test.py"""
-import os, struct, sys, tempfile
+import os, struct, sys, tempfile, types
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import gguf_plan as gp             # noqa: E402
@@ -77,6 +77,28 @@ with tempfile.TemporaryDirectory() as tmp:
     check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), one, 512, False, 4), "a one-slot load is not used for a four-slot plan of a window model")
     check(mc.measured_kv_applies(g3, 131072, ("f16", "f16"), one, 512, False, 1), "a one-slot load is used for a one-slot plan")
     check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), {"ub": 512, "np": 4}, 512, False, 4), "a record without swa_full (older) is not used")
+    # main 12-19 N2: a user -np N plan is sized with N slots
+    ka = gp.dense_gpu_fit(g3, 131072, 64 * 1024 ** 3, n_seq=4); kb = gp.dense_gpu_fit(g3, 131072, 64 * 1024 ** 3, n_seq=2)
+    check(ka and kb and kb["kv_gib"] < ka["kv_gib"], f"N2: dense_gpu_fit sizes a -np 2 plan with 2 slots (kv {kb and kb['kv_gib']:.3f} < {ka and ka['kv_gib']:.3f} GiB)")
+    _ne = os.environ.pop("LLAMA_ARG_N_PARALLEL", None)
+    try:
+        check((mc.np_in([]), mc.np_in(["-np", "2"]), mc.np_in(["--parallel", "-1"])) == (4, 2, 4), "N2: np_in: default 4, the user's -np, -1 = 4")
+        os.environ["LLAMA_ARG_N_PARALLEL"] = "3"
+        check(mc.np_in([]) == 3 and mc.np_in(["-np", "1"]) == 1, "N2: np_in reads LLAMA_ARG_N_PARALLEL, the flag wins")
+    finally:
+        os.environ.pop("LLAMA_ARG_N_PARALLEL", None)
+        if _ne is not None:
+            os.environ["LLAMA_ARG_N_PARALLEL"] = _ne
+    seen_ns = []
+    _mn = mc.measured_need
+    _ff = mc.dense_fit_free
+    try:
+        mc.measured_need = lambda *a_, **k_: seen_ns.append(a_[5] if len(a_) > 5 else k_.get("n_seq")) or None
+        mc.dense_fit_free = lambda a_, m_: (64 * 1024 ** 3, 0.0)
+        pr = mc.dense_gpu_fit_pair(types.SimpleNamespace(vram="64", gpu_margin=None, ub="auto", plan_ub=None), g3, 131072, None, with_q4=True, n_seq=2)
+    finally:
+        mc.measured_need = _mn; mc.dense_fit_free = _ff
+    check(pr and seen_ns and set(seen_ns) == {2}, f"N2: dense_gpu_fit_pair asks for the record of the plan's own slots ({seen_ns})")
     import real_room as _rr
     check(_rr.MEASURE_VERSION >= 2, "the measurement version moved on, so version-1 records are not read")
     check(mc.swa_full_in(["-c", "4096", "--swa-full"]) and not mc.swa_full_in(["-c", "4096"]), "swa_full_in reads --swa-full from the server arguments")
