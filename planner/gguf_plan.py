@@ -30,7 +30,9 @@ def _skip(f, n):
 
 def _read_str(f):
     n = struct.unpack("<Q", f.read(8))[0]
-    if n > MAX_STR or n > _left(f):
+    if n > _left(f):              # revive-1 Codex fd421d2c: a file cut inside a string is a truncated header (the callers say so with the file name), not a bad length
+        raise ValueError(f"GGUF header: string of {n} bytes runs past the end of the file")
+    if n > MAX_STR:
         raise ValueError(f"GGUF header: string of {n} bytes")
     return f.read(n).decode("utf-8", "replace")
 

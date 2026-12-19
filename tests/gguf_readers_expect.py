@@ -6,6 +6,7 @@ EXPECT = {
     "v1_old": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ValueError'},
     "v4_new": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ok'},
     "bad_magic": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ValueError', 'gp.read_tensors': 'ValueError', 'gp.model_key': 'None', 'plan.MiniGGUF': 'ValueError'},
+    "truncated_in_string": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ValueError', 'gp.read_tensors': 'ValueError', 'gp.model_key': 'ValueError', 'plan.MiniGGUF': 'ValueError'},
     "truncated_mid_kv": {'mm.parse_header': 'ValueError', 'pack.read_header': 'SystemExit', 'gp.read_meta': 'ValueError', 'gp.read_tensors': 'ValueError', 'gp.model_key': 'ValueError', 'plan.MiniGGUF': 'ValueError'},
     "align_u32_64": {'mm.parse_header': 'ok', 'pack.read_header': 'ok', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ok'},
     "align_u64_64": {'mm.parse_header': 'ok', 'pack.read_header': 'ok', 'gp.read_meta': 'ok', 'gp.read_tensors': 'ok', 'gp.model_key': 'demo-4x8', 'plan.MiniGGUF': 'ok'},

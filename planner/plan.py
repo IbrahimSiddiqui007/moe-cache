@@ -46,7 +46,8 @@ class MiniGGUF:
                 f.seek(n, 1)
             def rstr():
                 n = rd("<Q")
-                if n > (1 << 24) or n > fsize - f.tell(): raise ValueError(f"{path}: GGUF header string of {n} bytes")
+                if n > fsize - f.tell(): raise ValueError(f"{path}: GGUF header string of {n} bytes runs past the end of the file")     # truncated (Codex fd421d2c)
+                if n > (1 << 24): raise ValueError(f"{path}: GGUF header string of {n} bytes")
                 return f.read(n).decode("utf-8", "replace")
             def rval(t):
                 if t in self.SCALAR: return rd(self.SCALAR[t])

@@ -54,7 +54,10 @@ CASES = {
     "no_arch": dict(kvs=[kv("demo.block_count", U32, 4)]),
     "truncated_in_tensors": dict(kvs=ARCH, truncate=None, tensor_cut=True),
     "tensor_9_dims": dict(kvs=ARCH, tensors=(("x", [1] * 9, 0, 0),)),
+    "truncated_in_string": dict(kvs=ARCH, truncate=34),       # ends inside the first key's bytes (its length says 20, 2 are there)
 }
+# Codex fd421d2c (low): the alignment and data offset each byte-exact reader computes, pinned (a reader that skips an alignment type would move data_start)
+ALIGN_EXPECT = {"v3_basic": (32, 256), "align_u32_64": (64, 320), "align_u64_64": (64, 320)}
 
 def run(fn):
     try:
@@ -107,7 +110,7 @@ if __name__ == "__main__":
             print(f"  ok   {c}")
     # R22 (main 12-15): a file that ends inside the header is refused with a clear message naming the file and 'truncated header', never a raw struct.error
     with tempfile.TemporaryDirectory() as d:
-        for c in ("truncated_mid_kv", "truncated_in_tensors"):
+        for c in ("truncated_mid_kv", "truncated_in_tensors", "truncated_in_string"):
             p = os.path.join(d, c + ".gguf"); make(p, **CASES[c])
             gp._KV.clear(); gp._TENSORS.clear()
             msgs = {}
@@ -120,6 +123,11 @@ if __name__ == "__main__":
             bad = [k for k, v in msgs.items() if not (c + ".gguf" in v and "truncated header" in v) and not (c == "truncated_in_tensors" and k == "gp.read_meta" and v == "NO ERROR")]      # read_meta walks only the key/values: a cut tensor table is not its business
             print(("  ok   " if not bad else "  FAIL ") + f"{c}: every reader names the file and says 'truncated header'" + (f" (bad: {bad}: {[msgs[k] for k in bad]})" if bad else ""))
             if bad: fails.append(c + ":msg")
+    for c, want in ALIGN_EXPECT.items():
+        got = {k: res[c][k][1:3] for k in ("mm.parse_header", "pack.read_header")}
+        ok = all(tuple(v) == want for v in got.values())
+        print(("  ok   " if ok else "  FAIL ") + f"{c}: align and data_start are {want} in parse_header and pack.read_header ({got})")
+        if not ok: fails.append(c + ":align")
     # figures that callers rely on must agree where the readers all accept the file
     for c in ("v3_basic", "v2_basic", "align_u32_64"):
         o = res[c]

@@ -92,7 +92,14 @@ function Find-Python {
 function Get-File([string]$base, [string]$name, [string]$dest) {
     if (Test-Path -LiteralPath $base -PathType Container) { Copy-Item -LiteralPath (Join-Path $base $name) -Destination $dest -ErrorAction Stop; return }
     $u = $base.TrimEnd('/') + '/' + $name
-    try { Invoke-WebRequest -Uri $u -OutFile $dest -UseBasicParsing -ErrorAction Stop } catch { throw "could not download $u ($($_.Exception.Message))" }
+    # WINDOWS-193 (Codex fd421d2c): behind a proxy that asks for a sign-in, Windows PowerShell 5.1 sends no credentials by itself (HTTP 407). For THIS request only, and only
+    # when the proxy this host would use has no credentials of its own, send the signed-in Windows user's; the process-wide proxy setting is left as it is.
+    $px = $null
+    try { $dp = [Net.WebRequest]::DefaultWebProxy; if ($dp -and -not $dp.Credentials) { $pu = $dp.GetProxy([Uri]$u); if ($pu -and $pu.AbsoluteUri -ne ([Uri]$u).AbsoluteUri) { $px = $pu } } } catch { }
+    try {
+        if ($px) { Invoke-WebRequest -Uri $u -OutFile $dest -UseBasicParsing -Proxy $px -ProxyUseDefaultCredentials -ErrorAction Stop }
+        else { Invoke-WebRequest -Uri $u -OutFile $dest -UseBasicParsing -ErrorAction Stop }
+    } catch { throw "could not download $u ($($_.Exception.Message))" }
 }
 
 function Expand-Kit([string]$zipPath, [string]$stage) {
@@ -101,7 +108,9 @@ function Expand-Kit([string]$zipPath, [string]$stage) {
     $stageFull = [IO.Path]::GetFullPath($stage).TrimEnd('\') + '\'
     # WINDOWS-193: a path over the old 260-character limit makes the unpack fail with a raw .NET error half way; say it first, with the two ways out (a shorter -Root, or Windows long paths)
     $maxPath = 248; if ($env:MOE_CACHE_MAX_PATH -match '^\d+$') { $maxPath = [int]$env:MOE_CACHE_MAX_PATH }      # MOE_CACHE_MAX_PATH: tests only
-    $longOk = $false; try { $longOk = ([int](Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction Stop) -eq 1) -and -not $env:MOE_CACHE_MAX_PATH } catch { }
+    # Codex fd421d2c: the registry flag alone is not enough: the program must opt in too. PowerShell 7 (pwsh) does; Windows PowerShell 5.1 does not, so it keeps the guard.
+    $longOk = $false; try { $longOk = ($PSVersionTable.PSVersion.Major -ge 6) -and ([int](Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction Stop) -eq 1) -and -not $env:MOE_CACHE_MAX_PATH } catch { }
+    $deep = "REFUSED: the install folder is too deep: Windows stops at 260 characters. Use a shorter folder (-Root C:\moe-cache), or PowerShell 7 with Windows long paths on (LongPathsEnabled). Nothing was installed."
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         $n = 0; $total = 0
@@ -116,7 +125,9 @@ function Expand-Kit([string]$zipPath, [string]$stage) {
             $total += $e.Length; if ($total -gt 3GB) { throw 'REFUSED: the zip unpacks to more than 3 GB' }
             if ($parts.Count -lt 2) { if ($e.Name -eq '') { continue } else { throw "REFUSED: the zip has a file outside its folder ($($e.FullName))" } }
             $sub = ($parts | Select-Object -Skip 1) -join '\'
-            $dest = [IO.Path]::GetFullPath((Join-Path $stage $sub))
+            # the length is checked before GetFullPath, which itself throws a raw PathTooLongException on an old host (Codex fd421d2c)
+            if (($stageFull.Length + $sub.Length) -ge $maxPath -and -not $longOk) { throw ($deep -replace 'too deep:', "too deep: $stageFull$sub is $($stageFull.Length + $sub.Length) characters and") }
+            try { $dest = [IO.Path]::GetFullPath((Join-Path $stage $sub)) } catch [IO.PathTooLongException] { throw $deep }
             if (-not $dest.StartsWith($stageFull, [StringComparison]::OrdinalIgnoreCase)) { throw "REFUSED: the zip has a path that leaves the folder ($($e.FullName))" }
             if ($dest.Length -ge $maxPath -and -not $longOk) { throw "REFUSED: the install folder is too deep: $dest is $($dest.Length) characters and Windows stops at 260. Use a shorter folder (-Root C:\moe-cache) or turn on Windows long paths (LongPathsEnabled). Nothing was installed." }
             if ($e.Name -eq '') { [void](New-Item -ItemType Directory -Force -Path $dest); continue }
@@ -132,8 +143,7 @@ function Install-MoeCache {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'      # Invoke-WebRequest is many times faster in Windows PowerShell without its progress bar
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-    # WINDOWS-193: behind a company proxy that asks for a sign-in, Windows PowerShell 5.1 sends no credentials by itself (HTTP 407): use the signed-in Windows user for the system proxy
-    try { $px = [Net.WebRequest]::GetSystemWebProxy(); $px.Credentials = [Net.CredentialCache]::DefaultCredentials; [Net.WebRequest]::DefaultWebProxy = $px } catch { }
+    # WINDOWS-193: proxy sign-in credentials are given per download in Get-File (Codex fd421d2c: the process-wide proxy is not replaced)
     if (-not $Root) {
         if (-not $env:LOCALAPPDATA) { throw 'LOCALAPPDATA is not set: pass -Root DIR' }
         $Root = Join-Path $env:LOCALAPPDATA 'moe-cache'

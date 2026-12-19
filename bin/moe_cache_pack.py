@@ -73,8 +73,8 @@ def _read_header(path):
         for _ in range(n_kv):
             key = _read_str(f)
             t = struct.unpack("<I", f.read(4))[0]
-            if key == "general.alignment" and t in (4, 5):
-                align = struct.unpack(_FMT[t], f.read(4))[0]
+            if key == "general.alignment" and t in (0, 1, 2, 3, 4, 5, 10, 11):     # any integer type, as the model reader takes it (a UINT64 alignment was skipped: wrong data_start; Codex fd421d2c)
+                align = struct.unpack(_FMT[t], f.read(struct.calcsize(_FMT[t])))[0]
             else:
                 _skip_value(f, t)
         infos = []
