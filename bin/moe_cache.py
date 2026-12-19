@@ -5051,7 +5051,9 @@ def _loop_case_why(t, cmd, model):
         # LAUNCHER-1303 (R22, misleading message): with --always-plugin / --fast / --hybrid the engine was asked for, loop_keeps_stock is never reached and the line said "outside its scope"
         asked = [f for f, on in (("--always-plugin", getattr(t, "always_plugin", False)), ("--fast", getattr(t, "fast", None)), ("--hybrid", getattr(t, "hybrid", False))) if on]
         return "the switch's conditions do not hold: " + (getattr(t, "loop_switch_why", None) or (
-            f"you asked for the plugin ({' / '.join(asked)}), so plain llama-server was not considered" if asked else "outside its scope (see loop_keeps_stock)")), False
+            f"you asked for the plugin ({' / '.join(asked)}), so plain llama-server was not considered; on this model the plugin was slower at short context: our test PC (RX 9070 XT 16 GB, Windows), "
+            "Inkling 2 Mini UD-IQ4_XS, 16k, 6-turn replay, A B B A, n=2 each (forecast): prompt 384 tok/s on the plugin against 769 on plain llama-server (-ub 512, the launcher's own pick), "
+            "decode 44.7 against 47.1; without that flag the launcher runs plain llama-server" if asked else "outside its scope (see loop_keeps_stock)")), False
     if wide and getattr(t, "loop_wide_n_fail", None):
         return t.loop_wide_n_fail, bool(getattr(t, "loop_wide_room_fail", False))
     if wide and getattr(t, "loop_wide_sums", None) and not getattr(t, "loop_wide_ok", False):

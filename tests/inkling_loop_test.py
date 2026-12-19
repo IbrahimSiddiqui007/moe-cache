@@ -691,6 +691,8 @@ mc.loop_meta, mc.loop_default_on, mc.ls_build_cached, mc.say = _lm, _ld, _lb, _m
 for _kw, _word in (({"always_plugin": True}, "--always-plugin"), ({"fast": "kv"}, "--fast"), ({"hybrid": True}, "--hybrid"), ({}, "outside its scope")):
     _w = mc._loop_case_why(types.SimpleNamespace(loop_switched=False, **_kw), ["-c", "16384"], "m.gguf")[0]
     check(_word in _w, f"the loop-switch reason names {_word!r}: {_w[-70:]}")
+    if _kw:
+        check("769" in _w and "384" in _w and "forecast" in _w and "test PC" in _w, f"{_word}: the line carries the measured prompt-speed cost of the plugin on this model, labelled")
 
 _w = mc._loop_case_why(types.SimpleNamespace(loop_switched=True, loop_opo=True, loop_cpu_loop=0, ub="1024"), ["-c", "16384", "-ub", "1024"], "m.gguf")[0]
 check("your -ub 1024" in _w and "measured -ub 512" in _w, f"a typed -ub 1024 is named as the reason the plugin keeps the engine: {_w[:60]}")
