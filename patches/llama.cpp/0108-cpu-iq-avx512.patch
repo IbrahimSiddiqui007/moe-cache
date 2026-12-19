@@ -1,6 +1,6 @@
 diff --git a/ggml/src/ggml-cpu/arch/x86/iq-avx512.h b/ggml/src/ggml-cpu/arch/x86/iq-avx512.h
 new file mode 100644
-index 000000000..bd5e47b86
+index 000000000..c59221ab2
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/arch/x86/iq-avx512.h
 @@ -0,0 +1,272 @@
@@ -13,7 +13,7 @@ index 000000000..bd5e47b86
 +// tables with vpermi2b, instead of 64 scalar loads and inserts.
 +//
 +// Included by quants.c only when IQ512_ENABLED is defined (AVX512F/BW/VBMI/VNNI at compile time).
-+// GGML_IQ_AVX512_DISABLE=1 in the environment falls back to the AVX2 kernels (A/B arms, debugging).
++// Off by default (moe-cache rule: patches ship off until a paired run wins); GGML_IQ_AVX512=1 turns it on.
 +#pragma once
 +#include <stdint.h>
 +#include <stdlib.h>
@@ -136,8 +136,8 @@ index 000000000..bd5e47b86
 +static inline int iq512_enabled(void) {
 +    static int on = -1;                        // benign race: every thread computes the same value
 +    if (on < 0) {
-+        const char * e = getenv("GGML_IQ_AVX512_DISABLE");
-+        on = (e && e[0] && e[0] != '0') ? 0 : 1;
++        const char * e = getenv("GGML_IQ_AVX512");
++        on = (e && e[0] && e[0] != '0') ? 1 : 0;
 +    }
 +    return on;
 +}
