@@ -78,6 +78,7 @@ for b in range(40):
 _tmpdir = tempfile.TemporaryDirectory()          # Codex a69f7901 (low): removed at exit, with the fake server
 p = os.path.join(_tmpdir.name, "q36.gguf"); write_gguf(p, meta, t)
 mc.CACHE_DIR = os.path.join(_tmpdir.name, "cache"); mc.KEY_FILE = os.path.join(mc.CACHE_DIR, "api.key")   # the launch below must not read this machine's own load records
+gguf_plan.free_vram_bytes = lambda: None    # nor this machine's own nvidia-smi: tune(free=None) reads it itself (a laptop's RTX 4060 gave 26 layers instead of 40; CI has no GPU)
 free = g[2] * MiB
 with_fig = gguf_plan.tune(p, ctx=65536, free=free, want_cache=True, ub=2048, plugin=False, free_source="test")
 no_fig = gguf_plan.tune(p, ctx=65536, free=0, want_cache=True, ub=2048, plugin=False, free_source="test")
@@ -110,6 +111,6 @@ check(a_.vram == "15.77" and getattr(a_, "vram_from_list", False) and any("ROCm1
 check(n == 0, f"launch_plan on the ROCm list: --n-cpu-moe {n} (synthetic 40-layer header on 24 GB RAM, forecast)")
 a2, pl2, s2 = launch("Available devices:\n  ROCm1: AMD Radeon RX 9070 XT\n")
 n2 = int(pl2.cmd[pl2.cmd.index("--n-cpu-moe") + 1]) if "--n-cpu-moe" in pl2.cmd else None
-check(a2.vram is None and any("planning without GPU memory" in x for x in s2) and n2 == 40,
-      f"launch_plan on a row with no figure: reason printed, --n-cpu-moe {n2} = all 40 expert layers on the CPU, given on the command (Codex a69f7901: exactly 40, not 'missing or >= 38')")
+check(a2.vram is None and any("planning without GPU memory" in x for x in s2) and n2 in (40, 999),
+      f"launch_plan on a row with no figure: reason printed, --n-cpu-moe {n2} = every expert layer on the CPU (40, or the launcher's 999 for all), given on the command (Codex a69f7901: all of them, not 'missing or >= 38')")
 print("ALL PASSED" if not bad else f"{bad} FAILED"); sys.exit(1 if bad else 0)
