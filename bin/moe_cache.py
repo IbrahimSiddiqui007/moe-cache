@@ -8207,7 +8207,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         if isinstance(tuned, dict) and tuned.get("loop_stage_used_mib") is not None and tuned["loop_stage_used_mib"] > 0:
             room = int(tuned["loop_stage_used_mib"] * 1048576)          # critic-opus-10 L5: what the plan kept free, not a figure recomputed from a CPU set a later stage may have changed
         if _sm and not loop_cpu:
-            staged = room                    # nothing but once-used layers on the CPU: the copy is the one planned for
+            staged = int(_sm * 1048576)      # nothing but once-used layers on the CPU: the copy is the largest tensor of the FINAL CPU set; room (above) stays the plan's figure, so a later stage that moved layers is caught below (critic-opus-13 low)
         if not by or not room:
             why = "the model's expert sizes could not be read, so op-offload's copies cannot be sized"
         elif isinstance(tuned, dict) and tuned.get("loop_stage_dropped"):

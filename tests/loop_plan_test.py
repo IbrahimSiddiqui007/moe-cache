@@ -258,6 +258,14 @@ try:
         _want = f"{gguf_plan.loop_stage_mib_for(INK, _n):.0f} MiB kept free for the copy" if _n else None
         _scalar = f"{mc.loop_stage_bytes(INK) / 1048576:.0f} MiB kept free"
         check(_n is not None and _want in _txt and _scalar not in _txt, f"M2: the op-offload line names the by-tensor room ({_want}), not the largest layer ({_scalar})")
+        _real_for = gguf_plan.loop_stage_mib_for
+        gguf_plan.loop_stage_mib_for = lambda path, n, layers=None: (_real_for(path, n, layers) + 100.0) if layers is not None else _real_for(path, n, layers)      # the final CPU set needs 100 MiB more than the plan kept
+        try:
+            _r = lpt_.run_case("win", ["--ctx", "8192", "--ram", "32", "--vram", "10"], [], INK, _t)
+        finally:
+            gguf_plan.loop_stage_mib_for = _real_for
+        _txt = _r["stdout"] + _r["stderr"]
+        check("more than the" in _txt and "MiB the plan kept free" in _txt and "MiB kept free for the copy" not in _txt, "critic-13 low: a final CPU set that needs more than the plan kept: op-offload is refused with that reason (the check can fire)")
         _r = lpt_.run_case("win", ["--ctx", "65536", "--ram", "32", "--vram", "13.58", "--always-plugin", "--ub", "4096"], [], INK, _t)
         _txt = _r["stdout"] + _r["stderr"]
         check("above the measured compact range (-ub 1024)" in _txt and "compact-bias compute-buffer sizing at -ub" not in _txt,
