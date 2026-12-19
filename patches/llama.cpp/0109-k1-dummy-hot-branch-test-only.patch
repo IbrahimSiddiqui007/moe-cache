@@ -1,0 +1,129 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index cc7779f..47c8872 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3032,6 +3032,11 @@ uint32_t llama_context::graph_max_nodes() const {
+         res += lora->get_n_nodes();
+     }
+ 
++    // K-1 test (CACHE-1581, hottier-1): the dummy GPU hot branch adds about 12 nodes to each host-expert layer
++    if (const char * k1 = getenv("GGML_K1_HOT"); k1 && *k1) {
++        res += 24u*model.hparams.n_layer_all;
++    }
++
+     // the MoE cache adds a lookup to each MoE layer, and a second expert path with a CPU share (up to ~16 tensors per layer),
+     // which the per-tensor estimates above do not cover for models with few tensors per layer
+     if (cparams.moe_cache_size > 0) {
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 58d8628..ac078e8 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -27,6 +27,8 @@
+ #include <sstream>
+ #include <string>
+ #include <unordered_set>
++#include <unordered_map>
++#include <vector>
+ 
+ // dedup helpers
+ 
+@@ -2364,6 +2366,73 @@ ggml_tensor * llm_graph_context::build_ffn(
+     return cur;
+ }
+ 
++// K-1 throwaway (CACHE-1581 follow-up, hottier-1; TEST ONLY, never merged): GGML_K1_HOT=<file "layer expert"> adds to each host-expert layer listed a DUMMY
++// GPU branch, mul_mat_id over per-layer GPU tensors that hold only the listed ("hot") experts, with the real router ids remapped through a residency table
++// (-1 = not hot, the slot is skipped and its result row is exact zero), then multiplied by a runtime zero tensor. The CPU still computes every expert; the
++// branch only measures what the GPU part of a hot tier costs per token in the router's GPU split (decode graphs, n_tokens <= 8). Weights are zero-filled, so
++// the added result is exactly zero (no inf/NaN) and the text must stay identical to the run without GGML_K1_HOT.
++struct k1_layer { ggml_tensor * gate = nullptr; ggml_tensor * up = nullptr; ggml_tensor * down = nullptr; ggml_tensor * table = nullptr; };
++static std::unordered_map<int, k1_layer> k1_layers;
++static ggml_tensor * k1_zero = nullptr;
++static int k1_state = -1; // -1 unread, 0 off, 1 on
++static std::unordered_map<int, std::vector<int>> k1_set; // layer -> hot expert ids (slot = position)
++
++static ggml_tensor * k1_build(const llm_graph_context & g, const llama_model & model, ggml_context * ctx0, ggml_tensor * cur, ggml_tensor * ids2d,
++        ggml_tensor * gate_exps, ggml_tensor * up_exps, ggml_tensor * down_exps, int il) {
++    if (k1_state < 0) {
++        k1_state = 0;
++        const char * f = getenv("GGML_K1_HOT");
++        if (f && *f) {
++            FILE * fp = fopen(f, "r");
++            if (!fp) { fprintf(stderr, "moe-cache: K-1: cannot open %s\n", f); fflush(stderr); }
++            else {
++                int l, e, n = 0;
++                while (fscanf(fp, "%d %d", &l, &e) == 2) { if (l >= 0 && e >= 0 && e < 4096) { k1_set[l].push_back(e); n++; } }
++                fclose(fp);
++                k1_state = n > 0;
++                fprintf(stderr, "moe-cache: K-1: dummy GPU hot branch, %d (layer, expert) pairs in %zu layers from %s\n", n, k1_set.size(), f); fflush(stderr);
++            }
++        }
++    }
++    if (k1_state != 1 || il < 0) { return nullptr; }
++    auto it = k1_set.find(il);
++    if (it == k1_set.end() || !down_exps->buffer || !ggml_backend_buffer_is_host(down_exps->buffer)) { return nullptr; }
++    if (k1_layers.find(il) == k1_layers.end()) {
++        ggml_backend_dev_t dev = model.dev_layer(il);
++        ggml_backend_buffer_type_t buft = dev ? ggml_backend_dev_buffer_type(dev) : nullptr;
++        if (!buft || ggml_backend_buft_is_host(buft)) { return nullptr; }
++        ggml_init_params ip = { /*.mem_size =*/ 16 * ggml_tensor_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
++        ggml_context * kc = ggml_init(ip); // one context and one GPU buffer per layer, kept for the life of the process (test code)
++        const int64_t n_hot = (int64_t) it->second.size();
++        k1_layer L;
++        L.gate  = ggml_new_tensor_3d(kc, gate_exps->type, gate_exps->ne[0], gate_exps->ne[1], n_hot);
++        L.up    = ggml_new_tensor_3d(kc, up_exps->type,   up_exps->ne[0],   up_exps->ne[1],   n_hot);
++        L.down  = ggml_new_tensor_3d(kc, down_exps->type, down_exps->ne[0], down_exps->ne[1], n_hot);
++        L.table = ggml_new_tensor_2d(kc, GGML_TYPE_I32, 1, gate_exps->ne[2]);
++        if (k1_zero == nullptr) { k1_zero = ggml_new_tensor_1d(kc, GGML_TYPE_F32, 1); }
++        ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(kc, buft);
++        if (!buf) { fprintf(stderr, "moe-cache: K-1: GPU allocation failed at layer %d\n", il); fflush(stderr); k1_state = 0; return nullptr; }
++        k1_layers[il] = L;
++        for (ggml_tensor * t : { L.gate, L.up, L.down, k1_zero }) { if (t->buffer) { ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t)); } }
++        std::vector<int32_t> tab(gate_exps->ne[2], -1);
++        for (size_t i = 0; i < it->second.size(); i++) { if (it->second[i] < (int) tab.size()) { tab[it->second[i]] = (int32_t) i; } }
++        ggml_backend_tensor_set(L.table, tab.data(), 0, tab.size() * sizeof(int32_t));
++    }
++    const k1_layer & L = k1_layers[il];
++    ggml_tensor * ids = ids2d;
++    if (!ggml_is_contiguous(ids)) { ids = ggml_cont(ctx0, ids); }
++    ids = ggml_reshape_1d(ctx0, ids, ggml_nelements(ids));
++    ggml_tensor * hot_ids = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, L.table, ids), ids2d->ne[0], ids2d->ne[1]);
++    g.cb(hot_ids, "k1_hot_ids", il);
++    ggml_tensor * up   = ggml_mul_mat_id(ctx0, L.up,   cur, hot_ids);
++    ggml_tensor * gate = ggml_mul_mat_id(ctx0, L.gate, cur, hot_ids);
++    ggml_tensor * act  = ggml_swiglu_split(ctx0, gate, up);
++    ggml_tensor * down = ggml_mul_mat_id(ctx0, L.down, act, hot_ids);
++    down = ggml_mul(ctx0, down, k1_zero);
++    g.cb(down, "k1_hot_down", il);
++    return down;
++}
++
+ ggml_tensor * llm_graph_context::build_moe_ffn(
+          ggml_tensor * cur,
+          ggml_tensor * gate_inp,
+@@ -2766,6 +2835,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+         return experts;
+     };
+ 
++    // K-1 test: the dummy GPU branch is added to the graph first, so the scheduler puts it in the router's GPU split (before the CPU split)
++    ggml_tensor * k1_hot = nullptr;
++    if (!weight_before_ffn && gate_up_exps == nullptr && gate_exps && up_exps && down_exps && n_tokens <= 8 && cache.slots == nullptr) {
++        k1_hot = k1_build(*this, model, ctx0, cur, selected_experts, gate_exps, up_exps, down_exps, il);
++        if (k1_hot) { ggml_build_forward_expand(gf, k1_hot); }
++    }
++
+     ggml_tensor * experts = cache.slots == nullptr ?
+         build_experts(cur, selected_experts, nullptr, true) :
+         moe_cache->build_experts(*this, cache, cur, selected_experts,
+@@ -2773,6 +2849,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+                     return (*static_cast<decltype(build_experts) *>(user_data))(cur, ids, mm_ids, cached);
+                 }, &build_experts);
+ 
++    if (k1_hot) {
++        experts = ggml_add(ctx0, experts, k1_hot); // K-1: adds exact zeros
++        cb(experts, "k1_added", il);
++    }
++
+     if (down_exps_b) {
+         experts = ggml_add_id(ctx0, experts, down_exps_b, selected_experts);
+         cb(experts, "ffn_moe_down_biased", il);
