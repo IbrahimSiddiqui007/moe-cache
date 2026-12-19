@@ -60,6 +60,7 @@ with tempfile.TemporaryDirectory() as t:
         L.compare(R, other); check(False, "other seed refused")
     except SystemExit:
         check(True, "compare refuses another seed / prompt / n_predict")
+    check(L._local("http://127.0.0.1:8080") and L._local("http://localhost:1/x") and not L._local("http://192.168.1.5:8080") and not L._local("https://example.org"), "1354 tool: LLAMA_API_KEY goes only to localhost unless --send-key (Opus critic of 8d355ee9)")
     p1, p2 = L.make_prompt(100), L.make_prompt(100)
     check(p1 == p2 and len(p1.split()) >= 100 and "Question:" in p1, "the default prompt is deterministic and long enough")
     old = {"completion_probabilities": [{"content": "a", "probs": [{"tok_str": "a", "prob": 0.7}, {"tok_str": "b", "prob": 0.3}]}]}

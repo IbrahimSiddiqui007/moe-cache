@@ -3528,7 +3528,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         planner_path()
         from load_record import LineFilter
         shown = LineFilter()
-        held = [None]
+        plugin_held_mib = [None]
         for line in iter(p.stderr.readline, b""):
             if not expect_plugin and not seen.get("offload_said"):
                 try:
@@ -3545,8 +3545,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 try:
                     mm = MOE_ROW_RE.search(line.decode(errors="replace"))
                     if mm:
-                        held[0] = float(mm.group(2))         # the expert weights the plugin holds (MiB): the last projection before the load is the one that ran
-                    elif b"model loaded" in line and held[0] and not seen.get("placement_said"):
+                        plugin_held_mib[0] = float(mm.group(2))         # the expert weights the plugin holds (MiB): the last projection before the load is the one that ran
+                    elif b"model loaded" in line and plugin_held_mib[0] and not seen.get("placement_said"):
                         seen["placement_said"] = True
                         mp = arg_after(cmd, "-m", "--model")
                         lay = None
@@ -3556,7 +3556,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                             lay = gguf_plan.model_layout(mp)
                         if lay and lay.get("expert_bytes_per_layer"):
                             nc = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
-                            ln = placement_readback_line(held[0], lay["expert_bytes_per_layer"] / 1048576, lay["n_layers"], int(nc) if nc and str(nc).isdigit() else None)
+                            ln = placement_readback_line(plugin_held_mib[0], lay["expert_bytes_per_layer"] / 1048576, lay["n_layers"], int(nc) if nc and str(nc).isdigit() else None)
                             if ln:
                                 say(ln, err=True)
                 except Exception:
@@ -6283,13 +6283,11 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
             f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i], ub=pub, swa_full=swa_full, n_seq=n_seq)
             if not rule or not f4 or f4["fits"]:
                 return f4
-            rub = dense_spill_ub(ctx)
+            # Opus critic of 8d355ee9 (HIGH): the KV ladder is sized with the memory-saving -ub 256 plan, as before -ub 1024 existed (the KV pick is unchanged). The 128k rule takes -ub 1024
+            # only in dense_spill_stage, and only when the plan spills even at -ub 256 (dense_spill_pick_ub): a plan that fits at 256 must not be moved to 1024 (it would spill 0.41 GiB).
+            rub = DENSE_SPILL_UB
             f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], rub, swa_full, 1), True, dense_spill_ub_saves(rub),
                                ub=rub, swa_full=swa_full)
-            if f1 and rub != DENSE_SPILL_UB and f1.get("np1_saves_gib", 0.0) + dense_spill_ub_saves(rub) < 0:
-                rub = DENSE_SPILL_UB           # -np 1 frees less than the bigger micro-batch costs: the memory-saving -ub 256 (dense_spill_pick_ub)
-                f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], rub, swa_full, 1), True, dense_spill_ub_saves(rub),
-                                   ub=rub, swa_full=swa_full)
             if f1:
                 f1["one_slot_measured"] = bool(f1.get("measured"))
                 f1["rule_ub"] = rub
@@ -7371,6 +7369,9 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     if (not a.long_prompt and ax.default_on("long-prompt") and not getattr(a, "no_long_prompt", False) and not a.exact and not a.stock and not stock and not dense
             and getattr(a, "partial_offload", False) and LP35_MIN_CTX <= ctx <= LP35_MAX_CTX and has_gpu() and vulkan_listing(listing)
             and not a.mtp and not any(x == "--spec-type" for x in extra) and a.ub == "auto" and not any(x in ("-ub", "--ubatch-size") for x in extra)
+            # Opus critic of 8d355ee9 (MED): measured with the f16 KV cache only; -ub 4096 + q8_0 KV read prompts 42 % slower (item 351, 1244b). A --fast mode, --approx, or your own KV
+            # type keeps the usual micro-batch. Windows is checked explicitly (the rule was measured on Windows + AMD Vulkan, R19); the RAM side is the 64k-128k context bound (256k went over the 24 GB budget).
+            and not a.fast and not getattr(a, "approx_kv", False) and not own_kv and machine.windows
             and gguf_plan_qwen35b(a.model)):
         a.long_prompt = a.lp_shape35 = True
     # LAUNCHER-1244b (R19): say where the OFF pick comes from. A model that fits in RAM (stock path, or the plugin for a partial offload) does not get the long-prompt default:
@@ -7456,7 +7457,7 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
         return kv_q8, tuned, desk_kw, ub_asked
     kvn = "q8_0" if kv_q8 else "f16"                          # the KV type the plan really has (no-fit step or --fast may have made it q8_0)
     if tuned and tuned.get("ub") == 4096 and getattr(a, "lp_shape35", False):
-        say(f"moe-cache: -ub 4096 (default for Qwen3.6-35B-A3B on a Vulkan GPU at {ctx // 1024}k, f16 KV cache; PC 2026-12-19, forecast n=2 per arm: prompt +12 to +21 %, decode -1 to -2 %, whole conversation about 8 % shorter; "
+        say(f"moe-cache: -ub 4096 (default for Qwen3.6-35B-A3B on a Vulkan GPU at {ctx // 1024}k, {kvn} KV cache" + ("" if not kv_q8 else " (NOT what was measured: the PC test used f16; q8_0 + -ub 4096 read prompts 42 % slower on another run, --ub 2048 to undo)") + f"; PC 2026-12-19, forecast n=2 per arm: prompt +12 to +21 %, decode -1 to -2 %, whole conversation about 8 % shorter; "
             "answers can differ slightly from -ub 2048's; quality not measured; --no-long-prompt or --exact gives -ub 2048)")
         return kv_q8, tuned, desk_kw, ub_asked
     if tuned and tuned.get("ub") == 4096:
@@ -9477,10 +9478,16 @@ def dense_spill_ub(ctx):
     return DENSE_SPILL_UB_128K if int(ctx or 0) == DENSE_SPILL_DEFAULT_CTX else DENSE_SPILL_UB
 
 
-def dense_spill_pick_ub(ctx, np1_saves_gib):
-    """The rule's micro-batch for this plan: 1024 at 128k exactly, but only when the rule as a whole does not spill MORE than the plan it replaces: the -ub 1024 compute buffer costs
-    0.27 GiB more than -ub 512, so it needs -np 1 to free at least that (the 27B: 0.44 GiB, hybrid recurrent state). A model whose one slot frees less keeps -ub 256, which saves memory."""
+def dense_spill_pick_ub(ctx, np1_saves_gib, over_gib=None):
+    """The rule's micro-batch for this plan: 1024 at 128k exactly, but ONLY when the plan spills even with the memory-saving -ub 256 (Opus critic of 8d355ee9: the owner approved 1024 for a
+    model that still spills; a plan that fits at -ub 256 stays there, 1024 would push it 0.41 GiB over). over_gib: how far the default plan (-np 4, -ub 512) is over the free memory
+    (None: unknown, treated as spilling at 256 too). And the -ub 1024 compute buffer costs 0.27 GiB more than -ub 512, so it needs -np 1 to free at least that (the 27B: 0.44 GiB,
+    hybrid recurrent state); a model whose one slot frees less keeps -ub 256."""
     ub = dense_spill_ub(ctx)
+    if ub == DENSE_SPILL_UB:
+        return ub
+    if over_gib is not None and over_gib - np1_saves_gib - dense_spill_ub_saves(DENSE_SPILL_UB) <= 0:
+        return DENSE_SPILL_UB            # fits at 256: no spill, nothing to trade for speed
     return ub if np1_saves_gib + dense_spill_ub_saves(ub) >= 0 else DENSE_SPILL_UB
 
 
@@ -9521,7 +9528,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         say(f"moe-cache: dense spill rule ({why}): " + ("the plan does not spill: not applied" if fit else "no GPU memory estimate: not applied"), err=True)
         return cmd, ub
     new = [x for x in cmd]
-    rub = dense_spill_pick_ub(ctx, fit.get("np1_saves_gib", 0.0))
+    rub = dense_spill_pick_ub(ctx, fit.get("np1_saves_gib", 0.0), fit.get("over_gib"))
     new = set_cmd_flag(new, "-ub", str(rub), ("--ubatch-size",))
     new = set_cmd_flag(new, "-np", "1", ("--parallel",))
     a.spill_locked = True             # the auto-tune leaves -ub / -np alone (autotune_stage)
@@ -9900,7 +9907,7 @@ def _launch_plan(a, extra, argv, machine):
                     "(it did on our test PC, n1213ho7). Set GGML_VK_VISIBLE_DEVICES to the card's Vulkan index yourself to hide it", err=True)
     else:
         user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
-    if user_vk and os.environ.get("GGML_SCHED_HANDOVER") == "1":      # low A (critic round 2): said only where the launcher would otherwise set it
+    if user_vk and _handover_on(os.environ.get("GGML_SCHED_HANDOVER")):      # low A (critic round 2); the same atoi rule as the pin (Opus critic of 8d355ee9: "2" kept the note out): said only where the launcher would otherwise set it
         say(f"moe-cache: your GGML_VK_VISIBLE_DEVICES={user_vk} is kept; the device names above follow its numbering")
     ncmoe_user = a.n_cpu_moe
     mg = multi_gpu_start(a, extra, machine, ls, listing, vram_user, win) if a.multi_gpu else None       # PROTOTYPE (--multi-gpu); None = off

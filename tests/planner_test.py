@@ -810,6 +810,9 @@ try:
     gguf_plan.read_meta = lambda p: _GLM
     check(abs(gguf_plan.kv_bytes("g.gguf", 65536) - 47 * (512 + 64) * 2 * 65536) < 1, "MLA header: latent + rope per token and layer (47 layers, f16), not the flat 40 KB")
     check(gguf_plan.kv_bytes("g.gguf", 65536, True) < gguf_plan.kv_bytes("g.gguf", 65536), "MLA: q8_0 KV is smaller than f16")
+    _r = gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False)
+    _kvn = [n for n in _r.get("inputs", []) if n.get("setting") == "gpu_kv_mib"]
+    check(gguf_plan.kv_is_mla("g.gguf") and _kvn and "ASSUMED" in str(_kvn[0]) and "has_v = !is_mla" in str(_kvn[0]), f"MLA KV is labelled assumed in the plan note ({str(_kvn[:1])[:140]})")
     gguf_plan.read_meta = lambda p: dict(_GLM, **{"glm.rope.dimension_count": None})
     check(gguf_plan.kv_bytes("g.gguf", 65536) is None, "MLA header without the rope size: None (the flat figure stays, said by the callers)")
     # (plain sliding-window models: swa-slots-1 on experimental owns swa_kv_bytes and its tests; the 741 g version of it was dropped in the merge)

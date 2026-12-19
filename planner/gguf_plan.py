@@ -537,6 +537,17 @@ def kv_elems(kv):
     return e, e
 
 
+def kv_is_mla(path):
+    """True when kv_bytes counts this file with the MLA rule (latent + rope per layer, no V cache)."""
+    try:
+        m = read_meta(shards(path)[0])
+        arch = m.get("general.architecture")
+        g = lambda k, d=None: m.get(f"{arch}.{k}", d)
+        return _mla_kv_bytes(g, g("block_count"), 1) is not None
+    except Exception:
+        return False
+
+
 def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     """GPU memory of llama-server's KV cache for `ctx` tokens plus the recurrent state of n_seq slots (llama-server's default 4), from the header
     as llama.cpp sizes them: attention layers (every full_attention_interval-th layer on hybrid models) x KV heads x (key + value length), one
@@ -1799,7 +1810,14 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         note("gpu_kv_mib", ctx_m, "measured", "KV cache and recurrent state at this context and KV type, from llama-server's buffer lines at the last load")
     else:
         kv = _kv_or_flat(path, ctx, kv_q8)
-        note("gpu_kv_mib", kv / MiB, "probe", "KV cache and recurrent state at this context and KV type, from the file's header")
+        mla_txt = ""
+        try:
+            if kv_is_mla(path):
+                mla_txt = ("; MLA cache counted as latent + rope per layer with no V cache (llama.cpp llama-kv-cache.cpp: has_v = !is_mla); the indexer keys and the layer split are ASSUMED, "
+                           "not measured on a load of this model")
+        except Exception:
+            pass
+        note("gpu_kv_mib", kv / MiB, "probe", "KV cache and recurrent state at this context and KV type, from the file's header" + mla_txt)
     fixed = weights + kv
     if measured.get("gap_mib") is not None:
         gap = measured["gap_mib"] * MiB

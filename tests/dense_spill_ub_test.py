@@ -45,5 +45,30 @@ with tempfile.TemporaryDirectory() as t:
                 check("frees about 0.14 GiB" in txt, "the 256 line is the old one (frees about 0.14 GiB)")
     finally:
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
+
+# Opus critic of 8d355ee9 (HIGH): a plan that fits with -np 1 -ub 256 keeps 256 and the KV ladder is sized at 256 (the KV pick is not moved by -ub 1024)
+check(mc.dense_spill_pick_ub(131072, 0.44, 0.5) == 256, "over 0.5 GiB, -np 1 frees 0.44 + 0.137 at 256: fits, stays -ub 256")
+check(mc.dense_spill_pick_ub(131072, 0.44, 2.0) == 1024, "over 2.0 GiB: spills even at 256: -ub 1024 (owner box 12-19)")
+check(mc.dense_spill_pick_ub(131072, 0.44) == 1024, "over unknown: treated as spilling")
+check(mc.dense_spill_pick_ub(65536, 0.44, 2.0) == 256, "not 128k exactly: 256")
+import gguf_plan
+FREE = 14.2
+def _fake(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0, ub=None, swa_full=False, n_seq=4):
+    kv = {False: 4.0, True: 2.0}.get(kv_q8, 1.5); np1 = 0.44
+    fixed = 0.5 - (fixed_saves_gib if one_slot else 0.0)
+    need = 10.0 + kv + fixed - (np1 if one_slot else 0)
+    return {"np1_saves_gib": np1, "model_gib": 10.0, "host_side_gib": .5, "mtp_skipped_gib": 0.0, "kv_gib": kv, "fixed_gib": fixed, "margin_gib": 0, "need_gib": need, "free_gib": FREE,
+            "fits": need <= FREE, "over_gib": max(need - FREE, 0), "ctx_fit": 0, "measured": False, "one_slot": one_slot, "ub": ub}
+_real_fit, _real_free, _real_need = gguf_plan.dense_gpu_fit, mc.dense_fit_free, mc.measured_need
+try:
+    gguf_plan.dense_gpu_fit = _fake
+    mc.dense_fit_free = lambda a, m: (FREE * 2**30, 0.0)
+    mc.measured_need = lambda *a, **k: None
+    _a = type("A", (), {"vram": None, "gpu_margin": None, "ub": "auto", "plan_ub": None})()
+    _t = mc.dense_gpu_fit_pair(_a, "x", 131072, None, with_q4=True, rule=True)
+    check(_t[0]["fits"] and _t[0]["one_slot"] and _t[0]["rule_ub"] == 256, f"the critic's stub (np1 0.44, free 14.2): f16 fits at -np 1 -ub 256, the KV stays f16 ({_t[0]['need_gib']:.2f} of {FREE})")
+finally:
+    gguf_plan.dense_gpu_fit, mc.dense_fit_free, mc.measured_need = _real_fit, _real_free, _real_need
+
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

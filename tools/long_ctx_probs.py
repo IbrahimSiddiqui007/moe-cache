@@ -35,9 +35,14 @@ def make_prompt(words):
     return "\n".join(sents) + "\nQuestion: in Note 1, which two things met, and near what? Answer in one sentence.\nAnswer:"
 
 
-def post(url, body):
+def _local(url):
+    from urllib.parse import urlparse
+    return (urlparse(url).hostname or "") in ("127.0.0.1", "localhost", "::1")
+
+
+def post(url, body, send_key=False):
     h = {"Content-Type": "application/json"}
-    if API_KEY:
+    if API_KEY and (_local(url) or send_key):        # Opus critic of 8d355ee9: the key goes only to this machine unless --send-key says otherwise
         h["Authorization"] = "Bearer " + API_KEY
     req = urllib.request.Request(url.rstrip("/") + "/completion", json.dumps(body).encode(), h)
     with urllib.request.urlopen(req, timeout=3600) as r:
@@ -63,7 +68,7 @@ def probs_of(resp):
 def cmd_run(a):
     prompt = open(a.prompt_file, encoding="utf-8").read() if a.prompt_file else make_prompt(a.words)
     body = {"prompt": prompt, "n_predict": a.n_predict, "temperature": 0, "top_k": 1, "seed": a.seed, "cache_prompt": False, "n_probs": a.n_probs, "stream": False}
-    resp = post(a.url, body)
+    resp = post(a.url, body, a.send_key)
     p = probs_of(resp)
     rec = {"label": a.label, "n_predict": a.n_predict, "n_probs": a.n_probs, "seed": a.seed, "prompt_sha": hashlib.sha256(prompt.encode()).hexdigest()[:16],
            "prompt_tokens": (resp.get("timings") or {}).get("prompt_n") or resp.get("tokens_evaluated"), "text": resp.get("content", ""),
@@ -116,6 +121,7 @@ def main(argv=None):
     r.add_argument("--url", default="http://127.0.0.1:8080"); r.add_argument("--out", required=True); r.add_argument("--label", default="run")
     r.add_argument("--prompt-file"); r.add_argument("--words", type=int, default=48000); r.add_argument("--n-predict", type=int, default=64)
     r.add_argument("--n-probs", type=int, default=10); r.add_argument("--seed", type=int, default=1)
+    r.add_argument("--send-key", action="store_true", help="send LLAMA_API_KEY to a server that is not on this machine (default: only to localhost)")
     c = sp.add_parser("compare"); c.add_argument("ref"); c.add_argument("tests", nargs="+")
     a = ap.parse_args(argv)
     return cmd_run(a) if a.cmd == "run" else cmd_compare(a)

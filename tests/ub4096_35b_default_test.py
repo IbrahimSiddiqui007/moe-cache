@@ -39,6 +39,9 @@ with tempfile.TemporaryDirectory() as t:
         for opts, why in ((["--no-long-prompt"], "--no-long-prompt"), (["--exact"], "--exact"), (["--ub", "1024"], "your own --ub"), (["--stock"], "--stock"), (["--mtp"], "MTP on (the draft is measured to -ub 2048)")):
             r = lp.run_case("win", base + ["--ctx", "65536"] + opts, [], m, t)
             check("default for Qwen3.6-35B-A3B" not in text(r) and (ub(r) != "4096" or opts == ["--ub", "1024"] and ub(r) == "1024"), f"{why}: the default is not taken ({ub(r)})")
+        for opts, why in ((["--fast=kv"], "--fast=kv"), (["--fast"], "--fast"), (["--approx", "safe"], "--approx safe"), (["--", "-ctk", "q8_0", "-ctv", "q8_0"], "your own q8_0 KV type")):
+            r = lp.run_case("win", base + ["--ctx", "65536"] + opts, [], m, t)
+            check("default for Qwen3.6-35B-A3B" not in text(r), f"{why}: the 35B -ub 4096 rule is not taken (it was measured with the f16 KV cache; q8_0 + -ub 4096 read prompts 42 % slower) (Opus critic of 8d355ee9)")
         lin = lp.run_case("linux", base + ["--ctx", "65536"], [], m, t)
         check("default for Qwen3.6-35B-A3B" not in text(lin), "a CUDA machine: not applied (measured on Vulkan only, R19)")
         mc.gguf_plan_qwen35b = lambda p: False
