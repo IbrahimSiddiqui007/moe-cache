@@ -5061,6 +5061,8 @@ def _loop_case_why(t, cmd, model):
     if (t.loop_cpu_loop != 2) if wide else (t.loop_cpu_loop != 0):
         return f"{t.loop_cpu_loop} loop layer(s) on the CPU, not the measured {2 if wide else 0}", False
     ub = arg_after(cmd, "-ub", "--ubatch-size")
+    if str(getattr(t, "ub", "auto")) != "auto" and str(ub) != str(LOOP_DEFAULT_UB):          # LAUNCHER-1303 (R22): a typed -ub other than the measured one moves the engine: say so
+        return f"your -ub {ub} is not the measured -ub {LOOP_DEFAULT_UB} (a typed -ub keeps the plugin: the plain llama-server case was measured at -ub {LOOP_DEFAULT_UB} only)", False
     return (f"the final command left the measured case (-ub {ub}, op-offload {'off' if '--no-op-offload' in cmd else 'on'}, or the CPU layers changed by a later stage such "
             "as the commit check)"), False
 
