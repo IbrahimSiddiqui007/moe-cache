@@ -43,6 +43,9 @@ int main() {
     without_entry("::/lib/x.so  /lib/y.so::", lib, &rm);
     CHECK(!rm);                                                                                              // only separators differ: not a removal
     CHECK(without_entry("/lib/x.so", nullptr, &rm) == "/lib/x.so" && !rm && without_entry("/lib/x.so", "") == "/lib/x.so");   // our own path unknown: nothing removed
+    // critic b16e4ae9: a bare name is decided by the loader's answer when the plugin passes one (an alias of another name is found, a same-named other one is not)
+    auto loader_says_alias = [](const char * e, const char *) { return std::string(e) == "plugin-alias.so"; };
+    CHECK(without_entry("plugin-alias.so:libggml-moe-cache.so", lib, &rm, loader_says_alias) == "libggml-moe-cache.so" && rm);
     unlink(alias.c_str()); unlink(other.c_str()); unlink(mine.c_str()); rmdir(other_dir.c_str()); rmdir(dir);
     printf("ldpreload test: %s\n", fails ? "FAIL" : "PASS");
     return fails ? 1 : 0;
