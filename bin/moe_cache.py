@@ -3799,7 +3799,8 @@ SERVER_HELP = """\
 --vram GiB GPU memory to plan with (default: what the GPU reports free)
 --n-cpu-moe N  layers whose experts stay on the CPU (default: chosen by the planner from free VRAM)
 --no-ecores  do not let the expert executor use efficiency cores (hybrid Intel CPUs: up to 4 are used by default)
---always-plugin  use the plugin even when the model fits in the memory the server may use (by default stock llama-server runs then)
+--always-plugin  use the plugin even where the launcher would run stock llama-server (a model that fits in the memory the server may use and whose experts
+           all fit the GPU, or that only nearly fits the GPU; a model that fits but keeps expert layers on the CPU already runs the plugin)
 --stock    run stock llama-server without the plugin whatever the model's size (to compare stock and moe-cache on the same model)
 --allow-sleep  let the machine sleep while the server runs (by default it is kept awake without changing a power setting: Windows power request,
            Linux systemd-inhibit; MOE_CACHE_ALLOW_SLEEP=1 does the same)
