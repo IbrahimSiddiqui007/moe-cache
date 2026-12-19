@@ -8204,6 +8204,8 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         except Exception:
             _sm = None
         room = int(_sm * 1048576) if _sm else loop_stage_bytes(model)
+        if isinstance(tuned, dict) and tuned.get("loop_stage_used_mib") is not None and tuned["loop_stage_used_mib"] > 0:
+            room = int(tuned["loop_stage_used_mib"] * 1048576)          # critic-opus-10 L5: what the plan kept free, not a figure recomputed from a CPU set a later stage may have changed
         if _sm and not loop_cpu:
             staged = room                    # nothing but once-used layers on the CPU: the copy is the one planned for
         if not by or not room:

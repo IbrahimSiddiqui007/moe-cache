@@ -1582,14 +1582,14 @@ def loop_once_layers(path):
         return None
 
 
-LOOP_STAGE_MARGIN = 1.16      # LAUNCHER-1303 (a): op-offload's staging copy 419 / 424 / 423 MiB at 4k / 8k / 16k (real compute buffer less the UNmargined compact fit) = 364.5 MiB, the largest CPU-held expert tensor, x 1.15-1.16 (critic-opus-8 M1: 1.08 left the 8k plan 1.5 MiB under its real buffer)
+LOOP_STAGE_MARGIN = 1.16      # LAUNCHER-1303 (a): op-offload's staging copy 419 / 424 / 423 MiB at 4k / 8k / 16k (real compute buffer less the UNmargined compact fit) = 364.5 MiB, the largest CPU-held expert tensor, x 1.149-1.164 (critic-opus-8 M1: 1.08 left the 8k plan 1.5 MiB under its real buffer)
 
 
 def loop_stage_mib_for(path, n_cpu, layers=None):
     """LAUNCHER-1303 (a), R22: the room op-offload's staging copy needs when the first n_cpu once-used layers (index order: the order the plan puts them on the CPU; or exactly
     `layers`) hold their experts on the CPU: the largest single expert TENSOR among them x LOOP_STAGE_MARGIN. Evidence (PC, Inkling 2 Mini UD-IQ4_XS, -ub 512, op-offload on, 2 loads
     per context, identical): real compute buffer 599.8 / 617.3 / 641.3 MiB at 4k / 8k / 16k; the unmargined compact fit is 180.8 / 193.2 / 217.9 MiB (its +15 % margin: 207.9 / 222.1 /
-    250.6), so the staging residual is 419 / 424 / 423 MiB = 364.5 (largest tensor of layers 0-5) x 1.15-1.16. The old figure was the largest once-used LAYER, 668 MiB, 244-249 MiB
+    250.6), so the staging residual is 419 / 424 / 423 MiB = 364.5 (largest tensor of layers 0-5) x 1.149 / 1.164 / 1.161; 1.16 is a hair under two of the three (0.6-1.3 MiB), the compact fit's +15 % margin covers that (the plan's total stays 28-32 MiB above the real buffer); 1.17 not probed. The old figure was the largest once-used LAYER, 668 MiB, 244-249 MiB
     above that residual. Not counted: the ~150 MiB of process VRAM over the buffer sum seen on that card. None when the header does not say."""
     try:
         m = read_meta(shards(path)[0])
@@ -1760,7 +1760,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, mtp_head_loaded=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, loop_stage_by_tensor=False, loop_compact_over=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, loop_stage_by_tensor=False, loop_stage_src="layer", loop_compact_over=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1802,9 +1802,11 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                 sm = loop_stage_mib_for(path, n_)
                 if sm is None:
                     break
-                cand = tune(**dict(args, loop_stage_mib=0 if n_ > once else sm, loop_stage_checked=True))
+                cand = tune(**dict(args, loop_stage_mib=sm, loop_stage_checked=True, loop_stage_src="tensor"))
+                if int(cand["n_cpu_moe"]) > once:
+                    return dict(base, loop_stage_dropped=True)          # with room for the copies a loop layer would be on the CPU: op-offload cannot run there (as the scalar branch below)
                 if int(cand["n_cpu_moe"]) <= n_:
-                    full = cand
+                    full = dict(cand, loop_stage_used_mib=sm)          # what the plan kept free (launcher line, critic-opus-10 L5)
                     break
                 n_ = int(cand["n_cpu_moe"])
             if full is None:             # no per-tensor sizes, or no fixed point: the scalar room (the largest once-used layer, errs high)
@@ -2075,7 +2077,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
              f"Windows Vulkan, Inkling 2 Mini, 8k-128k, -ub 128-1024: -ub/128 x ({LOOP_COMPACT_FIT[0]} + {LOOP_COMPACT_FIT[1]} x context) MiB, +{LOOP_COMPACT_FIT_MARGIN - 1:.0%})"
              if loop_compact_fit else f"compute buffer at -ub {ub}: looped model with the compact bias, {LOOP_COMPACT_MIB128} MiB per 128 of -ub "
              "(laptop 4060 Vulkan, b12931, n=1) or the dense-era PC fit, the larger, +15 % (errs high: not measured on this kind of GPU)") + (f"; plus {loop_stage_mib:.0f} MiB for the experts op-offload copies to the GPU "
-             "(the largest expert tensor of the layers on the CPU +8 %, file header)" if loop_stage_mib else "")
+             + (f"(the largest expert tensor of the layers on the CPU x {LOOP_STAGE_MARGIN:g}, file header)" if loop_stage_src == "tensor" else "(the largest once-used layer's experts, file header: the per-tensor figure was not available)") if loop_stage_mib else "")
              + (f"; -ub {ub} is above the largest measured -ub ({LOOP_COMPACT_MAX_UB}): the line is carried up linearly in -ub, a forecast (not measured; the old dense-bias figure, tens of GiB at long context, is not what a compact-bias build allocates)" if ub > LOOP_COMPACT_MAX_UB else ""))
     elif not rule and shape_buffer(ub):
         own = shape_buffer(ub)

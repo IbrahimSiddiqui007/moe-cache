@@ -65,7 +65,7 @@ def write_gguf(path, meta, tensors):
 PATTERN = [(i % 6) != 5 for i in range(24)]          # Inkling 2 Mini: every 6th layer full attention, the rest a 1024-token window
 
 
-def inkling(path, looped=True, swa=True):
+def inkling(path, looped=True, swa=True, big=()):
     """The header facts of Inkling-2-Mini-UD-IQ4_XS that the planner reads (read from the real file on the laptop 2026-11-25): 24 layers, 24 heads, 8 KV heads,
     128 key/value length, window 1024, loop layers 6-17 x3, shortconv l_cache 4; ~558 MiB of experts per layer, 1686 MB other weights (492 MB token_embd)."""
     a = "inkling2_loop" if looped else "plainswa"
@@ -79,7 +79,8 @@ def inkling(path, looped=True, swa=True):
     t = [("token_embd.weight", 492106752), ("output.weight", 492106752)]
     per = 584811349 // 3
     for i in range(24):
-        t += [(f"blk.{i}.ffn_gate_exps.weight", per), (f"blk.{i}.ffn_up_exps.weight", per), (f"blk.{i}.ffn_down_exps.weight", per),
+        pe = per * 3 // 2 if i in big else per          # big: layers whose experts are larger (as layers 20/21 of the real file: 445 MiB tensors against 364.5)
+        t += [(f"blk.{i}.ffn_gate_exps.weight", pe), (f"blk.{i}.ffn_up_exps.weight", pe), (f"blk.{i}.ffn_down_exps.weight", pe),
               (f"blk.{i}.attn_q.weight", (1686304128 - 2 * 492106752) // 24)]
     write_gguf(path, meta, t)
 
@@ -212,7 +213,36 @@ for f in (11.0, 13.74, 15.06):
     check(int(bt["n_cpu_moe"]) <= int(sc["n_cpu_moe"]) and need is not None and abs(bt["compute_mib"] - gguf_plan.loop_compact_mib(65536, bt["ub"]) - need) < 1.5,
           f"by tensor at {f} GiB: {bt['n_cpu_moe']} CPU layers (scalar {sc['n_cpu_moe']}), compute {bt['compute_mib']:.0f} MiB holds the room for exactly those layers ({need:.0f} MiB)")
 check('kw["loop_stage_by_tensor"] = True' in src, "the launcher passes loop_stage_by_tensor with the staging room")
-check(abs(gguf_plan.LOOP_STAGE_MARGIN - 1.16) < 1e-9, "staging margin 1.16 (the residual against the unmargined fit is 1.15-1.16 x the largest tensor)")
+check(abs(gguf_plan.LOOP_STAGE_MARGIN - 1.16) < 1e-9, "staging margin 1.16 (the residual against the unmargined fit is 1.149-1.164 x the largest tensor; the fit's +15 % covers the rest)")
+
+# 8c. critic-opus-10 L4: layers 18-23 hold bigger expert tensors (the multi-pass case: a later CPU layer needs more room than the first ones), and the scalar fallback
+INK2 = os.path.join(tmp, "inkling-loop-big.gguf")
+inkling(INK2, big=range(18, 24))
+calls = []
+real_for = gguf_plan.loop_stage_mib_for
+gguf_plan.loop_stage_mib_for = lambda path, n, layers=None: (calls.append(n), real_for(path, n, layers))[1]
+seen_multi = False
+for f in (13.5, 14.0, 14.5, 15.0, 16.0):
+    del calls[:]
+    kw = dict(free=f * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)
+    bt = gguf_plan.tune(INK2, 65536, loop_stage_mib=668, loop_stage_by_tensor=True, **kw)
+    if bt.get("loop_stage_dropped") or int(bt["n_cpu_moe"]) == 0:
+        check(bt.get("loop_stage_dropped") is True and int(bt["n_cpu_moe"]) <= 12, f"big tensors at {f} GiB: room for the copies would put a loop layer on the CPU: the plan is the unstaged one, marked dropped (critic-opus-8 L1 fixed point must not return a plan with no room and all once layers on the CPU)")
+        continue
+    need = real_for(INK2, int(bt["n_cpu_moe"]))
+    got = bt["compute_mib"] - gguf_plan.loop_compact_mib(65536, bt["ub"])
+    check(need is not None and got >= need - 1.5 and abs(bt.get("loop_stage_used_mib", -1) - got) < 1.5, f"big tensors at {f} GiB: {bt['n_cpu_moe']} CPU layers, room {got:.0f} MiB covers the layers it holds ({need:.0f} MiB), printed as the room kept")
+    seen_multi = seen_multi or len(calls) > 1
+check(seen_multi, "at least one plan needed a second pass (room for the bigger later tensors moved the layer count)")
+gguf_plan.loop_stage_mib_for = lambda path, n, layers=None: None                # no per-tensor figure: the scalar room, the old plan
+fb = gguf_plan.tune(INK2, 65536, loop_stage_mib=668, loop_stage_by_tensor=True, free=16.0 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)
+sc = gguf_plan.tune(INK2, 65536, loop_stage_mib=668, free=16.0 * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)
+check(fb["n_cpu_moe"] == sc["n_cpu_moe"] and abs(fb["compute_mib"] - sc["compute_mib"]) < 0.01, f"no per-tensor figure: the scalar plan ({fb['n_cpu_moe']} CPU layers, {fb['compute_mib']:.0f} MiB)")
+_why = next((x.get("why", "") for x in fb["inputs"] if x["setting"] == "gpu_compute_mib"), "")
+check("largest once-used layer" in _why and "x 1.16" not in _why, "the scalar fallback names its source in the plan line")
+gguf_plan.loop_stage_mib_for = real_for
+_why = next((x.get("why", "") for x in bt["inputs"] if x["setting"] == "gpu_compute_mib"), "")
+check("x 1.16" in _why and "+8 %" not in _why, "the by-tensor plan line names the margin x 1.16")
 
 # 9. LAUNCHER-1598: a typed -ub above 1024 on a compact-bias build is planned with the compact line carried up in -ub, not the dense bias (48 GiB at 64k -ub 4096)
 _kw9 = dict(free=13.58 * GiB, want_cache=False, ub=4096, plugin=True, loop_compact_fit=True)

@@ -694,7 +694,7 @@ for _kw, _word in (({"always_plugin": True}, "--always-plugin"), ({"fast": "kv"}
     if _kw:
         check("769" in _w and "384" in _w and "forecast" in _w and "test PC" in _w, f"{_word}: the line carries the measured prompt-speed cost of the plugin on this model, labelled")
 
-# LAUNCHER-1303 (a): op-offload's staging room = the largest expert TENSOR of the layers on the CPU +8 % (PC 4k / 8k / 16k: 419-424 MiB real vs the unmargined fit, the old layer-sized figure was 244-249 MiB too high)
+# LAUNCHER-1303 (a): op-offload's staging room = the largest expert TENSOR of the layers on the CPU x 1.16 (PC 4k / 8k / 16k: 419-424 MiB real vs the unmargined fit, the old layer-sized figure was 244-249 MiB too high)
 _gm, _gl = gguf_plan.model_layout, gguf_plan.shards
 gguf_plan.shards = lambda p: [p]
 gguf_plan.model_layout = lambda p: {"expert_max_tensor_by_layer": {i: (445 if i in (20, 21) else 364.5) * MiB for i in range(24)}}

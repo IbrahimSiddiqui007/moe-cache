@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LAUNCHER-1303 (a): op-offload's staging room is sized from the largest expert tensor of the layers on the CPU (+8 %), not the largest once-used layer. A laptop that holds the
+"""LAUNCHER-1303 (a): op-offload's staging room is sized from the largest expert tensor of the layers on the CPU (x LOOP_STAGE_MARGIN), not the largest once-used layer. A laptop that holds the
 real Inkling 2 Mini UD-IQ4_XS header (CI does not: skipped). The synthetic parts are in tests/inkling_loop_test.py.
    python3 tests/loop_stage_tensor_test.py"""
 import os, sys
