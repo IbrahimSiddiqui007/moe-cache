@@ -74,6 +74,7 @@ def set_env(env, key, value):
 class Candidate:
     def __init__(self, cid, label, edits):
         self.id, self.label, self.edits = cid, label, edits       # edits: [{"dim", "flag"|"env", "value"|"delta"}]
+        self.ub_untested = None     # LAUNCHER-1563 (C0 only): the plan's -ub when the probe prompt is too short to rank a bigger one (-ub x2 above PROMPT_TOKENS): said in the summary
         self.load_cap = None        # seconds: the runner stops a load that takes longer ({"slow_load": True}); set on C0 only (SLOW_LOAD_S)
 
     @property
@@ -177,6 +178,8 @@ def build_candidates(cmd, env, locked, ctx, n_layers=None, walk=False, mtp=False
     if "ub" not in locked and ub is not None and str(ub).isdigit():
         u = int(ub)
         alt = u * 2
+        if alt > PROMPT_TOKENS:
+            c0.ub_untested = u
         if alt <= PROMPT_TOKENS:
             byid[f"ub{alt}"] = Candidate(f"ub{alt}", f"-ub {alt} (plan: {u})", [{"dim": "ub", "flag": "-ub", "value": str(alt), "also": ["--ubatch-size"]}])
     if "ramlock" not in locked:
@@ -624,6 +627,7 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
     total = clock() - t0
     base = rows[0] if rows else None
     res = {"rows": rows, "total_s": round(total, 1), "budget_s": budget_s, "agent": agent, "prompt_tokens": PROMPT_TOKENS, "decode_tokens": DECODE_TOKENS,
+           "ub_untested": getattr(cands[0], "ub_untested", None) if cands else None,
            "tuned_at": time.strftime("%Y-%m-%d %H:%M"), "picked": "C0", "changed": False, "score_prompt": SCORE_PROMPT_AGENT if agent else SCORE_PROMPT,
            "tune_id": os.urandom(8).hex()}        # LAUNCHER-1466: one tune's identity (tuned_at is per minute)
     if conv:
@@ -829,6 +833,10 @@ def summary_lines(result, cached=False, skipped=(), locked=None, ran=None):
         # LAUNCHER-1464 (trap 7, token-mode row tune-ub): said where it happens, every start that uses the pick
         out.append("moe-cache: auto-tune: this pick changes the micro-batch (-ub), which changes the rounding: answers can differ slightly from the first start's and "
                    "plain llama.cpp's (--exact, MOE_CACHE_NO_AUTOTUNE=1 or your own --ub keeps the plan's -ub)")
+    if result.get("ub_untested"):
+        # LAUNCHER-1563: the probe reads a short prompt, so a bigger micro-batch cannot be told apart from the plan's; say it instead of looking tuned
+        out.append(f"moe-cache: auto-tune: the micro-batch (-ub {result['ub_untested']}) was NOT tuned: the probe prompt has {result.get('prompt_tokens', PROMPT_TOKENS)} tokens, "
+                   f"too short to rank -ub {int(result['ub_untested']) * 2}; the plan's own -ub rule stands (--ub N sets it)")
     if locked:
         out.append("moe-cache: auto-tune: left alone (yours or not applicable): " + ", ".join(f"{d} ({w})" for d, w in sorted(locked.items())))
     if skipped:
