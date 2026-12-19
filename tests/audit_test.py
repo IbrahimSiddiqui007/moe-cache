@@ -128,6 +128,10 @@ gg = os.path.join(TMP, "fake.gguf"); open(gg, "wb").write(b"GGUF" + b"\0" * 64)
 def free():
     k = _s.socket(); k.bind(("127.0.0.1", 0)); p = k.getsockname()[1]; k.close(); return p
 main_port = free()
+audit_ports = []                                       # the exact-mode server's ports, as the OS assigned them (not the fixed 8190-8199 range another run may hold)
+def _audit_port(self, near):
+    p = free(); audit_ports.append(p); return p
+ui.AuditJob.free_port = _audit_port
 main = ui.Runner()
 check(not ui.audit_plan(main, 1024)["ok"], "the plan says 'start the model first' when no server runs")
 main.start({"model": gg, "mode": "fast", "engine": "auto", "mtp": True, "agent": True, "no_warm": False, "leave_room": False, "no_long_prompt": False, "approx": "safe", "port": main_port, "ctx": 4096, "ram": 1.5,
@@ -152,7 +156,7 @@ check(r["detail"]["2"]["exact"] == "sat" and r["detail"]["2"]["piece"] == " ran"
 log = [l for _, l in main.log]
 check(main.state == "ready", "beside: the running server is untouched")
 time.sleep(1.5)
-check(all(not ui.mc.port_busy(p) for p in range(8190, 8200)), "beside: the exact-mode server is stopped afterwards")
+check(audit_ports and all(not ui.mc.port_busy(p) for p in audit_ports), "beside: the exact-mode server is stopped afterwards")
 
 job2 = ui.AuditJob()
 job2.start(main, 1024, msgs, "the cat sat")

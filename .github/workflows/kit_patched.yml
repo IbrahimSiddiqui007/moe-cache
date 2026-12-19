@@ -91,3 +91,15 @@ jobs:
           if ($t -match "ggml-moe-cache-api3.dll") { throw "kit: check names the API 3 DLL" }
           if ($t -notmatch "plugin loads .*yes") { throw "kit: the plugin does not load" }
           if ($t -notmatch "cache runs .*yes") { throw "kit: the cache did not compute" }
+      - name: The kit's own llama-perplexity runs the plugin (TOOLS-1504/1543 critic 46a103a7) - a tiny plugin-base KL gate from the assembled kit
+        run: |
+          $k = "$env:RUNNER_TEMP\kit\moe-cache-v0.0.0-ci-windows-x64"
+          python tools\quality_gate.py --llama-server "$k\llama\llama-server.exe" --perplexity "$k\llama\llama-perplexity.exe" --model "$env:GITHUB_WORKSPACE\dl\granite.gguf" `
+            --lib "$k\ggml-moe-cache-api4.dll" --base-lib --level exact --smoke --report-only --no-tasks --no-floor --chunks 1 --ngl 0 `
+            --ram-env MOE_CACHE_SIZE_GIB=0.2 --out "$env:RUNNER_TEMP\kitgate" 2>&1 | Tee-Object $env:RUNNER_TEMP\kitgate.txt
+          if ($LASTEXITCODE -ne 0) { throw "kit gate: quality_gate.py exited $LASTEXITCODE" }
+          $g = Get-Content "$env:RUNNER_TEMP\kitgate\gate.json" -Raw | ConvertFrom-Json
+          if ($g.base -ne "plugin") { throw "kit gate: the base was not the plugin base" }
+          if ($null -eq $g.kld) { throw "kit gate: no KL result from the kit's llama-perplexity" }
+          # the gate itself stops (exit 2) when the plugin line is missing from the base or candidate log, so exit 0 means the plugin ran in both
+          Write-Host "kit gate: plugin base KL from the kit's own build: mean KLD $($g.kld), same top $($g.top1) %"

@@ -379,9 +379,15 @@ for name, declared, tensors, want in [("head", 1, ["blk.0.attn_q.weight", "blk.1
 # the tuner's line names the model's own layers apart from the MTP head's block (it has experts too: Qwen3.6 41 = 40 + 1)
 _p = os.path.join(_md, "mtpexp.gguf"); _gguf(_p, 1, ["blk.0.ffn_up_exps.weight", "blk.1.ffn_up_exps.weight", "blk.1.nextn.eh_proj.weight"])
 _l = gguf_plan.model_layout(_p)
-_w = [w for w in gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False)["why"] if "stay on the GPU" in w]
+_w = [w for w in gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False, mtp=True)["why"] if "stay on the GPU" in w]
 check(_l["n_layers"] == 2 and _l["mtp_blocks"] == 1 and _w and _w[0].startswith("1 of 1 layers of experts, plus the MTP head's block"),
-      f"tuner wording with an MTP block: {_l.get('mtp_blocks')} block, {_w}")
+      f"tuner wording with an MTP block (MTP on): {_l.get('mtp_blocks')} block, {_w}")
+# LAUNCHER-1577: MTP off (the default): the head's block is not in the model; it takes no GPU room and --n-cpu-moe counts the model's own layers only
+_r = gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False)
+check(_r["n_cpu_moe"] == 0 and any(w.startswith("1 layers of experts stay on the GPU") for w in _r["why"]), f"MTP off: the head's block is left out of the layer fit ({_r['n_cpu_moe']}, {[w for w in _r['why'] if 'stay on' in w]})")
+# the head's block must not take a layer's room: 1 real layer of room + the head's share fits ONE layer with MTP on, ONE real layer with it off (never the head instead of a real one)
+_by = _l["expert_bytes_by_layer"]
+check(gguf_plan.gpu_layers_that_fit(dict(_l, n_layers=1, expert_bytes_by_layer={0: _by[0]}), _by[0]) == 1, "gpu_layers_that_fit on the model's own layers only")
 _h, _d = gguf_plan.mtp_layers(model)
 check(_h == 0 or _d >= 1, f"mtp_layers on the test model: {_h} head layer(s), header declares {_d} (a file with nextn tensors declares them)")
 D = L.mtp_decide
@@ -794,5 +800,59 @@ check(_r1 == "/k/lib.so" and "plugin file: /k/lib.so" in _t[:_mid] and "could no
 
 if _env_lib is not None:
     os.environ["MOE_CACHE_LIB"] = _env_lib
+
+# LAUNCHER-741 (g): KV of MLA and plain sliding-window headers is counted from the header, not the flat 40 KB per token
+_orig_meta, _orig_shards = gguf_plan.read_meta, gguf_plan.shards
+try:
+    gguf_plan.shards = lambda p: [p]
+    _GLM = {"general.architecture": "glm", "glm.block_count": 48, "glm.nextn_predict_layers": 1, "glm.attention.head_count": 32, "glm.attention.kv_lora_rank": 512,
+            "glm.attention.key_length_mla": 192, "glm.rope.dimension_count": 64}
+    gguf_plan.read_meta = lambda p: _GLM
+    check(abs(gguf_plan.kv_bytes("g.gguf", 65536) - 47 * (512 + 64) * 2 * 65536) < 1, "MLA header: latent + rope per token and layer (47 layers, f16), not the flat 40 KB")
+    check(gguf_plan.kv_bytes("g.gguf", 65536, True) < gguf_plan.kv_bytes("g.gguf", 65536), "MLA: q8_0 KV is smaller than f16")
+    _r = gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False)
+    _kvn = [n for n in _r.get("inputs", []) if n.get("setting") == "gpu_kv_mib"]
+    check(gguf_plan.kv_is_mla("g.gguf") and _kvn and "ASSUMED" in str(_kvn[0]) and "has_v = !is_mla" in str(_kvn[0]), f"MLA KV is labelled assumed in the plan note ({str(_kvn[:1])[:140]})")
+    gguf_plan.read_meta = lambda p: dict(_GLM, **{"glm.rope.dimension_count": None})
+    check(gguf_plan.kv_bytes("g.gguf", 65536) is None, "MLA header without the rope size: None (the flat figure stays, said by the callers)")
+    # (plain sliding-window models: swa-slots-1 on experimental owns swa_kv_bytes and its tests; the 741 g version of it was dropped in the merge)
+finally:
+    gguf_plan.read_meta, gguf_plan.shards = _orig_meta, _orig_shards
+
+
+# LAUNCHER-741 (c): the Flash-Next table figure says it is not measured for a shape that has no row of its own (and says nothing of the kind for the two shapes that have one)
+_r_unknown = gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False)
+_cn = [n for n in _r_unknown.get("inputs", []) if n.get("setting") == "gpu_compute_mib"]
+check(_cn and "NOT measured for this model's shape" in str(_cn[0]), f"table fallback for an unknown shape is labelled ({str(_cn[:1])[:160]})")
+
+
+# LAUNCHER-1585: free=None with reread=False (the launcher's call) never looks at this host's GPU; the default call (standalone planner, tests) still does
+_orig_fv = gguf_plan.free_vram_bytes
+try:
+    gguf_plan.free_vram_bytes = lambda: 24 * 2**30          # "this host has an NVIDIA card with 24 GiB free"
+    _no = gguf_plan.tune(_p, 4096, free=None, want_cache=False, reread=False)
+    check(_no["n_cpu_moe"] == 999 and any("no GPU memory information" in w for w in _no["why"]), f"1585: the launcher found no GPU figure: the plan does not borrow this host's card ({_no['n_cpu_moe']})")
+    _yes = gguf_plan.tune(_p, 4096, free=None, want_cache=False)
+    check(_yes["n_cpu_moe"] != 999, "1585: the standalone call (reread default) still reads the machine")
+finally:
+    gguf_plan.free_vram_bytes = _orig_fv
+
+
+# LAUNCHER-1592: the load recorder and tune() use ONE layout of the model as llama-server loads it. With MTP off the head's layer (experts and non-expert tensors) is not in
+# memory: the stored 'weights' (model buffer minus the experts placed on the GPU) must come out as the real non-expert weights, not that figure minus the head's experts.
+_p = os.path.join(_md, "mtpexp2.gguf"); _gguf(_p, 1, ["blk.0.ffn_up_exps.weight", "blk.1.ffn_up_exps.weight", "blk.1.nextn.eh_proj.weight"])
+_l = gguf_plan.model_layout(_p)                         # layers 0 and 1, layer 1 is the MTP head (blk.1.nextn.*)
+_lo = gguf_plan.loaded_layout(_l, False, True)
+_lh = gguf_plan.loaded_layout(_l, False, False)
+check(_lo is _l and gguf_plan.loaded_layout(_l, True, False) is _l, "1592: head loaded (an older server) or MTP on: the layout is the file's own")
+check(_lh["n_layers"] == 1 and _lh["mtp_blocks"] == 0 and 1 not in _lh["expert_bytes_by_layer"] and 0 in _lh["expert_bytes_by_layer"],
+      f"1592: MTP off, a server that skips the head: the head's layer is gone from the layout ({_lh['n_layers']} layers, {sorted(_lh['expert_bytes_by_layer'])})")
+_exp = gguf_plan.gpu_expert_bytes(_l, 0); _exp_ld = gguf_plan.gpu_expert_bytes(_lh, 0)
+check(_exp_ld < _exp, "1592: the experts counted on the GPU for the recorder shrink by the head layer's experts")
+_real_model_mib = (gguf_plan.gpu_fixed_weights_bytes(_l, skip_mtp=True) + _exp_ld) / 2**20       # what llama-server would report as the model buffer
+_stored = _real_model_mib - _exp_ld / 2**20
+_probe = gguf_plan.gpu_fixed_weights_bytes(_l, skip_mtp=True) / 2**20
+check(abs(_stored - _probe) < 0.3 * 1024, f"1592: stored 'measured' weights {_stored:.1f} MiB vs probe {_probe:.1f} MiB are within 0.3 GiB (before the fix the stored figure was {_real_model_mib - _exp / 2**20:.1f})")
+
 print(f"planner checks: {len(fails)} failed")
 sys.exit(1 if fails else 0)

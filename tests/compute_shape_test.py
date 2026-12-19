@@ -75,8 +75,9 @@ try:
     new = gguf_plan.tune(MODEL, 65536, llama_build=12969, **base)
     check(new["ub"] == 2048 and abs(new["compute_mib"] - 845) < 1 and "shape" in new.get("compute_note", ""), f"measured shape on b12969: the shape's table ({new['compute_mib']}), said")
     check(new["n_cpu_moe"] < old["n_cpu_moe"], f"fewer CPU expert layers ({new['n_cpu_moe']} < {old['n_cpu_moe']})")
-    for kw, why in ((dict(), "build unknown"), (dict(llama_build=11966), "an older build"), (dict(llama_build=11966, measured={"buffers": {4096: {"compute_mib": 969}}}), "an older build with a recorded -ub 4096 load (no scaling either)"), (dict(llama_build=12969, plugin=False), "stock llama-server"),
+    for kw, why in ((dict(), "build unknown"), (dict(llama_build=11966), "an older build"), (dict(llama_build=11966, measured={"buffers": {4096: {"compute_mib": 969}}}), "an older build with a recorded -ub 4096 load (no scaling either)"),
                     (dict(llama_build=12969, kv_q8=True), "a q8_0 KV cache")):
+        # stock llama-server at 64k is no longer in this list: LAUNCHER-1323 gives it the shape row (tests/launcher1323_1519_test.py)
         t = gguf_plan.tune(MODEL, 65536, **base, **kw)
         check(t["compute_mib"] != new["compute_mib"] and "compute_note" not in t, f"{why}: not the shape's table")
     lp = gguf_plan.tune(MODEL, 65536, llama_build=12969, long_prompt=True, **base)

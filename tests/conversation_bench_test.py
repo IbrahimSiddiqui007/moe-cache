@@ -490,5 +490,23 @@ r24 = cb.run_conversation(u24, "stock", 8192, 32, 42, "", "m", 30, None, 2, None
 check(all(q["chat_template_kwargs"] == {"enable_thinking": False, "reasoning_effort": "none"} for q in S24.requests) and r24["reasoning_effort_sent"] == "none",
       "the launcher's fixed Inkling template still reads reasoning_effort: the bench sends enable_thinking false and reasoning_effort none, as a client would")
 
+# F3 (critic 4082b866): build_record keeps each run's own answer hash (conversation_bench itself never calls outputs_from; its record says 'not checked'): the same questions, different answers per arm -> different text hashes per arm, never the user-turn hash
+def with_answers(run, answers):
+    r = json.loads(json.dumps(run)); r["settings"] = run.get("settings")
+    for tn, a in zip(r["turns"], answers): tn["answer_sha256"] = a
+    return r
+nt = len(rs["turns"])
+ra_ = with_answers(rs, ["aa%d" % k for k in range(nt)]); rb_ = dict(with_answers(rs, ["bb%d" % k for k in range(nt)]), arm="moe-cache")
+recx = cb.build_record([ra_, rb_, dict(rb_), dict(ra_)], ns4)
+by = recx["outputs"]["text_sha256_by_arm"]
+check(isinstance(by, dict) and len(by) == 2 and by["stock"] != by["moe-cache"] and len(by["stock"]) == 1 and len(by["moe-cache"]) == 1, f"build_record: two arms with different answers get different text hashes ({by})")
+check(rr.NR != recx["runs"][0]["text_sha256"] != recx["runs"][1]["text_sha256"], "build_record: each run entry carries its own answer hash, not the shared user-turn hash")
+rc_ = with_answers(rs, ["aa%d" % k for k in range(nt)]); rc_["turns"][0]["answer_sha256"] = None
+check(cb.answers_sha256(rc_) == rr.NR and rr.outputs_from([rr.run_entry("stock", 1, {"text_sha256": rr.NR, "decode_tps": 1.0}, None)])["text_sha256_by_arm"] == rr.NR, "a run with an unhashed turn has no hash (not recorded)")
+# TOOLS-1522: the record's text hash follows the ANSWERS, not the user turns (two models, same questions, different answers -> different hash)
+ra = {"user_turns_sha256": "same", "turns": [{"answer_sha256": "aaaa"}, {"answer_sha256": "bbbb"}]}
+rb = {"user_turns_sha256": "same", "turns": [{"answer_sha256": "aaaa"}, {"answer_sha256": "cccc"}]}
+check(cb.answers_sha256(ra) != cb.answers_sha256(rb) and cb.answers_sha256(ra) == cb.answers_sha256(json.loads(json.dumps(ra))), "text_sha256: two different answer sets give two hashes, equal answers equal")
+check(cb.answers_sha256({"turns": [{"answer_sha256": "a"}, {}]}) == rr.NR and cb.answers_sha256({"turns": []}) == rr.NR, "text_sha256: a turn without an answer hash is 'not recorded', never a made-up hash")
 print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

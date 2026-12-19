@@ -206,6 +206,7 @@ jobs:
           & "$dir\llama-perplexity.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "llama-perplexity.exe --version failed (exit $LASTEXITCODE)" }
           & "$dir\llama-server.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "llama-server.exe --version failed (exit $LASTEXITCODE)" }
           $body = '{"prompt":"The quick brown fox jumps over the lazy dog. The quick brown fox","n_predict":100,"temperature":0,"seed":1,"cache_prompt":false}'
           $p = Start-Process "$dir\llama-server.exe" -ArgumentList "-m","granite.gguf","-ngl","0","-ub","2048","-b","2048","-c","4096","--port","8101","--no-warmup" -RedirectStandardError "smoke.err" -RedirectStandardOutput "smoke.out" -PassThru
           $ok = $false

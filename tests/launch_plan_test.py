@@ -329,6 +329,8 @@ def vk_pin_test(model):
                 bad += 0 if ok else 1
             case("PC layout, hand-over on -> raw 1, --device Vulkan0, said", "win_igpu", [], [], HO,
                  ["GGML_VK_VISIBLE_DEVICES=1", "--device Vulkan0", "llama.cpp sees only AMD Radeon RX 9070 XT", "so it is Vulkan0 there"], ["--device Vulkan1"])
+            case("hand-over 2 (the PC pairs' value) -> pinned, the start line prints =2 not =1", "win_igpu", [], [], dict(GGML_SCHED_HANDOVER="2"),
+                 ["GGML_VK_VISIBLE_DEVICES=1", "the hand-over is on (GGML_SCHED_HANDOVER=2)"], ["(GGML_SCHED_HANDOVER=1)"])
             case("lavapipe first in the raw order -> raw 2", "win_lavapipe", [], [], HO, ["GGML_VK_VISIBLE_DEVICES=2", "--device Vulkan0"], ["GGML_VK_VISIBLE_DEVICES=1"])
             case("hand-over off -> the old plan, no variable", "win_igpu", [], [], {}, ["--device Vulkan1"], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
             case("your --device after -- -> yours, no variable", "win_igpu", [], ["--device", "Vulkan0"], HO, [], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
@@ -336,6 +338,8 @@ def vk_pin_test(model):
             case("--cpu-only -> no variable", "win_igpu", ["--cpu-only"], [], HO, [], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
             case("--multi-gpu -> no variable", "win_igpu", ["--multi-gpu"], [], HO, [], ["GGML_VK_VISIBLE_DEVICES", "llama.cpp sees only"])
             case("--exact -> no variable", "win_igpu", ["--exact"], [], HO, ["--device Vulkan1"], ["llama.cpp sees only"])
+            case("your own GGML_VK_VISIBLE_DEVICES, hand-over off -> nothing said", "win_igpu", [], [], dict(GGML_VK_VISIBLE_DEVICES="1"),
+                 [], ["is kept", "llama.cpp sees only"])
             case("your own GGML_VK_VISIBLE_DEVICES -> kept, said", "win_igpu", [], [], dict(HO, GGML_VK_VISIBLE_DEVICES="1"),
                  ["your GGML_VK_VISIBLE_DEVICES=1 is kept"], ["llama.cpp sees only"])
             MACHINES["win_dup"] = dict(MACHINES["win"], listing=igpu_first, raw_env=raw_env(raw_devs + [raw_devs[1]]))

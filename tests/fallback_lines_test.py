@@ -58,5 +58,34 @@ check(any("paging watch" in m and "stops" in m for m in msgs), f"watch_room: a c
 # 4. the room figure that is not plausible (source check: the line is next to the fallback)
 src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
 check('say_once("room_implausible"' in src and src.index('say_once("room_implausible"') > src.index("room = real_room_mib(min(by_card, by_driver), 0.0)"), "GPU room: the implausible-figure fallback has its line")
+# 5. LAUNCHER-1158 (critic): the >64-CPU Windows case is not "could not be read"; plan.py says moe-cache:; run as a script there is ONE moe_cache module
+mc.WINDOWS = True
+orig_wc, orig_groups = mc.win_cores, getattr(mc.win_cores, "groups", 1)
+def fake_wc():
+    fake_wc.groups = 2
+    return []
+mc.win_cores = fake_wc
+mc._SAID_ONCE.clear()
+n3, e3 = capture(mc.physical_cores)
+mc.win_cores, mc.WINDOWS = orig_wc, False
+check("more than 64 logical CPUs" in e3 and "could not be read" not in e3, f"more than 64 CPUs: its own line, not 'could not be read' ({e3.strip()[:70]})")
+check('"plan.py:' not in open(os.path.join(HERE, "planner", "plan.py"), encoding="utf-8").read(), "plan.py fallback lines start with moe-cache:")
+import tempfile, shutil, subprocess
+tmp = tempfile.mkdtemp()
+try:
+    for d in ("bin", "planner"):
+        shutil.copytree(os.path.join(HERE, d), os.path.join(tmp, d))
+    shutil.copy(os.path.join(HERE, "models.json"), tmp)
+    if os.path.isdir(os.path.join(HERE, "profiles")):
+        shutil.copytree(os.path.join(HERE, "profiles"), os.path.join(tmp, "profiles"))
+    f = os.path.join(tmp, "bin", "moe_cache.py")
+    s2 = open(f, encoding="utf-8").read()
+    tail = "    sys.exit(exit_status(main()))"
+    assert tail in s2
+    open(f, "w", encoding="utf-8").write(s2.replace(tail, '    import moe_cache_pick as pk; print("SAME-MODULE", pk.mc is sys.modules["__main__"]); sys.exit(0)'))
+    out = subprocess.run([sys.executable, f, "--version"], capture_output=True, text=True, timeout=60)
+    check("SAME-MODULE True" in out.stdout, f"run as a script, moe_cache_pick sees the running module, not a second copy ({(out.stdout + out.stderr).strip()[-80:]})")
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
 print("fallback lines: " + (f"{fails} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

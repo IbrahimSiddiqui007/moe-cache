@@ -1,0 +1,9 @@
+ggml_vulkan: Device memory allocation of size 998244352 failed.
+ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory
+0.08.810.654 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate Vulkan1 buffer of size 998244352
+0.08.901.517 E llama_init_from_model: failed to initialize the context: failed to allocate buffer for kv cache
+0.08.901.524 E cmn  common_init_: failed to create context with model 'D:\models\qwen38_27b\Qwen3.8-27B-UD-Q3_K_XL.gguf'
+0.08.901.531 E cmn  common_init_: failed to create context with model 'D:\models\qwen38_27b\Qwen3.8-27B-UD-Q3_K_XL.gguf'
+0.08.901.534 E srv    load_model: failed to create_context with model 'D:\models\qwen38_27b\Qwen3.8-27B-UD-Q3_K_XL.gguf'
+0.08.901.539 I srv    operator(): operator(): cleaning up before exit...
+0.08.903.106 E srv  server_run_i: exiting due to model loading error

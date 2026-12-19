@@ -412,7 +412,7 @@ DENSE_GPU_MARGIN = (0.5 + 0.3) * GIB      # critic m-h: the plan's 0.5 GiB margi
 
 
 def dense_fit_words(size, ram_cap, vram=None, kv=None, vram_free=False):
-    """(key, words) for a dense file of `size` bytes: where it fits. key: gpu | ram | split | drive | unknown. ram_cap: bytes the server may use; vram: GPU bytes (None = no GPU
+    """(key, words) for a dense file of `size` bytes: where it fits. key: gpu | spill (fits RAM, not the GPU, a GPU is there) | ram | split | drive | unknown. ram_cap: bytes the server may use; vram: GPU bytes (None = no GPU
     or unknown, 0 = a GPU with nothing free), FREE bytes when vram_free else the card's TOTAL (the picker does not read free memory: the words say which). The GPU fit is an
     ESTIMATE: f16 KV cache for kv bytes plus DENSE_GPU_MARGIN (critic m-b, m-g, m-h). A dense model bigger than RAM alone is not 'read from the drive' while RAM and the GPU together hold it (critic M2)."""
     if not ram_cap:
@@ -423,6 +423,13 @@ def dense_fit_words(size, ram_cap, vram=None, kv=None, vram_free=False):
     if vram and size + (kv or 0) + DENSE_GPU_MARGIN <= vram:
         return "gpu", (f"estimate: weights and f16 KV cache fit in {which}" if kv else f"estimate: weights fit in {which} (the KV cache for your context is not counted)")
     if need <= ram_cap:
+        if vram_free and vram == 0:        # LAUNCHER-1514 C1: nothing free on the card right now: all layers, not "part of them", and no quant fits a full card
+            return "spill", ("fits in RAM, but there is no free GPU memory right now: the launcher leaves the placement to llama.cpp's --fit, which can then put few or no layers on the GPU, so (forecast, not measured) expect it to run mostly on the CPU or in shared memory, which is much slower; "
+                             "free GPU memory (close the programs that hold it) and check again")
+        if vram or (vram_free and vram == 0):       # MODELS-731 (R22): a GPU is there (LAUNCHER-1514 N2: free memory 0 = a GPU with nothing free; the picker's total 0 = no GPU) and the file does not fit it: llama.cpp keeps the rest of the layers on the CPU / in shared memory, which is slow
+            return "spill", (f"fits in RAM but not in {which}" + (" with the KV cache" if kv else " (the KV cache is not counted)") + ": part of the layers run on the CPU or in shared memory, which is much slower "
+                             "(measured once on our test PC with an older launcher, 27B dense, 16 GB card, after 20k tokens: a 16.5 GB file 16.9 tok/s, a 14.3 GB file 28.8, a 13.2 GB file 35.0; a forecast); "
+                             "a smaller quant that fits the card is faster")
         return "ram", "fits in RAM"
     if vram and need <= ram_cap + vram:          # critic m2: the same headroom as the RAM step
         return "split", f"bigger than RAM alone, fits RAM and {which} together: part of the layers run on the CPU (slower)"
@@ -946,6 +953,8 @@ def recommend(spec, use, model=None):
         chosen = next(r for r in R if r[1])
     k, _, ctx, measured, why = chosen
     nothing = bool(not model and cap < NOTHING_FITS_BELOW_CAP_GB and not (k in local))     # GUI-1155: the last rule always matched, so an 8 GB machine was told to use a 22 GB model
+    hdd_nothing = bool(not model and not nothing and not drive_ok(k))     # DOCS-1546 (R22): the last rule always matched, so an HDD with a small RAM cap was told to use a model that reads experts from the disk
+    nothing = nothing or hdd_nothing
     sib = SIBLINGS.get(k)
     if sib and not model and k not in local and sib in local and drive_ok(sib):     # the other Flash-Next file is already here: no 66-76 GB download
         why = f"{MODELS[sib]['name']} is already on this machine (same model, {SIBLINGS_WHY[sib]}); otherwise: {why}"
@@ -1009,11 +1018,11 @@ def recommend(spec, use, model=None):
     args = (["--agent"] if use == "agents" else []) + ["--ctx", str(ctx)]
     alts = []
     for r in R:
-        if r is not chosen and r[1] and r[0] != k and r[0] not in (a["id"] for a in alts) and placeable(r[0]):
+        if r is not chosen and r[1] and r[0] != k and r[0] not in (a["id"] for a in alts) and placeable(r[0]) and drive_ok(r[0]):     # on a hard disk only models that fit in RAM (Codex 11c56798)
             alts.append({"id": r[0], "name": MODELS[r[0]]["name"], "why": r[4] + ("" if r[3] else " (untested on this class of machine)"),
                          "fit": fit(spec, r[0], r[2], use, local)})
-    for lk in local:      # a model that is already here is worth knowing about even when it is not the best fit
-        if lk != k and lk not in (a["id"] for a in alts) and len(alts) < 2:
+    for lk in local:      # a model that is already here is worth knowing about even when it is not the best fit (not on a hard disk when it is bigger than RAM)
+        if lk != k and lk not in (a["id"] for a in alts) and len(alts) < 2 and drive_ok(lk):
             alts.append({"id": lk, "name": MODELS[lk]["name"], "why": "already on this machine (not the best fit for it)",
                          "fit": fit(spec, lk, {"chat": 32768}.get(use, 65536), use, local)})
     if use == "agents" and k != "flash-next-iq3_xxs" and cap >= 24 and vram >= 12 and drive_ok("flash-next-iq3_xxs") and placeable("flash-next-iq3_xxs"):
@@ -1021,7 +1030,12 @@ def recommend(spec, use, model=None):
                      "why": f"the default Flash-Next file (3-bit, 193/202 tasks), moe-cache; long context measured with Q2_0 on {PC}: "
                             "speed figures follow in a later release (2026-10-28); Q2_0 is the smaller option (" + Q2_FAST + ")",
                      "fit": fit(spec, "flash-next-iq3_xxs", 65536, use, local)})
-    if nothing:
+    if hdd_nothing:
+        msg = (f"Nothing fits this machine well: the models are on a hard disk and the server may use {cap:.0f} GB of RAM; even the smallest candidate ({m['name']}, "
+               f"{m['size'] / 1e9:.0f} GB) is bigger than that, so its experts would be read from the hard disk while it answers. No recommendation. Put the models "
+               f"on an SSD (--models-dir), or choose a model yourself (--model); we have no speed to quote for a hard disk.")
+        warn.insert(0, msg); why = msg; measured = None; alts = []
+    elif nothing:
         msg = (f"Nothing fits this machine well: the server may use {cap:.0f} GB of RAM and {vram:.0f} GiB of VRAM, and the smallest model we ever ran ({m['name']}, "
                f"{m['size'] / 1e9:.0f} GB) was tried with 12 GB of RAM or more. No recommendation. You can still choose a model yourself (--model), but we have no speed to quote for it.")
         warn.insert(0, msg); why = msg; measured = None; alts = []
@@ -1173,7 +1187,9 @@ def update_settings(change):
 def apply(rec, settings=None):
     """Put the recommendation into the settings: "pick" (what was chosen and why) and, when the file is here, "last" (what Start, `server` and
     `on-demand` without a model use). settings=None: written to ui.json (update_settings). A dict: changed in place only (the control page saves
-    the two keys itself). Returns the settings."""
+    the two keys itself). Returns the settings. A result that recommends nothing (nothing_fits) is never saved: ValueError, settings untouched."""
+    if rec.get("nothing_fits"):          # DOCS-1546 (Codex 2d40ec48 M): "no recommendation" must not become the launcher's default model
+        raise ValueError("nothing fits this machine well, so there is no recommendation to save; choose a model yourself with --model")
     if settings is None:
         return update_settings(lambda s: apply(rec, s))
     s = settings
@@ -1342,6 +1358,10 @@ def pick(argv):
             r = recommend(dict(spec, local=find_local(model_folders(a.models_dir))), r["use"], a.model)
     elif not r["local"] and tty and r["download"]:
         mc.say("  (the hf command comes with: pip install -U huggingface_hub)")
+    if r.get("nothing_fits"):          # no recommendation: nothing to use or save, and no default-yes question
+        if a.apply:
+            raise SystemExit("moe-cache: nothing fits this machine well, so nothing was saved; choose a model yourself: moe_cache.py pick --use " + r["use"] + " --model NAME --apply")
+        return 0
     do = a.apply or (tty and not a.json and ask("use it (the launcher and the control page start this model by default)? [Y/n] ", "y") == "y")
     if do:
         apply(r)

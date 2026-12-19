@@ -1,0 +1,2814 @@
+{
+ "conditions": {
+  "baseline_check": "not recorded",
+  "cpu_temp_c": "not recorded",
+  "environment": {
+   "basis": "the snapshot with the highest RAM in use during the run",
+   "commit_free_gb": 52.93,
+   "ram_moe_cache_gb": 15.85,
+   "ram_rest_of_system_gb": 7.2,
+   "ram_total_gb": 31.15,
+   "ram_used_total_gb": 23.05,
+   "sampled_at": {
+    "end": {
+     "commit_free_gb": 52.93,
+     "ram_moe_cache_gb": 15.85,
+     "ram_rest_of_system_gb": 7.2,
+     "ram_total_gb": 31.15,
+     "ram_used_total_gb": 23.05,
+     "source": "gputaskman --json",
+     "t_s": 244.8,
+     "top_programs": [
+      [
+       "powershell",
+       0.59
+      ],
+      [
+       "Memory Compression",
+       0.41
+      ],
+      [
+       "explorer",
+       0.39
+      ],
+      [
+       "MsMpEng",
+       0.26
+      ],
+      [
+       "Secure System",
+       0.12
+      ]
+     ],
+     "vram_per_process": [
+      [
+       "moe-cache",
+       11.6,
+       0.16
+      ],
+      [
+       "dwm",
+       0.44,
+       0.04
+      ],
+      [
+       "explorer",
+       0.14,
+       0.0
+      ],
+      [
+       "AMDRSSrcExt",
+       0.13,
+       0.01
+      ],
+      [
+       "AMDRSServ",
+       0.07,
+       0.0
+      ],
+      [
+       "RadeonSoftware",
+       0.05,
+       0.01
+      ]
+     ],
+     "vram_total_gb": 15.81
+    },
+    "peak": {
+     "commit_free_gb": 52.93,
+     "ram_moe_cache_gb": 15.85,
+     "ram_rest_of_system_gb": 7.2,
+     "ram_total_gb": 31.15,
+     "ram_used_total_gb": 23.05,
+     "source": "gputaskman --json",
+     "t_s": 244.8,
+     "top_programs": [
+      [
+       "powershell",
+       0.59
+      ],
+      [
+       "Memory Compression",
+       0.41
+      ],
+      [
+       "explorer",
+       0.39
+      ],
+      [
+       "MsMpEng",
+       0.26
+      ],
+      [
+       "Secure System",
+       0.12
+      ]
+     ],
+     "vram_per_process": [
+      [
+       "moe-cache",
+       11.6,
+       0.16
+      ],
+      [
+       "dwm",
+       0.44,
+       0.04
+      ],
+      [
+       "explorer",
+       0.14,
+       0.0
+      ],
+      [
+       "AMDRSSrcExt",
+       0.13,
+       0.01
+      ],
+      [
+       "AMDRSServ",
+       0.07,
+       0.0
+      ],
+      [
+       "RadeonSoftware",
+       0.05,
+       0.01
+      ]
+     ],
+     "vram_total_gb": 15.81
+    },
+    "start": {
+     "commit_free_gb": 54.36,
+     "ram_moe_cache_gb": 9.52,
+     "ram_rest_of_system_gb": 7.16,
+     "ram_total_gb": 31.15,
+     "ram_used_total_gb": 16.67,
+     "source": "gputaskman --json",
+     "t_s": 1.8,
+     "top_programs": [
+      [
+       "powershell",
+       0.51
+      ],
+      [
+       "explorer",
+       0.39
+      ],
+      [
+       "Memory Compression",
+       0.38
+      ],
+      [
+       "MsMpEng",
+       0.26
+      ],
+      [
+       "Secure System",
+       0.12
+      ]
+     ],
+     "vram_per_process": [
+      [
+       "moe-cache",
+       11.57,
+       0.0
+      ],
+      [
+       "dwm",
+       0.44,
+       0.04
+      ],
+      [
+       "explorer",
+       0.14,
+       0.0
+      ],
+      [
+       "AMDRSSrcExt",
+       0.13,
+       0.01
+      ],
+      [
+       "AMDRSServ",
+       0.07,
+       0.0
+      ],
+      [
+       "RadeonSoftware",
+       0.05,
+       0.01
+      ]
+     ],
+     "vram_total_gb": 15.81
+    }
+   },
+   "samples": 9,
+   "source": "gputaskman --json",
+   "top_programs": [
+    [
+     "powershell",
+     0.59
+    ],
+    [
+     "Memory Compression",
+     0.41
+    ],
+    [
+     "explorer",
+     0.39
+    ],
+    [
+     "MsMpEng",
+     0.26
+    ],
+    [
+     "Secure System",
+     0.12
+    ]
+   ],
+   "vram_per_process": [
+    [
+     "moe-cache",
+     11.6,
+     0.16
+    ],
+    [
+     "dwm",
+     0.44,
+     0.04
+    ],
+    [
+     "explorer",
+     0.14,
+     0.0
+    ],
+    [
+     "AMDRSSrcExt",
+     0.13,
+     0.01
+    ],
+    [
+     "AMDRSServ",
+     0.07,
+     0.0
+    ],
+    [
+     "RadeonSoftware",
+     0.05,
+     0.01
+    ]
+   ],
+   "vram_total_gb": 15.81
+  },
+  "file_cache": "cold",
+  "gpu_temp_c": "not recorded",
+  "other_programs": "clean: yes (harness clean check before the run: programs with a window: none, programs over 0.5 GB RAM: none; Claude app processes counted by name at run start, not by the clean check: 0)",
+  "system_cpu_busy_before_pct": 0.1,
+  "system_ram_free_before_mib": 24746.0,
+  "uptime_h": 20.7,
+  "vram_in_use_before_mib": 1045.0
+ },
+ "created_utc": "2026-12-11 15:30",
+ "hardware": {
+  "cpu_cores": 16,
+  "cpu_model": "AMD Ryzen 9 7950X 16-Core Processor",
+  "cpu_threads": 32,
+  "gpu_driver": "32.0.32015.7029",
+  "gpu_model": "AMD Radeon RX 9070 XT",
+  "os": "Windows 11",
+  "os_build": "10.0.26300",
+  "power_plan": "Balanced",
+  "ram_gib": 31.1,
+  "ram_speed_mts": 6000,
+  "ram_type": "DDR5",
+  "storage": {
+   "drive": "D:",
+   "interface": "NVMe",
+   "model": "SanDisk Extreme 1TB X3N"
+  },
+  "vram_mib": 16304.0
+ },
+ "model": {
+  "file": "Inkling-2-Mini-UD-IQ4_XS.gguf",
+  "quant": "IQ4_XS",
+  "sha256_full": "not recorded",
+  "sha256_head16MiB": "9b78921d1c0a4894",
+  "size_gb": 15.73,
+  "source_url": "not recorded"
+ },
+ "notes": [
+  "merged by tools/chainkit_merge_runs.py from 4 single-run records; every number copied unchanged, only arm and index set; settings, software and conditions are the first run's (each run's own kit, -ub and command are listed below); text_sha256 is 'not recorded' where the source held the prompt's hash; user folder names are replaced by <user>; protocol is the same for every run except the fields listed as differing by arm",
+  "protocol differs by arm (declared): sampler: v0.3.9.2: greedy, cache_prompt on, chat template of the model, thinking off, answer hint on; v0.3.10-rc-2ba11ca9: greedy, cache_prompt on, chat template of the model, thinking off, reasoning_effort none sent, answer hint on",
+  "protocol differs by arm (declared): prompt_tokens: v0.3.9.2: 58438; v0.3.10-rc-2ba11ca9: 58476",
+  "chain31 item ink_rel64 (chain n1211d, 2026-12-11), PC, Inkling 2 Mini UD-IQ4_XS, 64k six-turn replay, thinking off on both arms (same template file), MTP off; source handover sessions/chain31/files/records/n1211d_1214/ink_rel64_*",
+  "the v0.3.9.2 arm is v0.3.9.2's default with its start-up auto-tune: both v0.3.9.2 runs planned -ub 128 and the auto-tune picked and ran -ub 256 (server logs: run 1 'picked ub256', run 4 'picked ub256'; run 1's record still says -ub 128, the plan); the v0.3.10 runs ran -ub 512; the two v0.3.9.2 runs read prompts at 305.18 and 304.97 tok/s",
+  "file cache: all four records say 'cold' (conditions.file_cache, copied from run 1); the load times (run 1 159.4 s, runs 2-4 12.1 / 12.1 / 16.1 s) suggest only run 1 loaded from a cold file cache: an inference, not recorded",
+  "run 1 (v0.3.9.2): n1211d_1214/ink_rel64_1_A/record.json; moe-cache 0.3.9.2 cc1ff1e, llama.cpp b12969, -ub 128 in its record (the server log says which -ub ran), file_cache cold in its record, created 2026-12-11 15:30; server command: env MOE_CACHE_LIB=D:\\kits\\v0392rel\\moe-cache-v0.3.9.2-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\inkling\\models\\Inkling-2-Mini-UD-IQ4_XS.gguf -ngl 99 --n-cpu-moe 0 -c 65536 -fa on --load-mode mmap --no-warmup --port 8099 --chat-template-file C:/dl/n1211d_tpl/templates/thinking-off-6d6807ccf60e.jinja --alias ir64_ --device Vulkan1 --jinja --ctx-checkpoints 8 -ub 128 -b 2048 -ot blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU --no-op-offload --cache-ram 2048",
+  "run 2 (v0.3.10-rc-2ba11ca9): n1211d_1214/ink_rel64_2_B/record.json; moe-cache 0.3.10 2ba11ca, llama.cpp b12969, -ub 512 in its record (the server log says which -ub ran), file_cache cold in its record, created 2026-12-11 15:34; server command: env MOE_CACHE_LIB=D:\\kits\\2ba11ca9\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\inkling\\models\\Inkling-2-Mini-UD-IQ4_XS.gguf -ngl 99 --n-cpu-moe 0 -c 65536 -fa on --load-mode mmap --no-warmup --port 8099 --alias ir64_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/<user>/.cache/moe-cache/templates/thinking-off-6d6807ccf60e.jinja -ub 512 -b 2048 -ot blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU --cache-ram 2048",
+  "run 3 (v0.3.10-rc-2ba11ca9): n1211d_1214/ink_rel64_3_B/record.json; moe-cache 0.3.10 2ba11ca, llama.cpp b12969, -ub 512 in its record (the server log says which -ub ran), file_cache cold in its record, created 2026-12-11 15:38; server command: env MOE_CACHE_LIB=D:\\kits\\2ba11ca9\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\inkling\\models\\Inkling-2-Mini-UD-IQ4_XS.gguf -ngl 99 --n-cpu-moe 0 -c 65536 -fa on --load-mode mmap --no-warmup --port 8099 --alias ir64_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/<user>/.cache/moe-cache/templates/thinking-off-6d6807ccf60e.jinja -ub 512 -b 2048 -ot blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU --cache-ram 2048",
+  "run 4 (v0.3.9.2): n1211d_1214/ink_rel64_4_A/record.json; moe-cache 0.3.9.2 cc1ff1e, llama.cpp b12969, -ub 256 in its record (the server log says which -ub ran), file_cache cold in its record, created 2026-12-11 15:44; server command: env MOE_CACHE_LIB=D:\\kits\\v0392rel\\moe-cache-v0.3.9.2-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\inkling\\models\\Inkling-2-Mini-UD-IQ4_XS.gguf -ngl 99 --n-cpu-moe 0 -c 65536 -fa on --load-mode mmap --no-warmup --port 8099 --chat-template-file C:/dl/n1211d_tpl/templates/thinking-off-6d6807ccf60e.jinja --alias ir64_ --device Vulkan1 --jinja --ctx-checkpoints 8 -ub 256 -b 2048 -ot blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU --no-op-offload --cache-ram 2048"
+ ],
+ "outputs": {
+  "baseline_arm": "v0.3.9.2",
+  "identical_to_baseline": "not checked",
+  "text_sha256_by_arm": {
+   "v0.3.10-rc-2ba11ca9": [
+    "not recorded",
+    "not recorded"
+   ],
+   "v0.3.9.2": [
+    "not recorded",
+    "not recorded"
+   ]
+  }
+ },
+ "protocol": {
+  "arms": [
+   "v0.3.9.2",
+   "v0.3.10-rc-2ba11ca9"
+  ],
+  "n_predict": 1500,
+  "order": "ABBA",
+  "prompt_set": "conversation script, seed 42, filled to a 65536-token context",
+  "prompt_sha256": "3ea5890e7fa9b3dc",
+  "prompt_tokens": "not recorded",
+  "runs_per_arm": 2,
+  "sampler": "by arm: v0.3.9.2: greedy, cache_prompt on, chat template of the model, thinking off, answer hint on; v0.3.10-rc-2ba11ca9: greedy, cache_prompt on, chat template of the model, thinking off, reasoning_effort none sent, answer hint on",
+  "seed": 42,
+  "temperature": 0
+ },
+ "record_schema": 1,
+ "reproduce": {
+  "commands": [
+   "python tools/conversation_bench.py run --ctx 65536 --max-tokens 1500 --seed 42 ..."
+  ],
+  "kit": "not recorded",
+  "model_url": "not recorded"
+ },
+ "runs": [
+  {
+   "arm": "v0.3.9.2",
+   "bands": [
+    {
+     "band": "0k-16k",
+     "cache_reuse_pct": 0.0,
+     "decode_tps": 38.14,
+     "decode_turns": 1,
+     "hi": 16384,
+     "hit_rate_dec_pct": null,
+     "lo": 0,
+     "prompt_tps": 309.57,
+     "prompt_turns": 1,
+     "ttft_median_s": 25.75,
+     "turns": 1
+    },
+    {
+     "band": "16k-32k",
+     "cache_reuse_pct": 55.5,
+     "decode_tps": 36.53,
+     "decode_turns": 2,
+     "hi": 32768,
+     "hit_rate_dec_pct": null,
+     "lo": 16384,
+     "prompt_tps": 311.22,
+     "prompt_turns": 2,
+     "ttft_median_s": 36.28,
+     "turns": 2
+    },
+    {
+     "band": "32k-48k",
+     "cache_reuse_pct": 73.6,
+     "decode_tps": 35.25,
+     "decode_turns": 1,
+     "hi": 49152,
+     "hit_rate_dec_pct": null,
+     "lo": 32768,
+     "prompt_tps": 299.82,
+     "prompt_turns": 1,
+     "ttft_median_s": 37.38,
+     "turns": 1
+    },
+    {
+     "band": "48k-64k",
+     "cache_reuse_pct": 86.6,
+     "decode_tps": 34.27,
+     "decode_turns": 2,
+     "hi": 65536,
+     "hit_rate_dec_pct": null,
+     "lo": 49152,
+     "prompt_tps": 298.14,
+     "prompt_turns": 2,
+     "ttft_median_s": 25.02,
+     "turns": 2
+    }
+   ],
+   "cache_hit_pct": 73.3,
+   "cpu_avg_pct": 48.1,
+   "cpu_peak_pct": 51.1,
+   "decode_tps": 35.52,
+   "disk_read_gb": 0.0,
+   "disk_read_process_gb": 0.0,
+   "disk_read_process_source": "Windows ReadTransferCount of llama-server over the run (explicit reads only; memory-mapped page-ins are not counted: a lower bound with --load-mode mmap)",
+   "disk_read_source": "Windows PhysicalDisk raw Disk Read Bytes of the model's drive D: over the run, whole drive (other programs and mapped page-ins included)",
+   "environment": {
+    "basis": "the snapshot with the highest RAM in use during the run",
+    "commit_free_gb": 52.93,
+    "ram_moe_cache_gb": 15.85,
+    "ram_rest_of_system_gb": 7.2,
+    "ram_total_gb": 31.15,
+    "ram_used_total_gb": 23.05,
+    "sampled_at": {
+     "end": {
+      "commit_free_gb": 52.93,
+      "ram_moe_cache_gb": 15.85,
+      "ram_rest_of_system_gb": 7.2,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 23.05,
+      "source": "gputaskman --json",
+      "t_s": 244.8,
+      "top_programs": [
+       [
+        "powershell",
+        0.59
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.26
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        11.6,
+        0.16
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     },
+     "peak": {
+      "commit_free_gb": 52.93,
+      "ram_moe_cache_gb": 15.85,
+      "ram_rest_of_system_gb": 7.2,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 23.05,
+      "source": "gputaskman --json",
+      "t_s": 244.8,
+      "top_programs": [
+       [
+        "powershell",
+        0.59
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.26
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        11.6,
+        0.16
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     },
+     "start": {
+      "commit_free_gb": 54.36,
+      "ram_moe_cache_gb": 9.52,
+      "ram_rest_of_system_gb": 7.16,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 16.67,
+      "source": "gputaskman --json",
+      "t_s": 1.8,
+      "top_programs": [
+       [
+        "powershell",
+        0.51
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "Memory Compression",
+        0.38
+       ],
+       [
+        "MsMpEng",
+        0.26
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        11.57,
+        0.0
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     }
+    },
+    "samples": 9,
+    "source": "gputaskman --json",
+    "top_programs": [
+     [
+      "powershell",
+      0.59
+     ],
+     [
+      "Memory Compression",
+      0.41
+     ],
+     [
+      "explorer",
+      0.39
+     ],
+     [
+      "MsMpEng",
+      0.26
+     ],
+     [
+      "Secure System",
+      0.12
+     ]
+    ],
+    "vram_per_process": [
+     [
+      "moe-cache",
+      11.6,
+      0.16
+     ],
+     [
+      "dwm",
+      0.44,
+      0.04
+     ],
+     [
+      "explorer",
+      0.14,
+      0.0
+     ],
+     [
+      "AMDRSSrcExt",
+      0.13,
+      0.01
+     ],
+     [
+      "AMDRSServ",
+      0.07,
+      0.0
+     ],
+     [
+      "RadeonSoftware",
+      0.05,
+      0.01
+     ]
+    ],
+    "vram_total_gb": 15.81
+   },
+   "error": "",
+   "gpu_blocks": "not recorded",
+   "gpu_up_saved_gb": "not recorded",
+   "hit_rate_dec_pct": "not recorded",
+   "index": 1,
+   "load_s": 159.4,
+   "ok": true,
+   "process_private_peak_mib": 14062.0,
+   "process_ram_peak_mib": 16234.0,
+   "prompt_tokens": 58438,
+   "prompt_tps": 305.18,
+   "server_log_facts": {
+    "buffers": {},
+    "n_layer": null,
+    "offload_total": null,
+    "offloaded": null,
+    "plugin_cpu_expert_layers": null,
+    "plugin_layers": null,
+    "threads": 16,
+    "vram_from_log_mib": null
+   },
+   "settings": {
+    "batch": 2048,
+    "command_line": "env MOE_CACHE_LIB=D:\\kits\\v0392rel\\moe-cache-v0.3.9.2-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\inkling\\models\\Inkling-2-Mini-UD-IQ4_XS.gguf -ngl 99 --n-cpu-moe 0 -c 65536 -fa on --load-mode mmap --no-warmup --port 8099 --chat-template-file C:/dl/n1211d_tpl/templates/thinking-off-6d6807ccf60e.jinja --alias ir64_ --device Vulkan1 --jinja --ctx-checkpoints 8 -ub 128 -b 2048 -ot blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU --no-op-offload --cache-ram 2048",
+    "ctx": 65536,
+    "environment": {
+     "MOE_CACHE_LIB": "D:\\kits\\v0392rel\\moe-cache-v0.3.9.2-windows-x64\\ggml-moe-cache-api3.dll",
+     "MOE_CACHE_STATS_SIGNAL": "1"
+    },
+    "fact_sources": {
+     "gpu_expert_layers": "n_layer - n_cpu_moe",
+     "kv_type_k": "llama.cpp default (not on the command line)",
+     "kv_type_v": "llama.cpp default (not on the command line)",
+     "n_layer": "GGUF header block_count of Inkling-2-Mini-UD-IQ4_XS.gguf",
+     "threads": "server log (llama threadpool init, n_threads)"
+    },
+    "fast_flag": "no",
+    "flash_attn": "on",
+    "gpu_expert_layers": 24,
+    "kv_type_k": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+    "kv_type_v": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+    "mtp": "no",
+    "n_cpu_moe": 0,
+    "n_layer": 24,
+    "ngl": 99,
+    "threads": 16,
+    "ubatch": 128
+   },
+   "ssd_wait_s": "not recorded",
+   "stop_reason": "script ended",
+   "system_cpu_avg_pct": 49.3,
+   "system_cpu_peak_pct": 55.2,
+   "system_ram_free_min_mib": 8283.0,
+   "text_sha256": "not recorded",
+   "ttft_s": 35.19,
+   "turns": [
+    {
+     "answer_chars": 811,
+     "answer_head": "I can't answer that yet. The material is truncated: the first file ends mid-function (`queue_7 = state.matc`), and the second file is cut off before any `check_cache` or `pack_buffer_frame` definitions appear. I also don't have the log contents.\n\nIf you paste the full files (or just the two functions), I can explain the difference in two sentences. In general, `check_cache` would validate/inspect ",
+     "answer_sha256": "364e91584cac0e88",
+     "cache_n": 0,
+     "decode_tps": 37.97,
+     "depth_after": 8179,
+     "depth_before": 7965,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 5610.32,
+     "predicted_n": 214,
+     "prompt_ms": 25729.509,
+     "prompt_n": 7965,
+     "prompt_tps": 309.57,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 7965,
+     "ttft_s": 25.755,
+     "turn": 0,
+     "user_chars": 22000,
+     "wall_s": 31.37
+    },
+    {
+     "answer_chars": 830,
+     "answer_head": "I can't rename `write_slot_shard` to `load_layer_worker` yet, because the material is truncated and I don't have the full files or the log. The first file ends mid-function (`queue_7 = state.matc`), the second file is cut off before any `write_slot_shard` definition appears, and the log is incomplete.\n\nI also shouldn't invent a rename or claim behavior is preserved without seeing the actual functi",
+     "answer_sha256": "9a2c55bf52002360",
+     "cache_n": 8178,
+     "decode_tps": 36.77,
+     "depth_after": 19996,
+     "depth_before": 19793,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 5494.112,
+     "predicted_n": 203,
+     "prompt_ms": 37144.987,
+     "prompt_n": 11615,
+     "prompt_tps": 312.69,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 11614,
+     "ttft_s": 37.172,
+     "turn": 1,
+     "user_chars": 31900,
+     "wall_s": 42.67
+    },
+    {
+     "answer_chars": 1003,
+     "answer_head": "I can't answer all of these yet, because the material is truncated and incomplete. The log is present, but the code files are cut off mid-function, and I don't have the definitions of `split_worker`, `merge_expert`, `pack_window`, `pack_index_cache`, or `match_ledger_router`. I won't invent behavior or claim an off-by-one exists without seeing the code.\n\nWhat I can say from the log: it shows many ",
+     "answer_sha256": "2b307ada519a3a34",
+     "cache_n": 19995,
+     "decode_tps": 36.14,
+     "depth_after": 31256,
+     "depth_before": 30949,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 8467.353,
+     "predicted_n": 307,
+     "prompt_ms": 35372.009,
+     "prompt_n": 10954,
+     "prompt_tps": 309.68,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 10953,
+     "ttft_s": 35.389,
+     "turn": 2,
+     "user_chars": 29700,
+     "wall_s": 43.86
+    },
+    {
+     "answer_chars": 1291,
+     "answer_head": "I can't answer all of these yet, because the material is truncated and incomplete. The log is present, but the code files are cut off mid-function, and I don't have the definitions of `write_worker`, `write_slot`, `load_worker_worker`, `route_slot_slot`, `fetch_ledger`, `match_block_queue`, `load_buffer_slot`, `pack_queue`, `check_shard`, `split_shard`, `merge_expert`, `pack_window`, `pack_index_c",
+     "answer_sha256": "02e96c7e3347ba97",
+     "cache_n": 31255,
+     "decode_tps": 35.16,
+     "depth_after": 42845,
+     "depth_before": 42451,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 11178.622,
+     "predicted_n": 394,
+     "prompt_ms": 37342.355,
+     "prompt_n": 11196,
+     "prompt_tps": 299.82,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 11195,
+     "ttft_s": 37.375,
+     "turn": 3,
+     "user_chars": 31350,
+     "wall_s": 48.55
+    },
+    {
+     "answer_chars": 818,
+     "answer_head": "I can't rename `write_slot_shard` to `load_layer_worker` yet, because the material is truncated and incomplete. The first file ends mid-function (`queue_7 = state.matc`), the second file is cut off before any `write_slot_shard` definition appears, and the log is incomplete. I won't invent a rename or claim behavior is preserved without seeing the actual function and its call sites.\n\nI also can't a",
+     "answer_sha256": "a9b16aa8765e3418",
+     "cache_n": 42844,
+     "decode_tps": 34.18,
+     "depth_after": 53515,
+     "depth_before": 53306,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 6084.542,
+     "predicted_n": 209,
+     "prompt_ms": 34930.522,
+     "prompt_n": 10462,
+     "prompt_tps": 299.51,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 10461,
+     "ttft_s": 34.984,
+     "turn": 4,
+     "user_chars": 28875,
+     "wall_s": 41.07
+    },
+    {
+     "answer_chars": 1602,
+     "answer_head": "I can't answer all of these yet, because the material is truncated and incomplete. The log is present, but the code files are cut off mid-function, and I don't have the definitions of `split_worker`, `merge_expert`, `pack_window`, `pack_index_cache`, `match_ledger_router`, `write_slot_shard`, `flush_buffer_queue`, `write_worker`, `write_slot`, `load_worker_worker`, `route_slot_slot`, `fetch_ledger",
+     "answer_sha256": "eb4efcb0a80cb72a",
+     "cache_n": 53514,
+     "decode_tps": 34.17,
+     "depth_after": 58438,
+     "depth_before": 57942,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 14484.511,
+     "predicted_n": 496,
+     "prompt_ms": 15011.941,
+     "prompt_n": 4428,
+     "prompt_tps": 294.97,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 4427,
+     "ttft_s": 15.055,
+     "turn": 5,
+     "user_chars": 11550,
+     "wall_s": 29.54
+    }
+   ],
+   "vram_source": "typeperf GPU Process Memory (this server)",
+   "vram_system_peak_mib": 12925.0,
+   "vram_used_peak_mib": 11880.0,
+   "wall_s": 237.3
+  },
+  {
+   "arm": "v0.3.10-rc-2ba11ca9",
+   "bands": [
+    {
+     "band": "0k-16k",
+     "cache_reuse_pct": 0.0,
+     "decode_tps": 38.29,
+     "decode_turns": 1,
+     "hi": 16384,
+     "hit_rate_dec_pct": null,
+     "lo": 0,
+     "prompt_tps": 653.39,
+     "prompt_turns": 1,
+     "ttft_median_s": 12.21,
+     "turns": 1
+    },
+    {
+     "band": "16k-32k",
+     "cache_reuse_pct": 55.7,
+     "decode_tps": 36.81,
+     "decode_turns": 2,
+     "hi": 32768,
+     "hit_rate_dec_pct": null,
+     "lo": 16384,
+     "prompt_tps": 854.37,
+     "prompt_turns": 2,
+     "ttft_median_s": 13.23,
+     "turns": 2
+    },
+    {
+     "band": "32k-48k",
+     "cache_reuse_pct": 73.7,
+     "decode_tps": 35.57,
+     "decode_turns": 1,
+     "hi": 49152,
+     "hit_rate_dec_pct": null,
+     "lo": 32768,
+     "prompt_tps": 778.71,
+     "prompt_turns": 1,
+     "ttft_median_s": 14.42,
+     "turns": 1
+    },
+    {
+     "band": "48k-64k",
+     "cache_reuse_pct": 86.6,
+     "decode_tps": 34.66,
+     "decode_turns": 2,
+     "hi": 65536,
+     "hit_rate_dec_pct": null,
+     "lo": 49152,
+     "prompt_tps": 743.1,
+     "prompt_turns": 2,
+     "ttft_median_s": 10.05,
+     "turns": 2
+    }
+   ],
+   "cache_hit_pct": 73.4,
+   "cpu_avg_pct": 32.0,
+   "cpu_peak_pct": 50.6,
+   "decode_tps": 36.05,
+   "disk_read_gb": 5.49,
+   "disk_read_process_gb": 0.0,
+   "disk_read_process_source": "Windows ReadTransferCount of llama-server over the run (explicit reads only; memory-mapped page-ins are not counted: a lower bound with --load-mode mmap)",
+   "disk_read_source": "Windows PhysicalDisk raw Disk Read Bytes of the model's drive D: over the run, whole drive (other programs and mapped page-ins included)",
+   "empty_turns": 0,
+   "environment": {
+    "basis": "the snapshot with the highest RAM in use during the run",
+    "commit_free_gb": 51.9,
+    "ram_moe_cache_gb": 16.11,
+    "ram_rest_of_system_gb": 7.3,
+    "ram_total_gb": 31.15,
+    "ram_used_total_gb": 23.41,
+    "sampled_at": {
+     "end": {
+      "commit_free_gb": 51.9,
+      "ram_moe_cache_gb": 16.11,
+      "ram_rest_of_system_gb": 7.3,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 23.41,
+      "source": "gputaskman --json",
+      "t_s": 127.3,
+      "top_programs": [
+       [
+        "powershell",
+        0.7
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.26
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        12.31,
+        0.16
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     },
+     "peak": {
+      "commit_free_gb": 51.9,
+      "ram_moe_cache_gb": 16.11,
+      "ram_rest_of_system_gb": 7.3,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 23.41,
+      "source": "gputaskman --json",
+      "t_s": 127.3,
+      "top_programs": [
+       [
+        "powershell",
+        0.7
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.26
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        12.31,
+        0.16
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     },
+     "start": {
+      "commit_free_gb": 53.46,
+      "ram_moe_cache_gb": 12.18,
+      "ram_rest_of_system_gb": 7.18,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 19.36,
+      "source": "gputaskman --json",
+      "t_s": 1.9,
+      "top_programs": [
+       [
+        "powershell",
+        0.59
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.26
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        12.28,
+        0.0
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     }
+    },
+    "samples": 5,
+    "source": "gputaskman --json",
+    "top_programs": [
+     [
+      "powershell",
+      0.7
+     ],
+     [
+      "Memory Compression",
+      0.41
+     ],
+     [
+      "explorer",
+      0.39
+     ],
+     [
+      "MsMpEng",
+      0.26
+     ],
+     [
+      "Secure System",
+      0.12
+     ]
+    ],
+    "vram_per_process": [
+     [
+      "moe-cache",
+      12.31,
+      0.16
+     ],
+     [
+      "dwm",
+      0.44,
+      0.04
+     ],
+     [
+      "explorer",
+      0.14,
+      0.0
+     ],
+     [
+      "AMDRSSrcExt",
+      0.13,
+      0.01
+     ],
+     [
+      "AMDRSServ",
+      0.07,
+      0.0
+     ],
+     [
+      "RadeonSoftware",
+      0.05,
+      0.01
+     ]
+    ],
+    "vram_total_gb": 15.81
+   },
+   "error": "",
+   "gpu_blocks": "not recorded",
+   "gpu_up_saved_gb": "not recorded",
+   "hit_rate_dec_pct": "not recorded",
+   "index": 2,
+   "load_s": 12.1,
+   "ok": true,
+   "process_private_peak_mib": 15020.0,
+   "process_ram_peak_mib": 16496.0,
+   "prompt_tokens": 58476,
+   "prompt_tps": 775.4,
+   "reasoning_effort_sent": "none",
+   "server_log_facts": {
+    "buffers": {},
+    "n_layer": null,
+    "offload_total": null,
+    "offloaded": null,
+    "plugin_cpu_expert_layers": null,
+    "plugin_layers": null,
+    "threads": 16,
+    "vram_from_log_mib": null
+   },
+   "settings": {
+    "batch": 2048,
+    "command_line": "env MOE_CACHE_LIB=D:\\kits\\2ba11ca9\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\inkling\\models\\Inkling-2-Mini-UD-IQ4_XS.gguf -ngl 99 --n-cpu-moe 0 -c 65536 -fa on --load-mode mmap --no-warmup --port 8099 --alias ir64_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/<user>/.cache/moe-cache/templates/thinking-off-6d6807ccf60e.jinja -ub 512 -b 2048 -ot blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU --cache-ram 2048",
+    "ctx": 65536,
+    "environment": {
+     "MOE_CACHE_LIB": "D:\\kits\\2ba11ca9\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll",
+     "MOE_CACHE_STATS_SIGNAL": "1"
+    },
+    "fact_sources": {
+     "gpu_expert_layers": "n_layer - n_cpu_moe",
+     "kv_type_k": "llama.cpp default (not on the command line)",
+     "kv_type_v": "llama.cpp default (not on the command line)",
+     "n_layer": "GGUF header block_count of Inkling-2-Mini-UD-IQ4_XS.gguf",
+     "threads": "server log (llama threadpool init, n_threads)"
+    },
+    "fast_flag": "no",
+    "flash_attn": "on",
+    "gpu_expert_layers": 24,
+    "kv_type_k": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+    "kv_type_v": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+    "mtp": "no",
+    "n_cpu_moe": 0,
+    "n_layer": 24,
+    "ngl": 99,
+    "threads": 16,
+    "ubatch": 512
+   },
+   "ssd_wait_s": "not recorded",
+   "stop_reason": "script ended",
+   "system_cpu_avg_pct": 33.3,
+   "system_cpu_peak_pct": 53.1,
+   "system_ram_free_min_mib": 7925.0,
+   "text_sha256": "not recorded",
+   "thinking_not_off_turns": 0,
+   "thinking_off_note": null,
+   "thinking_only_turns": 0,
+   "ttft_s": 13.23,
+   "turns": [
+    {
+     "answer_chars": 1037,
+     "answer_head": "I can’t reliably answer the two specific questions from this material. The first asks to explain the difference between `check_cache` and `pack_buffer_frame`, but neither function appears in the provided code—only unrelated calls like `state.check_queue_block`, `state.pack_queue_expert`, and `state.pack_cache_buffer` are visible. The second asks whether `flush_buffer_queue` can be renamed to `scan",
+     "answer_sha256": "8cf211ccbc7552be",
+     "cache_n": 0,
+     "decode_tps": 38.15,
+     "depth_after": 8240,
+     "depth_before": 7963,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 7234.02,
+     "predicted_n": 277,
+     "prompt_ms": 12187.166,
+     "prompt_n": 7963,
+     "prompt_tps": 653.39,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 7963,
+     "ttft_s": 12.215,
+     "turn": 0,
+     "user_chars": 22000,
+     "wall_s": 19.45
+    },
+    {
+     "answer_chars": 1161,
+     "answer_head": "Yes—`write_slot_shard` can be renamed to `load_layer_worker` only if the rename is applied consistently across the definition and every call site, and if no external code or tests depend on the old name. Behavior is preserved by changing only the identifier, not the logic, arguments, return value, or side effects.\n\nIn the material shown, I do not see `write_slot_shard` defined or called, so I cann",
+     "answer_sha256": "c062a0b1528222ec",
+     "cache_n": 8239,
+     "decode_tps": 37.2,
+     "depth_after": 20135,
+     "depth_before": 19854,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 7526.182,
+     "predicted_n": 281,
+     "prompt_ms": 13330.422,
+     "prompt_n": 11615,
+     "prompt_tps": 871.32,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 11614,
+     "ttft_s": 13.358,
+     "turn": 1,
+     "user_chars": 31900,
+     "wall_s": 20.88
+    },
+    {
+     "answer_chars": 1385,
+     "answer_head": "The log stands out because it is dominated by repeated `ERROR` and `WARN` entries across many unrelated operations, with no single dominant failure mode. Several lines show high-latency calls (for example `load_frame` at 598 ms, `parse_shard` at 734 ms, `scan_queue` at 871 ms, `parse_slot` at 896 ms), and a few `ERROR` lines such as `split_worker`, `flush_buffer`, `trim_queue`, `split_block`, `app",
+     "answer_sha256": "c7115cb28e0ea7cd",
+     "cache_n": 20134,
+     "decode_tps": 36.31,
+     "depth_after": 31451,
+     "depth_before": 31088,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 9970.88,
+     "predicted_n": 363,
+     "prompt_ms": 13085.402,
+     "prompt_n": 10954,
+     "prompt_tps": 837.12,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 10953,
+     "ttft_s": 13.101,
+     "turn": 2,
+     "user_chars": 29700,
+     "wall_s": 23.07
+    },
+    {
+     "answer_chars": 1259,
+     "answer_head": "I can’t verify the requested renames or double-call behavior from the pasted material alone. `write_worker` and `write_slot` are not defined in the shown code, so I cannot explain their difference beyond the naming pattern: one writes worker-related state, the other writes slot-related state, but the actual semantics depend on the missing implementations. Likewise, `load_worker_worker`, `merge_exp",
+     "answer_sha256": "0bb4442a69a34e54",
+     "cache_n": 31450,
+     "decode_tps": 35.45,
+     "depth_after": 42959,
+     "depth_before": 42646,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 8800.526,
+     "predicted_n": 313,
+     "prompt_ms": 14377.657,
+     "prompt_n": 11196,
+     "prompt_tps": 778.71,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 11195,
+     "ttft_s": 14.42,
+     "turn": 3,
+     "user_chars": 31350,
+     "wall_s": 23.22
+    },
+    {
+     "answer_chars": 1039,
+     "answer_head": "Yes, `write_slot_shard` can be renamed to `load_layer_worker` if the rename is applied consistently everywhere it appears and no external code depends on the old name. Behavior is preserved by changing only the identifier, not the logic, arguments, return value, or side effects.\n\nIn the material shown, I do not see `write_slot_shard` defined or called, so I cannot verify the exact rename safely fr",
+     "answer_sha256": "405ece300479b250",
+     "cache_n": 42958,
+     "decode_tps": 34.73,
+     "depth_after": 53674,
+     "depth_before": 53420,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 7283.788,
+     "predicted_n": 254,
+     "prompt_ms": 13537.772,
+     "prompt_n": 10462,
+     "prompt_tps": 772.8,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 10461,
+     "ttft_s": 13.567,
+     "turn": 4,
+     "user_chars": 28875,
+     "wall_s": 20.85
+    },
+    {
+     "answer_chars": 1431,
+     "answer_head": "The log stands out because it shows repeated `WARN` and `ERROR` entries across many unrelated operations, with no single dominant failure mode. Several calls are slow—for example `load_frame` at 598 ms, `parse_shard` at 734 ms, `scan_queue` at 871 ms, `parse_slot` at 896 ms, and `check_buffer` at 828 ms—while other entries are very fast, so the run looks broadly noisy rather than cleanly bounded. ",
+     "answer_sha256": "446b77cf27f15d05",
+     "cache_n": 53673,
+     "decode_tps": 34.42,
+     "depth_after": 58476,
+     "depth_before": 58101,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 10865.885,
+     "predicted_n": 375,
+     "prompt_ms": 6499.79,
+     "prompt_n": 4428,
+     "prompt_tps": 681.25,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 4427,
+     "ttft_s": 6.531,
+     "turn": 5,
+     "user_chars": 11550,
+     "wall_s": 17.4
+    }
+   ],
+   "vram_source": "typeperf GPU Process Memory (this server)",
+   "vram_system_peak_mib": 13654.0,
+   "vram_used_peak_mib": 12609.0,
+   "wall_s": 125.0
+  },
+  {
+   "arm": "v0.3.10-rc-2ba11ca9",
+   "bands": [
+    {
+     "band": "0k-16k",
+     "cache_reuse_pct": 0.0,
+     "decode_tps": 38.38,
+     "decode_turns": 1,
+     "hi": 16384,
+     "hit_rate_dec_pct": null,
+     "lo": 0,
+     "prompt_tps": 649.35,
+     "prompt_turns": 1,
+     "ttft_median_s": 12.27,
+     "turns": 1
+    },
+    {
+     "band": "16k-32k",
+     "cache_reuse_pct": 55.7,
+     "decode_tps": 36.69,
+     "decode_turns": 2,
+     "hi": 32768,
+     "hit_rate_dec_pct": null,
+     "lo": 16384,
+     "prompt_tps": 856.47,
+     "prompt_turns": 2,
+     "ttft_median_s": 13.2,
+     "turns": 2
+    },
+    {
+     "band": "32k-48k",
+     "cache_reuse_pct": 73.7,
+     "decode_tps": 35.28,
+     "decode_turns": 1,
+     "hi": 49152,
+     "hit_rate_dec_pct": null,
+     "lo": 32768,
+     "prompt_tps": 778.47,
+     "prompt_turns": 1,
+     "ttft_median_s": 14.42,
+     "turns": 1
+    },
+    {
+     "band": "48k-64k",
+     "cache_reuse_pct": 86.6,
+     "decode_tps": 34.62,
+     "decode_turns": 2,
+     "hi": 65536,
+     "hit_rate_dec_pct": null,
+     "lo": 49152,
+     "prompt_tps": 741.53,
+     "prompt_turns": 2,
+     "ttft_median_s": 10.08,
+     "turns": 2
+    }
+   ],
+   "cache_hit_pct": 73.4,
+   "cpu_avg_pct": 31.9,
+   "cpu_peak_pct": 50.8,
+   "decode_tps": 35.96,
+   "disk_read_gb": 5.5,
+   "disk_read_process_gb": 0.0,
+   "disk_read_process_source": "Windows ReadTransferCount of llama-server over the run (explicit reads only; memory-mapped page-ins are not counted: a lower bound with --load-mode mmap)",
+   "disk_read_source": "Windows PhysicalDisk raw Disk Read Bytes of the model's drive D: over the run, whole drive (other programs and mapped page-ins included)",
+   "empty_turns": 0,
+   "environment": {
+    "basis": "the snapshot with the highest RAM in use during the run",
+    "commit_free_gb": 51.8,
+    "ram_moe_cache_gb": 16.11,
+    "ram_rest_of_system_gb": 7.4,
+    "ram_total_gb": 31.15,
+    "ram_used_total_gb": 23.51,
+    "sampled_at": {
+     "end": {
+      "commit_free_gb": 51.8,
+      "ram_moe_cache_gb": 16.11,
+      "ram_rest_of_system_gb": 7.4,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 23.51,
+      "source": "gputaskman --json",
+      "t_s": 127.5,
+      "top_programs": [
+       [
+        "powershell",
+        0.71
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.26
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        12.31,
+        0.16
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     },
+     "peak": {
+      "commit_free_gb": 51.8,
+      "ram_moe_cache_gb": 16.11,
+      "ram_rest_of_system_gb": 7.4,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 23.51,
+      "source": "gputaskman --json",
+      "t_s": 127.5,
+      "top_programs": [
+       [
+        "powershell",
+        0.71
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.26
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        12.31,
+        0.16
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     },
+     "start": {
+      "commit_free_gb": 53.32,
+      "ram_moe_cache_gb": 12.19,
+      "ram_rest_of_system_gb": 7.32,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 19.51,
+      "source": "gputaskman --json",
+      "t_s": 1.9,
+      "top_programs": [
+       [
+        "powershell",
+        0.7
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.26
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        12.28,
+        0.0
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     }
+    },
+    "samples": 5,
+    "source": "gputaskman --json",
+    "top_programs": [
+     [
+      "powershell",
+      0.71
+     ],
+     [
+      "Memory Compression",
+      0.41
+     ],
+     [
+      "explorer",
+      0.39
+     ],
+     [
+      "MsMpEng",
+      0.26
+     ],
+     [
+      "Secure System",
+      0.12
+     ]
+    ],
+    "vram_per_process": [
+     [
+      "moe-cache",
+      12.31,
+      0.16
+     ],
+     [
+      "dwm",
+      0.44,
+      0.04
+     ],
+     [
+      "explorer",
+      0.14,
+      0.0
+     ],
+     [
+      "AMDRSSrcExt",
+      0.13,
+      0.01
+     ],
+     [
+      "AMDRSServ",
+      0.07,
+      0.0
+     ],
+     [
+      "RadeonSoftware",
+      0.05,
+      0.01
+     ]
+    ],
+    "vram_total_gb": 15.81
+   },
+   "error": "",
+   "gpu_blocks": "not recorded",
+   "gpu_up_saved_gb": "not recorded",
+   "hit_rate_dec_pct": "not recorded",
+   "index": 3,
+   "load_s": 12.1,
+   "ok": true,
+   "process_private_peak_mib": 15021.0,
+   "process_ram_peak_mib": 16497.0,
+   "prompt_tokens": 58476,
+   "prompt_tps": 774.78,
+   "reasoning_effort_sent": "none",
+   "server_log_facts": {
+    "buffers": {},
+    "n_layer": null,
+    "offload_total": null,
+    "offloaded": null,
+    "plugin_cpu_expert_layers": null,
+    "plugin_layers": null,
+    "threads": 16,
+    "vram_from_log_mib": null
+   },
+   "settings": {
+    "batch": 2048,
+    "command_line": "env MOE_CACHE_LIB=D:\\kits\\2ba11ca9\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\inkling\\models\\Inkling-2-Mini-UD-IQ4_XS.gguf -ngl 99 --n-cpu-moe 0 -c 65536 -fa on --load-mode mmap --no-warmup --port 8099 --alias ir64_ --device Vulkan1 --jinja --ctx-checkpoints 8 --chat-template-file C:/Users/<user>/.cache/moe-cache/templates/thinking-off-6d6807ccf60e.jinja -ub 512 -b 2048 -ot blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU --cache-ram 2048",
+    "ctx": 65536,
+    "environment": {
+     "MOE_CACHE_LIB": "D:\\kits\\2ba11ca9\\moe-cache-v0.0.0-ci-windows-x64\\ggml-moe-cache-api3.dll",
+     "MOE_CACHE_STATS_SIGNAL": "1"
+    },
+    "fact_sources": {
+     "gpu_expert_layers": "n_layer - n_cpu_moe",
+     "kv_type_k": "llama.cpp default (not on the command line)",
+     "kv_type_v": "llama.cpp default (not on the command line)",
+     "n_layer": "GGUF header block_count of Inkling-2-Mini-UD-IQ4_XS.gguf",
+     "threads": "server log (llama threadpool init, n_threads)"
+    },
+    "fast_flag": "no",
+    "flash_attn": "on",
+    "gpu_expert_layers": 24,
+    "kv_type_k": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+    "kv_type_v": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+    "mtp": "no",
+    "n_cpu_moe": 0,
+    "n_layer": 24,
+    "ngl": 99,
+    "threads": 16,
+    "ubatch": 512
+   },
+   "ssd_wait_s": "not recorded",
+   "stop_reason": "script ended",
+   "system_cpu_avg_pct": 33.3,
+   "system_cpu_peak_pct": 55.0,
+   "system_ram_free_min_mib": 7919.0,
+   "text_sha256": "not recorded",
+   "thinking_not_off_turns": 0,
+   "thinking_off_note": null,
+   "thinking_only_turns": 0,
+   "ttft_s": 13.2,
+   "turns": [
+    {
+     "answer_chars": 1037,
+     "answer_head": "I can’t reliably answer the two specific questions from this material. The first asks to explain the difference between `check_cache` and `pack_buffer_frame`, but neither function appears in the provided code—only unrelated calls like `state.check_queue_block`, `state.pack_queue_expert`, and `state.pack_cache_buffer` are visible. The second asks whether `flush_buffer_queue` can be renamed to `scan",
+     "answer_sha256": "8cf211ccbc7552be",
+     "cache_n": 0,
+     "decode_tps": 38.24,
+     "depth_after": 8240,
+     "depth_before": 7963,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 7217.087,
+     "predicted_n": 277,
+     "prompt_ms": 12263.111,
+     "prompt_n": 7963,
+     "prompt_tps": 649.35,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 7963,
+     "ttft_s": 12.267,
+     "turn": 0,
+     "user_chars": 22000,
+     "wall_s": 19.48
+    },
+    {
+     "answer_chars": 1161,
+     "answer_head": "Yes—`write_slot_shard` can be renamed to `load_layer_worker` only if the rename is applied consistently across the definition and every call site, and if no external code or tests depend on the old name. Behavior is preserved by changing only the identifier, not the logic, arguments, return value, or side effects.\n\nIn the material shown, I do not see `write_slot_shard` defined or called, so I cann",
+     "answer_sha256": "c062a0b1528222ec",
+     "cache_n": 8239,
+     "decode_tps": 37.0,
+     "depth_after": 20135,
+     "depth_before": 19854,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 7567.625,
+     "predicted_n": 281,
+     "prompt_ms": 13347.745,
+     "prompt_n": 11615,
+     "prompt_tps": 870.18,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 11614,
+     "ttft_s": 13.36,
+     "turn": 1,
+     "user_chars": 31900,
+     "wall_s": 20.93
+    },
+    {
+     "answer_chars": 1385,
+     "answer_head": "The log stands out because it is dominated by repeated `ERROR` and `WARN` entries across many unrelated operations, with no single dominant failure mode. Several lines show high-latency calls (for example `load_frame` at 598 ms, `parse_shard` at 734 ms, `scan_queue` at 871 ms, `parse_slot` at 896 ms), and a few `ERROR` lines such as `split_worker`, `flush_buffer`, `trim_queue`, `split_block`, `app",
+     "answer_sha256": "c7115cb28e0ea7cd",
+     "cache_n": 20134,
+     "decode_tps": 36.26,
+     "depth_after": 31451,
+     "depth_before": 31088,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 9983.664,
+     "predicted_n": 363,
+     "prompt_ms": 13003.487,
+     "prompt_n": 10954,
+     "prompt_tps": 842.39,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 10953,
+     "ttft_s": 13.032,
+     "turn": 2,
+     "user_chars": 29700,
+     "wall_s": 23.02
+    },
+    {
+     "answer_chars": 1259,
+     "answer_head": "I can’t verify the requested renames or double-call behavior from the pasted material alone. `write_worker` and `write_slot` are not defined in the shown code, so I cannot explain their difference beyond the naming pattern: one writes worker-related state, the other writes slot-related state, but the actual semantics depend on the missing implementations. Likewise, `load_worker_worker`, `merge_exp",
+     "answer_sha256": "0bb4442a69a34e54",
+     "cache_n": 31450,
+     "decode_tps": 35.17,
+     "depth_after": 42959,
+     "depth_before": 42646,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 8870.976,
+     "predicted_n": 313,
+     "prompt_ms": 14382.092,
+     "prompt_n": 11196,
+     "prompt_tps": 778.47,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 11195,
+     "ttft_s": 14.421,
+     "turn": 3,
+     "user_chars": 31350,
+     "wall_s": 23.29
+    },
+    {
+     "answer_chars": 1039,
+     "answer_head": "Yes, `write_slot_shard` can be renamed to `load_layer_worker` if the rename is applied consistently everywhere it appears and no external code depends on the old name. Behavior is preserved by changing only the identifier, not the logic, arguments, return value, or side effects.\n\nIn the material shown, I do not see `write_slot_shard` defined or called, so I cannot verify the exact rename safely fr",
+     "answer_sha256": "405ece300479b250",
+     "cache_n": 42958,
+     "decode_tps": 34.8,
+     "depth_after": 53674,
+     "depth_before": 53420,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 7271.071,
+     "predicted_n": 254,
+     "prompt_ms": 13637.183,
+     "prompt_n": 10462,
+     "prompt_tps": 767.17,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 10461,
+     "ttft_s": 13.677,
+     "turn": 4,
+     "user_chars": 28875,
+     "wall_s": 20.95
+    },
+    {
+     "answer_chars": 1431,
+     "answer_head": "The log stands out because it shows repeated `WARN` and `ERROR` entries across many unrelated operations, with no single dominant failure mode. Several calls are slow—for example `load_frame` at 598 ms, `parse_shard` at 734 ms, `scan_queue` at 871 ms, `parse_slot` at 896 ms, and `check_buffer` at 828 ms—while other entries are very fast, so the run looks broadly noisy rather than cleanly bounded. ",
+     "answer_sha256": "446b77cf27f15d05",
+     "cache_n": 53673,
+     "decode_tps": 34.32,
+     "depth_after": 58476,
+     "depth_before": 58101,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 10897.99,
+     "predicted_n": 375,
+     "prompt_ms": 6442.955,
+     "prompt_n": 4428,
+     "prompt_tps": 687.26,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "reasoning_in_answer": null,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 4427,
+     "ttft_s": 6.484,
+     "turn": 5,
+     "user_chars": 11550,
+     "wall_s": 17.38
+    }
+   ],
+   "vram_source": "typeperf GPU Process Memory (this server)",
+   "vram_system_peak_mib": 13654.0,
+   "vram_used_peak_mib": 12609.0,
+   "wall_s": 125.2
+  },
+  {
+   "arm": "v0.3.9.2",
+   "bands": [
+    {
+     "band": "0k-16k",
+     "cache_reuse_pct": 0.0,
+     "decode_tps": 38.24,
+     "decode_turns": 1,
+     "hi": 16384,
+     "hit_rate_dec_pct": null,
+     "lo": 0,
+     "prompt_tps": 311.38,
+     "prompt_turns": 1,
+     "ttft_median_s": 25.59,
+     "turns": 1
+    },
+    {
+     "band": "16k-32k",
+     "cache_reuse_pct": 55.5,
+     "decode_tps": 36.53,
+     "decode_turns": 2,
+     "hi": 32768,
+     "hit_rate_dec_pct": null,
+     "lo": 16384,
+     "prompt_tps": 310.79,
+     "prompt_turns": 2,
+     "ttft_median_s": 36.34,
+     "turns": 2
+    },
+    {
+     "band": "32k-48k",
+     "cache_reuse_pct": 73.6,
+     "decode_tps": 35.23,
+     "decode_turns": 1,
+     "hi": 49152,
+     "hit_rate_dec_pct": null,
+     "lo": 32768,
+     "prompt_tps": 302.26,
+     "prompt_turns": 1,
+     "ttft_median_s": 37.08,
+     "turns": 1
+    },
+    {
+     "band": "48k-64k",
+     "cache_reuse_pct": 86.6,
+     "decode_tps": 34.29,
+     "decode_turns": 2,
+     "hi": 65536,
+     "hit_rate_dec_pct": null,
+     "lo": 49152,
+     "prompt_tps": 295.33,
+     "prompt_turns": 2,
+     "ttft_median_s": 25.24,
+     "turns": 2
+    }
+   ],
+   "cache_hit_pct": 73.3,
+   "cpu_avg_pct": 49.1,
+   "cpu_peak_pct": 51.1,
+   "decode_tps": 35.54,
+   "disk_read_gb": 0.0,
+   "disk_read_process_gb": 0.0,
+   "disk_read_process_source": "Windows ReadTransferCount of llama-server over the run (explicit reads only; memory-mapped page-ins are not counted: a lower bound with --load-mode mmap)",
+   "disk_read_source": "Windows PhysicalDisk raw Disk Read Bytes of the model's drive D: over the run, whole drive (other programs and mapped page-ins included)",
+   "environment": {
+    "basis": "the snapshot with the highest RAM in use during the run",
+    "commit_free_gb": 52.95,
+    "ram_moe_cache_gb": 15.85,
+    "ram_rest_of_system_gb": 7.17,
+    "ram_total_gb": 31.15,
+    "ram_used_total_gb": 23.02,
+    "sampled_at": {
+     "end": {
+      "commit_free_gb": 52.97,
+      "ram_moe_cache_gb": 15.85,
+      "ram_rest_of_system_gb": 7.16,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 23.01,
+      "source": "gputaskman --json",
+      "t_s": 240.5,
+      "top_programs": [
+       [
+        "powershell",
+        0.57
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.24
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        11.6,
+        0.16
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     },
+     "peak": {
+      "commit_free_gb": 52.95,
+      "ram_moe_cache_gb": 15.85,
+      "ram_rest_of_system_gb": 7.17,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 23.02,
+      "source": "gputaskman --json",
+      "t_s": 227.6,
+      "top_programs": [
+       [
+        "powershell",
+        0.57
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.25
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        11.6,
+        0.16
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     },
+     "start": {
+      "commit_free_gb": 54.32,
+      "ram_moe_cache_gb": 13.64,
+      "ram_rest_of_system_gb": 7.06,
+      "ram_total_gb": 31.15,
+      "ram_used_total_gb": 20.69,
+      "source": "gputaskman --json",
+      "t_s": 2.0,
+      "top_programs": [
+       [
+        "powershell",
+        0.5
+       ],
+       [
+        "Memory Compression",
+        0.41
+       ],
+       [
+        "explorer",
+        0.39
+       ],
+       [
+        "MsMpEng",
+        0.25
+       ],
+       [
+        "Secure System",
+        0.12
+       ]
+      ],
+      "vram_per_process": [
+       [
+        "moe-cache",
+        11.59,
+        0.01
+       ],
+       [
+        "dwm",
+        0.44,
+        0.04
+       ],
+       [
+        "explorer",
+        0.14,
+        0.0
+       ],
+       [
+        "AMDRSSrcExt",
+        0.13,
+        0.01
+       ],
+       [
+        "AMDRSServ",
+        0.07,
+        0.0
+       ],
+       [
+        "RadeonSoftware",
+        0.05,
+        0.01
+       ]
+      ],
+      "vram_total_gb": 15.81
+     }
+    },
+    "samples": 9,
+    "source": "gputaskman --json",
+    "top_programs": [
+     [
+      "powershell",
+      0.57
+     ],
+     [
+      "Memory Compression",
+      0.41
+     ],
+     [
+      "explorer",
+      0.39
+     ],
+     [
+      "MsMpEng",
+      0.25
+     ],
+     [
+      "Secure System",
+      0.12
+     ]
+    ],
+    "vram_per_process": [
+     [
+      "moe-cache",
+      11.6,
+      0.16
+     ],
+     [
+      "dwm",
+      0.44,
+      0.04
+     ],
+     [
+      "explorer",
+      0.14,
+      0.0
+     ],
+     [
+      "AMDRSSrcExt",
+      0.13,
+      0.01
+     ],
+     [
+      "AMDRSServ",
+      0.07,
+      0.0
+     ],
+     [
+      "RadeonSoftware",
+      0.05,
+      0.01
+     ]
+    ],
+    "vram_total_gb": 15.81
+   },
+   "error": "",
+   "gpu_blocks": "not recorded",
+   "gpu_up_saved_gb": "not recorded",
+   "hit_rate_dec_pct": "not recorded",
+   "index": 4,
+   "load_s": 16.1,
+   "ok": true,
+   "process_private_peak_mib": 14062.0,
+   "process_ram_peak_mib": 16233.0,
+   "prompt_tokens": 58438,
+   "prompt_tps": 304.97,
+   "server_log_facts": {
+    "buffers": {},
+    "n_layer": null,
+    "offload_total": null,
+    "offloaded": null,
+    "plugin_cpu_expert_layers": null,
+    "plugin_layers": null,
+    "threads": 16,
+    "vram_from_log_mib": null
+   },
+   "settings": {
+    "batch": 2048,
+    "command_line": "env MOE_CACHE_LIB=D:\\kits\\v0392rel\\moe-cache-v0.3.9.2-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\inkling\\models\\Inkling-2-Mini-UD-IQ4_XS.gguf -ngl 99 --n-cpu-moe 0 -c 65536 -fa on --load-mode mmap --no-warmup --port 8099 --chat-template-file C:/dl/n1211d_tpl/templates/thinking-off-6d6807ccf60e.jinja --alias ir64_ --device Vulkan1 --jinja --ctx-checkpoints 8 -ub 256 -b 2048 -ot blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU --no-op-offload --cache-ram 2048",
+    "ctx": 65536,
+    "environment": {
+     "MOE_CACHE_LIB": "D:\\kits\\v0392rel\\moe-cache-v0.3.9.2-windows-x64\\ggml-moe-cache-api3.dll",
+     "MOE_CACHE_STATS_SIGNAL": "1"
+    },
+    "fact_sources": {
+     "gpu_expert_layers": "n_layer - n_cpu_moe",
+     "kv_type_k": "llama.cpp default (not on the command line)",
+     "kv_type_v": "llama.cpp default (not on the command line)",
+     "n_layer": "GGUF header block_count of Inkling-2-Mini-UD-IQ4_XS.gguf",
+     "threads": "server log (llama threadpool init, n_threads)"
+    },
+    "fast_flag": "no",
+    "flash_attn": "on",
+    "gpu_expert_layers": 24,
+    "kv_type_k": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+    "kv_type_v": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+    "mtp": "no",
+    "n_cpu_moe": 0,
+    "n_layer": 24,
+    "ngl": 99,
+    "threads": 16,
+    "ubatch": 256
+   },
+   "ssd_wait_s": "not recorded",
+   "stop_reason": "script ended",
+   "system_cpu_avg_pct": 50.4,
+   "system_cpu_peak_pct": 60.2,
+   "system_ram_free_min_mib": 8321.0,
+   "text_sha256": "not recorded",
+   "ttft_s": 35.43,
+   "turns": [
+    {
+     "answer_chars": 811,
+     "answer_head": "I can't answer that yet. The material is truncated: the first file ends mid-function (`queue_7 = state.matc`), and the second file is cut off before any `check_cache` or `pack_buffer_frame` definitions appear. I also don't have the log contents.\n\nIf you paste the full files (or just the two functions), I can explain the difference in two sentences. In general, `check_cache` would validate/inspect ",
+     "answer_sha256": "364e91584cac0e88",
+     "cache_n": 0,
+     "decode_tps": 38.06,
+     "depth_after": 8179,
+     "depth_before": 7965,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 5596.04,
+     "predicted_n": 214,
+     "prompt_ms": 25579.43,
+     "prompt_n": 7965,
+     "prompt_tps": 311.38,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 7965,
+     "ttft_s": 25.585,
+     "turn": 0,
+     "user_chars": 22000,
+     "wall_s": 31.18
+    },
+    {
+     "answer_chars": 830,
+     "answer_head": "I can't rename `write_slot_shard` to `load_layer_worker` yet, because the material is truncated and I don't have the full files or the log. The first file ends mid-function (`queue_7 = state.matc`), the second file is cut off before any `write_slot_shard` definition appears, and the log is incomplete.\n\nI also shouldn't invent a rename or claim behavior is preserved without seeing the actual functi",
+     "answer_sha256": "9a2c55bf52002360",
+     "cache_n": 8178,
+     "decode_tps": 36.95,
+     "depth_after": 19996,
+     "depth_before": 19793,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 5466.15,
+     "predicted_n": 203,
+     "prompt_ms": 37060.048,
+     "prompt_n": 11615,
+     "prompt_tps": 313.41,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 11614,
+     "ttft_s": 37.088,
+     "turn": 1,
+     "user_chars": 31900,
+     "wall_s": 42.55
+    },
+    {
+     "answer_chars": 1003,
+     "answer_head": "I can't answer all of these yet, because the material is truncated and incomplete. The log is present, but the code files are cut off mid-function, and I don't have the definitions of `split_worker`, `merge_expert`, `pack_window`, `pack_index_cache`, or `match_ledger_router`. I won't invent behavior or claim an off-by-one exists without seeing the code.\n\nWhat I can say from the log: it shows many ",
+     "answer_sha256": "2b307ada519a3a34",
+     "cache_n": 19995,
+     "decode_tps": 36.03,
+     "depth_after": 31256,
+     "depth_before": 30949,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 8493.687,
+     "predicted_n": 307,
+     "prompt_ms": 35557.521,
+     "prompt_n": 10954,
+     "prompt_tps": 308.06,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 10953,
+     "ttft_s": 35.591,
+     "turn": 2,
+     "user_chars": 29700,
+     "wall_s": 44.09
+    },
+    {
+     "answer_chars": 1291,
+     "answer_head": "I can't answer all of these yet, because the material is truncated and incomplete. The log is present, but the code files are cut off mid-function, and I don't have the definitions of `write_worker`, `write_slot`, `load_worker_worker`, `route_slot_slot`, `fetch_ledger`, `match_block_queue`, `load_buffer_slot`, `pack_queue`, `check_shard`, `split_shard`, `merge_expert`, `pack_window`, `pack_index_c",
+     "answer_sha256": "02e96c7e3347ba97",
+     "cache_n": 31255,
+     "decode_tps": 35.14,
+     "depth_after": 42845,
+     "depth_before": 42451,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 11184.081,
+     "predicted_n": 394,
+     "prompt_ms": 37040.524,
+     "prompt_n": 11196,
+     "prompt_tps": 302.26,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 11195,
+     "ttft_s": 37.081,
+     "turn": 3,
+     "user_chars": 31350,
+     "wall_s": 48.27
+    },
+    {
+     "answer_chars": 818,
+     "answer_head": "I can't rename `write_slot_shard` to `load_layer_worker` yet, because the material is truncated and incomplete. The first file ends mid-function (`queue_7 = state.matc`), the second file is cut off before any `write_slot_shard` definition appears, and the log is incomplete. I won't invent a rename or claim behavior is preserved without seeing the actual function and its call sites.\n\nI also can't a",
+     "answer_sha256": "a9b16aa8765e3418",
+     "cache_n": 42844,
+     "decode_tps": 34.43,
+     "depth_after": 53515,
+     "depth_before": 53306,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 6041.521,
+     "predicted_n": 209,
+     "prompt_ms": 35248.215,
+     "prompt_n": 10462,
+     "prompt_tps": 296.81,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 10461,
+     "ttft_s": 35.274,
+     "turn": 4,
+     "user_chars": 28875,
+     "wall_s": 41.32
+    },
+    {
+     "answer_chars": 1602,
+     "answer_head": "I can't answer all of these yet, because the material is truncated and incomplete. The log is present, but the code files are cut off mid-function, and I don't have the definitions of `split_worker`, `merge_expert`, `pack_window`, `pack_index_cache`, `match_ledger_router`, `write_slot_shard`, `flush_buffer_queue`, `write_worker`, `write_slot`, `load_worker_worker`, `route_slot_slot`, `fetch_ledger",
+     "answer_sha256": "eb4efcb0a80cb72a",
+     "cache_n": 53514,
+     "decode_tps": 34.1,
+     "depth_after": 58438,
+     "depth_before": 57942,
+     "error": null,
+     "evict_calls_dec": null,
+     "evict_dec_s": null,
+     "evict_s": null,
+     "finish_reason": "stop",
+     "gpu_blocks": null,
+     "gpu_up_saved_gb": null,
+     "hits_dec": null,
+     "ignore_eos": false,
+     "kind": "script",
+     "misses_dec": null,
+     "predicted_ms": 14517.941,
+     "predicted_n": 496,
+     "prompt_ms": 15169.807,
+     "prompt_n": 4428,
+     "prompt_tps": 291.9,
+     "read_gb": null,
+     "reasoning_chars": 0,
+     "rel_cancelled": null,
+     "rel_wait_dec_s": null,
+     "release_dec_s": null,
+     "ssd_wait_s": null,
+     "tokens_added": 4427,
+     "ttft_s": 15.203,
+     "turn": 5,
+     "user_chars": 11550,
+     "wall_s": 29.72
+    }
+   ],
+   "vram_source": "typeperf GPU Process Memory (this server)",
+   "vram_system_peak_mib": 12925.0,
+   "vram_used_peak_mib": 11880.0,
+   "wall_s": 237.3
+  }
+ ],
+ "settings": {
+  "batch": 2048,
+  "command_line": "env MOE_CACHE_LIB=D:\\kits\\v0392rel\\moe-cache-v0.3.9.2-windows-x64\\ggml-moe-cache-api3.dll MOE_CACHE_STATS_SIGNAL=1 llama-server -m D:\\inkling\\models\\Inkling-2-Mini-UD-IQ4_XS.gguf -ngl 99 --n-cpu-moe 0 -c 65536 -fa on --load-mode mmap --no-warmup --port 8099 --chat-template-file C:/dl/n1211d_tpl/templates/thinking-off-6d6807ccf60e.jinja --alias ir64_ --device Vulkan1 --jinja --ctx-checkpoints 8 -ub 128 -b 2048 -ot blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU --no-op-offload --cache-ram 2048",
+  "ctx": 65536,
+  "environment": {
+   "MOE_CACHE_LIB": "D:\\kits\\v0392rel\\moe-cache-v0.3.9.2-windows-x64\\ggml-moe-cache-api3.dll",
+   "MOE_CACHE_STATS_SIGNAL": "1"
+  },
+  "fact_sources": {
+   "gpu_expert_layers": "n_layer - n_cpu_moe",
+   "kv_type_k": "llama.cpp default (not on the command line)",
+   "kv_type_v": "llama.cpp default (not on the command line)",
+   "n_layer": "GGUF header block_count of Inkling-2-Mini-UD-IQ4_XS.gguf",
+   "threads": "server log (llama threadpool init, n_threads)"
+  },
+  "fast_flag": "no",
+  "flash_attn": "on",
+  "gpu_expert_layers": 24,
+  "kv_type_k": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+  "kv_type_v": "f16 (llama.cpp default: no -ctk/-ctv on the command line)",
+  "mtp": "no",
+  "n_cpu_moe": 0,
+  "n_layer": 24,
+  "ngl": 99,
+  "threads": 16,
+  "ubatch": 128
+ },
+ "software": {
+  "llama_backend": "not recorded",
+  "llama_build": 12969,
+  "llama_commit": "74e7f4465",
+  "moe_cache_commit": "cc1ff1e",
+  "moe_cache_version": "0.3.9.2",
+  "plugin_file": "ggml-moe-cache-api3.dll",
+  "plugin_sha256_prefix": "64038d8a2219",
+  "python": "3.13.15"
+ }
+}

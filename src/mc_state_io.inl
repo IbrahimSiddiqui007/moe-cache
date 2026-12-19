@@ -94,7 +94,15 @@
                 wall > 0 ? 100.0 * (pool->busy_ns / 1e9) / (wall * nt) : 0.0, pool->flagwait_ns / 1e9, pool->wake_ns / 1e9, (unsigned long long) pool->n_wake.load(),
                 pool->n_wake ? pool->wake_ns / 1e3 / (double) pool->n_wake.load() : 0.0, (unsigned long long) pool->chunks.load(), (unsigned long long) pool->parks.load());
         static const char * pn[3] = { "gate", "up", "down" };
-        for (int k = 0; k < 3; k++) {
+        // TOOLS-1583: a fused gate+up pair books its whole time on the gate op (mc_exec.inl) and 0 s on up, so
+        // per-op lines read gate bytes / pair time (half the real rate) and "up 0.0 GB/s"; print the pair as one line
+        const bool fused = ex_part_n[1] && ex_part_ns[1] == 0 && ex_part_ns[0] > 0;
+        if (fused) {
+            const uint64_t b = ex_part_bytes[0] + ex_part_bytes[1];
+            fprintf(stderr, "moe-cache: exec-times: gate+up (fused) ops=%llu+%llu %.2fs, expert data %.1f GB = %.1f GB/s\n", (unsigned long long) ex_part_n[0].load(),
+                    (unsigned long long) ex_part_n[1].load(), ex_part_ns[0] / 1e9, b / 1e9, (double) b / (double) ex_part_ns[0]);
+        }
+        for (int k = fused ? 2 : 0; k < 3; k++) {
             if (ex_part_n[k]) {
                 fprintf(stderr, "moe-cache: exec-times: %-4s ops=%llu %.2fs, expert data %.1f GB = %.1f GB/s\n", pn[k], (unsigned long long) ex_part_n[k].load(),
                         ex_part_ns[k] / 1e9, ex_part_bytes[k] / 1e9, ex_part_ns[k] ? (double) ex_part_bytes[k] / (double) ex_part_ns[k] : 0.0);

@@ -38,7 +38,7 @@ GROWTH_CAP_MIB = 512        # growth after load counted at most (laptop 35B: 79 
 EDGE_MAX_AGE_DAYS = 30
 FILE_NAME = "loads.json"
 SCHEMA = 1
-KINDS = ("weights", "buffers", "overhead", "drafts", "edges", "cachefail")
+KINDS = ("weights", "buffers", "overhead", "drafts", "edges", "cachefail", "served")
 _LOCK = threading.Lock()
 
 
@@ -96,6 +96,14 @@ COMPUTE_RE = re.compile(r"sched_reserve:\s+" + _DEV + r" compute buffer size\s*=
 # | - CUDA0 (RTX 4060 Laptop GPU) |  7857 = 983 + (6668 =  5116 +     891 +     660) +         205 |
 BREAKDOWN_RE = re.compile(r"memory_breakdown_print: \|\s+- " + _DEV + r"[^|]*\|\s*([0-9]+)\s*=\s*([0-9]+)\s*\+\s*\(\s*([0-9]+)\s*=\s*([0-9]+)\s*\+\s*([0-9]+)\s*\+\s*([0-9]+)\s*\)\s*\+\s*(-?[0-9]+)\s*\|")
 MTP_DRAFT_RE = re.compile(r"creating MTP draft context")
+# LAUNCHER-1433 (drafting-1 2026-12-09): the draft context's own lines end where llama-server sets up the slots and the speculative driver; the target's
+# compute buffer is reserved again at the first request, which the old parse (draft section never ended, compute = max per device) counted as the draft's:
+# 891.7 MiB = 64 + 16 + the target's 811.7, for a draft of 370.5 MiB at a 512 draft micro-batch (our laptop, Qwen4-35B-A3B Q4_K_M, 32k)
+DRAFT_PARSE = 2          # drafts entries parsed with the draft section ended at the speculative-implementation line (LAUNCHER-1433, 2026-12-09)
+# after the end line the draft's compute is reserved once more (same size) and lands in the target's compute, which keeps the per-device max: harmless while
+# the target's -ub is at least the draft's (the launcher's 512 draft vs -ub 512-2048)
+DRAFT_END_RE = re.compile(r"adding speculative implementation|load_model: initializing")
+HNEXTN_RE = re.compile(r"(\S+) h_nextn buffer size =\s*([\d.]+) MiB")       # the MTP path's hidden-state rows on the device: the draft's memory
 OOM_ALLOC_RE = re.compile(r"allocating " + _NUM + r" MiB on device ([0-9]+): \w+ failed")
 # Vulkan / HIP / CUDA-style out-of-memory lines that do not match OOM_ALLOC_RE (Vulkan and HIP errors, and CUDA's plain "out of memory")
 VK_OOM_RE = re.compile(r"ggml_vulkan: (?:Device memory allocation of size [0-9]+ failed|vk::Device::allocateMemory: ErrorOutOfDeviceMemory)"
@@ -164,6 +172,15 @@ def parse_log(lines):
             draft = True
             out["mtp_draft"] = True
             continue
+        if draft and DRAFT_END_RE.search(line):
+            draft = False                                    # the target's lines again
+            out["draft_ended"] = True
+            continue
+        m = HNEXTN_RE.search(line)
+        if m:
+            out["mtp_draft"] = True                          # the MTP path's rows: only an MTP load prints them
+            d_kv[m.group(1)] = d_kv.get(m.group(1), 0.0) + float(m.group(2))
+            continue
         mm, mk, mr, mc = (d_models, d_kv, d_rs, d_comp) if draft else (models, kv, rs, comp)
         m = MODEL_RE.search(line)
         if m:
@@ -225,7 +242,9 @@ def parse_log(lines):
     if dev in kv or dev in rs:
         out["context_mib"] = round(kv.get(dev, 0.0) + rs.get(dev, 0.0), 2)
     dsum = sum(x.get(dev, 0.0) for x in (d_models, d_kv, d_rs, d_comp))
-    if dsum > 0:
+    # critic 47a21bb3: a draft section that never reached its end line (another build or model logging in another order, or a load that failed first)
+    # may hold the target's later lines (the old 891.7 MiB bug): no draft figure then; entries() also keeps no buffers for such an MTP log
+    if dsum > 0 and out.get("draft_ended"):
         out["draft_mib"] = round(dsum, 2)
     mine = [b for b in bds if b["device"] == dev]
     if mine:
@@ -333,10 +352,22 @@ def kv_name(kv):
     return f"{kv}/{kv}"
 
 
-def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None):
+OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB = 0.10, 256.0      # LAUNCHER-1521: a compute buffer taken from another build of the same llama.cpp base tag gets max(10 %, 256 MiB) on top
+
+
+def other_build_margin(mib):
+    return max(mib * OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB)
+
+
+def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None, base=None, fa=None):
     """The measured parts for this plan: {"non_expert_mib", "compute_mib", "context_mib", "gap_mib", "draft_mib"} (any may be missing), each with its record time
     under "<name>_at". {} when nothing was recorded, or the machine, build or model is unknown. free_source: where the plan's free GPU figure comes from; the gap is
-    only taken from loads planned against the same kind of figure. draft_mib is looked up when mtp is on."""
+    only taken from loads planned against the same kind of figure. draft_mib is looked up when mtp is on.
+    LAUNCHER-1521: base = the llama.cpp base tag of this build ("b12969", from the kit's PATCHES file; "" / None when unknown). With no compute buffer recorded for THIS build,
+    the newest one recorded for the same machine, model, context, micro-batch and KV type on ANOTHER build of the same base tag is used, plus other_build_margin (our patches can
+    change the size): out["compute_from"] = {"build", "at", "raw_mib", "margin_mib"}. Never across base tags, and never without a tag on both sides. The other load must also match
+    the engine (plugin / stock), MTP on / off and the flash-attention setting `fa` ("on" / "off" / "auto": critic 96f8753e F1-F3; none of them is in the buffers key, so the entry
+    carries them); an entry that does not say (older store) or a plan with no `fa` is not used. Machine, model, context, micro-batch and KV type are in the key."""
     if not (machine and build and model):
         return {}
     d = _read(cache_dir)
@@ -346,15 +377,39 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         out["non_expert_mib"], out["non_expert_mib_at"] = float(w["non_expert_mib"]), w.get("at")
     bkey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv))
     b = d["buffers"].get(bkey)
+    if b and fa and b.get("fa") and b["fa"] != fa:
+        b = None            # LAUNCHER-1521 L1: flash attention is not in the key, but a load that says it ran with another setting is not this plan's (an entry that says nothing, an older store, is used as before)
     for k in ("compute_mib", "context_mib"):
         if b and isinstance(b.get(k), (int, float)) and b[k] > 0:
             out[k], out[k + "_at"] = float(b[k]), b.get("at")
+    if base and fa and "compute_mib" not in out:
+        best = None
+        for k2, e2 in d["buffers"].items():
+            try:
+                v = json.loads(k2)
+            except ValueError:
+                continue
+            if (isinstance(v, list) and len(v) == 6 and v[0] == machine and v[1] != build and v[2] == model and v[3] == int(ctx) and v[4] == int(ub or 0)
+                    and v[5] == kv_name(kv) and isinstance(e2, dict) and e2.get("base") == base
+                    and e2.get("engine") == engine and e2.get("mtp") is bool(mtp) and e2.get("fa") == fa
+                    and isinstance(e2.get("compute_mib"), (int, float)) and e2["compute_mib"] > 0):
+                if best is None or str(e2.get("at") or "") > str(best[1].get("at") or ""):
+                    best = (v[1], e2)
+        if best:
+            raw = float(best[1]["compute_mib"])
+            mg = other_build_margin(raw)
+            out["compute_mib"], out["compute_mib_at"] = raw + mg, best[1].get("at")
+            out["compute_from"] = {"build": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg}
     o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
     if o and isinstance(o.get("gap_mib"), (int, float)):
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")
     if mtp:
         dr = d["drafts"].get(bkey)
-        if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0 and dr.get("draft_ub") == int(ub or 0):      # older entries: no draft_ub, ignored
+        # LAUNCHER-1433/1480: the draft is recorded with its own micro-batch (draft_ub, from its log line). A draft recorded at a smaller micro-batch than this plan gives it
+        # would undercount (its compute buffer follows the micro-batch); a larger one overcounts, which only costs layers until the next load re-records it. Older entries: no draft_ub, ignored
+        want = int(draft_ub or ub or 0)
+        if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0 and dr.get("draft_ub") and int(dr["draft_ub"]) >= want \
+                and (dr.get("parse") or 1) >= DRAFT_PARSE:      # a draft recorded before DRAFT_PARSE counted the target's second compute reserve as the draft's (891.7 MiB at both micro-batches on our laptop): skipped
             out["draft_mib"], out["draft_mib_at"] = float(dr["draft_mib"]), dr.get("at")
     return out
 
@@ -367,7 +422,35 @@ def _short(x, n=40):
 NO_LOAD_YET = "no load of this model was recorded on this machine yet (the first real start records it)"
 
 
-def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
+def _build_reason(kind, e, base, engine, fa, mtp):
+    """LAUNCHER-1521: why a stored load of ANOTHER build was not used. Weights have no other-build fallback: the generic text. For the buffers: this build has no base tag; the load
+    has none (older store); another base tag; or the same tag with another engine, MTP setting or flash attention (the real reason, not "another build")."""
+    generic = "another llama.cpp build (llama-server and its libraries changed; each build's buffers are measured again)"
+    if kind != "buffers" or not isinstance(e, dict):
+        return generic
+    eb = e.get("base")
+    if not base:
+        return generic + "; this build has no llama.cpp base tag (no PATCHES-moe-cache.txt next to it), so no other build's load is used"
+    if not eb:
+        return generic + "; that load has no llama.cpp base tag, so another build of the same tag cannot use it"
+    if eb != base:
+        return f"{generic}; that load is of llama.cpp {eb}, this build is {base}: only the same base tag is used"
+    why = []
+    if e.get("engine") is None or e.get("fa") is None or e.get("mtp") is None:
+        why.append("it does not say its engine, MTP setting and flash attention (older store)")
+    else:
+        if engine is not None and e["engine"] != engine:
+            why.append(f"engine {e['engine']} (this plan: {engine})")
+        if bool(e["mtp"]) != bool(mtp):
+            why.append(f"MTP {'on' if e['mtp'] else 'off'} (this plan: MTP {'on' if mtp else 'off'})")
+        if fa is not None and e["fa"] != fa:
+            why.append(f"flash attention {e['fa']} (this plan: {fa})")
+        if fa is None:
+            why.append("this plan has no flash-attention figure")
+    return (("a load of another build of the same llama.cpp base tag (%s) was not used: " % base) + "; ".join(why)) if why else ""
+
+
+def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp, base=None, engine=None, fa=None):
     """LAUNCHER-1480 (R22: no silent fallback): why the plan found no recorded load to use. Returns {"buffers": text, "weights": text} for the parts that found
     nothing (a key is missing when that part was found, or nothing explains it). The text names the stored load of this model that came closest and each field
     that kept it out: another GPU or driver, another llama.cpp build (buffers are measured again for each build), another context, micro-batch or KV type,
@@ -403,13 +486,17 @@ def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
                     if name == "machine":
                         diffs.append(f"another GPU or driver ({_short(v[j])}; now {_short(want[j])}): a new driver is measured again")
                     elif name == "build":
-                        diffs.append("another llama.cpp build (llama-server and its libraries changed; each build's buffers are measured again)")
+                        d_ = _build_reason(kind, e, base, engine, fa, mtp)
+                        if d_:
+                            diffs.append(d_)
                     elif name == "ctx":
                         diffs.append(f"context {v[j]} (this plan: {want[j]})")
                     elif name == "kv":
                         diffs.append(f"KV type {v[j]} (this plan: {want[j]})")
                     elif name == "mtp":
                         diffs.append(("MTP on" if v[j] else "MTP off") + f" (this plan: MTP {'on' if want[j] else 'off'}; with MTP on llama.cpp also loads the MTP layer, so the weights differ)")
+            if not diffs and kind == "buffers" and fa and isinstance(e, dict) and e.get("fa") and e["fa"] != fa:
+                diffs.append(f"flash attention {e['fa']} (this plan: {fa})")          # same key, recorded with another -fa
             score = (len(diffs), -i)
             if diffs and (best is None or score < best[0]):
                 best = (score, diffs, e.get("at"))
@@ -432,22 +519,64 @@ def explain_miss(cache_dir, machine, build, model, ctx, ubs, kv, mtp):
     return out
 
 
-def lookup_edge(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_now_mib=None, drift_mib=256):
+def lookup_edge(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_now_mib=None, drift_mib=256, draft_ub=None):
     """The highest --n-cpu-moe whose load failed for lack of GPU memory with this plan (a lower value needs more GPU memory and fails too), or None. An edge
     recorded with less free GPU memory than there is now (more than drift_mib less) is not trusted: the memory it ran out of may be there now."""
     if not (machine and build and model):
         return None
-    e = _read(cache_dir)["edges"].get(_key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv), engine, bool(mtp)))
+    d = _read(cache_dir)
+    ekey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv), engine, bool(mtp))
+    e, sv = d["edges"].get(ekey), _served_fail(d["served"].get(ekey), draft_ub, int(ub or 0))
     if not e or not isinstance(e.get("fail_ncmoe"), int):
-        return None
+        return sv
     if free_now_mib is not None and e.get("free_mib") is not None and free_now_mib > e["free_mib"] + drift_mib:
-        return None
+        return sv                                    # the load edge is not trusted; a served failure still counts (it is not about the free memory at start)
     try:
         if time.time() - time.mktime(time.strptime(e.get("at", ""), "%Y-%m-%d %H:%M")) > EDGE_MAX_AGE_DAYS * 86400:
-            return None                              # a failure from long ago (other programs, a driver update that kept the key): measured again
+            return sv                                # a failure from long ago (other programs, a driver update that kept the key): measured again
+    except (ValueError, OverflowError):
+        return sv
+    return max(e["fail_ncmoe"], sv) if sv is not None else e["fail_ncmoe"]
+
+
+def _served_fail(sv, draft_ub=None, ub=0):
+    """LAUNCHER-1433: the --n-cpu-moe of an MTP server that came up and then ran out of GPU memory while serving (save_served_oom), or None (none, or too old).
+    Kept apart from the load edges: a later load that comes up at the same value (edge_ok) does not clear it, because that server failed after it came up."""
+    if not sv or not isinstance(sv.get("fail_ncmoe"), int):
+        return None
+    rec_dub = sv.get("draft_ub") or ub                # an entry without one: the draft then took the target's -ub
+    if draft_ub and rec_dub and int(rec_dub) > int(draft_ub):
+        return None                                   # failed with a larger draft micro-batch than this plan's (more draft memory): says nothing about this plan
+    try:
+        if time.time() - time.mktime(time.strptime(sv.get("at", ""), "%Y-%m-%d %H:%M")) > EDGE_MAX_AGE_DAYS * 86400:
+            return None
     except (ValueError, OverflowError):
         return None
-    return e["fail_ncmoe"]
+    return sv["fail_ncmoe"]
+
+
+def save_served_oom(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, n_cpu_moe, draft_ub=None):
+    """LAUNCHER-1433: an MTP server at --n-cpu-moe n_cpu_moe ran out of GPU memory while serving (after "model loaded"): the next plan with this key takes at least
+    one more CPU layer (lookup_edge). Keeps the highest such value. Returns True when written; never raises."""
+    if not (machine and build and model) or n_cpu_moe is None:
+        return False
+    try:
+        with _store_lock(cache_dir):
+            d = _read(cache_dir)
+            ekey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv), engine, bool(mtp))
+            old = d["served"].get(ekey) or {}
+            same_draft = (old.get("draft_ub") or None) == (int(draft_ub) if draft_ub else None)
+            n = max(int(n_cpu_moe), old["fail_ncmoe"]) if (same_draft and isinstance(old.get("fail_ncmoe"), int)) else int(n_cpu_moe)
+            d["served"].pop(ekey, None)
+            d["served"][ekey] = {"fail_ncmoe": n, "at": time.strftime("%Y-%m-%d %H:%M")}
+            if draft_ub:
+                d["served"][ekey]["draft_ub"] = int(draft_ub)
+            for k in list(d["served"])[:-KEEP]:
+                del d["served"][k]
+            _write(cache_dir, d)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def _write(cache_dir, d):
@@ -580,7 +709,7 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
                 # it is not stored (a draft at its own --spec-draft-n-ubatch would be filed under the wrong size)
                 dub = rec.get("draft_n_ubatch")
                 if dub:
-                    out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "draft_ub": int(dub), "at": now}
+                    out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "draft_ub": int(dub), "at": now, "parse": DRAFT_PARSE}
                 else:
                     notes.append("the log has no n_ubatch line for the MTP draft context: the draft's size was not stored")
     if notes:
@@ -597,7 +726,7 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
     return out
 
 
-def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None):
+def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
         return False
@@ -607,6 +736,8 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
             run_ub, run_kv = int(ent.get("at_ub") or ub or 0), ent.get("at_kv") or kv_name(kv)      # LAUNCHER-1480: what really ran, for every keyed entry
             bkey = _key(machine, build, model, int(ctx), run_ub, run_kv)
             ekey = _key(machine, build, model, int(ctx), run_ub, run_kv, engine, bool(mtp))
+            if base and isinstance(ent.get("buffers"), dict):
+                ent["buffers"].update(base=base, engine=engine, mtp=bool(mtp), fa=fa)      # LAUNCHER-1521: what this load was measured on, none of it in the key (lookup's other-build fallback matches it)
             for kind, key in (("weights", _key(machine, build, model, bool(mtp))), ("buffers", bkey), ("overhead", _key(machine, build, engine, bool(mtp), free_source)),
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
@@ -631,6 +762,14 @@ class Recorder:
         self.ctx, self.lines, self.saved, self.loaded = ctx, [], 0, False
         self.note = None                       # LAUNCHER-1480: why this load's buffer sizes were not stored as planned (the launcher says it once), or None
 
+    def served_oom(self):
+        """LAUNCHER-1433: this MTP server ran out of GPU memory while serving: store it for the next plan (save_served_oom). True when written."""
+        c = self.ctx
+        if not c.get("mtp"):
+            return False
+        return save_served_oom(c.get("cache_dir"), c.get("machine"), c.get("build"), c.get("model"), c.get("ctx"), c.get("ub"), c.get("kv"), c.get("engine"),
+                               True, c.get("n_cpu_moe"), draft_ub=c.get("draft_ub"))
+
     def feed(self, line):
         if isinstance(line, bytes):
             line = line.decode("utf-8", "replace")
@@ -640,6 +779,7 @@ class Recorder:
         if self.loaded and (oom_line or "MiB on device" in line or "failed to allocate" in line):
             return
         if (oom_line or "buffer size" in line or "memory_breakdown" in line or "creating MTP draft context" in line or "llama_context: n_" in line or "llama_kv_cache: size" in line
+                or "adding speculative implementation" in line or "load_model: initializing" in line
                 or "MiB on device" in line or "failed to allocate" in line):
             self.lines.append(line)
 
@@ -651,7 +791,7 @@ class Recorder:
         ent = entries(rec, c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), c.get("gpu_expert_mib"), c.get("free_plan_mib"), c.get("free_source"),
                       n_cpu_moe=c.get("n_cpu_moe"), free_now_mib=c.get("free_now_mib"))
         self.note = ent.get("why_not") or self.note
-        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source")):
+        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source"), base=c.get("base"), fa=c.get("fa")):
             self.saved += 1
         if self.loaded and c.get("cache_mib"):
             save_cache_ok(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("kv"), c.get("engine"), c["cache_mib"])     # LAUNCHER-1200

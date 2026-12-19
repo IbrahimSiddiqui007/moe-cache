@@ -71,7 +71,8 @@ for f in sorted((R / "src").glob("*")):
     wrapped[f.name] = [re.sub(r"\s+", " ", x).strip() for x in re.findall(r"(?<![\w])(?<!bool )galloc_alloc_graph\s*\(([^)]*)\)", t)]      # the definition is not a call; whitespace before ( still counts
 direct = {k: v for k, v in direct.items() if v}; wrapped = {k: v for k, v in wrapped.items() if v}
 chk(direct == {"mc_backend.inl": ["c->galloc, g"], "mc_hybrid.inl": ["own_ga, ga_rules"], "mc_galloc.h": []} or direct == {"mc_backend.inl": ["c->galloc, g"], "mc_hybrid.inl": ["own_ga, ga_rules"]}, "PLUGIN-1454: the only direct ggml_gallocr_alloc_graph calls are the wrapper's (c->galloc) and the persistent hybrid layer's private allocator (own_ga): " + str(direct))
-chk(wrapped == {"mc_backend.inl": ["c, pga", "c, ga"], "mc_hybrid.inl": ["c, ga_rules"]}, "PLUGIN-1454: the packed, main and non-persistent hybrid graphs all go through galloc_alloc_graph(c, ...): " + str(wrapped))
+# SPLIT-SUM: split_tail_on_gpu (the split block's router-weight multiply and expert sum, defined above gpu_segment) is the first "c, ga"
+chk(wrapped == {"mc_backend.inl": ["c, ga", "c, pga", "c, ga"], "mc_hybrid.inl": ["c, ga_rules"]}, "PLUGIN-1454: the split tail, packed, main and non-persistent hybrid graphs all go through galloc_alloc_graph(c, ...): " + str(wrapped))
 hy = rd("src/mc_hybrid.inl")
 chk("own_ga = ggml_gallocr_new(" in hy and "(own_ga ? ggml_gallocr_alloc_graph(own_ga, ga_rules) : galloc_alloc_graph(c, ga_rules))" in hy and "if (own_ga) { ggml_gallocr_free(own_ga); }" in hy, "PLUGIN-1454: the hybrid path uses either its own private allocator (freed on failure) or the wrapper, never c->galloc directly")
 sw = be[be.index("void card_swap("):be.index("// gives the first card's state back")]
@@ -85,6 +86,13 @@ gb = be[be.index("mcgiveback::drop_held("):]
 gb = gb[:gb.index("given_back = held;")]
 chk("mcgiveback::drop_kept_graphs(c->tmpls" in gb and gb.index("drop_kept_graphs") < gb.index("ggml_gallocr_free(c->galloc)") and gb.index("ggml_gallocr_free(c->galloc)") < gb.index("ggml_gallocr_new"),
     "PLUGIN-1484: give-back frees c->tmpls before the allocator is freed and recreated")
+# PLUGIN-1455: the preload constructor takes the plugin's own LD_PRELOAD entry out (behaviour: tests/ldpreload_test.cpp, tests/preload_crash_test.sh) and says so (R22)
+dv = rd("src/mc_device.inl"); ac = dv[dv.index("static void moe_cache_autoload()"):]
+ac = ac[:ac.index("\n}\n")]
+chk("mcpreload::without_entry(pre, self.dli_fname, &removed, moe_cache_bare_is_self)" in ac and "RTLD_NOLOAD" in dv and ac.index("without_entry") < ac.index("unsetenv(\"LD_PRELOAD\")") and "setenv(\"LD_PRELOAD\", rest.c_str(), 1)" in ac,
+    "PLUGIN-1455: moe_cache_autoload removes the plugin's own LD_PRELOAD entry (unset when nothing is left)")
+chk("removed this plugin from LD_PRELOAD" in ac and ac.index("if (removed) {") < ac.index("removed this plugin from LD_PRELOAD") and "rest != pre" not in ac, "PLUGIN-1455: the change is printed once, only when an entry was removed")
+chk('#include "mc_ldpreload.h"' in rd("src/moe_cache_plugin.cpp"), "PLUGIN-1455: the plugin includes mc_ldpreload.h")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")

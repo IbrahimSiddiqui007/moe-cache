@@ -120,6 +120,9 @@ struct moe_cache_backend_ctx {
     ggml_gallocr_t     galloc_in_alloc = nullptr;   // PLUGIN-1404: the allocator ggml_gallocr_alloc_graph is running on; still set after a throw out of it (the card guard may have swapped the cards by then)
     int                gpu_throw_fails = 0;  // PLUGIN-1404: GPU blocks that threw (per-call fallback with back-off; gpu_failed only when the GPU never started or after too many throws)
     bool               pin_reported = false;
+    // CACHE-1421 P: split graphs (by address: the scheduler passes the same &split->graph to both calls) that ho_host_split_ok let run behind llama.cpp's hand-over gate; be_compute counts any
+    // GPU call it makes for one of them (there must be none: the GPU queue is held until our split ends)
+    std::unordered_set<const void *> ho_ok_nodes;
     // MOE_CACHE_HYBRID=MiB: a bank of the most used experts in GPU memory (from the usage profile); per weight tensor: bank tensor and slot of each expert
     bool               hb_tried = false;
     ggml_context *     hb_ctx = nullptr;
@@ -592,6 +595,19 @@ bool is_expert_sum(const ggml_tensor * t);
 // Run the expert block (MUL_MAT_ID / GLU nodes first..last) on the GPU: clone the nodes into a small graph, upload the weights and inputs
 // to a reusable staging area, compute there and copy the last node's result back. Returns false (nothing changed) if anything does not fit.
 // Contexts of the GPU block in progress. Every normal exit frees its own (ctx_free); a throw leaves them here and gpu_failed_cleanup frees them (once).
+// CACHE-988: count what ggml_build_forward_expand will add before calling it (src/mc_graph_count.h); the first refusal prints the counts once
+static bool graph_fits(const ggml_tensor * root, size_t size) {
+    mcgraph::counts_t n;
+    if (mcgraph::fits(root, size, &n)) {
+        return true;
+    }
+    static std::atomic<int> said{0};
+    if (said++ == 0) {
+        fprintf(stderr, "moe-cache: a long-prompt block's graph would hold %zu nodes and %zu inputs but has room for %zu: it stays on the CPU "
+                        "(CACHE-988; please report this line with the model name)\n", n.nodes, n.leafs, size);
+    }
+    return false;
+}
 ggml_context * ctx_new(moe_cache_backend_ctx * c, const ggml_init_params & ip) {
     ggml_context * x = ggml_init(ip);
     if (x) {
@@ -665,6 +681,101 @@ static bool seg_fail(moe_cache_backend_ctx * c, const char * why) {
         c->seg_why = why;
     }
     return false;
+}
+
+// SPLIT-SUM (main38 assigns the row; found 12-14, laptop CUDA): a block split into parts used to leave the router-weight multiply and the expert sum to the
+// CPU backend even when they were claimed for this graph (MOE_CACHE_GPU_SUM), and on CUDA the CPU does not give the GPU's bits: the first answer token's
+// logprobs moved by 0.29 against stock while the whole block and the parts themselves were bit-exact (MOE_CACHE_GPU_SUM=0: whole == split == stock).
+// After the parts, this runs those nodes as their own small GPU graph, built like the whole block's tail (same ops, same order), reading the parts'
+// assembled result `out` and writing `sum` on the host. false: nothing was written (the caller says so once and leaves them to the CPU as before).
+static bool split_tail_on_gpu(moe_cache_backend_ctx * c, state_t & s, ggml_tensor * out, const std::vector<ggml_tensor *> & tail, ggml_tensor * sum) {
+    // sized like the block's own graph (critic ec849634 #1): every node and source a tensor of its own, plus what gpu_alloc_rules' graph copy takes
+    const size_t n_slots = mcctx::slots(tail.size() + 1, GGML_MAX_SRC);
+    ggml_init_params ip { mcctx::bytes(n_slots, ggml_tensor_overhead(), ggml_graph_overhead_custom(n_slots, false)) + gpu_dep_bytes(n_slots), nullptr, true };
+    ggml_context * x = ctx_new(c, ip);
+    if (!x) {
+        return false;
+    }
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> cl;
+    std::vector<std::pair<const ggml_tensor *, ggml_tensor *>> ins;
+    bool bad = false;
+    auto in = [&](const ggml_tensor * t) -> ggml_tensor * {
+        auto it = cl.find(t);
+        if (it != cl.end()) {
+            return it->second;
+        }
+        // critic ec849634 #3 / e7923352: the inputs (`out` and the router weights) are read straight from `data`, so they must be in host memory. What
+        // guarantees that is this check: only a tensor in our buffer type (plugin RAM, even when buft_is_host says "not host") is used; anything else is
+        // refused and the tail stays on the CPU, said once by the caller. Expected to pass: our device accepts only our buffer type (dev_supports_buft),
+        // so the scheduler normally copies inputs from elsewhere into it, but that is the scheduler's behaviour, not something this code relies on.
+        if (!t->data || !ggml_is_contiguous(t) || t->view_src || !t->buffer || !is_our_buft(ggml_backend_buffer_get_type(t->buffer))) {
+            bad = true;
+            return nullptr;
+        }
+        ggml_tensor * nt = ggml_new_tensor(x, t->type, GGML_MAX_DIMS, t->ne);
+        if (!nt) {
+            bad = true;
+            return nullptr;
+        }
+        ggml_set_input(nt);
+        cl[t] = nt;
+        ins.emplace_back(t, nt);
+        return nt;
+    };
+    in(out);
+    for (ggml_tensor * n : tail) {
+        if (bad) {
+            break;
+        }
+        if (n->op == GGML_OP_VIEW) {
+            auto it = cl.find(n->view_src);
+            cl[n] = it == cl.end() ? nullptr : ggml_view_2d(x, it->second, n->ne[0], n->ne[1], n->nb[1], n->view_offs);
+            bad = !cl[n];
+            continue;
+        }
+        ggml_tensor * nn = ggml_new_tensor(x, n->type, GGML_MAX_DIMS, n->ne);
+        if (!nn) {
+            bad = true;
+            break;
+        }
+        nn->op = n->op;
+        memcpy(nn->op_params, n->op_params, sizeof(nn->op_params));
+        for (int k = 0; k < GGML_MAX_SRC && !bad; k++) {
+            if (n->src[k]) {
+                auto it = cl.find(n->src[k]);
+                nn->src[k] = it != cl.end() ? it->second : in(n->src[k]);
+            }
+        }
+        cl[n] = nn;
+    }
+    if (bad || !cl.count(sum) || !cl[sum] || !ggml_is_contiguous(sum) || !sum->data) {
+        ctx_free(c, x);
+        return false;
+    }
+    ggml_tensor * gs = cl[sum];
+    ggml_set_output(gs);
+    ggml_cgraph * g = ggml_new_graph_custom(x, n_slots, false);
+    if (!g || !graph_fits(gs, n_slots)) {
+        ctx_free(c, x);
+        return false;
+    }
+    ggml_build_forward_expand(g, gs);
+    ggml_cgraph * ga = gpu_graph_supported(c, g) ? gpu_alloc_rules(c, s, x, g) : nullptr;
+    if (!ga || !galloc_alloc_graph(c, ga)) {
+        ctx_free(c, x);
+        return false;
+    }
+    for (auto & u : ins) {
+        ggml_backend_tensor_set(u.second, u.first->data, 0, ggml_nbytes(u.first));
+    }
+    const ggml_status st = ggml_backend_graph_compute(c->gpu, ga);
+    if (st == GGML_STATUS_SUCCESS) {
+        ggml_backend_tensor_get(gs, sum->data, 0, ggml_nbytes(sum));
+    } else {
+        ggml_backend_synchronize(c->gpu);
+    }
+    ctx_free(c, x);
+    return st == GGML_STATUS_SUCCESS;
 }
 
 bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int last, std::vector<ggml_tensor *> & seg) {
@@ -845,6 +956,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // again from what is free, so it splits into smaller parts or stays on the CPU instead of leaving llama.cpp's next allocation to fail
     size_t given_back = 0;
     const size_t free_low = gpu_free;
+    // the give-back keeps the fixed 256 MiB on purpose (critic 85cef325 #2): it protects llama.cpp's own next allocation, whose size does not follow the block's
     if (s.gpu_giveback && mcgiveback::drop_held(gpu_free, gpu_tot, held, headroom, shp.shared)) {
         ggml_backend_synchronize(c->gpu);
         mcgiveback::drop_kept_graphs(c->tmpls, [](moe_cache_backend_ctx::gpu_tmpl_t & tm) { ggml_free(tm.ctx); });      // PLUGIN-1484: kept graphs (MOE_CACHE_GPU_TMPL=1) were allocated from the buffer freed next
@@ -867,7 +979,8 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     // a block that needs no more than the held buffer allocates nothing, so it needs no headroom (with chunks off: the old rule, headroom always)
     auto fits = [&](size_t need) {
         const size_t extra = need > held ? need - held : 0;
-        return gpu_tot == 0 || (chunks_env != 0 && extra == 0) || gpu_free >= extra + headroom;
+        // CACHE-1523: with chunks on the headroom scales with the part (src/mc_headroom.h); MOE_CACHE_GPU_CHUNKS=0 keeps the old fixed 256 MiB (critic 85cef325 #1)
+        return gpu_tot == 0 || (chunks_env != 0 && extra == 0) || gpu_free >= extra + (chunks_env != 0 ? mchead::for_need(need) : headroom);
     };
     // N3/MG5 (MOE_CACHE_GPU_DEV2): the first card is short of room for the block as a whole; if the second card holds it without splitting, the block runs there
     // (the weights are uploaded to it from the host, the result comes back the same way). The first card keeps its buffers and its place: the next block tries it first.
@@ -895,7 +1008,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             }
         }
         const size_t extra = need > h2 ? need - h2 : 0;
-        if (!c->gpu || !(t2 == 0 || extra == 0 || f2 >= extra + headroom)) {
+        if (!c->gpu || !(t2 == 0 || extra == 0 || f2 >= extra + (chunks_env != 0 ? mchead::for_need(need) : headroom))) {
             card_swap(c);                     // no room there either: back to the first card, which splits the block
             return false;
         }
@@ -913,7 +1026,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         return true;
     };
     struct split_stat_t { double ema = 0; int n = 0; };
-    static split_stat_t split_stat[17];     // idea P12: per number of parts, nanoseconds per used expert
+    static split_stat_t split_stat[33];     // idea P12: per number of parts, nanoseconds per used expert
     size_t n_chunk = 1;
     if (chunks_env != 0 && full_ids && out->ne[1] == full_ids->ne[0] && out->ne[2] == full_ids->ne[1] && out->ne[3] == 1) {
         auto need_for = [&](size_t n_w) {      // bytes of the block's graph with n_w experts per weight tensor (0: whole tensors)
@@ -935,7 +1048,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (chunks_env > 1) {
             n_chunk = (size_t) chunks_env;
         } else if (!fits(need_for(pack_ids ? pack_used.size() : 0)) && !try_second_card(need_for(pack_ids ? pack_used.size() : 0))) {
-            for (size_t k = 2; k <= 16; k++) {
+            for (size_t k = 2; k <= 32; k++) {         // CACHE-1523: up to 32 parts (was 16)
                 if (fits(need_for((full_used.size() + k - 1) / k))) {
                     n_chunk = k;
                     break;
@@ -947,7 +1060,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             if (adapt && n_chunk > 1) {
                 size_t pick = 0;
                 double bestv = 0;
-                for (size_t k = n_chunk; k <= std::min<size_t>(n_chunk + 2, 16); k++) {
+                for (size_t k = n_chunk; k <= std::min<size_t>(n_chunk + 2, 32); k++) {
                     if (!fits(need_for((full_used.size() + k - 1) / k))) {
                         continue;
                     }
@@ -1143,6 +1256,11 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 }
                 ggml_tensor * pout = pc[out];
                 ggml_set_output(pout);
+                if (!graph_fits(pout, n_slots)) {         // CACHE-988: the assert would end the server
+                    ctx_free(c, pctx);
+                    ctx_free(c, ctx);
+                    return seg_fail(c, "the graph of a block part has more nodes than its graph holds (CACHE-988)");
+                }
                 ggml_build_forward_expand(pg, pout);
                 ggml_cgraph * pga = gpu_graph_supported(c, pg) ? gpu_alloc_rules(c, s, pctx, pg) : nullptr;       // LAUNCHER-1462: the backend's allocation rules
                 if (!pga || !galloc_alloc_graph(c, pga)) {
@@ -1209,12 +1327,15 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
     }
     // MOE_CACHE_GPU_SUM (mc_device.inl): the nodes right after the experts that the plugin claimed join the block, so only their sum is read back. A block split
-    // into parts leaves them to the CPU (the row copy of a split block needs the expert output's shape), as does anything that does not match; the result is the same, only slower.
+    // into parts runs them after its parts as a small GPU graph of their own (SPLIT-SUM, split_tail_on_gpu: on the CPU they were not bit-exact on CUDA); anything that does not
+    // match stays on the CPU.
     static const bool tmpl_off = !mcenv::env_on("MOE_CACHE_GPU_TMPL");
     // critic 86226883 M1: the evidence that the nodes were claimed is where the scheduler put them (the weighted multiply sits in THIS graph right after the experts), not the current flags: a reused graph keeps the placement it was scheduled with
     const bool sum_offered = mcsum::offered(gpu_sum_on(), tmpl_off, last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out);
     bool sum_taken = false;       // PATCH-127: the block really took the router-weight multiply and the expert sum (critic 6404c994: an unsplit block that took none must not re-enable the claim)
-    if (gpu_sum_on() && tmpl_off && n_chunk == 1 && last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out) {
+    std::vector<ggml_tensor *> split_tail;       // SPLIT-SUM: a split block's claimed tail, run on the GPU after the parts (split_tail_on_gpu)
+    ggml_tensor * split_sum = nullptr;
+    if (gpu_sum_on() && tmpl_off && last + 1 < n_all && is_weighted_experts(ggml_graph_node(cg, last + 1)) && ggml_graph_node(cg, last + 1)->src[0] == out) {
         ggml_tensor * mul = ggml_graph_node(cg, last + 1);
         const ggml_tensor * w = mul->src[1];
         std::vector<ggml_tensor *> tail { mul };
@@ -1234,7 +1355,18 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         for (int i = 0; i < n_all; i++) {
             all_nodes.insert(ggml_graph_node(cg, i));
         }
-        if (sum && ggml_is_contiguous(sum) && w && w->type == GGML_TYPE_F32 && !w->view_src && !all_nodes.count(w)) {
+        if (n_chunk > 1) {
+            if (sum && ggml_is_contiguous(sum) && w && w->type == GGML_TYPE_F32 && !w->view_src && !all_nodes.count(w)) {
+                split_tail = tail;
+                split_sum = sum;
+            } else {
+                static std::atomic<int> said_sc{0};       // critic ec849634 #2 (R22): not silent
+                if (said_sc++ == 0) {
+                    fprintf(stderr, "moe-cache: a split long-prompt block's router-weight multiply and expert sum do not have the expected shape: they run on the CPU "
+                                    "(the output may differ in the last bits from an unsplit block; SPLIT-SUM, please report this line with the model name)\n");
+                }
+            }
+        } else if (sum && ggml_is_contiguous(sum) && w && w->type == GGML_TYPE_F32 && !w->view_src && !all_nodes.count(w)) {
             for (ggml_tensor * n : tail) {
                 inside.insert(n);
                 seg.push_back(n);
@@ -1298,6 +1430,8 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             ctx = t.ctx;
             g = t.g;
             ga = t.ga;
+            mctmpl::forget_alloc(ctx);              // PLUGIN-1469: the kept addresses may be in a buffer the allocator has freed since: place every tensor again
+                                                    // (no keeper tensor is in a template: tmpl_env is off whenever MOE_CACHE_GPU_KEEP_MIB > 0, same test as keeper_on)
             node_clones = t.node_clones;
             std::unordered_set<const ggml_tensor *> seen;
             size_t ei = 0;
@@ -1423,6 +1557,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             ctx_free(c, ctx);
             return seg_fail(c, "the block's graph could not be built");
         }
+        if (!graph_fits(gout, n_slots)) {                  // CACHE-988: the assert would end the server
+            ctx_free(c, ctx);
+            return seg_fail(c, "the block's graph has more nodes than its graph holds (CACHE-988)");
+        }
         ggml_build_forward_expand(g, gout);
     }
     if (!from_tmpl && !gpu_graph_supported(c, g)) {
@@ -1439,23 +1577,34 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     {
         // a whole layer of expert weights is uploaded for this block: with a GPU expert cache next to it the card can be full.
         // Check first and keep the block on the CPU instead of letting the allocation (or the CUDA pool) fail hard.
-        size_t need = 0;
+        size_t need = 0, need_w = 0, need_in = 0, need_act = 0;     // CACHE-1523: the parts are printed, so a fallback says what did not fit
+        std::unordered_set<const ggml_tensor *> weight_src;
+        for (ggml_tensor * n : seg) {
+            if (n->op == GGML_OP_MUL_MAT_ID && n->src[0]) {
+                weight_src.insert(n->src[0]);
+            }
+        }
         for (auto & u : uploads) {
-            need += ggml_nbytes(u.second);
+            (weight_src.count(u.first) ? need_w : need_in) += ggml_nbytes(u.second);
         }
         for (ggml_tensor * n : seg) {
             if (n->op != GGML_OP_VIEW && n->op != GGML_OP_MUL && n->op != GGML_OP_ADD) {    // MOE_CACHE_GPU_SUM's nodes reuse the memory of the node before them
-                need += ggml_nbytes(clone[n]);
+                need_act += ggml_nbytes(clone[n]);
             }
         }
+        need = need_w + need_in + need_act;
         const size_t extra = need > held ? need - held : 0;
         const size_t fr = gpu_free;
         if (!fits(need)) {
             c->seg_nomem = true;
-            if (!c->hb_buf && s.gpu_nomem++ == 0) {
+            const uint64_t nm = s.gpu_nomem++;
+            if (!c->hb_buf && (nm & (nm + 1)) == 0) {     // the 1st, 2nd, 4th, 8th ... time: the free figure over the prompt shows whether memory comes back
+                // the first sentence is read by the launcher (slow_path_note, tests/slow_path_test.py): keep it as it is; CACHE-1523's breakdown follows it
                 fprintf(stderr, "moe-cache: a long-prompt block needs %.0f MiB of GPU memory but only %.0f MiB are free: it stays on the CPU "
-                                "(a smaller --moe-cache-mib or --gpu-margin leaves room; about %.0f MiB per layer for this model)\n",
-                        (extra + headroom) / 1048576.0, fr / 1048576.0, need / 1048576.0);
+                                "(a smaller --moe-cache-mib or --gpu-margin leaves room; about %.0f MiB per layer for this model) "
+                                "[fallback %llu: weights %.0f + inputs %.0f + results %.0f MiB, %.0f MiB already held, %.0f MiB headroom]\n",
+                        (extra + (chunks_env != 0 ? mchead::for_need(need) : headroom)) / 1048576.0, fr / 1048576.0, need / 1048576.0, (unsigned long long) (nm + 1),
+                        need_w / 1048576.0, need_in / 1048576.0, need_act / 1048576.0, held / 1048576.0, (chunks_env != 0 ? mchead::for_need(need) : headroom) / 1048576.0);
             }
             if (shp.shared) {
                 fprintf(stderr, "moe-cache: (shared-memory GPU: the block's copy in system RAM is capped at %.0f MiB; MOE_CACHE_GPU_SHARED_CAP_MIB raises it)\n", shp.cap / 1048576.0);
@@ -1883,10 +2032,25 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         ctx_free(c, ctx);
         return false;
     }
+    if (split_sum) {
+        if (split_tail_on_gpu(c, s, out, split_tail, split_sum)) {
+            for (ggml_tensor * n : split_tail) {
+                inside.insert(n);
+                seg.push_back(n);          // done: the caller silences them like the block's own nodes
+            }
+            sum_taken = true;
+        } else {
+            static std::atomic<int> said_st{0};
+            if (said_st++ == 0) {
+                fprintf(stderr, "moe-cache: a split long-prompt block could not run its router-weight multiply and expert sum on the GPU: they run on the CPU "
+                                "(the output may differ in the last bits from an unsplit block; SPLIT-SUM, please report this line)\n");
+            }
+        }
+    }
     if (g_vram_watch.on) {
         g_vram_watch.block(gpu_free, gpu_tot, comp_ns / 1e6);
     }
-    if (n_chunk > 1 && n_chunk <= 16 && !pack_used.empty()) {
+    if (n_chunk > 1 && n_chunk <= 32 && !pack_used.empty()) {
         split_stat_t & ss = split_stat[n_chunk];
         const double v = (up_ns + comp_ns + get_ns) / (double) pack_used.size();
         ss.ema = ss.n == 0 ? v : 0.7 * ss.ema + 0.3 * v;

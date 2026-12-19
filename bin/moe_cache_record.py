@@ -22,6 +22,17 @@ SCHEMA_PATH = os.path.join(HERE, "..", "docs", "reference", "bench-record.schema
 MiB = 1024 * 1024
 
 
+def _win_memstatus():
+    """CLEANUP-1087: the one GlobalMemoryStatusEx call of this file: the filled MEMORYSTATUSEX struct, or None on failure. Windows only; callers catch exceptions."""
+    import ctypes
+    class MS(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32), ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
+                    ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+    m = MS(); m.dwLength = ctypes.sizeof(MS)
+    return m if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+
+
 def nr(v):
     """The value, or "not recorded" for None / empty."""
     return NR if v is None or v == "" or v == [] or v == {} else v
@@ -496,13 +507,8 @@ class WindowsProbe:
 
     def mem(self):
         try:
-            import ctypes
-            class MS(ctypes.Structure):
-                _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32), ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
-                            ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
-                            ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
-            m = MS(); m.dwLength = ctypes.sizeof(MS)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            m = _win_memstatus()
+            if m:
                 return {"total": m.ullTotalPhys, "available": m.ullAvailPhys}
         except Exception:
             pass
@@ -511,13 +517,8 @@ class WindowsProbe:
     def commit_free(self):
         """Free commit in bytes: ullAvailPageFile of GlobalMemoryStatusEx (commit limit minus commit charge)."""
         try:
-            import ctypes
-            class MS(ctypes.Structure):
-                _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32), ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
-                            ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
-                            ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
-            m = MS(); m.dwLength = ctypes.sizeof(MS)
-            return int(m.ullAvailPageFile) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+            m = _win_memstatus()
+            return int(m.ullAvailPageFile) if m else None
         except Exception:
             return None
 
@@ -1173,15 +1174,26 @@ def summarize_runs(runs):
 
 
 def outputs_from(runs, baseline_arm="stock"):
-    """Text hash per arm, and whether every other arm's text is identical to the baseline's ('yes' / 'no' / 'not checked')."""
-    per = {}
-    for r in runs:
+    """Text hash per arm, and whether every other arm's text is identical to the baseline's ('yes' / 'no' / 'not checked' / 'not recorded').
+    A run that has no text hash (failed, or its answer text was not kept) makes the WHOLE set 'not recorded' (R22, critic 4082b866 F1: it used to be dropped, so a partial
+    A B B A set could read 'yes'); the runs are listed under runs_without_text_hash and one line is printed."""
+    per, missing = {}, []
+    for i, r in enumerate(runs):
         if r["ok"] and r["text_sha256"] != NR:
             per.setdefault(r["arm"], set()).add(r["text_sha256"])
+        else:
+            missing.append(f"{r['arm']}#{i + 1}")
     ident = "not checked"
     if baseline_arm in per and len(per) > 1:
         ident = "yes" if all(v == per[baseline_arm] and len(v) == 1 for v in per.values()) else "no"
-    return {"text_sha256_by_arm": {a: sorted(v) for a, v in per.items()} or NR, "identical_to_baseline": ident, "baseline_arm": baseline_arm}
+    out = {"text_sha256_by_arm": {a: sorted(v) for a, v in per.items()} or NR, "identical_to_baseline": ident, "baseline_arm": baseline_arm}
+    if missing:
+        out["runs_without_text_hash"] = missing
+        if len({r["arm"] for r in runs}) > 1:
+            out["identical_to_baseline"] = "not recorded"
+        print(f"moe-cache record: run(s) {', '.join(missing)} are failed or have no answer-text hash"
+              + ("; identical_to_baseline is 'not recorded' (the set cannot be compared)" if out["identical_to_baseline"] == "not recorded" else ""), file=sys.stderr)
+    return out
 
 
 def assemble(env, settings, conditions, protocol, runs, reproduce=None, notes=None, now=None):

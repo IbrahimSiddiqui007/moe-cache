@@ -6,9 +6,9 @@
 <title>moe-cache</title>
 <link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABq0lEQVR4nMVXMU5DMQxNvnwG7oDEUP0bMCNGurdLB8buDN07dmCBHUbE3Bt8dUDiDr0ElasfcI0d21V/+6bm18l7iZ2XJCeGx+ePnzQgVrP7TNv5XMSakBwhXy8mqfv63P9ub+7S7dOrGIOQ/pNENGlAoJgiSANYs7cGqM0YVwtXSgNyQ2TJEZuHSSglFiDaYfTekzgEtYu/75o4sAgpgUcQEqOIIqR80wCWAIkgCloLfCUgPBoZlAqiM7biqQiodcJAOmOJxCK2AN4taBFZQsMCluOrlMakovvi0khxtYpgXic8XRRZMqI9eQWcOGJeZhGusXM/8yix5z8O8AZK24jP9GROuGHmM/3e/otB8pfrw1RNK46noUkXBtAG9fIDkNx7TsdBaqAThGFdlDRgmo45GSENDLqq87etLaBVDhtuRCWOFqh1UEnpAdqgbia5nmW32ol3kl3QOfydx6CjWv2yZMXqbgjeB6SUue8DrXD48EEl8/q9wDhT00iDlcBjbj8RclUAF1EGiQryFGXD32qSiCg5FV0jR+7w08wL79Msl8ZFH6cU536e7wAQ/PtvMxHk8AAAAABJRU5ErkJggg==">   <!-- the app icon, concept D (desktop/icons/make_app_icon.py), inline: the page server has no route to decide for it -->
 <style>
-:root { --bg:#f8efc9; --panel:#fffbe8; --line:#d8c98f; --text:#2a1b14; --muted:#645241; --accent:#c8442a; --ok:#2f7a45; --warn:#9a5a10; --bad:#b32e1c; --gpu:#5f4796; --code:#efe2aa; --side:#a9c4d4; --top:#6b99b3; --ink:#2a1b14; --on-ink:#fffbe8; --on-accent:#fffbe8; --on-bad:#ffffff; --shade:rgba(42,27,20,.28); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --bg:#1c262e; --panel:#27343e; --line:#3b4b58; --text:#f7ecbc; --muted:#b4b9a6; --accent:#e8664a; --ok:#7cc78a; --warn:#e8b04a; --bad:#f28a74; --gpu:#bca6ea; --code:#33444f; --side:#151d24; --top:#27343e; --ink:#0f1519; --on-ink:#f7ecbc; --on-accent:#0f1519; --on-bad:#0f1519; --shade:rgba(0,0,0,.45); } }
-:root[data-theme=dark] { --bg:#1c262e; --panel:#27343e; --line:#3b4b58; --text:#f7ecbc; --muted:#b4b9a6; --accent:#e8664a; --ok:#7cc78a; --warn:#e8b04a; --bad:#f28a74; --gpu:#bca6ea; --code:#33444f; --side:#151d24; --top:#27343e; --ink:#0f1519; --on-ink:#f7ecbc; --on-accent:#0f1519; --on-bad:#0f1519; --shade:rgba(0,0,0,.45); }
+:root { --bg:#f8efc9; --panel:#fffbe8; --line:#d8c98f; --text:#2a1b14; --muted:#645241; --accent:#c8442a; --accent-text:#b03a22; --ok:#2f7a45; --warn:#9a5a10; --bad:#b32e1c; --gpu:#5f4796; --code:#efe2aa; --side:#a9c4d4; --top:#6b99b3; --ink:#2a1b14; --on-ink:#fffbe8; --on-accent:#fffbe8; --on-bad:#ffffff; --shade:rgba(42,27,20,.28); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --bg:#1c262e; --panel:#27343e; --line:#3b4b58; --text:#f7ecbc; --muted:#b4b9a6; --accent:#e8664a; --accent-text:#f79480; --ok:#7cc78a; --warn:#e8b04a; --bad:#f28a74; --gpu:#bca6ea; --code:#33444f; --side:#151d24; --top:#27343e; --ink:#0f1519; --on-ink:#f7ecbc; --on-accent:#0f1519; --on-bad:#0f1519; --shade:rgba(0,0,0,.45); } }
+:root[data-theme=dark] { --bg:#1c262e; --panel:#27343e; --line:#3b4b58; --text:#f7ecbc; --muted:#b4b9a6; --accent:#e8664a; --accent-text:#f79480; --ok:#7cc78a; --warn:#e8b04a; --bad:#f28a74; --gpu:#bca6ea; --code:#33444f; --side:#151d24; --top:#27343e; --ink:#0f1519; --on-ink:#f7ecbc; --on-accent:#0f1519; --on-bad:#0f1519; --shade:rgba(0,0,0,.45); }
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
 /* GUI-043: the audit */
@@ -46,7 +46,7 @@ mark.risk { background:color-mix(in srgb, var(--warn) 38%, transparent); color:i
 #monlogbox { height:340px; overflow:auto; background:var(--code); border-radius:4px; padding:4px 6px; font:12px/1.4 ui-monospace, Consolas, monospace; }
 #monlogbox div { white-space:pre-wrap; word-break:break-all; }
 #monlogbox .t { color:var(--muted); } #monlogbox .src { display:inline-block; min-width:5.6em; color:var(--muted); }
-#monlogbox .src.plugin { color:var(--accent); } #monlogbox .src.launcher { color:var(--gpu); } #monlogbox .src.ui { color:var(--ok); }
+#monlogbox .src.plugin { color:var(--accent-text); } #monlogbox .src.launcher { color:var(--gpu); } #monlogbox .src.ui { color:var(--ok); }
 #monlogbox .warn { color:var(--warn); } #monlogbox .error { color:var(--bad); font-weight:600; }
 #monlogbox mark { background:var(--accent); color:var(--on-accent); border-radius:2px; }
 .mtools { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
@@ -55,7 +55,7 @@ mark.risk { background:color-mix(in srgb, var(--warn) 38%, transparent); color:i
 
 html, body { height:100%; }
 body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; overflow:hidden; }
-a { color:var(--accent); }
+a { color:var(--accent-text); }
 button { font:inherit; color:var(--text); background:var(--code); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; white-space:nowrap; }
 button.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
 button.danger { background:var(--bad); border-color:var(--bad); color:var(--on-bad); }
@@ -164,7 +164,7 @@ p.whysum { margin:4px 0 6px; font-size:13px; line-height:1.45; }
 .chip { font-size:11px; padding:1px 8px; border-radius:10px; background:var(--code); color:var(--muted); white-space:nowrap; }
 .chip.mtp { color:var(--gpu); background:color-mix(in srgb, var(--gpu) 14%, transparent); }
 .chip.hit { color:var(--ok); background:color-mix(in srgb, var(--ok) 13%, transparent); }
-.chip.tps { color:var(--accent); background:color-mix(in srgb, var(--accent) 13%, transparent); }
+.chip.tps { color:var(--accent-text); background:color-mix(in srgb, var(--accent) 13%, transparent); }
 .chip.stopped { color:var(--bad); }
 .chips .acts { margin-left:auto; display:flex; gap:2px; }
 .chips .acts button { padding:1px 7px; font-size:12px; background:transparent; border-color:transparent; color:var(--muted); }
@@ -213,7 +213,7 @@ canvas { width:100%; height:44px; display:block; }
 .scrollx { overflow-x:auto; font-size:12px; }
 #log { height:200px; overflow:auto; margin:0; font-size:11px; }
 #log.tall { height:60vh; }
-#log .p { color:var(--warn); } #log .u { color:var(--accent); }
+#log .p { color:var(--warn); } #log .u { color:var(--accent-text); }
 #warnings div { color:var(--warn); font-size:12px; word-break:break-word; }
 #warnings div + div { margin-top:4px; }
 

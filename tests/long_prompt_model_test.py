@@ -58,12 +58,32 @@ with tempfile.TemporaryDirectory() as tmp:
           f"35B fits in RAM, --always-plugin: long-prompt OFF, same -ub and CPU expert layers as the default ({p['ub']} / {n(p)}, default {d['ub']} / {n(d)})")
     p = plan("linux", twin, ["--vram", "15", "--always-plugin", "--long-prompt"])
     check(p["ub"] == "4096", "35B, --always-plugin --long-prompt: still asked for")
-    p = plan("linux", twin, ["--vram", "15", "--always-plugin", "--ram", "12"])
-    check(p["on"] and p["ub"] == "4096", f"--always-plugin on a model bigger than RAM: long-prompt stays ON (-ub {p['ub']})")
-    # model bigger than the memory it may use: ON
+    # The twin stands in for a model bigger than RAM the way Flash-Next is on the PC: for these two checks the Qwen3.6-35B shape test says "another model" (LAUNCHER-1477 M2: for the real
+    # 35B shape the general default now goes through the RAM check, tests/ub4096_35b_default_test.py)
+    _real35 = lp.mc.gguf_plan_qwen35b
+    lp.mc.gguf_plan_qwen35b = lambda path: False
+    try:
+        p = plan("linux", twin, ["--vram", "15", "--always-plugin", "--ram", "12"])
+        check(p["on"] and p["ub"] == "4096", f"--always-plugin on a model bigger than RAM: long-prompt stays ON (-ub {p['ub']})")
+        # model bigger than the memory it may use: ON
+        p = plan("linux", twin, ["--vram", "15", "--ram", "12"])
+        check(p["on"] and p["ub"] == "4096" and p["ctk"] is None and "NOT MEASURED" in p["out"],
+              f"model bigger than RAM (--ram 12): long-prompt ON by default (-ub {p['ub']}, KV {p['ctk']}), line cites its measurement")
+    finally:
+        lp.mc.gguf_plan_qwen35b = _real35
     p = plan("linux", twin, ["--vram", "15", "--ram", "12"])
-    check(p["on"] and p["ub"] == "4096" and p["ctk"] is None and "NOT MEASURED" in p["out"],
-          f"model bigger than RAM (--ram 12): long-prompt ON by default (-ub {p['ub']}, KV {p['ctk']}), line cites its measurement")
+    check(p["ub"] != "4096" and "RAM check for -ub 4096" in p["out"], f"the real 35B shape at --ram 12: the general default goes through the RAM check (-ub {p['ub']})")
+    # L2 (critic #5): --fast / --hybrid on a NON-35B model: a model that fits in RAM keeps the default off (-ub 2048); one bigger than the memory it may use keeps the default (-ub 4096)
+    _real35b = lp.mc.gguf_plan_qwen35b
+    lp.mc.gguf_plan_qwen35b = lambda path: False
+    try:
+        for mode in ("--fast", "--fast=kv", "--fast=2", "--hybrid"):
+            pf = plan("linux", twin, ["--vram", "15", mode])
+            check(pf["ub"] == "2048", f"non-35B model that fits in RAM, {mode}: the long-prompt default stays off (-ub {pf['ub']})")
+            pb = plan("linux", twin, ["--vram", "15", mode, "--ram", "12"])
+            check(pb["ub"] == "4096", f"non-35B model bigger than the memory it may use, {mode}: the default stays (-ub {pb['ub']})")
+    finally:
+        lp.mc.gguf_plan_qwen35b = _real35b
     if os.path.exists(FLASH):
         for m in ("win",):
             p = plan(m, FLASH, [])

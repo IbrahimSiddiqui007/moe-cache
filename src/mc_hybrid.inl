@@ -609,6 +609,10 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
             ctx_free(c, ctx);
             return false;
         }
+        if (!graph_fits(gout, n_slots)) {                  // CACHE-988: the assert would end the server
+            ctx_free(c, ctx);
+            return false;
+        }
         ggml_build_forward_expand(g, gout);
         if (use_pg) {
             own_ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));

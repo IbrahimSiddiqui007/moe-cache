@@ -47,6 +47,15 @@ def shard_paths(path):
 
 
 def parse_header(path):
+    try:
+        return _parse_header(path)
+    except (struct.error, ValueError) as e:
+        if isinstance(e, ValueError) and "past the end of the file" not in str(e):
+            raise
+        raise ValueError(f"{path}: truncated header (the file ends inside the GGUF header)") from None
+
+
+def _parse_header(path):
     """-> dict(version, align, data_start, kv={key: value for the keys we use}, tensors=[(name, dims, type, offset)]). Raises ValueError / OSError."""
     want = {"general.architecture", "general.name", "general.file_type", "general.alignment"}
     with open(path, "rb") as f:

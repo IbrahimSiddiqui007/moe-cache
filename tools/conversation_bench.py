@@ -377,12 +377,116 @@ def delta(s0, s1, key):
         return None
     return s1[key] - s0[key]
 
+def token_ids(url, api_key, text, timeout=60):
+    """The server's own token ids of `text` (POST /tokenize); None when the server cannot give them."""
+    try:
+        c, base = _conn(url, timeout)
+        hdr = {"Content-Type": "application/json"}
+        if api_key:
+            hdr["Authorization"] = "Bearer " + api_key
+        c.request("POST", base + "/tokenize", body=json.dumps({"content": text, "add_special": False}).encode(), headers=hdr)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        if r.status != 200:
+            return None
+        toks = json.loads(data).get("tokens")
+        return toks if isinstance(toks, list) else None
+    except Exception:
+        return None
+
+
+def answer_agreement(own_ids, ref_ids):
+    """Same-history agreement of two answers as token id lists (KV27B-2): how many tokens agree before the first difference, and the share of the reference
+    covered by matching blocks (difflib ratio). Both greedy at temperature 0 on the same prompt, so a difference is the cache type changing the pick."""
+    import difflib
+    k = 0
+    for x, y in zip(own_ids, ref_ids):
+        if x != y:
+            break
+        k += 1
+    sm = difflib.SequenceMatcher(None, own_ids, ref_ids, autojunk=False)
+    return {"own_tokens": len(own_ids), "ref_tokens": len(ref_ids), "common_prefix_tokens": k,
+            "prefix_share": round(k / max(1, len(ref_ids)), 4), "match_ratio": round(sm.ratio(), 4), "identical": own_ids == ref_ids}
+
+
+def template_sha(url, api_key=""):
+    """sha256 of the server's chat template (/props chat_template), or None when the server does not give it."""
+    try:
+        c, base = _conn(url, 10)
+        c.request("GET", base + "/props", headers={"Authorization": "Bearer " + api_key} if api_key else {})
+        r = c.getresponse(); body = r.read(); c.close()
+        tpl = json.loads(body).get("chat_template")
+        return hashlib.sha256(tpl.encode("utf-8")).hexdigest() if isinstance(tpl, str) and tpl else None
+    except Exception:
+        return None
+
+
+def temp_of(runs):
+    """The sampling temperature the runs had (critic b16e4ae9: it was written as 0 whatever --temperature said); 'mixed' when they differ."""
+    if not runs or any(r.get("temperature") is None for r in runs):
+        return "not recorded"           # an older run file: never invented as 0 (critic c355c01f low)
+    ts = {float(r["temperature"]) for r in runs}
+    return ts.pop() if len(ts) == 1 else "mixed"
+
+
+def sampler_of(runs):
+    t = temp_of(runs)
+    if t == "not recorded":
+        return "sampler not recorded (older run file)"
+    return "greedy (temperature 0)" if t == 0.0 else ("MIXED temperatures across runs" if t == "mixed" else f"sampled at temperature {t:g}")
+
+
+def load_answers(path):
+    """--force-answers FILE: the JSON a --save-answers run wrote ({"answers": [text or null per turn], ...}); returns the list of answer texts."""
+    return load_answers_file(path)["answers"]
+
+
+# What a forced run must share with the reference run, or its prompts are not the reference's (critic 7d636f2a med 3)
+FORCE_SAME = ("ctx", "max_tokens", "seed", "temperature", "no_think", "answer_hint", "system_sha256", "hint_sha256", "script_sha256", "ignore_eos",
+              "ignore_eos_from_depth", "empty_marker", "model", "reasoning_effort_sent", "template_sha256")      # critic b16e4ae9: the request outside the messages too
+# the stop reasons of a run that ended normally; any other (an error) leaves the answers file marked incomplete, so it can never force a run (critic b16e4ae9 high 3)
+CLEAN_STOPS = ("max turns reached", "context full", "script ended", "reference answers ended")
+
+
+def load_answers_file(path):
+    """The whole --save-answers file: answers, the reference's settings (FORCE_SAME), its turn picks (attempts), its depth after each turn, the sha256 of
+    every request it sent, and whether the run ended (complete)."""
+    with open(path, encoding="utf-8-sig") as f:
+        j = json.load(f)
+    a = j.get("answers") if isinstance(j, dict) else None
+    if not isinstance(a, list) or not all(x is None or isinstance(x, str) for x in a):
+        raise ValueError(f"{path}: not an answers file (needs a JSON object with an 'answers' list of strings)")
+    return j
+
+
+def check_reference(ref, mine, path):
+    """Refuse a reference that cannot give this run the same prompts: written by an older bench (no picks or request hashes), not finished, or run with
+    other settings."""
+    if not ref.get("complete"):
+        raise ValueError(f"{path}: the reference run did not finish (no 'complete' mark): its answers cannot force a whole run")
+    if not all(isinstance(ref.get(k), list) and len(ref[k]) == len(ref["answers"]) for k in ("attempts", "prompt_sha256", "depth_after")):
+        raise ValueError(f"{path}: written by an older --save-answers (no turn picks or request hashes): run the reference again")
+    diff = [k for k in FORCE_SAME if ref.get(k) != mine.get(k)]
+    if diff:
+        raise ValueError(f"{path}: the reference was run with other settings, so the prompts would differ: "
+                         + ", ".join(f"{k} {ref.get(k)!r} (this run {mine.get(k)!r})" for k in diff))
+
+
+def save_answers_file(path, answers, meta):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(dict(meta, answers=answers), f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+
 
 # ---------------------------------------------------------------- one conversation
 
 def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="conversation-bench", timeout=1800, stats=None, max_turns=None,
                      script=None, no_think=False, ignore_eos=False, log=print, monitor_pid=None, drive=None, answer_hint=False, min_median=MIN_MEDIAN_ANSWER,
-                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None):
+                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None):
     """Play the conversation; returns the run dict (turns, bands, stop reason). monitor_pid: llama-server's pid, sampled during the whole run for VRAM, process
     RAM, free RAM and CPU peaks (the same Sampler as bench-report, bin/moe_cache_record.py). ignore_eos_from_depth: from this many tokens of depth on every
     answer is forced to max_tokens with ignore_eos, so the deep bands have decode turns (TEST-1184)."""
@@ -422,10 +526,30 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     prev_total, n, stop = 0, 0, "max turns reached"
     cpt = CHARS_PER_TOKEN       # TEST-905: lowered to the densest characters-per-token ratio the server's own prompt counts showed (never raised above the default)
     use_tokenize = True
+    sha = lambda s: hashlib.sha256(s.encode("utf-8")).hexdigest()
+    meta = {"arm": arm, "ctx": ctx, "max_tokens": max_tokens, "seed": seed, "temperature": temperature, "no_think": bool(no_think), "answer_hint": bool(answer_hint),
+            "system_sha256": sha(SYSTEM if system is None else system), "hint_sha256": sha(hint if answer_hint else ""),
+            "script_sha256": sha(json.dumps(script, sort_keys=True)) if script else None, "ignore_eos": bool(ignore_eos),
+            "ignore_eos_from_depth": ignore_eos_from_depth, "empty_marker": empty_marker, "model": model,
+            "reasoning_effort_sent": effort_value(reasoning_effort) if effort_on else None, "template_sha256": template_sha(url, api_key)}
+    refrun = None
+    if force_answers:            # KV27B-2: teacher forcing: the history takes the reference run's answers, so the prompts equal the reference's
+        refrun = load_answers_file(force_answers)
+        check_reference(refrun, meta, force_answers)
+    forced = refrun["answers"] if refrun else None
+    saved, picks, req_sha, depths = [], [], [], []
     t_start = time.time()
     while max_turns is None or n < max_turns:
         pick = None
-        for attempt in range(6):
+        if forced is not None:
+            # the reference's own pick for this turn, and its depth: the turn choice never depends on this run's answers (critic 7d636f2a med 3)
+            if n >= len(forced):
+                stop = "reference answers ended"; break
+            attempt = refrun["attempts"][n]
+            pick = (script[n] if n < len(script) else None) if script else make_turn(seed, n, attempt)
+            if pick is None:
+                stop = "script ended"; break
+        for attempt in (range(6) if pick is None else ()):
             cand = (script[n] if (script and attempt == 0 and n < len(script)) else None) if script else make_turn(seed, n, attempt)
             if script and cand is None:
                 stop = "script ended"; break
@@ -443,6 +567,10 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
             if stop == "max turns reached":
                 stop = "context full"
             break
+        if forced is None:
+            picks.append(attempt)
+        else:
+            picks.append(refrun["attempts"][n])
         history.append({"role": "user", "content": pick["text"] + (hint if answer_hint else "")})
         body = {"model": model, "messages": history, "max_tokens": max_tokens, "temperature": temperature, "seed": 42, "stream": True,
                 "stream_options": {"include_usage": True}, "cache_prompt": True}
@@ -454,6 +582,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
             body["ignore_eos"] = True
         if ignore_eos_from_depth is not None and prev_total >= ignore_eos_from_depth:   # TEST-1184: deep turns get full-length answers even with the global ignore_eos off
             body["ignore_eos"] = True
+        psha = sha(json.dumps(body["messages"], ensure_ascii=False, sort_keys=True))
         s0 = stats.snapshot() if stats else None
         r = chat(url, body, api_key, timeout)
         if is_context_error(r["error"]) and turns:         # safety net: the size estimate was a little low; this is the end of the context, not a failure of the run (a refusal of the very first turn stays an error: the context is too small)
@@ -489,8 +618,21 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                "answer_chars": len(r["text"]), "answer_sha256": hashlib.sha256(r["text"].encode("utf-8")).hexdigest()[:16],
                "finish_reason": r.get("finish_reason"), "reasoning_chars": r.get("reasoning_chars", 0), "ignore_eos": bool(body.get("ignore_eos")),
                "reasoning_in_answer": reasoning_in_text(r["text"])}
+        row["prompt_sha256"] = psha[:16]
+        if forced is not None:
+            row["prompt_identical"] = psha == refrun["prompt_sha256"][n]
+            if not row["prompt_identical"]:
+                log(f"  [{arm}] turn {n:3d}: WARNING: the request differs from the reference's (forced run not comparable from here)")
         if keep_answers:
             row["answer_head"] = r["text"][:400]          # the first 400 characters of the visible answer: what the 1-2 token answers actually say
+        if forced is not None and not r["error"]:
+            ref = forced[n] if n < len(forced) else None
+            if ref is None:
+                row["forced"] = False
+            else:
+                oi, ri = token_ids(url, api_key, r["text"]), token_ids(url, api_key, ref)
+                row["forced"] = True
+                row["agree"] = answer_agreement(oi, ri) if oi is not None and ri is not None else {"error": "no /tokenize", "identical": r["text"] == ref}
         turns.append(row)
         log(f"  [{arm}] turn {n:3d} {pick['kind']:<11} +{row['tokens_added']} tok  depth {row['depth_before']}->{row['depth_after']}  "
             f"prompt {row['prompt_tps']} tok/s ({row['prompt_n']} new, {row['cache_n']} cached)  decode {row['decode_tps']} tok/s  ttft {row['ttft_s']} s"
@@ -506,13 +648,37 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
             stop = "error: " + str(r["error"])[:200]
             history.pop()
             break
-        history.append({"role": "assistant", "content": r["text"] if r["text"] else empty_marker})
-        prev_total = row["depth_after"] if row["depth_after"] is not None else prev_total + int(est)
+        use_text = r["text"]
+        if forced is not None and n < len(forced) and forced[n] is not None:
+            use_text = forced[n]                    # the reference's answer goes into the history, not ours
+        saved.append(r["text"])
+        req_sha.append(psha)
+        history.append({"role": "assistant", "content": use_text if use_text else empty_marker})
+        prev_total = row["depth_after"] if row["depth_after"] is not None else prev_total + int(est if forced is None else 0)
+        if forced is not None and refrun["depth_after"][n] is not None:
+            prev_total = refrun["depth_after"][n]          # the reference's depth decides the next turn's settings (ignore_eos_from_depth), as it did there
+        depths.append(prev_total)
+        if save_answers:
+            save_answers_file(save_answers, saved, dict(meta, attempts=picks[:len(saved)], prompt_sha256=req_sha, depth_after=depths, complete=False))
         n += 1
-    run = {"arm": arm, "url": url, "ctx": ctx, "max_tokens": max_tokens, "seed": seed, "turns": turns, "stop_reason": stop,
+    run = {"arm": arm, "url": url, "ctx": ctx, "max_tokens": max_tokens, "seed": seed, "temperature": temperature, "turns": turns, "stop_reason": stop,
            "final_depth": next((t["depth_after"] for t in reversed(turns) if t.get("depth_after") is not None), None), "wall_s": round(time.time() - t_start, 1),
            "user_turns_sha256": hashlib.sha256("\n".join(m["content"] for m in history if m["role"] == "user").encode("utf-8")).hexdigest()[:16],
            "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")}
+    if save_answers and saved:
+        save_answers_file(save_answers, saved, dict(meta, attempts=picks[:len(saved)], prompt_sha256=req_sha, depth_after=depths, complete=stop in CLEAN_STOPS, stop_reason=stop))
+    if forced is not None:
+        # every reference turn was replayed and each request matched (a run cut short is not identical: critic b16e4ae9 med)
+        # an unknown template (no /props template on either run) is no evidence of the same rendering (critic c355c01f)
+        run["forced_template_known"] = bool(meta.get("template_sha256")) and bool(refrun.get("template_sha256"))
+        run["forced_prompts_identical"] = (bool(turns) and len(turns) == len(forced) and all(t.get("prompt_identical") for t in turns)
+                                           and run["forced_template_known"])
+        if not run["forced_template_known"]:
+            miss = [w for w, s in (("this run", meta.get("template_sha256")), ("the reference run", refrun.get("template_sha256"))) if not s]
+            log("WARNING: --force-answers: the chat template of " + " and ".join(miss) + " is unknown (no chat_template from /props), so the same rendering cannot be shown: "
+                "the run is not called identical")
+        elif not run["forced_prompts_identical"]:
+            log("WARNING: --force-answers: not every request equalled the reference's: the agreement figures do not compare like with like")
     run["bands"] = bands(turns, ctx)
     run["thinking"] = not no_think
     run["reasoning_effort_sent"] = effort_value(reasoning_effort) if effort_on else None
@@ -663,6 +829,16 @@ def empty_decode_band_warnings(bands_list):
             for b in bands_list if b["turns"] > 0 and b["decode_turns"] == 0]
 
 
+def answers_sha256(run):
+    """TOOLS-1522: the record's answer-text hash is a hash of what the MODEL ANSWERED (every turn's answer_sha256, in order), never of the user turns: the user turns are the same
+    for every model, so two different models got the same 'text_sha256' and the identical-answers check could not tell them apart. 'not recorded' when a turn has no answer hash."""
+    import moe_cache_record as rr
+    hs = [(t or {}).get("answer_sha256") for t in run.get("turns") or []]
+    if not hs or not all(hs):
+        return rr.NR
+    return hashlib.sha256("|".join(hs).encode("utf-8")).hexdigest()[:16]
+
+
 def overall(run):
     """Whole-run numbers for the record: weighted prompt and decode tok/s, median ttft, cache reuse."""
     ts = [t for t in run["turns"] if not t["error"]]
@@ -787,7 +963,7 @@ def build_record(runs, a):
                                                            "prompt_tokens": run["final_depth"], "cache_hit_pct": o["cache_hit_pct"],
                                                            "load_s": run.get("load_s"), "disk_read_gb": run.get("disk_read_gb"), "gpu_blocks": run.get("gpu_blocks"),
                                                            "error": run["stop_reason"] if run["stop_reason"].startswith("error") else "",
-                                                           "text_sha256": run["user_turns_sha256"]}, run.get("monitor"))
+                                                           "text_sha256": answers_sha256(run)}, run.get("monitor"))
         e["hit_rate_dec_pct"] = rr.rnd(o["hit_rate_dec_pct"], 1) if o["hit_rate_dec_pct"] is not None else ("n/a (no cache)" if run["arm"] == "stock" else rr.NR)
         e["disk_read_source"] = run.get("disk_read_source", rr.NR)
         for k in ("disk_read_process_gb", "disk_read_process_source", "gpu_up_saved_gb", "ssd_wait_s"):
@@ -809,7 +985,7 @@ def build_record(runs, a):
     depths = [r["final_depth"] for r in runs if r["final_depth"] is not None]
     proto = {"arms": sorted(counts), "order": order, "runs_per_arm": max(counts.values()), "prompt_set": f"conversation script, seed {r0['seed']}, filled to a {r0['ctx']}-token context",
              "prompt_sha256": r0["user_turns_sha256"], "prompt_tokens": max(depths) if depths else rr.NR,
-             "n_predict": r0["max_tokens"], "temperature": 0, "seed": 42, "sampler": "greedy, cache_prompt on, chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else (", reasoning_effort not sent (template reads it)" if "template reads" in str(r0.get("thinking_off_note") or "") else "")) + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
+             "n_predict": r0["max_tokens"], "temperature": temp_of(runs), "seed": 42, "sampler": sampler_of(runs) + ", cache_prompt on, chat template of the model" + ("" if r0.get("thinking") is None else (", thinking " + ("on" if r0["thinking"] else "off") + (f", reasoning_effort {r0['reasoning_effort_sent']} sent" if r0.get("reasoning_effort_sent") is not None else (", reasoning_effort not sent (template reads it)" if "template reads" in str(r0.get("thinking_off_note") or "") else "")) + (", answer hint on" if r0.get("answer_hint") else ", answer hint off"))) + (f", ignore_eos from depth {r0['ignore_eos_from_depth']} tokens (forced full-length answers: deep decode is not comparable with runs without it)" if r0.get("ignore_eos_from_depth") is not None else "")}
     given = getattr(a, "command_line", None) or getattr(a, "server_cmd", None)
     if given:
         st = rr.settings_from(given, env={}, log_lines=None)
@@ -868,6 +1044,9 @@ def _run_args(p):
     p.add_argument("--ignore-eos", action="store_true", help="make every answer exactly --max-tokens long (the model may ramble)")
     p.add_argument("--ignore-eos-from-depth", type=int, default=None, help="depth in tokens from which every answer is forced to --max-tokens long with ignore_eos, "
                    "so deep bands have decode turns; set it the same on every arm")
+    p.add_argument("--save-answers", help="write every answer's full text to this JSON file (after each turn) for a later --force-answers run (KV27B-2)")
+    p.add_argument("--force-answers", help="teacher forcing: put the answers of a --save-answers file into the history instead of this run's own, so every prompt equals the reference run's; "
+                   "each turn then records agree (tokens before the first difference, match ratio) of this run's answer against the reference answer (KV27B-2)")
     p.add_argument("--stats-pid", type=int, help="llama-server's pid, to read the plugin's counters (needs --stats-log and MOE_CACHE_STATS_SIGNAL=1)")
     p.add_argument("--stats-log", help="the server's stderr log file")
     p.add_argument("--monitor-pid", type=int, help="llama-server's pid: VRAM, process RAM, free RAM and CPU peaks are sampled during the run (the bench-report sampler)")
@@ -917,7 +1096,7 @@ def _one(a, url, arm, log=print):
         cmd = ""
     run = run_conversation(url, arm, ctx, a.max_tokens, a.seed, key, a.model, a.timeout, stats, a.max_turns, script, no_think, a.ignore_eos, log, a.monitor_pid,
                            model_drive(cmd) if os.name == "nt" else None, hint, a.min_median_answer,
-                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None))
+                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers)
     try:
         import moe_cache_record as rr
         lines = []

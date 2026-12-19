@@ -1,0 +1,4 @@
+0.00.480.983 I common_memory_breakdown_print: | memory breakdown [MiB]   | total    free     self   model   context   compute    unaccounted |
+0.00.480.989 I common_memory_breakdown_print: |   - Vulkan1 (RX 9070 XT) | 16304 = 15419 + (11594 =  7153 +    2742 +    1699) +      -10710 |
+0.00.480.990 I common_memory_breakdown_print: |   - Host                 |                    522 =   469 +       0 +      53                |
+0.00.480.990 I common_memory_breakdown_print: |   - MOE_CACHE            |                   7385 =  7371 +       0 +      14                |

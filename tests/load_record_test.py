@@ -2,7 +2,7 @@
 """planner-fixes-3 (LAUNCHER-1182 known limits): Vulkan / HIP out-of-memory lines are seen as failed edges, and two launcher PROCESSES writing loads.json at
 the same time do not lose each other's entries. Model-free.
    python3 tests/load_record_test.py"""
-import json, multiprocessing, os, sys, tempfile
+import json, multiprocessing, os, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "planner"))
 import load_record as lr  # noqa: E402
@@ -33,6 +33,104 @@ for line in OOM_LINES:
 r = lr.Recorder(dict(ctx))                                  # the running server's failure after "model loaded" is not a failed load
 r.feed("srv  load_model: model loaded"); r.feed(OOM_LINES[0])
 check("edges" not in r.finish(), "Recorder: an out-of-memory line after 'model loaded' records no edge")
+
+# 1a2. LAUNCHER-1182 (a): the real PC log of a Vulkan out-of-memory load (AMD 9070, Qwen3.8-27B Q3_K_XL, 2026-11-09, sessions/model-discussion_2026-11-09/files/model_screen/logs/code_chain_first.log lines 24-32, verbatim)
+REAL_OOM = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "load_logs", "pc_vulkan_oom_20261109.txt"), encoding="utf-8").read().splitlines()
+check(lr.parse_log(REAL_OOM).get("oom") is True, "parse_log (real PC log): out of memory recognised")
+rr_ = lr.Recorder(dict(ctx))
+for line in REAL_OOM:
+    rr_.feed(line)
+check(rr_.finish().get("edges", {}).get("fail_ncmoe") == 27, "Recorder (real PC log, no 'model loaded' line): a failed edge at --n-cpu-moe 27 is recorded")
+
+# 1b. LAUNCHER-1433: the MTP draft's own micro-batch is recorded with its buffers, and a draft recorded at a smaller micro-batch is not used for a larger one
+MTP_LOG = ["llama_context: n_ctx         = 32768", "llama_context: n_ubatch      = 2048",
+           "llama_kv_cache:    Vulkan1 KV buffer size =   640.00 MiB", "sched_reserve:    Vulkan1 compute buffer size =   811.70 MiB",
+           "common_speculative_init_result: creating MTP draft context against the target model 'x.gguf'",
+           "llama_context: n_ubatch              = 512",
+           "llama_kv_cache:    Vulkan1 KV buffer size =    64.00 MiB", "sched_reserve:    Vulkan1 compute buffer size =   226.41 MiB",
+           "srv    load_model: initializing, n_slots = 4, n_ctx_slot = 32768, kv_unified = 'true'"]
+rec = lr.parse_log(MTP_LOG)
+check(rec.get("draft_n_ubatch") == 512 and rec.get("n_ubatch") == 2048, f"parse_log: draft micro-batch 512 told apart from the target's 2048 [{rec.get('draft_n_ubatch')} {rec.get('n_ubatch')}]")
+ent = lr.entries(rec, 32768, 2048, False, "plugin", True, 0, 7000, "nvidia-smi")
+check(ent.get("drafts", {}).get("draft_ub") == 512 and abs(ent["drafts"]["draft_mib"] - 290.4) < 0.5, f"entries: drafts carry draft_ub 512 and 64+226 MiB [{ent.get('drafts')}]")
+CD = tempfile.mkdtemp(prefix="loadrec-draft-")
+lr.save(CD, "m", "b", "mod", 32768, 2048, False, "plugin", True, ent)
+look = lambda dub: lr.lookup(CD, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=dub).get("draft_mib")
+check(look(512) and abs(look(512) - 290.4) < 0.5 and look(None) is None, "lookup: a 512 draft record serves a 512 plan, not a plan that names none (its draft runs at the target's 2048: the record would undercount; LAUNCHER-1480)")
+check(look(1024) is None, "lookup: a 512 draft record is not used for a 1024 draft plan (it would undercount)")
+ent1k = lr.entries(rec, 32768, 2048, False, "plugin", True, 0, 7000, "nvidia-smi"); ent1k["drafts"] = dict(ent1k["drafts"], draft_ub=1024)
+CK = tempfile.mkdtemp(prefix="loadrec-draft-1k-")
+lr.save(CK, "m", "b", "mod", 32768, 2048, False, "plugin", True, ent1k)
+check(lr.lookup(CK, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") is not None and lr.lookup(CK, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=1024).get("draft_mib") is not None
+      and lr.lookup(CK, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=2048).get("draft_mib") is None, "lookup (critic 58d40489 Low): a larger-draft record serves a smaller plan (>=, not ==) and not a larger one")
+old = {"drafts": {"draft_mib": 940.0, "at": "2026-12-09 12:00"}}      # an older record: no draft_ub, the draft then took the target's -ub
+CO = tempfile.mkdtemp(prefix="loadrec-draft-old-")
+lr.save(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, old)
+check(lr.lookup(CO, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") is None, "lookup: a record parsed before DRAFT_PARSE (inflated by the target's compute) is skipped")
+old2 = {"drafts": {"draft_mib": 891.7, "draft_ub": 512, "at": "2026-12-09 12:00"}}       # the old parse at a 512 draft: has draft_ub, no parse mark
+CO2 = tempfile.mkdtemp(prefix="loadrec-draft-old2-")
+lr.save(CO2, "m", "b", "mod", 32768, 2048, False, "plugin", True, old2)
+check(lr.lookup(CO2, "m", "b", "mod", 32768, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") is None, "lookup: an old-parse 512 record (891.7) is skipped too")
+
+# 1e. LAUNCHER-1433: real llama-server lines (b12969 Vulkan, our laptop, Qwen4-35B-A3B Q4_K_M, 32k; drafting-1 files/prof p1 p_mtp and p2 n1): the draft
+# section ends at the slot set-up, the h_nextn rows count as draft memory, and the target's later compute reserve is not the draft's
+def real_log(draft_ub, draft_comp):
+    return ["I llama_context: n_ctx                 = 32768", "I llama_context: n_ubatch              = 2048",
+            "I llama_kv_cache:    Vulkan1 KV buffer size =   640.00 MiB", "I llama_memory_recurrent:    Vulkan1 RS buffer size =   265.81 MiB",
+            "I llama_kv_cache:    Vulkan1 KV buffer size =   160.00 MiB", "I sched_reserve:    Vulkan1 compute buffer size =   811.70 MiB",
+            "I sched_reserve:  MOE_CACHE compute buffer size =   242.06 MiB", "I sched_reserve: Vulkan_Host compute buffer size =   210.41 MiB",
+            "I common_speculative_init_result: creating MTP draft context against the target model '/m/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf'",
+            "I llama_context: n_ctx                 = 32768", f"I llama_context: n_ubatch              = {draft_ub}",
+            "I llama_kv_cache:    Vulkan1 KV buffer size =    64.00 MiB", "I llama_kv_cache:    Vulkan1 KV buffer size =    16.00 MiB",
+            f"I sched_reserve:    Vulkan1 compute buffer size =   {draft_comp:.2f} MiB", "I sched_reserve: Vulkan_Host compute buffer size =    53.98 MiB",
+            "I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 32768, kv_unified = 'true'",
+            "I spec common_specu: adding speculative implementation 'draft-mtp'",
+            "I h_nextn_dev_alloc:    Vulkan1 h_nextn buffer size =    64.12 MiB",
+            f"I sched_reserve:    Vulkan1 compute buffer size =   {draft_comp:.2f} MiB",
+            "I srv  server_run_i: model loaded",
+            "I sched_reserve:    Vulkan1 compute buffer size =   811.70 MiB"]
+for dub, dcomp, want in ((512, 226.41, 370.53), (2048, 659.82, 803.94)):
+    rec = lr.parse_log(real_log(dub, dcomp))
+    check(abs((rec.get("draft_mib") or 0) - want) < 0.1 and rec.get("draft_n_ubatch") == dub, f"parse_log (real lines, draft ub {dub}): draft {want} MiB [{rec.get('draft_mib')}]")
+    r = lr.Recorder({"cache_dir": tempfile.mkdtemp(prefix="loadrec-real-"), "machine": "m", "build": "b", "model": "mod", "ctx": 32768, "ub": 2048, "kv": False,
+                     "engine": "plugin", "mtp": True, "gpu_expert_mib": 3000, "free_plan_mib": 7000, "free_source": "nvidia-smi", "n_cpu_moe": 38, "free_now_mib": 6900})
+    for line in real_log(dub, dcomp):
+        r.feed(line)
+    ent = r.finish()
+    dr = ent.get("drafts") or {}
+    check(abs((dr.get("draft_mib") or 0) - want) < 0.1 and dr.get("parse") == lr.DRAFT_PARSE and dr.get("draft_ub") == dub,
+          f"Recorder (real lines, draft ub {dub}): drafts entry {want} MiB with the parse mark [{dr}]")
+
+nd = lr.parse_log(MTP_LOG[:-1])          # critic 47a21bb3: no end line (another build's order, or a failed load): the draft section may hold target lines
+check(nd.get("mtp_draft") and "draft_mib" not in nd and "drafts" not in lr.entries(nd, 32768, 2048, False, "plugin", True, 0, 7000, "nvidia-smi"),
+      "parse_log: a draft section with no end line gives no draft figure (and no drafts entry)")
+
+# 1c. LAUNCHER-1433: an MTP server that ran out of GPU memory while serving is stored apart from the load edges; a load that comes up at the same value does not clear it
+CS = tempfile.mkdtemp(prefix="loadrec-served-")
+sctx = dict(ctx, cache_dir=CS, mtp=True, n_cpu_moe=40, ub=2048, ctx=32768, engine="plugin")
+r = lr.Recorder(dict(sctx)); r.feed("srv  load_model: model loaded")
+check(r.served_oom() is True, "served_oom: stored for an MTP server")
+edge = lambda: lr.lookup_edge(CS, "m", "b", "mod", 32768, 2048, True, "plugin", True)
+check(edge() == 40, f"lookup_edge: the served failure at 40 counts as an edge (next plan >= 41) [{edge()}]")
+lr.save(CS, "m", "b", "mod", 32768, 2048, True, "plugin", True, {"edge_ok": 40})
+check(edge() == 40, "lookup_edge: a later load that came up at 40 (edge_ok) does not clear the served failure")
+lr.save_served_oom(CS, "m", "b", "mod", 32768, 2048, True, "plugin", True, 38)
+check(edge() == 40, "save_served_oom keeps the highest failing value")
+check(lr.lookup_edge(CS, "m", "b", "mod", 32768, 2048, True, "plugin", False) is None, "the served failure of an MTP plan does not touch the plan without MTP")
+check(lr.Recorder(dict(sctx, mtp=False)).served_oom() is False, "served_oom: nothing stored without MTP")
+
+# 1d. critic 832d5aa3: a served failure still counts when the load edge is not trusted (free memory drift), and one recorded with a larger draft micro-batch
+# than the plan's says nothing about it (an older entry without draft_ub took the target's -ub)
+CE = tempfile.mkdtemp(prefix="loadrec-served2-")
+lr.save(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, {"edges": {"fail_ncmoe": 30, "free_mib": 5000, "at": time.strftime("%Y-%m-%d %H:%M")}})
+lr.save_served_oom(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, 40, draft_ub=512)
+check(lr.lookup_edge(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, free_now_mib=7000, draft_ub=512) == 40, "served failure counts when the load edge drifted")
+lr.save_served_oom(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, 40, draft_ub=2048)
+check(lr.lookup_edge(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, draft_ub=512) == 30, "served failure at a 2048 draft is not used for a 512-draft plan (the load edge 30 remains)")
+check(lr.lookup_edge(CE, "m", "b", "mod", 32768, 2048, True, "plugin", True, draft_ub=2048) == 40, "... and is used for a 2048-draft plan")
+CF = tempfile.mkdtemp(prefix="loadrec-served3-")
+lr.save_served_oom(CF, "m", "b", "mod", 32768, 2048, True, "plugin", True, 40)       # an entry without draft_ub (the draft took the target's 2048)
+check(lr.lookup_edge(CF, "m", "b", "mod", 32768, 2048, True, "plugin", True, draft_ub=512) is None, "an entry without draft_ub (target -ub 2048) is not used for a 512-draft plan")
 
 # 2. two processes saving different entries at the same time: nothing is lost
 def worker(args):

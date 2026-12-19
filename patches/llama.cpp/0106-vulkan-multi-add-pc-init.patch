@@ -1,0 +1,17 @@
+moe-cache patch 0106: zero-initialise the multi_add push constants (upstream bug, no switch).
+ggml_vk_multi_add fills nb[] only for the tensors it uses; the other slots held stack garbage.
+The shader never reads them, so output is unchanged, but any check that compares recorded commands sees a change on every call.
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 3e3a4f3b9..a50db9bc4 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -12067,7 +12067,7 @@ void ggml_vk_multi_add(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_c
+     }
+     tensors[num_srcs] = dst;
+ 
+-    vk_op_multi_add_push_constants pc;
++    vk_op_multi_add_push_constants pc{};
+     pc.ne20 = (uint32_t)dst->ne[0];
+     pc.ne21 = (uint32_t)dst->ne[1];
+     pc.ne22 = (uint32_t)dst->ne[2];

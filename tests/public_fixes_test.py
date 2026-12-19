@@ -121,7 +121,12 @@ with tempfile.TemporaryDirectory() as tmp:
     rg = ui.plan_model(big, ram="4", vram="16", ctx=8192)
     check("fits in GPU memory" in rg["verdict"], f"M2: fits the GPU: says so ({rg['verdict']})")
     check("not a MoE" not in " ".join(r["reasons"]) and r["summary"].startswith("Dense model"), "2: its summary is the dense one")
-    r2 = ui.plan_model(d27, ram="40", ctx=8192)
+    _si = ui.system_info                    # the page reads the machine's free GPU memory: with a card that has room the 27B file fits it ("fits in GPU memory"), so the test pins the free-VRAM reading to None (no free-memory figure; the check wants the plain "fits in RAM" verdict)
+    ui.system_info = lambda *a_, **k_: dict(_si(*a_, **k_), vram_free=None)
+    try:
+        r2 = ui.plan_model(d27, ram="40", ctx=8192)
+    finally:
+        ui.system_info = _si
     check(r2["kind"] == "dense" and "fits in RAM" in r2["verdict"], f"2: dense model that fits: plain llama-server verdict ({r2['verdict']})")
     html = open(os.path.join(HERE, "ui", "index.html"), encoding="utf-8").read()
     check('dense-model' in html and html.count("moe-only") >= 8 and 'id="approx" class="moe-only"' in html and 'p.kind == "dense"' in html,
@@ -172,6 +177,10 @@ with tempfile.TemporaryDirectory() as tmp:
     check("--temp" in args and "--top-k" in args and why and "Qwen-family dense (Qwen3.6-27B) model card" in why, f"6: dense Qwen3.5/3.6 (arch qwen35) gets the card values, and says so ({why[:50] if why else why})")
     args, why = mc.sampling_decide({"arch": "qwen3", "name": "Qwen3-14B"}, "Qwen3-14B-Q4_K_M.gguf", ["--reasoning", "on"], False)
     check(args[:2] == ["--temp", "0.6"] and "Qwen-family dense (Qwen3-8B/32B) model card" in why and "--presence-penalty" not in " ".join(args), "6/M5: dense Qwen3 (arch qwen3): thinking card 0.6, neutral label, no presence value (the card gives none)")
+    args, why = mc.sampling_decide({"arch": "glm4moe", "name": "GLM-4.5-Air"}, "GLM-4.5-Air-Q4_K_M.gguf", ["--reasoning", "on"], False)
+    check(why and "card of another model" in why, f"741 a: a glm* architecture that is not GLM-5.3 gets the GLM card with the another-model note ({why[:60] if why else why})")
+    args, why = mc.sampling_decide({"arch": "glm4moe", "name": "GLM-5.3-Flash"}, "GLM-5.3-Flash-Q4_K_M.gguf", ["--reasoning", "on"], False)
+    check(why and "card of another model" not in why, "741 a: the GLM-5.3 file keeps the plain card line")
     args, why = mc.sampling_decide({"arch": "llama", "name": "L"}, "L.gguf", [], False)
     check(args == [] and why and "no model card on file for architecture 'llama'" in why and "llama.cpp's own defaults" in why, "6: an architecture with no card: a printed line, no flags")
     args, why = mc.sampling_decide({"arch": "llama"}, "L.gguf", ["--temp", "0.2"], False)
@@ -698,8 +707,9 @@ with tempfile.TemporaryDirectory() as tS:        # reaches pick, launch and the 
 rd = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
 old33 = subprocess.run(["git", "-C", HERE, "show", "8bb961f2:README.md"], capture_output=True, text=True).stdout.split("\n")
 sent = next((l for l in old33 if l.startswith("**What's new in v0.3.10.**")), None)
-check(sent is None or sent in rd, "MA2: README keeps the v0.3.10 sentence word for word")
-check("[release notes v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md)" in rd and "[Release notes v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 200, "MA2: the release-notes links say the file they point at; README under 200 lines")
+wn = open(os.path.join(HERE, "docs", "releases", "whats-new-history.md"), encoding="utf-8").read()    # DOCS-1546: the release paragraphs moved out of the README
+check(sent is None or sent.replace("](docs/", "](../").replace("](CHANGELOG.md)", "](../../CHANGELOG.md)") in wn, "MA2: whats-new-history.md keeps the v0.3.10 sentence word for word")
+check("[release notes v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 130, "MA2: the release-notes links say the file they point at; README under 130 lines")
 # MA3: PLUGIN-1383 b has an off switch, a start line, documented, and honest text
 src_b = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read(); src_x = open(os.path.join(HERE, "src", "mc_exec.inl"), encoding="utf-8").read()
 cfg = open(os.path.join(HERE, "docs", "reference", "configuration.md"), encoding="utf-8").read(); cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
