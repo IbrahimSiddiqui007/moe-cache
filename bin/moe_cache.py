@@ -5351,6 +5351,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["loop_ub_max"] = getattr(a, "loop_ub_step", None) or LOOP_DEFAULT_UB      # INKLING-1250: the -ub 256 step plans at 256
                 if "--no-op-offload" not in extra and "-nopo" not in extra and os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip().lower() not in ("0", "false", "no", "off"):
                     kw["loop_stage_mib"] = loop_stage_bytes(model) / 1048576
+                    kw["loop_stage_by_tensor"] = True          # LAUNCHER-1303 (a): the planner sizes it from the layers it puts on the CPU (the scalar stays the fallback)
             elif a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:      # PATCH-1336: compact bias = no dense buffer to count
                 kw["loop_n_head"] = 0
                 if lm_ and not (a.exact or a.cpu_only) and loop_compact_ub(a, ls)[0]:

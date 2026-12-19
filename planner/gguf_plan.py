@@ -261,7 +261,7 @@ def model_layout(path):
     """-> dict(n_layers, expert_bytes_per_layer, other_bytes, total_bytes, mtp_blocks). n_layers counts the MTP head's block (blk.N.nextn.*) when it
     has experts (Qwen3.6: 41 = 40 + 1); mtp_blocks says how many of the highest blocks are that head."""
     layers, other, table, mtp, emb, has_output = {}, 0, 0, set(), 0, False
-    other_by_block = {}
+    other_by_block, tmax = {}, {}
     for p in shards(path):
         for name, size in read_tensors(p):
             mm = re.match(r"blk\.(\d+)\.nextn\.", name)
@@ -270,6 +270,7 @@ def model_layout(path):
             m = re.match(r"blk\.(\d+)\..*_exps\.(weight|scale)", name)
             if m:
                 layers[int(m.group(1))] = layers.get(int(m.group(1)), 0) + size
+                tmax[int(m.group(1))] = max(tmax.get(int(m.group(1)), 0), size)
             elif "per_layer_token_embd" in name:
                 table += size              # n-gram lookup table (qwen4exp): read from the file when needed, never on the GPU (same rule as planner/plan.py)
             else:
@@ -286,7 +287,7 @@ def model_layout(path):
     # token_embd stays on the CPU (llama.cpp keeps the input layer there; laptop 35B log: CUDA0 model buffer 5116.81 MiB = the other weights minus token_embd plus the
     # GPU expert layers, to the MiB). A model without output.weight reuses token_embd as its output layer, which then IS on the GPU.
     return {"n_layers": n, "expert_bytes_per_layer": per, "other_bytes": other, "table_bytes": table, "total_bytes": other + table + sum(layers.values()),
-            "mtp_blocks": len(mtp & set(layers)), "mtp_other_bytes": sum(other_by_block.get(b, 0) for b in mtp), "expert_bytes_by_layer": dict(sorted(layers.items())), "cpu_only_bytes": emb if has_output else 0}
+            "mtp_blocks": len(mtp & set(layers)), "mtp_other_bytes": sum(other_by_block.get(b, 0) for b in mtp), "expert_bytes_by_layer": dict(sorted(layers.items())), "expert_max_tensor_by_layer": dict(sorted(tmax.items())), "cpu_only_bytes": emb if has_output else 0}
 
 
 def gpu_expert_bytes(lay, n_cpu_moe):
@@ -1581,6 +1582,25 @@ def loop_once_layers(path):
         return None
 
 
+LOOP_STAGE_MARGIN = 1.08      # LAUNCHER-1303 (a): op-offload's staging copy measured 395 MiB at 4k / 8k / 16k with 364.5 MiB as the largest CPU-held expert tensor (+8 %)
+
+
+def loop_stage_mib_for(path, n_cpu):
+    """LAUNCHER-1303 (a), R22: the room op-offload's staging copy needs when the first n_cpu once-used layers (index order: the order the plan puts them on the CPU) hold their experts
+    on the CPU: the largest single expert TENSOR among them plus 8 % (PC Inkling 2 Mini UD-IQ4_XS, -ub 512, op-offload on, 4k / 8k / 16k: compute buffer 600 / 617 / 641 MiB against the
+    fit's 222 / 222 / 251 MiB without op-offload = 376-395 MiB; the largest tensor of layers 0-5 is 364.5 MiB; the old figure was the largest once-used LAYER, 668 MiB, 273-278 MiB too
+    high at all three). None when the header does not say."""
+    try:
+        m = read_meta(shards(path)[0])
+        a = m.get("general.architecture")
+        n, st, en = (int(m[f"{a}.{k}"]) for k in ("block_count", "loop.start", "loop.end"))
+        by = model_layout(path).get("expert_max_tensor_by_layer") or {}
+        once = [i for i in range(n) if not st <= i < en and i in by][:max(int(n_cpu), 0)]
+        return (max((by[i] for i in once), default=0) * LOOP_STAGE_MARGIN) / 1048576 if by else None
+    except Exception:
+        return None
+
+
 # INKLING-1250 critic m-4 (12-11): the compact-bias compute buffer on the PC (RX 9070 XT, Windows AMD Vulkan driver 32.0.32015.7029, llama.cpp b12931+ builds, -fa on, f16 KV),
 # fitted to the five recorded loads (four points: 64k -ub 512 was loaded twice) of that regime (launcher loads.json 'buffers', llama-server's own 'compute buffer size' lines; the record is kept with ledger row INKLING-1250):
 #   Inkling 2 Mini UD-Q2_K_XL   8k -ub  512: 193.5 MiB (12-08)    fit 193.2 (-0.2 %)
@@ -1736,7 +1756,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, mtp_head_loaded=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, loop_stage_by_tensor=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1773,7 +1793,18 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             return base
         once = loop_once_layers(path)
         if once is not None:
-            full = tune(**dict(args, loop_stage_mib=0 if int(base["n_cpu_moe"]) > once else loop_stage_mib, loop_stage_checked=True))
+            smib = loop_stage_mib
+            n_ = int(base["n_cpu_moe"])
+            for _ in range(3 if loop_stage_by_tensor else 0):                    # (a): the room is the largest tensor of the layers the plan puts on the CPU; the layer count follows the room: settle in at most 3 passes
+                sm = loop_stage_mib_for(path, n_)
+                if sm is None:
+                    break
+                smib = sm
+                full = tune(**dict(args, loop_stage_mib=0 if n_ > once else smib, loop_stage_checked=True))
+                if int(full["n_cpu_moe"]) <= n_:
+                    break
+                n_ = int(full["n_cpu_moe"])
+            full = tune(**dict(args, loop_stage_mib=0 if int(base["n_cpu_moe"]) > once else smib, loop_stage_checked=True)) if smib == loop_stage_mib else full
             if int(base["n_cpu_moe"]) > once or int(full["n_cpu_moe"]) > once:
                 # a loop layer would be on the CPU: op-offload cannot run there (it would copy every CPU-held loop layer), so no room is kept for it
                 return dict(base, loop_stage_dropped=True)
@@ -2040,7 +2071,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
              f"Windows Vulkan, Inkling 2 Mini, 8k-128k, -ub 128-1024: -ub/128 x ({LOOP_COMPACT_FIT[0]} + {LOOP_COMPACT_FIT[1]} x context) MiB, +{LOOP_COMPACT_FIT_MARGIN - 1:.0%})"
              if loop_compact_fit else f"compute buffer at -ub {ub}: looped model with the compact bias, {LOOP_COMPACT_MIB128} MiB per 128 of -ub "
              "(laptop 4060 Vulkan, b12931, n=1) or the dense-era PC fit, the larger, +15 % (errs high: not measured on this kind of GPU)") + (f"; plus {loop_stage_mib:.0f} MiB for the experts op-offload copies to the GPU "
-             "(the largest once-used layer, file header)" if loop_stage_mib else ""))
+             "(the largest expert tensor of the layers on the CPU +8 %, file header)" if loop_stage_mib else ""))
     elif not rule and shape_buffer(ub):
         own = shape_buffer(ub)
         compute_note = own[2]

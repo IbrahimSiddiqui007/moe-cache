@@ -694,6 +694,14 @@ for _kw, _word in (({"always_plugin": True}, "--always-plugin"), ({"fast": "kv"}
     if _kw:
         check("769" in _w and "384" in _w and "forecast" in _w and "test PC" in _w, f"{_word}: the line carries the measured prompt-speed cost of the plugin on this model, labelled")
 
+# LAUNCHER-1303 (a): op-offload's staging room = the largest expert TENSOR of the layers on the CPU +8 % (PC 4k / 8k / 16k: 376-395 MiB real, the old layer-sized figure was 273-278 MiB too high)
+_gm, _gl = gguf_plan.model_layout, gguf_plan.shards
+gguf_plan.shards = lambda p: [p]
+gguf_plan.model_layout = lambda p: {"expert_max_tensor_by_layer": {i: (445 if i in (20, 21) else 364.5) * MiB for i in range(24)}}
+_s6, _s10 = gguf_plan.loop_stage_mib_for("m.gguf", 6), gguf_plan.loop_stage_mib_for("m.gguf", 10)
+check(abs(_s6 - 364.5 * 1.08) < 0.01 and _s10 > _s6 and abs(_s10 - 445 * 1.08) < 0.01, f"staging room: 6 CPU layers -> {_s6:.0f} MiB (largest tensor +8 %), 10 CPU layers (adds layers 20, 21 after the loop) -> {_s10:.0f} MiB")
+check(gguf_plan.loop_stage_mib_for("m.gguf", 0) == 0.0, "no CPU layers: no staging room")
+gguf_plan.model_layout, gguf_plan.shards = _gm, _gl
 _w = mc._loop_case_why(types.SimpleNamespace(loop_switched=True, loop_opo=True, loop_cpu_loop=0, ub="auto"), ["-c", "16384", "-ub", "1024"], "m.gguf")[0]      # a -ub 1024 after -- : a.ub stays auto
 check("your -ub 1024" in _w, f"a -ub 1024 after -- is named too: {_w[:50]}")
 _w = mc._loop_case_why(types.SimpleNamespace(loop_switched=False, fast="kv", fast_from_approx="careful"), ["-c", "16384"], "m.gguf")[0]
