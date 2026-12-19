@@ -17,7 +17,7 @@ def check(ok, what):
 ACTIVE = "moe-cache: cache mode\nMean KLD: 0.0 ± 0.0\nSame top p: 100.0 ± 0.0 %\nMaximum KLD: 0.0\nMean PPL(Q): 5.0\nMean PPL(base): 5.0\nMean PPL(Q)/PPL(base): 1.0\n"
 OFF = "Mean KLD: 0.0 ± 0.0\n"
 
-def gate(extra, out, plugin_seen=True, parent=None, tasks=False, model="m.gguf"):
+def gate(extra, out, plugin_seen=True, parent=None, tasks=False, model="m.gguf", stock_active=False):
     runs, served, buf, code = [], [], io.StringIO(), None
     class Rep:
         returncode = 0
@@ -29,16 +29,18 @@ def gate(extra, out, plugin_seen=True, parent=None, tasks=False, model="m.gguf")
         runs.append((cmd, dict(env or {})))
         if "--kl-divergence" not in cmd:  # a base run writes its logits where it was told
             open(cmd[cmd.index("--kl-divergence-base") + 1], "w").write("logits")
+        if "MOE_CACHE_GGUF" not in (env or {}) and not stock_active:
+            return Rep(OFF)               # a stock run prints no plugin line
         return Rep(ACTIVE if plugin_seen else OFF)
     def fake_serve(a, env, extra_args, tag, port, drop=()):
         e = {k: v for k, v in os.environ.items() if k not in drop}; e.update(env)
         served.append((tag, e))
         p = os.path.join(a.out, f"tasks_{tag}.json"); json.dump({"tag": tag}, open(p, "w"))
-        return p, ("moe-cache: cache mode" if plugin_seen or tag == "candidate" else "")
+        return p, ("moe-cache: cache mode" if (plugin_seen or tag == "candidate") and ("MOE_CACHE_GGUF" in e or stock_active) else "")
     saved = (qg.subprocess.run, qg.machine_limit_gb, qg.serve_and_run_tasks, sys.argv, dict(os.environ), sys.modules.get("quality_yardstick"))
     qg.subprocess.run, qg.machine_limit_gb, qg.serve_and_run_tasks = fake, (lambda *_: 20.0), fake_serve
     sys.modules["quality_yardstick"] = types.SimpleNamespace(summary=lambda d: {"task_ok": 10, "task_n": 10, "loops": 0})
-    for k in [k for k in os.environ if k.startswith(("MOE_CACHE_", "GGML_SCHED"))]:
+    for k in [k for k in os.environ if k.startswith(("MOE_CACHE_", "GGML_SCHED", "GGML_BACKEND", "LLAMA_ARG", "LD_PRELOAD"))]:
         del os.environ[k]
     os.environ.update(parent or {})
     sys.argv = ["quality_gate.py", "--llama-server", "srv", "--perplexity", "ppl", "--model", model, "--lib", "/x/libggml-moe-cache.so", "--level", "exact",
@@ -67,14 +69,14 @@ with tempfile.TemporaryDirectory() as t:
     check("MOE_CACHE_GGUF" in benv and benv.get("MOE_CACHE_MAX_RAM_GB") == "20.000", "--base-lib: the base loads the plugin with the same memory cap")
     check("GGML_SCHED_HANDOVER" not in benv and cenv.get("GGML_SCHED_HANDOVER") == "1" and cenv.get("GGML_SCHED_HANDOVER_MAX_NODES") == "400",
           "--base-lib: --env reaches the candidate only (the base has the hand-over off)")
-    check(any(x.endswith("base_plugin.kld.tmp") for x in bcmd) and any(x.endswith("base_plugin.kld") for x in ccmd),
+    check(any("base_plugin.kld.tmp." in x for x in bcmd) and any(x.endswith("base_plugin.kld") for x in ccmd),
           "--base-lib: the base writes a temp file, the candidate reads the published base_plugin.kld")
     check("base: plugin base" in txt, "--base-lib: the gate prints which base it used")
     check(json.load(open(os.path.join(A, "gate.json"))).get("base") == "plugin", "--base-lib: gate.json records base 'plugin'")
-    check(os.path.isfile(os.path.join(A, "base_plugin.kld.fp.json")) and not os.path.exists(os.path.join(A, "base_plugin.kld.tmp")),
+    check(os.path.isfile(os.path.join(A, "base_plugin.kld.fp.json")) and not any(".tmp" in x for x in os.listdir(A)),
           "a validated base is published with its fingerprint, no temp file left")
     runs, _, txt, code = gate(HO, os.path.join(t, "b"))
-    check(len(runs) == 2 and "MOE_CACHE_GGUF" not in runs[0][1] and any(x.endswith(os.sep + "base.kld.tmp") for x in runs[0][0]),
+    check(len(runs) == 2 and "MOE_CACHE_GGUF" not in runs[0][1] and any((os.sep + "base.kld.tmp.") in x for x in runs[0][0]),
           "without --base-lib: the stock base as before (no plugin, base.kld)")
     runs, _, txt, code = gate(["--base-lib", "--no-plugin"], os.path.join(t, "c"))
     check(code and "choose one" in str(code) and not runs, "--base-lib with --no-plugin is refused before any run")
@@ -130,6 +132,50 @@ with tempfile.TemporaryDirectory() as t:
     U = os.path.join(t, "u"); UC = os.path.join(t, "uc")
     runs, served, txt, code = gate(["--base-lib", "--cache-dir", UC] + HO, U, tasks=True, plugin_seen=False)
     check(code == 2 and not os.path.exists(os.path.join(UC, "tasks_plugin_base.json")), "a base KL run without the plugin publishes no task file either")
+    # critic 3bb9331f fixes
+    runs, _, txt, code = gate(HO, os.path.join(t, "k1"), parent={"GGML_BACKEND_PATH": "/x/libggml-moe-cache.so", "MOE_CACHE_ROUTE": "skip",
+                                                                 "LD_PRELOAD": "/x/libggml-moe-cache.so:/lib/libfoo.so"})
+    be = runs[0][1]
+    check(len(runs) == 2 and "GGML_BACKEND_PATH" not in be and "MOE_CACHE_ROUTE" not in be and be.get("LD_PRELOAD") == "/lib/libfoo.so" and "stock arms: inherited" in txt,
+          "stock base: an exported plugin loader (GGML_BACKEND_PATH, our LD_PRELOAD entry) and MOE_CACHE_* never reach it; other preloads stay; printed")
+    K2 = os.path.join(t, "k2")
+    gate(HO, K2, parent={"LLAMA_ARG_TEMPERATURE": "0"})
+    runs, _, txt, code = gate(HO, K2, parent={"LLAMA_ARG_TEMPERATURE": "0.8"})
+    check(len(runs) == 2 and "fingerprint differs in env" in txt, "an inherited LLAMA_ARG_* that changed makes the cached base stale (the fingerprint has the final env)")
+    runs, _, txt, code = gate(HO, K2, parent={"LLAMA_ARG_TEMPERATURE": "0.8"})
+    check(len(runs) == 1, "the same inherited setting again: reused")
+    open(os.path.join(K2, "base.kld"), "w").write("other run's logits")
+    runs, _, txt, code = gate(HO, K2, parent={"LLAMA_ARG_TEMPERATURE": "0.8"})
+    check(len(runs) == 2 and "content differs" in txt, "a cached file whose content is not the one its manifest names is NOT reused (no data/fingerprint mix-up)")
+    check(qg.tmp_name("/d/base.kld") != qg.tmp_name("/d/base.kld") and ".tmp." in qg.tmp_name("/d/base.kld"), "each publish uses its own temp name (concurrent runs)")
+    runs, _, txt, code = gate(HO, os.path.join(t, "k3"), stock_active=True)
+    check(code == 2 and "active in the STOCK base" in txt and os.path.isfile(os.path.join(t, "k3", "base.kld.VOID")) and not os.path.exists(os.path.join(t, "k3", "base.kld")),
+          "a stock base run that shows the plugin stops the gate and publishes nothing")
+    runs, _, txt, code = gate(["--base-lib"] + HO, os.path.join(t, "k4"), parent={"GGML_SCHED_HANDOVER_DOORBELL": "1"})
+    check(len(runs) == 2 and "GGML_SCHED_HANDOVER_DOORBELL" not in runs[0][1], "every GGML_SCHED_HANDOVER* key is a compute switch (DOORBELL too): kept out of the base")
+    runs, _, txt, code = gate(["--base-lib", "--ram-env", "GGML_SCHED_HANDOVER=1"], os.path.join(t, "k5"))
+    check(code and "--ram-env is for settings of BOTH arms" in str(code) and not runs, "a compute switch in --ram-env is refused (it would be on in both arms)")
+    runs, _, txt, code = gate(["--base-lib", "--stock-only", "--cache-dir", os.path.join(t, "k6c")], os.path.join(t, "k6"))
+    check("base KL base ready" in txt and "stock KL base ready" not in txt, "--stock-only --base-lib says it made a plugin base, not a stock one")
+    sh = [os.path.join(t, "s-%05d-of-00003.gguf" % i) for i in (1, 2, 3)]
+    for i, x in enumerate(sh):
+        open(x, "w").write(f"shard {i}")
+    S3 = os.path.join(t, "k7"); gate(HO, S3, model=sh[0])
+    fp = json.load(open(os.path.join(S3, "base.kld.fp.json")))["fp"]
+    check(all(os.path.abspath(x) in fp["files"] for x in sh), "every shard of a split model is in the fingerprint (keyed by full path), not only the first 8")
+    open(sh[2], "w").write("shard 2 changed")
+    runs, _, txt, code = gate(HO, S3, model=sh[0])
+    check(len(runs) == 2 and "fingerprint differs in files" in txt, "a changed last shard makes the base stale")
+    big = os.path.join(t, "big.bin"); open(big, "wb").write(b"a" * (3 << 20))
+    old_max = qg.FP_FULL_HASH_MAX; qg.FP_FULL_HASH_MAX = 1 << 20
+    try:
+        st = os.stat(big); i1 = qg.file_id(big)
+        with open(big, "r+b") as f:
+            f.seek(3 << 19); f.write(b"b")
+        os.utime(big, ns=(st.st_atime_ns, st.st_mtime_ns))
+        check(qg.file_id(big) != i1 and os.path.getsize(big) == st.st_size, "a big file changed in the middle (same size and mtime) gets another id")
+    finally:
+        qg.FP_FULL_HASH_MAX = old_max
     res_s = None
     runs, served, txt, code = gate(HO, os.path.join(t, "s"), tasks=True)
     res_s = json.load(open(os.path.join(t, "s", "gate.json")))
