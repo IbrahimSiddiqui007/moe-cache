@@ -15,6 +15,10 @@ so they pass this gate instead: *the meaning has to match* (rule of 2026-10-29).
 | Task score | the 202 exact-answer tasks of `tools/quality_tasks.json`, greedy, through `llama-server` (`tools/quality_yardstick.py run --tasks-only`) | the same tasks on the stock server |
 | Loops (IQ2 failure mode) | the yardstick's repeat detector on the task answers | stock |
 
+`--base-lib` (CACHE-1421): the base (KL logits and task answers) runs the same plugin with the same memory settings, without the level, `--env` and `--args`. It judges one setting on the plugin path alone (for example `--env GGML_SCHED_HANDOVER=1`), and it fits a model bigger than RAM, where a stock base would page the whole file. Its cache files are `base_plugin.kld` and `tasks_plugin_base.json`; `gate.json` records `"base": "plugin"`.
+
+Cached bases (`--cache-dir`): a base's logits (`base.kld` / `base_plugin.kld`) and task answers are reused only when the file is not empty and its `.fp.json` fingerprint matches this run (the perplexity or server command without the output path, the env that differs from the parent, and the content of the model, text, task list, binaries and plugin library). A base is written to a temp file, checked (with `--base-lib`: the plugin was seen active) and only then published with its fingerprint; a failed check moves it to `.VOID`. Settings for both arms go in `--ram-env`; the same key in `--env` with another value is refused. The base and floor arms never get the candidate's own `--env` keys or `GGML_SCHED_HANDOVER*`, also when the shell exported them (printed as removed).
+
 ## Levels and thresholds
 
 A level = the settings of one approximate package. A run passes when **all three** limits hold.

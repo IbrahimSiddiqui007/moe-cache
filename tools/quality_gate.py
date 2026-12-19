@@ -88,9 +88,65 @@ def judge(kld, top, floor_kld, floor_top, kld_max, top_min):
     return f, absolute
 
 
-def run_ppl(a, base_file, test, env, extra, log, ub=None):
+# Settings that change what the engine computes; an inherited one must not reach the base or floor arm (TOOLS-1543 critic 46a103a7 finding 2):
+# a gate meant to test turning one on would otherwise pass with it on in both arms.
+COMPUTE_SWITCHES = ("GGML_SCHED_HANDOVER", "GGML_SCHED_HANDOVER_MAX_NODES")
+
+
+def file_id(p):
+    """Content id of an input file: sha256 (files under 64 MiB) or size + mtime + sha256 of the first and last MiB (models)."""
+    import hashlib
+    if not p or not os.path.isfile(p):
+        return None
+    st = os.stat(p); h = hashlib.sha256()
+    with open(p, "rb") as f:
+        if st.st_size <= 64 << 20:
+            for blk in iter(lambda: f.read(1 << 20), b""):
+                h.update(blk)
+            return {"sha256": h.hexdigest(), "size": st.st_size}
+        h.update(f.read(1 << 20)); f.seek(-(1 << 20), 2); h.update(f.read(1 << 20))
+        return {"sha256_ends": h.hexdigest(), "size": st.st_size, "mtime": int(st.st_mtime)}
+
+
+def fingerprint(kind, a, env, cmd, extra_files=()):
+    """What a cached base depends on: its kind, the full command without the output path, the env that differs from the parent, and the content of the model,
+    text, task list, binaries and plugin library. A cached file is reused only when its stored fingerprint equals this one (critic 46a103a7 finding 1)."""
+    model_parts = [a.model] + ([a.model.replace("-00001-of-", "-%05d-of-" % i) for i in range(2, 9)] if "-00001-of-" in a.model else [])
+    files = {os.path.basename(p): file_id(p) for p in model_parts + [a.lib] + list(extra_files) if p and os.path.isfile(p)}
+    return {"kind": kind, "cmd": cmd, "env": {k: env[k] for k in sorted(env) if k != "MOE_CACHE_GGUF"}, "files": files}
+
+
+def cached_ok(path, fp):
+    """The cached file at path, if it is not empty and its fingerprint file matches fp; else the reason it is not reused."""
+    if not os.path.isfile(path):
+        return False, "none cached"
+    if os.path.getsize(path) == 0:
+        return False, "the cached file is empty"
+    try:
+        old = json.load(open(path + ".fp.json", encoding="utf-8"))
+    except (OSError, ValueError):
+        return False, "no fingerprint (written by an older gate or not validated)"
+    if old != fp:
+        diff = sorted(k for k in set(old) | set(fp) if old.get(k) != fp.get(k))
+        return False, "fingerprint differs in " + ", ".join(diff)
+    return True, "fingerprint matches"
+
+
+def publish(tmp, path, fp):
+    """Publish a validated file atomically: the data first, then its fingerprint (a crash in between leaves no fingerprint, so nothing stale is reused)."""
+    try:
+        os.remove(path + ".fp.json")
+    except FileNotFoundError:
+        pass
+    os.replace(tmp, path)
+    with open(path + ".fp.json.tmp", "w", encoding="utf-8") as f:
+        json.dump(fp, f, indent=1, sort_keys=True)
+    os.replace(path + ".fp.json.tmp", path + ".fp.json")
+
+
+def run_ppl(a, base_file, test, env, extra, log, ub=None, drop=()):
     cmd = ppl_cmd(a, base_file, test, extra, ub)
-    e = dict(os.environ, **env)
+    e = {k: v for k, v in os.environ.items() if k not in drop}; e.update(env)
     print("  $", " ".join(cmd), flush=True)
     t = time.time()
     p = subprocess.run(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
@@ -106,12 +162,12 @@ def num(text, pat):
     return (float(m.group(1)), float(m.group(2)) if m.group(2) else None) if m else (None, None)
 
 
-def serve_and_run_tasks(a, env, extra, tag, port):
+def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     out = os.path.join(a.out, f"tasks_{tag}.json")
     cmd = [a.llama_server, "-m", a.model, "-ngl", str(a.ngl), "--n-cpu-moe", str(a.n_cpu_moe), "-c", str(a.ctx), "-np", "1", "-fa", "on",
            "--no-warmup", "--port", str(port), "--seed", "42"] + a.common_args.split() + extra
     logf = open(os.path.join(a.out, f"server_{tag}.log"), "w")
-    e = dict(os.environ, MOE_CACHE_STATS="1"); e.update(env)
+    e = {k: v for k, v in os.environ.items() if k not in drop}; e["MOE_CACHE_STATS"] = "1"; e.update(env)
     srv = subprocess.Popen(cmd, env=e, stdout=logf, stderr=subprocess.STDOUT)
     try:
         for _ in range(300):
@@ -145,6 +201,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--llama-server", required=True); ap.add_argument("--perplexity", required=True); ap.add_argument("--model", required=True)
     ap.add_argument("--lib", default="", help="the plugin library (libggml-moe-cache.so / ggml-moe-cache.dll); not needed with --no-plugin")
+    ap.add_argument("--base-lib", "--plugin-base", dest="plugin_base", action="store_true",
+                    help="CACHE-1421: the base (KL logits and task answers) also runs the plugin (--lib, same memory settings) WITHOUT the level, --env and --args: "
+                         "isolates a candidate setting on the plugin path, and fits a model bigger than RAM, where a stock base would page the whole file. "
+                         "Its own cache files (base_plugin.kld, tasks_plugin_base.json)")
     ap.add_argument("--no-plugin", action="store_true", help="candidate = stock llama.cpp with --args (e.g. upstream --moe-cache-mib 1024), no plugin: measures a llama.cpp option against stock")
     ap.add_argument("--level", required=True, choices=sorted(LEVELS)); ap.add_argument("--smoke", action="store_true", help="CI smoke limits (small model)")
     ap.add_argument("--n-cpu-moe", default="999"); ap.add_argument("--ngl", default="99"); ap.add_argument("--ctx", type=int, default=4096)
@@ -166,6 +226,8 @@ def main():
         sys.exit("--stock-only needs --cache-dir")
     if not a.lib and not a.no_plugin:
         sys.exit("--lib is needed unless --no-plugin")
+    if a.plugin_base and a.no_plugin:
+        sys.exit("--base-lib runs the plugin in the base; --no-plugin has no plugin: choose one")
     a.out = a.out or tempfile.mkdtemp(prefix="qgate_")
     os.makedirs(a.out, exist_ok=True)
     if a.cache_dir:
@@ -177,6 +239,17 @@ def main():
     mem_env = {k: cand_env[k] for k in MEMORY_ENV if k in cand_env}    # LAUNCHER-1249: --env RAM settings belong to EVERY plugin run (floor arm too), not the candidate alone
     cand_args = ([] if a.no_kv else list(largs)) + a.args.split()
     both_env = dict(kv.split("=", 1) for kv in a.ram_env)
+    # shared settings are resolved once (critic 46a103a7 finding 2): a key given by --env and --ram-env with different values is refused, and the
+    # candidate's own env never overrides a shared one
+    clash = sorted(k for k in set(cand_env) & set(both_env) if cand_env[k] != both_env[k])
+    if clash:
+        sys.exit("these settings are given twice with different values (--env and --ram-env): " + ", ".join(f"{k}={cand_env[k]} vs {both_env[k]}" for k in clash) +
+                 "; give a setting for both arms once, with --ram-env")
+    cand_own = {k: v for k, v in cand_env.items() if k not in MEMORY_ENV and k not in both_env}
+    # the base and floor arms run without the candidate's own keys and the compute switches, also when the parent shell exported them
+    base_drop = sorted(k for k in set(cand_own) | set(COMPUTE_SWITCHES) if k in os.environ)
+    if base_drop:
+        print("base and floor arms: inherited " + ", ".join(f"{k}={os.environ[k]}" for k in base_drop) + " removed (the candidate's settings and compute switches stay out of the base)")
     if a.no_plugin:          # R2-7: a llama.cpp option alone against stock; nothing of moe-cache is loaded
         plug = {}
     else:
@@ -193,9 +266,13 @@ def main():
             if lim is not None:
                 plug["MOE_CACHE_MAX_RAM_GB"] = f"{lim:.3f}"
                 print(f"memory: whole-server cap {lim:.1f} GB for the plugin runs (the launcher's limit; MOE_CACHE_MAX_RAM_GB or --ram-env changes it)")
-    print(f"quality gate, level {a.level}{' (smoke limits)' if a.smoke else ''}: KLD <= {kld_max}, top-1 >= {top_min} %, tasks >= stock - {tol}; out {a.out}")
-    print(f"candidate: env {cand_env}, args {cand_args}")
-    res, fails = {"level": a.level, "smoke": a.smoke, "model": os.path.basename(a.model), "env": cand_env, "args": cand_args, "no_plugin": a.no_plugin, "window": a.window, "chunks": a.chunks}, []
+    print(f"quality gate, level {a.level}{' (smoke limits)' if a.smoke else ''}: KLD <= {kld_max}, top-1 >= {top_min} %, tasks >= {'base' if a.plugin_base else 'stock'} - {tol}; out {a.out}")
+    print(f"candidate: env {cand_own} (shared by every plugin run: {plug if not a.no_plugin else {}}), args {cand_args}")
+    base_env = dict(plug) if a.plugin_base else {}
+    bname = "plugin base (the plugin, without the candidate's settings)" if a.plugin_base else "stock"
+    blabel = "base" if a.plugin_base else "stock"          # the reference arm's short name in every line and JSON key (critic 46a103a7 finding 4)
+    print(f"base: {bname}")
+    res, fails = {"base": "plugin" if a.plugin_base else "stock", "base_env_removed": base_drop, "level": a.level, "smoke": a.smoke, "model": os.path.basename(a.model), "env": cand_env, "args": cand_args, "no_plugin": a.no_plugin, "window": a.window, "chunks": a.chunks}, []
     res["max_ram_gb"] = (plug.get("MOE_CACHE_MAX_RAM_GB") or os.environ.get("MOE_CACHE_MAX_RAM_GB") or "plugin default") if not a.no_plugin else None     # LAUNCHER-1249: the whole-server cap the plugin runs had (None: no plugin run)
     if not a.no_kl:
         if not a.text:
@@ -203,17 +280,29 @@ def main():
             with open(a.text, "w", encoding="utf-8") as f:
                 for p in [os.path.join(ROOT, "README.md")] + sorted(os.path.join(ROOT, "docs", d, x) for d in ("", "guides", "reference", "results") for x in os.listdir(os.path.join(ROOT, "docs", d)) if x.endswith(".md")):
                     f.write(open(p, encoding="utf-8", errors="replace").read())
-        base = os.path.join(a.cache_dir or a.out, "base.kld")
-        if os.path.isfile(base):
-            print("1. KL: stock base logits reused from", base)
+        base = os.path.join(a.cache_dir or a.out, "base_plugin.kld" if a.plugin_base else "base.kld")
+        # reused only when its fingerprint (command, env, model, text, binary, plugin) matches and it is not empty; written to a temp file, checked
+        # (the plugin active in a plugin base), then published with its fingerprint (critic 46a103a7 finding 1; n1214qgq4 12-13 reused a plugin-off base)
+        kl_fp = fingerprint("kl-base-" + blabel, a, base_env, [x for x in ppl_cmd(a, "<base>", False, []) if x != a.model], [a.text, a.perplexity])
+        ok, why = cached_ok(base, kl_fp)
+        if ok:
+            print(f"1. KL: {bname} base logits reused from {base} ({why})")
         else:
-            print("1. KL: stock (f16 KV) writes the base logits")
-            run_ppl(a, base, False, {}, [], os.path.join(a.out, "kl_stock.log"))
+            print(f"1. KL: {bname} (f16 KV) writes the base logits ({why})")
+            tmp = base + ".tmp"
+            btxt = run_ppl(a, tmp, False, base_env, [], os.path.join(a.out, "kl_plugin_base.log" if a.plugin_base else "kl_stock.log"), drop=base_drop)
+            if a.plugin_base and not re.search(r"moe-cache: (cache mode|pass-through mode)", btxt or ""):
+                if os.path.isfile(tmp):
+                    os.replace(tmp, base + ".VOID")
+                print(f"FAIL: the plugin was not active in the base run (--base-lib); its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
+            if not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
+                print("FAIL: the base run wrote no logits"); sys.exit(2)
+            publish(tmp, base, kl_fp)
         if a.stock_only:
             print("stock KL base ready"); a.no_kl = True
     if not a.no_kl:
         print("2. KL: candidate")
-        txt = run_ppl(a, base, True, dict(plug, **cand_env), cand_args, os.path.join(a.out, "kl_candidate.log"))
+        txt = run_ppl(a, base, True, dict(plug, **cand_own), cand_args, os.path.join(a.out, "kl_candidate.log"))
         if not a.no_plugin and not re.search(r"moe-cache: (cache mode|pass-through mode)", txt):
             print("FAIL: the plugin was not active in the candidate run"); sys.exit(2)
         kld, kerr = num(txt, r"Mean +KLD"); top, terr = num(txt, r"Same top p"); mx, _ = num(txt, r"Maximum KLD")
@@ -227,7 +316,7 @@ def main():
         fub = floor_ub(a)
         if not a.no_floor and fub:
             print(f"2b. KL: floor arm (f16 KV, -ub {fub} instead of {batch}, same base)")
-            ftxt = run_ppl(a, base, True, dict(plug), [], os.path.join(a.out, "kl_floor.log"), ub=fub)
+            ftxt = run_ppl(a, base, True, dict(plug), [], os.path.join(a.out, "kl_floor.log"), ub=fub, drop=base_drop)
             fkld, _ = num(ftxt, r"Mean +KLD"); ftop, _ = num(ftxt, r"Same top p"); fppl, _ = num(ftxt, r"Mean PPL\(Q\)/PPL\(base\)")
             if fkld is None or ftop is None:
                 print("FAIL: could not read the floor result"); sys.exit(2)
@@ -238,27 +327,40 @@ def main():
             print("   old absolute rule (kept for continuity): " + ("would fail: " + "; ".join(absolute) if absolute else "would pass"))
         fails.extend(fl)
     if not a.no_tasks:
-        s_out = os.path.join(a.cache_dir, "tasks_stock.json") if a.cache_dir else ""
-        if s_out and os.path.isfile(s_out):
-            print("3. tasks: stock run reused from", s_out)
+        tname = "tasks_plugin_base.json" if a.plugin_base else "tasks_stock.json"
+        s_out = os.path.join(a.cache_dir, tname) if a.cache_dir else ""
+        t_cmd = ["-ngl", str(a.ngl), "--n-cpu-moe", str(a.n_cpu_moe), "-c", str(a.ctx), "--seed", "42", "no_think=" + str(a.no_think)] + a.common_args.split()
+        t_fp = fingerprint("tasks-" + blabel, a, base_env, t_cmd, [a.tasks_file, a.llama_server])
+        ok, why = cached_ok(s_out, t_fp) if s_out else (False, "no cache dir")
+        if ok:
+            print(f"3. tasks: {bname} run reused from {s_out} ({why})")
         else:
-            print("3. tasks: stock server")
-            s_out, _ = serve_and_run_tasks(a, {}, [], "stock", a.port)
+            print(f"3. tasks: {bname} server ({why})")
+            s_out, blog = serve_and_run_tasks(a, base_env, [], "plugin_base" if a.plugin_base else "stock", a.port, drop=base_drop)
+            if a.plugin_base and not re.search(r"moe-cache: (cache mode|pass-through mode)", blog or ""):
+                os.replace(s_out, s_out + ".VOID")
+                print("FAIL: the plugin was not active in the base server (--base-lib); its answers were moved to .VOID"); sys.exit(2)
             if a.cache_dir:
-                shutil.copy(s_out, os.path.join(a.cache_dir, "tasks_stock.json"))
+                dst = os.path.join(a.cache_dir, tname)
+                if os.path.abspath(dst) != os.path.abspath(s_out):
+                    shutil.copy(s_out, dst + ".tmp")
+                else:
+                    os.replace(s_out, dst + ".tmp")
+                publish(dst + ".tmp", dst, t_fp)
+                s_out = dst
         if a.stock_only:
             print("stock task run ready"); sys.exit(0)
         print("4. tasks: candidate server")
-        c_out, slog = serve_and_run_tasks(a, dict(plug, **cand_env), cand_args, "candidate", a.port)
+        c_out, slog = serve_and_run_tasks(a, dict(plug, **cand_own), cand_args, "candidate", a.port)
         if not a.no_plugin and not re.search(r"moe-cache: (cache mode|pass-through mode)", slog):
             print("FAIL: the plugin was not active in the candidate server"); sys.exit(2)
         sys.path.insert(0, HERE)
         import quality_yardstick as qy
         rs, rc = qy.summary(json.load(open(s_out, encoding="utf-8"))), qy.summary(json.load(open(c_out, encoding="utf-8")))
-        res.update(tasks_stock=rs["task_ok"], tasks_candidate=rc["task_ok"], tasks_n=rs["task_n"], loops_stock=rs["loops"], loops_candidate=rc["loops"])
-        print(f"   tasks right: stock {rs['task_ok']}/{rs['task_n']}, candidate {rc['task_ok']}/{rc['task_n']}; looping answers: stock {rs['loops']}, candidate {rc['loops']}")
-        if rc["task_ok"] < rs["task_ok"] - tol: fails.append(f"tasks {rc['task_ok']} < stock {rs['task_ok']} - {tol}")
-        if rc["loops"] > rs["loops"] + LOOP_EXTRA: fails.append(f"loops {rc['loops']} > stock {rs['loops']} + {LOOP_EXTRA}")
+        res.update({f"tasks_{blabel}": rs["task_ok"], "tasks_candidate": rc["task_ok"], "tasks_n": rs["task_n"], f"loops_{blabel}": rs["loops"], "loops_candidate": rc["loops"]})
+        print(f"   tasks right: {blabel} {rs['task_ok']}/{rs['task_n']}, candidate {rc['task_ok']}/{rc['task_n']}; looping answers: {blabel} {rs['loops']}, candidate {rc['loops']}")
+        if rc["task_ok"] < rs["task_ok"] - tol: fails.append(f"tasks {rc['task_ok']} < {blabel} {rs['task_ok']} - {tol}")
+        if rc["loops"] > rs["loops"] + LOOP_EXTRA: fails.append(f"loops {rc['loops']} > {blabel} {rs['loops']} + {LOOP_EXTRA}")
     if a.stock_only:
         sys.exit(0)
     res["pass"] = not fails
