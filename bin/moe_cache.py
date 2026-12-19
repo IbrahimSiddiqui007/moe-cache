@@ -827,12 +827,19 @@ CKPT_PER_PROMPT = 3          # checkpoints of one chat prompt (work/llama-0098/t
                              # with 2, 516 measured on /completion); the reach line counts 3 and says "chat prompt" (a raw prompt reaches one checkpoint further).
 
 
-def cache_reach_tokens(cram_mib, parts, max_ckpt, chat):
+def ckpt_min_step(extra=()):
+    """llama-server's checkpoint interval for this start: --checkpoint-min-step N after -- (at least 1), else its default CKPT_MIN_STEP (agent-ttft Codex 65e992aa:
+    a lower interval keeps more checkpoints than a budget at the default counts)."""
+    v = arg_after(list(extra), "--checkpoint-min-step")
+    return max(1, int(v)) if v is not None and re.fullmatch(r"-?[0-9]+", str(v)) else CKPT_MIN_STEP
+
+
+def cache_reach_tokens(cram_mib, parts, max_ckpt, chat, step=CKPT_MIN_STEP):
     """The longest conversation (tokens) a prompt cache of cram_mib holds. One long prompt keeps CKPT_PER_PROMPT checkpoints; a long chat also keeps one
     per earlier user turn that starts more than CKPT_MIN_STEP tokens after the last checkpoint (server-context.cpp 4599-4604: the batch breaks there, and
     4679-4683 creates one), so at most one per CKPT_MIN_STEP tokens; never more than max_ckpt (2750: the oldest is dropped)."""
     def size(t):
-        n = min(max_ckpt, CKPT_PER_PROMPT + (t // CKPT_MIN_STEP if chat else 0))
+        n = min(max_ckpt, CKPT_PER_PROMPT + (t // step if chat else 0))
         return conv_state_mib_ckpt(parts, t, n)
     lo, hi = 0, 1 << 22
     while lo < hi:                  # the largest t with size(t) <= cram (size grows with t)
@@ -849,8 +856,9 @@ def cache_reach_line(cram, parts, ctx, extra=()):
         return None
     cp = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
     max_ckpt = int(cp) if cp is not None and re.fullmatch(r"[0-9]+", str(cp)) else CKPT_DEFAULT
-    one = min(cache_reach_tokens(int(cram), parts, max_ckpt, chat=False), int(ctx))
-    chat = min(cache_reach_tokens(int(cram), parts, max_ckpt, chat=True), int(ctx))
+    step = ckpt_min_step(extra)
+    one = min(cache_reach_tokens(int(cram), parts, max_ckpt, chat=False, step=step), int(ctx))
+    chat = min(cache_reach_tokens(int(cram), parts, max_ckpt, chat=True, step=step), int(ctx))
     if chat >= int(ctx):
         return None
     if one < 1000:
@@ -6420,7 +6428,7 @@ VK_DEV_RE = r"^\s+(Vulkan\d+): (.+?) \((\d+) MiB, (\d+) MiB free\)"
 def _handover_on(v):
     """patch 0099 reads GGML_SCHED_HANDOVER with atoi: optional leading white space, an optional sign, then the decimal digits; the rest of the text is ignored ("2debug" is 2, "0_2" is 0,
     "x" is 0). 1 = on, 2 and more = on with debug lines (the PC pairs ran 2). LAUNCHER-1501 pinned only the exact text "1"; Codex e2e23c66: same prefix rule as the patch."""
-    m = re.match(r"\s*([+-]?\d+)", str(v or ""))
+    m = re.match(r"[ \t\n\v\f\r]*([+-]?[0-9]+)", str(v or ""))      # C isspace / isdigit: ASCII only (Codex 1b6a5302: Python's \d took a full-width "２" that atoi reads as 0)
     return bool(m) and int(m.group(1)) >= 1
 
 
@@ -8113,20 +8121,30 @@ def host_reserve_mib(cram, agent):
 
 
 def prompt_cache_fit_mib(state_parts, ctx, extra, mem_limit_bytes):
+    """The --cache-ram of MOE_CACHE_PROMPT_CACHE_MIB=fit (prompt_cache_fit_info's "alloc"); None when the state size is unknown."""
+    info = prompt_cache_fit_info(state_parts, ctx, extra, mem_limit_bytes)
+    return info["alloc"] if info else None
+
+
+def prompt_cache_fit_info(state_parts, ctx, extra, mem_limit_bytes):
     """PREFILL-093 (opt-in MOE_CACHE_PROMPT_CACHE_MIB=fit): the --cache-ram that holds ONE conversation filling the whole context (KV + recurrent state + its
     checkpoints: a long chat of many turns, the larger of the two estimates), capped at a quarter of the memory the server may use (mem_limit_bytes; None =
     no cap). llama-server drops an idle conversation whose state is bigger than --cache-ram without an error (a log line 'exceeds cache size limit ...,
     skipping'; laptop 2026-12-15, Qwen3.5-0.8B, 16k tokens, unified KV: 16,000 tokens read again, tests/live/slot_swap_repro.py), so a 2048 MiB cache loses a long
-    conversation that another request displaces. None when the state size is unknown. The fixed 2048 MiB / 0 rule is unchanged unless the variable is set."""
+    conversation that another request displaces. None when the state size is unknown. The fixed 2048 MiB / 0 rule is unchanged unless the variable is set.
+    Returns {"need": the full estimate, "alloc": what is set, "limit": None or why alloc is smaller, "ckpt": checkpoints counted, "step": the interval used}
+    (Codex 65e992aa: the start line says the estimate, the allocation and what limited it; the checkpoint interval is the server's, --checkpoint-min-step included)."""
     if not state_parts or not ctx:
         return None
     cp = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
     max_ckpt = int(cp) if cp is not None and re.fullmatch(r"[0-9]+", str(cp)) else CKPT_DEFAULT
-    n = min(max_ckpt, CKPT_PER_PROMPT + int(ctx) // CKPT_MIN_STEP)
-    need = int(conv_state_mib_ckpt(state_parts, int(ctx), n)) + 1
-    if mem_limit_bytes:
-        need = min(need, int(mem_limit_bytes / 4 / 2**20))
-    return max(need, 0)
+    step = ckpt_min_step(extra)
+    n = min(max_ckpt, CKPT_PER_PROMPT + int(ctx) // step)
+    need = max(int(conv_state_mib_ckpt(state_parts, int(ctx), n)) + 1, 0)
+    alloc, limit = need, None
+    if mem_limit_bytes and int(mem_limit_bytes / 4 / 2**20) < need:
+        alloc, limit = max(int(mem_limit_bytes / 4 / 2**20), 0), "a quarter of the memory the server may use"
+    return {"need": need, "alloc": alloc, "limit": limit, "ckpt": n, "step": step}
 
 
 def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None):
@@ -8145,13 +8163,19 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
                 # to use is the one where the saved reprocessing stops paying for the expert-cache RAM it takes (tools/agent_bench.py at two settings)
                 pcm = os.environ.get("MOE_CACHE_PROMPT_CACHE_MIB", "")
                 floored = False
-                fit_cram = prompt_cache_fit_mib(state_parts, ctx, extra, lim) if pcm == "fit" else None
-                if pcm == "fit" and fit_cram is None:
+                fit = prompt_cache_fit_info(state_parts, ctx, extra, lim) if pcm == "fit" else None
+                if pcm == "fit" and fit is None:
                     say("moe-cache: MOE_CACHE_PROMPT_CACHE_MIB=fit: the model's state size is unknown here, so the usual rule stays")
-                if fit_cram is not None:
-                    pcm = str(fit_cram)         # PREFILL-093: the usual size is not touched unless this opt-in is set
-                    say(f"moe-cache: prompt cache {fit_cram} MiB (MOE_CACHE_PROMPT_CACHE_MIB=fit: one conversation of the full {int(ctx) // 1024}k context with its checkpoints, "
-                        "at most a quarter of the memory the server may use; a replaced conversation of that size comes back without being read again)")
+                if fit is not None:
+                    pcm = str(fit["alloc"])       # PREFILL-093: the usual size is not touched unless this opt-in is set
+                    est = (f"MOE_CACHE_PROMPT_CACHE_MIB=fit: one conversation of the full {int(ctx) // 1024}k context with {fit['ckpt']} checkpoints "
+                           f"(one per {fit['step']} tokens) needs about {fit['need']} MiB, an estimate, not measured on the PC")
+                    if fit["limit"]:
+                        say(f"moe-cache: prompt cache {fit['alloc']} MiB, less than the {fit['need']} MiB it needs ({est}; limited by {fit['limit']}): "
+                            "a replaced conversation longer than the cache holds is read again (the line below says about how long)")
+                    else:
+                        say(f"moe-cache: prompt cache {fit['alloc']} MiB ({est}): a replaced conversation of the full context should come back without being read again, "
+                            "unless the cache is cut below (Windows commit)")
                 if re.fullmatch(r"[0-9]+", pcm):
                     cram = pcm
                 elif cache_floor_mib(cram, min_state) != int(cram):

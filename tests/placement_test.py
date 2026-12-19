@@ -677,6 +677,26 @@ finally:
     del os.environ["MOE_CACHE_ROOM_RESERVE"]
 check("reserve_gb" not in i6["kw"] and i6["desk_kw"] is None and len(_said2) == 1 and "learned" in _said2[0], "single with a LEARNED ceiling (room_fresh False): not used, the 0.5 GB stays, said (Codex e2e23c66)")
 check("reserve_gb" not in i7["kw"], "single with no room source recorded: not used (fresh only)")
+# Codex 1b6a5302 (low): room_fresh as real_room_stage sets it, not injected: a fresh measurement (the PC figures above) and a learned ceiling (no Windows counters)
+import real_room as _rr   # noqa: E402
+_saved_rr = (_rr.room_ceiling_info, _rr.enabled)
+try:
+    _rr.room_ceiling_info, _rr.enabled = (lambda d, dev: (11 * 1024, 3600)), (lambda: True)
+    _learned = types.SimpleNamespace()
+    mc.real_room_stage(_learned, (0, "Vulkan0", PC_DRIVER, PC_TOTAL), types.SimpleNamespace(gpu_process_text=lambda: ""))
+finally:
+    _rr.room_ceiling_info, _rr.enabled = _saved_rr
+check(getattr(_ra, "room_fresh", None) is True and getattr(_learned, "room_fresh", None) is False and abs(_learned.room_gib - 11.0) < 1e-9,
+      "real_room_stage: a fresh measurement sets room_fresh, a learned ceiling clears it")
+os.environ["MOE_CACHE_ROOM_RESERVE"] = "single"
+try:
+    _f = mc.gpu_room_inputs(room_a(room_fresh=_ra.room_fresh), _PMach(), gpu_w, 0)
+    _l = mc.gpu_room_inputs(room_a(room_fresh=_learned.room_fresh), _PMach(), gpu_w, 0)
+finally:
+    del os.environ["MOE_CACHE_ROOM_RESERVE"]
+check(_f["kw"].get("reserve_gb") == mc.ROOM_RESERVE_SINGLE_GB and "reserve_gb" not in _l["kw"], "single follows the stage's flag: used on the fresh room, not on the learned ceiling")
+for v, want in (("1", True), ("2debug", True), (" 2", True), ("0_2", False), ("x", False), ("\uff12", False), ("\u00a02", False), ("+1", True), ("-1", False)):
+    check(mc._handover_on(v) is want, f"_handover_on({v!r}) = {want} (atoi rules, ASCII digits and C white space only)")
 
 # 5 + 9. the engine check plans with the same room and desk reserve as the plan (and runs after the GPU facts)
 seen_t = {}

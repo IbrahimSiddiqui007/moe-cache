@@ -1719,6 +1719,7 @@ try:
     os.environ["MOE_CACHE_PROMPT_CACHE_MIB"] = "fit"
     mid = (100.0, 0.05)             # 128k: 100 + 0.05 x 131072 + (3 + 16) x 100 = 8554 MiB (checkpoints capped at the default 32: 3 + 131072 // 8192 = 19)
     got = mc.prompt_cache_stage(_pa, _ex, [], "ls", _PcMachine(), False, True, state_parts=mid, ctx=131072)
+    _pc_said_fit = list(_pc_said)
     check(got == "7629" and _ex[-2:] == ["--cache-ram", "7629"], f"cache fit: a 128k conversation (checkpoints included) sets --cache-ram to the estimate capped at a quarter of 32 GB ({got})")
     check(any("MOE_CACHE_PROMPT_CACHE_MIB=fit" in m for m in _pc_said), "cache fit: one start line names the setting")
     _pc_said.clear(); _ex = []
@@ -1728,6 +1729,18 @@ try:
           "cache fit: no memory cap -> the full estimate")
     check(mc.prompt_cache_fit_mib((100.0, 0.05), 131072, ["--ctx-checkpoints", "8"], None) < mc.prompt_cache_fit_mib((100.0, 0.05), 131072, [], None),
           "cache fit: --ctx-checkpoints 8 holds fewer checkpoints than the default 32, so the cache is smaller")
+    # Codex 65e992aa: the clipped case says the estimate, the allocation and the limit, and does not promise the full context back
+    clip = next((m for m in _pc_said_fit if "MOE_CACHE_PROMPT_CACHE_MIB=fit" in m), "")
+    check("7629 MiB, less than the 8554 MiB it needs" in clip and "limited by a quarter of the memory" in clip and "without being read again" not in clip.split("needs")[0]
+          and "comes back" not in clip, f"cache fit clipped: need 8554, allocation 7629 and the limit are said, no full-context promise ({clip})")
+    check(any(m.startswith("moe-cache: prompt cache 7629 MiB holds a conversation of") for m in _pc_said_fit), "cache fit clipped: the reach line says about how long a conversation the cache holds")
+    # a lower --checkpoint-min-step keeps more checkpoints of a multi-turn chat: the fit budget counts them (Codex 65e992aa)
+    lo = mc.prompt_cache_fit_info((100.0, 0.05), 131072, ["--checkpoint-min-step", "2048"], None)
+    df = mc.prompt_cache_fit_info((100.0, 0.05), 131072, [], None)
+    check(lo["ckpt"] == 32 and df["ckpt"] == 19 and lo["need"] == 100 + int(0.05 * 131072) + 32 * 100 + 1 and lo["need"] > df["need"] and lo["step"] == 2048,
+          f"cache fit: --checkpoint-min-step 2048 counts 32 checkpoints (cap) against 19 at the default 8192 ({lo['need']} vs {df['need']} MiB)")
+    check(mc.cache_reach_tokens(8554, (100.0, 0.05), 32, chat=True, step=2048) < mc.cache_reach_tokens(8554, (100.0, 0.05), 32, chat=True),
+          "reach: a chat with a lower checkpoint interval fits fewer tokens in the same cache")
     os.environ.pop("MOE_CACHE_PROMPT_CACHE_MIB", None)
 finally:
     mc.say, mc.ls_help = _pc_say, _pc_help
