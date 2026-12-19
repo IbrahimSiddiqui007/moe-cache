@@ -379,9 +379,15 @@ for name, declared, tensors, want in [("head", 1, ["blk.0.attn_q.weight", "blk.1
 # the tuner's line names the model's own layers apart from the MTP head's block (it has experts too: Qwen3.6 41 = 40 + 1)
 _p = os.path.join(_md, "mtpexp.gguf"); _gguf(_p, 1, ["blk.0.ffn_up_exps.weight", "blk.1.ffn_up_exps.weight", "blk.1.nextn.eh_proj.weight"])
 _l = gguf_plan.model_layout(_p)
-_w = [w for w in gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False)["why"] if "stay on the GPU" in w]
+_w = [w for w in gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False, mtp=True)["why"] if "stay on the GPU" in w]
 check(_l["n_layers"] == 2 and _l["mtp_blocks"] == 1 and _w and _w[0].startswith("1 of 1 layers of experts, plus the MTP head's block"),
-      f"tuner wording with an MTP block: {_l.get('mtp_blocks')} block, {_w}")
+      f"tuner wording with an MTP block (MTP on): {_l.get('mtp_blocks')} block, {_w}")
+# LAUNCHER-1577: MTP off (the default): the head's block is not in the model; it takes no GPU room and --n-cpu-moe counts the model's own layers only
+_r = gguf_plan.tune(_p, 4096, free=8 * 2**30, want_cache=False)
+check(_r["n_cpu_moe"] == 0 and any(w.startswith("1 layers of experts stay on the GPU") for w in _r["why"]), f"MTP off: the head's block is left out of the layer fit ({_r['n_cpu_moe']}, {[w for w in _r['why'] if 'stay on' in w]})")
+# the head's block must not take a layer's room: 1 real layer of room + the head's share fits ONE layer with MTP on, ONE real layer with it off (never the head instead of a real one)
+_by = _l["expert_bytes_by_layer"]
+check(gguf_plan.gpu_layers_that_fit(dict(_l, n_layers=1, expert_bytes_by_layer={0: _by[0]}), _by[0]) == 1, "gpu_layers_that_fit on the model's own layers only")
 _h, _d = gguf_plan.mtp_layers(model)
 check(_h == 0 or _d >= 1, f"mtp_layers on the test model: {_h} head layer(s), header declares {_d} (a file with nextn tensors declares them)")
 D = L.mtp_decide

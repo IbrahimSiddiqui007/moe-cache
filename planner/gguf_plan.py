@@ -1857,18 +1857,25 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     cache_room = room
     cache_mib = int(cache_room // 1048576) if cache_room > 0 else 0
     expert_total = lay["expert_bytes_per_layer"] * lay["n_layers"]
-    static_n = lay["n_layers"] - gpu_layers_that_fit(lay, room)       # the static answer for the same room (the launcher falls back to it when no cache size works out)
+    # LAUNCHER-1577: with MTP off (and a llama-server that does not load the head then) the MTP head's block is not in the model, so it cannot take a share of the GPU room:
+    # counting it put 0.55 GiB of Qwen4-35B-A3B's room (one layer) on a layer that does not exist, and --n-cpu-moe was one too high (31 of 40 where 30 fits). `fit_lay` is the
+    # model as it loads: the head's blocks (the highest ones) left out. With MTP on, or an older server that loads the head, nothing changes.
+    fit_lay = lay
+    if lay.get("mtp_blocks", 0) and skip_mtp_head(lay, mtp, mtp_head_loaded):
+        top = lay["n_layers"] - lay["mtp_blocks"]
+        fit_lay = dict(lay, n_layers=top, mtp_blocks=0, expert_bytes_by_layer={k: v for k, v in (lay.get("expert_bytes_by_layer") or {}).items() if k < top})
+    static_n = fit_lay["n_layers"] - gpu_layers_that_fit(fit_lay, room)       # the static answer for the same room (the launcher falls back to it when no cache size works out)
     if want_cache and expert_total > 0 and cache_mib >= 1536 and cache_mib * 1048576 >= 0.04 * expert_total:
         n_cpu_moe = 999
         why.append(f"GPU expert cache of {cache_mib} MiB ({100 * cache_mib * 1048576 / expert_total:.0f} % of the experts; "
                    f"{int(block // 1048576)} MiB kept free for the long-prompt GPU block)")
     else:
         cache_mib = 0
-        gpu_layers = gpu_layers_that_fit(lay, room)
-        n_cpu_moe = lay["n_layers"] - gpu_layers
+        gpu_layers = gpu_layers_that_fit(fit_lay, room)
+        n_cpu_moe = fit_lay["n_layers"] - gpu_layers
         # --n-cpu-moe counts from layer 0, so the MTP head's block (the last one) is the first to go to the GPU: say the model's own layers apart
-        mtpb = min(lay.get("mtp_blocks", 0), gpu_layers)
-        where = (f"{gpu_layers - mtpb} of {lay['n_layers'] - lay['mtp_blocks']} layers of experts, plus the MTP head's block (used only with --mtp), stay on the GPU"
+        mtpb = min(fit_lay.get("mtp_blocks", 0), gpu_layers)
+        where = (f"{gpu_layers - mtpb} of {fit_lay['n_layers'] - fit_lay['mtp_blocks']} layers of experts, plus the MTP head's block (used only with --mtp), stay on the GPU"
                  if mtpb else f"{gpu_layers} layers of experts stay on the GPU")
         why.append(f"{where} ({int(block // 1048576)} MiB kept free for the long-prompt GPU block"
                    + (")" if not want_cache else "; a cache would be under 1.5 GiB or under 4 % of the experts)"))
