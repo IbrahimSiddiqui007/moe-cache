@@ -96,11 +96,25 @@ try:
 except ValueError:
     check(True, "a file with no answers list is refused")
 
-# a reference shorter than the run: the turns past its end run free and say forced False
-short = os.path.join(tmp, "short.json"); json.dump({"answers": saved["answers"][:2]}, open(short, "w"))
+# critic 7d636f2a med 3: the reference file names its settings, picks and requests; a forced run never mixes in free turns
+check(saved.get("complete") is True and len(saved["attempts"]) == N and len(saved["prompt_sha256"]) == N, "--save-answers records the turn picks, request hashes and the end of the run")
+check(all(t.get("prompt_identical") for t in rt["turns"]) and rt.get("forced_prompts_identical") is True, "the forced run checks each request against the reference's hash")
+def refused(path, **kw):
+    try:
+        cb.run_conversation(start(False)[1], "B", 1 << 20, 32, 42, "", "m", 30, None, N, None, False, False, quiet, force_answers=path, **kw)
+        return ""
+    except ValueError as ex:
+        return str(ex)
+old = os.path.join(tmp, "old.json"); json.dump({"answers": saved["answers"]}, open(old, "w"))
+check("older --save-answers" in refused(old) or "did not finish" in refused(old), "a reference with no picks or request hashes (older file) is refused")
+part = os.path.join(tmp, "part.json"); json.dump(dict(saved, complete=False), open(part, "w"))
+check("did not finish" in refused(part), "an unfinished reference is refused")
+check("temperature" in refused(f, temperature=0.7), "a reference run with another temperature is refused (its prompts would not be the same)")
+sp = os.path.join(tmp, "short.json")
+json.dump(dict(saved, answers=saved["answers"][:2], attempts=saved["attempts"][:2], prompt_sha256=saved["prompt_sha256"][:2], depth_after=saved["depth_after"][:2]), open(sp, "w"))
 SS, us = start(False)
-rs = cb.run_conversation(us, "B", 1 << 20, 32, 42, "", "m", 30, None, N, None, False, False, quiet, force_answers=short)
-check([t["forced"] for t in rs["turns"]] == [True, True] + [False] * (N - 2), "past the end of the reference file the turns run free and are marked forced False")
+rs = cb.run_conversation(us, "B", 1 << 20, 32, 42, "", "m", 30, None, N, None, False, False, quiet, force_answers=sp)
+check(len(rs["turns"]) == 2 and rs["stop_reason"] == "reference answers ended", f"the run stops where the reference ends, no free turns after it ({rs['stop_reason']})")
 
 print("conversation bench answers test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)
