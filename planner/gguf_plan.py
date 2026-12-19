@@ -535,6 +535,12 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
     lk = loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8, n_seq)
     if lk is not None:
         return lk
+    mla = _mla_kv_bytes(g, blocks, ctx, kv_q8)          # LAUNCHER-741 (g): MLA (DeepSeek / GLM style): the latent + rope cache, not the flat 40 KB per token
+    if mla is not None:
+        return mla
+    swa = _swa_kv_bytes(g, blocks, heads, kvh, kv_list, ctx, kv_q8, n_seq)      # LAUNCHER-741 (g): plain sliding-window models (gpt-oss, Gemma style), not the flat figure
+    if swa is not None:
+        return swa
     if not isinstance(blocks, int) or not isinstance(heads, int) or (isinstance(kvh, list) and kv_list is None) or \
             g("attention.key_length_mla") is not None or g("attention.kv_lora_rank") is not None or g("attention.sliding_window") is not None:
         return None
@@ -562,6 +568,54 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
         per_layer = rank * (inner // rank) * n_state * 4 + (conv - 1) * (inner + 2 * groups * n_state) * 4
         state = (n_main - n_attn) * per_layer * n_seq
     return ctx * per_tok + state
+
+
+def _mla_kv_bytes(g, blocks, ctx, kv_q8=False):
+    """LAUNCHER-741 (g): KV cache of an MLA model (kv_lora_rank in the header): per token and layer (kv_lora_rank + rope dims) values of the K type (the latent cache; the same
+    assumption mtp_draft_kv_bytes already makes: ASSUMED, not measured on a load), plus the indexer's keys when the header has them (2 x key_length per token and layer, as the
+    other indexer models). None when the header lacks the layer count, the latent size or the rope size (the flat 40 KB per token stays)."""
+    lora, rope = g("attention.kv_lora_rank"), g("rope.dimension_count")
+    if not (isinstance(lora, int) and lora > 0 and isinstance(rope, int) and rope > 0 and isinstance(blocks, int) and blocks > 0):
+        return None
+    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+    ek, ev = kv_elems(kv_q8)
+    per_tok = n_main * (lora + rope) * ek
+    if g("attention.indexer.key_length"):
+        per_tok += 2 * n_main * g("attention.indexer.key_length") * (ek + ev) / 2
+    return ctx * per_tok
+
+
+def _swa_kv_bytes(g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4):
+    """LAUNCHER-741 (g): KV cache of a model with sliding-window attention layers that is not a looped one (gpt-oss, Gemma style): a full layer keeps ctx cells, a window layer
+    min(ctx, pad256(window x n_seq + -ub)) cells (as loop_kv_bytes). Which layers are window layers: a per-layer list in `attention.sliding_window_pattern`, or an integer N
+    (every Nth layer is full, the rest window); no pattern in the header: every layer counted full (errs high: gpt-oss keeps no pattern key, half its layers are window layers).
+    None when the header lacks what the sum needs."""
+    win = g("attention.sliding_window")
+    if not (isinstance(win, int) and win > 0 and isinstance(blocks, int) and blocks > 0 and isinstance(heads, int) and heads > 0):
+        return None
+    if g("loop.count") or g("attention.kv_lora_rank") is not None or g("attention.key_length_mla") is not None:
+        return None
+    n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+    k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
+    v_len = g("attention.value_length") or k_len
+    if not k_len:
+        return None
+    if isinstance(kvh, list):
+        if kv_list is None or len(kv_list) < n_main:
+            return None
+        per_layer_kv = list(kv_list[:n_main])
+    else:
+        per_layer_kv = [kvh or heads] * n_main
+    pat = g("attention.sliding_window_pattern")
+    if isinstance(pat, list) and len(pat) >= n_main:
+        is_win = [bool(x) for x in pat[:n_main]]
+    elif isinstance(pat, int) and pat > 1:
+        is_win = [(i % pat) < pat - 1 for i in range(n_main)]
+    else:
+        is_win = [False] * n_main
+    ek, ev = kv_elems(kv_q8)
+    swa_cells = min(ctx, -(-(win * n_seq + SWA_KV_UB) // 256) * 256)
+    return sum((swa_cells if w else ctx) * h * (k_len * ek + v_len * ev) for w, h in zip(is_win, per_layer_kv))
 
 
 SWA_KV_UB = 512          # the micro-batch the sliding-window cache size is counted with (llama.cpp adds n_ubatch; 512 errs high for the looped rule's -ub 128)

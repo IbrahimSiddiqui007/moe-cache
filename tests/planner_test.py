@@ -800,5 +800,29 @@ check(_r1 == "/k/lib.so" and "plugin file: /k/lib.so" in _t[:_mid] and "could no
 
 if _env_lib is not None:
     os.environ["MOE_CACHE_LIB"] = _env_lib
+
+# LAUNCHER-741 (g): KV of MLA and plain sliding-window headers is counted from the header, not the flat 40 KB per token
+_orig_meta, _orig_shards = gguf_plan.read_meta, gguf_plan.shards
+try:
+    gguf_plan.shards = lambda p: [p]
+    _GLM = {"general.architecture": "glm", "glm.block_count": 48, "glm.nextn_predict_layers": 1, "glm.attention.head_count": 32, "glm.attention.kv_lora_rank": 512,
+            "glm.attention.key_length_mla": 192, "glm.rope.dimension_count": 64}
+    gguf_plan.read_meta = lambda p: _GLM
+    check(abs(gguf_plan.kv_bytes("g.gguf", 65536) - 47 * (512 + 64) * 2 * 65536) < 1, "MLA header: latent + rope per token and layer (47 layers, f16), not the flat 40 KB")
+    check(gguf_plan.kv_bytes("g.gguf", 65536, True) < gguf_plan.kv_bytes("g.gguf", 65536), "MLA: q8_0 KV is smaller than f16")
+    gguf_plan.read_meta = lambda p: dict(_GLM, **{"glm.rope.dimension_count": None})
+    check(gguf_plan.kv_bytes("g.gguf", 65536) is None, "MLA header without the rope size: None (the flat figure stays, said by the callers)")
+    _GP = {"general.architecture": "gptoss", "gptoss.block_count": 24, "gptoss.attention.head_count": 64, "gptoss.attention.head_count_kv": 8, "gptoss.attention.key_length": 64,
+           "gptoss.attention.value_length": 64, "gptoss.attention.sliding_window": 128, "gptoss.embedding_length": 2880}
+    gguf_plan.read_meta = lambda p: _GP
+    check(abs(gguf_plan.kv_bytes("x.gguf", 65536) - 24 * 65536 * 8 * 128 * 2) < 1, "sliding window, no pattern key: every layer counted full (errs high)")
+    gguf_plan.read_meta = lambda p: dict(_GP, **{"gptoss.attention.sliding_window_pattern": 2})
+    check(abs(gguf_plan.kv_bytes("x.gguf", 65536) - (12 * 65536 + 12 * 1024) * 8 * 128 * 2) < 1, "sliding window, pattern 2: half the layers keep min(ctx, pad256(window x 4 + 512)) = 1024 cells")
+    check(gguf_plan.kv_bytes("x.gguf", 512) == 24 * 512 * 8 * 128 * 2, "a context smaller than the window cells: all layers keep ctx cells")
+    gguf_plan.read_meta = lambda p: {k: v for k, v in _GP.items() if k != "gptoss.attention.head_count"}
+    check(gguf_plan.kv_bytes("x.gguf", 65536) is None, "sliding window header without head counts: None")
+finally:
+    gguf_plan.read_meta, gguf_plan.shards = _orig_meta, _orig_shards
+
 print(f"planner checks: {len(fails)} failed")
 sys.exit(1 if fails else 0)
