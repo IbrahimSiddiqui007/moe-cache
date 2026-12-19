@@ -3292,6 +3292,18 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
     return make
 
 
+OFFLOAD_RE = re.compile(r"load_tensors: offloaded ([0-9]+)/([0-9]+) layers to GPU")
+
+
+def offload_readback_line(gpu_layers, total_layers, ngl_planned):
+    """LAUNCHER-1561 (R16 'compare what ran'): a run without the plugin (stock llama-server, a dense model whose layers llama.cpp's --fit places) has no placement in the plan:
+    the number of layers on the GPU is what the server printed at load. Returns the line, or None."""
+    if gpu_layers is None or not total_layers:
+        return None
+    return (f"moe-cache: placement that ran (read from the server log): {gpu_layers} of {total_layers} layers on the GPU, {total_layers - gpu_layers} on the CPU"
+            + (f"; the plan asked for -ngl {ngl_planned}" if ngl_planned else "; the plan sets no -ngl (llama.cpp's --fit places the layers by the GPU memory free at that moment)"))
+
+
 MOE_ROW_RE = re.compile(r"memory_breakdown_print: \|\s+- MOE_CACHE\s+\|\s*([0-9]+)\s*=\s*([0-9]+)")
 
 
@@ -3492,6 +3504,17 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         shown = LineFilter()
         held = [None]
         for line in iter(p.stderr.readline, b""):
+            if not expect_plugin and not seen.get("offload_said"):
+                try:
+                    om = OFFLOAD_RE.search(line.decode(errors="replace"))
+                    if om:
+                        seen["offload_said"] = True
+                        ng = arg_after(cmd, "-ngl", "--gpu-layers", "--n-gpu-layers")
+                        ln = offload_readback_line(int(om.group(1)), int(om.group(2)), ng)
+                        if ln:
+                            say(ln, err=True)
+                except Exception:
+                    pass
             if expect_plugin:
                 try:
                     mm = MOE_ROW_RE.search(line.decode(errors="replace"))
