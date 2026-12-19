@@ -300,8 +300,9 @@ __attribute__((constructor)) static void moe_cache_autoload() {
         Dl_info self;       // PLUGIN-1455: the loader has read LD_PRELOAD; children (llama.cpp's crash handler starts gdb) must not preload the plugin too
         const char * pre = getenv("LD_PRELOAD");
         if (pre && dladdr((void *) &moe_cache_autoload, &self) && self.dli_fname) {
-            const std::string rest = mcpreload::without_entry(pre, self.dli_fname);
-            if (rest != pre) {
+            bool removed = false;
+            const std::string rest = mcpreload::without_entry(pre, self.dli_fname, &removed);
+            if (removed) {
                 if (rest.empty()) {
                     unsetenv("LD_PRELOAD");
                 } else {

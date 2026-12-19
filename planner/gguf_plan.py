@@ -394,7 +394,8 @@ def nextn_bytes(path):
         return 0
 
 
-def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0):
+def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0,
+                  ub=None, swa_full=False):
     """LAUNCHER-982: does a model WITHOUT experts (dense, including the hybrid recurrent Qwen3.5/3.6/3.8 layouts) fit the GPU together with its KV cache?
     -> dict(model_gib, kv_gib, fixed_gib, margin_gib, need_gib, free_gib, fits, over_gib, ctx_fit) or None (unknown KV layout: sliding window, MLA; no GPU memory figure).
     model = file minus the token embedding (it stays on the CPU, laptop-measured); kv = kv_bytes() as llama-server sizes it (attention layers + recurrent state); fixed = CUDA/Vulkan
@@ -412,21 +413,21 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
             for name, size in read_tensors(pth):
                 total += size
                 emb += size if is_host_side(name) else 0
-        kv = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=nseq)
+        kv = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=nseq, ub=ub, swa_full=swa_full)       # ub / swa_full: the sliding-window cache as this plan runs it
         if kv is None:
             return None
         skipped = nextn_bytes(path) / GiB if skip_mtp else 0.0          # MTP is off and this llama-server does not load the MTP layer: it takes no GPU memory
         model = (total - emb) / GiB - skipped
         free = free_bytes / GiB - gap_gib
         need = (measured_gib if measured_gib else model + kv / GiB + fixed) + margin_gib
-        kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1)
+        kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1, ub=ub, swa_full=swa_full)
         out = {"np1_saves_gib": ((kv - kv1) / GiB if kv1 is not None else 0.0), "model_gib": model, "host_side_gib": emb / GiB, "mtp_skipped_gib": skipped, "kv_gib": kv / GiB, "fixed_gib": fixed, "margin_gib": margin_gib, "need_gib": need, "free_gib": free,
                "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib), "one_slot": bool(one_slot)}
         if need > free:
             lo, hi = 0, ctx // 1024
             while lo < hi:                      # largest multiple of 1024 that fits (the KV bytes grow with the context)
                 mid = (lo + hi + 1) // 2
-                k = kv_bytes(path, mid * 1024, kv_q8=kv_q8, n_seq=nseq)
+                k = kv_bytes(path, mid * 1024, kv_q8=kv_q8, n_seq=nseq, ub=ub, swa_full=swa_full)
                 if k is not None and model + k / GiB + fixed + margin_gib <= free:
                     lo = mid
                 else:
@@ -536,7 +537,7 @@ def kv_elems(kv):
     return e, e
 
 
-def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
+def kv_bytes(path, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     """GPU memory of llama-server's KV cache for `ctx` tokens plus the recurrent state of n_seq slots (llama-server's default 4), from the header
     as llama.cpp sizes them: attention layers (every full_attention_interval-th layer on hybrid models) x KV heads x (key + value length), one
     indexer key per token on models with a sparse-attention indexer (Flash-Next), and per slot the SSM conv + state tensors (f32) of the other layers.
@@ -555,7 +556,7 @@ def kv_bytes(path, ctx, kv_q8=False, n_seq=4):
     lk = loop_kv_bytes(g, blocks, kv_list, ctx, kv_q8, n_seq)
     if lk is not None:
         return lk
-    sk = swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8, n_seq)
+    sk = swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8, n_seq, ub=ub, swa_full=swa_full)
     if sk is not None:
         return sk
     if not isinstance(blocks, int) or not isinstance(heads, int) or (isinstance(kvh, list) and kv_list is None) or \
@@ -650,10 +651,11 @@ def swa_layers(arch, g, n_layer):
     return [(il % n != 0) if dense_first else (il % n < n - 1) for il in range(n_layer)]
 
 
-def swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4):
+def swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4, ub=None, swa_full=False):
     """DENSE-SWA: KV cache of a (non-looped) model with sliding-window attention layers, as llama.cpp's llama_kv_cache_iswa sizes it (llama-kv-cache-iswa.cpp:73): full
     layers keep ctx cells, window layers min(ctx, pad256(window x n_seq + n_ubatch)) cells (llama-server's default: 4 slots, unified cache, no --swa-full).
     Gemma 3 12B at 128k: about 8 GiB f16 on its 8 global layers plus ~1.4 GiB on its 40 window layers, against 48 x 128k cells (~48 GiB) if every layer kept the full context.
+    ub: the micro-batch the server runs (None: SWA_KV_UB, llama.cpp's default 512); swa_full: --swa-full given, every window layer keeps ctx cells too (critic 7d636f2a med 5).
     None when the model has no sliding window, is not one of SWA_DEFAULT_PATTERN's architectures (read at the llama.cpp source), shares KV layers, or the header lacks what the formula needs (then the caller's old 'unknown' path)."""
     win = g("attention.sliding_window")
     if win is None or arch in SWA_NOT_STANDARD or arch not in SWA_DEFAULT_PATTERN or not isinstance(blocks, int) or blocks <= 0:
@@ -688,7 +690,7 @@ def swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4
     if not k_len:
         return None
     ek, ev = kv_elems(kv_q8)
-    swa_cells = min(ctx, -(-(win * n_seq + SWA_KV_UB) // 256) * 256)
+    swa_cells = ctx if swa_full else min(ctx, -(-(win * n_seq + int(ub or SWA_KV_UB)) // 256) * 256)
     return sum((swa_cells if is_swa[i] else ctx) * per_layer_kvh[i] * (k_len * ek + v_len * ev) for i in range(n_main) if per_layer_kvh[i] > 0)
 
 

@@ -23,9 +23,12 @@ LINES = """0.02.329.072 I load_tensors: offloaded 58/65 layers to GPU
 0.05.300.100 I llama_context:    Vulkan0 compute buffer size =   280.00 MiB""".splitlines()
 
 line = mc.dense_placement_line(LINES)
-check(bool(line) and "58 of 65 layers on the GPU" in line and "10500 MiB of weights in GPU memory" in line and "1500 MiB in system RAM" in line,
+check(bool(line) and "58 of 65 layers on the GPU" in line and "weights in GPU memory 10500 MiB" in line and "in system RAM 1500 MiB" in line,
       f"dense_placement_line: layers, GPU and RAM weights from the last buffer line of each device ({line})")
-check(line and "KV cache 1024 MiB" in line and "compute buffers 280 MiB" in line, "dense_placement_line: KV cache and compute buffers named")
+check(line and "KV cache 1024 MiB" in line and "compute buffers on the GPU 280 MiB" in line, "dense_placement_line: KV cache and compute buffers named")
+part = mc.dense_placement_line([LINES[-1]])
+check(bool(part) and "weights in GPU memory not recorded" in part and "KV cache not recorded" in part and "compute buffers on the GPU 280 MiB" in part and " 0 MiB" not in part,
+      f"dense_placement_line: a log with only a compute-buffer line says not recorded, never 0 MiB (critic 7d636f2a low 2) ({part})")
 check(mc.dense_placement_line([]) is None and mc.dense_placement_line(["random text"]) is None, "dense_placement_line: no buffer line -> None")
 
 # command_stage wiring: the flag is set for a dense --fit plan (no -ngl in the command) and cleared otherwise

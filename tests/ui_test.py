@@ -1733,6 +1733,7 @@ try:
     clip = next((m for m in _pc_said_fit if "MOE_CACHE_PROMPT_CACHE_MIB=fit" in m), "")
     check("7629 MiB, less than the 8554 MiB it needs" in clip and "limited by a quarter of the memory" in clip and "without being read again" not in clip.split("needs")[0]
           and "comes back" not in clip, f"cache fit clipped: need 8554, allocation 7629 and the limit are said, no full-context promise ({clip})")
+    check("19 checkpoints (3 per chat prompt plus one per 8192 tokens, at most 32)" in clip, f"cache fit: the line explains the checkpoint count it gives (critic 7d636f2a low 1: 3 + 131072 / 8192 = 19) ({clip})")
     check(any(m.startswith("moe-cache: prompt cache 7629 MiB holds a conversation of") for m in _pc_said_fit), "cache fit clipped: the reach line says about how long a conversation the cache holds")
     # a lower --checkpoint-min-step keeps more checkpoints of a multi-turn chat: the fit budget counts them (Codex 65e992aa)
     lo = mc.prompt_cache_fit_info((100.0, 0.05), 131072, ["--checkpoint-min-step", "2048"], None)

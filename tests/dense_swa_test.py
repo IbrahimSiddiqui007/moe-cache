@@ -62,6 +62,12 @@ with tempfile.TemporaryDirectory() as tmp:
     check(gp.kv_bytes(g3, 2048) == 48 * 2048 * per_tok_layer, "gemma3 at ctx 2048: a window cache never exceeds the context (all 48 layers x 2048 cells)")
     ek, ev = gp.kv_elems(True)
     q8 = gp.kv_bytes(g3, 131072, kv_q8=True)
+    # critic 7d636f2a med 5: the window cache follows the -ub the server runs and --swa-full
+    check(gp.kv_bytes(g3, 131072, ub=2048) == 8 * 131072 * per_tok_layer + 40 * pad(1024 * 4 + 2048) * per_tok_layer, "gemma3 at -ub 2048: window layers keep pad256(4096 + 2048) cells")
+    check(gp.kv_bytes(g3, 131072, swa_full=True) == 48 * 131072 * per_tok_layer, "gemma3 with --swa-full: every layer keeps the whole context")
+    f_full = gp.dense_gpu_fit(g3, 131072, 64 * 2**30, swa_full=True); f_def = gp.dense_gpu_fit(g3, 131072, 64 * 2**30)
+    check(f_full and f_def and f_full["kv_gib"] > 4 * f_def["kv_gib"], "dense_gpu_fit passes --swa-full to the KV size")
+    check(mc.swa_full_in(["-c", "4096", "--swa-full"]) and not mc.swa_full_in(["-c", "4096"]), "swa_full_in reads --swa-full from the server arguments")
     check(q8 == 8 * 131072 * 8 * 256 * (ek + ev) + 40 * pad(4608) * 8 * 256 * (ek + ev), "gemma3 q8_0: the same cells at q8_0 bytes per value")
     full_would_be = 48 * 131072 * per_tok_layer
     check(got < full_would_be / 4, f"gemma3: the window layers make the cache {full_would_be / got:.1f}x smaller than 48 full layers")

@@ -110,7 +110,8 @@ function Expand-Kit([string]$zipPath, [string]$stage) {
     $maxPath = 248; if ($env:MOE_CACHE_MAX_PATH -match '^\d+$') { $maxPath = [int]$env:MOE_CACHE_MAX_PATH }      # MOE_CACHE_MAX_PATH: tests only
     # Codex fd421d2c: the registry flag alone is not enough: the program must opt in too. PowerShell 7 (pwsh) does; Windows PowerShell 5.1 does not, so it keeps the guard.
     $longOk = $false; try { $longOk = ($PSVersionTable.PSVersion.Major -ge 6) -and ([int](Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction Stop) -eq 1) -and -not $env:MOE_CACHE_MAX_PATH } catch { }
-    $deep = "REFUSED: the install folder is too deep: Windows stops at 260 characters. Use a shorter folder (-Root C:\moe-cache), or PowerShell 7 with Windows long paths on (LongPathsEnabled). Nothing was installed."
+    # the guard is 248, not 260: Windows' old limit is 260 for a file but 248 for a folder, and every folder of the kit is created too (critic 7d636f2a low 3: the text said 260 only)
+    $deep = "REFUSED: the install folder is too deep: Windows stops at 260 characters for a file and 248 for a folder, and this installer keeps every path under $maxPath. Use a shorter folder (-Root C:\moe-cache), or PowerShell 7 with Windows long paths on (LongPathsEnabled). Nothing was installed."
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         $n = 0; $total = 0
@@ -129,7 +130,7 @@ function Expand-Kit([string]$zipPath, [string]$stage) {
             if (($stageFull.Length + $sub.Length) -ge $maxPath -and -not $longOk) { throw ($deep -replace 'too deep:', "too deep: $stageFull$sub is $($stageFull.Length + $sub.Length) characters and") }
             try { $dest = [IO.Path]::GetFullPath((Join-Path $stage $sub)) } catch [IO.PathTooLongException] { throw $deep }
             if (-not $dest.StartsWith($stageFull, [StringComparison]::OrdinalIgnoreCase)) { throw "REFUSED: the zip has a path that leaves the folder ($($e.FullName))" }
-            if ($dest.Length -ge $maxPath -and -not $longOk) { throw "REFUSED: the install folder is too deep: $dest is $($dest.Length) characters and Windows stops at 260. Use a shorter folder (-Root C:\moe-cache) or turn on Windows long paths (LongPathsEnabled). Nothing was installed." }
+            if ($dest.Length -ge $maxPath -and -not $longOk) { throw ($deep -replace 'too deep:', "too deep: $dest is $($dest.Length) characters and") }      # the same text as above: long paths need PowerShell 7 too
             if ($e.Name -eq '') { [void](New-Item -ItemType Directory -Force -Path $dest); continue }
             [void](New-Item -ItemType Directory -Force -Path (Split-Path $dest))
             [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)

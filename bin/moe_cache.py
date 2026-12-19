@@ -3290,12 +3290,14 @@ def dense_placement_line(buf_lines):
         return None
     if not b:
         return None
-    gm, cm = b["gpu"].get("model", 0.0), b["cpu"].get("model", 0.0)
+    # a figure the log did not give says "not recorded", never 0 (critic 7d636f2a low 2: a log with only a compute-buffer line read as 0 MiB of weights and KV)
+    mib = lambda *v: "not recorded" if all(x is None for x in v) else f"{sum(x or 0.0 for x in v):.0f} MiB"
+    gm, cm = b["gpu"].get("model"), b["cpu"].get("model")
     off = b.get("offloaded")
     layers = f"{off[0]} of {off[1]} layers on the GPU, " if off else ""
-    return (f"moe-cache: llama.cpp's --fit placed this dense model: {layers}{gm:.0f} MiB of weights in GPU memory and {cm:.0f} MiB in system RAM "
+    return (f"moe-cache: llama.cpp's --fit placed this dense model: {layers}weights in GPU memory {mib(gm)} and in system RAM {mib(cm)} "
             f"(the token embedding stays in RAM by design; more than that in RAM means part of the model runs on the CPU and decodes slower); "
-            f"KV cache {b['gpu'].get('kv', 0.0) + b['cpu'].get('kv', 0.0):.0f} MiB, compute buffers {b['gpu'].get('compute', 0.0):.0f} MiB on the GPU")
+            f"KV cache {mib(b['gpu'].get('kv'), b['cpu'].get('kv'))}, compute buffers on the GPU {mib(b['gpu'].get('compute'))}")
 
 
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False, mtp_added=None):
@@ -6040,7 +6042,12 @@ def dense_spill_rule_applies(a, ctx, machine, user_argv):
     return not (a.ub != "auto" or any(x in ("-np", "--parallel", "-ub", "--ubatch-size") or x.startswith(("--parallel=", "--ubatch-size=")) for x in user_argv))
 
 
-def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, rule=False):
+def swa_full_in(args):
+    """--swa-full among the llama-server arguments (or LLAMA_ARG_SWA_FULL set): every sliding-window layer then keeps the whole context (critic 7d636f2a med 5)."""
+    return "--swa-full" in (args or []) or os.environ.get("LLAMA_ARG_SWA_FULL", "").strip().lower() in ("1", "true", "on", "yes", "enabled")
+
+
+def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, rule=False, swa_full=False):
     """LAUNCHER-982: (f16 fit, q8_0 fit) of a model without experts at `ctx` from planner/gguf_plan.py dense_gpu_fit(); None when the layout or the GPU memory is unknown.
     with_q4 (LAUNCHER-1063): the whole ladder (f16, q8_0, K q8_0 / V q4_0, q4_0 fit).
     Constants: with llama-server's own free-memory figure (--vram, or --list-devices on Windows AMD / Intel) compute buffer + context 0.20 GiB and no margin, calibrated on the PC
@@ -6063,10 +6070,11 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
         def sized(i):
             # LAUNCHER-1487 (critic N1): ONE decision for the plan that runs. The default plan (-np 4, -ub 512 or the user's) is sized first, exactly as dense_spill_stage sizes it; only
             # when that does not fit and the rule would run (rule=True), the -np 1 -ub 256 plan is sized (its own measured record, keyed on -ub 256) and the fit says one_slot.
-            f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i])
+            f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i], ub=pub, swa_full=swa_full)
             if not rule or not f4 or f4["fits"]:
                 return f4
-            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], DENSE_SPILL_UB), True, DENSE_SPILL_UB_SAVES_GIB)
+            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], DENSE_SPILL_UB), True, DENSE_SPILL_UB_SAVES_GIB,
+                               ub=DENSE_SPILL_UB, swa_full=swa_full)
             if f1:
                 f1["one_slot_measured"] = bool(f1.get("measured"))
             return f1 or f4
@@ -7063,7 +7071,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         # spills less); --exact keeps f16 and the 'all on GPU' line says what it costs
         skip = mtp_layer_skipped(ls, extra, machine)
         rule = dense_spill_rule_applies(a, ctx, machine, extra)           # LAUNCHER-1486: size the plan that runs (-np 1 -ub 256 under the 128k Windows rule)
-        triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=skip, rule=rule)
+        triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=skip, rule=rule, swa_full=swa_full_in(extra))
         if triple and triple[0].get("mtp_skipped_gib", 0) > 0.05:
             say(f"moe-cache: MTP is off, so llama-server does not load the model's MTP layer: its {triple[0]['mtp_skipped_gib']:.2f} GiB is not counted against the GPU")
         pair = triple[:2] if triple else None
@@ -8132,7 +8140,8 @@ def prompt_cache_fit_info(state_parts, ctx, extra, mem_limit_bytes):
     no cap). llama-server drops an idle conversation whose state is bigger than --cache-ram without an error (a log line 'exceeds cache size limit ...,
     skipping'; laptop 2026-12-15, Qwen3.5-0.8B, 16k tokens, unified KV: 16,000 tokens read again, tests/live/slot_swap_repro.py), so a 2048 MiB cache loses a long
     conversation that another request displaces. None when the state size is unknown. The fixed 2048 MiB / 0 rule is unchanged unless the variable is set.
-    Returns {"need": the full estimate, "alloc": what is set, "limit": None or why alloc is smaller, "ckpt": checkpoints counted, "step": the interval used}
+    Returns {"need": the full estimate, "alloc": what is set, "limit": None or why alloc is smaller, "ckpt": checkpoints counted (CKPT_PER_PROMPT + one per
+    step tokens, at most ckpt_max: the start line says all three, critic 7d636f2a low 1), "step": the interval used, "ckpt_max": the server's checkpoint limit}
     (Codex 65e992aa: the start line says the estimate, the allocation and what limited it; the checkpoint interval is the server's, --checkpoint-min-step included)."""
     if not state_parts or not ctx:
         return None
@@ -8144,7 +8153,7 @@ def prompt_cache_fit_info(state_parts, ctx, extra, mem_limit_bytes):
     alloc, limit = need, None
     if mem_limit_bytes and int(mem_limit_bytes / 4 / 2**20) < need:
         alloc, limit = max(int(mem_limit_bytes / 4 / 2**20), 0), "a quarter of the memory the server may use"
-    return {"need": need, "alloc": alloc, "limit": limit, "ckpt": n, "step": step}
+    return {"need": need, "alloc": alloc, "limit": limit, "ckpt": n, "step": step, "ckpt_max": max_ckpt}
 
 
 def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None):
@@ -8169,7 +8178,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
                 if fit is not None:
                     pcm = str(fit["alloc"])       # PREFILL-093: the usual size is not touched unless this opt-in is set
                     est = (f"MOE_CACHE_PROMPT_CACHE_MIB=fit: one conversation of the full {int(ctx) // 1024}k context with {fit['ckpt']} checkpoints "
-                           f"(one per {fit['step']} tokens) needs about {fit['need']} MiB, an estimate, not measured on the PC")
+                           f"({CKPT_PER_PROMPT} per chat prompt plus one per {fit['step']} tokens, at most {fit['ckpt_max']}) needs about {fit['need']} MiB, an estimate, not measured on the PC")
                     if fit["limit"]:
                         say(f"moe-cache: prompt cache {fit['alloc']} MiB, less than the {fit['need']} MiB it needs ({est}; limited by {fit['limit']}): "
                             "a replaced conversation longer than the cache holds is read again (the line below says about how long)")
@@ -8637,13 +8646,13 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
     DENSE_PLACEMENT_WATCH[0] = bool(dense and not cpu_only and "-ngl" not in cmd)       # --fit decides the layers: read and print what it chose
     r = None
     if dense and not expect:
-        pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine))
+        pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra))
         r = kv_fit_entry(pair, *kv_given(extra), model)          # flags or environment (DeepSeek c203654e note 1)
         expect = bool(r and not r["fits"])
     EXPECT_CPU_WORK[0] = expect
     LOAD_NONE_BY_RULE[0] = False
     if dense and not cpu_only and not expect and "--load-mode" in cmd:
-        why = load_mode_fit_none(a, cmd, extra, machine, ctx, dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine)), *kv_given(extra))
+        why = load_mode_fit_none(a, cmd, extra, machine, ctx, dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra)), *kv_given(extra))
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
             LOAD_NONE_BY_RULE[0] = True
@@ -9226,7 +9235,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
         say(f"moe-cache: dense spill rule ({why}): your own -np / -ub win: not applied", err=True)
         return cmd, ub
     try:
-        triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine))
+        triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd))
         fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
     except Exception:
         fit = None

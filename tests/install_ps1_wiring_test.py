@@ -17,4 +17,8 @@ ek = code[code.index("function Expand-Kit"):code.index("function Install-MoeCach
 check(re.search(r"\$longOk = \(\$PSVersionTable\.PSVersion\.Major -ge 6\) -and", ek) is not None, "the long-path guard is skipped only on PowerShell 6+ with LongPathsEnabled")
 i_len, i_full = ek.find("($stageFull.Length + $sub.Length) -ge $maxPath"), ek.find("[IO.Path]::GetFullPath((Join-Path $stage $sub))")
 check(0 <= i_len < i_full and "catch [IO.PathTooLongException] { throw $deep }" in ek, "the length is checked before GetFullPath, and its PathTooLongException becomes the same refusal")
+# critic 7d636f2a low 3: the refusal text names both limits and the PowerShell 7 need, and both refusals use it
+check("260 characters for a file and 248 for a folder" in src and "keeps every path under $maxPath" in src, "install.ps1: the too-deep text names the 260 / 248 limits and the guard's own figure")
+check(src.count("throw ($deep -replace 'too deep:'") == 2 and "Windows stops at 260. Use a shorter" not in src, "install.ps1: both length refusals give the same text (PowerShell 7 named in both)")
+
 print(f"install.ps1 wiring: {bad} problem(s)"); sys.exit(1 if bad else 0)
