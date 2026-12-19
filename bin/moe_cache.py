@@ -3292,6 +3292,22 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
     return make
 
 
+MOE_ROW_RE = re.compile(r"memory_breakdown_print: \|\s+- MOE_CACHE\s+\|\s*([0-9]+)\s*=\s*([0-9]+)")
+
+
+def placement_readback_line(held_mib, per_layer_mib, n_layers, planned_ncmoe):
+    """LAUNCHER-1564 (R22, R16 'compare what ran'): the plugin places expert layers itself (its cache placeholder), so the plan's --n-cpu-moe is not always what runs (Inkling 2 Mini 4k on
+    the PC: plan 0, server 5). The server's own memory projection at load has a MOE_CACHE row: the expert weights the plugin holds in host memory. That divided by one expert layer's
+    size is the number of expert layers on the CPU side. Returns the line to print, or None when a figure is missing. An estimate ('about'): the projection is llama's, not a per-layer list."""
+    if not held_mib or not per_layer_mib or not n_layers:
+        return None
+    k = held_mib / per_layer_mib
+    differs = planned_ncmoe is None or abs(k - float(planned_ncmoe)) >= 1.0
+    return (f"moe-cache: placement that ran (read from the server's memory projection at load): the plugin holds {held_mib:.0f} MiB of expert weights in host memory = about {k:.1f} of "
+            f"{n_layers} expert layers on the CPU side" + (f"; the plan said --n-cpu-moe {planned_ncmoe}" + (" (differs: the plugin's own placement decides, the plan's number is a placeholder here)" if differs else "")
+                                                         if planned_ncmoe is not None else ""))
+
+
 STOP_ASKED = False        # a SIGTERM reached the launcher during this run_child call (reset at its start): no retry starts after it
 SYSD_GRACE_S = 10.0       # DeepSeek d290e818 item 1 / b0d5c451 item 2: a SIGTERM whose source could not be read waits this long for the server to end on systemd's own stop
 
@@ -3474,7 +3490,28 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         planner_path()
         from load_record import LineFilter
         shown = LineFilter()
+        held = [None]
         for line in iter(p.stderr.readline, b""):
+            if expect_plugin:
+                try:
+                    mm = MOE_ROW_RE.search(line.decode(errors="replace"))
+                    if mm:
+                        held[0] = float(mm.group(2))         # the expert weights the plugin holds (MiB): the last projection before the load is the one that ran
+                    elif b"model loaded" in line and held[0] and not seen.get("placement_said"):
+                        seen["placement_said"] = True
+                        mp = arg_after(cmd, "-m", "--model")
+                        lay = None
+                        if mp:
+                            planner_path()
+                            import gguf_plan
+                            lay = gguf_plan.model_layout(mp)
+                        if lay and lay.get("expert_bytes_per_layer"):
+                            nc = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
+                            ln = placement_readback_line(held[0], lay["expert_bytes_per_layer"] / 1048576, lay["n_layers"], int(nc) if nc and str(nc).isdigit() else None)
+                            if ln:
+                                say(ln, err=True)
+                except Exception:
+                    pass
             if rec is not None:
                 try:
                     rec.feed(line)
