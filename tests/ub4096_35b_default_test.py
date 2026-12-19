@@ -43,6 +43,18 @@ with tempfile.TemporaryDirectory() as t:
         for opts in (["--fast=kv"], ["--fast"]):          # (--approx safe is its own mode: it sets the long-prompt mode explicitly, a.lp_explicit, so the rule does not touch it)
             r = lp.run_case("win", base + ["--ctx", "65536"] + opts, [], m, t)
             check(ub(r) in ("2048", None) and ub(r) != "4096", f"{' '.join(opts)} on the 35B shape: the -ub in the command is {ub(r)}, not 4096 (q8_0 + 4096 read prompts 42 % slower)")
+        # H1 (Opus critic #4): --approx safe on a file whose name the gate knows (Qwen3.6-35B-A3B) must not run -ub 4096 with q8_0 KV, whatever --ram says; --long-prompt typed still asks for it
+        mq = os.path.join(t, "Qwen3.6-35B-A3B-test.gguf"); lp.make_synthetic_model(mq)
+        for ram_ in ("24", "12"):
+            ra = lp.run_case("win", ["--ram", ram_, "--ctx", "65536", "--approx", "safe"], [], mq, t)
+            check("q8_0" in cmd(ra) and ub(ra) != "4096", f"H1: --approx safe on a Qwen3.6-35B-A3B-named file, --ram {ram_}: -ub {ub(ra)} with the q8_0 KV cache (not 4096)")
+        rl = lp.run_case("win", ["--ram", "24", "--ctx", "65536", "--approx", "safe", "--long-prompt"], [], mq, t)
+        check(ub(rl) == "4096", f"H1: --approx safe plus a typed --long-prompt still asks for -ub 4096 ({ub(rl)})")
+        # H2 (Opus critic #4): a 35B that fits the RAM budget gets no 'does not fit' clause with --fast
+        rf = lp.run_case("win", ["--ram", "24", "--ctx", "65536", "--fast=kv"], [], m, t)
+        check(ub(rf) == "2048" and "does not fit the memory" not in text(rf) and "off by default for a model that fits in RAM" in text(rf), f"H2/L9: --fast=kv on a 35B that fits the RAM budget: the general default is off (it fits), -ub {ub(rf)}, no false does-not-fit clause")
+        # L7: the pass line also on the general long-prompt path; L8: below 64k the line says 64k figure
+        check("below 64k" in mc.lp35_ram_ok(type("A", (), {"ram": "24"})(), lp.fake_machine_for_tests() if hasattr(lp, "fake_machine_for_tests") else type("M", (), {"mem_for_server": lambda s, r: 24e9})(), 32768)[1], "L8: below 64k the line says it is the 64k figure")
         # M2 (Opus critic #3): the general long-prompt path (a model bigger than the memory it may use) gave this model -ub 4096 with a small --ram: the same RAM check closes it (64k needs 14.0 GiB, so 12 and 13 GB are refused; 16 passes)
         for ram_, want_taken in (("12", False), ("13", False)):
             rg = lp.run_case("win", ["--ram", ram_, "--ctx", "65536"], [], m, t)

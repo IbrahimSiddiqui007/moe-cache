@@ -3864,7 +3864,7 @@ def lp35_ram_ok(a, machine, ctx=65536):
         return False, "RAM check for -ub 4096: the memory budget for this server is unknown"
     peak, add = lp35_ram_need_mib(ctx)
     need = (peak + LP35_RAM_MARGIN_MIB) * 1048576
-    line = (f"RAM check for -ub 4096 at {int(ctx) // 1024}k: this server may use {got / 2**30:.1f} GiB; on our test PC (Qwen3.6-35B-A3B Q4_K_M, --ram 24) the run peaked at {peak / 1024:.1f} GiB used "
+    line = (f"RAM check for -ub 4096 at {int(ctx) // 1024}k{' (below 64k: the 64k figure)' if int(ctx) < 65536 else ''}: this server may use {got / 2**30:.1f} GiB; on our test PC (Qwen3.6-35B-A3B Q4_K_M, --ram 24) the run peaked at {peak / 1024:.1f} GiB used "
             f"(-ub 4096 adds {add / 1024:.1f} GiB over -ub 2048) and {need / 2**30:.1f} GiB with a {LP35_RAM_MARGIN_MIB // 1024} GiB margin are needed")
     return got >= need, line + (": enough" if got >= need else ": not enough")
 
@@ -7297,7 +7297,7 @@ def approx_stage(a, model):
         a.fast = r["fast"]
     a.approx_kv, a.approx_spec = r["kv"], r["spec"]
     if r["kv"] and not a.fast and not getattr(a, "long_prompt", False) and not a.no_long_prompt:
-        a.long_prompt = True              # safe keeps the long-prompt mode where it applies (-ub 4096 with the same 8-bit KV cache); kv_stage turns the KV cache on anyway where it does not
+        a.long_prompt = a.lp_from_approx = True              # (lp_from_approx: set by --approx, not typed by the user: the 35B rules below treat it like the default) safe keeps the long-prompt mode where it applies (-ub 4096 with the same 8-bit KV cache); kv_stage turns the KV cache on anyway where it does not
     for l in r["lines"]:
         say(l)
     a.approx_info = {"tier": r["tier"], "gate": r["gate"], "modes": r["modes"], "canary": None}
@@ -7388,6 +7388,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     # (2026-11-07 stage 2, Flash-Next IQ3_XXS 64k, ledger TEST-752, not checked at the raw log; the figures live in the ledger only, not in user text) is a forecast; the +77 % of claim v038-longprompt-default was -ub 4096 WITH
     # q8_0 and 45 layers, a different plan. The default mode does not apply from 128k unless --fast / --fast=kv was given (as before); an explicit --long-prompt now also tries -ub 4096 from 128k (before, the 128k q8_0 default set a.fast and it did nothing).
     a.lp_explicit = bool(getattr(a, "long_prompt", False)) and not getattr(a, "no_long_prompt", False)
+    a.lp_user = a.lp_explicit and not getattr(a, "lp_from_approx", False)           # Opus critic #4 H1: only a --long-prompt the user typed keeps -ub 4096 on the 35B whatever the RAM and KV type
     if a.lp_explicit and (a.exact or a.stock):           # checked before anything else, so --ub / --fast / -ctk cannot hide the conflict
         raise SystemExit("--long-prompt does not go with --exact or --stock (it changes the micro-batch to 4096, which is not what plain llama.cpp runs)")
     a.long_prompt = a.lp_explicit or (ax.default_on("long-prompt") and not getattr(a, "no_long_prompt", False) and not a.exact and not a.stock and not stock and not dense and ctx >= LONG_PROMPT_MIN_CTX
@@ -7412,11 +7413,13 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
             say(f"moe-cache: -ub 4096 for Qwen3.6-35B-A3B at {ctx // 1024}k not taken: {_ram_line}; -ub 2048 stays (--ub 4096 asks for it)")
     # LAUNCHER-1477 M2 (Opus critic #3): the general long-prompt default (a model bigger than the memory it may use) also gave -ub 4096 to this model at --ram 16 / 18: the same RAM check
     # applies there (the figures are this model's, measured on our test PC); --long-prompt asks for it anyway.
-    if (a.long_prompt and not a.lp_explicit and not a.lp_shape35 and not a.exact and not a.stock and gguf_plan_qwen35b(a.model)):
+    if (a.long_prompt and not a.lp_user and not a.lp_shape35 and not a.exact and not a.stock and gguf_plan_qwen35b(a.model)):
         _ram_ok, _ram_line = lp35_ram_ok(a, machine, ctx)
         if not _ram_ok:
             a.long_prompt = False
             say(f"moe-cache: long-prompt mode (-ub 4096) not added for Qwen3.6-35B-A3B at {ctx // 1024}k: {_ram_line}; -ub 2048 stays (--long-prompt asks for it)")
+        else:
+            say("moe-cache: " + _ram_line)
     # LAUNCHER-1244b (R19): say where the OFF pick comes from. A model that fits in RAM (stock path, or the plugin for a partial offload) does not get the long-prompt default:
     # PC 2026-11-21, Qwen3.6-35B IQ3_XXS 64k, 6-turn, A B B A, one run each = forecast (item 351, LAUNCHER-1236 row): -ub 4096 + q8_0 KV prompt 1523/1534 vs 2650/2645 tok/s (-42 %), decode -4.5 %.
     # The mode is ON by default only for a model bigger than the memory it may use (Flash-Next 64k, item 361: prompt +50.7 %, decode +5.3 %, forecast, one A B B A, with q8_0 KV).
@@ -7429,11 +7432,11 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     a.lp_with_fast = bool(a.fast)
     # LAUNCHER-1477 L2 (Opus critic #2): on the Qwen3.6-35B shape, --fast / --fast=kv / --approx give the q8_0 KV cache, and -ub 4096 with q8_0 read prompts 42 % slower (item 351): the
     # long-prompt default does not add -ub 4096 there (--long-prompt itself still asks for it).
-    a.lp_q8_35 = bool(not a.lp_explicit and (a.fast or getattr(a, "approx_kv", False)) and not own_kv and getattr(a, "long_prompt", False) and gguf_plan_qwen35b(a.model))
+    a.lp_q8_35 = bool(not a.lp_user and (a.fast or getattr(a, "approx_kv", False)) and not own_kv and getattr(a, "long_prompt", False) and gguf_plan_qwen35b(a.model))
     if a.lp_q8_35:
         a.long_prompt = False
         say("moe-cache: long-prompt mode (-ub 4096) not added: --fast / --approx use the q8_0 KV cache and -ub 4096 with q8_0 read prompts 42 % slower on Qwen3.6-35B-A3B (our test PC, a 35B that fits in RAM, 64k, one A B B A, forecast)"
-            + ("" if getattr(a, "partial_offload", False) else "; this model does not fit the memory this server may use, which is outside what was measured, so the figure is the closest one, not a measurement of this setup")
+            + ("" if getattr(a, "partial_offload", False) or getattr(a, "model_fits_ram", False) else "; this model does not fit the memory this server may use, which is outside what was measured, so the figure is the closest one, not a measurement of this setup")
             + "; -ub 2048 stays")
     if (getattr(a, "long_prompt", False) and (a.lp_explicit or ctx < 131072 or a.lp_with_fast or a.lp_shape35) and (not a.fast or a.lp_with_fast) and a.ub == "auto" and not any(x in ("-ub", "--ubatch-size") for x in extra)):
         if not own_kv and has_gpu():
@@ -9911,7 +9914,8 @@ def _launch_plan(a, extra, argv, machine):
     mm_file, mm_bytes, dense = None, 0, False
     mm_file, mm_bytes, dense, stock, size = vision_dense_start(a, extra, model, stock, size, avail)
     # LAUNCHER-1382: --always-plugin only forces the engine; whether the model fits in RAM still decides the long-prompt default (it was switched on for a fitting model)
-    a.forced_plugin_fits = bool(a.always_plugin and size and avail and size + STOCK_HEADROOM <= avail)
+    a.model_fits_ram = bool(size and avail and size + STOCK_HEADROOM <= avail)           # Opus critic #4 H2: decide()'s own size test (partial_offload stays False when --fast / --approx force the plugin)
+    a.forced_plugin_fits = bool((a.always_plugin or a.fast or a.hybrid) and a.model_fits_ram)
     vram_user, listing, gpu = gpu_stage(a, ls, win, machine, extra)         # the GPU facts first: the engine below is chosen with the memory the plan will have (follow-up 5)
     a.vram_user = vram_user           # a.vram may now be the launcher's own reading (Windows --list-devices, --multi-gpu): only this one is the user's
     a.plan_gpu_ident = f"listdev:{gpu[1]}:{int(gpu[3])}" if gpu and len(gpu) > 3 and gpu[3] else ""        # Windows AMD / Intel: no nvidia-smi, no sysfs
