@@ -244,6 +244,29 @@ gguf_plan.loop_stage_mib_for = real_for
 _why = next((x.get("why", "") for x in bt["inputs"] if x["setting"] == "gpu_compute_mib"), "")
 check("x 1.16" in _why and "+8 %" not in _why, "the by-tensor plan line names the margin x 1.16")
 
+# 8d. critic-opus-8 M2 / M3: the printed lines through the launcher (fake Windows + Vulkan 9070 machine of launch_plan_test, the synthetic looped file, llama-server b12969)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import launch_plan_test as lpt_  # noqa: E402
+_keep_b = (mc.ls_build, mc.ls_build_cached)
+mc.ls_build = lambda ls: 12969
+mc.ls_build_cached = lambda ls: 12969
+try:
+    with tempfile.TemporaryDirectory() as _t:
+        _r = lpt_.run_case("win", ["--ctx", "8192", "--ram", "32", "--vram", "10"], [], INK, _t)
+        _txt = _r["stdout"] + _r["stderr"]
+        _n = next((int(l.split("planner's ")[1].split(" ")[0]) for l in _txt.split("\n") if "expert placement by use count" in l), None)
+        _want = f"{gguf_plan.loop_stage_mib_for(INK, _n):.0f} MiB kept free for the copy" if _n else None
+        _scalar = f"{mc.loop_stage_bytes(INK) / 1048576:.0f} MiB kept free"
+        check(_n is not None and _want in _txt and _scalar not in _txt, f"M2: the op-offload line names the by-tensor room ({_want}), not the largest layer ({_scalar})")
+        _r = lpt_.run_case("win", ["--ctx", "65536", "--ram", "32", "--vram", "13.58", "--always-plugin", "--ub", "4096"], [], INK, _t)
+        _txt = _r["stdout"] + _r["stderr"]
+        check("above the measured compact range (-ub 1024)" in _txt and "compact-bias compute-buffer sizing at -ub" not in _txt,
+              "M3: a typed -ub 4096 prints the forecast line and not the 'compact sizing is not used' note")
+        _r = lpt_.run_case("win", ["--ctx", "65536", "--ram", "32", "--vram", "13.58", "--always-plugin"], [], INK, _t)
+        check("above the measured compact range" not in (_r["stdout"] + _r["stderr"]), "M3: no -ub of yours: no forecast line")
+finally:
+    mc.ls_build, mc.ls_build_cached = _keep_b
+
 # 9. LAUNCHER-1598: a typed -ub above 1024 on a compact-bias build is planned with the compact line carried up in -ub, not the dense bias (48 GiB at 64k -ub 4096)
 _kw9 = dict(free=13.58 * GiB, want_cache=False, ub=4096, plugin=True, loop_compact_fit=True)
 _d = gguf_plan.tune(INK, 65536, loop_n_head=24, **_kw9)
