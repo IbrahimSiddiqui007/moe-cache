@@ -45,5 +45,27 @@ def run(label, correct, missing=0, loop=False, qs=q1):
 ref = run("q8_0", 22)
 _, v = D.compare(ref, [run("a", 21), run("b", 20), run("c", 22, loop=True), run("d", 22, missing=1), run("e", 23, qs=q2)])
 check(v == {"a": "PASS", "b": "FAIL", "c": "FAIL", "d": "FAIL", "e": "FAIL"}, f"compare: the bar (>= ref - 1, no loop, no extra missing, same questions) ({v})")
+# critic 7d636f2a high 3: mismatched runs are refused, empty answers never pass, a weak reference never gives PASS
+def run2(label, correct, missing=0, **kw):
+    r = run(label, correct, missing); r.update(dict({"gen": D.GEN, "tokens": 65536, "questions": 24, "model": "m.gguf", "build": "b1", "n_ctx": 70000}, **kw)); return r
+ref2 = run2("q8_0", 22)
+_, v = D.compare(ref2, [run2("same", 22), run2("depth", 22, tokens=8192), run2("model", 22, model="other.gguf"), run2("build", 22, build="b2"), run2("gen", 22, gen=1)])
+check(v == {"same": "PASS", "depth": "MISMATCH", "model": "MISMATCH", "build": "MISMATCH", "gen": "MISMATCH"}, f"compare: another depth, model, build or generator is refused ({v})")
+empty_ref, empty_arm = run2("q8_0", 0, missing=24), run2("empty", 0, missing=24)
+lines, v = D.compare(empty_ref, [empty_arm])
+check(v == {"empty": "FAIL"} and any("WEAK REFERENCE" in x for x in lines) and "same answer as ref 0/24" in lines[-1], f"compare: two empty answer sets FAIL, never agree ({v})")
+_, v = D.compare(run2("q8_0", 10), [run2("a", 10)])
+check(v == {"a": "WEAK"}, f"compare: a reference under half right gives WEAK, not PASS ({v})")
+r1, r2 = run2("q8_0", 22), run2("a", 22)
+r1["seeds"][0]["prompt_tokens"], r2["seeds"][0]["prompt_tokens"] = 65000, 33000
+_, v = D.compare(r1, [r2])
+check(v == {"a": "FAIL"}, f"compare: a seed with another prompt size is refused ({v})")
+# critic 7d636f2a med 4: questions across the whole document
+for seed in (1, 2, 3):
+    _, qs = D.make(seed, 20000)
+    deep = max(q["depth"] for q in qs); shallow = min(q["depth"] for q in qs)
+    kinds_deep = {q["kind"] for q in qs if q["depth"] > 0.66}
+    check(deep > 0.9 and shallow < 0.1 and kinds_deep == {"direct", "corrected", "reverse"},
+          f"seed {seed}: questions from {shallow:.2f} to {deep:.2f} of the document, every kind in the last third ({sorted(kinds_deep)})")
 print("depth facts checks", "FAILED: %d" % len(fails) if fails else "passed")
 sys.exit(1 if fails else 0)

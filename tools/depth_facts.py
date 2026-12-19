@@ -13,7 +13,13 @@ n_predict 800; one request per document (all questions at the end): no prefix re
 
 BAR (written before any run, R16): an arm PASSES when, on every seed, its correct count is at least the q8_0/q8_0 arm's minus 1 (per 24 questions) and it shows
 no loop and no missing answer lines beyond the reference's. The f16 arm is the floor of the method: if f16 itself scores far below 24, the depth is too hard for the
-model and the comparison is weak (the report says so). All figures are forecasts (one prompt per seed; laptop CUDA, not the PC's Vulkan; say so)."""
+model and the comparison is weak (the report says so). All figures are forecasts (one prompt per seed; laptop CUDA, not the PC's Vulkan; say so).
+compare refuses (verdict MISMATCH) two runs that differ in generator version, target tokens, question count, model, build or context size, or a seed whose prompt
+sizes differ by more than 2 %; a seed where the reference answers under half the questions right makes the verdict WEAK (never PASS); an arm with no answer line
+at all on a seed fails; two missing answers never count as agreement (critic 7d636f2a high 3).
+Questions sit across the whole document (critic 7d636f2a med 4: GEN 1 put them all in the first third, about 60 % deep with the corrections); GEN 2 documents and
+questions differ from GEN 1 ones, so GEN 1 records are not compared with GEN 2 ones."""
+GEN = 2
 import argparse, json, os, random, re, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -59,6 +65,11 @@ def make(seed, target_tokens, n_q=24, count_tokens=None):
     facts = []      # (position 0..1, text)
     qs = []
     ci = iter(codes)
+    # the asked people are spread evenly over the whole document, and each kind of question over all of it (kinds interleaved by their own spacing)
+    asked = {int((k + 0.5) * len(people) / n_q): k for k in range(n_q)}
+    kinds = ["direct"] * n_direct + ["corrected"] * n_corr + ["reverse"] * n_rev
+    rank = sorted(range(n_q), key=lambda j: ((j - kinds.index(kinds[j]) + 0.5) / kinds.count(kinds[j]), j))
+    kind_at = {k: kinds[rank[k]] for k in range(n_q)}
     for i, p in enumerate(people):
         code = next(ci)
         pos = (i + 0.5) / len(people)
@@ -66,14 +77,17 @@ def make(seed, target_tokens, n_q=24, count_tokens=None):
         look = near(rng, p)
         lcode = next(ci)
         facts.append((min(0.999, max(0.0, pos + rng.uniform(-0.05, 0.05))), f"Registry entry: the vault code assigned to {look} is {lcode}."))
-        if len(qs) < n_direct:
+        if i not in asked:
+            continue
+        kind = kind_at[asked[i]]
+        if kind == "direct":
             qs.append({"q": f"What is the vault code assigned to {p}?", "answer": str(code), "kind": "direct", "depth": round(pos, 3)})
-        elif len(qs) < n_direct + n_corr:
+        elif kind == "corrected":
             new = next(ci)
-            later = min(0.999, pos + rng.uniform(0.1, 0.4))
+            later = min(0.999, pos + rng.uniform(0.25, 0.75) * (1.0 - pos))      # after the entry, within the rest of the document
             facts.append((later, f"Registry update: the vault code of {p} was changed to {new}; the earlier code is void."))
             qs.append({"q": f"What is the current vault code of {p}?", "answer": str(new), "kind": "corrected", "depth": round(later, 3)})
-        elif len(qs) < n_q:
+        else:
             qs.append({"q": f"Which person is assigned vault code {code}? Give the full name.", "answer": p, "kind": "reverse", "depth": round(pos, 3)})
     facts.sort(key=lambda f: f[0])
     head = ("Below is a long registry document. It mixes unrelated notes with registry entries and updates. Read it, then answer the questions at the end "
@@ -131,7 +145,7 @@ def cmd_run(a):
     import quality_yardstick as Y
     tok = lambda t: len(Y.post(a.url, "/tokenize", {"content": t, "add_special": False}, 600)["tokens"])
     props = Y.get(a.url, "/props")
-    out = {"label": a.label, "url": a.url, "tokens": a.tokens, "questions": a.questions, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+    out = {"gen": GEN, "label": a.label, "url": a.url, "tokens": a.tokens, "questions": a.questions, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
            "model": props.get("model_path", ""), "n_ctx": (props.get("default_generation_settings") or {}).get("n_ctx", ""), "build": props.get("build_info", ""), "seeds": []}
     for seed in [int(x) for x in a.seeds.split(",")]:
         text, qs = make(seed, a.tokens, a.questions, tok)
@@ -154,26 +168,43 @@ def cmd_run(a):
     return 0
 
 
+SAME_KEYS = ("gen", "tokens", "questions", "model", "build", "n_ctx")      # what two compared runs must share (a key neither run recorded is not compared)
+
+
 def compare(ref, arms):
-    """-> (lines, verdicts {label: 'PASS' | 'FAIL'}) by the BAR in the module docstring; ref is the q8_0/q8_0 run."""
+    """-> (lines, verdicts {label: 'PASS' | 'FAIL' | 'WEAK' | 'MISMATCH'}) by the BAR in the module docstring; ref is the q8_0/q8_0 run."""
     lines, verdicts = [], {}
     rs = {s["seed"]: s for s in ref["seeds"]}
     lines.append(f"reference {ref['label']}: " + ", ".join(f"seed {s['seed']} {s['correct']}/{len(s['score'])}" for s in ref["seeds"]))
+    weak_ref = [s["seed"] for s in ref["seeds"] if s["correct"] * 2 < len(s["score"])]
+    if weak_ref:
+        lines.append(f"WEAK REFERENCE: under half right on seed(s) {weak_ref}: the depth is too hard for the model there, no arm can PASS on it")
     for arm in arms:
-        ok, parts = True, []
+        ok, weak, parts = True, False, []
+        diff = [k for k in SAME_KEYS if (k in ref or k in arm) and ref.get(k) != arm.get(k)]
+        if diff:
+            verdicts[arm["label"]] = "MISMATCH"
+            lines.append(f"{arm['label']}: MISMATCH: not the same test as the reference (" + ", ".join(f"{k} {ref.get(k)!r} vs {arm.get(k)!r}" for k in diff) + ")")
+            continue
         for s in arm["seeds"]:
             r = rs.get(s["seed"])
             if r is None or r["questions"] != s["questions"]:
                 parts.append(f"seed {s['seed']}: no matching reference (different questions)"); ok = False; continue
-            agree = sum(1 for i in range(len(s["score"])) if s["answers"].get(str(i + 1)) == r["answers"].get(str(i + 1)))
-            parts.append(f"seed {s['seed']} {s['correct']}/{len(s['score'])} (ref {r['correct']}), same answer as ref {agree}/{len(s['score'])}"
+            pr, ps = r.get("prompt_tokens"), s.get("prompt_tokens")
+            if pr and ps and abs(pr - ps) > 0.02 * max(pr, ps):
+                parts.append(f"seed {s['seed']}: prompt sizes differ ({ps} vs ref {pr} tokens)"); ok = False; continue
+            n = len(s["score"])
+            agree = sum(1 for i in range(n) if s["answers"].get(str(i + 1)) is not None and s["answers"].get(str(i + 1)) == r["answers"].get(str(i + 1)))
+            parts.append(f"seed {s['seed']} {s['correct']}/{n} (ref {r['correct']}), same answer as ref {agree}/{n}"
                          + (", LOOP" if s["loop"] else "") + (f", {s['missing']} missing" if s["missing"] else ""))
-            if s["correct"] < r["correct"] - 1 or s["loop"] or s["missing"] > r["missing"]:
+            if s["correct"] < r["correct"] - 1 or s["loop"] or s["missing"] > r["missing"] or s["missing"] >= n:
                 ok = False
+            if r["correct"] * 2 < len(r["score"]):
+                weak = True
         missing_seeds = set(rs) - {s["seed"] for s in arm["seeds"]}
         if missing_seeds:
             parts.append(f"seeds not run: {sorted(missing_seeds)}"); ok = False
-        verdicts[arm["label"]] = "PASS" if ok else "FAIL"
+        verdicts[arm["label"]] = "FAIL" if not ok else "WEAK" if weak else "PASS"
         lines.append(f"{arm['label']}: {verdicts[arm['label']]}: " + "; ".join(parts))
     return lines, verdicts
 

@@ -15,16 +15,16 @@ def check(ok, what):
         FAILS.append(what)
 
 ACTIVE = "moe-cache: cache mode\nMean KLD: 0.0 ± 0.0\nSame top p: 100.0 ± 0.0 %\nMaximum KLD: 0.0\nMean PPL(Q): 5.0\nMean PPL(base): 5.0\nMean PPL(Q)/PPL(base): 1.0\n"
-OFF = "Mean KLD: 0.0 ± 0.0\n"
+OFF = ACTIVE.replace("moe-cache: cache mode\n", "")      # a stock run: the same numbers, no plugin line
 
-def gate(extra, out, plugin_seen=True, parent=None, tasks=False, model="m.gguf", stock_active=False):
+def gate(extra, out, plugin_seen=True, parent=None, tasks=False, model="m.gguf", stock_active=False, floor=False, ppl="ppl"):
     runs, served, buf, code = [], [], io.StringIO(), None
     class Rep:
         returncode = 0
         def __init__(self, text): self.stdout = text
     def fake(cmd, env=None, **kw):
         cmd = list(cmd)
-        if cmd[:1] != ["ppl"]:
+        if cmd[:1] != [ppl]:
             return Rep(ACTIVE)            # ldd and other probes: not a gate run
         runs.append((cmd, dict(env or {})))
         if "--kl-divergence" not in cmd:  # a base run writes its logits where it was told
@@ -43,8 +43,8 @@ def gate(extra, out, plugin_seen=True, parent=None, tasks=False, model="m.gguf",
     for k in [k for k in os.environ if k.startswith(("MOE_CACHE_", "GGML_SCHED", "GGML_BACKEND", "LLAMA_ARG", "LD_PRELOAD"))]:
         del os.environ[k]
     os.environ.update(parent or {})
-    sys.argv = ["quality_gate.py", "--llama-server", "srv", "--perplexity", "ppl", "--model", model, "--lib", "/x/libggml-moe-cache.so", "--level", "exact",
-                "--no-floor", "--text", os.devnull, "--out", out] + ([] if tasks else ["--no-tasks"]) + extra
+    sys.argv = ["quality_gate.py", "--llama-server", "srv", "--perplexity", ppl, "--model", model, "--lib", "/x/libggml-moe-cache.so", "--level", "exact",
+                "--text", os.devnull, "--out", out] + ([] if floor else ["--no-floor"]) + ([] if tasks else ["--no-tasks"]) + extra
     try:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             try:
@@ -69,8 +69,8 @@ with tempfile.TemporaryDirectory() as t:
     check("MOE_CACHE_GGUF" in benv and benv.get("MOE_CACHE_MAX_RAM_GB") == "20.000", "--base-lib: the base loads the plugin with the same memory cap")
     check("GGML_SCHED_HANDOVER" not in benv and cenv.get("GGML_SCHED_HANDOVER") == "1" and cenv.get("GGML_SCHED_HANDOVER_MAX_NODES") == "400",
           "--base-lib: --env reaches the candidate only (the base has the hand-over off)")
-    check(any("base_plugin.kld.tmp." in x for x in bcmd) and any(x.endswith("base_plugin.kld") for x in ccmd),
-          "--base-lib: the base writes a temp file, the candidate reads the published base_plugin.kld")
+    check(any("base_plugin.kld.tmp." in x for x in bcmd) and any("base_plugin.kld.pin." in x for x in ccmd),
+          "--base-lib: the base writes a temp file, the candidate reads its own pinned copy of base_plugin.kld (critic 7d636f2a med 1)")
     check("base: plugin base" in txt, "--base-lib: the gate prints which base it used")
     check(json.load(open(os.path.join(A, "gate.json"))).get("base") == "plugin", "--base-lib: gate.json records base 'plugin'")
     check(os.path.isfile(os.path.join(A, "base_plugin.kld.fp.json")) and not any(".tmp" in x for x in os.listdir(A)),
@@ -180,5 +180,53 @@ with tempfile.TemporaryDirectory() as t:
     runs, served, txt, code = gate(HO, os.path.join(t, "s"), tasks=True)
     res_s = json.load(open(os.path.join(t, "s", "gate.json")))
     check("tasks_stock" in res_s and "tasks right: stock" in txt, "stock base: the old 'stock' labels stay")
+
+    # critic 7d636f2a high 1: --no-plugin with the floor ON and a parent shell that exported a plugin loader and a plugin setting
+    DIRTY = {"GGML_BACKEND_PATH": "/x/plugin.so", "MOE_CACHE_ROUTE": "skip"}
+    runs, _, txt, code = gate(["--no-plugin"], os.path.join(t, "np"), parent=DIRTY, floor=True)
+    check(len(runs) == 3 and code is None, f"--no-plugin, floor on: base, candidate and floor run ({len(runs)}, exit {code})")
+    check(all("GGML_BACKEND_PATH" not in e and "MOE_CACHE_ROUTE" not in e for _, e in runs),
+          "--no-plugin: no inherited plugin loader or plugin setting reaches the base, the candidate OR the floor arm")
+    runs, _, txt, code = gate(["--no-plugin"], os.path.join(t, "np2"), parent=DIRTY, floor=True, stock_active=True)
+    check(code == 2 and "plugin was active in the" in txt, "--no-plugin: an arm that still shows the plugin fails the gate (checked in every arm)")
+    runs, _, txt, code = gate(HO, os.path.join(t, "fl"), floor=True)
+    check(len(runs) == 3 and "MOE_CACHE_GGUF" in runs[2][1] and "GGML_SCHED_HANDOVER" not in runs[2][1] and code is None,
+          "plugin floor arm: the plugin without the candidate's switch, and checked for plugin activity")
+    runs, _, txt, code = gate(HO, os.path.join(t, "fl2"), floor=True, plugin_seen=False)
+    check(code == 2 and "not active in the candidate run" in txt, "plugin arms: a run without the plugin fails")
+    # critic 7d636f2a high 2: credentials stay out of the manifest and gate.json
+    C = os.path.join(t, "cred")
+    gate(HO + ["--common-args", "--api-key sekrit-flag", "--env", "MY_TOKEN=sekrit-env", "--cache-dir", C], C, parent={"LLAMA_API_KEY": "sekrit-parent"}, tasks=True)
+    blob = "".join(open(os.path.join(C, x), errors="replace").read() for x in os.listdir(C) if x.endswith((".json",)))
+    check("sekrit" not in blob and "<redacted>" in blob, "no credential (LLAMA_API_KEY, --api-key, a *_TOKEN setting) in a fingerprint manifest or gate.json")
+    # critic 7d636f2a high 4: a binary given by name is found through PATH and fingerprinted; the yardstick is part of the task fingerprint
+    bind = os.path.join(t, "bin"); os.makedirs(bind)
+    exe = os.path.join(bind, "pplx"); open(exe, "w").write("#!/bin/sh\n"); os.chmod(exe, 0o755)
+    P = os.path.join(t, "path"); env_path = {"PATH": bind + os.pathsep + os.environ.get("PATH", "")}
+    gate(HO, P, parent=env_path, ppl="pplx")
+    fp = json.load(open(os.path.join(P, "base.kld.fp.json")))["fp"]
+    check(os.path.abspath(exe) in fp["files"], "a binary given by its name (found through PATH) is in the fingerprint")
+    open(exe, "w").write("#!/bin/sh\n# another build\n")
+    runs, _, txt, code = gate(HO, P, parent=env_path, ppl="pplx")
+    check("fingerprint differs in files" in txt, "a changed binary on PATH makes the cached base stale")
+    tf = json.load(open(os.path.join(C, "tasks_stock.json.fp.json")))["fp"]
+    check(any(k.endswith("quality_yardstick.py") for k in tf["files"]) and "--task-n-predict" in tf["cmd"], "the task fingerprint holds the yardstick file and its fixed settings")
+    # critic 7d636f2a med 2: the KL text is keyed by content, so the default text (written into each --out) is reused across runs
+    d1, d2 = os.path.join(t, "o1"), os.path.join(t, "o2"); os.makedirs(d1); os.makedirs(d2)
+    for d in (d1, d2):
+        open(os.path.join(d, "text.txt"), "w").write("same text")
+    ns = lambda d: types.SimpleNamespace(model="m.gguf", lib="", text=os.path.join(d, "text.txt"))
+    f1 = qg.fingerprint("k", ns(d1), {}, ["x", "-f", os.path.join(d1, "text.txt")], [os.path.join(d1, "text.txt")])
+    f2 = qg.fingerprint("k", ns(d2), {}, ["x", "-f", os.path.join(d2, "text.txt")], [os.path.join(d2, "text.txt")])
+    check(f1 == f2 and "<text>" in f1["files"], "the same KL text in two output dirs gives the same fingerprint")
+    open(os.path.join(d2, "text.txt"), "w").write("other text")
+    check(qg.fingerprint("k", ns(d2), {}, ["x"], [os.path.join(d2, "text.txt")]) != f1, "another text still changes it")
+    # critic 7d636f2a med 1: what is checked is what is read
+    R = os.path.join(t, "race"); os.makedirs(R); src = os.path.join(R, "base.kld")
+    tmp = qg.tmp_name(src); open(tmp, "w").write("first"); qg.publish(tmp, src, {"k": 1})
+    own, why = qg.cached_pin(src, {"k": 1})
+    tmp = qg.tmp_name(src); open(tmp, "w").write("second, published by another run"); qg.publish(tmp, src, {"k": 1})
+    check(own and open(own).read() == "first", "a pinned base keeps the content that was checked when another run publishes a new one")
+
 print("PASS (0 failed)" if not FAILS else f"FAIL ({len(FAILS)} failed)")
 sys.exit(1 if FAILS else 0)
