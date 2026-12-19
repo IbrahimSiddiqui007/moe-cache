@@ -45,6 +45,17 @@ int main() {
             check(!mccompact::long_mmid(&other, MMID, MIN), "gate: a node that is not MUL_MAT_ID never counts", T);
         }
     }
+    // CACHE-1535 (critic d2fab972): the GPU block stores mmid_tokens(node) in its group and decides on that stored count; on the same node, at 31 and 32
+    // tokens with a threshold of 32 and an input whose ne[2] says the opposite, the stored-count decision and the gate's decision are the same
+    struct group_t { int first; int last; int n_tok; };
+    for (int64_t T : { (int64_t) 31, (int64_t) 32 }) {
+        node_t ids = { 0, { 8, T, 1, 1 }, { nullptr, nullptr, nullptr } };
+        node_t b   = { 0, { 2048, 1, T == 31 ? 32 : 31, 1 }, { nullptr, nullptr, nullptr } };
+        node_t nd  = { MMID, { 5632, 8, T, 1 }, { nullptr, &b, &ids } };
+        const group_t gr = { 0, 0, (int) mccompact::mmid_tokens(&nd) };
+        check(mccompact::gpu_batch(gr.n_tok, 32) == mccompact::long_mmid(&nd, MMID, 32) && mccompact::gpu_batch(gr.n_tok, 32) == (T >= 32),
+              "block group decision == gate decision on the same node (input ne[2] says the opposite)", T);
+    }
     for (int64_t T : { 0, 1, 4096 }) {
         node_t ids = { 0, { 8, T, 1, 1 }, { nullptr, nullptr, nullptr } };
         node_t nd  = { MMID, { 5632, 8, T, 1 }, { nullptr, nullptr, &ids } };

@@ -445,8 +445,8 @@ bool ho_host_split_ok(ggml_backend_t backend, ggml_cgraph * cg) {
     } else if (s.cache_on && s.gpu_dev && !c->gpu_failed && s.gpu_min_tokens > 0) {
         for (int i = 0; i < ggml_graph_n_nodes(cg) && !why; i++) {
             const ggml_tensor * nd = ggml_graph_node(cg, i);
-            if (mccompact::long_mmid(nd, GGML_OP_MUL_MAT_ID, s.gpu_min_tokens)) {   // CACHE-1535: the block's own count (ids->ne[1]) and rule (gpu_batch)
-                why = "long batch (GPU block)";
+            if (mccompact::long_mmid(nd, GGML_OP_MUL_MAT_ID, s.gpu_min_tokens)) {   // CACHE-1535: the block's own count (ids->ne[1]) and threshold rule (gpu_batch)
+                why = "long batch (at or over the GPU-block token threshold)";   // a threshold check: the batch may still run on the CPU (unregistered weights, GPU backoff)
             }
         }
     }
@@ -683,7 +683,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                 s.ops++;
             }
             const int64_t n_used = ids->ne[0];
-            const int64_t n_tok = ids->ne[1];
+            const int64_t n_tok = mccompact::mmid_tokens(node);    // CACHE-1535: the hand-over gate's count (ids->ne[1]), stored in the group below
             for (int64_t t = 0; t < n_tok; t++) {
                 for (int64_t u = 0; u < n_used; u++) {
                     const int32_t e = *(const int32_t *) ((const char *) ids->data + u * ids->nb[0] + t * ids->nb[1]);
@@ -805,7 +805,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         static const bool free_after = mcenv::env_on("MOE_CACHE_GPU_FREE_AFTER_PROMPT");
         bool any_long = false;
         for (const auto & gr : groups_found) {
-            any_long = any_long || gr.n_tok >= s.gpu_min_tokens;
+            any_long = any_long || mccompact::gpu_batch(gr.n_tok, s.gpu_min_tokens);
         }
         if (mcrelease::should_release(free_after, c->blocks_ran, any_long) && c->gpu && c->galloc) {
             ho_note_gpu(c, cg, "block buffer release");
