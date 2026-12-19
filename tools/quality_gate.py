@@ -108,9 +108,10 @@ COMPUTE_SWITCH_PREFIXES = ("GGML_SCHED_HANDOVER",)
 FP_ENV_PREFIXES = ("GGML_", "LLAMA_", "MOE_CACHE_", "LD_", "CUDA_", "HIP_", "HSA_", "ROCR_", "VK_", "MESA_", "RADV_", "AMD_", "OMP_", "GOMP_", "KMP_", "OPENBLAS_", "MKL_")
 # Credentials never go into a fingerprint manifest, gate.json or a printed line (critic 7d636f2a high 2): a manifest sits in a shared cache dir. By key name (as
 # bin/moe_cache_record.py does for LLAMA_API_KEY) and by the value of a command-line flag that carries one.
-SECRET_NAMES = {"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS", "LLAMA_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN",
+SECRET_NAMES = {"API_KEY", "APIKEY", "TOKEN", "SECRET", "SECRET_KEY", "PRIVATE_KEY", "ACCESS_KEY", "AUTH_KEY", "PASSWORD", "PASSWD", "CREDENTIALS", "LLAMA_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN",
                 "HUGGINGFACE_HUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"}
-SECRET_SUFFIXES = ("_API_KEY", "_APIKEY", "_TOKEN", "_SECRET", "_SECRET_KEY", "_PASSWORD", "_PASSWD", "_CREDENTIALS")
+SECRET_SUFFIXES = ("_API_KEY", "_APIKEY", "_TOKEN", "_SECRET", "_SECRET_KEY", "_PRIVATE_KEY", "_ACCESS_KEY", "_AUTH_KEY", "_PASSWORD", "_PASSWD", "_CREDENTIALS")
+# (critic bf6c89db: a bare SECRET_KEY was printed; a bare _KEY ending is not used, it would take settings such as a sort key for a credential)
 # the engine's own settings whose names look like a credential's but change what is computed: kept in a fingerprint by name (critic c355c01f: no blanket
 # MOE_CACHE_ / GGML_ exemption, a credential under those prefixes, e.g. MOE_CACHE_API_KEY, is still one). Checked against every name the code reads.
 COMPUTE_NOT_SECRET = {"MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_SCAN_TOKENS"}
@@ -122,7 +123,7 @@ FP_FULL_HASH_MAX = 2 << 30                        # files up to 2 GiB are hashed
 
 
 def is_secret(k):
-    """A credential by its exact name (SECRET_NAMES) or name ending (SECRET_SUFFIXES), case blind; never a key of the engine's own namespaces (critic b16e4ae9:
+    """A credential by its exact name (SECRET_NAMES) or name ending (SECRET_SUFFIXES), case blind; the engine settings in COMPUTE_NOT_SECRET never are (critic b16e4ae9:
     the old substring rule took MOE_CACHE_GPU_MIN_TOKENS for a token and dropped it from the fingerprint)."""
     u = k.upper()
     if u in COMPUTE_NOT_SECRET:

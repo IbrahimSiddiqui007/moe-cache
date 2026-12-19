@@ -5519,7 +5519,7 @@ def measured_kv_applies(model, ctx, rung, m, ub, swa_full, n_seq=4):
         # this plan's slots against the record's (critic c355c01f: a one-slot load approved a four-slot plan)
         now = gp_.kv_bytes(model, int(ctx), kvq, n_seq=int(n_seq), ub=ub, swa_full=swa_full)
         then = gp_.kv_bytes(model, int(ctx), kvq, n_seq=int(m.get("np") or 1), ub=int(m.get("ub") or 512), swa_full=bool(m["swa_full"]))
-        return now == then
+        return now is not None and now == then          # an unknown size never matches (critic bf6c89db low: None == None was a match)
     except Exception:            # sizes not computable: only an exact match of the plan counts
         return ("swa_full" in m and bool(m["swa_full"]) == bool(swa_full) and int(m.get("np") or 1) == int(n_seq) and int(m.get("ub") or 512) == int(ub))
 

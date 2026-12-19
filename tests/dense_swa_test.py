@@ -77,6 +77,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), one, 512, False, 4), "a one-slot load is not used for a four-slot plan of a window model")
     check(mc.measured_kv_applies(g3, 131072, ("f16", "f16"), one, 512, False, 1), "a one-slot load is used for a one-slot plan")
     check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), {"ub": 512, "np": 4}, 512, False, 4), "a record without swa_full (older) is not used")
+    _kb = gp.kv_bytes
+    try:
+        gp.kv_bytes = lambda *a_, **k_: None          # a layout whose KV size is unknown
+        check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), {"ub": 512, "np": 4, "swa_full": False}, 512, False, 4),
+              "critic bf6c89db low: an unknown KV size (None on both sides) never matches")
+    finally:
+        gp.kv_bytes = _kb
     import real_room as _rr
     check(_rr.MEASURE_VERSION >= 2, "the measurement version moved on, so version-1 records are not read")
     check(mc.swa_full_in(["-c", "4096", "--swa-full"]) and not mc.swa_full_in(["-c", "4096"]), "swa_full_in reads --swa-full from the server arguments")
