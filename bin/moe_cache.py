@@ -8045,6 +8045,23 @@ def host_reserve_mib(cram, agent):
     return max(int(cram), 0) + (1024 if agent else 0)
 
 
+def prompt_cache_fit_mib(state_parts, ctx, extra, mem_limit_bytes):
+    """PREFILL-093 (opt-in MOE_CACHE_PROMPT_CACHE_MIB=fit): the --cache-ram that holds ONE conversation filling the whole context (KV + recurrent state + its
+    checkpoints: a long chat of many turns, the larger of the two estimates), capped at a quarter of the memory the server may use (mem_limit_bytes; None =
+    no cap). llama-server drops an idle conversation whose state is bigger than --cache-ram without an error (a log line 'exceeds cache size limit ...,
+    skipping'; laptop 2026-12-15, Qwen3.5-0.8B, 16k tokens, unified KV: 16,000 tokens read again, tests/live/slot_swap_repro.py), so a 2048 MiB cache loses a long
+    conversation that another request displaces. None when the state size is unknown. The fixed 2048 MiB / 0 rule is unchanged unless the variable is set."""
+    if not state_parts or not ctx:
+        return None
+    cp = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
+    max_ckpt = int(cp) if cp is not None and re.fullmatch(r"[0-9]+", str(cp)) else CKPT_DEFAULT
+    n = min(max_ckpt, CKPT_PER_PROMPT + int(ctx) // CKPT_MIN_STEP)
+    need = int(conv_state_mib_ckpt(state_parts, int(ctx), n)) + 1
+    if mem_limit_bytes:
+        need = min(need, int(mem_limit_bytes / 4 / 2**20))
+    return max(need, 0)
+
+
 def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None):
     """ENGINE-029, stage "prompt cache": llama-server's --cache-ram (8 GiB by default, which competes with the expert cache): 2 GiB, 0 below 16 GB of memory, MOE_CACHE_PROMPT_CACHE_MIB, cut to what Windows' free commit can carry; and the host reserve told to the plugin. Yours after -- always wins. extra and env grow in place. Returns the cache size as text or None."""
     cram = arg_after(extra, "--cache-ram", "-cram")
@@ -8061,6 +8078,13 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
                 # to use is the one where the saved reprocessing stops paying for the expert-cache RAM it takes (tools/agent_bench.py at two settings)
                 pcm = os.environ.get("MOE_CACHE_PROMPT_CACHE_MIB", "")
                 floored = False
+                fit_cram = prompt_cache_fit_mib(state_parts, ctx, extra, lim) if pcm == "fit" else None
+                if pcm == "fit" and fit_cram is None:
+                    say("moe-cache: MOE_CACHE_PROMPT_CACHE_MIB=fit: the model's state size is unknown here, so the usual rule stays")
+                if fit_cram is not None:
+                    pcm = str(fit_cram)         # PREFILL-093: the usual size is not touched unless this opt-in is set
+                    say(f"moe-cache: prompt cache {fit_cram} MiB (MOE_CACHE_PROMPT_CACHE_MIB=fit: one conversation of the full {int(ctx) // 1024}k context with its checkpoints, "
+                        "at most a quarter of the memory the server may use; a replaced conversation of that size comes back without being read again)")
                 if re.fullmatch(r"[0-9]+", pcm):
                     cram = pcm
                 elif cache_floor_mib(cram, min_state) != int(cram):
