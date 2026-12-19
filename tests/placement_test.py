@@ -206,8 +206,13 @@ try:
     e256 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 262144, 2048)[0]
     e4096 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 4096)[0]
     e512 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 512)
-    check(e32 == 0.85 * 1024 and abs(e256 - (640 + 64.1 + 81.7 + 0.2826 * 2048 + 2048 * (262144 - 32768) * 4 / MIB)) < 0.5 and abs(e4096 - (80 + 64.1 + 81.7 + 0.2826 * 4096)) < 0.5,
+    check(e32 == 0.85 * 1024 and abs(e256 - (640 + 64.1 * 8 + 81.7 + 0.2826 * 2048 + 2048 * (262144 - 32768) * 4 / MIB)) < 0.5 and abs(e4096 - (80 + 64.1 + 81.7 + 0.2826 * 4096)) < 0.5,
           f"draft estimate: the 870 MiB floor at 32k -ub 2048 (real 804), {e256:.0f} at 256k, {e4096:.0f} at -ub 4096 (both were 870 before)")
+    # LAUNCHER-1516: PC n1219gain 060, Qwen4-35B-A3B Q4_K_M 64k, draft micro-batch 512, server log: draft KV 128 + indexer KV 32, h_nextn 128.12, compute 284.22 = 572.3 MiB real
+    e64 = gguf_plan.mtp_draft_estimate_mib("q4.gguf", 65536, 512)[1]
+    est64 = float(e64.split("= ")[1].split(" MiB")[0])
+    check(abs(est64 - 572.3) / 572.3 < 0.05 and "h_nextn 128" in e64, f"draft estimate at 64k -ub 512 is within 5 % of the 572.3 MiB the PC log showed, before the floor ({est64:.0f}; was 514 with a fixed h_nextn 64)")
+    check(abs(gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 512)[1].count("grows with the context")) == 0, "at 32k the h_nextn figure is the measured 64 (no scaling text)")
     check(e512[0] == 0.85 * 1024 and "floor" in e512[1] and "forecast" in e512[1], f"a small draft estimate keeps the floor and says it is a forecast ({e512[1]})")
     check("past the measured points" in gguf_plan.mtp_draft_estimate_mib("q4.gguf", 32768, 4096)[1] and "indexer scores" in gguf_plan.mtp_draft_estimate_mib("q4.gguf", 262144, 512)[1],
           "the estimate says when -ub 4096 is past the measured points and when the context term (indexer scores, assumed) is added")

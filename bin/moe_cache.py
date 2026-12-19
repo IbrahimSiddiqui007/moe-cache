@@ -2486,6 +2486,12 @@ def mtp_off_advice(cmd, env=None, launcher_added=False):
     return ("Restart with --no-mtp" if added else "Restart") + f"; MTP is also set by {', '.join(srcs)}: remove it there, --no-mtp does not"
 
 
+def draft_n_max_env():
+    """LAUNCHER-1565: your LLAMA_ARG_SPEC_DRAFT_N_MAX (a positive number), else None. The server reads it, but a flag the launcher adds wins over it, so the launcher adds none then."""
+    v = os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_MAX", "").strip()
+    return v if v.isdigit() and int(v) > 0 else None
+
+
 def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
     has a head, llama-server --help."""
@@ -2507,12 +2513,19 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False)
             return False
     on, why, side = mtp_choice(want, agent, model, head, declared, server_has, user_spec, is_dense_model(model) if dense is None else dense, tier=tier)
     dub = mtp_draft_ub_args(ls, extra) if on else []
+    if why and on:
+        # LAUNCHER-1565: the line names the draft length that runs: your own (flag, `=` form after --, or LLAMA_ARG_SPEC_DRAFT_N_MAX), not the default 2
+        mine = arg_after(extra, "--spec-draft-n-max") or draft_n_max_env()
+        if mine is None:
+            mine = next((str(x).split("=", 1)[1] for x in extra if str(x).startswith("--spec-draft-n-max=")), None)
+        if mine is not None:
+            why = why.replace(" ".join(MTP_ARGS), f"--spec-type draft-mtp --spec-draft-n-max {mine} (yours)")
     if why:
         # the MTP-on line names MTP_ARGS; the draft micro-batch is added after it, so say it too (the line must match what runs; critic b0566eb2 #4)
         say(why + (f"; plus {' '.join(dub)} (the draft context's micro-batch{': less GPU memory' if dub[1] == str(MTP_DRAFT_UB) else ''})" if dub else ""))
     if not on:
         return []
-    r = MtpArgs(MTP_ARGS[:2] + ([] if arg_after(extra, "--spec-draft-n-max") is not None else MTP_ARGS[2:])
+    r = MtpArgs(MTP_ARGS[:2] + ([] if (arg_after(extra, "--spec-draft-n-max") is not None or draft_n_max_env()) else MTP_ARGS[2:])
             + dub
             + (["-md", side[0]] if side else []))
     r.added = True
@@ -4018,6 +4031,7 @@ def parse_server(argv):
     ap.add_argument("--no-sampling-defaults", action="store_true")
     ap.add_argument("--approx", choices=["exact", "safe", "careful", "aggressive"], default=None)      # QUALITY-970: opt-in tiers that change answers (bin/moe_cache_approx.py); off by default
     ap.add_argument("--approx-off", action="append", default=[], metavar="MODE"); ap.add_argument("--approx-unverified", action="store_true"); ap.add_argument("--no-approx-canary", action="store_true")
+    ap.add_argument("--spec-draft-n-max", type=int, default=None, metavar="N")        # LAUNCHER-1565: the MTP / draft length, a launcher flag too (it used to need `-- --spec-draft-n-max N`); merged into the llama-server flags below
     ap.add_argument("--print-systemd", action="store_true")  # SERVER-005: print docs/reference/moe-cache-server.service filled with this command line and the memory limits, and exit
     ap.add_argument("--plan-file", metavar="PATH", help=argparse.SUPPRESS)           # write the plan file (every setting, its source and reason) there; a real start writes it to <cache>/plans/port-PORT.json
     ap.add_argument("--plan-json", action="store_true")      # print the launch plan as JSON (argv, environment, reasons, warnings) and exit; nothing is started
@@ -4025,6 +4039,13 @@ def parse_server(argv):
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])
     a = ap.parse_args(fast_levels_only(argv))
+    if a.spec_draft_n_max is not None:
+        if a.spec_draft_n_max < 1:
+            raise SystemExit("--spec-draft-n-max needs a number of 1 or more (the draft length, tokens guessed per step)")
+        if arg_after(extra, "--spec-draft-n-max") is None and not any(str(x).startswith("--spec-draft-n-max=") for x in extra):
+            extra = extra + ["--spec-draft-n-max", str(a.spec_draft_n_max)]
+        elif arg_after(extra, "--spec-draft-n-max") != str(a.spec_draft_n_max):
+            raise SystemExit(f"--spec-draft-n-max {a.spec_draft_n_max} and the one after -- differ: give one")
     return a, extra, argv
 
 

@@ -1245,7 +1245,7 @@ MTP_DRAFT_GIB = 0.85          # MTP's draft context on the GPU (planner/plan.py'
 MTP_DRAFT_FIT_CTX = 32768
 MTP_DRAFT_COMPUTE_MIB_AT0 = 81.7        # compute buffer line: MiB at a micro-batch of 0 ...
 MTP_DRAFT_COMPUTE_MIB_PER_UB = 0.2826   # ... plus MiB per token of the draft micro-batch
-MTP_DRAFT_HNEXTN_MIB = 64.1
+MTP_DRAFT_HNEXTN_MIB = 64.1             # h_nextn buffer at 32k; LAUNCHER-1516: it grows with the context (128.12 MiB at 64k, PC n1219gain 060, Qwen4-35B-A3B, sessions/chain32/files/records/l1516_q4_64k_1219), so it is scaled by ctx / 32k above 32k
 
 
 def mtp_draft_kv_bytes(path, ctx):
@@ -1344,9 +1344,12 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub):
     # has only 32k of. Measured on the PC (Qwen3.6-35B-A3B Q4_K_M, patched kit v0.3.10.1, -ub 2048, MTP on, server logs: 128k in chain31 records t1bisect_20261206/run1_A/server-1-mc.err.log:259, 256k in sp_1213/n1213sp_spill_draft_1_A and spill_20261206/run1_A): the draft's compute buffer was 682.06 MiB at 128k and 1196.06 MiB at
     # 256k, i.e. 514 MiB per 128k = exactly 2 B x 2048 x 131072. The old estimate (660 MiB at every context) was 488 MiB short at 256k.
     mask = draft_ub * (ctx - MTP_DRAFT_FIT_CTX) * 2 / 1048576 if ctx > MTP_DRAFT_FIT_CTX and not score else 0.0      # a model with an indexer keeps its (assumed, larger) score term alone: the two are not stacked on a guess
-    est = kv + MTP_DRAFT_HNEXTN_MIB + comp + score + mask
+    # LAUNCHER-1516: on a model with a sparse-attention indexer (Qwen4) h_nextn is 64.1 at 32k and 128.1 measured at 64k (two points, one model: a forecast for 128k+); Qwen3.6 (no indexer) was 16 MiB at 128k
+    # and 256k (tests/mtp_budget_test.py), so it keeps the constant
+    hn = MTP_DRAFT_HNEXTN_MIB * (max(1.0, ctx / MTP_DRAFT_FIT_CTX) if mtp_has_indexer(path) else 1.0)
+    est = kv + hn + comp + score + mask
     floor = MTP_DRAFT_GIB * 1024
-    parts = (f"{kv_text} + h_nextn {MTP_DRAFT_HNEXTN_MIB:.0f} + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
+    parts = (f"{kv_text} + h_nextn {hn:.0f}" + (" (grows with the context on a model with an indexer: 64 at 32k, 128 measured at 64k)" if hn != MTP_DRAFT_HNEXTN_MIB else "") + f" + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
              f"(our laptop, one model, 32k, -ub 512 and 2048: a forecast" + ("; -ub 4096 is past the measured points" if draft_ub > 2048 else "") + ")"
              + (f" + indexer scores {score:.0f} for the context above 32k (assumed: ub x ctx x 4 B, not measured; a mask of 2 B x ub x ctx may come on top of it on such a model, not checked: no draft log of one above 32k)" if score else "")
              + (f" + attention mask {mask:.0f} for the context above 32k (draft micro-batch x context x 2 B; measured on our PC at 128k and 256k, one model: a forecast for others, it errs high there by about 360 MiB)" if mask else "")
