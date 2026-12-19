@@ -5049,7 +5049,7 @@ def _loop_case_why(t, cmd, model):
     wide = loop_wide_ctx(arg_after(cmd, "-c", "--ctx-size"))
     if not getattr(t, "loop_switched", False):
         # LAUNCHER-1303 (R22, misleading message): with --always-plugin / --fast / --hybrid the engine was asked for, loop_keeps_stock is never reached and the line said "outside its scope"
-        asked = [f for f, on in (("--always-plugin", getattr(t, "always_plugin", False)), ("--fast", getattr(t, "fast", None)), ("--hybrid", getattr(t, "hybrid", False))) if on]
+        asked = [f for f, on in (("--always-plugin", getattr(t, "always_plugin", False)), ((f"--approx {t.fast_from_approx}" if getattr(t, "fast_from_approx", None) else "--fast"), getattr(t, "fast", None)), ("--hybrid", getattr(t, "hybrid", False))) if on]
         return "the switch's conditions do not hold: " + (getattr(t, "loop_switch_why", None) or (
             f"you asked for the plugin ({' / '.join(asked)}), so plain llama-server was not considered; on this model the plugin was slower at short context: our test PC (RX 9070 XT 16 GB, Windows), "
             "Inkling 2 Mini UD-IQ4_XS, 16k, 6-turn replay, A B B A, n=2 each (forecast): prompt 384 tok/s on the plugin against 769 on plain llama-server (-ub 512, the launcher's own pick), "
@@ -5063,7 +5063,7 @@ def _loop_case_why(t, cmd, model):
     if (t.loop_cpu_loop != 2) if wide else (t.loop_cpu_loop != 0):
         return f"{t.loop_cpu_loop} loop layer(s) on the CPU, not the measured {2 if wide else 0}", False
     ub = arg_after(cmd, "-ub", "--ubatch-size")
-    if str(getattr(t, "ub", "auto")) != "auto" and str(ub) != str(LOOP_DEFAULT_UB):          # LAUNCHER-1303 (R22): a typed -ub other than the measured one moves the engine: say so
+    if str(ub) not in (str(LOOP_DEFAULT_UB), str(getattr(t, "loop_ub_step", None))):          # LAUNCHER-1303 (R22): a -ub other than the measured one (typed, or after --; the launcher itself only picks 512 or its step) moves the engine: say so
         return f"your -ub {ub} is not the measured -ub {LOOP_DEFAULT_UB} (a typed -ub keeps the plugin: the plain llama-server case was measured at -ub {LOOP_DEFAULT_UB} only)", False
     return (f"the final command left the measured case (-ub {ub}, op-offload {'off' if '--no-op-offload' in cmd else 'on'}, or the CPU layers changed by a later stage such "
             "as the commit check)"), False
@@ -7302,6 +7302,7 @@ def approx_stage(a, model):
         raise SystemExit(str(e))
     if r["fast"] and not a.fast:
         a.fast = r["fast"]
+        a.fast_from_approx = a.approx            # critic #6 low: the lines that name the flag say --approx, not --fast, when --approx set it
     a.approx_kv, a.approx_spec = r["kv"], r["spec"]
     if r["kv"] and not a.fast and not getattr(a, "long_prompt", False) and not a.no_long_prompt:
         a.long_prompt = a.lp_from_approx = True              # (lp_from_approx: set by --approx, not typed by the user: the 35B rules below treat it like the default) safe keeps the long-prompt mode where it applies (-ub 4096 with the same 8-bit KV cache); kv_stage turns the KV cache on anyway where it does not

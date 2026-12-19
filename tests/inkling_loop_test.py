@@ -694,6 +694,10 @@ for _kw, _word in (({"always_plugin": True}, "--always-plugin"), ({"fast": "kv"}
     if _kw:
         check("769" in _w and "384" in _w and "forecast" in _w and "test PC" in _w, f"{_word}: the line carries the measured prompt-speed cost of the plugin on this model, labelled")
 
+_w = mc._loop_case_why(types.SimpleNamespace(loop_switched=True, loop_opo=True, loop_cpu_loop=0, ub="auto"), ["-c", "16384", "-ub", "1024"], "m.gguf")[0]      # a -ub 1024 after -- : a.ub stays auto
+check("your -ub 1024" in _w, f"a -ub 1024 after -- is named too: {_w[:50]}")
+_w = mc._loop_case_why(types.SimpleNamespace(loop_switched=False, fast="kv", fast_from_approx="careful"), ["-c", "16384"], "m.gguf")[0]
+check("--approx careful" in _w and "(--fast)" not in _w, f"--approx careful names itself, not --fast: {_w[60:130]}")
 _w = mc._loop_case_why(types.SimpleNamespace(loop_switched=True, loop_opo=True, loop_cpu_loop=0, ub="1024"), ["-c", "16384", "-ub", "1024"], "m.gguf")[0]
 check("your -ub 1024" in _w and "measured -ub 512" in _w, f"a typed -ub 1024 is named as the reason the plugin keeps the engine: {_w[:60]}")
 print("inkling_loop_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
