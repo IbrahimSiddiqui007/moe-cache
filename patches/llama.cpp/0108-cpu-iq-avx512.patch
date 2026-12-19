@@ -1,9 +1,9 @@
 diff --git a/ggml/src/ggml-cpu/arch/x86/iq-avx512.h b/ggml/src/ggml-cpu/arch/x86/iq-avx512.h
 new file mode 100644
-index 000000000..c59221ab2
+index 000000000..e725e8f63
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/arch/x86/iq-avx512.h
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,276 @@
 +// AVX-512 VBMI + VNNI dot kernels for IQ3_XXS and IQ3_S x Q8_K (moe-cache patch 0108, ENGINE-1569).
 +//
 +// Bit-identical to the AVX2 kernels in quants.c: the 8 int32 partial sums per 256-weight block
@@ -15,6 +15,7 @@ index 000000000..c59221ab2
 +// Included by quants.c only when IQ512_ENABLED is defined (AVX512F/BW/VBMI/VNNI at compile time).
 +// Off by default (moe-cache rule: patches ship off until a paired run wins); GGML_IQ_AVX512=1 turns it on.
 +#pragma once
++#include <stdio.h>
 +#include <stdint.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -138,6 +139,9 @@ index 000000000..c59221ab2
 +    if (on < 0) {
 +        const char * e = getenv("GGML_IQ_AVX512");
 +        on = (e && e[0] && e[0] != '0') ? 1 : 0;
++        if (on) {
++            fprintf(stderr, "ggml-cpu: IQ AVX-512 dot kernels on (GGML_IQ_AVX512=1: iq3_xxs, iq3_s)\n");
++        }
 +    }
 +    return on;
 +}

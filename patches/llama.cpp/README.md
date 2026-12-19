@@ -215,7 +215,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Off = stock:** the scheduler calls the function only on the hand-over path; with the switch off, or on a device without a separate transfer queue, nothing changes.
 
-## 0108-cpu-iq-avx512 (ENGINE-1569; off unless GGML_IQ_AVX512=1)
+## 0108-cpu-iq-avx512 (ENGINE-1569; off unless GGML_IQ_AVX512=1; when on it prints "ggml-cpu: IQ AVX-512 dot kernels on" once to stderr)
 
 **What:** AVX-512 (F/BW/VBMI/VNNI) dot kernels for IQ3_XXS and IQ3_S x Q8_K in `ggml/src/ggml-cpu/arch/x86/quants.c` (new `iq-avx512.h`). Upstream has only AVX2 kernels for these types; the zen4 / icelake / sapphirerapids CPU variants run the AVX2 code. The grid values are fetched 64 indices at a time through byte-plane tables (`vpermi2b`) instead of 64 scalar loads and inserts. Only builds with those four AVX-512 extensions compile it in; AVX2 builds are unchanged. The moe-cache executor calls ggml's `vec_dot`, so the switch covers both the plugin path and stock `-ncmoe`.
 
