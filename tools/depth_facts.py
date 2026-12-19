@@ -14,13 +14,13 @@ n_predict 800; one request per document (all questions at the end): no prefix re
 BAR (written before any run, R16): an arm PASSES when, on every seed, its correct count is at least the q8_0/q8_0 arm's minus 1 (per 24 questions) and it shows
 no loop and no missing answer lines beyond the reference's. The f16 arm is the floor of the method: if f16 itself scores far below 24, the depth is too hard for the
 model and the comparison is weak (the report says so). All figures are forecasts (one prompt per seed; laptop CUDA, not the PC's Vulkan; say so).
-compare refuses (verdict MISMATCH) two runs that differ in generator version, target tokens, question count, model, build or context size, or a seed whose prompt
-sizes differ by more than 2 %; a seed where the reference answers under half the questions right makes the verdict WEAK (never PASS); an arm with no answer line
+compare refuses (verdict MISMATCH) two runs that differ in generator version, target tokens, question count, model, build or context size, or a seed whose rendered prompt
+differs (prompt_sha256) or whose prompt sizes differ by more than 2 %; a field missing or empty in either run is MISMATCH (not recorded); a seed where the reference answers under half the questions right makes the verdict WEAK (never PASS); an arm with no answer line
 at all on a seed fails; two missing answers never count as agreement (critic 7d636f2a high 3).
 Questions sit across the whole document (critic 7d636f2a med 4: GEN 1 put them all in the first third, about 60 % deep with the corrections); GEN 2 documents and
 questions differ from GEN 1 ones, so GEN 1 records are not compared with GEN 2 ones."""
 GEN = 2
-import argparse, json, os, random, re, sys, time
+import argparse, hashlib, json, os, random, re, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 
@@ -118,12 +118,14 @@ def make(seed, target_tokens, n_q=24, count_tokens=None):
 
 
 def parse(text, n_q):
-    """'Q<n>: answer' lines -> {n: answer} (the last line for a number wins)."""
+    """'Q<n>: answer' lines -> {n: answer} (the last line for a number wins). An answer never runs onto the next line, and one that is empty or only punctuation
+    is no answer (critic b16e4ae9: 'Q1:' followed by 'Q2: 123' read Q1 as 'Q2: 123', and 'Q3: ...' as an empty answer that could agree with another empty one)."""
     out = {}
-    for m in re.finditer(r"(?mi)^\s*\**Q(\d+)\**\s*[:.)-]\s*(.+?)\s*$", text):
+    for m in re.finditer(r"(?mi)^[ \t]*\**Q(\d+)\**[ \t]*[:.)-][ \t]*(.*?)[ \t]*$", text):
         n = int(m.group(1))
-        if 1 <= n <= n_q:
-            out[n] = m.group(2).strip().strip("`*. ")
+        v = m.group(2).strip().strip("`*. ")
+        if 1 <= n <= n_q and re.search(r"\w", v):
+            out[n] = v
     return out
 
 
@@ -151,13 +153,14 @@ def cmd_run(a):
         text, qs = make(seed, a.tokens, a.questions, tok)
         body = {"messages": [{"role": "user", "content": text}], "chat_template_kwargs": {"enable_thinking": False}}
         prompt = Y.post(a.url, "/apply-template", body)["prompt"]
+        psha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()          # the rendered prompt: two compared runs must have sent the same one
         t0 = time.time()
         r = Y.post(a.url, "/completion", {"prompt": prompt, "n_predict": 800, "temperature": 0, "top_k": 1, "top_p": 1.0, "min_p": 0.0, "repeat_penalty": 1.0,
                                           "seed": 1, "cache_prompt": False, "return_tokens": True}, a.timeout)
         ans = parse(r.get("content", ""), len(qs))
         sc = score(qs, ans)
         toks = r.get("tokens") or []
-        rec = {"seed": seed, "prompt_tokens": (r.get("timings") or {}).get("prompt_n") or r.get("tokens_evaluated"), "wall_s": round(time.time() - t0, 1),
+        rec = {"seed": seed, "prompt_sha256": psha, "prompt_tokens": (r.get("timings") or {}).get("prompt_n") or r.get("tokens_evaluated"), "wall_s": round(time.time() - t0, 1),
                "timings": r.get("timings"), "content": r.get("content", ""), "answers": {str(k): v for k, v in ans.items()}, "score": sc,
                "correct": sum(1 for x in sc if x), "missing": sum(1 for x in sc if x is None), "loop": bool(toks) and Y.has_loop(toks),
                "questions": qs}
@@ -168,7 +171,7 @@ def cmd_run(a):
     return 0
 
 
-SAME_KEYS = ("gen", "tokens", "questions", "model", "build", "n_ctx")      # what two compared runs must share (a key neither run recorded is not compared)
+SAME_KEYS = ("gen", "tokens", "questions", "model", "build", "n_ctx")      # what two compared runs must share; missing or empty in either = MISMATCH (critic b16e4ae9)
 
 
 def compare(ref, arms):
@@ -181,20 +184,24 @@ def compare(ref, arms):
         lines.append(f"WEAK REFERENCE: under half right on seed(s) {weak_ref}: the depth is too hard for the model there, no arm can PASS on it")
     for arm in arms:
         ok, weak, parts = True, False, []
-        diff = [k for k in SAME_KEYS if (k in ref or k in arm) and ref.get(k) != arm.get(k)]
+        diff = [k for k in SAME_KEYS if ref.get(k) in (None, "") or arm.get(k) in (None, "") or ref.get(k) != arm.get(k)]
         if diff:
             verdicts[arm["label"]] = "MISMATCH"
-            lines.append(f"{arm['label']}: MISMATCH: not the same test as the reference (" + ", ".join(f"{k} {ref.get(k)!r} vs {arm.get(k)!r}" for k in diff) + ")")
+            lines.append(f"{arm['label']}: MISMATCH: not the same test as the reference (" + ", ".join(
+                f"{k} {ref.get(k) if ref.get(k) not in (None, '') else 'not recorded'!r} vs {arm.get(k) if arm.get(k) not in (None, '') else 'not recorded'!r}" for k in diff) + ")")
             continue
+        mism = []
         for s in arm["seeds"]:
             r = rs.get(s["seed"])
             if r is None or r["questions"] != s["questions"]:
                 parts.append(f"seed {s['seed']}: no matching reference (different questions)"); ok = False; continue
+            if not r.get("prompt_sha256") or r.get("prompt_sha256") != s.get("prompt_sha256"):
+                mism.append(f"seed {s['seed']}: the rendered prompt differs from the reference's (or was not recorded)"); continue
             pr, ps = r.get("prompt_tokens"), s.get("prompt_tokens")
             if pr and ps and abs(pr - ps) > 0.02 * max(pr, ps):
-                parts.append(f"seed {s['seed']}: prompt sizes differ ({ps} vs ref {pr} tokens)"); ok = False; continue
+                mism.append(f"seed {s['seed']}: prompt sizes differ ({ps} vs ref {pr} tokens)"); continue
             n = len(s["score"])
-            agree = sum(1 for i in range(n) if s["answers"].get(str(i + 1)) is not None and s["answers"].get(str(i + 1)) == r["answers"].get(str(i + 1)))
+            agree = sum(1 for i in range(n) if s["answers"].get(str(i + 1)) and s["answers"].get(str(i + 1)) == r["answers"].get(str(i + 1)))
             parts.append(f"seed {s['seed']} {s['correct']}/{n} (ref {r['correct']}), same answer as ref {agree}/{n}"
                          + (", LOOP" if s["loop"] else "") + (f", {s['missing']} missing" if s["missing"] else ""))
             if s["correct"] < r["correct"] - 1 or s["loop"] or s["missing"] > r["missing"] or s["missing"] >= n:
@@ -204,6 +211,9 @@ def compare(ref, arms):
         missing_seeds = set(rs) - {s["seed"] for s in arm["seeds"]}
         if missing_seeds:
             parts.append(f"seeds not run: {sorted(missing_seeds)}"); ok = False
+        if mism:              # the docstring's MISMATCH: not the same test (critic b16e4ae9: a prompt-size difference gave FAIL)
+            verdicts[arm["label"]] = "MISMATCH"
+            lines.append(f"{arm['label']}: MISMATCH: " + "; ".join(mism + parts)); continue
         verdicts[arm["label"]] = "FAIL" if not ok else "WEAK" if weak else "PASS"
         lines.append(f"{arm['label']}: {verdicts[arm['label']]}: " + "; ".join(parts))
     return lines, verdicts
@@ -221,8 +231,9 @@ def main():
         return cmd_run(a)
     if a.cmd == "compare":
         load = lambda f: json.load(open(f, encoding="utf-8"))
-        lines, _ = compare(load(a.ref), [load(x) for x in a.arms])
-        print("\n".join(lines)); return 0
+        lines, verdicts = compare(load(a.ref), [load(x) for x in a.arms])
+        print("\n".join(lines))
+        return 0 if verdicts and all(v == "PASS" for v in verdicts.values()) else 1        # a script can act on the exit code: 0 only when every arm passed
     text, qs = make(a.seed, a.tokens, a.questions)
     print(text); print(json.dumps(qs, indent=1)); return 0
 

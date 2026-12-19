@@ -41,7 +41,8 @@ rev = next(i for i, q in enumerate(q1) if q["kind"] == "reverse")
 check(D.score(q1, {rev + 1: q1[rev]["answer"].upper()})[rev] is True, "score: a reverse answer matches the name case-blind")
 def run(label, correct, missing=0, loop=False, qs=q1):
     sc_ = [True] * correct + [False] * (24 - correct - missing) + [None] * missing
-    return {"label": label, "seeds": [{"seed": 1, "questions": qs, "score": sc_, "correct": correct, "missing": missing, "loop": loop, "answers": {}}]}
+    return {"label": label, "gen": D.GEN, "tokens": 65536, "questions": 24, "model": "m.gguf", "build": "b1", "n_ctx": 70000,
+            "seeds": [{"seed": 1, "questions": qs, "score": sc_, "correct": correct, "missing": missing, "loop": loop, "answers": {}, "prompt_sha256": "p1"}]}
 ref = run("q8_0", 22)
 _, v = D.compare(ref, [run("a", 21), run("b", 20), run("c", 22, loop=True), run("d", 22, missing=1), run("e", 23, qs=q2)])
 check(v == {"a": "PASS", "b": "FAIL", "c": "FAIL", "d": "FAIL", "e": "FAIL"}, f"compare: the bar (>= ref - 1, no loop, no extra missing, same questions) ({v})")
@@ -59,7 +60,31 @@ check(v == {"a": "WEAK"}, f"compare: a reference under half right gives WEAK, no
 r1, r2 = run2("q8_0", 22), run2("a", 22)
 r1["seeds"][0]["prompt_tokens"], r2["seeds"][0]["prompt_tokens"] = 65000, 33000
 _, v = D.compare(r1, [r2])
-check(v == {"a": "FAIL"}, f"compare: a seed with another prompt size is refused ({v})")
+check(v == {"a": "MISMATCH"}, f"compare: a seed with another prompt size is MISMATCH, as documented ({v})")
+# critic b16e4ae9: identity fields that are missing or empty never compare equal; the rendered prompt is compared; the parser stays on its line
+_, v = D.compare(run2("q8_0", 22, build=""), [run2("a", 22, build="")])
+check(v == {"a": "MISMATCH"}, f"compare: an empty build in both runs is MISMATCH (not recorded), not equal ({v})")
+_, v = D.compare(run2("q8_0", 22, model=None), [run2("a", 22, model=None)])
+check(v == {"a": "MISMATCH"}, f"compare: a model recorded in neither run is MISMATCH ({v})")
+r1, r2 = run2("q8_0", 22), run2("a", 22); r2["seeds"][0]["prompt_sha256"] = "p2"
+_, v = D.compare(r1, [r2])
+check(v == {"a": "MISMATCH"}, f"compare: another rendered prompt is MISMATCH ({v})")
+pa = D.parse("Q1:\nQ2: 123\nQ3: ...\nQ4: 456", 24)
+check(pa == {2: "123", 4: "456"}, f"parse: an empty Q1 does not swallow the Q2 line, and a punctuation-only Q3 is no answer ({pa})")
+e1, e2 = run2("q8_0", 22), run2("a", 22)
+e1["seeds"][0]["answers"], e2["seeds"][0]["answers"] = {"1": ""}, {"1": ""}
+lines, _ = D.compare(e1, [e2])
+check("same answer as ref 0/24" in lines[-1], f"compare: two empty answers never agree ({lines[-1][:80]})")
+import json as _j, tempfile as _tf, contextlib as _cl, io as _io
+with _tf.TemporaryDirectory() as _d:
+    fr, fa, fb = (os.path.join(_d, x) for x in ("r.json", "a.json", "b.json"))
+    _j.dump(run2("q8_0", 22), open(fr, "w")); _j.dump(run2("a", 22), open(fa, "w")); _j.dump(run2("b", 15), open(fb, "w"))
+    codes = []
+    for arms in ([fa], [fa, fb]):
+        sys.argv = ["depth_facts.py", "compare", fr] + arms
+        with _cl.redirect_stdout(_io.StringIO()):
+            codes.append(D.main())
+    check(codes == [0, 1], f"compare CLI: exit 0 only when every arm passes ({codes})")
 # critic 7d636f2a med 4: questions across the whole document
 for seed in (1, 2, 3):
     _, qs = D.make(seed, 20000)

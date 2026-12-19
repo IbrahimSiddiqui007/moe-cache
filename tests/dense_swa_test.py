@@ -67,6 +67,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check(gp.kv_bytes(g3, 131072, swa_full=True) == 48 * 131072 * per_tok_layer, "gemma3 with --swa-full: every layer keeps the whole context")
     f_full = gp.dense_gpu_fit(g3, 131072, 64 * 2**30, swa_full=True); f_def = gp.dense_gpu_fit(g3, 131072, 64 * 2**30)
     check(f_full and f_def and f_full["kv_gib"] > 4 * f_def["kv_gib"], "dense_gpu_fit passes --swa-full to the KV size")
+    # critic b16e4ae9: a stored load sized at another -ub or --swa-full mode is not used for a model with window layers; a plain model's load always is
+    rec = {"ub": 512, "np": 4, "swa_full": False}
+    check(mc.measured_kv_applies(g3, 131072, ("f16", "f16"), rec, 512, False), "measured load: same -ub and window mode -> used")
+    check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), rec, 2048, False), "measured load at -ub 512 is not used for a -ub 2048 plan of a window model")
+    check(not mc.measured_kv_applies(g3, 131072, ("f16", "f16"), rec, 512, True), "measured load without --swa-full is not used for a --swa-full plan")
     check(mc.swa_full_in(["-c", "4096", "--swa-full"]) and not mc.swa_full_in(["-c", "4096"]), "swa_full_in reads --swa-full from the server arguments")
     check(q8 == 8 * 131072 * 8 * 256 * (ek + ev) + 40 * pad(4608) * 8 * 256 * (ek + ev), "gemma3 q8_0: the same cells at q8_0 bytes per value")
     full_would_be = 48 * 131072 * per_tok_layer
@@ -97,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(gp.kv_bytes(gs, 32768) is None, "a pattern array shorter than the layer count: None")
     # --- a model without a window is unchanged (the old path) ---
     gn = os.path.join(tmp, "plain.gguf"); make(gn, "llama", 32, 32, 8, 128)
+    check(mc.measured_kv_applies(gn, 32768, ("f16", "f16"), rec, 2048, True), "a model without window layers: the stored load holds at any -ub")
     check(gp.kv_bytes(gn, 32768) == 32 * 32768 * 8 * 128 * F16 + 0, "a plain dense model: unchanged (32 layers x ctx)")
     # --- dense_gpu_fit now answers for gemma3 (it returned None before), and the f16 / q8_0 pair differs ---
     f16 = gp.dense_gpu_fit(g3, 131072, 16 * 2**30, False); f8 = gp.dense_gpu_fit(g3, 131072, 16 * 2**30, True)
