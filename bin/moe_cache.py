@@ -5356,6 +5356,14 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 kw["loop_n_head"] = 0
                 if lm_ and not (a.exact or a.cpu_only) and loop_compact_ub(a, ls)[0]:
                     kw["loop_compact"] = True       # PATCH-1336: plan at -ub <= LOOP_COMPACT_MAX_UB with the measured compact-bias buffer (gguf_plan.loop_compact_mib)
+            elif getattr(a, "loop_ub_over", False) and lm_ and kw.get("plugin") and loop_rule_compact_why(a, extra, ls, lm_, over_ok=True)[0]:
+                # LAUNCHER-1598 (R22, PC 64k 2026-12-19: a typed -ub 4096 kept 24 expert layers on the CPU where the default keeps 10, 4 GB of the card unused): above -ub 1024 the plan
+                # counted the DENSE bias (2 x ctx x -ub x heads x 4 B = 48 GiB at 64k -ub 4096) that a Vulkan b12931+ llama-server with flash attention on does not build. Same scope
+                # as the compact rule, the line carried up linearly in -ub (forecast, said in the plan line). No op-offload room: the plugin runs it with op-offload off.
+                kw["loop_n_head"] = 0
+                kw["loop_compact"] = True
+                kw["loop_compact_over"] = True
+                a.loop_over_compact = True
             elif _lrc_on:
                 # INKLING-1250 (128k cliff, 12-11; review F9): the old rule's plan (the plugin engine) counted a DENSE relative-position bias (2 x ctx x -ub x heads x 4 B: 3 GiB
                 # at 128k -ub 128) that a Vulkan llama-server of b12931+ with flash attention on does not build (compact bias; the engine does not change llama.cpp's
@@ -7876,7 +7884,7 @@ def loop_compact_sizing_on():
     return os.environ.get("MOE_CACHE_LOOP_COMPACT_SIZING", "").strip().lower() not in ("0", "false", "no", "off")
 
 
-def loop_rule_compact_why(a, extra, ls, lm):
+def loop_rule_compact_why(a, extra, ls, lm, over_ok=False):
     """(on, why_off): on = loop_rule_compact. why_off names the switch that kept the old dense-bias sizing when the hardware scope holds (a known looped arch on a Vulkan
     llama-server >= LOOP_COMPACT_BIAS_BUILD), else None (out of scope: nothing to say). INKLING-1250 critic d14a8412 (R22): the skip is printed, not silent."""
     if not lm or lm[0] not in LOOP_KNOWN_ARCHS or not getattr(a, "vulkan_listing", False):
@@ -7888,7 +7896,7 @@ def loop_rule_compact_why(a, extra, ls, lm):
     for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "MOE_CACHE_LOOP_FIT=1"),
                       (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "MOE_CACHE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
                       (not loop_compact_sizing_on(), "MOE_CACHE_LOOP_COMPACT_SIZING=0"),
-                      (getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB), f"your -ub is above {LOOP_COMPACT_MAX_UB} (no compact figure there)")):
+                      ((not over_ok) and (getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB)), f"your -ub is above {LOOP_COMPACT_MAX_UB} (no compact figure there)")):
         if cond:
             return False, why
     return True, None

@@ -201,6 +201,17 @@ o, n = gguf_plan.tune(INK, 32768, free=11 * GiB, want_cache=False, loop_n_head=0
 check(n["compute_mib"] > 770 and o["compute_mib"] <= 990, f"32k: the compact plan counts {n['compute_mib']:.0f} MiB at -ub {n['ub']} where the generic table said {o['compute_mib']:.0f} at -ub {o['ub']} (real 1585 at 1024)")
 check('kw["loop_compact"] = True' in src, "the launcher passes loop_compact when the opt-in compact rule is on")
 
+# 9. LAUNCHER-1598: a typed -ub above 1024 on a compact-bias build is planned with the compact line carried up in -ub, not the dense bias (48 GiB at 64k -ub 4096)
+_kw9 = dict(free=13.58 * GiB, want_cache=False, ub=4096, plugin=True, loop_compact_fit=True)
+_d = gguf_plan.tune(INK, 65536, loop_n_head=24, **_kw9)
+_c = gguf_plan.tune(INK, 65536, loop_n_head=0, loop_compact=True, loop_compact_over=True, **_kw9)
+check(_d["compute_mib"] > 40000 and abs(_c["compute_mib"] - gguf_plan.loop_compact_mib(65536, 4096, True)) < 2 and int(_c["n_cpu_moe"]) <= int(_d["n_cpu_moe"]),
+      f"typed -ub 4096 at 64k: compute {_d['compute_mib']:.0f} MiB (dense bias) -> {_c['compute_mib']:.0f} (compact line), CPU layers {_d['n_cpu_moe']} -> {_c['n_cpu_moe']}")
+_why = next((x.get("why", "") for x in _c["inputs"] if x["setting"] == "gpu_compute_mib"), "")
+check("above the largest measured -ub" in _why and "forecast" in _why, "the plan line says the figure is carried above the measured -ub (forecast)")
+src8 = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "moe_cache.py")).read()
+check('kw["loop_compact_over"] = True' in src8 and "over_ok=True" in src8, "the launcher passes loop_compact_over for a typed -ub above 1024 inside the compact scope")
+
 # 8. INKLING-1250: the compact-bias default plans at -ub <= 512 and keeps room for op-offload's copies only when layers are on the CPU
 for f in (11.0, 13.74, 15.06):
     kw = dict(free=f * GiB, want_cache=False, loop_n_head=0, loop_compact=True, loop_ub_max=512, plugin=False)

@@ -1756,7 +1756,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, mtp_head_loaded=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, loop_stage_by_tensor=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, loop_stage_by_tensor=False, loop_compact_over=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1941,7 +1941,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             # measured at the last load with this context, micro-batch and KV type. The record does not say whether op-offload ran then, so with room asked for its copies
             # the estimate is the floor (INKLING-1250: never under-reserve)
             return max(mbuf[u]["compute_mib"], loop_compact_mib(ctx, u, loop_compact_fit) + loop_stage_mib) if loop_stage_mib else mbuf[u]["compute_mib"]
-        if loop_compact and u <= LOOP_COMPACT_MAX_UB:
+        if loop_compact and (u <= LOOP_COMPACT_MAX_UB or loop_compact_over):      # LAUNCHER-1598: loop_compact_over = the line carried above the measured -ub (forecast)
             return loop_compact_mib(ctx, u, loop_compact_fit) + loop_stage_mib         # PATCH-1336: compact bias (b12931+): measured line, no dense term; + op-offload's staging (INKLING-1250)
         if loop_n_head and u <= 512:
             return loop_base_mib(ctx, u)            # a looped model at the rule's -ub 128..512: the part besides the bias (loop_base_mib; the Flash-Next table was 13x too high)
@@ -2066,12 +2066,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                  f"(max of 10 % and 256 MiB; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub}): the same llama.cpp base tag, another build of it; this build's own load replaces it")
         else:
             note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
-    elif loop_compact and ub <= LOOP_COMPACT_MAX_UB:
+    elif loop_compact and (ub <= LOOP_COMPACT_MAX_UB or loop_compact_over):
         note("gpu_compute_mib", comp or 0, "constant", (f"compute buffer at -ub {ub}: looped model with the compact bias, our PC's fit of its recorded loads (RX 9070 XT, "
              f"Windows Vulkan, Inkling 2 Mini, 8k-128k, -ub 128-1024: -ub/128 x ({LOOP_COMPACT_FIT[0]} + {LOOP_COMPACT_FIT[1]} x context) MiB, +{LOOP_COMPACT_FIT_MARGIN - 1:.0%})"
              if loop_compact_fit else f"compute buffer at -ub {ub}: looped model with the compact bias, {LOOP_COMPACT_MIB128} MiB per 128 of -ub "
              "(laptop 4060 Vulkan, b12931, n=1) or the dense-era PC fit, the larger, +15 % (errs high: not measured on this kind of GPU)") + (f"; plus {loop_stage_mib:.0f} MiB for the experts op-offload copies to the GPU "
-             "(the largest expert tensor of the layers on the CPU +8 %, file header)" if loop_stage_mib else ""))
+             "(the largest expert tensor of the layers on the CPU +8 %, file header)" if loop_stage_mib else "")
+             + (f"; -ub {ub} is above the largest measured -ub ({LOOP_COMPACT_MAX_UB}): the line is carried up linearly in -ub, a forecast (not measured; the old dense-bias figure, tens of GiB at long context, is not what a compact-bias build allocates)" if ub > LOOP_COMPACT_MAX_UB else ""))
     elif not rule and shape_buffer(ub):
         own = shape_buffer(ub)
         compute_note = own[2]
