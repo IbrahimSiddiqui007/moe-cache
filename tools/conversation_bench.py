@@ -163,6 +163,48 @@ def server_ctx(url, api_key, timeout=10):
         return None
 
 
+# ---------------------------------------------------------------- TOOLS-1614: what drafting the server really ran (plan review F10)
+def server_spec_types(url, api_key="", timeout=10):
+    """The server's own list of speculative types from GET /props (`speculative.types`, llama.cpp b12969 server-task.cpp): a list of lower-case names, [] when the server says it has none
+    (or the value is "none"), None when /props does not answer or has no such field (not recorded: never a guess)."""
+    try:
+        c, base = _conn(url, timeout)
+        c.request("GET", base + "/props", headers={"Authorization": "Bearer " + api_key} if api_key else {})
+        r = c.getresponse(); body = r.read(); c.close()
+        j = json.loads(body)
+    except Exception:
+        return None
+    sp = j.get("speculative") if isinstance(j, dict) else None
+    if not isinstance(sp, dict) or "types" not in sp:
+        return None
+    t = sp["types"]
+    t = [t] if isinstance(t, str) else (list(t) if isinstance(t, (list, tuple)) else [])
+    t = [str(x).strip().lower() for x in t if str(x).strip() and str(x).strip().lower() != "none"]
+    return t
+
+
+def drafting_label(types, draft_n):
+    """-> 'mtp' | 'ngram' | 'both' | 'none' | 'draft' (another speculative type, e.g. a draft model) | 'not recorded'. types: server_spec_types(); draft_n: the sum of the responses' timings.draft_n
+    (None = no response carried the field). The server's types decide; draft_n > 0 with no types shown still says drafting ran."""
+    names = types or []
+    mtp = any("mtp" in x for x in names)
+    ng = any("ngram" in x for x in names)
+    other = any(("mtp" not in x and "ngram" not in x) for x in names)
+    if mtp and ng:
+        return "both"
+    if mtp:
+        return "mtp"
+    if ng:
+        return "ngram"
+    if other:
+        return "draft"
+    if types is None and draft_n is None:
+        return "not recorded"
+    if draft_n:
+        return "draft"
+    return "none"
+
+
 def count_tokens(url, api_key, text, timeout=30):
     """The server's own token count of `text` (POST /tokenize); None when the server has no such endpoint or does not answer. The turn planning uses it instead of a
     characters-per-token guess: code and logs are much denser than 3 characters per token, and with 256-token answers the guess let a request run over the context."""
@@ -601,7 +643,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                "depth_before": prompt_len, "depth_after": (prompt_len + pred_n) if prompt_len is not None and pred_n is not None else None,
                "prompt_n": tm.get("prompt_n"), "cache_n": tm.get("cache_n"), "prompt_ms": tm.get("prompt_ms"),
                "prompt_tps": round(tm["prompt_per_second"], 2) if tm.get("prompt_per_second") is not None else None,
-               "predicted_n": pred_n, "predicted_ms": tm.get("predicted_ms"),
+               "predicted_n": pred_n, "predicted_ms": tm.get("predicted_ms"), "draft_n": tm.get("draft_n"), "draft_n_accepted": tm.get("draft_n_accepted"),
                "decode_tps": round(tm["predicted_per_second"], 2) if tm.get("predicted_per_second") is not None else None,
                "ttft_s": round(r["ttft_s"], 3) if r["ttft_s"] is not None else None, "wall_s": round(r["wall_s"], 2),
                "hits_dec": delta(s0, s1, "hits_dec"), "misses_dec": delta(s0, s1, "misses_dec"),
@@ -679,6 +721,12 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                 "the run is not called identical")
         elif not run["forced_prompts_identical"]:
             log("WARNING: --force-answers: not every request equalled the reference's: the agreement figures do not compare like with like")
+    spec_types = server_spec_types(url, api_key)          # TOOLS-1614 (F10): read once, after the run (the server is up); the responses' draft_n are summed per turn
+    dn = [t["draft_n"] for t in turns if t.get("draft_n") is not None]
+    run["drafting"] = {"label": drafting_label(spec_types, sum(dn) if dn else None), "types": spec_types, "types_source": "GET /props speculative.types" if spec_types is not None else "not recorded",
+                       "draft_n": sum(dn) if dn else None,
+                       "draft_n_accepted": sum(t["draft_n_accepted"] for t in turns if t.get("draft_n_accepted") is not None) if dn else None,
+                       "turns_with_draft": sum(1 for t in turns if (t.get("draft_n") or 0) > 0), "turns_with_field": len(dn)}
     run["bands"] = bands(turns, ctx)
     run["thinking"] = not no_think
     run["reasoning_effort_sent"] = effort_value(reasoning_effort) if effort_on else None
@@ -978,6 +1026,7 @@ def build_record(runs, a):
         e["thinking_not_off_turns"] = (run.get("answer_stats") or {}).get("thinking_not_off_turns", rr.NR)  # INKLING-THINK: reasoning text although thinking off was asked
         e["reasoning_effort_sent"] = run.get("reasoning_effort_sent")
         e["thinking_off_note"] = run.get("thinking_off_note")
+        e["drafting"] = run.get("drafting") or rr.NR       # TOOLS-1614 (F10): what the server really ran (/props speculative.types + the responses' draft_n); chainkit voids an undeclared one
         entries.append(e)
     r0 = runs[0]
     seq = [r["arm"] for r in runs]
