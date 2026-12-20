@@ -26,6 +26,7 @@ A `constant` row is the launcher's answer to "was this measured on a machine lik
 | `ub_runs` | the micro-batch llama.cpp really runs with (the smallest of `-ub` and `-b`, default 512) |
 | `b` | the logical batch (`-b`) |
 | `slots` | parallel slots (`-np`) |
+| `fit_target_mib` | what llama.cpp's `--fit` keeps free on the GPU (`-fitt`, MiB) and where the number came from (yours, `--gpu-margin`, the launcher's default, or the dense spill margin option) |
 | `threads` | CPU threads and the CPU mask |
 | `load_mode` | how the model file is loaded (`--load-mode`) |
 | `cache_ram_mib` | llama-server's prompt cache size (`--cache-ram`) |
