@@ -5836,6 +5836,7 @@ def real_room_stage(a, g, machine):
         if room is None or room >= (driver - 256 if why_ceil else driver):
             return
         a.room_gib = room / 1024
+        a.room_driver_mib = driver; a.room_total_mib = total; a.room_gpu = g          # LAUNCHER-1395 default: llama-server's own free figure and the card's size of THIS start
         a.room_fresh = not why_ceil          # placement-1 (Codex e2e23c66): MOE_CACHE_ROOM_RESERVE=single only on a fresh measurement (others' use + 300 MiB reserve), not a learned ceiling
         if why_ceil:
             say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, the most an earlier start kept in dedicated memory before the card paged, learned {_age_text(ci[1])} ago (the desktop and other programs hold {others / 1024:.1f} GiB now; "
@@ -9647,8 +9648,59 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     how = "measured on an earlier load of this plan" if fit.get("measured") else "estimated from the GGUF header"
     say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
         f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
-        f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB and 16 % faster decode there (prompt speed not measured). "
+        f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB there (n=1; a later n=2 test, A B C C B A, showed no speed gain from -np 1 alone). "
         f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose", err=True)
+
+
+DENSE_MARGIN_MAX_OVER_GIB = 1.25     # LAUNCHER-1395 default: the plan may be at most this far over the room (measured: 0.4 GiB placed, 1.1 GiB estimated; a model far over would move many layers: not measured)
+DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of the card (3.2 GiB on 16 GB, 1.6 GiB on 8 GB; R21 review of plan_1395_default.md, finding 8)
+
+
+def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
+    """LAUNCHER-1395 default (owner box E-168 12-20 'Yes, with checks'; R21 plan_review.md GO WITH FIXES): a dense/hybrid model at 64k to below 128k on Windows whose plan the estimate puts over the GPU room,
+    by at most DENSE_MARGIN_MAX_OVER_GIB, on the card class it was measured on (loop_compact_fit_why: AMD, Vulkan, 15.5-16.5 GiB), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
+    figure minus the room), at most 20 % of the card and at least today's 256 MiB, so llama.cpp's --fit keeps room for what the desktop and other programs hold instead of placing everything and letting Windows page.
+    PC n=2 per arm, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns (n1221np1; A default, B -np 1, C -np 1 + margin 1.54 GiB): C placed 63 of 66 layers on the GPU (A 66, paging ~960 MiB into shared memory), prompt +61..+108 %
+    per band, decode -2..0 %, whole-conversation time at fixed work -34 % (main's R23 figure), answers differ in length; -np 1 alone gave nothing (B = A). Not applied: --exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, MOE_CACHE_DENSE_SPILL_RULE set,
+    your own -np / -ub / -fitt / --fit / -ngl / --gpu-margin (or LLAMA_ARG_N_PARALLEL / _FIT / _FIT_TARGET), --agent / --project, MTP on, a learned (not fresh) room, another GPU class. Returns (cmd, ub) when applied, else None."""
+    try:
+        if a.exact or os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "") == "0" or os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", ""):
+            return None
+        if not getattr(machine, "windows", False) or not (DENSE_SPILL_MIN_CTX <= int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
+            return None
+        if a.agent or a.project or a.gpu_margin is not None or a.ub != "auto" or not getattr(a, "room_fresh", False):
+            return None
+        names = ("-np", "--parallel", "-ub", "--ubatch-size", "-fitt", "--fit-target", "--fit", "-fit", "-ngl", "--n-gpu-layers", "--gpu-layers")
+        if any(str(x) in names or str(x).startswith(("--parallel=", "--ubatch-size=", "--fit-target=", "--fit=")) for x in user_argv):
+            return None
+        if any(os.environ.get(k) for k in ("LLAMA_ARG_N_PARALLEL", "LLAMA_ARG_FIT", "LLAMA_ARG_FIT_TARGET")) or "--spec-type" in cmd or "-md" in cmd or "--model-draft" in cmd:
+            return None
+        ok, _why = loop_compact_fit_why(getattr(a, "room_gpu", None), True)
+        driver, total, room = getattr(a, "room_driver_mib", None), getattr(a, "room_total_mib", None), getattr(a, "room_gib", None)
+        if not ok or not driver or not total or not room:
+            return None
+        triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
+        fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
+        if not fit or fit.get("fits") or fit["over_gib"] > DENSE_MARGIN_MAX_OVER_GIB:
+            return None
+        margin = int(max(256, min(driver - room * 1024, total * DENSE_MARGIN_CARD_FRACTION)))
+        if margin <= 256:
+            return None                      # the room is not below llama-server's figure: nothing to add to
+    except Exception as e:
+        if os.environ.get("MOE_CACHE_DEBUG"):
+            say(f"moe-cache: dense spill margin default skipped ({type(e).__name__}: {e})", err=True)
+        return None
+    new = set_cmd_flag(list(cmd), "-np", "1", ("--parallel",))
+    new = set_cmd_flag(new, "-fitt", str(margin), ("--fit-target",))
+    a.spill_locked = True
+    a.dense_margin_mib = margin
+    say(f"moe-cache: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows would page it into shared GPU memory: "
+        f"-np 1 (one request at a time) and a fit margin of {margin} MiB (llama-server's free figure {driver / 1024:.2f} GiB minus the room), so --fit leaves that much free and may keep a few layers on the CPU. "
+        f"On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns, n=2 per arm, forecast; other models and GPUs not measured): prompt +61 to +108 % per context band, decode -2 to 0 %, "
+        f"whole conversation 34 % shorter at fixed work (raw wall 116 s vs 186 s), 63 of 66 layers on the GPU instead of 66; answers differed in length. Same-meaning quality check: pending. "
+        f"--exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, or your own -np / -fitt / --fit-target turn it off", err=True)
+    return new, ub
+
 
 
 def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
@@ -9665,6 +9717,10 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     forced = sw == "1"
     floor = DENSE_SPILL_MIN_CTX if forced else DENSE_SPILL_DEFAULT_CTX
     if int(ctx or 0) < floor:
+        if not forced:
+            done = dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv)
+            if done:
+                return done
         dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv)
         return cmd, ub
     if not forced and not machine.windows:

@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""LAUNCHER-1395 default (owner box E-168 12-20): dense model over its GPU room at 64k-128k on Windows AMD 16 GB gets -np 1 and a fit margin = llama free - room. Every exclusion of the
+scope (R19) is tested; the fit is stubbed, no model, no GPU.   python3 tests/dense_spill_margin_test.py"""
+import os, sys, tempfile
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import launch_plan_test as lp  # noqa: E402
+mc = lp.mc
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+real_pair, real_entry, real_say = mc.dense_gpu_fit_pair, mc.kv_fit_entry, mc.say
+SPILL = {"fits": False, "over_gib": 1.1, "need_gib": 14.6, "free_gib": 13.5, "margin_gib": 0.25, "measured": False, "np1_saves_gib": 0.44, "model_gib": 11.4, "kv_gib": 2.7, "host_side_gib": 0.5, "mtp_skipped_gib": 0.0}
+GPU = ("Vulkan", "AMD Radeon RX 9070 XT", 15408, 16304)
+with tempfile.TemporaryDirectory() as t:
+    m = os.path.join(t, "dense.gguf"); lp.make_synthetic_model(m)
+    mc.dense_gpu_fit_pair = lambda *a, **k: ("x", "y", "z")
+    mach = type("M", (), {"windows": True})()
+    def run(fit=SPILL, user=(), ctx=65536, env=None, windows=True, **attrs):
+        a = mc.parse_server([m] + list(user))[0]
+        a.exact = False; a.model = m
+        a.room_fresh = True; a.room_gib = 13.52; a.room_driver_mib = 15408; a.room_total_mib = 16304; a.room_gpu = GPU
+        for k, v in attrs.items():
+            setattr(a, k, v)
+        mc.kv_fit_entry = lambda *x, **k: fit
+        out = []; mc.say = lambda x, **k: out.append(x)
+        saved = {k: os.environ.get(k) for k in (env or {})}
+        os.environ.update(env or {})
+        try:
+            cmd = ["llama-server", "-m", m, "-ub", "512", "-fitt", "256"]
+            new, ub = mc.dense_spill_stage(a, cmd, "512", list(user), ctx, "ls", type("M", (), {"windows": windows})(), True)
+        finally:
+            mc.say = real_say
+            for k, v in saved.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        return " ".join(out), new, a
+    txt, new, a = run()
+    mg = int(15408 - 13.52 * 1024)
+    check(new.count("-np") == 1 and new[new.index("-np") + 1] == "1" and new.count("-fitt") == 1 and new[new.index("-fitt") + 1] == str(mg), f"applied: -np 1 once, -fitt {mg} once (llama free 15408 - room)")
+    check(getattr(a, "spill_locked", False), "the auto-tune is locked off -np / -ub")
+    check("34 % shorter at fixed work" in txt and "n=2 per arm, forecast" in txt and "quality check: pending" in txt and "MOE_CACHE_DENSE_SPILL_MARGIN=0" in txt and "one request at a time" in txt, "the line carries the figures with scope, the pending quality check and the off switch")
+    check("-np 1 alone" not in txt, "no claim from -np 1 alone")
+    def unchanged(what, **kw):
+        t2, n2, a2 = run(**kw)
+        check("-np" not in n2 and n2[n2.index("-fitt") + 1] == "256" and not getattr(a2, "dense_margin_mib", None), what)
+        return t2
+    unchanged("--exact: nothing", exact=True)
+    unchanged("MOE_CACHE_DENSE_SPILL_MARGIN=0", env={"MOE_CACHE_DENSE_SPILL_MARGIN": "0"})
+    unchanged("user -np", user=("--", "-np", "2"))
+    unchanged("user --parallel=2", user=("--", "--parallel=2"))
+    unchanged("LLAMA_ARG_N_PARALLEL", env={"LLAMA_ARG_N_PARALLEL": "2"})
+    unchanged("user -fitt", user=("--", "-fitt", "512"))
+    unchanged("user --fit off", user=("--", "--fit", "off"))
+    unchanged("user -ngl", user=("--", "-ngl", "99"))
+    unchanged("LLAMA_ARG_FIT_TARGET", env={"LLAMA_ARG_FIT_TARGET": "512"})
+    unchanged("user --gpu-margin", gpu_margin=1.0)
+    unchanged("agent mode", agent=True)
+    unchanged("project mode", project="p")
+    unchanged("a learned (not fresh) room", room_fresh=False)
+    unchanged("not a fresh room figure (no driver reading)", room_driver_mib=None)
+    unchanged("another GPU class (8 GB)", room_gpu=("Vulkan", "AMD Radeon RX 7600", 7800, 8176))
+    unchanged("not AMD", room_gpu=("Vulkan", "NVIDIA GeForce RTX 4070", 15408, 16304))
+    unchanged("Linux", windows=False)
+    unchanged("ctx 32k", ctx=32768)
+    t3 = unchanged("plan fits the room", fit=dict(SPILL, fits=True))
+    t4 = unchanged("far over the room (2.4 GiB): the 1609 notice only", fit=dict(SPILL, over_gib=2.4))
+    check("shared GPU memory" in t4 and "-np 1 and a fit margin" not in t4, "far over: the 1609 notice prints, not the default's line")
+    check(run(room_gib=15.4)[1].count("-np") == 0, "room not below llama free by more than 256 MiB: nothing added")
+    t5, n5, a5 = run(room_gib=8.0)
+    check(a5.dense_margin_mib == int(16304 * 0.20), f"the margin is capped at 20 % of the card ({a5.dense_margin_mib} MiB)")
+    t6, n6, a6 = run(ctx=131072)
+    check(not getattr(a6, "dense_margin_mib", None), "128k keeps the existing dense spill rule, not this default")
+mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
+print("dense spill margin checks: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
+sys.exit(1 if fails else 0)
