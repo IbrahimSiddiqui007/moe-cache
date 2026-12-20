@@ -94,6 +94,17 @@ with tempfile.TemporaryDirectory() as tmp:
         check(" -np 2" in cl3 and "-np 1" not in cl3 and "not applied (your own -np" in o3, "your own -np after --: wins, and the switch says why it was not applied")
         o4, cl4, r4 = applied(fm, opts=("--no-auto-fit",))
         check("-ngl 99" in cl4 and "-np 1" not in cl4 and "not applied" in o4, "--no-auto-fit: not applied (the launcher does not own the fit), said")
+        check(ft and ft["class"] == "placement", "the fit target row is class 'placement' (critic-opus-21 L3)")
+        box["env"] = {}
+        rj2 = lp.run_case("win_t", ["--ctx", "65536"], ["--fit-target=512"], model, tmp, flag="--plan-json")
+        js2 = json.loads(rj2["stdout"][rj2["stdout"].index("{"):])
+        r2 = {x["setting"]: x for x in (js2.get("settings") or {}).get("settings", js2.get("settings") or [])}
+        check(r2.get("fit_target_mib", {}).get("source") == "user" and r2["fit_target_mib"]["value"] == "512", f"a typed --fit-target=512 gives a user row (L4): {r2.get('fit_target_mib')}")
+        rj3 = lp.run_case("win_t", ["--ctx", "131072"], [], model, tmp, flag="--plan-json")
+        js3 = json.loads(rj3["stdout"][rj3["stdout"].index("{"):])
+        r3 = {x["setting"]: x for x in (js3.get("settings") or {}).get("settings", js3.get("settings") or [])}
+        sl3 = r3.get("slots") or {}
+        check("agent mode" not in str(sl3.get("why")), f"the 128k spill rule's -np 1 is not labelled 'agent mode' (L6): {sl3}")
 mc.dense_spill_stage = real_stage
 print("dense spill margin launch-path checks: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

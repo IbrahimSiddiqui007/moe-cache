@@ -286,6 +286,8 @@ def build(plan):
         rows.append(_row("slots", None, "llama", "no -np passed: llama.cpp's default"))
     elif _has(uextra, "-np", "--parallel"):
         rows.append(_row("slots", np_, "user", "your -np"))
+    elif getattr(a, "spill_locked", False):
+        rows.append(_row("slots", np_, "probe", "set by the dense spill rule (-np 1 with -ub 256 / 1024 when a dense model still spills at 128k and up; MOE_CACHE_DENSE_SPILL_RULE=0 turns it off)"))
     elif getattr(a, "margin_locked", False):
         rows.append(_row("slots", np_, "probe", "set with the fit target below by the dense spill margin option (MOE_CACHE_DENSE_SPILL_MARGIN=1: the plan is a little over the GPU room; built, not measured on the launch path)"))
     elif picked and pick == "np1":
@@ -295,15 +297,17 @@ def build(plan):
 
     # llama.cpp's --fit target (LAUNCHER-1395, critic-fable-2 L3, R19): how much GPU memory --fit keeps free, and where the number came from
     ft = _after(cmd, "-fitt", "--fit-target")
+    if ft is None:
+        ft = next((x.split("=", 1)[1] for x in cmd if x.startswith(("--fit-target=", "-fitt="))), None)          # critic-opus-21 L4: the = spellings
     if ft is not None:
-        if _has(uextra, "-fitt", "--fit-target"):
+        if _has(uextra, "-fitt", "--fit-target") or any(x.startswith("-fitt=") for x in uextra):
             rows.append(_row("fit_target_mib", ft, "user", "your -fitt / --fit-target"))
         elif getattr(a, "margin_locked", False):
             rows.append(_row("fit_target_mib", ft, "probe", getattr(a, "dense_margin_source", None) or "the dense spill margin option: llama-server's free figure minus the GPU room of this start"))
         elif getattr(a, "gpu_margin", None) is not None:
             rows.append(_row("fit_target_mib", ft, "user", "your --gpu-margin"))
         else:
-            rows.append(_row("fit_target_mib", ft, "constant", "the launcher's own default fit target"))
+            rows.append(_row("fit_target_mib", ft, "constant", "the launcher's own default fit target (at start: a load retry after an out-of-memory adds 512 MiB, the plan file is not rewritten)"))
 
     # environment settings that decide speed
     if "GGML_OP_OFFLOAD_MIN_BATCH" in env:

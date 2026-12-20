@@ -86,6 +86,9 @@
   "slots": {
    "class": "placement"
   },
+  "fit_target_mib": {
+   "class": "placement"
+  },
   "ramlock": {
    "class": "exact"
   },
