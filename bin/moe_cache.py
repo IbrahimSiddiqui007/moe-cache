@@ -251,6 +251,12 @@ def llama_patch_line(ls):
         return None
 
 
+def llama_patch_codes(ls):
+    """LAUNCHER-1592: the patch numbers of a kit build, from the first line of PATCHES-moe-cache.txt ("moe-cache patches 0004,0020,... built in"); None when the line is absent or has no list."""
+    m = re.search(r"moe-cache patches ((?:\d{4},)*\d{4})\b", llama_patch_line(ls) or "")
+    return sorted(m.group(1).split(",")) if m else None
+
+
 def llama_base_tag(ls):
     """LAUNCHER-1521: the llama.cpp base tag of a kit build ("b12969", the first line of PATCHES-moe-cache.txt); "" for any other build (no tag, no other-build fallback)."""
     m = re.match(r"llama\.cpp (b\d+)\b", llama_patch_line(ls) or "")
@@ -3279,7 +3285,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
         # LAUNCHER-1592: the experts this load placed on the GPU are counted on the model as llama-server loads it (MTP off: the head's layer is not there), the same layout tune() uses
         lay_run = loaded_layout(lay, mtp_in_args(cmd), getattr(a, "mtp_head_always", True))
         mtp = mtp_in_args(cmd)            # an MTP load is recorded with the draft context told apart (follow-up 1); its gap is not learned (planner/load_record.py: entries)
-        return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "base": llama_base_tag(ls), "fa": fa_key(cmd, "auto"), "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
+        return lr.Recorder({"cache_dir": CACHE_DIR, "machine": gid, "build": build, "base": llama_base_tag(ls), "patches": llama_patch_codes(ls), "fa": fa_key(cmd, "auto"), "model": mid, "ctx": int(arg_after(cmd, "-c", "--ctx-size") or ctx),
                             "ub": ub_run or 0,
                             "kv": kv_key(cmd),
                             "engine": engine, "mtp": mtp, "draft_ub": draft_ub_of(cmd, ls) if mtp else None, "cache_mib": int(arg_after(cmd, "--moe-cache-mib")) if (LAUNCHER_CACHE[0] and (arg_after(cmd, "--moe-cache-mib") or "").isdigit()) else 0,
@@ -5585,7 +5591,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
         ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
         for u in ubs:
-            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
+            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa, patches=llama_patch_codes(ls))          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
                 if k in m:
                     out[k] = m[k]

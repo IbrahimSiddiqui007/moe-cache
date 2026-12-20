@@ -357,11 +357,21 @@ def kv_name(kv):
 OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB = 0.10, 256.0      # LAUNCHER-1521: a compute buffer taken from another build of the same llama.cpp base tag gets max(10 %, 256 MiB) on top
 
 
-def other_build_margin(mib):
+# LAUNCHER-1592 (R22, PC 2026-12-20, Qwen4-35B-A3B UD-Q4_K_M 64k): the kit that added patch 0108 (CPU-only IQ AVX-512 kernels, no Vulkan code) planned its FIRST start from the previous
+# kit's recorded compute buffer + 10 % (2775.78 + 277.6 = 3053 MiB) and its second start from its own load (2775.78 MiB measured on both builds), so the two starts planned 32 and 31 CPU
+# layers. A patch in this set cannot change a GPU compute buffer, so a build that differs from the recorded one only by these gets no margin. Only evidence-backed entries belong here.
+COMPUTE_NEUTRAL_PATCHES = frozenset({"0108"})
+
+
+def other_build_margin(mib, patches=None, other_patches=None):
+    """max(10 %, 256 MiB), or 0 when both builds' patch lists are known and differ only by COMPUTE_NEUTRAL_PATCHES (an unknown list on either side keeps the margin)."""
+    if patches is not None and other_patches is not None:
+        if (set(patches) ^ set(other_patches)) <= COMPUTE_NEUTRAL_PATCHES:
+            return 0.0
     return max(mib * OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB)
 
 
-def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None, base=None, fa=None):
+def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None, base=None, fa=None, patches=None):
     """The measured parts for this plan: {"non_expert_mib", "compute_mib", "context_mib", "gap_mib", "draft_mib"} (any may be missing), each with its record time
     under "<name>_at". {} when nothing was recorded, or the machine, build or model is unknown. free_source: where the plan's free GPU figure comes from; the gap is
     only taken from loads planned against the same kind of figure. draft_mib is looked up when mtp is on.
@@ -399,7 +409,7 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
                     best = (v[1], e2)
         if best:
             raw = float(best[1]["compute_mib"])
-            mg = other_build_margin(raw)
+            mg = other_build_margin(raw, patches, best[1].get("patches"))
             out["compute_mib"], out["compute_mib_at"] = raw + mg, best[1].get("at")
             out["compute_from"] = {"build": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg}
     o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
@@ -728,7 +738,7 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
     return out
 
 
-def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None):
+def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None, patches=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
         return False
@@ -739,7 +749,7 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
             bkey = _key(machine, build, model, int(ctx), run_ub, run_kv)
             ekey = _key(machine, build, model, int(ctx), run_ub, run_kv, engine, bool(mtp))
             if base and isinstance(ent.get("buffers"), dict):
-                ent["buffers"].update(base=base, engine=engine, mtp=bool(mtp), fa=fa)      # LAUNCHER-1521: what this load was measured on, none of it in the key (lookup's other-build fallback matches it)
+                ent["buffers"].update(base=base, engine=engine, mtp=bool(mtp), fa=fa, **({"patches": sorted(patches)} if patches is not None else {}))      # LAUNCHER-1521: what this load was measured on, none of it in the key (lookup's other-build fallback matches it)
             for kind, key in (("weights", _key(machine, build, model, bool(mtp))), ("buffers", bkey), ("overhead", _key(machine, build, engine, bool(mtp), free_source)),
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
@@ -793,7 +803,7 @@ class Recorder:
         ent = entries(rec, c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), c.get("gpu_expert_mib"), c.get("free_plan_mib"), c.get("free_source"),
                       n_cpu_moe=c.get("n_cpu_moe"), free_now_mib=c.get("free_now_mib"))
         self.note = ent.get("why_not") or self.note
-        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source"), base=c.get("base"), fa=c.get("fa")):
+        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source"), base=c.get("base"), fa=c.get("fa"), patches=c.get("patches")):
             self.saved += 1
         if self.loaded and c.get("cache_mib"):
             save_cache_ok(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("kv"), c.get("engine"), c["cache_mib"])     # LAUNCHER-1200

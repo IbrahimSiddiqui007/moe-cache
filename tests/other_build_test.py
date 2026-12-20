@@ -240,5 +240,20 @@ check("that load has no llama.cpp base tag" in w, f"a record with no tag: the ro
 # 5
 check(lr.other_build_margin(100) == 256.0 and abs(lr.other_build_margin(4000) - 400.0) < 1e-9, "the margin is max(10 %, 256 MiB)")
 
+# 6: LAUNCHER-1592 (PC 2026-12-20): the kit with patch 0108 (CPU-only) planned its first start from the old kit's 2775.78 MiB + 10 % (3053) and the second from its own load (2775.78)
+OLD = "0004,0020,0030,0040,0090,0091,0092,0093,0094,0095,0096,0097,0098,0099,0101,0106,0107".split(",")
+NEW = OLD + ["0108"]
+check(lr.other_build_margin(2775.78, NEW, OLD) == 0.0 and lr.other_build_margin(2775.78, OLD, NEW) == 0.0, "builds that differ only by the CPU-only patch 0108: no margin (both starts plan from 2775.78)")
+check(abs(lr.other_build_margin(2775.78, NEW, OLD + ["0109"]) - 277.578) < 1e-6, "another patch in the difference keeps the 10 % margin")
+check(abs(lr.other_build_margin(2775.78, NEW, None) - 277.578) < 1e-6 and abs(lr.other_build_margin(2775.78, None, OLD) - 277.578) < 1e-6, "an unknown patch list on either side keeps the margin")
+check(lr.other_build_margin(100, NEW, OLD) == 0.0 and lr.other_build_margin(100, NEW, OLD[:-1] + ["0108"]) == 256.0, "a removed non-neutral patch keeps the margin")
+cache6 = os.path.join(tmp, "c6"); os.makedirs(cache6)
+ent6 = {"buffers": {"compute_mib": 2775.78, "context_mib": 100.0}}
+lr.save(cache6, GID, "a" * 16, MID, 65536, 512, None, "plugin", False, dict(ent6, buffers=dict(ent6["buffers"])), base="b12969", fa="on", patches=OLD)
+m6 = lr.lookup(cache6, GID, "b" * 16, MID, 65536, 512, None, "plugin", False, base="b12969", fa="on", patches=NEW)
+check(m6.get("compute_mib") == 2775.78 and m6["compute_from"]["margin_mib"] == 0.0, f"lookup: a load of the build without 0108 sizes the compute buffer as measured ({m6.get('compute_mib')})")
+m6b = lr.lookup(cache6, GID, "b" * 16, MID, 65536, 512, None, "plugin", False, base="b12969", fa="on", patches=None)
+check(abs(m6b.get("compute_mib", 0) - 3053.358) < 1e-3, f"lookup with no patch list: the 10 % margin as before ({m6b.get('compute_mib')})")
+
 print("\nother build checks: " + ("FAILED: " + "; ".join(fails) if fails else "all passed"))
 sys.exit(1 if fails else 0)
