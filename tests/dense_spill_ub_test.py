@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as t:
         spill = {"fits": False, "over_gib": 1.1, "np1_saves_gib": 0.44, "model_gib": 11.4, "kv_gib": 2.7, "host_side_gib": 0.5, "mtp_skipped_gib": 0.0}
         base = ["llama-server", "-m", m, "-ub", "512"]
         txt, new, ub = run(spill, base)
-        check("1.1 GiB over the GPU room" in txt and "+1451 MiB" in txt and "n=1, forecast" in txt and "-- -np 1" in txt and new == base and ub == "512", "64k, estimated to spill: one line with the estimate and the labelled PC figures; the command is unchanged")
+        check("1.1 GiB over the GPU room" in txt and "+959 MiB" in txt and "n=1, forecast" in txt and "-- -np 1" in txt and new == base and ub == "512", "64k, estimated to spill: one line with the estimate and the labelled PC figures; the command is unchanged")
         check(run(dict(spill, fits=True), base)[0] == "", "64k, fits: no line")
         check(run(spill, base + ["-np", "1"])[0] == "", "-np given: no line")
         check(run(spill, base, exact=True)[0] == "", "--exact: no line")

@@ -9608,7 +9608,7 @@ def dense_spill_ub_saves(ub):
 def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     """LAUNCHER-1395 (R22, PC 2026-12-20, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL 64k, 4 slots, -ub 512, q8_0 KV, one short replay, n=1, forecast): the plan needs more GPU memory than the room it printed
     (model 11671 + KV 2176 + recurrent state 598 + compute 217 = 14666 MiB against 13.52 GiB), llama.cpp's --fit only keeps 256 MiB of ITS OWN free figure, so everything is placed on the GPU and Windows
-    puts 1451 MiB into shared GPU memory (-np 1 alone: +997). The dense spill rule is off below 128k (at 64k it lost 49 % prompt), so the start said nothing. It says it now: the estimate, the PC figures
+    puts +959 MiB into the card's shared GPU memory (-np 1 alone: +360; per-adapter columns of gpu_shared2.csv; the iGPU adapter's ~630 MiB is the pinned host buffers, by design). The dense spill rule is off below 128k (at 64k it lost 49 % prompt), so the start said nothing. It says it now: the estimate, the PC figures
     with their label, and the one switch that exists (-- -np 1). Printed only when the plan is estimated to spill and the rule did not apply; the plan itself is unchanged."""
     try:
         if a.exact or any(x in ("-np", "--parallel") or x.startswith("--parallel=") for x in user_argv) or any(x in ("-np", "--parallel") or str(x).startswith("--parallel=") for x in cmd):
@@ -9621,7 +9621,7 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
         return
     say(f"moe-cache: dense model at {int(ctx) // 1024}k: the estimate (weights {fit['model_gib']:.1f} GiB + KV and state for 4 slots {fit['kv_gib']:.1f} GiB + compute) is {fit['over_gib']:.1f} GiB over the GPU room, "
         f"and llama.cpp's --fit only keeps 256 MiB of its own free figure, so expect part of it in shared GPU memory (slower). On our test PC (RX 9070 XT, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast) "
-        f"shared GPU memory rose +1451 MiB; -- -np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +997 MiB and 16 % faster decode there (prompt speed not measured). "
+        f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); -- -np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB and 16 % faster decode there (prompt speed not measured). "
         f"The automatic -np 1 / -ub rule starts at 128k (it lost 49 % prompt at 64k); --ctx smaller or -- -np 1 are yours to choose", err=True)
 
 
