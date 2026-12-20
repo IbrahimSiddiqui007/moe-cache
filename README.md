@@ -64,8 +64,8 @@ moe-cache launch    # new terminal: checks this PC, offers a model, starts it
 - 🎯 **Same math**: `--exact` gives plain llama.cpp's answers; the defaults can differ slightly ([what changes answers](docs/reference/configuration.md#modes-that-change-tokens-on-by-default-when-measured-as-a-win---exact-turns-all-off)).
 - 💬 **Chat page, OpenAI-compatible API, coding agents** on Windows 11 and Linux. MIT, no account, no telemetry ([privacy](docs/reference/security.md#privacy-what-moe-cache-sends-and-stores)).
 
-<p align="center"><img alt="The control page: chats, the model list with the launcher's reasons, and live speed, memory and context on the right" src="docs/img/gui-3pane-desktop.png" width="860"><br>
-<sub>The control page (<code>moe-cache</code>, then <a href="docs/guides/gui.md">the GUI guide</a>). Screenshot of a small test model on a laptop: not a speed claim.</sub></p>
+<p align="center"><img alt="The control page: chats and the model list with the launcher's reason on the left, a chat in the middle, live numbers and the server command on the right" src="docs/img/gui-3pane-desktop.png" width="860"><br>
+<sub>The control page (<code>moe-cache</code>, then <a href="docs/guides/gui.md">the GUI guide</a>). Screenshot of a 1B test model (Granite 3.1 1B-A400M) on a laptop: not a speed claim.</sub></p>
 
 ## What's new in v0.3.10.x
 
