@@ -9618,10 +9618,11 @@ def dense_spill_ub_saves(ub):
 
 def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     """LAUNCHER-1395 (R22, PC 2026-12-20, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL 64k, 4 slots, -ub 512, q8_0 KV, one short replay, n=1, forecast): the plan needs more GPU memory than the room it printed
-    (log: model 11671 + KV 2176 + recurrent state 598 + compute 217 = 14666 MiB against 13.52 GiB) and llama.cpp's --fit only keeps its target (256 MiB) of ITS OWN free figure, so everything is placed on the
-    GPU and Windows puts +959 MiB into the card's shared GPU memory (-np 1 alone: +360; per-adapter columns of gpu_shared2.csv; the iGPU adapter's ~630 MiB is the pinned host buffers, by design). The dense
-    spill rule is off below 128k (at 64k it lost 49 % prompt: a different experiment), so the start said nothing. It says it now, only where it was measured: Windows, 64k to below 128k, a dense model the
-    estimate puts over its room, no -np of yours (argument or LLAMA_ARG_N_PARALLEL). The plan itself is unchanged. Codex f77b6761: the text names the real fit setting, the real slot count and whether the need is measured."""
+    (log: model 11671 + KV 2176 + recurrent state 598 + compute 217 = 14666 MiB against 13.52 GiB) and llama.cpp's --fit only keeps its fit target (the launcher's -fitt, 256 MiB there) of ITS OWN free figure, so
+    everything is placed on the GPU and Windows puts +959 MiB into the card's shared GPU memory (-np 1 alone: +360; per-adapter columns of sessions/chain32/files/records/n1220shared2/gpu_shared2.csv; the iGPU
+    adapter's ~630 MiB is the pinned host buffers, by design). The dense spill rule is off below 128k (at 64k it lost 49 % prompt: a different experiment), so the start said nothing. It says it now, only where it
+    was measured: Windows, 64k to below 128k, a dense model the estimate puts over its room, no -np of yours (argument or LLAMA_ARG_N_PARALLEL). The plan itself is unchanged. The fit sentence is left out when the
+    fit is off or unknown (your --fit off, -ngl, LLAMA_ARG_FIT; critic-sonnet-12 L2). MOE_CACHE_DEBUG=1 prints why the line did not appear (L5)."""
     try:
         if a.exact or not getattr(machine, "windows", False) or not (DENSE_SPILL_MIN_CTX <= int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
             return
@@ -9629,22 +9630,25 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
             return
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
         fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
-    except Exception:
+    except Exception as e:
+        if os.environ.get("MOE_CACHE_DEBUG"):
+            say(f"moe-cache: dense spill line skipped ({type(e).__name__}: {e})", err=True)
         return
     if not fit or fit.get("fits"):
         return
-    ft = arg_after(cmd, "-fitt", "--fit-target")
-    if any(x in ("--fit",) for x in cmd) and (arg_after(cmd, "--fit") or "").lower() in ("off", "0", "false", "no"):
-        fitnote = "your --fit off means llama.cpp does not place the layers by free memory"
+    fit_off = (arg_after(cmd, "--fit", "-fit") or "").lower() in ("off", "0", "false", "no") or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") is not None or (os.environ.get("LLAMA_ARG_FIT") or "").lower() in ("off", "0", "false", "no")
+    ft = arg_after(cmd, "-fitt", "--fit-target") or os.environ.get("LLAMA_ARG_FIT_TARGET")
+    if fit_off:
+        fitnote = "llama.cpp is not told to place the layers by free memory here (your --fit / -ngl)"
     elif ft is not None:
         fitnote = f"llama.cpp's --fit keeps only {ft} MiB of its own free figure (--fit-target)"
     else:
         fitnote = "llama.cpp's --fit keeps its own default margin of its own free figure"
     how = "measured on an earlier load of this plan" if fit.get("measured") else "estimated from the GGUF header"
     say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
-        f"{fit['over_gib']:.1f} GiB over; {fitnote}, so expect part of it in shared GPU memory (slower). On our test PC (RX 9070 XT, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast) "
-        f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); -- -np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB and 16 % faster decode there (prompt speed not measured). "
-        f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or -- -np 1 are yours to choose", err=True)
+        f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
+        f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB and 16 % faster decode there (prompt speed not measured). "
+        f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose", err=True)
 
 
 def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):

@@ -65,12 +65,17 @@ jobs:
       - name: Version line
         shell: bash
         run: llama.cpp/build/bin/Release/llama-server.exe --version
+      - name: The applied-patches manifest goes beside the server (LAUNCHER-1608)
+        if: matrix.variant == 'patched'
+        shell: bash
+        run: cp llama.cpp/PATCHES-applied.txt llama.cpp/build/bin/Release/PATCHES-applied.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: llama-${{ matrix.variant }}-win-server-x64
           path: |
             llama.cpp/build/bin/Release/*.exe
             llama.cpp/build/bin/Release/*.dll
+            llama.cpp/build/bin/Release/PATCHES-applied.txt
 
   windows-vulkan:
     runs-on: windows-2025
@@ -293,6 +298,7 @@ jobs:
           cmake --build build --config Release --target $T -j $(nproc)
           build/bin/llama-server --version
           if [ -f licenses/LICENSE-shaderc ]; then cp licenses/LICENSE-shaderc build/bin/LICENSE-shaderc.txt; fi   # patch 0096 links shaderc statically: its licence ships with the build
+          if [ '${{ matrix.variant }}' = patched ]; then cp PATCHES-applied.txt build/bin/PATCHES-applied.txt; fi   # LAUNCHER-1608: what was applied, beside the server
       - name: "IQ3_XXS mat-vec kernel (patch 0090) against the CPU result, switch off and on (Vulkan on the CPU via mesa lavapipe, no GPU on the runner)"
         if: matrix.variant == 'patched'
         working-directory: llama.cpp
@@ -339,11 +345,13 @@ jobs:
             llama.cpp/build/bin/llama-fit-params
             llama.cpp/build/bin/*.so
             llama.cpp/build/bin/LICENSE-shaderc.txt
+            llama.cpp/build/bin/PATCHES-applied.txt
       - name: Pack with the library symlinks kept (the tarball the Linux release bundles)
         run: |
           mkdir pkg
           cp -a llama.cpp/build/bin/llama-server llama.cpp/build/bin/llama-fit-params llama.cpp/build/bin/*.so* pkg/
           if [ -f llama.cpp/build/bin/LICENSE-shaderc.txt ]; then cp llama.cpp/build/bin/LICENSE-shaderc.txt pkg/; fi
+          if [ -f llama.cpp/build/bin/PATCHES-applied.txt ]; then cp llama.cpp/build/bin/PATCHES-applied.txt pkg/; fi
           tar -C pkg -czf llama-${{ matrix.variant }}-linux-x64.tar.gz .
           sha256sum llama-${{ matrix.variant }}-linux-x64.tar.gz | tee llama-${{ matrix.variant }}-linux-x64.tar.gz.sha256
           ls -l pkg | head -40

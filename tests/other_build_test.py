@@ -277,7 +277,7 @@ m8 = ml(KB)
 m8["buffers"][2048]["from_build"] = dict(m8["buffers"][2048]["from_build"], margin_mib=0.0, neutral_patches=["0108"])
 r8, t8 = rows(m8)
 w8 = r8["gpu_compute_mib"]["why"]
-check("+0 MiB margin (none: the two builds differ only by patch 0108, which does not change the GPU compute buffer" in w8 and "max of 10 %" not in w8, f"the plan row explains the zero margin ({w8[:200]})")
+check("+0 MiB margin (none: the two builds differ only by patch 0108, a CPU-only patch by reading its source, with one equal GPU compute figure on our PC (n=1, forecast)" in w8 and "PATCHES-moe-cache.txt next to the server" in w8 and "applied-patches manifest" in w8 and "max of 10 %" not in w8, f"the plan row explains the zero margin ({w8[:200]})")
 # 8: the strict PATCHES parser (Codex H2)
 import moe_cache as mc8
 def codes_of(line):
@@ -293,6 +293,12 @@ for bad_line in ("llama.cpp b12969 + moe-cache patches 0004,0108, 0109 built in,
 long_ok = "llama.cpp b12969 + moe-cache patches " + ",".join(["%04d" % i for i in range(4, 60)]) + " built in, switches all off"
 check(len(long_ok) > 200 and codes_of(long_ok + "\n") == ["%04d" % i for i in range(4, 60)], "a long but complete list (over 200 characters) is read whole, not truncated")
 check(mc8.llama_patch_codes(os.path.join(tmp, "nonexistent", "llama-server")) is None, "no PATCHES file: None")
+
+# 9: critic-sonnet-12 M1: the exact PC case: the old kit's record was saved BEFORE the patches field existed -> no list -> the margin stays (the exemption helps from the next kit on)
+cache9 = os.path.join(tmp, "c9"); os.makedirs(cache9)
+lr.save(cache9, GID, "a" * 16, MID, 65536, 512, None, "plugin", False, {"buffers": {"compute_mib": 2775.78, "context_mib": 100.0}}, base="b12969", fa="on")        # no patches= at all
+m9 = lr.lookup(cache9, GID, "b" * 16, MID, 65536, 512, None, "plugin", False, base="b12969", fa="on", patches=NEW)
+check(abs(m9.get("compute_mib", 0) - 3053.358) < 1e-3 and not m9["compute_from"]["neutral_patches"], "a record saved before the patch list existed (the PC's old kit): the 10 % margin stays, no exemption line")
 
 print("\nother build checks: " + ("FAILED: " + "; ".join(fails) if fails else "all passed"))
 sys.exit(1 if fails else 0)

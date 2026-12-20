@@ -23,6 +23,17 @@ NUMS="$(cd "$HERE/patches/llama.cpp" && ls -1 [0-9]*.patch | sed 's/-.*//' | pas
 SHADERC=no; ls "$HERE/patches/llama.cpp/"0096-*.patch >/dev/null 2>&1 && SHADERC=yes
 [ "$SHADERC" = no ] || [ -f "$S/LICENSE-shaderc.txt" ] || { echo "FAIL: no LICENSE-shaderc.txt in $S (patch 0096 links shaderc statically; its licence ships with the build)"; exit 1; }
 [ -n "$NUMS" ] || { echo "FAIL: no patches in patches/llama.cpp"; exit 1; }
+# LAUNCHER-1608: the list in the kit's PATCHES-moe-cache.txt must be what the CI build APPLIED (tools/apply_llama_patches.sh writes PATCHES-applied.txt, the build copies it beside llama-server), not only
+# the patch files of the checkout the kit is assembled in. A build without the manifest, or one that disagrees, is refused; LLAMA_BUNDLE_ALLOW_NO_MANIFEST=1 (offline tests, an older artifact) bundles it with a
+# WARNING: the launcher cannot then tell the list from the binary and the note stays unverified.
+if [ -f "$S/PATCHES-applied.txt" ]; then
+  APPLIED="$(tr -d '\r\n ' < "$S/PATCHES-applied.txt")"
+  [ "$APPLIED" = "$NUMS" ] || { echo "FAIL: the build's own PATCHES-applied.txt ($APPLIED) differs from patches/llama.cpp ($NUMS): the kit is assembled from another checkout than the one the build was made from"; exit 1; }
+elif [ "$LLAMA_BUNDLE_ALLOW_NO_MANIFEST" = 1 ]; then
+  echo "WARNING: no PATCHES-applied.txt in $S: the patch list is taken from the checkout's patch files, not from the build (LLAMA_BUNDLE_ALLOW_NO_MANIFEST=1)" >&2
+else
+  echo "FAIL: no PATCHES-applied.txt in $S (the CI build writes it beside the server: LAUNCHER-1608); LLAMA_BUNDLE_ALLOW_NO_MANIFEST=1 bundles an older build anyway"; exit 1
+fi
 LINE="llama.cpp $TAG + moe-cache patches $NUMS built in, switches all off"
 rm -rf "$D/llama"; mkdir -p "$D/llama"
 cp -a "$S"/. "$D/llama/"

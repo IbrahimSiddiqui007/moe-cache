@@ -87,6 +87,23 @@ with tempfile.TemporaryDirectory() as t:
         mach = type("M", (), {"windows": False})()
         check(run(spill, base)[0] == "", "not Windows (the figures were measured there only): no line")
         mach = mach_l
+        check("not told to place the layers" in run(spill, base + ["-ngl", "99"])[0] and "keeps only" not in run(spill, base + ["-ngl", "99"])[0], "your -ngl (fit off): no fit-margin claim")
+        check("not told to place the layers" in run(spill, base + ["--fit", "off"])[0] and "not told to place the layers" in run(spill, base + ["--fit=off"])[0], "--fit off / --fit=off: no fit-margin claim")
+        os.environ["LLAMA_ARG_FIT_TARGET"] = "512"
+        try:
+            check("keeps only 512 MiB" in run(spill, base)[0], "LLAMA_ARG_FIT_TARGET is quoted when the command has no -fitt")
+        finally:
+            del os.environ["LLAMA_ARG_FIT_TARGET"]
+        check("may end up in shared GPU memory" in txt and "other GPUs not measured" in txt and "slower)" in txt, "the notice says 'may' and that other GPUs were not measured")
+        def _boom(*x, **k): raise RuntimeError("boom")
+        mc.dense_gpu_fit_pair = _boom
+        os.environ["MOE_CACHE_DEBUG"] = "1"
+        try:
+            check("dense spill line skipped (RuntimeError: boom)" in run(spill, base)[0], "MOE_CACHE_DEBUG=1: a failure in the notice is named, not swallowed")
+        finally:
+            del os.environ["MOE_CACHE_DEBUG"]
+        check(run(spill, base)[0] == "", "without MOE_CACHE_DEBUG the failure stays quiet")
+        mc.dense_gpu_fit_pair = lambda *a, **k: ("x", "y", "z")
         check("the plan spills" in run(spill, base, ctx=131072)[0] and "over; " not in run(spill, base, ctx=131072)[0], "128k: the rule's own line, not the new one")
     finally:
         mc.say = real_say

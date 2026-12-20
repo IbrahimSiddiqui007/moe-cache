@@ -332,7 +332,12 @@ with tempfile.TemporaryDirectory() as tmp:
         hf = gp.dense_gpu_fit(model, c128, 64 * GIB, False)
         check(hf is not None and hf["host_side_gib"] > 0 and abs(hf["host_side_gib"] - 32000 * 2048 * 2 / GIB) < 0.01, "dense_gpu_fit: host_side_gib = the token embedding (kept on the CPU)")
         d64 = sp(c64, q4_64 / 2)
-        check(not spilled(d64) and "dense spill rule" not in out(d64), "spill rule default, dense 64k plan that spills: plan unchanged, no line (64k lost 49 % prompt, item 606_r)")
+        check(not spilled(d64) and "dense spill rule" not in out(d64), "spill rule default, dense 64k plan that spills: plan unchanged, no rule line (64k lost 49 % prompt, item 606_r)")
+        # LAUNCHER-1395 / critic-sonnet-12 M4: the default path (real classification, real sizing, no stubs) prints the notice at 64k on Windows, with the real fit setting and slot count, and changes nothing
+        o64 = out(d64)
+        check("dense model at 64k, 4 slots: the plan needs" in o64 and "estimated from the GGUF header" in o64 and "GiB over;" in o64 and "`-- -np 1`" in o64 and "n=1, forecast" in o64, "64k spill notice on the default path: need vs room, estimated, the PC figures labelled, the -np 1 switch")
+        check("--fit keeps only 256 MiB of its own free figure (--fit-target)" in o64 or "default margin" in o64 or "not told to place" in o64, "64k spill notice: names a fit setting that exists on the command")
+        check("dense model at" not in out(sp(c128, q4_64 / 2)) and "dense model at" not in out(sp(32768, q4_64 / 8)), "no 64k notice at 128k (the rule's own line) or at 32k (below the measured range)")
         f128 = sp(c128, gp.dense_gpu_fit(model, c128, 64 * GIB, False, 0.0, 0.0, 0.20)["need_gib"] + 1.0)      # LAUNCHER-1486: clear fit with f16 KV (q4_128 * 3 sat on the f16 boundary, where the one-slot ladder and the 4-slot spill check differ by a hair)
         check("-np 1" not in cmd(f128) and "does not spill: not applied" in out(f128), "spill rule default, 128k plan that fits: not applied, said")
         off128 = sp(c128, q4_128 / 2, env="0")

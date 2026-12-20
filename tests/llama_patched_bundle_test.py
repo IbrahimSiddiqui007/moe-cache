@@ -31,6 +31,7 @@ src = os.path.join(TMP, "lin_src")
 write(os.path.join(src, "llama-server"), b"#!/bin/sh\necho 'version: 12064 (51fe42c5d)'\n"); os.chmod(os.path.join(src, "llama-server"), 0o644)
 write(os.path.join(src, "llama-fit-params"), b"#!/bin/sh\nexit 0\n"); os.chmod(os.path.join(src, "llama-fit-params"), 0o644)
 write(os.path.join(src, "libggml-base.so.0.28.0"))
+write(os.path.join(src, "PATCHES-applied.txt"), (nums + "\n").encode())      # LAUNCHER-1608: what the CI build applied, beside the server
 SHADERC = bool(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "0096-*.patch")))
 if SHADERC:   # patch 0096 links shaderc statically: a build without its licence is refused
     r0 = subprocess.run(["bash", script, os.path.join(TMP, "nolic_dest"), src, "linux"], capture_output=True, text=True, env=env)
@@ -61,6 +62,7 @@ if SHADERC:
     r0 = subprocess.run(["bash", script, os.path.join(TMP, "win_nolic_dest"), wsrc, "win"], capture_output=True, text=True, env=env)
     check(r0.returncode != 0 and "LICENSE-shaderc.txt" in r0.stdout, "windows bundle without LICENSE-shaderc.txt is refused (patch 0096)")
     write(os.path.join(wsrc, "LICENSE-shaderc.txt"), b"Shaderc and SPIRV-Tools\r\n")
+write(os.path.join(wsrc, "PATCHES-applied.txt"), (nums + "\r\n").encode())      # LAUNCHER-1608 (the Windows CI writes LF; a CRLF copy must pass too)
 wdest = os.path.join(TMP, "win_dest")
 r = subprocess.run(["bash", script, wdest, wsrc, "win"], capture_output=True, text=True, env=env)
 check(r.returncode == 0, "windows bundle succeeds: " + (r.stderr or r.stdout)[-200:])
@@ -83,6 +85,28 @@ check(r.returncode != 0 and "llama-perplexity.exe" in r.stdout, "win bundle with
 check(os.path.isfile(os.path.join(wdest, "llama", "llama-perplexity.exe")), "llama-perplexity.exe is in llama\\ of the Windows bundle")
 r = subprocess.run(["bash", script, os.path.join(TMP, "x"), os.path.join(TMP, "nothing"), "linux"], capture_output=True, text=True, env=env)
 check(r.returncode != 0, "a missing source folder is refused")
+
+# ---- LAUNCHER-1608: the kit's patch list is bound to the build's own manifest ----
+mis = os.path.join(TMP, "man_mismatch_src"); shutil.copytree(src, mis, symlinks=True)
+write(os.path.join(mis, "PATCHES-applied.txt"), (nums.rsplit(",", 1)[0] + "\n").encode())
+r = subprocess.run(["bash", script, os.path.join(TMP, "man_mismatch_dest"), mis, "linux"], capture_output=True, text=True, env=env)
+check(r.returncode != 0 and "differs from patches/llama.cpp" in r.stdout and not os.path.exists(os.path.join(TMP, "man_mismatch_dest", "llama", "PATCHES-moe-cache.txt")), "a build whose applied-patches manifest disagrees with the checkout is refused, no note written")
+nom = os.path.join(TMP, "man_missing_src"); shutil.copytree(src, nom, symlinks=True); os.remove(os.path.join(nom, "PATCHES-applied.txt"))
+r = subprocess.run(["bash", script, os.path.join(TMP, "man_missing_dest"), nom, "linux"], capture_output=True, text=True, env=env)
+check(r.returncode != 0 and "no PATCHES-applied.txt" in r.stdout, "a build with no manifest is refused")
+r = subprocess.run(["bash", script, os.path.join(TMP, "man_allow_dest"), nom, "linux"], capture_output=True, text=True, env=dict(env, LLAMA_BUNDLE_ALLOW_NO_MANIFEST="1"))
+check(r.returncode == 0 and "WARNING: no PATCHES-applied.txt" in r.stderr, "LLAMA_BUNDLE_ALLOW_NO_MANIFEST=1 bundles an older build with a warning")
+check(os.path.isfile(os.path.join(L, "PATCHES-applied.txt")), "the manifest ships in the kit's llama folder")
+# apply_llama_patches.sh writes the manifest of what it applied (a throwaway git checkout, two tiny patches)
+ap = os.path.join(TMP, "apply_co"); os.makedirs(ap)
+def git(*a, cwd=ap): return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd, capture_output=True, text=True)
+git("init", "-q"); open(os.path.join(ap, "f.txt"), "w").write("a\n"); open(os.path.join(ap, "g.txt"), "w").write("b\n"); git("add", "."); git("commit", "-qm", "x")
+base = git("rev-parse", "HEAD").stdout.strip()
+pd = os.path.join(TMP, "apply_patches"); os.makedirs(pd)
+for nm, fn, new_ in (("0001-first.patch", "f.txt", "A\n"), ("0002-second.patch", "g.txt", "B\n")):
+    open(os.path.join(ap, fn), "w").write(new_); open(os.path.join(pd, nm), "w").write(git("diff").stdout); git("checkout", "--", fn)
+r = subprocess.run(["bash", os.path.join(HERE, "tools", "apply_llama_patches.sh"), ap], capture_output=True, text=True, env=dict(env, LLAMA_PATCH_DIR=pd, LLAMA_BASE_COMMIT=base))
+check(r.returncode == 0 and open(os.path.join(ap, "PATCHES-applied.txt")).read() == "0001,0002\n", "apply_llama_patches.sh writes the numbers of the patches it applied: " + (r.stdout + r.stderr)[-160:])
 
 # ---- the launcher reads the note ----
 sys.path.insert(0, os.path.join(HERE, "bin"))

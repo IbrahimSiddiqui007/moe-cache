@@ -12,6 +12,7 @@ HEAD_SHA="$(git -C "$DIR" rev-parse HEAD)"
 [ "$HEAD_SHA" = "$BASE" ] || { echo "FAIL: $DIR is at $HEAD_SHA, the patches need $BASE"; exit 1; }
 git -C "$DIR" diff --quiet HEAD || { echo "FAIL: $DIR has uncommitted changes"; exit 1; }
 n=0
+APPLIED=""
 shopt -s nullglob
 export LC_ALL=C       # glob order = name order whatever the locale; no word splitting, so a path with spaces works (AUD-064)
 for p in "$PDIR"/*.patch; do
@@ -19,5 +20,9 @@ for p in "$PDIR"/*.patch; do
   git -C "$DIR" apply --check "$p" || { echo "FAIL: $(basename "$p") does not apply to $BASE"; exit 1; }
   git -C "$DIR" apply "$p" || { echo "FAIL: applying $(basename "$p")"; exit 1; }
   n=$((n+1))
+  APPLIED="${APPLIED:+$APPLIED,}$(basename "$p" | sed 's/-.*//')"
 done
+# LAUNCHER-1608: what was really applied, one line of patch numbers, written next to the checkout (untracked); the CI build copies it beside llama-server and tools/bundle_llama_patched.sh builds the kit's
+# PATCHES-moe-cache.txt from it, so the list the launcher reads names the patches of THIS build, not the files of whatever checkout the kit is assembled in
+printf '%s\n' "$APPLIED" > "$DIR/PATCHES-applied.txt"
 echo "OK: $n patch(es) applied to $BASE"
