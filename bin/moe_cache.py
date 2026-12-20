@@ -9365,6 +9365,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     limits.update({k.lower(): "1" for k in ("MOE_CACHE_TUNE_MTP", "MOE_CACHE_TUNE_THREADS") if os.environ.get(k) == "1"})
     if getattr(a, "spill_locked", False):
         limits["moe_cache_dense_spill_rule"] = "1"
+    if getattr(a, "margin_locked", False):
+        limits["moe_cache_dense_spill_margin"] = "1"          # critic-fable-2 L1: a pick measured under the margin option is kept apart from one on the same typed plan
     if getattr(a, "mtp_layout", None) and "ncmoe" not in locked:
         limits["mtp_layout"] = "1"           # DEFAULTS-1478: a tune with the layout candidate and the conversation score is kept apart from older MTP tunes
     limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", kv_given(cmd)[0]), ("ctv", autotune_ctv_key(*kv_given(cmd))), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
@@ -9677,9 +9679,9 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     else:
         fitnote = "llama.cpp's --fit keeps its own default margin of its own free figure"
     how = "measured on an earlier load of this plan" if fit.get("measured") else "estimated from the GGUF header"
-    hw_ok = amd_16gb_vulkan_why(getattr(a, "room_gpu", None), True)[0] and not os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on")
+    hw_ok = amd_16gb_vulkan_why(getattr(a, "room_gpu", None), True)[0] and not os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on") and not os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", "")
     advert = (
-        f"A 64k-to-128k option that sets -np 1 plus a fit margin is measured on our PC (n=2, prompt +61 to +108 % per band, decode -2 to 0 %, whole conversation 34 % shorter at fixed work, 63 of 66 layers on the GPU) but not yet checked for same meaning: MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on"
+        f"A 64k-to-128k option that sets -np 1 plus a fit margin was measured on our PC with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512 (Qwen3.8-27B UD-Q3_K_XL, 64k, forecast, n=2: prompt +61 to +108 % per band, decode -2 to 0 %, whole conversation 34 % shorter at fixed work, 63 of 66 layers on the GPU); the option's own path is built, not measured, and not yet checked for same meaning: MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on"
     ) if hw_ok else ""
     say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
         f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
@@ -9721,10 +9723,10 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         if not getattr(a, "room_fresh", False):
             return skip("the GPU room is a learned ceiling or was not measured at this start, not a fresh measurement")
         names = ("-np", "--parallel", "-ub", "--ubatch-size", "-fitt", "--fit-target", "--fit", "-fit", "-ngl", "--n-gpu-layers", "--gpu-layers", "-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu")
-        if any(str(x) in names or str(x).startswith(("--parallel=", "--ubatch-size=", "--fit-target=", "--fit=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=", "-np=", "-ub=", "-fitt=", "--override-tensor=", "--device=", "--tensor-split=")) for x in user_argv):
+        if any(str(x) in names or str(x).startswith(("--parallel=", "--ubatch-size=", "--fit-target=", "--fit=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=", "-np=", "-ub=", "-fitt=", "--override-tensor=", "--device=", "--tensor-split=", "--split-mode=", "--main-gpu=", "-sm=", "-mg=", "-ts=", "-dev=", "-ot=")) for x in user_argv):
             return skip("your own -np / -ub / -fitt / --fit / -ngl / -ot / --device / --tensor-split wins")
         envs = [v for k, v in LLAMA_ARG_ENV.items() if any(n in ("-np", "--parallel", "-ub", "--ubatch-size", "-ngl", "--n-gpu-layers", "--gpu-layers", "-fitt", "--fit-target", "--fit", "-fit", "-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split") for n in k)]
-        if any(os.environ.get(k) for k in envs + ["LLAMA_ARG_N_PARALLEL", "LLAMA_ARG_UBATCH", "LLAMA_ARG_N_GPU_LAYERS", "LLAMA_ARG_FIT", "LLAMA_ARG_FIT_TARGET"]):
+        if any(os.environ.get(k) for k in envs + ["LLAMA_ARG_N_PARALLEL", "LLAMA_ARG_UBATCH", "LLAMA_ARG_N_GPU_LAYERS", "LLAMA_ARG_FIT", "LLAMA_ARG_FIT_TARGET", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_DEVICE", "LLAMA_ARG_OVERRIDE_TENSOR"]):
             return skip("a LLAMA_ARG_ environment variable of yours sets one of these")
         if "--spec-type" in cmd or "-md" in cmd or "--model-draft" in cmd:
             return skip("speculative decoding is on (not measured)")
@@ -9750,8 +9752,8 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         if margin <= 256:
             return skip("the room is not below llama-server's own free figure: no margin to add")
     except Exception as e:
-        if os.environ.get("MOE_CACHE_DEBUG"):
-            say(f"moe-cache: dense spill margin default skipped ({type(e).__name__}: {e})", err=True)
+        if os.environ.get("MOE_CACHE_DEBUG") or os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on"):
+            say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied ({type(e).__name__}: {e})", err=True)
         return None
     new = set_cmd_flag(list(cmd), "-np", "1", ("--parallel",))
     new = set_cmd_flag(new, "-fitt", str(margin), ("--fit-target",))
@@ -9774,6 +9776,14 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     Below 128k it is OFF by default: at 64k the 27B lost 49 % prompt (item 606_r, +9.4 % decode). The env switch overrides both ways: MOE_CACHE_DENSE_SPILL_RULE=1 forces it on
     from 64k up (the old test switch), =0 forces it off. Never with --exact, the user's own -np / --parallel / -ub / --ub, or a plan that does not spill. Returns (cmd, ub)."""
     sw = os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", "")
+    sw_m = os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower()
+    if sw_m and sw_m not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+        say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN={sw_m}: not understood (1 turns the option on, 0 keeps it off): ignored", err=True)      # critic-fable-2 M2 (R22)
+    elif sw_m in ("1", "true", "yes", "on"):
+        why_not = ("MOE_CACHE_DENSE_SPILL_RULE=0 switches the dense spill logic off" if sw == "0" else "MOE_CACHE_DENSE_SPILL_RULE=1 forces the 128k rule" if sw == "1" else
+                   "--exact" if a.exact else "this is not a dense model" if not dense else f"{int(ctx or 0) // 1024}k is the dense spill rule's range (128k and up)" if int(ctx or 0) >= DENSE_SPILL_DEFAULT_CTX else "")
+        if why_not:
+            say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied ({why_not})", err=True)
     if sw == "0":
         if dense and not a.exact and int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX:
             dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv)       # critic-opus-20 low: the rule's own switch off still says the plan spills

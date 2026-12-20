@@ -71,6 +71,19 @@ with tempfile.TemporaryDirectory() as t:
     tx, nx, ax = run(optin=False)
     check("MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on" in tx, "the AMD 16 GB card without the switch: the notice advertises it")
     check("built, not measured" in run()[0] and "q8_0 KV, -ub 512" in run()[0], "the start line labels the path: PC figures from typed flags, this path built not measured")
+    for what, kw, want in (("RULE=0", dict(env={"MOE_CACHE_DENSE_SPILL_RULE": "0"}), "switches the dense spill logic off"), ("RULE=1", dict(env={"MOE_CACHE_DENSE_SPILL_RULE": "1"}), "forces the 128k rule"),
+                           ("128k", dict(ctx=131072), "128k and up"), ("--exact", dict(exact=True), "--exact")):
+        tx, nx, ax = run(**kw)
+        check("MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied (" in tx and want in tx, f"switch set + {what}: the reason is said")
+    tx, nx, ax = run(optin=False, env={"MOE_CACHE_DENSE_SPILL_MARGIN": "enable"})
+    check("not understood" in tx and "-np" not in nx, "an unknown switch value is said and ignored")
+    tx, nx, ax = run(optin=False, env={"MOE_CACHE_DENSE_SPILL_RULE": "0"})
+    check("MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on" not in tx, "RULE=0: the notice does not advertise the switch")
+    for sp in (("--", "--split-mode=none"), ("--", "--main-gpu=1"), ("--", "-ts=1,1")):
+        unchanged(f"user {sp[1]}", user=sp)
+    for ev in ("LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_TENSOR_SPLIT"):
+        unchanged(ev, env={ev: "1"})
+    check(getattr(run()[2], "margin_locked", False), "margin_locked is set (the auto-tune keys its picks apart under moe_cache_dense_spill_margin)")
     unchanged("--exact: nothing", exact=True)
     unchanged("MOE_CACHE_DENSE_SPILL_MARGIN=0", env={"MOE_CACHE_DENSE_SPILL_MARGIN": "0"})
     unchanged("user -np", user=("--", "-np", "2"))
