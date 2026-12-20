@@ -840,6 +840,36 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
         return False
 
 
+def _buffers_entry(d, machine, build, model, ctx, run_ub, run_kv):
+    return d["buffers"].get(_key(machine, build, model, int(ctx), int(run_ub or 0), run_kv if isinstance(run_kv, str) else kv_name(run_kv)))
+
+
+def stored_fit(cache_dir, machine, build, model, ctx, run_ub, run_kv, fa, recipe):
+    """(figure, recipe) already stored beside this build's load of this plan with this probe recipe, else None (critic-opus-25 H1)."""
+    try:
+        e = _buffers_entry(_read(cache_dir), machine, build, model, ctx, run_ub, run_kv)
+        if isinstance(e, dict) and recipe and e.get("fit_recipe") == recipe and e.get("fa") == fa and isinstance(e.get("fit_mib"), (int, float)) and e["fit_mib"] > 0:
+            return float(e["fit_mib"]), e["fit_recipe"]
+    except Exception:
+        pass
+    return None
+
+
+def store_fit(cache_dir, machine, build, model, ctx, run_ub, run_kv, fit):
+    """Add the fit figure to the buffers entry a load already wrote (it changes nothing else); True when written."""
+    try:
+        with _store_lock(cache_dir):
+            d = _read(cache_dir)
+            e = _buffers_entry(d, machine, build, model, ctx, run_ub, run_kv)
+            if not isinstance(e, dict):
+                return False
+            e["fit_mib"], e["fit_recipe"] = round(float(fit[0]), 1), fit[1]
+            _write(cache_dir, d)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
 class Recorder:
     """Collects one llama-server's log lines (feed) and stores what they measured (finish). ctx: the plan's dict with cache_dir, machine, build, model, ctx, ub,
     kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_source. Writes at most twice: when the server is ready (load figures) and at exit (the exit table)."""
@@ -868,6 +898,22 @@ class Recorder:
                 or "MiB on device" in line or "failed to allocate" in line):
             self.lines.append(line)
 
+    def _probe_later(self, run_ub, run_kv):
+        """critic-opus-25 H1: this build's fit figure for the plan just loaded, run beside the server (never on the stderr reader), stored into the entry the load wrote, its time said once."""
+        c = self.ctx
+        t0 = time.monotonic()
+        try:
+            fit = c["fit_probe"](run_ub)
+        except Exception:
+            fit = None
+        secs = time.monotonic() - t0
+        ok = bool(fit and fit[0]) and store_fit(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], run_ub, run_kv, fit)
+        try:
+            if c.get("say"):
+                c["say"](f"moe-cache: fit-params probe for the next kit's first start: {'stored' if ok else 'no figure'} ({secs:.1f} s, run beside the server)")
+        except Exception:
+            pass
+
     def finish(self):
         c = self.ctx
         rec = parse_log(self.lines)
@@ -877,13 +923,20 @@ class Recorder:
                       n_cpu_moe=c.get("n_cpu_moe"), free_now_mib=c.get("free_now_mib"))
         self.note = ent.get("why_not") or self.note
         fit = None
+        want_probe = False
         if isinstance(ent.get("buffers"), dict) and ent["buffers"].get("compute_mib") and c.get("fit_probe") and other_build_fit_on():
-            try:
-                fit = c["fit_probe"](ent.get("at_ub") or c.get("ub"))          # (figure, recipe) from this build's own tool, or None
-            except Exception:
-                fit = None
+            # critic-opus-25 H1: the probe runs once per build, plan and recipe, and never on the reader thread: a figure this build already stored for this plan is carried over
+            have = stored_fit(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], ent.get("at_ub") or c.get("ub"), ent.get("at_kv") or c.get("kv"), c.get("fa"), c.get("fit_recipe"))
+            if have:
+                fit = have
+            else:
+                want_probe = not getattr(self, "_fit_started", False)
         if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source"), base=c.get("base"), fa=c.get("fa"), patches=c.get("patches"), fit=fit):
             self.saved += 1
+        if want_probe:
+            self._fit_started = True
+            self._fit_thread = threading.Thread(target=self._probe_later, args=(ent.get("at_ub") or c.get("ub"), ent.get("at_kv") or c.get("kv")), daemon=True)
+            self._fit_thread.start()
         if self.loaded and c.get("cache_mib"):
             save_cache_ok(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("kv"), c.get("engine"), c["cache_mib"])     # LAUNCHER-1200
         return ent

@@ -6,7 +6,7 @@ and every missing piece, keeps today's margin and says why. The fit figure is a 
 buffer, a donor figure or an input of anything but this rule. Model-free (a header twin, fake llama-server files, a stubbed probe).
 Forecast only: one model class on our PC (Qwen4-35B-A3B, kits of one llama commit); across different llama commits untested."""
 import atexit
-import os
+import os, time
 import shutil
 import sys
 import tempfile
@@ -34,7 +34,7 @@ if os.name == "nt":
     sys.exit(0)
 
 # ---- the rule itself (pure) ----
-R1 = "r1"
+R1 = "r2|dev=|pin="
 m, t = lr.fit_rule(1000.0, 5000.0, 5020.0, R1, R1)
 check(m == 0.0 and "same figure" in t, f"equal within 1 % (5000 vs 5020): margin 0 ({t})")
 m, t = lr.fit_rule(1000.0, 5000.0, 5100.0, R1, R1)
@@ -154,7 +154,7 @@ check("compute_from" not in m and not calls, "another micro-batch with no record
 # ---- the launch side: the tool next to the server (M1), the probe's recipe, --exact ----
 pt = []
 real_probe = gguf_plan.fit_probe_mib
-gguf_plan.fit_probe_mib = lambda fp, path, ctx, ub, kv, fa=None, timeout=6: (pt.append((fp, ctx, ub, kv, fa)), 5000.0)[1]
+gguf_plan.fit_probe_mib = lambda fp, path, ctx, ub, kv, fa=None, timeout=6, device=None, pin=None: (pt.append((fp, ctx, ub, kv, fa)), 5000.0)[1]
 fpa = os.path.join(os.path.dirname(KB), "llama-fit-params")
 open(fpa, "w").write("tool")
 os.chmod(fpa, 0o755)
@@ -190,18 +190,40 @@ gguf_plan.fit_probe_mib = real_probe
 fresh()
 log = open(os.path.join(HERE, "tests", "data", "load_logs", "laptop_35b_32k_lv4.txt"), encoding="utf-8", errors="replace").read().splitlines()
 seen = []
+said = []
 rc = lr.Recorder({"cache_dir": CACHE, "machine": GID, "build": lr.build_id(KB), "base": "b12969", "patches": ["0004", "0020"], "fa": "on", "model": MID, "ctx": 32768, "ub": 2048,
                   "kv": ("f16", "f16"), "engine": "plugin", "mtp": False, "gpu_expert_mib": gguf_plan.gpu_expert_bytes(lay, 27) / MIB, "n_cpu_moe": 27,
-                  "fit_probe": lambda ub: (seen.append(ub), (4321.0, R1))[1]})
+                  "fit_probe": lambda ub: (seen.append(ub), time.sleep(0.4), (4321.0, R1))[2], "fit_recipe": R1, "say": said.append})
 for ln in log:
     rc.feed(ln)
+t0 = time.time()
 rc.finish()
+check(time.time() - t0 < 0.3, f"critic-opus-25 H1: finish() does not wait for the probe ({time.time() - t0:.2f} s; the probe takes 0.4 s)")
+rc._fit_thread.join(5)
 ee = [v for v in lr._read(CACHE)["buffers"].values() if isinstance(v, dict)]
 check(ee and ee[0].get("fit_mib") == 4321.0 and ee[0].get("fit_recipe") == R1 and seen and seen[0] == 2048, f"Recorder.finish stores the probe's figure beside the load ({ee[0] if ee else None})")
-rc2 = lr.Recorder(dict(rc.ctx, fit_probe=lambda ub: (_ for _ in ()).throw(RuntimeError("x"))))
+check(len(said) == 1 and "fit-params probe" in said[0] and " s," in said[0], f"the probe's seconds are said once ({said})")
+# a second load / the exit table of the same build and plan: the stored figure is carried over, the tool is not run again (H1: two loads = one probe)
+rc3 = lr.Recorder(dict(rc.ctx, fit_probe=lambda ub: (seen.append(("again", ub)), (9999.0, R1))[1]))
+for ln in log:
+    rc3.feed(ln)
+rc3.finish()
+check(not getattr(rc3, "_fit_thread", None) and seen == [2048], f"two loads of one build and plan run the probe once (calls {seen})")
+ee3 = [v for v in lr._read(CACHE)["buffers"].values() if isinstance(v, dict)]
+check(ee3 and ee3[0].get("fit_mib") == 4321.0, "the second load keeps the first figure")
+# the same build and plan under another recipe (another --device or pin): probed again
+rc4 = lr.Recorder(dict(rc.ctx, fit_probe=lambda ub: (seen.append(("r", ub)), (777.0, "r2|dev=Vulkan0|pin=1"))[1], fit_recipe="r2|dev=Vulkan0|pin=1"))
+for ln in log:
+    rc4.feed(ln)
+rc4.finish()
+rc4._fit_thread.join(5)
+ee4 = [v for v in lr._read(CACHE)["buffers"].values() if isinstance(v, dict)]
+check(("r", 2048) in seen and ee4[0].get("fit_mib") == 777.0 and ee4[0].get("fit_recipe") == "r2|dev=Vulkan0|pin=1", "another probe recipe is a new probe and replaces the figure")
+rc2 = lr.Recorder(dict(rc.ctx, fit_probe=lambda ub: (_ for _ in ()).throw(RuntimeError("x")), fit_recipe="r2|dev=other|pin="))
 for ln in log:
     rc2.feed(ln)
 rc2.finish()
+rc2._fit_thread.join(5)
 check(rc2.saved == 1, "a probe that raises never loses the load record")
 
 
@@ -224,6 +246,27 @@ t0 = _t.time()
 vh = gguf_plan.fit_probe_mib(hang, TWIN, 65536, 4096, True, "on", timeout=1)
 check(vh is None and _t.time() - t0 < 4, "a hung tool: None after the timeout")
 check(gguf_plan.fit_probe_mib(os.path.join(tmp, "nope"), TWIN, 65536, 4096, True, "on") is None, "a missing tool: None")
+
+# ---- critic-opus-25 M1: the device and the pin go to the tool and into the recipe; M2: one budget for the start ----
+gguf_plan._PROBE_CACHE.clear()
+envf = os.path.join(tmp, "fit_env.txt")
+open(tool, "w").write("#!/bin/sh\necho \"$@\" >> " + argsf + "\necho \"VK=$GGML_VK_VISIBLE_DEVICES\" >> " + envf + "\necho 'Vulkan1 2441 918 1494'\n")
+open(argsf, "w").close()
+vd = gguf_plan.fit_probe_mib(tool, TWIN, 65536, 4096, True, "on", device="Vulkan0", pin="1")
+a2 = open(argsf).read()
+check(vd == 1494.0 and "--device Vulkan0" in a2 and "VK=1" in open(envf).read(), f"two devices: the server's --device and its Vulkan pin reach the tool ({a2.strip()[-60:]})")
+check(gguf_plan.fit_recipe_tag("Vulkan0", "1") != gguf_plan.fit_recipe_tag(None, None) and gguf_plan.FIT_RECIPE == "r2", "the recipe tag names the device and the pin (FIT_RECIPE r2)")
+open(argsf, "w").close()
+vn = gguf_plan.fit_probe_mib(tool, TWIN, 65536, 4096, True, "on")
+check("--device" not in open(argsf).read(), "no device given: no --device flag")
+gguf_plan._PROBE_CACHE.clear()
+gguf_plan.fit_probe_mib = lambda fp, path, ctx, ub, kv, fa=None, timeout=6, device=None, pin=None: (pt.append(timeout), time.sleep(0.25), 5000.0)[2]
+pt.clear()
+bud = [0.8]
+fn_ = mc.fit_probe_for(KB, TWIN, 32768, False, "on", budget=bud)
+r1_, r2_, r3_ = fn_(512), fn_(1024), fn_(2048)
+check(r1_ and r2_ and r3_ is None and len(pt) == 2 and pt[1] < 0.6 and bud[0] < 0.5, f"one shared budget: the third probe is not run once it is spent (timeouts {pt}, left {bud[0]:.2f})")
+gguf_plan.fit_probe_mib = real_probe
 
 print("other build fit checks: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

@@ -3320,7 +3320,10 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
                                                            and "--moe-cache-mib" not in cmd) else None,
                             "free_source": getattr(a, "plan_free_source", None), "planned_compute": getattr(a, "planned_compute", None),
                             # LAUNCHER-1592 B': after the load, this build's own fit figure for the same plan is stored beside it (a later new kit compares its own with it)
-                            "fit_probe": None if getattr(a, "exact", False) else fit_probe_for(ls, model, int(arg_after(cmd, "-c", "--ctx-size") or ctx), kv_key(cmd), fa_key(cmd, "auto"))})
+                            "fit_probe": None if getattr(a, "exact", False) else fit_probe_for(ls, model, int(arg_after(cmd, "-c", "--ctx-size") or ctx), kv_key(cmd), fa_key(cmd, "auto"),
+                                                                              device=arg_after(cmd, "--device", "-dev"), pin=getattr(a, "vk_visible", None)),
+                            "fit_recipe": None if getattr(a, "exact", False) else fit_recipe_now(arg_after(cmd, "--device", "-dev"), getattr(a, "vk_visible", None)),
+                            "say": (lambda t: say(t, err=True))})
     return make
 
 
@@ -5616,6 +5619,9 @@ def walk_floor(tune, model, ctx, free, kv_q8, kw, tuned, a, spill=True, use_room
     return floor
 
 
+FIT_START_BUDGET_S = 10.0      # critic-opus-25 M2: all fit probes of one start together
+
+
 def fit_probe_tool(ls):
     """LAUNCHER-1592 B': the llama-fit-params of THIS build for the other-build fit rule: the one next to llama-server (or the one MOE_CACHE_FIT_PARAMS names). A binary found only on
     PATH may belong to another build, so it is refused (review M1). None when there is none."""
@@ -5629,7 +5635,13 @@ def fit_probe_tool(ls):
     return fp if ls and os.path.dirname(os.path.abspath(fp)) == os.path.dirname(os.path.abspath(ls)) else None
 
 
-def fit_probe_for(ls, model, ctx, kv, fa):
+def fit_recipe_now(device, pin):
+    planner_path()
+    import gguf_plan as gp
+    return gp.fit_recipe_tag(device, pin)
+
+
+def fit_probe_for(ls, model, ctx, kv, fa, device=None, pin=None, budget=None):
     """-> a function ub -> (fit figure MiB, probe recipe) from this build's own llama-fit-params with the plan's context, KV types and flash-attention setting, or None
     (LAUNCHER-1592 B'); None for the whole when the tool is not next to the server or the switch is off (MOE_CACHE_OTHER_BUILD_FIT=0, --exact is checked by the callers)."""
     planner_path()
@@ -5642,8 +5654,17 @@ def fit_probe_for(ls, model, ctx, kv, fa):
         return None
 
     def probe(ub):
-        v = gp.fit_probe_mib(fp, model, int(ctx), int(ub), kv, fa)
-        return (v, gp.FIT_RECIPE) if v else None
+        # critic-opus-25 M2: one shared deadline for all probes of a start (budget = [seconds left]); when it is spent the margin stays and the reason says so
+        t = gp.FIT_PROBE_SECONDS
+        if budget is not None:
+            if budget[0] < 0.5:
+                return None
+            t = min(t, budget[0])
+        t0 = time.monotonic()
+        v = gp.fit_probe_mib(fp, model, int(ctx), int(ub), kv, fa, timeout=t, device=device, pin=pin)
+        if budget is not None:
+            budget[0] -= time.monotonic() - t0
+        return (v, gp.fit_recipe_tag(device, pin)) if v else None
     return probe
 
 
@@ -5676,8 +5697,8 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         # LAUNCHER-1303: also the looped-model rule's small micro-batches (LOOP_UBS, 128 is what runs): a load recorded at -ub 128 was never looked up, so the plan
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
         ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
+        fp_ = None if getattr(a, "exact", False) else fit_probe_for(ls, model, ctx, kv_q8, fa, pin=getattr(a, "vk_visible", None), budget=[FIT_START_BUDGET_S])          # LAUNCHER-1592 B': only a donor of another build runs it (lookup calls it then); one ~10 s budget for the whole start
         for u in ubs:
-            fp_ = None if getattr(a, "exact", False) else fit_probe_for(ls, model, ctx, kv_q8, fa)          # LAUNCHER-1592 B': only a donor of another build runs it (lookup calls it then)
             m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa, patches=llama_patch_codes(ls),
                           fit_now=(lambda u=u, fp_=fp_: fp_(u)) if fp_ else None)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
@@ -9822,7 +9843,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
 HANDOVER_DEFAULT_ON = False          # CACHE-1421 hand-over default (owner box E-169 12-20 "Confirm, then default"): opt-in (MOE_CACHE_HANDOVER=1) until the PC confirm run on the launcher path passes; then main flips it
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
-HANDOVER_PATCH_DIGEST = "463b55734dbb182a"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
+HANDOVER_PATCH_DIGEST = "463b55734dbb182a"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
 HANDOVER_CTX_BANDS = ((8192, 8193), (65536, 131073))          # measured (typed env, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): 8192 (n=2/setting), 64k (n=2), 128k (n=1); 16k-32k and 33k-63k are NOT measured; agent mode is not (R21 F1, F6; main 12-20)
 HANDOVER_AGENT_OK = False
 HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")
@@ -9888,8 +9909,7 @@ def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
         return "more than one Vulkan device is visible and the launcher picked none (measured with exactly one card)"
     if os.environ.get("GGML_SCHED_HANDOVER", "").strip() or os.environ.get("GGML_VK_VISIBLE_DEVICES", "").strip():
         return "your own GGML_SCHED_HANDOVER / GGML_VK_VISIBLE_DEVICES decides"
-    if os.environ.get("GGML_SCHED_HANDOVER_MAX_NODES", "").strip() and not final:
-        pass                                             # your own cap is kept below, not a reason to stay off
+    # your own GGML_SCHED_HANDOVER_MAX_NODES is not a reason to stay off: it is kept below (handover_stage)
     if getattr(a, "agent", False) and not HANDOVER_AGENT_OK:
         return "--agent (not measured with it)"
     if getattr(a, "project", None):
@@ -9904,7 +9924,8 @@ def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
     ot = arg_after(cmd, "-ot", "--override-tensor") or ""
     if not ((ncm and str(ncm).isdigit() and int(ncm) > 0) or ("exps" in ot and "=CPU" in ot)):
         return "no expert layers on the CPU in the final command (nothing to hand over)"
-    if "--spec-type" in cmd or "-md" in cmd or "--model-draft" in cmd:
+    if (any(str(x).split("=", 1)[0] in ("--spec-type", "--spec_type", "-md", "--model-draft", "--spec-draft-model") for x in cmd)
+            or any(k.startswith("LLAMA_ARG_SPEC") or k == "LLAMA_ARG_MODEL_DRAFT" for k in os.environ)):
         return "MTP / speculative decoding is on (not measured with it)"
     if not final:
         kit = handover_kit_why(ls)

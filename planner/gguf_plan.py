@@ -1275,7 +1275,12 @@ FIT_PROBE_SECONDS = 6          # LAUNCHER-1592 B': timeout of one probe call (th
 _PROBE_CACHE = {}
 
 
-def fit_probe_mib(fit_params, path, ctx, ub, kv, fa=None, timeout=FIT_PROBE_SECONDS):
+def fit_recipe_tag(device=None, pin=None):
+    """The probe recipe as stored and compared (critic-opus-25 M1): the flags AND the device the server is told (--device) and the Vulkan pin that gives it its meaning."""
+    return f"{FIT_RECIPE}|dev={device or ''}|pin={pin or ''}"
+
+
+def fit_probe_mib(fit_params, path, ctx, ub, kv, fa=None, timeout=FIT_PROBE_SECONDS, device=None, pin=None):
     """LAUNCHER-1592 B': what THIS build's llama-fit-params says the compute buffer is for this model, context, -ub, KV type and flash-attention setting. A BIAS-CANCELLING PROBE,
     never a size: the tool reads 1.9-3.1x the real compute buffer (laptop run, forecast), so the figure is only ever compared with the same recipe's figure stored beside an
     earlier real load (load_record: fit_mib). The recipe (flags, order, parse) is the one thing that must not change between the store and the compare; an edit here changes FIT_RECIPE.
@@ -1284,11 +1289,11 @@ def fit_probe_mib(fit_params, path, ctx, ub, kv, fa=None, timeout=FIT_PROBE_SECO
         return None
     if isinstance(kv, (tuple, list)) and len(kv) == 2 and kv[0] == kv[1]:        # the launcher's own (K, V) pair of one type: the same flags as the planner's True / False
         kv = False if kv[0] == "f16" else True if kv[0] == "q8_0" else kv[0]
-    key = (fit_params, path, ctx, ub, kv_key(kv), fa)
+    key = (fit_params, path, ctx, ub, kv_key(kv), fa, device or "", pin or "")
     if key in _PROBE_CACHE:
         return _PROBE_CACHE[key]
     base = fit_disk_key(fit_params, path, ctx, ub, kv)
-    dkey = (base + "|probe|" + FIT_RECIPE + "|fa=" + str(fa)) if base else None
+    dkey = (base + "|probe|" + fit_recipe_tag(device, pin) + "|fa=" + str(fa)) if base else None
     v = None
     if dkey:
         got = _fit_disk_read().get(dkey)
@@ -1300,7 +1305,12 @@ def fit_probe_mib(fit_params, path, ctx, ub, kv, fa=None, timeout=FIT_PROBE_SECO
             if fa in ("on", "off"):
                 cmd += ["-fa", fa]
             cmd += kv_flags(kv)
-            v = parse_fit_params_compute_mib(subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=fit_env()).stdout)
+            if device:
+                cmd += ["--device", device]
+            penv = fit_env()
+            if pin:
+                penv["GGML_VK_VISIBLE_DEVICES"] = str(pin)       # the pin gives the server's --device its meaning (critic-opus-25 M1)
+            v = parse_fit_params_compute_mib(subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=penv).stdout)
         except Exception:
             v = None
         if v is not None and dkey:
@@ -1309,7 +1319,7 @@ def fit_probe_mib(fit_params, path, ctx, ub, kv, fa=None, timeout=FIT_PROBE_SECO
     return v
 
 
-FIT_RECIPE = "r1"      # the probe recipe above; stored with every fit figure (load_record) and compared before a figure is used
+FIT_RECIPE = "r2"      # the probe recipe above; stored with every fit figure (load_record) and compared before a figure is used
 
 
 def prefetch_fit_params(fit_params, path, ctx, ubs, kv_q8=False, workers=4):

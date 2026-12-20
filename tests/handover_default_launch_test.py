@@ -121,6 +121,9 @@ check("hand-over ON" in o and "--device Vulkan0" in c and has_env(o, "GGML_SCHED
 # 5. user choices win and are said
 o, c, r = go(Q, ["--ctx", "65536"], extra=["-ot", "blk\\.1\\.ffn_.*_exps\\.weight=CPU"])
 check("hand-over off: your own -ot" in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), "your own -ot after --: off, said")
+for lab, ex in (("--spec-type=draft-mtp", ["--spec-type=draft-mtp"]), ("--model-draft=x.gguf", ["--model-draft=x.gguf"]), ("-md x.gguf", ["-md", "x.gguf"])):
+    o, c, r = go(Q, ["--ctx", "65536"], extra=ex)
+    check("hand-over ON" not in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), f"critic-opus-25 L1: your own {lab} (MTP / speculative decoding): the hand-over stays off")
 os.environ["GGML_SCHED_HANDOVER"] = "2"
 try:
     o, c, r = go(Q, ["--ctx", "65536"])
