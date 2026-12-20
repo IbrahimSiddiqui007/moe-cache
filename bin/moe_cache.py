@@ -9605,6 +9605,26 @@ def dense_spill_ub_saves(ub):
     return DENSE_SPILL_UB_SAVES_GIB * (512 - int(ub)) / 256.0
 
 
+def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
+    """LAUNCHER-1395 (R22, PC 2026-12-20, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL 64k, 4 slots, -ub 512, q8_0 KV, one short replay, n=1, forecast): the plan needs more GPU memory than the room it printed
+    (model 11671 + KV 2176 + recurrent state 598 + compute 217 = 14666 MiB against 13.52 GiB), llama.cpp's --fit only keeps 256 MiB of ITS OWN free figure, so everything is placed on the GPU and Windows
+    puts 1451 MiB into shared GPU memory (-np 1 alone: +997). The dense spill rule is off below 128k (at 64k it lost 49 % prompt), so the start said nothing. It says it now: the estimate, the PC figures
+    with their label, and the one switch that exists (-- -np 1). Printed only when the plan is estimated to spill and the rule did not apply; the plan itself is unchanged."""
+    try:
+        if a.exact or any(x in ("-np", "--parallel") or x.startswith("--parallel=") for x in user_argv) or any(x in ("-np", "--parallel") or str(x).startswith("--parallel=") for x in cmd):
+            return
+        triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
+        fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
+    except Exception:
+        return
+    if not fit or fit.get("fits"):
+        return
+    say(f"moe-cache: dense model at {int(ctx) // 1024}k: the estimate (weights {fit['model_gib']:.1f} GiB + KV and state for 4 slots {fit['kv_gib']:.1f} GiB + compute) is {fit['over_gib']:.1f} GiB over the GPU room, "
+        f"and llama.cpp's --fit only keeps 256 MiB of its own free figure, so expect part of it in shared GPU memory (slower). On our test PC (RX 9070 XT, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast) "
+        f"shared GPU memory rose +1451 MiB; -- -np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +997 MiB and 16 % faster decode there (prompt speed not measured). "
+        f"The automatic -np 1 / -ub rule starts at 128k (it lost 49 % prompt at 64k); --ctx smaller or -- -np 1 are yours to choose", err=True)
+
+
 def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     """LAUNCHER-1067 / TEST-1205 arm D, default since LAUNCHER-1225 (items 607 + 614): a dense model that still spills out of GPU memory at 128k+ (after the KV ladder) on Windows gets
     -np 1 (one slot: llama.cpp's per-slot buffers go; 449 MiB freed on the 27B) and -ub 256 (half the compute buffer; at 128k exactly -ub 1024, owner box 12-19: dense_spill_ub). Measured (R19 scope): PC RX 9070 XT, 27B UD-IQ4_XS, 128k,
@@ -9619,6 +9639,7 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     forced = sw == "1"
     floor = DENSE_SPILL_MIN_CTX if forced else DENSE_SPILL_DEFAULT_CTX
     if int(ctx or 0) < floor:
+        dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv)
         return cmd, ub
     if not forced and not machine.windows:
         # R19 (critic of 347bbf3): measured only on Windows (AMD Vulkan, where a plan that does not fit spills into shared memory); elsewhere off until measured

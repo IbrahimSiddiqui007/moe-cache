@@ -46,6 +46,37 @@ with tempfile.TemporaryDirectory() as t:
     finally:
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
 
+# LAUNCHER-1395 (PC 2026-12-20): below 128k the rule is off, but a plan estimated to spill now says so (R22); no line when it fits, with -np given, or --exact
+with tempfile.TemporaryDirectory() as t:
+    m = os.path.join(t, "dense.gguf"); lp.make_synthetic_model(m)
+    real_pair, real_entry = mc.dense_gpu_fit_pair, mc.kv_fit_entry
+    try:
+        mc.dense_gpu_fit_pair = lambda *a, **k: ("x", "y", "z")
+        a = mc.parse_server([m])[0]
+        a.exact = False; a.ub = "auto"; a.model = m
+        mach = type("M", (), {"windows": True})()
+        real_say = mc.say
+        def run(fit, cmd, ctx=65536, exact=False):
+            mc.kv_fit_entry = lambda *x, **k: fit
+            a.exact = exact
+            out = []; mc.say = lambda x, **k: out.append(x)
+            try:
+                new, ub = mc.dense_spill_stage(a, cmd, "512", [], ctx, "ls", mach, True)
+            finally:
+                mc.say = real_say
+            return " ".join(out), new, ub
+        spill = {"fits": False, "over_gib": 1.1, "np1_saves_gib": 0.44, "model_gib": 11.4, "kv_gib": 2.7, "host_side_gib": 0.5, "mtp_skipped_gib": 0.0}
+        base = ["llama-server", "-m", m, "-ub", "512"]
+        txt, new, ub = run(spill, base)
+        check("1.1 GiB over the GPU room" in txt and "+1451 MiB" in txt and "n=1, forecast" in txt and "-- -np 1" in txt and new == base and ub == "512", "64k, estimated to spill: one line with the estimate and the labelled PC figures; the command is unchanged")
+        check(run(dict(spill, fits=True), base)[0] == "", "64k, fits: no line")
+        check(run(spill, base + ["-np", "1"])[0] == "", "-np given: no line")
+        check(run(spill, base, exact=True)[0] == "", "--exact: no line")
+        check("the plan spills" in run(spill, base, ctx=131072)[0] and "1.1 GiB over the GPU room" not in run(spill, base, ctx=131072)[0], "128k: the rule's own line, not the new one")
+    finally:
+        mc.say = real_say
+        mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
+
 # Opus critic of 8d355ee9 (HIGH): a plan that fits with -np 1 -ub 256 keeps 256 and the KV ladder is sized at 256 (the KV pick is not moved by -ub 1024)
 check(mc.dense_spill_pick_ub(131072, 0.44, 0.5) == 256, "over 0.5 GiB, -np 1 frees 0.44 + 0.137 at 256: fits, stays -ub 256")
 check(mc.dense_spill_pick_ub(131072, 0.44, 2.0) == 1024, "over 2.0 GiB: spills even at 256: -ub 1024 (owner box 12-19)")
