@@ -106,9 +106,12 @@ rw = rows_of(r)
 check((rw.get("handover") or {}).get("value") == "on" and (rw.get("handover_cap") or {}).get("value") == "400" and (rw.get("handover_cap") or {}).get("source") == "constant", f"plan-json rows: handover on, handover_cap 400 constant: {rw.get('handover_cap')}")
 
 # 3. scope: the default start (8192), agent mode, 128k, 32k
-for lab, opts, why in (("the default start (8192)", [], "outside the measured"), ("--ctx 131072", ["--ctx", "131072"], "outside the measured"), ("--ctx 32768", ["--ctx", "32768"], "outside the measured"), ("--agent", ["--agent"], "--agent")):
+for lab, opts, why in (("--ctx 32768", ["--ctx", "32768"], "outside the measured"), ("--ctx 16384", ["--ctx", "16384"], "outside the measured"), ("--ctx 262144", ["--ctx", "262144"], "outside the measured"), ("--agent", ["--agent"], "--agent")):
     o, c, r = go(Q, opts)
     check("GGML_SCHED_HANDOVER" not in o.replace("hand-over off", "") and why in o and "--device Vulkan1" in c and "hand-over off:" in o, f"{lab}: off, says why ({why}), the card stays --device Vulkan1")
+for lab, opts in (("the default start (8192)", []), ("--ctx 131072 (128k)", ["--ctx", "131072"])):
+    o, c, r = go(Q, opts)
+    check("hand-over ON" in o and "--device Vulkan0" in c and has_env(o, "GGML_SCHED_HANDOVER", "1"), f"{lab}: on (measured on our PC: 8k n=2, 128k n=1, forecast)")
 
 # 4. Inkling-like looped model: n_cpu_moe 0 + the launcher's own -ot counts as experts on the CPU (R21 F2)
 o, c, r = go(INK, ["--ctx", "65536"])

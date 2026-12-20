@@ -9823,7 +9823,7 @@ HANDOVER_DEFAULT_ON = False          # CACHE-1421 hand-over default (owner box E
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
 HANDOVER_PATCH_DIGEST = "463b55734dbb182a"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
-HANDOVER_CTX_BANDS = ((65536, 131072),)          # measured: 64k. 8k, agent mode and 128k are added only if their launcher-path PC pairs pass (R21 F1, F6)
+HANDOVER_CTX_BANDS = ((8192, 8193), (65536, 131073))          # measured (typed env, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): 8192 (n=2/setting), 64k (n=2), 128k (n=1); 16k-32k and 33k-63k are NOT measured; agent mode is not (R21 F1, F6; main 12-20)
 HANDOVER_AGENT_OK = False
 HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")
 HANDOVER_USER_ENV = ("LLAMA_ARG_OVERRIDE_TENSOR", "LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_N_GPU_LAYERS")
@@ -9895,7 +9895,7 @@ def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
     if getattr(a, "project", None):
         return "--project (not measured with it)"
     if not any(lo <= int(ctx or 0) < hi for lo, hi in HANDOVER_CTX_BANDS):
-        return f"context {int(ctx or 0)} is outside the measured " + " / ".join(f"{lo // 1024}k up to below {hi // 1024}k" for lo, hi in HANDOVER_CTX_BANDS)
+        return f"context {int(ctx or 0)} is outside the measured " + " / ".join(f"{lo // 1024}k" if hi - lo == 1 else f"{lo // 1024}k up to {(hi - 1) // 1024}k" for lo, hi in HANDOVER_CTX_BANDS)
     if any(str(x) in HANDOVER_USER_FLAGS or str(x).startswith(("--override-tensor=", "--device=", "--tensor-split=", "--split-mode=", "--main-gpu=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=")) for x in user_argv):
         return "your own -ot / --device / --tensor-split / --split-mode / --main-gpu / -ngl wins"
     if any(os.environ.get(k) for k in HANDOVER_USER_ENV):
