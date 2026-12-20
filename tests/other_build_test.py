@@ -255,5 +255,44 @@ check(m6.get("compute_mib") == 2775.78 and m6["compute_from"]["margin_mib"] == 0
 m6b = lr.lookup(cache6, GID, "b" * 16, MID, 65536, 512, None, "plugin", False, base="b12969", fa="on", patches=None)
 check(abs(m6b.get("compute_mib", 0) - 3053.358) < 1e-3, f"lookup with no patch list: the 10 % margin as before ({m6b.get('compute_mib')})")
 
+# 7: Codex f77b6761 H1 / M8: identical lists keep the margin; invalid cached metadata never raises and keeps the margin
+check(abs(lr.other_build_margin(2775.78, OLD, OLD) - 277.578) < 1e-6 and lr.neutral_patch_diff(OLD, OLD) is None, "identical patch lists (two different binaries): the margin stays")
+check(lr.neutral_patch_diff(NEW, OLD) == ["0108"], "the exempt difference is exactly the neutral patch")
+for bad in (5, "0004,0108", [4, 108], ["0004", "0004"], [], ["0004", "108x"], {"a": 1}, None):
+    try:
+        mg = lr.other_build_margin(2775.78, NEW, bad)
+    except Exception as e:                      # noqa: BLE001
+        mg = f"raised {type(e).__name__}"
+    check(isinstance(mg, float) and abs(mg - 277.578) < 1e-6, f"invalid cached patch metadata {bad!r}: no exception, the margin stays ({mg})")
+cache7 = os.path.join(tmp, "c7"); os.makedirs(cache7)
+lr.save(cache7, GID, "a" * 16, MID, 65536, 512, None, "plugin", False, {"buffers": {"compute_mib": 2775.78, "context_mib": 100.0}}, base="b12969", fa="on", patches=OLD)
+m7 = lr.lookup(cache7, GID, "b" * 16, MID, 65536, 512, None, "plugin", False, base="b12969", fa="on", patches=OLD)
+check(abs(m7.get("compute_mib", 0) - 3053.358) < 1e-3 and not m7["compute_from"]["neutral_patches"], "lookup with identical patch lists: the 10 % margin")
+m7b = lr.lookup(cache7, GID, "b" * 16, MID, 65536, 512, None, "plugin", False, base="b12969", fa="on", patches=NEW)
+check(m7b["compute_from"]["neutral_patches"] == ["0108"], "lookup: the exemption is recorded in compute_from (the plan line names it)")
+# the plan line says why there is no margin (Codex M7)
+fresh()
+store(KA, "b12969", scale=3.0)
+m8 = ml(KB)
+m8["buffers"][2048]["from_build"] = dict(m8["buffers"][2048]["from_build"], margin_mib=0.0, neutral_patches=["0108"])
+r8, t8 = rows(m8)
+w8 = r8["gpu_compute_mib"]["why"]
+check("+0 MiB margin (none: the two builds differ only by patch 0108, which does not change the GPU compute buffer" in w8 and "max of 10 %" not in w8, f"the plan row explains the zero margin ({w8[:200]})")
+# 8: the strict PATCHES parser (Codex H2)
+import moe_cache as mc8
+def codes_of(line):
+    d = os.path.join(tmp, "ls8"); os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "PATCHES-moe-cache.txt"), "w", newline="").write(line)
+    return mc8.llama_patch_codes(os.path.join(d, "llama-server"))
+good = "llama.cpp b12969 + moe-cache patches " + ",".join(NEW) + " built in, switches all off"
+check(codes_of(good + "\n") == sorted(NEW) and codes_of(good + "\r\n") == sorted(NEW), "the bundler's line (LF or CRLF) parses to the full sorted list")
+for bad_line in ("llama.cpp b12969 + moe-cache patches 0004,0108, 0109 built in, switches all off", "llama.cpp b12969 + moe-cache patches 0004,0108,0109x built in, switches all off",
+                 "llama.cpp b12969 + moe-cache patches 0004,0004 built in, switches all off", good + " extra", "llama.cpp b12969 + moe-cache patches 0004,0108", "official build", "",
+                 "llama.cpp b12969 + moe-cache patches " + ",".join(["%04d" % i for i in range(4, 80)]) + " built in, switches all off X"):
+    check(codes_of(bad_line + "\n") is None, f"odd PATCHES line is refused (None, margin kept): {bad_line[:70]!r}")
+long_ok = "llama.cpp b12969 + moe-cache patches " + ",".join(["%04d" % i for i in range(4, 60)]) + " built in, switches all off"
+check(len(long_ok) > 200 and codes_of(long_ok + "\n") == ["%04d" % i for i in range(4, 60)], "a long but complete list (over 200 characters) is read whole, not truncated")
+check(mc8.llama_patch_codes(os.path.join(tmp, "nonexistent", "llama-server")) is None, "no PATCHES file: None")
+
 print("\nother build checks: " + ("FAILED: " + "; ".join(fails) if fails else "all passed"))
 sys.exit(1 if fails else 0)

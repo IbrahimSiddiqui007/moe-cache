@@ -2069,7 +2069,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         fb = mbuf[ub].get("from_build")
         if fb:           # LAUNCHER-1521: no load of THIS build, so the same llama.cpp base tag's load of another build, plus a margin (our patches can change the size)
             note("gpu_compute_mib", comp or 0, "measured", f"measured on build {fb['build'][:8]} ({str(fb.get('at') or 'time not recorded')[:10]}), +{fb['margin_mib']:.0f} MiB margin "
-                 f"(max of 10 % and 256 MiB; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub}): the same llama.cpp base tag, another build of it; this build's own load replaces it")
+                 + (f"(none: the two builds differ only by patch {', '.join(fb['neutral_patches'])}, which does not change the GPU compute buffer; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub})" if fb.get("neutral_patches")
+                    else f"(max of 10 % and 256 MiB; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub})")
+                 + ": the same llama.cpp base tag, another build of it; this build's own load replaces it")
         else:
             note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
     elif loop_compact and (ub <= LOOP_COMPACT_MAX_UB or loop_compact_over):

@@ -265,7 +265,7 @@ try:
         finally:
             gguf_plan.loop_stage_mib_for = _real_for
         _txt = _r["stdout"] + _r["stderr"]
-        check("more than the" in _txt and "MiB the plan kept free" in _txt and "MiB kept free for the copy" not in _txt, "critic-13 low: a final CPU set that needs more than the plan kept: op-offload is refused with that reason (the check can fire)")
+        check("the final CPU set's largest expert tensor (316 MiB with its margin) is more than the 216 MiB the plan kept free for op-offload's copies (a later stage changed the CPU layers)" in _txt and "loop layers are on the CPU: op-offload would copy" not in _txt and "MiB kept free for the copy" not in _txt, "critic-13 low: a final CPU set that needs more than the plan kept: op-offload is refused with that reason (the check can fire)")
         _r = lpt_.run_case("win", ["--ctx", "65536", "--ram", "32", "--vram", "13.58", "--always-plugin", "--ub", "4096"], [], INK, _t)
         _txt = _r["stdout"] + _r["stderr"]
         check("above the measured compact range (-ub 1024)" in _txt and "compact-bias compute-buffer sizing at -ub" not in _txt,

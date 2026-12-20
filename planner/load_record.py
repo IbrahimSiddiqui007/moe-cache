@@ -363,11 +363,28 @@ OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB = 0.10, 256.0      # LAUNCHER-15
 COMPUTE_NEUTRAL_PATCHES = frozenset({"0108"})
 
 
+def patch_list_ok(x):
+    """A recorded or read patch list: a non-empty list / tuple / set of UNIQUE four-digit strings; anything else (an int, a string, duplicates, a malformed cache entry) is "unknown"."""
+    if not isinstance(x, (list, tuple, set, frozenset)) or not x:
+        return False
+    if not all(isinstance(c, str) and len(c) == 4 and c.isdigit() for c in x):
+        return False
+    return len(set(x)) == len(x)
+
+
+def neutral_patch_diff(patches, other_patches):
+    """The patch numbers that differ between two builds when BOTH lists are known and valid, and the difference is not empty and made only of COMPUTE_NEUTRAL_PATCHES; else None.
+    Identical lists give None (two different binaries with the same patch numbers can still differ in GPU code or build settings: Codex f77b6761 H1)."""
+    if not (patch_list_ok(patches) and patch_list_ok(other_patches)):
+        return None
+    diff = set(patches) ^ set(other_patches)
+    return sorted(diff) if diff and diff <= COMPUTE_NEUTRAL_PATCHES else None
+
+
 def other_build_margin(mib, patches=None, other_patches=None):
-    """max(10 %, 256 MiB), or 0 when both builds' patch lists are known and differ only by COMPUTE_NEUTRAL_PATCHES (an unknown list on either side keeps the margin)."""
-    if patches is not None and other_patches is not None:
-        if (set(patches) ^ set(other_patches)) <= COMPUTE_NEUTRAL_PATCHES:
-            return 0.0
+    """max(10 %, 256 MiB), or 0 when neutral_patch_diff() says the two builds differ only by compute-neutral patches (an unknown, invalid or identical list keeps the margin)."""
+    if neutral_patch_diff(patches, other_patches):
+        return 0.0
     return max(mib * OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB)
 
 
@@ -409,9 +426,10 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
                     best = (v[1], e2)
         if best:
             raw = float(best[1]["compute_mib"])
+            nd = neutral_patch_diff(patches, best[1].get("patches"))
             mg = other_build_margin(raw, patches, best[1].get("patches"))
             out["compute_mib"], out["compute_mib_at"] = raw + mg, best[1].get("at")
-            out["compute_from"] = {"build": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg}
+            out["compute_from"] = {"build": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg, "neutral_patches": nd}
     o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
     if o and isinstance(o.get("gap_mib"), (int, float)):
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")

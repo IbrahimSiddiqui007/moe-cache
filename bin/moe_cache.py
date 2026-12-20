@@ -252,9 +252,20 @@ def llama_patch_line(ls):
 
 
 def llama_patch_codes(ls):
-    """LAUNCHER-1592: the patch numbers of a kit build, from the first line of PATCHES-moe-cache.txt ("moe-cache patches 0004,0020,... built in"); None when the line is absent or has no list."""
-    m = re.search(r"moe-cache patches ((?:\d{4},)*\d{4})\b", llama_patch_line(ls) or "")
-    return sorted(m.group(1).split(",")) if m else None
+    """LAUNCHER-1592 (Codex f77b6761 H2): the patch numbers of a kit build, parsed STRICTLY from the whole first line of PATCHES-moe-cache.txt, exactly as tools/bundle_llama_patched.sh writes it:
+    "llama.cpp bNNNNN + moe-cache patches 0004,0020,... built in, switches all off". Anything else (a partial or odd list, a longer line, duplicates, no such file) is None, and None keeps the
+    other-build compute margin. The bundler writes the list from the patch files of the checkout the kit is built from, the same directory tools/apply_llama_patches.sh applies in the same CI run
+    (a per-binary manifest is not carried: that is the residual trust, said in the ledger)."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(ls)), "PATCHES-moe-cache.txt"), encoding="utf-8", errors="replace") as f:
+            line = f.readline().rstrip("\r\n")
+    except Exception:
+        return None
+    m = re.fullmatch(r"llama\.cpp b\d+ \+ moe-cache patches ((?:\d{4},)*\d{4}) built in, switches all off", line)
+    if not m:
+        return None
+    codes = m.group(1).split(",")
+    return sorted(codes) if len(set(codes)) == len(codes) else None
 
 
 def llama_base_tag(ls):
@@ -8219,7 +8230,8 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         elif isinstance(tuned, dict) and tuned.get("loop_stage_dropped"):
             why = "the plan kept no room for op-offload's copies (a loop layer would be on the CPU)"
         elif staged > room:
-            why = f"loop layers are on the CPU: op-offload would copy {staged / 2**20:.0f} MiB of experts, more than the {room / 2**20:.0f} MiB the plan kept free"
+            why = (f"loop layers are on the CPU: op-offload would copy {staged / 2**20:.0f} MiB of experts, more than the {room / 2**20:.0f} MiB the plan kept free" if loop_cpu
+                   else f"the final CPU set's largest expert tensor ({staged / 2**20:.0f} MiB with its margin) is more than the {room / 2**20:.0f} MiB the plan kept free for op-offload's copies (a later stage changed the CPU layers)")
         else:
             opo, why = True, (f"compact-bias default: llama.cpp b{ls_build_cached(ls)} copies the prompt batches of the CPU-held layers to the GPU; {room / 2**20:.0f} MiB kept free "
                               "for the copy; answers differ from the CPU's: quality checks on our test PC and one laptop are not exact, see MOE_CACHE_LOOP_UB in docs/reference/configuration.md")
@@ -9607,11 +9619,14 @@ def dense_spill_ub_saves(ub):
 
 def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     """LAUNCHER-1395 (R22, PC 2026-12-20, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL 64k, 4 slots, -ub 512, q8_0 KV, one short replay, n=1, forecast): the plan needs more GPU memory than the room it printed
-    (model 11671 + KV 2176 + recurrent state 598 + compute 217 = 14666 MiB against 13.52 GiB), llama.cpp's --fit only keeps 256 MiB of ITS OWN free figure, so everything is placed on the GPU and Windows
-    puts +959 MiB into the card's shared GPU memory (-np 1 alone: +360; per-adapter columns of gpu_shared2.csv; the iGPU adapter's ~630 MiB is the pinned host buffers, by design). The dense spill rule is off below 128k (at 64k it lost 49 % prompt), so the start said nothing. It says it now: the estimate, the PC figures
-    with their label, and the one switch that exists (-- -np 1). Printed only when the plan is estimated to spill and the rule did not apply; the plan itself is unchanged."""
+    (log: model 11671 + KV 2176 + recurrent state 598 + compute 217 = 14666 MiB against 13.52 GiB) and llama.cpp's --fit only keeps its target (256 MiB) of ITS OWN free figure, so everything is placed on the
+    GPU and Windows puts +959 MiB into the card's shared GPU memory (-np 1 alone: +360; per-adapter columns of gpu_shared2.csv; the iGPU adapter's ~630 MiB is the pinned host buffers, by design). The dense
+    spill rule is off below 128k (at 64k it lost 49 % prompt: a different experiment), so the start said nothing. It says it now, only where it was measured: Windows, 64k to below 128k, a dense model the
+    estimate puts over its room, no -np of yours (argument or LLAMA_ARG_N_PARALLEL). The plan itself is unchanged. Codex f77b6761: the text names the real fit setting, the real slot count and whether the need is measured."""
     try:
-        if a.exact or any(x in ("-np", "--parallel") or x.startswith("--parallel=") for x in user_argv) or any(x in ("-np", "--parallel") or str(x).startswith("--parallel=") for x in cmd):
+        if a.exact or not getattr(machine, "windows", False) or not (DENSE_SPILL_MIN_CTX <= int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
+            return
+        if any(x in ("-np", "--parallel") or str(x).startswith("--parallel=") for x in list(user_argv) + list(cmd)) or os.environ.get("LLAMA_ARG_N_PARALLEL"):
             return
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
         fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
@@ -9619,10 +9634,18 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
         return
     if not fit or fit.get("fits"):
         return
-    say(f"moe-cache: dense model at {int(ctx) // 1024}k: the estimate (weights {fit['model_gib']:.1f} GiB + KV and state for 4 slots {fit['kv_gib']:.1f} GiB + compute) is {fit['over_gib']:.1f} GiB over the GPU room, "
-        f"and llama.cpp's --fit only keeps 256 MiB of its own free figure, so expect part of it in shared GPU memory (slower). On our test PC (RX 9070 XT, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast) "
+    ft = arg_after(cmd, "-fitt", "--fit-target")
+    if any(x in ("--fit",) for x in cmd) and (arg_after(cmd, "--fit") or "").lower() in ("off", "0", "false", "no"):
+        fitnote = "your --fit off means llama.cpp does not place the layers by free memory"
+    elif ft is not None:
+        fitnote = f"llama.cpp's --fit keeps only {ft} MiB of its own free figure (--fit-target)"
+    else:
+        fitnote = "llama.cpp's --fit keeps its own default margin of its own free figure"
+    how = "measured on an earlier load of this plan" if fit.get("measured") else "estimated from the GGUF header"
+    say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
+        f"{fit['over_gib']:.1f} GiB over; {fitnote}, so expect part of it in shared GPU memory (slower). On our test PC (RX 9070 XT, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast) "
         f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); -- -np 1 (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB and 16 % faster decode there (prompt speed not measured). "
-        f"The automatic -np 1 / -ub rule starts at 128k (it lost 49 % prompt at 64k); --ctx smaller or -- -np 1 are yours to choose", err=True)
+        f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or -- -np 1 are yours to choose", err=True)
 
 
 def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):

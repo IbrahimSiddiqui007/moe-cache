@@ -65,14 +65,29 @@ with tempfile.TemporaryDirectory() as t:
             finally:
                 mc.say = real_say
             return " ".join(out), new, ub
-        spill = {"fits": False, "over_gib": 1.1, "np1_saves_gib": 0.44, "model_gib": 11.4, "kv_gib": 2.7, "host_side_gib": 0.5, "mtp_skipped_gib": 0.0}
+        spill = {"fits": False, "over_gib": 1.1, "need_gib": 14.6, "free_gib": 13.5, "margin_gib": 0.25, "measured": False, "np1_saves_gib": 0.44, "model_gib": 11.4, "kv_gib": 2.7, "host_side_gib": 0.5, "mtp_skipped_gib": 0.0}
         base = ["llama-server", "-m", m, "-ub", "512"]
-        txt, new, ub = run(spill, base)
-        check("1.1 GiB over the GPU room" in txt and "+959 MiB" in txt and "n=1, forecast" in txt and "-- -np 1" in txt and new == base and ub == "512", "64k, estimated to spill: one line with the estimate and the labelled PC figures; the command is unchanged")
+        txt, new, ub = run(spill, base + ["-fitt", "256"])
+        check("1.1 GiB over" in txt and "+959 MiB" in txt and "n=1, forecast" in txt and "-- -np 1" in txt and new == base + ["-fitt", "256"] and ub == "512", "64k, estimated to spill: one line with the estimate and the labelled PC figures; the command is unchanged")
+        check("needs 14.6 GiB (estimated from the GGUF header, including a 0.25 GiB reserve) against a GPU room of 13.5 GiB" in txt and "4 slots" in txt, "the line says need vs room, estimated, the reserve and the real slot count")
+        check("keeps only 256 MiB of its own free figure (--fit-target)" in txt, "the fit setting is the one on the command (-fitt 256)")
+        check("keeps only 1580 MiB" in run(spill, base + ["-fitt", "1580"])[0], "a larger fit target on the command (--gpu-margin) is quoted as it is")
+        check("its own default margin" in run(spill, base)[0] and "256 MiB" not in run(spill, base)[0].split("figure")[0], "no -fitt on the command: no 256 MiB claim")
+        check("measured on an earlier load of this plan" in run(dict(spill, measured=True), base)[0], "a measured need says measured")
         check(run(dict(spill, fits=True), base)[0] == "", "64k, fits: no line")
-        check(run(spill, base + ["-np", "1"])[0] == "", "-np given: no line")
+        check(run(spill, base + ["-np", "1"])[0] == "" and run(spill, base + ["--parallel=2"])[0] == "", "-np / --parallel given: no line")
+        os.environ["LLAMA_ARG_N_PARALLEL"] = "1"
+        try:
+            check(run(spill, base)[0] == "", "LLAMA_ARG_N_PARALLEL set: no line (the user already chose the slots)")
+        finally:
+            del os.environ["LLAMA_ARG_N_PARALLEL"]
         check(run(spill, base, exact=True)[0] == "", "--exact: no line")
-        check("the plan spills" in run(spill, base, ctx=131072)[0] and "1.1 GiB over the GPU room" not in run(spill, base, ctx=131072)[0], "128k: the rule's own line, not the new one")
+        check(run(spill, base, ctx=32768)[0] == "" and run(spill, base, ctx=49152)[0] == "", "below 64k: no line")
+        mach_l = mach
+        mach = type("M", (), {"windows": False})()
+        check(run(spill, base)[0] == "", "not Windows (the figures were measured there only): no line")
+        mach = mach_l
+        check("the plan spills" in run(spill, base, ctx=131072)[0] and "over; " not in run(spill, base, ctx=131072)[0], "128k: the rule's own line, not the new one")
     finally:
         mc.say = real_say
         mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry
