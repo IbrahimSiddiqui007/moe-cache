@@ -24,9 +24,11 @@ for p in "$PDIR"/*.patch; do
 done
 # LAUNCHER-1608: what was really applied, one line of patch numbers, written next to the checkout (untracked); the CI build copies it beside llama-server and tools/bundle_llama_patched.sh builds the kit's
 # PATCHES-moe-cache.txt from it, so the list the launcher reads names the patches of THIS build, not the files of whatever checkout the kit is assembled in
+# critic-fable-1 L1: line 4 (written last below) = the base commit and the CI run, so a DLL of another run with the same patches does not pass "mixed artifacts"
 # critic-opus-20 M1: line 2 = hash of the CONTENT of every applied patch except the compute-neutral 0108 (patch files are edited in place, so numbers alone do not say what was built)
 CONTENT="$(for p in "$PDIR"/*.patch; do case "$(basename "$p")" in 0108-*) ;; *) cat "$p";; esac; done | sha256sum | cut -c1-16)"
 printf '%s\npatch content %s\n' "$APPLIED" "$CONTENT" > "$DIR/PATCHES-applied.txt"
 # Codex ac112b91 (4): the digest of the compute-neutral 0108 itself (the exemption holds only for the reviewed content: planner/load_record.py NEUTRAL_PATCH_DIGESTS)
 for p in "$PDIR"/0108-*.patch; do printf 'patch 0108 content %s\n' "$(sha256sum "$p" | cut -c1-16)" >> "$DIR/PATCHES-applied.txt"; done
+printf 'built from %s in run %s\n' "$BASE" "${GITHUB_RUN_ID:-local}" >> "$DIR/PATCHES-applied.txt"
 echo "OK: $n patch(es) applied to $BASE"

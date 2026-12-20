@@ -293,6 +293,7 @@ check(codes_of(good + "\n") == sorted(NUMS) and codes_of(good + "\r\n") == sorte
 check(codes_of(good + "\npatch content " + H1[1:] + "\npatch 0108 content " + ND[1:] + "\n") == sorted(NEW) and codes_of(good + "\npatch content zz\n") == sorted(NUMS), "the second line adds the content hash; a malformed one adds nothing (no exemption)")
 # Codex ac112b91 (4): 0108 with other content, or no digest, gets no exemption
 check(lr.other_build_margin(100, OLD + ["0108", "n0123456789abcdef"], OLD) == 256.0 and lr.other_build_margin(100, OLD + ["0108"], OLD) == 256.0 and lr.other_build_margin(100, OLD, OLD + ["0108"]) == 256.0, "0108 with another digest or none: the margin stays")
+check(lr.neutral_patch_diff(["0108", H1, ND], [H1]) is None and not lr.patch_list_ok([H1, ND]), "a list of only hash tokens is not a patch list (critic-fable-1 L2)")
 # M1 (critic-opus-20): equal numbers but a different content hash, or no hash on one side, keep the margin
 H2 = "hfedcba9876543210"
 check(lr.other_build_margin(100, NEW, [c for c in OLD if c != H1] + [H2]) == 256.0 and lr.other_build_margin(100, NEW, [c for c in OLD if c != H1]) == 256.0 and lr.other_build_margin(100, [c for c in NEW if c != H1], OLD) == 256.0, "a different or missing content hash keeps the margin")

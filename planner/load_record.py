@@ -371,7 +371,7 @@ def patch_list_ok(x):
         return False
     if not all(isinstance(c, str) and ((len(c) == 4 and c.isdigit()) or re.fullmatch(r"[hn][0-9a-f]{16}", c)) for c in x):
         return False
-    return len(set(x)) == len(x)
+    return len(set(x)) == len(x) and any(len(c) == 4 and c.isdigit() for c in x)      # critic-fable-1 L2: a list of only hash tokens is not a patch list
 
 
 def neutral_patch_diff(patches, other_patches):

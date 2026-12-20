@@ -132,7 +132,7 @@ pd = os.path.join(TMP, "apply_patches"); os.makedirs(pd)
 for nm, fn, new_ in (("0001-first.patch", "f.txt", "A\n"), ("0002-second.patch", "g.txt", "B\n")):
     open(os.path.join(ap, fn), "w").write(new_); open(os.path.join(pd, nm), "w").write(git("diff").stdout); git("checkout", "--", fn)
 r = subprocess.run(["bash", os.path.join(HERE, "tools", "apply_llama_patches.sh"), ap], capture_output=True, text=True, env=dict(env, LLAMA_PATCH_DIR=pd, LLAMA_BASE_COMMIT=base))
-check(r.returncode == 0 and open(os.path.join(ap, "PATCHES-applied.txt")).read().startswith("0001,0002\npatch content "), "apply_llama_patches.sh writes the numbers of the patches it applied: " + (r.stdout + r.stderr)[-160:])
+check(r.returncode == 0 and open(os.path.join(ap, "PATCHES-applied.txt")).read().startswith("0001,0002\npatch content ") and "built from " in open(os.path.join(ap, "PATCHES-applied.txt")).read(), "apply_llama_patches.sh writes the numbers of the patches it applied: " + (r.stdout + r.stderr)[-160:])
 
 # ---- the launcher reads the note ----
 sys.path.insert(0, os.path.join(HERE, "bin"))

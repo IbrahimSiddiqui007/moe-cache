@@ -31,7 +31,7 @@ CONTENT="$(export LC_ALL=C; cd "$HERE/patches/llama.cpp" && for p in [0-9]*.patc
 if [ -f "$S/PATCHES-applied.txt" ]; then
   APPLIED="$(head -n1 "$S/PATCHES-applied.txt" | tr -d '\r\n ')"
   APPLIED_CONTENT="$(sed -n 2p "$S/PATCHES-applied.txt" | tr -d '\r\n')"
-  APPLIED_0108="$(sed -n 3p "$S/PATCHES-applied.txt" | tr -d '\r\n')"
+  APPLIED_0108="$(grep '^patch 0108 content' "$S/PATCHES-applied.txt" | tr -d '\r\n')"
   [ "$APPLIED_0108" = "${N0108:+patch 0108 content $N0108}" ] || { echo "FAIL: the build's 0108 digest line ($APPLIED_0108) differs from the checkout's 0108 ($N0108): the compute-neutral patch is not the one that was built"; exit 1; }
   [ "$APPLIED_CONTENT" = "patch content $CONTENT" ] || { echo "FAIL: the build's patch content ($APPLIED_CONTENT) differs from the checkout's ($CONTENT): a patch file was edited after the build"; exit 1; }
   [ "$APPLIED" = "$NUMS" ] || { echo "FAIL: the build's own PATCHES-applied.txt ($APPLIED) differs from patches/llama.cpp ($NUMS): the kit is assembled from another checkout than the one the build was made from"; exit 1; }
