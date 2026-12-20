@@ -309,6 +309,15 @@ def build(plan):
         else:
             rows.append(_row("fit_target_mib", ft, "constant", "the launcher's own default fit target (at start: a load retry after an out-of-memory adds 512 MiB, the plan file is not rewritten)"))
 
+    # hand-over (CACHE-1421, R21 F13): always a row, with the reason when it is off
+    if getattr(a, "handover_on", False):
+        rows.append(_row("handover", "on", "probe", "the launcher's hand-over default: every condition of the measured scope holds (Windows, discrete AMD 16 GB Vulkan card, experts on the CPU, one client, MTP off, kit with patches 0099 / 0101 / 0107); measured on our test PC only, the figures of this launcher path are pending"))
+        rows.append(_row("handover_cap", getattr(a, "handover_cap", None), "user" if getattr(a, "handover_cap_user", False) else "constant", "GGML_SCHED_HANDOVER_MAX_NODES: " + ("your own cap" if getattr(a, "handover_cap_user", False) else "a constant of ours (one Inkling run and one Qwen3.6 arm on our PC, no sweep)")))
+    elif env.get("GGML_SCHED_HANDOVER"):
+        rows.append(_row("handover", env.get("GGML_SCHED_HANDOVER"), "user", "your own GGML_SCHED_HANDOVER"))
+    else:
+        rows.append(_row("handover", "off", "constant", getattr(a, "handover_why", None) or "not decided (the hand-over default did not run for this plan)"))
+
     # environment settings that decide speed
     if "GGML_OP_OFFLOAD_MIN_BATCH" in env:
         rows.append(_row("offload_min_batch", env["GGML_OP_OFFLOAD_MIN_BATCH"], "constant", "stock run with CPU expert layers: batches below this stay on the CPU (value of ours, from one small PC)"))

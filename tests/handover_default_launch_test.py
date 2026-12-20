@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""CACHE-1421 hand-over as a launcher default (owner box E-169 12-20; plan sessions/launcher-1/files/plan_handover_default.md v2, R21 review F1-F14).
+The REAL launch path (lp.run_case = launch_plan with its real stage chain, the real device probe code and the real room / fit stages); only the machine probes are fake: the Windows PC of launch_plan_test with
+an RX 9070 XT behind an integrated GPU, the raw Vulkan order, the kit's patch list and the llama-server help text. The switch goes in through a wrapper (run_case clears MOE_CACHE_* from the environment).
+Forecast only: synthetic models and a fake PC, no speed is measured here.     python3 tests/handover_default_launch_test.py"""
+import hashlib, io, json, os, re, sys, tempfile, contextlib
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
+import launch_plan_test as lp   # noqa: E402
+mc = lp.mc
+fails = []
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+# --- the reviewed digest of the three hand-over patches is the one the launcher holds (an edited patch fails here until re-reviewed) ---
+pd = os.path.join(HERE, "patches", "llama.cpp")
+cat = b"".join(open(os.path.join(pd, [f for f in sorted(os.listdir(pd)) if f.startswith(n + "-")][0]), "rb").read() for n in mc.HANDOVER_PATCHES)
+check(hashlib.sha256(cat).hexdigest()[:16] == mc.HANDOVER_PATCH_DIGEST, f"HANDOVER_PATCH_DIGEST is the digest of patches {'+'.join(mc.HANDOVER_PATCHES)} as they are in the repo")
+
+# --- the kit's manifest: line parse and the kit gate with a real file ---
+with tempfile.TemporaryDirectory() as kd:
+    ls_fake = os.path.join(kd, "llama-server")
+    man = os.path.join(kd, "PATCHES-moe-cache.txt")
+    nums = "0004,0020,0099,0101,0107,0108"
+    open(man, "w").write(f"llama.cpp b12969 + moe-cache patches {nums} built in, switches all off\npatch content {'a' * 16}\npatch 0108 content {'b' * 16}\npatch handover content {mc.HANDOVER_PATCH_DIGEST}\n")
+    check(mc.llama_handover_digest(ls_fake) == mc.HANDOVER_PATCH_DIGEST and mc.handover_kit_why(ls_fake) is None, "a kit with 0099 + 0101 + 0107 and the reviewed digest passes the kit gate")
+    open(man, "w").write(f"llama.cpp b12969 + moe-cache patches 0004,0099,0101 built in, switches all off\npatch content {'a' * 16}\npatch handover content {mc.HANDOVER_PATCH_DIGEST}\n")
+    check("0107" in (mc.handover_kit_why(ls_fake) or ""), "a kit without 0107 (the NaN fix) is refused, and the reason names it")
+    open(man, "w").write(f"llama.cpp b12969 + moe-cache patches {nums} built in, switches all off\npatch content {'a' * 16}\npatch handover content {'c' * 16}\n")
+    check("not the reviewed" in (mc.handover_kit_why(ls_fake) or ""), "a kit whose hand-over patches have other content is refused")
+    open(man, "w").write(f"llama.cpp b12969 + moe-cache patches {nums} built in, switches all off\n")
+    check("digest missing" in (mc.handover_kit_why(ls_fake) or ""), "a manifest without the digest line is refused")
+    os.remove(man)
+    check("missing or unreadable" in (mc.handover_kit_why(ls_fake) or ""), "no manifest file: refused")
+
+# --- the launch path ---
+raw_devs = [("AMD Radeon(TM) Graphics", 512), ("AMD Radeon RX 9070 XT", 16304)]
+
+
+def raw_env(devs):
+    def f(env):
+        want = [int(x) for x in env["GGML_VK_VISIBLE_DEVICES"].split(",")]
+        if max(want) >= len(devs):
+            return 134, "Invalid Vulkan device index"
+        return 0, "Available devices:\n" + "".join(f"  Vulkan{k}: {devs[i][0]} ({devs[i][1]} MiB, 100 MiB free)\n" for k, i in enumerate(want))
+    return f
+
+
+igpu_first = "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (512 MiB, 400 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+two_cards = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
+lp.MACHINES["win_ho"] = dict(lp.MACHINES["win"], listing=igpu_first, raw_env=raw_env(raw_devs))
+lp.MACHINES["win_ho2"] = dict(lp.MACHINES["win"], listing=two_cards)
+lp.MACHINES["win_ho_one"] = dict(lp.MACHINES["win"], listing="Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n")
+src = open(os.path.join(HERE, "tests", "loop_plan_test.py")).read().split("\n")
+g = {"__name__": "x", "__file__": os.path.join(HERE, "tests", "loop_plan_test.py")}
+with contextlib.redirect_stdout(io.StringIO()):
+    exec("\n".join(src[:92]), g)
+INK, tmp = g["INK"], g["tmp"]
+Q = os.path.join(tmp, "qwen-like.gguf")
+lp.make_synthetic_model(Q)
+mc.ls_build = lambda ls: 12969
+mc.ls_build_cached = lambda ls: 12969
+state = {"asked": False, "off": False, "codes": ["0099", "0101", "0107"], "digest": mc.HANDOVER_PATCH_DIGEST, "default": None}
+mc.handover_switch = lambda: (state["asked"], state["off"])
+mc.llama_patch_codes = lambda ls: list(state["codes"]) if state["codes"] is not None else None
+mc.llama_handover_digest = lambda ls: state["digest"]
+real_verify = mc.handover_scope_why
+
+
+def go(model, opts, extra=(), machine="win_ho", asked=True, flag="--dry-run", **kw):
+    state.update(asked=asked, off=kw.get("off", False), codes=kw.get("codes", ["0099", "0101", "0107"]), digest=kw.get("digest", mc.HANDOVER_PATCH_DIGEST))
+    r = lp.run_case(machine, ["--vram", "13.5", "--ram", "32"] + list(opts), list(extra), model, tmp, flag=flag)
+    out = r["stdout"] + "\n" + r["stderr"]
+    cmdl = [l for l in r["stdout"].splitlines() if "llama-server" in l and " -m " in l]
+    return out, (cmdl[0] if cmdl else ""), r
+
+
+def has_env(out, k, v):
+    return re.search(r'\$env:' + k + r'="' + re.escape(v) + '"', out) is not None
+
+
+def rows_of(r):
+    js = json.loads(r["stdout"][r["stdout"].index("{"):])
+    return {x["setting"]: x for x in (js.get("settings") or {}).get("settings", js.get("settings") or [])}
+
+
+# 1. default: nothing, and the plan file says why
+o, c, r = go(Q, ["--ctx", "65536"], asked=False)
+check("GGML_SCHED_HANDOVER" not in o and "--device Vulkan1" in c, f"default (switch not set, HANDOVER_DEFAULT_ON={mc.HANDOVER_DEFAULT_ON}): no hand-over, the picked card stays --device Vulkan1")
+o, c, r = go(Q, ["--ctx", "65536"], asked=False, flag="--plan-json")
+h = rows_of(r).get("handover") or {}
+check(h.get("value") == "off" and "opt-in" in str(h.get("why")) and h.get("class") == "placement", f"plan-json: handover row 'off' with the reason, class placement: {h}")
+
+# 2. on at 64k, Qwen4-like hybrid MoE, plugin path (the measured case)
+o, c, r = go(Q, ["--ctx", "65536"])
+check("--device Vulkan0" in c and "--device Vulkan1" not in c, f"hand-over on at 64k: llama.cpp sees only the 9070, so it is --device Vulkan0 ({c[-120:]})")
+check(has_env(o, "GGML_SCHED_HANDOVER", "1") and has_env(o, "GGML_SCHED_HANDOVER_MAX_NODES", "400") and has_env(o, "GGML_VK_VISIBLE_DEVICES", "1"), "the server env has GGML_SCHED_HANDOVER=1, the cap 400 and GGML_VK_VISIBLE_DEVICES=1 (the raw index of the 9070)")
+check("hand-over ON (MOE_CACHE_HANDOVER=1)" in o and "NOT measured on the launch path" in o and "GGML_SCHED_HANDOVER_MAX_NODES=400" in o and "typed" not in o.replace("runs with typed environment variables", ""), "the start line says on, the cap, and labels it 'built, NOT measured on the launch path' (no typed-environment figure quoted)")
+o, c, r = go(Q, ["--ctx", "65536"], flag="--plan-json")
+rw = rows_of(r)
+check((rw.get("handover") or {}).get("value") == "on" and (rw.get("handover_cap") or {}).get("value") == "400" and (rw.get("handover_cap") or {}).get("source") == "constant", f"plan-json rows: handover on, handover_cap 400 constant: {rw.get('handover_cap')}")
+
+# 3. scope: the default start (8192), agent mode, 128k, 32k
+for lab, opts, why in (("the default start (8192)", [], "outside the measured"), ("--ctx 131072", ["--ctx", "131072"], "outside the measured"), ("--ctx 32768", ["--ctx", "32768"], "outside the measured"), ("--agent", ["--agent"], "--agent")):
+    o, c, r = go(Q, opts)
+    check("GGML_SCHED_HANDOVER" not in o.replace("hand-over off", "") and why in o and "--device Vulkan1" in c and "hand-over off:" in o, f"{lab}: off, says why ({why}), the card stays --device Vulkan1")
+
+# 4. Inkling-like looped model: n_cpu_moe 0 + the launcher's own -ot counts as experts on the CPU (R21 F2)
+o, c, r = go(INK, ["--ctx", "65536"])
+check(" -ot " in c, "the Inkling-like start puts its experts on the CPU with the launcher's own -ot (the premise of R21 F2)")
+check("hand-over ON" in o and "--device Vulkan0" in c and has_env(o, "GGML_SCHED_HANDOVER", "1"), "Inkling-like looped model at 64k: the hand-over is on (n_cpu_moe is 0, the launcher's -ot counts)")
+
+# 5. user choices win and are said
+o, c, r = go(Q, ["--ctx", "65536"], extra=["-ot", "blk\\.1\\.ffn_.*_exps\\.weight=CPU"])
+check("hand-over off: your own -ot" in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), "your own -ot after --: off, said")
+os.environ["GGML_SCHED_HANDOVER"] = "2"
+try:
+    o, c, r = go(Q, ["--ctx", "65536"])
+finally:
+    del os.environ["GGML_SCHED_HANDOVER"]
+check("hand-over off: your own GGML_SCHED_HANDOVER" in o and "hand-over ON" not in o, "your own GGML_SCHED_HANDOVER: yours decides, our default is off and says so")
+os.environ["GGML_VK_VISIBLE_DEVICES"] = "1"
+try:
+    o, c, r = go(Q, ["--ctx", "65536"])
+finally:
+    del os.environ["GGML_VK_VISIBLE_DEVICES"]
+check("hand-over off: your own" in o and "hand-over ON" not in o, "your own GGML_VK_VISIBLE_DEVICES: off, said")
+o, c, r = go(Q, ["--ctx", "65536", "--exact"])
+check("hand-over ON" not in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), "--exact: off")
+o, c, r = go(Q, ["--ctx", "65536"], off=True)
+check("hand-over ON" not in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), "MOE_CACHE_HANDOVER=0: off")
+os.environ["GGML_SCHED_HANDOVER_MAX_NODES"] = "250"
+try:
+    o, c, r = go(Q, ["--ctx", "65536"])
+finally:
+    del os.environ["GGML_SCHED_HANDOVER_MAX_NODES"]
+check("hand-over ON" in o and "cap GGML_SCHED_HANDOVER_MAX_NODES=250 (yours)" in o and not has_env(o, "GGML_SCHED_HANDOVER_MAX_NODES", "400"), "your own cap is kept (the launcher adds none)")
+
+# 6. the kit gate on the launch path
+o, c, r = go(Q, ["--ctx", "65536"], codes=["0099", "0101"])
+check("hand-over off:" in o and "0107" in o and "hand-over ON" not in o, "a kit without 0107: off, the reason names it")
+o, c, r = go(Q, ["--ctx", "65536"], digest="c" * 16)
+check("not the reviewed ones" in o and "hand-over ON" not in o, "a kit with other hand-over patch content: off")
+o, c, r = go(Q, ["--ctx", "65536"], codes=None)
+check("missing or unreadable" in o and "hand-over ON" not in o, "an unreadable patch list: off")
+
+# 7. hardware scope: Linux, two discrete cards, one card alone, no hand-over for an iGPU-only box
+o, c, r = go(Q, ["--ctx", "65536"], machine="linux")
+check("hand-over ON" not in o, "Linux: off")
+o, c, r = go(Q, ["--ctx", "65536"], machine="win_ho2")
+check("hand-over ON" not in o and "more than one" in o, "two discrete cards, no integrated GPU: off, says more than one (measured with exactly one)")
+o, c, r = go(Q, ["--ctx", "65536"], machine="win_ho_one")
+check("hand-over ON" in o and has_env(o, "GGML_SCHED_HANDOVER", "1") and not has_env(o, "GGML_VK_VISIBLE_DEVICES", "0"), "one discrete card alone: on, no pin needed (the one visible device is the card)")
+
+# 8. phase B check on the finished command: when a later stage leaves the scope, the hand-over and the pin are undone together
+real_why = mc.handover_scope_why
+mc.handover_scope_why = lambda a, cmd, ctx, ls, machine, user_argv, final=False: ("the experts left the CPU (test)" if final else real_why(a, cmd, ctx, ls, machine, user_argv, final))
+try:
+    o, c, r = go(Q, ["--ctx", "65536"])
+finally:
+    mc.handover_scope_why = real_why
+check("hand-over OFF after all" in o and not has_env(o, "GGML_SCHED_HANDOVER", "1") and not has_env(o, "GGML_VK_VISIBLE_DEVICES", "1") and "--device Vulkan1" in c and "--device Vulkan0" not in c,
+      "a stage that leaves the scope after the hand-over was chosen: env and pin undone together, --device back to the picked card, said")
+
+# 9. the auto-tune key carries the hand-over (R21 F5)
+src_t = open(os.path.join(HERE, "bin", "moe_cache.py")).read()
+check('limits["moe_cache_handover"] = "1"' in src_t and 'getattr(a, "handover_on", False)' in src_t, "the auto-tune key has a hand-over entry (a pick tuned with it is kept apart)")
+
+mc.handover_scope_why = real_why
+print("hand-over default launch-path checks: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
+sys.exit(1 if fails else 0)

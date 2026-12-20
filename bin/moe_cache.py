@@ -6754,7 +6754,7 @@ def _handover_on(v):
     return bool(m) and int(m.group(1)) >= 1
 
 
-def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=16):
+def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=16, force=False):
     """LAUNCHER-1501 (CACHE-1421 P2, PC 12-13): auto_gpu_device leaves the integrated GPU out with --device, but llama.cpp still sees every Vulkan device, and the
     hand-over (patch 0099, GGML_SCHED_HANDOVER=1) then refuses every graph at its check 12 (PC n1213ho7: RX 9070 XT + iGPU, never engaged; with only the 9070
     visible it engaged, n1213ho5). So, ONLY while the hand-over is on (the measured scope, R19; stock and plugin speed without it were not measured with the pin)
@@ -6764,8 +6764,8 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
     devices with GGML_VK_VISIBLE_DEVICES=0..M (M grows until llama.cpp refuses the index), and each picked card is matched by name AND total MiB to exactly one
     raw device. Returns (value, --device value, None) or (None, None, why) or None when nothing applies (hand-over off, --exact, your own variable, no Vulkan pick)."""
     env = os.environ if environ is None else environ
-    if not ag or exact or not _handover_on(env.get("GGML_SCHED_HANDOVER")) or (env.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
-        return None
+    if not ag or exact or not (force or _handover_on(env.get("GGML_SCHED_HANDOVER"))) or (env.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return None       # force: the launcher's own hand-over default (phase A, a probe only: nothing is set here; handover_stage applies it once the final command is known)
     ids = [x.strip() for x in ag[0].split(",")]
     if not all(re.fullmatch(r"Vulkan\d+", x) for x in ids):
         return None
@@ -9367,6 +9367,8 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
         limits["moe_cache_dense_spill_rule"] = "1"
     if getattr(a, "margin_locked", False):
         limits["moe_cache_dense_spill_margin"] = "1"          # critic-fable-2 L1: a pick measured under the margin option is kept apart from one on the same typed plan
+    if getattr(a, "handover_on", False):
+        limits["moe_cache_handover"] = "1"          # R21 F5: a pick tuned under the hand-over is kept apart from one without (it changes the cost of CPU expert layers)
     if getattr(a, "mtp_layout", None) and "ncmoe" not in locked:
         limits["mtp_layout"] = "1"           # DEFAULTS-1478: a tune with the layout candidate and the conversation score is kept apart from older MTP tunes
     limits.update({k: str(v) for k, v in (("cache_ram", arg_after(argv, "--cache-ram", "-cram")), ("ctk", kv_given(cmd)[0]), ("ctv", autotune_ctv_key(*kv_given(cmd))), ("fa", arg_after(cmd, "-fa", "--flash-attn"))) if v is not None})
@@ -9767,6 +9769,174 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         f"--exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, or your own -np / -fitt / --fit-target turn it off (on only because MOE_CACHE_DENSE_SPILL_MARGIN=1 or the default says so)", err=True)
     return new, ub
 
+
+
+HANDOVER_DEFAULT_ON = False          # CACHE-1421 hand-over default (owner box E-169 12-20 "Confirm, then default"): opt-in (MOE_CACHE_HANDOVER=1) until the PC confirm run on the launcher path passes; then main flips it
+HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
+HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
+HANDOVER_PATCH_DIGEST = "463b55734dbb182a"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
+HANDOVER_CTX_BANDS = ((65536, 131072),)          # measured: 64k. 8k, agent mode and 128k are added only if their launcher-path PC pairs pass (R21 F1, F6)
+HANDOVER_AGENT_OK = False
+HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")
+HANDOVER_USER_ENV = ("LLAMA_ARG_OVERRIDE_TENSOR", "LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_N_GPU_LAYERS")
+
+
+def llama_handover_digest(ls):
+    """The 'patch handover content <16 hex>' line of the kit's PATCHES-moe-cache.txt (tools/bundle_llama_patched.sh: the digest of patches 0099 + 0101 + 0107 as built), or None."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(ls)), "PATCHES-moe-cache.txt"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.fullmatch(r"patch handover content ([0-9a-f]{16})", line.rstrip("\r\n"))
+                if m:
+                    return m.group(1)
+    except Exception:
+        return None
+    return None
+
+
+def handover_kit_why(ls):
+    """None when the kit carries the hand-over patches with exactly the reviewed content, else why not (R21 F7/F10)."""
+    codes = llama_patch_codes(ls)
+    if not codes:
+        return "the kit's patch list is missing or unreadable (PATCHES-moe-cache.txt)"
+    missing = [c for c in HANDOVER_PATCHES if c not in codes]
+    if missing:
+        return "the kit lacks patch " + ", ".join(missing) + " (the hand-over needs " + ", ".join(HANDOVER_PATCHES) + ")"
+    d = llama_handover_digest(ls)
+    if d != HANDOVER_PATCH_DIGEST:
+        return "the kit's hand-over patches are not the reviewed ones (digest " + (d or "missing") + ")"
+    return None
+
+
+def handover_switch():
+    """-> (asked, off): MOE_CACHE_HANDOVER=1 asks for it where the scope holds, 0 turns it off; junk is said and ignored."""
+    v = os.environ.get("MOE_CACHE_HANDOVER", "").strip().lower()
+    if v in ("1", "true", "yes", "on"):
+        return True, False
+    if v in ("0", "false", "no", "off"):
+        return False, True
+    if v:
+        say(f"moe-cache: MOE_CACHE_HANDOVER={v}: not understood (1 or 0): ignored", err=True)
+    return False, False
+
+
+def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
+    """The first condition of the hand-over default that fails (a short reason), or None when all hold (R21 plan_handover_default.md, conditions 1-9). Pure: says nothing, changes nothing.
+    final=True is the check on the finished command (after the auto-tune and the commit check): the kit and pin conditions were decided already."""
+    if getattr(a, "exact", False):
+        return "--exact"
+    if not getattr(machine, "windows", False):
+        return "measured only on Windows"
+    gpu = getattr(a, "ho_gpu", None)
+    ok, why_hw = amd_16gb_vulkan_why(gpu, True)
+    if not ok:
+        return "measured only on a discrete AMD Vulkan card of 15.5-16.5 GiB: " + (why_hw or "")
+    if is_igpu_name(str(gpu[1])):
+        return "the picked GPU is an integrated GPU / APU (measured on a discrete card)"
+    ag = getattr(a, "ho_ag", None)
+    if ag is not None and "," in str(ag[0]):
+        return "more than one GPU is picked (measured with exactly one)"
+    if ag is None and int(getattr(a, "ho_n_vulkan", 0) or 0) != 1:
+        return "more than one Vulkan device is visible and the launcher picked none (measured with exactly one card)"
+    if os.environ.get("GGML_SCHED_HANDOVER", "").strip() or os.environ.get("GGML_VK_VISIBLE_DEVICES", "").strip():
+        return "your own GGML_SCHED_HANDOVER / GGML_VK_VISIBLE_DEVICES decides"
+    if os.environ.get("GGML_SCHED_HANDOVER_MAX_NODES", "").strip() and not final:
+        pass                                             # your own cap is kept below, not a reason to stay off
+    if getattr(a, "agent", False) and not HANDOVER_AGENT_OK:
+        return "--agent (not measured with it)"
+    if getattr(a, "project", None):
+        return "--project (not measured with it)"
+    if not any(lo <= int(ctx or 0) < hi for lo, hi in HANDOVER_CTX_BANDS):
+        return f"context {int(ctx or 0)} is outside the measured " + " / ".join(f"{lo // 1024}k up to below {hi // 1024}k" for lo, hi in HANDOVER_CTX_BANDS)
+    if any(str(x) in HANDOVER_USER_FLAGS or str(x).startswith(("--override-tensor=", "--device=", "--tensor-split=", "--split-mode=", "--main-gpu=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=")) for x in user_argv):
+        return "your own -ot / --device / --tensor-split / --split-mode / --main-gpu / -ngl wins"
+    if any(os.environ.get(k) for k in HANDOVER_USER_ENV):
+        return "a LLAMA_ARG_ environment variable of yours sets one of those"
+    ncm = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
+    ot = arg_after(cmd, "-ot", "--override-tensor") or ""
+    if not ((ncm and str(ncm).isdigit() and int(ncm) > 0) or ("exps" in ot and "=CPU" in ot)):
+        return "no expert layers on the CPU in the final command (nothing to hand over)"
+    if "--spec-type" in cmd or "-md" in cmd or "--model-draft" in cmd:
+        return "MTP / speculative decoding is on (not measured with it)"
+    if not final:
+        kit = handover_kit_why(ls)
+        if kit:
+            return kit
+        pin = getattr(a, "ho_pin", None)
+        if pin and not pin[0]:
+            return "the card could not be isolated: " + str(pin[2])
+        if ag is not None and not pin:
+            return "the card could not be isolated (no device probe result)"
+    return None
+
+
+def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
+    """CACHE-1421 hand-over default, phase B (R21 F4): called once with the command the auto-tune is about to see. When MOE_CACHE_HANDOVER=1 (or HANDOVER_DEFAULT_ON) and every condition of
+    handover_scope_why holds, the server gets GGML_SCHED_HANDOVER=1, the cap, and llama.cpp sees only the picked card (GGML_VK_VISIBLE_DEVICES + --device from the early raw-order probe, phase A).
+    Returns the command; env is changed in place. a.handover_on / a.handover_why record the outcome for the plan file."""
+    a.handover_on, a.handover_why, a.handover_undo = False, None, None
+    asked, off = handover_switch()
+    if off or not (HANDOVER_DEFAULT_ON or asked):
+        a.handover_why = "MOE_CACHE_HANDOVER=0" if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        return cmd
+    try:
+        why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv)
+    except Exception as e:
+        why = f"not decided ({type(e).__name__}: {e})"
+    if why:
+        a.handover_why = why
+        hw_holds = bool(getattr(a, "ho_gpu", None)) and amd_16gb_vulkan_why(a.ho_gpu, True)[0] and getattr(machine, "windows", False)
+        if asked or hw_holds:
+            say(f"moe-cache: hand-over off: {why}", err=True)
+        return cmd
+    pin = getattr(a, "ho_pin", None)
+    prev_dev = arg_after(cmd, "--device", "-dev")
+    new = list(cmd)
+    undo = {"env": [], "device": prev_dev}
+    if pin and pin[0]:
+        new = set_cmd_flag(new, "--device", pin[1], ("-dev",))
+        env.append(("GGML_VK_VISIBLE_DEVICES", pin[0]))
+        undo["env"].append("GGML_VK_VISIBLE_DEVICES")
+        a.vk_visible = pin[0]
+    env.append(("GGML_SCHED_HANDOVER", "1"))
+    undo["env"].append("GGML_SCHED_HANDOVER")
+    cap_user = os.environ.get("GGML_SCHED_HANDOVER_MAX_NODES", "").strip()
+    if not cap_user:
+        env.append(("GGML_SCHED_HANDOVER_MAX_NODES", str(HANDOVER_CAP)))
+        undo["env"].append("GGML_SCHED_HANDOVER_MAX_NODES")
+    a.handover_on, a.handover_undo = True, undo
+    a.handover_cap = cap_user or str(HANDOVER_CAP)
+    a.handover_cap_user = bool(cap_user)
+    card = (getattr(a, "ho_gpu", None) or ("", "the card"))[1]
+    say(f"moe-cache: hand-over ON ({'MOE_CACHE_HANDOVER=1' if asked else 'default'}): GGML_SCHED_HANDOVER=1 (the next GPU split is submitted before the CPU split runs), cap GGML_SCHED_HANDOVER_MAX_NODES={a.handover_cap}"
+        + (" (yours)" if cap_user else " (our measurement: one Inkling run and one Qwen3.6 arm on our PC, no sweep)")
+        + (f", llama.cpp sees only {card} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order" + (f"; it is {pin[1]} there" if pin[1] != prev_dev else "") + ")" if pin and pin[0] else "")
+        + ". Measured on our test PC only (RX 9070 XT + Ryzen 9 7950X, Windows, Vulkan, 64k, one client, MTP off; runs with typed environment variables, n=2, forecast: faster decode, same answers; "
+          "the figures of THIS launcher path are pending: built, NOT measured on the launch path). The server prints 'hand-over: ... engaged on N % of decode graphs' every 512 graphs and at exit. "
+          "MOE_CACHE_HANDOVER=0 or --exact turns it off", err=True)
+    return new
+
+
+def handover_verify(a, cmd, env, ctx, ls, machine, user_argv):
+    """Phase B check on the FINISHED command (after the auto-tune, the commit check and the cache record): a later stage may have taken the experts off the CPU or changed the plan below a condition.
+    Then the hand-over and the pin are undone together (the pin alone was never measured: its docstring says ONLY while the hand-over is on). Returns the command."""
+    if not getattr(a, "handover_on", False):
+        return cmd
+    try:
+        why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=True)
+    except Exception as e:
+        why = f"not decided ({type(e).__name__}: {e})"
+    if not why:
+        return cmd
+    undo = a.handover_undo or {}
+    drop = set(undo.get("env") or [])
+    env[:] = [(k, v) for k, v in env if k not in drop]
+    if undo.get("device"):
+        cmd = set_cmd_flag(list(cmd), "--device", undo["device"], ("-dev",))
+    a.vk_visible = None
+    a.handover_on, a.handover_why = False, why
+    say(f"moe-cache: hand-over OFF after all: {why} (the final command changed after the hand-over was chosen; the card pin is undone with it)", err=True)
+    return cmd
 
 
 def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
@@ -10184,6 +10354,8 @@ def _launch_plan(a, extra, argv, machine):
     except Exception:
         ag = None
     a.vk_visible = None
+    a.ho_gpu, a.ho_ag, a.ho_pin = gpu, ag, None          # CACHE-1421 hand-over default: the facts handover_scope_why reads (phase A below probes the raw device order, nothing is set yet)
+    a.ho_n_vulkan = len(re.findall(VK_DEV_RE, (listing if listing is not None else machine.list_devices(ls)) or "", re.M))
     if ag:
         gpu_line = (f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); "
                     "--device after -- chooses otherwise")
@@ -10205,6 +10377,12 @@ def _launch_plan(a, extra, argv, machine):
                     "(it did on our test PC, n1213ho7). Set GGML_VK_VISIBLE_DEVICES to the card's Vulkan index yourself to hide it", err=True)
     else:
         user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
+    _ho_asked, _ho_off = handover_switch()
+    if ag and getattr(machine, "windows", False) and not getattr(a, "exact", False) and not _ho_off and (HANDOVER_DEFAULT_ON or _ho_asked) and not user_vk and not os.environ.get("GGML_SCHED_HANDOVER", "").strip():
+        try:
+            a.ho_pin = vk_visible_pin(ag, listing if listing is not None else machine.list_devices(ls), ls, machine, exact=False, force=True)         # phase A: the raw index of the picked card, a probe only
+        except Exception as e:
+            a.ho_pin = (None, None, f"the device probe failed ({type(e).__name__}: {e})")
     if user_vk and _handover_on(os.environ.get("GGML_SCHED_HANDOVER")):      # low A (critic round 2); the same atoi rule as the pin (Opus critic of 8d355ee9: "2" kept the note out): said only where the launcher would otherwise set it
         say(f"moe-cache: your GGML_VK_VISIBLE_DEVICES={user_vk} is kept; the device names above follow its numbering")
     ncmoe_user = a.n_cpu_moe
@@ -10298,6 +10476,7 @@ def _launch_plan(a, extra, argv, machine):
     cmd, extra = command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8, mm_bytes)
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
+    cmd = handover_stage(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)          # CACHE-1421 hand-over default (opt-in until the PC bar): GGML_SCHED_HANDOVER + the pin, before the auto-tune sees the command
     for line in server_default_lines(a, cmd, ctx_defaulted, list(argv) + user_extra) + llama_arg_env_lines(cmd):      # LAUNCHER-1464 (traps 13, 14)
         say(line, err="WARNING" in line)
     a.plan_facts = never_facts(dev_listing, dense, ctx)      # LAUNCHER-1225: the scope the never-list rows are checked in (auto-tune candidates, the user's own settings)
@@ -10321,6 +10500,7 @@ def _launch_plan(a, extra, argv, machine):
     cmd, ncmoe, ub, kv_q8, commit_refusal = commit_stage(a, cmd, env, list(argv) + user_extra, model, ctx, ncmoe, ub, kv_q8, gpu, machine, mm_bytes)
     if apply_cache_record(a, cmd, machine, ls, model, ctx, tuned) == 0:
         ncmoe, ub = arg_after(cmd, "--n-cpu-moe", "-ncmoe") or ncmoe, arg_after(cmd, "-ub", "--ubatch-size") or ub
+    cmd = handover_verify(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)        # the finished command still inside the hand-over's scope, else it is undone with the pin
     tune_fallback = None
     if tune_info and tune_info.get("changed") and tune_info.get("before") and tune_info.get("state") in ("cached", "tuned"):
         # LAUNCHER-1041: the commit check may have changed the picked plan after all: the end state is said, not the pick alone

@@ -30,5 +30,15 @@ CONTENT="$(for p in "$PDIR"/*.patch; do case "$(basename "$p")" in 0108-*) ;; *)
 printf '%s\npatch content %s\n' "$APPLIED" "$CONTENT" > "$DIR/PATCHES-applied.txt"
 # Codex ac112b91 (4): the digest of the compute-neutral 0108 itself (the exemption holds only for the reviewed content: planner/load_record.py NEUTRAL_PATCH_DIGESTS)
 for p in "$PDIR"/0108-*.patch; do printf 'patch 0108 content %s\n' "$(sha256sum "$p" | cut -c1-16)" >> "$DIR/PATCHES-applied.txt"; done
+# LAUNCHER hand-over default (R21 F7/F10, 12-20): the digest of the three hand-over patches together (0099 the hand-over, 0101 its cap + engage counter, 0107 the NaN fix), so the launcher turns the
+# default on only for a kit that carries exactly the reviewed content of them (a rebase that breaks 0107 must not pass on the numbers alone). Same recipe in tools/bundle_llama_patched.sh and the launcher's constant.
+HOF=""; HOALL=yes
+for hn in 0099 0101 0107; do
+  f=""; for g in "$PDIR"/$hn-*.patch; do [ -f "$g" ] && f="$g"; done          # one file per number; nothing matched (also with nullglob) = the set is not complete
+  if [ -n "$f" ]; then HOF="$HOF $f"; else HOALL=no; fi
+done
+if [ "$HOALL" = yes ]; then
+  printf 'patch handover content %s\n' "$(cat $HOF | sha256sum | cut -c1-16)" >> "$DIR/PATCHES-applied.txt"
+fi
 printf 'built from %s in run %s attempt %s\n' "$BASE" "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-1}" >> "$DIR/PATCHES-applied.txt"
 echo "OK: $n patch(es) applied to $BASE"

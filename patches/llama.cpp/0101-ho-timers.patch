@@ -1,16 +1,17 @@
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index dca665069..4cf455d6b 100644
+index dca6650..25c76cd 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -2398,6 +2398,77 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+@@ -2398,6 +2398,107 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
      }
  }
  
-+// ---- 0100 ho-timers (TEST CODE, throwaway kit only; GGML_SCHED_HO_TIMERS=1, off by default) -------------------------------
-+// Host-side wall time per decode graph, split by where it goes, printed as one line every 4096 decode graphs (no per-step lines).
++// ---- 0101 hand-over cap + engage counter (PRODUCT code, LAUNCHER default) and ho-timers (TEST code, off unless GGML_SCHED_HO_TIMERS) ----
++// Product part: GGML_SCHED_HANDOVER_MAX_NODES=N (a GPU split with more than N nodes is not pre-issued behind the gate), and the engage counter: with the
++// hand-over on, a line 'moe-cache: hand-over: ...' every 512 checked graphs and at exit says how many graphs took the hand-over path and why the others did not.
++// Test part below: host-side wall time per decode graph, split by where it goes, printed as one line every 4096 decode graphs (no per-step lines).
 +// A graph whose start-to-next-start step is over 200 ms (a prompt chunk, or idle between requests) is left out of the sums.
-+// Also GGML_SCHED_HANDOVER_MAX_NODES=N (0100): with the hand-over on, a GPU split with more than N nodes is not pre-issued behind
-+// the gate; it is issued after the host run, as on the normal path, so its chunked submits overlap GPU work again.
++// (a split over the cap is issued after the host run, as on the normal path, so its chunked submits overlap GPU work again)
 +#include <chrono>
 +enum { HT_STEP, HT_IN_GPU, HT_IN_CPU, HT_GC_GPU_S, HT_GC_GPU_L, HT_GC_CPU, HT_ISSUE_S, HT_ISSUE_L, HT_WAIT, HT_HCPU, HT_SIGNAL, HT_N };
 +static const char * ht_name[HT_N] = { "step", "in_gpu", "in_cpu", "gc_gpu_small", "gc_gpu_large", "gc_cpu", "issue_small", "issue_large", "wait", "host_cpu", "signal" };
@@ -33,7 +34,7 @@ index dca665069..4cf455d6b 100644
 +        const char * m = getenv("GGML_SCHED_HO_TIMERS_MAX_MS");
 +        if (ht_on && m && atof(m) > 0) { ht_max_us = atof(m) * 1000.0; }
 +        if (ht_on) {
-+            fprintf(stderr, "moe-cache: ho-timers: on (patch 0100, test code), one line per %llu decode graphs, us per graph\n", (unsigned long long) ht_every);
++            fprintf(stderr, "moe-cache: ho-timers: on (patch 0101, test code), one line per %llu decode graphs, us per graph\n", (unsigned long long) ht_every);
 +        }
 +    }
 +    return ht_on == 1;
@@ -70,23 +71,62 @@ index dca665069..4cf455d6b 100644
 +        const char * e = getenv("GGML_SCHED_HANDOVER_MAX_NODES");
 +        ho_max_nodes = e ? std::max(0, atoi(e)) : 0;
 +        if (ho_max_nodes > 0) {
-+            fprintf(stderr, "moe-cache: ho-timers: GGML_SCHED_HANDOVER_MAX_NODES=%d: larger GPU splits are not pre-issued (patch 0100, test code)\n", ho_max_nodes);
++            fprintf(stderr, "moe-cache: hand-over: cap GGML_SCHED_HANDOVER_MAX_NODES=%d: a GPU split with more nodes is not pre-issued behind the gate (patch 0101)\n", ho_max_nodes);
 +        }
 +    }
 +    return ho_max_nodes;
 +}
-+// ---- end 0100 ----------------------------------------------------------------------------------------------------------
++// engage counter (product). Checks 10 and 14 refuse a LARGE batch by design (weight uploads of the op offload; a host-side plugin split that cannot run
++// gated), so a prompt chunk is counted as 'large batch', every other refusal as 'refused'. engaged % = taken / (taken + refused): decode graphs only.
++static std::atomic<uint64_t> ho_cnt_taken{0}, ho_cnt_large{0}, ho_cnt_kept[16];
++static std::atomic<int> ho_cnt_registered{0};
++static std::atomic<uint64_t> ho_cnt_total{0};
++static void ho_cnt_print(const char * when) {
++    const uint64_t taken = ho_cnt_taken.load(), large = ho_cnt_large.load();
++    uint64_t refused = 0;
++    char keeps[256] = "";
++    size_t used = 0;
++    for (int c = 0; c < 16; c++) {
++        const uint64_t n = ho_cnt_kept[c].load();
++        if (n == 0) { continue; }
++        if (c != 10 && c != 14) { refused += n; }
++        if (used < sizeof(keeps) - 24) { used += (size_t) snprintf(keeps + used, sizeof(keeps) - used, " check%d=%llu", c, (unsigned long long) n); }
++    }
++    const uint64_t decode = taken + refused;
++    fprintf(stderr, "moe-cache: hand-over: %s: %llu graphs took the hand-over path, %llu large-batch graphs kept the normal path, %llu other graphs kept it; "
++                    "engaged on %.1f %% of decode graphs (%llu of %llu)%s%s\n", when, (unsigned long long) taken, (unsigned long long) large,
++            (unsigned long long) refused, decode ? 100.0 * (double) taken / (double) decode : 0.0, (unsigned long long) taken, (unsigned long long) decode,
++            keeps[0] ? "; kept by:" : "", keeps);
++}
++static void ho_cnt_exit(void) { ho_cnt_print("at exit"); }
++static void ho_cnt_note(int check) {      // check < 0: the graph took the hand-over path
++    if (ho_cnt_registered.exchange(1) == 0) { atexit(ho_cnt_exit); }
++    if (check < 0) { ho_cnt_taken++; }
++    else if (check < 16) { ho_cnt_kept[check]++; if (check == 10 || check == 14) { ho_cnt_large++; } }
++    if ((++ho_cnt_total) % 512 == 0) { ho_cnt_print("so far"); }
++}
++// ---- end 0101 ----------------------------------------------------------------------------------------------------------
 +
  // ---- 0098 sched-handover -------------------------------------------------------------------------------------------
  // Today, at each GPU split -> CPU split -> GPU split boundary the scheduler waits for the GPU (a fence), reads the CPU split's
  // inputs with a separate submit, runs the CPU split, waits again, then records and submits the whole next GPU split while the
-@@ -2495,9 +2566,23 @@ static void ggml_backend_sched_ho_copy_host_inputs(ggml_backend_sched_t sched, i
+@@ -2419,7 +2520,7 @@ static bool ggml_backend_sched_ho_enabled(ggml_backend_sched_t sched) {
+         sched->ho_env = (e && atoi(e) != 0) ? 1 : 0;
+         sched->ho_debug = e && atoi(e) >= 2;
+         if (sched->ho_env) {
+-            GGML_LOG_INFO("%s: GGML_SCHED_HANDOVER=1: next GPU split is submitted before the CPU split runs (patch 0098)\n", __func__);
++            GGML_LOG_INFO("%s: GGML_SCHED_HANDOVER=1: next GPU split is submitted before the CPU split runs (patch 0099)\n", __func__);
+         }
+     }
+     return sched->ho_env == 1 && !sched->ho_failed;
+@@ -2495,9 +2596,24 @@ static void ggml_backend_sched_ho_copy_host_inputs(ggml_backend_sched_t sched, i
  }
  
  // whether this graph can take the handover path; sets up the backend functions and events on first use
 +// A graph that keeps the normal path under GGML_SCHED_HANDOVER: one line per check number per process (every graph under =2),
 +// so a hand-over that never engages is not silent (R22; n1213ho4 ran with every graph refused at check 2 and printed nothing).
 +static bool ggml_backend_sched_ho_keep(ggml_backend_sched_t sched, int check) {
++    ho_cnt_note(check >= 0 ? check : 0);
 +    static std::atomic<bool> seen[16];
 +    const bool first = check >= 0 && check < 16 && !seen[check].exchange(true);
 +    if (sched->ho_debug) {
@@ -105,7 +145,7 @@ index dca665069..4cf455d6b 100644
      }
      const int cpu_id = sched->n_backends - 1;
      if (!sched->ho_host_ok_read) {
-@@ -2511,7 +2596,7 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
+@@ -2511,7 +2627,7 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
      if (sched->ho_host_cap < sched->n_splits) {
          char * h = (char *) realloc(sched->ho_host, (size_t) sched->n_splits);
          if (h == NULL) {
@@ -114,7 +154,7 @@ index dca665069..4cf455d6b 100644
          }
          sched->ho_host = h;
          sched->ho_host_cap = sched->n_splits;
-@@ -2530,16 +2615,16 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
+@@ -2530,16 +2646,16 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
              continue;
          }
          if (gpu >= 0 && gpu != b) {
@@ -134,7 +174,7 @@ index dca665069..4cf455d6b 100644
          }
      }
      if (sched->ho_gate == NULL) {
-@@ -2548,7 +2633,7 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
+@@ -2548,7 +2664,7 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
          ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
          if ((type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU) || reg == NULL) {
              ggml_backend_sched_ho_off(sched, "the GPU-side backend is not a GPU device");
@@ -143,7 +183,7 @@ index dca665069..4cf455d6b 100644
          }
          sched->ho_gate_wait    = (bool (*)(ggml_backend_t, ggml_backend_event_t, uint64_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_gate_wait");
          sched->ho_gate_signal  = (void (*)(ggml_backend_t, ggml_backend_event_t, uint64_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_handover_gate_signal");
-@@ -2564,24 +2649,24 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
+@@ -2564,24 +2680,24 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
          }
          if (!sched->ho_gate_wait || !sched->ho_gate_signal || !sched->ho_read_barrier || !sched->ho_host_ptr_ok) {
              ggml_backend_sched_ho_off(sched, "the GPU backend has no handover gate functions");
@@ -172,7 +212,7 @@ index dca665069..4cf455d6b 100644
      }
      // every tensor that crosses a boundary must be in host memory the GPU backend has mapped:
      // CPU-side sources of GPU split inputs, and the CPU-side copies of CPU split inputs
-@@ -2593,7 +2678,7 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
+@@ -2593,7 +2709,7 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
                  continue;
              }
              if (ggml_backend_sched_is_host_weight(input)) {
@@ -181,7 +221,7 @@ index dca665069..4cf455d6b 100644
              }
              if (sched->ho_host[i] && ggml_backend_sched_ho_src_is_host(input)) {
                  continue;   // host -> host (e.g. CPU split -> plugin split): a plain copy on the host, the GPU is not involved
-@@ -2603,18 +2688,18 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
+@@ -2603,18 +2719,18 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
              // the GPU device's own host buffer type, or any host buffer whose range the GPU has mapped (checked next, check 12):
              // a host-side backend's compute buffers carved from the GPU's pinned memory
              if (!ggml_backend_sched_ho_is_mapped(sched, host) && !(hbuf && ggml_backend_buffer_is_host(hbuf))) {
@@ -203,7 +243,7 @@ index dca665069..4cf455d6b 100644
              }
          }
      }
-@@ -2623,7 +2708,7 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
+@@ -2623,7 +2739,7 @@ static bool ggml_backend_sched_ho_check(ggml_backend_sched_t sched) {
      for (int i = 0; i < sched->n_splits; i++) {
          const int b = sched->splits[i].backend_id;
          if (b != cpu_id && sched->ho_host_ok[b] && !sched->ho_host_ok[b](sched->backends[b], &sched->splits[i].graph)) {
@@ -212,7 +252,7 @@ index dca665069..4cf455d6b 100644
          }
      }
      return true;
-@@ -2698,7 +2783,9 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2698,7 +2814,9 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
          struct ggml_backend_sched_split * split = &sched->splits[k];
          if (!sched->ho_host[k]) {
              if (!pre_issued) {
@@ -222,7 +262,7 @@ index dca665069..4cf455d6b 100644
                  if (ec != GGML_STATUS_SUCCESS) {
                      return ec;
                  }
-@@ -2714,7 +2801,11 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2714,7 +2832,11 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
          // submit GPU split m+1 behind the gate first, so it is recorded while the GPU and the host work
          bool gated = false;
          ggml_backend_event_t ev_next = NULL;
@@ -235,7 +275,7 @@ index dca665069..4cf455d6b 100644
              const uint64_t v = sched->ho_gate_val + 1;
              if (!sched->ho_gate_wait(gb, sched->ho_gate, v)) {
                  ggml_backend_sched_ho_off(sched, "the GPU backend cannot wait for the host on this device");
-@@ -2749,10 +2840,14 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2749,10 +2871,14 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
              if (sched->ho_debug) {
                  fprintf(stderr, "HO host run %d..%d: gate wait %llu\n", k, m, (unsigned long long) v);
              }
@@ -250,7 +290,7 @@ index dca665069..4cf455d6b 100644
              if (ev_prev) {
                  if (sched->ho_debug) { fprintf(stderr, "HO host run %d..%d: wait event\n", k, m); }
                  if (ggml_backend_sched_ho_wait_door(sched, ev_prev)) {
-@@ -2761,6 +2856,8 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2761,6 +2887,8 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
                      ggml_backend_event_synchronize(ev_prev);   // the GPU split before this run and its reads are done
                  }
              }
@@ -259,7 +299,7 @@ index dca665069..4cf455d6b 100644
              for (int r = k; r <= m && ec == GGML_STATUS_SUCCESS; r++) {
                  struct ggml_backend_sched_split * sr = &sched->splits[r];
                  ggml_backend_sched_ho_copy_host_inputs(sched, r);
-@@ -2769,6 +2866,7 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2769,6 +2897,7 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
                  // the plugin's synchronize would wait for its queued GPU reads, which a gated graph must not have (host_split_ok)
                  ec = ggml_backend_graph_compute_async(sched->backends[sr->backend_id], &sr->graph);
              }
@@ -267,7 +307,7 @@ index dca665069..4cf455d6b 100644
          }
          if (door_pending) {
              ggml_backend_event_synchronize(door_pending);
-@@ -2776,7 +2874,9 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2776,7 +2905,9 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
          }
          if (gated) {
              // always signal, also on an error: the pre-submitted GPU split must not wait forever
@@ -277,7 +317,7 @@ index dca665069..4cf455d6b 100644
              if (sched->ho_debug) { fprintf(stderr, "HO host run %d..%d: signaled %llu\n", k, m, (unsigned long long) sched->ho_gate_val); }
          }
          if (ec != GGML_STATUS_SUCCESS) {
-@@ -2791,8 +2891,12 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2791,8 +2922,13 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
  
  static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
      GGML_ASSERT(sched);
@@ -287,10 +327,11 @@ index dca665069..4cf455d6b 100644
      if (ggml_backend_sched_ho_enabled(sched) && ggml_backend_sched_ho_check(sched)) {
          if (sched->ho_debug) { fprintf(stderr, "HO graph: %d splits\n", sched->n_splits); }
 +        ht_cur_ho = 1;
++        ho_cnt_note(-1);
          return ggml_backend_sched_compute_splits_handover(sched);
      }
      struct ggml_backend_sched_split * splits = sched->splits;
-@@ -2803,6 +2907,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2803,6 +2939,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          struct ggml_backend_sched_split * split = &splits[split_id];
          int split_backend_id = split->backend_id;
          ggml_backend_t split_backend = sched->backends[split_backend_id];
@@ -299,7 +340,7 @@ index dca665069..4cf455d6b 100644
  
          // ensure the previous split's async work has completed before we start
          // this split, the allocator may have reused buffer regions across splits
-@@ -2837,8 +2943,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2837,8 +2975,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
              }
          }
  

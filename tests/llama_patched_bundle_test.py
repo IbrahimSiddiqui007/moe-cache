@@ -35,6 +35,9 @@ import hashlib
 _z = glob.glob(os.path.join(HERE, "patches", "llama.cpp", "0108-*.patch"))
 D0108 = hashlib.sha256(open(_z[0], "rb").read()).hexdigest()[:16] if _z else ""
 L3 = ("patch 0108 content " + D0108 + "\n") if D0108 else ""
+_ho = [glob.glob(os.path.join(HERE, "patches", "llama.cpp", n + "-*.patch")) for n in ("0099", "0101", "0107")]
+DHO = hashlib.sha256(b"".join(open(f[0], "rb").read() for f in _ho)).hexdigest()[:16] if all(_ho) else ""      # the hand-over default's digest of the three patches (same recipe as the scripts)
+L3 += ("patch handover content " + DHO + "\n") if DHO else ""
 CONT = hashlib.sha256(b"".join(open(f, "rb").read() for f in sorted(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "[0-9]*.patch"))) if not os.path.basename(f).startswith("0108-"))).hexdigest()[:16]
 write(os.path.join(src, "PATCHES-applied.txt"), (nums + "\npatch content " + CONT + "\n" + L3).encode())      # LAUNCHER-1608: what the CI build applied, beside the server
 SHADERC = bool(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "0096-*.patch")))
@@ -113,6 +116,15 @@ if D0108:
     write(os.path.join(alt, "PATCHES-applied.txt"), (nums + "\npatch content " + CONT + "\npatch 0108 content 0123456789abcdef\n").encode())
     r = subprocess.run(["bash", script, os.path.join(TMP, "man_0108_dest"), alt, "linux"], capture_output=True, text=True, env=env)
     check(r.returncode != 0 and "0108" in r.stdout and "differs" in r.stdout, "an altered 0108 (digest differs from the checkout's): refused")
+if DHO:
+    hoalt = os.path.join(TMP, "man_ho_src"); shutil.copytree(src, hoalt, symlinks=True)
+    write(os.path.join(hoalt, "PATCHES-applied.txt"), (nums + "\npatch content " + CONT + "\n" + L3.replace(DHO, "0123456789abcdef")).encode())
+    r = subprocess.run(["bash", script, os.path.join(TMP, "man_ho_dest"), hoalt, "linux"], capture_output=True, text=True, env=env)
+    check(r.returncode != 0 and "hand-over" in r.stdout and "differs" in r.stdout, "an altered hand-over digest line in the build's manifest: refused")
+    hono = os.path.join(TMP, "man_ho_none_src"); shutil.copytree(src, hono, symlinks=True)
+    write(os.path.join(hono, "PATCHES-applied.txt"), (nums + "\npatch content " + CONT + "\n" + (("patch 0108 content " + D0108 + "\n") if D0108 else "")).encode())
+    r = subprocess.run(["bash", script, os.path.join(TMP, "man_ho_none_dest"), hono, "linux"], capture_output=True, text=True, env=env)
+    check(r.returncode != 0 and "hand-over" in r.stdout, "a build manifest with no hand-over digest line (the checkout has the patches): refused")
 mis = os.path.join(TMP, "man_mismatch_src"); shutil.copytree(src, mis, symlinks=True)
 write(os.path.join(mis, "PATCHES-applied.txt"), (nums.rsplit(",", 1)[0] + "\npatch content " + CONT + "\n" + L3).encode())
 r = subprocess.run(["bash", script, os.path.join(TMP, "man_mismatch_dest"), mis, "linux"], capture_output=True, text=True, env=env)

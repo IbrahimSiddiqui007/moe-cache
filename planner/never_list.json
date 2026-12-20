@@ -89,6 +89,12 @@
   "fit_target_mib": {
    "class": "placement"
   },
+  "handover": {
+   "class": "placement"
+  },
+  "handover_cap": {
+   "class": "placement"
+  },
   "ramlock": {
    "class": "exact"
   },
