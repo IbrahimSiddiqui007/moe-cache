@@ -477,6 +477,8 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
                 except Exception:
                     fn = None
                 fm, fit_text = fit_rule(raw, best[1].get("fit_mib"), fn[0] if fn else None, best[1].get("fit_recipe"), fn[1] if fn else None)
+                if fn and len(fn) > 2 and fn[0] is None:
+                    fit_text = fn[2]
                 if fm is not None:
                     mg = fm
                 else:

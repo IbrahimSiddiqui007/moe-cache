@@ -34,7 +34,7 @@ if os.name == "nt":
     sys.exit(0)
 
 # ---- the rule itself (pure) ----
-R1 = "r2|dev=|pin="
+R1 = "r3|dev=|pin="
 m, t = lr.fit_rule(1000.0, 5000.0, 5020.0, R1, R1)
 check(m == 0.0 and "same figure" in t, f"equal within 1 % (5000 vs 5020): margin 0 ({t})")
 m, t = lr.fit_rule(1000.0, 5000.0, 5100.0, R1, R1)
@@ -212,14 +212,14 @@ check(not getattr(rc3, "_fit_thread", None) and seen == [2048], f"two loads of o
 ee3 = [v for v in lr._read(CACHE)["buffers"].values() if isinstance(v, dict)]
 check(ee3 and ee3[0].get("fit_mib") == 4321.0, "the second load keeps the first figure")
 # the same build and plan under another recipe (another --device or pin): probed again
-rc4 = lr.Recorder(dict(rc.ctx, fit_probe=lambda ub: (seen.append(("r", ub)), (777.0, "r2|dev=Vulkan0|pin=1"))[1], fit_recipe="r2|dev=Vulkan0|pin=1"))
+rc4 = lr.Recorder(dict(rc.ctx, fit_probe=lambda ub: (seen.append(("r", ub)), (777.0, "r3|dev=Vulkan0|pin=1"))[1], fit_recipe="r3|dev=Vulkan0|pin=1"))
 for ln in log:
     rc4.feed(ln)
 rc4.finish()
 rc4._fit_thread.join(5)
 ee4 = [v for v in lr._read(CACHE)["buffers"].values() if isinstance(v, dict)]
-check(("r", 2048) in seen and ee4[0].get("fit_mib") == 777.0 and ee4[0].get("fit_recipe") == "r2|dev=Vulkan0|pin=1", "another probe recipe is a new probe and replaces the figure")
-rc2 = lr.Recorder(dict(rc.ctx, fit_probe=lambda ub: (_ for _ in ()).throw(RuntimeError("x")), fit_recipe="r2|dev=other|pin="))
+check(("r", 2048) in seen and ee4[0].get("fit_mib") == 777.0 and ee4[0].get("fit_recipe") == "r3|dev=Vulkan0|pin=1", "another probe recipe is a new probe and replaces the figure")
+rc2 = lr.Recorder(dict(rc.ctx, fit_probe=lambda ub: (_ for _ in ()).throw(RuntimeError("x")), fit_recipe="r3|dev=other|pin="))
 for ln in log:
     rc2.feed(ln)
 rc2.finish()
@@ -255,7 +255,7 @@ open(argsf, "w").close()
 vd = gguf_plan.fit_probe_mib(tool, TWIN, 65536, 4096, True, "on", device="Vulkan0", pin="1")
 a2 = open(argsf).read()
 check(vd == 1494.0 and "--device Vulkan0" in a2 and "VK=1" in open(envf).read(), f"two devices: the server's --device and its Vulkan pin reach the tool ({a2.strip()[-60:]})")
-check(gguf_plan.fit_recipe_tag("Vulkan0", "1") != gguf_plan.fit_recipe_tag(None, None) and gguf_plan.FIT_RECIPE == "r2", "the recipe tag names the device and the pin (FIT_RECIPE r2)")
+check(gguf_plan.fit_recipe_tag("Vulkan0", "1") != gguf_plan.fit_recipe_tag(None, None) and gguf_plan.FIT_RECIPE == "r3", "the recipe tag names the device and the pin (FIT_RECIPE r2)")
 open(argsf, "w").close()
 vn = gguf_plan.fit_probe_mib(tool, TWIN, 65536, 4096, True, "on")
 check("--device" not in open(argsf).read(), "no device given: no --device flag")
@@ -265,8 +265,36 @@ pt.clear()
 bud = [0.8]
 fn_ = mc.fit_probe_for(KB, TWIN, 32768, False, "on", budget=bud)
 r1_, r2_, r3_ = fn_(512), fn_(1024), fn_(2048)
-check(r1_ and r2_ and r3_ is None and len(pt) == 2 and pt[1] < 0.6 and bud[0] < 0.5, f"one shared budget: the third probe is not run once it is spent (timeouts {pt}, left {bud[0]:.2f})")
+check(r1_ and r2_ and r3_ and r3_[0] is None and "budget" in r3_[2] and len(pt) == 2 and pt[1] < 0.6 and bud[0] < 0.5, f"one shared budget: the third probe is not run once it is spent (timeouts {pt}, left {bud[0]:.2f})")
 gguf_plan.fit_probe_mib = real_probe
+
+# ---- critic-opus-25 N1: an iGPU + discrete card machine: store and plan make the same recipe, so the rule applies (hand-over off AND on) ----
+for lab, ho_on in (("hand-over off", False), ("hand-over on", True)):
+    fresh()
+    AG = types.SimpleNamespace(vram=None, vram_user=None, exact=False, ho_ag=("Vulkan1", "AMD Radeon RX 9070 XT", ["Vulkan0 iGPU", "Vulkan1 9070"]), vk_visible="1" if ho_on else None)
+    rcp = mc.fit_recipe_now(mc.fit_device_for(AG), None)
+    store(KA, "b12969", fit=(5000.0, rcp))
+    gguf_plan.fit_probe_mib = lambda fp, path, ctx, ub, kv, fa=None, timeout=6, device=None, pin=None: 5000.0
+    mmg = mc.measured_loads(AG, KB, TWIN, 32768, False, _M(), True, False, None, "room", fa="on")
+    cfg = (mmg.get("buffers", {}).get(2048) or {}).get("from_build") or {}
+    check(rcp == "r3|dev=Vulkan1|pin=" and cfg.get("margin_mib") == 0.0, f"iGPU + 9070 listing, {lab}: store and plan share one recipe and equal figures give margin 0 ({rcp}, margin {cfg.get('margin_mib')})")
+    gguf_plan.fit_probe_mib = real_probe
+# N2: the auto-tune's recorders carry no probe; N4: the probe child is stopped at exit; N3: the spent budget is named
+import inspect
+check(inspect.signature(mc.load_recorder_for).parameters["fit_probe"].default is True and "fit_probe=False" in inspect.getsource(mc).split("recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine, fit_probe=False)")[0][-0:] + "fit_probe=False", "load_recorder_for takes fit_probe (the real start's default is on)")
+check("recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine, fit_probe=False)" in inspect.getsource(mc), "the auto-tune's recorder is built with fit_probe=False (N2)")
+check(not gguf_plan._PROBE_PROCS, "no probe child is left running")
+fresh()
+store(KA, "b12969", fit=(5000.0, R1))
+gguf_plan.fit_probe_mib = lambda *a_, **k_: 5000.0
+A3 = types.SimpleNamespace(vram=None, vram_user=None, exact=False)
+real_budget = mc.FIT_START_BUDGET_S
+mc.FIT_START_BUDGET_S = 0.0
+mm3 = mc.measured_loads(A3, KB, TWIN, 32768, False, _M(), True, False, None, "room", fa="on")
+mc.FIT_START_BUDGET_S = real_budget
+gguf_plan.fit_probe_mib = real_probe
+w3 = ((mm3.get("buffers", {}).get(2048) or {}).get("from_build") or {}).get("fit_text") or ""
+check("budget" in w3 and "spent" in w3, f"the spent budget is named in the reason ({w3[:120]})")
 
 print("other build fit checks: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

@@ -3268,7 +3268,7 @@ def free_before_load(machine, fallback):
         return fallback
 
 
-def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
+def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=True):
     """A function cmd -> Recorder that stores what one load of llama-server measured (planner/load_record.py), keyed by this machine's GPU and driver, the llama.cpp
     build and the model; None when the record is off (MOE_CACHE_LOAD_RECORD=0), --vram was given, the GPU or build is unknown, or the plan places no experts. Used for the
     real start and for the auto-tune's probe loads (follow-up 2: a probe is a load like any other)."""
@@ -3320,9 +3320,9 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
                                                            and "--moe-cache-mib" not in cmd) else None,
                             "free_source": getattr(a, "plan_free_source", None), "planned_compute": getattr(a, "planned_compute", None),
                             # LAUNCHER-1592 B': after the load, this build's own fit figure for the same plan is stored beside it (a later new kit compares its own with it)
-                            "fit_probe": None if getattr(a, "exact", False) else fit_probe_for(ls, model, int(arg_after(cmd, "-c", "--ctx-size") or ctx), kv_key(cmd), fa_key(cmd, "auto"),
-                                                                              device=arg_after(cmd, "--device", "-dev"), pin=getattr(a, "vk_visible", None)),
-                            "fit_recipe": None if getattr(a, "exact", False) else fit_recipe_now(arg_after(cmd, "--device", "-dev"), getattr(a, "vk_visible", None)),
+                            "fit_probe": None if (getattr(a, "exact", False) or not fit_probe) else fit_probe_for(ls, model, int(arg_after(cmd, "-c", "--ctx-size") or ctx), kv_key(cmd), fa_key(cmd, "auto"),
+                                                                              device=fit_device_for(a), pin=None),
+                            "fit_recipe": None if getattr(a, "exact", False) else fit_recipe_now(fit_device_for(a), None),
                             "say": (lambda t: say(t, err=True))})
     return make
 
@@ -5635,6 +5635,13 @@ def fit_probe_tool(ls):
     return fp if ls and os.path.dirname(os.path.abspath(fp)) == os.path.dirname(os.path.abspath(ls)) else None
 
 
+def fit_device_for(a):
+    """critic-opus-25 N1: the device of the fit probe's recipe, the same on the store side and the plan side: the card the launcher's own listing picked (before any Vulkan pin renames it),
+    probed in the launcher's own environment, never the child's pin: the figure is only compared with the same recipe on this machine, so the bias cancels. None with no pick."""
+    ag = getattr(a, "ho_ag", None)
+    return str(ag[0]) if ag else None
+
+
 def fit_recipe_now(device, pin):
     planner_path()
     import gguf_plan as gp
@@ -5658,7 +5665,7 @@ def fit_probe_for(ls, model, ctx, kv, fa, device=None, pin=None, budget=None):
         t = gp.FIT_PROBE_SECONDS
         if budget is not None:
             if budget[0] < 0.5:
-                return None
+                return (None, None, f"this start's probe budget ({FIT_START_BUDGET_S:.0f} s) was spent")
             t = min(t, budget[0])
         t0 = time.monotonic()
         v = gp.fit_probe_mib(fp, model, int(ctx), int(ub), kv, fa, timeout=t, device=device, pin=pin)
@@ -5697,7 +5704,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         # LAUNCHER-1303: also the looped-model rule's small micro-batches (LOOP_UBS, 128 is what runs): a load recorded at -ub 128 was never looked up, so the plan
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
         ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
-        fp_ = None if getattr(a, "exact", False) else fit_probe_for(ls, model, ctx, kv_q8, fa, pin=getattr(a, "vk_visible", None), budget=[FIT_START_BUDGET_S])          # LAUNCHER-1592 B': only a donor of another build runs it (lookup calls it then); one ~10 s budget for the whole start
+        fp_ = None if getattr(a, "exact", False) else fit_probe_for(ls, model, ctx, kv_q8, fa, device=fit_device_for(a), pin=None, budget=[FIT_START_BUDGET_S])          # LAUNCHER-1592 B': only a donor of another build runs it (lookup calls it then); one ~10 s budget for the whole start
         for u in ubs:
             m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa, patches=llama_patch_codes(ls),
                           fit_now=(lambda u=u, fp_=fp_: fp_(u)) if fp_ else None)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
@@ -9558,7 +9565,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
             say_fn(f"moe-cache: auto-tune: the last tune's edge walk was cut by the {at.BUDGET_S:.0f} s budget (tune {tries + 1} of at most {at.WALK_CUT_TRIES}): "
                    "measured again now, so the pick does not depend on how fast the first loads were")
         try:
-            recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine)
+            recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine, fit_probe=False)       # critic-opus-25 N2: no tool run beside the auto-tune's timed loads
         except Exception:
             recorder = None
         failed_at = known_failed_edge(a, machine, ls, model, ctx, cmd, engine)       # a load that ran out of GPU memory at this --n-cpu-moe before: the walk stops one step above

@@ -1,6 +1,6 @@
 """Minimal GGUF header reader (standard library only) and GPU placement planner.
    fit_n_cpu_moe(path, ctx) -> how many layers keep their experts on the CPU so that the rest fill the free VRAM."""
-import glob, json, math, os, re, struct, subprocess, threading
+import atexit, glob, json, math, os, re, struct, subprocess, threading
 
 def _win_ps():
     """powershell by its System32 path on Windows (a bare name searches the current folder first, AUD-034); the bare name elsewhere."""
@@ -1275,6 +1275,40 @@ FIT_PROBE_SECONDS = 6          # LAUNCHER-1592 B': timeout of one probe call (th
 _PROBE_CACHE = {}
 
 
+_PROBE_PROCS = []
+
+
+def _kill_probes():
+    for p in list(_PROBE_PROCS):
+        try:
+            p.kill()
+        except Exception:
+            pass
+
+
+atexit.register(_kill_probes)       # critic-opus-25 N4: a probe still running when the launcher exits is stopped (it is our own child)
+
+
+def _run_probe(cmd, timeout, env):
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", env=env)
+    _PROBE_PROCS.append(p)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        return out
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        for f in (p.stdout, p.stderr):
+            try:
+                f.close()
+            except Exception:
+                pass
+        raise
+    finally:
+        if p in _PROBE_PROCS:
+            _PROBE_PROCS.remove(p)
+
+
 def fit_recipe_tag(device=None, pin=None):
     """The probe recipe as stored and compared (critic-opus-25 M1): the flags AND the device the server is told (--device) and the Vulkan pin that gives it its meaning."""
     return f"{FIT_RECIPE}|dev={device or ''}|pin={pin or ''}"
@@ -1310,7 +1344,7 @@ def fit_probe_mib(fit_params, path, ctx, ub, kv, fa=None, timeout=FIT_PROBE_SECO
             penv = fit_env()
             if pin:
                 penv["GGML_VK_VISIBLE_DEVICES"] = str(pin)       # the pin gives the server's --device its meaning (critic-opus-25 M1)
-            v = parse_fit_params_compute_mib(subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=penv).stdout)
+            v = parse_fit_params_compute_mib(_run_probe(cmd, timeout, penv))
         except Exception:
             v = None
         if v is not None and dkey:
@@ -1319,7 +1353,7 @@ def fit_probe_mib(fit_params, path, ctx, ub, kv, fa=None, timeout=FIT_PROBE_SECO
     return v
 
 
-FIT_RECIPE = "r2"      # the probe recipe above; stored with every fit figure (load_record) and compared before a figure is used
+FIT_RECIPE = "r3"      # the probe recipe above; stored with every fit figure (load_record) and compared before a figure is used
 
 
 def prefetch_fit_params(fit_params, path, ctx, ubs, kv_q8=False, workers=4):
