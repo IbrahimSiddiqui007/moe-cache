@@ -3856,8 +3856,8 @@ SERVER_HELP = """\
 --no-auto-fit  dense model: pass -ngl 99 again (a file bigger than the GPU then aborts at load)
 --no-starter  do not start from the shipped usage profile for this model family when you have no profile yet (the shipped agent one profiles/<arch>-<layers>x<experts>.agent.usage if shipped, else profiles/<arch>-<layers>x<experts>.usage)
 --mtp / --no-mtp  multi-token prediction with the model's own draft head (blk.N.nextn.*, e.g. Qwen3.6, GLM-5.3): --spec-type draft-mtp --spec-draft-n-max 2.
-           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). Opt-in: off by default, in --agent mode too
-           (owner decision: drafting is never a default); one line says why it is on or off
+           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). Opt-in today: off by default, in --agent mode too,
+           until a per-model quality and speed check passes (owner 2026-12-21: drafting is meant to be on for users where that check passed, and off in our own speed tests); one line says why it is on or off
 --ngram / --no-ngram  prompt n-gram drafting (--spec-type ngram-simple, no draft model, no extra weights): copies a run of tokens already in the prompt or the answer and lets the model check it,
            so answers that repeat the prompt (rewrite, fix, summarise-with-quotes) decode several times faster and others are unchanged. Used by default only where it was measured (see the start line); MOE_CACHE_NGRAM=0 and --exact turn it off;
            drafting in your own --spec-type / -md / --draft* arguments wins
@@ -5887,7 +5887,7 @@ def measured_kv_applies(model, ctx, rung, m, ub, swa_full, n_seq=4):
         return ("swa_full" in m and bool(m["swa_full"]) == bool(swa_full) and int(m.get("np") or 1) == int(n_seq) and int(m.get("ub") or 512) == int(ub))
 
 
-def measured_need(model, ctx, rung, ub=512, swa_full=False, n_seq=4):
+def measured_need(model, ctx, rung, ub=512, swa_full=False, n_seq=4, spec_gib_per_slot=0.0):
     """LAUNCHER-1131 (every load is a measurement): GiB an earlier load of this model at this context with this KV type needed on the GPU (llama-server's own buffer lines), or None. Only on the
     Windows AMD / Intel path that knows the GPU (REAL_ROOM); never raises."""
     try:
@@ -5902,7 +5902,11 @@ def measured_need(model, ctx, rung, ub=512, swa_full=False, n_seq=4):
         ub = int(ub or 512)
         if m and not measured_kv_applies(model, ctx, rung, m, ub, swa_full, n_seq):
             return None           # critic F1: the stored compute buffer belongs to the -ub it was measured with; another -ub takes the table's figure for THIS -ub
-        return measured_need_gib(m, ub, DENSE_COMPUTE_BASE_GIB + DENSE_COMPUTE_PER_512_GIB * max(0, ub - 512) / 512)[0] if m else None
+        if not m:
+            return None
+        v = measured_need_gib(m, ub, DENSE_COMPUTE_BASE_GIB + DENSE_COMPUTE_PER_512_GIB * max(0, ub - 512) / 512)[0]
+        # DECODE-1612 (critic H1): a stored load that ran WITHOUT n-gram drafting does not hold the flag's output buffers: they are added on top (per slot of THIS plan); one that ran with it already holds them
+        return v + (float(spec_gib_per_slot or 0.0) * max(1, int(n_seq or 1)) if not m.get("spec") else 0.0)
     except Exception:
         return None
 
@@ -6472,9 +6476,9 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
         pub = getattr(a, "plan_ub", None) or (int(a.ub) if str(getattr(a, "ub", "")).isdigit() else 512)       # the -ub this dense plan will run with (the user's, else llama.cpp's 512)
         rungs = (("f16", "f16"), ("q8_0", "q8_0"), KV_K8V4, ("q4_0", "q4_0"))
         kvs = (False, True, KV_K8V4, "q4_0")
-        ms = [measured_need(model, ctx, rung, pub, swa_full, n_seq) for rung in rungs]      # LAUNCHER-1131: what an earlier load of this exact plan needed
-
         spec_kw = {"spec_gib_per_slot": a.ngram_gib_per_slot} if getattr(a, "ngram_gib_per_slot", 0.0) else {}          # DECODE-1612: passed only when the flag is on (older callers and stubs keep their signature)
+        ms = [measured_need(model, ctx, rung, pub, swa_full, n_seq, **spec_kw) for rung in rungs]      # LAUNCHER-1131: what an earlier load of this exact plan needed
+
 
         def sized(i):
             # LAUNCHER-1487 (critic N1): ONE decision for the plan that runs. The default plan (-np 4, -ub 512 or the user's) is sized first, exactly as dense_spill_stage sizes it; only
@@ -6485,7 +6489,7 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
             # Opus critic of 8d355ee9 (HIGH): the KV ladder is sized with the memory-saving -ub 256 plan, as before -ub 1024 existed (the KV pick is unchanged). The 128k rule takes -ub 1024
             # only in dense_spill_stage, and only when the plan spills even at -ub 256 (dense_spill_pick_ub): a plan that fits at 256 must not be moved to 1024 (it would spill 0.41 GiB).
             rub = DENSE_SPILL_UB
-            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], rub, swa_full, 1), True, dense_spill_ub_saves(rub),
+            f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], rub, swa_full, 1, **spec_kw), True, dense_spill_ub_saves(rub),
                                ub=rub, swa_full=swa_full, **spec_kw)
             if f1:
                 f1["one_slot_measured"] = bool(f1.get("measured"))
@@ -9960,7 +9964,7 @@ NGRAM_ARCHS = ("qwen3",)            # GGUF general.architecture values measured:
 NGRAM_ARGS = ["--spec-type", "ngram-simple"]
 NGRAM_MEASURED = ("Qwen3-4B Q4_K_M on our test laptop (RTX 4060, Vulkan b12969 build, one pass, forecast): a typo-fix answer 7.4x decode (74.8 to 553.8 tok/s), chat / extract / rewrite 0.98-1.00x, "
                   "greedy answers identical in 18 of 18 runs; the PC check is pending")
-NGRAM_USER_PREFIX = ("--spec", "--draft", "--model-draft", "-md", "-hfd", "--hf-repo-draft", "-hfrd", "--lookup-cache", "-lcs", "-lcd", "-ctkd", "-ctvd", "-devd", "--device-draft", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft")
+NGRAM_USER_PREFIX = ("--spec-", "--spec_", "--draft", "--model-draft", "-md", "-hfd", "--hf-repo-draft", "-hfrd", "--lookup-cache", "-lcs", "-lcd", "-ctkd", "-ctvd", "-devd", "--device-draft", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft")
 NGRAM_EMBED_FLAGS = ("--embedding", "--embeddings", "--rerank", "--reranking", "--pooling")
 
 
@@ -9976,6 +9980,18 @@ def ngram_user_spec(extra, env=None):
             return f"your own {k}"
     if config_ini_spec_types(e):
         return "a spec-type in your config.ini"
+    try:                    # critic L2: any speculation / draft key of a config.ini (draft-max, model-draft, hf-repo-draft, lookup-cache ...), not only spec-type
+        for path in llama_config_ini_paths(e):
+            try:
+                ini = parse_llama_ini(open(path, encoding="utf-8", errors="replace").read())
+            except OSError:
+                continue
+            for sec in ("*", "default"):
+                for k, v in (ini.get(sec) or {}).items():
+                    if str(v).strip() and str(k).lstrip("-").replace("_", "-").startswith(("spec-", "draft", "model-draft", "hf-repo-draft", "hfd", "md", "lookup-cache", "ctkd", "ctvd")):
+                        return f"your config.ini ({k})"
+    except Exception:
+        pass
     return None
 
 
@@ -9993,6 +10009,8 @@ def ngram_decide(want, f):
     why = None
     if f.get("stock"):
         why = "--stock is the comparison arm"
+    elif f.get("agent"):
+        why = "agent / project mode (not measured: long tool-call conversations)"
     elif f.get("user_spec"):
         why = f"speculation is set by {f['user_spec']}: left as given"
     elif f.get("mtp_on"):
@@ -10002,7 +10020,7 @@ def ngram_decide(want, f):
     elif f.get("recurrent"):
         why = "the model has recurrent / hybrid layers (not measured)"
     elif f.get("mmproj"):
-        why = "a vision projector is loaded (not measured)"
+        why = "a vision projector is loaded, or -hf may fetch one (not measured)"
     elif f.get("embeddings"):
         why = "an embeddings / rerank server"
     elif (f.get("np_user") or 1) > 1:
@@ -10021,7 +10039,8 @@ def ngram_decide(want, f):
 
 def ngram_args(a, ls, model, extra, ctx, machine, exact=False):
     """The --spec-type ngram-simple arguments (an empty list when off) and the reason, decided BEFORE the placement and fit stages so their GPU plan counts the output buffers the flag adds
-    (plan review F1: +(1 + 48 rows) x vocab x 4 B per slot at most; a.ngram_gib_per_slot). Sets a.ngram_on / a.ngram_why for the plan file."""
+    (plan review F1: +(1 + 48 rows) x vocab x 4 B per slot at most; a.ngram_gib_per_slot). Sets a.ngram_on / a.ngram_why for the plan file. The auto-tune never sees it: the scope is a dense model
+    wholly on the GPU, where it tunes no placement (critic L4); a probe load that did run with it would be stored with spec=True and counted as such."""
     a.ngram_on, a.ngram_why, a.ngram_gib_per_slot = False, "not decided", 0.0
     if getattr(a, "cpu_only", False):
         a.ngram_why = "--cpu-only"
@@ -10036,7 +10055,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False):
     mtp_on = bool(mtp_in_args(extra))
     own = None if mtp_on else ngram_user_spec(extra)
     np_arg = arg_after(extra, "-np", "--parallel") or os.environ.get("LLAMA_ARG_N_PARALLEL")
-    f = {"exact": exact, "stock": bool(getattr(a, "stock", False)), "env": os.environ.get("MOE_CACHE_NGRAM", ""), "user_spec": own, "mtp_on": mtp_on, "arch": h["arch"], "recurrent": h["recurrent"],
+    f = {"exact": exact, "stock": bool(getattr(a, "stock", False)), "agent": bool(getattr(a, "agent", False) or getattr(a, "project", None)), "env": os.environ.get("MOE_CACHE_NGRAM", ""), "user_spec": own, "mtp_on": mtp_on, "arch": h["arch"], "recurrent": h["recurrent"],
          "mmproj": bool(arg_after(extra, *MMPROJ_FLAGS) or getattr(a, "mmproj", None) or any(str(x).startswith(("--mmproj=", "-hf", "--hf-repo")) for x in extra)),
          "embeddings": any(str(x).split("=", 1)[0] in NGRAM_EMBED_FLAGS for x in extra), "np_user": np_in(extra) if np_arg else None, "in_scope_hint": h["arch"] in NGRAM_ARCHS,
          "server_has": False, "fits": None}

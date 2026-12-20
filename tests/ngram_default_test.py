@@ -80,6 +80,22 @@ for k in ("LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_DRAFT_MAX", "LLAMA_ARG_MODEL_DRAFT",
     check(mc.ngram_user_spec(["-c", "8"], {k: "x"}) is not None, f"user spec detected: {k}")
 check(mc.ngram_user_spec(["-c", "8"], {"LLAMA_ARG_SPEC_TYPE": " "}) is None, "an empty variable does not count")
 
+# critic L1 / L2 / L3 / M1
+check(mc.ngram_user_spec(["-c", "8", "--special"]) is None, "L1: llama-server's own --special is not speculation")
+check(mc.ngram_user_spec(["-c", "8", "--spec_type=x"]) is not None, "the underscore spelling still counts")
+with tempfile.TemporaryDirectory() as _d:
+    _ini = os.path.join(_d, "c.ini"); open(_ini, "w").write("[*]\ndraft-max = 16\n")
+    _old = mc.LLAMA_SYSTEM_CONFIG
+    mc.LLAMA_SYSTEM_CONFIG = _ini
+    try:
+        check("config.ini" in str(mc.ngram_user_spec(["-c", "8"], {})), "L2: a draft key in a config.ini (draft-max) counts as your own speculation")
+    finally:
+        mc.LLAMA_SYSTEM_CONFIG = _old
+mc.NGRAM_DEFAULT_ON = True
+on, why, say = mc.ngram_decide(None, {**base, "agent": True})
+check(not on and "agent" in why, "M1: --agent / --project: off until measured")
+mc.NGRAM_DEFAULT_ON = False
+
 # ---- 3. the fit counts the flag's buffers (review F1) ----
 GIB = 2 ** 30
 with tempfile.TemporaryDirectory() as tmp:
@@ -101,6 +117,42 @@ with tempfile.TemporaryDirectory() as tmp:
     b_fit = gguf_plan.dense_gpu_fit(q, 8192, int(edge * GIB), n_seq=4, spec_gib_per_slot=per)
     check(a_fit and a_fit["fits"] and b_fit and not b_fit["fits"], "a plan that just fits without the flag does not fit with it: the decision sees it before the placement")
 
+    # H1 (critic): a stored dense load that ran WITHOUT n-gram does not hold the flag's buffers: they go on top of it; one that ran with it already holds them
+    import real_room as rr
+    cmd_off = ["llama-server", "-m", q, "-c", "8192"]
+    cmd_on = cmd_off + ["--spec-type", "ngram-simple"]
+    bufs = {"gpu": {"model": 1000.0, "kv": 200.0, "compute": 100.0}, "offloaded": (24, 24)}
+    for lab, cmd in (("off", cmd_off), ("on", cmd_on)):
+        d = os.path.join(tmp, "rr_" + lab); os.makedirs(os.path.join(d, "measured"))
+        key = rr.measure_save(d, cmd, "dev0", bufs)
+        rec = rr._read_json(rr._measure_file(d, key))
+        check(rec.get("spec") is (lab == "on"), f"real_room stores spec={lab == 'on'} for a load run {'with' if lab == 'on' else 'without'} --spec-type ngram-simple")
+        os.environ.pop("LLAMA_ARG_SPEC_TYPE", None)
+    _real_free = mc.dense_fit_free
+    saved = (mc.REAL_ROOM.copy(), rr.enabled, rr.measure_load, rr.measured_need_gib, mc.measured_kv_applies)
+    try:
+        mc.REAL_ROOM.update({"device": "dev0", "ls": None})
+        rr.enabled = lambda env=None: True
+        rr.measured_need_gib = lambda m, ub, t: (1.0, "x")
+        mc.measured_kv_applies = lambda *a, **k: True
+        rr.measure_load = lambda *a, **k: {"spec": False}
+        v0 = mc.measured_need(q, 8192, ("f16", "f16"), 512, False, 4)
+        v1 = mc.measured_need(q, 8192, ("f16", "f16"), 512, False, 4, spec_gib_per_slot=0.05)
+        check(v0 == 1.0 and abs(v1 - 1.2) < 1e-9, f"H1: a measured load without the flag + the flag: 4 slots x 0.05 GiB on top ({v0} -> {v1})")
+        rr.measure_load = lambda *a, **k: {"spec": True}
+        check(mc.measured_need(q, 8192, ("f16", "f16"), 512, False, 4, spec_gib_per_slot=0.05) == 1.0, "H1: a measured load that ran with the flag is used as it is")
+        # a just-fits measured plan must not fit with the flag: through the real pair function
+        a_ = type("A", (), {"vram": None, "gpu_margin": None, "ub": "auto", "plan_ub": None, "ngram_gib_per_slot": 0.0})()
+        rr.measure_load = lambda *a, **k: {"spec": False}
+        rr.measured_need_gib = lambda m, ub, t: (3.0, "x")
+        mc.dense_fit_free = lambda a, m_: (int(3.25 * 2 ** 30 + 1), 0.0)
+        t0 = mc.dense_gpu_fit_pair(a_, q, 8192, None, with_q4=True, n_seq=4)
+        a_.ngram_gib_per_slot = 0.05
+        t1 = mc.dense_gpu_fit_pair(a_, q, 8192, None, with_q4=True, n_seq=4)
+        check(t0 and t1 and t0[0]["fits"] and not t1[0]["fits"], "H1: a measured just-fits dense load fits without the flag and does not fit with it")
+    finally:
+        mc.dense_fit_free = _real_free
+        mc.REAL_ROOM.clear(); mc.REAL_ROOM.update(saved[0]); rr.enabled, rr.measure_load, rr.measured_need_gib, mc.measured_kv_applies = saved[1:]
     # ---- 4. the real launch path ----
     lp.HELP_TEXT = lp.HELP_TEXT + "\n--spec-type none,draft-simple,draft-mtp,ngram-simple,ngram-map-k\n"
     real_stage = mc.ngram_args
@@ -137,6 +189,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check(c.count("--spec-type") == 1 and "draft-mtp" in c and "left as given" in o, "your own --spec-type after --: untouched, said")
     o, c, r = go(q, ["--ngram"], extra=["-np", "2"])
     check("ngram-simple" not in c and "-np 2" in o, "your own -np 2: off, said")
+    o, c, r = go(q, ["--ngram", "--agent"])
+    check("ngram-simple" not in c, "--agent: off")
     o, c, r = go(q, ["--ngram"], extra=["-np", "1"])
     check("ngram-simple" in c, "your own -np 1: on")
     mm = os.path.join(tmp, "mmproj-x.gguf"); make_qwen3(mm, arch="clip", n_layers=1, d=64, vocab=10)
