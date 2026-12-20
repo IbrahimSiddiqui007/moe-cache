@@ -318,6 +318,14 @@ def build(plan):
     else:
         rows.append(_row("handover", "off", "constant", getattr(a, "handover_why", None) or "not decided (the hand-over default did not run for this plan)"))
 
+    # n-gram drafting (DECODE-1612): always a row, with the reason when it is off; a speed test reads it (TOOLS-1614: an arm that is not declared drafting must show off)
+    if getattr(a, "ngram_on", False):
+        rows.append(_row("ngram_spec", "on", "constant", (getattr(a, "ngram_why", "") or "")[:300] + f"; counted in the GPU plan: {getattr(a, 'ngram_gib_per_slot', 0.0) * 1024:.0f} MiB per slot (upper bound)"))
+    elif _has(uextra, "--spec-type") or any(str(x).startswith("--spec-type=") for x in uextra):
+        rows.append(_row("ngram_spec", "user", "user", "your own --spec-type"))
+    else:
+        rows.append(_row("ngram_spec", "off", "constant", getattr(a, "ngram_why", None) or "not decided (the n-gram stage did not run for this plan)"))
+
     # environment settings that decide speed
     if "GGML_OP_OFFLOAD_MIN_BATCH" in env:
         rows.append(_row("offload_min_batch", env["GGML_OP_OFFLOAD_MIN_BATCH"], "constant", "stock run with CPU expert layers: batches below this stay on the CPU (value of ours, from one small PC)"))

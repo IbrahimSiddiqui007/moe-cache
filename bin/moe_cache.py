@@ -3858,6 +3858,9 @@ SERVER_HELP = """\
 --mtp / --no-mtp  multi-token prediction with the model's own draft head (blk.N.nextn.*, e.g. Qwen3.6, GLM-5.3): --spec-type draft-mtp --spec-draft-n-max 2.
            Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). Opt-in: off by default, in --agent mode too
            (owner decision: drafting is never a default); one line says why it is on or off
+--ngram / --no-ngram  prompt n-gram drafting (--spec-type ngram-simple, no draft model, no extra weights): copies a run of tokens already in the prompt or the answer and lets the model check it,
+           so answers that repeat the prompt (rewrite, fix, summarise-with-quotes) decode several times faster and others are unchanged. Used by default only where it was measured (see the start line); MOE_CACHE_NGRAM=0 and --exact turn it off;
+           drafting in your own --spec-type / -md / --draft* arguments wins
 --no-sampling-defaults  do not pass the model card's sampling settings. By default, for Qwen3 / 3.5 / 3.6 / 3.8 / Qwen3-Next (MoE and dense) and GLM models,
            top-k and min-p follow the official card; temperature and top-p only when the server fixes the mode (--reasoning on|off,
            --reasoning-budget, enable_thinking in --chat-template-kwargs, or an Instruct model), since a request can switch thinking itself
@@ -4201,6 +4204,7 @@ def parse_server(argv):
     ap.add_argument("--stock", action="store_true")
     ap.add_argument("--agent", action="store_true"); ap.add_argument("--no-warm", action="store_true"); ap.add_argument("--no-starter", action="store_true"); ap.add_argument("--api-key", default=os.environ.get("LLAMA_API_KEY"))
     ap.add_argument("--mtp", action="store_true", default=None); ap.add_argument("--no-mtp", dest="mtp", action="store_false")
+    ap.add_argument("--ngram", action="store_true", default=None); ap.add_argument("--no-ngram", dest="ngram", action="store_false")      # DECODE-1612: prompt n-gram drafting
     ap.add_argument("--no-sampling-defaults", action="store_true")
     ap.add_argument("--approx", choices=["exact", "safe", "careful", "aggressive"], default=None)      # QUALITY-970: opt-in tiers that change answers (bin/moe_cache_approx.py); off by default
     ap.add_argument("--approx-off", action="append", default=[], metavar="MODE"); ap.add_argument("--approx-unverified", action="store_true"); ap.add_argument("--no-approx-canary", action="store_true")
@@ -6470,17 +6474,19 @@ def dense_gpu_fit_pair(a, model, ctx, machine, with_q4=False, skip_mtp=False, ru
         kvs = (False, True, KV_K8V4, "q4_0")
         ms = [measured_need(model, ctx, rung, pub, swa_full, n_seq) for rung in rungs]      # LAUNCHER-1131: what an earlier load of this exact plan needed
 
+        spec_kw = {"spec_gib_per_slot": a.ngram_gib_per_slot} if getattr(a, "ngram_gib_per_slot", 0.0) else {}          # DECODE-1612: passed only when the flag is on (older callers and stubs keep their signature)
+
         def sized(i):
             # LAUNCHER-1487 (critic N1): ONE decision for the plan that runs. The default plan (-np 4, -ub 512 or the user's) is sized first, exactly as dense_spill_stage sizes it; only
             # when that does not fit and the rule would run (rule=True), the -np 1 -ub 256 plan is sized (its own measured record, keyed on -ub 256) and the fit says one_slot.
-            f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i], ub=pub, swa_full=swa_full, n_seq=n_seq)
+            f4 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, ms[i], ub=pub, swa_full=swa_full, n_seq=n_seq, **spec_kw)
             if not rule or not f4 or f4["fits"]:
                 return f4
             # Opus critic of 8d355ee9 (HIGH): the KV ladder is sized with the memory-saving -ub 256 plan, as before -ub 1024 existed (the KV pick is unchanged). The 128k rule takes -ub 1024
             # only in dense_spill_stage, and only when the plan spills even at -ub 256 (dense_spill_pick_ub): a plan that fits at 256 must not be moved to 1024 (it would spill 0.41 GiB).
             rub = DENSE_SPILL_UB
             f1 = dense_gpu_fit(model, ctx, free, kvs[i], m, gap, fixed, skip_mtp, measured_need(model, ctx, rungs[i], rub, swa_full, 1), True, dense_spill_ub_saves(rub),
-                               ub=rub, swa_full=swa_full)
+                               ub=rub, swa_full=swa_full, **spec_kw)
             if f1:
                 f1["one_slot_measured"] = bool(f1.get("measured"))
                 f1["rule_ub"] = rub
@@ -9949,6 +9955,134 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
 
 
 
+NGRAM_DEFAULT_ON = False             # DECODE-1612 (owner box "Yes, build it" 12-21; owner: drafting is ON for users inside its measured scope, OFF in our own speed tests): opt-in (--ngram / MOE_CACHE_NGRAM=1) until the PC confirm on the launcher path passes and the owner's box says so; then main flips it
+NGRAM_ARCHS = ("qwen3",)            # GGUF general.architecture values measured: Qwen3-4B-Instruct-2507 (dense) only; a hybrid / recurrent file is never in scope (checkpoints, not measured)
+NGRAM_ARGS = ["--spec-type", "ngram-simple"]
+NGRAM_MEASURED = ("Qwen3-4B Q4_K_M on our test laptop (RTX 4060, Vulkan b12969 build, one pass, forecast): a typo-fix answer 7.4x decode (74.8 to 553.8 tok/s), chat / extract / rewrite 0.98-1.00x, "
+                  "greedy answers identical in 18 of 18 runs; the PC check is pending")
+NGRAM_USER_PREFIX = ("--spec", "--draft", "--model-draft", "-md", "-hfd", "--hf-repo-draft", "-hfrd", "--lookup-cache", "-lcs", "-lcd", "-ctkd", "-ctvd", "-devd", "--device-draft", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft")
+NGRAM_EMBED_FLAGS = ("--embedding", "--embeddings", "--rerank", "--reranking", "--pooling")
+
+
+def ngram_user_spec(extra, env=None):
+    """The reason (text) when speculation or a draft model is set by the user's own arguments, LLAMA_ARG_* variables or a config.ini (any --spec* / --draft* / -md / -hfd / --lookup-cache* spelling,
+    `=` forms too: plan review F7), else None. The MTP flags the launcher itself added are the caller's to tell apart (mtp_in_args)."""
+    e = os.environ if env is None else env
+    for x in [str(t) for t in extra]:
+        if x.startswith(NGRAM_USER_PREFIX):
+            return f"your own {x.split('=', 1)[0]}"
+    for k in e:
+        if k.startswith(("LLAMA_ARG_SPEC", "LLAMA_ARG_DRAFT", "LLAMA_ARG_LOOKUP", "LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_HFD", "LLAMA_ARG_HF_REPO_DRAFT")) and (e.get(k) or "").strip():
+            return f"your own {k}"
+    if config_ini_spec_types(e):
+        return "a spec-type in your config.ini"
+    return None
+
+
+def ngram_decide(want, f):
+    """DECODE-1612: -> (on, one-line reason, say). want: True (--ngram), False (--no-ngram), None (default). f: the facts (see ngram_args). say: print the reason (on, or asked for and refused,
+    or turned off by you); a default-off start in or out of scope prints nothing (nothing changes). Order: your own choice, the scope conditions, then the default."""
+    asked = want is True or (f.get("env") or "").strip() == "1"
+    off_by_you = want is False or (f.get("env") or "").strip() == "0"
+    if f.get("exact"):
+        return False, "moe-cache: n-gram drafting off (--exact)", False
+    if off_by_you:
+        return False, f"moe-cache: n-gram drafting off ({'--no-ngram' if want is False else 'MOE_CACHE_NGRAM=0'})", bool(f.get("in_scope_hint"))
+    if not (NGRAM_DEFAULT_ON or asked):
+        return False, "n-gram drafting is not on by default yet (--ngram or MOE_CACHE_NGRAM=1 turns it on)", False
+    why = None
+    if f.get("stock"):
+        why = "--stock is the comparison arm"
+    elif f.get("user_spec"):
+        why = f"speculation is set by {f['user_spec']}: left as given"
+    elif f.get("mtp_on"):
+        why = "MTP is on (the two were not measured together)"
+    elif f.get("arch") not in NGRAM_ARCHS:
+        why = f"measured on architecture {'/'.join(NGRAM_ARCHS)} only; this model is {f.get('arch') or 'unknown'}"
+    elif f.get("recurrent"):
+        why = "the model has recurrent / hybrid layers (not measured)"
+    elif f.get("mmproj"):
+        why = "a vision projector is loaded (not measured)"
+    elif f.get("embeddings"):
+        why = "an embeddings / rerank server"
+    elif (f.get("np_user") or 1) > 1:
+        why = f"your -np {f.get('np_user')} (not measured with several slots you chose)"
+    elif not f.get("server_has"):
+        why = "this llama-server has no ngram-simple speculative type in its --help"
+    elif f.get("fits") is None:
+        why = "the GPU memory or the model layout is unknown, so the whole-model-on-GPU check could not run"
+    elif not f.get("fits"):
+        why = "the model does not fit the GPU whole together with the n-gram buffers (measured with the whole model on the GPU)"
+    if why:
+        return False, f"moe-cache: n-gram drafting off: {why}", bool(asked)
+    return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}): copies runs of tokens already in the prompt or the answer and lets the model check them; "
+                  f"{NGRAM_MEASURED}; --no-ngram or MOE_CACHE_NGRAM=0 turns it off"), True
+
+
+def ngram_args(a, ls, model, extra, ctx, machine, exact=False):
+    """The --spec-type ngram-simple arguments (an empty list when off) and the reason, decided BEFORE the placement and fit stages so their GPU plan counts the output buffers the flag adds
+    (plan review F1: +(1 + 48 rows) x vocab x 4 B per slot at most; a.ngram_gib_per_slot). Sets a.ngram_on / a.ngram_why for the plan file."""
+    a.ngram_on, a.ngram_why, a.ngram_gib_per_slot = False, "not decided", 0.0
+    if getattr(a, "cpu_only", False):
+        a.ngram_why = "--cpu-only"
+        return []
+    try:
+        planner_path()
+        from gguf_plan import ngram_header_facts, ngram_gib_per_slot
+        h = ngram_header_facts(model)
+    except Exception as e:
+        a.ngram_why = f"the model header could not be read ({type(e).__name__})"
+        return []
+    mtp_on = bool(mtp_in_args(extra))
+    own = None if mtp_on else ngram_user_spec(extra)
+    np_arg = arg_after(extra, "-np", "--parallel") or os.environ.get("LLAMA_ARG_N_PARALLEL")
+    f = {"exact": exact, "stock": bool(getattr(a, "stock", False)), "env": os.environ.get("MOE_CACHE_NGRAM", ""), "user_spec": own, "mtp_on": mtp_on, "arch": h["arch"], "recurrent": h["recurrent"],
+         "mmproj": bool(arg_after(extra, *MMPROJ_FLAGS) or getattr(a, "mmproj", None) or any(str(x).startswith(("--mmproj=", "-hf", "--hf-repo")) for x in extra)),
+         "embeddings": any(str(x).split("=", 1)[0] in NGRAM_EMBED_FLAGS for x in extra), "np_user": np_in(extra) if np_arg else None, "in_scope_hint": h["arch"] in NGRAM_ARCHS,
+         "server_has": False, "fits": None}
+    quick = ngram_decide(getattr(a, "ngram", None), {**f, "server_has": True, "fits": True})        # the cheap conditions first: the help text and the GPU check run only when everything else holds
+    if quick[0]:
+        try:
+            f["server_has"] = "ngram-simple" in ls_help(ls)
+        except Exception:
+            f["server_has"] = False
+        if f["server_has"]:
+            a.ngram_gib_per_slot = ngram_gib_per_slot(h["vocab"])          # the fit below counts it
+            try:
+                triple = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra), n_seq=np_in(extra))
+                f["fits"] = bool(triple[0]["fits"]) if triple else None
+            except Exception:
+                f["fits"] = None
+            if f["fits"] is not True:
+                a.ngram_gib_per_slot = 0.0
+    on, why, say_it = ngram_decide(getattr(a, "ngram", None), f)
+    a.ngram_on, a.ngram_why = on, why
+    if not on:
+        a.ngram_gib_per_slot = 0.0
+    if say_it:
+        say(why, err=not on)
+    return list(NGRAM_ARGS) if on else []
+
+
+def ngram_verify(a, cmd):
+    """The finished command still inside the n-gram's scope (the whole model on the GPU), else the flag is taken off and said (plan review F1: the late check is an undo only)."""
+    if not getattr(a, "ngram_on", False):
+        return cmd
+    spill = any(str(x) in ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe", "-ot", "--override-tensor", "--cpu-moe-draft") or str(x).startswith(("--n-cpu-moe=", "--override-tensor=")) for x in cmd) \
+        or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") not in (None, "99", "999", "all", "auto")
+    if not spill:
+        return cmd
+    out, i = [], 0
+    while i < len(cmd):
+        if str(cmd[i]) == "--spec-type" and i + 1 < len(cmd) and str(cmd[i + 1]) == "ngram-simple":
+            i += 2
+            continue
+        out.append(cmd[i]); i += 1
+    a.ngram_on, a.ngram_why, a.ngram_gib_per_slot = False, "the finished plan puts layers or experts on the CPU (measured with the whole model on the GPU)", 0.0
+    say("moe-cache: n-gram drafting off: the finished plan puts layers or experts on the CPU (it was measured with the whole model on the GPU)", err=True)
+    return out
+
+
 HANDOVER_DEFAULT_ON = False          # CACHE-1421 hand-over default (owner box E-169 12-20 "Confirm, then default"): opt-in (MOE_CACHE_HANDOVER=1) until the PC confirm run on the launcher path passes; then main flips it
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
@@ -10580,6 +10714,7 @@ def _launch_plan(a, extra, argv, machine):
     _mtp = mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False))
     extra += _mtp
     mtp_added = bool(getattr(_mtp, "added", False))          # this plan's own answer: carried on the plan
+    extra += ngram_args(a, ls, model, extra, ctx, machine, exact=a.exact)          # DECODE-1612: before the placement and fit stages below, so they plan with its buffers
     extra += sampling_args(a.no_sampling_defaults or a.exact or a.stock, a.agent, model, extra)
     host = bind_host(extra)
     if not (host == "" or __import__("moe_cache_lan").is_loopback_host(host)) and not api_key:
@@ -10678,6 +10813,7 @@ def _launch_plan(a, extra, argv, machine):
     cmd, ncmoe, ub, kv_q8, commit_refusal = commit_stage(a, cmd, env, list(argv) + user_extra, model, ctx, ncmoe, ub, kv_q8, gpu, machine, mm_bytes)
     if apply_cache_record(a, cmd, machine, ls, model, ctx, tuned) == 0:
         ncmoe, ub = arg_after(cmd, "--n-cpu-moe", "-ncmoe") or ncmoe, arg_after(cmd, "-ub", "--ubatch-size") or ub
+    cmd = ngram_verify(a, cmd)          # DECODE-1612: an undo only (the decision was made before placement)
     cmd = handover_verify(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)        # the finished command still inside the hand-over's scope, else it is undone with the pin
     tune_fallback = None
     if tune_info and tune_info.get("changed") and tune_info.get("before") and tune_info.get("state") in ("cached", "tuned"):
