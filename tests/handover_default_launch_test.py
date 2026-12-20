@@ -182,7 +182,7 @@ check('limits["moe_cache_handover"] = "1"' in src_t and 'getattr(a, "handover_on
 import threading, stat
 import load_record as lr10
 mc.llama_base_tag = lambda ls: "b12969"
-LOG = open(os.path.join(HERE, "tests", "data", "load_logs", "laptop_35b_32k_lv4.txt"), encoding="utf-8", errors="replace").read().splitlines()
+LOG = [ln.replace("= 32768", "= 8192") for ln in open(os.path.join(HERE, "tests", "data", "load_logs", "laptop_35b_32k_lv4.txt"), encoding="utf-8", errors="replace").read().splitlines()]       # the default 8k start (inside the hand-over's measured band)
 tool = os.path.join(tmp, "llama-fit-params")
 open(tool, "w").write("#!/bin/sh\necho 'Vulkan1 2441 918 1494'\necho 'Host 30536 0 4459'\n")
 os.chmod(tool, 0o755)
@@ -199,7 +199,7 @@ def start_and_store(asked):
         return pl
     mc.launch_plan = grab
     try:
-        go(Q, ["--ctx", "32768", "--ub", "2048"], asked=asked, novram=True)
+        go(Q, ["--ctx", "8192", "--ub", "2048"], asked=asked, novram=True)
     finally:
         mc.launch_plan = real_lp
     pl = plans[-1]
@@ -229,8 +229,10 @@ for lab, asked in (("hand-over off", False), ("hand-over on", True)):
     recipe, ent = start_and_store(asked)
     check(isinstance(ent, dict) and ent.get("fit_mib") == 1494.0 and recipe == "r3|dev=Vulkan1|pin=", f"R5 {lab}: kit A's load is stored with the fit figure through the real recorder ({recipe}, {ent.get('fit_mib') if isinstance(ent, dict) else ent})")
     open(ls_, "w").write("kit-B")          # another build id, same base tag
-    o, c, r = go(Q, ["--ctx", "32768", "--ub", "2048"], asked=asked, flag="--plan-json", novram=True)
+    o, c, r = go(Q, ["--ctx", "8192", "--ub", "2048"], asked=asked, flag="--plan-json", novram=True)
     row = rows_of(r).get("gpu_compute_mib") or {}
+    od, cd_, rd = go(Q, ["--ctx", "8192", "--ub", "2048"], asked=asked, novram=True)
+    check(has_env(od, "GGML_SCHED_HANDOVER", "1") == asked, f"R5 {lab}: the dry run at the 8k default {'sets' if asked else 'does not set'} GGML_SCHED_HANDOVER=1 (the case is inside the measured band)")
     check("+0 MiB margin" in str(row.get("why")) and "fit-figure rule not used" not in str(row.get("why")), f"R5 {lab}: kit B's first start plans with margin 0 from kit A's load ({str(row.get('why'))[:160]})")
 
 mc.handover_scope_why = real_why

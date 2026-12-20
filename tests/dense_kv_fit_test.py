@@ -248,8 +248,32 @@ with tempfile.TemporaryDirectory() as tmp:
         pcA, pcB = RawMachine([IG, RX]), RawMachine([IG, RX])
         rA = mc.vk_visible_pin(ag, listing, _ls, pcA, HO)
         rB = mc.vk_visible_pin(ag, listing, _ls, pcB, HO)
-        check(rA == rB == ("1", "Vulkan0", None) and pcA.calls and not pcB.calls, f"vk pin disk cache: the second launch reads the order from disk (calls {len(pcA.calls)} then {len(pcB.calls)})")
+        check(rA == rB == ("1", "Vulkan0", None) and pcA.calls and len(pcB.calls) == 1, f"vk pin disk cache: the second launch reads the order from disk and verifies it with ONE listing (calls {len(pcA.calls)} then {len(pcB.calls)})")
+        pcD = RawMachine([IG, RX2])          # T1: same listing text for the picked card, but the raw order behind it changed (another card at index 1): the stored order is not trusted
+        pcD.list_devices_env = lambda ls, env: (0, "Available devices:\n  Vulkan0: Other Card (8000 MiB, 100 MiB free)\n")
+        rD = mc.vk_visible_pin(ag, listing, _ls, pcD, HO)
+        check(rD != ("1", "Vulkan0", None), f"vk pin disk cache T1: a stored order whose pick no longer lists the same card is probed in full, not used ({rD})")
+        pcE = RawMachine([IG, RX])
+        mc.vk_raw_disk_put(_ls, {x: v for x, v in zip(["Vulkan0", "Vulkan1"], [IG, RX])}, [IG, RX])
+        check(mc.vk_visible_pin(ag, listing, _ls, pcE, HO) == ("1", "Vulkan0", None) and len(pcE.calls) == 1, f"vk pin disk cache T1: a good hit costs ONE listing ({len(pcE.calls)})")
         open(_ls, "w").write("xx")
+        import json as _j
+        _f = os.path.join(mc.CACHE_DIR, "vk-raw-order.json")
+        _d = _j.load(open(_f)); _d["bad-key"] = {"at": "not-a-number", "raw": []}; _j.dump(_d, open(_f, "w"))
+        mc.vk_raw_disk_put(_ls, {"Vulkan0": IG, "Vulkan1": RX}, [IG, RX])
+        check("bad-key" not in _j.load(open(_f)), "vk pin disk cache T3: one bad 'at' value is dropped and does not block the save")
+        _err = RawMachine([IG, RX])
+        def _boom(ls, env): raise OSError("boom")
+        _err.list_devices_env = _boom
+        _say = []
+        _real_say = mc.say
+        mc.say = lambda t, *a, **k: _say.append(t)
+        open(_ls, "w").write("x3")
+        try:
+            mc.vk_visible_pin(ag, listing, _ls, _err, HO)
+        finally:
+            mc.say = _real_say
+        check(any("ended by an error" in t for t in _say), "vk pin probe T4: a probe that ends by an exception prints its line")
         pcC = RawMachine([IG, RX])
         check(mc.vk_visible_pin(ag, listing, _ls, pcC, HO) == ("1", "Vulkan0", None) and pcC.calls, "vk pin disk cache: another server file probes again")
     finally:

@@ -6866,13 +6866,31 @@ def vk_raw_disk_get(ls, listed):
     if not k:
         return None
     try:
-        d = json.load(open(os.path.join(CACHE_DIR, "vk-raw-order.json"), encoding="utf-8"))
+        with open(os.path.join(CACHE_DIR, "vk-raw-order.json"), encoding="utf-8") as f:
+            d = json.load(f)
         e = d.get(k)
         if isinstance(e, dict) and time.time() - float(e.get("at", 0)) < VK_RAW_MAX_AGE_S and isinstance(e.get("raw"), list) and e["raw"]:
             return [(str(n), int(m)) for n, m in e["raw"]]
     except (OSError, ValueError, TypeError):
         pass
     return None
+
+
+def vk_raw_hit_ok(ls, ids, listed, raw, machine):
+    """T1 (critic-opus-25 round 5): a stored raw order is used only after ONE listing with the stored pick: llama-server must list exactly the picked cards (names and MiB, in
+    the picked order). Anything else (an error, another card, a missing one) = not trusted, the order is probed in full (the Codex 12-15 fix: a changed raw order behind an identical filtered listing)."""
+    try:
+        idx = []
+        for x in ids:
+            hits = [i for i, d in enumerate(raw) if d == listed[x]]
+            if len(hits) != 1:
+                return False
+            idx.append(hits[0])
+        rc, text = machine.list_devices_env(ls, {"GGML_VK_VISIBLE_DEVICES": ",".join(str(i) for i in idx)})
+        found = [(d[1].strip(), int(d[2])) for d in re.findall(VK_DEV_RE, text or "", re.M)]
+        return rc == 0 and found == [listed[x] for x in ids]
+    except Exception:
+        return False
 
 
 def vk_raw_disk_put(ls, listed, raw):
@@ -6882,10 +6900,17 @@ def vk_raw_disk_put(ls, listed, raw):
     try:
         p = os.path.join(CACHE_DIR, "vk-raw-order.json")
         try:
-            d = json.load(open(p, encoding="utf-8"))
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
         except (OSError, ValueError):
             d = {}
-        d = {x: v for x, v in d.items() if isinstance(v, dict) and time.time() - float(v.get("at", 0)) < VK_RAW_MAX_AGE_S}
+
+        def _fresh(v):
+            try:
+                return isinstance(v, dict) and time.time() - float(v.get("at", 0)) < VK_RAW_MAX_AGE_S
+            except (TypeError, ValueError):
+                return False                       # T3: one bad "at" value is dropped, it does not block the save
+        d = {x: v for x, v in d.items() if _fresh(v)}
         d[k] = {"at": time.time(), "raw": [list(r) for r in raw]}
         os.makedirs(CACHE_DIR, exist_ok=True)
         tmp = p + f".{os.getpid()}.tmp"
@@ -6917,6 +6942,7 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
     # low B (critic round 2): the raw order is probed once per launch (memoized 60 s like the device listing, keyed by server and listing). The probe
     # ends with one refused index: that is how the end of the raw list is found, since a device after the listed ones (a second driver's copy of the
     # same GPU) would otherwise be missed and the pin could pick the wrong copy.
+    # T1 (round 5): a stored order from an earlier launch (disk, 7 days) is only used after one listing with its stored pick lists exactly the picked cards (vk_raw_hit_ok), else it is probed in full.
     # Codex critic 12-15 (24d0b2bf) fix 1: the memo lives on the machine object (one launch, not the process: a changed raw order behind an identical filtered listing is
     # re-probed by the next launch) and only a VERIFIED-COMPLETE enumeration is kept: the refused index must be refused again on a second probe, so a transient failure,
     # an exception or the max_raw limit never caches a partial list that could hide a duplicate device.
@@ -6931,6 +6957,8 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
     raw = memo.get(key)
     if raw is None:
         raw = vk_raw_disk_get(ls, listed)          # L5 / F12 (critic-opus-25): a verified order of an earlier launch (same server file, same listing), at most VK_RAW_MAX_AGE_S old
+        if raw and not vk_raw_hit_ok(ls, ids, listed, raw, machine):
+            raw = None                             # T1: the stored order does not list the picked cards any more (a driver or device change): probed in full below
         if raw:
             memo[key] = raw
     if raw is None:
@@ -6943,6 +6971,7 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
                 try:
                     rc, text = machine.list_devices_env(ls, ids_m)
                 except Exception as e:
+                    say(f"moe-cache: Vulkan raw device order probe ended by an error after {time.monotonic() - t_probe:.1f} s ({type(e).__name__}: {e})", err=True)      # T4
                     return None, None, f"the device listing failed ({type(e).__name__}: {e})"
                 found = re.findall(VK_DEV_RE, text or "", re.M)
                 if rc == 0 and len(found) == m + 1:
