@@ -244,11 +244,12 @@ check(lr.other_build_margin(100) == 256.0 and abs(lr.other_build_margin(4000) - 
 OLD = "0004,0020,0030,0040,0090,0091,0092,0093,0094,0095,0096,0097,0098,0099,0101,0106,0107".split(",")
 H1 = "h0123456789abcdef"
 OLD = OLD + [H1]
-NEW = OLD + ["0108"]
+ND = "n" + lr.NEUTRAL_PATCH_DIGESTS["0108"]
+NEW = OLD + ["0108", ND]
 check(lr.other_build_margin(2775.78, NEW, OLD) == 0.0 and lr.other_build_margin(2775.78, OLD, NEW) == 0.0, "builds that differ only by the CPU-only patch 0108: no margin (both starts plan from 2775.78)")
 check(abs(lr.other_build_margin(2775.78, NEW, OLD + ["0109"]) - 277.578) < 1e-6, "another patch in the difference keeps the 10 % margin")
 check(abs(lr.other_build_margin(2775.78, NEW, None) - 277.578) < 1e-6 and abs(lr.other_build_margin(2775.78, None, OLD) - 277.578) < 1e-6, "an unknown patch list on either side keeps the margin")
-check(lr.other_build_margin(100, NEW, OLD) == 0.0 and lr.other_build_margin(100, NEW, OLD[:-1] + ["0108"]) == 256.0, "a removed non-neutral patch keeps the margin")
+check(lr.other_build_margin(100, NEW, OLD) == 0.0 and lr.other_build_margin(100, NEW, OLD[:-1] + ["0108", ND]) == 256.0, "a removed non-neutral patch keeps the margin")
 cache6 = os.path.join(tmp, "c6"); os.makedirs(cache6)
 ent6 = {"buffers": {"compute_mib": 2775.78, "context_mib": 100.0}}
 lr.save(cache6, GID, "a" * 16, MID, 65536, 512, None, "plugin", False, dict(ent6, buffers=dict(ent6["buffers"])), base="b12969", fa="on", patches=OLD)
@@ -286,10 +287,12 @@ def codes_of(line):
     d = os.path.join(tmp, "ls8"); os.makedirs(d, exist_ok=True)
     open(os.path.join(d, "PATCHES-moe-cache.txt"), "w", newline="").write(line)
     return mc8.llama_patch_codes(os.path.join(d, "llama-server"))
-NUMS = [c for c in NEW if not c.startswith("h")]
+NUMS = [c for c in NEW if not c.startswith(("h", "n"))]
 good = "llama.cpp b12969 + moe-cache patches " + ",".join(NUMS) + " built in, switches all off"
 check(codes_of(good + "\n") == sorted(NUMS) and codes_of(good + "\r\n") == sorted(NUMS), "the bundler's line (LF or CRLF) parses to the full sorted list")
-check(codes_of(good + "\npatch content " + H1[1:] + "\n") == sorted(NEW) and codes_of(good + "\npatch content zz\n") == sorted(NUMS), "the second line adds the content hash; a malformed one adds nothing (no exemption)")
+check(codes_of(good + "\npatch content " + H1[1:] + "\npatch 0108 content " + ND[1:] + "\n") == sorted(NEW) and codes_of(good + "\npatch content zz\n") == sorted(NUMS), "the second line adds the content hash; a malformed one adds nothing (no exemption)")
+# Codex ac112b91 (4): 0108 with other content, or no digest, gets no exemption
+check(lr.other_build_margin(100, OLD + ["0108", "n0123456789abcdef"], OLD) == 256.0 and lr.other_build_margin(100, OLD + ["0108"], OLD) == 256.0 and lr.other_build_margin(100, OLD, OLD + ["0108"]) == 256.0, "0108 with another digest or none: the margin stays")
 # M1 (critic-opus-20): equal numbers but a different content hash, or no hash on one side, keep the margin
 H2 = "hfedcba9876543210"
 check(lr.other_build_margin(100, NEW, [c for c in OLD if c != H1] + [H2]) == 256.0 and lr.other_build_margin(100, NEW, [c for c in OLD if c != H1]) == 256.0 and lr.other_build_margin(100, [c for c in NEW if c != H1], OLD) == 256.0, "a different or missing content hash keeps the margin")

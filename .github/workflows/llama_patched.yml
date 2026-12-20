@@ -146,12 +146,20 @@ jobs:
             grep -q -- "-- $e supported by glslc" cmake_configure.log || { echo "::error::$e not detected by the glslc probe in the patched build"; exit 1; }
           done
           cp licenses/LICENSE-shaderc build/bin/Release/LICENSE-shaderc.txt   # patch 0096 links shaderc statically: its licence ships with the build
+      - name: The Vulkan artifact carries its own applied-patches manifest and the digest of its DLL (LAUNCHER-1608, Codex ac112b91 (5))
+        if: matrix.variant == 'patched'
+        shell: bash
+        run: |
+          cp llama.cpp/PATCHES-applied.txt llama.cpp/build/bin/Release/PATCHES-applied-vulkan.txt
+          sha256sum llama.cpp/build/bin/Release/ggml-vulkan.dll | cut -d' ' -f1 > llama.cpp/build/bin/Release/ggml-vulkan.dll.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: llama-${{ matrix.variant }}-win-vulkan-x64
           path: |
             llama.cpp/build/bin/Release/ggml-vulkan.dll
             llama.cpp/build/bin/Release/LICENSE-shaderc.txt
+            llama.cpp/build/bin/Release/PATCHES-applied-vulkan.txt
+            llama.cpp/build/bin/Release/ggml-vulkan.dll.sha256
 
   # One zip for the Windows PC: the server + CPU backends from windows-server and ggml-vulkan.dll from windows-vulkan in one folder, with its sha256, after a
   # smoke test: the server starts and answers a short greedy completion with text. A CI runner has no GPU; the PC tests decide whether a patch stays.

@@ -361,13 +361,15 @@ OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB = 0.10, 256.0      # LAUNCHER-15
 # kit's recorded compute buffer + 10 % (2775.78 + 277.6 = 3053 MiB) and its second start from its own load (2775.78 MiB measured on both builds), so the two starts planned 32 and 31 CPU
 # layers. A patch in this set cannot change a GPU compute buffer, so a build that differs from the recorded one only by these gets no margin. Only evidence-backed entries belong here.
 COMPUTE_NEUTRAL_PATCHES = frozenset({"0108"})
+# Codex ac112b91 (4): the reviewed content of each neutral patch (first 16 hex of the sha256 of the patch file at review time, 2026-12-20). A kit whose 0108 has other content (or no digest) gets no exemption.
+NEUTRAL_PATCH_DIGESTS = {"0108": "eb8f96b720343d58"}
 
 
 def patch_list_ok(x):
     """A recorded or read patch list: a non-empty list / tuple / set of UNIQUE four-digit strings; anything else (an int, a string, duplicates, a malformed cache entry) is "unknown"."""
     if not isinstance(x, (list, tuple, set, frozenset)) or not x:
         return False
-    if not all(isinstance(c, str) and ((len(c) == 4 and c.isdigit()) or re.fullmatch(r"h[0-9a-f]{16}", c)) for c in x):
+    if not all(isinstance(c, str) and ((len(c) == 4 and c.isdigit()) or re.fullmatch(r"[hn][0-9a-f]{16}", c)) for c in x):
         return False
     return len(set(x)) == len(x)
 
@@ -382,8 +384,14 @@ def neutral_patch_diff(patches, other_patches):
     hs = [c for c in patches if c.startswith("h")], [c for c in other_patches if c.startswith("h")]
     if len(hs[0]) != 1 or hs[0] != hs[1]:
         return None
-    diff = set(patches) ^ set(other_patches)
-    return sorted(diff) if diff and diff <= COMPUTE_NEUTRAL_PATCHES else None
+    diff = {c for c in set(patches) ^ set(other_patches) if not c.startswith("n")}
+    if not diff or not diff <= COMPUTE_NEUTRAL_PATCHES:
+        return None
+    for c in diff:           # the side that has the neutral patch must carry the digest of the reviewed content ("n<16 hex>" from the kit note's third line)
+        side = patches if c in patches else other_patches
+        if "n" + NEUTRAL_PATCH_DIGESTS.get(c, "") not in side:
+            return None
+    return sorted(diff)
 
 
 def other_build_margin(mib, patches=None, other_patches=None):

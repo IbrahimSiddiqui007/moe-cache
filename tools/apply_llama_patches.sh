@@ -27,4 +27,6 @@ done
 # critic-opus-20 M1: line 2 = hash of the CONTENT of every applied patch except the compute-neutral 0108 (patch files are edited in place, so numbers alone do not say what was built)
 CONTENT="$(for p in "$PDIR"/*.patch; do case "$(basename "$p")" in 0108-*) ;; *) cat "$p";; esac; done | sha256sum | cut -c1-16)"
 printf '%s\npatch content %s\n' "$APPLIED" "$CONTENT" > "$DIR/PATCHES-applied.txt"
+# Codex ac112b91 (4): the digest of the compute-neutral 0108 itself (the exemption holds only for the reviewed content: planner/load_record.py NEUTRAL_PATCH_DIGESTS)
+for p in "$PDIR"/0108-*.patch; do printf 'patch 0108 content %s\n' "$(sha256sum "$p" | cut -c1-16)" >> "$DIR/PATCHES-applied.txt"; done
 echo "OK: $n patch(es) applied to $BASE"

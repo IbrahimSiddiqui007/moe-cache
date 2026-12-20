@@ -23,6 +23,7 @@ NUMS="$(cd "$HERE/patches/llama.cpp" && ls -1 [0-9]*.patch | sed 's/-.*//' | pas
 SHADERC=no; ls "$HERE/patches/llama.cpp/"0096-*.patch >/dev/null 2>&1 && SHADERC=yes
 [ "$SHADERC" = no ] || [ -f "$S/LICENSE-shaderc.txt" ] || { echo "FAIL: no LICENSE-shaderc.txt in $S (patch 0096 links shaderc statically; its licence ships with the build)"; exit 1; }
 [ -n "$NUMS" ] || { echo "FAIL: no patches in patches/llama.cpp"; exit 1; }
+N0108="$(cd "$HERE/patches/llama.cpp" && for p in 0108-*.patch; do [ -f "$p" ] && sha256sum "$p" | cut -c1-16; done)"
 CONTENT="$(export LC_ALL=C; cd "$HERE/patches/llama.cpp" && for p in [0-9]*.patch; do case "$p" in 0108-*) ;; *) cat "$p";; esac; done | sha256sum | cut -c1-16)"
 # LAUNCHER-1608: the list in the kit's PATCHES-moe-cache.txt must be what the CI build APPLIED (tools/apply_llama_patches.sh writes PATCHES-applied.txt, the build copies it beside llama-server), not only
 # the patch files of the checkout the kit is assembled in. A build without the manifest, or one that disagrees, is refused; LLAMA_BUNDLE_ALLOW_NO_MANIFEST=1 (offline tests, an older artifact) bundles it with a
@@ -30,8 +31,16 @@ CONTENT="$(export LC_ALL=C; cd "$HERE/patches/llama.cpp" && for p in [0-9]*.patc
 if [ -f "$S/PATCHES-applied.txt" ]; then
   APPLIED="$(head -n1 "$S/PATCHES-applied.txt" | tr -d '\r\n ')"
   APPLIED_CONTENT="$(sed -n 2p "$S/PATCHES-applied.txt" | tr -d '\r\n')"
+  APPLIED_0108="$(sed -n 3p "$S/PATCHES-applied.txt" | tr -d '\r\n')"
+  [ "$APPLIED_0108" = "${N0108:+patch 0108 content $N0108}" ] || { echo "FAIL: the build's 0108 digest line ($APPLIED_0108) differs from the checkout's 0108 ($N0108): the compute-neutral patch is not the one that was built"; exit 1; }
   [ "$APPLIED_CONTENT" = "patch content $CONTENT" ] || { echo "FAIL: the build's patch content ($APPLIED_CONTENT) differs from the checkout's ($CONTENT): a patch file was edited after the build"; exit 1; }
   [ "$APPLIED" = "$NUMS" ] || { echo "FAIL: the build's own PATCHES-applied.txt ($APPLIED) differs from patches/llama.cpp ($NUMS): the kit is assembled from another checkout than the one the build was made from"; exit 1; }
+  # Codex ac112b91 (5): the Windows Vulkan DLL comes from its own CI job: its manifest must be the same as the server's, and its sha256 the one that job recorded
+  if [ "$P" = win ]; then
+    [ -f "$S/PATCHES-applied-vulkan.txt" ] && [ -f "$S/ggml-vulkan.dll.sha256" ] || { echo "FAIL: the Vulkan artifact has no PATCHES-applied-vulkan.txt / ggml-vulkan.dll.sha256 in $S (LAUNCHER-1608): the DLL is not bound to a manifest"; exit 1; }
+    cmp -s <(tr -d '\r' < "$S/PATCHES-applied.txt") <(tr -d '\r' < "$S/PATCHES-applied-vulkan.txt") || { echo "FAIL: the server's and the Vulkan DLL's applied-patches manifests differ: artifacts of different builds (mixed artifacts)"; exit 1; }
+    [ "$(tr -d '\r\n ' < "$S/ggml-vulkan.dll.sha256")" = "$(sha256sum "$S/ggml-vulkan.dll" | cut -d' ' -f1)" ] || { echo "FAIL: ggml-vulkan.dll does not match the sha256 its build job recorded (a different or altered DLL)"; exit 1; }
+  fi
 elif [ "$LLAMA_BUNDLE_ALLOW_NO_MANIFEST" = 1 ]; then
   echo "WARNING: no PATCHES-applied.txt in $S: the patch list is taken from the checkout's patch files, not from the build (LLAMA_BUNDLE_ALLOW_NO_MANIFEST=1)" >&2
 else
@@ -44,7 +53,7 @@ cp -a "$S"/. "$D/llama/"
 if [ -n "$LLAMA_LICENSE_FILE" ]; then cp "$LLAMA_LICENSE_FILE" "$D/llama/LICENSE-llama.cpp.txt"
 else "$HERE/tools/ci/fetch.sh" "https://raw.githubusercontent.com/ggml-org/llama.cpp/$TAG/LICENSE" "$D/llama/LICENSE-llama.cpp.txt" || exit 1; fi    # retried with backoff
 NL='\n'; [ "$P" = win ] && NL='\r\n'
-[ -f "$S/PATCHES-applied.txt" ] && printf '%s%b%s%b' "$LINE" "$NL" "patch content $CONTENT" "$NL" > "$D/llama/PATCHES-moe-cache.txt" || printf '%s%b' "$LINE" "$NL" > "$D/llama/PATCHES-moe-cache.txt"
+[ -f "$S/PATCHES-applied.txt" ] && printf '%s%b%s%b%b' "$LINE" "$NL" "patch content $CONTENT" "$NL" "${N0108:+patch 0108 content $N0108$NL}" > "$D/llama/PATCHES-moe-cache.txt" || printf '%s%b' "$LINE" "$NL" > "$D/llama/PATCHES-moe-cache.txt"
 {
   printf 'llama.cpp %s with moe-cache patches (%s), built from the official source by GitHub Actions (.github/workflows/llama_patched.yml).%b' "$TAG" "$NUMS" "$NL"
   printf 'The patches are in patches/llama.cpp/ of the moe-cache repository; the build is otherwise unmodified. Licence: MIT (LICENSE-llama.cpp.txt).%b' "$NL"

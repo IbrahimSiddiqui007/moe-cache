@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory() as t:
     m = os.path.join(t, "dense.gguf"); lp.make_synthetic_model(m)
     mc.dense_gpu_fit_pair = lambda *a, **k: ("x", "y", "z")
     mach = type("M", (), {"windows": True})()
-    def run(fit=SPILL, user=(), ctx=65536, env=None, windows=True, **attrs):
+    def run(fit=SPILL, user=(), ctx=65536, env=None, windows=True, cmd=None, optin=True, **attrs):
+        env = dict({"MOE_CACHE_DENSE_SPILL_MARGIN": "1"} if optin else {}, **(env or {}))
         a = mc.parse_server([m] + list(user))[0]
         a.exact = False; a.model = m
         a.room_fresh = True; a.room_gib = 13.52; a.room_driver_mib = 15408; a.room_total_mib = 16304; a.room_gpu = GPU
@@ -27,10 +28,10 @@ with tempfile.TemporaryDirectory() as t:
             setattr(a, k, v)
         mc.kv_fit_entry = lambda *x, **k: fit
         out = []; mc.say = lambda x, **k: out.append(x)
-        saved = {k: os.environ.get(k) for k in (env or {})}
-        os.environ.update(env or {})
+        saved = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
         try:
-            cmd = ["llama-server", "-m", m, "-ub", "512", "-fitt", "256"]
+            cmd = cmd or ["llama-server", "-m", m, "-ub", "512", "-fitt", "256"]
             new, ub = mc.dense_spill_stage(a, cmd, "512", list(user), ctx, "ls", type("M", (), {"windows": windows})(), True)
         finally:
             mc.say = real_say
@@ -41,12 +42,23 @@ with tempfile.TemporaryDirectory() as t:
     mg = int(15408 - 13.52 * 1024)
     check(new.count("-np") == 1 and new[new.index("-np") + 1] == "1" and new.count("-fitt") == 1 and new[new.index("-fitt") + 1] == str(mg), f"applied: -np 1 once, -fitt {mg} once (llama free 15408 - room)")
     check(getattr(a, "spill_locked", False), "the auto-tune is locked off -np / -ub")
-    check("34 % shorter at fixed work" in txt and "n=2 per arm, forecast" in txt and "quality check: pending" in txt and "MOE_CACHE_DENSE_SPILL_MARGIN=0" in txt and "one request at a time" in txt, "the line carries the figures with scope, the pending quality check and the off switch")
+    check("a risk, measured +959 MiB" in txt and "34 % shorter at fixed work" in txt and "n=2 per arm, forecast" in txt and "quality check: pending" in txt and "MOE_CACHE_DENSE_SPILL_MARGIN=0" in txt and "one request at a time" in txt, "the line carries the figures with scope, the pending quality check and the off switch")
     check("-np 1 alone" not in txt, "no claim from -np 1 alone")
     def unchanged(what, **kw):
         t2, n2, a2 = run(**kw)
-        check("-np" not in n2 and n2[n2.index("-fitt") + 1] == "256" and not getattr(a2, "dense_margin_mib", None), what)
+        check("-np" not in n2 and ("-fitt" not in n2 or n2[n2.index("-fitt") + 1] == "256") and not getattr(a2, "dense_margin_mib", None), what)
         return t2
+    txt0, new0, a0 = run(optin=False)
+    check("-np" not in new0 and not getattr(a0, "dense_margin_mib", None) and "MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on" in txt0, "opt-in until the PC checks pass: without MOE_CACHE_DENSE_SPILL_MARGIN=1 nothing changes and the notice names the switch")
+    unchanged("--no-auto-fit style command (-ngl 99, no -fitt)", cmd=["llama-server", "-m", m, "-ub", "512", "-ngl", "99"])
+    unchanged("a builder that declined -fitt (no -fitt on the command)", cmd=["llama-server", "-m", m, "-ub", "512"])
+    unchanged("--fit off on the command", cmd=["llama-server", "-m", m, "-ub", "512", "-fitt", "256", "--fit", "off"])
+    unchanged("LLAMA_ARG_UBATCH", env={"LLAMA_ARG_UBATCH": "256"})
+    unchanged("LLAMA_ARG_N_GPU_LAYERS", env={"LLAMA_ARG_N_GPU_LAYERS": "99"})
+    unchanged("user --n-gpu-layers=99", user=("--", "--n-gpu-layers=99"))
+    unchanged("user --gpu-layers=99", user=("--", "--gpu-layers=99"))
+    unchanged("MOE_CACHE_LOOP_COMPACT_FIT=1 does not widen the hardware class", env={"MOE_CACHE_LOOP_COMPACT_FIT": "1"}, room_gpu=("Vulkan", "NVIDIA GeForce RTX 4070", 15408, 16304))
+    check(mc.amd_16gb_vulkan_why(GPU, True)[0] and not mc.amd_16gb_vulkan_why(None, True)[0] and not mc.amd_16gb_vulkan_why(GPU, False)[0], "the hardware predicate has no override")
     unchanged("--exact: nothing", exact=True)
     unchanged("MOE_CACHE_DENSE_SPILL_MARGIN=0", env={"MOE_CACHE_DENSE_SPILL_MARGIN": "0"})
     unchanged("user -np", user=("--", "-np", "2"))
@@ -70,7 +82,7 @@ with tempfile.TemporaryDirectory() as t:
     check("shared GPU memory" in t4 and "-np 1 and a fit margin" not in t4, "far over: the 1609 notice prints, not the default's line")
     check(run(room_gib=15.4)[1].count("-np") == 0, "room not below llama free by more than 256 MiB: nothing added")
     t5, n5, a5 = run(room_gib=8.0)
-    check(a5.dense_margin_mib == int(16304 * 0.20), f"the margin is capped at 20 % of the card ({a5.dense_margin_mib} MiB)")
+    check(a5.dense_margin_mib == int(16304 * 0.20) and "capped from" in t5, f"the margin is capped at 20 % of the card and the cap is said ({a5.dense_margin_mib} MiB)")
     t6, n6, a6 = run(ctx=131072)
     check(not getattr(a6, "dense_margin_mib", None), "128k keeps the existing dense spill rule, not this default")
 mc.dense_gpu_fit_pair, mc.kv_fit_entry = real_pair, real_entry

@@ -255,11 +255,13 @@ def llama_patch_codes(ls):
     """LAUNCHER-1592 (Codex f77b6761 H2): the patch numbers of a kit build, parsed STRICTLY from the whole first line of PATCHES-moe-cache.txt, exactly as tools/bundle_llama_patched.sh writes it:
     "llama.cpp bNNNNN + moe-cache patches 0004,0020,... built in, switches all off". Anything else (a partial or odd list, a longer line, duplicates, no such file) is None, and None keeps the
     other-build compute margin. The bundler writes the list from the patch files of the checkout the kit is built from, the same directory tools/apply_llama_patches.sh applies in the same CI run
-    (a per-binary manifest is not carried: that is the residual trust, said in the ledger)."""
+    Lines 2 and 3 (tools/bundle_llama_patched.sh, checked there against the CI build's own PATCHES-applied.txt): "patch content <16 hex>" = a digest of every patch but 0108, and "patch 0108 content <16 hex>";
+    they become the tokens h<hex> and n<hex> beside the numbers (planner/load_record.py: a zero margin needs equal h tokens and the REVIEWED 0108 digest). Residual trust: the digests are of patch files, not of the binary."""
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(ls)), "PATCHES-moe-cache.txt"), encoding="utf-8", errors="replace") as f:
             line = f.readline().rstrip("\r\n")
             line2 = f.readline().rstrip("\r\n")
+            line3 = f.readline().rstrip("\r\n")
     except Exception:
         return None
     m = re.fullmatch(r"llama\.cpp b\d+ \+ moe-cache patches ((?:\d{4},)*\d{4}) built in, switches all off", line)
@@ -269,6 +271,9 @@ def llama_patch_codes(ls):
     h = re.fullmatch(r"patch content (?:without the compute-neutral ones )?([0-9a-f]{16})", line2)       # critic-opus-20 M1: the content hash of the other patches (second line)
     if h:
         codes.append("h" + h.group(1))
+    n8 = re.fullmatch(r"patch 0108 content ([0-9a-f]{16})", line3)           # Codex ac112b91 (4): the content digest of the compute-neutral patch, third line
+    if n8 and "0108" in codes:
+        codes.append("n" + n8.group(1))
     return sorted(codes) if len(set(codes)) == len(codes) else None
 
 
@@ -5028,6 +5033,25 @@ LOOP_UB_STEP = 256       # INKLING-1250 graded step (owner 12-11 "Fix all, tag t
                          # MOE_CACHE_LOOP_UB_STEP=0 turns it off (the old rule: the plugin).
 
 
+def amd_16gb_vulkan_why(gpu, windows=None):
+    """Codex ac112b91 (3): the hardware class our PC figures were measured on (Windows, a Vulkan device named AMD / Radeon, 15.5 to 16.5 GiB of VRAM) as a plain predicate with NO
+    environment override: (True, None) or (False, why). loop_compact_fit_why layers its MOE_CACHE_LOOP_COMPACT_FIT switch on top; the dense spill margin default does not take overrides."""
+    windows = WINDOWS if windows is None else windows
+    if not gpu:
+        return False, "no GPU listing"
+    problems = []
+    if not windows:
+        problems.append("not Windows")
+    total_gib = (gpu[3] / 1024) if len(gpu) > 3 and isinstance(gpu[3], (int, float)) else None
+    if not str(gpu[0]).startswith("Vulkan"):
+        problems.append("not a Vulkan device")
+    if not re.search(r"AMD|Radeon", str(gpu[1])):
+        problems.append("not an AMD GPU")
+    if total_gib is None or not 15.5 <= total_gib <= 16.5:
+        problems.append("GPU memory " + (f"{total_gib:.1f} GiB" if total_gib is not None else "not known") + " is outside 15.5-16.5 GiB")
+    return (False, "; ".join(problems)) if problems else (True, None)
+
+
 def loop_compact_fit_why(gpu, windows=None):
     """INKLING-1250 critic m-4 (12-11), scope narrowed after the critic of 991a5da8 (N-A, R19): (use the PC fit, why or None) for the compact-bias compute buffer
     (gguf_plan.loop_compact_fit_mib). The fit comes from loads recorded on one RX 9070 XT (16 GB) under Windows' AMD Vulkan driver, so it is on by default only for that
@@ -9653,9 +9677,11 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
         f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
         f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB there (n=1; a later n=2 test, A B C C B A, showed no speed gain from -np 1 alone). "
-        f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose", err=True)
+        f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose. "
+        f"A 64k-to-128k option that sets -np 1 plus a fit margin is measured on our PC (n=2, prompt +61 to +108 % per band, decode -2 to 0 %, whole conversation 34 % shorter at fixed work, 63 of 66 layers on the GPU) but not yet checked for same meaning: MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on", err=True)
 
 
+DENSE_MARGIN_DEFAULT_ON = False      # Codex ac112b91 HIGH 1: opt-in (MOE_CACHE_DENSE_SPILL_MARGIN=1) until the PC same-meaning gate (n1223np1q item 002) AND the 27B IQ4_XS check (item 001) pass; then main flips it
 DENSE_MARGIN_MAX_OVER_GIB = 1.25     # LAUNCHER-1395 default: the plan may be at most this far over the room (measured: 0.4 GiB placed, 1.1 GiB estimated; a model far over would move many layers: not measured)
 DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of the card (3.2 GiB on 16 GB, 1.6 GiB on 8 GB; R21 review of plan_1395_default.md, finding 8)
 
@@ -9668,18 +9694,23 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     per band, decode -2..0 %, whole-conversation time at fixed work -34 % (main's R23 figure), answers differ in length; -np 1 alone gave nothing (B = A). Not applied: --exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, MOE_CACHE_DENSE_SPILL_RULE set,
     your own -np / -ub / -fitt / --fit / -ngl / --gpu-margin (or LLAMA_ARG_N_PARALLEL / _FIT / _FIT_TARGET), --agent / --project, MTP on, a learned (not fresh) room, another GPU class. Returns (cmd, ub) when applied, else None."""
     try:
-        if a.exact or os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "") == "0" or os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", ""):
+        sw_m = os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower()
+        if a.exact or sw_m in ("0", "false", "no", "off") or os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", "") or not (DENSE_MARGIN_DEFAULT_ON or sw_m in ("1", "true", "yes", "on")):
             return None
         if not getattr(machine, "windows", False) or not (DENSE_SPILL_MIN_CTX <= int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX):
             return None
         if a.agent or a.project or a.gpu_margin is not None or a.ub != "auto" or not getattr(a, "room_fresh", False):
             return None
         names = ("-np", "--parallel", "-ub", "--ubatch-size", "-fitt", "--fit-target", "--fit", "-fit", "-ngl", "--n-gpu-layers", "--gpu-layers")
-        if any(str(x) in names or str(x).startswith(("--parallel=", "--ubatch-size=", "--fit-target=", "--fit=")) for x in user_argv):
+        if any(str(x) in names or str(x).startswith(("--parallel=", "--ubatch-size=", "--fit-target=", "--fit=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=", "-np=", "-ub=", "-fitt=")) for x in user_argv):
             return None
-        if any(os.environ.get(k) for k in ("LLAMA_ARG_N_PARALLEL", "LLAMA_ARG_FIT", "LLAMA_ARG_FIT_TARGET")) or "--spec-type" in cmd or "-md" in cmd or "--model-draft" in cmd:
+        envs = [v for k, v in LLAMA_ARG_ENV.items() if any(n in ("-np", "--parallel", "-ub", "--ubatch-size", "-ngl", "--n-gpu-layers", "--gpu-layers", "-fitt", "--fit-target", "--fit", "-fit") for n in k)]
+        if any(os.environ.get(k) for k in envs + ["LLAMA_ARG_N_PARALLEL", "LLAMA_ARG_UBATCH", "LLAMA_ARG_N_GPU_LAYERS", "LLAMA_ARG_FIT", "LLAMA_ARG_FIT_TARGET"]) or "--spec-type" in cmd or "-md" in cmd or "--model-draft" in cmd:
             return None
-        ok, _why = loop_compact_fit_why(getattr(a, "room_gpu", None), True)
+        # Codex ac112b91 (2): only a command whose auto-fit the LAUNCHER owns: it carries its own -fitt, and no -ngl / --fit off (--no-auto-fit sets -ngl 99; a builder that declined -fitt adds none)
+        if arg_after(cmd, "-fitt", "--fit-target") is None or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") is not None or (arg_after(cmd, "--fit", "-fit") or "on").lower() in ("off", "0", "false", "no"):
+            return None
+        ok, _why = amd_16gb_vulkan_why(getattr(a, "room_gpu", None), True)
         driver, total, room = getattr(a, "room_driver_mib", None), getattr(a, "room_total_mib", None), getattr(a, "room_gib", None)
         if not ok or not driver or not total or not room:
             return None
@@ -9687,7 +9718,8 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         fit = kv_fit_entry(triple, *kv_given(cmd), a.model)
         if not fit or fit.get("fits") or fit["over_gib"] > DENSE_MARGIN_MAX_OVER_GIB:
             return None
-        margin = int(max(256, min(driver - room * 1024, total * DENSE_MARGIN_CARD_FRACTION)))
+        want_margin = int(driver - room * 1024)
+        margin = int(max(256, min(want_margin, total * DENSE_MARGIN_CARD_FRACTION)))
         if margin <= 256:
             return None                      # the room is not below llama-server's figure: nothing to add to
     except Exception as e:
@@ -9698,11 +9730,11 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     new = set_cmd_flag(new, "-fitt", str(margin), ("--fit-target",))
     a.spill_locked = True
     a.dense_margin_mib = margin
-    say(f"moe-cache: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows would page it into shared GPU memory: "
-        f"-np 1 (one request at a time) and a fit margin of {margin} MiB (llama-server's free figure {driver / 1024:.2f} GiB minus the room), so --fit leaves that much free and may keep a few layers on the CPU. "
+    say(f"moe-cache: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows may then page part of it into shared GPU memory (a risk, measured +959 MiB on our PC): "
+        f"-np 1 (one request at a time) and a fit margin of {margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else "") + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this is the --fit-target llama-server gets), so --fit leaves that much free and may keep a few layers on the CPU. "
         f"On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns, n=2 per arm, forecast; other models and GPUs not measured): prompt +61 to +108 % per context band, decode -2 to 0 %, "
         f"whole conversation 34 % shorter at fixed work (raw wall 116 s vs 186 s), 63 of 66 layers on the GPU instead of 66; answers differed in length. Same-meaning quality check: pending. "
-        f"--exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, or your own -np / -fitt / --fit-target turn it off", err=True)
+        f"--exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, or your own -np / -fitt / --fit-target turn it off (on only because MOE_CACHE_DENSE_SPILL_MARGIN=1 or the default says so)", err=True)
     return new, ub
 
 
