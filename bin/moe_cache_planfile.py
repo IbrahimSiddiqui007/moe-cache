@@ -286,10 +286,24 @@ def build(plan):
         rows.append(_row("slots", None, "llama", "no -np passed: llama.cpp's default"))
     elif _has(uextra, "-np", "--parallel"):
         rows.append(_row("slots", np_, "user", "your -np"))
+    elif getattr(a, "margin_locked", False):
+        rows.append(_row("slots", np_, "probe", "set with the fit target below by the dense spill margin option (MOE_CACHE_DENSE_SPILL_MARGIN=1: the plan is a little over the GPU room; built, not measured on the launch path)"))
     elif picked and pick == "np1":
         rows.append(_row("slots", np_, "measured", "the auto-tune pick 'np1'"))
     else:
         rows.append(_row("slots", np_, "constant", "set by the launcher (agent mode)"))
+
+    # llama.cpp's --fit target (LAUNCHER-1395, critic-fable-2 L3, R19): how much GPU memory --fit keeps free, and where the number came from
+    ft = _after(cmd, "-fitt", "--fit-target")
+    if ft is not None:
+        if _has(uextra, "-fitt", "--fit-target"):
+            rows.append(_row("fit_target_mib", ft, "user", "your -fitt / --fit-target"))
+        elif getattr(a, "margin_locked", False):
+            rows.append(_row("fit_target_mib", ft, "probe", getattr(a, "dense_margin_source", None) or "the dense spill margin option: llama-server's free figure minus the GPU room of this start"))
+        elif getattr(a, "gpu_margin", None) is not None:
+            rows.append(_row("fit_target_mib", ft, "user", "your --gpu-margin"))
+        else:
+            rows.append(_row("fit_target_mib", ft, "constant", "the launcher's own default fit target"))
 
     # environment settings that decide speed
     if "GGML_OP_OFFLOAD_MIN_BATCH" in env:
