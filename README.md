@@ -44,7 +44,7 @@ moe-cache launch    # new terminal: checks this PC, offers a model, starts it
 
 `launch` downloads a model only after you say yes. Then chat at **http://localhost:8080**. For a coding agent: `moe-cache launch --agent`, then `moe-cache connect opencode --write`.
 
-- **Checked download**: the installers verify the SHA256 file and the build attestation (GitHub CLI); without `gh` they say what was not checked.
+- **Checked download**: the installers check the SHA256 file and the build attestation (GitHub CLI `gh`); when the attestation cannot be checked they stop, unless you pass `--yes-unverified` (`-YesUnverified` on Windows).
 - **More**: [every install option](docs/guides/install.md) · [agents](docs/guides/agents.md) · desktop flickers during a long prompt? `--gpu-margin GiB` or **Leave room for me** on the control page.
 
 ## Is it for you?
@@ -65,12 +65,13 @@ moe-cache launch    # new terminal: checks this PC, offers a model, starts it
 - 💬 **Chat page, OpenAI-compatible API, coding agents** on Windows 11 and Linux. MIT, no account, no telemetry ([privacy](docs/reference/security.md#privacy-what-moe-cache-sends-and-stores)).
 
 <p align="center"><img alt="The control page: chats and the model list with the launcher's reason on the left, a chat in the middle, live numbers and the server command on the right" src="docs/img/gui-3pane-desktop.png" width="860"><br>
-<sub>The control page (<code>moe-cache</code>, then <a href="docs/guides/gui.md">the GUI guide</a>). Screenshot of a 1B test model (Granite 3.1 1B-A400M) on a laptop: not a speed claim.</sub></p>
+<sub>The control page (<code>moe-cache</code>, then <a href="docs/guides/gui.md">the GUI guide</a>). Screenshot of a 1B test model (Granite 3.1 1B-A400M) on a laptop, speed figures blurred: not a speed claim.</sub></p>
 
 ## What's new in v0.3.10.x
 
-- 🚀 **Inkling 2 runs on plain llama-server** up to 128k where the plan fits: Inkling 2 Mini read prompts **2.5× faster** at 64k than the release before (on our test PC, a forecast) <!-- claim:v0310-inkling-mini-64k -->
-- 🪟 **Windows**: a lower RAM peak while loading a model bigger than RAM; `update --apply` works again.
+- 🚀 **Inkling 2 runs on plain llama-server** up to 128k where the plan fits: Inkling 2 Mini read prompts **2.5× faster** at 64k than the release before, at a small cost: about 0.26 GiB more peak RAM and 0.7 GiB more GPU memory in the same runs, and answers are not exact (on our test PC, a forecast) <!-- claim:v0310-inkling-mini-64k -->
+- 🪟 **Windows**: a lower RAM peak while a model bigger than RAM loads (load only, on our test PC: [figures](docs/releases/RELEASE_NOTES_v0.3.10.md)).
+- 🔁 **`update --apply` works again** (tested on Linux; not run on Windows).
 - 🔧 **v0.3.10.1 and v0.3.10.2**: fix releases (downloads never replace your files, `--mmproj` checked, plugin GPU-block fixes).
 
 Details: [release notes v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md) · [CHANGELOG](CHANGELOG.md)
@@ -81,6 +82,7 @@ Details: [release notes v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v
 |---|---|---|---|
 | Prompt reading | 305 tok/s | 775 tok/s | on our test PC, A B B A, two runs per arm <!-- claim:v0310-inkling-mini-64k --> |
 | Answering (decode) | 35.5 tok/s | 36.0 tok/s | on our test PC, same runs: about the same (+1 %) <!-- claim:v0310-inkling-mini-64k --> |
+| Peak RAM / GPU memory | 15.9 / 11.6 GiB | 16.1 / 12.3 GiB | same runs: the cost of the faster prompts; answers are not exact (mean KL 0.0042) <!-- claim:v0310-inkling-mini-64k --> |
 
 No other speed figure, and no figure against plain llama.cpp, is claimed in this release. Method and quality (Inkling answers are not exact): [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
 
