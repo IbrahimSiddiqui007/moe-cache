@@ -367,7 +367,7 @@ def patch_list_ok(x):
     """A recorded or read patch list: a non-empty list / tuple / set of UNIQUE four-digit strings; anything else (an int, a string, duplicates, a malformed cache entry) is "unknown"."""
     if not isinstance(x, (list, tuple, set, frozenset)) or not x:
         return False
-    if not all(isinstance(c, str) and len(c) == 4 and c.isdigit() for c in x):
+    if not all(isinstance(c, str) and ((len(c) == 4 and c.isdigit()) or re.fullmatch(r"h[0-9a-f]{16}", c)) for c in x):
         return False
     return len(set(x)) == len(x)
 
@@ -376,6 +376,11 @@ def neutral_patch_diff(patches, other_patches):
     """The patch numbers that differ between two builds when BOTH lists are known and valid, and the difference is not empty and made only of COMPUTE_NEUTRAL_PATCHES; else None.
     Identical lists give None (two different binaries with the same patch numbers can still differ in GPU code or build settings: Codex f77b6761 H1)."""
     if not (patch_list_ok(patches) and patch_list_ok(other_patches)):
+        return None
+    # critic-opus-20 M1: patch NUMBERS do not bind patch CONTENT (patch files are edited in place). Each list carries "h<16 hex>", the hash of the content of every patch except the neutral ones
+    # (read from the kit's PATCHES-moe-cache.txt second line, checked against the build's own manifest): no equal hash on both sides = no exemption.
+    hs = [c for c in patches if c.startswith("h")], [c for c in other_patches if c.startswith("h")]
+    if len(hs[0]) != 1 or hs[0] != hs[1]:
         return None
     diff = set(patches) ^ set(other_patches)
     return sorted(diff) if diff and diff <= COMPUTE_NEUTRAL_PATCHES else None

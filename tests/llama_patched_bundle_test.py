@@ -31,7 +31,9 @@ src = os.path.join(TMP, "lin_src")
 write(os.path.join(src, "llama-server"), b"#!/bin/sh\necho 'version: 12064 (51fe42c5d)'\n"); os.chmod(os.path.join(src, "llama-server"), 0o644)
 write(os.path.join(src, "llama-fit-params"), b"#!/bin/sh\nexit 0\n"); os.chmod(os.path.join(src, "llama-fit-params"), 0o644)
 write(os.path.join(src, "libggml-base.so.0.28.0"))
-write(os.path.join(src, "PATCHES-applied.txt"), (nums + "\n").encode())      # LAUNCHER-1608: what the CI build applied, beside the server
+import hashlib
+CONT = hashlib.sha256(b"".join(open(f, "rb").read() for f in sorted(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "[0-9]*.patch"))) if not os.path.basename(f).startswith("0108-"))).hexdigest()[:16]
+write(os.path.join(src, "PATCHES-applied.txt"), (nums + "\npatch content " + CONT + "\n").encode())      # LAUNCHER-1608: what the CI build applied, beside the server
 SHADERC = bool(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "0096-*.patch")))
 if SHADERC:   # patch 0096 links shaderc statically: a build without its licence is refused
     r0 = subprocess.run(["bash", script, os.path.join(TMP, "nolic_dest"), src, "linux"], capture_output=True, text=True, env=env)
@@ -45,7 +47,7 @@ L = os.path.join(dest, "llama")
 check(os.access(os.path.join(L, "llama-server"), os.X_OK), "llama-server is executable")
 check(os.path.isfile(os.path.join(L, "llama-fit-params")) and os.access(os.path.join(L, "llama-fit-params"), os.X_OK), "llama-fit-params is next to the server and executable")
 check(os.path.islink(os.path.join(L, "libggml-base.so.0")), "library symlinks are kept")
-check(open(os.path.join(L, "PATCHES-moe-cache.txt")).read() == want + "\n", "PATCHES-moe-cache.txt holds the one-line note")
+check(open(os.path.join(L, "PATCHES-moe-cache.txt")).read() == want + "\npatch content " + CONT + "\n", "PATCHES-moe-cache.txt holds the note and the content line")
 readme = open(os.path.join(L, "README-moe-cache.txt")).read()
 check("OFF" in readme and "LLAMA_SERVER" in readme and "official" in readme.lower(), "README says patches are off and how to use the official build")
 check(os.path.isfile(os.path.join(L, "LICENSE-llama.cpp.txt")), "licence is next to the server")
@@ -62,11 +64,11 @@ if SHADERC:
     r0 = subprocess.run(["bash", script, os.path.join(TMP, "win_nolic_dest"), wsrc, "win"], capture_output=True, text=True, env=env)
     check(r0.returncode != 0 and "LICENSE-shaderc.txt" in r0.stdout, "windows bundle without LICENSE-shaderc.txt is refused (patch 0096)")
     write(os.path.join(wsrc, "LICENSE-shaderc.txt"), b"Shaderc and SPIRV-Tools\r\n")
-write(os.path.join(wsrc, "PATCHES-applied.txt"), (nums + "\r\n").encode())      # LAUNCHER-1608 (the Windows CI writes LF; a CRLF copy must pass too)
+write(os.path.join(wsrc, "PATCHES-applied.txt"), (nums + "\r\npatch content " + CONT + "\r\n").encode())      # LAUNCHER-1608 (the Windows CI writes LF; a CRLF copy must pass too)
 wdest = os.path.join(TMP, "win_dest")
 r = subprocess.run(["bash", script, wdest, wsrc, "win"], capture_output=True, text=True, env=env)
 check(r.returncode == 0, "windows bundle succeeds: " + (r.stderr or r.stdout)[-200:])
-check(open(os.path.join(wdest, "llama", "PATCHES-moe-cache.txt"), "rb").read() == (want + "\r\n").encode(), "windows note ends in CRLF")
+check(open(os.path.join(wdest, "llama", "PATCHES-moe-cache.txt"), "rb").read() == (want + "\r\npatch content " + CONT + "\r\n").encode(), "windows note ends in CRLF")
 check(os.path.isfile(os.path.join(wdest, "llama", "ggml-vulkan.dll")), "ggml-vulkan.dll is in llama\\")
 check(os.path.isfile(os.path.join(wdest, "llama", "llama-fit-params.exe")), "llama-fit-params.exe is in llama\\")
 if SHADERC:
@@ -88,7 +90,7 @@ check(r.returncode != 0, "a missing source folder is refused")
 
 # ---- LAUNCHER-1608: the kit's patch list is bound to the build's own manifest ----
 mis = os.path.join(TMP, "man_mismatch_src"); shutil.copytree(src, mis, symlinks=True)
-write(os.path.join(mis, "PATCHES-applied.txt"), (nums.rsplit(",", 1)[0] + "\n").encode())
+write(os.path.join(mis, "PATCHES-applied.txt"), (nums.rsplit(",", 1)[0] + "\npatch content " + CONT + "\n").encode())
 r = subprocess.run(["bash", script, os.path.join(TMP, "man_mismatch_dest"), mis, "linux"], capture_output=True, text=True, env=env)
 check(r.returncode != 0 and "differs from patches/llama.cpp" in r.stdout and not os.path.exists(os.path.join(TMP, "man_mismatch_dest", "llama", "PATCHES-moe-cache.txt")), "a build whose applied-patches manifest disagrees with the checkout is refused, no note written")
 nom = os.path.join(TMP, "man_missing_src"); shutil.copytree(src, nom, symlinks=True); os.remove(os.path.join(nom, "PATCHES-applied.txt"))
@@ -106,7 +108,7 @@ pd = os.path.join(TMP, "apply_patches"); os.makedirs(pd)
 for nm, fn, new_ in (("0001-first.patch", "f.txt", "A\n"), ("0002-second.patch", "g.txt", "B\n")):
     open(os.path.join(ap, fn), "w").write(new_); open(os.path.join(pd, nm), "w").write(git("diff").stdout); git("checkout", "--", fn)
 r = subprocess.run(["bash", os.path.join(HERE, "tools", "apply_llama_patches.sh"), ap], capture_output=True, text=True, env=dict(env, LLAMA_PATCH_DIR=pd, LLAMA_BASE_COMMIT=base))
-check(r.returncode == 0 and open(os.path.join(ap, "PATCHES-applied.txt")).read() == "0001,0002\n", "apply_llama_patches.sh writes the numbers of the patches it applied: " + (r.stdout + r.stderr)[-160:])
+check(r.returncode == 0 and open(os.path.join(ap, "PATCHES-applied.txt")).read().startswith("0001,0002\npatch content "), "apply_llama_patches.sh writes the numbers of the patches it applied: " + (r.stdout + r.stderr)[-160:])
 
 # ---- the launcher reads the note ----
 sys.path.insert(0, os.path.join(HERE, "bin"))

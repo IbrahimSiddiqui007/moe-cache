@@ -242,6 +242,8 @@ check(lr.other_build_margin(100) == 256.0 and abs(lr.other_build_margin(4000) - 
 
 # 6: LAUNCHER-1592 (PC 2026-12-20): the kit with patch 0108 (CPU-only) planned its first start from the old kit's 2775.78 MiB + 10 % (3053) and the second from its own load (2775.78)
 OLD = "0004,0020,0030,0040,0090,0091,0092,0093,0094,0095,0096,0097,0098,0099,0101,0106,0107".split(",")
+H1 = "h0123456789abcdef"
+OLD = OLD + [H1]
 NEW = OLD + ["0108"]
 check(lr.other_build_margin(2775.78, NEW, OLD) == 0.0 and lr.other_build_margin(2775.78, OLD, NEW) == 0.0, "builds that differ only by the CPU-only patch 0108: no margin (both starts plan from 2775.78)")
 check(abs(lr.other_build_margin(2775.78, NEW, OLD + ["0109"]) - 277.578) < 1e-6, "another patch in the difference keeps the 10 % margin")
@@ -284,8 +286,13 @@ def codes_of(line):
     d = os.path.join(tmp, "ls8"); os.makedirs(d, exist_ok=True)
     open(os.path.join(d, "PATCHES-moe-cache.txt"), "w", newline="").write(line)
     return mc8.llama_patch_codes(os.path.join(d, "llama-server"))
-good = "llama.cpp b12969 + moe-cache patches " + ",".join(NEW) + " built in, switches all off"
-check(codes_of(good + "\n") == sorted(NEW) and codes_of(good + "\r\n") == sorted(NEW), "the bundler's line (LF or CRLF) parses to the full sorted list")
+NUMS = [c for c in NEW if not c.startswith("h")]
+good = "llama.cpp b12969 + moe-cache patches " + ",".join(NUMS) + " built in, switches all off"
+check(codes_of(good + "\n") == sorted(NUMS) and codes_of(good + "\r\n") == sorted(NUMS), "the bundler's line (LF or CRLF) parses to the full sorted list")
+check(codes_of(good + "\npatch content " + H1[1:] + "\n") == sorted(NEW) and codes_of(good + "\npatch content zz\n") == sorted(NUMS), "the second line adds the content hash; a malformed one adds nothing (no exemption)")
+# M1 (critic-opus-20): equal numbers but a different content hash, or no hash on one side, keep the margin
+H2 = "hfedcba9876543210"
+check(lr.other_build_margin(100, NEW, [c for c in OLD if c != H1] + [H2]) == 256.0 and lr.other_build_margin(100, NEW, [c for c in OLD if c != H1]) == 256.0 and lr.other_build_margin(100, [c for c in NEW if c != H1], OLD) == 256.0, "a different or missing content hash keeps the margin")
 for bad_line in ("llama.cpp b12969 + moe-cache patches 0004,0108, 0109 built in, switches all off", "llama.cpp b12969 + moe-cache patches 0004,0108,0109x built in, switches all off",
                  "llama.cpp b12969 + moe-cache patches 0004,0004 built in, switches all off", good + " extra", "llama.cpp b12969 + moe-cache patches 0004,0108", "official build", "",
                  "llama.cpp b12969 + moe-cache patches " + ",".join(["%04d" % i for i in range(4, 80)]) + " built in, switches all off X"):

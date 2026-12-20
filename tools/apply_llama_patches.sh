@@ -24,5 +24,7 @@ for p in "$PDIR"/*.patch; do
 done
 # LAUNCHER-1608: what was really applied, one line of patch numbers, written next to the checkout (untracked); the CI build copies it beside llama-server and tools/bundle_llama_patched.sh builds the kit's
 # PATCHES-moe-cache.txt from it, so the list the launcher reads names the patches of THIS build, not the files of whatever checkout the kit is assembled in
-printf '%s\n' "$APPLIED" > "$DIR/PATCHES-applied.txt"
+# critic-opus-20 M1: line 2 = hash of the CONTENT of every applied patch except the compute-neutral 0108 (patch files are edited in place, so numbers alone do not say what was built)
+CONTENT="$(for p in "$PDIR"/*.patch; do case "$(basename "$p")" in 0108-*) ;; *) cat "$p";; esac; done | sha256sum | cut -c1-16)"
+printf '%s\npatch content %s\n' "$APPLIED" "$CONTENT" > "$DIR/PATCHES-applied.txt"
 echo "OK: $n patch(es) applied to $BASE"

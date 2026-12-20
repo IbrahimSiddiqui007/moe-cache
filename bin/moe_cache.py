@@ -259,12 +259,16 @@ def llama_patch_codes(ls):
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(ls)), "PATCHES-moe-cache.txt"), encoding="utf-8", errors="replace") as f:
             line = f.readline().rstrip("\r\n")
+            line2 = f.readline().rstrip("\r\n")
     except Exception:
         return None
     m = re.fullmatch(r"llama\.cpp b\d+ \+ moe-cache patches ((?:\d{4},)*\d{4}) built in, switches all off", line)
     if not m:
         return None
     codes = m.group(1).split(",")
+    h = re.fullmatch(r"patch content (?:without the compute-neutral ones )?([0-9a-f]{16})", line2)       # critic-opus-20 M1: the content hash of the other patches (second line)
+    if h:
+        codes.append("h" + h.group(1))
     return sorted(codes) if len(set(codes)) == len(codes) else None
 
 
@@ -9711,6 +9715,8 @@ def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     from 64k up (the old test switch), =0 forces it off. Never with --exact, the user's own -np / --parallel / -ub / --ub, or a plan that does not spill. Returns (cmd, ub)."""
     sw = os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", "")
     if sw == "0":
+        if dense and not a.exact and int(ctx or 0) < DENSE_SPILL_DEFAULT_CTX:
+            dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv)       # critic-opus-20 low: the rule's own switch off still says the plan spills
         return cmd, ub
     if a.exact or not dense:
         return cmd, ub
