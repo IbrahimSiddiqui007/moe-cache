@@ -1,0 +1,1 @@
+/usr/bin/llama-server -m /models/Qwen3-0.6B-Q8_0.gguf -ngl 0 -c 2048 --port 8197 --host 127.0.0.1 -np 1 --no-warmup --spec-type ngram-simple

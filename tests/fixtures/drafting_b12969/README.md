@@ -1,0 +1,6 @@
+Real captures of a llama-server (`llama-server --version`: see version.txt, 0.5.0-dev commit 7fe450e) with Qwen3-0.6B-Q8_0, CPU only (-ngl 0), port 8197, with and without `--spec-type ngram-simple`
+(capture.py is the script that made them). TOOLS-1614 H1: what the server really reports about drafting.
+- `props.json`: GET /props. `default_generation_settings.params["speculative.types"]` is the DEFAULT ("none") whatever --spec-type the server runs: /props cannot show the running drafting.
+- `slots_mid.json` / `slots_after.json`: GET /slots during and after a request. `params["speculative.types"]` is the comma string of the task's types ("none" or "none,ngram-simple"); the value stays in the slot after the request (an idle slot never run has `params: {}`).
+- `chat_response.json`: POST /v1/chat/completions (not streamed): `timings.draft_n` / `draft_n_accepted` exist only when drafts were made (absent in the plain run). `completion_response.json`: the non-OAI /completion final response (generation_settings["speculative.types"]; timings carry draft_n only when drafting made drafts).
+- `server.log`: the default-level log: the INFO line `draft acceptance = ... (N accepted / M generated)` is the only drafting line at INFO; "no implementations specified for speculative decoding" and the 'adding speculative implementation' lines are verbosity 4 (not printed).

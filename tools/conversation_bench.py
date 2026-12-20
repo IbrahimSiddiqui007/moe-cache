@@ -20,6 +20,7 @@ import argparse, datetime, hashlib, http.client, json, os, random, re, signal, s
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
 sys.path.insert(0, HERE)
+from drafting_probe import drafting_block, server_spec_types  # noqa: E402  (TOOLS-1614: shared with agent_bench)
 
 CHARS_PER_TOKEN = 3.0       # deliberately low: a turn is judged too big a little early, never too late
 MARGIN = 48                 # tokens of slack for the chat template around a turn
@@ -161,48 +162,6 @@ def server_ctx(url, api_key, timeout=10):
         return int((j.get("default_generation_settings") or {}).get("n_ctx") or j.get("n_ctx") or 0) or None
     except Exception:
         return None
-
-
-# ---------------------------------------------------------------- TOOLS-1614: what drafting the server really ran (plan review F10)
-def server_spec_types(url, api_key="", timeout=10):
-    """The server's own list of speculative types from GET /props (`speculative.types`, llama.cpp b12969 server-task.cpp): a list of lower-case names, [] when the server says it has none
-    (or the value is "none"), None when /props does not answer or has no such field (not recorded: never a guess)."""
-    try:
-        c, base = _conn(url, timeout)
-        c.request("GET", base + "/props", headers={"Authorization": "Bearer " + api_key} if api_key else {})
-        r = c.getresponse(); body = r.read(); c.close()
-        j = json.loads(body)
-    except Exception:
-        return None
-    sp = j.get("speculative") if isinstance(j, dict) else None
-    if not isinstance(sp, dict) or "types" not in sp:
-        return None
-    t = sp["types"]
-    t = [t] if isinstance(t, str) else (list(t) if isinstance(t, (list, tuple)) else [])
-    t = [str(x).strip().lower() for x in t if str(x).strip() and str(x).strip().lower() != "none"]
-    return t
-
-
-def drafting_label(types, draft_n):
-    """-> 'mtp' | 'ngram' | 'both' | 'none' | 'draft' (another speculative type, e.g. a draft model) | 'not recorded'. types: server_spec_types(); draft_n: the sum of the responses' timings.draft_n
-    (None = no response carried the field). The server's types decide; draft_n > 0 with no types shown still says drafting ran."""
-    names = types or []
-    mtp = any("mtp" in x for x in names)
-    ng = any("ngram" in x for x in names)
-    other = any(("mtp" not in x and "ngram" not in x) for x in names)
-    if mtp and ng:
-        return "both"
-    if mtp:
-        return "mtp"
-    if ng:
-        return "ngram"
-    if other:
-        return "draft"
-    if types is None and draft_n is None:
-        return "not recorded"
-    if draft_n:
-        return "draft"
-    return "none"
 
 
 def count_tokens(url, api_key, text, timeout=30):
@@ -721,12 +680,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                 "the run is not called identical")
         elif not run["forced_prompts_identical"]:
             log("WARNING: --force-answers: not every request equalled the reference's: the agreement figures do not compare like with like")
-    spec_types = server_spec_types(url, api_key)          # TOOLS-1614 (F10): read once, after the run (the server is up); the responses' draft_n are summed per turn
-    dn = [t["draft_n"] for t in turns if t.get("draft_n") is not None]
-    run["drafting"] = {"label": drafting_label(spec_types, sum(dn) if dn else None), "types": spec_types, "types_source": "GET /props speculative.types" if spec_types is not None else "not recorded",
-                       "draft_n": sum(dn) if dn else None,
-                       "draft_n_accepted": sum(t["draft_n_accepted"] for t in turns if t.get("draft_n_accepted") is not None) if dn else None,
-                       "turns_with_draft": sum(1 for t in turns if (t.get("draft_n") or 0) > 0), "turns_with_field": len(dn)}
+    run["drafting"] = drafting_block(server_spec_types(url, api_key), [t for t in turns if not t.get("error")])      # TOOLS-1614 (F10, critic-opus-25 H1): /slots after the run + the responses' draft_n (tools/drafting_probe.py)
     run["bands"] = bands(turns, ctx)
     run["thinking"] = not no_think
     run["reasoning_effort_sent"] = effort_value(reasoning_effort) if effort_on else None
