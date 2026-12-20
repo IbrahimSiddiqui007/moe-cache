@@ -401,7 +401,35 @@ def other_build_margin(mib, patches=None, other_patches=None):
     return max(mib * OTHER_BUILD_MARGIN_FRAC, OTHER_BUILD_MARGIN_MIB)
 
 
-def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None, base=None, fa=None, patches=None):
+FIT_BAND = (0.8, 1.25)       # LAUNCHER-1592 B': a fit-figure ratio outside this band is not trusted (today's margin stays)
+FIT_EQUAL = 0.01             # equal within 1 %: the donor's real load is used as it is
+FIT_FLOOR = 0.99             # never below the donor's real figure x 0.99
+
+
+def fit_rule(raw, fit_then, fit_now, recipe_then=None, recipe_now=None):
+    """LAUNCHER-1592 B' (owner box E-176): what to do with another build's real compute buffer `raw` when both builds' llama-fit-params figures are known.
+    fit_then = this recipe's figure stored beside the donor's load, fit_now = the same recipe run with THIS build's tool just now. A bias-cancelling ratio: the tool's figure is
+    never used as a size. Returns (margin_mib_or_None, text): None = no verdict, keep today's margin (max of 10 % and 256 MiB) and say why."""
+    for v, nm in ((fit_then, "the donor's load has no fit figure stored"), (fit_now, "this build's llama-fit-params gave no figure")):
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
+            return None, nm
+    if recipe_then != recipe_now:
+        return None, "the stored fit figure was taken with another probe recipe"
+    r = float(fit_now) / float(fit_then)
+    if abs(r - 1.0) <= FIT_EQUAL:
+        return 0.0, f"llama-fit-params gives the same figure on both builds ({fit_then:.0f} vs {fit_now:.0f} MiB, within 1 %)"
+    if FIT_BAND[0] <= r <= FIT_BAND[1]:
+        planned = raw * max(r, FIT_FLOOR)
+        return planned - raw, f"llama-fit-params differs by {100 * (r - 1):+.1f} % between the builds ({fit_then:.0f} vs {fit_now:.0f} MiB): the donor's load is scaled by that ratio"
+    return None, f"llama-fit-params differs by {100 * (r - 1):+.0f} % between the builds ({fit_then:.0f} vs {fit_now:.0f} MiB), outside {FIT_BAND[0]}-{FIT_BAND[1]}: not trusted"
+
+
+def other_build_fit_on():
+    """MOE_CACHE_OTHER_BUILD_FIT=0 turns the fit-figure rule off (today's margin stays); on by default (owner box E-176)."""
+    return os.environ.get("MOE_CACHE_OTHER_BUILD_FIT", "1") != "0"
+
+
+def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None, base=None, fa=None, patches=None, fit_now=None):
     """The measured parts for this plan: {"non_expert_mib", "compute_mib", "context_mib", "gap_mib", "draft_mib"} (any may be missing), each with its record time
     under "<name>_at". {} when nothing was recorded, or the machine, build or model is unknown. free_source: where the plan's free GPU figure comes from; the gap is
     only taken from loads planned against the same kind of figure. draft_mib is looked up when mtp is on.
@@ -441,8 +469,20 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
             raw = float(best[1]["compute_mib"])
             nd = neutral_patch_diff(patches, best[1].get("patches"))
             mg = other_build_margin(raw, patches, best[1].get("patches"))
+            fit_text = None
+            if not nd and mg and fit_now is not None and other_build_fit_on():
+                # LAUNCHER-1592 B': this build's own fit probe against the one stored beside the donor's load (a callable: the tool runs only when a donor needs it)
+                try:
+                    fn = fit_now()
+                except Exception:
+                    fn = None
+                fm, fit_text = fit_rule(raw, best[1].get("fit_mib"), fn[0] if fn else None, best[1].get("fit_recipe"), fn[1] if fn else None)
+                if fm is not None:
+                    mg = fm
+                else:
+                    fit_text = "fit-figure rule not used: " + fit_text
             out["compute_mib"], out["compute_mib_at"] = raw + mg, best[1].get("at")
-            out["compute_from"] = {"build": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg, "neutral_patches": nd}
+            out["compute_from"] = {"build": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg, "neutral_patches": nd, **({"fit_text": fit_text} if fit_text else {})}
     o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
     if o and isinstance(o.get("gap_mib"), (int, float)):
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")
@@ -769,7 +809,7 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
     return out
 
 
-def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None, patches=None):
+def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None, patches=None, fit=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
         return False
@@ -780,7 +820,9 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
             bkey = _key(machine, build, model, int(ctx), run_ub, run_kv)
             ekey = _key(machine, build, model, int(ctx), run_ub, run_kv, engine, bool(mtp))
             if base and isinstance(ent.get("buffers"), dict):
-                ent["buffers"].update(base=base, engine=engine, mtp=bool(mtp), fa=fa, **({"patches": sorted(patches)} if patches is not None else {}))      # LAUNCHER-1521: what this load was measured on, none of it in the key (lookup's other-build fallback matches it)
+                ent["buffers"].update(base=base, engine=engine, mtp=bool(mtp), fa=fa, **({"patches": sorted(patches)} if patches is not None else {}))
+                if fit and fit[0]:      # LAUNCHER-1592 B': this build's llama-fit-params figure for the same plan, in its own fields: never read as a buffer, a donor figure or a size
+                    ent["buffers"]["fit_mib"], ent["buffers"]["fit_recipe"] = round(float(fit[0]), 1), fit[1]      # LAUNCHER-1521: what this load was measured on, none of it in the key (lookup's other-build fallback matches it)
             for kind, key in (("weights", _key(machine, build, model, bool(mtp))), ("buffers", bkey), ("overhead", _key(machine, build, engine, bool(mtp), free_source)),
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
@@ -834,7 +876,13 @@ class Recorder:
         ent = entries(rec, c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), c.get("gpu_expert_mib"), c.get("free_plan_mib"), c.get("free_source"),
                       n_cpu_moe=c.get("n_cpu_moe"), free_now_mib=c.get("free_now_mib"))
         self.note = ent.get("why_not") or self.note
-        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source"), base=c.get("base"), fa=c.get("fa"), patches=c.get("patches")):
+        fit = None
+        if isinstance(ent.get("buffers"), dict) and ent["buffers"].get("compute_mib") and c.get("fit_probe") and other_build_fit_on():
+            try:
+                fit = c["fit_probe"](ent.get("at_ub") or c.get("ub"))          # (figure, recipe) from this build's own tool, or None
+            except Exception:
+                fit = None
+        if save(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), ent, free_source=c.get("free_source"), base=c.get("base"), fa=c.get("fa"), patches=c.get("patches"), fit=fit):
             self.saved += 1
         if self.loaded and c.get("cache_mib"):
             save_cache_ok(c["cache_dir"], c["machine"], c["build"], c["model"], c["ctx"], c.get("kv"), c.get("engine"), c["cache_mib"])     # LAUNCHER-1200

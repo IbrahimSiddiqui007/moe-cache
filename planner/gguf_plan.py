@@ -1271,6 +1271,47 @@ def fit_params_buffer_mib(fit_params, path, ctx, ub, kv_q8=False, timeout=90):
     return v
 
 
+FIT_PROBE_SECONDS = 6          # LAUNCHER-1592 B': timeout of one probe call (the step as a whole stays under ~10 s; a figure is cached on disk per tool file, model, context, -ub, KV, -fa and GPU)
+_PROBE_CACHE = {}
+
+
+def fit_probe_mib(fit_params, path, ctx, ub, kv, fa=None, timeout=FIT_PROBE_SECONDS):
+    """LAUNCHER-1592 B': what THIS build's llama-fit-params says the compute buffer is for this model, context, -ub, KV type and flash-attention setting. A BIAS-CANCELLING PROBE,
+    never a size: the tool reads 1.9-3.1x the real compute buffer (laptop run, forecast), so the figure is only ever compared with the same recipe's figure stored beside an
+    earlier real load (load_record: fit_mib). The recipe (flags, order, parse) is the one thing that must not change between the store and the compare; an edit here changes FIT_RECIPE.
+    None on any failure (tool missing, timeout, no figure). Cached for the process and on disk (a failure is never written)."""
+    if not fit_params:
+        return None
+    if isinstance(kv, (tuple, list)) and len(kv) == 2 and kv[0] == kv[1]:        # the launcher's own (K, V) pair of one type: the same flags as the planner's True / False
+        kv = False if kv[0] == "f16" else True if kv[0] == "q8_0" else kv[0]
+    key = (fit_params, path, ctx, ub, kv_key(kv), fa)
+    if key in _PROBE_CACHE:
+        return _PROBE_CACHE[key]
+    base = fit_disk_key(fit_params, path, ctx, ub, kv)
+    dkey = (base + "|probe|" + FIT_RECIPE + "|fa=" + str(fa)) if base else None
+    v = None
+    if dkey:
+        got = _fit_disk_read().get(dkey)
+        if isinstance(got, (int, float)) and not isinstance(got, bool) and got > 0:
+            v = float(got)
+    if v is None:
+        try:
+            cmd = [fit_params, "-m", path, "-c", str(ctx), "-ub", str(ub), "-b", str(max(ub, 2048)), "-ngl", "99", "--n-cpu-moe", "999", "--fit-print", "on"]
+            if fa in ("on", "off"):
+                cmd += ["-fa", fa]
+            cmd += kv_flags(kv)
+            v = parse_fit_params_compute_mib(subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, env=fit_env()).stdout)
+        except Exception:
+            v = None
+        if v is not None and dkey:
+            _fit_disk_store(dkey, v)
+    _PROBE_CACHE[key] = v
+    return v
+
+
+FIT_RECIPE = "r1"      # the probe recipe above; stored with every fit figure (load_record) and compared before a figure is used
+
+
 def prefetch_fit_params(fit_params, path, ctx, ubs, kv_q8=False, workers=4):
     """PREFILL-181: measure the micro-batch candidates that are not remembered yet at the same time (the tool builds graphs with no_alloc, so the runs
     do not compete for GPU memory); the figures are the same as one by one, only the waiting is shorter. Returns the number of runs started."""
@@ -2070,7 +2111,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         if fb:           # LAUNCHER-1521: no load of THIS build, so the same llama.cpp base tag's load of another build, plus a margin (our patches can change the size)
             note("gpu_compute_mib", comp or 0, "measured", f"measured on build {fb['build'][:8]} ({str(fb.get('at') or 'time not recorded')[:10]}), +{fb['margin_mib']:.0f} MiB margin "
                  + (f"(none: the two builds differ only by patch {', '.join(fb['neutral_patches'])}, a CPU-only patch by reading its source, with one equal GPU compute figure on our PC (n=1, forecast); the patch list is read from PATCHES-moe-cache.txt next to the server, which the kit builder checks against the build's own applied-patches manifest; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub})" if fb.get("neutral_patches")
-                    else f"(max of 10 % and 256 MiB; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub})")
+                    else (f"({fb['fit_text']}; compute buffer only, the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub}; n=1 model on our PC, forecast)" if fb.get("fit_text") and not fb["fit_text"].startswith("fit-figure rule not used")
+                          else f"(max of 10 % and 256 MiB; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub}" + (f"; {fb['fit_text']}" if fb.get("fit_text") else "") + ")"))
                  + ": the same llama.cpp base tag, another build of it; this build's own load replaces it")
         else:
             note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")

@@ -3318,7 +3318,9 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine):
                             # read as overhead (the plan counts them itself)
                             "free_plan_mib": free_plan if (runs[0] == 1 and engine == "stock" and not arg_after(cmd, "--mmproj", "-mm")
                                                            and "--moe-cache-mib" not in cmd) else None,
-                            "free_source": getattr(a, "plan_free_source", None)})
+                            "free_source": getattr(a, "plan_free_source", None), "planned_compute": getattr(a, "planned_compute", None),
+                            # LAUNCHER-1592 B': after the load, this build's own fit figure for the same plan is stored beside it (a later new kit compares its own with it)
+                            "fit_probe": None if getattr(a, "exact", False) else fit_probe_for(ls, model, int(arg_after(cmd, "-c", "--ctx-size") or ctx), kv_key(cmd), fa_key(cmd, "auto"))})
     return make
 
 
@@ -3591,7 +3593,13 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 try:
                     rec.feed(line)
                     if b"model loaded" in line:
-                        rec.finish()                 # the load's figures, kept even when the server is killed later
+                        _ent = rec.finish()                 # the load's figures, kept even when the server is killed later
+                        _pc, _real = rec.ctx.get("planned_compute"), ((_ent or {}).get("buffers") or {}).get("compute_mib")
+                        if _pc and _real and not seen.get("compute_said"):
+                            seen["compute_said"] = True          # LAUNCHER-1592 B' (R22): a plan sized from another build's load says how it compared with the real one
+                            _d = _pc[0] - float(_real)
+                            say(f"moe-cache: compute buffer: planned at the first sizing {_pc[0]:.0f} MiB ({_pc[1]}), this load's real figure {float(_real):.0f} MiB ({_d:+.0f} MiB)"
+                                + ("" if _d >= -0.01 * float(_real) else ": the plan was LOW, the card may be over-filled; the next start of this build plans with its own figure"), err=True)
                         if rec.note and not getattr(rec, "note_said", False):     # LAUNCHER-1480 (R22): a load whose buffer sizes were not stored as planned says so, once
                             rec.note_said = True
                             say(f"moe-cache: load record: {rec.note}", err=True)
@@ -5500,6 +5508,13 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
         except Exception as e:
             say(f"moe-cache: the model header or GPU plan is unreadable, so every expert stays on the CPU ({type(e).__name__}: {e})", err=True)      # the fallback stays, the reason is no longer silent
             tuned = None
+    a.planned_compute = None
+    try:       # LAUNCHER-1592 B' (R22): the compute buffer this plan used, and whether it came from another build's load: told against the real figure after the load
+        row = next((r for r in ((tuned or {}).get("inputs") or []) if r.get("setting") == "gpu_compute_mib"), None)
+        if row and isinstance(row.get("value"), (int, float)) and "measured on build" in str(row.get("why") or ""):
+            a.planned_compute = (float(row["value"]), str(row["why"]).split(" (", 1)[0])
+    except Exception:
+        a.planned_compute = None
     return tuned, desk_kw, ub_asked
 
 
@@ -5601,6 +5616,37 @@ def walk_floor(tune, model, ctx, free, kv_q8, kw, tuned, a, spill=True, use_room
     return floor
 
 
+def fit_probe_tool(ls):
+    """LAUNCHER-1592 B': the llama-fit-params of THIS build for the other-build fit rule: the one next to llama-server (or the one MOE_CACHE_FIT_PARAMS names). A binary found only on
+    PATH may belong to another build, so it is refused (review M1). None when there is none."""
+    planner_path()
+    import gguf_plan as gp
+    fp = gp.find_fit_params(ls)
+    if not fp:
+        return None
+    if os.environ.get("MOE_CACHE_FIT_PARAMS") and os.path.abspath(os.environ["MOE_CACHE_FIT_PARAMS"]) == os.path.abspath(fp):
+        return fp
+    return fp if ls and os.path.dirname(os.path.abspath(fp)) == os.path.dirname(os.path.abspath(ls)) else None
+
+
+def fit_probe_for(ls, model, ctx, kv, fa):
+    """-> a function ub -> (fit figure MiB, probe recipe) from this build's own llama-fit-params with the plan's context, KV types and flash-attention setting, or None
+    (LAUNCHER-1592 B'); None for the whole when the tool is not next to the server or the switch is off (MOE_CACHE_OTHER_BUILD_FIT=0, --exact is checked by the callers)."""
+    planner_path()
+    import load_record as lr
+    import gguf_plan as gp
+    if not lr.other_build_fit_on():
+        return None
+    fp = fit_probe_tool(ls)
+    if not fp:
+        return None
+
+    def probe(ub):
+        v = gp.fit_probe_mib(fp, model, int(ctx), int(ub), kv, fa)
+        return (v, gp.FIT_RECIPE) if v else None
+    return probe
+
+
 def load_record_on():
     """Every load is a measurement (planner map fix 1): on unless MOE_CACHE_LOAD_RECORD=0."""
     return os.environ.get("MOE_CACHE_LOAD_RECORD", "1") != "0"
@@ -5631,7 +5677,9 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
         ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
         for u in ubs:
-            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa, patches=llama_patch_codes(ls))          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
+            fp_ = None if getattr(a, "exact", False) else fit_probe_for(ls, model, ctx, kv_q8, fa)          # LAUNCHER-1592 B': only a donor of another build runs it (lookup calls it then)
+            m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa, patches=llama_patch_codes(ls),
+                          fit_now=(lambda u=u, fp_=fp_: fp_(u)) if fp_ else None)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
             for k in ("non_expert_mib", "gap_mib", "draft_mib"):
                 if k in m:
                     out[k] = m[k]
