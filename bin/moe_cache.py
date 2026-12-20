@@ -5163,6 +5163,7 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     if not (mdl and os.path.isfile(mdl) and loop_meta(mdl)) or getattr(a, "loop_no_switch", False):
         return _launch_plan(a, extra, argv, machine)
     try:
+        fit_budget_for(a)                                 # critic-opus-25 S1: made before the copies, so every pass spends from the same one
         a0, x0 = copy.deepcopy(a), list(extra)
     except Exception:
         return _launch_plan(a, extra, argv, machine)      # cannot plan twice from the same inputs: the old engine choice (not armed)
@@ -5635,11 +5636,17 @@ def fit_probe_tool(ls):
     return fp if ls and os.path.dirname(os.path.abspath(fp)) == os.path.dirname(os.path.abspath(ls)) else None
 
 
+class FitBudget(list):
+    """critic-opus-25 S1: the probe budget [seconds left]; a deepcopy of the launch args (the looped-model check plans several passes from copies) shares it instead of copying it."""
+    def __deepcopy__(self, memo):
+        return self
+
+
 def fit_budget_for(a):
     """critic-opus-25 R1: ONE probe budget per start, kept on `a` and created once (every measured_loads call of the start spends from it)."""
     b = getattr(a, "fit_budget", None)
     if b is None:
-        b = [FIT_START_BUDGET_S]
+        b = FitBudget([FIT_START_BUDGET_S])
         try:
             a.fit_budget = b
         except Exception:
@@ -6842,6 +6849,53 @@ def _handover_on(v):
     return bool(m) and int(m.group(1)) >= 1
 
 
+VK_RAW_MAX_AGE_S = 7 * 86400
+
+
+def _vk_raw_key(ls, listed):
+    try:
+        st = os.stat(ls)
+        return json.dumps([os.path.basename(ls), st.st_size, st.st_mtime_ns, sorted(listed.items())])
+    except OSError:
+        return None
+
+
+def vk_raw_disk_get(ls, listed):
+    """L5 / F12 (critic-opus-25): the raw Vulkan device order of this server file with this listing, stored by an earlier launch (a verified-complete probe only), or None."""
+    k = _vk_raw_key(ls, listed)
+    if not k:
+        return None
+    try:
+        d = json.load(open(os.path.join(CACHE_DIR, "vk-raw-order.json"), encoding="utf-8"))
+        e = d.get(k)
+        if isinstance(e, dict) and time.time() - float(e.get("at", 0)) < VK_RAW_MAX_AGE_S and isinstance(e.get("raw"), list) and e["raw"]:
+            return [(str(n), int(m)) for n, m in e["raw"]]
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def vk_raw_disk_put(ls, listed, raw):
+    k = _vk_raw_key(ls, listed)
+    if not k:
+        return
+    try:
+        p = os.path.join(CACHE_DIR, "vk-raw-order.json")
+        try:
+            d = json.load(open(p, encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        d = {x: v for x, v in d.items() if isinstance(v, dict) and time.time() - float(v.get("at", 0)) < VK_RAW_MAX_AGE_S}
+        d[k] = {"at": time.time(), "raw": [list(r) for r in raw]}
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        tmp = p + f".{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        os.replace(tmp, p)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
 def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=16, force=False):
     """LAUNCHER-1501 (CACHE-1421 P2, PC 12-13): auto_gpu_device leaves the integrated GPU out with --device, but llama.cpp still sees every Vulkan device, and the
     hand-over (patch 0099, GGML_SCHED_HANDOVER=1) then refuses every graph at its check 12 (PC n1213ho7: RX 9070 XT + iGPU, never engaged; with only the 9070
@@ -6876,6 +6930,11 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
     key = (ls, tuple(sorted(listed.items())))
     raw = memo.get(key)
     if raw is None:
+        raw = vk_raw_disk_get(ls, listed)          # L5 / F12 (critic-opus-25): a verified order of an earlier launch (same server file, same listing), at most VK_RAW_MAX_AGE_S old
+        if raw:
+            memo[key] = raw
+    if raw is None:
+        t_probe = time.monotonic()
         verified = False
         for m in range(len(listed) - 1, max_raw):
             ids_m = {"GGML_VK_VISIBLE_DEVICES": ",".join(str(i) for i in range(m + 1))}
@@ -6895,6 +6954,8 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
             raw = [(d[1].strip(), int(d[2])) for d in devs]
         if raw and verified:
             memo[key] = raw
+            vk_raw_disk_put(ls, listed, raw)
+        say(f"moe-cache: Vulkan raw device order probed in {time.monotonic() - t_probe:.1f} s" + (" (stored for the next starts)" if raw and verified else " (not verified complete: not stored)"), err=True)
     if not raw:
         return None, None, "llama-server could not list the Vulkan devices by their raw index"
     pick = []
@@ -9862,7 +9923,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
 HANDOVER_DEFAULT_ON = False          # CACHE-1421 hand-over default (owner box E-169 12-20 "Confirm, then default"): opt-in (MOE_CACHE_HANDOVER=1) until the PC confirm run on the launcher path passes; then main flips it
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
-HANDOVER_PATCH_DIGEST = "463b55734dbb182a"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
+HANDOVER_PATCH_DIGEST = "a7fb5fd531b7c5ab"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
 HANDOVER_CTX_BANDS = ((8192, 8193), (65536, 131073))          # measured (typed env, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): 8192 (n=2/setting), 64k (n=2), 128k (n=1); 16k-32k and 33k-63k are NOT measured; agent mode is not (R21 F1, F6; main 12-20)
 HANDOVER_AGENT_OK = False
 HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")

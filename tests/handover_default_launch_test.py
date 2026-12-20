@@ -74,7 +74,7 @@ real_verify = mc.handover_scope_why
 
 def go(model, opts, extra=(), machine="win_ho", asked=True, flag="--dry-run", **kw):
     state.update(asked=asked, off=kw.get("off", False), codes=kw.get("codes", ["0099", "0101", "0107"]), digest=kw.get("digest", mc.HANDOVER_PATCH_DIGEST))
-    r = lp.run_case(machine, ["--vram", "13.5", "--ram", "32"] + list(opts), list(extra), model, tmp, flag=flag)
+    r = lp.run_case(machine, (["--ram", "32"] if kw.get("novram") else ["--vram", "13.5", "--ram", "32"]) + list(opts), list(extra), model, tmp, flag=flag)
     out = r["stdout"] + "\n" + r["stderr"]
     cmdl = [l for l in r["stdout"].splitlines() if "llama-server" in l and " -m " in l]
     return out, (cmdl[0] if cmdl else ""), r
@@ -176,6 +176,62 @@ check("hand-over OFF after all" in o and not has_env(o, "GGML_SCHED_HANDOVER", "
 # 9. the auto-tune key carries the hand-over (R21 F5)
 src_t = open(os.path.join(HERE, "bin", "moe_cache.py")).read()
 check('limits["moe_cache_handover"] = "1"' in src_t and 'getattr(a, "handover_on", False)' in src_t, "the auto-tune key has a hand-over entry (a pick tuned with it is kept apart)")
+
+# 10. critic-opus-25 R5: the REAL path of LAUNCHER-1592 B' on the iGPU + 9070 machine: kit A's load is stored through load_recorder_for -> Recorder.finish -> _probe_later
+#     (fake load log, fake llama-fit-params next to the server), then kit B (another build id) plans with --plan-json and the compute row must say "+0 MiB margin"
+import threading, stat
+import load_record as lr10
+mc.llama_base_tag = lambda ls: "b12969"
+LOG = open(os.path.join(HERE, "tests", "data", "load_logs", "laptop_35b_32k_lv4.txt"), encoding="utf-8", errors="replace").read().splitlines()
+tool = os.path.join(tmp, "llama-fit-params")
+open(tool, "w").write("#!/bin/sh\necho 'Vulkan1 2441 918 1494'\necho 'Host 30536 0 4459'\n")
+os.chmod(tool, 0o755)
+mc.CACHE_DIR = os.path.join(tmp, "cache")
+
+
+def start_and_store(asked):
+    """kit A's start: the plan of a --dry-run, then the recorder the real start would build, fed with a load log; returns the recipe stored."""
+    plans = []
+    real_lp = mc.launch_plan
+    def grab(*a_, **k_):
+        pl = real_lp(*a_, **k_)
+        plans.append(pl)
+        return pl
+    mc.launch_plan = grab
+    try:
+        go(Q, ["--ctx", "32768", "--ub", "2048"], asked=asked, novram=True)
+    finally:
+        mc.launch_plan = real_lp
+    pl = plans[-1]
+    saved_cd = mc.CACHE_DIR
+    mc.CACHE_DIR = os.path.join(tmp, "cache")
+    try:
+        rec = mc.make_load_recorder(pl)(pl.cmd)
+        if rec is None:
+            return None, "no recorder"
+        for ln in LOG:
+            rec.feed(ln)
+        rec.finish()
+        t = getattr(rec, "_fit_thread", None)
+        if t:
+            t.join(10)
+        ents = [v for v in lr10._read(mc.CACHE_DIR)["buffers"].values() if isinstance(v, dict)]
+        return (ents[-1].get("fit_recipe") if ents else None), ents[-1] if ents else None
+    finally:
+        mc.CACHE_DIR = saved_cd
+
+
+for lab, asked in (("hand-over off", False), ("hand-over on", True)):
+    import shutil
+    shutil.rmtree(os.path.join(tmp, "cache"), ignore_errors=True)
+    ls_ = os.path.join(tmp, "libllama-kit.so")          # run_case empties llama-server on every run: the build id comes from the library next to it
+    open(ls_, "w").write("kit-A")
+    recipe, ent = start_and_store(asked)
+    check(isinstance(ent, dict) and ent.get("fit_mib") == 1494.0 and recipe == "r3|dev=Vulkan1|pin=", f"R5 {lab}: kit A's load is stored with the fit figure through the real recorder ({recipe}, {ent.get('fit_mib') if isinstance(ent, dict) else ent})")
+    open(ls_, "w").write("kit-B")          # another build id, same base tag
+    o, c, r = go(Q, ["--ctx", "32768", "--ub", "2048"], asked=asked, flag="--plan-json", novram=True)
+    row = rows_of(r).get("gpu_compute_mib") or {}
+    check("+0 MiB margin" in str(row.get("why")) and "fit-figure rule not used" not in str(row.get("why")), f"R5 {lab}: kit B's first start plans with margin 0 from kit A's load ({str(row.get('why'))[:160]})")
 
 mc.handover_scope_why = real_why
 print("hand-over default launch-path checks: " + ("all passed" if not fails else f"{len(fails)} FAILED"))

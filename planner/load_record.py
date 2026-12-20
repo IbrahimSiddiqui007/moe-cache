@@ -829,9 +829,9 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
                     if kind == "buffers" and isinstance(ent[kind], dict) and "fit_mib" not in ent[kind]:
-                        old = d[kind].get(key)
-                        if isinstance(old, dict) and old.get("fit_mib") and old.get("fit_recipe") and old.get("base") == ent[kind].get("base") and old.get("fa") == ent[kind].get("fa"):
-                            ent[kind]["fit_mib"], ent[kind]["fit_recipe"] = old["fit_mib"], old["fit_recipe"]      # critic-opus-25 R3: same build and plan: an auto-tune save keeps this build's figure
+                        prev = d[kind].get(key)
+                        if isinstance(prev, dict) and prev.get("fit_mib") and prev.get("fit_recipe") and prev.get("base") == ent[kind].get("base") and prev.get("fa") == ent[kind].get("fa"):
+                            ent[kind]["fit_mib"], ent[kind]["fit_recipe"] = prev["fit_mib"], prev["fit_recipe"]      # critic-opus-25 R3: same build and plan: an auto-tune save keeps this build's figure
                     d[kind].pop(key, None)
                     d[kind][key] = ent[kind]
                     for old in list(d[kind])[:-KEEP]:

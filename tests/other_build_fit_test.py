@@ -304,8 +304,11 @@ spent = []
 gguf_plan.fit_probe_mib = lambda fp, path, ctx, ub, kv, fa=None, timeout=6, device=None, pin=None: (spent.append(timeout), time.sleep(0.3), 5000.0)[2]
 mc.measured_loads(AB, KB, TWIN, 32768, False, _M(), True, False, None, "room", fa="on")
 left1 = AB.fit_budget[0]
-mc.measured_loads(AB, KB, TWIN, 16384, False, _M(), True, False, None, "room", fa="on")
-check(AB.fit_budget is mc.fit_budget_for(AB) and AB.fit_budget[0] <= left1, f"two measured_loads calls of one start spend one budget ({left1:.2f} then {AB.fit_budget[0]:.2f})")
+gguf_plan._PROBE_CACHE.clear()          # critic-opus-25 S2: the second call must really run the tool and spend from the same budget
+mc.measured_loads(AB, KB, TWIN, 32768, False, _M(), True, False, None, "room", fa="on")
+import copy as _copy
+check(_copy.deepcopy(AB).fit_budget is AB.fit_budget, "S1: a deepcopy of the launch args shares the budget")
+check(AB.fit_budget is mc.fit_budget_for(AB) and AB.fit_budget[0] < left1 - 0.2, f"two measured_loads calls of one start spend one budget ({left1:.2f} then {AB.fit_budget[0]:.2f})")
 spent.clear()
 mc.measured_loads(types.SimpleNamespace(vram=None, vram_user=None, exact=False), KB, TWIN, 32768, False, _M(), True, False, None, "room", fa="on", fit_probe=False)
 check(not spent, "fit_probe=False (the stock-or-plugin engine check): the tool is not run")

@@ -239,6 +239,21 @@ with tempfile.TemporaryDirectory() as tmp:
     HO = {"GGML_SCHED_HANDOVER": "1"}
     pc = RawMachine([IG, RX])
     check(mc.vk_visible_pin(ag, listing, "ls", pc, HO) == ("1", "Vulkan0", None) and pc.calls == ["0,1", "0,1,2", "0,1,2"], "vk pin: iGPU first (the PC) -> raw 1, --device Vulkan0; two listings (the end of the list is asked twice)")
+    # L5 / F12: with a real server file the verified order is kept on disk: a second launch (a fresh machine object) asks the server nothing, and a changed file or listing probes again
+    _cd = mc.CACHE_DIR
+    mc.CACHE_DIR = os.path.join(tmp, "vkraw-cache")
+    _ls = os.path.join(tmp, "fake-llama-server")
+    open(_ls, "w").write("x")
+    try:
+        pcA, pcB = RawMachine([IG, RX]), RawMachine([IG, RX])
+        rA = mc.vk_visible_pin(ag, listing, _ls, pcA, HO)
+        rB = mc.vk_visible_pin(ag, listing, _ls, pcB, HO)
+        check(rA == rB == ("1", "Vulkan0", None) and pcA.calls and not pcB.calls, f"vk pin disk cache: the second launch reads the order from disk (calls {len(pcA.calls)} then {len(pcB.calls)})")
+        open(_ls, "w").write("xx")
+        pcC = RawMachine([IG, RX])
+        check(mc.vk_visible_pin(ag, listing, _ls, pcC, HO) == ("1", "Vulkan0", None) and pcC.calls, "vk pin disk cache: another server file probes again")
+    finally:
+        mc.CACHE_DIR = _cd
     pc.calls.clear()
     check(mc.vk_visible_pin(ag, listing, "ls", pc, {"GGML_SCHED_HANDOVER": "2"}) == ("1", "Vulkan0", None), "vk pin: GGML_SCHED_HANDOVER=2 (the value the PC pairs ran; patch 0099 reads atoi >= 1) pins like 1")
     check(mc.vk_visible_pin(ag, listing, "ls", pc, {"GGML_SCHED_HANDOVER": "2debug"}) == ("1", "Vulkan0", None), "vk pin: '2debug' is 2 for atoi (patch 0099): pins")
