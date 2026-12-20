@@ -281,7 +281,7 @@ for lab, ho_on in (("hand-over off", False), ("hand-over on", True)):
     gguf_plan.fit_probe_mib = real_probe
 # N2: the auto-tune's recorders carry no probe; N4: the probe child is stopped at exit; N3: the spent budget is named
 import inspect
-check(inspect.signature(mc.load_recorder_for).parameters["fit_probe"].default is True and "fit_probe=False" in inspect.getsource(mc).split("recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine, fit_probe=False)")[0][-0:] + "fit_probe=False", "load_recorder_for takes fit_probe (the real start's default is on)")
+check(inspect.signature(mc.load_recorder_for).parameters["fit_probe"].default is True, "load_recorder_for: the real start probes by default")
 check("recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine, fit_probe=False)" in inspect.getsource(mc), "the auto-tune's recorder is built with fit_probe=False (N2)")
 check(not gguf_plan._PROBE_PROCS, "no probe child is left running")
 fresh()
@@ -295,6 +295,35 @@ mc.FIT_START_BUDGET_S = real_budget
 gguf_plan.fit_probe_mib = real_probe
 w3 = ((mm3.get("buffers", {}).get(2048) or {}).get("from_build") or {}).get("fit_text") or ""
 check("budget" in w3 and "spent" in w3, f"the spent budget is named in the reason ({w3[:120]})")
+
+# ---- critic-opus-25 R1: one budget per start across measured_loads calls; R2: the engine check runs no probe; R3: an auto-tune save keeps the figure ----
+fresh()
+store(KA, "b12969", fit=(5000.0, R1))
+AB = types.SimpleNamespace(vram=None, vram_user=None, exact=False)
+spent = []
+gguf_plan.fit_probe_mib = lambda fp, path, ctx, ub, kv, fa=None, timeout=6, device=None, pin=None: (spent.append(timeout), time.sleep(0.3), 5000.0)[2]
+mc.measured_loads(AB, KB, TWIN, 32768, False, _M(), True, False, None, "room", fa="on")
+left1 = AB.fit_budget[0]
+mc.measured_loads(AB, KB, TWIN, 16384, False, _M(), True, False, None, "room", fa="on")
+check(AB.fit_budget is mc.fit_budget_for(AB) and AB.fit_budget[0] <= left1, f"two measured_loads calls of one start spend one budget ({left1:.2f} then {AB.fit_budget[0]:.2f})")
+spent.clear()
+mc.measured_loads(types.SimpleNamespace(vram=None, vram_user=None, exact=False), KB, TWIN, 32768, False, _M(), True, False, None, "room", fa="on", fit_probe=False)
+check(not spent, "fit_probe=False (the stock-or-plugin engine check): the tool is not run")
+gguf_plan.fit_probe_mib = real_probe
+fresh()
+log2 = open(os.path.join(HERE, "tests", "data", "load_logs", "laptop_35b_32k_lv4.txt"), encoding="utf-8", errors="replace").read().splitlines()
+ctxr = {"cache_dir": CACHE, "machine": GID, "build": lr.build_id(KB), "base": "b12969", "patches": ["0004", "0020"], "fa": "on", "model": MID, "ctx": 32768, "ub": 2048,
+        "kv": ("f16", "f16"), "engine": "plugin", "mtp": False, "gpu_expert_mib": gguf_plan.gpu_expert_bytes(lay, 27) / MIB, "n_cpu_moe": 27}
+ra = lr.Recorder(dict(ctxr, fit_probe=lambda ub: (4321.0, R1), fit_recipe=R1))
+for ln in log2:
+    ra.feed(ln)
+ra.finish(); ra._fit_thread.join(5)
+rb = lr.Recorder(dict(ctxr, fit_probe=None))        # the auto-tune's recorder: no probe
+for ln in log2:
+    rb.feed(ln)
+rb.finish()
+eb = [v for v in lr._read(CACHE)["buffers"].values() if isinstance(v, dict)]
+check(eb and eb[0].get("fit_mib") == 4321.0 and eb[0].get("fit_recipe") == R1, f"an auto-tune save of the same build and plan keeps the stored fit figure ({eb[0].get('fit_mib') if eb else None})")
 
 print("other build fit checks: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

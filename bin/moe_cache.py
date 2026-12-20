@@ -5635,6 +5635,18 @@ def fit_probe_tool(ls):
     return fp if ls and os.path.dirname(os.path.abspath(fp)) == os.path.dirname(os.path.abspath(ls)) else None
 
 
+def fit_budget_for(a):
+    """critic-opus-25 R1: ONE probe budget per start, kept on `a` and created once (every measured_loads call of the start spends from it)."""
+    b = getattr(a, "fit_budget", None)
+    if b is None:
+        b = [FIT_START_BUDGET_S]
+        try:
+            a.fit_budget = b
+        except Exception:
+            pass
+    return b
+
+
 def fit_device_for(a):
     """critic-opus-25 N1: the device of the fit probe's recipe, the same on the store side and the plan side: the card the launcher's own listing picked (before any Vulkan pin renames it),
     probed in the launcher's own environment, never the child's pin: the figure is only compared with the same recipe on this machine, so the bias cancels. None with no pick."""
@@ -5680,7 +5692,7 @@ def load_record_on():
     return os.environ.get("MOE_CACHE_LOAD_RECORD", "1") != "0"
 
 
-def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None, draft_ub=None, fa=None):
+def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None, free_source=None, draft_ub=None, fa=None, fit_probe=True):
     """What the last real loads of this model on this machine and llama.cpp build measured (planner/load_record.py), in the form gguf_plan.tune takes. Nothing measured
     (the record is off with MOE_CACHE_LOAD_RECORD=0, --vram was given, the GPU is unknown, nothing recorded): no sizes, and LAUNCHER-1480 (R22) "miss" says why; "miss_by_ub"
     says it per micro-batch that found no buffers (a plan at -ub 4096 with a record only at 2048 names it), "miss_weights" for the weights."""
@@ -5704,7 +5716,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         # LAUNCHER-1303: also the looped-model rule's small micro-batches (LOOP_UBS, 128 is what runs): a load recorded at -ub 128 was never looked up, so the plan
         # kept the table's compute buffer and the PC placed 5 CPU layers with 2.5 GB free after a recorded load
         ubs = sorted({512, 1024, 2048, 4096} | set(LOOP_UBS) | ({int(ub_asked)} if (ub_asked or "").isdigit() else set()))
-        fp_ = None if getattr(a, "exact", False) else fit_probe_for(ls, model, ctx, kv_q8, fa, device=fit_device_for(a), pin=None, budget=[FIT_START_BUDGET_S])          # LAUNCHER-1592 B': only a donor of another build runs it (lookup calls it then); one ~10 s budget for the whole start
+        fp_ = None if (getattr(a, "exact", False) or not fit_probe) else fit_probe_for(ls, model, ctx, kv_q8, fa, device=fit_device_for(a), pin=None, budget=fit_budget_for(a))          # LAUNCHER-1592 B': only a donor of another build runs it (lookup calls it then); one ~10 s budget for the whole start
         for u in ubs:
             m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa, patches=llama_patch_codes(ls),
                           fit_now=(lambda u=u, fp_=fp_: fp_(u)) if fp_ else None)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
@@ -6923,7 +6935,7 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         inp = gpu_room_inputs(a, machine, gpu, mm_bytes)
         lay_n = machine.planner_answer(model, ctx, ram_gib, float(a.vram) if a.vram else None)["layers"]       # raises for a dense model: stock stays
         t = tune(model, ctx, free=inp["free"], want_cache=False, plugin=False, fit_params=plan_fit_params(ls), **inp["kw"],
-                 measured=measured_loads(a, ls, model, ctx, False, machine, False, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on")))      # as stock runs it: does every expert fit the GPU?
+                 measured=measured_loads(a, ls, model, ctx, False, machine, False, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))      # as stock runs it: does every expert fit the GPU?
         ncmoe = min(int(t["n_cpu_moe"]), int(lay_n))
         if ncmoe > 0:
             # LAUNCHER-1236: the plugin keeps room free for its long-prompt GPU block, which moves expert layers to the CPU. Same inputs, plugin on, f16 KV, usual micro-batch:
@@ -6934,7 +6946,7 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
             # LAUNCHER-1382: no llama_build here on purpose: which ENGINE runs stays decided as before (the shape's smaller buffer is not measured as an engine choice); the plan may then
             # place more layers on the GPU than this check assumed
             tp = tune(model, ctx, free=inp["free"], want_cache=False, plugin=True, fit_params=plan_fit_params(ls), cut_block=cut, **inp["kw"],
-                      measured=measured_loads(a, ls, model, ctx, False, machine, True, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on")))
+                      measured=measured_loads(a, ls, model, ctx, False, machine, True, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))
             ncmoe_p = min(int(tp["n_cpu_moe"]), int(lay_n))
     except Exception as e:
         say(f"moe-cache: not using the expert executor: the stock check failed ({type(e).__name__}: {e})", err=True)      # "stock stays" was silent — a tuner bug looked like a normal dense-model answer
