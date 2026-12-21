@@ -176,6 +176,8 @@ jobs:
           if grep -q '@VERSION@' dist/install.ps1; then echo "FAIL: install.ps1 still has the placeholder"; exit 1; fi
           grep -q "MOE_CACHE_REF:-v$V}" dist/install.sh || [ "$V" = 0.0.0-ci ] || { echo "FAIL: install.sh does not name v$V"; exit 1; }
           bash -n dist/install.sh
+          # PACKAGING-1627 F2: the installer scripts are listed in SHA256SUMS, so `update --apply` can check the script it runs even without gh
+          ( cd dist && sha256sum install.sh install.ps1 >> SHA256SUMS )
 
       - name: Attest build provenance
         if: github.ref_type == 'tag'   # a manual run on a branch must not get the same signature as a release

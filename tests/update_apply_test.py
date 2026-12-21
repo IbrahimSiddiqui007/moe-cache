@@ -39,6 +39,7 @@ case "$1 $2" in
   "attestation verify") echo "$@" >> "${FAKE_GH_LOG:-/dev/null}"
     [ -z "${FAKE_GH_OLD:-}" ] || { echo 'unknown command "attestation" for "gh"' >&2; exit 1; }   # an old gh
     [ "${FAKE_GH_AUTH:-0}" = 0 ] || { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }   # no working login
+    case "$*" in *"${FAKE_GH_NET_FOR:-@@none@@}"*) echo 'Error: Get "https://api.github.com/x": dial tcp: lookup api.github.com: no such host' >&2; exit 1;; esac      # one file cannot be checked (F5d)
     echo "Loaded digest sha256:abc for file (progress text on stderr, as the real gh prints)" >&2
     [ -z "${FAKE_GH_MSG:-}" ] || echo "$FAKE_GH_MSG" >&2; exit ${FAKE_GH_VERIFY:-0};;
 esac
@@ -120,7 +121,7 @@ subprocess.run(["ln", "-sfn", "versions/moe-cache-v9.9.1-ggml0.26-linux-x86_64",
 shutil.rmtree(os.path.join(prefix, "versions", "moe-cache-v9.9.2-ggml0.26-linux-x86_64"), ignore_errors=True)
 # PACKAGING-1627: GitHub unreachable and NO flag: the update goes on on the sha256 check alone and says so
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=net, base_url="file://" + r2))
-check(rc == 0 and "sha256 check alone" in out and "NOT checked" in out and subprocess.run([os.path.join(bindir, "moe-cache"), "--version"], capture_output=True, text=True).stdout.strip() == "moe-cache 9.9.2", "PACKAGING-1627: a check that could not run, no flag: updates on the sha256 check alone, with the words")
+check(rc == 0 and "the build is NOT checked" in out and "NOT checked" in out and subprocess.run([os.path.join(bindir, "moe-cache"), "--version"], capture_output=True, text=True).stdout.strip() == "moe-cache 9.9.2", "PACKAGING-1627: a check that could not run, no flag: updates on the sha256 check alone, with the words")
 subprocess.run(["ln", "-sfn", "versions/moe-cache-v9.9.1-ggml0.26-linux-x86_64", os.path.join(prefix, "current")], check=True)
 shutil.rmtree(os.path.join(prefix, "versions", "moe-cache-v9.9.2-ggml0.26-linux-x86_64"), ignore_errors=True)
 vers_before = sorted(os.listdir(os.path.join(prefix, "versions")))
@@ -244,6 +245,65 @@ for printed, ok in (("moe-cache 9.9.2\n", True), ("moe-cache 9.9.2 (commit abc12
                     ("moe-cache 9.9.2 (something else)\n", False), ("", False)):
     bad = up.verify_new({"kind": "linux", "prefix": prefix}, "v9.9.2", "x", run=lambda cmd, **k: R(printed if cmd[-1] == "--version" else ""))
     check((bad == "") == ok, f"after the swap, {printed!r} is {'accepted' if ok else 'refused'}")
+
+# ---- PACKAGING-1627 review (plan_0400_review.md) F2, F3, F5, F7, F8, F9
+def back_to_991():
+    subprocess.run(["ln", "-sfn", "versions/moe-cache-v9.9.1-ggml0.26-linux-x86_64", os.path.join(prefix, "current")], check=True)
+    for v in ("9.9.2", "9.9.5", "9.9.6"):
+        shutil.rmtree(os.path.join(prefix, "versions", f"moe-cache-v{v}-ggml0.26-linux-x86_64"), ignore_errors=True)
+def listed(ver, bad=False):
+    d = release(ver)
+    h = hashlib.sha256(open(os.path.join(d, "install.sh"), "rb").read()).hexdigest()
+    open(os.path.join(d, "SHA256SUMS"), "a").write(("0" * 64 if bad else h) + "  install.sh\n")
+    return d
+# F3: classification with REAL gh 2.107 strings (captured 12-21 on the laptop: scratchpad gh_*.txt), and the failed text wins when it shares a word with a "could not run" one
+tar2 = os.path.join(r2, [f for f in os.listdir(r2) if f.endswith(".tar.gz")][0])
+REAL = {
+    "no attestation (HTTP 404)": ('Error: HTTP 404: Not Found (https://api.github.com/repos/IbrahimSiddiqui007/moe-cache/attestations/sha256:5891?per_page=30&predicate_type=x)', "failed"),
+    "offline (proxy)": ('Error: Get "https://api.github.com/repos/IbrahimSiddiqui007/moe-cache/attestations/sha256:5891": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused', "skipped"),
+    "bad token (401)": ('Error: HTTP 401: Bad credentials (https://api.github.com/repos/IbrahimSiddiqui007/moe-cache/attestations/sha256:5891)', "skipped"),
+    "no login": ('To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.', "skipped"),
+    "old gh": ('unknown command "attestation verify x -R y" for "gh"', "skipped"),
+    "old gh without --source-ref": ('unknown flag: --source-ref', "skipped"),
+    "failed text that also has a network word": ('Error: HTTP 404: Not Found; the request timed out once before', "failed"),
+    "explicit verification failure": ('Error: verification failed: the attestation does not match the file', "failed"),
+}
+for label, (msg, want) in REAL.items():
+    st, note = up.attestation(tar2, env=dict(env, FAKE_GH_VERIFY="1", FAKE_GH_MSG=msg))
+    check(st == want, f"F3: real gh text '{label}' is {want} ({st}: {note[:90]})")
+# F7: the tag is pinned
+open(GH_LOG, "w").close()
+up.attestation(tar2, env=env, tag="v9.9.2")
+check("--source-ref refs/tags/v9.9.2" in open(GH_LOG).read(), "F7: gh attestation verify is called with --source-ref refs/tags/<tag>")
+# F5a: gh NOT installed and no flag: update goes through (installer script not listed: older release), with the words
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, PATH=NOGH), base_url="file://" + r2))
+check(rc == 0 and "NOT checked: install.sh itself" in out and "SHA256SUMS has no line for install.sh" in out and "a release changed by someone with access" in out and "--require-attestation" in out, f"F5a/F2: no gh, no flag: updates, says the installer script and the build were not checked ({out.strip()[-160:]})")
+check("trusted" in out, "F8: a mirror (base_url given) is named as trusted")
+back_to_991()
+# F2: the installer script is listed in SHA256SUMS: checked; a wrong hash is refused and nothing runs
+r5 = listed("9.9.5")
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.5", yes=True, env=dict(env, PATH=NOGH), base_url="file://" + r5))
+check(rc == 0 and "install.sh matches the release's SHA256SUMS" in out and "NOT checked: who built install.sh" in out, f"F2: no gh, the script is listed: checked against SHA256SUMS ({out.strip()[-200:]})")
+back_to_991()
+r6 = listed("9.9.6", bad=True)
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.6", yes=True, env=dict(env, PATH=NOGH), base_url="file://" + r6))
+check(rc == 1 and "REFUSED" in out and "is not the one in SHA256SUMS" in out and still_9_9_1(), "F2: the script does not match its SHA256SUMS line: refused before it runs, nothing changed")
+# F5b: a gh that is too old, end to end: default updates, strict refuses
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, require_attestation=True, env=dict(env, FAKE_GH_OLD="1"), base_url="file://" + r2))
+check(rc == 1 and "REFUSED" in out and "too old" in out and still_9_9_1(), "F5b: gh too old, strict: refused, nothing changed")
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, FAKE_GH_OLD="1"), base_url="file://" + r2))
+check(rc == 0 and "too old" in out, "F5b: gh too old, default: updates on the sha256 checks, says why")
+back_to_991()
+# F5d: strict reaches the installer: the script verifies, the package cannot be checked (offline for the tarball only): the installer refuses, the old version stays
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, require_attestation=True, env=dict(env, FAKE_GH_NET_FOR=".tar.gz"), base_url="file://" + r2))
+check(rc != 0 and "the installer stopped" in out and still_9_9_1(), "F5d: --require-attestation is passed to the installer: a verified script and an unverifiable package is refused")
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, FAKE_GH_NET_FOR=".tar.gz"), base_url="file://" + r2))
+check(rc == 0, "F5d: the same without strict: the update goes on")
+back_to_991()
+# F5c: the CLI flag exists and reaches apply (bin/moe_cache.py update --apply --require-attestation)
+mc_py = os.path.join(HERE, "bin", "moe_cache.py")
+r = subprocess.run([sys.executable, mc_py, "update", "--help"], capture_output=True, text=True, env=env)
+check("--require-attestation" in r.stdout and "unattended" in r.stdout and "kept for old command lines" in r.stdout, "F5c/F9: the update help names --require-attestation (for unattended runs) and says --yes-unverified is kept for old command lines")
 
 print("FAIL: " + "; ".join(fails) if fails else "update --apply: all checks passed")
 sys.exit(1 if fails else 0)

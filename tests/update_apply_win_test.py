@@ -67,13 +67,16 @@ check(rc == 1 and "failed its check" in out and shim_version() == "moe-cache 9.9
 check(os.path.isdir(os.path.join(root, "kit.failed")) and not os.path.isdir(os.path.join(root, "kit.prev")), "...the failed kit is kept as kit.failed, the old kit is the kit again")
 failed = os.path.join(root, "kit.failed"); os.rename(failed, os.path.join(T, "failed-kept"))      # moved away, not deleted: the next update needs the name free
 
-for label, extra in (("gh not logged in", dict(FAKE_GH_AUTH="1")), ("gh verify fails", dict(FAKE_GH_VERIFY="1"))):
-    rc, out = say_to_str(lambda: up.apply("9.9.1", kit, tag="v9.9.2", yes=True, windows=True, env=dict(genv, **extra), base_url=url(release("9.9.2"))))
-    check(rc == 1 and "REFUSED" in out and "NOT checked" in out and "--yes-unverified" in out and shim_version() == "moe-cache 9.9.1" and not os.path.isdir(os.path.join(root, "kit.prev")), f"{label}: update refused, nothing changed")
+# PACKAGING-1627 F1: "could not run" (no login) refuses only in the strict mode; a FAILED verification refuses always and says nothing overrides it
+for label, extra, strict, want in (("gh not logged in (strict)", dict(FAKE_GH_AUTH="1"), True, "Log in with gh"), ("gh verify fails", dict(FAKE_GH_VERIFY="1"), False, "nothing overrides it")):
+    rc, out = say_to_str(lambda: up.apply("9.9.1", kit, tag="v9.9.2", yes=True, windows=True, require_attestation=strict, env=dict(genv, **extra), base_url=url(release("9.9.2"))))
+    check(rc == 1 and "REFUSED" in out and "NOT checked" in out and want in out and shim_version() == "moe-cache 9.9.1" and not os.path.isdir(os.path.join(root, "kit.prev")), f"{label}: update refused, nothing changed")
 # the real gh prints its login report on stderr: install.ps1 itself must still say why it stopped (it once ended with only "github.com ... Stopped")
 r9 = release("9.9.4")
-rc, out = ps(os.path.join(r9, "install.ps1"), "-Root", os.path.join(T, "root_nogh"), "-NoPath", "-BaseUrl", r9, "-Version", "9.9.4", env=dict(genv, FAKE_GH_AUTH="1"))
-check(rc != 0 and "NOT checked" in out and "gh auth login" in out and "-YesUnverified" in out, f"install.ps1 with a gh that has no working login names the reason and the way out ({out.strip()[-300:]})")
+rc, out = ps(os.path.join(r9, "install.ps1"), "-Root", os.path.join(T, "root_nogh"), "-NoPath", "-BaseUrl", r9, "-Version", "9.9.4", "-RequireAttestation", env=dict(genv, FAKE_GH_AUTH="1"))
+check(rc != 0 and "NOT checked" in out and "gh auth login" in out and "REFUSED" in out, f"install.ps1 -RequireAttestation with a gh that has no working login names the reason and refuses ({out.strip()[-300:]})")
+rc, out = ps(os.path.join(r9, "install.ps1"), "-Root", os.path.join(T, "root_nogh2"), "-NoPath", "-BaseUrl", r9, "-Version", "9.9.4", env=dict(genv, FAKE_GH_AUTH="1"))
+check(rc == 0 and "installing on the sha256 check alone" in out and "NOT checked" in out, f"PACKAGING-1627: install.ps1 with no working login and no flag installs on the sha256 check and says so ({out.strip()[-300:]})")
 rc, out = ps(os.path.join(r9, "install.ps1"), "-Root", os.path.join(T, "root_badsecond"), "-NoPath", "-BaseUrl", r9, "-Version", "9.9.4", env=dict(genv, FAKE_GH_AUTH_STATUS="1"))
 check(rc == 0 and "build attestation verified" in out, f"install.ps1: gh auth status failing (a bad second account) does not stop an install whose verify passes ({out.strip()[-300:]})")
 rc, out = say_to_str(lambda: up.apply("9.9.1", kit, tag="v9.9.2", yes=True, windows=True, env=genv, base_url=url(release("9.9.2"))))

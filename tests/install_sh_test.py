@@ -292,5 +292,30 @@ rc, out = run2(r3, "9.9.3", "--force"); check(rc == 0 and "already unpacked" not
 # ---- item 9: an https download address keeps curl on https through redirects
 check("--proto '=https' --proto-redir '=https'" in _sh and 'case "$REL_BASE" in https://*) CURLP=' in _sh, "curl is told to stay on https (--proto / --proto-redir) for an https download address")
 
+# ---- PACKAGING-1627 review F3 / F7 / F8: real gh 2.107 failure strings (captured 12-21), the failed text wins, the tag is pinned, a mirror is named as trusted
+REAL = {
+    "no attestation (HTTP 404)": ('Error: HTTP 404: Not Found (https://api.github.com/repos/IbrahimSiddiqui007/moe-cache/attestations/sha256:5891?per_page=30)', "failed"),
+    "offline (proxy)": ('Error: Get "https://api.github.com/repos/IbrahimSiddiqui007/moe-cache/attestations/sha256:5891": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused', "skipped"),
+    "bad token (401)": ('Error: HTTP 401: Bad credentials (https://api.github.com/repos/IbrahimSiddiqui007/moe-cache/attestations/sha256:5891)', "skipped"),
+    "old gh without --source-ref": ('unknown flag: --source-ref', "skipped"),
+    "old gh": ('unknown command "attestation verify x -R y" for "gh"', "skipped"),
+    "failed text that also has a network word": ('Error: HTTP 404: Not Found; the request timed out once before', "failed"),
+    "explicit verification failure": ('Error: verification failed: the attestation does not match the file', "failed"),
+}
+shutil.rmtree(prefix, ignore_errors=True)
+for _p in (shim,):
+    if os.path.lexists(_p): os.remove(_p)      # a leftover of the earlier cases in this test folder (a command that is not ours is left alone)
+for label, (msg, want) in REAL.items():
+    rc, out = run(rA, "9.9.1", FAKE_GH_VERIFY="1", FAKE_GH_MSG=msg)
+    if want == "failed":
+        check(rc != 0 and "verify FAILED" in out and "nothing overrides it" in out and not os.path.exists(prefix), f"F3: real gh text '{label}' is a FAILED check: refused, nothing installed")
+    else:
+        check(rc == 0 and "installing on the sha256 check alone" in out and os.access(shim, os.X_OK), f"F3: real gh text '{label}' is a check that could not run: installs on the sha256")
+        run(rA, "9.9.1", "--uninstall")
+open(GH_LOG, "w").close()
+rc, out = run(rA, "9.9.1")
+check("--source-ref refs/tags/v9.9.1" in open(GH_LOG).read(), "F7: gh attestation verify is called with --source-ref refs/tags/<MOE_CACHE_REF>")
+check("that server is trusted" in out, "F8: a mirror (MOE_CACHE_BASE_URL) is named as trusted")
+run(rA, "9.9.1", "--uninstall")
 check(subprocess.run(["bash", "-n", os.path.join(HERE, "install.sh")]).returncode == 0, "install.sh parses")
 print("FAIL" if fails else "PASS", f"({len(fails)} failed)"); sys.exit(1 if fails else 0)

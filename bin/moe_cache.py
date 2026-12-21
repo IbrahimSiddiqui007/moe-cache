@@ -13380,8 +13380,8 @@ def update_cmd(argv):
     ap.add_argument("--tag", help="with --apply: a release tag (vX.Y.Z) instead of the newest stable one")
     ap.add_argument("--yes", action="store_true", help="with --apply: do not ask")
     ap.add_argument("--allow-downgrade", action="store_true", help="with --apply: install a release older than the running one (refused without this)")
-    ap.add_argument("--require-attestation", action="store_true", help="with --apply: refuse unless gh verified the build attestation (the strict mode; without it a missing gh does not stop the update, sha256 is always checked)")
-    ap.add_argument("--yes-unverified", action="store_true", help="with --apply: go on although the build attestation cannot be checked (gh missing / not logged in); sha256 is always checked")
+    ap.add_argument("--require-attestation", action="store_true", help="with --apply: refuse unless gh verified the build attestation (the strict mode; without it a missing gh does not stop the update: the sha256 of the installer script and of the package are checked, the build is not). Add it to unattended update --apply --yes runs")
+    ap.add_argument("--yes-unverified", action="store_true", help="kept for old command lines: a check that could not run no longer needs it, it only changes the wording to a warning (--require-attestation is the strict mode); sha256 is always checked")
     ap.add_argument("--dry-run", action="store_true", help="with --apply: say what would happen, download nothing")
     a = ap.parse_args(argv)
     if a.apply:

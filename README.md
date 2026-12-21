@@ -44,7 +44,7 @@ moe-cache launch    # new terminal: checks this PC, offers a model, starts it
 
 `launch` downloads a model only after you say yes. Then chat at **http://localhost:8080**. For a coding agent: `moe-cache launch --agent`, then `moe-cache connect opencode --write`.
 
-- **Checked download**: the installers always check the SHA256 file; they also check the build attestation when the GitHub CLI `gh` is there and working, and say which check ran. Without `gh` they install on the SHA256 check alone (it finds a damaged download, not who built the file); `--require-attestation` (`-RequireAttestation` on Windows) refuses unless the attestation was verified. A check that ran and failed always stops the install.
+- **Checked download**: the installers always check the SHA256 file; they also check the build attestation when the GitHub CLI `gh` is there and working, and say which check ran. Without `gh` they install on the SHA256 check alone (it finds a damaged download; a release changed by someone with access to it would not be caught, and the output says so); `--require-attestation` (`-RequireAttestation` on Windows) refuses unless the attestation was verified. A check that ran and failed always stops the install.
 - **More**: [every install option](docs/guides/install.md) · [agents](docs/guides/agents.md) · desktop flickers during a long prompt? `--gpu-margin GiB` or **Leave room for me** on the control page.
 
 ## Is it for you?

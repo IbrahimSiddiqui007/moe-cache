@@ -103,6 +103,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   GOT="$(sha256sum "$TMP/$REL_NAME.tar.gz" | cut -d' ' -f1)"
   [ "$GOT" = "$WANT" ] || { echo "REFUSED: the download's sha256 ($GOT) is not the one in SHA256SUMS ($WANT). Nothing was installed."; exit 1; }
   echo "sha256 matches SHA256SUMS ($WANT)   (SUMS come from the same release: this finds a damaged download, it does not prove who built it)"
+  [ -z "${MOE_CACHE_BASE_URL:-}" ] || echo "note: the file and its SHA256SUMS both come from $MOE_CACHE_BASE_URL: that server is trusted"
   # RELEASE-686: the checksum alone only finds a damaged download (SHA256SUMS come from the same place as the file). Who built the file is checked
   # with `gh attestation verify`; when that cannot be done the install stops unless the user asked for it (--yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1).
   ATT_WHY=""
@@ -111,8 +112,11 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
     # not gated on `gh auth status`: it exits 1 when ANY saved account has a bad token, although the active one works (seen on the PC: a second, expired
     # account). The verify call itself decides; its exit code is all that counts, its text only names the reason.
     # --signer-workflow: only an attestation made by this repository's release workflow counts (packages.yml pins it the same way)
-    VOUT="$(gh attestation verify "$TMP/$REL_NAME.tar.gz" -R IbrahimSiddiqui007/moe-cache --signer-workflow IbrahimSiddiqui007/moe-cache/.github/workflows/release.yml 2>&1)" && ATT_OK=1 || {
-      if printf '%s' "$VOUT" | grep -qiE 'unknown command|unknown subcommand|no such command|is not a (gh )?command'; then
+    VOUT="$(gh attestation verify "$TMP/$REL_NAME.tar.gz" -R IbrahimSiddiqui007/moe-cache --signer-workflow IbrahimSiddiqui007/moe-cache/.github/workflows/release.yml --source-ref "refs/tags/$MOE_CACHE_REF" 2>&1)" && ATT_OK=1 || {
+      # PACKAGING-1627 F3: a gh that RAN and said the file does not verify is checked FIRST (a failed check that is misread as "could not run" now installs). Real gh 2.107 string for a file without an attestation: "Error: HTTP 404: Not Found (https://api.github.com/repos/.../attestations/sha256:...)"
+      if printf '%s' "$VOUT" | grep -qiE 'HTTP 404|no attestations? found|verification failed|failed to verify|does not match|did not match|no matching attestation'; then
+        ATT_FAILED=1; ATT_WHY="gh attestation verify FAILED: $(printf '%s' "$VOUT" | tail -c 300)"
+      elif printf '%s' "$VOUT" | grep -qiE 'unknown command|unknown subcommand|unknown flag|no such command|is not a (gh )?command'; then
         ATT_WHY="this gh is too old: it has no \`attestation\` command (update gh, then try again)"      # the check could not run: --yes-unverified may go on
       elif printf '%s' "$VOUT" | grep -qiE 'no such host|dial tcp|i/o timeout|timed out|timeout|connection (refused|reset)|network is unreachable|could not resolve|temporary failure|tls handshake|no route to host|offline|HTTP 5[0-9][0-9]|rate limit|unexpected EOF'; then
         ATT_WHY="gh could not reach GitHub to verify (network): $(printf '%s' "$VOUT" | tail -c 200)"      # the check could not run: --yes-unverified may go on
@@ -132,7 +136,7 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
     echo "NOT checked: who built the file (build attestation): $ATT_WHY"
     if [ $REQUIRE_ATT = 1 ]; then echo "REFUSED: --require-attestation / MOE_CACHE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked. Nothing was installed. Log in with gh and run this again. Check by hand: gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache"; exit 1
     elif [ $UNVERIFIED_OK = 1 ]; then echo "WARNING: continuing without the build attestation because --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given."
-    else echo "moe-cache: installing on the sha256 check alone (it finds a damaged download, not who built the file). To check the build as well: install gh, run gh auth login, then gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache on the downloaded file; --require-attestation makes the installer insist on it."; fi
+    else echo "moe-cache: installing on the sha256 check alone (it finds a damaged download; a release changed by someone with access to it would not be caught). To check the build as well: install gh, run gh auth login, then gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache on the downloaded file; --require-attestation makes the installer insist on it."; fi
   fi
   say "2/3 unpack (into a temporary folder; the old version stays until the new one is complete)"
   tar -tzf "$TMP/$REL_NAME.tar.gz" | awk -v n="$REL_NAME/" 'index($0, n) != 1 || $0 ~ /\.\.\//{bad=1} END{exit bad}' || { echo "REFUSED: the tarball has files outside $REL_NAME/"; exit 1; }
