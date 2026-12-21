@@ -88,6 +88,10 @@ with tempfile.TemporaryDirectory() as tmp:
           "sidecar: off by default outside agent mode too (a separate head measured slower), and says the file is there (DEFAULTS-1613: MTP is a default, so its absence is said)")
     check(mc.mtp_args(False, True, "ls", main, [], dense=False) == [], "sidecar: --no-mtp")
     check(mc.mtp_args(True, False, "ls", main, ["-md", "x.gguf"], dense=False) == [], "sidecar: your own -md is left as given")
+    d2 = os.path.join(tmp, "draftname")
+    main2 = model(os.path.join(d2, "Qwen4-35B-A3B-GSQ-RCO-Q2_0-00001-of-00002.gguf"), "Qwen4-35B-A3B")
+    side2 = model(os.path.join(d2, "mtp-Qwen4-35B-A3B-draft.gguf"), "Qwen4-35B-A3B", sidecar=True)
+    check((mc.mtp_sidecar(main2) or [None])[0] == side2, "sidecar: a head named mtp-<model>-draft.gguf (no quant in its name) is found (DEFAULTS-1613)")
     check(mc.mtp_args(None, True, "ls", main, [], exact=True) == [], "sidecar: --exact")
     check(mc.mtp_args(True, False, "ls", main, ["--spec-draft-n-max", "3"], dense=False) == ["--spec-type", "draft-mtp", "-md", side], "sidecar: your draft length wins")
     A = lambda **k: types.SimpleNamespace(**dict(dict(mmproj=None, mtp=True, agent=False, approx_spec=False, exact=False, stock=False, fast=False, hybrid=False, always_plugin=False), **k))
@@ -105,14 +109,14 @@ with tempfile.TemporaryDirectory() as tmp:
           "sidecar: the head inside the model file wins")
     # ---- the head inside a qwen4exp file: ON by default since DEFAULTS-1613 (owner 2026-12-21; the MODELS-1364 hold is dropped, see MTP_QWEN4_WHY's comment) ----
     said.clear()
-    check(mc.mtp_args(None, True, "ls", emb, [], dense=False) == mc.MTP_ARGS and "MTP on (the default)" in said[-1], f"qwen4exp head: on by default in agent mode [{said[-1:]}]")
+    check(mc.mtp_args(None, True, "ls", emb, [], dense=False) == mc.MTP_ARGS and "MTP on: by default" in said[-1], f"qwen4exp head: on by default in agent mode [{said[-1:]}]")
     said.clear()
     check(mc.mtp_args(None, False, "ls", emb, [], dense=False) == mc.MTP_ARGS and "--no-mtp turns it off" in said[-1], f"qwen4exp head: on by default outside agent mode too, said [{said[-1:]}]")
     check(mc.mtp_args(None, True, "ls", emb, [], dense=False, tier=True) == mc.MTP_ARGS, "qwen4exp head: an --approx tier with its own drafting: on")
     check(mc.mtp_args(False, True, "ls", emb, [], dense=False) == [], "qwen4exp head: --no-mtp turns it off")
     other = model(os.path.join(tmp, "c", "Other-35B-Q4_K_M.gguf"), "Other-35B", arch="qwen35moe", head=True)
     said.clear()
-    check(mc.mtp_args(None, True, "ls", other, [], dense=False) == mc.MTP_ARGS and "MTP on (the default)" in said[-1], "another architecture's head: on by default too")
+    check(mc.mtp_args(None, True, "ls", other, [], dense=False) == mc.MTP_ARGS and "MTP on: by default" in said[-1], "another architecture's head: on by default too")
     check(mc.mtp_args(None, False, "ls", other, [], dense=False, tier=True) == mc.MTP_ARGS, "another architecture's head: an --approx tier with its own drafting: on")
     check(mc.mtp_args(True, True, "ls", other, [], dense=False) == mc.MTP_ARGS, "another architecture's head: --mtp turns it on")
     import moe_cache_ui as ui
@@ -120,7 +124,7 @@ with tempfile.TemporaryDirectory() as tmp:
     has, ui.server_has_mtp = ui.server_has_mtp, lambda ls: True
     auto, forced = ui.mtp_reason(emb, None, True, "ls"), ui.mtp_reason(emb, True, False, "ls")
     ui.server_has_mtp = has
-    check(auto.startswith("MTP on (the default)") and forced.startswith("MTP on"), f"qwen4exp head: the page's plan line [{auto}] [{forced}]")
+    check(auto.startswith("MTP on: by default") and forced.startswith("MTP on"), f"qwen4exp head: the page's plan line [{auto}] [{forced}]")
     sub = model(os.path.join(tmp, "b", "UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00001.gguf"), "Qwen4-35B-A3B")
     up = model(os.path.join(tmp, "b", "MTP", "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True)
     check((mc.mtp_sidecar(sub) or [None])[0] == up, "sidecar: found in the MTP/ folder of the Hugging Face layout")

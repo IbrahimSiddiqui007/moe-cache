@@ -26,7 +26,7 @@ check("owner 2026-12-21" in ax.token_mode("mtp")["reason"] and "speed tests" in 
 check(mc.mtp_held("/m/Qwen4-35B-A3B-UD-Q4_K_M.gguf") is None, "the qwen4exp hold is dropped (MODELS-1364 findings predate the draft budget; record in MTP_QWEN4_WHY's comment)")
 D = mc.mtp_decide
 on, why = D(None, True, 1, 1, True, False, loud=False)
-check(on and "MTP on (the default)" in why and "--no-mtp turns it off" in why, f"default, head, server has draft-mtp: on, said, with the way out ({why[:80]}...)")
+check(on and "MTP on: by default" in why and "--no-mtp turns it off" in why, f"default, head, server has draft-mtp: on, said, with the way out ({why[:80]}...)")
 on, why = D(True, True, 1, 1, True, False)
 check(on and "(the default)" not in why and "--no-mtp turns it off" not in why, "--mtp: on, said as asked")
 on, why = D(False, True, 1, 1, True, False)
@@ -58,7 +58,7 @@ mc.ls_help = lambda ls: "--spec-type draft-mtp"
 mc.say = lambda s, err=False: said.append(s)
 try:
     r = mc.mtp_args(None, False, "ls", "m.gguf", [], dense=False)
-    check(list(r) == mc.MTP_ARGS and r.added and "MTP on (the default)" in said[-1], f"default, plain server (not agent mode): MTP on, said ({r})")
+    check(list(r) == mc.MTP_ARGS and r.added and "MTP on: by default" in said[-1], f"default, plain server (not agent mode): MTP on, said ({r})")
     r = mc.mtp_args(None, True, "ls", "m.gguf", [], dense=False)
     check(list(r) == mc.MTP_ARGS and r.added, "default, agent mode: MTP on")
     check(mc.mtp_args(False, False, "ls", "m.gguf", [], dense=False) == [], "--no-mtp: off")
@@ -189,7 +189,7 @@ with tempfile.TemporaryDirectory() as tmp:
             cmdl = [l for l in r["stdout"].splitlines() if "llama-server" in l and " -m " in l]
             return r["stderr"] + r["stdout"], (cmdl[-1] if cmdl else ""), r
         o, c, r = go()
-        check("--spec-type draft-mtp" in c and "MTP on (the default)" in o and "--no-mtp turns it off" in o, f"default start: --spec-type draft-mtp, and the start line says it is on and how to turn it off ({c[-90:]})")
+        check("--spec-type draft-mtp" in c and "MTP on: by default" in o and "--no-mtp turns it off" in o, f"default start: --spec-type draft-mtp, and the start line says it is on and how to turn it off ({c[-90:]})")
         o, c, r = go(["--agent"])
         check("--spec-type draft-mtp" in c, "agent mode: on")
         o, c, r = go(["--no-mtp"])

@@ -2229,7 +2229,7 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
     if held and not want:
         return False, (f"moe-cache: MTP off: {held}; --mtp turns it on" if (agent or loud) else None)
     if want or agent:
-        return True, (f"moe-cache: MTP on{'' if want else ' (the default)'}: the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(MTP_ARGS)} "
+        return True, (f"moe-cache: MTP on:{'' if want else ' by default,'} the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(MTP_ARGS)} "
                       f"(the output can differ slightly for some models; {MTP_GAIN}){'' if want else '; --no-mtp turns it off'}")
     return False, (f"moe-cache: MTP off (the MTP row of the mode table is off in this build): this model has an MTP head; --mtp turns it on for "
                    f"faster decode ({MTP_GAIN}; the output can differ slightly for some models)")
@@ -2374,6 +2374,7 @@ def sampling_args(off, agent, model, extra):
 
 
 _QUANT_TOKEN = re.compile(r"(ud|gsq|i?q\d+|tq\d+|f16|f32|bf16|fp16)")
+_HEAD_WORDS = ("draft", "head", "nextn", "mtp")
 
 
 def _name_tokens(filename):
@@ -2411,6 +2412,8 @@ def mtp_sidecar(model):
             if not (low.startswith("mtp-") and low.endswith(".gguf")) or re.search(r"-(?!00001)\d{5}-of-\d{5}\.gguf$", low):
                 continue
             theirs = _name_tokens(f)
+            while theirs and theirs[-1] in _HEAD_WORDS:      # DEFAULTS-1613: a head published as mtp-<model>-draft.gguf (no quant in its name) is still that model's head
+                theirs.pop()
             if not theirs or mine[:len(theirs)] != theirs:
                 continue
             p = os.path.join(d, f)
