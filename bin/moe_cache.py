@@ -5204,25 +5204,6 @@ LOOP_UB_STEP = 256       # INKLING-1250 graded step (owner 12-11 "Fix all, tag t
                          # MOE_CACHE_LOOP_UB_STEP=0 turns it off (the old rule: the plugin).
 
 
-def amd_16gb_vulkan_why(gpu, windows=None):
-    """Codex ac112b91 (3): the hardware class our PC figures were measured on (Windows, a Vulkan device named AMD / Radeon, 15.5 to 16.5 GiB of VRAM) as a plain predicate with NO
-    environment override: (True, None) or (False, why). loop_compact_fit_why layers its MOE_CACHE_LOOP_COMPACT_FIT switch on top; the dense spill margin default does not take overrides."""
-    windows = WINDOWS if windows is None else windows
-    if not gpu:
-        return False, "no GPU listing"
-    problems = []
-    if not windows:
-        problems.append("not Windows")
-    total_gib = (gpu[3] / 1024) if len(gpu) > 3 and isinstance(gpu[3], (int, float)) else None
-    if not str(gpu[0]).startswith("Vulkan"):
-        problems.append("not a Vulkan device")
-    if not re.search(r"AMD|Radeon", str(gpu[1])):
-        problems.append("not an AMD GPU")
-    if total_gib is None or not 15.5 <= total_gib <= 16.5:
-        problems.append("GPU memory " + (f"{total_gib:.1f} GiB" if total_gib is not None else "not known") + " is outside 15.5-16.5 GiB")
-    return (False, "; ".join(problems)) if problems else (True, None)
-
-
 def loop_compact_fit_why(gpu, windows=None):
     """INKLING-1250 critic m-4 (12-11), scope narrowed after the critic of 991a5da8 (N-A, R19): (use the PC fit, why or None) for the compact-bias compute buffer
     (gguf_plan.loop_compact_fit_mib). The fit comes from loads recorded on one RX 9070 XT (16 GB) under Windows' AMD Vulkan driver, so it is on by default only for that
@@ -10088,15 +10069,10 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     else:
         fitnote = "llama.cpp's --fit keeps its own default margin of its own free figure"
     how = "measured on an earlier load of this plan" if fit.get("measured") else "estimated from the GGUF header"
-    hw_ok = amd_16gb_vulkan_why(getattr(a, "room_gpu", None), True)[0] and not os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on") and not os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", "")
-    advert = (
-        f"A 64k-to-128k option that sets -np 1 plus a fit margin was measured on our PC with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512 (Qwen3.8-27B UD-Q3_K_XL, 64k, forecast, n=2: prompt +61 to +108 % per band, decode -2 to 0 %, whole conversation 34 % shorter at fixed work, 63 of 66 layers on the GPU); the option's own path is built, not measured, and not yet checked for same meaning: MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on"
-    ) if hw_ok and not DENSE_MARGIN_DEFAULT_ON else ""
     say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
         f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
         f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB there (n=1; a later n=2 test, A B C C B A, showed no whole-conversation gain from -np 1 alone (decode 0 to +15 %, unsettled)). "
-        f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose. "
-        + advert, err=True)
+        f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose.", err=True)
 
 
 DENSE_MARGIN_DEFAULT_ON = True       # DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): on for users wherever its own check passes (was opt-in until the PC gates n1223np1q items 001/002); MOE_CACHE_DENSE_SPILL_MARGIN=0 or --exact turns it off

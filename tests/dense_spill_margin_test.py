@@ -72,7 +72,6 @@ with tempfile.TemporaryDirectory() as t:
     unchanged("user --gpu-layers=99", user=("--", "--gpu-layers=99"))
     t_nv, n_nv, a_nv = run(room_gpu=("Vulkan", "NVIDIA GeForce RTX 4070", 15408, 16304))
     check("-np" in n_nv and getattr(a_nv, "dense_margin_mib", None), "DEFAULTS-1613: another 16 GB GPU on Windows (NVIDIA): on (not measured there, the line says other GPUs are not measured)")
-    check(mc.amd_16gb_vulkan_why(GPU, True)[0] and not mc.amd_16gb_vulkan_why(None, True)[0] and not mc.amd_16gb_vulkan_why(GPU, False)[0], "the hardware predicate has no override")
     unchanged("user -ot", user=("--", "-ot", "blk.0.ffn=CPU"))
     unchanged("user --device", user=("--", "--device", "Vulkan0"))
     unchanged("user --tensor-split", user=("--", "--tensor-split", "1,1"))
