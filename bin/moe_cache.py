@@ -10192,11 +10192,12 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
 
 
 
-NGRAM_DEFAULT_ON = True              # DEFAULTS-1613 (owner 2026-12-21: "why is MTP and [n-gram] not already on? ... Why do we have to turn something on?"): drafting is ON for users inside its measured scope (dense qwen3 wholly on the GPU), OFF only in our own speed tests (chainkit arms pass --no-ngram, TOOLS-1614); --no-ngram / MOE_CACHE_NGRAM=0 / --exact turn it off
+NGRAM_DEFAULT_ON = True              # DEFAULTS-1613 (owner 2026-12-21: "why is MTP and [n-gram] not already on? ... Why do we have to turn something on?"): drafting is ON for users on any dense, non-recurrent model (measured: dense qwen3 wholly on the GPU; main 12-21 widened it), OFF only in our own speed tests (chainkit arms pass --no-ngram, TOOLS-1614); --no-ngram / MOE_CACHE_NGRAM=0 / --exact turn it off
 NGRAM_ARCHS = ("qwen3",)            # GGUF general.architecture values measured: Qwen3-4B-Instruct-2507 (dense) only; a hybrid / recurrent file is never in scope (checkpoints, not measured)
 NGRAM_ARGS = ["--spec-type", "ngram-simple"]
 NGRAM_MEASURED = ("Qwen3-4B Q4_K_M on our test laptop (RTX 4060, Vulkan b12969 build, one pass, forecast): a typo-fix answer 7.4x decode (74.8 to 553.8 tok/s), chat / extract / rewrite 0.98-1.00x, "
-                  "greedy answers identical in 18 of 18 runs; the PC check is pending")
+                  "greedy answers identical in 18 of 18 runs; other dense models, a model partly on the CPU, --agent / --project, several slots and a vision projector are not measured "
+                  "(DEFAULTS-1613: not measured is on); the PC check is pending")
 NGRAM_USER_PREFIX = ("--spec-", "--spec_", "--draft", "--model-draft", "-md", "-hfd", "--hf-repo-draft", "-hfrd", "--lookup-cache", "-lcs", "-lcd", "-ctkd", "-ctvd", "-devd", "--device-draft", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft")
 NGRAM_EMBED_FLAGS = ("--embedding", "--embeddings", "--rerank", "--reranking", "--pooling")
 
@@ -10242,28 +10243,20 @@ def ngram_decide(want, f):
     why = None
     if f.get("stock"):
         why = "--stock is the comparison arm"
-    elif f.get("agent"):
-        why = "agent / project mode (not measured: long tool-call conversations)"
     elif f.get("user_spec"):
         why = f"speculation is set by {f['user_spec']}: left as given"
     elif f.get("mtp_on"):
         why = "MTP is on (the two were not measured together)"
-    elif f.get("arch") not in NGRAM_ARCHS:
-        why = f"measured on architecture {'/'.join(NGRAM_ARCHS)} only; this model is {f.get('arch') or 'unknown'}"
+    elif not f.get("dense"):
+        why = "a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there)"         # DEFAULTS-1613 (main 12-21): dense models of any architecture only
     elif f.get("recurrent"):
         why = "the model has recurrent / hybrid layers (not measured)"
-    elif f.get("mmproj"):
-        why = "a vision projector is loaded, or -hf may fetch one (not measured)"
     elif f.get("embeddings"):
         why = "an embeddings / rerank server"
-    elif (f.get("np_user") or 1) > 1:
-        why = f"your -np {f.get('np_user')} (not measured with several slots you chose)"
     elif not f.get("server_has"):
         why = "this llama-server has no ngram-simple speculative type in its --help"
-    elif f.get("fits") is None:
-        why = "the GPU memory or the model layout is unknown, so the whole-model-on-GPU check could not run"
-    elif not f.get("fits"):
-        why = "the model does not fit the GPU whole together with the n-gram buffers (measured with the whole model on the GPU)"
+    # DEFAULTS-1613 (main 12-21, owner "Yes, all ON"): CPU offload is no longer a gate (measured with the whole model on the GPU only: said in the on line); ngram-simple drafts only where it
+    # finds a match, so text with no repeats costs little (chat / extract / rewrite 0.98-1.00x measured)
     if why:
         # DEFAULTS-1613: with the default on, a model of the measured kind (qwen3, not recurrent) that loses it says why (a default the user would have had); other models stay quiet
         return False, f"moe-cache: n-gram drafting off: {why}", bool(asked) or bool(NGRAM_DEFAULT_ON and f.get("in_scope_hint") and not f.get("recurrent"))
@@ -10289,9 +10282,13 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False):
     mtp_on = bool(mtp_in_args(extra))
     own = None if mtp_on else ngram_user_spec(extra)
     np_arg = arg_after(extra, "-np", "--parallel") or os.environ.get("LLAMA_ARG_N_PARALLEL")
+    try:
+        _dense = bool(is_dense_model(model))
+    except Exception:
+        _dense = False
     f = {"exact": exact, "stock": bool(getattr(a, "stock", False)), "agent": bool(getattr(a, "agent", False) or getattr(a, "project", None)), "env": os.environ.get("MOE_CACHE_NGRAM", ""), "user_spec": own, "mtp_on": mtp_on, "arch": h["arch"], "recurrent": h["recurrent"],
          "mmproj": bool(arg_after(extra, *MMPROJ_FLAGS) or getattr(a, "mmproj", None) or any(str(x).startswith(("--mmproj=", "-hf", "--hf-repo")) for x in extra)),
-         "embeddings": any(str(x).split("=", 1)[0] in NGRAM_EMBED_FLAGS for x in extra), "np_user": np_in(extra) if np_arg else None, "in_scope_hint": h["arch"] in NGRAM_ARCHS,
+         "embeddings": any(str(x).split("=", 1)[0] in NGRAM_EMBED_FLAGS for x in extra), "np_user": np_in(extra) if np_arg else None, "in_scope_hint": bool(_dense and not h["recurrent"]), "dense": _dense,
          "server_has": False, "fits": None}
     quick = ngram_decide(getattr(a, "ngram", None), {**f, "server_has": True, "fits": True})        # the cheap conditions first: the help text and the GPU check run only when everything else holds
     if quick[0]:
@@ -10301,13 +10298,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False):
             f["server_has"] = False
         if f["server_has"]:
             a.ngram_gib_per_slot = ngram_gib_per_slot(h["vocab"])          # the fit below counts it
-            try:
-                triple = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra), n_seq=np_in(extra))
-                f["fits"] = bool(triple[0]["fits"]) if triple else None
-            except Exception:
-                f["fits"] = None
-            if f["fits"] is not True:
-                a.ngram_gib_per_slot = 0.0
+            f["fits"] = True          # DEFAULTS-1613: not a gate any more; the plan counts the n-gram buffers (a.ngram_gib_per_slot) wherever it puts the layers
     on, why, say_it = ngram_decide(getattr(a, "ngram", None), f)
     a.ngram_on, a.ngram_why = on, why
     if not on:
@@ -10318,22 +10309,9 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False):
 
 
 def ngram_verify(a, cmd):
-    """The finished command still inside the n-gram's scope (the whole model on the GPU), else the flag is taken off and said (plan review F1: the late check is an undo only)."""
-    if not getattr(a, "ngram_on", False):
-        return cmd
-    spill = any(str(x) in ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe", "-ot", "--override-tensor", "--cpu-moe-draft") or str(x).startswith(("--n-cpu-moe=", "--override-tensor=")) for x in cmd) \
-        or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") not in (None, "99", "999", "all", "auto")
-    if not spill:
-        return cmd
-    out, i = [], 0
-    while i < len(cmd):
-        if str(cmd[i]) == "--spec-type" and i + 1 < len(cmd) and str(cmd[i + 1]) == "ngram-simple":
-            i += 2
-            continue
-        out.append(cmd[i]); i += 1
-    a.ngram_on, a.ngram_why, a.ngram_gib_per_slot = False, "the finished plan puts layers or experts on the CPU (measured with the whole model on the GPU)", 0.0
-    say("moe-cache: n-gram drafting off: the finished plan puts layers or experts on the CPU (it was measured with the whole model on the GPU)", err=True)
-    return out
+    """DEFAULTS-1613 (main 12-21): n-gram drafting stays on when the finished plan puts layers on the CPU (it was the late undo of the whole-model-on-GPU scope, plan review F1); kept as the hook
+    for a later check of the finished command."""
+    return cmd
 
 
 HANDOVER_DEFAULT_ON = True           # CACHE-1421 hand-over default; DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): on for users wherever its own check passes, not only our PC class; MOE_CACHE_HANDOVER=0 or --exact turns it off
