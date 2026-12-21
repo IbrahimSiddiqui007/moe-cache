@@ -6,7 +6,7 @@ Still stuck? Open a [Bug report](https://github.com/IbrahimSiddiqui007/moe-cache
 
 ## Answers look wrong, misspelled or loop
 
-With `--exact` (and below 32k context) moe-cache is exact: with the same layer split its output is token-identical to stock llama.cpp; by default from 32k to 128k context the long-prompt mode uses `-ub 4096` (f16 KV cache, not measured) and answers can differ in the rounding of a few tokens (`--exact` or `--no-long-prompt` restore plain llama.cpp's batch) (`tests/identity.sh`, CI on Linux and Windows). With long
+With `--exact` (and below 32k context) moe-cache is exact: with the same layer split its output is token-identical to stock llama.cpp; by default from 32k to 128k context the long-prompt mode uses `-ub 4096` (f16 KV cache, not measured) and answers can differ in the rounding of a few tokens (`--exact` or `--no-long-prompt` restore plain llama.cpp's batch) (`tests/identity.sh`, CI on Linux and Windows). In v0.3.10.2 there is one exception on NVIDIA (CUDA): when the card is nearly full and the plugin splits a long-prompt block, the first token's probabilities can differ slightly from stock, also with `--exact`; set `MOE_CACHE_GPU_SUM=0` for exact output (see [known issues](../reference/known-issues.md#found-after-or-not-fixed-in-the-v03102-release)). With long
 prompts, how much work runs on the GPU can change from run to run with the free VRAM, which can change the last digits and then a token (stock llama.cpp too).
 So when answers look wrong, first find out
 whether stock llama.cpp does the same (last row of the table). Go down the table in this order; each row is a cheap check.
