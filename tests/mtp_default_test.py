@@ -143,11 +143,12 @@ with tempfile.TemporaryDirectory() as tmp:
     mc.http, mc.run_child_once = fake_http, fake_rco
     try:
         base = ["llama-server", "-m", model, "-c", "8192", "-ub", "512"] + list(mc.MTP_ARGS)
-        def start(a):
+        def start(a, cmd=None):
+            cmd = cmd or base
             state["starts"].clear(); said.clear()
             env = dict(os.environ)          # what run_launch_plan passes: the process environment plus the plan's own
-            pcfg = mc.start_check_config(a, base, env, model, 8080, None, [], None)
-            rc = mc._run_child(base, env, 8080, False, None, False, None, mtp_added=True, probe=pcfg["probe"], probe_retry=pcfg["retry"])
+            pcfg = mc.start_check_config(a, cmd, env, model, 8080, None, [], None)
+            rc = mc._run_child(cmd, env, 8080, False, None, False, None, mtp_added=True, probe=pcfg["probe"], probe_retry=pcfg["retry"])
             return rc
         mk = lambda **k: types.SimpleNamespace(**dict(dict(dry_run=False, plan_json=False, no_probe=False, long_prompt=False, mtp=None, mtp_launcher_args=list(mc.MTP_ARGS)), **k))
         answers.update(mtp="log log log log log log log log", plain=" 41, 42, 43,")
@@ -159,6 +160,14 @@ with tempfile.TemporaryDirectory() as tmp:
         plan = types.SimpleNamespace(env=[], key_env=[], cmd=base, model=model)
         check(mc.start_check_mtp_bad(a, plan), "remembered: the next start with this plan is planned without MTP")
         check(not mc.start_check_mtp_bad(mk(mtp=True), plan), "your own --mtp is never planned away by the memory")
+        os.remove(os.path.join(tmp, pr.CACHE_NAME))
+        b4 = ["llama-server", "-m", model, "-c", "8192", "-ub", "4096", "-b", "4096"] + list(mc.MTP_ARGS)
+        a4 = mk(long_prompt=True, ub="auto")
+        rc = start(a4, b4)
+        ubs = [(s[0][s[0].index("-ub") + 1], "draft-mtp" in s[0]) for s in state["starts"]]
+        p4 = types.SimpleNamespace(env=[], key_env=[], cmd=b4, model=model, extra=[])
+        check(rc == 0 and ubs == [("4096", True), ("2048", True), ("2048", False)], f"-ub 4096 long-prompt mode, MTP the cause: 4096 + MTP, 2048 + MTP, 2048 without MTP ({ubs})")
+        check(mc.start_check_mtp_bad(a4, p4) and not mc.start_check_known_bad(a4, p4), "critic 09e5f6a7 #1: remembered against the 4096 plan the next start makes: planned without MTP (not blamed on -ub 4096)")
         check(mc._with_no_mtp(["m.gguf", "--ctx", "8", "--", "-fa", "on"]) == ["m.gguf", "--ctx", "8", "--no-mtp", "--", "-fa", "on"], "--no-mtp goes before the bare --")
         os.remove(os.path.join(tmp, pr.CACHE_NAME))
         answers.update(mtp="garbage garbage garbage garbage garbage garbage garbage garbage", plain="garbage garbage garbage garbage garbage garbage garbage garbage")

@@ -3,6 +3,7 @@
 # docs\reference\conversation-bench.md, run it once with -Ctx 8192 -MaxTurns 4 to see it work, then the real run.
 # Same shape as tools\agent_bench_pair.ps1: the model pushed out of Windows' file cache before every run (tools\win_flush_cache.ps1), the server started and
 # stopped by PID, a health wait, a quiet-CPU gate, then `conversation_bench.py run`; at the end `conversation_bench.py assemble` writes ONE bench record.
+# Drafting off in both arms (--no-mtp --no-ngram, rule 7: our speed tests run drafting off).
 # Stock = the llama-server command the launcher prints for --agent --dry-run (computed once). moe-cache = the launcher with --agent --always-plugin and
 # MOE_CACHE_STATS_SIGNAL=1, so the plugin's hits_dec / misses_dec are read per turn from the server's stderr log.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\conversation_bench_pair.ps1 -OutDir C:\dl\conv -Model D:\models\Qwen3.8-Flash-Next-IQ3_XXS.gguf `
@@ -37,14 +38,14 @@ foreach ($k in $kinds) { if ($k -ne "stock" -and $k -ne "mc") { Log "-Order word
 
 # the stock command: what the launcher prints for --agent --ctx N (computed once; dry run, nothing starts)
 $env:MOE_CACHE_LIB = $Lib
-$dry = @(& python $launcher server $Model --agent --ctx $Ctx --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --dry-run "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
+$dry = @(& python $launcher server $Model --agent --ctx $Ctx --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --no-mtp --no-ngram --dry-run "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
 $m = @($dry | Where-Object { $_ -match "llama-server\.exe" })
 if ($m.Count -eq 0) { Log "could not get the launcher's command (dry run printed no llama-server line)"; $dry | ForEach-Object { Log "  $_" }; exit 1 }
 $stockArgs = (($m[$m.Count - 1] -replace '^.*llama-server\.exe"?\s+', '') -replace "'", '"')
 Log "stock arguments: $stockArgs"
 # the moe-cache command: the same dry run with the plugin (its llama-server line shows the GPU/CPU layer plan the launcher chose for the plugin arm)
 $env:MOE_CACHE_LIB = $Lib
-$dryMc = @(& python $launcher server $Model --agent --ctx $Ctx --always-plugin --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --dry-run "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
+$dryMc = @(& python $launcher server $Model --agent --ctx $Ctx --always-plugin --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --no-mtp --no-ngram --dry-run "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
 $mm = @($dryMc | Where-Object { $_ -match "llama-server\.exe" })
 $mcArgs = if ($mm.Count -gt 0) { (($mm[$mm.Count - 1] -replace '^.*llama-server\.exe"?\s+', '') -replace "'", '"') } else { "" }
 Log "moe-cache arguments: $mcArgs"
@@ -64,7 +65,7 @@ foreach ($kind in $kinds) {
   $so = Join-Path $OutDir "server-$tag.out.log"; $se = Join-Path $OutDir "server-$tag.err.log"
   if ($kind -eq "mc") {
     $env:MOE_CACHE_LIB = $Lib; $env:MOE_CACHE_STATS_SIGNAL = "1"
-    $a = @($launcher, "server", $Model, "--agent", "--ctx", "$Ctx", "--always-plugin", "--ram", "$Ram", "--port", "$Port", "--llama-server", $LlamaServer, "--no-warm") + @("--", "--alias", $Alias, "--slot-save-path", $slots)
+    $a = @($launcher, "server", $Model, "--agent", "--ctx", "$Ctx", "--always-plugin", "--ram", "$Ram", "--port", "$Port", "--llama-server", $LlamaServer, "--no-warm", "--no-mtp", "--no-ngram") + @("--", "--alias", $Alias, "--slot-save-path", $slots)
     $p = Start-Process -FilePath python -ArgumentList (Quote-Args $a) -PassThru -RedirectStandardOutput $so -RedirectStandardError $se -WindowStyle Hidden
     Remove-Item Env:MOE_CACHE_STATS_SIGNAL -ErrorAction SilentlyContinue
   } else {

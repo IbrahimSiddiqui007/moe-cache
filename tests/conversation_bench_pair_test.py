@@ -72,6 +72,9 @@ check(len(log) == 4, "four arms started and became ready")
 ca, cb_ = [json.loads(l) for l in open(os.path.join(ROOT_A, "bin", "calls.jsonl"))], [json.loads(l) for l in open(os.path.join(ROOT_B, "bin", "calls.jsonl"))]
 check(len(ca) == 2 and len(cb_) == 2, "each arm's own launcher root is used twice")
 check("--load-mode" in ca[0]["argv"] and "none" in ca[0]["argv"] and "--n-cpu-moe" in cb_[0]["argv"] and "--alias" in cb_[0]["argv"] and "--load-mode" not in cb_[0]["argv"], "arm arguments go to that arm only")
+_b = cb_[0]["argv"]
+check(all("--no-mtp" in c["argv"] and "--no-ngram" in c["argv"] for c in calls) and _b.index("--no-mtp") < _b.index("--") and _b.index("--no-ngram") < _b.index("--"),
+      "rule 7 (critic 09e5f6a7 #2): both arms run drafting off (--no-mtp --no-ngram), placed before the bare -- of an arm's args")
 check(len({c["xdg"] for c in calls}) == 4 and all(c["xdg"].startswith(out) for c in calls), "every arm has its own XDG_CACHE_HOME under the output folder")
 check(all(c["fake_d"] is None for c in ca) and all(c["fake_d"] == "20" for c in cb_), "arm environment goes to that arm only")
 check(all(c["argv"][0] == "server" and c["argv"][1] == model and "--ctx" in c["argv"] for c in calls), "the launcher is called as: server MODEL --llama-server --ctx --port")
