@@ -82,10 +82,10 @@ try {
     # ---- RELEASE-686: the build attestation
     $env:FAKE_GH_VERIFY = '1'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @()
-    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'NOT checked: who built' -and $r.Out -match 'checked:\s+sha256' -and $r.Out -match 'YesUnverified' -and -not (Test-Path $kit) -and -not (Test-Path $shim)) 'gh verify fails: refused, says what was and was not checked, nothing installed'
+    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'NOT checked: who built' -and $r.Out -match 'checked:\s+sha256' -and -not (Test-Path $kit) -and -not (Test-Path $shim)) 'gh verify fails: refused, says what was and was not checked, nothing installed'
     $env:FAKE_GH_VERIFY = '0'; $env:FAKE_GH_AUTH = '1'
-    $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @()
-    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'not logged in' -and -not (Test-Path $kit)) 'gh not logged in: refused, nothing installed'
+    $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-RequireAttestation')
+    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'not logged in' -and -not (Test-Path $kit)) 'gh not logged in, strict (-RequireAttestation): refused, nothing installed'
     $env:FAKE_GH_AUTH = '0'
     # the PC bug (2026-11-06): `gh auth status` exits 1 (a second saved account has a bad token) while verify passes and prints progress on stderr: the install goes on
     $env:FAKE_GH_AUTH_STATUS = '1'
@@ -94,8 +94,15 @@ try {
     $env:FAKE_GH_AUTH_STATUS = '0'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-Uninstall')
     $env:PATH = (($origProcPath -split ';') | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gh.exe')) -and -not (Test-Path (Join-Path $_ 'gh.cmd')) }) -join ';'
+    $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-RequireAttestation')
+    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'is not installed' -and -not (Test-Path $kit)) 'gh not installed, strict (-RequireAttestation): refused, nothing installed'
+    # PACKAGING-1627 (owner box E-242): no gh and no flag: the install goes on on the sha256 check and says what was not checked
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @()
-    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'is not installed' -and -not (Test-Path $kit)) 'gh not installed: refused, nothing installed'
+    Check ($r.Code -eq 0 -and $r.Out -match 'installing on the sha256 check alone' -and $r.Out -match 'NOT checked: who built' -and $r.Out -match 'sha256 matches' -and (Test-Path (Join-Path $kit 'bin\moe_cache.py'))) 'PACKAGING-1627: no gh, no flag: installs on the sha256 check, says the attestation was not checked'
+    $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-Uninstall')
+    Check ($r.Code -eq 0 -and -not (Test-Path $kit)) '...(uninstalled again)'
+    $r = Run-Installer (New-Release 'bad' '9.9.1' 'bad') '9.9.1' @()
+    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'sha256' -and -not (Test-Path $kit)) 'PACKAGING-1627: no gh does not mean no sha256: a wrong hash is refused'
     $r = Run-Installer (New-Release 'bad' '9.9.1' 'bad') '9.9.1' @('-YesUnverified')
     Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'sha256' -and -not (Test-Path $kit)) '-YesUnverified never skips the sha256: a wrong hash is still refused'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-YesUnverified')
@@ -104,17 +111,21 @@ try {
     Check ($r.Code -eq 0 -and -not (Test-Path $kit)) '...(uninstalled again)'
     $env:FAKE_GH_VERIFY = '1'; $env:MOE_CACHE_ALLOW_UNVERIFIED = '1'; $env:PATH = "$fakeGh;$origProcPath"
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @()
-    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'FAILED' -and $r.Out -match 'never override' -and -not (Test-Path $kit) -and -not (Test-Path $shim)) 'MOE_CACHE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED'
+    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'FAILED' -and $r.Out -match 'nothing overrides it' -and -not (Test-Path $kit) -and -not (Test-Path $shim)) 'MOE_CACHE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-YesUnverified')
-    Check ($r.Code -ne 0 -and $r.Out -match 'never override' -and -not (Test-Path $kit)) '-YesUnverified does NOT override a failed verification either'
+    Check ($r.Code -ne 0 -and $r.Out -match 'nothing overrides it' -and -not (Test-Path $kit)) '-YesUnverified does NOT override a failed verification either'
     $env:FAKE_GH_MSG = 'dial tcp: lookup api.github.com: no such host'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @()
     Check ($r.Code -eq 0 -and $r.Out -match 'WARNING' -and $r.Out -match 'could not reach GitHub' -and (Test-Path (Join-Path $kit 'bin\moe_cache.py'))) 'a verify that could not run (GitHub unreachable) + MOE_CACHE_ALLOW_UNVERIFIED=1: installs, with a warning'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-Uninstall')
     Check ($r.Code -eq 0 -and -not (Test-Path $kit)) '...(uninstalled again)'
     Remove-Item Env:\MOE_CACHE_ALLOW_UNVERIFIED
+    $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-RequireAttestation')
+    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'could not reach GitHub' -and -not (Test-Path $kit)) 'GitHub unreachable, strict (-RequireAttestation): refused'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @()
-    Check ($r.Code -ne 0 -and $r.Out -match 'REFUSED' -and $r.Out -match 'could not reach GitHub' -and -not (Test-Path $kit)) 'GitHub unreachable without the flag: refused'
+    Check ($r.Code -eq 0 -and $r.Out -match 'installing on the sha256 check alone' -and $r.Out -match 'could not reach GitHub' -and (Test-Path (Join-Path $kit 'bin\moe_cache.py'))) 'PACKAGING-1627: GitHub unreachable, no flag: installs on the sha256 check'
+    $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-Uninstall')
+    Check ($r.Code -eq 0 -and -not (Test-Path $kit)) '...(uninstalled again)'
     Remove-Item Env:\FAKE_GH_MSG
     # the pinned signer workflow
     $env:FAKE_GH_VERIFY = '0'; $env:FAKE_GH_LOG = Join-Path $T 'gh_args.log'

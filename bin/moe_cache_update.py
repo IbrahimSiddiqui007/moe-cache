@@ -184,7 +184,7 @@ def attestation(path, env=None):
     return "failed", "gh attestation verify FAILED: " + out[-300:]
 
 
-def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, unverified=False, fetch_json=http_json, base_url=None, env=None, windows=WINDOWS, tty=None):
+def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, unverified=False, require_attestation=False, fetch_json=http_json, base_url=None, env=None, windows=WINDOWS, tty=None):
     """Returns a process exit code. version = the running moe-cache version; here = its folder (the repository root of the copy)."""
     env = os.environ if env is None else env
     layout = installed_layout(here, windows, env)
@@ -253,26 +253,32 @@ def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, 
             f.write(data)
         state, note = attestation(script, env)
         allow = unverified or env.get("MOE_CACHE_ALLOW_UNVERIFIED") == "1" or env.get("MOE_CACHE_SKIP_ATTESTATION") == "1"
+        strict = require_attestation or env.get("MOE_CACHE_REQUIRE_ATTESTATION") == "1"      # PACKAGING-1627: only the strict mode refuses a check that could not run
         if state == "failed":
             say(f"  NOT checked: who built {name} (build attestation): {note}")
-            say("moe-cache: REFUSED: the build attestation was checked and FAILED, so nothing was run or changed. --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 only cover a check that could not run (gh missing, not logged in, GitHub unreachable); they never override a failed one.")
+            say("moe-cache: REFUSED: the build attestation was checked and FAILED, so nothing was run or changed. A check that could not run (gh missing, not logged in, GitHub unreachable) does not stop an update; a failed one always does and nothing overrides it.")
             return 1
         if state == "verified":
             say("  checked: " + note + "; the installer checks the package's build attestation and sha256 the same way")
         else:
             say(f"  checked:     nothing about who built {name} (only HTTPS to the server it came from); the installer will check the package against the release's SHA256SUMS (finds a damaged download)")
             say(f"  NOT checked: who built {name} (build attestation): {note}")
-            if not allow:
-                say("moe-cache: REFUSED: the build attestation could not be checked, so nothing was run or changed. Log in with gh and try again, or accept the risk with"
-                    " --yes-unverified (or MOE_CACHE_ALLOW_UNVERIFIED=1). Check by hand: gh attestation verify FILE -R " + REPO)
+            if strict:
+                say("moe-cache: REFUSED: --require-attestation / MOE_CACHE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked, so nothing was run or changed."
+                    " Log in with gh and try again. Check by hand: gh attestation verify FILE -R " + REPO)
                 return 1
-            say("  WARNING: going on without the build attestation because --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given.")
+            if allow:
+                say("  WARNING: going on without the build attestation because --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given.")
+            else:
+                say("  going on with the sha256 check alone (it finds a damaged download, not who built the file); install gh and run gh auth login to check the build as well, --require-attestation insists on it")
         ibase = None if default_base else base
         if ibase and ibase.startswith("file://") and layout["kind"] == "windows":      # install.ps1 takes a folder, not a file:// address
             ibase = urllib.request.url2pathname(ibase[len("file://"):]).lstrip("\\") if re.match(r"file:///[A-Za-z]:", ibase) else urllib.request.url2pathname(ibase[len("file://"):])
         argv, run_env = installer_command(layout, script, tag, env, ibase)
         if state != "verified" and allow:
-            run_env["MOE_CACHE_ALLOW_UNVERIFIED"] = "1"      # the installer checks the package itself and would refuse the same way
+            run_env["MOE_CACHE_ALLOW_UNVERIFIED"] = "1"      # the installer says the same warning for the package
+        if strict:
+            run_env["MOE_CACHE_REQUIRE_ATTESTATION"] = "1"   # the installer then insists on the package's attestation too
         rc = subprocess.call(argv, env=run_env)
         if rc:
             say(f"moe-cache: the installer stopped (exit {rc}); it puts the previous install back, so you still have {version}.")

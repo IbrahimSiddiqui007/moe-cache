@@ -90,9 +90,12 @@ check(rc != 0 and subprocess.run([os.path.join(bindir, "moe-cache"), "--version"
 r2 = release("9.9.2"); vers_before = sorted(os.listdir(os.path.join(prefix, "versions")))
 def still_9_9_1():
     return sorted(os.listdir(os.path.join(prefix, "versions"))) == vers_before and subprocess.run([os.path.join(bindir, "moe-cache"), "--version"], capture_output=True, text=True).stdout.strip() == "moe-cache 9.9.1"
-for label, extra, why in (("gh not installed", dict(PATH=NOGH), "is not installed"), ("gh not logged in", dict(FAKE_GH_AUTH="1"), "not logged in"), ("gh verify fails", dict(FAKE_GH_VERIFY="1"), "verify FAILED")):
-    rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, **extra), base_url="file://" + r2))
-    check(rc == 1 and "REFUSED" in out and "NOT checked" in out and why in out and "--yes-unverified" in out and still_9_9_1(), f"{label}: update refused, says what was not checked, nothing changed")
+# PACKAGING-1627 (owner box E-242): a check that could not run no longer refuses; --require-attestation (require_attestation=True / MOE_CACHE_REQUIRE_ATTESTATION=1) is the strict mode; a FAILED verification always refuses
+for label, extra, why, strict in (("gh not installed", dict(PATH=NOGH), "is not installed", True), ("gh not logged in", dict(FAKE_GH_AUTH="1"), "not logged in", True), ("gh verify fails", dict(FAKE_GH_VERIFY="1"), "verify FAILED", False)):
+    rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, require_attestation=strict, env=dict(env, **extra), base_url="file://" + r2))
+    check(rc == 1 and "REFUSED" in out and "NOT checked" in out and why in out and still_9_9_1(), f"{label}{' (strict)' if strict else ''}: update refused, says what was not checked, nothing changed")
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, PATH=NOGH, MOE_CACHE_REQUIRE_ATTESTATION="1"), base_url="file://" + r2))
+check(rc == 1 and "REFUSED" in out and "--require-attestation" in out and still_9_9_1(), "MOE_CACHE_REQUIRE_ATTESTATION=1 is the strict mode too")
 # the PC bug (2026-11-06): `gh auth status` fails for a bad second account, the active login works: the update goes on (verify decides)
 st, note = up.attestation(os.path.join(r2, [f for f in os.listdir(r2) if f.endswith(".tar.gz")][0]), env=dict(env, FAKE_GH_AUTH_STATUS="1"))
 check(st == "verified", f"update check: gh auth status failing does not skip the attestation ({st}: {note})")
@@ -102,17 +105,22 @@ check(rc == 0 and "nothing was downloaded" in out, "--dry-run does not need gh")
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, PATH=NOGH), base_url="file://" + release("9.9.2", tamper=True), unverified=True))
 check(rc != 0 and "the installer stopped" in out and "WARNING: going on without" in out and still_9_9_1(), "--yes-unverified never skips sha256: a damaged package is still refused by the installer")
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=dict(env, FAKE_GH_VERIFY="1", MOE_CACHE_ALLOW_UNVERIFIED="1"), base_url="file://" + r2))
-check(rc == 1 and "REFUSED" in out and "FAILED" in out and "never override" in out and still_9_9_1(), "MOE_CACHE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED")
+check(rc == 1 and "REFUSED" in out and "FAILED" in out and "nothing overrides it" in out and still_9_9_1(), "MOE_CACHE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED")
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, unverified=True, env=dict(env, FAKE_GH_VERIFY="1"), base_url="file://" + r2))
-check(rc == 1 and "never override" in out and still_9_9_1(), "--yes-unverified does NOT override a failed verification either")
+check(rc == 1 and "nothing overrides it" in out and still_9_9_1(), "--yes-unverified does NOT override a failed verification either")
 net = dict(env, FAKE_GH_VERIFY="1", FAKE_GH_MSG="dial tcp: lookup api.github.com: no such host")
-rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=net, base_url="file://" + r2))
-check(rc == 1 and "REFUSED" in out and "could not reach GitHub" in out and still_9_9_1(), "GitHub unreachable (the check could not run), no flag: refused")
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, require_attestation=True, env=net, base_url="file://" + r2))
+check(rc == 1 and "REFUSED" in out and "could not reach GitHub" in out and still_9_9_1(), "GitHub unreachable (the check could not run), strict: refused")
 open(GH_LOG, "w").close()
 rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, unverified=True, env=net, base_url="file://" + r2))
 check(rc == 0 and "WARNING" in out and subprocess.run([os.path.join(bindir, "moe-cache"), "--version"], capture_output=True, text=True).stdout.strip() == "moe-cache 9.9.2", "a verify that could not run (GitHub unreachable) + --yes-unverified: updates, with a warning")
 check("--signer-workflow IbrahimSiddiqui007/moe-cache/.github/workflows/release.yml" in open(GH_LOG).read(), "gh attestation verify is called with the pinned --signer-workflow")
 # put 9.9.1 back for the rest of the test
+subprocess.run(["ln", "-sfn", "versions/moe-cache-v9.9.1-ggml0.26-linux-x86_64", os.path.join(prefix, "current")], check=True)
+shutil.rmtree(os.path.join(prefix, "versions", "moe-cache-v9.9.2-ggml0.26-linux-x86_64"), ignore_errors=True)
+# PACKAGING-1627: GitHub unreachable and NO flag: the update goes on on the sha256 check alone and says so
+rc, out = say_to_str(lambda: up.apply("9.9.1", here1, tag="v9.9.2", yes=True, env=net, base_url="file://" + r2))
+check(rc == 0 and "sha256 check alone" in out and "NOT checked" in out and subprocess.run([os.path.join(bindir, "moe-cache"), "--version"], capture_output=True, text=True).stdout.strip() == "moe-cache 9.9.2", "PACKAGING-1627: a check that could not run, no flag: updates on the sha256 check alone, with the words")
 subprocess.run(["ln", "-sfn", "versions/moe-cache-v9.9.1-ggml0.26-linux-x86_64", os.path.join(prefix, "current")], check=True)
 shutil.rmtree(os.path.join(prefix, "versions", "moe-cache-v9.9.2-ggml0.26-linux-x86_64"), ignore_errors=True)
 vers_before = sorted(os.listdir(os.path.join(prefix, "versions")))

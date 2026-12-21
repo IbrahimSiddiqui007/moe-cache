@@ -16,7 +16,8 @@
 #     --build      build from source even when downloaded on its own (the old behaviour)
 #     --force      unpack the release again even when this version is already there (repairs a damaged or changed folder; a plain re-run only refreshes the command)
 #     --bin-dir D  where the moe-cache command goes (default ~/.local/bin)
-#     --yes-unverified  install even though the build attestation could not be checked (gh missing / not logged in / GitHub unreachable; a verification that ran and FAILED is never overridden); same as MOE_CACHE_ALLOW_UNVERIFIED=1. The sha256 check is never skipped.
+#     --require-attestation  refuse to install unless gh verified the build attestation (the strict mode; same as MOE_CACHE_REQUIRE_ATTESTATION=1). Without it a missing gh (not installed / too old / not logged in / GitHub unreachable) does NOT stop the install: the sha256 check against SHA256SUMS runs, the output says the attestation was not checked and how to check it by hand. A verification that ran and FAILED always refuses.
+#     --yes-unverified  kept for old command lines: only changes the wording to a warning (the install no longer needs it). The sha256 check is never skipped.
 [ -n "$BASH_VERSION" ] || { command -v bash >/dev/null && exec bash "$0" "$@"; echo "install.sh needs bash"; exit 1; }   # `sh install.sh` is the documented way
 set -e
 # The llama.cpp commit moe-cache was built and tested against. Default: b12969 (74e7f4465, ggml 1.1, our API 4 tag).
@@ -27,9 +28,10 @@ case "$LLAMA_SHA" in 23b0202a1*) export GGML_API=3;; f5e6915c2*|cdaf1d9e8*|74e7f
 MOE_CACHE_REF="${MOE_CACHE_REF:-v0.3.10.2}"            # tag of moe-cache used without a checkout (newest release; the release workflow checks it matches the tag)
 GGUF_PY_VERSION=0.19.0                                # python 'gguf' package version the planner was tested with
 GGUF_PY_SHA256=70bcd10edfe697fb2dad6e40af2234b9d8ece9a41a99761405121ebda1c3c1cd   # sha256 of gguf-$GGUF_PY_VERSION-py3-none-any.whl (RELEASE-008); pip is refused to install anything else
+REQUIRE_ATT=0; [ "${MOE_CACHE_REQUIRE_ATTESTATION:-}" = 1 ] && REQUIRE_ATT=1      # PACKAGING-1627: strict mode, the old behaviour: no gh attestation = no install
 UNVERIFIED_OK=0; [ "${MOE_CACHE_ALLOW_UNVERIFIED:-}" = 1 ] || [ "${MOE_CACHE_SKIP_ATTESTATION:-}" = 1 ] && UNVERIFIED_OK=1
 VULKAN=0; PREFIX=""; JOBS=$(nproc 2>/dev/null || echo 2); APT=1; OWN=0; DRY=0; UNINSTALL=0; BUILD=0; FORCE=0; BINDIR="$HOME/.local/bin"
-while [ $# -gt 0 ]; do case "$1" in --yes-unverified) UNVERIFIED_OK=1; shift;; --force) FORCE=1; shift;; --vulkan) VULKAN=1; shift;; --prefix) PREFIX=$2; shift 2;; --jobs) JOBS=$2; shift 2;; --no-apt) APT=0; shift;; --own-llama) OWN=1; shift;; --dry-run) DRY=1; shift;; --uninstall) UNINSTALL=1; shift;; --build) BUILD=1; shift;; --bin-dir) BINDIR=$2; shift 2;;
+while [ $# -gt 0 ]; do case "$1" in --yes-unverified) UNVERIFIED_OK=1; shift;; --require-attestation) REQUIRE_ATT=1; shift;; --force) FORCE=1; shift;; --vulkan) VULKAN=1; shift;; --prefix) PREFIX=$2; shift 2;; --jobs) JOBS=$2; shift 2;; --no-apt) APT=0; shift;; --own-llama) OWN=1; shift;; --dry-run) DRY=1; shift;; --uninstall) UNINSTALL=1; shift;; --build) BUILD=1; shift;; --bin-dir) BINDIR=$2; shift 2;;
   -h|--help) sed -n 2,20p "$0"; exit 0;; *) echo "unknown option: $1"; exit 1;; esac; done
 say() { printf '\n== %s\n' "$*"; }
 
@@ -121,15 +123,16 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   if [ "${ATT_FAILED:-0}" = 1 ]; then
     echo "checked:     sha256 of the download against SHA256SUMS of the same release (finds a damaged download)"
     echo "NOT checked: who built the file (build attestation): $ATT_WHY"
-    echo "REFUSED: the build attestation was checked and FAILED. Nothing was installed. --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 only cover a check that could not run (gh missing, not logged in, GitHub unreachable); they never override a failed one."; exit 1
+    echo "REFUSED: the build attestation was checked and FAILED. Nothing was installed. A check that could not run (gh missing, not logged in, GitHub unreachable) does not stop an install; a failed one always does and nothing overrides it."; exit 1
   fi
   if [ "${ATT_OK:-0}" = 1 ]; then
     echo "checked: build attestation verified (gh): built by this repository's release workflow"
   else
     echo "checked:     sha256 of the download against SHA256SUMS of the same release (finds a damaged download)"
     echo "NOT checked: who built the file (build attestation): $ATT_WHY"
-    if [ $UNVERIFIED_OK = 1 ]; then echo "WARNING: continuing without the build attestation because --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given."
-    else echo "REFUSED: the build attestation could not be checked. Nothing was installed. Log in with gh and run this again, or accept the risk with --yes-unverified (or MOE_CACHE_ALLOW_UNVERIFIED=1). Check by hand: gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache"; exit 1; fi
+    if [ $REQUIRE_ATT = 1 ]; then echo "REFUSED: --require-attestation / MOE_CACHE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked. Nothing was installed. Log in with gh and run this again. Check by hand: gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache"; exit 1
+    elif [ $UNVERIFIED_OK = 1 ]; then echo "WARNING: continuing without the build attestation because --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given."
+    else echo "moe-cache: installing on the sha256 check alone (it finds a damaged download, not who built the file). To check the build as well: install gh, run gh auth login, then gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache on the downloaded file; --require-attestation makes the installer insist on it."; fi
   fi
   say "2/3 unpack (into a temporary folder; the old version stays until the new one is complete)"
   tar -tzf "$TMP/$REL_NAME.tar.gz" | awk -v n="$REL_NAME/" 'index($0, n) != 1 || $0 ~ /\.\.\//{bad=1} END{exit bad}' || { echo "REFUSED: the tarball has files outside $REL_NAME/"; exit 1; }

@@ -20,8 +20,9 @@
 #   -Root DIR    install somewhere else (default %LOCALAPPDATA%\moe-cache). A NEW install in another folder keeps its own settings, key and chats in DIR\cache\moe-cache
 #                (not shared with other kits); an install that already exists keeps using the cache it had.
 #   -NoPath      do not touch the PATH
-#   -YesUnverified  install even though the build attestation could not be checked (gh missing / not logged in / GitHub unreachable; a verification that ran and FAILED is never overridden); same as $env:MOE_CACHE_ALLOW_UNVERIFIED='1'
-#                (the only way with `| iex`). The sha256 check is never skipped.
+#   -RequireAttestation  refuse to install unless gh verified the build attestation (the strict mode; same as $env:MOE_CACHE_REQUIRE_ATTESTATION='1'). Without it a missing gh (not installed / too old /
+#                not logged in / GitHub unreachable) does NOT stop the install: the sha256 check runs, the output says the attestation was not checked and how to check it by hand. A verification that ran and FAILED always refuses.
+#   -YesUnverified  kept for old command lines: only changes the wording to a warning (the install no longer needs it). The sha256 check is never skipped.
 #   -BaseUrl U   where the release files are (a folder or an https address; default this release's GitHub download address)
 # With `| iex` no flags can be given: use the read-first form above, or  & ([scriptblock]::Create((irm URL))) -Uninstall
 [CmdletBinding()]
@@ -33,7 +34,8 @@ param(
     [switch]$DryRun,
     [switch]$NoPath,
     [switch]$Force,
-    [switch]$YesUnverified
+    [switch]$YesUnverified,
+    [switch]$RequireAttestation
 )
 
 $Repo = 'IbrahimSiddiqui007/moe-cache'
@@ -251,14 +253,15 @@ function Install-MoeCache {
             if ($attFailed) {
                 Say 'checked:     sha256 of the download against SHA256SUMS-windows of the same release (finds a damaged download)'
                 Say "NOT checked: who built the file (build attestation): $attWhy"
-                throw 'REFUSED: the build attestation was checked and FAILED. Nothing was installed. -YesUnverified / MOE_CACHE_ALLOW_UNVERIFIED=1 only cover a check that could not run (gh missing, not logged in, GitHub unreachable); they never override a failed one.'
+                throw 'REFUSED: the build attestation was checked and FAILED. Nothing was installed. A check that could not run (gh missing, not logged in, GitHub unreachable) does not stop an install; a failed one always does and nothing overrides it.'
             }
             if ($attOk) { Say "checked: build attestation verified (gh): built by this repository's release workflow" }
             else {
                 Say 'checked:     sha256 of the download against SHA256SUMS-windows of the same release (finds a damaged download)'
                 Say "NOT checked: who built the file (build attestation): $attWhy"
-                if ($YesUnverified -or $env:MOE_CACHE_ALLOW_UNVERIFIED -eq '1' -or $env:MOE_CACHE_SKIP_ATTESTATION -eq '1') { Say 'WARNING: continuing without the build attestation because -YesUnverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given.' }
-                else { throw 'REFUSED: the build attestation could not be checked. Nothing was installed. Log in with gh and run this again, or accept the risk with -YesUnverified (or $env:MOE_CACHE_ALLOW_UNVERIFIED=''1''; the only way with | iex). Check by hand: gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache' }
+                if ($RequireAttestation -or $env:MOE_CACHE_REQUIRE_ATTESTATION -eq '1') { throw 'REFUSED: -RequireAttestation / MOE_CACHE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked. Nothing was installed. Log in with gh and run this again. Check by hand: gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache' }
+                elseif ($YesUnverified -or $env:MOE_CACHE_ALLOW_UNVERIFIED -eq '1' -or $env:MOE_CACHE_SKIP_ATTESTATION -eq '1') { Say 'WARNING: continuing without the build attestation because -YesUnverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given.' }
+                else { Say 'moe-cache: installing on the sha256 check alone (it finds a damaged download, not who built the file). To check the build as well: install gh, run gh auth login, then gh attestation verify FILE -R IbrahimSiddiqui007/moe-cache on the downloaded file; -RequireAttestation makes the installer insist on it.' }
             }
             Say '2/3 unpack (into a temporary folder; the old kit stays until the new one is complete)'
             if (Test-Path -LiteralPath $stage) { Remove-Tree $stage }
