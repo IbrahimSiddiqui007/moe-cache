@@ -10,13 +10,13 @@
 # -Ram: GB for the launcher (the plugin run also gets a Windows job memory limit of that size); -FlushOther: OTHER model files/folders totalling more than
 # the machine's RAM (never the model under test). Environment: none needed (the plugin DLL is -Lib). Windows has no cgroup for the stock run: use a
 # model bigger than the RAM (the comparison is then memory-limited on both sides by the machine itself).
-# -Mtp auto|on|off: the launcher's MTP choice (I43), for both kinds (stock gets the same arguments): auto = the launcher's default, which is OFF since
-# 0.3.10 (drafting is opt-in, in agent mode too; up to 0.3.9.2 auto was on with --agent: runs from then are MTP-on runs, compare them with -Mtp on);
-# on = --mtp (stops if not possible); off = --no-mtp. Use a separate -OutDir per setting.
+# -Mtp off|on|auto: the launcher's MTP choice (I43), for both kinds (stock gets the same arguments). off (the default here, DEFAULTS-1613) = --no-mtp --no-ngram: our speed
+# tests run drafting-free; on = --mtp (stops if not possible); auto = the launcher's user default, which is ON since DEFAULTS-1613 (owner 2026-12-21; it was off in 0.3.10,
+# on with --agent up to 0.3.9.2). Use a separate -OutDir per setting.
 param([Parameter(Mandatory = $true)][string]$OutDir, [Parameter(Mandatory = $true)][string]$Model, [Parameter(Mandatory = $true)][string]$Alias,
       [Parameter(Mandatory = $true)][int]$Ram, [Parameter(Mandatory = $true)][string]$FlushOther, [string]$Order = "stock,mc,mc,stock", [int]$Port = 8099,
       [string]$LlamaServer = "C:\llama-vk\llama-server.exe", [string]$Lib = "C:\moe-cache-kit\ggml-moe-cache-api3.dll", [string]$Repo = "C:\moe-cache",
-      [string]$Sessions = "", [ValidateSet("auto", "on", "off")][string]$Mtp = "auto")
+      [string]$Sessions = "", [ValidateSet("auto", "on", "off")][string]$Mtp = "off")
 $ErrorActionPreference = "Continue"
 if (-not $Sessions) { $Sessions = Join-Path $Repo "tests\agent_sessions" }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -48,7 +48,7 @@ if (-not (Test-Path $csv)) { Add-Csv "run,kind,session,requests,task_s,pauses_s,
 
 # the stock command: what the launcher prints for --agent (computed once; dry run, nothing starts)
 $env:MOE_CACHE_LIB = $Lib
-$mtpFlag = @(switch ($Mtp) { "on" { "--mtp" } "off" { "--no-mtp" } default { } })
+$mtpFlag = @(switch ($Mtp) { "on" { "--mtp", "--no-ngram" } "off" { "--no-mtp", "--no-ngram" } default { } })
 $dry = @(& python $launcher server $Model --agent --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --dry-run @mtpFlag "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
 $m = @($dry | Where-Object { $_ -match "llama-server\.exe" })
 if ($m.Count -eq 0) { Log "could not get the launcher's command (dry run printed no llama-server line)"; $dry | ForEach-Object { Log "  $_" }; exit 1 }

@@ -2194,16 +2194,21 @@ def is_dense_model(path):
         return False
 
 
-# MODELS-1364: no MTP by default on qwen4exp (an --mtp still turns it on). Evidence: Qwen4-35B Q4_K_M only, our test laptop; other models of the architecture not tried.
-MTP_QWEN4_WHY = ("a qwen4exp model (Qwen4): in our test laptop runs of Qwen4-35B at 32k, greedy answers with MTP differed from answers without it and "
-                 "some MTP runs ran out of GPU memory")
+# MODELS-1364 (12-04) held MTP back on qwen4exp (Qwen4) for two laptop findings at 32k: greedy answers differed with MTP, and some MTP runs ran out of GPU memory. DEFAULTS-1613 (owner
+# 2026-12-21: drafting is ON for users) drops the hold: the out-of-memory runs came before the MTP draft got its own GPU budget (LAUNCHER-813, 12-10) and the served-OOM edge
+# (LAUNCHER-1433); the PC run n1211 fk_mtp_q4 (Qwen4-35B-A3B UD-Q4_K_M --mtp, 64k, 6 turns, forecast) had no OOM and no empty answer; a load or a start check that still fails with
+# MTP on restarts once without it (mtp_strip / run_child). Greedy answers that differ with MTP are not Qwen4's alone (DECODE-1427: Qwen4 and Qwen3.6 lines both differ on 2 of 3
+# prompts; the target verifies every token, only the rounding of the batched check differs); the start line says the output can differ.
+MTP_QWEN4_WHY = None
 
 
-def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, held=None):
+def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, held=None, loud=None):
     """Multi-token prediction (I43): the model's own draft head (blk.N.nextn.*) guesses the next 2 tokens, the model checks them in one step; the
-    output can differ slightly for some models (GLM-5.3 code text did). want: True (--mtp), False (--no-mtp), None (default: off; owner 2026-12-07, DEFAULTS-1148:
-    drafting is opt-in only, never a default). agent: True only where the TOKEN_MODES row mtp is on by default (mtp_choice() reads it; its status is "opt-in", so
-    today never); then a dense model (LAUNCHER-1133, measured slower) and a `held` reason (MTP_QWEN4_WHY) still keep it off. -> (on, one-line reason or None)."""
+    output can differ slightly for some models (GLM-5.3 code text did). want: True (--mtp), False (--no-mtp), None (default). agent: the default is on
+    (DEFAULTS-1613, owner 2026-12-21: drafting is ON for users, OFF only in our own speed tests, which pass --no-mtp; mtp_choice() reads the TOKEN_MODES row mtp, or an --approx
+    tier asked for it); a dense model (LAUNCHER-1133, measured slower) and a `held` reason still keep it off by default, said. loud: agent mode (also says when a model
+    has no head); None = the same as agent. -> (on, one-line reason or None)."""
+    loud = agent if loud is None else loud
     if user_spec:
         return False, "moe-cache: MTP: speculative decoding set by your own arguments (--spec-type / --model-draft): left as given"
     if want is False:
@@ -2213,20 +2218,20 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
                else "the model has no MTP head (no blk.N.nextn.* tensors)")
         if want:
             raise SystemExit(f"--mtp: {why}")
-        return False, (f"moe-cache: MTP off: {why}" if agent else None)
+        return False, (f"moe-cache: MTP off: {why}" if (loud or (agent and declared)) else None)
     if not server_has:
         if want:
             raise SystemExit("--mtp: this llama-server has no MTP speculative decoding (no draft-mtp in its --help for --spec-type); a newer llama.cpp has it")
         return False, (f"moe-cache: MTP off: the model has an MTP head but this llama-server lacks --spec-type draft-mtp (a newer llama.cpp has it; {MTP_GAIN})"
-                       if agent else None)
+                       if (agent or loud) else None)
     if dense and not want:
         return False, f"moe-cache: MTP off: {MTP_DENSE_WHY}; --mtp turns it on"
     if held and not want:
-        return False, (f"moe-cache: MTP off: {held}; --mtp turns it on" if agent else None)
+        return False, (f"moe-cache: MTP off: {held}; --mtp turns it on" if (agent or loud) else None)
     if want or agent:
-        return True, (f"moe-cache: MTP on: the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(MTP_ARGS)} "
+        return True, (f"moe-cache: MTP on{'' if want else ' (the default)'}: the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(MTP_ARGS)} "
                       f"(the output can differ slightly for some models; {MTP_GAIN}){'' if want else '; --no-mtp turns it off'}")
-    return False, (f"moe-cache: MTP off (drafting is opt-in, never a default, in agent mode too): this model has an MTP head; --mtp turns it on for "
+    return False, (f"moe-cache: MTP off (the MTP row of the mode table is off in this build): this model has an MTP head; --mtp turns it on for "
                    f"faster decode ({MTP_GAIN}; the output can differ slightly for some models)")
 
 
@@ -2441,13 +2446,9 @@ def mtp_sidecar_planned(want, model, extra, exact):
 
 
 def mtp_held(model):
-    """The reason this model's own MTP head is not on by default (MTP_QWEN4_WHY), or None."""
-    try:
-        planner_path()
-        from gguf_plan import model_key
-        return MTP_QWEN4_WHY if (model_key(model) or "").startswith("qwen4exp") else None
-    except Exception:
-        return None
+    """The reason this model's own MTP head is not on by default, or None. None for every model since DEFAULTS-1613 (the qwen4exp hold is dropped, see MTP_QWEN4_WHY); kept as the
+    one place a measured per-model hold would go."""
+    return MTP_QWEN4_WHY
 
 
 def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense, tier=False):
@@ -2458,22 +2459,44 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense,
     and the table does not gate it (it is treated as agent mode was before: on where the model and server allow it, else off with the reason)."""
     import moe_cache_approx as ax
     agent_mode = agent
-    agent = (agent and ax.default_on("mtp")) or bool(tier)      # the default-on in agent mode follows the table (row mtp: "opt-in", owner 2026-12-07); --mtp or a tier asks for it
+    agent = ax.default_on("mtp") or bool(tier)          # DEFAULTS-1613: the default-on follows the table (row mtp "kept", owner 2026-12-21) in every mode, not only --agent; --mtp or a tier asks for it
     side = found = None
     if not head and want is not False and not user_spec and (want or agent or agent_mode):        # agent mode still says a separate head file is there
         found = mtp_sidecar(model)
         if found and want:
             side, head = found, found[1]
     held = mtp_held(model)
-    on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held)
+    on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held, loud=agent_mode)
     if not on and not why and held and head and agent_mode and want is None and not user_spec:
-        why = f"moe-cache: MTP off: {held}; --mtp turns it on"        # agent mode still says why a held-back head is not used (it was told before MTP became opt-in)
+        why = f"moe-cache: MTP off: {held}; --mtp turns it on"        # agent mode still says why a held-back head is not used
     if found and not side:
         why = (why + "; " if why else "moe-cache: MTP off: ") + (f"a separate MTP head file {os.path.basename(found[0])} is next to the model: --mtp uses it "
                                                                   "(a separate head measured slower on our test machines with a model bigger than RAM)")
     if why and side:
         why += f" (the head is the separate file {os.path.basename(side[0])}{', loaded with -md' if on else ''})"
     return on, why, side
+
+
+def mtp_will_run(a, ls, model, extra, dense=False):
+    """DEFAULTS-1613: True when mtp_args will put MTP on for this start (your --mtp, or the default for a model with a head and a llama-server with draft-mtp), for the rules
+    decided before it that were measured with MTP off (LAUNCHER-1477's -ub 4096 for Qwen3.6-35B-A3B). Quiet; False on any doubt."""
+    if getattr(a, "mtp", None) is True:
+        return True
+    if getattr(a, "mtp", None) is False or getattr(a, "exact", False) or getattr(a, "stock", False) or dense:
+        return False
+    if arg_after(extra, "--spec-type", "--model-draft", "-md") is not None:
+        return False
+    try:
+        import moe_cache_approx as ax
+        if not ax.default_on("mtp") or mtp_held(model):
+            return False
+        planner_path()
+        from gguf_plan import mtp_layers
+        if not mtp_layers(model)[0]:
+            return False
+        return "draft-mtp" in ls_help(ls)
+    except Exception:
+        return False
 
 
 class MtpArgs(list):
@@ -2520,12 +2543,21 @@ def draft_n_max_env():
     return v if v.isdigit() and int(v) > 0 else None
 
 
-def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False):
+def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False, stock=False):
     """The --spec-* arguments for the model's MTP head (see mtp_decide), and says why in one line. Reads the GGUF header and, only when the model
-    has a head, llama-server --help."""
+    has a head, llama-server --help. stock: --stock (the comparison arm) keeps the default off; --mtp still turns it on (DEFAULTS-1613)."""
     user_spec = arg_after(extra, "--spec-type", "--model-draft", "-md") is not None
+    if not user_spec:
+        # DEFAULTS-1613: with MTP on by default, speculation you set anywhere the server reads it (a --spec-type= / -hfd argument, LLAMA_ARG_SPEC_TYPE, a draft model's variable,
+        # a config.ini preset) is yours: the launcher adds nothing on top (the same readers as mtp_in_args)
+        try:
+            user_spec = bool(spec_type_values([str(x) for x in extra], os.environ)) or any(resolve_draft_model([str(x) for x in extra], os.environ))
+        except Exception:
+            user_spec = False
     if exact:                       # LAUNCHER-984: --exact turns every token-changing mode off (an explicit --mtp is refused in approx_stage)
         return []
+    if stock and want is None:
+        return []                   # DEFAULTS-1613: --stock is the plain llama.cpp comparison arm: no drafting unless you ask (--mtp)
     try:
         planner_path()
         from gguf_plan import mtp_layers
@@ -3014,10 +3046,16 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
             second = dict(probe, run=probe["run_again"], retry_done=True) if probe.get("run_again") else None
             rc2, seen2 = run_child_once(new[0], new[1], port, expect_plugin, mem_limit, allow_sleep, final=True, mtp_added=mtp_added, **({"probe": second} if second else {}))
             if seen2.get("probe_bad") and not STOP_ASKED:
+                rc3 = _start_without_mtp(probe, new[0], new[1], seen2["probe_bad"], port, expect_plugin, mem_limit, allow_sleep)
+                if rc3 is not None:
+                    return rc3
                 START_CHECK_DONE.set()
                 say(probe_refusal(probe, seen2["probe_bad"], retried=True), err=True)
                 return 3
             return rc2
+        rc3 = _start_without_mtp(probe, cmd, env, seen["probe_bad"], port, expect_plugin, mem_limit, allow_sleep)
+        if rc3 is not None:
+            return rc3
         START_CHECK_DONE.set()
         say(probe_refusal(probe, seen["probe_bad"], retried=False), err=True)
         return 3
@@ -3056,9 +3094,26 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
     return rc
 
 
-def probe_refusal(probe, why, retried):
+def _start_without_mtp(probe, cmd, env, why, port, expect_plugin, mem_limit, allow_sleep):
+    """DEFAULTS-1613: the start check failed on a server with the MTP the launcher put on (the default): one more start without it (probe["mtp_retry"], set up by
+    start_check_config). None when there is nothing to take off (your own --mtp or speculation, MTP off) or a stop came; else the exit code (3 = garbage without MTP too)."""
+    m = probe.get("mtp_retry") if probe else None
+    got = m(cmd, why) if m and not STOP_ASKED else None
+    if not got:
+        return None
+    new_cmd, run3 = got
+    third = dict(probe, run=run3, retry_done=True, say_ok=probe.get("say_ok_mtp"))
+    rc3, seen3 = run_child_once(new_cmd, env, port, expect_plugin, mem_limit, allow_sleep, final=True, mtp_added=False, probe=third)
+    if seen3.get("probe_bad") and not STOP_ASKED:
+        START_CHECK_DONE.set()
+        say(probe_refusal(probe, seen3["probe_bad"], retried=True, without_mtp=True), err=True)
+        return 3
+    return rc3
+
+
+def probe_refusal(probe, why, retried, without_mtp=False):
     """The text of a refused start (ENGINE-1617): what happened, with which settings, what to try."""
-    first = f"moe-cache: start check FAILED: llama-server answered a plain 8-token request with {why}" + (" again, after the restart at -ub 2048" if retried else "") + \
+    first = f"moe-cache: start check FAILED: llama-server answered a plain 8-token request with {why}" + (" again, after the restart without MTP" if without_mtp else " again, after the restart at -ub 2048" if retried else "") + \
             f" (settings: {probe.get('settings', 'as planned')}). Its answers would be garbage, so it was stopped. "
     tries = ("Try: --exact (plain llama.cpp settings), a smaller --ub, --no-long-prompt, -- -fa off, or a different --n-cpu-moe; if --exact fails too the cause is the model file or "
              "this llama.cpp build: report it with the model name, the build and the first lines above (the project's GitHub issues). --no-start-check (or MOE_CACHE_START_CHECK=0) starts without the check.")
@@ -3861,7 +3916,7 @@ SERVER_HELP = """\
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012, docs/results/archive/results-old-laptop.md section 31).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
 --exact    (NOT "plain llama-server": the launcher still sets -fa on, a -fitt margin for a dense model, --load-mode mmap, --no-warmup, -ub, --cache-ram and CPU pinning, and one start line names them; pass your own value after -- to replace one) turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
-           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured; MTP drafting is opt-in with --mtp, in agent mode too); the KV cache stays f16 unless it cannot fit the GPU at all
+           llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured) and drafting (MTP where the model has the head; prompt n-gram for a dense Qwen3 that fits the GPU whole); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
            it under <cache>/autotune/. Later starts use the stored pick. --retune measures again. --exact and every flag of yours win (a dimension you set is left alone); --dry-run and --plan-json only show the stored pick
@@ -3926,10 +3981,12 @@ SERVER_HELP = """\
 --no-auto-fit  dense model: pass -ngl 99 again (a file bigger than the GPU then aborts at load)
 --no-starter  do not start from the shipped usage profile for this model family when you have no profile yet (the shipped agent one profiles/<arch>-<layers>x<experts>.agent.usage if shipped, else profiles/<arch>-<layers>x<experts>.usage)
 --mtp / --no-mtp  multi-token prediction with the model's own draft head (blk.N.nextn.*, e.g. Qwen3.6, GLM-5.3): --spec-type draft-mtp --spec-draft-n-max 2.
-           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). Opt-in today: off by default, in --agent mode too,
-           until a per-model quality and speed check passes (owner 2026-12-21: drafting is meant to be on for users where that check passed, and off in our own speed tests); one line says why it is on or off
+           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). ON BY DEFAULT
+           for a MoE model with the head inside its file (owner 2026-12-21: drafting is on for users, off only in our own speed tests, which pass --no-mtp --no-ngram); off for a dense model
+           (measured slower), a separate head file, --stock and --exact, and when the plan cannot fit the GPU with the draft; a start check that fails with MTP on, or a load out of GPU memory,
+           restarts once without it. One line says why it is on or off
 --ngram / --no-ngram  prompt n-gram drafting (--spec-type ngram-simple, no draft model, no extra weights): copies a run of tokens already in the prompt or the answer and lets the model check it,
-           so answers that repeat the prompt (rewrite, fix, summarise-with-quotes) decode several times faster and others are unchanged. Used by default only where it was measured (see the start line); MOE_CACHE_NGRAM=0 and --exact turn it off;
+           so answers that repeat the prompt (rewrite, fix, summarise-with-quotes) decode several times faster and others are unchanged. ON BY DEFAULT where it was measured (a dense Qwen3 wholly on the GPU; see the start line); --no-ngram, MOE_CACHE_NGRAM=0 and --exact turn it off;
            drafting in your own --spec-type / -md / --draft* arguments wins
 --no-sampling-defaults  do not pass the model card's sampling settings. By default, for Qwen3 / 3.5 / 3.6 / 3.8 / Qwen3-Next (MoE and dense) and GLM models,
            top-k and min-p follow the official card; temperature and top-p only when the server fixes the mode (--reasoning on|off,
@@ -4581,11 +4638,25 @@ def server(argv):
             a2.autotune_probe = getattr(a, "autotune_probe", False)
             say("moe-cache: start check: an earlier start with these settings (-ub 4096, the long-prompt mode) answered a plain request with garbage: planning this start at -ub 2048 (a changed model file, server build or plugin is checked at 4096 again)")
             plan = launch_plan(a2, extra2, argv2)
+            a2._ub2048_replan = True
             a = a2
     except SystemExit:
         raise
     except Exception as e:           # never block a start by the check's own re-plan: the 4096 plan stays and the check runs as usual
         say(f"moe-cache: start check: could not plan at -ub 2048 ({type(e).__name__}: {e}); the plan stays", err=True)
+    try:
+        if start_check_mtp_bad(a, plan):         # DEFAULTS-1613: an earlier start with this plan answered wrongly with MTP on and right without it: plan it again without MTP
+            argv_m = _with_no_mtp(_with_ub_2048(full_argv) if getattr(a, "_ub2048_replan", False) else full_argv)
+            a2, extra2, argv2 = parse_server(argv_m)
+            a2.autotune_probe = getattr(a, "autotune_probe", False)
+            say("moe-cache: start check: an earlier start with these settings answered a plain request wrongly with MTP on and rightly without it: this start runs without MTP "
+                "(a changed model file, server build or plugin is checked with MTP again; --mtp turns it on anyway)")
+            plan = launch_plan(a2, extra2, argv2)
+            a = a2
+    except SystemExit:
+        raise
+    except Exception as e:
+        say(f"moe-cache: start check: could not plan without MTP ({type(e).__name__}: {e}); the plan stays", err=True)
     if not a.dry_run:
         plan_file_stage(a, plan)                      # the final plan (after the canary), and not over the file of a server that already holds the port
     return run_launch_plan(plan)
@@ -7748,7 +7819,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     a.lp_shape35 = False
     if (not a.long_prompt and ax.default_on("long-prompt") and not getattr(a, "no_long_prompt", False) and not a.exact and not a.stock and not stock and not dense
             and getattr(a, "partial_offload", False) and LP35_MIN_CTX <= ctx <= LP35_MAX_CTX and has_gpu() and vulkan_listing(listing)
-            and not a.mtp and not any(x == "--spec-type" for x in extra) and a.ub == "auto" and not any(x in ("-ub", "--ubatch-size") for x in extra)
+            and not mtp_will_run(a, ls, a.model, extra, dense) and not any(x == "--spec-type" for x in extra) and a.ub == "auto" and not any(x in ("-ub", "--ubatch-size") for x in extra)
             # Opus critic of 8d355ee9 (MED): measured with the f16 KV cache only; -ub 4096 + q8_0 KV read prompts 42 % slower (item 351, 1244b). A --fast mode, --approx, or your own KV
             # type keeps the usual micro-batch. Windows is checked explicitly (the rule was measured on Windows + AMD Vulkan, R19); the RAM side is the 64k-128k context bound (256k went over the 24 GB budget).
             and not a.fast and not getattr(a, "approx_kv", False) and not own_kv and machine.windows
@@ -7801,6 +7872,40 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         tk, tv = getattr(a, "dense_kv_types", None) or ("q8_0", "q8_0")
         extra += ["-ctk", tk, "-ctv", tv]
     return kv_q8
+
+
+def mtp_strip(cmd, added):
+    """DEFAULTS-1613: `cmd` without the MTP arguments the launcher added (`added`: mtp_args' (flag, value) pairs); each pair is taken out once. Your own speculation flags
+    are never in `added` (mtp_args adds nothing when you set them)."""
+    out = [str(x) for x in cmd]
+    pairs = [(str(added[i]), str(added[i + 1])) for i in range(0, len(added) - 1, 2)]
+    for f, v in pairs:
+        for i in range(len(out) - 1):
+            if out[i] == f and out[i + 1] == v:
+                del out[i:i + 2]
+                break
+    return out
+
+
+def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, mtp_list):
+    """DEFAULTS-1613 (owner 2026-12-21: drafting ON for users): MTP on by default is taken off again, said, when the plan cannot fit the card AT ALL with the MTP draft
+    (hard_room_mib < 0: weights besides the experts + KV cache + the smallest compute buffer + the draft + the reserve are more than the free GPU memory with every expert
+    on the CPU). The draft goes before the KV cache is cut to q8_0 (kv_fit_stage) and before any layer: it is the one part of the plan that is a speed extra. Your own --mtp is
+    kept (said by the plan's no-fit lines as before). Returns (tuned, desk_kw, ub_asked, mtp_list); mtp_list is empty when MTP was taken off (extra is changed in place)."""
+    if not mtp_list or not getattr(mtp_list, "added", False) or getattr(a, "mtp", None) is True or not tuned:
+        return tuned, desk_kw, ub_asked, mtp_list
+    hr = tuned.get("hard_room_mib")
+    if hr is None or hr >= 0:
+        return tuned, desk_kw, ub_asked, mtp_list
+    draft = next((r.get("value") for r in (tuned.get("inputs") or []) if r.get("setting") == "mtp_draft_mib"), None)
+    kept = mtp_strip(extra, list(mtp_list))
+    extra[:] = kept
+    a.mtp_fit_off = (f"the plan does not fit the GPU with the MTP draft ({-int(hr)} MiB short with every expert on the CPU"
+                     + (f"; the draft takes {int(draft)} MiB" if isinstance(draft, (int, float)) else "") + ")")
+    a.lp_retune = True
+    t2, desk2, ub2 = tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
+    say(f"moe-cache: MTP off: {a.mtp_fit_off}, so this start runs without it (--mtp keeps it on and plans with less room)", err=True)
+    return (t2 or tuned), (desk2 if t2 else desk_kw), (ub2 if t2 else ub_asked), MtpArgs()
 
 
 def kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, dense=False):
@@ -10041,7 +10146,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
 
 
 
-NGRAM_DEFAULT_ON = False             # DECODE-1612 (owner box "Yes, build it" 12-21; owner: drafting is ON for users inside its measured scope, OFF in our own speed tests): opt-in (--ngram / MOE_CACHE_NGRAM=1) until the PC confirm on the launcher path passes and the owner's box says so; then main flips it
+NGRAM_DEFAULT_ON = True              # DEFAULTS-1613 (owner 2026-12-21: "why is MTP and [n-gram] not already on? ... Why do we have to turn something on?"): drafting is ON for users inside its measured scope (dense qwen3 wholly on the GPU), OFF only in our own speed tests (chainkit arms pass --no-ngram, TOOLS-1614); --no-ngram / MOE_CACHE_NGRAM=0 / --exact turn it off
 NGRAM_ARCHS = ("qwen3",)            # GGUF general.architecture values measured: Qwen3-4B-Instruct-2507 (dense) only; a hybrid / recurrent file is never in scope (checkpoints, not measured)
 NGRAM_ARGS = ["--spec-type", "ngram-simple"]
 NGRAM_MEASURED = ("Qwen3-4B Q4_K_M on our test laptop (RTX 4060, Vulkan b12969 build, one pass, forecast): a typo-fix answer 7.4x decode (74.8 to 553.8 tok/s), chat / extract / rewrite 0.98-1.00x, "
@@ -10087,7 +10192,7 @@ def ngram_decide(want, f):
     if off_by_you:
         return False, f"moe-cache: n-gram drafting off ({'--no-ngram' if want is False else 'MOE_CACHE_NGRAM=0'})", bool(f.get("in_scope_hint"))
     if not (NGRAM_DEFAULT_ON or asked):
-        return False, "n-gram drafting is not on by default yet (--ngram or MOE_CACHE_NGRAM=1 turns it on)", False
+        return False, "n-gram drafting is off by default in this build (--ngram or MOE_CACHE_NGRAM=1 turns it on)", False
     why = None
     if f.get("stock"):
         why = "--stock is the comparison arm"
@@ -10114,7 +10219,8 @@ def ngram_decide(want, f):
     elif not f.get("fits"):
         why = "the model does not fit the GPU whole together with the n-gram buffers (measured with the whole model on the GPU)"
     if why:
-        return False, f"moe-cache: n-gram drafting off: {why}", bool(asked)
+        # DEFAULTS-1613: with the default on, a model of the measured kind (qwen3, not recurrent) that loses it says why (a default the user would have had); other models stay quiet
+        return False, f"moe-cache: n-gram drafting off: {why}", bool(asked) or bool(NGRAM_DEFAULT_ON and f.get("in_scope_hint") and not f.get("recurrent"))
     return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}): copies runs of tokens already in the prompt or the answer and lets the model check them; "
                   f"{NGRAM_MEASURED}; --no-ngram or MOE_CACHE_NGRAM=0 turns it off"), True
 
@@ -10440,7 +10546,7 @@ def set_cmd_flag(cmd, name, value, also=()):
 
 def tune_mtp_ok(a, cmd):
     """LAUNCHER-1169 (test switch MOE_CACHE_TUNE_MTP=1, off by default): MTP drafting is an auto-tune candidate for a DENSE model with an MTP head on a llama-server that has
-    draft-mtp, when the plan has no drafting yet (otherwise MTP is opt-in: --mtp). False on any doubt."""
+    draft-mtp, when the plan has no drafting yet (a dense model is off by default: measured slower; --mtp turns it on). False on any doubt."""
     if os.environ.get("MOE_CACHE_TUNE_MTP") != "1" or (getattr(a, "plan_facts", None) or {}).get("model") != "dense" or "--spec-type" in cmd:
         return False
     try:
@@ -10812,7 +10918,7 @@ def _launch_plan(a, extra, argv, machine):
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
     # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
     extra += template_own_note(a, extra, model) if (a.exact or a.stock) else template_stage(a, extra, model, dry)
-    _mtp = mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False))
+    _mtp = mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False), stock=bool(getattr(a, "stock", False)))
     extra += _mtp
     mtp_added = bool(getattr(_mtp, "added", False))          # this plan's own answer: carried on the plan
     extra += ngram_args(a, ls, model, extra, ctx, machine, exact=a.exact)          # DECODE-1612: before the placement and fit stages below, so they plan with its buffers
@@ -10853,6 +10959,9 @@ def _launch_plan(a, extra, argv, machine):
     prompt_offload_stage(a, env, stock, gcache)
     a.plan_plugin = method != "none (stock)" and not a.prompt_offload       # the plugin's long-prompt GPU block is planned for only when the plugin runs it (LAUNCHER-1177; PROMPT-1362: not in the hybrid)
     tuned, desk_kw, ub_asked = tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
+    tuned, desk_kw, ub_asked, _mtp = mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, _mtp)
+    mtp_added = bool(getattr(_mtp, "added", False))
+    a.mtp_launcher_args = list(_mtp) if mtp_added else []          # DEFAULTS-1613: what a restart without MTP takes out (start check, load out of memory)
     kv_q8, tuned, desk_kw, ub_asked = kv_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked, dense)
     kv_q8, tuned, desk_kw, ub_asked = long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes, tuned, desk_kw, ub_asked)
     draft_memory_line(tuned)
@@ -11044,7 +11153,7 @@ def run_launch_plan(plan):
                 time.sleep(1)
         threading.Thread(target=opener, daemon=True).start()
     launcher_cache = LAUNCHER_CACHE[0]          # LAUNCHER-1200: the cache in this command is the launcher's own choice, not yours
-    def oom_retry():
+    def _oom_replan():
         """llama-server could not allocate GPU memory at load: measure the free memory again, plan again with it (never fewer CPU expert layers than
         before + 1) and return the new command; None when nothing can be changed (the user fixed --n-cpu-moe, or there is no GPU figure)."""
         what_cache = cache_oom_decision(cmd, launcher_cache, a.exact, plan.engine)
@@ -11125,6 +11234,18 @@ def run_launch_plan(plan):
         except Exception as e:
             say(f"moe-cache: llama-server ran out of GPU memory while loading; could not plan again ({e})", err=True)
             return None
+    def oom_retry():
+        """_oom_replan(), and DEFAULTS-1613: when the launcher put MTP on (the default), the one restart also runs without it, said: the draft context is GPU memory the plan
+        estimated (an out-of-memory load is a bug to guard against, not a reason for MTP off by default). The failed load is recorded as before, so the next start plans MTP
+        again with more expert layers on the CPU (mtp_served_edge_stage). Your own --mtp or speculation flags are kept."""
+        new = _oom_replan()
+        mt = list(getattr(a, "mtp_launcher_args", None) or [])
+        if new and mt and getattr(a, "mtp", None) is not True:
+            n2 = mtp_strip(new, mt)
+            if n2 != [str(x) for x in new]:
+                say("moe-cache: MTP off for this restart (its draft context takes GPU memory; the next start plans MTP again with this failed load counted); --no-mtp keeps it off", err=True)
+                return n2
+        return new
     def kv_retry():
         """llama.cpp aborted at load (the scheduler's hash set is full) with the quantized K and V cache this launcher chose (--fast, the MoE no-fit step, or the dense KV ladder:
         q8_0/q8_0, K q8_0 / V q4_0, q4_0/q4_0): start once more with the f16 cache. Never for your own types (-ctk / -ctv after --, or LLAMA_ARG_CACHE_TYPE_K / _V:
@@ -11218,15 +11339,17 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         return http(f"http://127.0.0.1:{port}/completion", body, api_key, timeout=timeout)
     key1 = pr.cache_key(model, cmd, env)
     can_retry = bool(pr.retry_cmd(cmd, ub_user, lp))
+    mtp_off = [str(x) for x in (getattr(a, "mtp_launcher_args", None) or [])] if getattr(a, "mtp", None) is not True else []
+    can_mtp = bool(mtp_off) and mtp_strip(cmd, mtp_off) != [str(x) for x in cmd]          # DEFAULTS-1613: MTP the launcher put on can be taken off for a restart
     probe = {"settings": settings(cmd)}
     def first_run():
         kind, why, cached, text = pr.run_full(post, pdir, key1, ub_n)
-        probe["first"] = (kind, why, text)
+        probe["first"] = probe["last"] = (kind, why, text)
         if kind == "ok":
             return True, "", cached
         if kind == "unchecked":
             return True, why, cached
-        if kind == "wrong" and not can_retry:
+        if kind == "wrong" and not can_retry and not can_mtp:
             return True, f"start check: {why}; with your own settings (or no long-prompt mode) there is no safe setting to compare with, so this is only a note", cached
         return False, why, cached
     probe["run"] = first_run
@@ -11239,6 +11362,7 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         def run_again():
             kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048)
             k1, w1, t1 = probe.get("first", ("garbage", why, ""))
+            probe["last"] = (kind, why2, text)
             if kind == "ok":
                 pr.cache_put(pdir, key1, "bad", w1)
                 return True, "", cached
@@ -11256,7 +11380,60 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         probe["run_again"] = run_again
         probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plugin changes"
         return new, env
+    def mtp_retry(prev, why):
+        """DEFAULTS-1613: (the command without the launcher's MTP, its check) for one more start, or None. Judged like the -ub restart: right without MTP = MTP is broken
+        with these settings (remembered: the next start plans without it, start_check_mtp_bad); the same wrong answer both ways = the model's own answer (passed); garbage = stop."""
+        if not can_mtp:
+            return None
+        new = mtp_strip(prev, mtp_off)
+        if new == [str(x) for x in prev]:
+            return None
+        ub3 = arg_after(new, "-ub", "--ubatch-size")
+        ub3 = int(ub3) if str(ub3 or "").isdigit() else 0
+        key_prev, key3 = pr.cache_key(model, prev, env), pr.cache_key(model, new, env)
+        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} with MTP on (the launcher's default): starting again once without MTP "
+            "(the rest of the plan is kept; --no-mtp turns it off yourself)", err=True)
+        def run3():
+            kind, why3, cached, text = pr.run_full(post, pdir, key3, ub3)
+            lk, lw, lt = probe.get("last", ("garbage", why, ""))
+            if kind == "ok":
+                pr.cache_put(pdir, key_prev, "mtp-bad", lw)
+                return True, "", cached
+            if kind == "unchecked":
+                return True, why3, cached
+            if kind == "wrong" and lk == "wrong" and text == lt:
+                pr.cache_put(pdir, key_prev, "ok", "same answer with and without MTP")
+                return True, ("start check: the same answer with MTP and without it (not the expected count): this model's own answer, not MTP; the check passed; this start runs "
+                              "without MTP, the next one with it"), cached
+            if kind == "wrong":
+                pr.cache_put(pdir, key_prev, "ok", "wrong with and without MTP, answers differ: no evidence against MTP")
+                return True, ("start check: neither start continued the count and the answers differ: no evidence against MTP, so it is NOT turned off for this file; "
+                              "this start runs without MTP, the next one with it (a note, not a refusal)"), cached
+            return False, why3, cached
+        return new, run3
+    probe["mtp_retry"] = mtp_retry
+    probe["say_ok_mtp"] = ("moe-cache: start check passed without MTP; MTP stays off for these settings until the model file, server build or plugin changes "
+                           "(--mtp turns it on anyway)")
     return {"probe": probe, "retry": retry}
+
+
+def start_check_mtp_bad(a, plan):
+    """DEFAULTS-1613: True when an earlier start with exactly this plan answered the start check wrongly with the launcher's MTP on and right without it (cache "mtp-bad"):
+    this start is planned with --no-mtp (said by the caller). Only for MTP the launcher put on."""
+    import moe_cache_probe as pr
+    if a.dry_run or a.plan_json or getattr(a, "mtp", None) is not None or not getattr(a, "mtp_launcher_args", None):
+        return False
+    env = dict(os.environ, **dict(plan.env + plan.key_env))
+    if not pr.applies(plan.cmd, env, disabled=bool(getattr(a, "no_probe", False))):
+        return False
+    return pr.cache_get(CACHE_DIR, pr.cache_key(plan.model, plan.cmd, env)) == "mtp-bad"
+
+
+def _with_no_mtp(argv):
+    """--no-mtp before the first bare "--" (what follows it is llama-server's own)."""
+    argv = list(argv)
+    i = argv.index("--") if "--" in argv else len(argv)
+    return argv[:i] + ["--no-mtp"] + argv[i:]
 
 
 def warm_save_wait(n_tokens, last_tokens, bytes_per_token, poll=10, idle_polls=2, per_gb=20, small_wait=180, small_per_gb=30, small_cap=600):

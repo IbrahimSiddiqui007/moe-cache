@@ -23,7 +23,7 @@ check(all(m["status"] in ("won", "kept", "lost", "unmeasured", "opt-in") and m["
 check(all("owner" in m["reason"] for m in ax.TOKEN_MODES if m["status"] == "opt-in"), "an opt-in row names the owner decision that keeps it off")
 check(all("owner" in m["reason"] and ("approximate" in m["reason"] or "not measured" in m["reason"]) for m in ax.TOKEN_MODES if m["status"] == "kept"),
       "a 'kept' row says the owner kept it, and that it is approximate or not measured")
-check(ax.default_ids() == ["kv-fit", "long-prompt", "tune-ub"], f"today's rows on by default (2026-12-03; MTP opt-in since 2026-12-07): 8-bit KV only when f16 cannot fit, long-prompt (f16, not measured) from 32k, auto-tune's micro-batch (tune-ub); the q8_0 KV default from 128k (kv8) and the dense 4-bit KV steps are off ({ax.default_ids()})")
+check(ax.default_ids() == ["kv-fit", "long-prompt", "mtp", "tune-ub"], f"today's rows on by default (2026-12-03; MTP on again since 2026-12-21, DEFAULTS-1613): MTP drafting, 8-bit KV only when f16 cannot fit, long-prompt (f16, not measured) from 32k, auto-tune's micro-batch (tune-ub); the q8_0 KV default from 128k (kv8) and the dense 4-bit KV steps are off ({ax.default_ids()})")
 check(all(m["status"] == "lost" and "2026-11-09" in m["reason"] for m in ax.TOKEN_MODES if m["id"] in ("fast1", "fast2", "fewer", "approx-tiers")), "expert skipping and the tiers are marked lost with the 2026-11-09 screen as the reason, so off by default")
 
 def cmd(r):
@@ -106,10 +106,11 @@ gguf_plan_mtp, mc_ls_help = gguf_plan.mtp_layers, mc.ls_help
 gguf_plan.mtp_layers = lambda model: (1, 1); mc.ls_help = lambda ls: "--spec-type draft-mtp"
 mc.say = lambda s, err=False: None
 try:
-    # owner 2026-12-07 (DEFAULTS-1148): drafting is opt-in only, never a default, in agent mode too
-    check(ax.token_mode("mtp")["status"] == "opt-in" and not ax.default_on("mtp") and "mtp" not in ax.default_ids(), "row mtp is opt-in: never on by default")
-    check(mc.mtp_args(None, True, "ls", "m.gguf", []) == [], "MTP head + agent mode: off by default")
-    check(mc.mtp_args(None, False, "ls", "m.gguf", []) == [], "no agent mode: MTP stays off by default")
+    # DEFAULTS-1613 (owner 2026-12-21): drafting is ON for users (off only in our speed tests, which pass --no-mtp); the 12-07 opt-in was a misread
+    check(ax.token_mode("mtp")["status"] == "kept" and ax.default_on("mtp") and "mtp" in ax.default_ids(), "row mtp is on by default (kept: owner decision)")
+    check(mc.mtp_args(None, True, "ls", "m.gguf", [], dense=False) == mc.MTP_ARGS, "MTP head + agent mode: on by default")
+    check(mc.mtp_args(None, False, "ls", "m.gguf", [], dense=False) == mc.MTP_ARGS, "no agent mode: on by default too")
+    check(mc.mtp_args(None, False, "ls", "m.gguf", [], dense=True) == [], "a dense model: off by default (measured slower)")
     check(mc.mtp_args(True, True, "ls", "m.gguf", []) == mc.MTP_ARGS and mc.mtp_args(True, False, "ls", "m.gguf", []) == mc.MTP_ARGS, "--mtp turns it on, with or without agent mode")
     check(mc.mtp_args(True, True, "ls", "m.gguf", [], exact=True) == [], "--exact: no MTP")
     # LAUNCHER-1433: a server that knows --spec-draft-n-ubatch gets a 512 draft micro-batch, unless the user set it (either form)

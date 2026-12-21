@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """DECODE-1612 (owner box "Yes, build it" 12-21; plan_1612.md v3, R21 review F1/F5/F7): prompt n-gram drafting (--spec-type ngram-simple) as a launcher default for a dense Qwen3 model that
 fits the GPU whole. Pure decision table, the user-spec spellings, the GPU fit with the flag's output buffers counted, and the REAL launch path (lp.run_case with the real stage chain, fake
-machine probes only). NGRAM_DEFAULT_ON is False in the built commit, so the default start is unchanged and --ngram / MOE_CACHE_NGRAM=1 (set through a stage wrapper, run_case clears MOE_CACHE_*)
-turn it on.   python3 tests/ngram_default_test.py"""
+machine probes only). DEFAULTS-1613 (owner 2026-12-21): NGRAM_DEFAULT_ON is True in the built commit, so a default start in scope gets --spec-type ngram-simple and says so; --no-ngram,
+MOE_CACHE_NGRAM=0 (set through a stage wrapper, run_case clears MOE_CACHE_*) and --exact turn it off.   python3 tests/ngram_default_test.py"""
 import os, struct, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -11,6 +11,7 @@ import launch_plan_test as lp   # noqa: E402
 import gguf_plan   # noqa: E402
 mc = lp.mc
 fails = []
+SHIPPED = mc.NGRAM_DEFAULT_ON
 
 
 def check(ok, what):
@@ -45,6 +46,8 @@ def make_qwen3(path, arch="qwen3", n_layers=24, d=2048, vocab=100000, extra_kv=(
         f.write(head); sparsefile.truncate(f, len(head) + off)
 
 
+check(SHIPPED is True, "DEFAULTS-1613: the shipped default is ON (owner 2026-12-21: drafting is on for users, off only in our speed tests)")
+
 # ---- 1. the decision table (pure) ----
 base = dict(exact=False, stock=False, env="", user_spec=None, mtp_on=False, arch="qwen3", recurrent=False, mmproj=False, embeddings=False, np_user=None, in_scope_hint=True, server_has=True, fits=True)
 mc.NGRAM_DEFAULT_ON = True
@@ -63,7 +66,7 @@ on, why, say = mc.ngram_decide(None, {**base, "arch": "qwen3moe", "in_scope_hint
 check(not on and say is False, "out of scope by default: off, and nothing is printed for a model it was never for")
 mc.NGRAM_DEFAULT_ON = False
 on, why, say = mc.ngram_decide(None, dict(base))
-check(not on and not say and "not on by default" in why, "the built default (NGRAM_DEFAULT_ON False): off, quiet")
+check(not on and not say and "off by default" in why, "a build with NGRAM_DEFAULT_ON False: off, quiet")
 on, why, say = mc.ngram_decide(True, dict(base))
 check(on, "--ngram turns it on while the default is off")
 on, why, say = mc.ngram_decide(None, {**base, "env": "1"})
@@ -173,8 +176,19 @@ with tempfile.TemporaryDirectory() as tmp:
         r = lp.run_case("lin_t", ["--ctx", "8192"] + list(opts), list(extra), model, tmp, flag=flag)
         cmdl = [l for l in r["stdout"].splitlines() if "llama-server" in l and " -m " in l]
         return r["stderr"] + r["stdout"], (cmdl[0] if cmdl else ""), r
+    mc.NGRAM_DEFAULT_ON = SHIPPED
     o, c, r = go(q)
-    check("--spec-type" not in c and "n-gram" not in o, "default start (built default off): no --spec-type, no line")
+    check("--spec-type ngram-simple" in c and "n-gram drafting on" in o and "--no-ngram" in o, f"default start (shipped default on): --spec-type ngram-simple, and the start line says it is on and how to turn it off ({c[-80:]})")
+    o, c, r = go(q, ["--no-ngram"])
+    check("--spec-type" not in c and "n-gram drafting off (--no-ngram)" in o, "--no-ngram on a default start: off, said")
+    o, c, r = go(q, env={"MOE_CACHE_NGRAM": "0"})
+    check("--spec-type" not in c and "MOE_CACHE_NGRAM=0" in o, "MOE_CACHE_NGRAM=0 on a default start: off, said")
+    o, c, r = go(q, ["--exact"])
+    check("--spec-type" not in c, "--exact on a default start: off")
+    o, c, r = go(q, free_mib=1500)
+    check("ngram-simple" not in c and "n-gram drafting off" in o, "a default start on a card too small for the whole model: off by fit (here the late undo), said")
+    o, c, r = go(q, ["--agent"])
+    check("ngram-simple" not in c, "a default start in agent mode: off (not measured)")
     o, c, r = go(q, ["--ngram"])
     check("--spec-type ngram-simple" in c and "n-gram drafting on" in o, f"--ngram: the command carries --spec-type ngram-simple and the start line says why ({c[-100:]})")
     o, c, r = go(q, env={"MOE_CACHE_NGRAM": "1"})
@@ -212,7 +226,11 @@ with tempfile.TemporaryDirectory() as tmp:
     o, c, r = go(q, flag="--plan-json")
     js = json.loads(r["stdout"][r["stdout"].index("{"):])
     rows = {x["setting"]: x for x in (js.get("settings") or {}).get("settings", js.get("settings") or [])}
-    check((rows.get("ngram_spec") or {}).get("value") == "off", f"plan-json row ngram_spec off by default, with a reason: {rows.get('ngram_spec')}")
+    check((rows.get("ngram_spec") or {}).get("value") == "on", f"plan-json row ngram_spec on by default: {rows.get('ngram_spec')}")
+    o, c, r = go(q, ["--no-ngram"], flag="--plan-json")
+    js = json.loads(r["stdout"][r["stdout"].index("{"):])
+    rows = {x["setting"]: x for x in (js.get("settings") or {}).get("settings", js.get("settings") or [])}
+    check((rows.get("ngram_spec") or {}).get("value") == "off", f"plan-json row ngram_spec off with --no-ngram, with a reason: {rows.get('ngram_spec')}")
 
     # ---- 5. the late undo ----
     class A: ngram_on = True; ngram_why = ""; ngram_gib_per_slot = 0.1

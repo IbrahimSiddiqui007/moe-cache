@@ -84,7 +84,8 @@ with tempfile.TemporaryDirectory() as tmp:
     said.clear()
     check(mc.mtp_args(None, True, "ls", main, [], dense=False) == [] and "--mtp uses it" in said[-1] and os.path.basename(side) in said[-1], "sidecar: never on by default; agent mode says the file is there")
     said.clear()
-    check(mc.mtp_args(None, False, "ls", main, [], dense=False) == [] and not said, "sidecar: off by default outside agent mode, quietly")
+    check(mc.mtp_args(None, False, "ls", main, [], dense=False) == [] and "--mtp uses it" in said[-1] and "measured slower" in said[-1],
+          "sidecar: off by default outside agent mode too (a separate head measured slower), and says the file is there (DEFAULTS-1613: MTP is a default, so its absence is said)")
     check(mc.mtp_args(False, True, "ls", main, [], dense=False) == [], "sidecar: --no-mtp")
     check(mc.mtp_args(True, False, "ls", main, ["-md", "x.gguf"], dense=False) == [], "sidecar: your own -md is left as given")
     check(mc.mtp_args(None, True, "ls", main, [], exact=True) == [], "sidecar: --exact")
@@ -102,24 +103,24 @@ with tempfile.TemporaryDirectory() as tmp:
     emb = model(os.path.join(d, "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"), "Qwen4-35B-A3B", head=True)
     check(mc.mtp_args(True, False, "ls", emb, [], dense=False) == mc.MTP_ARGS and mc.mtp_sidecar_planned(True, emb, [], False) is None,
           "sidecar: the head inside the model file wins")
-    # ---- the head inside a qwen4exp file: not on by default, --mtp still takes it ----
+    # ---- the head inside a qwen4exp file: ON by default since DEFAULTS-1613 (owner 2026-12-21; the MODELS-1364 hold is dropped, see MTP_QWEN4_WHY's comment) ----
     said.clear()
-    check(mc.mtp_args(None, True, "ls", emb, [], dense=False) == [], f"qwen4exp head: off by default in agent mode [{said[-1:]}]")
+    check(mc.mtp_args(None, True, "ls", emb, [], dense=False) == mc.MTP_ARGS and "MTP on (the default)" in said[-1], f"qwen4exp head: on by default in agent mode [{said[-1:]}]")
     said.clear()
-    check(mc.mtp_args(None, True, "ls", emb, [], dense=False, tier=True) == [] and "MTP off: a qwen4exp model" in said[-1] and "--mtp turns it on" in said[-1], f"qwen4exp head: an --approx tier does not take it either, says why [{said[-1:]}]")
-    said.clear()
-    check(mc.mtp_args(None, False, "ls", emb, [], dense=False) == [] and not said, "qwen4exp head: quiet outside agent mode")
+    check(mc.mtp_args(None, False, "ls", emb, [], dense=False) == mc.MTP_ARGS and "--no-mtp turns it off" in said[-1], f"qwen4exp head: on by default outside agent mode too, said [{said[-1:]}]")
+    check(mc.mtp_args(None, True, "ls", emb, [], dense=False, tier=True) == mc.MTP_ARGS, "qwen4exp head: an --approx tier with its own drafting: on")
+    check(mc.mtp_args(False, True, "ls", emb, [], dense=False) == [], "qwen4exp head: --no-mtp turns it off")
     other = model(os.path.join(tmp, "c", "Other-35B-Q4_K_M.gguf"), "Other-35B", arch="qwen35moe", head=True)
     said.clear()
-    check(mc.mtp_args(None, True, "ls", other, [], dense=False) == [] and "MTP off (drafting is opt-in" in said[-1], "another architecture's head: off by default in agent mode too (owner 2026-12-07), says --mtp")
-    check(mc.mtp_args(None, False, "ls", other, [], dense=False, tier=True) == mc.MTP_ARGS, "another architecture's head: an --approx tier with its own drafting turns it on (an explicit ask)")
+    check(mc.mtp_args(None, True, "ls", other, [], dense=False) == mc.MTP_ARGS and "MTP on (the default)" in said[-1], "another architecture's head: on by default too")
+    check(mc.mtp_args(None, False, "ls", other, [], dense=False, tier=True) == mc.MTP_ARGS, "another architecture's head: an --approx tier with its own drafting: on")
     check(mc.mtp_args(True, True, "ls", other, [], dense=False) == mc.MTP_ARGS, "another architecture's head: --mtp turns it on")
     import moe_cache_ui as ui
-    check(ui.mtp_info(emb)["held"] is True and ui.mtp_info(other)["held"] is False, f"qwen4exp head: the page marks it held back [{ui.mtp_info(emb)} {ui.mtp_info(other)}]")
+    check(ui.mtp_info(emb)["held"] is False and ui.mtp_info(other)["held"] is False, f"no head is held back any more [{ui.mtp_info(emb)} {ui.mtp_info(other)}]")
     has, ui.server_has_mtp = ui.server_has_mtp, lambda ls: True
     auto, forced = ui.mtp_reason(emb, None, True, "ls"), ui.mtp_reason(emb, True, False, "ls")
     ui.server_has_mtp = has
-    check(auto.startswith("MTP off: a qwen4exp model") and forced.startswith("MTP on"), f"qwen4exp head: the page's plan line [{auto}] [{forced}]")
+    check(auto.startswith("MTP on (the default)") and forced.startswith("MTP on"), f"qwen4exp head: the page's plan line [{auto}] [{forced}]")
     sub = model(os.path.join(tmp, "b", "UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00001.gguf"), "Qwen4-35B-A3B")
     up = model(os.path.join(tmp, "b", "MTP", "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "Qwen4-35B-A3B", sidecar=True)
     check((mc.mtp_sidecar(sub) or [None])[0] == up, "sidecar: found in the MTP/ folder of the Hugging Face layout")
