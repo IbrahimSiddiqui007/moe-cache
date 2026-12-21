@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <map>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -24,7 +25,9 @@ struct vk_ctx_struct {};
 struct fake_sem { vk::Semaphore s; uint64_t value; };
 struct vk_buffer_struct { size_t size; };
 typedef std::shared_ptr<vk_buffer_struct> vk_buffer;
+struct vk_cached_graph { int retired = 0; };      // b13565 port: graph captures (vk_graphs) are retired on failure
 struct ggml_backend_vk_context {
+    std::map<uint64_t, std::unique_ptr<vk_cached_graph>> vk_graphs;
     vk_buffer prealloc_x, prealloc_y, prealloc_split_k;          // PLUGIN-1397: the scratch buffers and the sizes the code wants
     size_t prealloc_size_x = 0, prealloc_size_y = 0, prealloc_size_split_k = 0;
     const void * prealloc_y_last_pipeline_used = nullptr, * prealloc_y_last_tensor_used = nullptr; bool prealloc_y_last_k_padded = false;
@@ -39,6 +42,8 @@ typedef ggml_backend * ggml_backend_t;
 struct ggml_cgraph {};
 static int n_cleanup = 0;
 static void ggml_vk_graph_cleanup(ggml_backend_vk_context *) { n_cleanup++; }
+static int n_retire_before_cleanup = 0;
+static void ggml_vk_graph_retire(ggml_backend_vk_context *, vk_cached_graph * g) { g->retired++; if (n_cleanup == 0) n_retire_before_cleanup++; }
 static int mode = 0;
 static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t, ggml_cgraph *) {
     switch (mode) {
@@ -56,11 +61,13 @@ static int fails = 0;
 int main() {
     const ggml_status want[] = { GGML_STATUS_SUCCESS, GGML_STATUS_ALLOC_FAILED, GGML_STATUS_ALLOC_FAILED, GGML_STATUS_ALLOC_FAILED, GGML_STATUS_FAILED, GGML_STATUS_FAILED };
     for (mode = 0; mode <= 5; mode++) {
-        ggml_backend_vk_context c; ggml_backend b{ &c }; ggml_cgraph g; n_cleanup = 0;
+        ggml_backend_vk_context c; ggml_backend b{ &c }; ggml_cgraph g; n_cleanup = 0; n_retire_before_cleanup = 0;
+        c.vk_graphs[1] = std::make_unique<vk_cached_graph>(); c.vk_graphs[2] = std::make_unique<vk_cached_graph>();
         auto cc = std::make_shared<vk_ctx_struct>(), tc = std::make_shared<vk_ctx_struct>(); c.compute_ctx = cc; c.transfer_ctx = tc;
         ggml_status s = ggml_backend_vk_graph_compute(&b, &g);
         CHECK(s == want[mode], "status mapping");
-        if (mode == 0) { CHECK(n_cleanup == 0 && c.device->device.n_wait_idle == 0, "success path untouched"); continue; }
+        if (mode == 0) { CHECK(n_cleanup == 0 && c.device->device.n_wait_idle == 0 && c.vk_graphs[1]->retired == 0, "success path untouched"); continue; }
+        CHECK(c.vk_graphs[1]->retired == 1 && c.vk_graphs[2]->retired == 1 && n_retire_before_cleanup == 2, "every graph capture retired once, before the cleanup frees their pools");
         CHECK(c.device->device.n_wait_idle == 1, "device drained once");
         CHECK(!c.compute_ctx.lock() && !c.transfer_ctx.lock(), "compute_ctx and transfer_ctx dropped");
         CHECK(!c.submit_pending, "submit_pending cleared");

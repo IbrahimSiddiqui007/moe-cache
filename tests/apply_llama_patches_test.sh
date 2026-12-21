@@ -34,29 +34,20 @@ if grep -q 'filepath + ".tmp"' "$P20"; then fail "0020: shared NAME.tmp temp nam
 git checkout -q -f "$BASE"; git clean -qfd
 mkdir "$T/with space"; cp "$T/good/"*.patch "$T/with space/"
 LLAMA_PATCH_DIR="$T/with space" "$S" "$R" | grep -q "2 patch" || fail "patch dir with spaces should apply"
-# PATCH-834/835: the Vulkan error-path patches keep their guards (model-free; the real apply + build is llama_patched.yml)
-P93="$HERE/patches/llama.cpp/0093-vulkan-oom-catch.patch"; P94="$HERE/patches/llama.cpp/0094-vulkan-buffer-leak.patch"
+# PATCH-834: the Vulkan error-path patch keeps their guards (model-free; the real apply + build is llama_patched.yml)
+P93="$HERE/patches/llama.cpp/0093-vulkan-oom-catch.patch"
 grep -q 'return ggml_backend_vk_graph_compute_impl(backend, cgraph);' "$P93" || fail "0093: compute must run inside the try"
 # 0093 behaviour: cut the two functions the patch adds out of the patch text, compile them against stand-ins for the Vulkan types, throw through them
 awk '/^\+\/\/ moe-cache patch 0093/{on=1} on&&/^\+/{print substr($0,2)} on&&!/^\+/{exit}' "$P93" > "$T/vk_oom_body.inc"
 [ -s "$T/vk_oom_body.inc" ] || fail "0093: could not cut the wrapper out of the patch"
 g++ -std=c++17 -Wall -DVK_OOM_BODY="\"$T/vk_oom_body.inc\"" -o "$T/vk_oom_wrapper" "$HERE/tests/vk_oom_wrapper_stub.cpp" 2>"$T/vk_oom.err" || { cat "$T/vk_oom.err"; fail "0093: the wrapper does not compile against the stand-ins"; }
 "$T/vk_oom_wrapper" 2>/dev/null | grep -q "vk_oom_wrapper: PASS" || fail "0093: the wrapper test failed (status mapping or state reset)"
-grep -q 'device->device.freeMemory(buf->device_memory);' "$P94" || fail "0094: failure path must free the device memory"
-grep -q 'device->device.destroyBuffer(buf->buffer);' "$P94" || fail "0094: failure path must destroy the buffer"
-grep -q '^+        throw;' "$P94" || fail "0094: failure path must rethrow"
-# 0095: the perf-logger assert on an open compute context is gone (an async copy before the graph aborted llama-server)
-P95="$HERE/patches/llama.cpp/0095-vulkan-perf-logger-open-ctx.patch"
-grep -q '^-        GGML_ASSERT(ctx->compute_ctx.expired());' "$P95" || fail "0095: must drop the compute_ctx assert"
-# 0096 (DECODE-969): codegen stays OFF unless GGML_VK_CODEGEN is a non-zero number (unset, empty, 0, 00, false = off), and a run that has it on says so on stderr (the PC arm check reads that line)
-P96="$HERE/patches/llama.cpp/0096-vulkan-generated-epilogue-fusion.patch"
-grep -q 'return v != nullptr && atoi(v) != 0 && getenv("GGML_VK_DISABLE_CODEGEN") == nullptr;' "$P96" || fail "0096: codegen must be off unless GGML_VK_CODEGEN is a non-zero number (atoi, like 0004)"
-grep -q 'codegen ON: %zu epilogue pipelines generated' "$P96" || fail "0096: the runtime line the arm checks read (codegen ON: N epilogue pipelines generated) is missing"
+# 0094, 0095, 0096: covered upstream at b13565 and archived (archive/README.md, PATCH-1336)
 # 0097 (MEM-1387): the whole-file mmap prefetch is dropped only when LLAMA_NO_MMAP_PREFETCH is a non-zero number (unset, empty, 0 = stock -1)
 P97="$HERE/patches/llama.cpp/0097-no-mmap-prefetch.patch"
 grep -q 'no_prefetch_env != nullptr && atoi(no_prefetch_env) != 0;' "$P97" || fail "0097: the switch must be off unless LLAMA_NO_MMAP_PREFETCH is a non-zero number"
 grep -q 'prefetch && use_mmap && !no_prefetch ? -1 : 0' "$P97" || fail "0097: prefetch_size must stay stock (-1) when the switch is off"
-# 0097 applies on its own to the pinned base (0004-0096 touch other files; the full-series apply is llama_patched.yml)
+# 0097 applies on its own to the pinned base (0004-0093 touch other files; the full-series apply is llama_patched.yml)
 if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
   W="$T/pin"; git clone -q -s "$LLAMA_PIN_TREE" "$W"; git -C "$W" checkout -q 74e7f44650e264c311e777cd894e24f9847dc050 || fail "0097: cannot check out the pin"
   git -C "$W" apply --check "$P97" || fail "0097 does not apply to the pinned b12969 tree"

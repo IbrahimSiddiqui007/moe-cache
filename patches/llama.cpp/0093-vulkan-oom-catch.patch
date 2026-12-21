@@ -1,9 +1,9 @@
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index dc183b7..e712a0c 100644
+index 5389909bd..74ea26132 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -15503,7 +15503,7 @@ static int32_t find_first_set(uint32_t x) {
-     return ret;
+@@ -18427,7 +18427,7 @@ static bool ggml_vk_graph_replay(ggml_backend_vk_context * ctx, vk_cached_graph
+     return true;
  }
  
 -static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
@@ -11,7 +11,7 @@ index dc183b7..e712a0c 100644
      VK_LOG_DEBUG("ggml_backend_vk_graph_compute(" << cgraph->n_nodes << " nodes)");
      ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
  
-@@ -16019,6 +16019,69 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -19051,6 +19051,72 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
      UNUSED(backend);
  }
  
@@ -41,6 +41,9 @@ index dc183b7..e712a0c 100644
 +                ctx->transfer_semaphore_last_submitted = reached;
 +            }
 +        } catch (...) {}
++        // 3b. (b13565 port) a graph capture may have been half recorded when the exception was thrown: drop every capture,
++        //     the device is idle, so step 4 frees their pools; the next computation captures again
++        try { for (auto & [key, graph] : ctx->vk_graphs) { ggml_vk_graph_retire(ctx, graph.get()); } } catch (...) {}
 +        // 4. the same reset a normal synchronize does: tensor contexts, semaphores, events, pools, sync flags
 +        try { ggml_vk_graph_cleanup(ctx); } catch (...) {}
 +        // 5. a scratch buffer that was destroyed for a bigger one and not created again (the create threw) is empty, but the wanted size was already raised,

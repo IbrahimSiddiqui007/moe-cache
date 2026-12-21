@@ -1,10 +1,10 @@
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8de28ed38..b76ac6b9d 100644
+index fdbf11f83..59380c7ab 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -2252,6 +2252,26 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
- 
-     GGML_ASSERT((cparams.causal_attn || cparams.n_ubatch >= n_tokens_all) && "non-causal attention requires n_ubatch >= n_tokens");
+@@ -2592,6 +2592,26 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+         return -1;
+     }
  
 +    // moe-cache patch 0004 (P22): LLAMA_PLE_PREFETCH_AHEAD=1 asks the OS for the lazily read per-layer
 +    // embedding rows of every token of this batch now, so the reads of the later ubatches overlap with the
