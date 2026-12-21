@@ -313,7 +313,7 @@ def build(plan):
 
     # hand-over (CACHE-1421, R21 F13): always a row, with the reason when it is off
     if getattr(a, "handover_on", False):
-        rows.append(_row("handover", "on", "probe", "the launcher's hand-over default: every condition of the measured scope holds (Windows, discrete AMD 16 GB Vulkan card, experts on the CPU, one client, MTP off, kit with patches 0099 / 0101 / 0107); measured on our test PC only, the figures of this launcher path are pending"))
+        rows.append(_row("handover", "on", "probe", "the launcher's hand-over default (DEFAULTS-1613: on wherever its own check passes: one discrete Vulkan card, experts on the CPU, kit with patches 0099 / 0101 / 0107); measured only on our test PC (Windows, RX 9070 XT, 8k / 64k / 128k, one client, MTP off), this launcher path built, not measured; MOE_CACHE_HANDOVER=0 turns it off"))
         rows.append(_row("handover_cap", getattr(a, "handover_cap", None), "user" if getattr(a, "handover_cap_user", False) else "constant", "GGML_SCHED_HANDOVER_MAX_NODES: " + ("your own cap" if getattr(a, "handover_cap_user", False) else "a constant of ours (one Inkling run and one Qwen3.6 arm on our PC, no sweep)")))
     elif env.get("GGML_SCHED_HANDOVER"):
         rows.append(_row("handover", env.get("GGML_SCHED_HANDOVER"), "user", "your own GGML_SCHED_HANDOVER"))

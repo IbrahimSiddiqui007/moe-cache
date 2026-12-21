@@ -183,7 +183,7 @@ VK, CU = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15419
 check(mc.vulkan_listing(VK) and not mc.vulkan_listing(CU) and not mc.vulkan_listing(None) and not mc.vulkan_listing(VK + CU.split("\n", 1)[1]), "vulkan_listing: Vulkan only")
 check(mc.loop_bias_dense(A(vulkan_listing=True)) and not mc.loop_bias_dense(A(vulkan_listing=False)) and not mc.loop_bias_dense(A()), "loop_bias_dense: the server's device list")
 check(mc.loop_bias_dense(A(), ("Vulkan1", "AMD Radeon RX 9070 XT", 15419, 16304)) and not mc.loop_bias_dense(A(), ("CUDA0", "RTX 4060", 7600, 7806)), "loop_bias_dense: the Windows GPU pick")
-check("if a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:" in src and "a.vulkan_listing = vulkan_listing(dev_listing)" in src, "tune_launch passes loop_ubs / heads only on Vulkan")
+check("if a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls, extra, lm_)[0]:" in src and "a.vulkan_listing = vulkan_listing(dev_listing)" in src, "tune_launch passes loop_ubs / heads only on Vulkan")
 
 # 7. PATCH-1336: compact (indexed) bias on b12931+ (MOE_CACHE_LOOP_UB=compact): measured buffer line, never above the largest measured -ub
 #    laptop 4060 Vulkan, Inkling Q2_K_XL, b12931, --no-op-offload: 198.09 MiB at -ub 128, 792.37 at 512, 1584.73 at 1024, the same at 32k and 64k

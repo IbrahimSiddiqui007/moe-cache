@@ -242,7 +242,9 @@ check(r[0] == "128", f"compact asked, build unknown: dense rule, -ub 128 [got {r
 (r, x) = compact(12931, vulkan_listing=False, cuda_listing=False)
 check(r[0] == "128", f"compact asked, no Vulkan listed (Metal, SYCL, ...): dense rule, -ub 128 [got {r}]")
 (r, x) = compact(12931, env=None)
-check(r[0] == "128", f"default (no MOE_CACHE_LOOP_UB) on b12931: unchanged, -ub 128 [got {r}]")
+check(r[0] == "1024", f"DEFAULTS-1613: default (no MOE_CACHE_LOOP_UB) on b12931, Vulkan: the compact-bias micro-batch, -ub 1024 (cap) [got {r}]")
+(r, x) = compact(12931, env="dense")
+check(r[0] == "128", f"MOE_CACHE_LOOP_UB=dense on b12931: the old rule, -ub 128 [got {r}]")
 os.environ["MOE_CACHE_LOOP_UB"] = "compact"; mc.ls_build = lambda ls: 12931; mc._LS_BUILD.clear()
 ex = ["-ub", "256"]; r = mc.inkling_loop_stage(A(ub="256", vulkan_listing=True), ex, "m.gguf", "256", "12", None, False, ctx=65536, tuned={"compute_mib": 4660}, ls="ls")
 check(r[0] == "256" and ex[1] == "256", f"compact: your --ub stands [got {r}]")
@@ -300,11 +302,13 @@ check(r == ("512", "0") and "--no-op-offload" not in x and a.loop_locked, f"defa
 (r, x, a) = dflt(nc="19")
 check(r[0] == "512" and "--no-op-offload" in x, f"default with loop layers on the CPU (19): op-offload's copies would not fit the room kept -> off [got {r}, {x}]")
 for label, kw in (("older build", {"build": 12930}), ("build unknown", {"build": None}), ("CUDA listing", {"vulkan_listing": False, "cuda_listing": True}),
-                  ("plugin engine", {"stock": False}), ("MOE_CACHE_LOOP_UB=dense", {"env": {"MOE_CACHE_LOOP_UB": "dense"}}),
+                  ("MOE_CACHE_LOOP_UB=dense", {"env": {"MOE_CACHE_LOOP_UB": "dense"}}),
                   ("your -fa off", {"user": ("-fa", "off")}), ("your --flash-attn=0", {"user": ("--flash-attn=0",)}),
                   ("your -ub above 1024 after --", {"loop_ub_over": True})):
     (r, x, a) = dflt(**kw)
     check(r[0] == "128" and "--no-op-offload" in x and not a.loop_locked, f"{label}: the old rule (-ub 128, no op-offload, tuner free) [got {r}, {x}]")
+(r, x, a) = dflt(stock=False)
+check(r[0] == "1024" and "--no-op-offload" in x and not a.loop_locked, f"DEFAULTS-1613: plugin engine: the compact-bias micro-batch by default (-ub 1024, op-offload rule unchanged, tuner free) [got {r}, {x}]")
 for _ub, _on in (("1024", True), ("2048", False)):
     mc.ls_build = lambda ls: 12969; mc._LS_BUILD.clear()
     _a = A(vulkan_listing=True, ub=_ub); _x = ["-ub", _ub]
@@ -661,9 +665,15 @@ for _v in ("false", "off", "no"):
 os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"] = "1"
 check(mc.loop_compact_sizing_on() and mc.loop_rule_compact(_lrc, [], "ls", _lm2) is True, "MOE_CACHE_LOOP_COMPACT_SIZING=1: on")
 del os.environ["MOE_CACHE_LOOP_COMPACT_SIZING"]
+_said2.clear(); _ex = ["-ub", "2048", "-b", "2048"]
+mc.inkling_loop_stage(A(vulkan_listing=True), _ex, "m.gguf", "2048", "14", None, False, ctx=131072, ls="ls")
+check(_ex[1] == "1024" and any("on by default, MOE_CACHE_LOOP_UB=dense turns it off" in x and "-ub 1024" in x for x in _said2),
+      f"DEFAULTS-1613: the plugin path gets the compact-bias micro-batch by default (-ub up to 1024), said with its off switch [{[x for x in _said2 if 'micro-batch' in x]}]")
+mc.LOOP_COMPACT_DEFAULT_ON = False          # the older rule below is what runs where the compact default is off
 _a3 = A(vulkan_listing=True, loop_rule_compact=True); _said2.clear(); _ex = ["-ub", "128", "-b", "2048"]
 mc.inkling_loop_stage(_a3, _ex, "m.gguf", "128", "14", None, False, ctx=131072, ls="ls")
 check(any("MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing" in x for x in _said2), "compact sizing on: the -ub line names the switch")
+mc.LOOP_COMPACT_DEFAULT_ON = True
 # critic d14a8412 R22: the skip reason of the compact sizing is named (scope holds), None out of scope
 for _env, _kw2, _want in (((("MOE_CACHE_LOOP_COMPACT_SIZING", "0"),), {}, "MOE_CACHE_LOOP_COMPACT_SIZING=0"), ((("MOE_CACHE_LOOP_FIT", "1"),), {}, "MOE_CACHE_LOOP_FIT=1"),
                           ((), {"exact": True}, "--exact"), ((), {"cpu_only": True}, "--cpu-only"), ((), {"vulkan_listing": False}, None)):

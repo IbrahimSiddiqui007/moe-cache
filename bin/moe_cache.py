@@ -5572,9 +5572,9 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                 if "--no-op-offload" not in extra and "-nopo" not in extra and os.environ.get("MOE_CACHE_INKLING_OP_OFFLOAD", "").strip().lower() not in ("0", "false", "no", "off"):
                     kw["loop_stage_mib"] = loop_stage_bytes(model) / 1048576
                     kw["loop_stage_by_tensor"] = True          # LAUNCHER-1303 (a): the planner sizes it from the layers it puts on the CPU (the scalar stays the fallback)
-            elif a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls)[0]:      # PATCH-1336: compact bias = no dense buffer to count
+            elif a.exact or a.cpu_only or not lm_ or not loop_bias_dense(a, gpu) or loop_compact_ub(a, ls, extra, lm_)[0]:      # PATCH-1336: compact bias = no dense buffer to count
                 kw["loop_n_head"] = 0
-                if lm_ and not (a.exact or a.cpu_only) and loop_compact_ub(a, ls)[0]:
+                if lm_ and not (a.exact or a.cpu_only) and loop_compact_ub(a, ls, extra, lm_)[0]:
                     kw["loop_compact"] = True       # PATCH-1336: plan at -ub <= LOOP_COMPACT_MAX_UB with the measured compact-bias buffer (gguf_plan.loop_compact_mib)
             elif getattr(a, "loop_ub_over", False) and lm_ and kw.get("plugin") and loop_rule_compact_why(a, extra, ls, lm_, over_ok=True)[0]:
                 # LAUNCHER-1598 (R22, PC 64k 2026-12-19: a typed -ub 4096 kept 24 expert layers on the CPU where the default keeps 10, 4 GB of the card unused): above -ub 1024 the plan
@@ -8284,22 +8284,43 @@ def loop_compute_mib(ctx, ub, n_head, staged_bytes):
     return 2 * ctx * ub * max(n_head, 1) * 4 / 1048576 + loop_base_mib(ctx, ub) + staged_bytes / 1048576
 
 
-def loop_compact_ub(a, ls):
-    """PATCH-1336: (on, why) for the compact-bias micro-batch rule. On only with MOE_CACHE_LOOP_UB=compact (opt-in), a llama-server build >= LOOP_COMPACT_BIAS_BUILD (`--version`,
+LOOP_COMPACT_DEFAULT_ON = True    # DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): MOE_CACHE_LOOP_UB=compact is the default wherever its own check passes (was opt-in until the PC pair);
+                                  # MOE_CACHE_LOOP_UB=dense, --exact or --cpu-only turn it off. Where the stock-engine compact default (loop_default_on) applies, that rule plans first
+
+
+def loop_compact_switch():
+    """-> (on, asked): MOE_CACHE_LOOP_UB=compact asks for it; unset = LOOP_COMPACT_DEFAULT_ON; any other value (dense) = off."""
+    v = os.environ.get("MOE_CACHE_LOOP_UB", "").strip().lower()
+    return (v == "compact" or (not v and LOOP_COMPACT_DEFAULT_ON)), v == "compact"
+
+
+def loop_compact_ub(a, ls, extra=None, lm=None):
+    """PATCH-1336: (on, why) for the compact-bias micro-batch rule. On with MOE_CACHE_LOOP_UB=compact or, since DEFAULTS-1613, by default (MOE_CACHE_LOOP_UB=dense = off), flash attention not off, a llama-server build >= LOOP_COMPACT_BIAS_BUILD (`--version`,
     read at run time) and a Vulkan device listing (`--list-devices`). R19 scope: only Vulkan was measured (laptop kill test); CUDA also has the indexed bias in that build
     but was never run with it, so a CUDA-only listing keeps the dense-bias rule (critic 945089f8 finding 3). why = the plan line's source, None when the switch is not set. Cached on `a` (the planner and the stage ask it)."""
     if getattr(a, "_loop_compact", None) is not None:
         return a._loop_compact
     r = (False, None)
-    if os.environ.get("MOE_CACHE_LOOP_UB", "").strip().lower() == "compact" and not (getattr(a, "exact", False) or getattr(a, "cpu_only", False)):
+    want, asked = loop_compact_switch()
+    if want and not (getattr(a, "exact", False) or getattr(a, "cpu_only", False)):
         build = ls_build_cached(ls) if ls else None
         if not build or build < LOOP_COMPACT_BIAS_BUILD:
             r = (False, (f"llama-server build {build}" if build else "llama-server build unknown") + f" is older than b{LOOP_COMPACT_BIAS_BUILD}, the first build the compact bias was run on: the dense-bias rule stays")
         elif not getattr(a, "vulkan_listing", False):
             r = (False, "the device list shows no Vulkan device; the compact bias was measured only on Vulkan (CUDA: not measured): the dense-bias rule stays")
+        elif not asked and (flash_attn_off(extra or []) or getattr(a, "fa_off", False)):
+            r = (False, None)          # the compact bias exists only inside flash attention
+        elif not asked and not (lm and lm[0] in LOOP_KNOWN_ARCHS):
+            r = (False, None)          # llama.cpp builds the compact bias in the Inkling 2 graph (#33053); another looped architecture may still build the dense one
+        elif not asked and (loop_fit_on() or not loop_compact_sizing_on() or getattr(a, "loop_ub_over", False)
+                            or (str(getattr(a, "ub", "auto")).isdigit() and int(a.ub) > LOOP_COMPACT_MAX_UB)):       # loop_ub_over: your -ub after -- (extra here may hold the launcher's own -ub)
+            r = (False, None)          # their own rules (MOE_CACHE_LOOP_FIT, MOE_CACHE_LOOP_COMPACT_SIZING=0), or your -ub above the largest measured (no compact figure there)
         else:
-            r = (True, f"MOE_CACHE_LOOP_UB=compact and llama-server b{build} has the compact attention bias (llama.cpp #32740/#33053, in flash attention on "
+            r = (True, ("MOE_CACHE_LOOP_UB=compact" if asked else "the compact-bias micro-batch (on by default, MOE_CACHE_LOOP_UB=dense turns it off; measured on one laptop only, forecast)")
+                       + f" and llama-server b{build} has the compact attention bias (llama.cpp #32740/#33053, in flash attention on "
                        f"Vulkan), so no dense bias buffer: the planner's -ub, at most {LOOP_COMPACT_MAX_UB} (the largest measured, laptop forecast)")
+        if not asked and not r[0]:
+            r = (False, None)          # the default that does not apply here says nothing (CUDA, an older build): the old rule stays, as before
     a._loop_compact = r
     return r
 
@@ -8664,7 +8685,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         say(f"moe-cache: op-offload {'on' if opo else 'off (--no-op-offload)'} for the looped model (source: {why}; "
             f"{'llama.cpp moves prompt batches of the CPU-held weights to the GPU' if opo else 'llama.cpp computes the prompt of CPU-held layers on the CPU, except where the plugin long-prompt block takes them'}; "
             "MOE_CACHE_INKLING_OP_OFFLOAD=1/0 forces it)")
-    compact, compact_why = loop_compact_ub(a, ls)
+    compact, compact_why = loop_compact_ub(a, ls, extra, loop_meta(model))
     if compact_why and not compact:
         say(f"moe-cache: MOE_CACHE_LOOP_UB=compact not used ({compact_why})")
     if dflt and a.ub == "auto" and ub and str(ub).isdigit():
@@ -10062,7 +10083,7 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     hw_ok = amd_16gb_vulkan_why(getattr(a, "room_gpu", None), True)[0] and not os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on") and not os.environ.get("MOE_CACHE_DENSE_SPILL_RULE", "")
     advert = (
         f"A 64k-to-128k option that sets -np 1 plus a fit margin was measured on our PC with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512 (Qwen3.8-27B UD-Q3_K_XL, 64k, forecast, n=2: prompt +61 to +108 % per band, decode -2 to 0 %, whole conversation 34 % shorter at fixed work, 63 of 66 layers on the GPU); the option's own path is built, not measured, and not yet checked for same meaning: MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on"
-    ) if hw_ok else ""
+    ) if hw_ok and not DENSE_MARGIN_DEFAULT_ON else ""
     say(f"moe-cache: dense model at {int(ctx) // 1024}k, {np_in(cmd)} slots: the plan needs {fit['need_gib']:.1f} GiB ({how}, including a {fit.get('margin_gib', 0.0):.2f} GiB reserve) against a GPU room of {fit['free_gib']:.1f} GiB, "
         f"{fit['over_gib']:.1f} GiB over; {fitnote}, so part of it may end up in shared GPU memory (slower). On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 4 slots, one short replay, n=1, forecast; other GPUs not measured) "
         f"the card's own shared GPU memory rose +959 MiB (the integrated GPU's adapter shows another ~630 MiB: the pinned host buffers for the token embedding and compute, by design); `-- -np 1` (frees {fit.get('np1_saves_gib', 0.0):.1f} GiB of per-slot state) gave +360 MiB there (n=1; a later n=2 test, A B C C B A, showed no whole-conversation gain from -np 1 alone (decode 0 to +15 %, unsettled)). "
@@ -10070,18 +10091,18 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
         + advert, err=True)
 
 
-DENSE_MARGIN_DEFAULT_ON = False      # Codex ac112b91 HIGH 1: opt-in (MOE_CACHE_DENSE_SPILL_MARGIN=1) until the PC same-meaning gate (n1223np1q item 002) AND the 27B IQ4_XS check (item 001) pass; then main flips it
+DENSE_MARGIN_DEFAULT_ON = True       # DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): on for users wherever its own check passes (was opt-in until the PC gates n1223np1q items 001/002); MOE_CACHE_DENSE_SPILL_MARGIN=0 or --exact turns it off
 DENSE_MARGIN_MAX_OVER_GIB = 1.25     # LAUNCHER-1395 default: the plan may be at most this far over the room (measured: 0.4 GiB placed, 1.1 GiB estimated; a model far over would move many layers: not measured)
 DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of the card (3.2 GiB on 16 GB, 1.6 GiB on 8 GB; R21 review of plan_1395_default.md, finding 8)
 
 
 def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     """LAUNCHER-1395 default (owner box E-168 12-20 'Yes, with checks'; R21 plan_review.md GO WITH FIXES): a dense/hybrid model at 64k to below 128k on Windows whose plan the estimate puts over the GPU room,
-    by at most DENSE_MARGIN_MAX_OVER_GIB, on the card class it was measured on (loop_compact_fit_why: AMD, Vulkan, 15.5-16.5 GiB), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
+    by at most DENSE_MARGIN_MAX_OVER_GIB, on any GPU (DEFAULTS-1613; measured only on the AMD Vulkan 15.5-16.5 GiB class), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
     figure minus the room), at most 20 % of the card and at least today's 256 MiB, so llama.cpp's --fit keeps room for what the desktop and other programs hold instead of placing everything and letting Windows page.
     PC n=2 per arm, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns (n1221np1; A default, B -np 1, C -np 1 + margin 1.54 GiB): C placed 63 of 66 layers on the GPU (A 66, paging ~960 MiB into shared memory), prompt +61..+108 %
     per band, decode -2..0 %, whole-conversation time at fixed work -34 % (main's R23 figure), answers differ in length; -np 1 alone gave nothing (B = A). Not applied: --exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, MOE_CACHE_DENSE_SPILL_RULE set,
-    your own -np / -ub / -fitt / --fit / -ngl / --gpu-margin (or LLAMA_ARG_N_PARALLEL / _FIT / _FIT_TARGET), --agent / --project, MTP on, a learned (not fresh) room, another GPU class. Returns (cmd, ub) when applied, else None."""
+    your own -np / -ub / -fitt / --fit / -ngl / --gpu-margin (or LLAMA_ARG_N_PARALLEL / _FIT / _FIT_TARGET), --agent / --project, a learned (not fresh) room. Returns (cmd, ub) when applied, else None."""
     try:
         sw_m = os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower()
         asked = sw_m in ("1", "true", "yes", "on")
@@ -10108,15 +10129,13 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         envs = [v for k, v in LLAMA_ARG_ENV.items() if any(n in ("-np", "--parallel", "-ub", "--ubatch-size", "-ngl", "--n-gpu-layers", "--gpu-layers", "-fitt", "--fit-target", "--fit", "-fit", "-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split") for n in k)]
         if any(os.environ.get(k) for k in envs + ["LLAMA_ARG_N_PARALLEL", "LLAMA_ARG_UBATCH", "LLAMA_ARG_N_GPU_LAYERS", "LLAMA_ARG_FIT", "LLAMA_ARG_FIT_TARGET", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_DEVICE", "LLAMA_ARG_OVERRIDE_TENSOR"]):
             return skip("a LLAMA_ARG_ environment variable of yours sets one of these")
-        if "--spec-type" in cmd or "-md" in cmd or "--model-draft" in cmd:
-            return skip("speculative decoding is on (not measured)")
+        # DEFAULTS-1613: MTP / speculative decoding on is no longer a gate (not measured with it; the draft is part of the plan the estimate counts)
         # Codex ac112b91 (2): only a command whose auto-fit the LAUNCHER owns: it carries its own -fitt, and no -ngl / --fit off (--no-auto-fit sets -ngl 99; a builder that declined -fitt adds none)
         if arg_after(cmd, "-fitt", "--fit-target") is None or arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers") is not None or (arg_after(cmd, "--fit", "-fit") or "on").lower() in ("off", "0", "false", "no"):
             return skip("the launcher does not own llama.cpp's auto-fit on this command (--no-auto-fit, no fit target, or -ngl / --fit off)")
-        ok, why_hw = amd_16gb_vulkan_why(getattr(a, "room_gpu", None), True)
+        # DEFAULTS-1613: any GPU on Windows (was: the AMD Vulkan 15.5-16.5 GiB class it was measured on; other cards are not measured, which the line says). Windows stays a gate: the
+        # margin exists to stop Windows paging the plan into shared GPU memory; elsewhere the driver does not page, so the margin would only move layers to the CPU
         driver, total, room = getattr(a, "room_driver_mib", None), getattr(a, "room_total_mib", None), getattr(a, "room_gib", None)
-        if not ok:
-            return skip("measured only on Windows + AMD Vulkan 15.5-16.5 GiB: " + (why_hw or ""))
         if not driver or not total or not room:
             return skip("the room figures of this start are not known")
         triple = dense_gpu_fit_pair(a, a.model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, cmd, machine), swa_full=swa_full_in(cmd), n_seq=np_in(cmd))
@@ -10144,7 +10163,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         f"-np 1 (one request at a time) and a fit margin of {margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else "") + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this --fit-target replaces the 256 MiB one named above), so --fit leaves that much free and may keep a few layers on the CPU. "
         f"On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns, n=2 per arm, forecast; measured with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512; this launcher-chosen path is built, not measured; other models and GPUs not measured): prompt +61 to +108 % per context band, decode -2 to 0 %, "
         f"whole conversation 34 % shorter at fixed work (raw wall 116 s vs 186 s), 63 of 66 layers on the GPU instead of 66; answers differed in length. Same-meaning quality check: pending. "
-        f"--exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, or your own -np / -fitt / --fit-target turn it off (on only because MOE_CACHE_DENSE_SPILL_MARGIN=1 or the default says so)", err=True)
+        f"--exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, or your own -np / -fitt / --fit-target turn it off (on " + ("because MOE_CACHE_DENSE_SPILL_MARGIN=1" if asked else "by default") + ")", err=True)
     return new, ub
 
 
@@ -10293,12 +10312,12 @@ def ngram_verify(a, cmd):
     return out
 
 
-HANDOVER_DEFAULT_ON = False          # CACHE-1421 hand-over default (owner box E-169 12-20 "Confirm, then default"): opt-in (MOE_CACHE_HANDOVER=1) until the PC confirm run on the launcher path passes; then main flips it
+HANDOVER_DEFAULT_ON = True           # CACHE-1421 hand-over default; DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): on for users wherever its own check passes, not only our PC class; MOE_CACHE_HANDOVER=0 or --exact turns it off
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
 HANDOVER_PATCH_DIGEST = "a7fb5fd531b7c5ab"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
-HANDOVER_CTX_BANDS = ((8192, 8193), (65536, 131073))          # measured (typed env, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): 8192 (n=2/setting), 64k (n=2), 128k (n=1); 16k-32k and 33k-63k are NOT measured; agent mode is not (R21 F1, F6; main 12-20)
-HANDOVER_AGENT_OK = False
+HANDOVER_MEASURED = ("Windows, AMD RX 9070 XT 16 GB, Vulkan; 8k, 64k and 128k; one client; MTP off (typed env, n=2, forecast, Qwen4-35B-A3B Q4_K_M, 12-20); "
+                     "other machines, contexts, --agent / --project and MTP are not measured")     # DEFAULTS-1613: what is measured is said, no longer a gate (the owner: not measured = on)
 HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")
 HANDOVER_USER_ENV = ("LLAMA_ARG_OVERRIDE_TENSOR", "LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_N_GPU_LAYERS")
 
@@ -10347,28 +10366,22 @@ def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
     final=True is the check on the finished command (after the auto-tune and the commit check): the kit and pin conditions were decided already."""
     if getattr(a, "exact", False):
         return "--exact"
-    if not getattr(machine, "windows", False):
-        return "measured only on Windows"
     gpu = getattr(a, "ho_gpu", None)
-    ok, why_hw = amd_16gb_vulkan_why(gpu, True)
-    if not ok:
-        return "measured only on a discrete AMD Vulkan card of 15.5-16.5 GiB: " + (why_hw or "")
+    if not gpu:
+        return "no GPU listing"
+    if not str(gpu[0]).startswith("Vulkan"):
+        return "the picked GPU is not a Vulkan device (patch 0099 has the hand-over hooks only in the Vulkan backend)"
     if is_igpu_name(str(gpu[1])):
-        return "the picked GPU is an integrated GPU / APU (measured on a discrete card)"
+        return "the picked GPU is an integrated GPU / APU (it shares system RAM: nothing to overlap)"
     ag = getattr(a, "ho_ag", None)
     if ag is not None and "," in str(ag[0]):
-        return "more than one GPU is picked (measured with exactly one)"
+        return "more than one GPU is picked (patch 0099 hands over to exactly one GPU backend)"
     if ag is None and int(getattr(a, "ho_n_vulkan", 0) or 0) != 1:
-        return "more than one Vulkan device is visible and the launcher picked none (measured with exactly one card)"
+        return "more than one Vulkan device is visible and the launcher picked none (the patch refuses every graph then, n1213ho7)"
     if os.environ.get("GGML_SCHED_HANDOVER", "").strip() or os.environ.get("GGML_VK_VISIBLE_DEVICES", "").strip():
         return "your own GGML_SCHED_HANDOVER / GGML_VK_VISIBLE_DEVICES decides"
     # your own GGML_SCHED_HANDOVER_MAX_NODES is not a reason to stay off: it is kept below (handover_stage)
-    if getattr(a, "agent", False) and not HANDOVER_AGENT_OK:
-        return "--agent (not measured with it)"
-    if getattr(a, "project", None):
-        return "--project (not measured with it)"
-    if not any(lo <= int(ctx or 0) < hi for lo, hi in HANDOVER_CTX_BANDS):
-        return f"context {int(ctx or 0)} is outside the measured " + " / ".join(f"{lo // 1024}k" if hi - lo == 1 else f"{lo // 1024}k up to {(hi - 1) // 1024}k" for lo, hi in HANDOVER_CTX_BANDS)
+    # DEFAULTS-1613: Windows, the AMD 16 GB class, the 8k/64k/128k bands, --agent / --project and MTP were 'not measured' limits, not correctness ones: dropped (HANDOVER_MEASURED says what was run)
     if any(str(x) in HANDOVER_USER_FLAGS or str(x).startswith(("--override-tensor=", "--device=", "--tensor-split=", "--split-mode=", "--main-gpu=", "--n-gpu-layers=", "--gpu-layers=", "-ngl=")) for x in user_argv):
         return "your own -ot / --device / --tensor-split / --split-mode / --main-gpu / -ngl wins"
     if any(os.environ.get(k) for k in HANDOVER_USER_ENV):
@@ -10377,9 +10390,6 @@ def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
     ot = arg_after(cmd, "-ot", "--override-tensor") or ""
     if not ((ncm and str(ncm).isdigit() and int(ncm) > 0) or ("exps" in ot and "=CPU" in ot)):
         return "no expert layers on the CPU in the final command (nothing to hand over)"
-    if (any(str(x).split("=", 1)[0] in ("--spec-type", "--spec_type", "-md", "--model-draft", "--spec-draft-model") for x in cmd)
-            or any(k.startswith("LLAMA_ARG_SPEC") or k == "LLAMA_ARG_MODEL_DRAFT" for k in os.environ)):
-        return "MTP / speculative decoding is on (not measured with it)"
     if not final:
         kit = handover_kit_why(ls)
         if kit:
@@ -10407,8 +10417,8 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
         why = f"not decided ({type(e).__name__}: {e})"
     if why:
         a.handover_why = why
-        hw_holds = bool(getattr(a, "ho_gpu", None)) and amd_16gb_vulkan_why(a.ho_gpu, True)[0] and getattr(machine, "windows", False)
-        if asked or hw_holds:
+        kit_has = not handover_kit_why(ls) if ls else False        # DEFAULTS-1613: said where it could have run (our kit), not on every stock llama-server or all-GPU plan
+        if asked or (kit_has and "no expert layers on the CPU" not in why and "not a Vulkan device" not in why):
             say(f"moe-cache: hand-over off: {why}", err=True)
         return cmd
     pin = getattr(a, "ho_pin", None)
@@ -10433,8 +10443,7 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     say(f"moe-cache: hand-over ON ({'MOE_CACHE_HANDOVER=1' if asked else 'default'}): GGML_SCHED_HANDOVER=1 (the next GPU split is submitted before the CPU split runs), cap GGML_SCHED_HANDOVER_MAX_NODES={a.handover_cap}"
         + (" (yours)" if cap_user else " (our measurement: one Inkling run and one Qwen3.6 arm on our PC, no sweep)")
         + (f", llama.cpp sees only {card} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order" + (f"; it is {pin[1]} there" if pin[1] != prev_dev else "") + ")" if pin and pin[0] else "")
-        + ". Measured on our test PC only (RX 9070 XT + Ryzen 9 7950X, Windows, Vulkan, 64k, one client, MTP off; runs with typed environment variables, n=2, forecast: faster decode, same answers; "
-          "the figures of THIS launcher path are pending: built, NOT measured on the launch path). The server prints 'hand-over: ... engaged on N % of decode graphs' every 512 graphs and at exit. "
+        + f". Measured: {HANDOVER_MEASURED} (faster decode, same answers there; this launcher path built, not measured). The server prints 'hand-over: ... engaged on N % of decode graphs' every 512 graphs and at exit. "
           "MOE_CACHE_HANDOVER=0 or --exact turns it off", err=True)
     return new
 
@@ -10600,6 +10609,8 @@ def never_filter(cands, facts):
         ok, why = nl.tuner_may_pick(c.edits)          # answer classes: a setting that can change answers needs its passed quality gate
         if r:
             out.append(f"{c.id} ({r['source']})")
+        elif (facts or {}).get("model") == "dense" and any(e.get("dim") == "mtp" for e in (c.edits or [])):
+            out.append(f"{c.id} (MTP on a dense model: {MTP_DENSE_WHY}; the launcher's own MTP rule keeps it off, DEFAULTS-1613)")       # the MTP row is on since DEFAULTS-1613: the tuner keeps the dense rule
         elif not ok:
             out.append(f"{c.id} (changes answers: {why})")
         else:
@@ -10877,7 +10888,10 @@ def _launch_plan(a, extra, argv, machine):
         ag = None
     a.vk_visible = None
     a.ho_gpu, a.ho_ag, a.ho_pin = gpu, ag, None          # CACHE-1421 hand-over default: the facts handover_scope_why reads (phase A below probes the raw device order, nothing is set yet)
-    a.ho_n_vulkan = len(re.findall(VK_DEV_RE, (listing if listing is not None else machine.list_devices(ls)) or "", re.M))
+    _vk_devs = re.findall(VK_DEV_RE, (listing if listing is not None else machine.list_devices(ls)) or "", re.M)
+    a.ho_n_vulkan = len(_vk_devs)
+    if not gpu and len(_vk_devs) == 1:          # DEFAULTS-1613: no GPU tuple from the memory stage (Linux with your --vram): the one Vulkan device of the listing is the card
+        a.ho_gpu = (_vk_devs[0][0], _vk_devs[0][1].strip(), int(_vk_devs[0][3]), int(_vk_devs[0][2]))
     if ag:
         gpu_line = (f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); "
                     "--device after -- chooses otherwise")
@@ -10900,7 +10914,7 @@ def _launch_plan(a, extra, argv, machine):
     else:
         user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
     _ho_asked, _ho_off = handover_switch()
-    if ag and getattr(machine, "windows", False) and not getattr(a, "exact", False) and not _ho_off and (HANDOVER_DEFAULT_ON or _ho_asked) and not user_vk and not os.environ.get("GGML_SCHED_HANDOVER", "").strip():
+    if ag and not getattr(a, "exact", False) and not _ho_off and (_ho_asked or (HANDOVER_DEFAULT_ON and not handover_kit_why(ls))) and not user_vk and not os.environ.get("GGML_SCHED_HANDOVER", "").strip():      # DEFAULTS-1613: the default probes only a kit that has the hand-over
         try:
             a.ho_pin = vk_visible_pin(ag, listing if listing is not None else machine.list_devices(ls), ls, machine, exact=False, force=True)         # phase A: the raw index of the picked card, a probe only
         except Exception as e:
@@ -10947,6 +10961,7 @@ def _launch_plan(a, extra, argv, machine):
     if refusal:
         raise SystemExit(refusal)
     a.vulkan_listing = vulkan_listing(dev_listing)          # LAUNCHER-1303 critic: a looped model's bias is counted only on Vulkan (loop_bias_dense)
+    a.fa_off = flash_attn_off(extra)                         # DEFAULTS-1613: the compact-bias default (loop_compact_ub) needs flash attention: the compact bias exists only inside it
     gcache = default_gpu_cache_stage(a, extra, ls, machine, dev_listing, dense, method == "none (stock)", gcache, ncmoe_user)
     # --fast also stores the KV cache as q8_0 (idea I6: KL 0.0045 on its own, RESULTS 53): half the KV memory, which at agent-sized contexts is the
     # VRAM a bigger micro-batch needs. Your own -ctk / -ctv after the -- win.

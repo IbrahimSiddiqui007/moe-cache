@@ -55,6 +55,7 @@ igpu_first = "Available devices:\n  Vulkan0: AMD Radeon(TM) Graphics (512 MiB, 4
 two_cards = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n  Vulkan1: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n"
 lp.MACHINES["win_ho"] = dict(lp.MACHINES["win"], listing=igpu_first, raw_env=raw_env(raw_devs))
 lp.MACHINES["win_ho2"] = dict(lp.MACHINES["win"], listing=two_cards)
+lp.MACHINES["linux_vk"] = dict(lp.MACHINES["linux"], nvidia=False, listing="Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n")
 lp.MACHINES["win_ho_one"] = dict(lp.MACHINES["win"], listing="Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n")
 src = open(os.path.join(HERE, "tests", "loop_plan_test.py")).read().split("\n")
 g = {"__name__": "x", "__file__": os.path.join(HERE, "tests", "loop_plan_test.py")}
@@ -91,24 +92,28 @@ def rows_of(r):
 
 # 1. default: nothing, and the plan file says why
 o, c, r = go(Q, ["--ctx", "65536"], asked=False)
-check("GGML_SCHED_HANDOVER" not in o and "--device Vulkan1" in c, f"default (switch not set, HANDOVER_DEFAULT_ON={mc.HANDOVER_DEFAULT_ON}): no hand-over, the picked card stays --device Vulkan1")
+check(mc.HANDOVER_DEFAULT_ON and "hand-over ON (default)" in o and has_env(o, "GGML_SCHED_HANDOVER", "1") and "--device Vulkan0" in c, f"DEFAULTS-1613: default (switch not set): the hand-over is on, said, the card pinned")
 o, c, r = go(Q, ["--ctx", "65536"], asked=False, flag="--plan-json")
 h = rows_of(r).get("handover") or {}
-check(h.get("value") == "off" and "opt-in" in str(h.get("why")) and h.get("class") == "placement", f"plan-json: handover row 'off' with the reason, class placement: {h}")
+check(h.get("value") == "on" and h.get("class") == "placement", f"plan-json: handover row 'on' by default, class placement: {h}")
+o, c, r = go(Q, ["--ctx", "65536"], asked=False, off=True)
+check("GGML_SCHED_HANDOVER" not in o and "--device Vulkan1" in c, "MOE_CACHE_HANDOVER=0: off, the picked card stays --device Vulkan1")
+o, c, r = go(Q, ["--ctx", "65536", "--exact"], asked=False)
+check(not has_env(o, "GGML_SCHED_HANDOVER", "1"), "--exact: off")
 
 # 2. on at 64k, Qwen4-like hybrid MoE, plugin path (the measured case)
 o, c, r = go(Q, ["--ctx", "65536"])
 check("--device Vulkan0" in c and "--device Vulkan1" not in c, f"hand-over on at 64k: llama.cpp sees only the 9070, so it is --device Vulkan0 ({c[-120:]})")
 check(has_env(o, "GGML_SCHED_HANDOVER", "1") and has_env(o, "GGML_SCHED_HANDOVER_MAX_NODES", "400") and has_env(o, "GGML_VK_VISIBLE_DEVICES", "1"), "the server env has GGML_SCHED_HANDOVER=1, the cap 400 and GGML_VK_VISIBLE_DEVICES=1 (the raw index of the 9070)")
-check("hand-over ON (MOE_CACHE_HANDOVER=1)" in o and "NOT measured on the launch path" in o and "GGML_SCHED_HANDOVER_MAX_NODES=400" in o and "typed" not in o.replace("runs with typed environment variables", ""), "the start line says on, the cap, and labels it 'built, NOT measured on the launch path' (no typed-environment figure quoted)")
+check("hand-over ON (MOE_CACHE_HANDOVER=1)" in o and "this launcher path built, not measured" in o and mc.HANDOVER_MEASURED in o and "GGML_SCHED_HANDOVER_MAX_NODES=400" in o, "the start line says on, the cap, what was measured, and 'this launcher path built, not measured'")
 o, c, r = go(Q, ["--ctx", "65536"], flag="--plan-json")
 rw = rows_of(r)
 check((rw.get("handover") or {}).get("value") == "on" and (rw.get("handover_cap") or {}).get("value") == "400" and (rw.get("handover_cap") or {}).get("source") == "constant", f"plan-json rows: handover on, handover_cap 400 constant: {rw.get('handover_cap')}")
 
 # 3. scope: the default start (8192), agent mode, 128k, 32k
-for lab, opts, why in (("--ctx 32768", ["--ctx", "32768"], "outside the measured"), ("--ctx 16384", ["--ctx", "16384"], "outside the measured"), ("--ctx 262144", ["--ctx", "262144"], "outside the measured"), ("--agent", ["--agent"], "--agent")):
+for lab, opts in (("--ctx 32768", ["--ctx", "32768"]), ("--ctx 16384", ["--ctx", "16384"]), ("--ctx 262144", ["--ctx", "262144"]), ("--agent", ["--agent"])):
     o, c, r = go(Q, opts)
-    check("GGML_SCHED_HANDOVER" not in o.replace("hand-over off", "") and why in o and "--device Vulkan1" in c and "hand-over off:" in o, f"{lab}: off, says why ({why}), the card stays --device Vulkan1")
+    check("hand-over ON" in o and has_env(o, "GGML_SCHED_HANDOVER", "1") and "--device Vulkan0" in c, f"DEFAULTS-1613: {lab}: on (not measured there, which is said, not a gate)")
 for lab, opts in (("the default start (8192)", []), ("--ctx 131072 (128k)", ["--ctx", "131072"])):
     o, c, r = go(Q, opts)
     check("hand-over ON" in o and "--device Vulkan0" in c and has_env(o, "GGML_SCHED_HANDOVER", "1"), f"{lab}: on (measured on our PC: 8k n=2, 128k n=1, forecast)")
@@ -123,7 +128,7 @@ o, c, r = go(Q, ["--ctx", "65536"], extra=["-ot", "blk\\.1\\.ffn_.*_exps\\.weigh
 check("hand-over off: your own -ot" in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), "your own -ot after --: off, said")
 for lab, ex in (("--spec-type=draft-mtp", ["--spec-type=draft-mtp"]), ("--model-draft=x.gguf", ["--model-draft=x.gguf"]), ("-md x.gguf", ["-md", "x.gguf"])):
     o, c, r = go(Q, ["--ctx", "65536"], extra=ex)
-    check("hand-over ON" not in o and not has_env(o, "GGML_SCHED_HANDOVER", "1"), f"critic-opus-25 L1: your own {lab} (MTP / speculative decoding): the hand-over stays off")
+    check("hand-over ON" in o and has_env(o, "GGML_SCHED_HANDOVER", "1"), f"DEFAULTS-1613: your own {lab} (MTP / speculative decoding): the hand-over is on too (not measured with it, said)")
 os.environ["GGML_SCHED_HANDOVER"] = "2"
 try:
     o, c, r = go(Q, ["--ctx", "65536"])
@@ -157,7 +162,9 @@ check("missing or unreadable" in o and "hand-over ON" not in o, "an unreadable p
 
 # 7. hardware scope: Linux, two discrete cards, one card alone, no hand-over for an iGPU-only box
 o, c, r = go(Q, ["--ctx", "65536"], machine="linux")
-check("hand-over ON" not in o, "Linux: off")
+o2, c2, r2 = go(Q, ["--ctx", "65536"], machine="linux_vk")
+check("hand-over ON" in o2 and has_env(o2, "GGML_SCHED_HANDOVER", "1") or "GGML_SCHED_HANDOVER=1" in o2, f"DEFAULTS-1613: Linux, one Vulkan card (an NVIDIA laptop): on ({[l for l in o2.splitlines() if 'hand-over' in l][:2]})")
+check(("hand-over ON" in o) == bool(re.search(r"Vulkan\d+:", lp.MACHINES["linux"]["listing"])), "DEFAULTS-1613: Linux with one Vulkan card: on like Windows (not measured there, said)")
 o, c, r = go(Q, ["--ctx", "65536"], machine="win_ho2")
 check("hand-over ON" not in o and "more than one" in o, "two discrete cards, no integrated GPU: off, says more than one (measured with exactly one)")
 o, c, r = go(Q, ["--ctx", "65536"], machine="win_ho_one")
@@ -232,7 +239,7 @@ for lab, asked in (("hand-over off", False), ("hand-over on", True)):
     o, c, r = go(Q, ["--ctx", "8192", "--ub", "2048"], asked=asked, flag="--plan-json", novram=True)
     row = rows_of(r).get("gpu_compute_mib") or {}
     od, cd_, rd = go(Q, ["--ctx", "8192", "--ub", "2048"], asked=asked, novram=True)
-    check(has_env(od, "GGML_SCHED_HANDOVER", "1") == asked, f"R5 {lab}: the dry run at the 8k default {'sets' if asked else 'does not set'} GGML_SCHED_HANDOVER=1 (the case is inside the measured band)")
+    check(has_env(od, "GGML_SCHED_HANDOVER", "1") == (asked or mc.HANDOVER_DEFAULT_ON), f"R5 {lab}: the dry run at the 8k default {'sets' if (asked or mc.HANDOVER_DEFAULT_ON) else 'does not set'} GGML_SCHED_HANDOVER=1 (the case is inside the measured band)")
     check("+0 MiB margin" in str(row.get("why")) and "fit-figure rule not used" not in str(row.get("why")), f"R5 {lab}: kit B's first start plans with margin 0 from kit A's load ({str(row.get('why'))[:160]})")
 
 mc.handover_scope_why = real_why
