@@ -3,7 +3,7 @@
 import http.client, json, os, subprocess, sys, threading, time
 
 out, model, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
-BIN = "/usr/bin/llama-server"
+BIN = "/build/llama.cpp-b12969/build-vk/bin/llama-server"
 TEXT = "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n\ndef mul(a, b):\n    return a * b\n"
 PROMPT = "Copy this code exactly, three times in a row, with no comments:\n" + TEXT + TEXT
 

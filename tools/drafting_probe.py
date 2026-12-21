@@ -62,7 +62,7 @@ def server_spec_types(url, api_key="", timeout=10):
 def drafting_label(types, draft_n, n_responses=None):
     """-> 'mtp' | 'ngram' | 'both' | 'draft' (another speculative type, or draft_n > 0 with no types shown) | 'none' | 'not recorded'.
     types: server_spec_types(); draft_n: the sum of the responses' timings.draft_n (None = no response carried the field); n_responses: how many responses were read.
-    The server's types decide. With no types, draft_n > 0 says drafting ran; no draft_n in n_responses > 0 responses says no draft was made (label 'none', source says so)."""
+    The server's types decide. With no types, draft_n > 0 says drafting ran; no draft_n proves nothing (critic-opus-25 N3: /slots unreadable and an n-gram server that found no match look the same): 'not recorded'."""
     names = types or []
     mtp = any("mtp" in x for x in names)
     ng = any("ngram" in x for x in names)
@@ -79,7 +79,7 @@ def drafting_label(types, draft_n, n_responses=None):
         return "draft"
     if types is not None:
         return "none"
-    return "none" if (n_responses and draft_n is None) else "not recorded"
+    return "not recorded"
 
 
 def drafting_block(types, rows):
@@ -91,7 +91,7 @@ def drafting_block(types, rows):
     elif dn:
         src = "timings.draft_n > 0 (the server's types were not readable)"
     elif rows:
-        src = "no draft_n in %d responses (the server's types were not readable): no draft was made" % len(rows)
+        src = "no draft_n in %d responses and the server's types were not readable (an n-gram server with no match looks the same): not proof of none" % len(rows)
     else:
         src = "not recorded"
     return {"label": drafting_label(types, total, len(rows)), "types": types, "label_source": src, "draft_n": total,
