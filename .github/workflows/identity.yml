@@ -99,6 +99,9 @@ jobs:
           path: dl
           key: dl-granite-3a2ec1c2
 
+      - name: "Long-prompt path at a forced -ub 4096 vs 2048 (TEST-1619, issue 4, CPU: start check and one prompt of more than one 4096 chunk, same greedy answer)"
+        run: python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model granite.gguf --json long_prompt_ub_check.json
+
       - name: Launcher (bin/moe_cache.py) - dry run and check, the bash wrappers call it
         env:
           LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server

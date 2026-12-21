@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""TEST-1619: tools/long_prompt_ub_check.py with a fake llama-server (answers /health and /completion; its answer depends on its own -ub). No model, no GPU.
+   python3 tests/long_prompt_ub_check_test.py"""
+import json, os, stat, subprocess, sys, tempfile, shutil, atexit
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+tmp = tempfile.mkdtemp(); atexit.register(lambda: shutil.rmtree(tmp, ignore_errors=True))
+fake = os.path.join(tmp, "fake-llama-server")
+open(fake, "w").write('''#!/usr/bin/env python3
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+A = sys.argv; port = int(A[A.index("--port") + 1]); ub = int(A[A.index("-ub") + 1]); mode = os.environ["FAKE_MODE"]
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *x): pass
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        long_ = len(req["prompt"].split()) > 3000
+        toks = [11, 12, 13, 14, 15, 16, 17, 18]
+        text = " Paris. The capital of Germany"
+        if mode == "garbage_4096" and ub == 4096: toks, text = [7] * 8, "......."
+        if mode == "differs_4096" and ub == 4096 and long_: toks, text = [11, 12, 13, 14, 15, 16, 17, 99], " Paris. The capital of Spain"
+        n = 7000 if long_ else 5
+        body = json.dumps({"content": text, "tokens": toks, "timings": {"prompt_n": n if mode != "short_prompt" else 100}}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+''')
+os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
+tool = os.path.join(HERE, "tools", "long_prompt_ub_check.py")
+model = os.path.join(tmp, "m.gguf"); open(model, "w").write("x")
+def run(mode):
+    env = dict(os.environ, FAKE_MODE=mode)
+    r = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30"], env=env, capture_output=True, text=True, timeout=240)
+    return r.returncode, r.stdout + r.stderr
+rc, out = run("good"); check(rc == 0 and "long_prompt_ub_check: ok" in out and "-ub 4096" in out, f"same answers at -ub 2048 and 4096: pass (rc {rc})")
+rc, out = run("garbage_4096"); check(rc == 1 and "-ub 4096" in out and "FAILED" in out, f"garbage only at -ub 4096: fails (rc {rc})")
+rc, out = run("differs_4096"); check(rc == 1 and "differ between -ub values" in out, f"another long-prompt answer only at -ub 4096: fails (rc {rc})")
+rc, out = run("short_prompt"); check(rc == 1 and "did not exercise the path" in out, f"a prompt not longer than one chunk is reported, not passed (rc {rc})")
+r = subprocess.run([sys.executable, tool, "--llama-server", os.path.join(tmp, "nope"), "--model", model], capture_output=True, text=True)
+check(r.returncode == 2, "missing server: exit 2")
+print("\nlong prompt ub check tests: " + ("all passed" if not fails else f"{len(fails)} FAILED")); sys.exit(1 if fails else 0)
