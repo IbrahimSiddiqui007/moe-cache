@@ -559,6 +559,13 @@ def readiness(model, pairs=2, ram=None, chat=False, limit_gb=None):
             "chat_ctx": ctx, "preset": preset_for(real_tot, size, can_limit()[0]), "checks": rows}
 
 
+def _loops(text):
+    """A loop, not an answer: 8 or more words that use at most 2 distinct ones ("log log log log.:" over and over). The same rule as moe_cache_probe.looping (ENGINE-1617c, on
+    claude/launcher-0400); a small copy here until that is merged."""
+    w = text.split()
+    return len(w) >= 8 and len(set(w)) <= 2
+
+
 def summarize(runs, exact):
     """Means per side, ratios and the identity verdict (decode texts of stock vs moe-cache, byte for byte)."""
     side = {m: [r for r in runs if r["mode"] == m and not r.get("error")] for m in ("stock", "moe-cache")}
@@ -575,7 +582,16 @@ def summarize(runs, exact):
     elif not texts["stock"] or not texts["moe-cache"]:
         out["identity"] = "not checked (a side has no successful run)"
     else:
-        out["identity"] = "IDENTICAL" if texts["stock"] == texts["moe-cache"] and len(texts["stock"]) == 1 else "DIFFERENT"
+        # TOOLS-1629: the run order is A B B A and the server's text can change with the run's place in time on a runner (Windows CI 12-21: stock#1 = moe-cache#1 = one text,
+        # moe-cache#2 = stock#2 = another: stock differed from stock). The SAME texts on both sides are not a plugin difference.
+        if texts["stock"] == texts["moe-cache"] and len(texts["stock"]) == 1:
+            out["identity"] = "IDENTICAL"
+        elif texts["stock"] == texts["moe-cache"]:
+            out["identity"] = f"SAME TEXTS (the same {len(texts['stock'])} different texts on both sides: the server varies from run to run, not the plugin)"
+        else:
+            out["identity"] = "DIFFERENT"
+    # owner 12-21 "same meaning, not same text": the answers must be readable (not empty, not a loop); identical text is only the --exact promise (tests/identity.sh)
+    out["readable"] = all(t.strip() and not _loops(t) for m in texts for t in texts[m]) if any(texts.values()) else True
     ratio = lambda k: round(out["moe-cache"][k] / out["stock"][k], 2) if out["moe-cache"][k] and out["stock"][k] else None
     out["decode_x"], out["prefill_x"] = ratio("decode"), ratio("prefill")
     out["plugin_active"] = any(r.get("plugin_active") for r in side["moe-cache"])
@@ -655,7 +671,7 @@ def report_md(d, record_json=None):
                 f"| cache hit rate | | {v(s['moe-cache']['hit_rate'], ' %')} | |",
                 f"| read from the drive | | {v(s['moe-cache']['gb_read'], ' GB')} | |",
                 ""]),
-             f"Checks: tokens {s['identity']}; plugin active {'yes' if s['plugin_active'] else 'NO'}; order {' / '.join(d['order'])}",
+             f"Checks: tokens {s['identity']}; answers readable {'yes' if s.get('readable', True) else 'NO'}; plugin active {'yes' if s['plugin_active'] else 'NO'}; order {' / '.join(d['order'])}",
              ]
     if d["notes"]:
         lines += ["", "Notes:"] + [f"- {n}" for n in d["notes"]]
