@@ -20,6 +20,7 @@ import argparse, datetime, hashlib, http.client, json, os, random, re, signal, s
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
 sys.path.insert(0, HERE)
+from drafting_probe import drafting_block, server_spec_types  # noqa: E402  (TOOLS-1614: shared with agent_bench)
 
 CHARS_PER_TOKEN = 3.0       # deliberately low: a turn is judged too big a little early, never too late
 MARGIN = 48                 # tokens of slack for the chat template around a turn
@@ -601,7 +602,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                "depth_before": prompt_len, "depth_after": (prompt_len + pred_n) if prompt_len is not None and pred_n is not None else None,
                "prompt_n": tm.get("prompt_n"), "cache_n": tm.get("cache_n"), "prompt_ms": tm.get("prompt_ms"),
                "prompt_tps": round(tm["prompt_per_second"], 2) if tm.get("prompt_per_second") is not None else None,
-               "predicted_n": pred_n, "predicted_ms": tm.get("predicted_ms"),
+               "predicted_n": pred_n, "predicted_ms": tm.get("predicted_ms"), "draft_n": tm.get("draft_n"), "draft_n_accepted": tm.get("draft_n_accepted"),
                "decode_tps": round(tm["predicted_per_second"], 2) if tm.get("predicted_per_second") is not None else None,
                "ttft_s": round(r["ttft_s"], 3) if r["ttft_s"] is not None else None, "wall_s": round(r["wall_s"], 2),
                "hits_dec": delta(s0, s1, "hits_dec"), "misses_dec": delta(s0, s1, "misses_dec"),
@@ -679,6 +680,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                 "the run is not called identical")
         elif not run["forced_prompts_identical"]:
             log("WARNING: --force-answers: not every request equalled the reference's: the agreement figures do not compare like with like")
+    run["drafting"] = drafting_block(server_spec_types(url, api_key), [t for t in turns if not t.get("error")])      # TOOLS-1614 (F10, critic-opus-25 H1): /slots after the run + the responses' draft_n (tools/drafting_probe.py)
     run["bands"] = bands(turns, ctx)
     run["thinking"] = not no_think
     run["reasoning_effort_sent"] = effort_value(reasoning_effort) if effort_on else None
@@ -978,6 +980,7 @@ def build_record(runs, a):
         e["thinking_not_off_turns"] = (run.get("answer_stats") or {}).get("thinking_not_off_turns", rr.NR)  # INKLING-THINK: reasoning text although thinking off was asked
         e["reasoning_effort_sent"] = run.get("reasoning_effort_sent")
         e["thinking_off_note"] = run.get("thinking_off_note")
+        e["drafting"] = run.get("drafting") or rr.NR       # TOOLS-1614 (F10): what the server really ran (/props speculative.types + the responses' draft_n); chainkit voids an undeclared one
         entries.append(e)
     r0 = runs[0]
     seq = [r["arm"] for r in runs]

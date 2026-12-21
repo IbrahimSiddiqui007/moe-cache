@@ -20,6 +20,9 @@ response and its next request (tool runs, its own bookkeeping) and are kept as r
 """
 import argparse, getpass, http.client, http.server, json, os, re, socket, statistics, sys, threading, time, urllib.parse
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from drafting_probe import drafting_block, server_spec_types  # noqa: E402  (TOOLS-1614: shared with conversation_bench)
+
 # ---------------------------------------------------------------- record
 
 def _scrub_subs():
@@ -339,6 +342,7 @@ def replay(a):
         rows.append({"i": i + 1, "at": round(r["t_start"] - T0, 3), "ttft": round(r["t_first"] - r["t_start"], 3) if r.get("t_first") else None,
                      "total": round(r["t_end"] - r["t_start"], 3), "prompt_n": tm.get("prompt_n"), "cache_n": tm.get("cache_n"),
                      "prompt_ms": tm.get("prompt_ms"), "predicted_n": tm.get("predicted_n"), "predicted_per_second": tm.get("predicted_per_second"),
+                     "draft_n": tm.get("draft_n"), "draft_n_accepted": tm.get("draft_n_accepted"),
                      "recorded_prompt_n": ((e["recorded"].get("timings") or {}).get("prompt_n") if "recorded" in e else None),
                      "recorded_cache_n": ((e["recorded"].get("timings") or {}).get("cache_n") if "recorded" in e else None),
                      "recorded_predicted_n": ((e["recorded"].get("timings") or {}).get("predicted_n") if "recorded" in e else None),
@@ -356,7 +360,8 @@ def replay(a):
     summ["warnings"] = warn
     for w in warn:
         print("  warning: " + w, flush=True)
-    out = {"session": a.session, "name": s.get("name"), "label": a.label, "url": a.url, "date": time.strftime("%Y-%m-%d %H:%M:%S"), "summary": summ, "rows": rows}
+    drafting = drafting_block(server_spec_types(a.url, getattr(a, "api_key", "") or ""), [r for r in rows if not r.get("error")])      # TOOLS-1614 (F10, critic-opus-25 H1): /slots after the run + the responses' draft_n
+    out = {"session": a.session, "name": s.get("name"), "label": a.label, "url": a.url, "date": time.strftime("%Y-%m-%d %H:%M:%S"), "summary": summ, "rows": rows, "drafting": drafting}
     print_summary(out)
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:

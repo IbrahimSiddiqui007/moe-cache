@@ -40,7 +40,7 @@ mkdir -p "$K/bin" "$K/tools" "$K/docs"
 cp "$X"/bin/*.py "$X"/bin/moe-cache-ui.bat "$K/bin/"     # every launcher module (v0.3.0 left out moe_cache_pick.py: the control page did not start)
 cp -r "$X/planner" "$X/ui" "$X/profiles" "$K/"
 cp "$X/BUILD_COMMIT" "$K/"
-cp "$X"/tools/*.ps1 "$X"/tools/learn_prompts.txt "$X"/tools/agent_bench.py "$X"/tools/conversation_bench.py "$X"/tools/loop_check.py "$K/tools/"
+cp "$X"/tools/*.ps1 "$X"/tools/learn_prompts.txt "$X"/tools/agent_bench.py "$X"/tools/conversation_bench.py "$X"/tools/drafting_probe.py "$X"/tools/loop_check.py "$K/tools/"
 (cd "$X" && cp --parents docs/guides/windows.md docs/guides/gui.md docs/guides/agents.md docs/reference/platforms.md docs/guides/share-your-numbers.md docs/guides/troubleshooting.md docs/reference/exactness.md docs/reference/benchmark-template.md docs/reference/bench-record.schema.json docs/reference/configuration.md docs/reference/quality-gate.md docs/reference/conversation-bench.md docs/reference/moe-cache-server.service "$K/")   # keeps docs/guides, docs/reference: the pages link to each other by folder; WINDOWS carries the identity test; the other kit docs link CONFIGURATION, QUALITY_GATE, RESULTS and the systemd unit (PACKAGING-032)
 mkdir -p "$K/docs/results/archive" && cp "$X"/docs/results/archive/results-windows-desktop.md "$X"/docs/results/archive/results-old-laptop.md "$K/docs/results/archive/"   # linked from the kit's README and docs
 mkdir -p "$K/docs/img" && cp "$X"/docs/img/gui-3pane-desktop.png "$K/docs/img/"      # GUI.md shows it
