@@ -57,7 +57,7 @@ jobs:
           if grep -v -i -E "KERNEL32|api-ms-win-crt|msvcrt|ggml-base.dll|ggml.dll|USER32|ADVAPI32" build/win-api3/imports_dlls.txt; then
             echo "FAIL: the API 3 DLL imports a DLL that is not a system or ggml DLL"; exit 1; fi
           cp build/win-api3/ggml-moe-cache.dll build/ggml-moe-cache-api3.dll     # kept for the wrong-mix step of the test job (LAUNCHER-1462); copied into build/win below, after the API 4 build
-          # API 4 (ggml 1.1 headers, the pin b12969), the DLL the rest of this workflow loads into the official release
+          # API 4 (ggml 1.3 headers, the pin b13565), the DLL the rest of this workflow loads into the official release
           $MINGW_CXX -std=c++17 -Wall -Werror -Wno-unused-function -DMC_API_TAG=4 -Ithird_party/ggml-v4/include -Ithird_party/ggml-v4/src -fsyntax-only src/moe_cache_plugin.cpp
           GGML_API=4 MOE_CACHE_CXXFLAGS="-g" ./build.sh --windows
           x86_64-w64-mingw32-objdump -p build/win/ggml-moe-cache.dll | grep "DLL Name" | tee build/win/imports_dlls.txt

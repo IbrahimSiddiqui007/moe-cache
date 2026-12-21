@@ -111,6 +111,12 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor * op) {
     if (S().disabled) {
         return false;
     }
+    // PATCH-1336: since llama.cpp b13565 a MUL_MAT / MUL_MAT_ID result may be BF16 (ggml_set_compute_type, ggml_set_type); every op the plugin computes
+    // writes F32, so an op with any other result type stays with llama.cpp (llama.cpp b13565 itself keeps F32 everywhere, so this changes no graph today)
+    if (op->type != GGML_TYPE_F32 && op->op != GGML_OP_NONE && op->op != GGML_OP_RESHAPE && op->op != GGML_OP_VIEW && op->op != GGML_OP_PERMUTE &&
+        op->op != GGML_OP_TRANSPOSE) {
+        return false;
+    }
     // PATCH-127: claimed only when a block will take them (not after a split or failed block, not with the template block); else they stay on the GPU backend
     static const bool tmpl_off = !mcenv::env_on("MOE_CACHE_GPU_TMPL");
     if (mcsum::claim(gpu_sum_on(), tmpl_off, S().gpu_dev != nullptr, S().sum_unclaim.load(std::memory_order_relaxed), S().sum_latched_off.load(std::memory_order_relaxed)) && (is_weighted_experts(op) || is_expert_sum(op))) {

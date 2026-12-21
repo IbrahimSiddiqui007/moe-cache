@@ -91,6 +91,10 @@ chk("mcpreload::without_entry(pre, self.dli_fname, &removed, moe_cache_bare_is_s
     "PLUGIN-1455: moe_cache_autoload removes the plugin's own LD_PRELOAD entry (unset when nothing is left)")
 chk("removed this plugin from LD_PRELOAD" in ac and ac.index("if (removed) {") < ac.index("removed this plugin from LD_PRELOAD") and "rest != pre" not in ac, "PLUGIN-1455: the change is printed once, only when an entry was removed")
 chk('#include "mc_ldpreload.h"' in rd("src/moe_cache_plugin.cpp"), "PLUGIN-1455: the plugin includes mc_ldpreload.h")
+st = rd("src/mc_state.inl")
+i_unk = st.find("if (api < 0) {")
+chk(i_unk > 0 and "WARNING: ggml %s is a version this plugin does not know" in st[i_unk:i_unk + 600] and "UNTESTED" in st[i_unk:i_unk + 600] and st.find("ggml_abi_mismatch()") < i_unk,
+    "PATCH-1336 H3: after the op and struct checks pass, an unknown ggml version prints a loud UNTESTED line")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")

@@ -6,7 +6,7 @@
 #                  Output: build/win/ or BUILD_DIR (e.g. BUILD_DIR=build/win-api3 GGML_API=3 keeps an API 2 and an API 3 DLL side by side). Tested on Windows 11 + AMD (llama.cpp b11669, API 3) and on the MSI Claw.
 # The ggml headers are included in third_party/, so no llama.cpp source is needed. They match ggml 0.25.1 (llama.cpp commit 7fe450e19).
 #   GGML_API=3     build against the ggml 0.26 headers (backend API 3, llama.cpp commit 23b0202a1) instead of 0.25.1 (API 2)
-#   GGML_API=4     build against the ggml 1.x headers (llama.cpp b12969, ggml 1.1.1; backend API still 3, but the op numbers moved at 1.0: separate build, tagged moe-cache-api=4; needed for Inkling 2 and other new architectures)
+#   GGML_API=4     build against the ggml 1.x headers (llama.cpp b13565, ggml 1.3.0; backend API still 3, but the op numbers moved at 1.0: separate build, tagged moe-cache-api=4; needed for Inkling 2 and other new architectures)
 #   BUILD_DIR      output directory (default build; use another one to keep an API 2 and an API 3 build side by side)
 set -e
 cd "$(dirname "$0")"

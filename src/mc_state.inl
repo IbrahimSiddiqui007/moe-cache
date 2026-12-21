@@ -202,6 +202,11 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                      "): use the plugin build that matches your llama.cpp (see docs/guides/quickstart.md)");
                 return;
             }
+            if (api < 0) {      // PATCH-1336 (H3): a version this plugin does not know is said loudly, not only by the "tested with" line
+                fprintf(stderr, "moe-cache: WARNING: ggml %s is a version this plugin does not know: its op numbers and struct layout match the headers it was "
+                                "built with, so the expert cache runs, but UNTESTED on this ggml; if answers look wrong or the server crashes, set MOE_CACHE_DISABLE=1\n",
+                        ggml_version());
+            }
         }
         if (!gib) {
             fprintf(stderr, "moe-cache: pass-through mode (no cache), layers %s\n", layer_range().c_str());
