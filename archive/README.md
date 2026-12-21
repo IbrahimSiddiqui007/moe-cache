@@ -116,6 +116,21 @@ Removed on 2026-11-07; each patch is the removal read backwards (`git apply arch
 
 Restore: `git apply archive/plugin/sched_tuning.patch`. The launcher still accepts `--no-sched-tuning` (it does nothing) so old commands keep working; that flag is removed one release after v0.3.8.
 
+### Archived 2026-12-21 (owner box "Archive it (Recommended)", PATCH-1336 pin move to b13565)
+| Patch | Switch | Why archived | Restore |
+|---|---|---|---|
+| llama.cpp/0090-vulkan-iq3xxs-mmv.patch (upstream PR #30904, closed unmerged) | `GGML_VK_IQ3XXS_MMV=1` | never won: slower on the laptop RTX 4060 (about +9 % kernel time); the PC A B B A never ran. On b13565 the IQ3_XXS expert mat-vecs go through upstream's fused MoE shader (#33745), so the patch no longer reaches MoE decode, and it would need a port (3 of 6 hunks rejected on b13565) | copy it back to `patches/llama.cpp/`, then restore the README section below and the llama_patched.yml step "IQ3_XXS mat-vec kernel (patch 0090)" from the git history (the parent of the archive change). It applies to b12969 (`git apply --check`), not to b13565 without a port |
+
+The README section as it was:
+
+> ## 0090-vulkan-iq3xxs-mmv
+>
+> **What:** upstream pull request ggml-org/llama.cpp#30904 ("vulkan: optimize mul_mat_vec kernel for iq3_xxs", still open when taken, 2026-11-08; MIT, author WakeUpMorty, who says an AI assistant helped write it) applied to b12064 behind a switch. It restructures the IQ3_XXS mat-vec shader: 8 or 16 invocations per block, the sign selects hoisted, one accumulator per invocation. `GGML_VK_IQ3XXS_MMV=1` builds the IQ3_XXS mat-vec pipelines (f32, f16 and the expert `_id` one) with the new kernel through a new specialization constant (`MC_IQ3_NEW`, constant id 3); unset or 0 = the original kernel, unchanged (constant-folded away at pipeline creation). The shader file `mul_mat_vec_iq3_xxs.comp` holds both versions; the PR's diff alone applies cleanly to b12064 (`git apply --check`), no other upstream change is needed.
+>
+> **Soundness:** same maths, different summation order, so results are not bit-identical to the original kernel; they match the CPU result within the tolerance of llama.cpp's own `test-backend-ops` (53 of 53 `MUL_MAT` / `MUL_MAT_ID` iq3_xxs cases pass with the switch off and on, run on the RTX 4060 laptop GPU 2026-11-08, and in CI on mesa lavapipe in `llama_patched.yml`). The "same meaning" rule applies: an A B B A run checks the text of a 65k chat as well as the speed.
+>
+> **Measured:** by the author, on an RX 9070 XT on Windows: kernel -23 to -27 %, end to end +1.8 to 5 %, a 27B Q3_K_XL model +2 %. Ours: on the laptop's NVIDIA RTX 4060 the new kernel is slower (`test-backend-ops perf`, MUL_MAT iq3_xxs m=4096 n=1 k=14336: 1272 us off, 1380-1397 us on, about +9 % time), so it is a vendor-specific gain and stays off by default. Needs the paired PC run on the 9070 XT (IQ3_XXS, 65k chat, A B B A).
+
 ### Merged upstream (2026-11-03, pin move b11966 -> b12064)
 
 | File | Switch | Result | Why archived | Retest if |

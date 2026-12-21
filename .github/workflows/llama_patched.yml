@@ -307,19 +307,6 @@ jobs:
           build/bin/llama-server --version
           if [ -f licenses/LICENSE-shaderc ]; then cp licenses/LICENSE-shaderc build/bin/LICENSE-shaderc.txt; fi   # patch 0096 links shaderc statically: its licence ships with the build
           if [ '${{ matrix.variant }}' = patched ]; then cp PATCHES-applied.txt build/bin/PATCHES-applied.txt; fi   # LAUNCHER-1608: what was applied, beside the server
-      - name: "IQ3_XXS mat-vec kernel (patch 0090) against the CPU result, switch off and on (Vulkan on the CPU via mesa lavapipe, no GPU on the runner)"
-        if: matrix.variant == 'patched'
-        working-directory: llama.cpp
-        run: |
-          set -e
-          for v in 0 1; do
-            echo "== GGML_VK_IQ3XXS_MMV=$v"
-            # GGML_VK_VISIBLE_DEVICES=0: by default ggml-vulkan skips software devices (lavapipe is device 0 here); naming an index takes it
-            GGML_VK_VISIBLE_DEVICES=0 GGML_VK_IQ3XXS_MMV=$v build/bin/test-backend-ops test -o MUL_MAT,MUL_MAT_ID -p iq3_xxs 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee ../mmv_$v.log | tail -12
-            grep -q "tests passed" ../mmv_$v.log && ! grep -q "FAIL" ../mmv_$v.log || { echo "FAIL: IQ3_XXS mat-vec tests did not pass with GGML_VK_IQ3XXS_MMV=$v"; exit 1; }
-            grep -q "Vulkan" ../mmv_$v.log || { echo "FAIL: no Vulkan device was tested (lavapipe missing?)"; exit 1; }
-          done
-          grep -q "restructured kernel" ../mmv_1.log || { echo "FAIL: the 0090 switch did not take effect"; exit 1; }
       - name: "Generated epilogue fusion (patch 0096) against the CPU result, switch off and on (lavapipe): the PR's fusion tests and MUL_MAT_ID"
         if: matrix.variant == 'patched'
         working-directory: llama.cpp
