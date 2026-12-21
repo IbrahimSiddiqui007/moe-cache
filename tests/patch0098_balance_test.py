@@ -11,9 +11,10 @@ bad = 0
 def check(c, m):
     global bad
     print(("  ok   " if c else "  FAIL ") + m); bad += (not c)
-for what in ("failed to initialize graph", "failed to allocate graph"):
-    i = t.find(what)
-    seg = t[i:i + 400]
+# anchored on the status lines of the two early returns (PATCH-1336: on b13565 the "failed to allocate graph" message is outside the hunk context)
+for what in ("ret = GGML_STATUS_FAILED;", "ret = GGML_STATUS_ALLOC_FAILED;"):
+    i = t.find(" " + what)
+    seg = t[i:i + 400] if i >= 0 else ""
     ret = seg.find("return nullptr;")
     check(ret > 0 and "+            if (mc_ds_build) { ggml_dstats_pop(); }" in seg[:ret], f"the '{what}' early return pops the build scope")
 check(t.count("const int mc_ds_build = ggml_dstats_push(1 /* build */, 0);") == 1, "one build push")
