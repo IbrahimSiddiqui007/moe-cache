@@ -228,7 +228,7 @@ function Install-MoeCache {
             if (-not $want) { throw "REFUSED: SHA256SUMS-windows has no line for $name.zip. Nothing was installed." }
             $got = (Get-FileHash -LiteralPath (Join-Path $tmp "$name.zip") -Algorithm SHA256).Hash
             if ($got -ine $want) { throw "REFUSED: the download's sha256 ($got) is not the one in SHA256SUMS-windows ($want). Nothing was installed." }
-            Say "sha256 matches SHA256SUMS-windows ($want)   (from the same release: this finds a damaged download, it does not prove who built it)$(if ($BaseUrl -ne "https://github.com/$Repo/releases/download/v$Version") { " (the file and its SHA256SUMS-windows both come from $BaseUrl: that server is trusted)" })"
+            Say "sha256 matches SHA256SUMS-windows ($want)   (from the same release: this finds a damaged download, it does not prove who built it)$(if ($BaseUrl -ne "https://github.com/$Repo/releases/download/v$Version") { " (the file and its SHA256SUMS-windows both come from ${BaseUrl}: that server is trusted)" })"
             # RELEASE-686: who built the zip is checked with `gh attestation verify`; when that cannot be done the install stops unless the user asked for it
             $attWhy = ''; $attOk = $false; $attFailed = $false
             $gh = Get-Command gh -ErrorAction SilentlyContinue
@@ -245,7 +245,8 @@ function Install-MoeCache {
                     $vtail = $vout.Trim(); if ($vtail.Length -gt 300) { $vtail = $vtail.Substring($vtail.Length - 300) }
                     if ($vcode -eq 0) { $attOk = $true }
                     elseif ($vout -match '(?i)HTTP 404|no attestations? found|verification failed|failed to verify|does not match|did not match|no matching attestation') { $attFailed = $true; $attWhy = "gh attestation verify FAILED: $vtail" }      # PACKAGING-1627 F3: a gh that RAN and said no is checked FIRST (real gh 2.107: a file without an attestation prints "HTTP 404: Not Found")
-                    elseif ($vout -match '(?i)unknown command|unknown subcommand|unknown flag|no such command|is not a (gh )?command') { $attWhy = 'this gh is too old: it has no `attestation` command (update gh, then try again)' }      # the check could not run: -YesUnverified may go on
+                    elseif ($vout -match '(?i)unknown flag') { $attWhy = 'this gh is too old for --source-ref (update gh, then try again)' }      # it has the attestation command but not the flag: the check could not run
+                    elseif ($vout -match '(?i)unknown command|unknown subcommand|no such command|is not a (gh )?command') { $attWhy = 'this gh is too old: it has no `attestation` command (update gh, then try again)' }      # the check could not run: -YesUnverified may go on
                     elseif ($vout -match '(?i)no such host|dial tcp|i/o timeout|timed out|timeout|connection (refused|reset)|network is unreachable|could not resolve|temporary failure|tls handshake|no route to host|offline|HTTP 5\d\d|rate limit|unexpected EOF') { $attWhy = "gh could not reach GitHub to verify (network): $vtail" }      # the check could not run: -YesUnverified may go on
                     elseif ($vout -match '(?i)gh auth login|not logged in|authentication required|requires authentication|HTTP 401|bad credentials|GH_TOKEN') { $attWhy = 'gh has no working login (not logged in, or its token is invalid or expired): the attestation check needs a working `gh auth login` (see: gh auth status)' }
                     else { $attFailed = $true; $attWhy = "gh attestation verify FAILED: $vtail" }

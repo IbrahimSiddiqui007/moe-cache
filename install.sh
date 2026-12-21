@@ -116,7 +116,9 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
       # PACKAGING-1627 F3: a gh that RAN and said the file does not verify is checked FIRST (a failed check that is misread as "could not run" now installs). Real gh 2.107 string for a file without an attestation: "Error: HTTP 404: Not Found (https://api.github.com/repos/.../attestations/sha256:...)"
       if printf '%s' "$VOUT" | grep -qiE 'HTTP 404|no attestations? found|verification failed|failed to verify|does not match|did not match|no matching attestation'; then
         ATT_FAILED=1; ATT_WHY="gh attestation verify FAILED: $(printf '%s' "$VOUT" | tail -c 300)"
-      elif printf '%s' "$VOUT" | grep -qiE 'unknown command|unknown subcommand|unknown flag|no such command|is not a (gh )?command'; then
+      elif printf '%s' "$VOUT" | grep -qiE 'unknown flag'; then
+        ATT_WHY="this gh is too old for --source-ref (update gh, then try again)"      # it has the attestation command but not the flag: the check could not run
+      elif printf '%s' "$VOUT" | grep -qiE 'unknown command|unknown subcommand|no such command|is not a (gh )?command'; then
         ATT_WHY="this gh is too old: it has no \`attestation\` command (update gh, then try again)"      # the check could not run: --yes-unverified may go on
       elif printf '%s' "$VOUT" | grep -qiE 'no such host|dial tcp|i/o timeout|timed out|timeout|connection (refused|reset)|network is unreachable|could not resolve|temporary failure|tls handshake|no route to host|offline|HTTP 5[0-9][0-9]|rate limit|unexpected EOF'; then
         ATT_WHY="gh could not reach GitHub to verify (network): $(printf '%s' "$VOUT" | tail -c 200)"      # the check could not run: --yes-unverified may go on

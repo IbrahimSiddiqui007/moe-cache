@@ -26,13 +26,23 @@ CMD_SKIP_WITH_VALUE = {"--port", "--host", "--cache-ram", "-C", "--cpu-mask", "-
 NO_PROBE_FLAGS = {"--embedding", "--embeddings", "--rerank", "--reranking"}
 
 
+def _periodic(seq, max_period):
+    """True when the whole sequence is one short block repeated (period 1..max_period, at least 2 full blocks): a b a b, a b c a b c a."""
+    n = len(seq)
+    return any(n >= 2 * p and all(seq[i] == seq[i + p] for i in range(n - p)) for p in range(1, max_period + 1))
+
+
 def looping(text, tokens=None):
     """ENGINE-1617 L3: a loop, not just one repeated word: PROBE_TOKENS or more words (or token ids) that use at most 2 distinct ones ("log log log log.:" shape,
     "41 41 41 41 41 41 41 41"). A real count ("41, 42, 43, 44,") never does."""
     words = (text or "").split()
     if len(words) >= PROBE_TOKENS and len(set(words)) <= 2:
         return True
-    return isinstance(tokens, list) and len(tokens) >= PROBE_TOKENS and len({json.dumps(t) for t in tokens}) <= 2
+    if isinstance(tokens, list) and len(tokens) >= PROBE_TOKENS:
+        ids = [json.dumps(t) for t in tokens]
+        if len(set(ids)) <= 2 or _periodic(ids, 4):
+            return True      # ENGINE-1617c review L4: " 41, 42, 41, 42," is 3 distinct ids but the same 4 ids twice
+    return len(words) >= 6 and _periodic(words, 3)
 
 
 def judge(body):

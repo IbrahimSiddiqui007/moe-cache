@@ -71,6 +71,16 @@ failed = os.path.join(root, "kit.failed"); os.rename(failed, os.path.join(T, "fa
 for label, extra, strict, want in (("gh not logged in (strict)", dict(FAKE_GH_AUTH="1"), True, "Log in with gh"), ("gh verify fails", dict(FAKE_GH_VERIFY="1"), False, "nothing overrides it")):
     rc, out = say_to_str(lambda: up.apply("9.9.1", kit, tag="v9.9.2", yes=True, windows=True, require_attestation=strict, env=dict(genv, **extra), base_url=url(release("9.9.2"))))
     check(rc == 1 and "REFUSED" in out and "NOT checked" in out and want in out and shim_version() == "moe-cache 9.9.1" and not os.path.isdir(os.path.join(root, "kit.prev")), f"{label}: update refused, nothing changed")
+# PACKAGING-1627 review L1: the installer script is compared with SHA256SUMS on Windows too (no working gh: the check could not run, so the script check decides)
+def listed_ps1(ver, bad=False):
+    d = release(ver)
+    h = hashlib.sha256(open(os.path.join(d, "install.ps1"), "rb").read()).hexdigest()
+    open(os.path.join(d, "SHA256SUMS"), "w").write(("0" * 64 if bad else h) + "  install.ps1\n")
+    return d
+rc, out = say_to_str(lambda: up.apply("9.9.1", kit, tag="v9.9.7", yes=True, windows=True, env=dict(genv, FAKE_GH_AUTH="1"), base_url=url(listed_ps1("9.9.7", bad=True))))
+check(rc == 1 and "REFUSED" in out and "is not the one in SHA256SUMS" in out and shim_version() == "moe-cache 9.9.1", f"L1: Windows: install.ps1 does not match its SHA256SUMS line: refused before it runs ({out.strip()[-200:]})")
+rc, out = say_to_str(lambda: up.apply("9.9.1", kit, tag="v9.9.8", yes=True, windows=True, require_attestation=True, env=dict(genv, FAKE_GH_AUTH="1"), base_url=url(listed_ps1("9.9.8"))))
+check("install.ps1 matches the release's SHA256SUMS" in out and rc == 1 and shim_version() == "moe-cache 9.9.1", f"L1: Windows: install.ps1 listed and matching is checked (strict then refuses the unverifiable build) ({out.strip()[-200:]})")
 # the real gh prints its login report on stderr: install.ps1 itself must still say why it stopped (it once ended with only "github.com ... Stopped")
 r9 = release("9.9.4")
 rc, out = ps(os.path.join(r9, "install.ps1"), "-Root", os.path.join(T, "root_nogh"), "-NoPath", "-BaseUrl", r9, "-Version", "9.9.4", "-RequireAttestation", env=dict(genv, FAKE_GH_AUTH="1"))

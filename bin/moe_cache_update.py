@@ -185,7 +185,9 @@ def attestation(path, env=None, tag=None):
         return "failed", "gh attestation verify FAILED: " + out[-300:]
     if _NETWORK.search(out):
         return "skipped", "gh could not reach GitHub to verify: " + out[-200:]
-    if _OLDGH.search(out) and ("attestation" in out.lower() or "unknown flag" in out.lower()):
+    if re.search(r"unknown flag", out, re.I):      # L3: the attestation command exists, the --source-ref flag does not
+        return "skipped", "this gh is too old for --source-ref (update gh, then try again)"
+    if _OLDGH.search(out) and "attestation" in out.lower():
         return "skipped", "this gh is too old: it has no `attestation` command (update gh, then try again)"
     if _NOLOGIN.search(out):      # not gated on `gh auth status`: it exits 1 when any saved account has a bad token although the active one works
         return "skipped", "gh has no working login (not logged in, or its token is invalid or expired): the attestation check needs a working `gh auth login` (see: gh auth status)"

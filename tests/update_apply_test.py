@@ -265,12 +265,16 @@ REAL = {
     "no login": ('To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.', "skipped"),
     "old gh": ('unknown command "attestation verify x -R y" for "gh"', "skipped"),
     "old gh without --source-ref": ('unknown flag: --source-ref', "skipped"),
+    "wrong tag (real gh 2.107, captured by the critic)": ('Error: expected SourceRepositoryRef to be refs/tags/v0.4.0, got refs/tags/v0.3.10.2', "failed"),
+    "wrong workflow (real gh 2.107, captured by the critic)": ('Error: verifying with issuer "sigstore.dev"', "failed"),
     "failed text that also has a network word": ('Error: HTTP 404: Not Found; the request timed out once before', "failed"),
     "explicit verification failure": ('Error: verification failed: the attestation does not match the file', "failed"),
 }
 for label, (msg, want) in REAL.items():
     st, note = up.attestation(tar2, env=dict(env, FAKE_GH_VERIFY="1", FAKE_GH_MSG=msg))
     check(st == want, f"F3: real gh text '{label}' is {want} ({st}: {note[:90]})")
+st, note = up.attestation(tar2, env=dict(env, FAKE_GH_VERIFY="1", FAKE_GH_MSG="unknown flag: --source-ref"))
+check("too old for --source-ref" in note and "no `attestation` command" not in note, "L3: a gh with the attestation command but without --source-ref gets its own wording")
 # F7: the tag is pinned
 open(GH_LOG, "w").close()
 up.attestation(tar2, env=env, tag="v9.9.2")

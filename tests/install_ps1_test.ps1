@@ -130,7 +130,7 @@ try {
     # the pinned signer workflow
     $env:FAKE_GH_VERIFY = '0'; $env:FAKE_GH_LOG = Join-Path $T 'gh_args.log'
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @()
-    Check ($r.Code -eq 0 -and (Get-Content -LiteralPath $env:FAKE_GH_LOG -Raw) -match '--signer-workflow IbrahimSiddiqui007/moe-cache/.github/workflows/release.yml' -and (Get-Content -LiteralPath $env:FAKE_GH_LOG -Raw) -match '-R IbrahimSiddiqui007/moe-cache') 'gh attestation verify is called with -R and the pinned --signer-workflow'
+    Check ($r.Code -eq 0 -and (Get-Content -LiteralPath $env:FAKE_GH_LOG -Raw) -match '--signer-workflow IbrahimSiddiqui007/moe-cache/.github/workflows/release.yml' -and (Get-Content -LiteralPath $env:FAKE_GH_LOG -Raw) -match '--source-ref refs/tags/v9.9.1' -and (Get-Content -LiteralPath $env:FAKE_GH_LOG -Raw) -match '-R IbrahimSiddiqui007/moe-cache') 'gh attestation verify is called with -R and the pinned --signer-workflow'
     Remove-Item Env:\FAKE_GH_LOG
     $r = Run-Installer (New-Release 'good1' '9.9.1' 'ok') '9.9.1' @('-Uninstall')
     Check ($r.Code -eq 0 -and -not (Test-Path $kit)) '...(uninstalled again)'
