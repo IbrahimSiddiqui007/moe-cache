@@ -13,7 +13,8 @@ api	0.29.0	3	3
 api	0.99.0	3	3
 api	1.0.0	4	3	known: the launcher answers the plugin BUILD to use (api4 = ggml 1.x headers), the plugin answers the backend API
 api	1.1.0	4	3	known: as 1.0
-api	1.2.0	-	-
+api	1.2.0	4	3	known: as 1.0 (PATCH-1336)
+api	1.3.0	4	3	known: as 1.0 (b13565, PATCH-1336)
 api	2.0.0	-	-
 api	junk	-	-
 # MOE_CACHE_MAX_RAM_GB and physical RAM (input: text|total bytes) -> cap in bytes, or off

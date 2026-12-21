@@ -539,7 +539,7 @@ def load_env(ls, lib, method="auto"):
     raise SystemExit(f"unknown load method: {method} (use auto, preload or path)")
 
 
-GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4", (1, 1): "4"}   # "4" = plugin build with the ggml 1.x headers (GGML_API=4; backend API is still 3, but op numbers moved at 1.0; 1.1 = b12931, b12969: only appends an op, PATCH-1336)
+GGML_API_OF = {(0, 24): "2", (0, 25): "2", (0, 26): "3", (0, 27): "3", (1, 0): "4", (1, 1): "4", (1, 2): "4", (1, 3): "4"}   # "4" = plugin build with the ggml 1.x headers (GGML_API=4; backend API is still 3, but op numbers moved at 1.0; 1.1 = b12931, b12969: only appends an op; 1.2 and 1.3 = b13565: backend API still 3, op enum unchanged, appends GGML_TYPE_PTQ1_0, PATCH-1336)
 
 
 def ggml_api_of(major, minor):
