@@ -111,6 +111,10 @@ try:
     a = types.SimpleNamespace(mtp=True)
     t2, d2, u2, m2 = mc.mtp_fit_stage(a, ex, "ls", "m", 8192, None, None, "off", False, 0, tuned, {}, None, m)
     check(list(m2) == mc.MTP_ARGS and not retunes, "your own --mtp: kept even when the plan does not fit (you asked)")
+    check(said and "warning: with your --mtp the plan is 300 MiB short" in said[-1] and "--no-mtp" in said[-1], f"your own --mtp that cannot fit: the start warns before the load (R22, laptop Flash-Next 64k) ({said[-1:]})")
+    said.clear()
+    mc.mtp_fit_stage(a, ex, "ls", "m", 8192, None, None, "off", False, 0, dict(tuned, hard_room_mib=10), {}, None, m)
+    check(not said, "your own --mtp that fits: nothing said")
 finally:
     mc.tune_launch, mc.say = real_tl, real_say
 

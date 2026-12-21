@@ -7895,6 +7895,14 @@ def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_byte
     (hard_room_mib < 0: weights besides the experts + KV cache + the smallest compute buffer + the draft + the reserve are more than the free GPU memory with every expert
     on the CPU). The draft goes before the KV cache is cut to q8_0 (kv_fit_stage) and before any layer: it is the one part of the plan that is a speed extra. Your own --mtp is
     kept (said by the plan's no-fit lines as before). Returns (tuned, desk_kw, ub_asked, mtp_list); mtp_list is empty when MTP was taken off (extra is changed in place)."""
+    if mtp_list and getattr(a, "mtp", None) is True and tuned and isinstance(tuned.get("hard_room_mib"), (int, float)) and tuned["hard_room_mib"] < 0:
+        # DEFAULTS-1613 (R22, laptop 12-21: Flash-Next Q2_0 at 64k with --mtp and its 2.7 GB head file: llama-server failed to load the draft after a 4.5 min load, nothing said before): your --mtp
+        # is kept, but the start says it is not expected to fit
+        side = mtp_sidecar_planned(True, model, extra, getattr(a, "exact", False))
+        say(f"moe-cache: warning: with your --mtp the plan is {-int(tuned['hard_room_mib'])} MiB short of the GPU memory even with every expert on the CPU"
+            + (f" (the separate head file {os.path.basename(side[0])} is {side[2] / 2**30:.1f} GiB of it)" if side else "")
+            + ": llama-server is likely to fail loading the draft; --no-mtp, a smaller --ctx or a GPU with more memory fits it", err=True)
+        return tuned, desk_kw, ub_asked, mtp_list
     if not mtp_list or not getattr(mtp_list, "added", False) or getattr(a, "mtp", None) is True or not tuned:
         return tuned, desk_kw, ub_asked, mtp_list
     hr = tuned.get("hard_room_mib")
