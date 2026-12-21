@@ -2218,7 +2218,7 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
                else "the model has no MTP head (no blk.N.nextn.* tensors)")
         if want:
             raise SystemExit(f"--mtp: {why}")
-        return False, (f"moe-cache: MTP off: {why}" if (loud or (agent and declared)) else None)
+        return False, (f"moe-cache: MTP off: {why}" if declared else None)          # a model with no head at all: nothing changes, nothing said (c18ce8a2 golden plans)
     if not server_has:
         if want:
             raise SystemExit("--mtp: this llama-server has no MTP speculative decoding (no draft-mtp in its --help for --spec-type); a newer llama.cpp has it")
