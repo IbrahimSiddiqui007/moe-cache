@@ -17,7 +17,7 @@ def check(ok, what):
 tmp = tempfile.mkdtemp(); atexit.register(lambda: shutil.rmtree(tmp, ignore_errors=True))
 
 # --- judge ---
-good = {"content": " Paris. The city", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+good = {"content": " 41, 42, 43, 44, 45, 46, 47, 48", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
 check(pr.judge(json.dumps(good)) == (True, ""), "judge: a normal answer passes")
 check(not pr.judge(json.dumps({"content": "", "tokens": []}))[0], "judge: an empty answer fails")
 check(not pr.judge(json.dumps({"content": "   \n"}))[0], "judge: a blank answer fails")
@@ -30,7 +30,11 @@ check(pr.judge(json.dumps({"content": "Lyon is not the capital", "tokens": [1, 2
 # --- request ---
 r8 = pr.request(2048); r4 = pr.request(4096)
 check(r8["prompt"] == pr.PROBE_PROMPT and r8["n_predict"] == 8 and r8["temperature"] == 0 and r8["cache_prompt"] is False and r8["ignore_eos"] is True, "request: short greedy 8-token request, no prompt cache, EOS ignored")
-check(len(r4["prompt"].split()) > 2000 and r4["prompt"].endswith(pr.PROBE_PROMPT), "request at -ub 4096: a prompt of well over one chunk (about 2.5k words, about 4.2k tokens by the laptop count)")
+check(r4["prompt"] == pr.PROBE_PROMPT and len(pr.PROBE_PROMPT.replace(",", " , ").split()) >= 80, "request: the same ~100-token prompt at -ub 4096 (above the plugin's 32 / 64 token block threshold, not a full chunk)")
+rl = pr.request(4096, long_chunk=True)
+check(len(rl["prompt"].split()) > 2000 and rl["prompt"].endswith(pr.PROBE_PROMPT), "request(long_chunk=True) (tools/long_prompt_ub_check.py only): a prompt of well over one 4096 chunk")
+check(pr.analyze(json.dumps(good))[0] == "ok" and pr.analyze(json.dumps({"content": "windows " * 8}))[0] == "garbage" and pr.analyze(json.dumps({"content": "log log log log.:", "tokens": [1, 2, 3, 4, 5, 6]}))[0] == "wrong",
+      "analyze: the count continues = ok; one word repeated = garbage; the 6-token 'log log log log.:' of issue 4 = wrong")
 
 # --- cache key ---
 m = os.path.join(tmp, "m.gguf"); open(m, "w").write("x"); srv = os.path.join(tmp, "llama-server"); open(srv, "w").write("s")
@@ -89,7 +93,14 @@ A = sys.argv; port, mode, mark, ub = (int(A[A.index('--port') + 1]), A[A.index('
 n = int(open(mark).read()) if os.path.exists(mark) else 0
 open(mark, "w").write(str(n + 1))
 open(mark + ".ub", "a").write(ub + "\\n")
-bad = mode == "garbage_always" or (mode == "garbage_4096" and ub == "4096")
+GOOD = {"content": " 41, 42, 43, 44, 45, 46, 47, 48", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+def answer():
+    if mode == "garbage_always" or (mode == "garbage_4096" and ub == "4096"): return {"content": "", "tokens": []}
+    if mode == "windows_4096" and ub == "4096": return {"content": " ".join(["windows"] * 8), "tokens": [9] * 8}
+    if mode == "log_4096" and ub == "4096": return {"content": "log log log log.:", "tokens": [5, 5, 5, 5, 6, 7]}
+    if mode == "quirk_always": return {"content": " Paris. The city of lights", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+    if mode == "wrong_4096" and ub == "4096": return {"content": " Paris. The city of lights", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+    return {"content": " 41, 42, 43, 44, 45, 46, 47, 48", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
 class H(BaseHTTPRequestHandler):
     def log_message(self, *x): pass
     def do_GET(self):
@@ -97,7 +108,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         open(mark + ".req", "a").write("1\\n")
-        body = json.dumps({"content": "", "tokens": []} if bad else {"content": " Paris. The city", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}).encode()
+        body = json.dumps(answer()).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 srv = HTTPServer(("127.0.0.1", port), H); srv.timeout = 0.2
 t0 = time.time()
@@ -112,24 +123,22 @@ def free_port():
 def lines(path):
     return open(path).read().split() if os.path.exists(path) else []
 
+class Args: pass
 def go(mode, ub="4096", ub_user=False, lp=True, cache=None, enabled=True, name="x"):
     mark = os.path.join(tmp, f"mark_{name}"); port = free_port(); cdir = cache or os.path.join(tmp, f"c_{name}")
     cmd = [sys.executable, fake, "--port", str(port), "--mode", mode, "--mark", mark, "-m", m, "-ub", ub, "-b", ub]
     env = dict(os.environ)
-    def post(body, t): return mc.http(f"http://127.0.0.1:{port}/completion", body, None, timeout=t)
-    key = pr.cache_key(m, cmd, env)
-    probe = {"run": lambda: pr.run(post, cdir, key, int(ub)), "settings": f"-ub {ub}"}
-    def retry(why):
-        new = pr.retry_cmd(cmd, ub_user, lp)
-        if not new:
-            return None
-        k2 = pr.cache_key(m, new, env); probe["run_again"] = lambda: pr.run(post, cdir, k2, 2048)
-        probe["say_ok"] = "moe-cache: start check passed at -ub 2048"
-        return new, env
+    a = Args(); a.dry_run = False; a.plan_json = False; a.no_probe = not enabled; a.long_prompt = lp; a.ub = ub if ub_user else "auto"
+    saved = mc.CACHE_DIR; mc.CACHE_DIR = cdir
     out = io.StringIO()
-    kw = dict(probe=probe, probe_retry=retry) if enabled else {}
-    with contextlib.redirect_stderr(out), contextlib.redirect_stdout(out):
-        rc = mc.run_child(cmd, env, port=port, expect_plugin=False, allow_sleep=True, **kw)
+    try:
+        with contextlib.redirect_stderr(out), contextlib.redirect_stdout(out):
+            cfg = mc.start_check_config(a, cmd, env, m, port, None, [], ub if ub_user else None)
+            kw = dict(probe=cfg["probe"], probe_retry=cfg["retry"]) if cfg else {}
+            cmd2 = cfg["cmd"] if cfg and cfg.get("cmd") else cmd
+            rc = mc.run_child(cmd2, env, port=port, expect_plugin=False, allow_sleep=True, **kw)
+    finally:
+        mc.CACHE_DIR = saved
     return rc, out.getvalue(), mark
 
 rc, out, mark = go("good", name="good")
@@ -140,16 +149,32 @@ t0 = time.monotonic(); rc, out, mark = go("good", name="good", cache=os.path.joi
 check(len(lines(mark + ".req")) == 1, "cached start sends no request")
 
 rc, out, mark = go("garbage_4096", name="g4096")
-check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "start check passed at -ub 2048" in out,
+check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "starting again once at -ub 2048" in out and "start check passed at -ub 2048" in out,
       f"garbage at -ub 4096 in the long-prompt mode: restarts once at -ub 2048, says so, passes there (rc {rc}, ub {lines(mark + '.ub')})")
 
 rc, out, mark = go("garbage_always", name="gall")
-check(rc == 3 and lines(mark + ".ub") == ["4096", "2048"] and "start check FAILED" in out and "again, after the restart at -ub 2048" in out and "--exact" in out and "--no-probe" in out,
+check(rc == 3 and lines(mark + ".ub") == ["4096", "2048"] and "start check FAILED" in out and "again, after the restart at -ub 2048" in out and "--exact" in out and "--no-start-check" in out,
       f"garbage at both: refuses (exit 3) with the fix to try after exactly two starts (rc {rc})")
 
 rc, out, mark = go("garbage_4096", name="guser", ub_user=True)
-check(rc == 3 and lines(mark + ".ub") == ["4096"] and "start check FAILED" in out and "restart" not in out.split("FAILED")[1].split("Try")[0],
+check(rc == 3 and lines(mark + ".ub") == ["4096"] and "start check FAILED" in out and "--no-start-check" in out,
       f"your own -ub 4096 that gives garbage: no silent change, refused at once (rc {rc})")
+
+
+# the two shapes of issue 4, review H1: pure repetition ("windows" x 8) and the 6-token "log log log log.:"
+rc, out, mark = go("windows_4096", name="windows"); check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "repeated" in out, f"issue 4 shape 1 (one word repeated): restart at 2048 passes (rc {rc})")
+rc, out, mark = go("log_4096", name="log"); check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "start check passed at -ub 2048" in out, f"issue 4 shape 2 (short incoherent 'log log log log.:'): restart at 2048 passes (rc {rc})")
+# a model's own wrong answer at both settings is not the mode (review H1): it passes, and the next start is cached ok at the planned setting
+rc, out, mark = go("quirk_always", name="quirk")
+check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "this model's own answer" in out, f"the same wrong answer at both settings: the model, not the mode: passes (rc {rc})")
+rc2, out2, mark2 = go("quirk_always", name="quirk", cache=os.path.join(tmp, "c_quirk"))
+check(rc2 == 0 and lines(mark2 + ".ub") == ["4096", "2048", "4096"], f"...and the next start goes back to the planned -ub 4096, no restart (ub list {lines(mark2 + '.ub')})")
+# wrong at 4096 only, right at 2048: the mode is broken on this file: stay at 2048, and the next start goes there at once
+rc, out, mark = go("wrong_4096", name="w4096"); check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "start check passed at -ub 2048" in out, f"a wrong answer only at 4096: restart at 2048 passes (rc {rc})")
+rc, out, mark = go("wrong_4096", name="w4096", cache=os.path.join(tmp, "c_w4096"))
+check(rc == 0 and lines(mark + ".ub") == ["4096", "2048", "2048"] and "earlier start" in out, f"...the next start begins at -ub 2048 at once and says so (ub list {lines(mark + '.ub')})")
+# your own -ub, a wrong (not garbage) answer: only a note
+rc, out, mark = go("quirk_always", name="quser", ub_user=True); check(rc == 0 and lines(mark + ".ub") == ["4096"] and "only a note" in out, f"your own -ub and a wrong answer: a note, no restart (rc {rc})")
 
 rc, out, mark = go("garbage_always", ub="2048", name="g2048", lp=False)
 check(rc == 3 and lines(mark + ".ub") == ["2048"] and "start check FAILED" in out, f"garbage without the long-prompt mode: refused, one start (rc {rc})")

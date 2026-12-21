@@ -9,7 +9,10 @@ in moe_cache.py (run_child_once's ready check and _run_child's retry). No model 
 import hashlib, json, os, time
 
 PROBE_TOKENS = 8
-PROBE_PROMPT = "The capital of France is"
+# a nearly forced continuation (review H1): garbage logits break it from the first token, whatever shape the garbage takes (repetition, or the short
+# incoherent "log log log log.:" of issue 4). About 100+ tokens, so a batch of 64 or more reaches the plugin's long-prompt GPU block (review H2).
+PROBE_PROMPT = "Continue the count.\n" + ", ".join(str(i) for i in range(1, 41)) + ","
+PROBE_EXPECT = "41"
 CACHE_MAX = 400
 CACHE_NAME = "start-check.json"
 # environment that changes where things run or how they are computed; sizes that vary with the free RAM (and so would defeat the cache) are left out
@@ -42,17 +45,35 @@ def judge(body):
     return True, ""
 
 
+def analyze(body):
+    """(kind, why, text): kind "ok" (the continuation holds 41), "garbage" (empty / one token repeated / no answer: certainly broken), or "wrong" (a normal-looking
+    answer that is not the count: the model's own quirk, or garbage of a shape judge() cannot name; it is compared with the safe setting before anything is done)."""
+    ok, why = judge(body)
+    try:
+        d = json.loads(body) if isinstance(body, (str, bytes)) else body
+        text = d.get("content") if isinstance(d, dict) else None
+    except ValueError:
+        text = None
+    text = text if isinstance(text, str) else ""
+    if not ok:
+        return "garbage", why, text
+    if PROBE_EXPECT in text:
+        return "ok", "", text
+    return "wrong", f"an answer that does not continue the count ({text.strip()[:40]!r})", text
+
+
 def filler_notes(ub):
     """Enough numbered lines for more than `ub` tokens (about 24 tokens each, laptop count 12-21: 230 lines = 5.6k tokens) so the long-prompt chunk path runs."""
     n = (int(ub) + 240) // 24 + 1
     return " ".join(f"Note {i}: the harbor clock struck {i % 12 + 1} while gull {i} circled the red lantern." for i in range(n))
 
 
-def request(ub):
+def request(ub=None, long_chunk=False):
     """The /completion body: greedy, 8 tokens, no prompt cache (it must not leave a prompt in a slot), EOS ignored (an instruct model that ends at once is not
-    garbage), token ids returned. A -ub of 4096 or more gets a prompt longer than one chunk."""
+    garbage), token ids returned, raw prompt (no chat template, so no <think>). The probe prompt is about 100 tokens (above the plugin's 32 / 64 token block
+    threshold); long_chunk=True (tools/long_prompt_ub_check.py only) makes it longer than one -ub chunk."""
     prompt = PROBE_PROMPT
-    if int(ub or 0) >= 4096:
+    if long_chunk and int(ub or 0) >= 4096:
         prompt = filler_notes(ub) + "\n\nIgnoring all the notes above: " + PROBE_PROMPT
     return {"prompt": prompt, "n_predict": PROBE_TOKENS, "temperature": 0, "top_k": 1, "seed": 1, "cache_prompt": False, "ignore_eos": True, "return_tokens": True,
             "stream": False}
@@ -124,25 +145,30 @@ def cache_put(cache_dir, key, result, why=""):
 
 def applies(cmd, env, disabled=False):
     """False for the servers the check does not fit: switched off (--no-probe, MOE_CACHE_PROBE=0), embedding / reranking servers."""
-    if disabled or str(dict(env).get("MOE_CACHE_PROBE", os.environ.get("MOE_CACHE_PROBE", ""))).lower() in ("0", "off", "false", "no"):
-        return False
+    for name in ("MOE_CACHE_START_CHECK", "MOE_CACHE_PROBE"):
+        if disabled or str(dict(env).get(name, os.environ.get(name, ""))).lower() in ("0", "off", "false", "no"):
+            return False
     return not any(x in NO_PROBE_FLAGS for x in cmd)
 
 
-def run(post, cache_dir, key, ub, timeout=300):
-    """One check. `post(body, timeout)` returns (status, text) of POST /completion. Returns (ok, why, cached). A pass is stored; a failure is stored as "bad"
-    (the caller decides whether a "bad" key is used to skip the risky setting next time). A request that cannot be made (server gone, timeout) is not a
-    verdict: returns (True, "not checked: ...", False) so the check never blocks a start by its own failure."""
-    st = cache_get(cache_dir, key)
-    if st == "ok":
-        return True, "", True
-    t0 = time.monotonic()
+def run_full(post, cache_dir, key, ub, timeout=300):
+    """One check. `post(body, timeout)` returns (status, text) of POST /completion. Returns (kind, why, cached, text), kind "ok" / "garbage" / "wrong" (analyze) or
+    "unchecked" (the request could not be made: server gone, HTTP error: never a verdict, the check never blocks a start by its own failure). "ok" is stored; the
+    others are stored "bad" (the caller may overwrite)."""
+    if cache_get(cache_dir, key) == "ok":
+        return "ok", "", True, ""
     code, body = post(request(ub), timeout)
     if code != 200:
-        return True, f"not checked: the server answered HTTP {code}", False
-    ok, why = judge(body)
-    cache_put(cache_dir, key, "ok" if ok else "bad", why)
-    return ok, why, False
+        return "unchecked", f"not checked: the server answered HTTP {code}", False, ""
+    kind, why, text = analyze(body)
+    cache_put(cache_dir, key, "ok" if kind == "ok" else "bad", why)
+    return kind, why, False, text
+
+
+def run(post, cache_dir, key, ub, timeout=300):
+    """run_full as (ok, why, cached): ok False only for "garbage" and "wrong"; "unchecked" passes with its note."""
+    kind, why, cached, _t = run_full(post, cache_dir, key, ub, timeout)
+    return kind in ("ok", "unchecked"), why if kind != "ok" else "", cached
 
 
 def retry_cmd(cmd, ub_user, long_prompt):

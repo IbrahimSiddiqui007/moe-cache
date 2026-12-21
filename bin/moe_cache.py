@@ -3046,7 +3046,7 @@ def probe_refusal(probe, why, retried):
     first = f"moe-cache: start check FAILED: llama-server answered a plain 8-token request with {why}" + (" again, after the restart at -ub 2048" if retried else "") + \
             f" (settings: {probe.get('settings', 'as planned')}). Its answers would be garbage, so it was stopped. "
     tries = ("Try: --exact (plain llama.cpp settings), a smaller --ub, --no-long-prompt, -- -fa off, or a different --n-cpu-moe; if --exact fails too the cause is the model file or "
-             "this llama.cpp build: report it with the model name, the build and the first lines above. --no-probe (or MOE_CACHE_PROBE=0) starts without the check.")
+             "this llama.cpp build: report it with the model name, the build and the first lines above (the project's GitHub issues). --no-start-check (or MOE_CACHE_START_CHECK=0) starts without the check.")
     return first + tries
 
 
@@ -3855,9 +3855,10 @@ SERVER_HELP = """\
            changes). It is ON BY DEFAULT from 32k up to 128k context (--long-prompt asks for it at any context). With the f16 KV cache its speed was measured on one model only and its quality is NOT MEASURED (answers may be slower). Answers
            differ from plain llama.cpp's only through the bigger batch (docs/reference/exactness.md). Not with --exact, --stock or your own --ub
 --kv-4bit        dense models: when the q8_0 KV cache would still spill the GPU, also try K q8_0 / V q4_0 and then q4_0 / q4_0 before moving layers to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
---no-probe  skip the start check: after llama-server answers /health, one greedy 8-token request with the real settings; an empty answer or one token repeated 8 times means the
-            server produces garbage (issue 4). In the long-prompt mode the server then restarts once at -ub 2048, otherwise it stops with the fix to try. A pass is remembered per
-            model file, server build and settings, so a repeated start adds no request (MOE_CACHE_PROBE=0 does the same)
+--no-start-check  skip the start check (also --no-probe, MOE_CACHE_START_CHECK=0): after llama-server answers /health, one greedy 8-token request (a count that must continue with 41)
+            with the real settings. A wrong answer in the long-prompt mode (-ub 4096, the launcher's choice) restarts the server once at -ub 2048 and compares: right there = the mode is broken
+            on this file (the start stays at 2048, one line says so); the same wrong answer at both = the model's own answer. Garbage at both stops the start (exit 3) with what to try.
+            A pass is remembered per model file, server and plugin build and settings, so a repeated start adds no request
 --no-long-prompt  turn the long-prompt mode off: -ub 2048 and the f16 KV cache, as before v0.3.8 (also switches the plugin's 64-token GPU threshold off)
 --fast=fewer  --fast, and the 2 lowest-ranked experts of every token are dropped on the CPU-held layers even when they are in RAM (MOE_CACHE_FEWER=2; opt-in, new)
 --fast=2   stronger level for memory much smaller than the model: up to 4 low-ranked picks may be skipped (at least half are kept).
@@ -4233,7 +4234,7 @@ def parse_server(argv):
     ap.add_argument("--leave-room", action="store_true", default=os.environ.get("MOE_CACHE_LEAVE_ROOM", "0") not in ("", "0"))   # I use this PC too
     ap.add_argument("--long-prompt", action="store_true")      # long-prompt mode (v0.3.8): -ub 4096 + --fast=kv when the memory plan allows; since 2026-11-08 also the DEFAULT (see kv_stage); the flag asks for it at any context
     ap.add_argument("--kv-4bit", dest="kv_4bit", action="store_true")      # opt in to the 4-bit KV steps (K q8_0 / V q4_0, then q4_0 / q4_0) of the dense ladder; off by default since 2026-11-20 (owner)
-    ap.add_argument("--no-probe", action="store_true")           # ENGINE-1617: no start check (one greedy 8-token request before the server counts as ready)
+    ap.add_argument("--no-start-check", "--no-probe", dest="no_probe", action="store_true")           # ENGINE-1617: no start check (one greedy 8-token request after /health; --no-probe is the first name)
     ap.add_argument("--no-long-prompt", action="store_true")   # opt out of the default long-prompt mode: -ub 2048 and the f16 KV cache, as before v0.3.8
     ap.add_argument("--retune", action="store_true")    # LAUNCHER-994: measure the candidate plans again and replace the stored auto-tune pick (bin/moe_cache_autotune.py)
     ap.add_argument("--exact", action="store_true")     # keep the f16 KV cache at 128k+ (default there is --fast=kv, owner 2026-10-30)
@@ -11019,15 +11020,42 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         cmd = new0
         key1 = pr.cache_key(model, cmd, env)
         ub_n = 2048
-    probe = {"run": lambda: pr.run(post, pdir, key1, ub_n), "settings": settings(cmd)}
+    can_retry = bool(pr.retry_cmd(cmd, ub_user, lp))
+    probe = {"settings": settings(cmd)}
+    def first_run():
+        kind, why, cached, text = pr.run_full(post, pdir, key1, ub_n)
+        probe["first"] = (kind, why, text)
+        if kind == "ok":
+            return True, "", cached
+        if kind == "unchecked":
+            return True, why, cached
+        if kind == "wrong" and not can_retry:
+            return True, f"start check: {why}; with your own settings (or no long-prompt mode) there is no safe setting to compare with, so this is only a note", cached
+        return False, why, cached
+    probe["run"] = first_run
     def retry(why):
         new = pr.retry_cmd(cmd, ub_user, lp)
         if not new:
             return None
         say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048", err=True)
         key2 = pr.cache_key(model, new, env)
-        probe["run_again"] = lambda: pr.run(post, pdir, key2, 2048)
-        probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plan changes"
+        def run_again():
+            kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048)
+            k1, w1, t1 = probe.get("first", ("garbage", why, ""))
+            if kind == "ok":
+                pr.cache_put(pdir, key1, "bad", w1)
+                return True, "", cached
+            if kind == "unchecked":
+                return True, why2, cached
+            if kind == "wrong" and k1 == "wrong" and text == t1:
+                pr.cache_put(pdir, key1, "ok", "same answer at both settings")
+                return True, ("start check: the same answer at -ub 4096 and -ub 2048 (not the expected count): this model's own answer, not the long-prompt mode; the check passed; "
+                              "this start keeps -ub 2048, the next one uses the planned -ub"), cached
+            if kind == "wrong":
+                return True, "start check: neither setting continued the count and the answers differ; staying at -ub 2048 (a note, not a refusal)", cached
+            return False, why2, cached
+        probe["run_again"] = run_again
+        probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plugin changes"
         return new, env
     return {"probe": probe, "retry": retry, "cmd": new0}
 
