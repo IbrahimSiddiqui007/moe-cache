@@ -12,7 +12,7 @@ PY_TESTS="start_check_test long_prompt_ub_check_test ngram_default_test other_bu
  diffusion_test picker_test gguf_hostile_test pack_test launch_plan_test launch_plan_parallel_test plan_file_test room_test real_room_test env_block_test load_mode_test avail_reserve_test preload_ggml_dir_test launcher_audit_rows_test launcher_audit_fixes_test run_plain_child_test ram_cap_decision_test model_id_test linux_bundle_test llama_patched_bundle_test heavy_background_test bench_orphan_test
  budget_test concurrent_test cpu_gpu_split_test dense_share_test dense_kv_fit_test content_id_test loadmode_fit_test gpu_cache_stock_test dense_oom_test commit_guard_test chat_template_fix_test model_folders_test model_parts_test multi_gpu_launch_test multigpu_test project_id_test redirect_key_test plan_rule_test pack_verify_joint_test
  cgroup_test planner_test model_links_test public_names_test plan_check_test claims_gate_test claims_lint_wide_test chainkit_merge_runs_test conversation_bench_test drafting_label_test conversation_bench_answers_test conversation_bench_pair_test stage0_records_test update_check_test autostart_test fill_manifests_test connect_agents_test connect_check_test launch_test launch_agent_test own_cache_test build_label_test install_sh_test update_apply_test update_apply_win_test models_catalogue_test wintool_test fast_arg_test launch_state_test sycl_sysman_test agents_state_test sanitize_ci_test fetch_test probe_cache_test fit_cache_test plan_shell_test doctor_arch_test slow_path_test readme_margin_test launcher_small_test cpu_only_test hip_hint_test win_memcap_test workflow_yaml_test stitch_gguf_test download_test agent_guess_test chat_images_test servers_test print_systemd_test undefined_names_test launch_stage_test autotune_test placement_test load_record_test load_record_match_test other_build_test zero_free_test golden_calls_diff tested_commits_test llama_search_test llama_path_test expert_mix_test doc_links_test stage2_arms_test long_prompt_test approx_test token_modes_test kv_f16_test monitor_test mini_hw_test audit_test hw_win_test rn_blanks_test hard_tasks_test review_fixes_test qwen4_test never_list_test quality_gate_window_test memory_limit_env_test no_mmap_prefetch_env_test weights_ram_test lost_work_check_test launcher_traps_test passthrough_order_test env_bool_lint_test plugin_load_test llama_flags_test public_fixes_test decode_stats_test compile_commands_test doctor_machine_test rules_parity_test sync_counters_test win_memstatus_test gguf_readers_diff_test install_ps1_wiring_test"
-SH_TESTS="setup_job_win_test pin_module_test reproducible_test apply_llama_patches_test release_gate_test release_src_test set_version_test friend_scrub_test win_launcher_test build_api_test"
+SH_TESTS="quick_runner_test setup_job_win_test pin_module_test reproducible_test apply_llama_patches_test release_gate_test release_src_test set_version_test friend_scrub_test win_launcher_test build_api_test"
 CPP_TESTS="ldpreload headroom fallback_note test_switches ctx_size prompt_offload seg_readers gpu_fallback abort lru_rule names devpick ramguard livecap release_rule cat open_hint pack_rule split_ids compact_shape giveback block_check test_skip warm_plan sum_claim window held"       # PREFILL-172 (GPU error -> CPU result, no half-written state), SERVER-012 (abort callback stops the plugin's chunks)
 # tests that exist but are not part of the list above, with the reason
 NOT_QUICK="require_node_test preload_crash_test gpu_block_test gpu_squeeze_test split_exact_test"      # preload_crash_test: local only (gdb + a built llama.cpp, PLUGIN-1455). The others: run below only when CI or REQUIRE_NODE is set: it fails on a machine without node (ui_test would skip its JS checks silently)
@@ -32,35 +32,44 @@ for f in tests/*_test.py tests/*_test.sh; do
   n="$(basename "${f%.*}")"
   case " $(echo $PY_TESTS) $SH_TESTS $NOT_QUICK " in *" $n "*) ;; *) echo "FAIL: $f is in neither PY_TESTS/SH_TESTS nor NOT_QUICK in tools/run_quick_tests.sh"; fail=1;; esac
 done
-[ "$fail" = 0 ] || exit 1
+# PATCH-1336 (main 12-21): every check runs, every failure is listed at the end, and the run exits red if any failed. Before, the first red test stopped
+# the run, so one red test hid every test after it (tests/quick_runner_test.sh checks that a failure in the middle still lets the later tests run).
+FAILED=""
+failed() { FAILED="$FAILED $1"; echo "FAIL: $1"; }
+[ "$fail" = 0 ] || failed "test-list"
 
 echo "::group::py_compile"
-python3 -m py_compile bin/*.py tools/*.py tests/*.py planner/*.py || exit 1
+python3 -m py_compile bin/*.py tools/*.py tests/*.py planner/*.py || failed py_compile
 echo "::endgroup::"
 
 if [ -n "$CI$REQUIRE_NODE" ]; then
   export REQUIRE_NODE=1
-  echo "::group::require_node_test"; python3 tests/require_node_test.py || exit 1; echo "::endgroup::"
+  echo "::group::require_node_test"; python3 tests/require_node_test.py || failed require_node_test; echo "::endgroup::"
 fi
 
 for t in $PY_TESTS; do
-  [ -f "tests/$t.py" ] || { echo "FAIL: tests/$t.py is listed in tools/run_quick_tests.sh but does not exist"; exit 1; }
-  echo "::group::$t"; python3 "tests/$t.py" || { echo "FAIL: $t"; exit 1; }; echo "::endgroup::"
+  [ -f "tests/$t.py" ] || { echo "tests/$t.py is listed in tools/run_quick_tests.sh but does not exist"; failed "$t"; continue; }
+  echo "::group::$t"; python3 "tests/$t.py" || failed "$t"; echo "::endgroup::"
 done
 for t in $SH_TESTS; do
-  echo "::group::$t"; bash "tests/$t.sh" || { echo "FAIL: $t"; exit 1; }; echo "::endgroup::"
+  echo "::group::$t"; bash "tests/$t.sh" || failed "$t"; echo "::endgroup::"
 done
 if command -v g++ >/dev/null 2>&1; then
   for t in $CPP_TESTS; do
     echo "::group::${t}_test (C++)"
-    g++ -std=c++17 -Wall -Wextra -Werror -Isrc "tests/${t}_test.cpp" -o "${TMPDIR:-/tmp}/moe_${t}_test.$$" -lpthread && "${TMPDIR:-/tmp}/moe_${t}_test.$$" || { rm -f "${TMPDIR:-/tmp}/moe_${t}_test.$$"; echo "FAIL: ${t}_test"; exit 1; }
+    g++ -std=c++17 -Wall -Wextra -Werror -Isrc "tests/${t}_test.cpp" -o "${TMPDIR:-/tmp}/moe_${t}_test.$$" -lpthread && "${TMPDIR:-/tmp}/moe_${t}_test.$$" || failed "${t}_test"
     rm -f "${TMPDIR:-/tmp}/moe_${t}_test.$$"
     echo "::endgroup::"
   done
 else
   echo "no g++: C++ tests skipped ($CPP_TESTS)"
-  [ -z "$CI" ] || { echo "FAIL: CI needs g++"; exit 1; }
+  [ -z "$CI" ] || failed "g++ (CI needs it)"
 fi
 # every MOE_CACHE_ name the code reads must be in README.md or docs/reference/configuration.md (DOCS-089, strict since the Critic's round 4); fails the run
-python3 tools/env_names_check.py --config-only --strict >/dev/null || { echo "FAIL: MOE_CACHE_ names the code reads and CONFIGURATION.md/README.md do not mention:"; python3 tools/env_names_check.py --config-only --missing 2>/dev/null; exit 1; }
+python3 tools/env_names_check.py --config-only --strict >/dev/null || { echo "MOE_CACHE_ names the code reads and CONFIGURATION.md/README.md do not mention:"; python3 tools/env_names_check.py --config-only --missing 2>/dev/null; failed env_names_check; }
+if [ -n "$FAILED" ]; then
+  n=$(echo $FAILED | wc -w)
+  echo "quick tests: $n FAILED:$FAILED"
+  exit 1
+fi
 echo "quick tests: all passed"
