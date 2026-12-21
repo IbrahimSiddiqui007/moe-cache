@@ -302,6 +302,23 @@ jobs:
           test -f licenses/LICENSE-shaderc || { echo "::error::no licenses/LICENSE-shaderc: llama.cpp links Shaderc, glslang and SPIRV-Tools statically into the Vulkan backend and their licence must ship"; exit 1; }
           cp licenses/LICENSE-shaderc build/bin/LICENSE-shaderc.txt
           if [ '${{ matrix.variant }}' = patched ]; then cp PATCHES-applied.txt build/bin/PATCHES-applied.txt; fi   # LAUNCHER-1608: what was applied, beside the server
+      - name: "Vulkan runtime shader generation (upstream, on by default since b13565; it replaced our 0096) against the CPU result, on and off (lavapipe)"
+        if: matrix.variant == 'patched'
+        working-directory: llama.cpp
+        run: |
+          set -e
+          for v in on off; do
+            echo "== codegen $v"
+            if [ $v = off ]; then export GGML_VK_DISABLE_CODEGEN=1; else unset GGML_VK_DISABLE_CODEGEN; fi
+            for o in MUL_MAT_EPILOGUE MUL_MAT_BRANCHES EPILOGUE_ALIAS MUL_MAT_ID; do
+              P=""; [ $o = MUL_MAT_ID ] && P="-p iq2_s"   # MUL_MAT_ID: the routed-expert type of our 35B only (the full op list is long on lavapipe)
+              GGML_VK_CODEGEN_VERBOSE=1 GGML_VK_VISIBLE_DEVICES=0 build/bin/test-backend-ops test -o $o $P 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > ../cg_${v}_$o.log || true
+              tail -3 ../cg_${v}_$o.log
+              grep -q "tests passed" ../cg_${v}_$o.log && ! grep -q "FAIL" ../cg_${v}_$o.log || { echo "FAIL: $o with codegen $v"; tail -30 ../cg_${v}_$o.log; exit 1; }
+            done
+          done
+          grep -q "ggml_vulkan: codegen .* from " ../cg_on_MUL_MAT_EPILOGUE.log || { echo "FAIL: codegen generated no pipeline in the default (on) arm: the test does not test it"; exit 1; }
+          if grep -q "ggml_vulkan: codegen .* from " ../cg_off_MUL_MAT_EPILOGUE.log; then echo "FAIL: codegen ran with GGML_VK_DISABLE_CODEGEN=1"; exit 1; fi
       - name: "CPU + GPU row split (patch 0091): split result against a float reference for every row, share changes, weight buffer freed and replaced (a second CPU backend plays the GPU)"
         if: matrix.variant == 'patched'
         working-directory: llama.cpp/build/bin

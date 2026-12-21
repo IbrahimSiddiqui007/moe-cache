@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """TOOLS-1614 (plan review F10, critic-opus-25 H1/M2/L3): tools/drafting_probe.py (shared by conversation_bench.py and agent_bench.py) reads what drafting a llama-server really ran, from REAL captures
-(tests/fixtures/drafting_b12969/: /props, /slots mid-run and after the run, the final responses and the INFO log of a server with and without --spec-type ngram-simple), no model.
+(tests/fixtures/drafting_b13565/, the pin, and drafting_b12969/ with DRAFTING_FIXTURES=drafting_b12969: /props, /slots mid-run and after the run, the final responses and the INFO log of a server with and without --spec-type ngram-simple), no model.
 A fake server then serves those real bodies to a whole run_conversation.
    python3 tests/drafting_label_test.py"""
 import http.server, json, os, socketserver, sys, threading
@@ -12,7 +12,7 @@ import drafting_probe as dp  # noqa: E402
 import conversation_bench as cb  # noqa: E402
 import agent_bench as ab  # noqa: E402
 
-FX = os.path.join(HERE, "tests", "fixtures", "drafting_b12969")
+FX = os.path.join(HERE, "tests", "fixtures", os.environ.get("DRAFTING_FIXTURES", "drafting_b13565"))   # PATCH-1336: the pin; DRAFTING_FIXTURES=drafting_b12969 checks the old capture
 fails = []
 
 
@@ -42,7 +42,8 @@ check(dp.parse_types("none,ngram-simple") == ["ngram-simple"] and dp.parse_types
 # ---- the real responses: draft_n only when drafts were made
 plain = json.loads(fx("plain", "chat_response.json"))["timings"]
 ng = json.loads(fx("ngram_simple", "chat_response.json"))["timings"]
-check("draft_n" not in plain and ng["draft_n"] == 83 and ng["draft_n_accepted"] == 47, "the real timings carry draft_n / draft_n_accepted only in the drafting run (83 / 47)")
+DN = {"drafting_b12969": (83, 47), "drafting_b13565": (84, 32)}[os.path.basename(FX)]     # the counts of each capture (the greedy text of the 0.6B model differs between the builds)
+check("draft_n" not in plain and (ng["draft_n"], ng["draft_n_accepted"]) == DN, f"the real timings carry draft_n / draft_n_accepted only in the drafting run {DN}")
 check("draft acceptance =" in fx("ngram_simple", "server.log") and "draft acceptance" not in fx("plain", "server.log"), "the INFO log line 'draft acceptance =' exists only in the drafting run")
 comp = json.loads(fx("ngram_simple", "completion_response.json"))
 check(comp["generation_settings"]["speculative.types"] == "none,ngram-simple", "the final non-OAI response carries generation_settings['speculative.types'] too")

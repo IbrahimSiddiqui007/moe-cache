@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TOOLS-1614: what drafting (speculative decoding) a llama-server really ran, read the way llama.cpp b12969 really reports it (captures: tests/fixtures/drafting_b12969/, README there).
+"""TOOLS-1614: what drafting (speculative decoding) a llama-server really ran, read the way llama.cpp b12969 and b13565 really report it (captures: tests/fixtures/drafting_b12969/ and drafting_b13565/, README there).
 Shared by tools/conversation_bench.py and tools/agent_bench.py (critic-opus-25 L3: one copy, one test).
 
 - GET /props does NOT show it: `default_generation_settings.params["speculative.types"]` is the server's DEFAULT ("none") whatever --spec-type it runs (critic-opus-25 H1; the fixtures show it).

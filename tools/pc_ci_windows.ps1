@@ -19,9 +19,9 @@ $ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
 
 # pinned exactly as in windows.yml (LLAMA_RELEASE, RELEASE-008) and the Granite file of the workflow
-$LlamaRelease = "b12969"
+$LlamaRelease = "b13565"
 $LlamaZipName = "llama-$LlamaRelease-bin-win-cpu-x64.zip"
-$LlamaZipSha = "c0a96cbe0db84bcaf9f7cd3d45b564320a33b5cfb44f3ddd258faa57fb0fe0e7"
+$LlamaZipSha = "b04710b727a01a358d53fe5acc00db001967b2bc3db7b7821a4fac5e297c39ef"
 $GraniteUrl = "https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_K_M.gguf"
 $GraniteSha = "3a2ec1c2a78cb29d901e29bbf5162dcd03381e13803d2cbdcff838d4d08142eb"
 
