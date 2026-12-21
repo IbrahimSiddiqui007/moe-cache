@@ -4577,7 +4577,7 @@ def server(argv):
                     a2.approx_info["canary"] = f"stepped down from {a.approx} to {final}"
     try:
         if start_check_known_bad(a, plan):         # ENGINE-1617 N4: an earlier start with this plan answered with garbage: plan it again as --ub 2048 (the launcher's own plan for 2048)
-            a2, extra2, argv2 = parse_server(list(full_argv) + ["--ub", "2048"])
+            a2, extra2, argv2 = parse_server(_with_ub_2048(full_argv))
             a2.autotune_probe = getattr(a, "autotune_probe", False)
             say("moe-cache: start check: an earlier start with these settings (-ub 4096, the long-prompt mode) answered a plain request with garbage: planning this start at -ub 2048 (a changed model file, server build or plugin is checked at 4096 again)")
             plan = launch_plan(a2, extra2, argv2)
@@ -11177,6 +11177,13 @@ def run_launch_plan(plan):
                      allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=bool(getattr(plan, "mtp_added", False)), **pkw)
 
 
+def _with_ub_2048(argv):
+    """ENGINE-1617 H1: --ub 2048 goes BEFORE the first bare "--" (what follows it is llama-server's own extras, e.g. `-- --reasoning-budget 0`)."""
+    argv = list(argv)
+    i = argv.index("--") if "--" in argv else len(argv)
+    return argv[:i] + ["--ub", "2048"] + argv[i:]
+
+
 def start_check_known_bad(a, plan):
     """ENGINE-1617 N4: True when an earlier start with exactly this plan (long-prompt mode, -ub 4096) was found garbage and the safe -ub 2048 is the launcher's to choose. The caller
     plans the start again as --ub 2048 through the planner (placement, buffers and cache sized for 2048), not by swapping text in the 4096 plan."""
@@ -11227,7 +11234,7 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         new = pr.retry_cmd(cmd, ub_user, lp)
         if not new:
             return None
-        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048", err=True)
+        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048 (the placement of the -ub 4096 plan is kept, not re-planned; `--ub 2048` on its own plans the GPU split again)", err=True)
         key2 = pr.cache_key(model, new, env)
         def run_again():
             kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048)
