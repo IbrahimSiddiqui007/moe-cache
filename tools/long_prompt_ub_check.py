@@ -5,7 +5,7 @@ answers pass the garbage and loop checks (empty, one word repeated, 2 words loop
 -ub and not at another it fails; a readable but different text is only a note, and so is "no -ub continued the count". A model, a build or a kernel that gives garbage, a loop or the wrong meaning only at -ub 4096 fails here, on CPU, in CI.
 This does NOT exercise the plugin's GPU block or a GPU kernel (a CPU run has neither; the PC gate list in sessions/launcher-1/files/issue4/pc_gate_list_1619.md does).
    python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model granite.gguf [--ubs 2048,4096] [--ctx 8192] [--json out.json]
-Exit 0 = pass, 1 = garbage, a loop, a meaning that differs between -ub values or a failed check, 2 = could not run (no server / model)."""
+Exit 0 = pass, 1 = garbage, no count with --require-count, a loop, a meaning that differs between -ub values or a failed check, 2 = could not run (no server / model)."""
 import argparse, json, os, re, signal, socket, subprocess, sys, tempfile, time, urllib.request
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -28,12 +28,7 @@ BLOCK_LINE = re.compile(r"(\d+) long-prompt blocks")
 FALLBACK_NOTE = "long-prompt blocks run on the CPU instead of the GPU"        # src/mc_fallback_note.h: "run ... so far" while running, "ran ..." in the exit summary
 
 
-def looping(text, tokens=None):
-    """True for a short loop: 8 or more words (or token ids) that use at most 2 distinct ones ("log log log log.:" shape; judge() only names ONE repeated word)."""
-    words = (text or "").split()
-    if len(words) >= 8 and len(set(words)) <= 2:
-        return True
-    return isinstance(tokens, list) and len(tokens) >= 8 and len({json.dumps(x) for x in tokens}) <= 2
+looping = pr.looping      # one definition, shared with the start check (bin/moe_cache_probe.py)
 
 
 def parse_blocks(txt):
@@ -120,6 +115,7 @@ def main():
     ap.add_argument("--post-timeout", type=int, default=900, help="seconds the long request may take")
     ap.add_argument("--gpu", action="store_true", help="run on the GPU device (-ngl 99 --n-cpu-moe 99) instead of CPU only; with the plugin loaded this is where its long-prompt block runs")
     ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the server (repeatable), e.g. LD_PRELOAD=... MOE_CACHE_PRELOAD=1 MOE_CACHE_VRAM_LINE=1")
+    ap.add_argument("--require-count", action="store_true", help="fail when no -ub value continued the count with 41 (for CI: a model that knows the count; without it that case is only a note)")
     ap.add_argument("--require-block", action="store_true", help="fail unless the plugin's long-prompt GPU block ran for the LONG prompt at every -ub (its own VRAM line shows >= ceil(tokens/ub) x the probe's blocks) and no 'instead of the GPU' line appears")
     ap.add_argument("extra", nargs="*", help="extra llama-server arguments after --")
     a = ap.parse_args()
@@ -151,8 +147,10 @@ def main():
     if "ok" in kinds.values() and any(k != "ok" for k in kinds.values()):         # the meaning (the count continues with 41) at one -ub and not at another
         bad.append("the long-prompt answer continues the count at some -ub values and not at others: " + "; ".join(f"-ub {u}: {k}" for u, k in kinds.items()))
     elif kinds and "ok" not in kinds.values():
+        if a.require_count:
+            bad.append("--require-count: no -ub value continued the count with 41: " + "; ".join(f"-ub {u}: {texts.get(u)!r}" for u in kinds))
         notes.append("note: no -ub value continued the count (the model's own answer, or the long prompt is too long for it): " + "; ".join(f"-ub {u}: {texts.get(u)!r}" for u in kinds))
-    if len(set(json.dumps(t) for t in toks.values())) > 1 and not bad:
+    if len(set(json.dumps(t) for t in toks.values())) > 1 and not bad and "ok" in kinds.values():       # L2: "mean the same" is said only when the count was there
         notes.append("note: the long-prompt greedy answers differ between -ub values (rounding; not a failure, all of them are readable and mean the same): " + "; ".join(f"-ub {u}: {t!r}" for u, t in texts.items()))
     out = {"runs": runs, "problems": bad, "notes": notes}
     if a.json:

@@ -26,6 +26,15 @@ CMD_SKIP_WITH_VALUE = {"--port", "--host", "--cache-ram", "-C", "--cpu-mask", "-
 NO_PROBE_FLAGS = {"--embedding", "--embeddings", "--rerank", "--reranking"}
 
 
+def looping(text, tokens=None):
+    """ENGINE-1617 L3: a loop, not just one repeated word: PROBE_TOKENS or more words (or token ids) that use at most 2 distinct ones ("log log log log.:" shape,
+    "41 41 41 41 41 41 41 41"). A real count ("41, 42, 43, 44,") never does."""
+    words = (text or "").split()
+    if len(words) >= PROBE_TOKENS and len(set(words)) <= 2:
+        return True
+    return isinstance(tokens, list) and len(tokens) >= PROBE_TOKENS and len({json.dumps(t) for t in tokens}) <= 2
+
+
 def judge(body):
     """(ok, why) from the JSON text of a /completion answer. Bad = no answer, empty text, or all PROBE_TOKENS tokens the same (by id when the server sends
     them, else by word). Only garbage is judged, never the content: a model may know a different capital."""
@@ -44,6 +53,8 @@ def judge(body):
     words = text.split()
     if len(words) >= PROBE_TOKENS and len(set(words)) == 1:
         return False, f"one word repeated {len(words)} times"
+    if looping(text, toks):
+        return False, f"a loop of {len(words)} words ({text.strip()[:40]!r})"
     return True, ""
 
 

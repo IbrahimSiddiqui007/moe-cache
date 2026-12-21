@@ -20,6 +20,10 @@ tmp = tempfile.mkdtemp(); atexit.register(lambda: shutil.rmtree(tmp, ignore_erro
 good = {"content": " 41, 42, 43, 44, 45, 46, 47, 48", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
 check(pr.judge(json.dumps(good)) == (True, ""), "judge: a normal answer passes")
 check(not pr.judge(json.dumps({"content": "", "tokens": []}))[0], "judge: an empty answer fails")
+check(not pr.judge(json.dumps({"content": " log log log log.: log log log log.:", "tokens": [7, 8, 7, 8, 7, 8, 7, 8]}))[0], "L3: judge: a two-word loop fails")
+check(pr.analyze(json.dumps({"content": " 41 41 41 41 41 41 41 41", "tokens": [5] * 8}))[0] == "garbage", "L3: '41' repeated is garbage, not ok")
+check(pr.analyze(json.dumps({"content": " 41, 42, 43, 44, 45, 46, 47, 48,", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}))[0] == "ok", "L3: a count that continues with 41 is ok")
+check(pr.analyze(json.dumps({"content": " 41, 42, 41, 42, 41, 42, 41, 42,", "tokens": [1, 2, 1, 2, 1, 2, 1, 2]}))[0] == "garbage", "L3: 41, 42 over and over is a loop, not ok")
 check(not pr.judge(json.dumps({"content": "   \n"}))[0], "judge: a blank answer fails")
 check("repeated" in pr.judge(json.dumps({"content": "the the the the", "tokens": [9] * 8}))[1], "judge: one token id repeated 8 times fails")
 check("repeated" in pr.judge(json.dumps({"content": " ".join(["ab"] * 8)}))[1], "judge: one word 8 times fails when the server sends no ids")
