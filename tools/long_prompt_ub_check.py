@@ -26,7 +26,7 @@ def post(port, path, body, timeout=900):
 BLOCK_LINE = re.compile(r"(\d+) long-prompt blocks")
 
 
-def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=None):
+def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=None, a_long=4996, a_post_timeout=900):
     port = free_port()
     place = ["-ngl", "99", "--n-cpu-moe", "99"] if gpu else ["-ngl", "0", "--device", "none"]       # --gpu: experts on the CPU, everything else on the (GPU) device: the plugin's long-prompt block target
     cmd = [server, "-m", model, "-c", str(ctx), "-ub", str(ub), "-b", str(ub)] + place + ["-np", "1", "--port", str(port), "--no-warmup", "--threads", "4"] + extra
@@ -48,9 +48,9 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
         res = {"ub": ub, "cmd": cmd}
         st, body = post(port, "/completion", pr.request(ub))
         res["start_check"] = pr.judge(body) if st == 200 else (False, f"HTTP {st}")
-        big = {"prompt": pr.filler_notes(4096 + 900) + "\n\nIgnoring all the notes above: " + pr.PROBE_PROMPT, "n_predict": 16, "temperature": 0, "top_k": 1, "seed": 1,
+        big = {"prompt": pr.filler_notes(a_long) + "\n\nIgnoring all the notes above: " + pr.PROBE_PROMPT, "n_predict": 16, "temperature": 0, "top_k": 1, "seed": 1,
                "cache_prompt": False, "ignore_eos": True, "return_tokens": True}
-        st, body = post(port, "/completion", big)
+        st, body = post(port, "/completion", big, timeout=a_post_timeout)
         d = json.loads(body) if st == 200 else {}
         res["long"] = {"text": d.get("content"), "tokens": d.get("tokens"), "prompt_tokens": (d.get("timings") or {}).get("prompt_n"), "judge": pr.judge(body) if st == 200 else (False, f"HTTP {st}")}
         time.sleep(1)
@@ -76,6 +76,8 @@ def main():
     ap.add_argument("--ctx", type=int, default=8192)
     ap.add_argument("--load-timeout", type=int, default=600)
     ap.add_argument("--json")
+    ap.add_argument("--long-tokens", type=int, default=4996, help="size of the long prompt in filler units (about 1.2 tokens each; above 3400 it crosses one full -ub 4096 batch). A software Vulkan device (lavapipe) needs fewer")
+    ap.add_argument("--post-timeout", type=int, default=900, help="seconds the long request may take")
     ap.add_argument("--gpu", action="store_true", help="run on the GPU device (-ngl 99 --n-cpu-moe 99) instead of CPU only; with the plugin loaded this is where its long-prompt block runs")
     ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the server (repeatable), e.g. LD_PRELOAD=... MOE_CACHE_PRELOAD=1 MOE_CACHE_VRAM_LINE=1")
     ap.add_argument("--require-block", action="store_true", help="fail when the plugin's long-prompt GPU block did not run (no 'N long-prompt blocks' line with N > 0) at every -ub")
@@ -85,7 +87,7 @@ def main():
         print("long_prompt_ub_check: llama-server or model missing", file=sys.stderr)
         return 2
     envx = dict(e.split("=", 1) for e in a.env)
-    runs = [run_one(a.llama_server, a.model, int(u), a.ctx, a.extra, a.load_timeout, a.gpu, envx) for u in a.ubs.split(",")]
+    runs = [run_one(a.llama_server, a.model, int(u), a.ctx, a.extra, a.load_timeout, a.gpu, envx, a.long_tokens, a.post_timeout) for u in a.ubs.split(",")]
     bad = []
     for r in runs:
         if "error" in r:

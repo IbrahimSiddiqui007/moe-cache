@@ -60,7 +60,7 @@ jobs:
       - name: "Long-prompt block on lavapipe at -ub 2048 and a forced -ub 4096 (the block must run; same answers)"
         run: |
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
-          python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model dl/granite.gguf --gpu --require-block --ctx 8192 --load-timeout 900 \
+          python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model dl/granite.gguf --gpu --require-block --ctx 8192 --load-timeout 900 --long-tokens 3500 --post-timeout 3000 \
             --env LD_PRELOAD=$PWD/build/libggml-moe-cache.so --env MOE_CACHE_PRELOAD=1 --env MOE_CACHE_GGUF=$PWD/dl/granite.gguf --env MOE_CACHE_SIZE_GIB=auto \
             --env MOE_CACHE_VRAM_LINE=1 --env GGML_VK_VISIBLE_DEVICES=0 --env LD_LIBRARY_PATH=$PWD/llama.cpp/build/bin --json lavapipe_block.json | tee lavapipe_block.txt
       - name: Evidence (what ran, shown even when the step above failed)
