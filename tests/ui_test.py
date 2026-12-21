@@ -1750,8 +1750,8 @@ finally:
 check(mc.win_commit() == (None, None) or mc.WINDOWS, "win_commit: (None, None) off Windows")
 
 # ggml versions newer than the table keep API 3 (task Q: llama.cpp b11966 = ggml 0.28 got no plugin and `check` said the DLL was missing)
-check([mc.ggml_api_of(0, n) for n in (24, 25, 26, 27, 28, 31)] == ["2", "2", "3", "3", "3", "3"] and mc.ggml_api_of(0, 20) is None and mc.ggml_api_of(1, 0) == "4" and mc.ggml_api_of(1, 3) is None and mc.ggml_api_of(2, 0) is None,
-      "ggml version -> backend API: 0.24-0.25 -> 2, 0.26 and newer 0.x -> 3, older or 1.x unknown")
+check([mc.ggml_api_of(0, n) for n in (24, 25, 26, 27, 28, 31)] == ["2", "2", "3", "3", "3", "3"] and mc.ggml_api_of(0, 20) is None and mc.ggml_api_of(1, 0) == "4" and mc.ggml_api_of(1, 3) == "4" and mc.ggml_api_of(1, 4) is None and mc.ggml_api_of(2, 0) is None,
+      "ggml version -> backend API: 0.24-0.25 -> 2, 0.26 and newer 0.x -> 3, 1.0-1.3 -> our API 4 tag (PATCH-1336, b13565 = ggml 1.3.0), newer 1.x unknown")
 d28 = os.path.join(TMP, "ggml028"); os.makedirs(d28); open(os.path.join(d28, "ggml-base.dll"), "wb").write(b"MZ\x00junk\x000.8.0\x00more\x000.28.0\x00tail")
 saved_win = mc.WINDOWS; mc.WINDOWS = True
 try:
@@ -1761,7 +1761,7 @@ finally:
 # a stray version string in front of ggml's own (audit row 12): the one followed by the commit string wins; without a pair the highest known one
 check(mc.ggml_api_in_dll(b"MZ\x000.30.1\x00junk\x000.25.1\x00abc1234def\x00tail") == "2", "windows: stray 0.30.1 before ggml 0.25.1 + its commit string -> API 2")
 check(mc.ggml_api_in_dll(b"MZ\x000.8.0\x000.28.0\x00unknown\x00") == "3", "windows: adjacent version strings are all seen (0.8.0 skipped, 0.28.0 + unknown -> API 3)")
-check(mc.ggml_api_in_dll(b"\x000.25.1\x00x\x000.27.0\x00") == "3" and mc.ggml_api_in_dll(b"\x001.2.3\x00") is None, "windows: no commit pair -> the highest known version; none -> None")
+check(mc.ggml_api_in_dll(b"\x000.25.1\x00x\x000.27.0\x00") == "3" and mc.ggml_api_in_dll(b"\x001.4.0\x00") is None, "windows: no commit pair -> the highest known version; none -> None")
 
 # switching models while a server runs: the top bar offers "Switch to <name>" when the selection differs; the list marks the running one; confirm when busy
 page = open(ui.PAGE, encoding="utf-8").read()
