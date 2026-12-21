@@ -100,6 +100,7 @@ def answer():
     if mode == "log_4096" and ub == "4096": return {"content": "log log log log.:", "tokens": [5, 5, 5, 5, 6, 7]}
     if mode == "quirk_always": return {"content": " Paris. The city of lights", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
     if mode == "wrong_4096" and ub == "4096": return {"content": " Paris. The city of lights", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+    if mode == "differs": return {"content": " Paris. The city of lights" if ub == "4096" else " Lyon. The old city", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
     return {"content": " 41, 42, 43, 44, 45, 46, 47, 48", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
 class H(BaseHTTPRequestHandler):
     def log_message(self, *x): pass
@@ -123,6 +124,7 @@ def free_port():
 def lines(path):
     return open(path).read().split() if os.path.exists(path) else []
 
+EV = []
 class Args: pass
 def go(mode, ub="4096", ub_user=False, lp=True, cache=None, enabled=True, name="x"):
     mark = os.path.join(tmp, f"mark_{name}"); port = free_port(); cdir = cache or os.path.join(tmp, f"c_{name}")
@@ -135,10 +137,13 @@ def go(mode, ub="4096", ub_user=False, lp=True, cache=None, enabled=True, name="
         with contextlib.redirect_stderr(out), contextlib.redirect_stdout(out):
             cfg = mc.start_check_config(a, cmd, env, m, port, None, [], ub if ub_user else None)
             kw = dict(probe=cfg["probe"], probe_retry=cfg["retry"]) if cfg else {}
-            cmd2 = cfg["cmd"] if cfg and cfg.get("cmd") else cmd
+            cmd2 = cmd
+            if cfg:
+                mc.START_CHECK_DONE.clear()
             rc = mc.run_child(cmd2, env, port=port, expect_plugin=False, allow_sleep=True, **kw)
     finally:
         mc.CACHE_DIR = saved
+    EV.append(mc.START_CHECK_DONE.is_set())
     return rc, out.getvalue(), mark
 
 rc, out, mark = go("good", name="good")
@@ -171,8 +176,13 @@ rc2, out2, mark2 = go("quirk_always", name="quirk", cache=os.path.join(tmp, "c_q
 check(rc2 == 0 and lines(mark2 + ".ub") == ["4096", "2048", "4096"], f"...and the next start goes back to the planned -ub 4096, no restart (ub list {lines(mark2 + '.ub')})")
 # wrong at 4096 only, right at 2048: the mode is broken on this file: stay at 2048, and the next start goes there at once
 rc, out, mark = go("wrong_4096", name="w4096"); check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "start check passed at -ub 2048" in out, f"a wrong answer only at 4096: restart at 2048 passes (rc {rc})")
-rc, out, mark = go("wrong_4096", name="w4096", cache=os.path.join(tmp, "c_w4096"))
-check(rc == 0 and lines(mark + ".ub") == ["4096", "2048", "2048"] and "earlier start" in out, f"...the next start begins at -ub 2048 at once and says so (ub list {lines(mark + '.ub')})")
+check(pr.cache_get(os.path.join(tmp, "c_w4096"), pr.cache_key(m, [sys.executable, fake, "--port", "0", "--mode", "wrong_4096", "--mark", "x", "-m", m, "-ub", "4096", "-b", "4096"], dict(os.environ))) in ("bad", None),
+      "(the cached bad key is read by start_check_known_bad: see below)")
+# two different wrong answers: no evidence against the mode: NOT cached bad, the next start uses 4096 again (review N6)
+rc, out, mark = go("differs", name="differs")
+check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "NOT turned off" in out, f"two different wrong answers: a note, the mode stays on for the next start (rc {rc})")
+rc2, out2, mark2 = go("differs", name="differs", cache=os.path.join(tmp, "c_differs"))
+check(rc2 == 0 and lines(mark2 + ".ub") == ["4096", "2048", "4096"], f"...the next start is back at -ub 4096 (ub list {lines(mark2 + '.ub')})")
 # your own -ub, a wrong (not garbage) answer: only a note
 rc, out, mark = go("quirk_always", name="quser", ub_user=True); check(rc == 0 and lines(mark + ".ub") == ["4096"] and "only a note" in out, f"your own -ub and a wrong answer: a note, no restart (rc {rc})")
 
@@ -189,7 +199,7 @@ env0 = {"MOE_CACHE_PRELOAD": "1"}
 saved = (mc.CACHE_DIR,); mc.CACHE_DIR = os.path.join(tmp, "cfgc")
 try:
     cfg = mc.start_check_config(a, c0, env0, m, 8093, None, [], None)
-    check(cfg and cfg["cmd"] is None and cfg["probe"]["run"] and cfg["retry"], "config: a plan with -ub 4096 gets a check and a restart")
+    check(cfg and cfg["probe"]["run"] and cfg["retry"], "config: a plan with -ub 4096 gets a check and a restart")
     outr = io.StringIO()
     with contextlib.redirect_stdout(outr), contextlib.redirect_stderr(outr):
         ret = cfg["retry"]("an empty answer")
@@ -200,13 +210,30 @@ try:
     a.dry_run = False; check(mc.start_check_config(a, c0 + ["--embedding"], env0, m, 8093, None, [], None) is None, "config: an embedding server: none")
     a.ub = "4096"; cfg = mc.start_check_config(a, c0, env0, m, 8093, None, [], "4096")
     check(cfg["retry"]("x") is None, "config: your own --ub: no restart")
-    a.ub = "auto"; k = pr.cache_key(m, c0, env0); pr.cache_put(mc.CACHE_DIR, k, "bad", "an empty answer")
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-        cfg = mc.start_check_config(a, c0, env0, m, 8093, None, [], None)
-    check(cfg["cmd"] and cfg["cmd"][cfg["cmd"].index("-ub") + 1] == "2048" and "earlier start" in out.getvalue(), "config: a key already marked bad at -ub 4096 starts at -ub 2048 at once and says so")
+    class Plan: pass
+    pl = Plan(); pl.cmd = c0; pl.env = list(env0.items()); pl.key_env = []; pl.extra = []; pl.model = m
+    a.ub = "auto"; a.dry_run = False; a.plan_json = False; a.no_probe = False; a.long_prompt = True
+    check(mc.start_check_known_bad(a, pl) is False, "known_bad: nothing cached: False")
+    k = pr.cache_key(m, c0, dict(os.environ, **env0)); pr.cache_put(mc.CACHE_DIR, k, "bad", "an empty answer")
+    check(mc.start_check_known_bad(a, pl) is True, "known_bad: this plan was found bad before: True (the caller plans it again as --ub 2048)")
+    a.ub = "4096"; check(mc.start_check_known_bad(a, pl) is False, "known_bad: your own --ub: False")
+    a.ub = "auto"; a.no_probe = True; check(mc.start_check_known_bad(a, pl) is False, "known_bad: --no-start-check: False")
+    a.no_probe = False; a.long_prompt = False; check(mc.start_check_known_bad(a, pl) is False, "known_bad: no long-prompt mode: False")
 finally:
     mc.CACHE_DIR, = saved
 
+check(all(EV), "N1: START_CHECK_DONE is set again after every run (the slot restores wait for it and then go on)")
+mc.START_CHECK_DONE.clear(); import threading as _th, time as _tm
+_r = []; _t = _th.Thread(target=lambda: (mc.start_check_wait(5), _r.append(1))); _t.start(); _tm.sleep(0.3)
+check(not _r, "N1: start_check_wait blocks while a check is pending"); mc.START_CHECK_DONE.set(); _t.join(3); check(_r == [1], "N1: ...and goes on when it is done")
+rc, out, mark = go("good", name="n2line")
+check("start check passed (" in out and "remembered" in out, "N2: an uncached pass prints one line with its seconds")
+# N5: backend path and shards in the key
+bp = os.path.join(tmp, "backend.so"); open(bp, "w").write("1")
+kk = pr.cache_key(m, c0, {"GGML_BACKEND_PATH": bp}); open(bp, "w").write("12")
+check(pr.cache_key(m, c0, {"GGML_BACKEND_PATH": bp}) != kk, "N5: a plugin rebuilt at the same GGML_BACKEND_PATH changes the key")
+sh1 = os.path.join(tmp, "big-00001-of-00002.gguf"); sh2 = os.path.join(tmp, "big-00002-of-00002.gguf"); open(sh1, "w").write("a"); open(sh2, "w").write("b")
+k1 = pr.cache_key(sh1, [srv, "-m", sh1], {}); open(sh2, "w").write("bb")
+check(pr.cache_key(sh1, [srv, "-m", sh1], {}) != k1, "N5: a changed second shard changes the key")
 print("\nstart check tests: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

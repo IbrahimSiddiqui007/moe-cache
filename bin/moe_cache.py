@@ -2954,19 +2954,32 @@ def cache_record_ident(a, machine, ls, model):
         return None
 
 
+START_CHECK_DONE = threading.Event()      # ENGINE-1617 N1: set = no start check is pending; the slot restores (--project, --agent warm start) wait for it so the check never shares a slot with a restore
+START_CHECK_DONE.set()
+
+
+def start_check_wait(timeout=900):
+    START_CHECK_DONE.wait(timeout)
+
+
 def probe_check(probe, seen, p):
     """ENGINE-1617: the start check on a server that just answered /health. True = go on. False = it answered garbage: seen["probe_bad"] holds the reason and the server
     was asked to stop (terminate, kill after 20 s); the caller restarts or refuses. A check that cannot run never blocks (a note, True)."""
+    t0 = time.monotonic()
     try:
         ok, why, cached = probe["run"]()
     except Exception as e:                      # the check is a safety net: its own failure is never a reason to stop a server
         say(f"moe-cache: start check could not run ({type(e).__name__}: {e}); the server starts without it", err=True)
+        START_CHECK_DONE.set()
         return True
     if ok:
         if why:
             say(f"moe-cache: start check: {why}", err=True)
         elif not cached and probe.get("say_ok"):
             say(probe["say_ok"], err=True)
+        elif not cached:
+            say(f"moe-cache: start check passed ({time.monotonic() - t0:.1f} s, remembered for these settings; a first request costs this anyway on a cold model)", err=True)
+        START_CHECK_DONE.set()
         return True
     seen["probe_bad"] = why
     try:
@@ -3001,9 +3014,11 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
             second = dict(probe, run=probe["run_again"], retry_done=True) if probe.get("run_again") else None
             rc2, seen2 = run_child_once(new[0], new[1], port, expect_plugin, mem_limit, allow_sleep, final=True, mtp_added=mtp_added, **({"probe": second} if second else {}))
             if seen2.get("probe_bad") and not STOP_ASKED:
+                START_CHECK_DONE.set()
                 say(probe_refusal(probe, seen2["probe_bad"], retried=True), err=True)
                 return 3
             return rc2
+        START_CHECK_DONE.set()
         say(probe_refusal(probe, seen["probe_bad"], retried=False), err=True)
         return 3
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)
@@ -4560,6 +4575,17 @@ def server(argv):
                 plan = launch_plan(a2, extra2, argv2)
                 if getattr(a2, "approx_info", None):
                     a2.approx_info["canary"] = f"stepped down from {a.approx} to {final}"
+    try:
+        if start_check_known_bad(a, plan):         # ENGINE-1617 N4: an earlier start with this plan answered with garbage: plan it again as --ub 2048 (the launcher's own plan for 2048)
+            a2, extra2, argv2 = parse_server(list(full_argv) + ["--ub", "2048"])
+            a2.autotune_probe = getattr(a, "autotune_probe", False)
+            say("moe-cache: start check: an earlier start with these settings (-ub 4096, the long-prompt mode) answered a plain request with garbage: planning this start at -ub 2048 (a changed model file, server build or plugin is checked at 4096 again)")
+            plan = launch_plan(a2, extra2, argv2)
+            a = a2
+    except SystemExit:
+        raise
+    except Exception as e:           # never block a start by the check's own re-plan: the 4096 plan stays and the check runs as usual
+        say(f"moe-cache: start check: could not plan at -ub 2048 ({type(e).__name__}: {e}); the plan stays", err=True)
     if not a.dry_run:
         plan_file_stage(a, plan)                      # the final plan (after the canary), and not over the file of a server that already holds the port
     return run_launch_plan(plan)
@@ -10984,6 +11010,7 @@ def run_launch_plan(plan):
         def restore():
             for _ in range(900):
                 if healthy(port, api_key):
+                    start_check_wait()          # ENGINE-1617 N1
                     st, body = http(f"http://127.0.0.1:{port}/slots/0?action=restore", {"filename": a.project + ".bin"}, api_key, timeout=600)
                     if st == 200:
                         say(f"moe-cache: restored the saved prompt state of project {a.project}", err=True)
@@ -11137,17 +11164,32 @@ def run_launch_plan(plan):
     except Exception:
         _LOAD_RECORDER[0] = None
     pkw = {}
+    START_CHECK_DONE.set()
     try:
         pcfg = start_check_config(a, cmd, dict(os.environ, **dict(env + key_env)), model, port, api_key, extra, (a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")))
         if pcfg:
-            if pcfg.get("cmd"):
-                cmd = pcfg["cmd"]            # a setting the check already found garbage on this machine is not tried again (one line says so)
+            START_CHECK_DONE.clear()           # N1: set again by probe_check when it has finished
             pkw = {"probe": pcfg["probe"], "probe_retry": pcfg["retry"]}
     except Exception as e:            # never block a start by the check's own setup
         say(f"moe-cache: start check not set up ({type(e).__name__}: {e}); the server starts without it", err=True)
     release_setup_job_windows()          # critic 644ebfd7 M1: setup is over, the launcher's own job stops killing on close (llama-server gets its own job)
     return run_child(cmd, dict(os.environ, **dict(env + key_env)), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
                      allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=bool(getattr(plan, "mtp_added", False)), **pkw)
+
+
+def start_check_known_bad(a, plan):
+    """ENGINE-1617 N4: True when an earlier start with exactly this plan (long-prompt mode, -ub 4096) was found garbage and the safe -ub 2048 is the launcher's to choose. The caller
+    plans the start again as --ub 2048 through the planner (placement, buffers and cache sized for 2048), not by swapping text in the 4096 plan."""
+    import moe_cache_probe as pr
+    if a.dry_run or a.plan_json:
+        return False
+    env = dict(os.environ, **dict(plan.env + plan.key_env))
+    if not pr.applies(plan.cmd, env, disabled=bool(getattr(a, "no_probe", False))):
+        return False
+    ub_asked = a.ub if a.ub != "auto" else arg_after(plan.extra, "-ub", "--ubatch-size")
+    if not pr.retry_cmd(plan.cmd, str(ub_asked or "").isdigit(), bool(getattr(a, "long_prompt", False))):
+        return False
+    return pr.cache_get(CACHE_DIR, pr.cache_key(plan.model, plan.cmd, env)) == "bad"
 
 
 def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
@@ -11168,13 +11210,6 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
     def post(body, timeout):
         return http(f"http://127.0.0.1:{port}/completion", body, api_key, timeout=timeout)
     key1 = pr.cache_key(model, cmd, env)
-    new0 = None
-    if pr.retry_cmd(cmd, ub_user, lp) and pr.cache_get(pdir, key1) == "bad":
-        new0 = pr.retry_cmd(cmd, ub_user, lp)
-        say(f"moe-cache: start check: an earlier start with these settings answered with garbage at -ub {ub_n}: starting at -ub 2048 (a changed model file, server build or plan is checked again)")
-        cmd = new0
-        key1 = pr.cache_key(model, cmd, env)
-        ub_n = 2048
     can_retry = bool(pr.retry_cmd(cmd, ub_user, lp))
     probe = {"settings": settings(cmd)}
     def first_run():
@@ -11207,12 +11242,14 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
                 return True, ("start check: the same answer at -ub 4096 and -ub 2048 (not the expected count): this model's own answer, not the long-prompt mode; the check passed; "
                               "this start keeps -ub 2048, the next one uses the planned -ub"), cached
             if kind == "wrong":
-                return True, "start check: neither setting continued the count and the answers differ; staying at -ub 2048 (a note, not a refusal)", cached
+                pr.cache_put(pdir, key1, "ok", "wrong at both settings, answers differ: no evidence against the mode")
+                return True, ("start check: neither setting continued the count and the answers differ (rounding differs with -ub): no evidence against the long-prompt mode, so it is NOT turned "
+                              "off for this file; this start keeps -ub 2048, the next one uses the planned -ub (a note, not a refusal)"), cached
             return False, why2, cached
         probe["run_again"] = run_again
         probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plugin changes"
         return new, env
-    return {"probe": probe, "retry": retry, "cmd": new0}
+    return {"probe": probe, "retry": retry}
 
 
 def warm_save_wait(n_tokens, last_tokens, bytes_per_token, poll=10, idle_polls=2, per_gb=20, small_wait=180, small_per_gb=30, small_cap=600):
@@ -11311,6 +11348,7 @@ def warm_keeper(port, api_key, slotdir, tag, poll=10, idle_polls=2, min_tokens=2
         time.sleep(1)
     else:
         return
+    start_check_wait()          # ENGINE-1617 N1: the start check uses a slot; a restore must not race it
     clean_stale_saves(slotdir, tag)
     saved_tokens = {}           # slot -> token count of its file on disk (N27)
     bytes_per_token = None      # from the last save or restore (file size / tokens); sets the waits of warm_save_wait()
