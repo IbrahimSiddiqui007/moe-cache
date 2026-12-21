@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""DECODE-1612 (owner box "Yes, build it" 12-21; plan_1612.md v3, R21 review F1/F5/F7): prompt n-gram drafting (--spec-type ngram-simple) as a launcher default for a dense Qwen3 model that
+fits the GPU whole. Pure decision table, the user-spec spellings, the GPU fit with the flag's output buffers counted, and the REAL launch path (lp.run_case with the real stage chain, fake
+machine probes only). NGRAM_DEFAULT_ON is False in the built commit, so the default start is unchanged and --ngram / MOE_CACHE_NGRAM=1 (set through a stage wrapper, run_case clears MOE_CACHE_*)
+turn it on.   python3 tests/ngram_default_test.py"""
+import os, struct, sys, tempfile
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
+import sparsefile   # noqa: E402
+import launch_plan_test as lp   # noqa: E402
+import gguf_plan   # noqa: E402
+mc = lp.mc
+fails = []
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+def make_qwen3(path, arch="qwen3", n_layers=24, d=2048, vocab=100000, extra_kv=()):
+    def string(x):
+        b = x.encode(); return struct.pack("<Q", len(b)) + b
+    infos, off = [], 0
+
+    def add(name, dims, ty, nbytes):
+        nonlocal off
+        infos.append((name, dims, ty, off)); off += (nbytes + 31) // 32 * 32
+    add("token_embd.weight", [d, vocab], 1, d * vocab * 2)
+    for l in range(n_layers):
+        add(f"blk.{l}.attn_q.weight", [d, d], 12, d // 256 * 144 * d)
+        add(f"blk.{l}.ffn_up.weight", [d, 4 * d], 12, d // 256 * 144 * 4 * d)
+    toks = struct.pack("<IQ", 8, vocab) + b"".join(struct.pack("<Q", 1) + b"a" for _ in range(vocab))
+    kv = [("general.architecture", 8, string(arch)), (f"{arch}.block_count", 4, struct.pack("<I", n_layers)), (f"{arch}.context_length", 4, struct.pack("<I", 131072)),
+          (f"{arch}.embedding_length", 4, struct.pack("<I", d)), (f"{arch}.attention.head_count", 4, struct.pack("<I", 16)), (f"{arch}.attention.head_count_kv", 4, struct.pack("<I", 4)),
+          ("tokenizer.ggml.tokens", 9, toks)] + list(extra_kv)
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv))
+    for k, t, v in kv:
+        head += string(k) + struct.pack("<I", t) + v
+    for name, dims, ty, o in infos:
+        head += string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", x) for x in dims) + struct.pack("<IQ", ty, o)
+    head += b"\0" * ((-len(head)) % 32)
+    with open(path, "wb") as f:
+        f.write(head); sparsefile.truncate(f, len(head) + off)
+
+
+# ---- 1. the decision table (pure) ----
+base = dict(exact=False, stock=False, env="", user_spec=None, mtp_on=False, arch="qwen3", recurrent=False, mmproj=False, embeddings=False, np_user=None, in_scope_hint=True, server_has=True, fits=True)
+mc.NGRAM_DEFAULT_ON = True
+on, why, say = mc.ngram_decide(None, dict(base))
+check(on and say and "--no-ngram" in why and "MOE_CACHE_NGRAM=0" in why and "forecast" in why, f"default on, everything holds: on, said, with the way out and the label ({why[:90]}...)")
+for lab, over, want, needle in (("--exact", dict(exact=True), None, "--exact"), ("--no-ngram", {}, False, "--no-ngram"), ("kill switch", dict(env="0"), None, "MOE_CACHE_NGRAM=0"),
+                                ("--stock", dict(stock=True), None, "--stock"), ("user spec", dict(user_spec="your own --spec-type"), None, "left as given"), ("MTP on", dict(mtp_on=True), None, "MTP is on"),
+                                ("other arch", dict(arch="qwen3moe"), None, "qwen3moe"), ("recurrent", dict(recurrent=True), None, "recurrent"), ("mmproj", dict(mmproj=True), None, "vision"),
+                                ("embeddings", dict(embeddings=True), None, "embeddings"), ("-np 2", dict(np_user=2), None, "-np 2"), ("no server support", dict(server_has=False), None, "ngram-simple"),
+                                ("GPU unknown", dict(fits=None), None, "unknown"), ("does not fit", dict(fits=False), None, "does not fit")):
+    on, why, say = mc.ngram_decide(want, {**base, **over})
+    check(not on and needle in why, f"off: {lab}: {why[:110]}")
+on, why, say = mc.ngram_decide(None, {**base, "np_user": 1})
+check(on, "your own -np 1 stays in scope")
+on, why, say = mc.ngram_decide(None, {**base, "arch": "qwen3moe", "in_scope_hint": False})
+check(not on and say is False, "out of scope by default: off, and nothing is printed for a model it was never for")
+mc.NGRAM_DEFAULT_ON = False
+on, why, say = mc.ngram_decide(None, dict(base))
+check(not on and not say and "not on by default" in why, "the built default (NGRAM_DEFAULT_ON False): off, quiet")
+on, why, say = mc.ngram_decide(True, dict(base))
+check(on, "--ngram turns it on while the default is off")
+on, why, say = mc.ngram_decide(None, {**base, "env": "1"})
+check(on, "MOE_CACHE_NGRAM=1 turns it on while the default is off")
+on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own --spec-type"})
+check(not on and say, "--ngram with your own spec-type: refused, and said")
+
+# ---- 2. the user's own speculation, every spelling (review F7) ----
+os.environ.pop("LLAMA_ARG_SPEC_TYPE", None)
+for arg in ("--spec-type", "--spec-type=draft-mtp", "--spec-draft-n-max", "--draft-max", "--draft", "-md", "--model-draft", "-hfd", "--lookup-cache-static", "-ctkd", "--spec-ngram-simple-size-n=4"):
+    check(mc.ngram_user_spec(["-c", "8192", arg, "x"]) is not None, f"user spec detected: {arg}")
+check(mc.ngram_user_spec(["-c", "8192", "-fa", "on"]) is None, "no speculation arguments: None")
+for k in ("LLAMA_ARG_SPEC_TYPE", "LLAMA_ARG_DRAFT_MAX", "LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_LOOKUP_CACHE_STATIC"):
+    check(mc.ngram_user_spec(["-c", "8"], {k: "x"}) is not None, f"user spec detected: {k}")
+check(mc.ngram_user_spec(["-c", "8"], {"LLAMA_ARG_SPEC_TYPE": " "}) is None, "an empty variable does not count")
+
+# critic L1 / L2 / L3 / M1
+check(mc.ngram_user_spec(["-c", "8", "--special"]) is None, "L1: llama-server's own --special is not speculation")
+check(mc.ngram_user_spec(["-c", "8", "--spec_type=x"]) is not None, "the underscore spelling still counts")
+with tempfile.TemporaryDirectory() as _d:
+    _ini = os.path.join(_d, "c.ini"); open(_ini, "w").write("[*]\ndraft-max = 16\n")
+    _old = mc.LLAMA_SYSTEM_CONFIG
+    mc.LLAMA_SYSTEM_CONFIG = _ini
+    try:
+        check("config.ini" in str(mc.ngram_user_spec(["-c", "8"], {})), "L2: a draft key in a config.ini (draft-max) counts as your own speculation")
+    finally:
+        mc.LLAMA_SYSTEM_CONFIG = _old
+mc.NGRAM_DEFAULT_ON = True
+on, why, say = mc.ngram_decide(None, {**base, "agent": True})
+check(not on and "agent" in why, "M1: --agent / --project: off until measured")
+mc.NGRAM_DEFAULT_ON = False
+
+# ---- 3. the fit counts the flag's buffers (review F1) ----
+GIB = 2 ** 30
+with tempfile.TemporaryDirectory() as tmp:
+    q = os.path.join(tmp, "qwen3-dense.gguf"); make_qwen3(q)
+    facts = gguf_plan.ngram_header_facts(q)
+    check(facts["arch"] == "qwen3" and facts["vocab"] == 100000 and not facts["recurrent"], f"header facts of a Qwen3-like file: {facts}")
+    per = gguf_plan.ngram_gib_per_slot(facts["vocab"])
+    check(abs(per * GIB / 2 ** 20 - 48 * 100000 * 4 / 2 ** 20) < 1e-6, f"per-slot bound = 48 rows x vocab x 4 B ({per * 1024:.1f} MiB for vocab 100000)")
+    hy = os.path.join(tmp, "hybrid.gguf"); make_qwen3(hy, extra_kv=[("qwen3.ssm.inner_size", 4, struct.pack("<I", 1))])
+    check(gguf_plan.ngram_header_facts(hy)["recurrent"], "a file with an ssm key is recurrent / hybrid")
+    free = 4 * GIB
+    f0 = gguf_plan.dense_gpu_fit(q, 8192, free, n_seq=4)
+    f1 = gguf_plan.dense_gpu_fit(q, 8192, free, n_seq=4, spec_gib_per_slot=per)
+    check(f0 and f1 and abs((f1["need_gib"] - f0["need_gib"]) - per * 4) < 1e-9, f"4 slots: the need grows by 4 x the per-slot figure ({(f1['need_gib'] - f0['need_gib']) * 1024:.0f} MiB)")
+    f2 = gguf_plan.dense_gpu_fit(q, 8192, free, n_seq=4, one_slot=True, spec_gib_per_slot=per)
+    check(abs(f2["spec_gib"] - per) < 1e-9, "one slot: one slot's figure")
+    edge = f0["need_gib"] + per * 2           # between the plain need and the need with the flag at 4 slots
+    a_fit = gguf_plan.dense_gpu_fit(q, 8192, int((edge) * GIB) + 0, n_seq=4)
+    b_fit = gguf_plan.dense_gpu_fit(q, 8192, int(edge * GIB), n_seq=4, spec_gib_per_slot=per)
+    check(a_fit and a_fit["fits"] and b_fit and not b_fit["fits"], "a plan that just fits without the flag does not fit with it: the decision sees it before the placement")
+
+    # H1 (critic): a stored dense load that ran WITHOUT n-gram does not hold the flag's buffers: they go on top of it; one that ran with it already holds them
+    import real_room as rr
+    cmd_off = ["llama-server", "-m", q, "-c", "8192"]
+    cmd_on = cmd_off + ["--spec-type", "ngram-simple"]
+    bufs = {"gpu": {"model": 1000.0, "kv": 200.0, "compute": 100.0}, "offloaded": (24, 24)}
+    for lab, cmd in (("off", cmd_off), ("on", cmd_on)):
+        d = os.path.join(tmp, "rr_" + lab); os.makedirs(os.path.join(d, "measured"))
+        key = rr.measure_save(d, cmd, "dev0", bufs)
+        rec = rr._read_json(rr._measure_file(d, key))
+        check(rec.get("spec") is (lab == "on"), f"real_room stores spec={lab == 'on'} for a load run {'with' if lab == 'on' else 'without'} --spec-type ngram-simple")
+        os.environ.pop("LLAMA_ARG_SPEC_TYPE", None)
+    _real_free = mc.dense_fit_free
+    saved = (mc.REAL_ROOM.copy(), rr.enabled, rr.measure_load, rr.measured_need_gib, mc.measured_kv_applies)
+    try:
+        mc.REAL_ROOM.update({"device": "dev0", "ls": None})
+        rr.enabled = lambda env=None: True
+        rr.measured_need_gib = lambda m, ub, t: (1.0, "x")
+        mc.measured_kv_applies = lambda *a, **k: True
+        rr.measure_load = lambda *a, **k: {"spec": False}
+        v0 = mc.measured_need(q, 8192, ("f16", "f16"), 512, False, 4)
+        v1 = mc.measured_need(q, 8192, ("f16", "f16"), 512, False, 4, spec_gib_per_slot=0.05)
+        check(v0 == 1.0 and abs(v1 - 1.2) < 1e-9, f"H1: a measured load without the flag + the flag: 4 slots x 0.05 GiB on top ({v0} -> {v1})")
+        rr.measure_load = lambda *a, **k: {"spec": True}
+        check(mc.measured_need(q, 8192, ("f16", "f16"), 512, False, 4, spec_gib_per_slot=0.05) == 1.0, "H1: a measured load that ran with the flag is used as it is")
+        # a just-fits measured plan must not fit with the flag: through the real pair function
+        a_ = type("A", (), {"vram": None, "gpu_margin": None, "ub": "auto", "plan_ub": None, "ngram_gib_per_slot": 0.0})()
+        rr.measure_load = lambda *a, **k: {"spec": False}
+        rr.measured_need_gib = lambda m, ub, t: (3.0, "x")
+        mc.dense_fit_free = lambda a, m_: (int(3.25 * 2 ** 30 + 1), 0.0)
+        t0 = mc.dense_gpu_fit_pair(a_, q, 8192, None, with_q4=True, n_seq=4)
+        a_.ngram_gib_per_slot = 0.05
+        t1 = mc.dense_gpu_fit_pair(a_, q, 8192, None, with_q4=True, n_seq=4)
+        check(t0 and t1 and t0[0]["fits"] and not t1[0]["fits"], "H1: a measured just-fits dense load fits without the flag and does not fit with it")
+    finally:
+        mc.dense_fit_free = _real_free
+        mc.REAL_ROOM.clear(); mc.REAL_ROOM.update(saved[0]); rr.enabled, rr.measure_load, rr.measured_need_gib, mc.measured_kv_applies = saved[1:]
+    # ---- 4. the real launch path ----
+    lp.HELP_TEXT = lp.HELP_TEXT + "\n--spec-type none,draft-simple,draft-mtp,ngram-simple,ngram-map-k\n"
+    real_stage = mc.ngram_args
+    box = {"env": {}}
+
+    def with_env(*a, **k):
+        os.environ.update(box["env"])
+        try:
+            return real_stage(*a, **k)
+        finally:
+            for key in box["env"]:
+                os.environ.pop(key, None)
+    mc.ngram_args = with_env
+
+    def go(model, opts=(), extra=(), env=None, free_mib=15000, flag="--dry-run"):
+        box["env"] = env or {}
+        lp.MACHINES["lin_t"] = dict(lp.MACHINES["win"], listing=f"Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, {free_mib} MiB free)\n", free_vram=free_mib * 2 ** 20)
+        r = lp.run_case("lin_t", ["--ctx", "8192"] + list(opts), list(extra), model, tmp, flag=flag)
+        cmdl = [l for l in r["stdout"].splitlines() if "llama-server" in l and " -m " in l]
+        return r["stderr"] + r["stdout"], (cmdl[0] if cmdl else ""), r
+    o, c, r = go(q)
+    check("--spec-type" not in c and "n-gram" not in o, "default start (built default off): no --spec-type, no line")
+    o, c, r = go(q, ["--ngram"])
+    check("--spec-type ngram-simple" in c and "n-gram drafting on" in o, f"--ngram: the command carries --spec-type ngram-simple and the start line says why ({c[-100:]})")
+    o, c, r = go(q, env={"MOE_CACHE_NGRAM": "1"})
+    check("--spec-type ngram-simple" in c, "MOE_CACHE_NGRAM=1: on")
+    o, c, r = go(q, ["--ngram", "--no-ngram"])
+    check("--spec-type" not in c, "--no-ngram after --ngram: off")
+    o, c, r = go(q, ["--ngram"], env={"MOE_CACHE_NGRAM": "0"})
+    check("--spec-type" not in c and "MOE_CACHE_NGRAM=0" in o, "the kill switch wins over --ngram")
+    o, c, r = go(q, ["--ngram", "--exact"])
+    check("--spec-type" not in c, "--exact: off")
+    o, c, r = go(q, ["--ngram"], extra=["--spec-type", "draft-mtp"])
+    check(c.count("--spec-type") == 1 and "draft-mtp" in c and "left as given" in o, "your own --spec-type after --: untouched, said")
+    o, c, r = go(q, ["--ngram"], extra=["-np", "2"])
+    check("ngram-simple" not in c and "-np 2" in o, "your own -np 2: off, said")
+    o, c, r = go(q, ["--ngram", "--agent"])
+    check("ngram-simple" not in c, "--agent: off")
+    o, c, r = go(q, ["--ngram"], extra=["-np", "1"])
+    check("ngram-simple" in c, "your own -np 1: on")
+    mm = os.path.join(tmp, "mmproj-x.gguf"); make_qwen3(mm, arch="clip", n_layers=1, d=64, vocab=10)
+    o, c, r = go(q, ["--ngram"], extra=["--mmproj", mm])
+    check("ngram-simple" not in c and "vision" in o, "a vision projector: off, said")
+    o, c, r = go(q, ["--ngram"], free_mib=1500)
+    check("ngram-simple" not in c, "a card too small for the whole model: off")
+    hy = os.path.join(tmp, "hy2.gguf"); make_qwen3(hy, extra_kv=[("qwen3.ssm.inner_size", 4, struct.pack("<I", 1))])
+    o, c, r = go(hy, ["--ngram"])
+    check("ngram-simple" not in c and "recurrent" in o, "a hybrid / recurrent file: off, said")
+    mo = os.path.join(tmp, "moe.gguf"); make_qwen3(mo, arch="qwen3moe")
+    o, c, r = go(mo, ["--ngram"])
+    check("ngram-simple" not in c and "qwen3moe" in o, "another architecture: off, said")
+    o, c, r = go(q, ["--ngram"], flag="--plan-json")
+    import json
+    js = json.loads(r["stdout"][r["stdout"].index("{"):])
+    rows = {x["setting"]: x for x in (js.get("settings") or {}).get("settings", js.get("settings") or [])}
+    check((rows.get("ngram_spec") or {}).get("value") == "on" and "MiB per slot" in str((rows.get("ngram_spec") or {}).get("why")), f"plan-json row ngram_spec on, with the counted buffer: {rows.get('ngram_spec')}")
+    o, c, r = go(q, flag="--plan-json")
+    js = json.loads(r["stdout"][r["stdout"].index("{"):])
+    rows = {x["setting"]: x for x in (js.get("settings") or {}).get("settings", js.get("settings") or [])}
+    check((rows.get("ngram_spec") or {}).get("value") == "off", f"plan-json row ngram_spec off by default, with a reason: {rows.get('ngram_spec')}")
+
+    # ---- 5. the late undo ----
+    class A: ngram_on = True; ngram_why = ""; ngram_gib_per_slot = 0.1
+    cmd = ["llama-server", "-m", "x", "--spec-type", "ngram-simple", "--n-cpu-moe", "5"]
+    a = A()
+    out = mc.ngram_verify(a, cmd)
+    check("ngram-simple" not in out and not a.ngram_on and a.ngram_gib_per_slot == 0.0, "the finished plan puts experts on the CPU: the flag is taken off, the plan row follows")
+    a = A()
+    cmd2 = ["llama-server", "-m", "x", "--spec-type", "ngram-simple", "-fa", "on"]
+    check(mc.ngram_verify(a, cmd2) == cmd2 and a.ngram_on, "a whole-GPU command is left alone")
+    a = A()
+    check("ngram-simple" not in mc.ngram_verify(a, ["ls", "--spec-type", "ngram-simple", "-ngl", "20"]), "a partial -ngl: off")
+
+print("FAIL" if fails else "ok", len(fails), "failed" if fails else "")
+sys.exit(1 if fails else 0)

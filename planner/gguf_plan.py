@@ -228,6 +228,29 @@ def head_shape(path):
     return out
 
 
+NGRAM_N_MAX = 48            # llama.cpp b12969 common.h: ngram-simple's draft length (size_m); the server then reserves 1 + n_draft_max output rows per slot
+
+
+def ngram_gib_per_slot(vocab):
+    """DECODE-1612 (plan review F1): upper bound of the logits / compute growth one slot costs when a speculative type is on: (1 + n_draft_max) rows x n_vocab x 4 B,
+    minus the one row a slot has anyway. Measured on our b12969 Vulkan build (Qwen3-4B, 4 slots): +56.6 MiB of compute buffer against a bound of 114 MiB."""
+    return (NGRAM_N_MAX * int(vocab or 0) * 4) / float(2 ** 30)
+
+
+def ngram_header_facts(path):
+    """-> {"arch", "vocab", "recurrent"} from the GGUF header (recurrent / hybrid keys: ssm, full_attention_interval, rwkv); empty strings / 0 / False when unreadable."""
+    out = {"arch": "", "vocab": 0, "recurrent": False}
+    try:
+        out["arch"] = str(sampling_meta(path).get("arch") or "")
+        out["vocab"] = int(head_shape(path).get("vocab") or 0)
+        idx = _kv_index(shards(path)[0])
+        if idx:
+            out["recurrent"] = any((".ssm." in k) or k.endswith(".full_attention_interval") or ".rwkv" in k or k.endswith(".wkv.head_size") for k, _t, _o in idx[1])
+    except Exception:
+        pass
+    return out
+
+
 def mtp_layers(path):
     """-> (head, declared): head = number of layers with multi-token-prediction tensors (blk.N.nextn.*) in the files, declared =
     <arch>.nextn_predict_layers from the header (0 when absent). A quant can keep the key but drop the tensors; only `head` says the head is there."""
@@ -396,7 +419,7 @@ def nextn_bytes(path):
 
 
 def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0.0, fixed_gib=None, skip_mtp=False, measured_gib=None, one_slot=False, fixed_saves_gib=0.0,
-                  ub=None, swa_full=False, n_seq=4):
+                  ub=None, swa_full=False, n_seq=4, spec_gib_per_slot=0.0):
     """LAUNCHER-982: does a model WITHOUT experts (dense, including the hybrid recurrent Qwen3.5/3.6/3.8 layouts) fit the GPU together with its KV cache?
     -> dict(model_gib, kv_gib, fixed_gib, margin_gib, need_gib, free_gib, fits, over_gib, ctx_fit) or None (unknown KV layout: sliding window, MLA; no GPU memory figure).
     model = file minus the token embedding (it stays on the CPU, laptop-measured); kv = kv_bytes() as llama-server sizes it (attention layers + recurrent state); fixed = CUDA/Vulkan
@@ -406,6 +429,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
     GiB = 2**30
     fixed = (DENSE_FIXED_GIB if fixed_gib is None else fixed_gib) - (fixed_saves_gib if one_slot else 0.0)
     nseq = 1 if one_slot else max(1, int(n_seq or 4))          # main 12-19 N2: a user -np N plan has N slots
+    fixed += float(spec_gib_per_slot or 0.0) * nseq           # DECODE-1612 (review F1): the n-gram flag grows the output rows and so the compute buffer, per slot; planned before the fit, not after
     if not free_bytes:
         return None
     try:
@@ -422,7 +446,7 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
         free = free_bytes / GiB - gap_gib
         need = (measured_gib if measured_gib else model + kv / GiB + fixed) + margin_gib
         kv1 = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=1, ub=ub, swa_full=swa_full)
-        out = {"np1_saves_gib": ((kv - kv1) / GiB if kv1 is not None else 0.0), "model_gib": model, "host_side_gib": emb / GiB, "mtp_skipped_gib": skipped, "kv_gib": kv / GiB, "fixed_gib": fixed, "margin_gib": margin_gib, "need_gib": need, "free_gib": free,
+        out = {"spec_gib": float(spec_gib_per_slot or 0.0) * nseq, "np1_saves_gib": ((kv - kv1) / GiB if kv1 is not None else 0.0), "model_gib": model, "host_side_gib": emb / GiB, "mtp_skipped_gib": skipped, "kv_gib": kv / GiB, "fixed_gib": fixed, "margin_gib": margin_gib, "need_gib": need, "free_gib": free,
                "fits": need <= free, "over_gib": max(need - free, 0.0), "ctx_fit": ctx if need <= free else 0, "measured": bool(measured_gib), "one_slot": bool(one_slot)}
         if need > free:
             lo, hi = 0, ctx // 1024
