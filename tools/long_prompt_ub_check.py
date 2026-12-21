@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """TEST-1619 (issue 4): the long-prompt path with a forced -ub 4096, always exercised. Starts llama-server on a small model at -ub 2048 and at -ub 4096 (CPU: -ngl 0 --device none),
 sends the start-check request (bin/moe_cache_probe.py: it must pass at both) and one prompt of more than one 4096 chunk (greedy, no prompt cache), and compares: both
-answers pass the garbage check and are the same text. A model, a build or a kernel that gives garbage or another answer only at -ub 4096 fails here, on CPU, in CI.
+answers pass the garbage check (empty, one word repeated, looping). Owner 12-21: same MEANING matters, not same text: a different but readable answer at another -ub is printed as a note, never a failure.
+A model, a build or a kernel that gives garbage only at -ub 4096 fails here, on CPU, in CI.
 This does NOT exercise the plugin's GPU block or a GPU kernel (a CPU run has neither; the PC gate list in sessions/launcher-1/files/issue4/pc_gate_list_1619.md does).
    python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model granite.gguf [--ubs 2048,4096] [--ctx 8192] [--json out.json]
-Exit 0 = pass, 1 = a difference or garbage, 2 = could not run (no server / model)."""
+Exit 0 = pass, 1 = garbage or a failed check, 2 = could not run (no server / model)."""
 import argparse, json, os, re, signal, socket, subprocess, sys, tempfile, time, urllib.request
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -134,15 +135,18 @@ def main():
             bad.append(f"-ub {r['ub']}: the prompt ({r['long']['prompt_tokens']} tokens) was not longer than one chunk, the test did not exercise the path")
     texts = {r["ub"]: r["long"]["text"] for r in runs if "long" in r}
     toks = {r["ub"]: r["long"]["tokens"] for r in runs if "long" in r}
+    notes = []
     if len(set(json.dumps(t) for t in toks.values())) > 1:
-        bad.append("the long-prompt greedy answers differ between -ub values: " + "; ".join(f"-ub {u}: {t!r}" for u, t in texts.items()))
-    out = {"runs": runs, "problems": bad}
+        notes.append("note: the long-prompt greedy answers differ between -ub values (rounding; not a failure, both are readable): " + "; ".join(f"-ub {u}: {t!r}" for u, t in texts.items()))
+    out = {"runs": runs, "problems": bad, "notes": notes}
     if a.json:
         json.dump(out, open(a.json, "w"), indent=1)
     for r in runs:
         print(f"-ub {r['ub']}: " + (r.get("error") or f"start check {'ok' if r['start_check'][0] else 'FAILED'}, long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long']['text']!r}, long-prompt blocks per prompt (probe, long): {r.get('block_counts')}"))
         for l in r.get("block_lines", []):
             print("    " + l)
+    for n in notes:
+        print(n)
     print("long_prompt_ub_check: " + ("ok" if not bad else "FAILED: " + " | ".join(bad)))
     return 0 if not bad else 1
 

@@ -4589,17 +4589,24 @@ def server(argv):
         say(f"moe-cache: start check: could not plan at -ub 2048 ({type(e).__name__}: {e}); the plan stays", err=True)
     if not a.dry_run:
         plan_file_stage(a, plan)                      # the final plan (after the canary), and not over the file of a server that already holds the port
+    plan.a.start_check_replan = make_replan_2048(full_argv, plan)
+    return run_launch_plan(plan)
+
+
+def make_replan_2048(full_argv, plan):
+    """ENGINE-1617: the start check's one restart at -ub 2048 plans again (placement for the smaller compute buffer), without measuring (stored picks).
+    ENGINE-1617c L3: --retune is dropped and the first plan's fit-probe budget is shared (no fresh budget). Returns None / (cmd, env) like the hook the start check calls."""
     _fa = list(full_argv)
     def _replan_2048():
-        """ENGINE-1617: the start check's one restart at -ub 2048 plans again (placement for the smaller compute buffer), without measuring (stored picks)."""
         a3, e3, v3 = parse_server(_with_ub_2048(_fa))
         a3.autotune_probe = False
+        a3.retune = False
+        a3.fit_budget = fit_budget_for(plan.a)
         p3 = launch_plan(a3, e3, v3, machine=plan.machine, quiet=True)
         if p3.commit_refusal:
             return None
         return p3.cmd, dict(os.environ, **dict(p3.env + p3.key_env))
-    plan.a.start_check_replan = _replan_2048
-    return run_launch_plan(plan)
+    return _replan_2048
 
 
 def _replan_from_stored(full_argv, machine=None):
@@ -11230,7 +11237,7 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
     key1 = pr.cache_key(model, cmd, env)
     can_retry = bool(pr.retry_cmd(cmd, ub_user, lp))
     probe = {"settings": settings(cmd)}
-    long_probe = str(os.environ.get("MOE_CACHE_START_CHECK_LONG", "")).lower() in ("1", "on", "true", "yes") and int(arg_after(cmd, '-c', '--ctx-size') or 0) >= ub_n + 600
+    long_probe = str(os.environ.get("MOE_CACHE_START_CHECK_LONG", "")).lower() in ("1", "on", "true", "yes") and long_probe_fits(cmd, ub_n)
     def first_run():
         kind, why, cached, text = pr.run_full(post, pdir, key1, ub_n, long_chunk=long_probe)
         probe["first"] = (kind, why, text)
@@ -11268,7 +11275,7 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
                 return True, why2, cached
             if kind == "wrong" and k1 == "wrong" and text == t1:
                 pr.cache_put(pdir, key1, "indeterminate", "same wrong answer at both settings: the model's own answer; not a pass")
-                return True, ("start check: the same answer at -ub 4096 and -ub 2048 (not the expected count): this model's own answer, not the long-prompt mode; the check passed; "
+                return True, ("start check: the same answer at -ub 4096 and -ub 2048 (not the expected count): this model's own answer, not the long-prompt mode; the check could not tell, so it is not a pass; "
                               "this start keeps -ub 2048, the next one uses the planned -ub"), cached
             if kind == "wrong":
                 pr.cache_put(pdir, key1, "indeterminate", "wrong at both settings, answers differ: no evidence against the mode, and no pass either")
@@ -11279,6 +11286,16 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plugin changes"
         return new, env2
     return {"probe": probe, "retry": retry}
+
+
+def long_probe_fits(cmd, ub):
+    """ENGINE-1617c L4: the optional long start-check prompt (about ub + 420 tokens) has to fit ONE slot: -c is split over -np slots unless the KV cache is unified (-kvu)."""
+    try:
+        c = int(arg_after(cmd, '-c', '--ctx-size') or 0)
+        n = 1 if ({"-kvu", "--kv-unified"} & set(cmd)) else max(1, int(arg_after(cmd, '-np', '--parallel') or 1))
+    except (TypeError, ValueError):
+        return False
+    return c // n >= ub + 600
 
 
 def warm_save_wait(n_tokens, last_tokens, bytes_per_token, poll=10, idle_polls=2, per_gb=20, small_wait=180, small_per_gb=30, small_cap=600):

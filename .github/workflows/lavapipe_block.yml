@@ -58,7 +58,7 @@ jobs:
         run: |
           VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1) vulkaninfo --summary 2>&1 | grep -E "deviceName|deviceType|driverInfo" || true
           GGML_VK_VISIBLE_DEVICES=0 llama.cpp/build/bin/llama-server --list-devices 2>&1 | tail -5 || true
-      - name: "Long-prompt block on lavapipe at -ub 2048 and a forced -ub 4096 (the block must run; same answers)"
+      - name: "Long-prompt block on lavapipe at -ub 2048 and a forced -ub 4096 (the block must run; no garbage)"
         run: |
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model dl/granite.gguf --gpu --require-block --ctx 8192 --load-timeout 900 --long-tokens 3400 --post-timeout 3000 \

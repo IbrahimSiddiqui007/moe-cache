@@ -173,6 +173,7 @@ rc, out, mark = go("log_4096", name="log"); check(rc == 0 and lines(mark + ".ub"
 # a model's own wrong answer at both settings is not the mode (review H1): it passes, and the next start is cached ok at the planned setting
 rc, out, mark = go("quirk_always", name="quirk")
 check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "this model's own answer" in out, f"the same wrong answer at both settings: the model, not the mode: passes (rc {rc})")
+check("the check passed" not in out and "not a pass" in out, "L1: the same-answer line says the check could not tell, not 'the check passed' (the cache says indeterminate)")
 rc2, out2, mark2 = go("quirk_always", name="quirk", cache=os.path.join(tmp, "c_quirk"))
 check(rc2 == 0 and lines(mark2 + ".ub") == ["4096", "2048", "4096"], f"...and the next start goes back to the planned -ub 4096, no restart (ub list {lines(mark2 + '.ub')})")
 # wrong at 4096 only, right at 2048: the mode is broken on this file: stay at 2048, and the next start goes there at once
@@ -246,6 +247,33 @@ vals = {v.get("r") for v in json.load(open(os.path.join(cdir, "start-check.json"
 check("indeterminate" in vals and "bad" not in vals, f"(1) wrong at both settings with different answers is cached 'indeterminate', not 'ok' and not 'bad' (values {sorted(vals)})")
 rc, out, mark = go("wrong_4096", name="replan", replan=lambda port: ([sys.executable, fake, "--port", str(port), "--mode", "good", "--mark", os.path.join(tmp, "mark_replan"), "-m", m, "-ub", "2048", "-b", "2048", "--n-cpu-moe", "20"], dict(os.environ)))
 check("planned again for -ub 2048" in out, f"(2) the restart uses the re-planned command when the launcher can plan again (out: {out[-200:]!r})")
+# ENGINE-1617c L2: a planner hook that gives nothing, raises or answers for another port falls back to the text swap and says so; the restart still runs at 2048
+def _boom(port): raise RuntimeError("planner broke")
+for nm, hook in (("none", lambda port: None), ("raises", _boom), ("otherport", lambda port: ([sys.executable, fake, "--port", str(port + 1), "--mode", "good", "--mark", os.path.join(tmp, "mark_otherport"), "-m", m, "-ub", "2048", "-b", "2048"], dict(os.environ)))):
+    rc, out, mark = go("wrong_4096", name="fb_" + nm, replan=hook)
+    check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "not re-planned" in out and "planned again for -ub 2048" not in out, f"L2: planner hook '{nm}': text swap at -ub 2048, 'not re-planned' (rc {rc}, ub {lines(mark + '.ub')})")
+# L2/L3: the real hook (make_replan_2048) on a fixture argv, launch_plan replaced by a recorder: -ub 2048 in the argv, no retune, no fresh fit budget, no measuring; a commit refusal gives None
+class _P3: pass
+_seen = []
+def _fake_plan(a3, e3, v3, machine=None, quiet=False):
+    _seen.append((a3, machine, quiet))
+    p = _P3(); p.cmd = ["llama-server", "--port", "8080", "-ub", str(a3.ub)]; p.env = [("K", "V")]; p.key_env = []; p.commit_refusal = _refusal[0]
+    return p
+_refusal = [None]
+class _Pl: pass
+_pl = _Pl(); _pl.a = Args(); _pl.a.fit_budget = mc.FitBudget([0.0]); _pl.machine = object()
+_saved_lp = mc.launch_plan; mc.launch_plan = _fake_plan
+try:
+    _hook = mc.make_replan_2048(["x.gguf", "--retune", "--ub", "4096"], _pl)
+    _res = _hook()
+    _refusal[0] = "no room"
+    _res_ref = _hook()
+finally:
+    mc.launch_plan = _saved_lp
+_a3 = _seen[0][0]
+check(str(_a3.ub) == "2048" and _a3.retune is False and _a3.autotune_probe is False and _a3.fit_budget is _pl.a.fit_budget and _seen[0][1] is _pl.machine and _seen[0][2] is True,
+      f"L3: the real replan hook plans at -ub 2048, retune False, no measuring, the first plan's fit budget, the first machine, quiet (ub {_a3.ub}, retune {_a3.retune})")
+check(_res and _res[0][-1] == "2048" and _res[1].get("K") == "V" and _res_ref is None, "L2: it returns (cmd, env), and None on a commit refusal")
 rc, out, mark = go("wrong_4096", name="noreplan")
 check("not re-planned" in out, "(2) without a planner hook the line says the 4096 placement is kept")
 import signal as _sg
@@ -255,5 +283,8 @@ with contextlib.redirect_stderr(_buf):
     mc.say_exit(1, {"ready": True, "last": "", "user_stop": False}, 1)
 check(_buf.getvalue().count("exited after it was ready with code 1") == 1, "LAUNCHER-1623: exit code 1 after a stop we asked for prints nothing; without a stop it still does")
 check(pr.request(2048, True)["prompt"] != pr.PROBE_PROMPT and len(pr.request(2048, True)["prompt"]) > 4 * len(pr.PROBE_PROMPT), "(3) the optional long probe (MOE_CACHE_START_CHECK_LONG=1) is longer than one chunk at -ub 2048 too")
+check(mc.long_probe_fits(["-c", "8192"], 4096) and not mc.long_probe_fits(["-c", "4096"], 4096) and not mc.long_probe_fits(["-c", "16384", "-np", "4"], 4096)
+      and mc.long_probe_fits(["-c", "32768", "-np", "4"], 4096) and mc.long_probe_fits(["-c", "16384", "-np", "4", "-kvu"], 4096) and not mc.long_probe_fits(["-np", "2"], 4096),
+      "L4: the long probe needs one slot's context (-c / -np, not with -kvu) of at least -ub + 600")
 print("\nstart check tests: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)
