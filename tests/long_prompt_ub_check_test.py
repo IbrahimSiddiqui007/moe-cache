@@ -25,6 +25,9 @@ class H(BaseHTTPRequestHandler):
         text = " Paris. The capital of Germany"
         if mode == "garbage_4096" and ub == 4096: toks, text = [7] * 8, "......."
         if mode == "differs_4096" and ub == 4096 and long_: toks, text = [11, 12, 13, 14, 15, 16, 17, 99], " Paris. The capital of Spain"
+        if mode == "count_2048_only" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([11, 12, 13, 14, 15, 16, 17, 18], " Paris. The capital of Germany")
+        if mode == "loop_4096" and ub == 4096 and long_: toks, text = [7, 8, 7, 8, 7, 8, 7, 8], " log log log log.: log log log log.:"
+        if mode == "count_both_differ" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([31, 32, 33, 34, 35, 36, 37, 99], " 41, 42, 43, 44, 45, 46, 47, 49")
         n = 7000 if long_ else 5
         if os.environ.get("FAKE_BLOCKS"):
             nb = {"ok": 23 if not long_ else 23 * (-(-7000 // ub)), "probe_only": 23 if not long_ else 0, "short": 23 if not long_ else 23}[os.environ["FAKE_BLOCKS"]]
@@ -57,6 +60,11 @@ rc, out = run("good", blocks="ok", fallback=True, require=True); check(rc == 1 a
 rc, out = run("good"); check(rc == 0 and "long_prompt_ub_check: ok" in out and "-ub 4096" in out, f"readable answers at -ub 2048 and 4096: pass (rc {rc})")
 rc, out = run("garbage_4096"); check(rc == 1 and "-ub 4096" in out and "FAILED" in out, f"garbage only at -ub 4096: fails (rc {rc})")
 rc, out = run("differs_4096"); check(rc == 0 and "differ between -ub values" in out and "not a failure" in out and "long_prompt_ub_check: ok" in out, f"another readable long-prompt answer only at -ub 4096: a note, not a failure (owner 12-21 same meaning) (rc {rc})")
+rc, out = run("count_2048_only"); check(rc == 1 and "continues the count at some -ub values and not at others" in out, f"M1: the count at -ub 2048 and a readable non-count at 4096 (another meaning): fails (rc {rc})")
+rc, out = run("loop_4096"); check(rc == 1 and "is a loop" in out, f"M1: a two-word loop ('log log log log.:') at -ub 4096 fails (rc {rc})")
+rc, out = run("count_both_differ"); check(rc == 0 and "all of them are readable and mean the same" in out, f"the count at both -ub values with a different tail: a note, passes (rc {rc})")
+rc, out = run("good"); check(rc == 0 and "no -ub value continued the count" in out, f"no -ub continues the count: a note only (rc {rc})")
+rc, out = run("garbage_4096"); check("readable" not in out, f"L-a: no 'readable' note when an answer was garbage (rc {rc})")
 rc, out = run("short_prompt"); check(rc == 1 and "did not exercise the path" in out, f"a prompt not longer than one chunk is reported, not passed (rc {rc})")
 r = subprocess.run([sys.executable, tool, "--llama-server", os.path.join(tmp, "nope"), "--model", model], capture_output=True, text=True)
 check(r.returncode == 2, "missing server: exit 2")

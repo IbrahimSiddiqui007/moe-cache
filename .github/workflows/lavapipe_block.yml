@@ -2,7 +2,7 @@
 # The CPU-only step in identity.yml cannot reach the block (the plugin runs it on a GPU device only). Here llama.cpp (pin b12969, Vulkan) runs Granite 3.1 1B-A400M with the experts
 # on the CPU (--n-cpu-moe 99) and everything else on lavapipe; MOE_CACHE_VRAM_LINE=1 makes the plugin print "N long-prompt blocks" after each prompt. tools/long_prompt_ub_check.py
 # --require-block fails unless the LONG prompt's own line shows at least ceil(tokens/ub) x the blocks the start-check probe needed (the probe alone cannot satisfy it) and no
-# "instead of the GPU" line appears; it also checks the start-check answer at both -ub values and that the greedy answers of the ~4230-token prompt (over one full 4096 chunk) are equal.
+# "instead of the GPU" line appears; it also checks the start-check answer at both -ub values and that the greedy answers of the ~4230-token prompt (over one full 4096 chunk) pass the garbage and loop checks and mean the same (the count continues at both or at neither; a different readable text is only a note).
 # Run 50779092941 (8f77e1b7, 4351 tokens): passed in 87 min (job 10:20-11:47), so the cap is 150 min. Runs by a push to ci/lavapipe-block* (workflow_dispatch appears in the Actions tab
 # only once this file is on the default branch, main). One run on one runner = a forecast.
 name: lavapipe-block
