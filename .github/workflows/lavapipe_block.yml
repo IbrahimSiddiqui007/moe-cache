@@ -1,0 +1,71 @@
+# TEST-1619b (GitHub issue 4, review H3): the plugin's long-prompt GPU block at -ub 2048 and a forced -ub 4096 on a software Vulkan device (mesa lavapipe), with the plugin loaded.
+# The CPU-only step in identity.yml cannot reach the block (the plugin runs it on a GPU device only). Here llama.cpp (pin b12969, Vulkan) runs Granite 3.1 1B-A400M with the experts
+# on the CPU (--n-cpu-moe 99) and everything else on lavapipe; MOE_CACHE_VRAM_LINE=1 makes the plugin print "N long-prompt blocks" after each prompt. tools/long_prompt_ub_check.py
+# --require-block fails unless the LONG prompt's own line shows at least ceil(tokens/ub) x the blocks the start-check probe needed (the probe alone cannot satisfy it) and no
+# "instead of the GPU" line appears; it also checks the start-check answer at both -ub values and that the greedy answers of the ~4230-token prompt (over one full 4096 chunk) are equal.
+# Run 50779092941 (8f77e1b7, 4351 tokens): passed in 87 min (job 10:20-11:47), so the cap is 150 min. Runs by a push to ci/lavapipe-block* (workflow_dispatch appears in the Actions tab
+# only once this file is on the default branch, main). One run on one runner = a forecast.
+name: lavapipe-block
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/lavapipe-block, 'ci/lavapipe-block-**']
+
+permissions:
+  contents: read
+
+env:
+  LLAMA_COMMIT: 74e7f44650e264c311e777cd894e24f9847dc050   # llama.cpp b12969 (ggml 1.1.1, our API 4), the pin the kits bundle
+
+jobs:
+  lavapipe-block:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Packages and Vulkan SDK (as llama_patched.yml; mesa-vulkan-drivers provides lavapipe)
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends build-essential cmake ninja-build git curl ca-certificates gpg python3 libssl-dev
+          tools/ci/fetch.sh https://packages.lunarg.com/lunarg-signing-key-pub.asc "$RUNNER_TEMP/lunarg-signing-key-pub.asc"
+          cat "$RUNNER_TEMP/lunarg-signing-key-pub.asc" | sudo gpg --dearmor -o /usr/share/keyrings/lunarg-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/lunarg-archive-keyring.gpg] https://packages.lunarg.com/vulkan jammy main" | sudo tee /etc/apt/sources.list.d/lunarg-vulkan-jammy.list
+          sudo apt-get -o Acquire::Retries=5 update -y
+          sudo apt-get -o Acquire::Retries=5 install -y mesa-vulkan-drivers vulkan-sdk
+      - name: llama.cpp at the pin (Vulkan, shared libraries)
+        run: |
+          git init llama.cpp && cd llama.cpp
+          git remote add origin https://github.com/ggml-org/llama.cpp
+          git fetch --depth 1 origin "$LLAMA_COMMIT"
+          git checkout --detach FETCH_HEAD
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_BACKEND_DL=OFF \
+                -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_CURL=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_USE_PREBUILT_WEBUI=OFF -DLLAMA_CONNECT=OFF
+          cmake --build build --target llama-server -j "$(nproc)"
+      - name: Plugin for this pin (API 4)
+        run: |
+          export GGML_API=4
+          ./build.sh --portable
+          ls -la build/libggml-moe-cache.so
+      - name: Small MoE model (Granite 3.1 1B-A400M Q4_K_M, sha256-checked)
+        run: |
+          mkdir -p dl && tools/ci/fetch.sh https://huggingface.co/bartowski/granite-3.1-1b-a400m-instruct-GGUF/resolve/main/granite-3.1-1b-a400m-instruct-Q4_K_M.gguf dl/granite.gguf 3a2ec1c2a78cb29d901e29bbf5162dcd03381e13803d2cbdcff838d4d08142eb
+          echo "3a2ec1c2a78cb29d901e29bbf5162dcd03381e13803d2cbdcff838d4d08142eb  dl/granite.gguf" | sha256sum -c -
+      - name: Devices (lavapipe must show up as a Vulkan device)
+        run: |
+          VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1) vulkaninfo --summary 2>&1 | grep -E "deviceName|deviceType|driverInfo" || true
+          GGML_VK_VISIBLE_DEVICES=0 llama.cpp/build/bin/llama-server --list-devices 2>&1 | tail -5 || true
+      - name: "Long-prompt block on lavapipe at -ub 2048 and a forced -ub 4096 (the block must run; same answers)"
+        run: |
+          export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model dl/granite.gguf --gpu --require-block --ctx 8192 --load-timeout 900 --long-tokens 3400 --post-timeout 3000 \
+            --env LD_PRELOAD=$PWD/build/libggml-moe-cache.so --env MOE_CACHE_PRELOAD=1 --env MOE_CACHE_GGUF=$PWD/dl/granite.gguf --env MOE_CACHE_SIZE_GIB=auto \
+            --env MOE_CACHE_VRAM_LINE=1 --env GGML_VK_VISIBLE_DEVICES=0 --env LD_LIBRARY_PATH=$PWD/llama.cpp/build/bin --json lavapipe_block.json | tee lavapipe_block.txt
+      - name: Evidence (what ran, shown even when the step above failed)
+        if: always()
+        run: |
+          ls lavapipe_block.* 2>/dev/null && cat lavapipe_block.txt || echo "no result file"
+          for f in /tmp/*.ub*.log; do echo "== $f"; grep -E "moe-cache: (VRAM|long-prompt block|WARNING|the GPU)|ggml_vulkan|Vulkan" "$f" | head -12; done 2>/dev/null || true

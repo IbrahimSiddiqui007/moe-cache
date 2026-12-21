@@ -72,7 +72,7 @@ def filler_notes(ub):
 
 def request(ub=None, long_chunk=False):
     """The /completion body: greedy, 8 tokens, no prompt cache (it must not leave a prompt in a slot), EOS ignored (an instruct model that ends at once is not
-    garbage), token ids returned, raw prompt (no chat template, so no <think>). The probe prompt is about 100 tokens (above the plugin's 32 / 64 token block
+    garbage), token ids returned, raw prompt (no chat template, so no <think>). The probe prompt is about 155 tokens (above the plugin's 32 / 64 token block
     threshold); long_chunk=True (tools/long_prompt_ub_check.py only) makes it longer than one -ub chunk."""
     prompt = PROBE_PROMPT
     if long_chunk and int(ub or 0) >= 4096:

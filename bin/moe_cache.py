@@ -3013,7 +3013,7 @@ def probe_check(probe, seen, p):
         elif not cached and probe.get("say_ok"):
             say(probe["say_ok"], err=True)
         elif not cached:
-            say(f"moe-cache: start check passed ({time.monotonic() - t0:.1f} s, remembered for these settings; a first request costs this anyway on a cold model)", err=True)
+            say(f"moe-cache: start check passed ({time.monotonic() - t0:.1f} s, remembered for these settings; about half of it a first request would pay on a cold model anyway)", err=True)
         START_CHECK_DONE.set()
         return True
     seen["probe_bad"] = why
