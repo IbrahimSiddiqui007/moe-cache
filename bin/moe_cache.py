@@ -2218,7 +2218,7 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
                else "the model has no MTP head (no blk.N.nextn.* tensors)")
         if want:
             raise SystemExit(f"--mtp: {why}")
-        return False, (f"moe-cache: MTP off: {why}" if declared else None)          # a model with no head at all: nothing changes, nothing said (c18ce8a2 golden plans)
+        return False, (f"moe-cache: MTP off: {why}" if declared or loud else None)          # a model with no head at all: nothing changes, nothing said (c18ce8a2 golden plans)
     if not server_has:
         if want:
             raise SystemExit("--mtp: this llama-server has no MTP speculative decoding (no draft-mtp in its --help for --spec-type); a newer llama.cpp has it")
@@ -2466,7 +2466,7 @@ def mtp_choice(want, agent, model, head, declared, server_has, user_spec, dense,
         if found and want:
             side, head = found, found[1]
     held = mtp_held(model)
-    on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held, loud=agent_mode)
+    on, why = mtp_decide(want, agent, head, declared, bool(head and want is not False and not user_spec and server_has()), user_spec, dense=dense, held=held, loud=bool(tier))
     if not on and not why and held and head and agent_mode and want is None and not user_spec:
         why = f"moe-cache: MTP off: {held}; --mtp turns it on"        # agent mode still says why a held-back head is not used
     if found and not side:
