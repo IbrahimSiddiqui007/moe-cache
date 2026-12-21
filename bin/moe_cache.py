@@ -2954,18 +2954,58 @@ def cache_record_ident(a, machine, ls, model):
         return None
 
 
-def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, oom_retry=None, kv_retry=None, tune_retry=None, mtp_added=None):
+def probe_check(probe, seen, p):
+    """ENGINE-1617: the start check on a server that just answered /health. True = go on. False = it answered garbage: seen["probe_bad"] holds the reason and the server
+    was asked to stop (terminate, kill after 20 s); the caller restarts or refuses. A check that cannot run never blocks (a note, True)."""
+    try:
+        ok, why, cached = probe["run"]()
+    except Exception as e:                      # the check is a safety net: its own failure is never a reason to stop a server
+        say(f"moe-cache: start check could not run ({type(e).__name__}: {e}); the server starts without it", err=True)
+        return True
+    if ok:
+        if why:
+            say(f"moe-cache: start check: {why}", err=True)
+        elif not cached and probe.get("say_ok"):
+            say(probe["say_ok"], err=True)
+        return True
+    seen["probe_bad"] = why
+    try:
+        p.terminate()
+        try:
+            p.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    except OSError:
+        pass
+    return False
+
+
+def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, oom_retry=None, kv_retry=None, tune_retry=None, mtp_added=None, probe=None, probe_retry=None):
     """run_child_once, and when llama-server stops before it is ready because the GPU ran out of memory at load (another program took the memory
     after the plan was made: desktop PC 2026-10-30, the control page planned with 13.4 GiB free), ask `oom_retry()` for a new command (it measures the
     free GPU memory again and plans again) and start once more. One retry only."""
     global STOP_ASKED
     STOP_ASKED = False        # DeepSeek c3fbbc69 F1: a stop from an earlier call in this process does not block this one's retries
     with OwnsPort(port):
-        return _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry, tune_retry, mtp_added)
+        return _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry, tune_retry, mtp_added, probe, probe_retry)
 
 
-def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry=None, tune_retry=None, mtp_added=None):
-    rc, seen = run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, mtp_added=mtp_added)
+def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry=None, tune_retry=None, mtp_added=None, probe=None, probe_retry=None):
+    pkw = {"probe": probe} if probe else {}
+    rc, seen = run_child_once(cmd, env, port, expect_plugin, mem_limit, allow_sleep, mtp_added=mtp_added, **pkw)
+    if seen.get("probe_bad") and not STOP_ASKED:
+        # ENGINE-1617: the server answered the start check with garbage and was stopped. One restart at -ub 2048 when the long-prompt mode was the launcher's choice
+        # (probe_retry gives the new command and says why); otherwise, or when the second start is garbage too, refuse with the fix to try.
+        new = probe_retry(seen["probe_bad"]) if probe_retry else None
+        if new:
+            second = dict(probe, run=probe["run_again"], retry_done=True) if probe.get("run_again") else None
+            rc2, seen2 = run_child_once(new[0], new[1], port, expect_plugin, mem_limit, allow_sleep, final=True, mtp_added=mtp_added, **({"probe": second} if second else {}))
+            if seen2.get("probe_bad") and not STOP_ASKED:
+                say(probe_refusal(probe, seen2["probe_bad"], retried=True), err=True)
+                return 3
+            return rc2
+        say(probe_refusal(probe, seen["probe_bad"], retried=False), err=True)
+        return 3
     quiet = (rc & 0xFFFFFFFF) == 0xC000013A if WINDOWS else rc in (-signal.SIGINT, -signal.SIGTERM, 130, 143)
     quiet = quiet or bool(seen.get("user_stop"))       # audit 2026-12-06 row 9 (critic): a server the launcher ended after Ctrl-C (terminate / kill, exit -9 or 1) is a stop, never a failure to retry
     def stopped():
@@ -2999,6 +3039,15 @@ def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry,
         seen = dict(seen, user_stop=True)       # DeepSeek c3fbbc69 F3: the exit line knows a stop came
     say_exit(rc, seen, expect_plugin and port)
     return rc
+
+
+def probe_refusal(probe, why, retried):
+    """The text of a refused start (ENGINE-1617): what happened, with which settings, what to try."""
+    first = f"moe-cache: start check FAILED: llama-server answered a plain 8-token request with {why}" + (" again, after the restart at -ub 2048" if retried else "") + \
+            f" (settings: {probe.get('settings', 'as planned')}). Its answers would be garbage, so it was stopped. "
+    tries = ("Try: --exact (plain llama.cpp settings), a smaller --ub, --no-long-prompt, -- -fa off, or a different --n-cpu-moe; if --exact fails too the cause is the model file or "
+             "this llama.cpp build: report it with the model name, the build and the first lines above. --no-probe (or MOE_CACHE_PROBE=0) starts without the check.")
+    return first + tries
 
 
 # Game launchers that keep an embedded browser running. Only the EA app is measured (2026-11-01, paired, Flash-Next 34k: prompts 249 -> 192 tok/s, decode 28 -> 24);
@@ -3427,7 +3476,7 @@ def guard_child(f):
 
 
 @guard_child
-def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False, mtp_added=None):
+def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False, mtp_added=None, probe=None):
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
     The child dies with the launcher. Its log is passed through; when the plugin was meant to load and the server becomes ready without a single
     'moe-cache:' line, a warning says it is running stock (found on the MSI Claw, 2026-10-15: the plugin failed to load and nothing said so)."""
@@ -3686,6 +3735,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     return
                 if healthy(port):
                     seen["ready"] = True
+                    if probe and not probe_check(probe, seen, p):         # ENGINE-1617: garbage answer: the server was stopped, the caller decides the restart
+                        return
                     if not expect_plugin:
                         return
                     time.sleep(1)
@@ -3804,6 +3855,9 @@ SERVER_HELP = """\
            changes). It is ON BY DEFAULT from 32k up to 128k context (--long-prompt asks for it at any context). With the f16 KV cache its speed was measured on one model only and its quality is NOT MEASURED (answers may be slower). Answers
            differ from plain llama.cpp's only through the bigger batch (docs/reference/exactness.md). Not with --exact, --stock or your own --ub
 --kv-4bit        dense models: when the q8_0 KV cache would still spill the GPU, also try K q8_0 / V q4_0 and then q4_0 / q4_0 before moving layers to system RAM. Off by default (a quality cost, README); your own -ctk/-ctv win
+--no-probe  skip the start check: after llama-server answers /health, one greedy 8-token request with the real settings; an empty answer or one token repeated 8 times means the
+            server produces garbage (issue 4). In the long-prompt mode the server then restarts once at -ub 2048, otherwise it stops with the fix to try. A pass is remembered per
+            model file, server build and settings, so a repeated start adds no request (MOE_CACHE_PROBE=0 does the same)
 --no-long-prompt  turn the long-prompt mode off: -ub 2048 and the f16 KV cache, as before v0.3.8 (also switches the plugin's 64-token GPU threshold off)
 --fast=fewer  --fast, and the 2 lowest-ranked experts of every token are dropped on the CPU-held layers even when they are in RAM (MOE_CACHE_FEWER=2; opt-in, new)
 --fast=2   stronger level for memory much smaller than the model: up to 4 low-ranked picks may be skipped (at least half are kept).
@@ -4179,6 +4233,7 @@ def parse_server(argv):
     ap.add_argument("--leave-room", action="store_true", default=os.environ.get("MOE_CACHE_LEAVE_ROOM", "0") not in ("", "0"))   # I use this PC too
     ap.add_argument("--long-prompt", action="store_true")      # long-prompt mode (v0.3.8): -ub 4096 + --fast=kv when the memory plan allows; since 2026-11-08 also the DEFAULT (see kv_stage); the flag asks for it at any context
     ap.add_argument("--kv-4bit", dest="kv_4bit", action="store_true")      # opt in to the 4-bit KV steps (K q8_0 / V q4_0, then q4_0 / q4_0) of the dense ladder; off by default since 2026-11-20 (owner)
+    ap.add_argument("--no-probe", action="store_true")           # ENGINE-1617: no start check (one greedy 8-token request before the server counts as ready)
     ap.add_argument("--no-long-prompt", action="store_true")   # opt out of the default long-prompt mode: -ub 2048 and the f16 KV cache, as before v0.3.8
     ap.add_argument("--retune", action="store_true")    # LAUNCHER-994: measure the candidate plans again and replace the stored auto-tune pick (bin/moe_cache_autotune.py)
     ap.add_argument("--exact", action="store_true")     # keep the f16 KV cache at 128k+ (default there is --fast=kv, owner 2026-10-30)
@@ -10925,9 +10980,56 @@ def run_launch_plan(plan):
         _LOAD_RECORDER[0] = make_load_recorder(plan)          # every load is a measurement (planner map fix 1)
     except Exception:
         _LOAD_RECORDER[0] = None
+    pkw = {}
+    try:
+        pcfg = start_check_config(a, cmd, dict(os.environ, **dict(env + key_env)), model, port, api_key, extra, (a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")))
+        if pcfg:
+            if pcfg.get("cmd"):
+                cmd = pcfg["cmd"]            # a setting the check already found garbage on this machine is not tried again (one line says so)
+            pkw = {"probe": pcfg["probe"], "probe_retry": pcfg["retry"]}
+    except Exception as e:            # never block a start by the check's own setup
+        say(f"moe-cache: start check not set up ({type(e).__name__}: {e}); the server starts without it", err=True)
     release_setup_job_windows()          # critic 644ebfd7 M1: setup is over, the launcher's own job stops killing on close (llama-server gets its own job)
     return run_child(cmd, dict(os.environ, **dict(env + key_env)), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
-                     allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=bool(getattr(plan, "mtp_added", False)))
+                     allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=bool(getattr(plan, "mtp_added", False)), **pkw)
+
+
+def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
+    """ENGINE-1617: what run_child needs for the start check: {"probe": {...}, "retry": fn, "cmd": new cmd or None}, or None when the check does not apply (--no-probe,
+    MOE_CACHE_PROBE=0, an embedding or reranking server, a plan that only describes). The cache key covers the model file, server and plugin build and every
+    setting that can change the numbers. A key already marked bad at -ub 4096 (an earlier start found garbage there) starts at -ub 2048 at once and says so."""
+    import moe_cache_probe as pr
+    if a.dry_run or a.plan_json or not pr.applies(cmd, env, disabled=bool(getattr(a, "no_probe", False))):
+        return None
+    ub = arg_after(cmd, "-ub", "--ubatch-size")
+    ub_n = int(ub) if str(ub or "").isdigit() else 0
+    ub_user = str(ub_asked or "").isdigit()                 # your own -ub / --ub: never changed by the check
+    lp = bool(getattr(a, "long_prompt", False))
+    pdir = CACHE_DIR
+    def settings(c):
+        v = lambda f: arg_after(c, f)
+        return f"-ub {arg_after(c, '-ub') or 'default'}, -ngl {v('-ngl') or 'default'}, --n-cpu-moe {v('--n-cpu-moe') or 'none'}, -fa {v('-fa') or 'default'}, -c {v('-c') or 'default'}"
+    def post(body, timeout):
+        return http(f"http://127.0.0.1:{port}/completion", body, api_key, timeout=timeout)
+    key1 = pr.cache_key(model, cmd, env)
+    new0 = None
+    if pr.retry_cmd(cmd, ub_user, lp) and pr.cache_get(pdir, key1) == "bad":
+        new0 = pr.retry_cmd(cmd, ub_user, lp)
+        say(f"moe-cache: start check: an earlier start with these settings answered with garbage at -ub {ub_n}: starting at -ub 2048 (a changed model file, server build or plan is checked again)")
+        cmd = new0
+        key1 = pr.cache_key(model, cmd, env)
+        ub_n = 2048
+    probe = {"run": lambda: pr.run(post, pdir, key1, ub_n), "settings": settings(cmd)}
+    def retry(why):
+        new = pr.retry_cmd(cmd, ub_user, lp)
+        if not new:
+            return None
+        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048", err=True)
+        key2 = pr.cache_key(model, new, env)
+        probe["run_again"] = lambda: pr.run(post, pdir, key2, 2048)
+        probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plan changes"
+        return new, env
+    return {"probe": probe, "retry": retry, "cmd": new0}
 
 
 def warm_save_wait(n_tokens, last_tokens, bytes_per_token, poll=10, idle_polls=2, per_gb=20, small_wait=180, small_per_gb=30, small_cap=600):

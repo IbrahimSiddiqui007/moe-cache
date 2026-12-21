@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""ENGINE-1617 (issue 4): the start check (bin/moe_cache_probe.py + probe_check / _run_child / start_check_config in bin/moe_cache.py). A fake llama-server (a small HTTP
+script that answers /health and POST /completion, garbage or good by its own -ub); no model, no GPU.
+   python3 tests/start_check_test.py"""
+import contextlib, io, json, os, sys, tempfile, time, atexit, shutil
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc  # noqa: E402
+import moe_cache_probe as pr  # noqa: E402
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+tmp = tempfile.mkdtemp(); atexit.register(lambda: shutil.rmtree(tmp, ignore_errors=True))
+
+# --- judge ---
+good = {"content": " Paris. The city", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}
+check(pr.judge(json.dumps(good)) == (True, ""), "judge: a normal answer passes")
+check(not pr.judge(json.dumps({"content": "", "tokens": []}))[0], "judge: an empty answer fails")
+check(not pr.judge(json.dumps({"content": "   \n"}))[0], "judge: a blank answer fails")
+check("repeated" in pr.judge(json.dumps({"content": "the the the the", "tokens": [9] * 8}))[1], "judge: one token id repeated 8 times fails")
+check("repeated" in pr.judge(json.dumps({"content": " ".join(["ab"] * 8)}))[1], "judge: one word 8 times fails when the server sends no ids")
+check(pr.judge(json.dumps({"content": "ab ab ab", "tokens": [1, 2, 1]}))[0], "judge: a short repeat is not garbage (below 8 tokens)")
+check(not pr.judge("not json")[0] and not pr.judge("{}")[0], "judge: not JSON / no content fails")
+check(pr.judge(json.dumps({"content": "Lyon is not the capital", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}))[0], "judge: a wrong answer is not garbage (the content is never judged)")
+
+# --- request ---
+r8 = pr.request(2048); r4 = pr.request(4096)
+check(r8["prompt"] == pr.PROBE_PROMPT and r8["n_predict"] == 8 and r8["temperature"] == 0 and r8["cache_prompt"] is False and r8["ignore_eos"] is True, "request: short greedy 8-token request, no prompt cache, EOS ignored")
+check(len(r4["prompt"].split()) > 2000 and r4["prompt"].endswith(pr.PROBE_PROMPT), "request at -ub 4096: a prompt of well over one chunk (about 2.5k words, about 4.2k tokens by the laptop count)")
+
+# --- cache key ---
+m = os.path.join(tmp, "m.gguf"); open(m, "w").write("x"); srv = os.path.join(tmp, "llama-server"); open(srv, "w").write("s")
+c0 = [srv, "-m", m, "-ngl", "99", "--n-cpu-moe", "36", "-c", "36864", "-fa", "on", "-ub", "4096", "-b", "4096", "--port", "8093", "--cache-ram", "2048"]
+k0 = pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1"})
+c1 = list(c0); c1[c1.index("--port") + 1] = "9999"; c1[c1.index("--cache-ram") + 1] = "0"
+check(pr.cache_key(m, c1, {"MOE_CACHE_PRELOAD": "1"}) == k0, "key: port and --cache-ram do not change it")
+c2 = list(c0); c2[c2.index("-ub") + 1] = "2048"
+check(pr.cache_key(m, c2, {"MOE_CACHE_PRELOAD": "1"}) != k0, "key: -ub changes it")
+c3 = list(c0); c3[c3.index("--n-cpu-moe") + 1] = "41"
+check(pr.cache_key(m, c3, {"MOE_CACHE_PRELOAD": "1"}) != k0, "key: --n-cpu-moe changes it")
+check(pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1", "MOE_CACHE_GPU_MIN_TOKENS": "0"}) != k0, "key: a plugin setting in the environment changes it")
+check(pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1", "MOE_CACHE_RAM_GIB": "17.3", "MOE_CACHE_PROFILE": "/x"}) == k0, "key: sizes that follow the free RAM do not change it")
+open(m, "w").write("xy")
+check(pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1"}) != k0, "key: another model file (size) changes it")
+open(srv, "w").write("s2")
+k_srv = pr.cache_key(m, c0, {"MOE_CACHE_PRELOAD": "1"})
+check(k_srv != k0, "key: another server build (size) changes it")
+
+# --- cache file ---
+cd = os.path.join(tmp, "cache"); pr.cache_put(cd, "a", "ok"); pr.cache_put(cd, "b", "bad", "x")
+check(pr.cache_get(cd, "a") == "ok" and pr.cache_get(cd, "b") == "bad" and pr.cache_get(cd, "zz") is None, "cache: ok, bad, unknown")
+for i in range(pr.CACHE_MAX + 20):
+    pr.cache_put(cd, f"k{i}", "ok")
+check(len(json.load(open(os.path.join(cd, pr.CACHE_NAME)))) <= pr.CACHE_MAX, "cache: bounded")
+open(os.path.join(cd, pr.CACHE_NAME), "w").write("{broken"); check(pr.cache_get(cd, "a") is None, "cache: a broken file reads as empty"); pr.cache_put(cd, "n", "ok"); check(pr.cache_get(cd, "n") == "ok", "cache: and is replaced")
+
+# --- retry_cmd / applies ---
+cl = [srv, "-m", m, "-ub", "4096", "-b", "4096", "-c", "1"]
+nr = pr.retry_cmd(cl, False, True)
+check(nr and nr[nr.index("-ub") + 1] == "2048" and nr[nr.index("-b") + 1] == "2048" and nr[nr.index("-c") + 1] == "1", "retry_cmd: -ub and -b to 2048, the rest stays")
+check(pr.retry_cmd(cl, True, True) is None and pr.retry_cmd(cl, False, False) is None, "retry_cmd: your own -ub, or no long-prompt mode: no restart")
+check(pr.retry_cmd([srv, "-ub", "2048"], False, True) is None and pr.retry_cmd([srv, "-m", m], False, True) is None, "retry_cmd: nothing to lower at -ub 2048 or with no -ub")
+check(pr.applies(cl, {}) and not pr.applies(cl, {}, disabled=True) and not pr.applies(cl, {"MOE_CACHE_PROBE": "0"}) and not pr.applies(cl + ["--embedding"], {}) and not pr.applies(cl + ["--reranking"], {}),
+      "applies: --no-probe, MOE_CACHE_PROBE=0, embedding and reranking servers are left alone")
+
+# --- run(): cache hit adds no request, a bad answer is stored, a failed request is no verdict ---
+calls = []
+def post_good(body, t): calls.append(1); return 200, json.dumps(good)
+def post_bad(body, t): calls.append(1); return 200, json.dumps({"content": "", "tokens": []})
+def post_500(body, t): calls.append(1); return 500, "x"
+cd2 = os.path.join(tmp, "cache2")
+check(pr.run(post_good, cd2, "k", 2048) == (True, "", False) and len(calls) == 1, "run: first start asks once and passes")
+check(pr.run(post_good, cd2, "k", 2048) == (True, "", True) and len(calls) == 1, "run: second start with the same key asks nothing (cached)")
+ok, why, cached = pr.run(post_bad, cd2, "k2", 4096)
+check(not ok and pr.cache_get(cd2, "k2") == "bad", f"run: a garbage answer fails and the key is stored bad ({why})")
+ok, why, cached = pr.run(post_500, cd2, "k3", 4096)
+check(ok and why.startswith("not checked") and pr.cache_get(cd2, "k3") is None, "run: an HTTP error is no verdict (starts, nothing stored)")
+
+# --- the wiring: a fake llama-server child through mc.run_child ---
+fake = os.path.join(tmp, "fake-server.py")
+open(fake, "w").write('''
+import os, sys, time, json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+A = sys.argv; port, mode, mark, ub = (int(A[A.index('--port') + 1]), A[A.index('--mode') + 1], A[A.index('--mark') + 1], A[A.index('-ub') + 1])
+n = int(open(mark).read()) if os.path.exists(mark) else 0
+open(mark, "w").write(str(n + 1))
+open(mark + ".ub", "a").write(ub + "\\n")
+bad = mode == "garbage_always" or (mode == "garbage_4096" and ub == "4096")
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *x): pass
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        open(mark + ".req", "a").write("1\\n")
+        body = json.dumps({"content": "", "tokens": []} if bad else {"content": " Paris. The city", "tokens": [1, 2, 3, 4, 5, 6, 7, 8]}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+srv = HTTPServer(("127.0.0.1", port), H); srv.timeout = 0.2
+t0 = time.time()
+while time.time() - t0 < 3.0:
+    srv.handle_request()
+sys.exit(0)
+''')
+import socket
+def free_port():
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0)); return sk.getsockname()[1]
+def lines(path):
+    return open(path).read().split() if os.path.exists(path) else []
+
+def go(mode, ub="4096", ub_user=False, lp=True, cache=None, enabled=True, name="x"):
+    mark = os.path.join(tmp, f"mark_{name}"); port = free_port(); cdir = cache or os.path.join(tmp, f"c_{name}")
+    cmd = [sys.executable, fake, "--port", str(port), "--mode", mode, "--mark", mark, "-m", m, "-ub", ub, "-b", ub]
+    env = dict(os.environ)
+    def post(body, t): return mc.http(f"http://127.0.0.1:{port}/completion", body, None, timeout=t)
+    key = pr.cache_key(m, cmd, env)
+    probe = {"run": lambda: pr.run(post, cdir, key, int(ub)), "settings": f"-ub {ub}"}
+    def retry(why):
+        new = pr.retry_cmd(cmd, ub_user, lp)
+        if not new:
+            return None
+        k2 = pr.cache_key(m, new, env); probe["run_again"] = lambda: pr.run(post, cdir, k2, 2048)
+        probe["say_ok"] = "moe-cache: start check passed at -ub 2048"
+        return new, env
+    out = io.StringIO()
+    kw = dict(probe=probe, probe_retry=retry) if enabled else {}
+    with contextlib.redirect_stderr(out), contextlib.redirect_stdout(out):
+        rc = mc.run_child(cmd, env, port=port, expect_plugin=False, allow_sleep=True, **kw)
+    return rc, out.getvalue(), mark
+
+rc, out, mark = go("good", name="good")
+check(rc == 0 and len(lines(mark + ".req")) == 1 and "FAILED" not in out, f"good server: starts, one check request (rc {rc})")
+rc, out, mark = go("good", name="good", cache=os.path.join(tmp, "c_good"))
+check(rc == 0 and len(lines(mark + ".req")) == 1, "a second start with the same settings: no new request (cached; the count is still 1)")
+t0 = time.monotonic(); rc, out, mark = go("good", name="good", cache=os.path.join(tmp, "c_good"))
+check(len(lines(mark + ".req")) == 1, "cached start sends no request")
+
+rc, out, mark = go("garbage_4096", name="g4096")
+check(rc == 0 and lines(mark + ".ub") == ["4096", "2048"] and "start check passed at -ub 2048" in out,
+      f"garbage at -ub 4096 in the long-prompt mode: restarts once at -ub 2048, says so, passes there (rc {rc}, ub {lines(mark + '.ub')})")
+
+rc, out, mark = go("garbage_always", name="gall")
+check(rc == 3 and lines(mark + ".ub") == ["4096", "2048"] and "start check FAILED" in out and "again, after the restart at -ub 2048" in out and "--exact" in out and "--no-probe" in out,
+      f"garbage at both: refuses (exit 3) with the fix to try after exactly two starts (rc {rc})")
+
+rc, out, mark = go("garbage_4096", name="guser", ub_user=True)
+check(rc == 3 and lines(mark + ".ub") == ["4096"] and "start check FAILED" in out and "restart" not in out.split("FAILED")[1].split("Try")[0],
+      f"your own -ub 4096 that gives garbage: no silent change, refused at once (rc {rc})")
+
+rc, out, mark = go("garbage_always", ub="2048", name="g2048", lp=False)
+check(rc == 3 and lines(mark + ".ub") == ["2048"] and "start check FAILED" in out, f"garbage without the long-prompt mode: refused, one start (rc {rc})")
+
+rc, out, mark = go("garbage_always", name="off", enabled=False)
+check(rc == 0 and not lines(mark + ".req"), "no check configured (--no-probe): the server just runs, no request")
+
+# --- start_check_config ---
+class A: pass
+a = A(); a.dry_run = False; a.plan_json = False; a.no_probe = False; a.long_prompt = True; a.ub = "auto"
+env0 = {"MOE_CACHE_PRELOAD": "1"}
+saved = (mc.CACHE_DIR,); mc.CACHE_DIR = os.path.join(tmp, "cfgc")
+try:
+    cfg = mc.start_check_config(a, c0, env0, m, 8093, None, [], None)
+    check(cfg and cfg["cmd"] is None and cfg["probe"]["run"] and cfg["retry"], "config: a plan with -ub 4096 gets a check and a restart")
+    outr = io.StringIO()
+    with contextlib.redirect_stdout(outr), contextlib.redirect_stderr(outr):
+        ret = cfg["retry"]("an empty answer")
+    check(ret and ret[0][ret[0].index("-ub") + 1] == "2048" and "starting again once at -ub 2048" in outr.getvalue() and "an empty answer" in outr.getvalue(),
+          "config: the restart is at -ub 2048 and one line says why")
+    a.no_probe = True; check(mc.start_check_config(a, c0, env0, m, 8093, None, [], None) is None, "config: --no-probe: none")
+    a.no_probe = False; a.dry_run = True; check(mc.start_check_config(a, c0, env0, m, 8093, None, [], None) is None, "config: --dry-run: none")
+    a.dry_run = False; check(mc.start_check_config(a, c0 + ["--embedding"], env0, m, 8093, None, [], None) is None, "config: an embedding server: none")
+    a.ub = "4096"; cfg = mc.start_check_config(a, c0, env0, m, 8093, None, [], "4096")
+    check(cfg["retry"]("x") is None, "config: your own --ub: no restart")
+    a.ub = "auto"; k = pr.cache_key(m, c0, env0); pr.cache_put(mc.CACHE_DIR, k, "bad", "an empty answer")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        cfg = mc.start_check_config(a, c0, env0, m, 8093, None, [], None)
+    check(cfg["cmd"] and cfg["cmd"][cfg["cmd"].index("-ub") + 1] == "2048" and "earlier start" in out.getvalue(), "config: a key already marked bad at -ub 4096 starts at -ub 2048 at once and says so")
+finally:
+    mc.CACHE_DIR, = saved
+
+print("\nstart check tests: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
+sys.exit(1 if fails else 0)
