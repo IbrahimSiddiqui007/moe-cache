@@ -1,9 +1,10 @@
-# TEST-1619b (GitHub issue 4, review H3): the plugin's long-prompt GPU block at a forced -ub 4096 vs -ub 2048 on a software Vulkan device (mesa lavapipe), with the plugin loaded.
+# TEST-1619b (GitHub issue 4, review H3): the plugin's long-prompt GPU block at -ub 2048 and a forced -ub 4096 on a software Vulkan device (mesa lavapipe), with the plugin loaded.
 # The CPU-only step in identity.yml cannot reach the block (the plugin runs it on a GPU device only). Here llama.cpp (pin b12969, Vulkan) runs Granite 3.1 1B-A400M with the experts
-# on the CPU (--n-cpu-moe 99) and everything else on lavapipe; MOE_CACHE_VRAM_LINE=1 makes the plugin print "N long-prompt blocks" per prompt, and tools/long_prompt_ub_check.py
-# --require-block fails when N is 0 (the proof the block ran), checks the start-check answer at both -ub values and that the greedy answers of a 6k-token prompt are equal.
-# Runs when asked (Actions tab, or a push to ci/lavapipe-block*). NOT yet run on a GitHub runner when this file was written: the local run of the same tool used the laptop's GPU instead of
-# lavapipe. If the block does not run on lavapipe, the "Evidence" step shows why and this job stays a diagnostic, not a gate.
+# on the CPU (--n-cpu-moe 99) and everything else on lavapipe; MOE_CACHE_VRAM_LINE=1 makes the plugin print "N long-prompt blocks" after each prompt. tools/long_prompt_ub_check.py
+# --require-block fails unless the LONG prompt's own line shows at least ceil(tokens/ub) x the blocks the start-check probe needed (the probe alone cannot satisfy it) and no
+# "instead of the GPU" line appears; it also checks the start-check answer at both -ub values and that the greedy answers of the ~4230-token prompt (over one full 4096 chunk) are equal.
+# Run 50779092941 (8f77e1b7, 4351 tokens): passed in 87 min (job 10:20-11:47), so the cap is 150 min. Runs by a push to ci/lavapipe-block* (workflow_dispatch appears in the Actions tab
+# only once this file is on the default branch, main). One run on one runner = a forecast.
 name: lavapipe-block
 on:
   workflow_dispatch:
@@ -19,7 +20,7 @@ env:
 jobs:
   lavapipe-block:
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
@@ -60,7 +61,7 @@ jobs:
       - name: "Long-prompt block on lavapipe at -ub 2048 and a forced -ub 4096 (the block must run; same answers)"
         run: |
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
-          python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model dl/granite.gguf --gpu --require-block --ctx 8192 --load-timeout 900 --long-tokens 3500 --post-timeout 3000 \
+          python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model dl/granite.gguf --gpu --require-block --ctx 8192 --load-timeout 900 --long-tokens 3400 --post-timeout 3000 \
             --env LD_PRELOAD=$PWD/build/libggml-moe-cache.so --env MOE_CACHE_PRELOAD=1 --env MOE_CACHE_GGUF=$PWD/dl/granite.gguf --env MOE_CACHE_SIZE_GIB=auto \
             --env MOE_CACHE_VRAM_LINE=1 --env GGML_VK_VISIBLE_DEVICES=0 --env LD_LIBRARY_PATH=$PWD/llama.cpp/build/bin --json lavapipe_block.json | tee lavapipe_block.txt
       - name: Evidence (what ran, shown even when the step above failed)

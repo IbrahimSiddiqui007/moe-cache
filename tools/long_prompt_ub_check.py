@@ -24,6 +24,30 @@ def post(port, path, body, timeout=900):
 
 
 BLOCK_LINE = re.compile(r"(\d+) long-prompt blocks")
+FALLBACK_NOTE = "long-prompt blocks run on the CPU instead of the GPU"        # src/mc_fallback_note.h: "run ... so far" while running, "ran ..." in the exit summary
+
+
+def parse_blocks(txt):
+    """Per-prompt block counts from the plugin's VRAM lines (MOE_CACHE_VRAM_LINE=1 prints one after each prompt: its own count, not a running total)."""
+    return [int(m.group(1)) for m in BLOCK_LINE.finditer(txt)]
+
+
+def block_problems(txt, prompt_tokens, ub):
+    """M1 (critic 28be0eb7): the LONG prompt's own VRAM line (the last one) must show at least ceil(prompt_tokens / ub) x the blocks the probe needed for its one micro-batch
+    (the first line), and no 'instead of the GPU' line may appear. The probe alone must never satisfy the gate. Returns a list of problems (empty = the block ran)."""
+    counts = parse_blocks(txt)
+    bad = []
+    if len(counts) < 2:
+        return [f"expected a VRAM line after the start-check probe and one after the long prompt, found {len(counts)} (is MOE_CACHE_VRAM_LINE=1 set and the plugin loaded?)"]
+    probe, long_ = counts[0], counts[-1]
+    if probe <= 0:
+        bad.append("the start-check probe ran no long-prompt GPU block")
+    need = -(-int(prompt_tokens or 0) // ub) * max(probe, 1)
+    if long_ < need or long_ <= 0:
+        bad.append(f"the long prompt ({prompt_tokens} tokens) ran {long_} GPU blocks, expected at least {need} (= ceil({prompt_tokens}/{ub}) x {probe} per micro-batch)")
+    if FALLBACK_NOTE in txt or "long-prompt blocks ran on the CPU instead of the GPU" in txt:
+        bad.append("the plugin reports long-prompt blocks that ran on the CPU instead of the GPU")
+    return bad
 
 
 def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=None, a_long=4996, a_post_timeout=900):
@@ -56,16 +80,22 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
         time.sleep(1)
         log.flush(); log.seek(0)
         txt = log.read()
-        res["blocks"] = sum(int(m.group(1)) for m in BLOCK_LINE.finditer(txt))      # "moe-cache: VRAM: ...; N long-prompt blocks" (MOE_CACHE_VRAM_LINE=1), one line per prompt
-        res["block_lines"] = [l for l in txt.splitlines() if "long-prompt block" in l][:6]
+        res["block_counts"] = parse_blocks(txt)       # per prompt: [probe, long prompt] ("moe-cache: VRAM: ...; N long-prompt blocks", MOE_CACHE_VRAM_LINE=1)
+        res["blocks"] = res["block_counts"][-1] if res["block_counts"] else 0
+        res["block_lines"] = [l for l in txt.splitlines() if "long-prompt block" in l and "uploading only" not in l][:8]
+        res["block_problems"] = block_problems(txt, res["long"]["prompt_tokens"], ub)
         res["log"] = log.name
         return res
     finally:
-        p.send_signal(signal.SIGTERM)
+        p.send_signal(signal.SIGINT)          # a clean stop: the plugin prints its exit summary (blocks on the GPU / fell back) into the log
         try:
-            p.wait(timeout=20)
+            p.wait(timeout=60)
         except subprocess.TimeoutExpired:
             p.kill()
+        log.flush(); log.seek(0)
+        for l in log.read().splitlines():
+            if "fell back to the CPU" in l or "computed on the GPU" in l or FALLBACK_NOTE in l or "ran on the CPU instead" in l:
+                print("    plugin exit summary: " + l)
 
 
 def main():
@@ -80,7 +110,7 @@ def main():
     ap.add_argument("--post-timeout", type=int, default=900, help="seconds the long request may take")
     ap.add_argument("--gpu", action="store_true", help="run on the GPU device (-ngl 99 --n-cpu-moe 99) instead of CPU only; with the plugin loaded this is where its long-prompt block runs")
     ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the server (repeatable), e.g. LD_PRELOAD=... MOE_CACHE_PRELOAD=1 MOE_CACHE_VRAM_LINE=1")
-    ap.add_argument("--require-block", action="store_true", help="fail when the plugin's long-prompt GPU block did not run (no 'N long-prompt blocks' line with N > 0) at every -ub")
+    ap.add_argument("--require-block", action="store_true", help="fail unless the plugin's long-prompt GPU block ran for the LONG prompt at every -ub (its own VRAM line shows >= ceil(tokens/ub) x the probe's blocks) and no 'instead of the GPU' line appears")
     ap.add_argument("extra", nargs="*", help="extra llama-server arguments after --")
     a = ap.parse_args()
     if not (os.path.isfile(a.llama_server) and os.path.isfile(a.model)):
@@ -97,8 +127,9 @@ def main():
             bad.append(f"-ub {r['ub']}: start check failed: {r['start_check'][1]}")
         if not r["long"]["judge"][0]:
             bad.append(f"-ub {r['ub']}: long prompt answer is garbage: {r['long']['judge'][1]}")
-        if a.require_block and not r.get("blocks"):
-            bad.append(f"-ub {r['ub']}: the plugin's long-prompt GPU block did not run (no 'N long-prompt blocks' line with N > 0; log {r.get('log')})")
+        if a.require_block:
+            for why in r.get("block_problems", []):
+                bad.append(f"-ub {r['ub']}: the plugin's long-prompt GPU block: {why} (log {r.get('log')})")
         if r["long"].get("prompt_tokens") is not None and r["ub"] >= 4096 and r["long"]["prompt_tokens"] <= r["ub"]:
             bad.append(f"-ub {r['ub']}: the prompt ({r['long']['prompt_tokens']} tokens) was not longer than one chunk, the test did not exercise the path")
     texts = {r["ub"]: r["long"]["text"] for r in runs if "long" in r}
@@ -109,7 +140,7 @@ def main():
     if a.json:
         json.dump(out, open(a.json, "w"), indent=1)
     for r in runs:
-        print(f"-ub {r['ub']}: " + (r.get("error") or f"start check {'ok' if r['start_check'][0] else 'FAILED'}, long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long']['text']!r}, long-prompt blocks run: {r.get('blocks')}"))
+        print(f"-ub {r['ub']}: " + (r.get("error") or f"start check {'ok' if r['start_check'][0] else 'FAILED'}, long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long']['text']!r}, long-prompt blocks per prompt (probe, long): {r.get('block_counts')}"))
         for l in r.get("block_lines", []):
             print("    " + l)
     print("long_prompt_ub_check: " + ("ok" if not bad else "FAILED: " + " | ".join(bad)))
