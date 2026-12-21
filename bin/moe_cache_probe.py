@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """ENGINE-1617 (issue 4, owner 2026-12-21: "ensure it doesn't happen again"): the start check.
 
-After llama-server answers /health, ONE greedy 8-token request with the server's real settings. A server whose answer is empty, or one token repeated
-for all 8, is producing garbage (issue 4: Swift-Qwen4-35B-A3B IQ2_S at -ub 4096 in the long-prompt mode answered "2+2" with noise). The launcher then
-restarts once at -ub 2048 when the long-prompt mode was its own choice, otherwise it refuses with the fix to try. A pass is cached per (model file, server
-build, plugin build, the settings that can change the numbers), so a repeated start adds one file read (no request). Pure functions here; the wiring is
-in moe_cache.py (run_child_once's ready check and _run_child's retry). No model is needed to test it: tests/start_check_test.py."""
+After llama-server answers /health, ONE greedy 8-token raw /completion request with the server's real settings: a count "1, 2, ... 40," (about 100 tokens, above the plugin's
+block threshold) that must continue with 41. "garbage" = empty, or one token / word repeated 8 times; "wrong" = a normal-looking answer that is not the count. A wrong or
+garbage answer is never acted on alone: when the long-prompt mode (-ub 4096) was the launcher's own choice the server restarts once at -ub 2048 and the answers are compared
+(right at 2048 = the mode is broken on this file: stay at 2048, remembered; the same wrong answer at both = the model's own answer: pass; garbage at both = stop, exit 3).
+With your own -ub or --exact there is nothing safe to compare with: garbage stops the start, a plain wrong answer is only a note. A pass is cached per (model file and all shards,
+server and plugin build, the settings and environment that change numbers), so a repeated start sends no request. Pure functions here; the wiring is in moe_cache.py
+(run_child_once's ready check, _run_child's restart, start_check_config). No model is needed to test it: tests/start_check_test.py."""
 import hashlib, json, os, time
 
 PROBE_TOKENS = 8
@@ -87,6 +89,15 @@ def file_sig(path):
         return [str(path), 0, 0]
 
 
+def shard_sigs(model):
+    """(size, mtime) of every other shard of a split model (name-0000N-of-0000M.gguf), so a changed second shard changes the key."""
+    import glob, re
+    m = re.match(r"^(.*)-\d{5}-of-(\d{5})\.gguf$", str(model))
+    if not m:
+        return []
+    return [file_sig(f) for f in sorted(glob.glob(glob.escape(m.group(1)) + "-?????-of-" + m.group(2) + ".gguf"))]
+
+
 def cache_key(model, cmd, env):
     """sha1 over: the model file (path, size, mtime), the server and plugin files, the command without the flags that cannot change numbers, and the
     environment that can. `cmd` is the full command (server path first); `env` a dict or list of pairs."""
@@ -103,8 +114,8 @@ def cache_key(model, cmd, env):
         args.append(file_sig(x) if i > 0 and cmd[i - 1] in ("-m", "--model") else x)
         i += 1
     envs = sorted((k, v) for k, v in env.items() if k.startswith(ENV_PREFIX) and k not in ENV_SKIP)
-    plug = [file_sig(v) for k, v in envs if k == "LD_PRELOAD" and v]
-    parts = {"server": file_sig(cmd[0]), "args": args, "env": envs, "plugin": plug}
+    plug = [file_sig(v) for k, v in envs if k in ("LD_PRELOAD", "GGML_BACKEND_PATH", "MOE_CACHE_LIB") and v]
+    parts = {"server": file_sig(cmd[0]), "args": args, "env": envs, "plugin": plug, "shards": shard_sigs(model)}
     return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
 
