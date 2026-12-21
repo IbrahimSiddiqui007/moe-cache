@@ -3175,6 +3175,7 @@ def say_exit(rc, seen, with_ready):
     if seen.get("user_escalated") and not quiet:
         say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
+    quiet = quiet or (bool(seen.get("user_stop")) and rc == 1)       # LAUNCHER-1623: llama-server's own exit code 1 after a SIGTERM / Ctrl-C we asked for is a clean stop; a signal death (SIGKILL, SIGSEGV) after the stop is still said (tests/launcher_audit_fixes_test.py)
     if rc not in (0, None) and not quiet:
         say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
 
@@ -4588,6 +4589,16 @@ def server(argv):
         say(f"moe-cache: start check: could not plan at -ub 2048 ({type(e).__name__}: {e}); the plan stays", err=True)
     if not a.dry_run:
         plan_file_stage(a, plan)                      # the final plan (after the canary), and not over the file of a server that already holds the port
+    _fa = list(full_argv)
+    def _replan_2048():
+        """ENGINE-1617: the start check's one restart at -ub 2048 plans again (placement for the smaller compute buffer), without measuring (stored picks)."""
+        a3, e3, v3 = parse_server(_with_ub_2048(_fa))
+        a3.autotune_probe = False
+        p3 = launch_plan(a3, e3, v3, machine=plan.machine, quiet=True)
+        if p3.commit_refusal:
+            return None
+        return p3.cmd, dict(os.environ, **dict(p3.env + p3.key_env))
+    plan.a.start_check_replan = _replan_2048
     return run_launch_plan(plan)
 
 
@@ -11219,14 +11230,16 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
     key1 = pr.cache_key(model, cmd, env)
     can_retry = bool(pr.retry_cmd(cmd, ub_user, lp))
     probe = {"settings": settings(cmd)}
+    long_probe = str(os.environ.get("MOE_CACHE_START_CHECK_LONG", "")).lower() in ("1", "on", "true", "yes") and int(arg_after(cmd, '-c', '--ctx-size') or 0) >= ub_n + 600
     def first_run():
-        kind, why, cached, text = pr.run_full(post, pdir, key1, ub_n)
+        kind, why, cached, text = pr.run_full(post, pdir, key1, ub_n, long_chunk=long_probe)
         probe["first"] = (kind, why, text)
-        if kind == "ok":
+        if kind in ("ok", "indeterminate"):
             return True, "", cached
         if kind == "unchecked":
             return True, why, cached
         if kind == "wrong" and not can_retry:
+            pr.cache_put(pdir, key1, "indeterminate", why)          # a note, not a pass: the next start does not ask again but is not told the settings were checked
             return True, f"start check: {why}; with your own settings (or no long-prompt mode) there is no safe setting to compare with, so this is only a note", cached
         return False, why, cached
     probe["run"] = first_run
@@ -11234,10 +11247,19 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         new = pr.retry_cmd(cmd, ub_user, lp)
         if not new:
             return None
-        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048 (the placement of the -ub 4096 plan is kept, not re-planned; `--ub 2048` on its own plans the GPU split again)", err=True)
-        key2 = pr.cache_key(model, new, env)
+        env2, how = env, "the placement of the -ub 4096 plan is kept, not re-planned; `--ub 2048` on its own plans the GPU split again"
+        rp = getattr(a, "start_check_replan", None)
+        if rp:
+            try:
+                r = rp()
+                if r and str(arg_after(r[0], "-ub", "--ubatch-size")) == "2048" and arg_after(r[0], "--port") == arg_after(cmd, "--port"):
+                    new, env2, how = r[0], r[1], "planned again for -ub 2048: the smaller compute buffer frees GPU memory, so the GPU split is decided again"
+            except Exception:
+                pass
+        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048 ({how})", err=True)
+        key2 = pr.cache_key(model, new, env2)
         def run_again():
-            kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048)
+            kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048, long_chunk=long_probe)
             k1, w1, t1 = probe.get("first", ("garbage", why, ""))
             if kind == "ok":
                 pr.cache_put(pdir, key1, "bad", w1)
@@ -11245,17 +11267,17 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
             if kind == "unchecked":
                 return True, why2, cached
             if kind == "wrong" and k1 == "wrong" and text == t1:
-                pr.cache_put(pdir, key1, "ok", "same answer at both settings")
+                pr.cache_put(pdir, key1, "indeterminate", "same wrong answer at both settings: the model's own answer; not a pass")
                 return True, ("start check: the same answer at -ub 4096 and -ub 2048 (not the expected count): this model's own answer, not the long-prompt mode; the check passed; "
                               "this start keeps -ub 2048, the next one uses the planned -ub"), cached
             if kind == "wrong":
-                pr.cache_put(pdir, key1, "ok", "wrong at both settings, answers differ: no evidence against the mode")
+                pr.cache_put(pdir, key1, "indeterminate", "wrong at both settings, answers differ: no evidence against the mode, and no pass either")
                 return True, ("start check: neither setting continued the count and the answers differ (rounding differs with -ub): no evidence against the long-prompt mode, so it is NOT turned "
                               "off for this file; this start keeps -ub 2048, the next one uses the planned -ub (a note, not a refusal)"), cached
             return False, why2, cached
         probe["run_again"] = run_again
         probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plugin changes"
-        return new, env
+        return new, env2
     return {"probe": probe, "retry": retry}
 
 

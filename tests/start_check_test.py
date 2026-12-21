@@ -126,11 +126,12 @@ def lines(path):
 
 EV = []
 class Args: pass
-def go(mode, ub="4096", ub_user=False, lp=True, cache=None, enabled=True, name="x"):
+def go(mode, ub="4096", ub_user=False, lp=True, cache=None, enabled=True, name="x", replan=None):
     mark = os.path.join(tmp, f"mark_{name}"); port = free_port(); cdir = cache or os.path.join(tmp, f"c_{name}")
     cmd = [sys.executable, fake, "--port", str(port), "--mode", mode, "--mark", mark, "-m", m, "-ub", ub, "-b", ub]
     env = dict(os.environ)
     a = Args(); a.dry_run = False; a.plan_json = False; a.no_probe = not enabled; a.long_prompt = lp; a.ub = ub if ub_user else "auto"
+    if replan: a.start_check_replan = lambda: replan(port)
     saved = mc.CACHE_DIR; mc.CACHE_DIR = cdir
     out = io.StringIO()
     try:
@@ -239,5 +240,20 @@ check(mc._with_ub_2048(["-m", "x.gguf", "--", "--reasoning-budget", "0"]) == ["-
 check(mc._with_ub_2048(["-m", "x.gguf"]) == ["-m", "x.gguf", "--ub", "2048"], "H1: no -- : appended")
 a_, e_, _ = mc.parse_server(mc._with_ub_2048(["x.gguf", "--", "--reasoning-budget", "0"]))
 check(str(a_.ub) == "2048" and "--ub" not in e_, "H1: parsed: a.ub is 2048 and --ub is not in llama-server's extras")
+# review batch (outside review, R22): both answers wrong is NEVER cached "ok" (1), the restart is planned again when the launcher can (2), a stop we asked for is clean (LAUNCHER-1623)
+cdir = os.path.join(tmp, "c_differs")
+vals = {v.get("r") for v in json.load(open(os.path.join(cdir, "start-check.json"))).values()}
+check("indeterminate" in vals and "bad" not in vals, f"(1) wrong at both settings with different answers is cached 'indeterminate', not 'ok' and not 'bad' (values {sorted(vals)})")
+rc, out, mark = go("wrong_4096", name="replan", replan=lambda port: ([sys.executable, fake, "--port", str(port), "--mode", "good", "--mark", os.path.join(tmp, "mark_replan"), "-m", m, "-ub", "2048", "-b", "2048", "--n-cpu-moe", "20"], dict(os.environ)))
+check("planned again for -ub 2048" in out, f"(2) the restart uses the re-planned command when the launcher can plan again (out: {out[-200:]!r})")
+rc, out, mark = go("wrong_4096", name="noreplan")
+check("not re-planned" in out, "(2) without a planner hook the line says the 4096 placement is kept")
+import signal as _sg
+_buf = io.StringIO()
+with contextlib.redirect_stderr(_buf):
+    mc.say_exit(1, {"ready": True, "last": "", "user_stop": True}, 1)
+    mc.say_exit(1, {"ready": True, "last": "", "user_stop": False}, 1)
+check(_buf.getvalue().count("exited after it was ready with code 1") == 1, "LAUNCHER-1623: exit code 1 after a stop we asked for prints nothing; without a stop it still does")
+check(pr.request(2048, True)["prompt"] != pr.PROBE_PROMPT and len(pr.request(2048, True)["prompt"]) > 4 * len(pr.PROBE_PROMPT), "(3) the optional long probe (MOE_CACHE_START_CHECK_LONG=1) is longer than one chunk at -ub 2048 too")
 print("\nstart check tests: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)
