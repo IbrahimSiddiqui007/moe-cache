@@ -3,14 +3,14 @@
 #   tools/bundle_llama_patched.sh DEST SRC_DIR linux|win [TAG]
 #     DEST    the kit's folder; the build goes to DEST/llama/
 #     SRC_DIR the unpacked CI build: linux = llama-server + llama-fit-params + the .so files (symlinks kept); win = llama-server.exe, llama-fit-params.exe, llama-perplexity.exe, the CPU/ggml DLLs and ggml-vulkan.dll
-#     TAG     the llama.cpp base the patches apply to (default b12969)
+#     TAG     the llama.cpp base the patches apply to (default b13565)
 # Writes next to the server: PATCHES-moe-cache.txt (one line, read by the launcher and printed at start-up), README-moe-cache.txt, LICENSE-llama.cpp.txt.
-# With patch 0096 in patches/llama.cpp the source folder must hold LICENSE-shaderc.txt (copied as is with the build).
+# The source folder must hold LICENSE-shaderc.txt (copied as is with the build): llama.cpp links Shaderc statically into the Vulkan backend.
 # Every patch in patches/llama.cpp/ is built in and OFF; each has its own environment switch (patches/llama.cpp/README.md).
 # LLAMA_LICENSE_FILE=PATH copies that licence file instead of fetching llama.cpp's from GitHub (tests, offline builds).
 set -e
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-D="$1"; S="$2"; P="$3"; TAG="${4:-b12969}"
+D="$1"; S="$2"; P="$3"; TAG="${4:-b13565}"
 [ -n "$D" ] && [ -d "$S" ] && { [ "$P" = linux ] || [ "$P" = win ]; } || { sed -n 2,9p "$0"; exit 1; }
 EXE=llama-server; [ "$P" = win ] && EXE=llama-server.exe
 [ -f "$S/$EXE" ] || { echo "FAIL: no $EXE in $S"; exit 1; }
@@ -19,9 +19,9 @@ FIT=llama-fit-params; [ "$P" = win ] && FIT=llama-fit-params.exe
 [ "$P" = linux ] || [ -f "$S/llama-perplexity.exe" ] || { echo "FAIL: no llama-perplexity.exe in $S (the quality gate and the --approx canary need the kit's own build; TOOLS-1504)"; exit 1; }
 [ "$P" = linux ] || [ -f "$S/ggml-vulkan.dll" ] || { echo "FAIL: no ggml-vulkan.dll in $S (the Vulkan artifact was not unpacked next to the server)"; exit 1; }
 NUMS="$(cd "$HERE/patches/llama.cpp" && ls -1 [0-9]*.patch | sed 's/-.*//' | paste -sd, -)"
-# Patch 0096 links shaderc (with glslang and SPIRV-Tools) into the Vulkan backend statically: its licence must ship with the build (llama_patched.yml copies it)
-SHADERC=no; ls "$HERE/patches/llama.cpp/"0096-*.patch >/dev/null 2>&1 && SHADERC=yes
-[ "$SHADERC" = no ] || [ -f "$S/LICENSE-shaderc.txt" ] || { echo "FAIL: no LICENSE-shaderc.txt in $S (patch 0096 links shaderc statically; its licence ships with the build)"; exit 1; }
+# llama.cpp (since b13565, the pin; it replaced our patch 0096) links Shaderc, glslang and SPIRV-Tools into the Vulkan backend statically: their licence must ship with the build (llama_patched.yml copies it)
+SHADERC=yes
+[ "$SHADERC" = no ] || [ -f "$S/LICENSE-shaderc.txt" ] || { echo "FAIL: no LICENSE-shaderc.txt in $S (llama.cpp links Shaderc statically into the Vulkan backend; its licence ships with the build)"; exit 1; }
 [ -n "$NUMS" ] || { echo "FAIL: no patches in patches/llama.cpp"; exit 1; }
 N0108="$(cd "$HERE/patches/llama.cpp" && for p in 0108-*.patch; do [ -f "$p" ] && sha256sum "$p" | cut -c1-16; done)"
 HOF=""; HOALL=yes
@@ -65,8 +65,8 @@ NL='\n'; [ "$P" = win ] && NL='\r\n'
 {
   printf 'llama.cpp %s with moe-cache patches (%s), built from the official source by GitHub Actions (.github/workflows/llama_patched.yml).%b' "$TAG" "$NUMS" "$NL"
   printf 'The patches are in patches/llama.cpp/ of the moe-cache repository; the build is otherwise unmodified. Licence: MIT (LICENSE-llama.cpp.txt).%b' "$NL"
-  if [ "$SHADERC" = yes ]; then printf 'The Vulkan backend has Shaderc, glslang and SPIRV-Tools linked in statically (patch 0096, runtime shader generation): their licences (Apache-2.0 and others) are in LICENSE-shaderc.txt. 0096 also changes Vulkan code when its switch is off; that off state answered like the build without it on one NVIDIA laptop GPU (not checked on AMD or Intel).%b' "$NL"; fi
-  printf 'Every patch that changes behaviour is built in but OFF: each has its own environment switch and does nothing until it is set (patches/llama.cpp/README.md). Two error-path fixes (0093, 0094) have no switch: they only act when a Vulkan allocation fails; 0095 has none either: it only changes the Vulkan timing logger (GGML_VK_PERF_LOGGER). With no switch set the server answers as the official build.%b' "$NL"
+  if [ "$SHADERC" = yes ]; then printf 'The Vulkan backend has Shaderc, glslang and SPIRV-Tools linked in statically (runtime shader generation in llama.cpp): their licences (Apache-2.0 and others) are in LICENSE-shaderc.txt.%b' "$NL"; fi
+  printf 'Every patch that changes behaviour is built in but OFF: each has its own environment switch and does nothing until it is set (patches/llama.cpp/README.md). One error-path fix (0093) has no switch: it only acts when a Vulkan allocation fails. With no switch set the server answers as the official build.%b' "$NL"
   printf 'To use the official build instead, download it from https://github.com/ggml-org/llama.cpp/releases/tag/%s and point LLAMA_SERVER at its llama-server. moe-cache finds this one here otherwise.%b' "$TAG" "$NL"
   if [ "$P" = linux ]; then printf 'The Vulkan build needs the system Vulkan loader and a driver: sudo apt install libvulkan1 mesa-vulkan-drivers (Ubuntu / Debian). Without a GPU it runs on the CPU.\n'; fi
 } > "$D/llama/README-moe-cache.txt"

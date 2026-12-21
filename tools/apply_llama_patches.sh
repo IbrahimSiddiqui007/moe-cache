@@ -1,12 +1,12 @@
 #!/bin/bash
 # Apply patches/llama.cpp/*.patch, in name order, to a llama.cpp checkout pinned at the base commit.
 #   tools/apply_llama_patches.sh LLAMA_CPP_DIR
-# Env: LLAMA_PATCH_DIR (default patches/llama.cpp), LLAMA_BASE_COMMIT (default b12969).
+# Env: LLAMA_PATCH_DIR (default patches/llama.cpp), LLAMA_BASE_COMMIT (default b13565).
 set -e
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="${1:?usage: apply_llama_patches.sh LLAMA_CPP_DIR}"
 PDIR="${LLAMA_PATCH_DIR:-$HERE/patches/llama.cpp}"
-BASE="${LLAMA_BASE_COMMIT:-74e7f44650e264c311e777cd894e24f9847dc050}"
+BASE="${LLAMA_BASE_COMMIT:-223a76a1f31bb95728a96ea5278a11c5f469a9c3}"   # release b13565 (ggml 1.3.0, our API 4 tag; PATCH-1336)
 git -C "$DIR" rev-parse --git-dir >/dev/null 2>&1 || { echo "FAIL: $DIR is not a git checkout"; exit 1; }
 HEAD_SHA="$(git -C "$DIR" rev-parse HEAD)"
 [ "$HEAD_SHA" = "$BASE" ] || { echo "FAIL: $DIR is at $HEAD_SHA, the patches need $BASE"; exit 1; }

@@ -19,11 +19,11 @@
 #     --yes-unverified  install even though the build attestation could not be checked (gh missing / not logged in / GitHub unreachable; a verification that ran and FAILED is never overridden); same as MOE_CACHE_ALLOW_UNVERIFIED=1. The sha256 check is never skipped.
 [ -n "$BASH_VERSION" ] || { command -v bash >/dev/null && exec bash "$0" "$@"; echo "install.sh needs bash"; exit 1; }   # `sh install.sh` is the documented way
 set -e
-# The llama.cpp commit moe-cache was built and tested against. Default: b12969 (74e7f4465, ggml 1.1, our API 4 tag).
+# The llama.cpp commit moe-cache was built and tested against. Default: b13565 (223a76a1f, ggml 1.3.0, our API 4 tag; PATCH-1336).
 # LLAMA_SHA=... selects another: 7fe450e19 (ggml 0.25.1, API 2; GGML_API stays unset) or 23b0202a1 (ggml 0.26.0, API 3: GLM-5.3-Flash and MTP support).
 LLAMA_SHA_GIVEN="${LLAMA_SHA:-}"                     # set by the user: build that commit, never the bundled build
-LLAMA_SHA="${LLAMA_SHA:-74e7f44650e264c311e777cd894e24f9847dc050}"
-case "$LLAMA_SHA" in 23b0202a1*) export GGML_API=3;; f5e6915c2*|cdaf1d9e8*|74e7f4465*) export GGML_API=4;; esac
+LLAMA_SHA="${LLAMA_SHA:-223a76a1f31bb95728a96ea5278a11c5f469a9c3}"
+case "$LLAMA_SHA" in 23b0202a1*) export GGML_API=3;; f5e6915c2*|cdaf1d9e8*|74e7f4465*|223a76a1f*) export GGML_API=4;; esac
 MOE_CACHE_REF="${MOE_CACHE_REF:-v0.3.10.2}"            # tag of moe-cache used without a checkout (newest release; the release workflow checks it matches the tag)
 GGUF_PY_VERSION=0.19.0                                # python 'gguf' package version the planner was tested with
 GGUF_PY_SHA256=70bcd10edfe697fb2dad6e40af2234b9d8ece9a41a99761405121ebda1c3c1cd   # sha256 of gguf-$GGUF_PY_VERSION-py3-none-any.whl (RELEASE-008); pip is refused to install anything else
@@ -230,6 +230,8 @@ L="$PREFIX/llama.cpp"
 if [ ! -d "$L/.git" ]; then mkdir -p "$L"; git -C "$L" init -q; git -C "$L" remote add origin https://github.com/ggml-org/llama.cpp.git; fi
 git -C "$L" fetch -q --depth 1 origin "$LLAMA_SHA"
 git -C "$L" checkout -q FETCH_HEAD
+# The one-commit fetch is a shallow clone: llama.cpp then embeds the "latest" prebuilt web UI, not the one made for this build. Name the pin's UI.
+case "$LLAMA_SHA" in 223a76a1f*) export HF_UI_VERSION="${HF_UI_VERSION:-b13565}";; esac
 
 say "3/5 building llama.cpp ($JOBS jobs; this is the long step)"
 FLAGS=(-DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF)

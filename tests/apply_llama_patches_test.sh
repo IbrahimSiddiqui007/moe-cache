@@ -49,7 +49,7 @@ grep -q 'no_prefetch_env != nullptr && atoi(no_prefetch_env) != 0;' "$P97" || fa
 grep -q 'prefetch && use_mmap && !no_prefetch ? -1 : 0' "$P97" || fail "0097: prefetch_size must stay stock (-1) when the switch is off"
 # 0097 applies on its own to the pinned base (0004-0093 touch other files; the full-series apply is llama_patched.yml)
 if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
-  W="$T/pin"; git clone -q -s "$LLAMA_PIN_TREE" "$W"; git -C "$W" checkout -q 74e7f44650e264c311e777cd894e24f9847dc050 || fail "0097: cannot check out the pin"
-  git -C "$W" apply --check "$P97" || fail "0097 does not apply to the pinned b12969 tree"
+  W="$T/pin"; git clone -q -s "$LLAMA_PIN_TREE" "$W"; git -C "$W" checkout -q 223a76a1f31bb95728a96ea5278a11c5f469a9c3 || fail "0097: cannot check out the pin"
+  git -C "$W" apply --check "$P97" || fail "0097 does not apply to the pinned b13565 tree"
 fi
 echo "apply_llama_patches_test: PASS"

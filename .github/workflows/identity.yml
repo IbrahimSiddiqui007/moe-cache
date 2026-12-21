@@ -40,6 +40,9 @@ jobs:
           # PATCH-1336 / MODELS-1364 (2026-12-04): the pin b12969 (ggml 1.1.1, compact attention bias, Qwen4; b12931 before it was never released), the build the kits bundle; tested "yes" since its PC kit test (v0.3.9.2),
           # also in TESTED_COMMITS / MOE_CACHE_TESTED_GGML (as c135da0f did for b12651). BLOCKING now: it is the build the kits ship, so a byte-identity failure on it fails the run (critic 945089f8 #2)
           - { name: "ggml-1.1-b12969-api4", sha: "74e7f44650e264c311e777cd894e24f9847dc050", api: "4", tested: "yes", blocking: "yes" }
+          # PATCH-1336 (2026-12-21): the new pin b13565 (ggml 1.3.0, our API 4 tag), the build the kits will bundle. Tested "no" until CI identity + the PC canary and pair (then it joins
+          # TESTED_COMMITS / MOE_CACHE_TESTED_GGML, as b12969 did). BLOCKING: the kits ship it, so a byte-identity failure on it fails the run. b12969 stays as the previous reference
+          - { name: "ggml-1.3-b13565-api4", sha: "223a76a1f31bb95728a96ea5278a11c5f469a9c3", api: "4", tested: "no", blocking: "yes" }
           # NON-BLOCKING (blocking "no" -> continue-on-error): an early warning when upstream master moves; a failure here never blocks a release
           - { name: "master-api3", sha: "master", api: "3", tested: "no", blocking: "no" }
     steps:
@@ -284,7 +287,7 @@ jobs:
           rm -f granite.moepack
 
       - name: llama.cpp built the way install.sh, official releases and Windows are (backends as files, CPU variants) - b12207 row and the kits' pin
-        if: matrix.name == 'ggml-0.29-b12207-api3' || matrix.name == 'ggml-1.1-b12969-api4'
+        if: matrix.name == 'ggml-0.29-b12207-api3' || matrix.name == 'ggml-1.3-b13565-api4'
         run: |
           cmake -S llama.cpp -B llama.cpp/build-dl -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_CUDA=OFF -DGGML_NATIVE=OFF \
                 -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_CURL=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_USE_PREBUILT_WEBUI=OFF
@@ -313,7 +316,7 @@ jobs:
       # files), with the plugin hooked by path, at the plugin's default settings and with the executor on: tokens identical to the same build unhooked.
       # Scope: CPU only (the runners have no GPU), so the plugin's GPU prompt block on CUDA / Vulkan is NOT covered here.
       - name: Mix check - official-style build of the kits' pin, plugin hooked by path, default settings - tokens identical to the same build unhooked
-        if: matrix.name == 'ggml-1.1-b12969-api4'
+        if: matrix.name == 'ggml-1.3-b13565-api4'
         env:
           LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build-dl/bin/llama-server
           MOE_CACHE_LIB: ${{ github.workspace }}/build/libggml-moe-cache.so
