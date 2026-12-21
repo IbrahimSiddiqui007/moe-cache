@@ -5,7 +5,7 @@ answers pass the garbage check and are the same text. A model, a build or a kern
 This does NOT exercise the plugin's GPU block or a GPU kernel (a CPU run has neither; the PC gate list in sessions/launcher-1/files/issue4/pc_gate_list_1619.md does).
    python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model granite.gguf [--ubs 2048,4096] [--ctx 8192] [--json out.json]
 Exit 0 = pass, 1 = a difference or garbage, 2 = could not run (no server / model)."""
-import argparse, json, os, signal, socket, subprocess, sys, tempfile, time, urllib.request
+import argparse, json, os, re, signal, socket, subprocess, sys, tempfile, time, urllib.request
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache_probe as pr  # noqa: E402
@@ -23,11 +23,15 @@ def post(port, path, body, timeout=900):
         return r.status, r.read().decode()
 
 
-def run_one(server, model, ub, ctx, extra, load_timeout):
+BLOCK_LINE = re.compile(r"(\d+) long-prompt blocks")
+
+
+def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=None):
     port = free_port()
-    cmd = [server, "-m", model, "-c", str(ctx), "-ub", str(ub), "-b", str(ub), "-ngl", "0", "--device", "none", "-np", "1", "--port", str(port), "--no-warmup", "--threads", "4"] + extra
+    place = ["-ngl", "99", "--n-cpu-moe", "99"] if gpu else ["-ngl", "0", "--device", "none"]       # --gpu: experts on the CPU, everything else on the (GPU) device: the plugin's long-prompt block target
+    cmd = [server, "-m", model, "-c", str(ctx), "-ub", str(ub), "-b", str(ub)] + place + ["-np", "1", "--port", str(port), "--no-warmup", "--threads", "4"] + extra
     log = tempfile.NamedTemporaryFile("w+", suffix=f".ub{ub}.log", delete=False)
-    p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **(env_extra or {})))
     try:
         t0 = time.time()
         while time.time() - t0 < load_timeout:
@@ -49,6 +53,12 @@ def run_one(server, model, ub, ctx, extra, load_timeout):
         st, body = post(port, "/completion", big)
         d = json.loads(body) if st == 200 else {}
         res["long"] = {"text": d.get("content"), "tokens": d.get("tokens"), "prompt_tokens": (d.get("timings") or {}).get("prompt_n"), "judge": pr.judge(body) if st == 200 else (False, f"HTTP {st}")}
+        time.sleep(1)
+        log.flush(); log.seek(0)
+        txt = log.read()
+        res["blocks"] = sum(int(m.group(1)) for m in BLOCK_LINE.finditer(txt))      # "moe-cache: VRAM: ...; N long-prompt blocks" (MOE_CACHE_VRAM_LINE=1), one line per prompt
+        res["block_lines"] = [l for l in txt.splitlines() if "long-prompt block" in l][:6]
+        res["log"] = log.name
         return res
     finally:
         p.send_signal(signal.SIGTERM)
@@ -66,12 +76,16 @@ def main():
     ap.add_argument("--ctx", type=int, default=8192)
     ap.add_argument("--load-timeout", type=int, default=600)
     ap.add_argument("--json")
+    ap.add_argument("--gpu", action="store_true", help="run on the GPU device (-ngl 99 --n-cpu-moe 99) instead of CPU only; with the plugin loaded this is where its long-prompt block runs")
+    ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the server (repeatable), e.g. LD_PRELOAD=... MOE_CACHE_PRELOAD=1 MOE_CACHE_VRAM_LINE=1")
+    ap.add_argument("--require-block", action="store_true", help="fail when the plugin's long-prompt GPU block did not run (no 'N long-prompt blocks' line with N > 0) at every -ub")
     ap.add_argument("extra", nargs="*", help="extra llama-server arguments after --")
     a = ap.parse_args()
     if not (os.path.isfile(a.llama_server) and os.path.isfile(a.model)):
         print("long_prompt_ub_check: llama-server or model missing", file=sys.stderr)
         return 2
-    runs = [run_one(a.llama_server, a.model, int(u), a.ctx, a.extra, a.load_timeout) for u in a.ubs.split(",")]
+    envx = dict(e.split("=", 1) for e in a.env)
+    runs = [run_one(a.llama_server, a.model, int(u), a.ctx, a.extra, a.load_timeout, a.gpu, envx) for u in a.ubs.split(",")]
     bad = []
     for r in runs:
         if "error" in r:
@@ -81,6 +95,8 @@ def main():
             bad.append(f"-ub {r['ub']}: start check failed: {r['start_check'][1]}")
         if not r["long"]["judge"][0]:
             bad.append(f"-ub {r['ub']}: long prompt answer is garbage: {r['long']['judge'][1]}")
+        if a.require_block and not r.get("blocks"):
+            bad.append(f"-ub {r['ub']}: the plugin's long-prompt GPU block did not run (no 'N long-prompt blocks' line with N > 0; log {r.get('log')})")
         if r["long"].get("prompt_tokens") is not None and r["ub"] >= 4096 and r["long"]["prompt_tokens"] <= r["ub"]:
             bad.append(f"-ub {r['ub']}: the prompt ({r['long']['prompt_tokens']} tokens) was not longer than one chunk, the test did not exercise the path")
     texts = {r["ub"]: r["long"]["text"] for r in runs if "long" in r}
@@ -91,7 +107,9 @@ def main():
     if a.json:
         json.dump(out, open(a.json, "w"), indent=1)
     for r in runs:
-        print(f"-ub {r['ub']}: " + (r.get("error") or f"start check {'ok' if r['start_check'][0] else 'FAILED'}, long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long']['text']!r}"))
+        print(f"-ub {r['ub']}: " + (r.get("error") or f"start check {'ok' if r['start_check'][0] else 'FAILED'}, long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long']['text']!r}, long-prompt blocks run: {r.get('blocks')}"))
+        for l in r.get("block_lines", []):
+            print("    " + l)
     print("long_prompt_ub_check: " + ("ok" if not bad else "FAILED: " + " | ".join(bad)))
     return 0 if not bad else 1
 
