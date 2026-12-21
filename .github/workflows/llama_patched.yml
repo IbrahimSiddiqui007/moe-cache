@@ -65,13 +65,16 @@ jobs:
           cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON %CMAKE_ARGS% -DLLAMA_BUILD_TESTS=ON > cmake_configure.log 2>&1
           if errorlevel 1 (type cmake_configure.log & exit /b 1)
           type cmake_configure.log
-          cmake --build build --config Release --target llama-server llama-fit-params llama-perplexity test-backend-ops
+          cmake --build build --config Release --target llama-server llama-fit-params llama-perplexity test-backend-ops > cmake_build.log 2>&1
+          if errorlevel 1 (type cmake_build.log & exit /b 1)
+          type cmake_build.log
       - name: Version line, and the web UI is the pinned release's
         shell: bash
         run: |
           llama.cpp/build/bin/Release/llama-server.exe --version
-          grep "UI: " llama.cpp/cmake_configure.log || true
-          grep -q "UI: HF download succeeded.*resolved: $HF_UI_VERSION)" llama.cpp/cmake_configure.log || { echo "::error::the embedded web UI is not the prebuilt UI of $HF_UI_VERSION (llama.cpp falls back to the unpinned 'latest' UI)"; exit 1; }
+          # the UI is fetched while llama-server builds (a custom command), so its lines are in the build log
+          grep "UI: " llama.cpp/cmake_configure.log llama.cpp/cmake_build.log || true
+          cat llama.cpp/cmake_configure.log llama.cpp/cmake_build.log | grep -q "UI: HF download succeeded.*resolved: $HF_UI_VERSION)" || { echo "::error::the embedded web UI is not the prebuilt UI of $HF_UI_VERSION (llama.cpp falls back to the unpinned 'latest' UI)"; exit 1; }
       - name: The applied-patches manifest goes beside the server (LAUNCHER-1608)
         if: matrix.variant == 'patched'
         shell: bash
@@ -290,10 +293,11 @@ jobs:
         run: |
           set -o pipefail
           cmake -B build -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON $CMAKE_ARGS -DLLAMA_BUILD_TESTS=ON 2>&1 | tee cmake_configure.log
-          grep "UI: " cmake_configure.log || true
-          grep -q "UI: HF download succeeded.*resolved: $HF_UI_VERSION)" cmake_configure.log || { echo "::error::the embedded web UI is not the prebuilt UI of $HF_UI_VERSION (llama.cpp falls back to the unpinned 'latest' UI)"; exit 1; }
           T='llama-server llama-fit-params test-backend-ops'; if [ '${{ matrix.variant }}' = patched ]; then T="$T test-cpu-gpu-split"; fi
-          cmake --build build --config Release --target $T -j $(nproc)
+          cmake --build build --config Release --target $T -j $(nproc) 2>&1 | tee cmake_build.log
+          # the UI is fetched while llama-server builds (a custom command), so its lines are in the build log
+          grep "UI: " cmake_configure.log cmake_build.log || true
+          cat cmake_configure.log cmake_build.log | grep -q "UI: HF download succeeded.*resolved: $HF_UI_VERSION)" || { echo "::error::the embedded web UI is not the prebuilt UI of $HF_UI_VERSION (llama.cpp falls back to the unpinned 'latest' UI)"; exit 1; }
           build/bin/llama-server --version
           test -f licenses/LICENSE-shaderc || { echo "::error::no licenses/LICENSE-shaderc: llama.cpp links Shaderc, glslang and SPIRV-Tools statically into the Vulkan backend and their licence must ship"; exit 1; }
           cp licenses/LICENSE-shaderc build/bin/LICENSE-shaderc.txt
