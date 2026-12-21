@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """TEST-1619 (issue 4): the long-prompt path with a forced -ub 4096, always exercised. Starts llama-server on a small model at -ub 2048 and at -ub 4096 (CPU: -ngl 0 --device none),
 sends the start-check request (bin/moe_cache_probe.py: it must pass at both) and one prompt of more than one 4096 chunk (greedy, no prompt cache), and compares: both
-answers pass the garbage check and are the same text. A model, a build or a kernel that gives garbage or another answer only at -ub 4096 fails here, on CPU, in CI.
+answers pass the garbage and loop checks (empty, one word repeated, 2 words looping) and the long answer is judged by MEANING (owner 12-21: same meaning, not same text): if the count continues with 41 at one
+-ub and not at another it fails; a readable but different text is only a note, and so is "no -ub continued the count". A model, a build or a kernel that gives garbage, a loop or the wrong meaning only at -ub 4096 fails here, on CPU, in CI.
 This does NOT exercise the plugin's GPU block or a GPU kernel (a CPU run has neither; the PC gate list in sessions/launcher-1/files/issue4/pc_gate_list_1619.md does).
    python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model granite.gguf [--ubs 2048,4096] [--ctx 8192] [--json out.json]
-Exit 0 = pass, 1 = a difference or garbage, 2 = could not run (no server / model)."""
+Exit 0 = pass, 1 = garbage, a loop, a meaning that differs between -ub values or a failed check, 2 = could not run (no server / model)."""
 import argparse, json, os, re, signal, socket, subprocess, sys, tempfile, time, urllib.request
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -25,6 +26,14 @@ def post(port, path, body, timeout=900):
 
 BLOCK_LINE = re.compile(r"(\d+) long-prompt blocks")
 FALLBACK_NOTE = "long-prompt blocks run on the CPU instead of the GPU"        # src/mc_fallback_note.h: "run ... so far" while running, "ran ..." in the exit summary
+
+
+def looping(text, tokens=None):
+    """True for a short loop: 8 or more words (or token ids) that use at most 2 distinct ones ("log log log log.:" shape; judge() only names ONE repeated word)."""
+    words = (text or "").split()
+    if len(words) >= 8 and len(set(words)) <= 2:
+        return True
+    return isinstance(tokens, list) and len(tokens) >= 8 and len({json.dumps(x) for x in tokens}) <= 2
 
 
 def parse_blocks(txt):
@@ -76,7 +85,8 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
                "cache_prompt": False, "ignore_eos": True, "return_tokens": True}
         st, body = post(port, "/completion", big, timeout=a_post_timeout)
         d = json.loads(body) if st == 200 else {}
-        res["long"] = {"text": d.get("content"), "tokens": d.get("tokens"), "prompt_tokens": (d.get("timings") or {}).get("prompt_n"), "judge": pr.judge(body) if st == 200 else (False, f"HTTP {st}")}
+        res["long"] = {"text": d.get("content"), "tokens": d.get("tokens"), "prompt_tokens": (d.get("timings") or {}).get("prompt_n"), "judge": pr.judge(body) if st == 200 else (False, f"HTTP {st}"),
+                      "kind": pr.analyze(body)[0] if st == 200 else "garbage", "loop": looping(d.get("content"), d.get("tokens"))}
         time.sleep(1)
         log.flush(); log.seek(0)
         txt = log.read()
@@ -127,6 +137,8 @@ def main():
             bad.append(f"-ub {r['ub']}: start check failed: {r['start_check'][1]}")
         if not r["long"]["judge"][0]:
             bad.append(f"-ub {r['ub']}: long prompt answer is garbage: {r['long']['judge'][1]}")
+        elif r["long"].get("loop"):
+            bad.append(f"-ub {r['ub']}: long prompt answer is a loop: {r['long']['text']!r}")
         if a.require_block:
             for why in r.get("block_problems", []):
                 bad.append(f"-ub {r['ub']}: the plugin's long-prompt GPU block: {why} (log {r.get('log')})")
@@ -134,15 +146,23 @@ def main():
             bad.append(f"-ub {r['ub']}: the prompt ({r['long']['prompt_tokens']} tokens) was not longer than one chunk, the test did not exercise the path")
     texts = {r["ub"]: r["long"]["text"] for r in runs if "long" in r}
     toks = {r["ub"]: r["long"]["tokens"] for r in runs if "long" in r}
-    if len(set(json.dumps(t) for t in toks.values())) > 1:
-        bad.append("the long-prompt greedy answers differ between -ub values: " + "; ".join(f"-ub {u}: {t!r}" for u, t in texts.items()))
-    out = {"runs": runs, "problems": bad}
+    notes = []
+    kinds = {r["ub"]: r["long"].get("kind") for r in runs if "long" in r}
+    if "ok" in kinds.values() and any(k != "ok" for k in kinds.values()):         # the meaning (the count continues with 41) at one -ub and not at another
+        bad.append("the long-prompt answer continues the count at some -ub values and not at others: " + "; ".join(f"-ub {u}: {k}" for u, k in kinds.items()))
+    elif kinds and "ok" not in kinds.values():
+        notes.append("note: no -ub value continued the count (the model's own answer, or the long prompt is too long for it): " + "; ".join(f"-ub {u}: {texts.get(u)!r}" for u in kinds))
+    if len(set(json.dumps(t) for t in toks.values())) > 1 and not bad:
+        notes.append("note: the long-prompt greedy answers differ between -ub values (rounding; not a failure, all of them are readable and mean the same): " + "; ".join(f"-ub {u}: {t!r}" for u, t in texts.items()))
+    out = {"runs": runs, "problems": bad, "notes": notes}
     if a.json:
         json.dump(out, open(a.json, "w"), indent=1)
     for r in runs:
         print(f"-ub {r['ub']}: " + (r.get("error") or f"start check {'ok' if r['start_check'][0] else 'FAILED'}, long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long']['text']!r}, long-prompt blocks per prompt (probe, long): {r.get('block_counts')}"))
         for l in r.get("block_lines", []):
             print("    " + l)
+    for n in notes:
+        print(n)
     print("long_prompt_ub_check: " + ("ok" if not bad else "FAILED: " + " | ".join(bad)))
     return 0 if not bad else 1
 

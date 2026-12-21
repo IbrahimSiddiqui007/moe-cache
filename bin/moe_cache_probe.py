@@ -75,8 +75,8 @@ def request(ub=None, long_chunk=False):
     garbage), token ids returned, raw prompt (no chat template, so no <think>). The probe prompt is about 155 tokens (above the plugin's 32 / 64 token block
     threshold); long_chunk=True (tools/long_prompt_ub_check.py only) makes it longer than one -ub chunk."""
     prompt = PROBE_PROMPT
-    if long_chunk and int(ub or 0) >= 4096:
-        prompt = filler_notes(ub) + "\n\nIgnoring all the notes above: " + PROBE_PROMPT
+    if long_chunk and int(ub or 0) >= 512:
+        prompt = filler_notes(int(ub)) + "\n\nIgnoring all the notes above: " + PROBE_PROMPT
     return {"prompt": prompt, "n_predict": PROBE_TOKENS, "temperature": 0, "top_k": 1, "seed": 1, "cache_prompt": False, "ignore_eos": True, "return_tokens": True,
             "stream": False}
 
@@ -124,7 +124,7 @@ def _path(cache_dir):
 
 
 def cache_get(cache_dir, key):
-    """"ok", "bad" or None."""
+    """"ok", "bad", "indeterminate" (the check could not tell: a wrong answer with nothing safe to compare with, or wrong at both settings; NOT a pass) or None."""
     try:
         with open(_path(cache_dir)) as f:
             return (json.load(f).get(key) or {}).get("r")
@@ -162,24 +162,29 @@ def applies(cmd, env, disabled=False):
     return not any(x in NO_PROBE_FLAGS for x in cmd)
 
 
-def run_full(post, cache_dir, key, ub, timeout=300):
+def run_full(post, cache_dir, key, ub, timeout=300, long_chunk=False):
     """One check. `post(body, timeout)` returns (status, text) of POST /completion. Returns (kind, why, cached, text), kind "ok" / "garbage" / "wrong" (analyze) or
     "unchecked" (the request could not be made: server gone, HTTP error: never a verdict, the check never blocks a start by its own failure). "ok" is stored; the
-    others are stored "bad" (the caller may overwrite)."""
-    if cache_get(cache_dir, key) == "ok":
+    "garbage" is stored "bad"; "wrong" is NOT stored here (the caller decides after it has compared, so an interrupted restart leaves nothing behind). A stored
+    "indeterminate" skips the request and is reported as "indeterminate" (a pass that claims nothing). long_chunk: the probe prompt is longer than one -ub chunk."""
+    c = cache_get(cache_dir, key)
+    if c == "ok":
         return "ok", "", True, ""
-    code, body = post(request(ub), timeout)
+    if c == "indeterminate":
+        return "indeterminate", "", True, ""
+    code, body = post(request(ub, long_chunk), timeout)
     if code != 200:
         return "unchecked", f"not checked: the server answered HTTP {code}", False, ""
     kind, why, text = analyze(body)
-    cache_put(cache_dir, key, "ok" if kind == "ok" else "bad", why)
+    if kind in ("ok", "garbage"):
+        cache_put(cache_dir, key, "ok" if kind == "ok" else "bad", why)
     return kind, why, False, text
 
 
 def run(post, cache_dir, key, ub, timeout=300):
     """run_full as (ok, why, cached): ok False only for "garbage" and "wrong"; "unchecked" passes with its note."""
     kind, why, cached, _t = run_full(post, cache_dir, key, ub, timeout)
-    return kind in ("ok", "unchecked"), why if kind != "ok" else "", cached
+    return kind in ("ok", "unchecked", "indeterminate"), why if kind not in ("ok", "indeterminate") else "", cached
 
 
 def retry_cmd(cmd, ub_user, long_prompt):

@@ -3233,6 +3233,7 @@ def say_exit(rc, seen, with_ready):
     if seen.get("user_escalated") and not quiet:
         say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
+    quiet = quiet or (bool(seen.get("user_stop")) and rc == 1)       # LAUNCHER-1623: llama-server's own exit code 1 after a SIGTERM / Ctrl-C we asked for is a clean stop; a signal death (SIGKILL, SIGSEGV) after the stop is still said (tests/launcher_audit_fixes_test.py)
     if rc not in (0, None) and not quiet:
         say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
 
@@ -4623,6 +4624,7 @@ def server(argv):
         return 0
     if WINDOWS and not a.dry_run:
         win_console_no_quickedit()                    # WINDOWS-023: a stray click in this window must not freeze the server pipe
+    argv_final = list(full_argv)           # the arguments the final plan is made from (the start check's -ub 2048 re-plan starts from them)
     if getattr(a, "approx_info", None) and not a.dry_run:
         final = approx_canary(plan)
         if final and final != a.approx:
@@ -4633,11 +4635,12 @@ def server(argv):
                 a2, extra2, argv2 = parse_server(argv_full)
                 a2.autotune_probe = getattr(a, "autotune_probe", False)       # LAUNCHER-1234 row 19: the stepped-down plan is tuned like the first one
                 plan = launch_plan(a2, extra2, argv2)
+                argv_final = argv_full
                 if getattr(a2, "approx_info", None):
                     a2.approx_info["canary"] = f"stepped down from {a.approx} to {final}"
     try:
         if start_check_known_bad(a, plan):         # ENGINE-1617 N4: an earlier start with this plan answered with garbage: plan it again as --ub 2048 (the launcher's own plan for 2048)
-            a2, extra2, argv2 = parse_server(_with_ub_2048(full_argv))
+            a2, extra2, argv2 = parse_server(_with_ub_2048(argv_final))
             a2.autotune_probe = getattr(a, "autotune_probe", False)
             say("moe-cache: start check: an earlier start with these settings (-ub 4096, the long-prompt mode) answered a plain request with garbage: planning this start at -ub 2048 (a changed model file, server build or plugin is checked at 4096 again)")
             plan = launch_plan(a2, extra2, argv2)
@@ -4649,20 +4652,38 @@ def server(argv):
         say(f"moe-cache: start check: could not plan at -ub 2048 ({type(e).__name__}: {e}); the plan stays", err=True)
     try:
         if start_check_mtp_bad(a, plan):         # DEFAULTS-1613: an earlier start with this plan answered wrongly with MTP on and right without it: plan it again without MTP
-            argv_m = _with_no_mtp(_with_ub_2048(full_argv) if getattr(a, "_ub2048_replan", False) else full_argv)
+            argv_m = _with_no_mtp(_with_ub_2048(argv_final) if getattr(a, "_ub2048_replan", False) else argv_final)
             a2, extra2, argv2 = parse_server(argv_m)
             a2.autotune_probe = getattr(a, "autotune_probe", False)
             say("moe-cache: start check: an earlier start with these settings answered a plain request wrongly with MTP on and rightly without it: this start runs without MTP "
                 "(a changed model file, server build or plugin is checked with MTP again; --mtp turns it on anyway)")
             plan = launch_plan(a2, extra2, argv2)
             a = a2
+            argv_final = argv_m              # the -ub 2048 restart keeps MTP off too
     except SystemExit:
         raise
     except Exception as e:
         say(f"moe-cache: start check: could not plan without MTP ({type(e).__name__}: {e}); the plan stays", err=True)
     if not a.dry_run:
         plan_file_stage(a, plan)                      # the final plan (after the canary), and not over the file of a server that already holds the port
+    plan.a.start_check_replan = make_replan_2048(argv_final, plan)
     return run_launch_plan(plan)
+
+
+def make_replan_2048(full_argv, plan):
+    """ENGINE-1617: the start check's one restart at -ub 2048 plans again (placement for the smaller compute buffer), without measuring (stored picks).
+    ENGINE-1617c L3: --retune is dropped and the first plan's fit-probe budget is shared (no fresh budget). Returns None / (cmd, env) like the hook the start check calls."""
+    _fa = list(full_argv)
+    def _replan_2048():
+        a3, e3, v3 = parse_server(_with_ub_2048(_fa))
+        a3.autotune_probe = False
+        a3.retune = False
+        a3.fit_budget = fit_budget_for(plan.a)
+        p3 = launch_plan(a3, e3, v3, machine=plan.machine, quiet=True)
+        if p3.commit_refusal:
+            return None
+        return p3.cmd, dict(os.environ, **dict(p3.env + p3.key_env))
+    return _replan_2048
 
 
 def _replan_from_stored(full_argv, machine=None):
@@ -11340,14 +11361,16 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
     mtp_off = [str(x) for x in (getattr(a, "mtp_launcher_args", None) or [])] if getattr(a, "mtp", None) is not True else []
     can_mtp = bool(mtp_off) and mtp_strip(cmd, mtp_off) != [str(x) for x in cmd]          # DEFAULTS-1613: MTP the launcher put on can be taken off for a restart
     probe = {"settings": settings(cmd)}
+    long_probe = str(os.environ.get("MOE_CACHE_START_CHECK_LONG", "")).lower() in ("1", "on", "true", "yes") and long_probe_fits(cmd, ub_n)
     def first_run():
-        kind, why, cached, text = pr.run_full(post, pdir, key1, ub_n)
+        kind, why, cached, text = pr.run_full(post, pdir, key1, ub_n, long_chunk=long_probe)
         probe["first"] = probe["last"] = (kind, why, text)
-        if kind == "ok":
+        if kind in ("ok", "indeterminate"):
             return True, "", cached
         if kind == "unchecked":
             return True, why, cached
         if kind == "wrong" and not can_retry and not can_mtp:
+            pr.cache_put(pdir, key1, "indeterminate", why)          # a note, not a pass: the next start does not ask again but is not told the settings were checked
             return True, f"start check: {why}; with your own settings (or no long-prompt mode) there is no safe setting to compare with, so this is only a note", cached
         return False, why, cached
     probe["run"] = first_run
@@ -11355,10 +11378,19 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         new = pr.retry_cmd(cmd, ub_user, lp)
         if not new:
             return None
-        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048 (the placement of the -ub 4096 plan is kept, not re-planned; `--ub 2048` on its own plans the GPU split again)", err=True)
-        key2 = pr.cache_key(model, new, env)
+        env2, how = env, "the placement of the -ub 4096 plan is kept, not re-planned; `--ub 2048` on its own plans the GPU split again"
+        rp = getattr(a, "start_check_replan", None)
+        if rp:
+            try:
+                r = rp()
+                if r and str(arg_after(r[0], "-ub", "--ubatch-size")) == "2048" and arg_after(r[0], "--port") == arg_after(cmd, "--port"):
+                    new, env2, how = r[0], r[1], "planned again for -ub 2048: the smaller compute buffer frees GPU memory, so the GPU split is decided again"
+            except Exception:
+                pass
+        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048 ({how})", err=True)
+        key2 = pr.cache_key(model, new, env2)
         def run_again():
-            kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048)
+            kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048, long_chunk=long_probe)
             k1, w1, t1 = probe.get("first", ("garbage", why, ""))
             probe["last"] = (kind, why2, text)
             if kind == "ok":
@@ -11367,17 +11399,17 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
             if kind == "unchecked":
                 return True, why2, cached
             if kind == "wrong" and k1 == "wrong" and text == t1:
-                pr.cache_put(pdir, key1, "ok", "same answer at both settings")
-                return True, ("start check: the same answer at -ub 4096 and -ub 2048 (not the expected count): this model's own answer, not the long-prompt mode; the check passed; "
+                pr.cache_put(pdir, key1, "indeterminate", "same wrong answer at both settings: the model's own answer; not a pass")
+                return True, ("start check: the same answer at -ub 4096 and -ub 2048 (not the expected count): this model's own answer, not the long-prompt mode; the check could not tell, so it is not a pass; "
                               "this start keeps -ub 2048, the next one uses the planned -ub"), cached
             if kind == "wrong":
-                pr.cache_put(pdir, key1, "ok", "wrong at both settings, answers differ: no evidence against the mode")
+                pr.cache_put(pdir, key1, "indeterminate", "wrong at both settings, answers differ: no evidence against the mode, and no pass either")
                 return True, ("start check: neither setting continued the count and the answers differ (rounding differs with -ub): no evidence against the long-prompt mode, so it is NOT turned "
                               "off for this file; this start keeps -ub 2048, the next one uses the planned -ub (a note, not a refusal)"), cached
             return False, why2, cached
         probe["run_again"] = run_again
         probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plugin changes"
-        return new, env
+        return new, env2
     def mtp_retry(prev, why):
         """DEFAULTS-1613: (the command without the launcher's MTP, its check) for one more start, or None. Judged like the -ub restart: right without MTP = MTP is broken
         with these settings (remembered: the next start plans without it, start_check_mtp_bad); the same wrong answer both ways = the model's own answer (passed); garbage = stop."""
@@ -11392,21 +11424,19 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} with MTP on (the launcher's default): starting again once without MTP "
             "(the rest of the plan is kept; --no-mtp turns it off yourself)", err=True)
         def run3():
-            kind, why3, cached, text = pr.run_full(post, pdir, key3, ub3)
+            kind, why3, cached, text = pr.run_full(post, pdir, key3, ub3, long_chunk=long_probe and long_probe_fits(new, ub3 or ub_n))
             lk, lw, lt = probe.get("last", ("garbage", why, ""))
             if kind == "ok":
                 pr.cache_put(pdir, key_prev, "mtp-bad", lw)
                 return True, "", cached
+            if kind == "indeterminate":
+                return True, "", cached
             if kind == "unchecked":
                 return True, why3, cached
-            if kind == "wrong" and lk == "wrong" and text == lt:
-                pr.cache_put(pdir, key_prev, "ok", "same answer with and without MTP")
-                return True, ("start check: the same answer with MTP and without it (not the expected count): this model's own answer, not MTP; the check passed; this start runs "
-                              "without MTP, the next one with it"), cached
-            if kind == "wrong":
-                pr.cache_put(pdir, key_prev, "ok", "wrong with and without MTP, answers differ: no evidence against MTP")
-                return True, ("start check: neither start continued the count and the answers differ: no evidence against MTP, so it is NOT turned off for this file; "
-                              "this start runs without MTP, the next one with it (a note, not a refusal)"), cached
+            if kind == "wrong" and lk == "wrong":
+                pr.cache_put(pdir, key_prev, "indeterminate", "wrong with and without MTP: no evidence against MTP, and no pass either")
+                return True, ("start check: neither start continued the count, with MTP or without it: no evidence against MTP, so it is NOT turned off for this file; "
+                              "the check could not tell, so it is not a pass; this start runs without MTP, the next one with it (a note, not a refusal)"), cached
             return False, why3, cached
         return new, run3
     probe["mtp_retry"] = mtp_retry
@@ -11432,6 +11462,16 @@ def _with_no_mtp(argv):
     argv = list(argv)
     i = argv.index("--") if "--" in argv else len(argv)
     return argv[:i] + ["--no-mtp"] + argv[i:]
+
+
+def long_probe_fits(cmd, ub):
+    """ENGINE-1617c L4: the optional long start-check prompt (about ub + 420 tokens) has to fit ONE slot: -c is split over -np slots unless the KV cache is unified (-kvu)."""
+    try:
+        c = int(arg_after(cmd, '-c', '--ctx-size') or 0)
+        n = 1 if ({"-kvu", "--kv-unified"} & set(cmd)) else max(1, int(arg_after(cmd, '-np', '--parallel') or 1))
+    except (TypeError, ValueError):
+        return False
+    return c // n >= ub + 600
 
 
 def warm_save_wait(n_tokens, last_tokens, bytes_per_token, poll=10, idle_polls=2, per_gb=20, small_wait=180, small_per_gb=30, small_cap=600):
