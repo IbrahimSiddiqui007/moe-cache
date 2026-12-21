@@ -56,6 +56,7 @@ two_cards = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15
 lp.MACHINES["win_ho"] = dict(lp.MACHINES["win"], listing=igpu_first, raw_env=raw_env(raw_devs))
 lp.MACHINES["win_ho2"] = dict(lp.MACHINES["win"], listing=two_cards)
 lp.MACHINES["linux_vk"] = dict(lp.MACHINES["linux"], nvidia=False, listing="Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n")
+lp.MACHINES["linux_igpu"] = dict(lp.MACHINES["linux"], listing="Available devices:\n  Vulkan0: Intel(R) Graphics (RPL-P) (23775 MiB, 15580 MiB free)\n  Vulkan1: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7818 MiB free)\n", raw_env=raw_env([("Intel(R) Graphics (RPL-P)", 23775), ("NVIDIA GeForce RTX 4060 Laptop GPU", 8188)]))
 lp.MACHINES["win_ho_one"] = dict(lp.MACHINES["win"], listing="Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n")
 src = open(os.path.join(HERE, "tests", "loop_plan_test.py")).read().split("\n")
 g = {"__name__": "x", "__file__": os.path.join(HERE, "tests", "loop_plan_test.py")}
@@ -164,6 +165,8 @@ check("missing or unreadable" in o and "hand-over ON" not in o, "an unreadable p
 o, c, r = go(Q, ["--ctx", "65536"], machine="linux")
 o2, c2, r2 = go(Q, ["--ctx", "65536"], machine="linux_vk")
 check("hand-over ON" in o2 and has_env(o2, "GGML_SCHED_HANDOVER", "1") or "GGML_SCHED_HANDOVER=1" in o2, f"DEFAULTS-1613: Linux, one Vulkan card (an NVIDIA laptop): on ({[l for l in o2.splitlines() if 'hand-over' in l][:2]})")
+o3, c3, r3 = go(Q, ["--ctx", "65536"], machine="linux_igpu", novram=True)
+check("hand-over ON" in o3 and has_env(o3, "GGML_VK_VISIBLE_DEVICES", "1") or "GGML_VK_VISIBLE_DEVICES=1" in o3, f"DEFAULTS-1613: Linux laptop, iGPU + NVIDIA on Vulkan, the GPU figure from nvidia-smi: the launcher's pick is the card (not 'no GPU listing') ({[l for l in o3.splitlines() if 'hand-over' in l][:2]})")
 check(("hand-over ON" in o) == bool(re.search(r"Vulkan\d+:", lp.MACHINES["linux"]["listing"])), "DEFAULTS-1613: Linux with one Vulkan card: on like Windows (not measured there, said)")
 o, c, r = go(Q, ["--ctx", "65536"], machine="win_ho2")
 check("hand-over ON" not in o and "more than one" in o, "two discrete cards, no integrated GPU: off, says more than one (measured with exactly one)")

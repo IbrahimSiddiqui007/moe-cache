@@ -10316,7 +10316,7 @@ HANDOVER_DEFAULT_ON = True           # CACHE-1421 hand-over default; DEFAULTS-16
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
 HANDOVER_PATCH_DIGEST = "a7fb5fd531b7c5ab"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
-HANDOVER_MEASURED = ("Windows, AMD RX 9070 XT 16 GB, Vulkan; 8k, 64k and 128k; one client; MTP off (typed env, n=2, forecast, Qwen4-35B-A3B Q4_K_M, 12-20); "
+HANDOVER_MEASURED = ("our test PC only: Windows, AMD RX 9070 XT 16 GB, Vulkan; 8k, 64k and 128k; one client; MTP off (typed env, n=2, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): faster decode, same answers; "
                      "other machines, contexts, --agent / --project and MTP are not measured")     # DEFAULTS-1613: what is measured is said, no longer a gate (the owner: not measured = on)
 HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")
 HANDOVER_USER_ENV = ("LLAMA_ARG_OVERRIDE_TENSOR", "LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_N_GPU_LAYERS")
@@ -10443,7 +10443,7 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     say(f"moe-cache: hand-over ON ({'MOE_CACHE_HANDOVER=1' if asked else 'default'}): GGML_SCHED_HANDOVER=1 (the next GPU split is submitted before the CPU split runs), cap GGML_SCHED_HANDOVER_MAX_NODES={a.handover_cap}"
         + (" (yours)" if cap_user else " (our measurement: one Inkling run and one Qwen3.6 arm on our PC, no sweep)")
         + (f", llama.cpp sees only {card} (GGML_VK_VISIBLE_DEVICES={pin[0]}, Vulkan's raw device order" + (f"; it is {pin[1]} there" if pin[1] != prev_dev else "") + ")" if pin and pin[0] else "")
-        + f". Measured: {HANDOVER_MEASURED} (faster decode, same answers there; this launcher path built, not measured). The server prints 'hand-over: ... engaged on N % of decode graphs' every 512 graphs and at exit. "
+        + f". Measured on {HANDOVER_MEASURED}; this launcher path built, not measured. The server prints 'hand-over: ... engaged on N % of decode graphs' every 512 graphs and at exit. "
           "MOE_CACHE_HANDOVER=0 or --exact turns it off", err=True)
     return new
 
@@ -10890,8 +10890,10 @@ def _launch_plan(a, extra, argv, machine):
     a.ho_gpu, a.ho_ag, a.ho_pin = gpu, ag, None          # CACHE-1421 hand-over default: the facts handover_scope_why reads (phase A below probes the raw device order, nothing is set yet)
     _vk_devs = re.findall(VK_DEV_RE, (listing if listing is not None else machine.list_devices(ls)) or "", re.M)
     a.ho_n_vulkan = len(_vk_devs)
-    if not gpu and len(_vk_devs) == 1:          # DEFAULTS-1613: no GPU tuple from the memory stage (Linux with your --vram): the one Vulkan device of the listing is the card
-        a.ho_gpu = (_vk_devs[0][0], _vk_devs[0][1].strip(), int(_vk_devs[0][3]), int(_vk_devs[0][2]))
+    if not gpu:          # DEFAULTS-1613: no GPU tuple from the memory stage (Linux: the figure came from nvidia-smi or your --vram): the card is the launcher's pick, else the one Vulkan device
+        _pick = [d for d in _vk_devs if ag and d[0] == str(ag[0])] or (_vk_devs if len(_vk_devs) == 1 and not ag else [])
+        if _pick:
+            a.ho_gpu = (_pick[0][0], _pick[0][1].strip(), int(_pick[0][3]), int(_pick[0][2]))
     if ag:
         gpu_line = (f"moe-cache: GPUs: {', '.join(ag[2])}; using {ag[0]} ({ag[1]}): the integrated GPU is left out (it shares system RAM and is far slower); "
                     "--device after -- chooses otherwise")
