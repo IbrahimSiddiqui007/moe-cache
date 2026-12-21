@@ -10093,6 +10093,7 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
 
 DENSE_MARGIN_DEFAULT_ON = True       # DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): on for users wherever its own check passes (was opt-in until the PC gates n1223np1q items 001/002); MOE_CACHE_DENSE_SPILL_MARGIN=0 or --exact turns it off
 DENSE_MARGIN_MAX_OVER_GIB = 1.25     # LAUNCHER-1395 default: the plan may be at most this far over the room (measured: 0.4 GiB placed, 1.1 GiB estimated; a model far over would move many layers: not measured)
+DENSE_MARGIN_MIN_FREE_GIB = 4.0      # DEFAULTS-1613 (main 12-21, PC n1223np1q: 27B IQ4_XS at 64k with the margin + -np 1 peaked at 16.6 GB, 3.9 GB of RAM left): not applied when the RAM left would drop under this
 DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of the card (3.2 GiB on 16 GB, 1.6 GiB on 8 GB; R21 review of plan_1395_default.md, finding 8)
 
 
@@ -10150,6 +10151,21 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
         margin = int(max(256, min(want_margin, total * DENSE_MARGIN_CARD_FRACTION)))
         if margin <= 256:
             return skip("the room is not below llama-server's own free figure: no margin to add")
+        # DEFAULTS-1613 RAM check: the layers the margin keeps on the CPU are read from the mapped file every token, so the whole file (the moved layers are part of it) and ~1 GiB of host buffers must
+        # stay in RAM; when the RAM available now minus that would leave less than DENSE_MARGIN_MIN_FREE_GIB, the margin is not applied (said: it is a default the user may wonder about)
+        try:
+            avail = machine.mem_available() if hasattr(machine, "mem_available") else mem_available_now()
+        except Exception:
+            avail = mem_available_now()
+        mbytes = sum(os.path.getsize(p) for p in model_parts(a.model)) if a.model and os.path.exists(model_parts(a.model)[0]) else 0
+        if avail and mbytes:
+            left = (avail - mbytes - 2**30) / 2**30
+            if left < DENSE_MARGIN_MIN_FREE_GIB:
+                if not asked:
+                    say(f"moe-cache: dense spill margin not applied: about {left:.1f} GiB of RAM would be left with the model file ({mbytes / 2**30:.1f} GiB) held in RAM, under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor "
+                        f"(our PC run with it peaked at 16.6 GB with 3.9 GB left); closing programs or MOE_CACHE_DENSE_SPILL_MARGIN=1 changes it", err=True)
+                    return None
+                say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN=1: applied although about {left:.1f} GiB of RAM would be left (under the {DENSE_MARGIN_MIN_FREE_GIB:.0f} GiB floor of the default)", err=True)
     except Exception as e:
         if os.environ.get("MOE_CACHE_DEBUG") or os.environ.get("MOE_CACHE_DENSE_SPILL_MARGIN", "").strip().lower() in ("1", "true", "yes", "on"):
             say(f"moe-cache: MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied ({type(e).__name__}: {e})", err=True)
@@ -10162,7 +10178,7 @@ def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
     say(f"moe-cache: dense model at {int(ctx) // 1024}k: the plan needs {fit['need_gib']:.1f} GiB against a GPU room of {fit['free_gib']:.1f} GiB ({fit['over_gib']:.1f} GiB over), so llama.cpp would place everything and Windows may then page part of it into shared GPU memory (a risk, measured +959 MiB on our PC): "
         f"-np 1 (one request at a time) and a fit margin of {margin} MiB" + (f" (capped from {want_margin} MiB at {int(DENSE_MARGIN_CARD_FRACTION * 100)} % of the card)" if want_margin > margin else "") + f" (llama-server's free figure {driver / 1024:.2f} GiB minus the room; this --fit-target replaces the 256 MiB one named above), so --fit leaves that much free and may keep a few layers on the CPU. "
         f"On our test PC (AMD RX 9070 XT, Vulkan, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns, n=2 per arm, forecast; measured with typed -np 1 --gpu-margin 1.54, q8_0 KV, -ub 512; this launcher-chosen path is built, not measured; other models and GPUs not measured): prompt +61 to +108 % per context band, decode -2 to 0 %, "
-        f"whole conversation 34 % shorter at fixed work (raw wall 116 s vs 186 s), 63 of 66 layers on the GPU instead of 66; answers differed in length. Same-meaning quality check: pending. "
+        f"whole conversation 34 % shorter at fixed work (raw wall 116 s vs 186 s), 63 of 66 layers on the GPU instead of 66; answers differed in length; Qwen3.8-27B IQ4_XS at 64k: decode +6.8 % at equal prefill (n1223np1q). Same-meaning quality check passed on our PC (27B Q3_K_XL -ngl 63 against stock: KLD 0.0011, top-1 98.56 %, 0 task flips, n1223np1q, forecast). "
         f"--exact, MOE_CACHE_DENSE_SPILL_MARGIN=0, or your own -np / -fitt / --fit-target turn it off (on " + ("because MOE_CACHE_DENSE_SPILL_MARGIN=1" if asked else "by default") + ")", err=True)
     return new, ub
 

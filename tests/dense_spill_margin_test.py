@@ -38,12 +38,23 @@ with tempfile.TemporaryDirectory() as t:
             for k, v in saved.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         return " ".join(out), new, a
+    mc.mem_available_now = lambda: 64 * 2**30          # the RAM check reads the RAM available now: plenty, unless a case says otherwise
     txt, new, a = run()
     mg = int(15408 - 13.52 * 1024)
     check(new.count("-np") == 1 and new[new.index("-np") + 1] == "1" and new.count("-fitt") == 1 and new[new.index("-fitt") + 1] == str(mg), f"applied: -np 1 once, -fitt {mg} once (llama free 15408 - room)")
     check(getattr(a, "margin_locked", False) and not getattr(a, "spill_locked", False), "the auto-tune is locked off -np / -ub under its own flag (not the 128k rule's)")
-    check("a risk, measured +959 MiB" in txt and "34 % shorter at fixed work" in txt and "n=2 per arm, forecast" in txt and "quality check: pending" in txt and "MOE_CACHE_DENSE_SPILL_MARGIN=0" in txt and "one request at a time" in txt, "the line carries the figures with scope, the pending quality check and the off switch")
+    check("a risk, measured +959 MiB" in txt and "34 % shorter at fixed work" in txt and "n=2 per arm, forecast" in txt and "Same-meaning quality check passed" in txt and "MOE_CACHE_DENSE_SPILL_MARGIN=0" in txt and "one request at a time" in txt, "the line carries the figures with scope, the pending quality check and the off switch")
     check("-np 1 alone" not in txt, "no claim from -np 1 alone")
+    _mb = sum(os.path.getsize(p) for p in mc.model_parts(m))
+    mc.mem_available_now = lambda: _mb + 2**30 + 3 * 2**30          # 3 GiB would be left: under the 4 GiB floor
+    t_r, n_r, a_r = run(optin=False)
+    check("-np" not in n_r and "dense spill margin not applied" in t_r and "4 GiB floor" in t_r, f"DEFAULTS-1613: RAM floor: about 3 GiB would be left -> the default is not applied, said ({t_r[-200:]})")
+    t_r, n_r, a_r = run()
+    check("-np" in n_r and "applied although" in t_r, "RAM floor: MOE_CACHE_DENSE_SPILL_MARGIN=1 applies it anyway, with a warning")
+    mc.mem_available_now = lambda: _mb + 2**30 + 5 * 2**30
+    t_r, n_r, a_r = run(optin=False)
+    check("-np" in n_r and "not applied" not in t_r, "RAM floor: 5 GiB left -> applied")
+    mc.mem_available_now = lambda: 64 * 2**30
     def unchanged(what, **kw):
         t2, n2, a2 = run(**kw)
         check("-np" not in n2 and ("-fitt" not in n2 or n2[n2.index("-fitt") + 1] == "256") and not getattr(a2, "dense_margin_mib", None), what)
