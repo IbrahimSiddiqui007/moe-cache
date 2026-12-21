@@ -26,6 +26,9 @@ check(pr.analyze(json.dumps({"content": " 41, 42, 43, 44, 45, 46, 47, 48,", "tok
 check(pr.analyze(json.dumps({"content": " 41, 42, 41, 42, 41, 42, 41, 42,", "tokens": [1, 2, 1, 2, 1, 2, 1, 2]}))[0] == "garbage", "L3: 41, 42 over and over is a loop, not ok")
 check(pr.analyze(json.dumps({"content": " 41, 42, 41, 42,", "tokens": [41, 5, 42, 5, 41, 5, 42, 5]}))[0] == "garbage", "L4: the real shape of 8 tokens ' 41, 42, 41, 42,' (3 distinct ids, the block twice) is a loop in the start check too")
 check(pr.analyze(json.dumps({"content": " 41, 42, 43, 44,", "tokens": [41, 5, 42, 5, 43, 5, 44, 5]}))[0] == "ok", "L4: a real count with the same comma ids is still ok")
+# review L-a: the digit-split tokenizer of Granite (real ids from the 12-21 laptop run: ' 41, 42, 43, 44,' = [225,38,35,30, 225,38,36,30, ...]): the real count is ok, the same block twice is a loop
+check(pr.analyze(json.dumps({"content": " 41, 42, 43, 44,", "tokens": [225, 38, 35, 30, 225, 38, 36, 30, 225, 38, 37, 30, 225, 38, 38, 30]}))[0] == "ok", "L-a: the real Granite count (16 ids, digit-split) stays ok")
+check(pr.analyze(json.dumps({"content": " 41, 42, 41, 42,", "tokens": [225, 38, 35, 30, 225, 38, 36, 30, 225, 38, 35, 30, 225, 38, 36, 30]}))[0] == "garbage", "L-a: the digit-split ' 41, 42, 41, 42,' (period 8 in 16 ids) is a loop")
 check(not pr.judge(json.dumps({"content": "   \n"}))[0], "judge: a blank answer fails")
 check("repeated" in pr.judge(json.dumps({"content": "the the the the", "tokens": [9] * 8}))[1], "judge: one token id repeated 8 times fails")
 check("repeated" in pr.judge(json.dumps({"content": " ".join(["ab"] * 8)}))[1], "judge: one word 8 times fails when the server sends no ids")

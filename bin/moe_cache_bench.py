@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.append(os.path.join(os.path.dirname(HERE), "tools"))      # tools/conversation_bench.py (--chat); both kits have tools/ next to bin/
 import moe_cache as mc  # noqa: E402
+import moe_cache_probe as pr  # noqa: E402  (looping(): the one definition of a loop, shared with the start check and the long-prompt check)
 import moe_cache_record as rec  # noqa: E402
 from moe_cache_wintool import win_tool  # noqa: E402  (AUD-034: Windows tools by their System32 path)
 
@@ -559,13 +560,6 @@ def readiness(model, pairs=2, ram=None, chat=False, limit_gb=None):
             "chat_ctx": ctx, "preset": preset_for(real_tot, size, can_limit()[0]), "checks": rows}
 
 
-def _loops(text):
-    """A loop, not an answer: 8 or more words that use at most 2 distinct ones ("log log log log.:" over and over). The same rule as moe_cache_probe.looping (ENGINE-1617c, on
-    claude/launcher-0400); a small copy here until that is merged."""
-    w = text.split()
-    return len(w) >= 8 and len(set(w)) <= 2
-
-
 def summarize(runs, exact):
     """Means per side, ratios and the identity verdict (decode texts of stock vs moe-cache, byte for byte)."""
     side = {m: [r for r in runs if r["mode"] == m and not r.get("error")] for m in ("stock", "moe-cache")}
@@ -591,7 +585,7 @@ def summarize(runs, exact):
         else:
             out["identity"] = "DIFFERENT"
     # owner 12-21 "same meaning, not same text": the answers must be readable (not empty, not a loop); identical text is only the --exact promise (tests/identity.sh)
-    out["readable"] = all(t.strip() and not _loops(t) for m in texts for t in texts[m]) if any(texts.values()) else True
+    out["readable"] = all(t.strip() and not pr.looping(t) for m in texts for t in texts[m]) if any(texts.values()) else True
     ratio = lambda k: round(out["moe-cache"][k] / out["stock"][k], 2) if out["moe-cache"][k] and out["stock"][k] else None
     out["decode_x"], out["prefill_x"] = ratio("decode"), ratio("prefill")
     out["plugin_active"] = any(r.get("plugin_active") for r in side["moe-cache"])

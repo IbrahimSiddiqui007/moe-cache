@@ -97,6 +97,12 @@ check(prev_ver == "moe-cache 9.9.1", f"...and kit.prev is 9.9.1 ({prev_ver})")
 err = up.roll_back(up.installed_layout(os.path.join(root, "kit"), True, os.environ))
 check(err == "" and shim_version() == "moe-cache 9.9.1", f"roll_back makes 9.9.1 current again ({err})")
 
+# PACKAGING-1627 review L-b: the script matches its SHA256SUMS line and no gh can check the build: the update GOES ON (not strict) and says what was checked
+for _n in ("kit.failed", "kit.prev"):      # moved away, not deleted (as above): the next update needs the names free
+    if os.path.isdir(os.path.join(root, _n)): os.rename(os.path.join(root, _n), os.path.join(T, "kept-" + _n + "-lb"))
+rc, out = say_to_str(lambda: up.apply("9.9.1", kit, tag="v9.9.9", yes=True, windows=True, env=dict(genv, FAKE_GH_AUTH="1"), base_url=url(listed_ps1("9.9.9"))))
+check(rc == 0 and "install.ps1 matches the release's SHA256SUMS" in out and shim_version() == "moe-cache 9.9.9", f"L-b: Windows: install.ps1 matches its SHA256SUMS line, no working gh, not strict: the update goes on ({out.strip()[-200:]})")
+
 print("FAIL: " + "; ".join(fails) if fails else "update --apply (Windows): all checks passed")
 print("work folder (not deleted):", T)
 sys.exit(1 if fails else 0)

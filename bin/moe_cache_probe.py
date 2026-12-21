@@ -40,9 +40,9 @@ def looping(text, tokens=None):
         return True
     if isinstance(tokens, list) and len(tokens) >= PROBE_TOKENS:
         ids = [json.dumps(t) for t in tokens]
-        if len(set(ids)) <= 2 or _periodic(ids, 4):
+        if len(set(ids)) <= 2 or _periodic(ids, len(ids) // 2):      # review L-a: up to half the answer, so a digit-split " 41, 42, 41, 42," (period 8 in 16 ids) is caught
             return True      # ENGINE-1617c review L4: " 41, 42, 41, 42," is 3 distinct ids but the same 4 ids twice
-    return len(words) >= 6 and _periodic(words, 3)
+    return len(words) >= 6 and _periodic(words, len(words) // 2)
 
 
 def judge(body):
