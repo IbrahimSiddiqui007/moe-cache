@@ -826,7 +826,8 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     }
 
     // long prompts: run the expert block on the GPU (what llama.cpp's own offload does for batches of 32+ tokens)
-    std::vector<std::pair<ggml_tensor *, ggml_op>> silenced;
+    static thread_local std::vector<std::pair<ggml_tensor *, ggml_op>> silenced;
+    silenced.clear();
     // PREFILL-172: whatever leaves this function (a throw out of the CPU path included), the nodes the GPU block took over get their op back
     auto silenced_undo = mcguard::make_undo([&] {
         for (auto & sl : silenced) {
@@ -838,6 +839,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         return GGML_STATUS_ABORTED;
     }
     be_forward_abort(c);          // the GPU backend may have been started by an earlier graph
+    static thread_local std::vector<ggml_tensor *> seg;
     if (s.cache_on && s.gpu_dev && s.gpu_min_tokens > 0) {
         for (const auto & gr : groups_found) {
             if (!mccompact::gpu_batch(gr.n_tok, s.gpu_min_tokens)) {
@@ -851,7 +853,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                                      : c->gpu_failed ? "GPU blocks are off for the rest of this run after an earlier GPU failure" : "GPU blocks pause after an earlier GPU failure");
                 continue;
             }
-            std::vector<ggml_tensor *> seg;
+            seg.clear();
             c->seg_nomem = false;
             c->seg_why = nullptr;
             const uint64_t gs0 = seg_times ? now_ns() : 0;
@@ -880,7 +882,8 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     }
 
     // repacked experts: tag the weight as living in llama.cpp's repack buffer type while the kernel runs, so it picks the repacked code path
-    std::vector<std::pair<ggml_tensor *, ggml_backend_buffer_t>> tagged;
+    static thread_local std::vector<std::pair<ggml_tensor *, ggml_backend_buffer_t>> tagged;
+    tagged.clear();
     auto tagged_undo = mcguard::make_undo([&] {
         for (auto & tg : tagged) {
             tg.first->buffer = tg.second;

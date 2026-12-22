@@ -528,8 +528,10 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     // idea D11: scratch kept per thread (used only inside this call, so a fused pair's second op reuses it safely), not allocated for every op
     static thread_local std::vector<exec_task_t> all, late;
     static thread_local std::vector<int> task_of;
+    static thread_local std::vector<int32_t> used_e;
     all.clear();
     late.clear();
+    used_e.clear();
     all.reserve((size_t) n_ids * (size_t) n_tok);
     // idea D12: the slot table stays all -1 between ops; only the slots this op touched (the experts in `all`) are reset at the end
     if (task_of.size() < (size_t) w->ne[2]) {
@@ -585,6 +587,9 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
                 nt.rows = w->ne[1];
                 nt.dot = dot;
                 nt.nb01 = w->nb[1];
+                if (ti_ < 0) {
+                    used_e.push_back(e);
+                }
                 ti_ = (int) all.size();
                 all.push_back(nt);
             }
@@ -594,8 +599,8 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
             tk.ncol++;
         }
     }
-    for (const auto & t : all) {
-        task_of[(size_t) ((t.w - (const char *) w->data) / (ptrdiff_t) w->nb[2])] = -1;
+    for (int32_t e : used_e) {
+        task_of[(size_t) e] = -1;
     }
     if (tskip_pct >= 0) {
         test_skip_count(s, tskip_n, tcomp_n);
