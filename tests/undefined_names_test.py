@@ -6,7 +6,7 @@ import builtins, os, symtable, sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 bad = []
-for rel in ("bin/moe_cache.py", "bin/moe_cache_ui.py", "bin/moe_cache_on_demand.py", "bin/moe_cache_launch.py"):
+for rel in ("bin/moe_cache.py", "bin/moe_cache_connect.py", "bin/moe_cache_probe_util.py", "bin/moe_cache_ui.py", "bin/moe_cache_on_demand.py", "bin/moe_cache_launch.py"):
     path = os.path.join(HERE, rel)
     src = open(path, encoding="utf-8").read()
     top = symtable.symtable(src, path, "exec")
