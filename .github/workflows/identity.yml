@@ -138,7 +138,8 @@ jobs:
           python3 tests/bench_record_test.py   # benchmark record (docs/reference/benchmark-template.md): probes, sampler, schema, card lines; fakes
           # bench-report for real (stock / moe-cache / moe-cache / stock on Granite, which fits: plugin forced; no systemd-run needed)
           bin/moe-cache-bench-report granite.gguf --force-plugin --warm --tokens 16 --prompt-tokens 300 --ctx 2048 --out "bench out" | tail -30
-          grep -q "Checks: tokens IDENTICAL; plugin active yes" "bench out"/*.md
+          # TOOLS-1629: "SAME TEXTS" = the same texts on both sides while stock itself varies from run to run on the runner (not the plugin); answers must be readable
+          grep -Eq 'Checks: tokens (IDENTICAL|SAME TEXTS[^;]*); answers readable yes; plugin active yes' "bench out"/*.md
           grep -q '| \*\*Backend\*\* | \*\*CPU only\*\* |' "bench out"/*.md
 
       - name: Control page with the model (GUI1; start, one request, live hit rate, stop through the page)
