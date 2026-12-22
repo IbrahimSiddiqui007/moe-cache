@@ -210,6 +210,7 @@ struct exec_pool_t {
             const int cpu = i < (int) cpus.size() ? cpus[(size_t) i] : -1;
             const int home = i + 1 < (int) ccd.group.size() ? ccd.group[(size_t) i + 1] : 0;
             th.emplace_back([this, cpu, home] {
+                mcthr::mark_own();
 #if defined(__linux__)
                 if (cpu >= 0 && cpu < CPU_SETSIZE) {
                     cpu_set_t set;
@@ -344,7 +345,7 @@ struct exec_pool_t {
         }
         cv.notify_all();
         for (auto & t : th) {
-            if (t.joinable()) { t.join(); }
+            mcthr::join_safe(t);
         }
     }
 };

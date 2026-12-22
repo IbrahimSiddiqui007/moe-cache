@@ -48,9 +48,7 @@
         // LAUNCHER-1396: the read-ahead belongs to the model that was loaded: stop and join its thread (it takes no lock, so joining under mu is safe), and
         // forget what it planned from, so a model loaded again in this process is announced and read ahead again
         pf_stop = true;
-        if (pf_th.joinable()) {      // follows the existing threads' shutdown contract (reader, stats, save, idle threads are joined the same way, also from the static guard); tracked as a separate row
-            pf_th.join();
-        }
+        mcthr::join_locked(pf_th_mu, pf_th);      // ENGINE-1620: under the lock that a (re)start takes too
         {
             std::lock_guard<std::mutex> pl(pf_mu);
             pf_tens.clear();
@@ -361,7 +359,14 @@
         fprintf(stderr, "moe-cache: expert read-ahead: %.2f GiB of the warm start (%s, %zu ranges) are asked for in the background while the model loads (a hint) (MOE_CACHE_PREFETCH_EXPERTS=0 turns it off)\n",
                 bytes / 1073741824.0, preload_on ? "from the usage profile" : "every expert, no profile yet", rs.size());
         try {                // an advisory helper: if the system refuses another thread, the load goes on without it (Codex 0d29a820)
+        std::lock_guard<std::mutex> th_lk(pf_th_mu);
+        if (pf_th.joinable()) {      // ENGINE-1620: a read-ahead of an earlier load still runs (unload and load raced): stop it first; assigning over a joinable thread aborts
+            pf_stop = true;
+            mcthr::join_safe(pf_th);
+            pf_stop = false;
+        }
         pf_th = std::thread([this, rs, bytes] {
+            mcthr::mark_own();
             const auto t0 = std::chrono::steady_clock::now();
             const size_t keep = live_keep;
             const size_t done = mcwarm::run(rs, (size_t) 256 << 20,

@@ -229,6 +229,29 @@ int main() {
         CHECK(s.pf_th.joinable());           // started again for the reloaded model
         s.pf_th.join();
     }
+    // 7. ENGINE-1620 reload stress on the real state: the once-flag reset while the old read-ahead still runs (an unload that raced a load), then a start;
+    // before the fix the start assigned over a joinable std::thread (std::terminate). And unload / load from two threads, many rounds: no abort, all joined
+    {
+        state_t & s = *fresh(path, true);
+        for (int r = 0; r < 200; r++) {
+            announce_all(s);
+            s.prefetch_start();
+            s.pf_started = false;            // the race: the flag is clear but pf_th was never joined
+            s.prefetch_start();              // joins the old one first (fixed), then starts
+        }
+        s.forget_range(nullptr, 0);
+        CHECK(!s.pf_th.joinable());
+        std::atomic<bool> go{true};
+        std::thread unloader([&] { mcthr::mark_own(); for (int r = 0; r < 300 && go; r++) { s.forget_range(nullptr, 0); } });
+        for (int r = 0; r < 300; r++) {
+            announce_all(s);
+            s.prefetch_start();
+        }
+        go = false;
+        unloader.join();
+        s.forget_range(nullptr, 0);
+        CHECK(!s.pf_th.joinable());
+    }
 
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); remove(path.c_str()); return 1; }
     printf("prefetch-state checks passed\n");

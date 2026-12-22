@@ -48,6 +48,7 @@
 #include "mc_sum_claim.h"
 #include "mc_profweight.h"
 #include "mc_exit.h"
+#include "mc_threads.h"
 #include "mc_msg.h"
 #include "mc_pack_check.h"
 #include "mc_ident.h"

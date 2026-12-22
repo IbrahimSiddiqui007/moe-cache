@@ -56,7 +56,7 @@
             }
         }
         peers_on = true;
-        peer_th = std::thread([this] { peer_main(); });
+        peer_th = std::thread([this] { mcthr::mark_own(); peer_main(); });
         fprintf(stderr, "moe-cache: peer registry (PROTOTYPE, not run with two real servers) in %s: the servers there share %.1f GiB; this one's own share is %.1f GiB\n",
                 d, peer_cap / 1073741824.0, peer_share() / 1073741824.0);
     }
@@ -180,9 +180,7 @@
             peer_stop = true;
         }
         peer_cv.notify_all();
-        if (peer_th.joinable()) {
-            peer_th.join();
-        }
+        mcthr::join_safe(peer_th);
         if (peers_on) {
             std::error_code ec;
             std::filesystem::remove(peer_fs(peer_file((long) plat::process_id())), ec);

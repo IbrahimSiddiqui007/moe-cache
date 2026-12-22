@@ -706,7 +706,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             n_io = std::max(0, std::min(63, atoi(v) - 1));
         }
         for (int i = 0; i < n_io; i++) {
-            workers.emplace_back([this, i] { worker_main(i + 1); });
+            workers.emplace_back([this, i] { mcthr::mark_own(); worker_main(i + 1); });
         }
         fprintf(stderr, "moe-cache: cache mode, %.2f GiB, %zu tensors in %s, layers %s\n", budget / 1073741824.0, file_tensors.size(), file, layer_range().c_str());
         if (const char * ex = getenv("MOE_CACHE_EXEC")) {
@@ -753,7 +753,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             const char * hl = getenv("MOE_CACHE_HALFLIFE");
             set_policy(cl, kc ? atoi(kc) : 4, hl ? atof(hl) : 128.0);
             if (rb_on) {
-                rb_th = std::thread([this] { rb_main(); });
+                rb_th = std::thread([this] { mcthr::mark_own(); rb_main(); });
                 fprintf(stderr, "moe-cache: idle rebalance on (after %d ms without a graph, at most %zu MB per idle period)\n", rb_idle_ms, rb_cap_bytes >> 20);
             }
         }
@@ -800,7 +800,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         }
         if (exec_on) {
             for (int i = 0; i < exec_readers; i++) {
-                readers.emplace_back([this] { reader_main(); });
+                readers.emplace_back([this] { mcthr::mark_own(); reader_main(); });
             }
             if (defer_evict) {
                 std::lock_guard<std::mutex> lk(mu);
@@ -827,7 +827,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 sa.sa_handler = [](int) { const char c = 1; const ssize_t r = write(g_stats_pipe[1], &c, 1); (void) r; };   // async-signal-safe: only write()
                 sa.sa_flags = SA_RESTART;
                 sigaction(SIGUSR1, &sa, nullptr);
-                stats_th = std::thread([this] { char c; while (read(g_stats_pipe[0], &c, 1) == 1 && !g_stats_stop) { print_snapshot(); } });   // joined in stop_threads
+                stats_th = std::thread([this] { mcthr::mark_own(); char c; while (read(g_stats_pipe[0], &c, 1) == 1 && !g_stats_stop) { print_snapshot(); } });   // joined in stop_threads
             }
         }
         // idle release (N3): the launcher's on-demand listener sends SIGUSR2 when the server has been idle for a while
@@ -837,7 +837,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             sa.sa_handler = [](int) { const char c = 1; const ssize_t r = write(g_idle_pipe[1], &c, 1); (void) r; };    // async-signal-safe: only write()
             sa.sa_flags = SA_RESTART;
             sigaction(SIGUSR2, &sa, nullptr);
-            idle_th = std::thread([this] { char c; while (read(g_idle_pipe[0], &c, 1) == 1 && !g_stats_stop) { idle_release(); } });
+            idle_th = std::thread([this] { mcthr::mark_own(); char c; while (read(g_idle_pipe[0], &c, 1) == 1 && !g_stats_stop) { idle_release(); } });
         }
 #elif defined(_WIN32)
         // no signals: setting the named event Local\moe-cache-stats-<pid> prints one snapshot (tools/windows_test.ps1 does it before stopping the
@@ -847,7 +847,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             snprintf(name, sizeof(name), "Local\\moe-cache-stats-%lu", plat::process_id());
             g_stats_event = CreateEventA(nullptr, FALSE, FALSE, name);
             if (g_stats_event) {
-                stats_th = std::thread([this] { while (WaitForSingleObject(g_stats_event, INFINITE) == WAIT_OBJECT_0 && !g_stats_stop) { print_snapshot(); } });
+                stats_th = std::thread([this] { mcthr::mark_own(); while (WaitForSingleObject(g_stats_event, INFINITE) == WAIT_OBJECT_0 && !g_stats_stop) { print_snapshot(); } });
             }
         }
         // Windows stops a server by killing it, so the profile save in the destructor never runs: the launcher sets this event first
@@ -858,6 +858,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             g_save_event = CreateEventA(nullptr, FALSE, FALSE, name);
             if (g_save_event) {
                 save_th = std::thread([this] {
+                    mcthr::mark_own();
                     while (WaitForSingleObject(g_save_event, INFINITE) == WAIT_OBJECT_0 && !g_stats_stop) {
                         if (save_profile()) {
                             fprintf(stderr, "moe-cache: usage profile saved (on request)\n");
@@ -872,7 +873,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             snprintf(name, sizeof(name), "Local\\moe-cache-idle-%lu", plat::process_id());
             g_idle_event = CreateEventA(nullptr, FALSE, FALSE, name);
             if (g_idle_event) {
-                idle_th = std::thread([this] { while (WaitForSingleObject(g_idle_event, INFINITE) == WAIT_OBJECT_0 && !g_stats_stop) { idle_release(); } });
+                idle_th = std::thread([this] { mcthr::mark_own(); while (WaitForSingleObject(g_idle_event, INFINITE) == WAIT_OBJECT_0 && !g_stats_stop) { idle_release(); } });
             }
         }
         if (cache_on) {
@@ -906,7 +907,7 @@ struct state_exit_t {
             active = s->graph_active;
             s->mu.unlock();
         }
-        if (mcexit::choose(false, lock_free, active) == mcexit::action::delete_state) {
+        if (mcexit::choose(false, lock_free, active, mcthr::on_own_thread()) == mcexit::action::delete_state) {
             delete s;
         } else {
             // exit() called while a graph is running (Linux: llama-server's second Ctrl+C calls exit(1) from its signal handler, in the middle of a

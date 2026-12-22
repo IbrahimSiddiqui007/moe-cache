@@ -273,17 +273,13 @@
 
     void stop_threads() {
         pf_stop = true;                  // LAUNCHER-1396: the read-ahead thread checks it between 256 MiB batches; joined here, before anything it reads goes away
-        if (pf_th.joinable()) {      // follows the existing threads' shutdown contract (reader, stats, save, idle threads are joined the same way); tracked as a separate row
-            pf_th.join();
-        }
+        mcthr::join_locked(pf_th_mu, pf_th);      // ENGINE-1620: under the lock that a (re)start takes too
         {
             std::lock_guard<std::mutex> lk(mu);
             rb_stop = true;
         }
         rb_cv.notify_all();
-        if (rb_th.joinable()) {
-            rb_th.join();
-        }
+        mcthr::join_safe(rb_th);
         peers_stop();
         {
             std::lock_guard<std::mutex> lk(mu);
@@ -295,7 +291,7 @@
         }
         rq_cv.notify_all();
         for (auto & t : readers) {
-            if (t.joinable()) { t.join(); }
+            mcthr::join_safe(t);
         }
         for (auto & j : rq) {
             delete j.pk;
@@ -323,9 +319,7 @@
             g_idle_pipe[1] = -1;
             plat::wake_pipe_finish(fd);      // wakes the idle thread, which then exits (joined below: it uses this state)
         }
-        if (stats_th.joinable()) {
-            stats_th.join();
-        }
+        mcthr::join_safe(stats_th);
 #elif defined(_WIN32)
         g_stats_stop = true;
         if (g_stats_event) {
@@ -338,12 +332,8 @@
             SetEvent(g_idle_event);          // wakes the idle thread, which then exits
         }
         // joined, not detached: neither may run on after this state (and its mutex) is gone; then the events can be closed
-        if (stats_th.joinable()) {
-            stats_th.join();
-        }
-        if (save_th.joinable()) {
-            save_th.join();
-        }
+        mcthr::join_safe(stats_th);
+        mcthr::join_safe(save_th);
         if (g_stats_event) {
             CloseHandle(g_stats_event);
             g_stats_event = nullptr;
@@ -354,9 +344,7 @@
         }
 #endif
         pool.reset();                        // after the snapshot thread is joined: its stats JSON reads the pool
-        if (idle_th.joinable()) {
-            idle_th.join();
-        }
+        mcthr::join_safe(idle_th);
 #ifdef _WIN32
         if (g_idle_event) {
             CloseHandle(g_idle_event);
@@ -369,7 +357,7 @@
         }
         wcv.notify_all();
         for (auto & t : workers) {
-            if (t.joinable()) { t.join(); }
+            mcthr::join_safe(t);
         }
     }
 
