@@ -1,8 +1,13 @@
 // moe-cache plugin part: state_t (continued, included inside the class body by mc_state.inl): background expert reads, the stats snapshot, the reader pool.
     // ---- executor: background expert reads ----
     void reader_main() {
-        static thread_local char * bounce = nullptr;
-        static thread_local size_t bounce_size = 0;
+        char * bounce = nullptr;
+        size_t bounce_size = 0;
+        auto bounce_free = mcguard::make_undo([&] {
+            plat::aligned_free_page(bounce);
+            bounce = nullptr;
+            bounce_size = 0;
+        });
         for (;;) {
             io_job_t j;
             {
@@ -54,19 +59,20 @@
                 load_cv.notify_all();
                 continue;
             }
+            std::unique_ptr<std::vector<int>> more_guard(j.more);
             read_job(j, bounce);
             ns_read += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - r0).count();
             {
                 std::lock_guard<std::mutex> lk(mu);
                 pending_bytes = pending_bytes > j.nb2 ? pending_bytes - j.nb2 : 0;
                 __atomic_store_n(&nodes[(size_t) j.node].loading, false, __ATOMIC_RELEASE);
-                if (j.more) {
-                    for (int nd : *j.more) {
+                if (more_guard) {
+                    for (int nd : *more_guard) {
                         __atomic_store_n(&nodes[(size_t) nd].loading, false, __ATOMIC_RELEASE);
                     }
                 }
             }
-            delete j.more;
+            more_guard.reset();
             load_cv.notify_all();
         }
     }
@@ -288,6 +294,11 @@
         for (auto & t : readers) {
             if (t.joinable()) { t.join(); }
         }
+        for (auto & j : rq) {
+            delete j.pk;
+            delete j.more;
+        }
+        rq.clear();
         discard_releases();              // what the readers left: no system calls at teardown
         if (stats) { print_exec_times(); }
 #ifdef __linux__
