@@ -42,9 +42,16 @@ check(mb.summarize([run("stock", "a"), run("moe-cache", "b")], exact=False)["ide
 # TOOLS-1629: ABBA with the text changing by place in time (Windows CI 12-21): the same two texts on both sides are not DIFFERENT
 sT = mb.summarize([run("stock", "a"), run("moe-cache", "a"), run("moe-cache", "b"), run("stock", "b")], exact=True)
 check(sT["identity"].startswith("SAME TEXTS") and "2 different texts" in sT["identity"] and sT["readable"] is True, f"TOOLS-1629: the same two texts on both sides: SAME TEXTS, readable ({sT['identity'][:60]})")
-check(mb.summarize([run("stock", "a"), run("moe-cache", "a"), run("moe-cache", "c"), run("stock", "b")], exact=True)["identity"] == "DIFFERENT", "TOOLS-1629: a text only on one side is still DIFFERENT")
+check(mb.summarize([run("stock", "a"), run("moe-cache", "c"), run("moe-cache", "c"), run("stock", "a")], exact=True)["identity"] == "DIFFERENT", "TOOLS-1629: a text only on one side (stock steady) is still DIFFERENT")
 check(mb.summarize([run("stock", "log log log log.: log log log log.:"), run("moe-cache", "log log log log.: log log log log.:")], exact=True)["readable"] is False, "TOOLS-1629: a loop on both sides is not readable")
 check(mb.summarize([run("stock", ""), run("moe-cache", "")], exact=True)["readable"] is False, "TOOLS-1629: empty answers are not readable")
+# TOOLS-1636: L1 stock differing from itself is not judged; L3 an answer that starts well and then loops is not readable; M1 both arms get the same exact flags
+sN = mb.summarize([run("stock", "a"), run("moe-cache", "c"), run("moe-cache", "c"), run("stock", "b")], exact=True)["identity"]
+check(sN.startswith("not judged: stock itself gave 2 different texts"), f"TOOLS-1636 L1: stock differs from itself and moe-cache differs: not judged ({sN[:70]})")
+good_then_loop = "The water cycle starts when the sun heats the ocean and water rises as vapour into the air, " + "and then then then then then then then then then then then then then then then"
+check(mb.summarize([run("stock", good_then_loop), run("moe-cache", good_then_loop)], exact=True)["readable"] is False, "TOOLS-1636 L3: a good start followed by a loop is not readable")
+check(mb.summarize([run("stock", "The water cycle starts when the sun heats the ocean and water rises as vapour; clouds form, rain falls, rivers return it to the sea."), run("moe-cache", "x y")], exact=True)["readable"] is True, "TOOLS-1636 L3: normal text stays readable")
+check(mb.BENCH_NO_DRAFTING == ("--no-mtp", "--no-ngram") and mb.BENCH_EXACT_ARGS == ("--exact", "--no-long-prompt"), "TOOLS-1636: the bench arm flags are drafting off, and --exact --no-long-prompt when identity is judged")
 check(mb.summarize([run("stock", "a"), {"mode": "moe-cache", "error": "x"}], exact=True)["identity"].startswith("not checked"), "identity not checked when a side failed")
 
 # 4. the whole command with fakes: sections in order, privacy, files, exit codes
@@ -59,8 +66,10 @@ calls = []
 saved = (mb.doctor_facts, mb.launcher_plan, mb.run_one, mb.server_info, ui.flush_model_cache, ui.header_quant, mb.mc.port_busy)
 
 
+EXTRAS = []
 def fake_run(model_, mode, a, port, text="Once upon a time"):
     calls.append(mode)
+    EXTRAS.append(list(a.extra))
     return {"mode": mode, "decode": 10.0 if mode == "stock" else 20.0, "prefill": 100.0, "prompt_tokens": 2000, "ttft_s": 1.0, "text": FAKE_TEXT[mode],
             "plugin_active": mode == "moe-cache", "hit_rate": 90.0 if mode == "moe-cache" else None, "load_s": 5.0, "error": "",
             **({"agent_ttft_s": [9.0, 1.0, 0.5] if mode == "stock" else [4.0, 0.8, 0.4], "agent_decode": [10.0, 10.0, 10.0]} if getattr(a, "scenario", "") == "agent" else {})}
@@ -167,7 +176,9 @@ try:
     flush_ok[0] = True
 
     FAKE_TEXT["moe-cache"] = "other"
+    del EXTRAS[:]
     rc = mb.bench_report([model, "--out", out, "--warm"])
+    check(EXTRAS and all("--exact" in e_ and "--no-long-prompt" in e_ for e_ in EXTRAS), f"TOOLS-1636: in the exact mode every arm runs with --exact --no-long-prompt ({len(EXTRAS)} arms)")
     md = open(os.path.join(out, sorted(f for f in os.listdir(out) if f.endswith(".md"))[-1]), encoding="utf-8").read()
     check(rc == 0 and "tokens DIFFERENT" in md and "tokens differ: stock and moe-cache ran" in md, "different tokens: reported with the explanation, exit 0")
     FAKE_TEXT["moe-cache"] = "same"
