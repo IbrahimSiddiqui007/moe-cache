@@ -100,6 +100,14 @@ for name, body, want in (("new", b"x" * (5 << 20) + b"I sched_new: sharing the c
     check(got is want, f"draft_compute_shared: {name} build -> {got} (the line found past a 4 MiB read block: {name == 'new'})")
     if want:
         check(mcl.draft_compute_shared(os.path.join(d, "llama-server"), ["--moe-cache-mib", "1024"]) is False, "draft_compute_shared: --moe-cache-mib (GPU expert cache borrow) -> False")
+# critic 94a80126 F1: b13565 shares only when sched_shareable() holds (src/llama-context.cpp): every other case keeps the full draft reserve
+dnew = [d for d in os.listdir(tempfile.gettempdir()) if d.startswith("share-new-")]
+lsn = os.path.join(tempfile.gettempdir(), sorted(dnew)[-1], "llama-server")
+for args, env, ndev, why in (([], {"LLAMA_SHARE_COMPUTE_BUFFERS": "0"}, 1, "LLAMA_SHARE_COMPUTE_BUFFERS=0"), ([], {"LLAMA_SHARE_COMPUTE_BUFFERS": "abc"}, 1, "LLAMA_SHARE_COMPUTE_BUFFERS=abc (atoi reads 0)"),
+                             ([], {}, 2, "two devices (pipeline parallelism possible)"), (["-sm", "tensor"], {}, 1, "-sm tensor"), (["--split-mode=tensor"], {}, 1, "--split-mode=tensor"),
+                             (["--device", "Vulkan0,Vulkan1"], {}, 1, "--device with two GPUs")):
+    check(mcl.draft_compute_shared(lsn, args, n_devices=ndev, env=env) is False, f"draft_compute_shared: {why} -> False (the full draft reserve)")
+check(mcl.draft_compute_shared(lsn, ["-sm", "layer", "--device", "Vulkan1"], env={"LLAMA_SHARE_COMPUTE_BUFFERS": "1"}) is True, "draft_compute_shared: one device, layer split, the switch at 1 -> True")
 check(mcl.draft_compute_shared("/nonexistent/llama-server", []) is False, "draft_compute_shared: an unreadable build -> False (the old, larger reserve)")
 print("mtp_budget_test:", "ok" if not bad else f"{bad} failure(s)")
 sys.exit(1 if bad else 0)

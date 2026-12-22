@@ -4994,7 +4994,8 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     # (Windows commit: commit_stage counts the whole server after the plan; the old fixed 4 GiB cap of the pool is gone, LAUNCHER-991)
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}
     kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the first card keeps the full long-prompt block room, as the one-card plan does (LAUNCHER-1303/1236)
-    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra, getattr(a, "draft_ls", None)) if mtp_in_args(extra) else None, mtp_draft_shared=mtp_in_args(extra) and draft_compute_shared(shutil.which(a.llama_server or "") or a.llama_server or "", extra), draft_model=user_draft_spec(a, extra, model, getattr(a, "draft_ls", None)), mtp_head_loaded=getattr(a, "mtp_head_always", True))      # LAUNCHER-813
+    # LAUNCHER-1635 (critic 94a80126 F1): more than one device can mean pipeline parallelism, where llama.cpp does not share: mtp_draft_shared=False, the full draft reserve
+    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra, getattr(a, "draft_ls", None)) if mtp_in_args(extra) else None, mtp_draft_shared=False, draft_model=user_draft_spec(a, extra, model, getattr(a, "draft_ls", None)), mtp_head_loaded=getattr(a, "mtp_head_always", True))      # LAUNCHER-813
     # LAUNCHER-1480 (Codex d061ace4 B2): the split is sized for the micro-batch the command will run: your -ub after -- (layers_stage returns no -ub for it) or --ub,
     # capped as llama.cpp caps it; else the launcher's own -ub
     bp = batch_plan(a, extra, ctx)
@@ -6501,13 +6502,31 @@ DRAFT_SHARE_MARK = b"sharing the compute buffers of the parent context"
 _draft_share_memo = {}
 
 
-def draft_compute_shared(ls, extra=()):
+def _share_env_off(env=None):
+    """LAUNCHER-1635 (critic 94a80126 F1): llama.cpp reads LLAMA_SHARE_COMPUTE_BUFFERS with atoi(): a value that reads as 0 turns the sharing off."""
+    v = (os.environ if env is None else env).get("LLAMA_SHARE_COMPUTE_BUFFERS")
+    if v is None:
+        return False
+    m = re.match(r"\s*[+-]?\d+", v)
+    return int(m.group(0)) == 0 if m else True          # atoi of a non-number is 0
+
+
+def draft_compute_shared(ls, extra=(), n_devices=1, env=None):
     """LAUNCHER-1635: True when this llama.cpp build lets the MTP draft context use the target's compute buffers (newer llama.cpp, src/llama-context.cpp sched_shared_parent;
     found by the log line it prints, in the llama library next to llama-server or in the server program itself) and the command has no GPU expert cache (--moe-cache-mib:
     the cache's borrow turns the sharing off). The planner then counts the draft as KV + h_nextn, not as a context with its own compute buffer (laptop, Qwen4-35B-A3B
     UD-IQ3_XXS, 8k, b13565: 870 MiB planned against 84 MiB used). Unreadable files = False: the old, larger reserve (the safe side)."""
-    if any(str(x).startswith("--moe-cache-mib") for x in (extra or ())):
+    # the cases where b13565 does not share (src/llama-context.cpp sched_shareable / sched_shared_parent; critic 94a80126 F1): the GPU expert cache's borrow,
+    # LLAMA_SHARE_COMPUTE_BUFFERS=0, pipeline parallelism (more than one device; every multi-GPU plan counts, the safe side) and split-mode tensor
+    args = [str(x) for x in (extra or ())]
+    if any(x.startswith("--moe-cache-mib") for x in args) or _share_env_off(env) or int(n_devices or 1) > 1:
         return False
+    for i, x in enumerate(args):
+        val = x.split("=", 1)[1] if "=" in x else (args[i + 1] if i + 1 < len(args) else "")
+        if x.split("=", 1)[0] in ("-sm", "--split-mode") and val.strip().lower() == "tensor":
+            return False
+        if x.split("=", 1)[0] in ("-dev", "--device") and "," in val:
+            return False
     try:
         d = os.path.dirname(os.path.abspath(ls))
         cands = [ls] + [os.path.join(dd, f) for dd in (d, os.path.join(os.path.dirname(d), "lib")) if os.path.isdir(dd) for f in sorted(os.listdir(dd))
@@ -10226,7 +10245,7 @@ def ngram_verify(a, cmd):
 HANDOVER_DEFAULT_ON = False          # CACHE-1421 hand-over default (owner box E-169 12-20 "Confirm, then default"): opt-in (MOE_CACHE_HANDOVER=1) until the PC confirm run on the launcher path passes; then main flips it
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
-HANDOVER_PATCH_DIGEST = "a7fb5fd531b7c5ab"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
+HANDOVER_PATCH_DIGEST = "1de73fd28ea89302"       # PATCH-1336: the b13565 port of 0099/0101/0107, re-reviewed by the batch critic of 94a80126 (Sonnet 5.5) on laptop Vulkan only; the 0107 PC proof (plan item 060) is still owed and HANDOVER_DEFAULT_ON stays False until it passes (was a7fb5fd531b7c5ab, b12969). First 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
 HANDOVER_CTX_BANDS = ((8192, 8193), (65536, 131073))          # measured (typed env, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): 8192 (n=2/setting), 64k (n=2), 128k (n=1); 16k-32k and 33k-63k are NOT measured; agent mode is not (R21 F1, F6; main 12-20)
 HANDOVER_AGENT_OK = False
 HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")

@@ -30,7 +30,7 @@ for crash_first in (False, True):
     open(fake, "w").write(f"#!{sys.executable}\n" + body)
     os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
     a = types.SimpleNamespace(perplexity=fake, model="m.gguf", text="t.txt", chunks=3, ngl="99", n_cpu_moe="999", common_args="")
-    qg.EXIT_CRASHES.clear()
+    qg.EXIT_CRASHES.clear(); qg.EXIT_CRASH_ARMS.clear()
     log = os.path.join(d, "kl.log")
     try:
         out = qg.run_ppl(a, "base.kld", True, {}, [], log)
@@ -39,6 +39,22 @@ for crash_first in (False, True):
         got = f"exit {e.code}"
     want = "exit 2" if crash_first else "used"
     check(got == want, f"run_ppl, fake binary {'crashes before printing' if crash_first else 'prints, then crashes'}: {got} (want {want})")
+# critic 94a80126 F3: crashes are counted per arm with a ceiling, and a candidate-only crash is not reported as the driver's
+body = f"import os, signal, sys\nsys.stdout.write({KL!r}); sys.stdout.flush()\nos.kill(os.getpid(), signal.SIGSEGV)\n"
+open(fake, "w").write(f"#!{sys.executable}\n" + body); os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
+qg.EXIT_CRASHES.clear(); qg.EXIT_CRASH_ARMS.clear(); qg.EXIT_CRASH_MAX = 1
+qg.run_ppl(a, "base.kld", True, {}, [], os.path.join(d, "kl_candidate.log"))
+check(qg.EXIT_CRASH_ARMS == {"candidate": 1}, f"the crash is counted for the candidate arm [{qg.EXIT_CRASH_ARMS}]")
+check(qg.exit_crash_verdict(qg.EXIT_CRASH_ARMS).startswith("candidate only"), "candidate crashed, base and floor did not: the verdict says it cannot be told from a candidate bug")
+try:
+    qg.run_ppl(a, "base.kld", True, {}, [], os.path.join(d, "kl_candidate.log")); got = "used"
+except SystemExit as e:
+    got = f"exit {e.code}"
+check(got == "exit 2", f"a second exit crash of the same arm passes the ceiling of 1: {got} (want exit 2)")
+check(qg.exit_crash_verdict({"floor": 1}).startswith("seen in a non-candidate"), "a floor-arm crash alone: consistent with the driver's exit crash")
+check(qg.exit_crash_verdict({"candidate": 1, "base": 1}).startswith("seen in a non-candidate"), "candidate and base crashed: consistent with the driver's exit crash")
+check(qg.exit_crash_verdict({}) == "none", "no crash: none")
+check(qg.exit_crash_arm("/x/kl_stock.log") == "base" and qg.exit_crash_arm("kl_plugin_base.log") == "base" and qg.exit_crash_arm("kl_floor.log") == "floor", "arm names from the log names")
 shutil.rmtree(d, ignore_errors=True)
 print("quality_gate exit-crash checks:", "all passed" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

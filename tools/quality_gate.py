@@ -361,15 +361,38 @@ def run_ppl(a, base_file, test, env, extra, log, ub=None, drop=()):
     print(f"  done in {time.time() - t:.0f} s, exit {p.returncode}", flush=True)
     if p.returncode != 0 and exit_crash_after_results(p.returncode, p.stdout, "--kl-divergence" in cmd):
         EXIT_CRASHES.append(os.path.basename(log))
-        print(f"  note: llama-perplexity crashed at exit (exit {p.returncode}) after it had printed all of its results; the results are used. "
-              "Seen on our Linux test laptop with the NVIDIA driver 620.85: the driver frees its shader compiler's memory at exit while its own compile thread "
-              "still reads it (found by AddressSanitizer; stock llama.cpp crashes the same way)", flush=True)
+        arm = exit_crash_arm(log)
+        EXIT_CRASH_ARMS[arm] = EXIT_CRASH_ARMS.get(arm, 0) + 1
+        print(f"  note: llama-perplexity crashed at exit (exit {p.returncode}) after it had printed all of its results; the results are used "
+              f"({arm} arm: {EXIT_CRASH_ARMS[arm]} of at most {EXIT_CRASH_MAX} such crashes). Seen on our Linux test laptop with the NVIDIA driver 620.85: AddressSanitizer "
+              "found a driver thread reading memory that was freed during exit (one report; stock llama.cpp crashes the same way); a crash here cannot by itself be told "
+              "from a memory bug of the run", flush=True)
+        if EXIT_CRASH_ARMS[arm] > EXIT_CRASH_MAX:
+            print(f"FAIL: the {arm} arm crashed at exit {EXIT_CRASH_ARMS[arm]} times (ceiling {EXIT_CRASH_MAX}, --exit-crash-max): too many to treat as the driver's exit crash; log", log)
+            sys.exit(2)
     elif p.returncode != 0:
         print("FAIL: llama-perplexity failed; log", log); print("\n".join(p.stdout.splitlines()[-25:])); sys.exit(2)
     return p.stdout
 
 
 EXIT_CRASHES = []   # logs of runs that crashed only at exit, after their results (written into gate.json)
+EXIT_CRASH_ARMS = {}  # critic 94a80126 F3: such crashes per arm (base, candidate, floor)
+EXIT_CRASH_MAX = 1    # per arm, set by --exit-crash-max: more crashes than this in one arm stop the gate (each arm's llama-perplexity normally runs once)
+
+
+def exit_crash_arm(log):
+    n = os.path.basename(log)
+    return "candidate" if "candidate" in n else "floor" if "floor" in n else "base" if ("stock" in n or "base" in n) else n
+
+
+def exit_crash_verdict(arms):
+    """critic 94a80126 F3: a candidate that crashed at exit while no other arm of the same gate did is not explained by the driver's exit crash (which hits every arm
+    alike): the gate says so instead of a plain pass."""
+    if not arms:
+        return "none"
+    if arms.get("candidate") and not any(v for k, v in arms.items() if k != "candidate"):
+        return "candidate only: the base and floor arms did not crash at exit, so a driver race cannot be told from a memory bug of the candidate; re-run the gate"
+    return "seen in a non-candidate arm too (consistent with the driver's exit crash)"
 
 
 def exit_crash_after_results(rc, text, kl):
@@ -454,6 +477,7 @@ def main():
     ap.add_argument("--no-ram-check", action="store_true", help="skip the host-RAM check of the window's logits before the first run")
     ap.add_argument("--no-floor", action="store_true", help="skip the floor arm (f16 KV, -ub halved): the verdict is then the old absolute rule")
     ap.add_argument("--window", type=int, default=512, help="tokens per scored KL window (default 512, the gate protocol; 32768 / 65536 to judge a KV cache at the context where it runs; the text needs chunks x window tokens)")
+    ap.add_argument("--exit-crash-max", type=int, default=1, help="crashes at exit after the results that one arm may have before the gate stops (default 1)")
     ap.add_argument("--chunks", type=int, default=3); ap.add_argument("--text", help="text for the KL run (default: README + docs of this repo)")
     ap.add_argument("--tasks-file", default=os.path.join(HERE, "quality_tasks.json")); ap.add_argument("--no-tasks", action="store_true"); ap.add_argument("--no-kl", action="store_true")
     ap.add_argument("--no-think", action="store_true"); ap.add_argument("--port", type=int, default=8098)
@@ -465,6 +489,8 @@ def main():
     ap.add_argument("--common-args", default="", help="llama.cpp arguments for stock AND candidate (e.g. --no-repack)")
     ap.add_argument("--ram-env", action="append", default=[], help="K=V for BOTH plugin runs (e.g. MOE_CACHE_SIZE_GIB=0.2)")
     a = ap.parse_args()
+    global EXIT_CRASH_MAX
+    EXIT_CRASH_MAX = max(0, int(a.exit_crash_max))
     if a.stock_only and not a.cache_dir:
         sys.exit("--stock-only needs --cache-dir")
     if not a.lib and not a.no_plugin:
@@ -641,6 +667,10 @@ def main():
         sys.exit(0)
     res["pass"] = not fails
     res["exit_crashes_after_results"] = EXIT_CRASHES
+    res["exit_crashes_by_arm"] = EXIT_CRASH_ARMS
+    res["exit_crash_verdict"] = exit_crash_verdict(EXIT_CRASH_ARMS)
+    if res["exit_crash_verdict"].startswith("candidate only"):
+        print(f"WARNING: exit crash {res['exit_crash_verdict']}", flush=True)
     json.dump(res, open(os.path.join(a.out, "gate.json"), "w"), indent=1)
     print(json.dumps(res))
     if fails and a.report_only:
