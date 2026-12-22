@@ -7233,6 +7233,67 @@ def kv_fit_entry(pair, kv_k, kv_v=None, model=None):
 LAUNCHER_CACHE = [False]       # set by gpu_cache_stage when the LAUNCHER (--gpu-cache auto / MIB) added --moe-cache-mib; a user's own `-- --moe-cache-mib` leaves it False
 
 
+LAZY_AUTO_MIN = 4 * 2**30       # llama.cpp b13565 lazy_read::add: in --lazy-mode auto a TENSOR_READ_LAZY tensor above 4 GiB is read on demand (never prefetched, never MAP_POPULATE)
+
+
+def lazy_table_bytes(model):
+    """LAUNCHER-1010: bytes of the per-layer token-embedding tables (per_layer_token_embd: Flash-Next's 28.8 GB n-gram table, Gemma 4's PLE) that llama.cpp reads
+    lazily in its default --lazy-mode auto (each tensor above LAZY_AUTO_MIN); 0 when there is none or the header cannot be read."""
+    try:
+        planner_path()
+        import gguf_plan as gp_
+        return sum(sz for p in gp_.shards(model) for name, sz in gp_.read_tensors(p) if "per_layer_token_embd" in name and sz > LAZY_AUTO_MIN)
+    except Exception:
+        return 0
+
+
+def lazy_table_plan(table, load_mode, by_rule, igpu, lazy_user):
+    """LAUNCHER-1010 (pure): what keeps a big sparse table (table bytes) out of RAM at start. llama.cpp b13565 maps it lazily and leaves it out of the whole-file
+    prefetch (patch 0097 or not: madvise WILLNEED / PrefetchVirtualMemory cover only the other ranges, MAP_POPULATE is skipped, the table gets MADV_RANDOM),
+    UNLESS lazy reads are off: --lazy-mode off, or a load without mmap (none, mlock; or auto, which drops mmap) on a machine whose GPU has no mmap support (an
+    integrated GPU: Vulkan and CUDA report it), when the whole table is read into RAM. Returns (the --load-mode to use instead or None, the start line or None)."""
+    if not table:
+        return None, None
+    gb = f"{table / 1e9:.1f} GB"
+    if str(lazy_user or "").lower() == "off":
+        return None, (f"moe-cache: note: --lazy-mode off: the model's {gb} per-layer embedding table is read into RAM at start (llama.cpp's default, auto, reads "
+                      "its rows from the file when a token needs them)")
+    no_mmap = str(load_mode or "auto").lower() in ("none", "mlock", "auto")
+    if no_mmap and igpu:
+        if by_rule:
+            return "mmap", (f"moe-cache: --load-mode mmap kept: without mmap, llama.cpp turns its lazy reads off on an integrated GPU and would read the model's {gb} "
+                            "per-layer embedding table into RAM at start (LAUNCHER-1010)")
+        return None, (f"moe-cache: note: --load-mode {load_mode or 'auto'} on an integrated GPU: llama.cpp turns its lazy reads off, so the model's {gb} per-layer "
+                      "embedding table is read into RAM at start; --load-mode mmap keeps it in the file")
+    return None, f"moe-cache: the model's {gb} per-layer embedding table stays in the file: llama.cpp reads its rows when a token needs them (lazy, not prefetched at start)"
+
+
+def lazy_table_stage(cmd, extra, model, machine, ls, by_rule):
+    """LAUNCHER-1010, after the load-mode rules: one line for a model with a big lazy table, and the launcher's own --load-mode none undone where it would read the
+    whole table into RAM. Nothing for any other model (no extra probe, no line)."""
+    table = lazy_table_bytes(model)
+    if not table:
+        return
+    user_lm = arg_after(extra, "--load-mode", "-lm")
+    mode = user_lm or (cmd[cmd.index("--load-mode") + 1] if "--load-mode" in cmd else None)
+    igpu = False
+    if str(mode or "auto").lower() in ("none", "mlock", "auto"):
+        try:
+            listing = machine.list_devices(ls) or ""
+            devs = re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL)\d*): (.+?) \(", listing, re.M)
+            dev = arg_after(extra, "--device", "-dev")
+            used = [d for d in devs if not dev or d[0] in str(dev).split(",")]
+            igpu = bool(used) and any(is_igpu_name(d[1].strip()) for d in used) and str(dev or "").lower() != "none"
+        except Exception:
+            igpu = False
+    new, line = lazy_table_plan(table, mode, by_rule and not user_lm, igpu, arg_after(extra, "--lazy-mode", "-lzm"))
+    if new and "--load-mode" in cmd:
+        cmd[cmd.index("--load-mode") + 1] = new
+        LOAD_NONE_BY_RULE[0] = False
+    if line:
+        say(line)
+
+
 def load_mode_cache_none(a, cmd, extra, machine, model, cram):
     """CACHE-1187 / LAUNCHER-1188: when the launcher itself turns on llama.cpp's GPU expert cache (--gpu-cache auto / MIB, stock engine) for a MoE model that fits the RAM the
     server may use, the load is `--load-mode none` instead of mmap. Measured once (laptop 4060, 35B IQ3_XXS, b12207, single request at 8k and 60k, stock cache 3000 with and without it,
@@ -10066,6 +10127,7 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
             say("moe-cache: " + why)
+    lazy_table_stage(cmd, extra, model, machine, ls, by_rule="--load-mode" in cmd and cmd[cmd.index("--load-mode") + 1] == "none")      # LAUNCHER-1010
     if method == "none (stock)":
         pass
     elif ncmoe == "0":
