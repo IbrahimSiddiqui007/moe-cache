@@ -101,6 +101,44 @@ for dub, dcomp, want in ((512, 226.41, 370.53), (2048, 659.82, 803.94)):
     check(abs((dr.get("draft_mib") or 0) - want) < 0.1 and dr.get("parse") == lr.DRAFT_PARSE and dr.get("draft_ub") == dub,
           f"Recorder (real lines, draft ub {dub}): drafts entry {want} MiB with the parse mark [{dr}]")
 
+# 1e2. LAUNCHER-1635: real llama-server lines of b13565 (our laptop, Qwen4-35B-A3B UD-IQ3_XXS, 8k, plugin, 2026-12-22, p5b/draft_parts_plugin_server.log): the draft shares the
+# target's compute buffers ("sharing the compute buffers of the parent context") and prints the target's compute size; the draft adds only KV 16 + 4 and h_nextn 64.12
+SHARED_LOG = ["I llama_context: n_ctx                 = 8192", "I llama_context: n_ubatch              = 2048",
+              "I llama_kv_cache:    Vulkan1 KV buffer size =   160.00 MiB", "I llama_memory_recurrent:    Vulkan1 RS buffer size =   272.53 MiB",
+              "I llama_kv_cache:    Vulkan1 KV buffer size =    40.00 MiB", "I sched_reserve:    Vulkan1 compute buffer size =   427.06 MiB",
+              "I sched_reserve:  MOE_CACHE compute buffer size =   242.06 MiB", "I sched_reserve: Vulkan_Host compute buffer size =   104.65 MiB",
+              "I common_speculative_init_result: creating MTP draft context against the target model '/m/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf'",
+              "I llama_context: n_ctx                 = 8192", "I llama_context: n_ubatch              = 512",
+              "I llama_kv_cache:    Vulkan1 KV buffer size =    16.00 MiB", "I llama_kv_cache:    Vulkan1 KV buffer size =     4.00 MiB",
+              "I sched_new: sharing the compute buffers of the parent context",
+              "I sched_reserve:    Vulkan1 compute buffer size =   427.06 MiB", "I sched_reserve:  MOE_CACHE compute buffer size =   242.06 MiB",
+              "I sched_reserve: Vulkan_Host compute buffer size =   104.65 MiB",
+              "I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 8192, kv_unified = 'true'",
+              "I spec common_specu: adding speculative implementation 'draft-mtp'",
+              "I h_nextn_dev_alloc:    Vulkan1 h_nextn buffer size =    64.12 MiB",
+              "I sched_reserve:    Vulkan1 compute buffer size =   427.06 MiB",
+              "I srv  server_run_i: model loaded"]
+srec = lr.parse_log(SHARED_LOG)
+check(srec.get("draft_compute_shared") and abs((srec.get("draft_mib") or 0) - 84.12) < 0.1 and abs((srec.get("draft_shared_compute_mib") or 0) - 427.06) < 0.1,
+      f"parse_log (b13565, shared compute): draft 84.12 MiB, the target's 427.06 kept apart [{srec.get('draft_mib')}, {srec.get('draft_shared_compute_mib')}] (the old parse gave 511.2)")
+CSH = tempfile.mkdtemp(prefix="loadrec-shared-")
+r = lr.Recorder({"cache_dir": CSH, "machine": "m", "build": "b", "model": "mod", "ctx": 8192, "ub": 2048, "kv": False,
+                 "engine": "plugin", "mtp": True, "gpu_expert_mib": 3000, "free_plan_mib": 7000, "free_source": "nvidia-smi", "n_cpu_moe": 32, "free_now_mib": 6900})
+for line in SHARED_LOG:
+    r.feed(line)
+sent = r.finish()
+sdr = sent.get("drafts") or {}
+check(abs((sdr.get("draft_mib") or 0) - 84.1) < 0.1 and sdr.get("shared_compute_mib") == 427.1 and sdr.get("parse") == lr.DRAFT_PARSE == 3,
+      f"Recorder (b13565 lines through feed's filter): drafts entry 84.1 MiB, shared compute 427.1, parse 3 [{sdr}]")
+lr.save(CSH, "m", "b", "mod", 8192, 2048, False, "plugin", True, sent)
+lk = lr.lookup(CSH, "m", "b", "mod", 8192, 2048, False, "plugin", True, draft_ub=512)
+check(abs((lk.get("draft_mib") or 0) - 84.1) < 0.1 and lk.get("draft_shared_compute_mib") == 427.1, f"lookup: the shared draft and its shared compute come back [{lk.get('draft_mib')}, {lk.get('draft_shared_compute_mib')}]")
+C2 = tempfile.mkdtemp(prefix="loadrec-parse2-")
+lr.save(C2, "m", "b", "mod", 8192, 2048, False, "plugin", True, {"drafts": {"draft_mib": 511.2, "draft_ub": 512, "at": "2026-12-22 08:36", "parse": 2}})
+check(lr.lookup(C2, "m", "b", "mod", 8192, 2048, False, "plugin", True, draft_ub=512).get("draft_mib") is None, "lookup: a parse-2 record (it counted a shared compute buffer, 511.2 MiB) is skipped")
+check(lr.parse_log(real_log(512, 226.41)).get("draft_compute_shared") is None and abs(lr.parse_log(real_log(512, 226.41)).get("draft_mib") - 370.53) < 0.1,
+      "parse_log: an older build without the sharing line keeps counting the draft's own compute (370.53 MiB)")
+
 nd = lr.parse_log(MTP_LOG[:-1])          # critic 47a21bb3: no end line (another build's order, or a failed load): the draft section may hold target lines
 check(nd.get("mtp_draft") and "draft_mib" not in nd and "drafts" not in lr.entries(nd, 32768, 2048, False, "plugin", True, 0, 7000, "nvidia-smi"),
       "parse_log: a draft section with no end line gives no draft figure (and no drafts entry)")

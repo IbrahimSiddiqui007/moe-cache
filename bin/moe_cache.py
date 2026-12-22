@@ -4994,7 +4994,7 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     # (Windows commit: commit_stage counts the whole server after the plan; the old fixed 4 GiB cap of the pool is gone, LAUNCHER-991)
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}
     kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the first card keeps the full long-prompt block room, as the one-card plan does (LAUNCHER-1303/1236)
-    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra, getattr(a, "draft_ls", None)) if mtp_in_args(extra) else None, draft_model=user_draft_spec(a, extra, model, getattr(a, "draft_ls", None)), mtp_head_loaded=getattr(a, "mtp_head_always", True))      # LAUNCHER-813
+    kw.update(mtp=mtp_in_args(extra), mtp_draft_ub=draft_ub_of(extra, getattr(a, "draft_ls", None)) if mtp_in_args(extra) else None, mtp_draft_shared=mtp_in_args(extra) and draft_compute_shared(shutil.which(a.llama_server or "") or a.llama_server or "", extra), draft_model=user_draft_spec(a, extra, model, getattr(a, "draft_ls", None)), mtp_head_loaded=getattr(a, "mtp_head_always", True))      # LAUNCHER-813
     # LAUNCHER-1480 (Codex d061ace4 B2): the split is sized for the micro-batch the command will run: your -ub after -- (layers_stage returns no -ub for it) or --ub,
     # capped as llama.cpp caps it; else the launcher's own -ub
     bp = batch_plan(a, extra, ctx)
@@ -5478,6 +5478,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             kw["mtp"] = mtp_in_args(extra)
             kw["mtp_head_loaded"] = a.mtp_head_always = mtp_head_loaded_lazy(ls, machine)          # critic 6404c994: the weights estimate drops the MTP head only on a build that really skips it
             kw["mtp_draft_ub"] = draft_ub_of(extra, ls) if kw["mtp"] else None          # LAUNCHER-813: the draft's compute buffer follows its micro-batch
+            kw["mtp_draft_shared"] = bool(kw["mtp"]) and draft_compute_shared(ls, extra)          # LAUNCHER-1635: the draft uses the target's compute buffers on this build
             kw["draft_model"] = user_draft_spec(a, extra, model, ls)                   # LAUNCHER-813: a draft model you gave is counted too
             # LAUNCHER-1284/1303 (2026-11-25, default for looped models; was opt-in with MOE_CACHE_LOOP_FIT=1): when the looped-model rule will run a small -ub (inkling_loop_stage),
             # the planner plans at that -ub (loop_ubs, loop_plan) and counts the model's dense bias buffer there. Only on a Vulkan llama-server, where the bias is a dense buffer
@@ -5818,6 +5819,8 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                     out[k] = m[k]
             if "draft_mib" in m:
                 out.setdefault("drafts", {})[u] = m["draft_mib"]       # LAUNCHER-813: a draft measured at one -ub is used only at that -ub
+                if "draft_shared_compute_mib" in m:
+                    out.setdefault("drafts_shared_compute", {})[u] = m["draft_shared_compute_mib"]       # LAUNCHER-1635: the draft's own compute if the plan turns the sharing off
             b = {k: m[k] for k in ("compute_mib", "context_mib") if k in m}
             if b and m.get("compute_from"):
                 b["from_build"] = m["compute_from"]           # LAUNCHER-1521: the compute buffer is another build's (same base tag) plus a margin
@@ -6492,6 +6495,42 @@ def mtp_head_loaded_lazy(ls, machine):
             memo["v"] = mtp_head_always_loaded(ls, machine)
         return memo["v"]
     return ask
+
+
+DRAFT_SHARE_MARK = b"sharing the compute buffers of the parent context"
+_draft_share_memo = {}
+
+
+def draft_compute_shared(ls, extra=()):
+    """LAUNCHER-1635: True when this llama.cpp build lets the MTP draft context use the target's compute buffers (newer llama.cpp, src/llama-context.cpp sched_shared_parent;
+    found by the log line it prints, in the llama library next to llama-server or in the server program itself) and the command has no GPU expert cache (--moe-cache-mib:
+    the cache's borrow turns the sharing off). The planner then counts the draft as KV + h_nextn, not as a context with its own compute buffer (laptop, Qwen4-35B-A3B
+    UD-IQ3_XXS, 8k, b13565: 870 MiB planned against 84 MiB used). Unreadable files = False: the old, larger reserve (the safe side)."""
+    if any(str(x).startswith("--moe-cache-mib") for x in (extra or ())):
+        return False
+    try:
+        d = os.path.dirname(os.path.abspath(ls))
+        cands = [ls] + [os.path.join(dd, f) for dd in (d, os.path.join(os.path.dirname(d), "lib")) if os.path.isdir(dd) for f in sorted(os.listdir(dd))
+                        if f.startswith(("libllama", "llama.dll")) and (".so" in f or f.endswith((".dll", ".dylib")))]
+        key = tuple((c, os.path.getmtime(c)) for c in cands if os.path.isfile(c))
+        if key in _draft_share_memo:
+            return _draft_share_memo[key]
+        hit = False
+        for c, _t in key:
+            with open(c, "rb") as f:
+                tail = b""
+                while not hit:
+                    blk = f.read(1 << 22)
+                    if not blk:
+                        break
+                    hit = DRAFT_SHARE_MARK in tail + blk
+                    tail = blk[-len(DRAFT_SHARE_MARK):]
+            if hit:
+                break
+        _draft_share_memo[key] = hit
+        return hit
+    except Exception:
+        return False
 
 
 def mtp_head_always_loaded(ls, machine):
@@ -11067,7 +11106,7 @@ def run_launch_plan(plan):
                 tf = free_now()
                 def tune_free(tf_):
                     free_b, reserve = oom_replan_free(a, tf_, plan.mm_bytes)
-                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=False, mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd, ls) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model, ls), fit_params=plan_fit_params(ls),
+                    t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=False, mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd, ls) if mtp_in_args(cmd) else None, mtp_draft_shared=mtp_in_args(cmd) and draft_compute_shared(ls, cmd), draft_model=user_draft_spec(a, cmd, model, ls), fit_params=plan_fit_params(ls),
                              free_source=retry_free_source(machine))
                     return t["n_cpu_moe"], t["ub"]
                 def record_fail(mib, free_mib):
@@ -11106,7 +11145,7 @@ def run_launch_plan(plan):
                 return None
             free_b, reserve = oom_replan_free(a, tf, plan.mm_bytes)
             # the tables, not the load records, after an out-of-memory load (a record may be what was too tight); the same engine, free-figure and MTP terms as the plan
-            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd, ls) if mtp_in_args(cmd) else None, draft_model=user_draft_spec(a, cmd, model, ls), fit_params=plan_fit_params(ls),
+            t = tune(model, ctx, free=free_b, want_cache=False, kv_q8=kv_r, reserve_gb=reserve, plugin=plan.engine == "plugin", mtp_head_loaded=getattr(a, "mtp_head_always", True), mtp=mtp_in_args(cmd), mtp_draft_ub=draft_ub_of(cmd, ls) if mtp_in_args(cmd) else None, mtp_draft_shared=mtp_in_args(cmd) and draft_compute_shared(ls, cmd), draft_model=user_draft_spec(a, cmd, model, ls), fit_params=plan_fit_params(ls),
                      free_source=retry_free_source(machine), cut_block=block_cut_on(a))
             lay = model_layout(model)
             old_n = int(cmd[cmd.index("--n-cpu-moe") + 1])

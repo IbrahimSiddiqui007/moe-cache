@@ -99,7 +99,11 @@ MTP_DRAFT_RE = re.compile(r"creating MTP draft context")
 # LAUNCHER-1433 (drafting-1 2026-12-09): the draft context's own lines end where llama-server sets up the slots and the speculative driver; the target's
 # compute buffer is reserved again at the first request, which the old parse (draft section never ended, compute = max per device) counted as the draft's:
 # 891.7 MiB = 64 + 16 + the target's 811.7, for a draft of 370.5 MiB at a 512 draft micro-batch (our laptop, Qwen4-35B-A3B Q4_K_M, 32k)
-DRAFT_PARSE = 2          # drafts entries parsed with the draft section ended at the speculative-implementation line (LAUNCHER-1433, 2026-12-09)
+DRAFT_PARSE = 3          # drafts entries parsed with the draft section ended at the speculative-implementation line (LAUNCHER-1433, 2026-12-09); 3: a compute buffer the draft shares with the target is not counted (LAUNCHER-1635)
+# LAUNCHER-1635 (12-22, laptop RTX 4060, Qwen4-35B-A3B UD-IQ3_XXS, 8k, llama.cpp b13565): newer llama.cpp lets the MTP draft context use the target's compute buffers
+# (src/llama-context.cpp sched_shared_parent) and logs this line; the draft then prints the target's compute size (427.06 MiB) though it adds none: the parse that counted
+# it recorded 511.2 MiB for a draft of 84 (KV 16 + 4, h_nextn 64.12; the memory breakdown counted the compute once). Our GPU expert cache's borrow turns the sharing off
+DRAFT_SHARE_RE = re.compile(r"sharing the compute buffers of the parent context")
 # after the end line the draft's compute is reserved once more (same size) and lands in the target's compute, which keeps the per-device max: harmless while
 # the target's -ub is at least the draft's (the launcher's 512 draft vs -ub 512-2048)
 DRAFT_END_RE = re.compile(r"adding speculative implementation|load_model: initializing")
@@ -174,6 +178,9 @@ def parse_log(lines):
             draft = True
             out["mtp_draft"] = True
             continue
+        if draft and DRAFT_SHARE_RE.search(line):
+            out["draft_compute_shared"] = True               # LAUNCHER-1635: the draft's compute lines below are the target's buffers
+            continue
         if draft and DRAFT_END_RE.search(line):
             draft = False                                    # the target's lines again
             out["draft_ended"] = True
@@ -243,7 +250,10 @@ def parse_log(lines):
         out["compute_mib"] = round(comp[dev], 2)
     if dev in kv or dev in rs:
         out["context_mib"] = round(kv.get(dev, 0.0) + rs.get(dev, 0.0), 2)
-    dsum = sum(x.get(dev, 0.0) for x in (d_models, d_kv, d_rs, d_comp))
+    shared = out.get("draft_compute_shared", False)
+    dsum = sum(x.get(dev, 0.0) for x in ((d_models, d_kv, d_rs) if shared else (d_models, d_kv, d_rs, d_comp)))
+    if shared and dev in d_comp:
+        out["draft_shared_compute_mib"] = round(d_comp[dev], 2)      # what the draft needs on its own when the sharing is off (a plan with the GPU expert cache)
     # critic 47a21bb3: a draft section that never reached its end line (another build or model logging in another order, or a load that failed first)
     # may hold the target's later lines (the old 891.7 MiB bug): no draft figure then; entries() also keeps no buffers for such an MTP log
     if dsum > 0 and out.get("draft_ended"):
@@ -496,6 +506,8 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         if dr and isinstance(dr.get("draft_mib"), (int, float)) and dr["draft_mib"] > 0 and dr.get("draft_ub") and int(dr["draft_ub"]) >= want \
                 and (dr.get("parse") or 1) >= DRAFT_PARSE:      # a draft recorded before DRAFT_PARSE counted the target's second compute reserve as the draft's (891.7 MiB at both micro-batches on our laptop): skipped
             out["draft_mib"], out["draft_mib_at"] = float(dr["draft_mib"]), dr.get("at")
+            if isinstance(dr.get("shared_compute_mib"), (int, float)):
+                out["draft_shared_compute_mib"] = float(dr["shared_compute_mib"])      # LAUNCHER-1635: the draft's own compute when the sharing is off (GPU expert cache)
     return out
 
 
@@ -795,6 +807,8 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
                 dub = rec.get("draft_n_ubatch")
                 if dub:
                     out["drafts"] = {"draft_mib": round(float(rec["draft_mib"]), 1), "draft_ub": int(dub), "at": now, "parse": DRAFT_PARSE}
+                    if rec.get("draft_shared_compute_mib"):
+                        out["drafts"]["shared_compute_mib"] = round(float(rec["draft_shared_compute_mib"]), 1)      # LAUNCHER-1635: not in draft_mib (the target's buffer)
                 else:
                     notes.append("the log has no n_ubatch line for the MTP draft context: the draft's size was not stored")
     if notes:
@@ -900,7 +914,7 @@ class Recorder:
         if self.loaded and (oom_line or "MiB on device" in line or "failed to allocate" in line):
             return
         if (oom_line or "buffer size" in line or "memory_breakdown" in line or "creating MTP draft context" in line or "llama_context: n_" in line or "llama_kv_cache: size" in line
-                or "adding speculative implementation" in line or "load_model: initializing" in line
+                or "adding speculative implementation" in line or "load_model: initializing" in line or "sharing the compute buffers of the parent context" in line
                 or "MiB on device" in line or "failed to allocate" in line):
             self.lines.append(line)
 

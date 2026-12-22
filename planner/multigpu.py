@@ -52,7 +52,7 @@ def fill_with_draft(n_layers, n_cpu_moe, light, heavy, caps, draft):
     return None
 
 
-def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv=None, compute_mib=None, cut_block=True, mtp=False, mtp_head_loaded=False, mtp_draft_ub=None,
+def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv=None, compute_mib=None, cut_block=True, mtp=False, mtp_head_loaded=False, mtp_draft_ub=None, mtp_draft_shared=False,
          draft_model=None, draft_mib=None):
     """frees: free bytes per card in the order llama.cpp will list them (pass --device in this order). Returns a dict like gguf_plan.tune() with
     n_cpu_moe, ub, plus tensor_split ("a,b", counts of slots), per_card_gib (planned use per card), ub; or None when no card has memory information.
@@ -68,7 +68,7 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
         return None                                   # dense model: nothing to split by experts (llama.cpp's --fit / llama-fit-params does layers)
     kv = kv if kv is not None else gguf_plan._kv_or_flat(path, ctx, kv_q8)
     # 1) the answer for one pool of memory: what tune() gives for the sum, with each extra card paying its own compute buffer + reserve
-    probe = gguf_plan.tune(path, ctx, free=max(frees), kv_q8=kv_q8, want_cache=False, reserve_gb=reserve_gb, ub=ub, cut_block=cut_block, mtp=mtp, mtp_head_loaded=mtp_head_loaded, mtp_draft_ub=mtp_draft_ub,
+    probe = gguf_plan.tune(path, ctx, free=max(frees), kv_q8=kv_q8, want_cache=False, reserve_gb=reserve_gb, ub=ub, cut_block=cut_block, mtp=mtp, mtp_head_loaded=mtp_head_loaded, mtp_draft_ub=mtp_draft_ub, mtp_draft_shared=mtp_draft_shared,
                            draft_model=draft_model) if layout is None else {"ub": ub or 1024, "compute_mib": compute_mib or 400}
     buf = (compute_mib if compute_mib is not None else probe["compute_mib"]) * MIB      # bytes
     u = probe["ub"]
@@ -80,7 +80,7 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
     expert = [by.get(i, e) for i in range(L)]                              # the real size of each layer's experts, as tune() counts them (gpu_expert_bytes)
     heavy = [light + x for x in expert]
     if draft_mib is None:
-        draft_mib = ((gguf_plan.mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u))[0] if mtp else 0)
+        draft_mib = ((gguf_plan.mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u), shared=mtp_draft_shared)[0] if mtp else 0)
                      + (gguf_plan.user_draft_mib(draft_model, ctx, u)[0] if draft_model else 0))
     draft = draft_mib * MIB
     for n in range(0, L + 1):
@@ -149,11 +149,11 @@ def user_split_flags(extra):
     return [x for x in extra if x in USER_SPLIT_FLAGS or any(x.startswith(f + "=") for f in USER_SPLIT_FLAGS if f.startswith("--"))]
 
 
-def launch_args(cards, path, ctx, kv_q8=False, ub=None, reserve_gb=0.5, cut_block=True, mtp=False, mtp_draft_ub=None, draft_model=None, mtp_head_loaded=False):
+def launch_args(cards, path, ctx, kv_q8=False, ub=None, reserve_gb=0.5, cut_block=True, mtp=False, mtp_draft_ub=None, draft_model=None, mtp_head_loaded=False, mtp_draft_shared=False):
     """What the launcher adds for 2+ cards: {"n_cpu_moe": N, "args": ["--device", "A,B", "-ts", "a,b"], "line": str}, or {"skip": reason}."""
     if len(cards) < 2:
         return {"skip": "fewer than two usable cards"}
-    p = plan(path, ctx, [c["free_mib"] * MIB for c in cards], kv_q8=kv_q8, ub=ub, reserve_gb=reserve_gb, cut_block=cut_block, mtp=mtp, mtp_draft_ub=mtp_draft_ub,
+    p = plan(path, ctx, [c["free_mib"] * MIB for c in cards], kv_q8=kv_q8, ub=ub, reserve_gb=reserve_gb, cut_block=cut_block, mtp=mtp, mtp_draft_ub=mtp_draft_ub, mtp_draft_shared=mtp_draft_shared,
              draft_model=draft_model, mtp_head_loaded=mtp_head_loaded)
     if p is None:
         return {"skip": "no expert layers to place (dense model or unreadable header): llama.cpp splits the layers itself"}

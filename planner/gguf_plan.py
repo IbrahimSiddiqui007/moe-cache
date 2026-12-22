@@ -1561,8 +1561,14 @@ def mtp_has_indexer(path):
         return False
 
 
-def mtp_draft_estimate_mib(path, ctx, draft_ub):
-    """LAUNCHER-813: the MTP draft context's GPU memory (MiB) when no load with MTP on was recorded: -> (MiB, the parts in words)."""
+MTP_DRAFT_SHARED_MARGIN_MIB = 64     # LAUNCHER-1635: rule of ours, on top of the draft's KV and h_nextn when it shares the target's compute buffers (output rows, alignment; not measured)
+
+
+def mtp_draft_estimate_mib(path, ctx, draft_ub, shared=False):
+    """LAUNCHER-813: the MTP draft context's GPU memory (MiB) when no load with MTP on was recorded: -> (MiB, the parts in words).
+    shared (LAUNCHER-1635): the llama-server build lets the draft use the target's compute buffers (newer llama.cpp, sched_shared_parent) and the plan has no GPU expert
+    cache (whose borrow turns the sharing off): the draft then adds only its KV and h_nextn (laptop, Qwen4-35B-A3B UD-IQ3_XXS, 8k, b13565: 84 MiB measured, 870 planned
+    by the floor below, which was measured on a build that gave the draft its own compute buffer)."""
     kv = mtp_draft_kv_bytes(path, ctx) / 1048576
     try:
         _m = read_meta(shards(path)[0])
@@ -1583,6 +1589,11 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub):
     # LAUNCHER-1516: on a model with a sparse-attention indexer (Qwen4) h_nextn is 64.1 at 32k and 128.1 measured at 64k (two points, one model: a forecast for 128k+); Qwen3.6 (no indexer) was 16 MiB at 128k
     # and 256k (tests/mtp_budget_test.py), so it keeps the constant
     hn = MTP_DRAFT_HNEXTN_MIB * (max(1.0, ctx / MTP_DRAFT_FIT_CTX) if mtp_has_indexer(path) else 1.0)
+    if shared:
+        est = kv + hn + MTP_DRAFT_SHARED_MARGIN_MIB
+        kv_part = kv_text if kv else "KV cache not modelled for this model's layout"
+        return est, (f"{kv_part} + h_nextn {hn:.0f} + {MTP_DRAFT_SHARED_MARGIN_MIB} MiB margin (rule of ours) = {est:.0f} MiB; its compute buffer is the target's: this llama.cpp build "
+                     "shares the target's compute buffers with the draft (newer llama.cpp; our laptop measured 84 MiB for Qwen4-35B-A3B at 8k, one model: a forecast for others)")
     est = kv + hn + comp + score + mask
     floor = MTP_DRAFT_GIB * 1024
     parts = (f"{kv_text} + h_nextn {hn:.0f}" + (" (grows with the context on a model with an indexer: 64 at 32k, 128 measured at 64k)" if hn != MTP_DRAFT_HNEXTN_MIB else "") + f" + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
@@ -1869,7 +1880,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, mtp_head_loaded=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, loop_stage_by_tensor=False, loop_stage_src="layer", loop_compact_over=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, loop_stage_by_tensor=False, loop_stage_src="layer", loop_compact_over=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True, mtp_draft_shared=False):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1999,7 +2010,20 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             return m * MiB + own
         if m is not None:
             return m * MiB
-        return mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u))[0] * MiB + own
+        return mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u), shared=mtp_draft_shared)[0] * MiB + own
+
+    def draft_own_compute(u):
+        """LAUNCHER-1635: bytes the MTP draft needs on top of draft_for(u) when the plan turns the compute sharing off (a GPU expert cache: its borrow stops the sharing)."""
+        if not mtp:
+            return 0.0
+        if draft_measured(u) is not None:
+            sc = measured.get("drafts_shared_compute")
+            v = sc.get(u, sc.get(str(u))) if isinstance(sc, dict) else None
+            return float(v) * MiB if isinstance(v, (int, float)) and v > 0 else 0.0
+        if not mtp_draft_shared:
+            return 0.0
+        d = int(mtp_draft_ub or u)
+        return max(0.0, mtp_draft_estimate_mib(path, ctx, d)[0] - mtp_draft_estimate_mib(path, ctx, d, shared=True)[0]) * MiB
     free = free - gap
 
     rule = plan_rule_active(fit_params)
@@ -2149,6 +2173,11 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         why.append("GPU cache requested: micro-batch limited to 1024 (the cache gains more than a bigger batch)")
     cache_room = room
     cache_mib = int(cache_room // 1048576) if cache_room > 0 else 0
+    own_c = draft_own_compute(ub)
+    if own_c and want_cache:
+        # LAUNCHER-1635: the room above counts the MTP draft as sharing the target's compute buffers; a GPU expert cache turns the sharing off, so a cache gets the room less the draft's own buffer
+        cache_room_c = room - own_c
+        cache_mib = int(cache_room_c // 1048576) if cache_room_c > 0 else 0
     expert_total = lay["expert_bytes_per_layer"] * lay["n_layers"]
     # LAUNCHER-1577: with MTP off (and a llama-server that does not load the head then) the MTP head's block is not in the model, so it cannot take a share of the GPU room:
     # counting it put 0.55 GiB of Qwen4-35B-A3B's room (one layer) on a layer that does not exist, and --n-cpu-moe was one too high (31 of 40 where 30 fits). `fit_lay` is the
@@ -2223,13 +2252,16 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         dm, dparts = user_draft_mib(draft_model, ctx, ub)
         inputs.insert(draft_at, {"setting": "draft_model_mib", "value": round(dm), "source": "probe", "why": dparts})
     if mtp:
+        own_mib = round(draft_own_compute(ub) / MiB)
+        plus = (f"; plus its own compute buffer of {own_mib} MiB kept out of the GPU expert cache, whose borrow turns the sharing off" if own_mib and cache_mib else "")
         if draft_measured(ub) is not None:
             inputs.insert(draft_at, {"setting": "mtp_draft_mib", "value": round(draft_measured(ub)), "source": "measured",
-                                     "why": "MTP's draft context on the GPU (KV, recurrent state and compute buffer), from llama-server's buffer lines at the last load with MTP on"})
+                                     "why": ("MTP's draft context on the GPU (KV and h_nextn; its compute buffer is the target's, shared by this llama.cpp build), from llama-server's buffer lines at the last load with MTP on" + plus)
+                                     if own_mib else "MTP's draft context on the GPU (KV, recurrent state and compute buffer), from llama-server's buffer lines at the last load with MTP on"})
         else:
-            d_mib, parts = mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or ub))
+            d_mib, parts = mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or ub), shared=mtp_draft_shared)
             inputs.insert(draft_at, {"setting": "mtp_draft_mib", "value": round(d_mib), "source": "constant",
-                                     "why": f"MTP's draft context on the GPU, no load with MTP on recorded here: {parts}"})
+                                     "why": f"MTP's draft context on the GPU, no load with MTP on recorded here: {parts}{plus}"})
     if block_cap:
         # the cut is kept only when it frees an expert layer against the full-room plan (same ncm, all layers on the CPU: the full room and no cap, as before)
         full = tune(**dict(args, cut_block=False, loop_n_head=loop_n_head))

@@ -66,5 +66,40 @@ check(row is not None and row["value"] > 1900 and row["source"] in ("constant", 
       f"plan row mtp_draft_mib at 256k: {row and row['value']} MiB, source {row and row['source']}, words name the KV, compute and mask")
 check(on["n_cpu_moe"] >= off["n_cpu_moe"] + 3, f"256k, 14.6 GiB card: with the draft {on['n_cpu_moe']} expert layers stay on the CPU, without {off['n_cpu_moe']} (the draft's memory is not free)")
 check(on["n_cpu_moe"] >= 36, f"the plan keeps at least the 36 CPU expert layers of the measured arm (the sp_1213 arm, device peaks 13521 and 13491 MiB per n1213sp_spill_draft.log, spilled to shared memory): {on['n_cpu_moe']}")
+# LAUNCHER-1635: a llama.cpp build that shares the target's compute buffers with the draft (b13565): the draft is KV + h_nextn + a margin, without the 870 MiB floor
+sh, shw = gguf_plan.mtp_draft_estimate_mib(p, 32768, 512, shared=True)
+check(abs(sh - (gguf_plan.mtp_draft_kv_bytes(p, 32768) / MiB + gguf_plan.MTP_DRAFT_HNEXTN_MIB + gguf_plan.MTP_DRAFT_SHARED_MARGIN_MIB)) < 0.5 and sh < 300 and "shares the target's compute buffers" in shw
+      and "floor" not in shw, f"shared estimate at 32k: {sh:.0f} MiB (KV + h_nextn + margin, no floor), the words say why [{shw[:80]}]")
+check(gguf_plan.mtp_draft_estimate_mib(p, 32768, 512)[0] > 800, "not shared (older build): the 870 MiB floor stays")
+kw8 = dict(free=int(7.6 * GIB), want_cache=False, plugin=True, mtp_head_loaded=True, mtp_draft_ub=512)
+t_sh, t_old = gguf_plan.tune(p, 8192, mtp=True, mtp_draft_shared=True, **kw8), gguf_plan.tune(p, 8192, mtp=True, **kw8)
+rsh = {r["setting"]: r for r in t_sh["inputs"]}.get("mtp_draft_mib")
+check(t_sh["n_cpu_moe"] < t_old["n_cpu_moe"] and rsh and rsh["value"] < 300, f"8k, 7.6 GiB card: shared draft {rsh and rsh['value']} MiB keeps {t_sh['n_cpu_moe']} expert layers on the CPU, the old reserve {t_old['n_cpu_moe']}")
+# a GPU expert cache turns the sharing off (its borrow): the cache's room is the shared plan's room less the draft's own compute
+kwc = dict(free=int(14.6 * GIB), want_cache=True, plugin=False, mtp_head_loaded=True, mtp_draft_ub=512)
+c_sh, c_old = gguf_plan.tune(p, 8192, mtp=True, mtp_draft_shared=True, **kwc), gguf_plan.tune(p, 8192, mtp=True, **kwc)
+if c_sh.get("gpu_cache_mib") and c_old.get("gpu_cache_mib"):
+    check(c_sh["gpu_cache_mib"] <= c_old["gpu_cache_mib"] + 1, f"GPU expert cache plan: no more room than with the draft's own compute counted ({c_sh['gpu_cache_mib']} vs {c_old['gpu_cache_mib']} MiB)")
+else:
+    check(True, f"GPU expert cache plan not picked on this synthetic model ({c_sh.get('gpu_cache_mib')}, {c_old.get('gpu_cache_mib')}): the cache branch is checked with measured below")
+mc_ = {"drafts": {1024: 84.1, 2048: 84.1}, "drafts_shared_compute": {1024: 427.1, 2048: 427.1}}      # a cache plan runs -ub 1024
+c_m = gguf_plan.tune(p, 8192, mtp=True, mtp_draft_shared=True, measured=mc_, **dict(kwc, mtp_draft_ub=None))
+c_m0 = gguf_plan.tune(p, 8192, mtp=True, mtp_draft_shared=True, measured={"drafts": {1024: 84.1, 2048: 84.1}}, **dict(kwc, mtp_draft_ub=None))
+check(bool(c_m.get("gpu_cache_mib") and c_m0.get("gpu_cache_mib")), f"the measured case picks a GPU cache ({c_m.get('gpu_cache_mib')}, {c_m0.get('gpu_cache_mib')} MiB)")
+if c_m.get("gpu_cache_mib") and c_m0.get("gpu_cache_mib"):
+    check(c_m0["gpu_cache_mib"] - c_m["gpu_cache_mib"] >= 420, f"measured shared draft + GPU cache: the cache is {c_m0['gpu_cache_mib'] - c_m['gpu_cache_mib']} MiB smaller (the draft's own 427 MiB compute, the sharing is off)")
+# the launcher's build check: the log line in the llama library next to llama-server
+sys.path.insert(0, os.path.join(R, "bin"))
+import importlib.util
+_spec = importlib.util.spec_from_file_location("moe_cache_l1635", os.path.join(R, "bin", "moe_cache.py")); mcl = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(mcl)
+for name, body, want in (("new", b"x" * (5 << 20) + b"I sched_new: sharing the compute buffers of the parent context\n", True), ("old", b"no such line", False)):
+    d = tempfile.mkdtemp(prefix="share-" + name + "-")
+    open(os.path.join(d, "llama-server"), "wb").write(b"\x7fELF")
+    open(os.path.join(d, "libllama.so.0.0.1"), "wb").write(body)
+    got = mcl.draft_compute_shared(os.path.join(d, "llama-server"), [])
+    check(got is want, f"draft_compute_shared: {name} build -> {got} (the line found past a 4 MiB read block: {name == 'new'})")
+    if want:
+        check(mcl.draft_compute_shared(os.path.join(d, "llama-server"), ["--moe-cache-mib", "1024"]) is False, "draft_compute_shared: --moe-cache-mib (GPU expert cache borrow) -> False")
+check(mcl.draft_compute_shared("/nonexistent/llama-server", []) is False, "draft_compute_shared: an unreadable build -> False (the old, larger reserve)")
 print("mtp_budget_test:", "ok" if not bad else f"{bad} failure(s)")
 sys.exit(1 if bad else 0)
