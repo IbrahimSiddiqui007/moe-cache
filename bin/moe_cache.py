@@ -795,6 +795,20 @@ def win_commit():
     return None, None
 
 
+def commit_limit_crosscheck(py_limit, typeperf_text, tol=0.03):
+    """TOOLS-1642 item 14.6: (agree, one line) comparing the commit limit the launcher reads (GlobalMemoryStatusEx ullTotalPageFile) with Windows' own counter
+    `typeperf "\\Memory\\Commit Limit" -sc 1` (text). The outside 8 GB laptop's launcher said 40.9 GB while its machine profile said 46.7-49.4 GB; which one is right was not
+    settled. (None, text) when the counter could not be read. Pure: the Windows calls are the caller's."""
+    import moe_cache_record as rr
+    vals = [v for v in rr.parse_typeperf(typeperf_text or "").values() if v > 0]
+    if not vals or not py_limit:
+        return None, "commit limit cross-check: Windows' own counter could not be read (typeperf \"\\Memory\\Commit Limit\")"
+    tp = vals[0]
+    ok = abs(tp - py_limit) <= tol * max(tp, py_limit)
+    return ok, (f"commit limit: launcher reads {py_limit / 1e9:.1f} GB (GlobalMemoryStatusEx), Windows' counter says {tp / 1e9:.1f} GB" + ("" if ok else
+                ": they differ by more than 3 %; please report both numbers with the page file sizes (Win32_PageFileUsage)"))
+
+
 def commit_bar(commit_limit, gpu_mib=None):
     """TOOLS-1642 item 6: (bar, keep) in bytes for `check`'s commit line: the free commit this machine wants before a start = the GPU's own memory (Vulkan charges GPU allocations to
     commit; the detected card, not a 16 GB card of ours) + what the launcher's commit stage keeps free after a load (planner/commit_guard.py: max(6 GB, 12.5 % of the limit)).
@@ -13049,6 +13063,12 @@ def check(argv, machine=None):
     ctot, cfree = machine.win_commit()
     if ctot and cfree is not None:      # XA-3: Windows refuses memory when commit (RAM + page file) is used up, even with RAM free; llama-server then stops
         facts["ram"] += f"; commit {cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB"
+        try:        # TOOLS-1642 14.6: the same limit from Windows' own counter, so a figure that is off shows up in `check` output
+            tp = subprocess.run([win_tool("typeperf"), "\\Memory\\Commit Limit", "-sc", "1"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20).stdout
+            agree, line_ = commit_limit_crosscheck(ctot, tp)
+            (ok if agree else warn if agree is False else info)("commit limit", line_)
+        except Exception:
+            pass
         bar, keep_b = commit_bar(ctot, gpu_mib)
         (ok if cfree >= bar else warn)("commit", f"{cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)" + ("" if cfree >= bar else
             f": tight: {commit_bar_words(bar, keep_b, gpu_mib)}; close big programs or let Windows manage the page file size (docs/guides/troubleshooting.md)"))

@@ -68,6 +68,12 @@ check("16 GB" not in w8 and "8 GB GPU" in w8, f"item 6: the words name the detec
 src = open(os.path.join(HERE, "..", "bin", "moe_cache.py"), encoding="utf-8").read()
 check("tight for a 16 GB GPU" not in src and "cfree >= 20e9" not in src, "item 6: neither the 16 GB text nor the 20e9 bar is in the launcher")
 
+# ---- item 14.6: the commit limit cross-check against Windows' own counter
+tp_ok = '"(PDH-CSV 4.0)","\\\\PC\\Memory\\Commit Limit"\n"12/22/2026 10:00:00.123","49400000000"\n\nThe command completed successfully.\n'
+ag, tx = mc.commit_limit_crosscheck(40.9e9, tp_ok)
+check(ag is False and "40.9 GB" in tx and "49.4 GB" in tx and "report both numbers" in tx, f"item 14.6: the tester's 40.9 vs 49.4 GB is reported as a difference ({tx[:80]})")
+check(mc.commit_limit_crosscheck(49.3e9, tp_ok)[0] is True and mc.commit_limit_crosscheck(49.4e9, "")[0] is None, "item 14.6: equal figures agree; an unreadable counter is None")
+
 # ---- item 7: the MTP head of a dense model is counted
 def tensors(names):
     return [(n, 100) for n in names]
