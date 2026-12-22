@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as t:
     m = os.path.join(t, "q.gguf"); lp.make_synthetic_model(m)
     try:
         mc.gguf_plan_qwen35b = lambda p: True
-        base = ["--ram", "24"]
+        base = ["--ram", "24", "--no-floor"]          # LAUNCHER-1646: the rule itself; with the floor it holds only while -ub 4096 keeps llama.cpp's GPU layers within its measured cost (tests/floor_test.py)
         d64 = lp.run_case("win", base + ["--ctx", "65536"], [], m, t)
         typed = lp.run_case("win", base + ["--ctx", "65536", "--ub", "4096"], [], m, t)
         check(ub(d64) == "4096" and " -b 4096" in cmd(d64), f"35B shape, 64k, Vulkan, plugin: -ub 4096 -b 4096 ({ub(d64)})")

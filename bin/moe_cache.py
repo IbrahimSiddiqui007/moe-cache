@@ -6028,7 +6028,7 @@ FLOOR_UB_WINS = (
     ("lp_shape35", "Qwen3.6-35B-A3B on a Windows Vulkan GPU at 64k-128k, -ub 4096 with the f16 KV cache: PC RX 9070 XT 2026-12-19, a typed --ub 4096 (the launcher placed the layers for it) "
                    "against our -ub 2048 default, A B B A n=2 per arm, whole conversation -7.6 % (64k) / -8.3 % (128k), decode -1.3 / -1.9 %, forecast; the 4096 arm kept 6 and 1 more CPU layers than the 2048 arm in its repeats (LAUNCHER-1477 notes)", 3),
     ("lp_kv", "long-prompt mode, a model bigger than RAM (Qwen3.8-Flash-Next): PC 2026-11-21 items 361 (64k, prompt +50.7 %, decode +5.3 %) and 613 (128k, +17.6 % / +5.9 %), one A B B A each, "
-              "forecast; two more CPU expert layers cost about 3 % decode and gained 3.5 % prompt there (item 520, ncmoe 43 vs 45, one run each)", 2),
+              "forecast; our default with 3 more CPU expert layers than stock's plan (46 vs 43) decoded 20.87 vs 11.45 and read prompts at 359.8 vs 43.4 tok/s (PC 64k 6-turn, ours 12-10 v0.3.10, stock 11-25 b12651, kept outside this repository)", 3),
 )
 
 
@@ -6080,8 +6080,10 @@ def _floor_kv_why(a, ours_kv, stock_kv, extra):
     if ours_kv == stock_kv or ours_kv == ("f16", "f16"):
         return "same" if ours_kv == stock_kv else None
     if getattr(a, "dense_kv", False):          # the dense ladder sets a.fast = "kv" itself: not your --fast
-        if getattr(a, "dense_kv_spills", False) and not getattr(a, "kv_4bit", False):
-            return None                            # it still spills: q8_0 does not make the context fit
+        if getattr(a, "dense_kv_spills", False):
+            # owner decision D2 (2026-12-03) / LAUNCHER-982: q8_0 even when the model still spills, for the smaller spill (more of the model on the GPU; PC 27B at 64k with f16 spilling:
+            # 18.9 tok/s against 35 at 24k). PREFILL-1640 L2 (prompt 0.47x, noisy, outside laptop) questions it: left to that row, not overruled by the floor
+            return "more of the model stays on the GPU that way (the smaller spill, owner decision D2)"
         return "the context only fits the GPU that way"
     if kv_user_set(extra) or getattr(a, "fast", None) or getattr(a, "approx_kv", False) or getattr(a, "kv_4bit", False):
         return "you asked for it"
@@ -6115,7 +6117,8 @@ def _floor_compare(a, extra, ours, twin):
     n_o, ub_o, kv_o = floor_facts(ours)
     n_s, ub_s, kv_s = floor_facts(twin)
     user_n = getattr(a, "n_cpu_moe", None) is not None or any(x in ("-ot", "--override-tensor", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe") for x in extra)
-    user_ub = str(getattr(a, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") for x in extra)
+    user_ub = (str(getattr(a, "ub", "auto")) != "auto" or any(x in ("-ub", "--ubatch-size") for x in extra)
+               or bool(getattr(a, "fast", None)) or bool(getattr(a, "approx", None)) or bool(getattr(a, "long_prompt", False)))     # a mode you asked for (--fast, --approx, --long-prompt) sets its own -ub
     bad, pin, why = [], {}, []
     pa = getattr(ours, "a", None) or a          # the planned options carry the measured-win flags (lp_shape35, lp_kv), the copy made before planning does not
     win_e = next((e for e in FLOOR_UB_WINS if getattr(pa, e[0], False) and ub_o == 4096), None)
@@ -6136,9 +6139,8 @@ def _floor_compare(a, extra, ours, twin):
         why.append(f"-ub {ub_o} by a measured win ({win})")
     kv_why = _floor_kv_why(pa, kv_o, kv_s, extra)
     if kv_why is None:
-        bad.append(f"KV {kv_o[0]}/{kv_o[1]} smaller than llama.cpp's {kv_s[0]}/{kv_s[1]} without a reason" + (" (q8_0 still spills)" if getattr(pa, "dense_kv_spills", False) else ""))
-        if getattr(pa, "dense_kv", False):
-            pin["kv_f16"] = True
+        bad.append(f"KV {kv_o[0]}/{kv_o[1]} smaller than llama.cpp's {kv_s[0]}/{kv_s[1]} without a reason")
+
     elif kv_why != "same":
         why.append(f"KV {kv_o[0]} ({kv_why})")
     return {"ok": not bad, "ours": (n_o, ub_o, kv_o), "stock": (n_s, ub_s, kv_s), "bad": bad, "pin": pin, "notes": why}
@@ -6222,10 +6224,10 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
                 pin["ub_why"] = f"-ub {v['ours'][1]} (a measured win) cannot hold llama.cpp's GPU layers here ({tn} vs {v['stock'][0]} on the CPU): the layers come first"
         a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
         extra[:] = x0
-        a.floor_pin = {k: pin[k] for k in ("ncmoe", "ub_max", "kv_f16") if k in pin}
+        a.floor_pin = {k: pin[k] for k in ("ncmoe", "ub_max") if k in pin}
         plan = _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)        # printed live: this is the plan that runs
         v2 = _floor_compare(a0, x0, plan, twin)
-        adopted = ", ".join(x for x in ((f"placement (--n-cpu-moe {pin['ncmoe']})" if "ncmoe" in pin else ""), (f"-ub {pin['ub_max']}" if "ub_max" in pin else ""), ("the f16 KV cache" if pin.get("kv_f16") else "")) if x)
+        adopted = ", ".join(x for x in ((f"placement (--n-cpu-moe {pin['ncmoe']})" if "ncmoe" in pin else ""), (f"-ub {pin['ub_max']}" if "ub_max" in pin else "")) if x)
         if pin.get("ub_why"):
             v2["notes"].append(pin["ub_why"])
         v2["first"] = v["ours"]
@@ -8838,11 +8840,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         if pair and not pair[0]["fits"]:
             kv_fit_only = os.environ.get("MOE_CACHE_DENSE_KV_FIT_ONLY", "").strip().lower() in ("1", "true", "yes", "on")
             kv_saved = pair[0]["kv_gib"] - pair[1]["kv_gib"]
-            if (getattr(a, "floor_pin", None) or {}).get("kv_f16") and not pair[1]["fits"] and not getattr(a, "kv_4bit", False):
-                # LAUNCHER-1646 floor: plain llama.cpp keeps the f16 KV cache here, and q8_0 would not make the model fit either (it still spills): no smaller KV type without that reason
-                say(f"moe-cache: context {ctx // 1024}k: keeping the f16 KV cache, as plain llama.cpp does: q8_0 would save {kv_saved:.2f} GiB but the model would still spill "
-                    f"{pair[1]['over_gib']:.1f} GiB, so it would not make the context fit (the floor; --kv-4bit or -- -ctk q8_0 -ctv q8_0 asks for a smaller cache)")
-            elif kv_fit_only and not pair[1]["fits"] and not getattr(a, "kv_4bit", False) and kv_saved < 1.5:
+            if kv_fit_only and not pair[1]["fits"] and not getattr(a, "kv_4bit", False) and kv_saved < 1.5:
                 say(f"moe-cache: context {ctx // 1024}k: keeping f16 KV cache (MOE_CACHE_DENSE_KV_FIT_ONLY=1: q8_0 saves only {kv_saved:.2f} GiB and still spills {pair[1]['over_gib']:.1f} GiB, so quantised KV would only slow prompt reading)")
             else:
                 a.fast, a.dense_kv = "kv", True
@@ -10410,7 +10408,7 @@ def stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=False):
                 "which is usually the better choice when everything fits. --always-plugin to use the plugin anyway.")
         env = [(k, v) for k, v in env if not (k.startswith("MOE_CACHE") or k in ("LD_PRELOAD", "GGML_BACKEND_PATH", "LD_LIBRARY_PATH"))]
         method = "none (stock)"
-        if not dense and size and avail and fits_ram_stable(a.model, size, avail, a.ram) and not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH") and (ncmoe != "0" or getattr(a, "loop_min_batch", None)):      # MoE only (DECODE-1168): measured with CPU expert layers; a dense layer split never had it measured
+        if not dense and size and avail and fits_ram_stable(getattr(a, "model", "") or "", size, avail, getattr(a, "ram", None)) and not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH") and (ncmoe != "0" or getattr(a, "loop_min_batch", None)):      # MoE only (DECODE-1168): measured with CPU expert layers; a dense layer split never had it measured
             # llama.cpp copies every CPU-held expert to the GPU for a batch of 32+ tokens (~1 s for Nemotron Bolt on the PC); the server cuts a prompt
             # 4 tokens before its end for a checkpoint, so every prompt of 36+ tokens paid it. Short batches are faster on the CPU (T5, RESULTS 68)
             env.append(("GGML_OP_OFFLOAD_MIN_BATCH", str(min(STOCK_OFFLOAD_MIN_BATCH, getattr(a, "loop_min_batch", None) or STOCK_OFFLOAD_MIN_BATCH))))      # a looped model with op-offload on: no higher than its -ub

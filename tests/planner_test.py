@@ -80,8 +80,10 @@ def ncmoe(text):
     return int(m.group(1)) if m else None
 for v in ("2", "4", "8"):
     want = min(gguf_plan.tune(model, 8192, free=float(v) * GIB, want_cache=False)["n_cpu_moe"], 999)
-    got = ncmoe(dry("--vram", v))
-    check(got == want, f"launcher --vram {v}: --n-cpu-moe {got} equals the tuner at {v} GiB ({want})")
+    got = ncmoe(dry("--vram", v, "--no-floor"))          # LAUNCHER-1646: the tuner's own answer (the floor may then take fewer CPU layers: tests/floor_test.py)
+    check(got == want, f"launcher --vram {v} --no-floor: --n-cpu-moe {got} equals the tuner at {v} GiB ({want})")
+    fl = ncmoe(dry("--vram", v))
+    check(fl is not None and fl <= want, f"launcher --vram {v} (floor on): --n-cpu-moe {fl} at most the tuner's {want}")
 lo, hi = ncmoe(dry("--vram", "8", "--gpu-margin", "0.2")), ncmoe(dry("--vram", "8", "--gpu-margin", "3"))
 check(lo is not None and hi is not None and hi >= lo, f"launcher --gpu-margin 3 keeps at least as many CPU expert layers ({hi}) as 0.2 ({lo})")
 

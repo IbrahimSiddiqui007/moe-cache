@@ -84,7 +84,7 @@ def floor_violations(p, s, opts, extra):
         bad.append(f"-ub {ub} > stock {ubs} with no measured win named")
     k, ks = kv(c), kv(cs)
     if not user_kv and (KV_BITS.get(k[0], 16) < KV_BITS.get(ks[0], 16) or KV_BITS.get(k[1], 16) < KV_BITS.get(ks[1], 16)) \
-            and not re.search(r"only fits|you asked|does not fit the GPU at all", text):
+            and not re.search(r"only fits|you asked|does not fit the GPU at all|the smaller spill", text):
         bad.append(f"KV {k} smaller than stock {ks} with no reason said")
     return bad, (n, ub, k[0]), (ns, ubs, ks[0])
 

@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as tmp:
     make_twin(twin)
 
     def plan(machine, model, opts, extra=()):
-        r = lp.run_case(machine, ["--ctx", "65536"] + opts, list(extra), model, tmp)
+        r = lp.run_case(machine, ["--ctx", "65536", "--no-floor"] + opts, list(extra), model, tmp)
         out = r["stdout"] + r["stderr"]
         cmd = next((ln for ln in out.splitlines() if "llama-server -m" in ln), "")
         g = lambda f: (cmd.split(f, 1)[1].split()[0] if f in cmd else None)     # noqa: E731

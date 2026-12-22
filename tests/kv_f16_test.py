@@ -57,7 +57,7 @@ check("not measured" in ax.token_mode("long-prompt")["what"].lower() and "not me
 
 with tempfile.TemporaryDirectory() as t:
     m = os.path.join(t, "synthetic-moe.gguf"); lp.make_synthetic_model(m)
-    run = lambda *o, mach="win": lp.run_case(mach, ["--ram", "12", *o], [], m, t)
+    run = lambda *o, mach="win": lp.run_case(mach, ["--ram", "12", "--no-floor", *o], [], m, t)          # LAUNCHER-1646: the KV and long-prompt rules themselves (the floor on top: tests/floor_test.py)
 
     # --- default plans: f16 at every context, the long-prompt mode only 32k up to 128k ---
     r = {c: run("--ctx", str(c)) for c in (8192, 32768, 65536, 131072, 262144)}
@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory() as t:
     lpl = " ".join(l for l in text(lpn).splitlines() if "long-prompt" in l)
     check("-ctk q8_0" in cmd(lpn) and "f16 KV" not in lpl and "q8_0 KV cache stay" in lpl, "F-C: no-fit (q8_0) + --long-prompt: the long-prompt line says q8_0, not f16")
     # F-A: --fast=kv at 128k keeps the long-prompt -ub 4096 (as before)
-    fk = lp.run_case("linux", ["--ram", "12", "--ctx", "131072", "--vram", "16", "--fast=kv"], [], m, t)
+    fk = lp.run_case("linux", ["--ram", "12", "--ctx", "131072", "--vram", "16", "--fast=kv", "--no-floor"], [], m, t)
     check(" -ub 4096 " in cmd(fk) + " " and "-ctk q8_0" in cmd(fk), "F-A: --fast=kv at 128k keeps -ub 4096 (the long-prompt mode with the user's 8-bit cache)")
     mgr = lp.run_case("linux", ["--ram", "12", "--ctx", str(ctx), "--vram", f"{below_v:.3f}", "--multi-gpu"], [], m, t)
     check("does not fit the GPU at all" not in text(mgr), "F9: --multi-gpu: one card's no-fit does not pick q8_0 (the cards' own plan decides)")
