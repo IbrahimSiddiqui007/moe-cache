@@ -702,7 +702,8 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     }
                 }
             }
-            groups_found.push_back({ i, last_j, (int) n_tok });
+            groups_found.push_back({ i, 0, (int) n_tok });
+            groups_found.back().last = last_j;
             const auto p0 = std::chrono::steady_clock::now();
             s.cur_decode = n_tok == 1;
             s.cur_ntok = n_tok;
