@@ -69,4 +69,15 @@ if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
   W="$T/pin"; git clone -q -s "$LLAMA_PIN_TREE" "$W"; git -C "$W" checkout -q 223a76a1f31bb95728a96ea5278a11c5f469a9c3 || fail "0097: cannot check out the pin"
   git -C "$W" apply --check "$P97" || fail "0097 does not apply to the pinned b13565 tree"
 fi
+# 0110 (DECODE-1385): the Vulkan pipeline cache is opt-in (GGML_VK_PIPELINE_CACHE_DIR unset or empty = stock), every compute pipeline is created through it,
+# a file is written to a temporary name and renamed over the old one, and only a header for this device and driver is passed to the driver
+P110="$HERE/patches/llama.cpp/0110-vk-pipeline-cache.patch"
+grep -q 'if (dir == nullptr || \*dir == .\\0.) {' "$P110" || fail "0110: the cache must be off unless GGML_VK_PIPELINE_CACHE_DIR is set and not empty"
+grep -q 'createComputePipeline(device->pipeline_cache, compute_pipeline_create_info)' "$P110" || fail "0110: pipelines must be created through the cache"
+grep -q 'std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(device->pipeline_cache_path), ec)' "$P110" || fail "0110: the file must be replaced by a rename of a temporary file"
+grep -q 'const bool usable = ggml_vk_pipeline_cache_header_ok(data, device->properties);' "$P110" || fail "0110: the header must be checked before the data reaches the driver"
+awk '/^\+static std::string ggml_vk_pipeline_cache_name/{on=1} /^\+static void ggml_vk_pipeline_cache_open/{exit} on&&/^\+/{print substr($0,2)}' "$P110" > "$T/vk_pc_body.inc"
+[ -s "$T/vk_pc_body.inc" ] || fail "0110: could not cut the helpers out of the patch"
+g++ -std=c++17 -Wall -DVK_PC_BODY="\"$T/vk_pc_body.inc\"" -o "$T/vk_pc" "$HERE/tests/vk_pipeline_cache_stub.cpp" 2>"$T/vk_pc.err" || { cat "$T/vk_pc.err"; fail "0110: the helpers do not compile against the stand-ins"; }
+"$T/vk_pc" | grep -q "vk_pipeline_cache: PASS" || fail "0110: the helper test failed (file name or header check)"
 echo "apply_llama_patches_test: PASS"

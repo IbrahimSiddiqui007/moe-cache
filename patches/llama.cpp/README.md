@@ -215,6 +215,18 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Status:** compiled cleanly against pinned `b13565` headers (`g++ -std=c++17 -O2 -Wall -Wextra -c`); hardware A/B measurement on PC/laptop pending.
 
+## 0110-vk-pipeline-cache (DECODE-1385; off unless GGML_VK_PIPELINE_CACHE_DIR names a folder; it prints one line to stderr per device when on, "ggml_vulkan: pipeline cache <file> (<N> KiB loaded | new | old file is for another device or driver: replaced; GGML_VK_PIPELINE_CACHE_DIR)")
+
+**What:** the pinned b13565 Vulkan backend creates every compute pipeline with no `VkPipelineCache` (`createComputePipeline(VK_NULL_HANDLE, ...)`), so the driver compiles each pipeline again on every start, during the first graphs that need it (turn 1). With `GGML_VK_PIPELINE_CACHE_DIR=<folder>` each device gets a pipeline cache loaded from `<folder>/ggml-vk-<vendor>-<device>-<driver version>-<pipelineCacheUUID>.cache` (the folder is created), every compute pipeline is created through it, and the cache is written back after any graph that compiled new pipelines and when the device is destroyed (to a temporary name, then renamed over the old file, so a second server or a kill never leaves half a file).
+
+**Safety:** the file is handed to the driver only when its Vulkan header (version one) names this vendor, device and `pipelineCacheUUID` (a driver update changes the UUID and the name); any other file is ignored and replaced. If the driver refuses the data the cache starts empty; if it refuses a cache at all the switch is off with a warning. A failed write only costs the compile time on the next start.
+
+**Off = stock:** with the variable unset or empty no cache object exists and every call is the stock one (`createComputePipeline` gets a null cache).
+
+**Exact:** the driver builds the same pipelines from the same SPIR-V and specialization constants; only the compile time changes.
+
+**Status (2026-12-23):** compile-checked against pinned b13565 with patches 0004-0109 applied (`-Wall -Wextra -Wpedantic`, no warnings); `tests/apply_llama_patches_test.sh` checks the switch, the cached create, the temp-and-rename write and the header check (the two helpers are cut out of the patch and run against stand-ins). Not run on a GPU yet: turn-1 compile time with and without a warm cache is the measuring item (built, not measured).
+
 ## 0111-idle-slot-keep-uncached (PREFILL-093; on by default, LLAMA_IDLE_KEEP_UNCACHED=0 turns it off)
 
 **Bug it fixes:** with a unified KV cache (llama-server's default for several slots), every new task calls `cache_idle_slots()`, which copies each idle slot into the RAM prompt cache (`--cache-ram`) and then **clears the slot even when the copy was skipped** because the state is bigger than the cache (`prompt state size ... exceeds cache size limit ..., skipping`). A long conversation (a 138k-token agent chat, several GB of KV and recurrent state) is therefore lost the moment a request starts on another slot, and its next turn reads the whole prompt again (157,806 tokens in 625 s on our test PC, RESULTS 64/67; laptop repro with Qwen3.5-0.8B at 16k, `tests/live/slot_swap_repro.py`). The launcher's slot save (warm keeper) does not cause it; the save only made the loss visible.
