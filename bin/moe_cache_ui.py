@@ -856,8 +856,30 @@ def child_env(api_key=None):
     return env
 
 
+def pick_descendant(procs, pid, prefix="llama"):
+    """TOOLS-1642 item 2: the server process under `pid` from a process list [(pid, parent pid, exe name)], at any DEPTH below pid, not only a direct child. On Windows a
+    venv python.exe is a redirector that starts the real python.exe, so the launcher's server is a grandchild and a direct-child match found nothing (the cache counters
+    were then skipped without a word). The nearest match wins; breadth first; a process is never visited twice (a recycled parent id cannot loop it)."""
+    kids = {}
+    for p, pp, exe in procs:
+        kids.setdefault(pp, []).append((p, exe))
+    seen, level = {pid}, [pid]
+    while level:
+        nxt = []
+        for parent in level:
+            for p, exe in kids.get(parent, []):
+                if p in seen:
+                    continue
+                if str(exe).lower().startswith(prefix):
+                    return p
+                seen.add(p)
+                nxt.append(p)
+        level = nxt
+    return None
+
+
 def child_pid(pid):
-    """The launcher's child (llama-server); None when there is none yet."""
+    """The launcher's child (the server); None when there is none yet. Windows: found at any depth below pid (pick_descendant)."""
     if WINDOWS:
         try:
             from ctypes import wintypes
@@ -870,14 +892,13 @@ def child_pid(pid):
             k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
             snap = k.CreateToolhelp32Snapshot(2, 0)
             e = PE(); e.dwSize = ctypes.sizeof(PE)
-            found = None
+            procs = []
             ok = k.Process32FirstW(wintypes.HANDLE(snap), ctypes.byref(e))
             while ok:
-                if e.th32ParentProcessID == pid and e.szExeFile.lower().startswith("llama"):
-                    found = e.th32ProcessID
+                procs.append((e.th32ProcessID, e.th32ParentProcessID, e.szExeFile))
                 ok = k.Process32NextW(wintypes.HANDLE(snap), ctypes.byref(e))
             k.CloseHandle(wintypes.HANDLE(snap))
-            return found
+            return pick_descendant(procs, pid)
         except Exception:
             return None
     # the launcher also runs short helpers first (planner/plan.py, `llama-server --help`): take the child that serves (--port on its command line)

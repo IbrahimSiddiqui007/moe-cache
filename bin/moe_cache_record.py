@@ -246,12 +246,32 @@ def parse_cmdline(line):
             "n_cpu_moe": 0 if re.search(r"(?:^|\s)(--cpu-moe|-cmoe)(\s|$)", line) and flag("--n-cpu-moe") is None else num(flag("--n-cpu-moe", "-ncmoe")),
             "all_experts_on_cpu": bool(re.search(r"(?:^|\s)(--cpu-moe|-cmoe)(\s|$)", line)),
             "ngl": num(flag("-ngl", "--n-gpu-layers")), "kv_k": flag("-ctk", "--cache-type-k"), "kv_v": flag("-ctv", "--cache-type-v"),
-            "threads": num(flag("-t", "--threads")), "flash_attn": flag("-fa", "--flash-attn"), "mtp": bool(re.search(r"--spec|--mtp|draft", line))}
+            "threads": num(flag("-t", "--threads")), "flash_attn": flag("-fa", "--flash-attn"), "mtp": bool(re.search(r"--spec|--mtp|draft", line)),
+            "ot_cpu_layers": ot_cpu_layers(line)}
+
+
+def ot_cpu_layers(line):
+    """TOOLS-1642 item 14.2: the layers whose experts a command line puts on the CPU with -ot / --override-tensor patterns (the launcher's own form is
+    -ot blk\\.(0|1|2)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU, with --n-cpu-moe 0 beside it); a sorted list, None when no such pattern is there."""
+    layers, seen = set(), False
+    for m in re.finditer(r"(?:^|\s)(?:-ot|--override-tensor)[\s=]+(\"[^\"]*\"|'[^']*'|\S+)", line):
+        for part in m.group(1).strip("\"'").split(","):        # llama.cpp takes several patterns comma separated
+            if not re.search(r"_exps.*=\s*CPU\s*$", part.strip(), re.I):
+                continue
+            g = re.search(r"blk\\*\.\(([0-9|]+)\)", part) or re.search(r"blk\\*\.([0-9]+)\\*\.", part)
+            if g:
+                seen = True
+                layers.update(int(x) for x in g.group(1).split("|") if x)
+    return sorted(layers) if seen else None
 
 
 def env_in_line(line):
-    """{NAME: value} for the MOE_CACHE_* / GGML_* / LLAMA_* assignments in a command line printed as 'env A=1 B=2 llama-server ...'."""
-    return {m.group(1): m.group(2) for m in re.finditer(r"\b((?:MOE_CACHE|GGML|LLAMA)_[A-Z0-9_]+)=(\S+)", line)}
+    """{NAME: value} for the MOE_CACHE_* / GGML_* / LLAMA_* assignments in a command line printed as 'env A=1 B=2 llama-server ...' or, on Windows,
+    '$env:A="1"; $env:B="2"; & llama-server.exe ...' (the value without its quotes and the ;)."""
+    out = {}
+    for m in re.finditer(r"\b((?:MOE_CACHE|GGML|LLAMA)_[A-Z0-9_]+)=(?:\"([^\"]*)\"|'([^']*)'|([^\s;\"']+))", line):      # TOOLS-1642 item 3: PowerShell's $env:A="auto"; (quotes and the ; are not the value)
+        out[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
+    return out
 
 
 def parse_powercfg(text):
@@ -1059,7 +1079,12 @@ def collect_environment(model=None, llama_server=None, listing=None, version_lin
         if hash_model:
             full = sha256_file(model)
             md["sha256_full"] = nr(full and full[:16])
+        else:      # TOOLS-1642 item 13: said, not left as a gap that looks like a failure (a full hash reads the whole file: minutes for a big model)
+            md["sha256_full"] = HEAD_ONLY
     return {"hardware": hw, "software": sw, "model": md}
+
+
+HEAD_ONLY = "not computed (head 16 MiB hash only; bench-record --hash-model hashes the whole file)"
 
 
 def _file_quant(model):
@@ -1112,6 +1137,10 @@ def settings_from(cmdline, env=None, log_lines=None, extra=None, model=None):
     n_cpu_moe = p["n_cpu_moe"]
     if n_cpu_moe is None and lg["plugin_cpu_expert_layers"] is not None:
         n_cpu_moe, src["n_cpu_moe"] = lg["plugin_cpu_expert_layers"], "plugin log line (experts of N layers stay on the CPU)"
+    if p["ot_cpu_layers"]:        # TOOLS-1642 14.2: the experts an -ot pattern puts on the CPU count too (the record said 24 GPU layers while 20 were on the CPU)
+        base = n_cpu_moe if isinstance(n_cpu_moe, int) else 0
+        n_cpu_moe = len(set(range(base)) | set(p["ot_cpu_layers"]))
+        src["n_cpu_moe"] = "--n-cpu-moe and the -ot patterns of the command line (layers whose experts stay on the CPU)"
     gpu_exp = NR
     if isinstance(n_cpu_moe, int) and n_layer:
         gpu_exp = max(0, n_layer - n_cpu_moe) if not p["all_experts_on_cpu"] else 0

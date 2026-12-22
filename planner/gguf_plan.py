@@ -282,7 +282,8 @@ def is_host_side(name):
 
 def model_layout(path):
     """-> dict(n_layers, expert_bytes_per_layer, other_bytes, total_bytes, mtp_blocks). n_layers counts the MTP head's block (blk.N.nextn.*) when it
-    has experts (Qwen3.6: 41 = 40 + 1); mtp_blocks says how many of the highest blocks are that head."""
+    has experts (Qwen3.6: 41 = 40 + 1); mtp_blocks says how many of the highest blocks are that head. mtp_head_blocks (TOOLS-1642 item 7) counts every block with blk.N.nextn.* tensors, experts or
+    not (a dense model's head has none): for display only, the planner keeps using mtp_blocks."""
     layers, other, table, mtp, emb, has_output = {}, 0, 0, set(), 0, False
     other_by_block, tmax = {}, {}
     for p in shards(path):
@@ -310,7 +311,7 @@ def model_layout(path):
     # token_embd stays on the CPU (llama.cpp keeps the input layer there; laptop 35B log: CUDA0 model buffer 5116.81 MiB = the other weights minus token_embd plus the
     # GPU expert layers, to the MiB). A model without output.weight reuses token_embd as its output layer, which then IS on the GPU.
     return {"n_layers": n, "expert_bytes_per_layer": per, "other_bytes": other, "table_bytes": table, "total_bytes": other + table + sum(layers.values()),
-            "mtp_blocks": len(mtp & set(layers)), "mtp_other_bytes": sum(other_by_block.get(b, 0) for b in mtp), "expert_bytes_by_layer": dict(sorted(layers.items())), "expert_max_tensor_by_layer": dict(sorted(tmax.items())), "cpu_only_bytes": emb if has_output else 0}
+            "mtp_blocks": len(mtp & set(layers)), "mtp_head_blocks": len(mtp), "mtp_other_bytes": sum(other_by_block.get(b, 0) for b in mtp), "expert_bytes_by_layer": dict(sorted(layers.items())), "expert_max_tensor_by_layer": dict(sorted(tmax.items())), "cpu_only_bytes": emb if has_output else 0}
 
 
 def gpu_expert_bytes(lay, n_cpu_moe):
