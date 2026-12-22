@@ -1,0 +1,246 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 399ffb7..53afc49 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -25,6 +25,9 @@
+ #include <unordered_set>
+ #include <vector>
+ #include <atomic>
++#include <condition_variable>
++#include <mutex>
++#include <thread>
+ #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+ #include <immintrin.h>   // _mm_pause (0098 part D)
+ #elif defined(_M_ARM64)
+@@ -1374,6 +1377,9 @@ struct ggml_backend_sched {
+     uint64_t ho_door_spins, ho_door_falls;
+     char *   ho_host;       // per split of the current graph: 1 = runs on the host side (the CPU backend or such a backend)
+     int      ho_host_cap;
++    // 0109 (DECODE-1571): optional dedicated recorder thread overlapping next GPU split recording with CPU split compute
++    int      ho_async_rec_env; // -1 = unread, 0 = off, 1 = on (GGML_SCHED_HANDOVER_ASYNC_REC=1)
++    struct ggml_ho_rec_t * ho_rec;
+     struct ggml_tensor * prefetched[GGML_SCHED_MAX_SPLIT_INPUTS];
+     int n_prefetched;
+     int prefetch_split;     // the split that reads the prefetched inputs
+@@ -2873,6 +2879,109 @@ static ggml_backend_event_t ggml_backend_sched_ho_issue_gpu(ggml_backend_sched_t
+     return ev;
+ }
+ 
++// 0109 (DECODE-1571): persistent single-thread GPU split recorder (GGML_SCHED_HANDOVER_ASYNC_REC=1, off by default).
++// Records GPU split m+1 behind the timeline gate while the main thread + CPU pool execute host splits k..m.
++// Strictly single-threaded on `gb`: main thread completes ev_prev wait before dispatching and joins before signaling/recycling.
++struct ggml_ho_rec_t {
++    alignas(64) std::atomic<int> state{0};    // 0=idle, 1=work, 2=done, 3=stop
++    alignas(64) std::atomic<int> sleeping{0}; // 1 when parked on cv; seq_cst paired with state so start() is lock-free when spinning
++    std::mutex mu;
++    std::condition_variable cv;
++    std::thread th;
++
++    ggml_backend_sched_t sched = nullptr;
++    ggml_backend_t       gb    = nullptr;
++    int                  split_idx = 0;
++    int *                n_done    = nullptr;
++    uint64_t             gate_val  = 0;
++    bool                 gate_ok   = false;
++    ggml_backend_event_t ev_out    = nullptr;
++    enum ggml_status     ec_out    = GGML_STATUS_SUCCESS;
++
++    ggml_ho_rec_t() {
++        th = std::thread([this] {
++            for (;;) {
++                int spins = 0;
++                for (;;) {
++                    const int s = state.load(std::memory_order_acquire);
++                    if (s == 1 || s == 3) {
++                        break;
++                    }
++                    if (++spins < 40000) {
++                        ggml_backend_sched_ho_relax();
++                    } else {
++                        std::unique_lock<std::mutex> lk(mu);
++                        sleeping.store(1, std::memory_order_seq_cst);
++                        cv.wait(lk, [this] {
++                            const int st = state.load(std::memory_order_seq_cst);
++                            return st == 1 || st == 3;
++                        });
++                        sleeping.store(0, std::memory_order_relaxed);
++                        spins = 0;
++                    }
++                }
++                if (state.load(std::memory_order_acquire) == 3) {
++                    return;
++                }
++                ev_out = nullptr;
++                ec_out = GGML_STATUS_SUCCESS;
++                gate_ok = sched->ho_gate_wait(gb, sched->ho_gate, gate_val);
++                if (gate_ok) {
++                    const int64_t ht0 = ht_on == 1 ? ht_now() : 0;
++                    ev_out = ggml_backend_sched_ho_issue_gpu(sched, split_idx, n_done, &ec_out);
++                    if (ht0) { ht_add(sched->splits[split_idx].graph.n_nodes >= ht_large ? HT_ISSUE_L : HT_ISSUE_S, ht0); }
++                }
++                state.store(2, std::memory_order_release);
++            }
++        });
++    }
++
++    ~ggml_ho_rec_t() {
++        {
++            std::lock_guard<std::mutex> lk(mu);
++            state.store(3, std::memory_order_seq_cst);
++        }
++        cv.notify_one();
++        if (th.joinable()) {
++            th.join();
++        }
++    }
++
++    void start(ggml_backend_sched_t s, ggml_backend_t b, int idx, int * nd, uint64_t gv) {
++        sched = s;
++        gb = b;
++        split_idx = idx;
++        n_done = nd;
++        gate_val = gv;
++        state.store(1, std::memory_order_seq_cst);
++        if (sleeping.load(std::memory_order_seq_cst)) {
++            std::lock_guard<std::mutex> lk(mu);
++            cv.notify_one();
++        }
++    }
++
++    void wait() {
++        while (state.load(std::memory_order_acquire) != 2) {
++            ggml_backend_sched_ho_relax();
++        }
++        state.store(0, std::memory_order_relaxed);
++    }
++};
++
++static bool ggml_backend_sched_ho_async_rec_enabled(ggml_backend_sched_t sched) {
++    if (sched->ho_async_rec_env < 0) {
++        const char * e = getenv("GGML_SCHED_HANDOVER_ASYNC_REC");
++        sched->ho_async_rec_env = (e && atoi(e) != 0) ? 1 : 0;
++        if (sched->ho_async_rec_env) {
++            GGML_LOG_INFO("%s: GGML_SCHED_HANDOVER_ASYNC_REC=1: next GPU split recorded concurrently with CPU split (patch 0109, DECODE-1571)\n", __func__);
++        }
++    }
++    if (sched->ho_async_rec_env == 1 && sched->ho_rec == nullptr) {
++        sched->ho_rec = new ggml_ho_rec_t();
++    }
++    return sched->ho_async_rec_env == 1 && sched->ho_rec != nullptr;
++}
++
+ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_sched_t sched) {
+     const int gpu = sched->ho_gpu;
+     ggml_backend_t gb = sched->backends[gpu];
+@@ -2905,12 +3014,71 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+             m++;
+         }
+         // submit GPU split m+1 behind the gate first, so it is recorded while the GPU and the host work
++        // 0109 (DECODE-1571): with GGML_SCHED_HANDOVER_ASYNC_REC=1, wait for ev_prev first and then record
++        // GPU split m+1 on the dedicated recorder thread concurrently while the CPU computes splits k..m.
++        const bool async_rec = ggml_backend_sched_ho_async_rec_enabled(sched);
+         bool gated = false;
+         ggml_backend_event_t ev_next = NULL;
+         const bool capped = m + 1 < sched->n_splits && ggml_backend_sched_ho_max_nodes() > 0 && sched->splits[m + 1].graph.n_nodes > ho_max_nodes;
+         if (capped) {
+             ht_cur_capped++;
+         }
++        if (async_rec && m + 1 < sched->n_splits && !capped) {
++            const int64_t htw = ht_on == 1 ? ht_now() : 0;
++            if (ev_prev) {
++                if (sched->ho_debug) { fprintf(stderr, "HO host run %d..%d: wait event (async-rec)\n", k, m); }
++                if (ggml_backend_sched_ho_wait_door(sched, ev_prev)) {
++                    door_pending = ev_prev;
++                } else {
++                    ggml_backend_event_synchronize(ev_prev);
++                }
++            }
++            if (htw) { ht_add(HT_WAIT, htw); }
++            const uint64_t v = sched->ho_gate_val + 1;
++            sched->ho_rec->start(sched, gb, m + 1, &n_done, v);
++            const int64_t htc = ht_on == 1 ? ht_now() : 0;
++            for (int r = k; r <= m && ec == GGML_STATUS_SUCCESS; r++) {
++                struct ggml_backend_sched_split * sr = &sched->splits[r];
++                ggml_backend_sched_ho_copy_host_inputs(sched, r);
++                if (sched->ho_debug) { fprintf(stderr, "HO host split %d (%s): compute (%d nodes)\n", r, ggml_backend_name(sched->backends[sr->backend_id]), sr->graph.n_nodes); }
++                ec = ggml_backend_graph_compute_async(sched->backends[sr->backend_id], &sr->graph);
++            }
++            if (htc) { ht_add(HT_HCPU, htc); }
++            sched->ho_rec->wait();
++            if (!sched->ho_rec->gate_ok) {
++                ggml_backend_sched_ho_off(sched, "the GPU backend cannot wait for the host on this device");
++                if (door_pending) {
++                    ggml_backend_event_synchronize(door_pending);
++                    door_pending = NULL;
++                }
++                if (ec != GGML_STATUS_SUCCESS) {
++                    return ec;
++                }
++                for (int r = m + 1; r < sched->n_splits; r++) {
++                    struct ggml_backend_sched_split * sr = &sched->splits[r];
++                    ggml_backend_synchronize(gb);
++                    for (int j = 0; j < sr->n_inputs; j++) {
++                        struct ggml_tensor * input = sr->inputs[j].tensor;
++                        if (ggml_backend_sched_split_input_requires_copy(sched, &sr->inputs[j])) {
++                            ggml_backend_tensor_copy(input, ggml_backend_sched_split_input_copy(sched, sr, j));
++                        }
++                    }
++                    ec = ggml_backend_graph_compute_async(sched->backends[sr->backend_id], &sr->graph);
++                    if (ec != GGML_STATUS_SUCCESS) {
++                        return ec;
++                    }
++                }
++                return GGML_STATUS_SUCCESS;
++            }
++            sched->ho_gate_val = v;
++            gated = true;
++            ev_next = sched->ho_rec->ev_out;
++            if (ec == GGML_STATUS_SUCCESS) {
++                ec = sched->ho_rec->ec_out;
++            }
++            ht_cur_gated++;
++            pre_issued = true;
++        } else {
+         if (m + 1 < sched->n_splits && !capped) {
+             const uint64_t v = sched->ho_gate_val + 1;
+             if (!sched->ho_gate_wait(gb, sched->ho_gate, v)) {
+@@ -2974,10 +3142,8 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+             }
+             if (htc) { ht_add(HT_HCPU, htc); }
+         }
+-        if (door_pending) {
+-            ggml_backend_event_synchronize(door_pending);
+-            door_pending = NULL;
+         }
++        // 0109: signal the GPU FIRST so split m+1 starts immediately, then recycle door_pending while the GPU runs
+         if (gated) {
+             // always signal, also on an error: the pre-submitted GPU split must not wait forever
+             const int64_t hts = ht_on == 1 ? ht_now() : 0;
+@@ -2985,6 +3151,10 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+             if (hts) { ht_add(HT_SIGNAL, hts); }
+             if (sched->ho_debug) { fprintf(stderr, "HO host run %d..%d: signaled %llu\n", k, m, (unsigned long long) sched->ho_gate_val); }
+         }
++        if (door_pending) {
++            ggml_backend_event_synchronize(door_pending);
++            door_pending = NULL;
++        }
+         if (ec != GGML_STATUS_SUCCESS) {
+             return ec;
+         }
+@@ -3182,6 +3352,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+     struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
+     sched->ho_env = -1;
+     sched->ho_door_env = -1;
++    sched->ho_async_rec_env = -1;
+ 
+     const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
+     sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
+@@ -3242,6 +3413,8 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+         }
+         ggml_backend_event_free(sched->prefetch_events[b]);
+     }
++    delete sched->ho_rec;
++    sched->ho_rec = nullptr;
+     ggml_backend_event_free(sched->ho_gate);
+     ggml_backend_event_free(sched->ho_done[0]);
+     ggml_backend_event_free(sched->ho_done[1]);
