@@ -1902,7 +1902,7 @@ def scaled_compute_mib(mbuf, ub):
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
          free_source=None, mtp=False, mtp_head_loaded=False, keep_ub=False, loop_n_head=None, loop_ubs=None, cut_block=True, loop_compact=False, llama_build=None,
-         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, loop_stage_by_tensor=False, loop_stage_src="layer", loop_compact_over=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True, mtp_draft_shared=False):
+         loop_ub_max=LOOP_COMPACT_MAX_UB, loop_stage_mib=0, loop_stage_checked=False, loop_stage_by_tensor=False, loop_stage_src="layer", loop_compact_over=False, mtp_draft_ub=None, draft_model=None, loop_compact_fit=False, stock_row_ok=False, reread=True, mtp_draft_shared=False, floor_ncmoe=None, floor_ub_max=None):
     """One decision for everything that competes for VRAM: micro-batch, GPU expert cache or static expert layers, and how much is left. The only placement
     function of the launcher (planner map fix 1; planner/plan.py's formula no longer decides).
 
@@ -1927,6 +1927,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     the plan is made at the -ub that will really run (loop_plan), not at a -ub the rule then replaces.
     cut_block: below BLOCK_FULL_CTX the long-prompt block's room may be cut (LAUNCHER-1303/1236); False (--exact, MOE_CACHE_GPU_CHUNKS=0) keeps the full room at every
     context, as before. Even when True the cut is kept only when it frees an expert layer: else the full-room plan is returned (no block_cap_mib).
+    floor_ncmoe / floor_ub_max (LAUNCHER-1646, the never-slower floor): plain llama.cpp's own plan for the same machine, model and context (the --stock twin) keeps this many
+    expert layers on the CPU and runs at most this -ub. With floor_ncmoe the plugin's long-prompt block gives way to expert layers: the plan keeps every GPU expert layer the
+    stock twin keeps (as far as they fit the room without the block) and the block gets the slack left (MOE_CACHE_GPU_BLOCK_CAP_MIB). floor_ub_max caps the -ub ladder.
     llama_build: llama-server's build number (LAUNCHER-1382). For the model shapes in SCALABLE_SHAPES, plugin plans on a build >= SMALL_OUTPUTS_BUILD only: a load recorded at
     another -ub scales to this one, and with an f16 KV cache the shape's own measured table (up to 128k) replaces the Flash-Next one. None (the default): neither.
     """
@@ -2145,6 +2148,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # INKLING-1250 (128k graded step, 12-11): a compact-bias plan capped below 512 (the stock step at -ub 256, the plugin rule's -ub 128) is planned at its cap, not at 512
     ladder = (fixed_ub,) if fixed_ub else (((4096,) if try_4096 else ()) + ((tuple(u for u in (1024, 512) if u <= loop_ub_max) or (int(loop_ub_max),)) if loop_compact
                                                                            else (1024, 512) if keep_1024 else (2048, 1024, 512)))
+    if floor_ub_max and not fixed_ub:
+        ladder = tuple(u for u in ladder if u <= int(floor_ub_max)) or (int(floor_ub_max),)      # LAUNCHER-1646: never above the stock twin's -ub (without a measured win)
     for ub in ladder:
         buf = cbm(ub, bool(fixed_ub) or ub == 4096 or (loop_compact and ub == ladder[-1] and ub < 512))      # Codex a2f75ec2: a capped compact plan (-ub 256 step, plugin -ub 128) is sized at its cap even when MOE_CACHE_PLAN_RULE=1's table has no row for it
         if buf is None:
@@ -2293,9 +2298,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # reserving long_prompt_block_mib can cost 1-2 static GPU expert layers vs stock while leaving an undersized
     # split block. When enabled, keep the full static GPU expert layer count and cap the block to leftover slack.
     # cut_block=False (--exact, MOE_CACHE_GPU_CHUNKS=0, a plugin without the cap): the launcher passes no cap, so the block keeps its full room (critic eb637984 B2)
-    if (plugin and cut_block and not want_cache and block > 0 and os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on")):
+    floor_slack = 0
+    floor_on = floor_ncmoe is not None and n_cpu_moe != 999 and int(n_cpu_moe) > int(floor_ncmoe)
+    if (plugin and cut_block and not want_cache and block > 0 and (floor_on or os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on"))):
         no_blk_room = room + block
         gpu_no_blk = gpu_layers_that_fit(fit_lay, no_blk_room)
+        if floor_on:          # LAUNCHER-1646: the stock twin's GPU layers, no more (more is the L1 switch's job), as far as they fit without the block
+            gpu_no_blk = min(gpu_no_blk, max(fit_lay["n_layers"] - int(floor_ncmoe), 0))
         cur_gpu = fit_lay["n_layers"] - n_cpu_moe
         if gpu_no_blk > cur_gpu:
             # bytes consumed by those gpu_no_blk static expert layers (counted from the top of fit_lay)
@@ -2304,9 +2313,12 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             slack_mib = max(0, int((no_blk_room - used_exp) // MiB))
             n_cpu_moe = fit_lay["n_layers"] - gpu_no_blk
             block_cap = max(64, slack_mib)      # never 0: 0 means uncapped (the full block), an OOM risk on Windows AMD/Intel; with under 256 MiB of slack the block is tiny but capped (PREFILL-1640 L1, critic)
-            why.append(f"PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
+            why.append(f"LAUNCHER-1646 floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
+                       f"PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
+            floor_slack = slack_mib
     comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
-    return {**({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
+    return {**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe)} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
+            **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
             # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
