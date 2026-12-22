@@ -393,10 +393,10 @@ check(_h == 0 or _d >= 1, f"mtp_layers on the test model: {_h} head layer(s), he
 D = L.mtp_decide
 check(D(None, True, 1, 1, True, False)[0] is True, "mtp: --agent + head + draft-mtp in llama-server -> on")
 check(D(None, False, 1, 1, True, False)[0] is False and "--mtp" in D(None, False, 1, 1, True, False)[1], "mtp: plain server + head -> off with a --mtp hint")
-# LAUNCHER-1133: dense models: off by default (agent or not), --mtp still on, --no-mtp / no head / old server / own spec as before, MoE unchanged
-check(D(None, True, 1, 1, True, False, dense=True)[0] is False and "dense model" in D(None, True, 1, 1, True, False, dense=True)[1] and "--mtp turns it on" in D(None, True, 1, 1, True, False, dense=True)[1],
-      "mtp: dense + --agent + head -> OFF, the line says why and how to turn it on")
-check(D(None, False, 1, 1, True, False, dense=True)[0] is False and "dense model" in D(None, False, 1, 1, True, False, dense=True)[1], "mtp: dense, plain -> off with the same reason (no 'faster decode' hint)")
+# LAUNCHER-1641 (was LAUNCHER-1133's hard off): a dense model is on by default like a MoE model; the per-machine forecast after the GPU fit (mtp_dense_stage) keeps it or takes it off
+check(D(None, True, 1, 1, True, False, dense=True)[0] is True and "forecast" in D(None, True, 1, 1, True, False, dense=True)[1],
+      "mtp: dense + --agent + head -> on, the line says the per-machine forecast decides next")
+check(D(None, False, 1, 1, True, False, dense=True)[0] is False, "mtp: dense, plain (the table row off for mtp_decide alone) -> off, as for MoE")
 check(D(True, False, 1, 1, True, False, dense=True)[0] is True and D(True, True, 1, 1, True, False, dense=True)[0] is True, "mtp: dense + --mtp -> on")
 check(D(False, True, 1, 1, True, False, dense=True) == (False, "moe-cache: MTP off (--no-mtp)"), "mtp: dense + --no-mtp -> the --no-mtp line")
 check(D(None, True, 1, 1, True, False, dense=False)[0] is True, "mtp: MoE (dense False) + --agent -> on, as before")
@@ -416,7 +416,7 @@ _said = []; _say = L.say; L.say = lambda m, err=False: _said.append(m)
 check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "none.gguf"), []) == [] and len(_said) == 0, "mtp_args: no head, agent mode -> no args, no line (MTP is opt-in)")
 check(L.mtp_args(None, False, "llama-server", os.path.join(_md, "none.gguf"), [], tier=True) == [] and len(_said) == 1, "mtp_args: no head, an --approx tier asked -> no args, one line why")
 check(L.mtp_args(True, False, "llama-server", os.path.join(_md, "head.gguf"), ["--spec-type", "ngram-simple"]) == [], "mtp_args: --mtp keeps your own --spec-type")
-check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True) == [], "mtp_args: dense + --agent -> no --spec-type args (LAUNCHER-1133)")
+check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True)[:2] == ["--spec-type", "draft-mtp"], "mtp_args: dense + --agent -> the --spec-type args (LAUNCHER-1641: the forecast stage decides after the fit)")
 L.say = _say
 
 # model-card sampling (I45): the decision table on header dicts, and the header reader on the synthetic GGUF

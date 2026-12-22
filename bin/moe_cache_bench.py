@@ -129,9 +129,13 @@ def can_limit():
     return res
 
 
+# DEFAULTS-1613 (owner 2026-12-21): MTP and n-gram drafting are ON by default for users; a speed comparison runs both arms drafting-free, so the numbers compare the engine only
+BENCH_NO_DRAFTING = ("--no-mtp", "--no-ngram")
+
+
 def launcher_plan(model, ls, ram, ctx, extra, limit_gb=None):
     """The launcher's own decision for this model (a dry run): ('plugin' or 'stock', the llama-server command line it would run)."""
-    cmd = [sys.executable, os.path.join(HERE, "moe_cache.py"), "server", model, "--llama-server", ls, "--ctx", str(ctx), "--plan-json"]
+    cmd = [sys.executable, os.path.join(HERE, "moe_cache.py"), "server", model, "--llama-server", ls, "--ctx", str(ctx), "--plan-json"] + list(BENCH_NO_DRAFTING)
     cmd += (["--ram", str(ram)] if ram else []) + list(extra)
     if limit_gb:
         cmd = limit_prefix(limit_gb) + cmd         # the plan is made inside the same limit the runs will have
@@ -196,7 +200,7 @@ def _launch(model, mode, a, port, tee=None, extra=()):
     """The server of one run, through `moe_cache.py server` (stock: --stock, moe-cache: --always-plugin). (process, lines, sampler): lines fill from its output (also
     appended to the file `tee` when given: the plugin's counters are read from it), the sampler watches its process tree."""
     cmd = [sys.executable, os.path.join(HERE, "moe_cache.py"), "server", model, "--llama-server", a.llama_server, "--port", str(port),
-           "--ctx", str(a.ctx), "--no-warm", "--stock" if mode == "stock" else "--always-plugin"] + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra)
+           "--ctx", str(a.ctx), "--no-warm"] + list(BENCH_NO_DRAFTING) + ["--stock" if mode == "stock" else "--always-plugin"] + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra)
     if getattr(a, "limit_gb", None):
         cmd = limit_prefix(a.limit_gb) + cmd          # EMULATED smaller machine: both arms, the same hard limit
     env = dict(os.environ, MOE_CACHE_STATS_SIGNAL="1", MOE_CACHE_NO_AUTOTUNE="1")      # LAUNCHER-994: a benchmark arm is the plan it is told, never a tuned one

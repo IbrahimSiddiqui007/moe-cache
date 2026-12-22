@@ -1301,27 +1301,28 @@ real_ml, gguf_plan.mtp_layers = gguf_plan.mtp_layers, (lambda path: (1, 1) if "G
 ui._MTP_SERVER.update({"ls-new": True, "ls-old": False})
 _dense_real = ui.mc.is_dense_model
 check(_dense_real(small["path"]) is True, "the synthetic test model is dense (header: no expert layers)")
-# LAUNCHER-1133: a dense model: MTP off by default, also in agent mode, and says why; --mtp still turns it on
+# LAUNCHER-1641 (was LAUNCHER-1133's hard off): a dense model is on by default like a MoE model; the line says the per-machine forecast after the GPU plan decides
 _r = ui.mtp_reason(small["path"], None, True, "ls-new")
-check(_r.startswith("MTP off: a dense model") and "no figure quoted in this release" in _r and "--mtp turns it on" in _r, f"MTP: dense model, agent mode: off by default, says why ({_r})")
-check(ui.mtp_reason(small["path"], None, False, "ls-new").startswith("MTP off: a dense model"), "MTP: dense model, plain server: the same line (no 'faster decode' hint)")
+check(_r.startswith("MTP on: by default") and "per-machine forecast" in _r and "--no-mtp turns it off" in _r, f"MTP: dense model, agent mode: on by default, the forecast decides after the plan ({_r[:80]})")
+check(ui.mtp_reason(small["path"], None, False, "ls-new").startswith("MTP on: by default"), "MTP: dense model, plain server: the same line")
 check(ui.mtp_reason(small["path"], True, True, "ls-new").startswith("MTP on: the model has an MTP head"), "MTP: dense model with --mtp: on")
 ui.mc.is_dense_model = lambda path: False          # the tests below see an MoE model
-# owner 2026-12-07 (DEFAULTS-1148): drafting is opt-in, in agent mode too: Auto is off and says how to turn it on
+# DEFAULTS-1613 (owner 2026-12-21): drafting is ON for users: Auto is on and says how to turn it off
 _r = ui.mtp_reason(small["path"], None, True, "ls-new")
-check(_r.startswith("MTP off (drafting is opt-in") and "--mtp turns it on" in _r, f"MTP: Agent mode, head, new llama-server: off by default, and how to turn it on ({_r})")
-check(ui.mtp_reason(small["path"], None, False, "ls-new") == _r, "MTP: plain server with a head: the same hint")
+check(_r.startswith("MTP on: by default") and "--no-mtp turns it off" in _r, f"MTP: Agent mode, head, new llama-server: on by default, and how to turn it off ({_r})")
+check(ui.mtp_reason(small["path"], None, False, "ls-new") == _r, "MTP: plain server with a head: the same line")
 check(ui.mtp_reason(small["path"], True, True, "ls-new").startswith("MTP on: the model has an MTP head"), "MTP: On (--mtp) in Agent mode: on, and why")
-check(ui.mtp_reason(small["path"], None, False, "ls-new", "safe").startswith("MTP on: the model has an MTP head") and ui.mtp_reason(small["path"], None, False, "ls-new", "bogus").startswith("MTP off"),
+check(ui.mtp_reason(small["path"], None, False, "ls-new", "safe").startswith("MTP on") and ui.mtp_reason(small["path"], None, False, "ls-new", "bogus").startswith("MTP on: by default"),
       "MTP: Auto with an --approx tier that drafts: on, as Start runs it (the page line follows the tier)")
-check(ui.mtp_reason(small["path"], None, False, "ls-new", "safe", "stock").startswith("MTP off"), "MTP: a tier with the stock engine: not claimed on (Start refuses --approx with --stock)")
+check(ui.mtp_reason(small["path"], None, False, "ls-new", "safe", "stock").startswith("MTP off: --stock"), "MTP: the stock engine: off, as Start runs it (--stock keeps the default off; Start refuses --approx with --stock)")
+check(ui.mtp_reason(small["path"], True, False, "ls-new", "", "stock").startswith("MTP on"), "MTP: the stock engine with On: on (you asked)")
 check("no MTP speculative decoding" in ui.mtp_reason(small["path"], True, True, "ls-old"), "MTP: On with an old llama-server: says Start would stop, and why")
 check(ui.mtp_reason(small["path"], False, True, "ls-new") == "MTP off (--no-mtp)", "MTP: Off")
 check(ui.mtp_reason(blob, True, True, "ls-new").startswith("MTP: Start would stop with: --mtp: the model has no MTP head"), "MTP: On for a model without a head: says Start would stop")
 check(ui.mtp_reason(blob, None, False, "ls-new") is None, "MTP: no head, plain server: nothing to say")
 check("fails" not in ui.mtp_reason("/m/GLM-5.3-Flash.gguf", None, True, "ls-new"), "MTP: no GLM caveat any more (GLM + MTP works, RESULTS 60)")
 p = ui.plan_model(small["path"], ram="1", agent=True, mtp=None, ls="ls-new")
-check(any(r.startswith("MTP off (drafting is opt-in") for r in p["reasons"]), "MTP: the plan's Why list says Auto leaves it off in Agent mode")
+check(any(r.startswith("MTP on: by default") for r in p["reasons"]), "MTP: the plan's Why list says Auto turns it on in Agent mode")
 p = ui.plan_model(small["path"], ram="1", agent=True, mtp=True, ls="ls-new")
 check(any(r.startswith("MTP on:") for r in p["reasons"]), "MTP: with On, the plan's Why list has the on line")
 ui.mc.is_dense_model = _dense_real

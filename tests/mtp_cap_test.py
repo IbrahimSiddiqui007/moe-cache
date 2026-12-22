@@ -63,7 +63,11 @@ def run(ls, args):
     a, ex, argv = mc.parse_server([mdl, "--llama-server", ls, "--ctx", "65536", "--ram", "24", *args])
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-        pl = mc.launch_plan(a, ex, argv, machine=lpt.FakeMachine(tmp, 16304, 15400), quiet=False)
+        m = lpt.FakeMachine(tmp, 16304, 15400)
+        # DEFAULTS-1613: the fake server's own --help, also through the machine (FakeMachine.run's stub help would be cached for this binary when a plan with your own MTP
+        # settings asks the machine first: mtp_layer_skipped; before MTP was a default, mtp_args always asked the real binary first)
+        m.run = lambda cmd, **kw: __import__("subprocess").run(cmd, capture_output=True, text=True, timeout=30)
+        pl = mc.launch_plan(a, ex, argv, machine=m, quiet=False)
     return pl, out.getvalue()
 
 

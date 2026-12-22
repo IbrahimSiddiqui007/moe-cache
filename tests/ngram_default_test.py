@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """DECODE-1612 (owner box "Yes, build it" 12-21; plan_1612.md v3, R21 review F1/F5/F7): prompt n-gram drafting (--spec-type ngram-simple) as a launcher default for a dense Qwen3 model that
 fits the GPU whole. Pure decision table, the user-spec spellings, the GPU fit with the flag's output buffers counted, and the REAL launch path (lp.run_case with the real stage chain, fake
-machine probes only). NGRAM_DEFAULT_ON is False in the built commit, so the default start is unchanged and --ngram / MOE_CACHE_NGRAM=1 (set through a stage wrapper, run_case clears MOE_CACHE_*)
-turn it on.   python3 tests/ngram_default_test.py"""
+machine probes only). DEFAULTS-1613 (owner 2026-12-21): NGRAM_DEFAULT_ON is True in the built commit, so a default start in scope gets --spec-type ngram-simple and says so; --no-ngram,
+MOE_CACHE_NGRAM=0 (set through a stage wrapper, run_case clears MOE_CACHE_*) and --exact turn it off.   python3 tests/ngram_default_test.py"""
 import os, struct, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -11,6 +11,7 @@ import launch_plan_test as lp   # noqa: E402
 import gguf_plan   # noqa: E402
 mc = lp.mc
 fails = []
+SHIPPED = mc.NGRAM_DEFAULT_ON
 
 
 def check(ok, what):
@@ -45,25 +46,30 @@ def make_qwen3(path, arch="qwen3", n_layers=24, d=2048, vocab=100000, extra_kv=(
         f.write(head); sparsefile.truncate(f, len(head) + off)
 
 
+check(SHIPPED is True, "DEFAULTS-1613: the shipped default is ON (owner 2026-12-21: drafting is on for users, off only in our speed tests)")
+
 # ---- 1. the decision table (pure) ----
-base = dict(exact=False, stock=False, env="", user_spec=None, mtp_on=False, arch="qwen3", recurrent=False, mmproj=False, embeddings=False, np_user=None, in_scope_hint=True, server_has=True, fits=True)
+base = dict(exact=False, stock=False, env="", user_spec=None, mtp_on=False, arch="qwen3", recurrent=False, mmproj=False, embeddings=False, np_user=None, in_scope_hint=True, server_has=True, fits=True, dense=True)
 mc.NGRAM_DEFAULT_ON = True
 on, why, say = mc.ngram_decide(None, dict(base))
 check(on and say and "--no-ngram" in why and "MOE_CACHE_NGRAM=0" in why and "forecast" in why, f"default on, everything holds: on, said, with the way out and the label ({why[:90]}...)")
 for lab, over, want, needle in (("--exact", dict(exact=True), None, "--exact"), ("--no-ngram", {}, False, "--no-ngram"), ("kill switch", dict(env="0"), None, "MOE_CACHE_NGRAM=0"),
                                 ("--stock", dict(stock=True), None, "--stock"), ("user spec", dict(user_spec="your own --spec-type"), None, "left as given"), ("MTP on", dict(mtp_on=True), None, "MTP is on"),
-                                ("other arch", dict(arch="qwen3moe"), None, "qwen3moe"), ("recurrent", dict(recurrent=True), None, "recurrent"), ("mmproj", dict(mmproj=True), None, "vision"),
-                                ("embeddings", dict(embeddings=True), None, "embeddings"), ("-np 2", dict(np_user=2), None, "-np 2"), ("no server support", dict(server_has=False), None, "ngram-simple"),
-                                ("GPU unknown", dict(fits=None), None, "unknown"), ("does not fit", dict(fits=False), None, "does not fit")):
+                                ("MoE", dict(dense=False), None, "mixture-of-experts"), ("recurrent", dict(recurrent=True), None, "recurrent"), 
+                                ("embeddings", dict(embeddings=True), None, "embeddings"), ("no server support", dict(server_has=False), None, "ngram-simple"),
+                                ):
     on, why, say = mc.ngram_decide(want, {**base, **over})
     check(not on and needle in why, f"off: {lab}: {why[:110]}")
+for lab, over in (("another dense architecture", dict(arch="llama")), ("GPU unknown", dict(fits=None)), ("partly on the CPU", dict(fits=False)), ("agent mode", dict(agent=True)), ("vision projector", dict(mmproj=True)), ("-np 2", dict(np_user=2))):
+    on, why, say = mc.ngram_decide(None, {**base, **over})
+    check(on and "not measured" in why, f"DEFAULTS-1613 widening (main 12-21): {lab}: on, and the line says what is not measured")
 on, why, say = mc.ngram_decide(None, {**base, "np_user": 1})
 check(on, "your own -np 1 stays in scope")
-on, why, say = mc.ngram_decide(None, {**base, "arch": "qwen3moe", "in_scope_hint": False})
+on, why, say = mc.ngram_decide(None, {**base, "arch": "qwen3moe", "dense": False, "in_scope_hint": False})
 check(not on and say is False, "out of scope by default: off, and nothing is printed for a model it was never for")
 mc.NGRAM_DEFAULT_ON = False
 on, why, say = mc.ngram_decide(None, dict(base))
-check(not on and not say and "not on by default" in why, "the built default (NGRAM_DEFAULT_ON False): off, quiet")
+check(not on and not say and "off by default" in why, "a build with NGRAM_DEFAULT_ON False: off, quiet")
 on, why, say = mc.ngram_decide(True, dict(base))
 check(on, "--ngram turns it on while the default is off")
 on, why, say = mc.ngram_decide(None, {**base, "env": "1"})
@@ -93,7 +99,7 @@ with tempfile.TemporaryDirectory() as _d:
         mc.LLAMA_SYSTEM_CONFIG = _old
 mc.NGRAM_DEFAULT_ON = True
 on, why, say = mc.ngram_decide(None, {**base, "agent": True})
-check(not on and "agent" in why, "M1: --agent / --project: off until measured")
+check(on, "M1: --agent / --project: on (DEFAULTS-1613: not measured is on)")
 mc.NGRAM_DEFAULT_ON = False
 
 # ---- 3. the fit counts the flag's buffers (review F1) ----
@@ -173,8 +179,19 @@ with tempfile.TemporaryDirectory() as tmp:
         r = lp.run_case("lin_t", ["--ctx", "8192"] + list(opts), list(extra), model, tmp, flag=flag)
         cmdl = [l for l in r["stdout"].splitlines() if "llama-server" in l and " -m " in l]
         return r["stderr"] + r["stdout"], (cmdl[0] if cmdl else ""), r
+    mc.NGRAM_DEFAULT_ON = SHIPPED
     o, c, r = go(q)
-    check("--spec-type" not in c and "n-gram" not in o, "default start (built default off): no --spec-type, no line")
+    check("--spec-type ngram-simple" in c and "n-gram drafting on" in o and "--no-ngram" in o, f"default start (shipped default on): --spec-type ngram-simple, and the start line says it is on and how to turn it off ({c[-80:]})")
+    o, c, r = go(q, ["--no-ngram"])
+    check("--spec-type" not in c and "n-gram drafting off (--no-ngram)" in o, "--no-ngram on a default start: off, said")
+    o, c, r = go(q, env={"MOE_CACHE_NGRAM": "0"})
+    check("--spec-type" not in c and "MOE_CACHE_NGRAM=0" in o, "MOE_CACHE_NGRAM=0 on a default start: off, said")
+    o, c, r = go(q, ["--exact"])
+    check("--spec-type" not in c, "--exact on a default start: off")
+    o, c, r = go(q, free_mib=1500)
+    check("ngram-simple" in c, "a default start on a card too small for the whole model: on with layers on the CPU (DEFAULTS-1613 widening)")
+    o, c, r = go(q, ["--agent"])
+    check("ngram-simple" in c, "a default start in agent mode: on (DEFAULTS-1613: not measured is on)")
     o, c, r = go(q, ["--ngram"])
     check("--spec-type ngram-simple" in c and "n-gram drafting on" in o, f"--ngram: the command carries --spec-type ngram-simple and the start line says why ({c[-100:]})")
     o, c, r = go(q, env={"MOE_CACHE_NGRAM": "1"})
@@ -188,22 +205,22 @@ with tempfile.TemporaryDirectory() as tmp:
     o, c, r = go(q, ["--ngram"], extra=["--spec-type", "draft-mtp"])
     check(c.count("--spec-type") == 1 and "draft-mtp" in c and "left as given" in o, "your own --spec-type after --: untouched, said")
     o, c, r = go(q, ["--ngram"], extra=["-np", "2"])
-    check("ngram-simple" not in c and "-np 2" in o, "your own -np 2: off, said")
+    check("ngram-simple" in c, "your own -np 2: on (DEFAULTS-1613; the plan counts the buffers per slot)")
     o, c, r = go(q, ["--ngram", "--agent"])
-    check("ngram-simple" not in c, "--agent: off")
+    check("ngram-simple" in c, "--agent: on")
     o, c, r = go(q, ["--ngram"], extra=["-np", "1"])
     check("ngram-simple" in c, "your own -np 1: on")
     mm = os.path.join(tmp, "mmproj-x.gguf"); make_qwen3(mm, arch="clip", n_layers=1, d=64, vocab=10)
     o, c, r = go(q, ["--ngram"], extra=["--mmproj", mm])
-    check("ngram-simple" not in c and "vision" in o, "a vision projector: off, said")
+    check("ngram-simple" in c, "a vision projector: on (DEFAULTS-1613)")
     o, c, r = go(q, ["--ngram"], free_mib=1500)
-    check("ngram-simple" not in c, "a card too small for the whole model: off")
+    check("ngram-simple" in c, "a card too small for the whole model: on (DEFAULTS-1613 widening)")
     hy = os.path.join(tmp, "hy2.gguf"); make_qwen3(hy, extra_kv=[("qwen3.ssm.inner_size", 4, struct.pack("<I", 1))])
     o, c, r = go(hy, ["--ngram"])
     check("ngram-simple" not in c and "recurrent" in o, "a hybrid / recurrent file: off, said")
     mo = os.path.join(tmp, "moe.gguf"); make_qwen3(mo, arch="qwen3moe")
     o, c, r = go(mo, ["--ngram"])
-    check("ngram-simple" not in c and "qwen3moe" in o, "another architecture: off, said")
+    check("ngram-simple" in c, "another architecture, dense: on (DEFAULTS-1613 widening; the test file has no expert tensors)")
     o, c, r = go(q, ["--ngram"], flag="--plan-json")
     import json
     js = json.loads(r["stdout"][r["stdout"].index("{"):])
@@ -212,19 +229,25 @@ with tempfile.TemporaryDirectory() as tmp:
     o, c, r = go(q, flag="--plan-json")
     js = json.loads(r["stdout"][r["stdout"].index("{"):])
     rows = {x["setting"]: x for x in (js.get("settings") or {}).get("settings", js.get("settings") or [])}
-    check((rows.get("ngram_spec") or {}).get("value") == "off", f"plan-json row ngram_spec off by default, with a reason: {rows.get('ngram_spec')}")
+    check((rows.get("ngram_spec") or {}).get("value") == "on", f"plan-json row ngram_spec on by default: {rows.get('ngram_spec')}")
+    o, c, r = go(q, ["--no-ngram"], flag="--plan-json")
+    js = json.loads(r["stdout"][r["stdout"].index("{"):])
+    rows = {x["setting"]: x for x in (js.get("settings") or {}).get("settings", js.get("settings") or [])}
+    check((rows.get("ngram_spec") or {}).get("value") == "off", f"plan-json row ngram_spec off with --no-ngram, with a reason: {rows.get('ngram_spec')}")
 
-    # ---- 5. the late undo ----
+    # ---- 5. the late undo is gone (DEFAULTS-1613): a command with layers on the CPU keeps the flag ----
     class A: ngram_on = True; ngram_why = ""; ngram_gib_per_slot = 0.1
     cmd = ["llama-server", "-m", "x", "--spec-type", "ngram-simple", "--n-cpu-moe", "5"]
-    a = A()
-    out = mc.ngram_verify(a, cmd)
-    check("ngram-simple" not in out and not a.ngram_on and a.ngram_gib_per_slot == 0.0, "the finished plan puts experts on the CPU: the flag is taken off, the plan row follows")
-    a = A()
-    cmd2 = ["llama-server", "-m", "x", "--spec-type", "ngram-simple", "-fa", "on"]
-    check(mc.ngram_verify(a, cmd2) == cmd2 and a.ngram_on, "a whole-GPU command is left alone")
-    a = A()
-    check("ngram-simple" not in mc.ngram_verify(a, ["ls", "--spec-type", "ngram-simple", "-ngl", "20"]), "a partial -ngl: off")
+    check(mc.ngram_verify(A(), cmd) == cmd, "the finished plan puts layers on the CPU: the flag stays")
+
+# ---- 6. user text matches the widened scope (critic 09e5f6a7 #4, #5) ----
+for rel in ("bin/moe_cache.py", "bin/moe_cache_ui.py", "docs/guides/quickstart.md", "docs/reference/configuration.md", "README.md"):
+    txt = open(os.path.join(HERE, rel), encoding="utf-8").read()
+    check("dense Qwen3 wholly on the GPU" not in txt and "dense Qwen3 that fits the GPU" not in txt, f"{rel}: no old 'n-gram only on a dense Qwen3 on the GPU' text (the default is any dense, non-recurrent model)")
+check("any dense, non-recurrent model" in mc.SERVER_HELP, "--help says n-gram is on for any dense, non-recurrent model")
+check("DEFAULTS-" not in mc.NGRAM_MEASURED, "the user-facing n-gram start line carries no ticket code")
+for _n, _t in (("n-gram", mc.NGRAM_MEASURED), ("hand-over", mc.HANDOVER_MEASURED)):      # owner 12-21: "I care about same meaning", never identical text
+    check("identical" not in _t and "same answers" not in _t and "same-meaning" in _t, f"the {_n} start line rests on the same-meaning check, not on identical answers")
 
 print("FAIL" if fails else "ok", len(fails), "failed" if fails else "")
 sys.exit(1 if fails else 0)

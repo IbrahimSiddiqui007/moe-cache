@@ -74,7 +74,7 @@ _MTP_INFO = {}
 def mtp_info(path):
     """GUI-011: does this model have an MTP head? {"head": layers with blk.N.nextn.* tensors in the model's own files, "declared": the header's
     nextn_predict_layers, "beside": the name of a separate head file the launcher would take (moe_cache.mtp_sidecar: name, architecture and shape match) or
-    None}. The launcher loads it only with MTP switched on (--mtp), never by default. Kept per file, size and time (reads the GGUF header); None when unreadable."""
+    None}. The launcher loads a separate head file only with MTP switched on (--mtp); a head inside the model file is used by default (DEFAULTS-1613). Kept per file, size and time (reads the GGUF header); None when unreadable."""
     try:
         st = os.stat(path)
         k = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
@@ -388,6 +388,8 @@ def mtp_reason(path, want, agent, ls, approx="", engine="auto"):
         head, declared = mtp_layers(path)
     except Exception:
         return None
+    if engine == "stock" and want is None and head:
+        return "MTP off: --stock is the plain llama.cpp comparison (On turns it on)"          # DEFAULTS-1613: Start passes --stock, and the launcher keeps the default off there (mtp_args stock=)
     try:
         import moe_cache_approx as ax
         tier = "spec-exact" in (ax.TIERS.get(approx or "") or {}).get("modes", []) and engine != "stock"      # Start refuses --approx with --stock (approx_stage)
@@ -719,7 +721,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
         else:
             lp_text = ("long-prompt mode off: the model fits in RAM; --long-prompt asks for it" if stock_fits else          # LAUNCHER-1382: as the launcher, also with --always-plugin
                        "long-prompt mode from 32k to 128k context when the card has room: -ub 4096 with the f16 KV cache, quality not measured")
-            R.append(f"default: the launcher's own settings ({lp_text}; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting only when you switch it on: it is opt-in, in agent mode too); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
+            R.append(f"default: the launcher's own settings ({lp_text}; the KV cache is f16, q8_0 only when f16 cannot fit the GPU at all (the 4-bit steps are off: --kv-4bit); MTP drafting where the model has the head, prompt n-gram drafting for any dense, non-recurrent model: both on by default; MTP Off turns MTP off); answers can differ slightly from plain llama.cpp; experts that are not in RAM are read from the SSD")
     shown_free = out["numbers"].get("free_vram_GiB", plan["free_vram_GiB"])        # LAUNCHER-1152: the figure the placement planned with (the room), not the driver's
     if gpu_layers:
         R.append(f"{gpu_layers} of {layers} layers keep their experts on the GPU ({shown_free:.1f} GiB free VRAM)")

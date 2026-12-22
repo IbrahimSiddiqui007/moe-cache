@@ -283,6 +283,45 @@ _a3 = _seen[0][0]
 check(str(_a3.ub) == "2048" and _a3.retune is False and _a3.autotune_probe is False and _a3.fit_budget is _pl.a.fit_budget and _seen[0][1] is _pl.machine and _seen[0][2] is True,
       f"L3: the real replan hook plans at -ub 2048, retune False, no measuring, the first plan's fit budget, the first machine, quiet (ub {_a3.ub}, retune {_a3.retune})")
 check(_res and _res[0][-1] == "2048" and _res[1].get("K") == "V" and _res_ref is None, "L2: it returns (cmd, env), and None on a commit refusal")
+_refusal[0] = None; _seen.clear(); mc.launch_plan = _fake_plan
+try:
+    mc.make_replan_2048(mc._with_no_mtp(["x.gguf", "--ub", "4096"]), _pl)()      # DEFAULTS-1613 merge: server() hands the hook the argv of the final plan (argv_final)
+finally:
+    mc.launch_plan = _saved_lp
+check(_seen and _seen[0][0].mtp is False and str(_seen[0][0].ub) == "2048", "the -ub 2048 re-plan of a start planned without MTP (remembered mtp-bad) keeps MTP off")
+# critic 09e5f6a7 #6: drive server() itself: the --approx canary steps down, an earlier start was garbage at -ub 4096 and wrong only with MTP: the argv each re-plan and the
+# start check's -ub 2048 hook receive carries all three (the stepped-down --approx, --ub 2048, --no-mtp)
+import tempfile as _tf
+_names = ("launch_plan", "settle_first_start", "approx_canary", "start_check_known_bad", "start_check_mtp_bad", "make_replan_2048", "run_launch_plan", "plan_file_stage", "install_setup_sigterm")
+_saved = {k: getattr(mc, k) for k in _names}
+_got = {"plans": [], "hook": None}
+with _tf.TemporaryDirectory() as _td:
+    _gg = os.path.join(_td, "m.gguf"); open(_gg, "wb").write(b"GGUF" + b"\0" * 64)
+    class _FP: pass
+    def _flp(a_, e_, v_, quiet=False, machine=None):
+        _got["plans"].append((a_.approx, str(a_.ub), a_.mtp))
+        a_.approx_info = {"tier": a_.approx}
+        p = _FP(); p.a = a_; p.commit_refusal = None; p.machine = None; p.cmd = ["llama-server"]; p.env = []; p.key_env = []; p.model = _gg
+        return p
+    try:
+        mc.launch_plan = _flp
+        mc.settle_first_start = lambda plan, f: plan
+        mc.approx_canary = lambda plan: "safe"
+        mc.start_check_known_bad = lambda a_, plan: str(a_.ub) != "2048"
+        mc.start_check_mtp_bad = lambda a_, plan: a_.mtp is not False
+        mc.make_replan_2048 = lambda argv, plan: _got.__setitem__("hook", list(argv))
+        mc.run_launch_plan = lambda plan: 0
+        mc.plan_file_stage = lambda a_, plan: None
+        mc.install_setup_sigterm = lambda a_: None
+        _rc = mc.server([_gg, "--approx", "careful", "--ctx", "8192", "--", "-fa", "on"])
+    finally:
+        for k, v in _saved.items():
+            setattr(mc, k, v)
+_h = _got["hook"] or []
+check(_rc == 0 and [x[0] for x in _got["plans"]] == ["careful", "safe", "safe", "safe"] and _got["plans"][2][1] == "2048" and _got["plans"][3][1:] == ("2048", False),
+      f"server(): first plan, the canary's step-down, the -ub 2048 re-plan and the no-MTP re-plan, each from the one before ({_got['plans']})")
+check("--approx=safe" in _h and "--ub" in _h and _h[_h.index("--ub") + 1] == "2048" and "--no-mtp" in _h and _h.index("--no-mtp") < _h.index("--") and "careful" not in _h,
+      f"server(): the start check's -ub 2048 hook gets the final argv (stepped-down --approx, --ub 2048, --no-mtp before the bare --) ({_h})")
 rc, out, mark = go("wrong_4096", name="noreplan")
 check("not re-planned" in out, "(2) without a planner hook the line says the 4096 placement is kept")
 import signal as _sg

@@ -137,6 +137,14 @@ PY
 
 mapfile -t MFILES < <(compgen -G "$(dirname "$MODEL")/$(basename "$MODEL" | sed -E 's/-00001-of-/-*-of-/')")
 [ "${#MFILES[@]}" -gt 0 ] || MFILES=("$MODEL")
+drafting_off() {   # rule 7 (critic 09e5f6a7 #2): our speed tests run drafting off; an arm keeps drafting only when its own args name it (--mtp / --ngram or the --no- forms)
+  local a=" $1 " rest="" add=""     # the flags go before a bare "--" (what follows it is llama-server's own)
+  case "$a" in *" -- "*) rest=" -- ${a#* -- }"; a="${a%% -- *} ";; esac
+  case "$a" in *" --mtp "*|*" --no-mtp "*|*" --mtp="*) ;; *) add="$add --no-mtp";; esac
+  case "$a" in *" --ngram "*|*" --no-ngram "*) ;; *) add="$add --no-ngram";; esac
+  echo $a$add$rest
+}
+AA=$(drafting_off "$AA"); AB=$(drafting_off "$AB")
 log "conversation pair: model $MODEL, ctx $CTX, order $ORDER, A=$LA [root $RA] args '$AA' env '$EA', B=$LB [root $RB] args '$AB' env '$EB'"
 log "llama-server $LS; host $(hostname); machine label "$MACHINE""
 if port_busy; then log "port $PORT is in use (another server?): stop"; exit 1; fi

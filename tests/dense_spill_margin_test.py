@@ -38,18 +38,31 @@ with tempfile.TemporaryDirectory() as t:
             for k, v in saved.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         return " ".join(out), new, a
+    mc.mem_available_now = lambda: 64 * 2**30          # the RAM check reads the RAM available now: plenty, unless a case says otherwise
     txt, new, a = run()
     mg = int(15408 - 13.52 * 1024)
     check(new.count("-np") == 1 and new[new.index("-np") + 1] == "1" and new.count("-fitt") == 1 and new[new.index("-fitt") + 1] == str(mg), f"applied: -np 1 once, -fitt {mg} once (llama free 15408 - room)")
     check(getattr(a, "margin_locked", False) and not getattr(a, "spill_locked", False), "the auto-tune is locked off -np / -ub under its own flag (not the 128k rule's)")
-    check("a risk, measured +959 MiB" in txt and "34 % shorter at fixed work" in txt and "n=2 per arm, forecast" in txt and "quality check: pending" in txt and "MOE_CACHE_DENSE_SPILL_MARGIN=0" in txt and "one request at a time" in txt, "the line carries the figures with scope, the pending quality check and the off switch")
+    check("a risk, measured +959 MiB" in txt and "34 % shorter at fixed work" in txt and "n=2 per arm, forecast" in txt and "Same-meaning quality check passed" in txt and "MOE_CACHE_DENSE_SPILL_MARGIN=0" in txt and "one request at a time" in txt, "the line carries the figures with scope, the pending quality check and the off switch")
     check("-np 1 alone" not in txt, "no claim from -np 1 alone")
+    _mb = sum(os.path.getsize(p) for p in mc.model_parts(m))
+    mc.mem_available_now = lambda: _mb + 2**30 + 3 * 2**30          # 3 GiB would be left: under the 4 GiB floor
+    t_r, n_r, a_r = run(optin=False)
+    check("-np" not in n_r and "dense spill margin not applied" in t_r and "4 GiB floor" in t_r, f"DEFAULTS-1613: RAM floor: about 3 GiB would be left -> the default is not applied, said ({t_r[-200:]})")
+    t_r, n_r, a_r = run()
+    check("-np" in n_r and "applied although" in t_r, "RAM floor: MOE_CACHE_DENSE_SPILL_MARGIN=1 applies it anyway, with a warning")
+    mc.mem_available_now = lambda: _mb + 2**30 + 5 * 2**30
+    t_r, n_r, a_r = run(optin=False)
+    check("-np" in n_r and "not applied" not in t_r, "RAM floor: 5 GiB left -> applied")
+    mc.mem_available_now = lambda: 64 * 2**30
     def unchanged(what, **kw):
         t2, n2, a2 = run(**kw)
         check("-np" not in n2 and ("-fitt" not in n2 or n2[n2.index("-fitt") + 1] == "256") and not getattr(a2, "dense_margin_mib", None), what)
         return t2
     txt0, new0, a0 = run(optin=False)
-    check("-np" not in new0 and not getattr(a0, "dense_margin_mib", None) and "MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on" in txt0, "opt-in until the PC checks pass: without MOE_CACHE_DENSE_SPILL_MARGIN=1 nothing changes and the notice names the switch")
+    check(mc.DENSE_MARGIN_DEFAULT_ON and "-np" in new0 and getattr(a0, "dense_margin_mib", None) and "(on by default)" in txt0 and "MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on" not in txt0, "DEFAULTS-1613: on by default without the switch, the line says so and no longer advertises the switch")
+    t_off, n_off, a_off = run(optin=False, env={"MOE_CACHE_DENSE_SPILL_MARGIN": "0"})
+    check("-np" not in n_off and not getattr(a_off, "dense_margin_mib", None), "MOE_CACHE_DENSE_SPILL_MARGIN=0: off")
     unchanged("--no-auto-fit style command (-ngl 99, no -fitt)", cmd=["llama-server", "-m", m, "-ub", "512", "-ngl", "99"])
     unchanged("a builder that declined -fitt (no -fitt on the command)", cmd=["llama-server", "-m", m, "-ub", "512"])
     unchanged("--fit off on the command", cmd=["llama-server", "-m", m, "-ub", "512", "-fitt", "256", "--fit", "off"])
@@ -57,8 +70,8 @@ with tempfile.TemporaryDirectory() as t:
     unchanged("LLAMA_ARG_N_GPU_LAYERS", env={"LLAMA_ARG_N_GPU_LAYERS": "99"})
     unchanged("user --n-gpu-layers=99", user=("--", "--n-gpu-layers=99"))
     unchanged("user --gpu-layers=99", user=("--", "--gpu-layers=99"))
-    unchanged("MOE_CACHE_LOOP_COMPACT_FIT=1 does not widen the hardware class", env={"MOE_CACHE_LOOP_COMPACT_FIT": "1"}, room_gpu=("Vulkan", "NVIDIA GeForce RTX 4070", 15408, 16304))
-    check(mc.amd_16gb_vulkan_why(GPU, True)[0] and not mc.amd_16gb_vulkan_why(None, True)[0] and not mc.amd_16gb_vulkan_why(GPU, False)[0], "the hardware predicate has no override")
+    t_nv, n_nv, a_nv = run(room_gpu=("Vulkan", "NVIDIA GeForce RTX 4070", 15408, 16304))
+    check("-np" in n_nv and getattr(a_nv, "dense_margin_mib", None), "DEFAULTS-1613: another 16 GB GPU on Windows (NVIDIA): on (not measured there, the line says other GPUs are not measured)")
     unchanged("user -ot", user=("--", "-ot", "blk.0.ffn=CPU"))
     unchanged("user --device", user=("--", "--device", "Vulkan0"))
     unchanged("user --tensor-split", user=("--", "--tensor-split", "1,1"))
@@ -66,17 +79,15 @@ with tempfile.TemporaryDirectory() as t:
     check("MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied (the launcher does not own llama.cpp's auto-fit" in tx, "the switch set but not applied says which condition failed")
     tx, nx, ax = run(room_fresh=False)
     check("MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied (the GPU room is a learned ceiling" in tx, "a learned ceiling: said")
-    tx, nx, ax = run(room_gpu=("Vulkan", "NVIDIA GeForce RTX 4070", 15408, 16304))
-    check("not applied (measured only on Windows + AMD Vulkan" in tx and "MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on" not in tx, "another GPU: the reason is said and the notice does not advertise the switch")
     tx, nx, ax = run(optin=False)
-    check("MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on" in tx, "the AMD 16 GB card without the switch: the notice advertises it")
+    check("other models and GPUs not measured" in tx, "the default line says other GPUs are not measured")
     check("built, not measured" in run()[0] and "q8_0 KV, -ub 512" in run()[0], "the start line labels the path: PC figures from typed flags, this path built not measured")
     for what, kw, want in (("RULE=0", dict(env={"MOE_CACHE_DENSE_SPILL_RULE": "0"}), "switches the dense spill logic off"), ("RULE=1", dict(env={"MOE_CACHE_DENSE_SPILL_RULE": "1"}), "forces the 128k rule"),
                            ("128k", dict(ctx=131072), "128k and up"), ("--exact", dict(exact=True), "--exact")):
         tx, nx, ax = run(**kw)
         check("MOE_CACHE_DENSE_SPILL_MARGIN=1: not applied (" in tx and want in tx, f"switch set + {what}: the reason is said")
     tx, nx, ax = run(optin=False, env={"MOE_CACHE_DENSE_SPILL_MARGIN": "enable"})
-    check("not understood" in tx and "-np" not in nx, "an unknown switch value is said and ignored")
+    check("not understood" in tx and "-np" in nx, "an unknown switch value is said and ignored (the default applies)")
     tx, nx, ax = run(optin=False, env={"MOE_CACHE_DENSE_SPILL_RULE": "0"})
     check("MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on" not in tx, "RULE=0: the notice does not advertise the switch")
     for sp in (("--", "--split-mode=none"), ("--", "--main-gpu=1"), ("--", "-ts=1,1")):
@@ -98,8 +109,7 @@ with tempfile.TemporaryDirectory() as t:
     unchanged("project mode", project="p")
     unchanged("a learned (not fresh) room", room_fresh=False)
     unchanged("not a fresh room figure (no driver reading)", room_driver_mib=None)
-    unchanged("another GPU class (8 GB)", room_gpu=("Vulkan", "AMD Radeon RX 7600", 7800, 8176))
-    unchanged("not AMD", room_gpu=("Vulkan", "NVIDIA GeForce RTX 4070", 15408, 16304))
+
     unchanged("Linux", windows=False)
     unchanged("ctx 32k", ctx=32768)
     t3 = unchanged("plan fits the room", fit=dict(SPILL, fits=True))

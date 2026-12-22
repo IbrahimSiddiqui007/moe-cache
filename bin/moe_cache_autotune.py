@@ -791,7 +791,7 @@ def pick_edits(result, cmd=None, floor=None):
         if r["id"] == result.get("picked"):
             edits = r.get("edits") or []
             break
-    # MTP is opt-in (owner 2026-12-07, DEFAULTS-1148): a stored pick never turns it on (replay_edits goes through here too)
+    # a stored pick never changes drafting (the plan decides MTP: on by default since DEFAULTS-1613, --no-mtp off; replay_edits goes through here too)
     edits = [e for e in edits if e.get("dim") != "mtp" and e.get("flag") not in ("--spec-type", "--spec-draft-n-max", "-md", "--model-draft", "--spec-draft-model")]
     base = result.get("base_ncmoe")
     cur = flag_value(cmd or [], "--n-cpu-moe", "-ncmoe")

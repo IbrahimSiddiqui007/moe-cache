@@ -417,7 +417,7 @@
    ],
    "notes": [
     "The smallest candidate: the one that still runs agents at 64k on a small machine.",
-    "MTP (separate head file) is available with --mtp (opt-in); speed figures follow in a later release.",
+    "MTP (separate head file) is available with --mtp (a separate head file is not used by default: measured slower); speed figures follow in a later release.",
     "The Hugging Face file is now 22.13 GB; the picker and the measurements used a 21.72 GB file (RESULTS 44), so the file changed since (revision above): check the sha256 before comparing numbers."
    ],
    "warnings": [],
@@ -469,7 +469,7 @@
     "New 2026-12-04: loads and answers on our test laptop (agent mode tried on the IQ3_XXS file only); no speed figure yet.",
     "Part of the file (a per-layer lookup table, about 11.5 GB) is read from the drive when needed and never goes to the GPU.",
     "Both quants share that second file (the table). The repository also has vision projector files (--mmproj, prototype; not tried with Qwen4).",
-    "The file carries an MTP head: off by default, --mtp turns it on (in our test laptop runs answers differed with it and some runs ran out of GPU memory)."
+    "The file carries an MTP head: on by default (--no-mtp turns it off; answers can differ slightly with it; the early laptop out-of-memory runs predate the draft memory budget)."
    ],
    "warnings": [
     "Needs llama.cpp b12969 or newer (older builds stop with: unknown pre-tokenizer type 'qwen4')."
@@ -518,7 +518,7 @@
     "New 2026-12-04: loads and answers on our test laptop (agent mode tried on the IQ3_XXS file only); no speed figure yet.",
     "Part of the file (a per-layer lookup table, about 11.5 GB) is read from the drive when needed and never goes to the GPU.",
     "Both quants share that second file (the table). The repository also has vision projector files (--mmproj, prototype; not tried with Qwen4).",
-    "The file carries an MTP head: off by default, --mtp turns it on (in our test laptop runs answers differed with it and some runs ran out of GPU memory)."
+    "The file carries an MTP head: on by default (--no-mtp turns it off; answers can differ slightly with it; the early laptop out-of-memory runs predate the draft memory budget)."
    ],
    "warnings": [
     "Needs llama.cpp b12969 or newer (older builds stop with: unknown pre-tokenizer type 'qwen4')."
@@ -669,7 +669,7 @@
    ],
    "notes": [
     "The biggest candidate; suggested for chat only where it fits in RAM (128 GB+).",
-    "MTP is available with --mtp; speed figures follow in a later release."
+    "MTP is used by default when the file carries the head (--no-mtp turns it off); speed figures follow in a later release."
    ],
    "warnings": [
     "On a 32 GB PC it is a 102 GB model read from the drive: very slow, 64k contexts did not finish."
