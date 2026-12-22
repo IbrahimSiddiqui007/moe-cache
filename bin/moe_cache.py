@@ -10193,7 +10193,8 @@ NGRAM_DEFAULT_ON = True              # DEFAULTS-1613 (owner 2026-12-21: "why is 
 NGRAM_ARCHS = ("qwen3",)            # GGUF general.architecture values measured: Qwen3-4B-Instruct-2507 (dense) only; a hybrid / recurrent file is never in scope (checkpoints, not measured)
 NGRAM_ARGS = ["--spec-type", "ngram-simple"]
 NGRAM_MEASURED = ("Qwen3-4B Q4_K_M on our test laptop (RTX 4060, Vulkan b12969 build, one pass, forecast): a typo-fix answer 7.4x decode (74.8 to 553.8 tok/s), chat / extract / rewrite 0.98-1.00x, "
-                  "greedy answers identical in 18 of 18 runs; other dense models, a model partly on the CPU, --agent / --project, several slots and a vision projector are not measured "
+                  "same-meaning check passed with the model wholly on the GPU and with half its layers on the CPU (as many tasks right as without it, no looping, drafts accepted; speed with layers on the CPU not measured); "
+                  "other dense models, --agent / --project, several slots and a vision projector are not measured "
                   "(on there too; --no-ngram turns it off); the PC check is pending")
 NGRAM_USER_PREFIX = ("--spec-", "--spec_", "--draft", "--model-draft", "-md", "-hfd", "--hf-repo-draft", "-hfrd", "--lookup-cache", "-lcs", "-lcd", "-ctkd", "-ctvd", "-devd", "--device-draft", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft")
 NGRAM_EMBED_FLAGS = ("--embedding", "--embeddings", "--rerank", "--reranking", "--pooling")
@@ -10315,7 +10316,7 @@ HANDOVER_DEFAULT_ON = True           # CACHE-1421 hand-over default; DEFAULTS-16
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
 HANDOVER_PATCH_DIGEST = "a7fb5fd531b7c5ab"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
-HANDOVER_MEASURED = ("our test PC only: Windows, AMD RX 9070 XT 16 GB, Vulkan; 8k, 64k and 128k; one client; MTP off (typed env, n=2, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): faster decode, same answers; "
+HANDOVER_MEASURED = ("our test PC only: Windows, AMD RX 9070 XT 16 GB, Vulkan; 8k, 64k and 128k; one client; MTP off (typed env, n=2, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): faster decode; same-meaning check passed on our test laptop (RTX 4060, Qwen4-35B-A3B UD-IQ3_XXS, 31 expert layers on the CPU: same top token 100 %, as many tasks right, no looping); "
                      "other machines, contexts, --agent / --project and MTP are not measured")     # DEFAULTS-1613: what is measured is said, no longer a gate (the owner: not measured = on)
 HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")
 HANDOVER_USER_ENV = ("LLAMA_ARG_OVERRIDE_TENSOR", "LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_N_GPU_LAYERS")

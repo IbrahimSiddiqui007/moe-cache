@@ -246,6 +246,8 @@ for rel in ("bin/moe_cache.py", "bin/moe_cache_ui.py", "docs/guides/quickstart.m
     check("dense Qwen3 wholly on the GPU" not in txt and "dense Qwen3 that fits the GPU" not in txt, f"{rel}: no old 'n-gram only on a dense Qwen3 on the GPU' text (the default is any dense, non-recurrent model)")
 check("any dense, non-recurrent model" in mc.SERVER_HELP, "--help says n-gram is on for any dense, non-recurrent model")
 check("DEFAULTS-" not in mc.NGRAM_MEASURED, "the user-facing n-gram start line carries no ticket code")
+for _n, _t in (("n-gram", mc.NGRAM_MEASURED), ("hand-over", mc.HANDOVER_MEASURED)):      # owner 12-21: "I care about same meaning", never identical text
+    check("identical" not in _t and "same answers" not in _t and "same-meaning" in _t, f"the {_n} start line rests on the same-meaning check, not on identical answers")
 
 print("FAIL" if fails else "ok", len(fails), "failed" if fails else "")
 sys.exit(1 if fails else 0)
