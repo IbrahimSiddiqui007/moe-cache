@@ -130,6 +130,7 @@ struct moe_cache_backend_ctx {
     bool               hb_dropped = false;   // the bank was freed so a long prompt's GPU block fits; it is loaded again at the next decode step
     bool               seg_nomem = false;    // the last gpu_segment() call failed for lack of free GPU memory
     const char *       seg_why = nullptr;    // TRAPS-A: why the last gpu_segment() call kept the block on the CPU (nullptr: not recorded), for the running fallback line
+    bool               seg_skip = false;     // PREFILL-1640 L3: the last gpu_segment() call kept the block on the CPU on purpose (MOE_CACHE_GPU_MIN_EXPERT_REUSE): not a fallback, not counted, not said
     ggml_backend_buffer_t rb_buf = nullptr;  // N22: the long-prompt block's result is read back into this pinned host buffer (the GPU device's own type)
     // idea P07 (MOE_CACHE_GPU_TMPL=1): finished long-prompt block graphs, kept by shape signature and reused by later blocks of the same shape
     struct gpu_tmpl_t {
@@ -1145,6 +1146,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (!mcprefill::worth_gpu_upload(full_ids->ne[1], full_ids->ne[0], n_up, min_reuse_env, n_chunk)) {
             s.gpu_low_reuse_skips++;
             c->seg_why = "low expert reuse per upload (MOE_CACHE_GPU_MIN_EXPERT_REUSE)";
+            c->seg_skip = true;
             return false;
         }
     }

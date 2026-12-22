@@ -2281,7 +2281,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             used_exp = sum(lay_bytes.get(i, fit_lay["expert_bytes_per_layer"]) for i in range(fit_lay["n_layers"] - gpu_no_blk, fit_lay["n_layers"]))
             slack_mib = max(0, int((no_blk_room - used_exp) // MiB))
             n_cpu_moe = fit_lay["n_layers"] - gpu_no_blk
-            block_cap = slack_mib if slack_mib >= 256 else 0
+            block_cap = max(64, slack_mib)      # never 0: 0 means uncapped (the full block), an OOM risk on Windows AMD/Intel; with under 256 MiB of slack the block is tiny but capped (PREFILL-1640 L1, critic)
             why.append(f"PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
     comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
     return {**({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)

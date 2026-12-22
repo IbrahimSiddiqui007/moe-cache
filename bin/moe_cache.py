@@ -9098,21 +9098,13 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: {compact_why}; --ub N to change)")
         ub = str(pick)
     elif getattr(a, "loop_rule_compact", False) and not fit_on and a.ub == "auto" and ub and str(ub).isdigit():
-        # ENGINE-1639 (MOE_CACHE_INKLING_PLUGIN_UB=1 or N, default off): allow larger -ub (default 512, capped by planner ub)
-        # on compact-bias Vulkan builds running the plugin engine, avoiding 4x more micro-batches and cache thrashing on Inkling 2 Mini.
-        _pub_raw = os.environ.get("MOE_CACHE_INKLING_PLUGIN_UB", "").strip().lower()
-        if _pub_raw in ("1", "true", "yes", "on"):
-            pick = min(int(ub), LOOP_DEFAULT_UB)
-        elif _pub_raw.isdigit() and int(_pub_raw) >= LOOP_RULE_UB:
-            pick = min(int(ub), int(_pub_raw), LOOP_COMPACT_MAX_UB)
-        else:
-            pick = LOOP_RULE_UB
+        # ENGINE-1639: the MOE_CACHE_INKLING_PLUGIN_UB option that was here is removed: `elif compact` above already takes -ub 1024 on a compact-bias build (DEFAULTS-1613), so it could not be reached
+        pick = LOOP_RULE_UB
         for i, x in enumerate(extra):
             if x == "-ub" and i + 1 < len(extra):
                 extra[i + 1] = str(pick)
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: "
-            + (f"ENGINE-1639 MOE_CACHE_INKLING_PLUGIN_UB={_pub_raw} on compact-bias Vulkan b{ls_build_cached(ls)}" if pick != LOOP_RULE_UB else
-               f"looped-model rule of v0.3.9 on this engine, kept (-ub 256 / 512 on this engine not measured at context {ctx}); "
+            + (f"looped-model rule of v0.3.9 on this engine, kept (-ub 256 / 512 on this engine not measured at context {ctx}); "
                f"llama.cpp b{ls_build_cached(ls)} on Vulkan with flash attention builds the compact relative-position bias, so the plan sizes its compute buffer at -ub {pick} "
                "without a dense bias buffer (built, not measured on our test PC); --ub N to change, MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing") + ")")
         ub = str(pick)

@@ -855,7 +855,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             }
             seg.clear();
             c->seg_nomem = false;
-            c->seg_why = nullptr;
+            c->seg_why = nullptr; c->seg_skip = false;
             const uint64_t gs0 = seg_times ? now_ns() : 0;
             ho_note_gpu(c, cg, "long-prompt GPU block");
             bool ok = gpu_segment_guarded(c, s, cg, gr.first, gr.last, seg);
@@ -863,7 +863,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                 hybrid_drop(c, s);         // the hybrid bank holds the memory the long-prompt block needs: free it now, load it again at the next decode step
                 seg.clear();
                 c->seg_nomem = false;      // DeepSeek 3a8fce84 note 2: a second failure names its own reason (seg_fail keeps a reason already set)
-                c->seg_why = nullptr;
+                c->seg_why = nullptr; c->seg_skip = false;
                 ok = gpu_segment_guarded(c, s, cg, gr.first, gr.last, seg);
             }
             if (seg_times) {
@@ -875,7 +875,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     silenced.emplace_back(n, n->op);
                     n->op = GGML_OP_NONE;
                 }
-            } else {
+            } else if (!c->seg_skip) {      // PREFILL-1640 L3: a deliberate short-prompt skip is not a fallback: no "slow path" line, gpu_fallbacks stays (gpu_low_reuse_skips counts it)
                 note_gpu_fallback(s, c->seg_why);
             }
         }

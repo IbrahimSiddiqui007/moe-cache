@@ -71,7 +71,7 @@ finally:
     mc.mtp_layer_skipped = orig_skip
     mc.dense_spill_rule_applies = orig_rule
 
-# 2. ENGINE-1639: MOE_CACHE_INKLING_PLUGIN_UB=1 lifts compact-bias plugin -ub from 128 to 512
+# 2. ENGINE-1639: the compact-bias plugin -ub stays 128 (the INKLING_PLUGIN_UB option is removed)
 orig_say = mc.say
 orig_lbuild = mc.ls_build_cached
 orig_lmeta = mc.loop_meta
@@ -90,15 +90,11 @@ try:
     ub_def, _ = mc.inkling_loop_stage(a3, list(extra3), "m.gguf", "2048", "12", None, False, ctx=8192, tuned=None, ls="ls", dense=False)
     check(ub_def == "128", f"ENGINE-1639: default keeps -ub 128 (got {ub_def})")
 
+    # ENGINE-1639 (removed): the MOE_CACHE_INKLING_PLUGIN_UB option could never be reached (`elif compact` takes -ub 1024 first), so setting it changes nothing
     os.environ["MOE_CACHE_INKLING_PLUGIN_UB"] = "1"
     ex_opt = ["-ub", "2048"]
     ub_opt, _ = mc.inkling_loop_stage(a3, ex_opt, "m.gguf", "2048", "12", None, False, ctx=8192, tuned=None, ls="ls", dense=False)
-    check(ub_opt == "512" and ex_opt[:2] == ["-ub", "512"], f"ENGINE-1639: MOE_CACHE_INKLING_PLUGIN_UB=1 lifts -ub to 512 (got {ub_opt}, {ex_opt[:2]})")
-
-    os.environ["MOE_CACHE_INKLING_PLUGIN_UB"] = "256"
-    ex_256 = ["-ub", "2048"]
-    ub_256, _ = mc.inkling_loop_stage(a3, ex_256, "m.gguf", "2048", "12", None, False, ctx=8192, tuned=None, ls="ls", dense=False)
-    check(ub_256 == "256" and ex_256[:2] == ["-ub", "256"], f"ENGINE-1639: MOE_CACHE_INKLING_PLUGIN_UB=256 sets -ub 256 (got {ub_256}, {ex_256[:2]})")
+    check(ub_opt == "128" and ex_opt[:2] == ["-ub", "128"], f"ENGINE-1639: MOE_CACHE_INKLING_PLUGIN_UB=1 is ignored now (got {ub_opt}, {ex_opt[:2]})")
 finally:
     os.environ.pop("MOE_CACHE_INKLING_PLUGIN_UB", None)
     mc.say = orig_say

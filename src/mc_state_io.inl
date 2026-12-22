@@ -182,6 +182,9 @@
                  ",\"rel_queued_bytes\":" + std::to_string(relq_bytes) +
                  ",\"n_gap\":" + std::to_string(n_gap.load()) + ",\"gap_b_ns\":[" + std::to_string(gap_b_ns[0].load()) + "," + std::to_string(gap_b_ns[1].load()) + "," +
                  std::to_string(gap_b_ns[2].load()) + "," + std::to_string(gap_b_ns[3].load()) + "]";
+            if (gpu_low_reuse_skips) {      // PREFILL-1640 L3: short prompt batches kept on the CPU on purpose (MOE_CACHE_GPU_MIN_EXPERT_REUSE)
+                j += ",\"gpu_low_reuse_skips\":" + std::to_string(gpu_low_reuse_skips.load());
+            }
             if (hyb_groups) {       // hybrid bank: layer steps, picks served by the bank, swaps, time per phase (ns, summed), bank freed / reloaded for prompts
                 j += ",\"hyb\":{\"groups\":" + std::to_string(hyb_groups.load()) + ",\"picks\":" + std::to_string(hyb_picks.load()) + ",\"hits\":" + std::to_string(hyb_hits.load()) +
                      ",\"swaps\":" + std::to_string(hyb_swaps.load()) + ",\"swap_ns\":" + std::to_string(hyb_swap_ns.load()) + ",\"ensure_ns\":" + std::to_string(hyb_ens_ns.load()) +
