@@ -8043,7 +8043,8 @@ def mtp_dense_stage(a, extra, ctx, ls, machine, mtp_list, dense):
             say("moe-cache: MTP on (dense): the GPU fit of this model is not known here, so the per-machine forecast cannot weigh it (LAUNCHER-1641); --no-mtp turns it off")
             return mtp_list
         dub = arg_after(extra, "--spec-draft-n-ubatch")
-        draft_gib = mtp_draft_estimate_mib(a.model, ctx, int(dub) if str(dub or "").isdigit() else int(getattr(a, "plan_ub", None) or 512), floor=False)[0] / 1024     # the estimate, not the fit floor (LAUNCHER-1635)
+        draft_gib = mtp_draft_estimate_mib(a.model, ctx, int(dub) if str(dub or "").isdigit() else int(getattr(a, "plan_ub", None) or 512), floor=False,
+                                           shared=draft_compute_shared(ls, extra))[0] / 1024     # the estimate, not the fit floor; shared as the fit counts it (LAUNCHER-1635, critic 0fec64fd M5 low)
         pick = lambda pr: pr[0] if pr[0]["fits"] else pr[1]             # the dense ladder's pick (kv_stage): f16 when it fits, else q8_0
         r_off, r_on = pick(off), pick(on)
         over_on = max(r_on["need_gib"] + draft_gib - r_on["free_gib"], 0.0)
