@@ -208,6 +208,7 @@ inline long long ftell64(FILE * f) {
 // direct = bypass the OS page cache (O_DIRECT / FILE_FLAG_NO_BUFFERING). Offsets, lengths and buffers must then be 4096-aligned.
 // random = Windows, buffered: FILE_FLAG_RANDOM_ACCESS (no read-ahead around each read); ignored elsewhere
 inline file_t file_open(const char * path, bool direct, bool random = false) {
+    (void) random;
     file_t f;
 #ifdef _WIN32
     f.h = CreateFileW(widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
@@ -925,6 +926,7 @@ inline proc_mem_t proc_mem() {
 // Why (I37, PC 2026-10-27): llama.cpp's Windows loader reads the GPU tensors through its mapping of the model file and never unmaps those pages,
 // so ~13 GB of model file stayed in llama-server's working set (counted as in use) after loading; the plugin's cache then got that much less.
 inline size_t trim_file_pages(const std::vector<std::string> & paths, size_t * views, const std::vector<const char *> & keep = {}) {
+    (void) keep;
     *views = 0;
 #ifdef _WIN32
     for (const std::string & a : command_line()) {
