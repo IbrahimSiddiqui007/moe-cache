@@ -44,7 +44,8 @@ jobs:
           # TESTED_COMMITS / MOE_CACHE_TESTED_GGML, as b12969 did). BLOCKING: the kits ship it, so a byte-identity failure on it fails the run. b12969 stays as the previous reference
           - { name: "ggml-1.3-b13565-api4", sha: "223a76a1f31bb95728a96ea5278a11c5f469a9c3", api: "4", tested: "no", blocking: "yes" }
           # NON-BLOCKING (blocking "no" -> continue-on-error): an early warning when upstream master moves; a failure here never blocks a release
-          - { name: "master-api3", sha: "master", api: "3", tested: "no", blocking: "no" }
+          # api "4": upstream master has been ggml API 4 since #32807 (an api 3 plugin cannot load there; identity 51065845908 on b0c30b2c)
+          - { name: "master-api4", sha: "master", api: "4", tested: "no", blocking: "no" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -330,7 +331,13 @@ jobs:
           IDENT_KEEP=ident_mix_default tests/identity.sh granite.gguf --tokens 48 --ctx 2048 --n-cpu-moe 999 | tee identity_mix_default.txt
           grep "moe-cache:" ident_mix_default/plugin.log | head -8
           grep -q "load=GGML_BACKEND_PATH" ident_mix_default/plugin.log || { echo "FAIL: the plugin was not hooked by path, so this step compared stock with stock"; exit 1; }
-          if grep -q "warning: tested with ggml" ident_mix_default/plugin.log; then echo "FAIL: the plugin does not list the kits' pin as tested"; exit 1; fi
+          # the tested list follows the matrix's tested column: a tested pin must not warn; an untested pin (b13565 until the P7 PC confirm night flips it,
+          # PATCH-1336) must print the warning, so a user of a kit with that pin sees it
+          if [ "${{ matrix.tested }}" = yes ]; then
+            if grep -q "warning: tested with ggml" ident_mix_default/plugin.log; then echo "FAIL: the plugin does not list the kits' pin as tested"; exit 1; fi
+          else
+            grep -q "warning: tested with ggml" ident_mix_default/plugin.log || { echo "FAIL: the kits' pin is untested (matrix tested = no) but the plugin printed no 'tested with ggml' warning"; exit 1; }
+          fi
           # the same with the executor on (no CPU weight repacking), a cache that must evict, and prompts longer than one batch
           IDENT_KEEP=ident_mix_exec IDENT_EXTRA="--no-repack" IDENT_PLUGIN_ENV="MOE_CACHE_SIZE_GIB=0.2" \
             tests/identity.sh granite.gguf --long --tokens 24 --ctx 4096 --n-cpu-moe 999 | tee identity_mix_exec.txt
