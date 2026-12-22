@@ -43,7 +43,7 @@ def flush(model):
 
 
 class Peaks:
-    """Peak VRAM in use (nvidia-smi, whole card, MiB) and peak RSS of the server's process group (MiB), sampled every second."""
+    """Peak VRAM in use (nvidia-smi, whole card, MiB) and peak RSS of the launcher and all its descendants (MiB), sampled every second."""
     def __init__(self, pgid):
         self.pgid, self.vram, self.rss, self.stop = pgid, 0, 0, False
         threading.Thread(target=self.loop, daemon=True).start()
@@ -55,18 +55,24 @@ class Peaks:
                 self.vram = max(self.vram, max(int(x) for x in out.split()) if out.split() else 0)
             except Exception:
                 pass
-            tot = 0
+            # the whole process tree under the launcher (llama-server may start in a session of its own, so not by process group)
+            par, rss = {}, {}
             for d in os.listdir("/proc"):
                 if not d.isdigit():
                     continue
                 try:
-                    if os.getpgid(int(d)) != self.pgid:
-                        continue
                     with open(f"/proc/{d}/status") as f:
-                        tot += next((int(l.split()[1]) for l in f if l.startswith("VmRSS:")), 0)
+                        st = {l.split(":")[0]: l.split()[1] if len(l.split()) > 1 else "" for l in f}
+                    par[int(d)], rss[int(d)] = int(st.get("PPid", 0)), int(st.get("VmRSS", 0) or 0)
                 except Exception:
                     pass
-            self.rss = max(self.rss, tot // 1024)
+            tree, grew = {self.pgid}, True
+            while grew:
+                grew = False
+                for c, pp in par.items():
+                    if pp in tree and c not in tree:
+                        tree.add(c); grew = True
+            self.rss = max(self.rss, sum(rss.get(x, 0) for x in tree) // 1024)
             time.sleep(1)
 
 
