@@ -11,6 +11,9 @@ ALLOWED_LINES = set()      # exact, whole-line matches only: (file, line). Empty
 USER_PATH = re.compile(r"(?i)(?:[A-Z]:[\\/]+Users[\\/]+|/+home/+|/+Users/+)(?:(?!<user>)[^\\/\"'<>\r\n]|<user>(?![\\/\"]|'(?!\w)|$))", re.M)   # PRIVACY-1549: no person's folder name in benchmarks/ (C:\\Users, /home, macOS /Users, doubled slashes); <user> must be followed by a separator, a quote or the end: anything else is the rest of a name
 # TEST-1630: no internal session folder in a public file ("handover" + "/sessions/<name>/files": the private project's notes are not in this repo, so such a path leads nowhere for a reader)
 SESSION_PATH = re.compile(r"handover[ /]" + "sessions|(?<![\\w.])" + "sessions/[\\w.-]+[ /]files")
+# a mechanical path swap once left broken sentences (critic c1448b25 M1); and other private handover/ paths lead nowhere for a reader either (L1)
+OTHER_PRIVATE = re.compile(r"handover/(?:parts|tools|[\w.-]+\.md\b|moe-cache-t7)")
+BROKEN_SWAP = re.compile(r"\b(?:of|in) kept outside|repository,[0-9]|kept \(kept")
 EXEMPT_FILES = {
     "tests/public_names_test.py",      # this file names them
     "tests/kl_batch_text.txt",         # fixed prose input of the KL test (changing it changes the measurement); owner decides
@@ -73,6 +76,10 @@ if __name__ == "__main__":
         for planted, hit in (("record handover/sessions/chain31/files/x", True), ("handover sessions/chain31/files/x", True), ("see sessions/chain32/files/records/y", True),
                              ("(sessions/launcher-1 files/issue4/z.json)", True), ("the session notes are kept outside this repository", False), ("a handover between sessions", False)):
             assert bool(SESSION_PATH.search(planted)) == hit, planted
+        for planted, hit in (("figures of kept outside this repository", True), ("Raw records: kept outside this repository,2_B,3_B}", True), ("was run with raw result kept (kept outside this", True),
+                             ("the PC gate list in kept outside this repository", True), ("see handover/tools/cool_run.sh", True), ("from handover/claw_results.md", True),
+                             ("the raw record is kept outside this repository", False), ("a hand-over of handover graphs", False)):
+            assert bool(OTHER_PRIVATE.search(planted) or BROKEN_SWAP.search(planted)) == hit, planted
     for f in files:
         if not f or f in EXEMPT_FILES or f.startswith("benchmarks/runs/"):      # run records are named by their content hash and are never edited (bench_record_test); 2 still hold such a path: owner decides
             continue
@@ -82,6 +89,9 @@ if __name__ == "__main__":
         except OSError:
             continue
         for n, line in enumerate(text_of(p, data).split("\n"), 1):
+            for rx, what in ((OTHER_PRIVATE, "a private handover/ path (say 'kept outside this repository')"), (BROKEN_SWAP, "a broken sentence from a path swap")):
+                if rx.search(line):
+                    bad.append(f"{f}:{n}: {what}: {rx.search(line).group(0)}")
             if SESSION_PATH.search(line):
                 bad.append(f"{f}:{n}: an internal session folder path (say 'kept outside this repository'): {SESSION_PATH.search(line).group(0)}")
     if bad:

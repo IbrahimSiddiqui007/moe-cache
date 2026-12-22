@@ -117,7 +117,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Switch:** none (rule 2 above does not fit an error path: on every path that worked before, the code is the same). Output cannot change; only a run that used to die or leak behaves differently. The bundle line therefore says "switches all off" (not "all off"): 0093 and 0094 are built in with no switch, and the line, the kit README and the docs say so.
 
-**Measured:** applies after 0004-0092 on the pin commit (`apply_llama_patches.sh`); model-free grep checks in `tests/apply_llama_patches_test.sh`; the Vulkan backend and `llama-server` build on the laptop (see the report). The forced-failure runs (VRAM shortfall at first compute, forced map/bind failure) are not run yet: PC plan in kept outside this repository.
+**Measured:** applies after 0004-0092 on the pin commit (`apply_llama_patches.sh`); model-free grep checks in `tests/apply_llama_patches_test.sh`; the Vulkan backend and `llama-server` build on the laptop (see the report). The forced-failure runs (VRAM shortfall at first compute, forced map/bind failure) are not run yet: the PC plan for them is kept outside this repository.
 
 ## 0095-vulkan-perf-logger-open-ctx
 

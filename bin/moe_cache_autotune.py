@@ -30,7 +30,7 @@ WALK_CUT_TRIES = 3          # LAUNCHER-1185: a walk the time budget cut is measu
 WALK_MAX = 12               # the edge walk tries at most this many steps of one more expert layer on the GPU (each step is a load; the 180 s budget usually ends it first)
 RAMLOCK_ENV = (("MOE_CACHE_RAM_LOCK", "1"), ("MOE_CACHE_DROP_READAHEAD", "1"))
 # DEFAULTS-1478 (MTP layout auto-pick, owner 2026-12-14 box "Yes, auto-pick per machine"): with --mtp the launcher plans 2-3 more expert layers on the CPU than with
-# --no-mtp (room for the draft). Which layout is faster depends on the model and machine (PC 64k, kept outside this repository, forecast n=2 each: Qwen3.6-35B-A3B
+# --no-mtp (room for the draft). Which layout is faster depends on the model and machine (PC 64k, record kept outside this repository, forecast n=2 each: Qwen3.6-35B-A3B
 # the --no-mtp placement 61.0 s vs 63.5 s per conversation; Qwen4-35B-A3B the MTP plan 87.3 s vs 119.9 s). An MTP start therefore measures both and keeps the faster one by the
 # time of a whole conversation on fixed work (R23): every row of that tune is scored with the prompt and decode token counts of the standard 64k 6-turn test
 # (conversation_bench, Qwen3.6-35B-A3B 64k run mtp_g_q36_2_N: 59,293 new prompt tokens, 1,613 generated tokens), not with the chat weights below.

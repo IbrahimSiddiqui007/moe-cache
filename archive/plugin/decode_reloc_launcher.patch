@@ -11,7 +11,7 @@ index 1fff304..6d32ed9 100644
 +  # One zip for the Windows PC (DECODE-630 test): the server + CPU backends from windows-server and ggml-vulkan.dll from windows-vulkan in one folder, with its
 +  # sha256, after a smoke test: the server starts with LLAMA_DECODE_RELOC unset and set (-ub 2048, 100 tokens: more than the 64 small batches that start the
 +  # switch) and the text is identical. A CI runner has no GPU, so nothing can move there: the test proves the switch is inert and its "no layer fits" path
-+  # puts everything back; the real move is the PC's A B B A (handover/parts/overnight_20261104/items/30_decode_reloc.ps1).
++  # puts everything back; the real move is the PC's A B B A (the PC script is kept outside this repository).
    windows-package:
      needs: [windows-server, windows-vulkan]
      runs-on: windows-2025

@@ -1,7 +1,7 @@
 #!/bin/bash
 # hybrid_probe.sh MODEL.gguf [N_TOKENS] [ENV=VAL ...]: one server with the plugin, hybrid bank on, one 2-round completion at temperature 0; prints decode tok/s and the
 # plugin's hybrid lines (phase timers per layer step). Extra ENV=VAL arguments go to the plugin server (e.g. MOE_CACHE_HYBRID=2000 MOE_CACHE_HYBRID_ADAPT=4,24).
-# Run it through handover/tools/cool_run.sh when it takes more than 2 minutes. Never judge speed with timers on if a run is a speed run: timers cost ~1 us per layer step.
+# Run it through a memory-capped wrapper (cool_run.sh in the private project tools) when it takes more than 2 minutes. Never judge speed with timers on if a run is a speed run: timers cost ~1 us per layer step.
 set -e
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 MODEL="$1"; N="${2:-128}"; shift 2 || shift $#

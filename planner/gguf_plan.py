@@ -1481,7 +1481,7 @@ MTP_DRAFT_GIB = 0.85          # MTP's draft context on the GPU (planner/plan.py'
 MTP_DRAFT_FIT_CTX = 32768
 MTP_DRAFT_COMPUTE_MIB_AT0 = 81.7        # compute buffer line: MiB at a micro-batch of 0 ...
 MTP_DRAFT_COMPUTE_MIB_PER_UB = 0.2826   # ... plus MiB per token of the draft micro-batch
-MTP_DRAFT_HNEXTN_MIB = 64.1             # h_nextn buffer at 32k; LAUNCHER-1516: it grows with the context (128.12 MiB at 64k, PC n1219gain 060, Qwen4-35B-A3B, kept outside this repository), so it is scaled by ctx / 32k above 32k
+MTP_DRAFT_HNEXTN_MIB = 64.1             # h_nextn buffer at 32k; LAUNCHER-1516: it grows with the context (128.12 MiB at 64k, PC n1219gain 060, Qwen4-35B-A3B, record kept outside this repository), so it is scaled by ctx / 32k above 32k
 
 
 def mtp_draft_kv_bytes(path, ctx):

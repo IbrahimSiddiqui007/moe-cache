@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """DEFAULTS-1478: MTP layout auto-pick. With MTP on, the auto-tune measures the launcher's MTP plan (C0) against the --no-mtp placement with MTP on and keeps the faster one
-by the time of a whole conversation on fixed work (R23). Fake timings (the PC's 64k figures of kept outside this repository); no model weights, no real server.
+by the time of a whole conversation on fixed work (R23). Fake timings (the PC's 64k figures of a record kept outside this repository); no model weights, no real server.
    python3 tests/mtp_layout_autopick_test.py"""
 import atexit, os, shutil, sys, tempfile, types
 
