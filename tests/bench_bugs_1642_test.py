@@ -154,8 +154,34 @@ check("leaves the card's memory out" in wc, "item 14.5: CUDA build: says the car
 # ---- item 14.8 / 14.9: both arms get the same --cache-ram; the notes declare the remaining differences
 moe_l = "& x -m a.gguf -ngl 99 --n-cpu-moe 35 -c 8192 -fa on --min-p 0 -ub 2048 -b 2048 --cache-ram 0 --chat-template-file C:/t/m.jinja --jinja"
 stk_l = "& x -m a.gguf -ngl 99 --n-cpu-moe 33 -c 8192 -fa on -ub 512 -b 2048 --cache-ram 2048"
-check(mb.cache_ram_pin(moe_l, []) == ["--cache-ram", "0"] and mb.cache_ram_pin(moe_l, ["--cache-ram", "5"]) == [] and mb.cache_ram_pin(stk_l.replace(" --cache-ram 2048", ""), []) == [],
+check(mb.cache_ram_pin(moe_l, []) == ["--", "--cache-ram", "0"] and mb.cache_ram_pin(moe_l, ["--cache-ram", "5"]) == [] and mb.cache_ram_pin(stk_l.replace(" --cache-ram 2048", ""), []) == [],
       "item 14.8: the moe-cache plan's --cache-ram goes to both arms; the user's own wins; none in the plan: nothing")
+
+# main 12-23 (identity 51172314336 on f5495b66): the pin goes through the launcher's REAL parser, as the plan probe and every arm send it (no model is opened)
+import types as _ty
+mc_ = mb.mc
+_pin = mb.cache_ram_pin(moe_l, [])
+for _mode in ("stock", "moe-cache"):
+    _a = _ty.SimpleNamespace(llama_server="llama-server", ctx=2048, ram=None, extra=list(_pin))
+    _argv = mb.arm_argv("m.gguf", _mode, _a, 8099)
+    try:
+        _o, _ex, _ = mc_.parse_server(_argv[1:])
+        _ok = _ex == ["--cache-ram", "0"] and _o.model == "m.gguf"
+    except SystemExit as _e:
+        _ok, _ex = False, f"refused: {_e}"
+    check(_argv[0] == "server" and _ok, f"the {_mode} arm's command with the --cache-ram pin parses in the launcher and hands --cache-ram 0 to llama-server ({_ex})")
+for _ext in (["--stock"] + _pin, list(_pin), ["--exact", "--no-long-prompt"] + _pin):
+    try:
+        _o, _ex, _ = mc_.parse_server(mb.plan_argv("m.gguf", "llama-server", None, 2048, _ext)[1:])
+        _ok = _ex == ["--cache-ram", "0"] and _o.plan_json
+    except SystemExit as _e:
+        _ok, _ex = False, f"refused: {_e}"
+    check(_ok, f"the plan probe {_ext[:-3] or 'default'} with the pin parses in the launcher ({_ex})")
+try:
+    mc_.parse_server(["m.gguf", "--cache-ram", "0"]); _old_ok = True
+except SystemExit:
+    _old_ok = False
+check(not _old_ok, "the old pin (--cache-ram as a launcher flag) is refused by the launcher's parser: the check above can fail")
 note = mb.arm_differences(moe_l, stk_l)
 check(len(note) == 1 and "-ub: stock 512, moe-cache 2048" in note[0] and "--min-p: stock default, moe-cache 0" in note[0] and "--cache-ram: stock 2048, moe-cache 0" in note[0]
       and "--n-cpu-moe" not in note[0], f"item 14.9: -ub, --min-p and --cache-ram differences are declared, the engine split is not ({note[0][:90]})")

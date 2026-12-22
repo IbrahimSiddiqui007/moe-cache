@@ -139,10 +139,21 @@ BENCH_NO_DRAFTING = ("--no-mtp", "--no-ngram")
 BENCH_EXACT_ARGS = ("--exact", "--no-long-prompt")
 
 
+def plan_argv(model, ls, ram, ctx, extra):
+    """The launcher arguments of the plan probe (after `moe_cache.py`): tests run them through the launcher's own parser (moe_cache.parse_server)."""
+    return ["server", model, "--llama-server", ls, "--ctx", str(ctx), "--plan-json"] + list(BENCH_NO_DRAFTING) + (["--ram", str(ram)] if ram else []) + list(extra)
+
+
+def arm_argv(model, mode, a, port, extra=()):
+    """The launcher arguments of one arm's server (after `moe_cache.py`; stock: --stock, moe-cache: --always-plugin). a.extra comes last: the --cache-ram pin
+    (cache_ram_pin) sits there after "--". Tests run them through moe_cache.parse_server, so a llama-server flag given as a launcher flag cannot hide again."""
+    return (["server", model, "--llama-server", a.llama_server, "--port", str(port), "--ctx", str(a.ctx), "--no-warm"] + list(BENCH_NO_DRAFTING)
+            + ["--stock" if mode == "stock" else "--always-plugin"] + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra))
+
+
 def launcher_plan(model, ls, ram, ctx, extra, limit_gb=None):
     """The launcher's own decision for this model (a dry run): ('plugin' or 'stock', the llama-server command line it would run)."""
-    cmd = [sys.executable, os.path.join(HERE, "moe_cache.py"), "server", model, "--llama-server", ls, "--ctx", str(ctx), "--plan-json"] + list(BENCH_NO_DRAFTING)
-    cmd += (["--ram", str(ram)] if ram else []) + list(extra)
+    cmd = [sys.executable, os.path.join(HERE, "moe_cache.py")] + plan_argv(model, ls, ram, ctx, extra)
     if limit_gb:
         cmd = limit_prefix(limit_gb) + cmd         # the plan is made inside the same limit the runs will have
     try:      # a hung or crashed probe is this arm's reason, not a sweep abort
@@ -205,8 +216,7 @@ def model_section(model, size_gb, ram_total_gb):
 def _launch(model, mode, a, port, tee=None, extra=()):
     """The server of one run, through `moe_cache.py server` (stock: --stock, moe-cache: --always-plugin). (process, lines, sampler): lines fill from its output (also
     appended to the file `tee` when given: the plugin's counters are read from it), the sampler watches its process tree."""
-    cmd = [sys.executable, os.path.join(HERE, "moe_cache.py"), "server", model, "--llama-server", a.llama_server, "--port", str(port),
-           "--ctx", str(a.ctx), "--no-warm"] + list(BENCH_NO_DRAFTING) + ["--stock" if mode == "stock" else "--always-plugin"] + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra)
+    cmd = [sys.executable, os.path.join(HERE, "moe_cache.py")] + arm_argv(model, mode, a, port, extra)
     if getattr(a, "limit_gb", None):
         cmd = limit_prefix(a.limit_gb) + cmd          # EMULATED smaller machine: both arms, the same hard limit
     env = dict(os.environ, MOE_CACHE_STATS_SIGNAL="1", MOE_CACHE_NO_AUTOTUNE="1")      # LAUNCHER-994: a benchmark arm is the plan it is told, never a tuned one
@@ -744,11 +754,13 @@ def arm_differences(moe_line, stock_line, skip=()):
 
 def cache_ram_pin(plan_line, extra):
     """TOOLS-1642 item 14.8: --cache-ram of the moe-cache plan as arguments for BOTH arms, so they cannot differ (the launcher sizes it from the free RAM at each start: a warm
-    Inkling report ran stock with 2048 and moe-cache with 0). Nothing when the user gave one or the plan has none."""
+    Inkling report ran stock with 2048 and moe-cache with 0). Nothing when the user gave one or the plan has none. It is a llama-server argument, so it goes after "--"
+    and must stay the LAST piece of each command (identity 51172314336 on f5495b66: as a launcher flag the launcher's `server` refused it, "unrecognized arguments:
+    --cache-ram 0", so every arm and the stock plan failed; the --exact plans had no --cache-ram, which hid it)."""
     if any(x in ("--cache-ram", "-cram") or str(x).startswith("--cache-ram=") for x in extra):
         return []
     v = _flag_values(plan_line).get("--cache-ram")
-    return ["--cache-ram", v] if v and re.fullmatch(r"-?\d+", v) else []
+    return ["--", "--cache-ram", v] if v and re.fullmatch(r"-?\d+", v) else []
 
 
 def fits_text(size_gb, ram_gb, picked, forced):
@@ -888,7 +900,7 @@ def bench_report(argv):
     if plan_mode is None:      # the probe could not produce a plan: report its reason and skip the model, do not abort the sweep
         mc.say(f"bench-report: {plan_line}; skipping this model", err=True)
         return 3
-    pin = cache_ram_pin(plan_line, a.extra)          # TOOLS-1642 item 14.8: one prompt-cache size for both arms
+    pin = cache_ram_pin(plan_line, a.extra)          # TOOLS-1642 item 14.8: one prompt-cache size for both arms ("--" first: appended last, nothing may follow it)
     a.extra += pin
     chat_extra += pin
     stock_plan = launcher_plan(a.model, a.llama_server, a.ram, a.ctx, ["--stock"] + (list(BENCH_EXACT_ARGS) if a.exact else []) + chat_extra, a.limit_gb)
