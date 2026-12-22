@@ -31,6 +31,23 @@ if __name__ == "__main__":          # LAUNCHER-1158 (critic): run as a script, `
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
 from moe_cache_llama_flags import LLAMA_VALUE_FLAGS  # noqa: E402  (bin/: llama-server flags that take a value, LAUNCHER-1464 follow-up)
+from moe_cache_probe_util import (  # noqa: E402  (bin/: probe/compat/diagnostic helpers)
+    DESKTOP_VRAM_WARN_MIB,
+    PROBE_CACHE_KEEP,
+    PROBE_CACHE_NAME,
+    PROBE_HELP_MIN_LEN,
+    VK_DEVICE_RE,
+    FailedHelp,
+    _selected_vk_devs,
+    desktop_vram_warning,
+    help_cacheable,
+    llama_vocab_binaries,
+    note_backend_line,
+    nvidia_driver_version,
+    nvidia_exit_crash_line,
+    server_ggml_dir,
+    server_missing_model_features,
+)
 
 VERSION = "0.3.10.2"                    # tools/set_version.sh fills this in with the release's version
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -417,6 +434,43 @@ def ls_found_line(ls):
             + (f"; also found, not used: {', '.join(_LS['others'])}" if _LS.get("others") else "") + (f"; {_LS['note']}" if _LS.get("note") else "") + ")")
 
 
+def model_compat_stage(a, ls, model, argv=()):
+    """LAUNCHER-1618: verify that the picked llama-server knows the model's general.architecture and tokenizer.ggml.pre.
+    When an auto-found server (e.g. an older distro binary on PATH) lacks them, prefer a compatible installed/kit server;
+    otherwise print a clear warning before llama-server fails at load."""
+    try:
+        planner_path()
+        import gguf_plan as gp
+        meta = gp.read_meta(gp.shards(model)[0])
+        arch = meta.get("general.architecture") or ""
+        pretok = meta.get("tokenizer.ggml.pre") or ""
+    except Exception:
+        return ls
+    if not arch and not pretok:
+        return ls
+    ls_path = which(ls)
+    missing = server_missing_model_features(ls_path, arch, pretok, ldd_fn=ldd)
+    if not missing:
+        return ls
+    what = " and ".join(missing)
+    explicit_ls = (any(x == "--llama-server" or x.startswith("--llama-server=") for x in (argv or ()))
+                   or (_LS.get("path") == ls and _LS.get("source") in ("LLAMA_SERVER", "LLAMA_SERVER in user", "LLAMA_SERVER in machine", "the control page's saved path")))
+    if not explicit_ls:
+        cur = os.path.realpath(ls_path) if os.path.exists(ls_path) else ls_path
+        compat = [c for c in llama_candidates() if os.path.realpath(c) != cur and server_missing_model_features(c, arch, pretok, ldd_fn=ldd) == []]
+        if compat:
+            apis = shipped_apis()
+            def rank(c):
+                api = ls_api(c)
+                return (2 if (not apis or api in apis) and api else 1 if api is None else 0, ls_build(c) or 0, os.path.getmtime(c))
+            better = max(compat, key=rank) if len(compat) > 1 else compat[0]
+            a.llama_server = better
+            say(f"moe-cache: {ls_path} does not support this model's {what}; using {better} instead (--llama-server forces a specific binary)")
+            return better
+    say(f"moe-cache: WARNING: {ls_path} does not appear to support this model's {what} and may fail to load it; update llama.cpp or pass --llama-server PATH to a newer build", err=True)
+    return ls
+
+
 # ---- how a llama-server loads the plugin ----
 
 _LDD_MEMO = {}          # PACKAGING-027: path -> (time, ldd output); one launch asks three times, a long-lived control page asks again later
@@ -438,16 +492,6 @@ def ldd(path):
     return out
 
 
-PROBE_CACHE_NAME = "probe-cache.json"
-PROBE_CACHE_KEEP = 8
-PROBE_HELP_MIN_LEN = 200
-
-
-def help_cacheable(text):
-    """LAUNCHER-1615: real `llama-server --help` output is long and includes core flags like --ctx-size; tiny stub strings (e.g. '--fit-target ') must never be cached or trusted."""
-    return isinstance(text, str) and len(text) >= PROBE_HELP_MIN_LEN and ("--ctx-size" in text or "-c, --ctx-size" in text)
-
-
 def ls_fingerprint(ls):
     """What makes a llama-server's `--help` text change: the binary and the ggml/llama libraries it loads (the files next to it, and the ones ldd names).
     A list of [path, mtime_ns, size]; None when the binary cannot be found (a test's fake path: nothing is cached)."""
@@ -467,12 +511,6 @@ def ls_fingerprint(ls):
         return out
     except (OSError, TypeError):
         return None
-
-
-class FailedHelp(str):
-    """The partial output of a `--help` run that exited nonzero: usable as text, never trusted for a decision: it contains no flag name (critic 86226883 L1)."""
-    def __contains__(self, item):
-        return False
 
 
 def ls_help(ls, run=None):
@@ -515,16 +553,6 @@ def ls_help(ls, run=None):
 
 
 SYSTEM_LIB_DIRS = ("/usr/lib", "/lib", "/usr/lib64", "/lib64", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/local/lib")
-
-
-def server_ggml_dir(deps):
-    """Directory (real path) of the libggml-base that ldd output `deps` says llama-server uses; None when ldd shows none."""
-    for line in deps.splitlines():
-        if "libggml-base" in line and "=>" in line:
-            parts = line.split("=>")[1].split()
-            if parts and parts[0].startswith("/"):
-                return os.path.dirname(os.path.realpath(parts[0]))
-    return None
 
 
 def load_env(ls, lib, method="auto"):
@@ -3348,58 +3376,6 @@ def file_mtime(path):
     """The modification time of a file, or None (no path, no file)."""
     try:
         return os.stat(path).st_mtime_ns if path else None
-    except OSError:
-        return None
-
-
-VK_DEVICE_RE = re.compile(r"ggml_vulkan: (\d+) = (.+?) \(")
-
-
-def note_backend_line(text, seen):
-    """A server log line: the Vulkan devices it lists (seen["vk_devs"], seen["vk_by_idx"]) and whether the CUDA backend started (seen["cuda"])."""
-    m = VK_DEVICE_RE.search(text)
-    if m:
-        seen.setdefault("vk_devs", []).append(m.group(2))
-        seen.setdefault("vk_by_idx", {})[int(m.group(1))] = m.group(2)
-    elif "ggml_cuda_init" in text:
-        seen["cuda"] = True
-
-
-def _selected_vk_devs(seen):
-    """LAUNCHER-1630 (critic_a2967d15397e M1): when the server ran with --device VulkanN, judge by that selected device rather than every enumerated Vulkan device."""
-    devs = seen.get("vk_devs") or []
-    sel = (seen.get("vk_device") or "").strip()
-    by_idx = seen.get("vk_by_idx") or {}
-    if sel and by_idx:
-        picked = []
-        for tok in sel.split(","):
-            m = re.fullmatch(r"Vulkan(\d+)", tok.strip(), re.I)
-            if not m or int(m.group(1)) not in by_idx:
-                return devs
-            picked.append(by_idx[int(m.group(1))])
-        if picked:
-            return picked
-    return devs
-
-
-def nvidia_exit_crash_line(seen, driver):
-    """LAUNCHER-1630: the one line for the NVIDIA Linux driver's crash at exit, or None. It is said only for what was seen (ASan, 12-22): driver 620.x, the Vulkan backend,
-    with the running Vulkan device(s) NVIDIA (an AMD or Intel card running, CUDA or a CPU-only run: the crash is reported as before). It also says whether the plugin's profile was written."""
-    devs = _selected_vk_devs(seen)
-    if not (driver and driver.startswith("620.") and devs and not seen.get("cuda") and all("nvidia" in d.lower() for d in devs)):
-        return None
-    prof = seen.get("profile")
-    tail = (" The cache profile was saved." if prof[1] is not None and prof[1] != prof[0] else
-            " The cache profile was NOT saved (the driver crash came first); the cache learns again from the next start.") if prof else ""
-    return (f"moe-cache: llama-server crashed while shutting down after your stop. This is the known crash of the NVIDIA Linux driver at exit (seen with 620.85.02 on Vulkan; yours is {driver}): "
-            f"it is in the driver, not in moe-cache or llama.cpp, and the answers were not affected.{tail} If you see this on another driver, please report it.")
-
-
-def nvidia_driver_version(path="/proc/driver/nvidia/version"):
-    """The NVIDIA kernel driver's version on Linux ("620.85.02"), or None (no NVIDIA driver, or unreadable)."""
-    try:
-        m = re.search(r"\b(\d{3}\.\d+(?:\.\d+)?)\b", open(path, encoding="utf-8", errors="replace").read())
-        return m.group(1) if m else None
     except OSError:
         return None
 
@@ -11232,6 +11208,7 @@ def _launch_plan(a, extra, argv, machine):
         say("moe-cache: --hybrid replaces --gpu-cache: the GPU memory goes to the hybrid bank"); gcache = "off"
     if not os.path.isfile(model):
         raise SystemExit(f"usage: moe-cache-server MODEL.gguf [options]  (model file not found: '{model}')")
+    ls = model_compat_stage(a, ls, model, argv)
     approx_stage(a, model)
     if a.stock and (a.fast or a.hybrid or a.always_plugin):
         raise SystemExit("--stock runs without the plugin: it cannot go with --fast, --hybrid or --always-plugin")
@@ -13522,6 +13499,10 @@ def check(argv, machine=None):
             if g:
                 gpu_mib = g[2] or None
                 ok("gpu", f"{g[0]}: {g[1]}" + (f", {g[2]} MiB free" if g[2] else ""))
+                g_full = machine.pick_gpu_full(devlist)
+                vram_note = desktop_vram_warning(g_full[1], g_full[2], g_full[3]) if g_full else None
+                if vram_note:
+                    warn("gpu vram", vram_note)
                 gpu_summary(devlist, ok, machine)
                 drv = machine.gpu_driver(g[1])
                 facts["gpu"] = f"{g[1]} ({g[0]})" + (f", {g[2]} MiB free" if g[2] else "") + (f", driver {drv}" if drv else "")
