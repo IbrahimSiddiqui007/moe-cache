@@ -1301,10 +1301,10 @@ real_ml, gguf_plan.mtp_layers = gguf_plan.mtp_layers, (lambda path: (1, 1) if "G
 ui._MTP_SERVER.update({"ls-new": True, "ls-old": False})
 _dense_real = ui.mc.is_dense_model
 check(_dense_real(small["path"]) is True, "the synthetic test model is dense (header: no expert layers)")
-# LAUNCHER-1133: a dense model: MTP off by default, also in agent mode, and says why; --mtp still turns it on
+# LAUNCHER-1641 (was LAUNCHER-1133's hard off): a dense model is on by default like a MoE model; the line says the per-machine forecast after the GPU plan decides
 _r = ui.mtp_reason(small["path"], None, True, "ls-new")
-check(_r.startswith("MTP off: a dense model") and "no figure quoted in this release" in _r and "--mtp turns it on" in _r, f"MTP: dense model, agent mode: off by default, says why ({_r})")
-check(ui.mtp_reason(small["path"], None, False, "ls-new").startswith("MTP off: a dense model"), "MTP: dense model, plain server: the same line (no 'faster decode' hint)")
+check(_r.startswith("MTP on: by default") and "per-machine forecast" in _r and "--no-mtp turns it off" in _r, f"MTP: dense model, agent mode: on by default, the forecast decides after the plan ({_r[:80]})")
+check(ui.mtp_reason(small["path"], None, False, "ls-new").startswith("MTP on: by default"), "MTP: dense model, plain server: the same line")
 check(ui.mtp_reason(small["path"], True, True, "ls-new").startswith("MTP on: the model has an MTP head"), "MTP: dense model with --mtp: on")
 ui.mc.is_dense_model = lambda path: False          # the tests below see an MoE model
 # DEFAULTS-1613 (owner 2026-12-21): drafting is ON for users: Auto is on and says how to turn it off
