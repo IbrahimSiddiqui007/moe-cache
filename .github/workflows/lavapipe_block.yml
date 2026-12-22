@@ -1,5 +1,5 @@
 # TEST-1619b (GitHub issue 4, review H3): the plugin's long-prompt GPU block at -ub 2048 and a forced -ub 4096 on a software Vulkan device (mesa lavapipe), with the plugin loaded.
-# The CPU-only step in identity.yml cannot reach the block (the plugin runs it on a GPU device only). Here llama.cpp (pin b12969, Vulkan) runs Granite 3.1 1B-A400M with the experts
+# The CPU-only step in identity.yml cannot reach the block (the plugin runs it on a GPU device only). Here llama.cpp (pin b13565, Vulkan) runs Granite 3.1 1B-A400M with the experts
 # on the CPU (--n-cpu-moe 99) and everything else on lavapipe; MOE_CACHE_VRAM_LINE=1 makes the plugin print "N long-prompt blocks" after each prompt. tools/long_prompt_ub_check.py
 # --require-block fails unless the LONG prompt's own line shows at least ceil(tokens/ub) x the blocks the start-check probe needed (the probe alone cannot satisfy it) and no
 # "instead of the GPU" line appears; it also checks the start-check answer at both -ub values and that the greedy answers of the ~4230-token prompt (over one full 4096 chunk) pass the garbage and loop checks and mean the same (the count continues at both or at neither; a different readable text is only a note).
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  LLAMA_COMMIT: 74e7f44650e264c311e777cd894e24f9847dc050   # llama.cpp b12969 (ggml 1.1.1, our API 4), the pin the kits bundle
+  LLAMA_COMMIT: 223a76a1f31bb95728a96ea5278a11c5f469a9c3   # llama.cpp b13565 (ggml 1.3.0, our API 4), the pin the kits bundle
 
 jobs:
   lavapipe-block:

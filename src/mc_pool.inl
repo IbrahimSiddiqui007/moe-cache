@@ -310,7 +310,7 @@ struct exec_pool_t {
         }
         cv.notify_all();
         for (auto & t : th) {
-            t.join();
+            if (t.joinable()) { t.join(); }
         }
     }
 };

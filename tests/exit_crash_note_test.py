@@ -88,5 +88,57 @@ if os.name != "nt":
         f.write("NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  620.85.02  Release Build  (notroot@)  Mon Dec  7 10:33:24 UTC 2026\nGCC version:  x\n")
     check(mc.nvidia_driver_version(f.name) == "620.85.02", "nvidia_driver_version reads /proc/driver/nvidia/version")
     check(mc.nvidia_driver_version(os.path.join(tmp, "missing")) is None, "no such file: None")
+    # critic_a2967d15397e M1: two-device log (Intel iGPU + NVIDIA dGPU) judged by --device VulkanN
+    VK_INTEL_NV = [
+        "ggml_vulkan: Found 2 Vulkan devices:",
+        "ggml_vulkan: 0 = Intel(R) Graphics (RPL-P) (Intel open-source Mesa driver) | uma: 1 | fp16: 1",
+        "ggml_vulkan: 1 = NVIDIA GeForce RTX 4060 Laptop GPU (NVIDIA proprietary driver) | uma: 0 | fp16: 1",
+    ]
+    out_nv = said(-signal.SIGSEGV, seen_from(VK_INTEL_NV, vk_device="Vulkan1"), "620.85.02")
+    check(DRV in out_nv, "M1: two-device Intel+NVIDIA log with --device Vulkan1 prints the NVIDIA driver line")
+    out_igpu = said(-signal.SIGSEGV, seen_from(VK_INTEL_NV, vk_device="Vulkan0"), "620.85.02")
+    check(DRV not in out_igpu and "was stopped" in out_igpu, "M1: two-device Intel+NVIDIA log with --device Vulkan0 (Intel) does NOT print the NVIDIA driver line")
+    # critic_a2967d15397e L2: real run_child_once wiring with a fake two-device server (and L1 mid-run profile save)
+    FAKE_CHILD = os.path.join(tmp, "fake_child.py")
+    open(FAKE_CHILD, "w").write(
+        "import os, signal, sys, time\n"
+        "prof = os.environ.get('MOE_CACHE_PROFILE')\n"
+        "if prof and '--mid-save' in sys.argv:\n"
+        "    open(prof, 'w').write('mid')\n"
+        "sys.stderr.write('ggml_vulkan: 0 = Intel(R) Graphics (RPL-P) (Mesa) | uma: 1\\n')\n"
+        "sys.stderr.write('ggml_vulkan: 1 = NVIDIA GeForce RTX 4060 Laptop GPU (NVIDIA) | uma: 0\\n')\n"
+        "sys.stderr.flush()\n"
+        "def die(s, f):\n"
+        "    if prof and '--exit-save' in sys.argv:\n"
+        "        open(prof, 'w').write('exit')\n"
+        "    os.kill(os.getpid(), signal.SIGSEGV)\n"
+        "signal.signal(signal.SIGTERM, die)\n"
+        "signal.signal(signal.SIGINT, die)\n"
+        "time.sleep(30)\n"
+    )
+    import threading, time
+    prof2 = os.path.join(tmp, "prof_wire.bin")
+    open(prof2, "w").write("init"); os.utime(prof2, ns=(1, 1))
+    saved_drv = mc.nvidia_driver_version
+    mc.nvidia_driver_version = lambda path=None: "620.85.02"
+    err2 = io.StringIO()
+    def send_term():
+        time.sleep(0.4)
+        os.kill(os.getpid(), signal.SIGTERM)
+    try:
+        mc.STOP_ASKED = False
+        t = threading.Thread(target=send_term, daemon=True); t.start()
+        with contextlib.redirect_stderr(err2):
+            rc2, seen2 = mc.run_child_once([sys.executable, FAKE_CHILD, "--device", "Vulkan1", "--mid-save"],
+                                           dict(os.environ, MOE_CACHE_PROFILE=prof2), 0, True, None, False, final=True)
+        t.join(timeout=2)
+    finally:
+        mc.nvidia_driver_version = saved_drv
+        mc.STOP_ASKED = False
+    out2 = err2.getvalue()
+    check(rc2 == -signal.SIGSEGV and seen2.get("vk_device") == "Vulkan1" and len(seen2.get("vk_devs") or []) == 2,
+          f"L2: run_child_once captured two vk_devs and --device Vulkan1 (rc={rc2})")
+    check(DRV in out2 and "NOT saved" in out2,
+          f"L1+L2: mid-run profile save before SIGTERM crash is NOT misreported as saved at exit [{out2.strip()[:160]}]")
 print("\nexit crash note tests: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

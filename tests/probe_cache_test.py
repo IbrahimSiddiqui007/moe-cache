@@ -28,27 +28,29 @@ def runner(text):
         return types.SimpleNamespace(returncode=0, stdout=text, stderr="")
     return run
 
+HELP_PAD = "usage: llama-server [options]\n  -c, --ctx-size N  size of the prompt context\n" + ("  --flag-pad " + "x" * 160 + "\n")
 ls = os.path.join(TMP, "llama-server")
 open(ls, "w").write("x")
-a = mc.ls_help(ls, runner("--cache-ram N\n"))
+h1 = HELP_PAD + "--cache-ram N\n"
+a = mc.ls_help(ls, runner(h1))
 b = mc.ls_help(ls, runner("SHOULD NOT RUN"))
-check(a == b == "--cache-ram N\n" and len(calls) == 1, "the second ask is answered from the cache file; llama-server ran once")
+check(a == b == h1 and len(calls) == 1, "the second ask is answered from the cache file; llama-server ran once")
 check(os.path.isfile(os.path.join(mc.CACHE_DIR, mc.PROBE_CACHE_NAME)), "the answer is in probe-cache.json")
 
 # the binary changes: asked again
 os.utime(ls, ns=(time.time_ns(), time.time_ns() + 5_000_000_000))
-c = mc.ls_help(ls, runner("--cache-ram N\n--spec-type draft-mtp\n"))
+c = mc.ls_help(ls, runner(HELP_PAD + "--cache-ram N\n--spec-type draft-mtp\n"))
 check("draft-mtp" in c and len(calls) == 2, "a new build of llama-server (changed file time) is asked again")
 
 # a ggml library next to it changes: asked again
 lib = os.path.join(TMP, "libggml-base.so")
 open(lib, "w").write("1")
-mc.ls_help(ls, runner("v1"))                       # fingerprint now includes the library
+mc.ls_help(ls, runner(HELP_PAD + "v1"))            # fingerprint now includes the library
 n = len(calls)
 mc.ls_help(ls, runner("ignored"))
 check(len(calls) == n, "with the library present the answer is cached again")
 os.utime(lib, ns=(time.time_ns(), time.time_ns() + 9_000_000_000))
-mc.ls_help(ls, runner("v2"))
+mc.ls_help(ls, runner(HELP_PAD + "v2"))
 check(len(calls) == n + 1, "a changed ggml library next to llama-server invalidates the answer")
 
 # a fake path is never cached
@@ -71,9 +73,24 @@ check(ok, "a cache folder that cannot be created does not raise")
 mc.CACHE_DIR = os.path.join(TMP, "cache2")
 for i in range(mc.PROBE_CACHE_KEEP + 3):
     p = os.path.join(TMP, f"ls{i}"); open(p, "w").write(str(i))
-    mc.ls_help(p, runner(f"h{i}"))
+    mc.ls_help(p, runner(HELP_PAD + f"h{i}"))
 import json
 check(len(json.load(open(os.path.join(mc.CACHE_DIR, mc.PROBE_CACHE_NAME)))) == mc.PROBE_CACHE_KEEP, f"the file keeps the newest {mc.PROBE_CACHE_KEEP} binaries only")
+# LAUNCHER-1615: tiny stub strings (e.g. '--fit-target ') are never cached or trusted from disk, and a stub run= never writes DEFAULT_CACHE_DIR
+ls_stub = os.path.join(TMP, "llama-server-stub"); open(ls_stub, "w").write("stub")
+n_stub = len(calls)
+mc.ls_help(ls_stub, runner("--fit-target "))
+mc.ls_help(ls_stub, runner("--fit-target "))
+check(len(calls) - n_stub == 2, "LAUNCHER-1615: tiny stub help ('--fit-target ') is never cached on disk")
+saved_def = mc.DEFAULT_CACHE_DIR
+try:
+    def_dir = os.path.join(TMP, "default-cache")
+    mc.CACHE_DIR = mc.DEFAULT_CACHE_DIR = def_dir
+    mc.ls_help(ls_stub, runner(HELP_PAD + "--fit-target N\n"))
+    check(not os.path.exists(os.path.join(def_dir, mc.PROBE_CACHE_NAME)), "LAUNCHER-1615: a stub run= never writes into DEFAULT_CACHE_DIR")
+finally:
+    mc.DEFAULT_CACHE_DIR = saved_def
+    mc.CACHE_DIR = os.path.join(TMP, "cache2")
 
 # ldd: one call for several asks inside the memo time (Linux only: Windows has no ldd)
 if os.name != "nt":

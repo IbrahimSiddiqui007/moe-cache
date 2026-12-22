@@ -104,6 +104,7 @@ def own_cache_base(here=None, windows=None):
 
 # the cache folder: XDG_CACHE_HOME when the user set it, else this install's own cache (own_cache_base), else ~/.cache
 CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or own_cache_base() or os.path.join(os.path.expanduser("~"), ".cache"), "moe-cache")
+DEFAULT_CACHE_DIR = CACHE_DIR
 NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -439,6 +440,12 @@ def ldd(path):
 
 PROBE_CACHE_NAME = "probe-cache.json"
 PROBE_CACHE_KEEP = 8
+PROBE_HELP_MIN_LEN = 200
+
+
+def help_cacheable(text):
+    """LAUNCHER-1615: real `llama-server --help` output is long and includes core flags like --ctx-size; tiny stub strings (e.g. '--fit-target ') must never be cached or trusted."""
+    return isinstance(text, str) and len(text) >= PROBE_HELP_MIN_LEN and ("--ctx-size" in text or "-c, --ctx-size" in text)
 
 
 def ls_fingerprint(ls):
@@ -473,8 +480,9 @@ def ls_help(ls, run=None):
     while the binary and its libraries are unchanged (PACKAGING-027). `run` replaces subprocess.run (tests, Machine.run)."""
     fp = ls_fingerprint(ls)
     path = os.path.join(CACHE_DIR, PROBE_CACHE_NAME)
+    can_use_disk = (run is None) or (os.path.realpath(CACHE_DIR) != os.path.realpath(DEFAULT_CACHE_DIR))
     data = {}
-    if fp:
+    if fp and can_use_disk:
         try:
             data = json.load(open(path, encoding="utf-8"))
             if not isinstance(data, dict):
@@ -482,12 +490,12 @@ def ls_help(ls, run=None):
         except (OSError, ValueError):
             data = {}
         hit = data.get(fp[0][0])
-        if isinstance(hit, dict) and hit.get("fp") == fp and isinstance(hit.get("help"), str):
+        if isinstance(hit, dict) and hit.get("fp") == fp and help_cacheable(hit.get("help")):
             return hit["help"]
     res = (run or subprocess.run)([ls, "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
     text = res.stdout
     ok = getattr(res, "returncode", 0) in (0, None)      # critic 0c0c8e32: a failed run (crash, missing library) may print part of the help: used now, never remembered
-    if fp and text and ok:
+    if fp and ok and can_use_disk and help_cacheable(text):
         data[fp[0][0]] = {"fp": fp, "help": text}
         for old in list(data)[:-PROBE_CACHE_KEEP]:
             del data[old]
@@ -2694,7 +2702,8 @@ def mtp_args(want, agent, ls, model, extra, exact=False, dense=None, tier=False,
         say(why + (f"; plus {' '.join(dub)} (the draft context's micro-batch{': less GPU memory' if dub[1] == str(MTP_DRAFT_UB) else ''})" if dub else ""))
     if not on:
         return []
-    r = MtpArgs(MTP_ARGS[:2] + ([] if (arg_after(extra, "--spec-draft-n-max") is not None or draft_n_max_env()) else MTP_ARGS[2:])
+    has_n_max = arg_after(extra, "--spec-draft-n-max") is not None or draft_n_max_env() or any(str(x).startswith("--spec-draft-n-max=") for x in extra)
+    r = MtpArgs(MTP_ARGS[:2] + ([] if has_n_max else MTP_ARGS[2:])
             + dub
             + (["-md", side[0]] if side else []))
     r.added = True
@@ -3339,22 +3348,40 @@ def file_mtime(path):
         return None
 
 
-VK_DEVICE_RE = re.compile(r"ggml_vulkan: \d+ = (.+?) \(")
+VK_DEVICE_RE = re.compile(r"ggml_vulkan: (\d+) = (.+?) \(")
 
 
 def note_backend_line(text, seen):
-    """A server log line: the Vulkan devices it lists (seen["vk_devs"]) and whether the CUDA backend started (seen["cuda"])."""
+    """A server log line: the Vulkan devices it lists (seen["vk_devs"], seen["vk_by_idx"]) and whether the CUDA backend started (seen["cuda"])."""
     m = VK_DEVICE_RE.search(text)
     if m:
-        seen.setdefault("vk_devs", []).append(m.group(1))
+        seen.setdefault("vk_devs", []).append(m.group(2))
+        seen.setdefault("vk_by_idx", {})[int(m.group(1))] = m.group(2)
     elif "ggml_cuda_init" in text:
         seen["cuda"] = True
 
 
-def nvidia_exit_crash_line(seen, driver):
-    """LAUNCHER-1630: the one line for the NVIDIA Linux driver's crash at exit, or None. It is said only for what was seen (ASan, 12-22): driver 620.x, the Vulkan backend, every
-    Vulkan device an NVIDIA card (an AMD or Intel card next to it, CUDA or a CPU-only run: the crash is reported as before). It also says whether the plugin's profile was written."""
+def _selected_vk_devs(seen):
+    """LAUNCHER-1630 (critic_a2967d15397e M1): when the server ran with --device VulkanN, judge by that selected device rather than every enumerated Vulkan device."""
     devs = seen.get("vk_devs") or []
+    sel = (seen.get("vk_device") or "").strip()
+    by_idx = seen.get("vk_by_idx") or {}
+    if sel and by_idx:
+        picked = []
+        for tok in sel.split(","):
+            m = re.fullmatch(r"Vulkan(\d+)", tok.strip(), re.I)
+            if not m or int(m.group(1)) not in by_idx:
+                return devs
+            picked.append(by_idx[int(m.group(1))])
+        if picked:
+            return picked
+    return devs
+
+
+def nvidia_exit_crash_line(seen, driver):
+    """LAUNCHER-1630: the one line for the NVIDIA Linux driver's crash at exit, or None. It is said only for what was seen (ASan, 12-22): driver 620.x, the Vulkan backend,
+    with the running Vulkan device(s) NVIDIA (an AMD or Intel card running, CUDA or a CPU-only run: the crash is reported as before). It also says whether the plugin's profile was written."""
+    devs = _selected_vk_devs(seen)
     if not (driver and driver.startswith("620.") and devs and not seen.get("cuda") and all("nvidia" in d.lower() for d in devs)):
         return None
     prof = seen.get("profile")
@@ -3741,6 +3768,10 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     try:
         prof_path = env.get("MOE_CACHE_PROFILE") if expect_plugin and not WINDOWS else None     # LAUNCHER-1630: was the plugin's profile written at exit?
         prof_before = file_mtime(prof_path)
+        prof_at_stop = [None]
+        def _mark_prof_at_stop():
+            if prof_path and prof_at_stop[0] is None:
+                prof_at_stop[0] = file_mtime(prof_path)
         p = _CHILD.p = subprocess.Popen(cmd, **kw)
     except BaseException:
         if hold:
@@ -3779,6 +3810,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 term["kill"] = True                                    # the main loop kills it within a second and says so
             return
         term["asked"] = True
+        _mark_prof_at_stop()
         if not sysd_group:
             term["at"] = time.monotonic()
             forward_term()
@@ -3826,7 +3858,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 if p.poll() is None:
                     win_request_save(p.pid, env["MOE_CACHE_PROFILE"], timeout=0)
         threading.Thread(target=save_now_and_then, daemon=True).start()
-    seen = {"plugin": False, "disabled": "", "last": "", "ready": False, "oom": False}
+    vk_dev = arg_after(cmd, "--device", "-dev") or next((str(x).split("=", 1)[1] for x in cmd if str(x).startswith(("--device=", "-dev="))), None) or env.get("LLAMA_ARG_DEVICE")
+    seen = {"plugin": False, "disabled": "", "last": "", "ready": False, "oom": False, "vk_device": vk_dev}
     try:
         seen["guard"] = start_commit_guard(p, env, loading=lambda: not seen["ready"])       # LAUNCHER-991
     except Exception as e:
@@ -4022,6 +4055,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 forward_term()
                 escalate()
             except KeyboardInterrupt:      # the child got the same Ctrl-C (Linux: passed on by fwd_int); wait for it to finish
+                _mark_prof_at_stop()
                 first_int[0] = first_int[0] or time.monotonic()
                 first_int[1] += 1
                 fwd_int()
@@ -4035,11 +4069,13 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 escalate()
                 continue
         except KeyboardInterrupt:          # a Ctrl-C that landed inside a handler or between two lines of the loop: counted like any other, the next pass escalates
+            _mark_prof_at_stop()
             first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
             fwd_int()
     if prof_path:
-        seen["profile"] = (prof_before, file_mtime(prof_path))
+        base_mtime = prof_at_stop[0] if prof_at_stop[0] is not None else prof_before
+        seen["profile"] = (base_mtime, file_mtime(prof_path))
     seen["user_stop"] = bool(first_int[1]) or term["asked"]      # DeepSeek aaef9082 item 1: any SIGTERM (passed on or systemd's own) is a stop, never a failure to retry
     seen["stop_why"] = term["why"]
     seen["user_escalated"] = escalated[0]

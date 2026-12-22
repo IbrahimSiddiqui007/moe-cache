@@ -286,7 +286,7 @@
         }
         rq_cv.notify_all();
         for (auto & t : readers) {
-            t.join();
+            if (t.joinable()) { t.join(); }
         }
         discard_releases();              // what the readers left: no system calls at teardown
         if (stats) { print_exec_times(); }
@@ -355,7 +355,7 @@
         }
         wcv.notify_all();
         for (auto & t : workers) {
-            t.join();
+            if (t.joinable()) { t.join(); }
         }
     }
 

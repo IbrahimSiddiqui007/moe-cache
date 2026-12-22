@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """bench_bugs_1642_test (TOOLS-1642): the bench-report, record and check bugs an outside tester found on Windows 10 + an NVIDIA 8 GB laptop (v0.3.10.2, 2026-12-21).
-One block per item of handover/sessions/main-v04/files/friend_bench_1221/findings_vs_code.md. No model, no server, no GPU, no Windows: the Windows parts are pure
+One block per item from the outside tester's 2026-12-21 findings (kept outside this repository). No model, no server, no GPU, no Windows: the Windows parts are pure
 functions driven with the tester's own strings. Same file on Linux and Windows CI."""
 import contextlib, io, os, sys, tempfile
 

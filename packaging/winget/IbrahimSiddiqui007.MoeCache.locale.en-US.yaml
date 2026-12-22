@@ -10,12 +10,11 @@ PackageName: moe-cache
 PackageUrl: https://github.com/IbrahimSiddiqui007/moe-cache
 License: MIT
 LicenseUrl: https://github.com/IbrahimSiddiqui007/moe-cache/blob/main/LICENSE
-ShortDescription: Plugin for llama.cpp's llama-server that runs MoE models bigger than your RAM; `--exact` gives plain llama.cpp's answers.
+ShortDescription: Plugin and launcher for llama.cpp that runs MoE and dense GGUF models fast in tight RAM and VRAM; `--exact` gives plain llama.cpp's answers.
 Description: |-
-  moe-cache keeps the experts a MoE model uses most in RAM and reads the rest from the SSD, so models bigger than your RAM run
-  on a normal PC (no speed claim against plain llama.cpp in this release). The kit has the plugin DLLs, the Python launcher, a local control page and
-  coding-agent support (OpenCode, Hermes Agent). Needs llama.cpp's official Windows release (Vulkan) and Python 3.8 or newer.
-  Experimental on Windows.
+  moe-cache caches hot MoE experts in RAM, streams cold experts from SSD, and tunes llama.cpp settings automatically so large models run fast on normal PCs and laptops.
+  The Windows kit bundles a patched llama-server (Vulkan), the moe-cache plugin DLLs, the launcher, a local control page, and coding-agent setup (OpenCode, Hermes Agent, Claude Code).
+  Needs Python 3.8 or newer; your own llama-server (LLAMA_SERVER or PATH) still wins.
 Moniker: moe-cache
 Tags:
   - llama-cpp
