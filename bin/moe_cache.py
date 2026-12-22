@@ -4407,6 +4407,7 @@ class Machine:
     def llama_candidates(self): return llama_candidates()
 
     def other_llama_servers(self): return other_llama_servers()
+    def other_servers_vram(self, pids): return other_servers_vram(pids)
 
     def gpu_process_text(self): return win_gpu_process_text()       # LAUNCHER-1133
 
@@ -4576,7 +4577,8 @@ def parse_server(argv):
     ap.add_argument("--no-ffn-ram", action="store_true")    # dense models bigger than the GPU: no FFN-weights-in-RAM plan (-ot), llama.cpp's --fit layer split instead
     ap.add_argument("--no-auto-fit", action="store_true")   # dense models: go back to the blind -ngl 99
     ap.add_argument("--no-commit-check", action="store_true")    # LAUNCHER-991: start although the estimate says Windows' free commit is too small (see commit_stage)
-    ap.add_argument("--share-ram", action="store_true")     # PROTOTYPE (MM7): count the RAM other llama-servers hold before sizing this one; default off
+    ap.add_argument("--share-ram", action="store_true")     # MULTIMODEL-003: the check below is on by default now; the flag only adds the "none running" line
+    ap.add_argument("--no-share-ram", action="store_true")  # MULTIMODEL-003: do not count the RAM other llama-servers hold (this server keeps its full budget)
     ap.add_argument("--peers", action="store_true")         # PROTOTYPE (N2/MM2): servers started with this share one memory cap at run time through a folder of small files; default off
     ap.add_argument("--multi-gpu", action="store_true")     # PROTOTYPE: plan for 2+ GPUs (planner/multigpu.py); default off
     ap.add_argument("--lan", action="store_true")           # SERVER-016: listen on this PC's home-network address, API key forced (bin/moe_cache_lan.py, docs/guides/lan-access.md)
@@ -5236,11 +5238,84 @@ def vision_dense_start(a, extra, model, stock, size, avail):
     return mm, mmb, dense, stock, size
 
 
+def win_llama_processes():
+    """MULTIMODEL-003, Windows: [(pid, working-set bytes, parent pid)] of every llama-server.exe, read with the process API (Toolhelp snapshot + K32GetProcessMemoryInfo,
+    query rights only: the processes are never touched), no subprocess, so it costs a few ms at every start. None when the API cannot be used (then the caller
+    asks tasklist). Its own function so the recorded launch-plan tests can replace it."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+
+        class PE32(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_void_p),
+                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                        ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in (
+                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
+                "PagefileUsage", "PeakPagefileUsage")]
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.OpenProcess.restype = wintypes.HANDLE
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)          # TH32CS_SNAPPROCESS
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return None
+        out, pe = [], PE32()
+        pe.dwSize = ctypes.sizeof(PE32)
+        try:
+            ok = k32.Process32FirstW(snap, ctypes.byref(pe))
+            while ok:
+                if pe.szExeFile.lower().startswith("llama-server"):
+                    rss = 0
+                    h = k32.OpenProcess(0x1000, False, pe.th32ProcessID)      # PROCESS_QUERY_LIMITED_INFORMATION: read its counters, nothing else
+                    if h:
+                        try:
+                            pmc = PMC(); pmc.cb = ctypes.sizeof(PMC)
+                            if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                                rss = int(pmc.WorkingSetSize)
+                        finally:
+                            k32.CloseHandle(h)
+                    out.append((int(pe.th32ProcessID), rss, int(pe.th32ParentProcessID)))
+                ok = k32.Process32NextW(snap, ctypes.byref(pe))
+        finally:
+            k32.CloseHandle(snap)
+        return out
+    except Exception:
+        return None
+
+
+def linux_ppid(pid, proc="/proc"):
+    """The parent pid of a Linux process from /proc/PID/stat (the field after the parenthesised name, which may itself hold spaces or ')'); None when gone."""
+    try:
+        st = open(os.path.join(proc, str(pid), "stat")).read()
+        return int(st[st.rindex(")") + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def is_descendant(pid, root, parent_of, depth=64):
+    """True when `root` is an ancestor of `pid` (parent_of(pid) -> parent pid or None), at most `depth` steps."""
+    for _ in range(depth):
+        pid = parent_of(pid)
+        if not pid or pid <= 1:
+            return False
+        if pid == root:
+            return True
+    return False
+
+
 def other_llama_servers():
-    """[(pid, bytes of RAM in use)] of the llama-server processes that are not this launcher's own descendants; the same answer on Linux (/proc) and
-    Windows (tasklist)."""
-    out, mine = [], {os.getpid(), os.getppid()}
+    """[(pid, bytes of RAM in use)] of the llama-server processes that are not this launcher's own descendants (its own child on a re-plan or a retry is not
+    "another" server) nor its parent; the same answer on Linux (/proc) and Windows (the process API, tasklist when that fails). Read only: nothing is sent
+    to these processes (MULTIMODEL-003: never kill or touch them)."""
+    out, me = [], os.getpid()
+    mine = {me, os.getppid()}
     if WINDOWS:
+        procs = win_llama_processes()
+        if procs is not None:
+            return [(p, b) for p, b, pp in procs if p not in mine and pp != me]      # pp == me: the launcher's own server (it starts llama-server itself)
         try:
             r = subprocess.run([win_tool("tasklist"), "/FI", "IMAGENAME eq llama-server.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
             for row in r.stdout.splitlines():
@@ -5257,6 +5332,8 @@ def other_llama_servers():
             try:
                 if not open(f"/proc/{d}/comm").read().strip().startswith("llama-server"):
                     continue
+                if is_descendant(int(d), me, linux_ppid):
+                    continue          # this launcher's own server (a re-plan or a retry while it runs)
                 for line in open(f"/proc/{d}/status"):
                     if line.startswith("VmRSS"):
                         out.append((int(d), int(line.split()[1]) * 1024))
@@ -5267,25 +5344,124 @@ def other_llama_servers():
     return out
 
 
+DRM_VRAM_KEYS = ("drm-memory-vram", "drm-resident-vram0", "drm-total-vram0")       # amdgpu's own key first, then the common DRM keys (xe, i915, newer amdgpu)
+
+
+def drm_vram_bytes(pid, proc="/proc"):
+    """Linux: bytes of GPU memory (VRAM) a process holds, from its DRM fdinfo (one figure per DRM client, a client opened through several fds counted once);
+    None when it holds none or the files cannot be read (another user's process). Read only. `proc` is an argument for tests."""
+    seen, total = set(), None
+    try:
+        names = os.listdir(os.path.join(proc, str(pid), "fdinfo"))
+    except OSError:
+        return None
+    for n in names:
+        try:
+            lines = open(os.path.join(proc, str(pid), "fdinfo", n)).read().splitlines()
+        except OSError:
+            continue
+        kv = {}
+        for line in lines:
+            k, _, v = line.partition(":")
+            kv[k.strip()] = v.strip()
+        client = (kv.get("drm-pdev"), kv.get("drm-client-id"))
+        if client[1] is None or client in seen:
+            continue
+        for key in DRM_VRAM_KEYS:
+            m = re.fullmatch(r"(\d+)\s*(KiB|MiB|GiB)?", kv.get(key, ""))
+            if m:
+                seen.add(client)
+                total = (total or 0) + int(m.group(1)) * {"KiB": 1024, "MiB": 2**20, "GiB": 2**30, None: 1}[m.group(2)]
+                break
+    return total
+
+
+def nvidia_vram_by_pid():
+    """{pid: bytes} of the CUDA processes nvidia-smi lists (compute apps); {} when there is no nvidia-smi or it fails. Read only."""
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return {}
+    try:
+        r = subprocess.run([exe, "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10)
+    except Exception:
+        return {}
+    out = {}
+    for row in r.stdout.splitlines():
+        f = [x.strip() for x in row.split(",")]
+        if len(f) == 2 and f[0].isdigit() and f[1].isdigit():
+            out[int(f[0])] = out.get(int(f[0]), 0) + int(f[1]) * 2**20
+    return out
+
+
+def win_vram_by_pid(text):
+    """{pid: bytes} of dedicated GPU memory from the Windows 'GPU Process Memory' counters (win_gpu_process_text's 'path|value;...')."""
+    out = {}
+    for item in (text or "").replace("\n", ";").split(";"):
+        path, _, val = item.rpartition("|")
+        m = re.search(r"gpu process memory\(pid_(\d+)_", path.lower())
+        if not m or not path.lower().endswith("dedicated usage"):
+            continue
+        try:
+            out[int(m.group(1))] = out.get(int(m.group(1)), 0) + int(float(val))
+        except ValueError:
+            pass
+    return out
+
+
+def other_servers_vram(pids):
+    """{pid: bytes of VRAM} for the given processes (Linux: DRM fdinfo, then nvidia-smi; Windows: the GPU Process Memory counters); a pid with no figure is left out."""
+    if not pids:
+        return {}
+    if WINDOWS:
+        by = win_vram_by_pid(win_gpu_process_text())
+        return {p: by[p] for p in pids if p in by}
+    out = {}
+    for p in pids:
+        v = drm_vram_bytes(p)
+        if v:
+            out[p] = v
+    if len(out) < len(pids):
+        nv = nvidia_vram_by_pid()
+        out.update({p: nv[p] for p in pids if p not in out and nv.get(p)})
+    return out
+
+
+def share_ram_plan(others, vram, cap, mine, ram_given):
+    """MULTIMODEL-003 (pure): (the --ram GB text to set or None, the start line, True when too little is left) for the other llama-servers found. `others` [(pid, RSS bytes)], `vram` {pid: bytes},
+    `cap` the one memory cap for all servers (bytes or None), `mine` what this server could use alone (bytes or None), `ram_given` the user's --ram or None.
+    The RAM the others hold comes off the cap; this server's share is the smaller of that and what it could use alone. A --ram of yours is kept."""
+    held = sum(b for _, b in others)
+    each = ", ".join(f"pid {p}: RAM {b / 1e9:.1f} GB, VRAM " + (f"{vram[p] / 1e9:.1f} GB" if p in vram else "not readable") for p, b in others)
+    cap = cap or mine or 0
+    mine = mine or cap
+    share = max(min(mine, cap - held) if cap else mine - held, 0)
+    msg = f"moe-cache: other llama-server(s) running: {len(others)} ({each}); they hold {held / 1e9:.1f} GB of RAM, left untouched"
+    if ram_given:
+        return None, msg + f"; --ram {ram_given} GB as given (the cap leaves {share / 1e9:.1f} GB for this one). --no-share-ram stops this check", False
+    if share >= 2e9:
+        if share >= mine:
+            return None, msg + f"; this server's own RAM room ({mine / 1e9:.1f} GB) already fits under the {cap / 1e9:.1f} GB cap. --no-share-ram stops this check", False
+        return f"{share / 1e9:.1f}", msg + f": this server's RAM budget is cut to {share / 1e9:.1f} GB of the {cap / 1e9:.1f} GB cap (--no-share-ram keeps the full budget; --ram GB sets it)", False
+    return None, msg + f": only {share / 1e9:.1f} GB of the {cap / 1e9:.1f} GB cap is left, the budget is not cut below 2 GB; stop one of them, or --ram GB forces a size (--no-share-ram stops this check)", True
+
+
 def share_ram_start(a, machine):
-    """MM7 (PROTOTYPE, --share-ram): other llama-servers hold RAM the cap (28 GiB on a 32 GiB PC) is meant to cover once; their use is taken off this server's
-    share unless --ram was given. One line says what was found."""
+    """MULTIMODEL-003 (default on since 2026-12-23; --no-share-ram turns it off; was the MM7 --share-ram prototype): other llama-servers hold RAM the cap (28 GiB on a
+    32 GiB PC) is meant to cover once; their use is taken off this server's share unless --ram was given. One line names each one with its RAM and VRAM; nothing
+    is printed when none runs, unless --share-ram was asked for. The other processes are only read, never stopped or signalled."""
     others = machine.other_llama_servers()
     if not others:
-        say("moe-cache: --share-ram (PROTOTYPE): no other llama-server is running")
+        if getattr(a, "share_ram", False):
+            say("moe-cache: --share-ram (PROTOTYPE): no other llama-server is running")
         return
-    held = sum(b for _, b in others)
-    cap = machine.mem_cap() or machine.mem_for_server(None) or 0
-    mine = machine.mem_for_server(None) or cap
-    share = max(min(mine, cap - held) if cap else mine - held, 0)
-    msg = f"moe-cache: --share-ram (PROTOTYPE): {len(others)} other llama-server(s) hold {held / 1e9:.1f} GB"
-    if a.ram:
-        say(msg + f"; --ram {a.ram} GB as given (the cap leaves {share / 1e9:.1f} GB for this one)")
-    elif share >= 2e9:
-        a.ram = f"{share / 1e9:.1f}"
-        say(msg + f": this server may use {a.ram} GB of the {cap / 1e9:.1f} GB cap")
-    else:
-        say(msg + f": only {share / 1e9:.1f} GB of the cap is left; start with --ram GB to force a size", err=True)
+    try:
+        vram = machine.other_servers_vram([p for p, _ in others])
+    except Exception:
+        vram = {}
+    ram, line, short = share_ram_plan(others, vram, machine.mem_cap() or machine.mem_for_server(None), machine.mem_for_server(None), a.ram)
+    if ram:
+        a.ram = ram
+    say(line, err=short)
 
 
 def multi_gpu_start(a, extra, machine, ls, listing, vram_user, win):
@@ -11236,8 +11412,8 @@ def _launch_plan(a, extra, argv, machine):
             a.ram = lr
             say(f"moe-cache: --leave-room: the server may use {lr} GB of RAM (the rest stays for your own programs) and runs at a lower priority: smoother PC, slower model "
                 "(the GPU memory and CPU cores it leaves free are reported below when they were applied)")
-    if a.share_ram:
-        share_ram_start(a, machine)
+    if not getattr(a, "no_share_ram", False):
+        share_ram_start(a, machine)      # MULTIMODEL-003: on by default (silent when no other llama-server runs); --no-share-ram turns it off
     last_c = str(arg_after(extra, "-c", "--ctx-size") or "").strip()      # llama-server takes the LAST -c (fourth critic F1: -c 0 -c 8192 is 8192)
     user_flags, extra = adopt_user_flags(extra)
     _fp = flag_positions(extra)

@@ -3,7 +3,7 @@
    python3 tests/dense_share_test.py
 MM6 --auto-fit: a dense model gets no -ngl / --n-cpu-moe (llama.cpp's --fit places the layers); a MoE model and a user's own -ngl are untouched.
 MM6 --mmproj: auto-finds mmproj*.gguf next to the model, passes it, counts it in RAM and VRAM; a missing one is an error.
-MM7 --share-ram: other llama-servers' RSS shrinks this server's share; --ram stays; nothing running = a line only. Everything off: same command line."""
+MM7 / MULTIMODEL-003 (default on, --no-share-ram off): other llama-servers' RSS shrinks this server's share; --ram stays; nothing running = no line (--share-ram: one line)."""
 import copy, os, re, struct, sys, tempfile
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
@@ -319,20 +319,27 @@ with tempfile.TemporaryDirectory() as tmp:
     a1 = lp.run_case("linux", ["--ram", fit], [], dense, tmp); a2 = lp.run_case("linux", ["--ram", fit, "--mmproj", "auto"], [], dense, tmp)
     check("running stock" in a1["stdout"] and "running stock" not in a2["stdout"], "the projector's size is added to the RAM floor (stock without it, plugin decision with it)")
 
-    # MM7
+    # MM7 / MULTIMODEL-003 (on by default since 2026-12-23; --no-share-ram turns it off)
     nothing = run(moe, ["--share-ram"])
     check("no other llama-server" in nothing["stdout"] and cmdline(nothing) == cmdline(base), "--share-ram, nothing else running: one line, same command line")
+    check("other llama-server" not in run(moe, [])["stdout"], "default, nothing else running: no line at all (the goldens are unchanged)")
     other["pids"] = [(111, 10 * 10**9), (222, 6 * 10**9)]
-    r = lp.run_case("linux", ["--share-ram", "--always-plugin"], [], moe, tmp)
-    check("2 other llama-server(s) hold 16.0 GB" in r["stdout"] and "may use" in r["stdout"], "--share-ram with 16 GB held elsewhere: reported and shrunk")
-    m = re.search(r"this server may use ([\d.]+) GB", r["stdout"])
+    mc.other_servers_vram = lambda pids: {111: 3 * 10**9}       # pid 222's VRAM cannot be read (another user's process, or no GPU)
+    r = lp.run_case("linux", ["--always-plugin"], [], moe, tmp)
+    check("other llama-server(s) running: 2" in r["stdout"] and "pid 111: RAM 10.0 GB, VRAM 3.0 GB" in r["stdout"] and "pid 222: RAM 6.0 GB, VRAM not readable" in r["stdout"] and "16.0 GB of RAM, left untouched" in r["stdout"]
+          and "budget is cut to" in r["stdout"], "default with 16 GB held elsewhere: each one reported (pid, RAM, VRAM) and this budget shrunk")
+    m = re.search(r"budget is cut to ([\d.]+) GB", r["stdout"])
     check(bool(m) and float(m.group(1)) <= 28 * GIB / 1e9 - 16 + 0.1, f"the new share ({m.group(1) if m else '?'} GB) fits under the 28 GiB cap next to them")
-    r = run(moe, ["--share-ram"])
+    r = run(moe, [])
     check("as given" in r["stdout"], "--ram stays as the user gave it")
-    check(cmdline(run(moe, [])) == cmdline(base), "flag off while others run: untouched")
+    off = lp.run_case("linux", ["--always-plugin", "--no-share-ram"], [], moe, tmp)
+    check("other llama-server" not in off["stdout"] and "budget is cut" not in off["stdout"], "--no-share-ram while others run: no check, no line")
+    other["pids"] = []
+    check(cmdline(off) == cmdline(lp.run_case("linux", ["--always-plugin"], [], moe, tmp)), "--no-share-ram with others running = the plan with nobody running (full budget)")
     other["pids"] = [(1, 30 * 10**9)]
-    r = lp.run_case("linux", ["--share-ram"], [], moe, tmp)
+    r = lp.run_case("linux", [], [], moe, tmp)
     check("only" in r["stderr"] + r["stdout"] and "left" in r["stderr"] + r["stdout"], "others hold nearly the whole cap: a warning, not a silent tiny size")
+    other["pids"] = []
 
 print("FAILED: " + "; ".join(fails) if fails else "all ok")
 # LAUNCHER-1324: the layers sent to the CPU are the LAST ones: their real FFN sizes are added up, not the average layer

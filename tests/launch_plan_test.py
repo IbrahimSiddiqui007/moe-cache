@@ -184,6 +184,7 @@ def fake_machine(m, tmp):
     # which is faked below and recorded in `calls`
     if mc.other_llama_servers is _REAL_OTHER_SERVERS and not m["windows"]:       # (a test that fakes the list itself, as dense_share_test does, keeps its own)
         mc.other_llama_servers = lambda: []
+    mc.win_llama_processes = lambda: []          # MULTIMODEL-003: Windows reads the process list through the process API (no tasklist call): none running
     gguf_plan.free_vram_bytes = lambda: m["free_vram"]
     gguf_plan.gpu_total_free_bytes = lambda: (m["total_vram"], m["free_vram"])
     real_access = os.access
@@ -257,6 +258,7 @@ class FakeMachine(mc.Machine):
     def lib_api(self, lib): return "3"
     def cgroup_limit(self): return None                    # the real one reads this process's cgroup: under cool_run's MemoryMax the plans changed (release-prep-3)
     def llama_candidates(self): return []                 # no other installed llama-server (the real search would read this computer's folders)
+    def other_llama_servers(self): return []              # MULTIMODEL-003: the start check is on by default; a llama-server running on this computer must not change the plans
     def load_env(self, ls, lib, method="auto"): return [("LD_PRELOAD", lib), ("MOE_CACHE_PRELOAD", "1")], "preload"
     def vk_cache_cap(self, ls, model, listing=None): return None, None
     def free_vram_bytes(self): return self.free_mib * 2**20
