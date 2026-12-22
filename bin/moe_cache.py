@@ -9541,7 +9541,7 @@ def probe_failure_text(what, status, left_s):
     return f"the {what} probe failed (HTTP {status})"
 
 
-def decode_probe_too_slow(quick_tps, decode_n, left_s, margin_s=5.0):
+def decode_probe_too_slow(quick_tps, decode_n, left_s, margin_s=0.0):
     """TOOLS-1642 item 14.4: the reason (text) when a decode probe of decode_n tokens cannot finish in left_s seconds at the speed an 8-token pre-check measured (quick_tps), else None.
     No pre-check speed: None (the probe runs as before and its own failure text says what happened)."""
     if not quick_tps or quick_tps <= 0:
