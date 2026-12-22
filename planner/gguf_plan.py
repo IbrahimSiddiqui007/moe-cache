@@ -2268,6 +2268,21 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         full = tune(**dict(args, cut_block=False, loop_n_head=loop_n_head))
         if int(full.get("n_cpu_moe", 999)) <= n_cpu_moe or full.get("gpu_cache_mib"):
             return full
+    # PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1, default off): on tight VRAM cards (e.g. 8 GB),
+    # reserving long_prompt_block_mib can cost 1-2 static GPU expert layers vs stock while leaving an undersized
+    # split block. When enabled, keep the full static GPU expert layer count and cap the block to leftover slack.
+    if (plugin and not want_cache and block > 0 and os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on")):
+        no_blk_room = room + block
+        gpu_no_blk = gpu_layers_that_fit(fit_lay, no_blk_room)
+        cur_gpu = fit_lay["n_layers"] - n_cpu_moe
+        if gpu_no_blk > cur_gpu:
+            # bytes consumed by those gpu_no_blk static expert layers (counted from the top of fit_lay)
+            lay_bytes = fit_lay.get("expert_bytes_by_layer") or {}
+            used_exp = sum(lay_bytes.get(i, fit_lay["expert_bytes_per_layer"]) for i in range(fit_lay["n_layers"] - gpu_no_blk, fit_lay["n_layers"]))
+            slack_mib = max(0, int((no_blk_room - used_exp) // MiB))
+            n_cpu_moe = fit_lay["n_layers"] - gpu_no_blk
+            block_cap = slack_mib if slack_mib >= 256 else 0
+            why.append(f"PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
     comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
     return {**({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,

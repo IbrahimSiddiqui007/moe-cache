@@ -88,6 +88,7 @@
 #include "mc_ccd.h"
 #include <cstdarg>
 #include "mc_shared_gpu.h"
+#include "mc_prefill_cost.h"
 #include "mc_stable_vec.h"
 #ifndef _WIN32
 #include <fcntl.h>
