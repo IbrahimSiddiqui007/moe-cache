@@ -795,6 +795,36 @@ def win_commit():
     return None, None
 
 
+def commit_limit_crosscheck(py_limit, typeperf_text, tol=0.03):
+    """TOOLS-1642 item 14.6: (agree, one line) comparing the commit limit the launcher reads (GlobalMemoryStatusEx ullTotalPageFile) with Windows' own counter
+    `typeperf "\\Memory\\Commit Limit" -sc 1` (text). The outside 8 GB laptop's launcher said 40.9 GB while its machine profile said 46.7-49.4 GB; which one is right was not
+    settled. (None, text) when the counter could not be read. Pure: the Windows calls are the caller's."""
+    import moe_cache_record as rr
+    vals = [v for v in rr.parse_typeperf(typeperf_text or "").values() if v > 0]
+    if not vals or not py_limit:
+        return None, "commit limit cross-check: Windows' own counter could not be read (typeperf \"\\Memory\\Commit Limit\")"
+    tp = vals[0]
+    ok = abs(tp - py_limit) <= tol * max(tp, py_limit)
+    return ok, (f"commit limit: launcher reads {py_limit / 1e9:.1f} GB (GlobalMemoryStatusEx), Windows' counter says {tp / 1e9:.1f} GB" + ("" if ok else
+                ": they differ by more than 3 %; please report both numbers with the page file sizes (Win32_PageFileUsage)"))
+
+
+def commit_bar(commit_limit, gpu_mib=None):
+    """TOOLS-1642 item 6: (bar, keep) in bytes for `check`'s commit line: the free commit this machine wants before a start = the GPU's own memory (Vulkan charges GPU allocations to
+    commit; the detected card, not a 16 GB card of ours) + what the launcher's commit stage keeps free after a load (planner/commit_guard.py: max(6 GB, 12.5 % of the limit)).
+    Before: one fixed bar and one fixed card size in the words, on every machine (an 8 GB laptop was told about a card twice its size). No GPU found: the keep alone."""
+    keep = max(6e9, 0.125 * float(commit_limit or 0))
+    return keep + (float(gpu_mib) * 2**20 if gpu_mib else 0.0), keep
+
+
+def commit_bar_words(bar, keep, gpu_mib=None):
+    """The reason for a commit_bar() in plain words (the detected GPU size when it is known)."""
+    if gpu_mib:
+        return (f"this machine's {gpu_mib / 1024:.0f} GB GPU memory plus the {keep / 1e9:.0f} GB the launcher keeps free = {bar / 1e9:.1f} GB wanted free "
+                "(llama-server's own buffers are in the kept part)")
+    return f"{bar / 1e9:.0f} GB is kept free by the launcher (no GPU found, so no GPU memory is counted)"
+
+
 def commit_plan(commit_free, vram_gib, cram_mib, margin_gib=2.0, min_state_mib=None):
     """How much prompt cache (MiB) fits in Windows' free commit next to the GPU allocations (Vulkan charges them to commit) and a margin:
     (cache-ram MiB to use, short: True when even with no prompt cache the commit is too tight). Pure, so it is tested without Windows.
@@ -7602,6 +7632,24 @@ def weights_ram_check(need, avail, total, *, ctx, ctx_user=False, stock_path=Tru
     return {"need": need, "room": room, "avail": avail, "keep": keep, "lines": lines, "ctx_hint": hint, "warn": True}
 
 
+def dense_weights_ram_warn(over_gib, machine, ctx, ctx_user=False):
+    """TOOLS-1642 item 11: a dense model had no RAM check on the stock path (weights_ram_stage is for MoE models): the outside 8 GB laptop ran the 27B dense with 1.0 GiB available at the
+    lowest and 4.3 GB free commit, and nothing was said. over_gib = the part of the model the planner leaves in RAM (kv_fit_entry's over_gib). Warns through weights_ram_check (the same
+    figures and words as for a MoE plan: what stays in RAM against what is free beside the open apps); changes nothing in the command (a stock run's weights are file-backed pages,
+    so there is no cap to set). Returns the check's dict or None."""
+    try:
+        if not over_gib or over_gib <= 0:
+            return None
+        avail = getattr(machine, "mem_available", lambda: machine.mem_for_server(None))()
+        d = weights_ram_check(float(over_gib) * 2**30, avail, machine.mem_total(), ctx=int(ctx), ctx_user=ctx_user, stock_path=True)
+    except Exception:
+        return None
+    if d:
+        for line in d["lines"]:
+            say(line, err=True)
+    return d
+
+
 def weights_ram_stage(a, model, ctx, cmd, machine, stock_path):
     """LAUNCHER-1165, plan stage: the weights_ram_check() figures from this plan and machine (Windows and Linux alike) and its lines said (to the terminal and the control
     page's log). Read-only: it changes nothing in the command. MoE models only (a dense model's RAM spill is load_mode_low_ram's job). The CPU-side part: stock path, the
@@ -8475,16 +8523,18 @@ def model_type(model):
     lm = loop_meta(model)
     rec = next((arch + k for k in RECURRENT_KEYS if arch + k in m), None)
     n_l = int(m.get(arch + ".block_count") or lay["n_layers"] or 0)
-    try:            # LAUNCHER-1641 (outside tester's finding 7): the head's blocks from the tensors (blk.N.nextn.*), not only those with experts: a dense model's head said "none"
-        from gguf_plan import mtp_layers
-        head = mtp_layers(model)[0] or lay.get("mtp_blocks", 0)
-    except Exception:
-        head = lay.get("mtp_blocks", 0)
+    mtp_n = lay.get("mtp_head_blocks", 0)
+    if not mtp_n:
+        try:            # LAUNCHER-1641 / TOOLS-1642 item 7: a dense model's head has no experts, so count blk.N.nextn.* blocks too
+            from gguf_plan import mtp_layers
+            mtp_n = mtp_layers(model)[0] or lay.get("mtp_blocks", 0)
+        except Exception:
+            mtp_n = lay.get("mtp_blocks", 0)
     parts = [f"{'dense' if dense else 'MoE'} ({n_l} layers{'' if dense else ', ' + str(lay['n_layers']) + ' with experts'})",
              f"looped: layers {lm[2]}-{lm[3] - 1} x{lm[4]}" if lm else "looped: no",
              f"recurrent/conv state: yes ({rec})" if rec else "recurrent/conv state: no",
-             f"MTP head: {head} block(s)" if head else "MTP head: none"]
-    return {"dense": dense, "n_layers": n_l, "loop": lm, "recurrent_key": rec, "mtp_blocks": lay.get("mtp_blocks", 0),
+             (f"MTP head: {mtp_n} block(s)" if mtp_n else "MTP head: none")]
+    return {"dense": dense, "n_layers": n_l, "loop": lm, "recurrent_key": rec, "mtp_blocks": lay.get("mtp_blocks", 0), "mtp_head_blocks": mtp_n,
             "line": f"moe-cache: model type: arch {arch}, " + ", ".join(parts) + " (source: the GGUF header: tensor layout and " + (f"{arch}.loop.*" if lm else "metadata") + " keys)"}
 
 
@@ -9668,6 +9718,8 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         pair = dense_gpu_fit_pair(a, model, ctx, machine, with_q4=True, skip_mtp=mtp_layer_skipped(ls, extra, machine), swa_full=swa_full_in(extra), n_seq=np_in(extra))
         r = kv_fit_entry(pair, *kv_given(extra), model)          # flags or environment (DeepSeek c203654e note 1)
         expect = bool(r and not r["fits"])
+        if r and not r["fits"] and not cpu_only and r.get("over_gib"):
+            dense_weights_ram_warn(r["over_gib"], machine, ctx, ctx_user=bool(getattr(a, "ctx", None)) and not getattr(a, "ctx_from_pick", False))
     EXPECT_CPU_WORK[0] = expect
     LOAD_NONE_BY_RULE[0] = False
     if dense and not cpu_only and not expect and "--load-mode" in cmd:
@@ -9820,6 +9872,25 @@ def autotune_probe(cmd, env, left_s, decode_n, record=None, load_cap=None):
     return r
 
 
+def probe_failure_text(what, status, left_s):
+    """TOOLS-1642 item 14.4: the auto-tune probe's failure in words: status 0 is no answer inside the time left (a timeout), not an HTTP code."""
+    if status == 0:
+        return f"the {what} probe got no answer in the time left ({max(left_s, 0):.0f} s of the budget): the server is too slow for it"
+    return f"the {what} probe failed (HTTP {status})"
+
+
+def decode_probe_too_slow(quick_tps, decode_n, left_s, margin_s=0.0):
+    """TOOLS-1642 item 14.4: the reason (text) when a decode probe of decode_n tokens cannot finish in left_s seconds at the speed an 8-token pre-check measured (quick_tps), else None.
+    No pre-check speed: None (the probe runs as before and its own failure text says what happened)."""
+    if not quick_tps or quick_tps <= 0:
+        return None
+    need = float(decode_n) / float(quick_tps)
+    if need <= left_s - margin_s:
+        return None
+    return (f"too slow to measure: decode runs at about {quick_tps:.1f} tok/s, so a {int(decode_n)}-token probe needs about {need:.0f} s and {max(left_s, 0):.0f} s are left "
+            "(a dense model that spills into RAM is this slow); the plan as it is runs untuned")
+
+
 def _autotune_probe(cmd, env, left_s, decode_n, holder, record=None, load_cap=None):
     """The real runner for moe_cache_autotune.tune: start llama-server with `cmd` on a free local port, wait until it is healthy (its load time), send one request that
     reads a ~1.5k-token prompt (prompt tok/s) and one that writes decode_n tokens (decode tok/s), stop the server. Never raises; a failure is {"ok": False, "error": ...}."""
@@ -9882,12 +9953,19 @@ def _autotune_probe(cmd, env, left_s, decode_n, holder, record=None, load_cap=No
         st, body = http(url, {"prompt": AUTOTUNE_PROMPT * 11, "n_predict": 1, "cache_prompt": False, "temperature": 0}, key, timeout=max(5, left()))
         pp = json.loads(body).get("timings", {}) if st == 200 else {}
         if not pp.get("prompt_per_second"):
-            return {"ok": False, "load_s": load_s, "error": f"the prompt probe failed (HTTP {st})"}
+            return {"ok": False, "load_s": load_s, "error": probe_failure_text("prompt", st, left())}
+        # TOOLS-1642 item 14.4: a slow model (the dense 27B at 2 tok/s) cannot write decode_n tokens in the time left: the request then timed out after the whole budget and
+        # was reported as "HTTP 0". A short pre-check (8 tokens) measures the speed; when decode_n tokens do not fit, the plan is stopped here with the real reason.
+        st, body = http(url, {"prompt": "Write a long story about a lighthouse.", "n_predict": 8, "ignore_eos": True, "cache_prompt": False, "temperature": 0.7}, key, timeout=max(5, left()))
+        quick = json.loads(body).get("timings", {}).get("predicted_per_second") if st == 200 else None
+        why_slow = decode_probe_too_slow(quick, decode_n, left())
+        if why_slow:
+            return {"ok": False, "load_s": load_s, "slow_decode": True, "error": why_slow}
         st, body = http(url, {"prompt": "Write a long story about a lighthouse.", "n_predict": int(decode_n), "ignore_eos": True, "cache_prompt": False, "temperature": 0.7}, key,
                         timeout=max(5, left()))
         dd = json.loads(body).get("timings", {}) if st == 200 else {}
         if not dd.get("predicted_per_second"):
-            return {"ok": False, "load_s": load_s, "error": f"the decode probe failed (HTTP {st})"}
+            return {"ok": False, "load_s": load_s, "error": probe_failure_text("decode", st, left())}
         return {"ok": True, "load_s": load_s, "prompt_tps": pp["prompt_per_second"], "prompt_n": pp.get("prompt_n"),
                 "decode_tps": dd["predicted_per_second"], "decode_n": dd.get("predicted_n")}
     except Exception as e:
@@ -10907,6 +10985,18 @@ def cuda_backend(ls):
         return False
 
 
+def nvidia_commit_warning(est_words, free, limit, vulkan_counted):
+    """TOOLS-1642 item 14.5: the one warning line of an NVIDIA start whose estimated free commit is tight. It used to say 'the estimate is for AMD / Intel GPUs' on every NVIDIA start,
+    although an NVIDIA card on the Vulkan build (the kit's llama-server) IS counted like AMD in the estimate (vulkan_counted: no CUDA backend beside llama-server). What is not
+    known is whether such a card's memory really takes Windows commit; the outside 8 GB laptop (RTX 3070 Laptop, Vulkan build, 2026-12-21, 5 models) saw free commit fall from 12-17 GB to
+    4-8 GB during runs that all finished (records: commit_free_gb), so it is a warning with the run-time guard behind it, never a refusal."""
+    how = ("the estimate counts the card's memory like an AMD / Intel Vulkan driver does (this llama-server has no CUDA backend)" if vulkan_counted else
+           "the estimate leaves the card's memory out (the CUDA backend is beside llama-server)")
+    return (f"moe-cache: WARNING: free commit may be tight for this plan (estimate: {est_words}; {free / 1e9:.1f} GB free of {limit / 1e9:.1f} GB; {how}). "
+            "Whether an NVIDIA card's memory takes Windows commit is not proven, so this is a warning, not a refusal and the plan is not changed: starting as planned; "
+            "the memory guard stops llama-server if commit runs out. Close big programs if you can")
+
+
 def commit_stage(a, cmd, env, argv, model, ctx, ncmoe, ub, kv_q8, gpu, machine, mm_bytes=0):
     """LAUNCHER-991, stage "commit": Windows charges GPU allocations (AMD / Intel Vulkan drivers), copied weights, the KV cache of a CPU-only run, the prompt cache and
     llama-server's own buffers to the commit limit (RAM + page file); when it runs out Windows kills programs (the PC, 2026-11-09: claude.exe, dwm.exe, codex.exe).
@@ -10948,9 +11038,7 @@ def commit_stage(a, cmd, env, argv, model, ctx, ncmoe, ub, kv_q8, gpu, machine, 
     if machine.nvidia_reports():
         # LAUNCHER-991 review: whether an NVIDIA card's memory is charged to Windows commit is NOT measured (CUDA or Vulkan): nothing here may refuse a start, or change the layout, on
         # that guess. It says so, with the estimate, and starts as planned; the run-time guard stops llama-server before Windows runs out of commit.
-        say(f"moe-cache: WARNING: free commit may be tight for this plan (estimate: {cgd.parts_words(d['est'])}; {free / 1e9:.1f} GB free of {limit / 1e9:.1f} GB; the estimate is for AMD / Intel "
-            "GPUs). Whether an NVIDIA card's memory counts as Windows commit is not measured, so this is a warning, not a refusal and the plan is not changed: starting as planned; "
-            "the memory guard stops llama-server if commit runs out. Close big programs if you can", err=True)
+        say(nvidia_commit_warning(cgd.parts_words(d['est']), free, limit, gpu_counts), err=True)
         return cmd, ncmoe, ub, kv_q8, None
     if not d["ok"]:
         txt = cgd.refusal_text(d, free, limit, (machine.win_memory() or (None, None))[0] or machine.mem_total())
@@ -13207,6 +13295,7 @@ def check(argv, machine=None):
                     "proves the cache really computes on this machine")
     a = ap.parse_args(argv)
     run_load = None
+    gpu_mib = None                   # TOOLS-1642 item 6: the detected GPU's memory (MiB), for the commit bar below
     n = {"fail": 0, "warn": 0}
     facts, todo = {}, []             # the overview table at the end (N34, "doctor") and the lines that need a fix
     def ok(k, m): say(f"  [ OK ] {k:<22} {m}")
@@ -13331,6 +13420,7 @@ def check(argv, machine=None):
             devlist = machine.list_devices(lsp)
             g = machine.pick_gpu(devlist)
             if g:
+                gpu_mib = g[2] or None
                 ok("gpu", f"{g[0]}: {g[1]}" + (f", {g[2]} MiB free" if g[2] else ""))
                 gpu_summary(devlist, ok, machine)
                 drv = machine.gpu_driver(g[1])
@@ -13355,8 +13445,15 @@ def check(argv, machine=None):
     ctot, cfree = machine.win_commit()
     if ctot and cfree is not None:      # XA-3: Windows refuses memory when commit (RAM + page file) is used up, even with RAM free; llama-server then stops
         facts["ram"] += f"; commit {cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB"
-        (ok if cfree >= 20e9 else warn)("commit", f"{cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)" + ("" if cfree >= 20e9 else
-            ": tight for a 16 GB GPU plus llama-server's buffers; close big programs or let Windows manage the page file size (docs/guides/troubleshooting.md)"))
+        try:        # TOOLS-1642 14.6: the same limit from Windows' own counter, so a figure that is off shows up in `check` output
+            tp = subprocess.run([win_tool("typeperf"), "\\Memory\\Commit Limit", "-sc", "1"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20).stdout
+            agree, line_ = commit_limit_crosscheck(ctot, tp)
+            (ok if agree else warn if agree is False else info)("commit limit", line_)
+        except Exception:
+            pass
+        bar, keep_b = commit_bar(ctot, gpu_mib)
+        (ok if cfree >= bar else warn)("commit", f"{cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)" + ("" if cfree >= bar else
+            f": tight: {commit_bar_words(bar, keep_b, gpu_mib)}; close big programs or let Windows manage the page file size (docs/guides/troubleshooting.md)"))
     try:
         sw = next(int(l.split()[1]) * 1024 / 1e9 for l in open("/proc/meminfo") if l.startswith("SwapTotal"))
         if sw >= 1 and dense_model and not (memav and dense_gb > memav):

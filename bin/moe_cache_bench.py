@@ -61,7 +61,9 @@ def scrubber():
         text = re.sub(r"\\\\[?.]\\UNC\\", lambda m: "\\\\", text, flags=re.I)
         text = re.sub(r"\\\\[?.]\\", "", text)
         text = sub("folder path", r"(?<![\w\\])\\\\(?:[^\n|`'\"<>()\\/:]+\\)+([^\s|`'\"<>()\\/,;]*)", r"\1", text)
-        text = sub("folder path", r"(?<![\w:/])[A-Za-z]:[\\/](?:[^\n|`'\"<>()\\/:]+[\\/])+([^\s|`'\"<>()\\/,;]*)", r"\1", text)
+        # TOOLS-1642 14.1: a folder part may hold spaces, but never runs across " -flag" or a "~" (the home folder is already "~" here), or the text between a model path and a
+        # template path in a command line was eaten ("-m midsystem.jinja")
+        text = sub("folder path", r"(?<![\w:/])[A-Za-z]:[\\/](?:(?:(?!\s-)[^\n|`'\"<>()\\/:~])+[\\/])+([^\s|`'\"<>()\\/,;]*)", r"\1", text)
         text = sub("folder path", r"(?<![\w:/])(?:~[\\/]|/)(?:[^\s|`'\"<>()\\/]+[\\/])+([^\s|`'\"<>()\\/]*)", r"\1", text)
         return text
     scrub.counts = counts
@@ -178,9 +180,9 @@ def plan_summary(line):
     for flag in ("-fa", "--cache-ram"):
         if val(flag):
             keep.append(f"{flag} {val(flag)}")
-    m = re.search(r"MOE_CACHE_SIZE_GIB=(\S+)", line)
-    if m:
-        keep.append(f"cache {m.group(1)} GiB")
+    size = rec.env_in_line(line).get("MOE_CACHE_SIZE_GIB")        # TOOLS-1642 item 3: PowerShell's $env:MOE_CACHE_SIZE_GIB="auto"; gave 'cache "auto"; GiB'
+    if size:
+        keep.append("cache size: auto" if size.lower() == "auto" else f"cache {size} GiB")
     return ", ".join(keep) or "launcher defaults"
 
 
@@ -257,7 +259,7 @@ def _stop_server(p, port):
 
 
 def _log_facts(lines):
-    return {"lines": [l for l in lines if re.search(r"n_layer\s*=|offloaded \d+/\d+|buffer size\s*=", l)][:60]}
+    return {"lines": [l for l in lines if re.search(r"n_layer\s*=|offloaded \d+/\d+|buffer size\s*=|\bn_threads\s*=", l)][:60]}      # TOOLS-1642 item 13: n_threads too (the record's threads)
 
 
 def run_one(model, mode, a, port):
@@ -292,7 +294,11 @@ def run_one(model, mode, a, port):
         res["plugin_active"] = any("moe-cache: cache mode" in l for l in lines)
         if mode == "moe-cache":
             pid = ui.child_pid(p.pid)
-            if pid and ui.ask_snapshot(pid):
+            # TOOLS-1642 item 2: a missing counter says why (the report prints the reason instead of a bare "-")
+            res["stats_note"] = "" if pid and ui.ask_snapshot(pid) else (
+                "the server process was not found under the launcher" if not pid else "the plugin did not answer the counter request (a model with no expert cache has no counters)")
+            if not res["stats_note"]:
+                res["stats_note"] = "no counters line came within 5 s"
                 for _ in range(20):
                     snap = [l for l in lines if "moe-cache-stats " in l]
                     if snap:
@@ -300,6 +306,7 @@ def run_one(model, mode, a, port):
                         h, m = s.get("hits", 0), s.get("misses", 0)
                         res["hit_rate"] = round(100 * h / (h + m), 1) if h + m else None
                         res["gb_read"] = round(s.get("read_bytes", 0) / 1e9, 2)
+                        res["stats_note"] = "" if h + m else "the plugin's counters were all zero"
                         break
                     time.sleep(0.25)
         return res
@@ -697,9 +704,76 @@ def report_md(d, record_json=None):
     return "\n".join(lines) + "\n"
 
 
+ARM_FLAGS = ("-c", "-ub", "-b", "-ctk", "-ctv", "-fa", "--min-p", "--cache-ram", "--chat-template-file", "--jinja")
+
+
+def _flag_values(line):
+    out = {}
+    for f in ARM_FLAGS:
+        m = re.search(r"(?:^|\s)" + re.escape(f) + r"(?:[\s=]+([^\s-]\S*))?(?=\s|$)", line or "")
+        if m:
+            v = m.group(1) or "on"
+            out[f] = re.split(r"[\\/]", v)[-1].strip("\"'")          # a path is compared by its file name
+    return out
+
+
+def arm_differences(moe_line, stock_line):
+    """TOOLS-1642 item 14.9: the settings (not the engine split) in which the two arms' command lines differ, as report notes: -ub, KV types, --min-p, --cache-ram, context, flash attention,
+    template. A speed ratio between arms that differ in these mixes them with the plugin's effect, so the report declares them (an arm with no entry for a flag runs llama.cpp's default)."""
+    a, b = _flag_values(stock_line), _flag_values(moe_line)
+    rows = [f"{f}: stock {a.get(f, 'default')}, moe-cache {b.get(f, 'default')}" for f in ARM_FLAGS if a.get(f) != b.get(f)]
+    return (["the two arms did not run the same settings (" + "; ".join(rows) + "): the ratio above includes these, not only the plugin"] if rows else [])
+
+
+def cache_ram_pin(plan_line, extra):
+    """TOOLS-1642 item 14.8: --cache-ram of the moe-cache plan as arguments for BOTH arms, so they cannot differ (the launcher sizes it from the free RAM at each start: a warm
+    Inkling report ran stock with 2048 and moe-cache with 0). Nothing when the user gave one or the plan has none."""
+    if any(x in ("--cache-ram", "-cram") or str(x).startswith("--cache-ram=") for x in extra):
+        return []
+    v = _flag_values(plan_line).get("--cache-ram")
+    return ["--cache-ram", v] if v and re.fullmatch(r"-?\d+", v) else []
+
+
+def fits_text(size_gb, ram_gb, picked, forced):
+    """TOOLS-1642 item 5: the 'Fits in RAM' row says the real comparison (the model file against this machine's RAM) and, apart from it, what the launcher picked: 'yes'
+    used to mean only 'the launcher picked stock', so a model that fits (Inkling, 15 of 34 GB) read 'no' whenever the launcher chose the plugin."""
+    try:
+        real = "yes" if float(size_gb) < float(ram_gb) else "no"
+        cmp_ = f"{real}: model {float(size_gb):.1f} GB, RAM {float(ram_gb):.0f} GB total"
+    except (TypeError, ValueError):
+        cmp_ = "not known: RAM or model size unreadable"
+    return f"{cmp_}; launcher picked {'stock llama.cpp' if picked == 'stock' else 'moe-cache'}" + (" (moe-cache forced for this report)" if forced else "")
+
+
+def real_prompt_tokens(runs, requested):
+    """TOOLS-1642 item 14.3: the prompt length the servers counted (prompt_n of the runs: one number, or 'a / b' when the arms' tokenizers differ), not the length asked for."""
+    seen = sorted({r["prompt_tokens"] for r in runs if isinstance(r.get("prompt_tokens"), int)})
+    return " / ".join(map(str, seen)) if seen else f"{requested} requested"
+
+
+def plan_plugin_lib(plan_line, llama_server=None):
+    """TOOLS-1642 item 1: the plugin library the plan will load, so the record names THAT file: GGML_BACKEND_PATH (backends as files) or LD_PRELOAD in the plan's
+    environment, else the launcher's own choice for this server (plugin_lib_choice). None when neither names a file here (the record then looks around as before).
+    Before, the record took the newest ggml-moe-cache*.dll by date: an old api2 DLL next to the api4 one the run loaded was written down."""
+    env = rec.env_in_line(plan_line or "")
+    pre = re.search(r"\bLD_PRELOAD=(?:\"([^\"]*)\"|(\S+))", plan_line or "")          # not one of the MOE_CACHE_* / GGML_* / LLAMA_* names env_in_line reads
+    parts = [env.get("GGML_BACKEND_PATH", "")] + ((pre.group(1) or pre.group(2)).split(":") if pre else [])       # LD_PRELOAD is a list; a backend path is one file
+    for part in parts:
+        if part and "moe-cache" in os.path.basename(part) and os.path.isfile(part):
+            return part
+    if llama_server:
+        try:
+            lib = mc.plugin_lib_choice(llama_server, mc.Machine())[0]
+            return lib if lib and os.path.isfile(lib) else None
+        except Exception:
+            return None
+    return None
+
+
 def build_record(a, argv, d, runs, devices, llama, plan_line, stock_line, conditions):
     """The benchmark record for this bench-report (docs/reference/benchmark-template.md): machine, software, model, settings, conditions, protocol, per-run metrics."""
-    env = rec.collect_environment(a.model, None, listing=devices, version_line=llama, backend=d["backend"], identity={"quant": None if d["model"].get("quant") in (None, "-") else d["model"]["quant"]}, model_url=a.model_url)
+    env = rec.collect_environment(a.model, None, listing=devices, version_line=llama, backend=d["backend"], identity={"quant": None if d["model"].get("quant") in (None, "-") else d["model"]["quant"]}, model_url=a.model_url,
+                                lib=plan_plugin_lib(plan_line, a.llama_server))
     env["software"]["moe_cache_version"] = mc.VERSION
     moe_run = next((r for r in runs if r["mode"] == "moe-cache" and r.get("log_facts")), None) or next((r for r in runs if r.get("log_facts")), {})
     st = rec.settings_from(plan_line, env={}, log_lines=(moe_run.get("log_facts") or {}).get("lines"),
@@ -790,6 +864,9 @@ def bench_report(argv):
     if plan_mode is None:      # the probe could not produce a plan: report its reason and skip the model, do not abort the sweep
         mc.say(f"bench-report: {plan_line}; skipping this model", err=True)
         return 3
+    pin = cache_ram_pin(plan_line, a.extra)          # TOOLS-1642 item 14.8: one prompt-cache size for both arms
+    a.extra += pin
+    chat_extra += pin
     stock_plan = launcher_plan(a.model, a.llama_server, a.ram, a.ctx, ["--stock"] + (list(BENCH_EXACT_ARGS) if a.judges_identity else []) + chat_extra, a.limit_gb)
     stock_line = stock_plan[1] if stock_plan and stock_plan[0] else ""      # a failed stock probe gives no plan line — "" (the record shows the reason elsewhere), not the probe's error text
     fits = plan_mode == "stock"
@@ -837,6 +914,9 @@ def bench_report(argv):
                      f"{mc.meminfo_total_gb():.0f} GB. The limit counts the model's file cache like RAM does; storage and CPU are this machine's. Not the same as a real {a.limit_gb:g} GB computer")
     if a.ram:
         notes.append(f"cache limit by --ram {a.ram} GB, not an OS memory limit")
+    notes.extend(arm_differences(plan_line, stock_line))          # TOOLS-1642 item 14.9
+    for why in sorted({r["stats_note"] for r in runs if r.get("stats_note")}):         # TOOLS-1642 item 2: say why the counters rows show "-"
+        notes.append(f"cache hit rate and drive reads are empty: {why}")
     s_ = summarize(runs, exact=a.judges_identity)
     if a.chat:
         s_["identity"] = "not checked (long chat)"
@@ -847,7 +927,7 @@ def bench_report(argv):
          "mode": f"fast={a.fast}" if a.fast else "exact, long chat" if a.chat else "exact", "os": f"{platform.system()} {platform.release()} ({platform.version()})", "facts": facts,
          "backend": backend_of(devices), "llama": llama,
          "model": model_section(a.model, size, ram_total),
-         "emulated_limit_gb": a.limit_gb or None, "plan": plan_summary(plan_line), "scenario": a.scenario, "gap": a.gap, "fits": "yes (forced)" if fits else "no", "prompt_tokens": a.prompt_tokens, "order": order(a.pairs),
+         "emulated_limit_gb": a.limit_gb or None, "plan": plan_summary(plan_line), "scenario": a.scenario, "gap": a.gap, "fits": fits_text(size, ram_total, plan_mode, fits), "prompt_tokens": real_prompt_tokens(runs, a.prompt_tokens), "order": order(a.pairs),
          "summary": s_, "notes": notes, "stock_plan": plan_summary(stock_line),
          "runs": [{k: v for k, v in r.items() if k not in ("text", "log_facts", "chat")} for r in runs]}
     chat_runs = [r["chat"] for r in runs if r.get("chat")]

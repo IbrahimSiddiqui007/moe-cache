@@ -31,7 +31,7 @@ check(mb.backend_of("") == "UNKNOWN - please state it" and mb.backend_of("error:
 # 2. order and plan summary
 check(mb.order(2) == ["stock", "moe-cache", "moe-cache", "stock"] * 2, "order: stock, moe-cache, moe-cache, stock per pair")
 line = "env MOE_CACHE_SIZE_GIB=auto llama-server -m x.gguf -c 8192 -ngl 99 --n-cpu-moe 30 -ub 512 -ctk q8_0"
-check(mb.plan_summary(line) == "--n-cpu-moe 30, -ngl 99, -c 8192, -ub 512, -ctk q8_0, cache auto GiB", "plan summary from the launcher's command line")
+check(mb.plan_summary(line) == "--n-cpu-moe 30, -ngl 99, -c 8192, -ub 512, -ctk q8_0, cache size: auto", "plan summary from the launcher's command line")
 
 # 3. identity verdicts
 run = lambda mode, text, dec=10.0: {"mode": mode, "decode": dec, "prefill": 100.0, "text": text, "plugin_active": mode == "moe-cache"}

@@ -59,7 +59,10 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
     place = ["-ngl", "99", "--n-cpu-moe", "99"] if gpu else ["-ngl", "0", "--device", "none"]       # --gpu: experts on the CPU, everything else on the (GPU) device: the plugin's long-prompt block target
     cmd = [server, "-m", model, "-c", str(ctx), "-ub", str(ub), "-b", str(ub)] + place + ["-np", "1", "--port", str(port), "--no-warmup", "--threads", "4"] + extra
     log = tempfile.NamedTemporaryFile("w+", suffix=f".ub{ub}.log", delete=False)
-    p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **(env_extra or {})))
+    # TEST-1643: a process started from a background job (nohup, `cmd &`, a CI step) has SIGINT ignored and passes that on; the server then never reacted to the SIGINT below and every start
+    # cost the whole 60 s wait (34 starts = about 30 min in tests/long_prompt_ub_check_test.py). The server gets the default SIGINT back.
+    kw = {"preexec_fn": lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)} if hasattr(os, "fork") else {}
+    p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **(env_extra or {})), **kw)
     try:
         t0 = time.time()
         while time.time() - t0 < load_timeout:
@@ -96,7 +99,11 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
         try:
             p.wait(timeout=60)
         except subprocess.TimeoutExpired:
-            p.kill()
+            p.terminate()                 # TEST-1643: then SIGTERM, then kill (a server that ignores SIGINT is not waited for twice)
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
         log.flush(); log.seek(0)
         for l in log.read().splitlines():
             if "fell back to the CPU" in l or "computed on the GPU" in l or FALLBACK_NOTE in l or "ran on the CPU instead" in l:

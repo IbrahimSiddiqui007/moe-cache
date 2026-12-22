@@ -288,7 +288,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "bench_report_test failed" }
           python tests\bench_record_test.py
           if ($LASTEXITCODE -ne 0) { throw "bench_record_test failed" }
-          $k = "$env:RUNNER_TEMP\kit\moe-cache-v0.0.0-ci-windows-x64"
+          python tests\bench_bugs_1642_test.py
+          if ($LASTEXITCODE -ne 0) { throw "bench_bugs_1642_test failed" }
+          $k ="$env:RUNNER_TEMP\kit\moe-cache-v0.0.0-ci-windows-x64"
           Remove-Item Env:MOE_CACHE_LIB -ErrorAction SilentlyContinue
           Push-Location $k
           python bin\moe_cache.py bench-report "$env:GITHUB_WORKSPACE\granite.gguf" --llama-server "$env:LLAMA_DIR\llama-server.exe" --force-plugin --warm --tokens 16 --prompt-tokens 300 --ctx 2048 --out "$env:RUNNER_TEMP\bench out" 2>&1 | Tee-Object $env:RUNNER_TEMP\bench_report.txt

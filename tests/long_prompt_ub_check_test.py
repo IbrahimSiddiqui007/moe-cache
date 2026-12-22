@@ -71,6 +71,12 @@ rc, out = run_rc("good", ["--require-count"]); check(rc == 1 and "--require-coun
 rc, out = run_rc("count_both_differ", ["--require-count"]); check(rc == 0, f"L1: --require-count passes when the count continues at both (rc {rc})")
 rc, out = run("garbage_4096"); check("readable" not in out, f"L-a: no 'readable' note when an answer was garbage (rc {rc})")
 rc, out = run("short_prompt"); check(rc == 1 and "did not exercise the path" in out, f"a prompt not longer than one chunk is reported, not passed (rc {rc})")
+# TEST-1643: started from a background job (SIGINT ignored), the tool must still stop its server at once (it waited 60 s per start before)
+import time as _t, signal as _sg
+_t0 = _t.time()
+r_ = subprocess.run([sys.executable, tool, "--llama-server", fake, "--model", model, "--load-timeout", "30"], env=dict(os.environ, FAKE_MODE="good"), capture_output=True, text=True, timeout=240,
+                    preexec_fn=lambda: _sg.signal(_sg.SIGINT, _sg.SIG_IGN))
+check(r_.returncode == 0 and _t.time() - _t0 < 40, f"TEST-1643: with SIGINT ignored in the parent the run ends in {_t.time() - _t0:.0f} s (under 40 s), rc {r_.returncode}")
 r = subprocess.run([sys.executable, tool, "--llama-server", os.path.join(tmp, "nope"), "--model", model], capture_output=True, text=True)
 check(r.returncode == 2, "missing server: exit 2")
 print("\nlong prompt ub check tests: " + ("all passed" if not fails else f"{len(fails)} FAILED")); sys.exit(1 if fails else 0)
