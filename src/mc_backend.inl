@@ -1136,6 +1136,18 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     if (n_chunk > 1) {
         n_chunk = (pack_used.size() + per_chunk - 1) / per_chunk;      // no empty tail part: 100 experts in 16 parts of 7 leave parts 15 with lo=105 > hi=100, (hi - lo) wraps
     }
+    // PREFILL-1640 L3 (MOE_CACHE_GPU_MIN_EXPERT_REUSE=N, default 0 = off): when a short prompt batch touches almost all experts
+    // with very few token activations per expert (e.g. 129 tok x 8 / 252 experts = 4.1), uploading whole layers over PCIe is slower
+    // than running CPU experts directly. Keep it on the CPU without allocating or uploading GPU weights.
+    static const double min_reuse_env = mcprefill::parse_min_reuse(getenv("MOE_CACHE_GPU_MIN_EXPERT_REUSE"));
+    if (min_reuse_env > 0.0 && full_ids && !full_used.empty()) {
+        const size_t n_up = pack_ids ? pack_used.size() : full_used.size();
+        if (!mcprefill::worth_gpu_upload(full_ids->ne[1], full_ids->ne[0], n_up, min_reuse_env, n_chunk)) {
+            s.gpu_low_reuse_skips++;
+            c->seg_why = "low expert reuse per upload (MOE_CACHE_GPU_MIN_EXPERT_REUSE)";
+            return false;
+        }
+    }
     std::unordered_set<const ggml_tensor *> pack_weights;
     if (pack_ids) {
         for (ggml_tensor * n : seg) {

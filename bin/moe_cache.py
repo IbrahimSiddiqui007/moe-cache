@@ -8068,35 +8068,40 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
             if note:
                 say(note)
         if pair and not pair[0]["fits"]:
-            a.fast, a.dense_kv = "kv", True
-            if not pair[1]["fits"]:
-                # LAUNCHER-1063: f16 -> q8_0/q8_0 -> (only with --kv-4bit: K q8_0 / V q4_0 -> q4_0 / q4_0) -> layers to RAM; each step only when the one before would spill; never a shorter context;
-                # --exact and your own -ctk/-ctv are gated above. The two 4-bit steps were on by default from 2026-11-10; owner 2026-11-20: off (quality cost, floor-corrected on Qwen3-30B-A3B), reachable by --kv-4bit.
-                mixed, q4 = triple[2], triple[3]
-                over8 = pair[1]["over_gib"]
-                k8v4_on = ax.default_on("kv-k8v4") or getattr(a, "kv_4bit", False)
-                q4_on = ax.default_on("kv-q4") or getattr(a, "kv_4bit", False)
-                if not (k8v4_on and mixed["fits"]) and not q4_on:
-                    say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; approximate: answers differ from the f16 cache's; --exact keeps f16. "
-                        f"--kv-4bit would store the KV cache as K q8_0 / V q4_0 ({pair[1]['kv_gib'] - mixed['kv_gib']:.1f} GiB less KV cache, " + ("fits" if mixed["fits"] else f"still {mixed['over_gib']:.1f} GiB over") + ") or q4_0 / q4_0 "
-                        f"({pair[1]['kv_gib'] - q4['kv_gib']:.1f} GiB less, " + ("fits" if q4["fits"] else f"still {q4['over_gib']:.1f} GiB over") + f"), at a quality cost: {KV_4BIT_COST} (off by default)")
-                    a.dense_kv_types = None
-                elif k8v4_on and mixed["fits"]:
-                    a.dense_kv_types, step, got = KV_K8V4, "K q8_0 / V q4_0", mixed
-                    quality = "approximate (--kv-4bit): " + KV_4BIT_COST
-                else:
-                    a.dense_kv_types, step, got = ("q4_0", "q4_0"), "q4_0 / q4_0", q4
-                    quality = "approximate (--kv-4bit): " + KV_4BIT_COST + (f"; K q8_0 / V q4_0 would still spill by {mixed['over_gib']:.1f} GiB" if not mixed["fits"] else "")
-                if a.dense_kv_types:
-                    saves = pair[1]["kv_gib"] - got["kv_gib"]
-                    say(f"moe-cache: context {ctx // 1024}k: KV {step}: q8_0 / q8_0 would spill by {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}); this step saves {saves:.1f} GiB of KV cache and " + (
-                        f"does not spill ({gpu_fit_words(got, step)}). " if got["fits"] else
-                        f"is still {got['over_gib']:.1f} GiB over ({gpu_fit_words(got, step)}), so part of the model runs from system RAM. ") +
-                        quality + "; --exact keeps f16, your own -ctk/-ctv after -- win")
-            elif pair[1]["fits"]:
-                say(f"moe-cache: context {ctx // 1024}k: the f16 KV cache does not fit the GPU next to the model ({gpu_fit_words(pair[0], 'f16')}): q8_0 KV cache, which does "
-                    "(half the GPU memory for the same context); approximate: answers differ from the f16 cache's and plain llama.cpp's "
-                    "(the strict quality gate failed on Qwen3.8-Flash-Next); --exact keeps f16 and lets llama.cpp move work to the CPU")
+            kv_fit_only = os.environ.get("MOE_CACHE_DENSE_KV_FIT_ONLY", "").strip().lower() in ("1", "true", "yes", "on")
+            kv_saved = pair[0]["kv_gib"] - pair[1]["kv_gib"]
+            if kv_fit_only and not pair[1]["fits"] and not getattr(a, "kv_4bit", False) and kv_saved < 1.5:
+                say(f"moe-cache: context {ctx // 1024}k: keeping f16 KV cache (MOE_CACHE_DENSE_KV_FIT_ONLY=1: q8_0 saves only {kv_saved:.2f} GiB and still spills {pair[1]['over_gib']:.1f} GiB, so quantised KV would only slow prompt reading)")
+            else:
+                a.fast, a.dense_kv = "kv", True
+                if not pair[1]["fits"]:
+                    # LAUNCHER-1063: f16 -> q8_0/q8_0 -> (only with --kv-4bit: K q8_0 / V q4_0 -> q4_0 / q4_0) -> layers to RAM; each step only when the one before would spill; never a shorter context;
+                    # --exact and your own -ctk/-ctv are gated above. The two 4-bit steps were on by default from 2026-11-10; owner 2026-11-20: off (quality cost, floor-corrected on Qwen3-30B-A3B), reachable by --kv-4bit.
+                    mixed, q4 = triple[2], triple[3]
+                    over8 = pair[1]["over_gib"]
+                    k8v4_on = ax.default_on("kv-k8v4") or getattr(a, "kv_4bit", False)
+                    q4_on = ax.default_on("kv-q4") or getattr(a, "kv_4bit", False)
+                    if not (k8v4_on and mixed["fits"]) and not q4_on:
+                        say(f"moe-cache: context {ctx // 1024}k: q8_0 KV cache; it still spills {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}), so part of the model runs from system RAM; approximate: answers differ from the f16 cache's; --exact keeps f16. "
+                            f"--kv-4bit would store the KV cache as K q8_0 / V q4_0 ({pair[1]['kv_gib'] - mixed['kv_gib']:.1f} GiB less KV cache, " + ("fits" if mixed["fits"] else f"still {mixed['over_gib']:.1f} GiB over") + ") or q4_0 / q4_0 "
+                            f"({pair[1]['kv_gib'] - q4['kv_gib']:.1f} GiB less, " + ("fits" if q4["fits"] else f"still {q4['over_gib']:.1f} GiB over") + f"), at a quality cost: {KV_4BIT_COST} (off by default)")
+                        a.dense_kv_types = None
+                    elif k8v4_on and mixed["fits"]:
+                        a.dense_kv_types, step, got = KV_K8V4, "K q8_0 / V q4_0", mixed
+                        quality = "approximate (--kv-4bit): " + KV_4BIT_COST
+                    else:
+                        a.dense_kv_types, step, got = ("q4_0", "q4_0"), "q4_0 / q4_0", q4
+                        quality = "approximate (--kv-4bit): " + KV_4BIT_COST + (f"; K q8_0 / V q4_0 would still spill by {mixed['over_gib']:.1f} GiB" if not mixed["fits"] else "")
+                    if a.dense_kv_types:
+                        saves = pair[1]["kv_gib"] - got["kv_gib"]
+                        say(f"moe-cache: context {ctx // 1024}k: KV {step}: q8_0 / q8_0 would spill by {over8:.1f} GiB ({gpu_fit_words(pair[1], 'q8_0')}); this step saves {saves:.1f} GiB of KV cache and " + (
+                            f"does not spill ({gpu_fit_words(got, step)}). " if got["fits"] else
+                            f"is still {got['over_gib']:.1f} GiB over ({gpu_fit_words(got, step)}), so part of the model runs from system RAM. ") +
+                            quality + "; --exact keeps f16, your own -ctk/-ctv after -- win")
+                elif pair[1]["fits"]:
+                    say(f"moe-cache: context {ctx // 1024}k: the f16 KV cache does not fit the GPU next to the model ({gpu_fit_words(pair[0], 'f16')}): q8_0 KV cache, which does "
+                        "(half the GPU memory for the same context); approximate: answers differ from the f16 cache's and plain llama.cpp's "
+                        "(the strict quality gate failed on Qwen3.8-Flash-Next); --exact keeps f16 and lets llama.cpp move work to the CPU")
     a.lp_kv = False
     # the long-prompt mode is the default (owner 2026-11-08) for a GPU plan of a big model at agent-sized contexts; --long-prompt asks for it at any context. Not with --no-long-prompt, --exact, --stock,
     # a model that runs on plain llama.cpp or a dense model, and below LONG_PROMPT_MIN_CTX (the prompts of a short chat are shorter than one chunk). LAUNCHER-1354 (owner 2026-12-03, "big batch,
@@ -9044,13 +9049,23 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: {compact_why}; --ub N to change)")
         ub = str(pick)
     elif getattr(a, "loop_rule_compact", False) and not fit_on and a.ub == "auto" and ub and str(ub).isdigit():
-        pick = LOOP_RULE_UB
+        # ENGINE-1639 (MOE_CACHE_INKLING_PLUGIN_UB=1 or N, default off): allow larger -ub (default 512, capped by planner ub)
+        # on compact-bias Vulkan builds running the plugin engine, avoiding 4x more micro-batches and cache thrashing on Inkling 2 Mini.
+        _pub_raw = os.environ.get("MOE_CACHE_INKLING_PLUGIN_UB", "").strip().lower()
+        if _pub_raw in ("1", "true", "yes", "on"):
+            pick = min(int(ub), LOOP_DEFAULT_UB)
+        elif _pub_raw.isdigit() and int(_pub_raw) >= LOOP_RULE_UB:
+            pick = min(int(ub), int(_pub_raw), LOOP_COMPACT_MAX_UB)
+        else:
+            pick = LOOP_RULE_UB
         for i, x in enumerate(extra):
             if x == "-ub" and i + 1 < len(extra):
                 extra[i + 1] = str(pick)
-        say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: looped-model rule of v0.3.9 on this engine, kept (-ub 256 / 512 on this engine not measured at context {ctx}); "
-            f"llama.cpp b{ls_build_cached(ls)} on Vulkan with flash attention builds the compact relative-position bias, so the plan sizes its compute buffer at -ub {pick} "
-            "without a dense bias buffer (built, not measured on our test PC); --ub N to change, MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing)")
+        say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: "
+            + (f"ENGINE-1639 MOE_CACHE_INKLING_PLUGIN_UB={_pub_raw} on compact-bias Vulkan b{ls_build_cached(ls)}" if pick != LOOP_RULE_UB else
+               f"looped-model rule of v0.3.9 on this engine, kept (-ub 256 / 512 on this engine not measured at context {ctx}); "
+               f"llama.cpp b{ls_build_cached(ls)} on Vulkan with flash attention builds the compact relative-position bias, so the plan sizes its compute buffer at -ub {pick} "
+               "without a dense bias buffer (built, not measured on our test PC); --ub N to change, MOE_CACHE_LOOP_COMPACT_SIZING=0 for the old sizing") + ")")
         ub = str(pick)
     elif a.ub == "auto" and ub and str(ub).isdigit() and int(ub) > 128:
         st = staged if (opo and not dense) else 0
