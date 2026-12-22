@@ -483,7 +483,7 @@ def peek_servers(ports=None, own=None, extra=()):
 LAPTOP, PC = "laptop", "PC"
 # README "Where it does not help", first bullet (v0.3.8): the evidence for running the plugin on a model that fits in RAM with some expert layers on the CPU
 PARTIAL_FIT_EVIDENCE = ("Evidence: our test laptop (8 GB card, one model) was faster with the plugin in early paired runs, but a later re-run on the release code did not reproduce that; "
-                        "our test PC (16 GB), Qwen3.6-35B in a 65k conversation, was about the same or slightly faster than stock with the plugin forced on (v0.3.8 with llama.cpp b12064, claim v038-fits-qwen36); a later one-run forecast was slower, with arms that also differed in -ub, KV type and CPU expert layers. So on your machine it can be slower. --stock or MOE_CACHE_STOCK_WHEN_FITS=1 runs plain llama-server instead.")
+                        "our test PC (16 GB), Qwen3.6-35B in a 65k conversation, was about the same as stock with the plugin forced on (dated: v0.3.8 with llama.cpp b12064; not measured again on this release); a later one-run forecast was slower, with arms that also differed in -ub, KV type and CPU expert layers. So on your machine it can be slower. --stock or MOE_CACHE_STOCK_WHEN_FITS=1 runs plain llama-server instead.")
 MEASURED = {
     ("qwen35moe-41x256", 21.7): [(LAPTOP, 24, "fits in RAM (warm)", 42.9, 36.6, "RESULTS 44 (plugin forced); the launcher now runs the plugin when expert layers stay on the CPU"),
                                  (LAPTOP, 12, "8 GB GPU", 6.9, 22.6, "RESULTS 44"), (LAPTOP, 12, "no GPU", 3.1, 9.9, "RESULTS 5"),

@@ -3,7 +3,7 @@
 sends the start-check request (bin/moe_cache_probe.py: it must pass at both) and one prompt of more than one 4096 chunk (greedy, no prompt cache), and compares: both
 answers pass the garbage and loop checks (empty, one word repeated, 2 words looping) and the long answer is judged by MEANING (owner 12-21: same meaning, not same text): if the count continues with 41 at one
 -ub and not at another it fails; a readable but different text is only a note, and so is "no -ub continued the count". A model, a build or a kernel that gives garbage, a loop or the wrong meaning only at -ub 4096 fails here, on CPU, in CI.
-This does NOT exercise the plugin's GPU block or a GPU kernel (a CPU run has neither; the PC gate list in sessions/launcher-1/files/issue4/pc_gate_list_1619.md does).
+This does NOT exercise the plugin's GPU block or a GPU kernel (a CPU run has neither; the PC gate list, kept outside this repository, does).
    python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model granite.gguf [--ubs 2048,4096] [--ctx 8192] [--json out.json]
 Exit 0 = pass, 1 = garbage, no count with --require-count, a loop, a meaning that differs between -ub values or a failed check, 2 = could not run (no server / model)."""
 import argparse, json, os, re, signal, socket, subprocess, sys, tempfile, time, urllib.request

@@ -1440,7 +1440,7 @@ closed) shows the RAM is the model file's pages in llama-server's working set. S
 | after `EmptyWorkingSet` on its PID | 0.6 GB | 0.0 | - | 13.2 GiB (unchanged) |
 | after one 16-token request | 5.3 GB (the CPU experts it read) | - | - | 13.2 GiB |
 
-The request still answered correctly after the trim. Cause (code reading of b11669, `handover/I37_MMAP_FINDING_20261027.md`): llama.cpp uploads GPU tensors straight from the
+The request still answered correctly after the trim. Cause (code reading of b11669, a note kept outside this repository): llama.cpp uploads GPU tensors straight from the
 file mapping and, on Windows, never unmaps it afterwards (`unmap_fragment` is a no-op there), so those file pages stay in the working set, and Windows'
 "Available" counter excludes working-set pages (Linux's MemAvailable counts them). The 13.5-14.9 GB seen earlier on driver 32.0.23034.4 fit the same cause. `--load-mode none`
 is worse for stock (private memory 40 GB, 23.8 GB taken: it copies the CPU experts). The upstream angle is a llama.cpp Windows loader issue (the owner writes it), not an AMD report.
@@ -1928,9 +1928,9 @@ ran the long prompt without a crash (table above).
 
 | Date | Machine | Model + quant | Kit / commit | llama.cpp build | Settings (from the old heading) | Clean |
 |---|---|---|---|---|---|---|
-| 2026-10-16 | MSI Claw 8 AI+ (Windows 11) and mini PC (Ryzen 7 5800H, Vega 8 iGPU, 32 GB DDR4, Ubuntu 26.04) | OLMoE-1B-7B Q4_0 (Claw); Granite and Qwen3.6-35B-A3B Q4_K_M (mini PC) | versions and commits named in the text: 022c674 | mentioned in the text: b11669, 23b0202a1 | MSI Claw; mini PC, T7; from handover/claw_results.md "Round 2" and handover/moe-cache-t7/ | Not stated |
+| 2026-10-16 | MSI Claw 8 AI+ (Windows 11) and mini PC (Ryzen 7 5800H, Vega 8 iGPU, 32 GB DDR4, Ubuntu 26.04) | OLMoE-1B-7B Q4_0 (Claw); Granite and Qwen3.6-35B-A3B Q4_K_M (mini PC) | versions and commits named in the text: 022c674 | mentioned in the text: b11669, 23b0202a1 | MSI Claw; mini PC, T7; from the Claw session's results file (kept outside this repository) "Round 2" and the T7 notes (kept outside this repository) | Not stated |
 
-<sub>Old heading: 50. Windows round 2 (MSI Claw) and the first AMD machine (mini PC, T7) (2026-10-16; from handover/claw_results.md "Round 2" and handover/moe-cache-t7/)</sub>
+<sub>Old heading: 50. Windows round 2 (MSI Claw) and the first AMD machine (mini PC, T7) (2026-10-16; from the Claw session's results file (kept outside this repository) "Round 2" and the T7 notes (kept outside this repository))</sub>
 
 **MSI Claw, round 2 (rebuilt kit, llama.cpp b11669 = ggml 0.27.0, OLMoE Q4_0).** Both DLL fixes of section 49 work: no `libwinpthread-1.dll` import,
 the four registry functions bind to `ggml.dll`, `LoadLibrary` succeeds, and ggml 0.27.0 accepts the API 3 plugin (the API 2 DLL is refused by ggml with
@@ -2004,9 +2004,9 @@ session by unloading bluedevil); a NoMachine desktop session alone kept the load
 
 | Date | Machine | Model + quant | Kit / commit | llama.cpp build | Settings (from the old heading) | Clean |
 |---|---|---|---|---|---|---|
-| 2026-10-15 | MSI Claw 8 AI+ (Core Ultra 7 258V, Arc 140V iGPU, 32 GB, Windows 11) | OLMoE-1B-7B Q4_0 | not stated | mentioned in the text: b11669 | MSI Claw 8 AI+; from the Claw session's report, handover/claw_results.md | Not stated |
+| 2026-10-15 | MSI Claw 8 AI+ (Core Ultra 7 258V, Arc 140V iGPU, 32 GB, Windows 11) | OLMoE-1B-7B Q4_0 | not stated | mentioned in the text: b11669 | MSI Claw 8 AI+; from the Claw session's report, the Claw session's results file (kept outside this repository) | Not stated |
 
-<sub>Old heading: 49. First run on real Windows, and the iGPU experiments E1/E2 (MSI Claw 8 AI+, 2026-10-15; from the Claw session's report, handover/claw_results.md)</sub>
+<sub>Old heading: 49. First run on real Windows, and the iGPU experiments E1/E2 (MSI Claw 8 AI+, 2026-10-15; from the Claw session's report, the Claw session's results file (kept outside this repository))</sub>
 
 Machine: Core Ultra 7 258V (4P + 4LPE), Arc 140V iGPU, 32 GB, Windows 11. llama.cpp official release b11669 (Vulkan, ggml 0.27.0). Test model OLMoE-1B-7B Q4_0;
 for E1/E2 requantized with `--pure` to each type (speed only).

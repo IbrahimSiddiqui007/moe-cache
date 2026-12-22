@@ -1,6 +1,6 @@
 # PATCH-067 re-check kit (owner approved 2026-11-25): Windows Vulkan test-backend-ops + llama-bench at llama.cpp b12207,
 # variant plain = no patch, variant shader = only the four shader patches 0101-0104 (archive/llama.cpp/patch067/; they were in ci/patch067/). Not part of any release.
-# Runs on a push to claude/patch067-b12207 only. A CI runner has no GPU: the PC measures (handover/sessions/main32_2026-11-25/files/PATCH-067_pc_plan.md).
+# Runs on a push to claude/patch067-b12207 only. A CI runner has no GPU: the PC measures (the plan is kept outside this repository).
 name: patch067-shader
 on:
   push:

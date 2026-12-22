@@ -4,7 +4,7 @@ MODELS-731  the picker / control page no longer say "fits in RAM" for a dense fi
 DECODE-816  closes the launcher half: a dense plan never gets GGML_OP_OFFLOAD_MIN_BATCH=512 (llama.cpp's own 32 stays), so the dense spill rule's -ub 256 still reaches the op offload
 DOCS-002    docs/reference/launch_plan.md lists every setting the plan file writes
 DOCS-742    the README row for the plugin on models that fit in RAM carries the start-up time
-BENCH-1294  benchmarks/README.md documents the resolved_plan column (the chainkit side is tested in handover/tools/chainkit/tests/test_testfixes.py)"""
+BENCH-1294  benchmarks/README.md documents the resolved_plan column (the chainkit side is tested outside this repository)"""
 import os, re, sys, types
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))

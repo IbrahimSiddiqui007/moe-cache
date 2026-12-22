@@ -34,7 +34,7 @@ r = lr.Recorder(dict(ctx))                                  # the running server
 r.feed("srv  load_model: model loaded"); r.feed(OOM_LINES[0])
 check("edges" not in r.finish(), "Recorder: an out-of-memory line after 'model loaded' records no edge")
 
-# 1a2. LAUNCHER-1182 (a): the real PC log of a Vulkan out-of-memory load (AMD 9070, Qwen3.8-27B Q3_K_XL, 2026-11-09, sessions/model-discussion_2026-11-09/files/model_screen/logs/code_chain_first.log lines 24-32, verbatim)
+# 1a2. LAUNCHER-1182 (a): the real PC log of a Vulkan out-of-memory load (AMD 9070, Qwen3.8-27B Q3_K_XL, 2026-11-09, log lines 24-32 of a file kept outside this repository, verbatim)
 REAL_OOM = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "load_logs", "pc_vulkan_oom_20261109.txt"), encoding="utf-8").read().splitlines()
 check(lr.parse_log(REAL_OOM).get("oom") is True, "parse_log (real PC log): out of memory recognised")
 rr_ = lr.Recorder(dict(ctx))

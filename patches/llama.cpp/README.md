@@ -109,7 +109,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Switch:** none (rule 2 above does not fit an error path: on every path that worked before, the code is the same). Output cannot change; only a run that used to die behaves differently. The bundle line therefore says "switches all off" (not "all off"): 0093 is built in with no switch, and the line, the kit README and the docs say so.
 
-**Measured:** applies after 0004-0092 on the pin commit (`apply_llama_patches.sh`); model-free grep checks in `tests/apply_llama_patches_test.sh`; the Vulkan backend and `llama-server` build on the laptop (see the report). The forced-failure runs (VRAM shortfall at first compute, forced map/bind failure) are not run yet: PC plan in `handover/sessions/main32_2026-11-25/files/PATCH-834-835_pc_plan.md`.
+**Measured:** applies after 0004-0092 on the pin commit (`apply_llama_patches.sh`); model-free grep checks in `tests/apply_llama_patches_test.sh`; the Vulkan backend and `llama-server` build on the laptop (see the report). The forced-failure runs (VRAM shortfall at first compute, forced map/bind failure) are not run yet: the PC plan for them is kept outside this repository.
 
 ## 0097-no-mmap-prefetch (MEM-1387)
 
@@ -119,7 +119,7 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Turn-1 cost and the plugin's fix (LAUNCHER-1396):** without the whole-file prefetch the model file is cold when the plugin's warm start runs at the first graph, so on the 35B at 128k (Windows) the warm start read 12.6 GiB from disk inside turn 1 (3.2 s against 0.9 s in server logs). The plugin now asks the system to read the warm start's file ranges ahead in the background while llama.cpp loads, only when the whole model file fits the RAM limit (`MOE_CACHE_PREFETCH_EXPERTS`, default on Windows, off on Linux; `docs/reference/configuration.md`); this patch is unchanged. Measured on build f81328b6 (before the RAM-limit rule), Windows PC 2026-12-06, 35B 128k first-prompt tok/s: 1310 / 1236 with it, 1071 / 1085 without, 1231 / 1234 with the whole-file read-ahead (n=2, forecast); Flash-Next IQ3_XXS 64k turn 1 340 against 367 (one run), so a model larger than the RAM limit reads nothing ahead. The effect on the load RAM peak is not measured. A hint the system may drop. The first start with no usage profile (and experts that do not all fit) still reads cold.
 
-**Evidence:** PC A/B 2026-12-05 (Flash-Next, 75.8 GB; records `handover/sessions/chain31/files/records/mem1387_20261205/`, n=2 per arm, forecast): load peak used RAM off 30.9 / 27.9 GB, on 19.6 / 19.4 GB; load time 22-26 s vs 20 s; prompt and decode equal; answers identical 4/4. The cause was read from source (MEM-1386, inferred). Linux is not measured.
+**Evidence:** PC A/B 2026-12-05 (Flash-Next, 75.8 GB; records kept outside this repository, n=2 per arm, forecast): load peak used RAM off 30.9 / 27.9 GB, on 19.6 / 19.4 GB; load time 22-26 s vs 20 s; prompt and decode equal; answers identical 4/4. The cause was read from source (MEM-1386, inferred). Linux is not measured.
 
 ## 0098-decode-time-stats (DECODE-830; measurement only)
 

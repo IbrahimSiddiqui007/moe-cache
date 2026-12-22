@@ -842,7 +842,7 @@ def cache_floor_mib(cram_mib, min_state_mib):
     """LAUNCHER-1473: a prompt cache that cannot hold even a small conversation (min_state_mib; None = unknown: kept) is 0. llama-server (server-slot-sched.cpp
     alloc: 'prompt state size ... exceeds cache size limit ..., skipping') does not save a state bigger than the cache, but still clears the idle slot it
     came from (server-context.cpp cache_idle_slots), so that conversation is gone with no error. Laptop 2026-12-10: a 31k-token Qwen3.6-35B-A3B q8_0 state
-    is 516 MiB; --cache-ram 512 dropped it three times in one run (sessions/hot-experts-1/files/slots_default/raw_pass1/C512). A cache that holds small
+    is 516 MiB; --cache-ram 512 dropped it three times in one run (raw record kept outside this repository). A cache that holds small
     conversations but not long ones is kept (the owner kept today's sizes, 12-10); cache_reach_line says how long a conversation it holds."""
     cram_mib = int(cram_mib)
     if min_state_mib and 0 < cram_mib < min_state_mib:
@@ -873,7 +873,7 @@ CKPT_DEFAULT = 32             # llama-server's n_ctx_checkpoints default (common
 def conv_state_mib_ckpt(parts, tokens, n_ckpt):
     """A saved conversation's size (MiB) with its context checkpoints: KV + recurrent state, plus n_ckpt copies of the recurrent state (a checkpoint of a
     hybrid model is that state; server-context.cpp create_checkpoint). Laptop 2026-12-10, Qwen3.6-35B-A3B q8_0, one 31,477-token prompt: 62.8 + 326.6 +
-    2 x 62.8 = 515 MiB estimated, 516 MiB measured (the server's 'prompt state size 515.765 MiB'; raw sessions/hot-experts-1/files/slots_default/raw_pass1/C512)."""
+    2 x 62.8 = 515 MiB estimated, 516 MiB measured (the server's 'prompt state size 515.765 MiB'; raw record kept outside this repository)."""
     return parts[0] + parts[1] * tokens + parts[0] * n_ckpt
 
 
@@ -3328,6 +3328,51 @@ def warn_heavy_background():
         threading.Thread(target=_busy_hint, daemon=True, name="busy-hint").start()
 
 
+EXIT_CRASH_RCS = (-signal.SIGSEGV, -signal.SIGABRT, -signal.SIGBUS, 139, 134, 135) if hasattr(signal, "SIGBUS") else (-signal.SIGSEGV, -signal.SIGABRT, 139, 134)
+
+
+def file_mtime(path):
+    """The modification time of a file, or None (no path, no file)."""
+    try:
+        return os.stat(path).st_mtime_ns if path else None
+    except OSError:
+        return None
+
+
+VK_DEVICE_RE = re.compile(r"ggml_vulkan: \d+ = (.+?) \(")
+
+
+def note_backend_line(text, seen):
+    """A server log line: the Vulkan devices it lists (seen["vk_devs"]) and whether the CUDA backend started (seen["cuda"])."""
+    m = VK_DEVICE_RE.search(text)
+    if m:
+        seen.setdefault("vk_devs", []).append(m.group(1))
+    elif "ggml_cuda_init" in text:
+        seen["cuda"] = True
+
+
+def nvidia_exit_crash_line(seen, driver):
+    """LAUNCHER-1630: the one line for the NVIDIA Linux driver's crash at exit, or None. It is said only for what was seen (ASan, 12-22): driver 620.x, the Vulkan backend, every
+    Vulkan device an NVIDIA card (an AMD or Intel card next to it, CUDA or a CPU-only run: the crash is reported as before). It also says whether the plugin's profile was written."""
+    devs = seen.get("vk_devs") or []
+    if not (driver and driver.startswith("620.") and devs and not seen.get("cuda") and all("nvidia" in d.lower() for d in devs)):
+        return None
+    prof = seen.get("profile")
+    tail = (" The cache profile was saved." if prof[1] is not None and prof[1] != prof[0] else
+            " The cache profile was NOT saved (the driver crash came first); the cache learns again from the next start.") if prof else ""
+    return (f"moe-cache: llama-server crashed while shutting down after your stop. This is the known crash of the NVIDIA Linux driver at exit (seen with 620.85.02 on Vulkan; yours is {driver}): "
+            f"it is in the driver, not in moe-cache or llama.cpp, and the answers were not affected.{tail} If you see this on another driver, please report it.")
+
+
+def nvidia_driver_version(path="/proc/driver/nvidia/version"):
+    """The NVIDIA kernel driver's version on Linux ("620.85.02"), or None (no NVIDIA driver, or unreadable)."""
+    try:
+        m = re.search(r"\b(\d{3}\.\d+(?:\.\d+)?)\b", open(path, encoding="utf-8", errors="replace").read())
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
 def say_exit(rc, seen, with_ready):
     g = seen.get("guard")
     if g is not None and g.min_free is not None and g.min_free < g.soft:
@@ -3339,6 +3384,11 @@ def say_exit(rc, seen, with_ready):
     if seen.get("user_escalated") and not quiet:
         say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
+    if seen.get("user_stop") and not WINDOWS and rc in EXIT_CRASH_RCS:       # LAUNCHER-1630: a crash AFTER the stop we asked for, on a machine with the NVIDIA Linux driver
+        ln = nvidia_exit_crash_line(seen, nvidia_driver_version())
+        if ln:
+            say(ln, err=True)
+            return
     quiet = quiet or (bool(seen.get("user_stop")) and rc == 1)       # LAUNCHER-1623: llama-server's own exit code 1 after a SIGTERM / Ctrl-C we asked for is a clean stop; a signal death (SIGKILL, SIGSEGV) after the stop is still said (tests/launcher_audit_fixes_test.py)
     if rc not in (0, None) and not quiet:
         say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
@@ -3689,6 +3739,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             held[0] += 1
         signal.signal(signal.SIGINT, hold_int)
     try:
+        prof_path = env.get("MOE_CACHE_PROFILE") if expect_plugin and not WINDOWS else None     # LAUNCHER-1630: was the plugin's profile written at exit?
+        prof_before = file_mtime(prof_path)
         p = _CHILD.p = subprocess.Popen(cmd, **kw)
     except BaseException:
         if hold:
@@ -3790,6 +3842,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         shown = LineFilter()
         plugin_held_mib = [None]
         for line in iter(p.stderr.readline, b""):
+            if b"ggml_" in line:
+                try:
+                    note_backend_line(line.decode(errors="replace"), seen)       # LAUNCHER-1630: which backend and devices ran (the driver-crash line is for one case only)
+                except Exception:
+                    pass
             if not expect_plugin and not seen.get("offload_said"):
                 try:
                     om = OFFLOAD_RE.search(line.decode(errors="replace"))
@@ -3981,6 +4038,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
             fwd_int()
+    if prof_path:
+        seen["profile"] = (prof_before, file_mtime(prof_path))
     seen["user_stop"] = bool(first_int[1]) or term["asked"]      # DeepSeek aaef9082 item 1: any SIGTERM (passed on or systemd's own) is a stop, never a failure to retry
     seen["stop_why"] = term["why"]
     seen["user_escalated"] = escalated[0]
@@ -8033,7 +8092,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         raise SystemExit("--long-prompt does not go with --exact or --stock (it changes the micro-batch to 4096, which is not what plain llama.cpp runs)")
     a.long_prompt = a.lp_explicit or (ax.default_on("long-prompt") and not getattr(a, "no_long_prompt", False) and not a.exact and not a.stock and not stock and not dense and ctx >= LONG_PROMPT_MIN_CTX
                                          and not getattr(a, "partial_offload", False) and not getattr(a, "forced_plugin_fits", False))
-    # LAUNCHER-1477 (owner box 12-19 ~09:3x; R21 review sessions/launcher-1/files/plan_defaults_1219.md): Qwen3.6-35B-A3B (the QWEN35B shape) on the plugin with a partial offload, a Vulkan
+    # LAUNCHER-1477 (owner box 12-19 ~09:3x; R21 review file kept outside this repository): Qwen3.6-35B-A3B (the QWEN35B shape) on the plugin with a partial offload, a Vulkan
     # GPU, 64k to 128k, f16 KV, MTP off: -ub 4096. PC RX 9070 XT, Q4_K_M, --agent --ram 24, A B B A n=2/arm (forecast): 64k prompt +21.3 %, decode -1.3 %, whole-conversation time -7.6 %;
     # 128k prompt +12.0 %, decode -1.9 %, time -8.3 %. Not 32k (never measured), not 256k (RAM: used RAM 28 GB), not CUDA (not measured), not with MTP on (the draft is measured to -ub 2048).
     # The measured arm was a typed --ub 4096 with no other change, so the plugin's 64-token threshold (min_tokens_64) is NOT added below 128k. Quality is NOT measured (B answered shorter).
@@ -8230,7 +8289,7 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
         return kv_q8, tuned, desk_kw, ub_asked
     if tuned and tuned.get("ub") == 4096:
         say("moe-cache: long-prompt mode" + ("" if loud else " (the default; --no-long-prompt or --exact turns it off)") + f": a prompt chunk of 4096 tokens with the {kvn} KV cache (long prompts are read in "
-            + ("bigger chunks; with the f16 KV cache the speed was checked on one model at 64k only and the quality is NOT MEASURED; answers may be slower; " if not kv_q8 else "bigger chunks; this batch is measured with q8_0 (claim v038-longprompt-default), not with the f16 KV cache: answers may be slower there; ")
+            + ("bigger chunks; with the f16 KV cache the speed was checked on one model at 64k only and the quality is NOT MEASURED; answers may be slower; " if not kv_q8 else "bigger chunks; this batch was measured with q8_0 on an older release (v0.3.8, llama.cpp b12064), not on this build and not with the f16 KV cache: answers may be slower there; ")
             + "answers can differ slightly from plain llama.cpp's, since a bigger batch changes the rounding; "
             + "--no-long-prompt gives -ub 2048)")
         return kv_q8, tuned, desk_kw, ub_asked
@@ -10312,7 +10371,7 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
 DENSE_SPILL_MIN_CTX = 65536          # the floor of the env override MOE_CACHE_DENSE_SPILL_RULE=1
 DENSE_SPILL_DEFAULT_CTX = 131072     # the default turns on from here (LAUNCHER-1225 items 607 + 614); below it the rule lost 49 % prompt at 64k (item 606_r)
 DENSE_SPILL_UB = 256                 # the rule's micro-batch above 128k (not measured against another there)
-DENSE_SPILL_UB_128K = 1024           # LAUNCHER-1225 (owner box 12-19, main v0.4): at 128k exactly, -ub 1024 (27B UD-IQ4_XS, PC RX 9070 XT, 6-turn A B B A, n=2/arm, forecast: prompt +24.7 %, decode -4.4 % (misses the 3 % decode bar), whole-conversation time -16.0 %; B wrote 1290 vs 1029 decode tokens; sessions/chain32/files/records/ub27b_1024_1219). The owner judged it by the whole-conversation time (R23) with those figures shown.
+DENSE_SPILL_UB_128K = 1024           # LAUNCHER-1225 (owner box 12-19, main v0.4): at 128k exactly, -ub 1024 (27B UD-IQ4_XS, PC RX 9070 XT, 6-turn A B B A, n=2/arm, forecast: prompt +24.7 %, decode -4.4 % (misses the 3 % decode bar), whole-conversation time -16.0 %; B wrote 1290 vs 1029 decode tokens; raw record kept outside this repository). The owner judged it by the whole-conversation time (R23) with those figures shown.
 DENSE_SPILL_UB_SAVES_GIB = 0.137     # 140 MiB, half the 280 MiB compute buffer, 27B on the PC, TEST-1121 (the saving of -ub 256 against the plan's -ub 512); a bigger -ub costs the same per token: see dense_spill_ub_saves
 
 
@@ -10344,7 +10403,7 @@ def dense_spill_ub_saves(ub):
 def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
     """LAUNCHER-1395 (R22, PC 2026-12-20, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL 64k, 4 slots, -ub 512, q8_0 KV, one short replay, n=1, forecast): the plan needs more GPU memory than the room it printed
     (log: model 11671 + KV 2176 + recurrent state 598 + compute 217 = 14666 MiB against 13.52 GiB) and llama.cpp's --fit only keeps its fit target (the launcher's -fitt, 256 MiB there) of ITS OWN free figure, so
-    everything is placed on the GPU and Windows puts +959 MiB into the card's shared GPU memory (-np 1 alone: +360; per-adapter columns of sessions/chain32/files/records/n1220shared2/gpu_shared2.csv; the iGPU
+    everything is placed on the GPU and Windows puts +959 MiB into the card's shared GPU memory (-np 1 alone: +360; per-adapter columns of the raw record, kept outside this repository; the iGPU
     adapter's ~630 MiB is the pinned host buffers, by design). The dense spill rule is off below 128k (at 64k it lost 49 % prompt: a different experiment), so the start said nothing. It says it now, only where it
     was measured: Windows, 64k to below 128k, a dense model the estimate puts over its room, no -np of yours (argument or LLAMA_ARG_N_PARALLEL). The plan itself is unchanged. The fit sentence is left out when the
     fit is off or unknown (your --fit off, -ngl, LLAMA_ARG_FIT; critic-sonnet-12 L2). MOE_CACHE_DEBUG=1 prints why the line did not appear (L5)."""
