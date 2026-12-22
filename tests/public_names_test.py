@@ -13,7 +13,7 @@ USER_PATH = re.compile(r"(?i)(?:[A-Z]:[\\/]+Users[\\/]+|/+home/+|/+Users/+)(?:(?
 SESSION_PATH = re.compile(r"handover[ /]" + "sessions|(?<![\\w.])" + "sessions/[\\w.-]+[ /]files")
 # a mechanical path swap once left broken sentences (critic c1448b25 M1); and other private handover/ paths lead nowhere for a reader either (L1)
 OTHER_PRIVATE = re.compile(r"handover/(?:parts|tools|[\w.-]+\.md\b|moe-cache-t7)")
-BROKEN_SWAP = re.compile(r"\b(?:of|in) kept outside|repository,[0-9]|kept \(kept")
+BROKEN_SWAP = re.compile(r"\b(?:of|in) kept outside|repository,[0-9]|kept \(kept|\bwith [a-z ]{3,30} is kept outside")
 EXEMPT_FILES = {
     "tests/public_names_test.py",      # this file names them
     "tests/kl_batch_text.txt",         # fixed prose input of the KL test (changing it changes the measurement); owner decides
@@ -78,7 +78,7 @@ if __name__ == "__main__":
             assert bool(SESSION_PATH.search(planted)) == hit, planted
         for planted, hit in (("figures of kept outside this repository", True), ("Raw records: kept outside this repository,2_B,3_B}", True), ("was run with raw result kept (kept outside this", True),
                              ("the PC gate list in kept outside this repository", True), ("see handover/tools/cool_run.sh", True), ("from handover/claw_results.md", True),
-                             ("the raw record is kept outside this repository", False), ("a hand-over of handover graphs", False)):
+                             ("the raw record is kept outside this repository", False), ("a hand-over of handover graphs", False), ("run once on granite with the raw result is kept outside this repository", True), ("on granite; the raw result is kept outside this repository", False)):
             assert bool(OTHER_PRIVATE.search(planted) or BROKEN_SWAP.search(planted)) == hit, planted
     for f in files:
         if not f or f in EXEMPT_FILES or f.startswith("benchmarks/runs/"):      # run records are named by their content hash and are never edited (bench_record_test); 2 still hold such a path: owner decides

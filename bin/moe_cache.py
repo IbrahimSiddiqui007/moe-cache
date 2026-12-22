@@ -3167,6 +3167,39 @@ def warn_heavy_background():
 EXIT_CRASH_RCS = (-signal.SIGSEGV, -signal.SIGABRT, -signal.SIGBUS, 139, 134, 135) if hasattr(signal, "SIGBUS") else (-signal.SIGSEGV, -signal.SIGABRT, 139, 134)
 
 
+def file_mtime(path):
+    """The modification time of a file, or None (no path, no file)."""
+    try:
+        return os.stat(path).st_mtime_ns if path else None
+    except OSError:
+        return None
+
+
+VK_DEVICE_RE = re.compile(r"ggml_vulkan: \d+ = (.+?) \(")
+
+
+def note_backend_line(text, seen):
+    """A server log line: the Vulkan devices it lists (seen["vk_devs"]) and whether the CUDA backend started (seen["cuda"])."""
+    m = VK_DEVICE_RE.search(text)
+    if m:
+        seen.setdefault("vk_devs", []).append(m.group(1))
+    elif "ggml_cuda_init" in text:
+        seen["cuda"] = True
+
+
+def nvidia_exit_crash_line(seen, driver):
+    """LAUNCHER-1630: the one line for the NVIDIA Linux driver's crash at exit, or None. It is said only for what was seen (ASan, 12-22): driver 620.x, the Vulkan backend, every
+    Vulkan device an NVIDIA card (an AMD or Intel card next to it, CUDA or a CPU-only run: the crash is reported as before). It also says whether the plugin's profile was written."""
+    devs = seen.get("vk_devs") or []
+    if not (driver and driver.startswith("620.") and devs and not seen.get("cuda") and all("nvidia" in d.lower() for d in devs)):
+        return None
+    prof = seen.get("profile")
+    tail = (" The cache profile was saved." if prof[1] is not None and prof[1] != prof[0] else
+            " The cache profile was NOT saved (the driver crash came first); the cache learns again from the next start.") if prof else ""
+    return (f"moe-cache: llama-server crashed while shutting down after your stop. This is the known crash of the NVIDIA Linux driver at exit (seen with 620.85.02 on Vulkan; yours is {driver}): "
+            f"it is in the driver, not in moe-cache or llama.cpp, and the answers were not affected.{tail} If you see this on another driver, please report it.")
+
+
 def nvidia_driver_version(path="/proc/driver/nvidia/version"):
     """The NVIDIA kernel driver's version on Linux ("620.85.02"), or None (no NVIDIA driver, or unreadable)."""
     try:
@@ -3188,9 +3221,9 @@ def say_exit(rc, seen, with_ready):
         say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
     if seen.get("user_stop") and not WINDOWS and rc in EXIT_CRASH_RCS:       # LAUNCHER-1630: a crash AFTER the stop we asked for, on a machine with the NVIDIA Linux driver
-        drv = nvidia_driver_version()
-        if drv:
-            say(f"moe-cache: llama-server crashed while shutting down after your stop. This is a known crash of the NVIDIA Linux driver at exit (seen with 620.85.02; yours is {drv}): it is in the driver, not in moe-cache or llama.cpp, and the answers were not affected.", err=True)
+        ln = nvidia_exit_crash_line(seen, nvidia_driver_version())
+        if ln:
+            say(ln, err=True)
             return
     quiet = quiet or (bool(seen.get("user_stop")) and rc == 1)       # LAUNCHER-1623: llama-server's own exit code 1 after a SIGTERM / Ctrl-C we asked for is a clean stop; a signal death (SIGKILL, SIGSEGV) after the stop is still said (tests/launcher_audit_fixes_test.py)
     if rc not in (0, None) and not quiet:
@@ -3542,6 +3575,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             held[0] += 1
         signal.signal(signal.SIGINT, hold_int)
     try:
+        prof_path = env.get("MOE_CACHE_PROFILE") if expect_plugin and not WINDOWS else None     # LAUNCHER-1630: was the plugin's profile written at exit?
+        prof_before = file_mtime(prof_path)
         p = _CHILD.p = subprocess.Popen(cmd, **kw)
     except BaseException:
         if hold:
@@ -3643,6 +3678,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         shown = LineFilter()
         plugin_held_mib = [None]
         for line in iter(p.stderr.readline, b""):
+            if b"ggml_" in line:
+                try:
+                    note_backend_line(line.decode(errors="replace"), seen)       # LAUNCHER-1630: which backend and devices ran (the driver-crash line is for one case only)
+                except Exception:
+                    pass
             if not expect_plugin and not seen.get("offload_said"):
                 try:
                     om = OFFLOAD_RE.search(line.decode(errors="replace"))
@@ -3834,6 +3874,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
             fwd_int()
+    if prof_path:
+        seen["profile"] = (prof_before, file_mtime(prof_path))
     seen["user_stop"] = bool(first_int[1]) or term["asked"]      # DeepSeek aaef9082 item 1: any SIGTERM (passed on or systemd's own) is a stop, never a failure to retry
     seen["stop_why"] = term["why"]
     seen["user_escalated"] = escalated[0]
