@@ -129,9 +129,16 @@ def can_limit():
     return res
 
 
+# DEFAULTS-1613 (owner 2026-12-21): MTP and n-gram drafting are ON by default for users; a speed comparison runs both arms drafting-free, so the numbers compare the engine only
+BENCH_NO_DRAFTING = ("--no-mtp", "--no-ngram")
+# TOOLS-1636 (critic M1 on 967add76): when the report JUDGES identity ("exact" mode) both arms get the launcher's --exact and --no-long-prompt too: from 32k a big MoE arm otherwise
+# got -ub 4096 and a dense one q8_0 KV, so the two arms ran different plans and the report called a plan difference "the GPU/CPU split"
+BENCH_EXACT_ARGS = ("--exact", "--no-long-prompt")
+
+
 def launcher_plan(model, ls, ram, ctx, extra, limit_gb=None):
     """The launcher's own decision for this model (a dry run): ('plugin' or 'stock', the llama-server command line it would run)."""
-    cmd = [sys.executable, os.path.join(HERE, "moe_cache.py"), "server", model, "--llama-server", ls, "--ctx", str(ctx), "--plan-json"]
+    cmd = [sys.executable, os.path.join(HERE, "moe_cache.py"), "server", model, "--llama-server", ls, "--ctx", str(ctx), "--plan-json"] + list(BENCH_NO_DRAFTING)
     cmd += (["--ram", str(ram)] if ram else []) + list(extra)
     if limit_gb:
         cmd = limit_prefix(limit_gb) + cmd         # the plan is made inside the same limit the runs will have
@@ -196,7 +203,7 @@ def _launch(model, mode, a, port, tee=None, extra=()):
     """The server of one run, through `moe_cache.py server` (stock: --stock, moe-cache: --always-plugin). (process, lines, sampler): lines fill from its output (also
     appended to the file `tee` when given: the plugin's counters are read from it), the sampler watches its process tree."""
     cmd = [sys.executable, os.path.join(HERE, "moe_cache.py"), "server", model, "--llama-server", a.llama_server, "--port", str(port),
-           "--ctx", str(a.ctx), "--no-warm", "--stock" if mode == "stock" else "--always-plugin"] + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra)
+           "--ctx", str(a.ctx), "--no-warm"] + list(BENCH_NO_DRAFTING) + ["--stock" if mode == "stock" else "--always-plugin"] + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra)
     if getattr(a, "limit_gb", None):
         cmd = limit_prefix(a.limit_gb) + cmd          # EMULATED smaller machine: both arms, the same hard limit
     env = dict(os.environ, MOE_CACHE_STATS_SIGNAL="1", MOE_CACHE_NO_AUTOTUNE="1")      # LAUNCHER-994: a benchmark arm is the plan it is told, never a tuned one
@@ -560,6 +567,14 @@ def readiness(model, pairs=2, ram=None, chat=False, limit_gb=None):
             "chat_ctx": ctx, "preset": preset_for(real_tot, size, can_limit()[0]), "checks": rows}
 
 
+def readable_answer(t):
+    """An answer is readable when it is not empty and not a loop: the whole text, or its last quarter (at least 16 words; TOOLS-1636 L3: an answer that starts well and then loops has a loop-free head)."""
+    if not t.strip() or pr.looping(t):
+        return False
+    w = t.split()
+    return not (len(w) >= 24 and pr.looping(" ".join(w[-max(16, len(w) // 4):])))
+
+
 def summarize(runs, exact):
     """Means per side, ratios and the identity verdict (decode texts of stock vs moe-cache, byte for byte)."""
     side = {m: [r for r in runs if r["mode"] == m and not r.get("error")] for m in ("stock", "moe-cache")}
@@ -582,10 +597,13 @@ def summarize(runs, exact):
             out["identity"] = "IDENTICAL"
         elif texts["stock"] == texts["moe-cache"]:
             out["identity"] = f"SAME TEXTS (the same {len(texts['stock'])} different texts on both sides: the server varies from run to run, not the plugin)"
+        elif len(texts["stock"]) > 1:
+            # TOOLS-1636 L1: stock differs from itself, so a difference to moe-cache cannot be put on the plugin: not judged
+            out["identity"] = f"not judged: stock itself gave {len(texts['stock'])} different texts (the server varies from run to run)"
         else:
             out["identity"] = "DIFFERENT"
     # owner 12-21 "same meaning, not same text": the answers must be readable (not empty, not a loop); identical text is only the --exact promise (tests/identity.sh)
-    out["readable"] = all(t.strip() and not pr.looping(t) for m in texts for t in texts[m]) if any(texts.values()) else True
+    out["readable"] = all(readable_answer(t) for m in texts for t in texts[m]) if any(texts.values()) else True
     ratio = lambda k: round(out["moe-cache"][k] / out["stock"][k], 2) if out["moe-cache"][k] and out["stock"][k] else None
     out["decode_x"], out["prefill_x"] = ratio("decode"), ratio("prefill")
     out["plugin_active"] = any(r.get("plugin_active") for r in side["moe-cache"])
@@ -739,6 +757,9 @@ def bench_report(argv):
     ap.add_argument("--load-timeout", type=int, default=1800)
     a = ap.parse_args(argv)
     a.extra = ["--fast=" + a.fast] if a.fast else []
+    a.judges_identity = not a.fast and not a.chat        # the "exact" mode: both arms must run the same plan, or identity is not judged
+    if a.judges_identity:
+        a.extra += [x for x in BENCH_EXACT_ARGS if x not in a.extra]
     if a.chat and a.scenario == "agent":
         mc.say("bench-report: --chat and --scenario agent are two different tests: use one", err=True); return 2
     if a.chat and a.fast:
@@ -769,7 +790,7 @@ def bench_report(argv):
     if plan_mode is None:      # the probe could not produce a plan: report its reason and skip the model, do not abort the sweep
         mc.say(f"bench-report: {plan_line}; skipping this model", err=True)
         return 3
-    stock_plan = launcher_plan(a.model, a.llama_server, a.ram, a.ctx, ["--stock"] + chat_extra, a.limit_gb)
+    stock_plan = launcher_plan(a.model, a.llama_server, a.ram, a.ctx, ["--stock"] + (list(BENCH_EXACT_ARGS) if a.judges_identity else []) + chat_extra, a.limit_gb)
     stock_line = stock_plan[1] if stock_plan and stock_plan[0] else ""      # a failed stock probe gives no plan line — "" (the record shows the reason elsewhere), not the probe's error text
     fits = plan_mode == "stock"
     if fits and not a.force_plugin:
@@ -816,11 +837,11 @@ def bench_report(argv):
                      f"{mc.meminfo_total_gb():.0f} GB. The limit counts the model's file cache like RAM does; storage and CPU are this machine's. Not the same as a real {a.limit_gb:g} GB computer")
     if a.ram:
         notes.append(f"cache limit by --ram {a.ram} GB, not an OS memory limit")
-    s_ = summarize(runs, exact=not a.fast and not a.chat)
+    s_ = summarize(runs, exact=a.judges_identity)
     if a.chat:
         s_["identity"] = "not checked (long chat)"
     if s_["identity"] == "DIFFERENT":
-        notes.append("tokens differ: stock and moe-cache ran with the launcher's own plans (stock plan above), and a layer computed on the GPU instead of "
+        notes.append("tokens differ: stock and moe-cache ran with --exact --no-long-prompt and drafting off on both arms (the plans are above: a different -ub, KV type or layer split would explain it), and a layer computed on the GPU instead of "
                      "the CPU can change the last digits and then a token; the same-split identity proof is the CI identity suite. Please report it anyway")
     d = {"schema": SCHEMA, "version": mc.VERSION, "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M"), "start": start,
          "mode": f"fast={a.fast}" if a.fast else "exact, long chat" if a.chat else "exact", "os": f"{platform.system()} {platform.release()} ({platform.version()})", "facts": facts,
