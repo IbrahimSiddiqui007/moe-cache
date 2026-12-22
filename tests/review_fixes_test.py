@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixes from the outside review of 2026-11-18 (handover/sessions/main4_2026-11-17/files/glm_review/REVIEW.md): findings 1-2 (`--flag=value` after `--`), 8 (KV undo),
+"""Fixes from the outside review of 2026-11-18 (kept outside this repository): findings 1-2 (`--flag=value` after `--`), 8 (KV undo),
 21 (--max-ram edge cases), 22 (--port range), 23 (--override-tensor). No model, no llama-server.   python3 tests/review_fixes_test.py"""
 import argparse, os, sys, types
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

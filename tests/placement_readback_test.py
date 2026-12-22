@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """LAUNCHER-1564: the plan's --n-cpu-moe is a placeholder when the plugin places the experts; the launcher reads what ran from the server's memory projection (MOE_CACHE row) and says it.
-Real PC log fixture: tests/data/load_logs/pc_inkling_breakdown_20261206.txt (sessions/chain30/files/records/c1271_trace_inkling/server-1-mc.err.log lines 38-41, Inkling 2 Mini UD-IQ4_XS 64k).
+Real PC log fixture: tests/data/load_logs/pc_inkling_breakdown_20261206.txt (kept outside this repository lines 38-41, Inkling 2 Mini UD-IQ4_XS 64k).
    python3 tests/placement_readback_test.py"""
 import os, sys, io, contextlib
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
