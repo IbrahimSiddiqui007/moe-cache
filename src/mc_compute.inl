@@ -169,7 +169,8 @@ void cpu_path_check(state_t & s, ggml_cgraph * cg) {
         }
         const tinfo_t & ti = *s.tensors[(size_t) it->second];
         const ggml_tensor * ids = nd->src[2];
-        std::vector<int> cnt((size_t) ti.n_expert, 0);
+        static thread_local std::vector<int> cnt;
+        cnt.assign((size_t) ti.n_expert, 0);
         int missing = 0;
         {
             std::lock_guard<std::mutex> lk(s.mu);
@@ -192,7 +193,9 @@ void cpu_path_check(state_t & s, ggml_cgraph * cg) {
                         "(output stays correct; please report this line)\n", missing, nd->src[0]->name, (long long) ids->ne[1]);
             }
             s.cpu_check_reloads++;
-            s.prepare_group(std::vector<int>{ it->second }, cnt, false);
+            static thread_local std::vector<int> one_tidx(1);
+            one_tidx[0] = it->second;
+            s.prepare_group(one_tidx, cnt, false);
         }
     }
 }
@@ -264,7 +267,8 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         CPU().set_n_threads(c->cpu, 1);       // the small nodes between the matrix products need no pool
     }
     const int n = ggml_graph_n_nodes(cg);
-    std::vector<int> batch;
+    static thread_local std::vector<int> batch;
+    batch.clear();
     enum ggml_status st = GGML_STATUS_SUCCESS;
     for (int i = 0; i < n && st == GGML_STATUS_SUCCESS; i++) {
         if (mcabort::stop_requested(mcabort::global())) {      // SERVER-012: a cancelled request does not finish the micro-batch
@@ -292,7 +296,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
             }
             const int j2 = s.exec_fuse && !s.exec_check && s.pool ? exec_fuse_partner(s, cg, i, n) : -1;
             if (j2 >= 0) {
-                exec_prep_t two[2];
+                static thread_local exec_prep_t two[2];
                 exec_prep_op(s, nd, nullptr, 0, two[0]);
                 exec_prep_op(s, ggml_graph_node(cg, j2), nullptr, 1, two[1], &two[0]);
                 static const bool fuse_any = mcenv::env_on("MOE_CACHE_EXEC_FUSE_ANY");
@@ -606,7 +610,8 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
     struct group_t { int first; int last; int n_tok; };
-    std::vector<group_t> groups_found;
+    static thread_local std::vector<group_t> groups_found;
+    groups_found.clear();
     bool exec_graph = s.cache_on && exec_eligible(s, cg);
     // --fast (routing) and --hybrid live in the executor path: when asked for explicitly they keep it, whatever the weight type
     static const bool hybrid_asked = hybrid_requested();
@@ -641,7 +646,10 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         }
         s.begin_graph();       // the experts of every group below stay protected until the next graph
         const int n_nodes = ggml_graph_n_nodes(cg);
-        std::vector<char> done((size_t) n_nodes, 0);
+        static thread_local std::vector<char> done;
+        static thread_local std::vector<int> tidx;
+        static thread_local std::vector<int> used;
+        done.assign((size_t) n_nodes, 0);
         for (int i = 0; i < n_nodes; i++) {
             ggml_tensor * node = ggml_graph_node(cg, i);
             if (done[i] || node->op != GGML_OP_MUL_MAT_ID || s.by_tensor.find(node->src[0]) == s.by_tensor.end()) {
@@ -665,8 +673,9 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     }
                 }
             }
-            std::vector<int> tidx;
-            std::vector<int> used((size_t) node->src[0]->ne[2], 0);
+            tidx.clear();
+            used.assign((size_t) node->src[0]->ne[2], 0);
+            int last_j = i;
             for (int j = i; j < n_nodes; j++) {
                 ggml_tensor * n2 = ggml_graph_node(cg, j);
                 if (n2->op != GGML_OP_MUL_MAT_ID || n2->src[2] != ids) {
@@ -680,6 +689,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     tidx.push_back(it2->second);
                 }
                 done[j] = 1;
+                last_j = j;
                 s.ops++;
             }
             const int64_t n_used = ids->ne[0];
@@ -692,12 +702,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     }
                 }
             }
-            groups_found.push_back({ i, 0, (int) n_tok });
-            for (int j = 0; j < n_nodes; j++) {
-                if (done[j] && ggml_graph_node(cg, j)->src[2] == ids) {
-                    groups_found.back().last = j;
-                }
-            }
+            groups_found.push_back({ i, last_j, (int) n_tok });
             const auto p0 = std::chrono::steady_clock::now();
             s.cur_decode = n_tok == 1;
             s.cur_ntok = n_tok;

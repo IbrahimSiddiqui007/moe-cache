@@ -7,9 +7,36 @@
 # The ggml headers are included in third_party/, so no llama.cpp source is needed. They match ggml 0.25.1 (llama.cpp commit 7fe450e19).
 #   GGML_API=3     build against the ggml 0.26 headers (backend API 3, llama.cpp commit 23b0202a1) instead of 0.25.1 (API 2)
 #   GGML_API=4     build against the ggml 1.x headers (llama.cpp b13565, ggml 1.3.0; backend API still 3, but the op numbers moved at 1.0: separate build, tagged moe-cache-api=4; needed for Inkling 2 and other new architectures)
+#   --lto          enable Link-Time Optimization (-flto=auto) for faster CPU decode/dispatch (ENGINE-023; or MOE_CACHE_LTO=1)
+#   --native       enable -march=native for local builds (or MOE_CACHE_NATIVE=1; never combine with --portable)
+#   --pgo-gen=DIR  instrument build for Profile-Guided Optimization (run a short decode workload, then rebuild with --pgo-use=DIR)
+#   --pgo-use=DIR  optimize build using PGO profiles collected in DIR
 #   BUILD_DIR      output directory (default build; use another one to keep an API 2 and an API 3 build side by side)
 set -e
 cd "$(dirname "$0")"
+MODE=""
+OPT_LTO="${MOE_CACHE_LTO:-0}"
+OPT_NATIVE="${MOE_CACHE_NATIVE:-0}"
+PGO_GEN=""
+PGO_USE=""
+for arg in "$@"; do
+  case "$arg" in
+    --windows|--portable) MODE="$arg" ;;
+    --lto) OPT_LTO=1 ;;
+    --native) OPT_NATIVE=1 ;;
+    --pgo-gen=*) PGO_GEN="${arg#--pgo-gen=}" ;;
+    --pgo-use=*) PGO_USE="${arg#--pgo-use=}" ;;
+    *) echo "build.sh: unknown option '$arg'" >&2; exit 1 ;;
+  esac
+done
+OPT_FLAGS=""
+[ "$OPT_LTO" = "1" ] && OPT_FLAGS="$OPT_FLAGS -flto=auto"
+if [ "$OPT_NATIVE" = "1" ]; then
+  [ "$MODE" = "--portable" ] && { echo "build.sh: --native cannot be combined with --portable" >&2; exit 1; }
+  OPT_FLAGS="$OPT_FLAGS -march=native"
+fi
+[ -n "$PGO_GEN" ] && { mkdir -p "$PGO_GEN"; OPT_FLAGS="$OPT_FLAGS -fprofile-generate=$PGO_GEN"; }
+[ -n "$PGO_USE" ] && OPT_FLAGS="$OPT_FLAGS -fprofile-use=$PGO_USE -fprofile-correction"
 HDR=third_party/ggml; OUT="${BUILD_DIR:-build}"
 # GGML_API must be 2, 3 or 4 (or unset = 2): any other value (GGML_API=4, a typo) used to build silently against the API 2 headers
 case "${GGML_API:-2}" in 2) ;; 3) HDR=third_party/ggml-v3 ;; 4) HDR=third_party/ggml-v4; MOE_CACHE_CXXFLAGS="-DMC_API_TAG=4 ${MOE_CACHE_CXXFLAGS:-}" ;; *) echo "build.sh: GGML_API must be 2, 3 or 4 (got '$GGML_API'); unset means 2" >&2; exit 1 ;; esac
@@ -19,10 +46,10 @@ if [ -n "$MC_COMMIT" ] && [ -n "$(git status --porcelain --untracked-files=no 2>
 [ -n "$MC_COMMIT" ] || MC_COMMIT="$(head -c 40 BUILD_COMMIT 2>/dev/null | tr -cd 'a-f0-9-dirty')"
 case "$MC_COMMIT" in *[!a-z0-9-]*|"") MC_COMMIT=unknown ;; esac
 MOE_CACHE_CXXFLAGS="-DMC_BUILD_COMMIT=$MC_COMMIT ${MOE_CACHE_CXXFLAGS:-}"
-if [ "$1" = "--windows" ]; then
+if [ "$MODE" = "--windows" ]; then
   # MINGW_CXX: the compiler (default x86_64-w64-mingw32-g++; a UCRT one such as x86_64-w64-mingw32ucrt-g++ matches official llama.cpp's C runtime)
   W="${BUILD_DIR:-build/win}"; M=x86_64-w64-mingw32; CXX="${MINGW_CXX:-$M-g++}"; mkdir -p "$W"
-  $CXX -O2 ${MOE_CACHE_CXXFLAGS:-} -std=c++17 -Wall -Wno-unused-function -I$HDR/include -I$HDR/src -c src/moe_cache_plugin.cpp -o $W/plugin.o
+  $CXX -O2 $OPT_FLAGS ${MOE_CACHE_CXXFLAGS:-} -std=c++17 -Wall -Wno-unused-function -I$HDR/include -I$HDR/src -c src/moe_cache_plugin.cpp -o $W/plugin.o
   # ggml's functions live in two DLLs: the backend registry (ggml-backend-reg.cpp) in ggml.dll, everything else in ggml-base.dll. Importing all of
   # them from ggml-base.dll made Windows refuse to load the plugin (found on the MSI Claw, 2026-10-15). Same 16 names in ggml 0.25.1 and 0.26.0.
   REG=" ggml_backend_dev_by_name ggml_backend_dev_by_type ggml_backend_dev_count ggml_backend_dev_get ggml_backend_device_register ggml_backend_init_best ggml_backend_init_by_name ggml_backend_init_by_type ggml_backend_load ggml_backend_load_all ggml_backend_load_all_from_path ggml_backend_reg_by_name ggml_backend_reg_count ggml_backend_reg_get ggml_backend_register ggml_backend_unload "
@@ -32,17 +59,17 @@ if [ "$1" = "--windows" ]; then
   $M-dlltool -d $W/ggml-base.def -l $W/libggml-base.dll.a -D ggml-base.dll
   $M-dlltool -d $W/ggml.def -l $W/libggml.dll.a -D ggml.dll
   # -static links the mingw threads runtime in: a DLL that needs libwinpthread-1.dll does not load on a normal Windows machine (found on the Claw)
-  $CXX -shared ${MOE_CACHE_CXXFLAGS:-} -o $W/ggml-moe-cache.dll $W/plugin.o $W/libggml-base.dll.a $W/libggml.dll.a -static -static-libgcc -static-libstdc++ -Wl,--exclude-all-symbols -Wl,--no-insert-timestamp
+  $CXX -shared $OPT_FLAGS ${MOE_CACHE_CXXFLAGS:-} -o $W/ggml-moe-cache.dll $W/plugin.o $W/libggml-base.dll.a $W/libggml.dll.a -static -static-libgcc -static-libstdc++ -Wl,--exclude-all-symbols -Wl,--no-insert-timestamp
   echo "built $W/ggml-moe-cache.dll (tested on Windows 11 + AMD, llama.cpp b11669, b11966, b12064, b12207 and, in CI, b12651, b12931 and b12969)"
   exit 0
 fi
 # MOE_CACHE_CXXFLAGS: extra compiler flags (CI uses it for a test-only mutant build)
 HARDEN="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -fstack-protector-strong"   # same on every compiler, not only on distros that turn it on
 LDHARDEN="-Wl,-z,relro,-z,now"
-if [ "$1" = "--portable" ]; then
+if [ "$MODE" = "--portable" ]; then
   mkdir -p $OUT
   gcc -O2 -fPIC -std=gnu99 -U_GNU_SOURCE -c src/compat_glibc.c -o $OUT/compat_glibc.o 2>/dev/null || gcc -O2 -fPIC -std=c99 -c src/compat_glibc.c -o $OUT/compat_glibc.o
-  g++ -O2 $HARDEN ${MOE_CACHE_CXXFLAGS:-} -fPIC -shared -std=c++17 -Wall -Wno-unused-function -I$HDR/include -I$HDR/src src/moe_cache_plugin.cpp $OUT/compat_glibc.o \
+  g++ -O2 $OPT_FLAGS $HARDEN ${MOE_CACHE_CXXFLAGS:-} -fPIC -shared -std=c++17 -Wall -Wno-unused-function -I$HDR/include -I$HDR/src src/moe_cache_plugin.cpp $OUT/compat_glibc.o \
       -o $OUT/libggml-moe-cache.so -lpthread -ldl -Wl,-z,undefs -Wl,--as-needed $LDHARDEN
   echo "built portable $OUT/libggml-moe-cache.so"
   exit 0
@@ -59,5 +86,5 @@ LIBS="$(cd "$LIBS" && pwd)"      # absolute: the rpath written into the plugin m
 BASE="$(ls "$LIBS"/libggml-base.so "$LIBS"/libggml-base.so.* 2>/dev/null | head -1)"
 mkdir -p $OUT
 echo "using libggml-base from $LIBS"
-g++ -O2 $HARDEN ${MOE_CACHE_CXXFLAGS:-} -fPIC -shared -std=c++17 -Wall -Wno-unused-function -I$HDR/include -I$HDR/src src/moe_cache_plugin.cpp -o $OUT/libggml-moe-cache.so -lpthread -ldl "$BASE" -Wl,-rpath,"$LIBS" $LDHARDEN
+g++ -O2 $OPT_FLAGS $HARDEN ${MOE_CACHE_CXXFLAGS:-} -fPIC -shared -std=c++17 -Wall -Wno-unused-function -I$HDR/include -I$HDR/src src/moe_cache_plugin.cpp -o $OUT/libggml-moe-cache.so -lpthread -ldl "$BASE" -Wl,-rpath,"$LIBS" $LDHARDEN
 echo "built $OUT/libggml-moe-cache.so"
