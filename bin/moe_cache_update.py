@@ -8,7 +8,7 @@ kit stays as kit.prev. After the swap it runs the new command's --version and im
 puts the previous version back.
 A copy that was not put there by the installer (a git checkout, an unpacked tarball or kit) is not touched: the command says so and stops.
 Standard library and the kit's own moe_cache_wintool only."""
-import json, os, re, shutil, subprocess, sys, tempfile, urllib.request
+import hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from moe_cache_wintool import win_tool  # noqa: E402
@@ -159,11 +159,14 @@ MAX_SCRIPT = 2_000_000      # the installer scripts are a few tens of KB; anythi
 SIGNER_WORKFLOW = f"{REPO}/.github/workflows/release.yml"      # only an attestation made by this repository's release workflow counts (as packages.yml)
 # gh output that means "gh could not reach GitHub / the service said later", not "the file does not match its attestation"
 _NETWORK = re.compile(r"no such host|dial tcp|i/o timeout|timed out|timeout|connection (refused|reset)|network is unreachable|could not resolve|temporary failure|tls handshake|no route to host|offline|HTTP 5\d\d|rate limit|unexpected EOF", re.I)
-_OLDGH = re.compile(r"unknown command|unknown subcommand|no such command|is not a (gh )?command|Usage:.*gh <command>", re.I)      # an old gh has no `attestation` command
+_OLDGH = re.compile(r"unknown command|unknown subcommand|unknown flag|no such command|is not a (gh )?command|Usage:.*gh <command>", re.I)      # an old gh has no `attestation` command (or no --source-ref)
+# PACKAGING-1627 F3: a gh that RAN and said the file does not verify. Checked FIRST: a text that matches both this and a "could not run" word counts as FAILED, because a failed check now installs when it is misread
+# as "could not run". Real gh 2.107 strings (captured 12-21, scratchpad gh_*.txt): a file without an attestation -> "HTTP 404: Not Found (https://api.github.com/repos/.../attestations/sha256:...)".
+_FAILED = re.compile(r"HTTP 404|no attestations? found|verification failed|failed to verify|does not match|did not match|no matching attestation", re.I)
 _NOLOGIN = re.compile(r"gh auth login|not logged in|authentication required|requires authentication|HTTP 401|bad credentials|GH_TOKEN", re.I)
 
 
-def attestation(path, env=None):
+def attestation(path, env=None, tag=None):
     """('verified' | 'failed' | 'skipped', note). RELEASE-686: whenever gh is installed and logged in the file is verified, also when it came from a mirror
     (the attestation is bound to the file's content, not to where it was fetched). 'skipped' = the check could not run (gh missing, not logged in, GitHub not reachable):
     --yes-unverified may go on. 'failed' = gh ran and said no: nothing overrides that."""
@@ -171,12 +174,19 @@ def attestation(path, env=None):
     gh = shutil.which("gh", path=env.get("PATH"))
     if not gh:
         return "skipped", "gh (the GitHub command line tool) is not installed"
-    r = subprocess.run([gh, "attestation", "verify", path, "-R", REPO, "--signer-workflow", SIGNER_WORKFLOW], capture_output=True, text=True, env=dict(env))
+    cmd = [gh, "attestation", "verify", path, "-R", REPO, "--signer-workflow", SIGNER_WORKFLOW]
+    if tag:
+        cmd += ["--source-ref", "refs/tags/" + tag]       # F7: an older genuine build served under the new name does not verify
+    r = subprocess.run(cmd, capture_output=True, text=True, env=dict(env))
     if r.returncode == 0:
         return "verified", "build attestation of the installer verified (gh)"
     out = (r.stderr or r.stdout).strip()
+    if _FAILED.search(out):
+        return "failed", "gh attestation verify FAILED: " + out[-300:]
     if _NETWORK.search(out):
         return "skipped", "gh could not reach GitHub to verify: " + out[-200:]
+    if re.search(r"unknown flag", out, re.I):      # L3: the attestation command exists, the --source-ref flag does not
+        return "skipped", "this gh is too old for --source-ref (update gh, then try again)"
     if _OLDGH.search(out) and "attestation" in out.lower():
         return "skipped", "this gh is too old: it has no `attestation` command (update gh, then try again)"
     if _NOLOGIN.search(out):      # not gated on `gh auth status`: it exits 1 when any saved account has a bad token although the active one works
@@ -184,7 +194,28 @@ def attestation(path, env=None):
     return "failed", "gh attestation verify FAILED: " + out[-300:]
 
 
-def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, unverified=False, fetch_json=http_json, base_url=None, env=None, windows=WINDOWS, tty=None):
+def script_sums(base, name, data, opener=None):
+    """PACKAGING-1627 F2: ('ok' | 'mismatch' | 'missing' | 'unavailable', note). Without gh nothing else checks the downloaded installer script, so it is compared with
+    the release's SHA256SUMS (the release workflow lists install.sh and install.ps1 there; older releases do not: 'missing')."""
+    try:
+        with (opener or urllib.request.urlopen)(urllib.request.Request(f"{base}/SHA256SUMS", headers={"User-Agent": "moe-cache-update"}), timeout=30) as r:
+            sums = r.read(MAX_SCRIPT).decode("utf-8", "replace")
+    except Exception as e:
+        return "unavailable", f"could not download {base}/SHA256SUMS: {e}"
+    want = None
+    for line in sums.splitlines():
+        p = line.split()
+        if len(p) == 2 and p[1].lstrip("*") == name:
+            want = p[0].lower()
+    if want is None:
+        return "missing", f"this release's SHA256SUMS has no line for {name} (releases before v0.4.0 do not list it)"
+    got = hashlib.sha256(data).hexdigest()
+    if got != want:
+        return "mismatch", f"the sha256 of the downloaded {name} ({got}) is not the one in SHA256SUMS ({want})"
+    return "ok", f"{name} matches the release's SHA256SUMS"
+
+
+def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, unverified=False, require_attestation=False, fetch_json=http_json, base_url=None, env=None, windows=WINDOWS, tty=None):
     """Returns a process exit code. version = the running moe-cache version; here = its folder (the repository root of the copy)."""
     env = os.environ if env is None else env
     layout = installed_layout(here, windows, env)
@@ -251,28 +282,44 @@ def apply(version, here, tag=None, yes=False, dry=False, allow_downgrade=False, 
             return 1
         with open(script, "wb") as f:
             f.write(data)
-        state, note = attestation(script, env)
+        state, note = attestation(script, env, tag)
         allow = unverified or env.get("MOE_CACHE_ALLOW_UNVERIFIED") == "1" or env.get("MOE_CACHE_SKIP_ATTESTATION") == "1"
+        strict = require_attestation or env.get("MOE_CACHE_REQUIRE_ATTESTATION") == "1"      # PACKAGING-1627: only the strict mode refuses a check that could not run
         if state == "failed":
             say(f"  NOT checked: who built {name} (build attestation): {note}")
-            say("moe-cache: REFUSED: the build attestation was checked and FAILED, so nothing was run or changed. --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 only cover a check that could not run (gh missing, not logged in, GitHub unreachable); they never override a failed one.")
+            say("moe-cache: REFUSED: the build attestation was checked and FAILED, so nothing was run or changed. A check that could not run (gh missing, not logged in, GitHub unreachable) does not stop an update; a failed one always does and nothing overrides it.")
             return 1
         if state == "verified":
             say("  checked: " + note + "; the installer checks the package's build attestation and sha256 the same way")
         else:
-            say(f"  checked:     nothing about who built {name} (only HTTPS to the server it came from); the installer will check the package against the release's SHA256SUMS (finds a damaged download)")
-            say(f"  NOT checked: who built {name} (build attestation): {note}")
-            if not allow:
-                say("moe-cache: REFUSED: the build attestation could not be checked, so nothing was run or changed. Log in with gh and try again, or accept the risk with"
-                    " --yes-unverified (or MOE_CACHE_ALLOW_UNVERIFIED=1). Check by hand: gh attestation verify FILE -R " + REPO)
+            sstate, snote = script_sums(base, name, data)
+            if sstate == "mismatch":
+                say(f"  NOT checked: who built {name} (build attestation): {note}")
+                say(f"moe-cache: REFUSED: {snote}. Nothing was run or changed.")
                 return 1
-            say("  WARNING: going on without the build attestation because --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given.")
+            who = "" if default_base else f" (from {base}: that server is trusted)"
+            if sstate == "ok":
+                say(f"  checked:     {snote}{who} (finds a damaged download; a release changed by someone with access to it would not be caught)")
+            else:
+                say(f"  NOT checked: {name} itself: {snote}. It is run as downloaded (HTTPS to {'the server it came from' if not default_base else 'github.com'}){who}")
+            say(f"  NOT checked: who built {name} (build attestation): {note}")
+            if strict:
+                say("moe-cache: REFUSED: --require-attestation / MOE_CACHE_REQUIRE_ATTESTATION=1 is set and the build attestation could not be checked, so nothing was run or changed."
+                    " Log in with gh and try again. Check by hand: gh attestation verify FILE -R " + REPO)
+                return 1
+            if allow:
+                say("  WARNING: going on without the build attestation because --yes-unverified / MOE_CACHE_ALLOW_UNVERIFIED=1 was given.")
+            else:
+                say("  going on: the installer will check the package against the release's SHA256SUMS (finds a damaged download); the build is NOT checked, so a release changed by someone with access to it would not be caught."
+                    " Install gh and run gh auth login to check the build as well; --require-attestation (or MOE_CACHE_REQUIRE_ATTESTATION=1) insists on it: add it to unattended `update --apply --yes` runs")
         ibase = None if default_base else base
         if ibase and ibase.startswith("file://") and layout["kind"] == "windows":      # install.ps1 takes a folder, not a file:// address
             ibase = urllib.request.url2pathname(ibase[len("file://"):]).lstrip("\\") if re.match(r"file:///[A-Za-z]:", ibase) else urllib.request.url2pathname(ibase[len("file://"):])
         argv, run_env = installer_command(layout, script, tag, env, ibase)
         if state != "verified" and allow:
-            run_env["MOE_CACHE_ALLOW_UNVERIFIED"] = "1"      # the installer checks the package itself and would refuse the same way
+            run_env["MOE_CACHE_ALLOW_UNVERIFIED"] = "1"      # the installer says the same warning for the package
+        if strict:
+            run_env["MOE_CACHE_REQUIRE_ATTESTATION"] = "1"   # the installer then insists on the package's attestation too
         rc = subprocess.call(argv, env=run_env)
         if rc:
             say(f"moe-cache: the installer stopped (exit {rc}); it puts the previous install back, so you still have {version}.")

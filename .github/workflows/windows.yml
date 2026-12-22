@@ -296,7 +296,9 @@ jobs:
           Pop-Location
           $md = Get-Content (Get-ChildItem "$env:RUNNER_TEMP\bench out\*.md" | Select-Object -First 1).FullName -Raw
           if ($rc -ne 0) { throw "bench-report exit $rc" }
-          if ($md -notmatch "Checks: tokens IDENTICAL; plugin active yes") { throw "bench-report: tokens not identical or the plugin was not active" }
+          # TOOLS-1629 (owner 12-21 "same meaning, not same text"): the plugin was active and the answers are readable; identical text is the --exact promise, proved by the identity job (tests/identity.sh), not here.
+          # Run order A B B A can give the same two texts on both sides (the server varies with the run's place in time): that is "SAME TEXTS", not a failure.
+          if ($md -notmatch "Checks: tokens (IDENTICAL|SAME TEXTS[^;]*|DIFFERENT); answers readable yes; plugin active yes") { throw "bench-report: the answers were not readable or the plugin was not active" }
           if ($md -notmatch "\*\*Backend\*\* \| \*\*CPU only\*\*") { throw "bench-report: backend line wrong for the CPU release" }
           if ($md -match [regex]::Escape($env:USERNAME) -or $md -match [regex]::Escape($env:USERPROFILE)) { throw "bench-report: user name or home folder in the report" }
 

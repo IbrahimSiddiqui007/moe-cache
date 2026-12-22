@@ -39,6 +39,12 @@ s = mb.summarize([run("stock", "a"), run("moe-cache", "a", 20.0), run("moe-cache
 check(s["identity"] == "IDENTICAL" and s["decode_x"] == 2.1 and s["moe-cache"]["decode_runs"] == [20.0, 22.0], "identity IDENTICAL, ratio 2.1x")
 check(mb.summarize([run("stock", "a"), run("moe-cache", "b")], exact=True)["identity"] == "DIFFERENT", "identity DIFFERENT")
 check(mb.summarize([run("stock", "a"), run("moe-cache", "b")], exact=False)["identity"] == "n/a (approximate mode)", "identity n/a for --fast")
+# TOOLS-1629: ABBA with the text changing by place in time (Windows CI 12-21): the same two texts on both sides are not DIFFERENT
+sT = mb.summarize([run("stock", "a"), run("moe-cache", "a"), run("moe-cache", "b"), run("stock", "b")], exact=True)
+check(sT["identity"].startswith("SAME TEXTS") and "2 different texts" in sT["identity"] and sT["readable"] is True, f"TOOLS-1629: the same two texts on both sides: SAME TEXTS, readable ({sT['identity'][:60]})")
+check(mb.summarize([run("stock", "a"), run("moe-cache", "a"), run("moe-cache", "c"), run("stock", "b")], exact=True)["identity"] == "DIFFERENT", "TOOLS-1629: a text only on one side is still DIFFERENT")
+check(mb.summarize([run("stock", "log log log log.: log log log log.:"), run("moe-cache", "log log log log.: log log log log.:")], exact=True)["readable"] is False, "TOOLS-1629: a loop on both sides is not readable")
+check(mb.summarize([run("stock", ""), run("moe-cache", "")], exact=True)["readable"] is False, "TOOLS-1629: empty answers are not readable")
 check(mb.summarize([run("stock", "a"), {"mode": "moe-cache", "error": "x"}], exact=True)["identity"].startswith("not checked"), "identity not checked when a side failed")
 
 # 4. the whole command with fakes: sections in order, privacy, files, exit codes

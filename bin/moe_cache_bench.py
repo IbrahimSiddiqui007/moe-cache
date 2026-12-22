@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.append(os.path.join(os.path.dirname(HERE), "tools"))      # tools/conversation_bench.py (--chat); both kits have tools/ next to bin/
 import moe_cache as mc  # noqa: E402
+import moe_cache_probe as pr  # noqa: E402  (looping(): the one definition of a loop, shared with the start check and the long-prompt check)
 import moe_cache_record as rec  # noqa: E402
 from moe_cache_wintool import win_tool  # noqa: E402  (AUD-034: Windows tools by their System32 path)
 
@@ -575,7 +576,16 @@ def summarize(runs, exact):
     elif not texts["stock"] or not texts["moe-cache"]:
         out["identity"] = "not checked (a side has no successful run)"
     else:
-        out["identity"] = "IDENTICAL" if texts["stock"] == texts["moe-cache"] and len(texts["stock"]) == 1 else "DIFFERENT"
+        # TOOLS-1629: the run order is A B B A and the server's text can change with the run's place in time on a runner (Windows CI 12-21: stock#1 = moe-cache#1 = one text,
+        # moe-cache#2 = stock#2 = another: stock differed from stock). The SAME texts on both sides are not a plugin difference.
+        if texts["stock"] == texts["moe-cache"] and len(texts["stock"]) == 1:
+            out["identity"] = "IDENTICAL"
+        elif texts["stock"] == texts["moe-cache"]:
+            out["identity"] = f"SAME TEXTS (the same {len(texts['stock'])} different texts on both sides: the server varies from run to run, not the plugin)"
+        else:
+            out["identity"] = "DIFFERENT"
+    # owner 12-21 "same meaning, not same text": the answers must be readable (not empty, not a loop); identical text is only the --exact promise (tests/identity.sh)
+    out["readable"] = all(t.strip() and not pr.looping(t) for m in texts for t in texts[m]) if any(texts.values()) else True
     ratio = lambda k: round(out["moe-cache"][k] / out["stock"][k], 2) if out["moe-cache"][k] and out["stock"][k] else None
     out["decode_x"], out["prefill_x"] = ratio("decode"), ratio("prefill")
     out["plugin_active"] = any(r.get("plugin_active") for r in side["moe-cache"])
@@ -655,7 +665,7 @@ def report_md(d, record_json=None):
                 f"| cache hit rate | | {v(s['moe-cache']['hit_rate'], ' %')} | |",
                 f"| read from the drive | | {v(s['moe-cache']['gb_read'], ' GB')} | |",
                 ""]),
-             f"Checks: tokens {s['identity']}; plugin active {'yes' if s['plugin_active'] else 'NO'}; order {' / '.join(d['order'])}",
+             f"Checks: tokens {s['identity']}; answers readable {'yes' if s.get('readable', True) else 'NO'}; plugin active {'yes' if s['plugin_active'] else 'NO'}; order {' / '.join(d['order'])}",
              ]
     if d["notes"]:
         lines += ["", "Notes:"] + [f"- {n}" for n in d["notes"]]

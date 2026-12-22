@@ -8,7 +8,7 @@
   moe_cache.py doctor  [MODEL.gguf] [--llama-server PATH] [--ram GB]       the same as check (preflight: GPU, driver, RAM, disk, llama-server; what to fix)
   moe_cache.py check   [MODEL.gguf] [--llama-server PATH] [--ram GB]       check that this machine, llama-server and the model are ready
   moe_cache.py update --check                                            is a newer moe-cache or llama.cpp out? (downloads nothing)
-  moe_cache.py update --apply [--tag vX.Y.Z] [--allow-downgrade] [--yes] [--yes-unverified] [--dry-run]   install the newer release (sha256 always, attestation unless --yes-unverified; Linux keeps the old version)
+  moe_cache.py update --apply [--tag vX.Y.Z] [--allow-downgrade] [--yes] [--require-attestation] [--dry-run]   install the newer release (sha256 always, the build attestation when gh can, insisted on with --require-attestation; Linux keeps the old version)
   moe_cache.py bench-report MODEL.gguf [--ram GB] [--flush-from DIR]     stock vs moe-cache on this machine; a report to paste into a GitHub issue (docs/guides/share-your-numbers.md)
   moe_cache.py bench-record collect|monitor|assemble|validate|card|ingest|ingest-issue|claim|board|lint|replay     the benchmark record (docs/reference/benchmark-template.md): VRAM, RAM, CPU, settings, versions
   moe_cache.py learn   MODEL.gguf [options]                                build a warm-start profile from a set of prompts
@@ -2978,7 +2978,7 @@ def probe_check(probe, seen, p):
         elif not cached and probe.get("say_ok"):
             say(probe["say_ok"], err=True)
         elif not cached:
-            say(f"moe-cache: start check passed ({time.monotonic() - t0:.1f} s, remembered for these settings; a first request costs this anyway on a cold model)", err=True)
+            say(f"moe-cache: start check passed ({time.monotonic() - t0:.1f} s, remembered for these settings; about half of it a first request would pay on a cold model anyway)", err=True)
         START_CHECK_DONE.set()
         return True
     seen["probe_bad"] = why
@@ -3175,6 +3175,7 @@ def say_exit(rc, seen, with_ready):
     if seen.get("user_escalated") and not quiet:
         say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
+    quiet = quiet or (bool(seen.get("user_stop")) and rc == 1)       # LAUNCHER-1623: llama-server's own exit code 1 after a SIGTERM / Ctrl-C we asked for is a clean stop; a signal death (SIGKILL, SIGSEGV) after the stop is still said (tests/launcher_audit_fixes_test.py)
     if rc not in (0, None) and not quiet:
         say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
 
@@ -4588,7 +4589,24 @@ def server(argv):
         say(f"moe-cache: start check: could not plan at -ub 2048 ({type(e).__name__}: {e}); the plan stays", err=True)
     if not a.dry_run:
         plan_file_stage(a, plan)                      # the final plan (after the canary), and not over the file of a server that already holds the port
+    plan.a.start_check_replan = make_replan_2048(full_argv, plan)
     return run_launch_plan(plan)
+
+
+def make_replan_2048(full_argv, plan):
+    """ENGINE-1617: the start check's one restart at -ub 2048 plans again (placement for the smaller compute buffer), without measuring (stored picks).
+    ENGINE-1617c L3: --retune is dropped and the first plan's fit-probe budget is shared (no fresh budget). Returns None / (cmd, env) like the hook the start check calls."""
+    _fa = list(full_argv)
+    def _replan_2048():
+        a3, e3, v3 = parse_server(_with_ub_2048(_fa))
+        a3.autotune_probe = False
+        a3.retune = False
+        a3.fit_budget = fit_budget_for(plan.a)
+        p3 = launch_plan(a3, e3, v3, machine=plan.machine, quiet=True)
+        if p3.commit_refusal:
+            return None
+        return p3.cmd, dict(os.environ, **dict(p3.env + p3.key_env))
+    return _replan_2048
 
 
 def _replan_from_stored(full_argv, machine=None):
@@ -11277,14 +11295,16 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
     key1 = pr.cache_key(model, cmd, env)
     can_retry = bool(pr.retry_cmd(cmd, ub_user, lp))
     probe = {"settings": settings(cmd)}
+    long_probe = str(os.environ.get("MOE_CACHE_START_CHECK_LONG", "")).lower() in ("1", "on", "true", "yes") and long_probe_fits(cmd, ub_n)
     def first_run():
-        kind, why, cached, text = pr.run_full(post, pdir, key1, ub_n)
+        kind, why, cached, text = pr.run_full(post, pdir, key1, ub_n, long_chunk=long_probe)
         probe["first"] = (kind, why, text)
-        if kind == "ok":
+        if kind in ("ok", "indeterminate"):
             return True, "", cached
         if kind == "unchecked":
             return True, why, cached
         if kind == "wrong" and not can_retry:
+            pr.cache_put(pdir, key1, "indeterminate", why)          # a note, not a pass: the next start does not ask again but is not told the settings were checked
             return True, f"start check: {why}; with your own settings (or no long-prompt mode) there is no safe setting to compare with, so this is only a note", cached
         return False, why, cached
     probe["run"] = first_run
@@ -11292,10 +11312,19 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
         new = pr.retry_cmd(cmd, ub_user, lp)
         if not new:
             return None
-        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048 (the placement of the -ub 4096 plan is kept, not re-planned; `--ub 2048` on its own plans the GPU split again)", err=True)
-        key2 = pr.cache_key(model, new, env)
+        env2, how = env, "the placement of the -ub 4096 plan is kept, not re-planned; `--ub 2048` on its own plans the GPU split again"
+        rp = getattr(a, "start_check_replan", None)
+        if rp:
+            try:
+                r = rp()
+                if r and str(arg_after(r[0], "-ub", "--ubatch-size")) == "2048" and arg_after(r[0], "--port") == arg_after(cmd, "--port"):
+                    new, env2, how = r[0], r[1], "planned again for -ub 2048: the smaller compute buffer frees GPU memory, so the GPU split is decided again"
+            except Exception:
+                pass
+        say(f"moe-cache: start check: llama-server answered a plain 8-token request with {why} at -ub {ub_n} (the long-prompt mode; issue 4): starting again once at -ub 2048 ({how})", err=True)
+        key2 = pr.cache_key(model, new, env2)
         def run_again():
-            kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048)
+            kind, why2, cached, text = pr.run_full(post, pdir, key2, 2048, long_chunk=long_probe)
             k1, w1, t1 = probe.get("first", ("garbage", why, ""))
             if kind == "ok":
                 pr.cache_put(pdir, key1, "bad", w1)
@@ -11303,18 +11332,28 @@ def start_check_config(a, cmd, env, model, port, api_key, extra, ub_asked):
             if kind == "unchecked":
                 return True, why2, cached
             if kind == "wrong" and k1 == "wrong" and text == t1:
-                pr.cache_put(pdir, key1, "ok", "same answer at both settings")
-                return True, ("start check: the same answer at -ub 4096 and -ub 2048 (not the expected count): this model's own answer, not the long-prompt mode; the check passed; "
+                pr.cache_put(pdir, key1, "indeterminate", "same wrong answer at both settings: the model's own answer; not a pass")
+                return True, ("start check: the same answer at -ub 4096 and -ub 2048 (not the expected count): this model's own answer, not the long-prompt mode; the check could not tell, so it is not a pass; "
                               "this start keeps -ub 2048, the next one uses the planned -ub"), cached
             if kind == "wrong":
-                pr.cache_put(pdir, key1, "ok", "wrong at both settings, answers differ: no evidence against the mode")
+                pr.cache_put(pdir, key1, "indeterminate", "wrong at both settings, answers differ: no evidence against the mode, and no pass either")
                 return True, ("start check: neither setting continued the count and the answers differ (rounding differs with -ub): no evidence against the long-prompt mode, so it is NOT turned "
                               "off for this file; this start keeps -ub 2048, the next one uses the planned -ub (a note, not a refusal)"), cached
             return False, why2, cached
         probe["run_again"] = run_again
         probe["say_ok"] = "moe-cache: start check passed at -ub 2048; -ub 4096 stays off for these settings until the model file, server build or plugin changes"
-        return new, env
+        return new, env2
     return {"probe": probe, "retry": retry}
+
+
+def long_probe_fits(cmd, ub):
+    """ENGINE-1617c L4: the optional long start-check prompt (about ub + 420 tokens) has to fit ONE slot: -c is split over -np slots unless the KV cache is unified (-kvu)."""
+    try:
+        c = int(arg_after(cmd, '-c', '--ctx-size') or 0)
+        n = 1 if ({"-kvu", "--kv-unified"} & set(cmd)) else max(1, int(arg_after(cmd, '-np', '--parallel') or 1))
+    except (TypeError, ValueError):
+        return False
+    return c // n >= ub + 600
 
 
 def warm_save_wait(n_tokens, last_tokens, bytes_per_token, poll=10, idle_polls=2, per_gb=20, small_wait=180, small_per_gb=30, small_cap=600):
@@ -13399,12 +13438,13 @@ def update_cmd(argv):
     ap.add_argument("--tag", help="with --apply: a release tag (vX.Y.Z) instead of the newest stable one")
     ap.add_argument("--yes", action="store_true", help="with --apply: do not ask")
     ap.add_argument("--allow-downgrade", action="store_true", help="with --apply: install a release older than the running one (refused without this)")
-    ap.add_argument("--yes-unverified", action="store_true", help="with --apply: go on although the build attestation cannot be checked (gh missing / not logged in); sha256 is always checked")
+    ap.add_argument("--require-attestation", action="store_true", help="with --apply: refuse unless gh verified the build attestation (the strict mode; without it a missing gh does not stop the update: the sha256 of the installer script and of the package are checked, the build is not). Add it to unattended update --apply --yes runs")
+    ap.add_argument("--yes-unverified", action="store_true", help="kept for old command lines: a check that could not run no longer needs it, it only changes the wording to a warning (--require-attestation is the strict mode); sha256 is always checked")
     ap.add_argument("--dry-run", action="store_true", help="with --apply: say what would happen, download nothing")
     a = ap.parse_args(argv)
     if a.apply:
         from moe_cache_update import apply as apply_update
-        return apply_update(VERSION, HERE, tag=a.tag, yes=a.yes, dry=a.dry_run, allow_downgrade=a.allow_downgrade, unverified=a.yes_unverified)
+        return apply_update(VERSION, HERE, tag=a.tag, yes=a.yes, dry=a.dry_run, allow_downgrade=a.allow_downgrade, unverified=a.yes_unverified, require_attestation=a.require_attestation)
     def tag(url):
         try:
             req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": f"moe-cache/{VERSION}"})

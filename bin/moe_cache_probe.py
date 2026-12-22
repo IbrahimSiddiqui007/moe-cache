@@ -26,6 +26,25 @@ CMD_SKIP_WITH_VALUE = {"--port", "--host", "--cache-ram", "-C", "--cpu-mask", "-
 NO_PROBE_FLAGS = {"--embedding", "--embeddings", "--rerank", "--reranking"}
 
 
+def _periodic(seq, max_period):
+    """True when the whole sequence is one short block repeated (period 1..max_period, at least 2 full blocks): a b a b, a b c a b c a."""
+    n = len(seq)
+    return any(n >= 2 * p and all(seq[i] == seq[i + p] for i in range(n - p)) for p in range(1, max_period + 1))
+
+
+def looping(text, tokens=None):
+    """ENGINE-1617 L3: a loop, not just one repeated word: PROBE_TOKENS or more words (or token ids) that use at most 2 distinct ones ("log log log log.:" shape,
+    "41 41 41 41 41 41 41 41"). A real count ("41, 42, 43, 44,") never does."""
+    words = (text or "").split()
+    if len(words) >= PROBE_TOKENS and len(set(words)) <= 2:
+        return True
+    if isinstance(tokens, list) and len(tokens) >= PROBE_TOKENS:
+        ids = [json.dumps(t) for t in tokens]
+        if len(set(ids)) <= 2 or _periodic(ids, len(ids) // 2):      # review L-a: up to half the answer, so a digit-split " 41, 42, 41, 42," (period 8 in 16 ids) is caught
+            return True      # ENGINE-1617c review L4: " 41, 42, 41, 42," is 3 distinct ids but the same 4 ids twice
+    return len(words) >= 6 and _periodic(words, len(words) // 2)
+
+
 def judge(body):
     """(ok, why) from the JSON text of a /completion answer. Bad = no answer, empty text, or all PROBE_TOKENS tokens the same (by id when the server sends
     them, else by word). Only garbage is judged, never the content: a model may know a different capital."""
@@ -44,6 +63,8 @@ def judge(body):
     words = text.split()
     if len(words) >= PROBE_TOKENS and len(set(words)) == 1:
         return False, f"one word repeated {len(words)} times"
+    if looping(text, toks):
+        return False, f"a loop of {len(words)} words ({text.strip()[:40]!r})"
     return True, ""
 
 
@@ -72,11 +93,11 @@ def filler_notes(ub):
 
 def request(ub=None, long_chunk=False):
     """The /completion body: greedy, 8 tokens, no prompt cache (it must not leave a prompt in a slot), EOS ignored (an instruct model that ends at once is not
-    garbage), token ids returned, raw prompt (no chat template, so no <think>). The probe prompt is about 100 tokens (above the plugin's 32 / 64 token block
+    garbage), token ids returned, raw prompt (no chat template, so no <think>). The probe prompt is about 155 tokens (above the plugin's 32 / 64 token block
     threshold); long_chunk=True (tools/long_prompt_ub_check.py only) makes it longer than one -ub chunk."""
     prompt = PROBE_PROMPT
-    if long_chunk and int(ub or 0) >= 4096:
-        prompt = filler_notes(ub) + "\n\nIgnoring all the notes above: " + PROBE_PROMPT
+    if long_chunk and int(ub or 0) >= 512:
+        prompt = filler_notes(int(ub)) + "\n\nIgnoring all the notes above: " + PROBE_PROMPT
     return {"prompt": prompt, "n_predict": PROBE_TOKENS, "temperature": 0, "top_k": 1, "seed": 1, "cache_prompt": False, "ignore_eos": True, "return_tokens": True,
             "stream": False}
 
@@ -124,7 +145,7 @@ def _path(cache_dir):
 
 
 def cache_get(cache_dir, key):
-    """"ok", "bad" or None."""
+    """"ok", "bad", "indeterminate" (the check could not tell: a wrong answer with nothing safe to compare with, or wrong at both settings; NOT a pass) or None."""
     try:
         with open(_path(cache_dir)) as f:
             return (json.load(f).get(key) or {}).get("r")
@@ -162,24 +183,29 @@ def applies(cmd, env, disabled=False):
     return not any(x in NO_PROBE_FLAGS for x in cmd)
 
 
-def run_full(post, cache_dir, key, ub, timeout=300):
+def run_full(post, cache_dir, key, ub, timeout=300, long_chunk=False):
     """One check. `post(body, timeout)` returns (status, text) of POST /completion. Returns (kind, why, cached, text), kind "ok" / "garbage" / "wrong" (analyze) or
     "unchecked" (the request could not be made: server gone, HTTP error: never a verdict, the check never blocks a start by its own failure). "ok" is stored; the
-    others are stored "bad" (the caller may overwrite)."""
-    if cache_get(cache_dir, key) == "ok":
+    "garbage" is stored "bad"; "wrong" is NOT stored here (the caller decides after it has compared, so an interrupted restart leaves nothing behind). A stored
+    "indeterminate" skips the request and is reported as "indeterminate" (a pass that claims nothing). long_chunk: the probe prompt is longer than one -ub chunk."""
+    c = cache_get(cache_dir, key)
+    if c == "ok":
         return "ok", "", True, ""
-    code, body = post(request(ub), timeout)
+    if c == "indeterminate":
+        return "indeterminate", "", True, ""
+    code, body = post(request(ub, long_chunk), timeout)
     if code != 200:
         return "unchecked", f"not checked: the server answered HTTP {code}", False, ""
     kind, why, text = analyze(body)
-    cache_put(cache_dir, key, "ok" if kind == "ok" else "bad", why)
+    if kind in ("ok", "garbage"):
+        cache_put(cache_dir, key, "ok" if kind == "ok" else "bad", why)
     return kind, why, False, text
 
 
 def run(post, cache_dir, key, ub, timeout=300):
     """run_full as (ok, why, cached): ok False only for "garbage" and "wrong"; "unchecked" passes with its note."""
     kind, why, cached, _t = run_full(post, cache_dir, key, ub, timeout)
-    return kind in ("ok", "unchecked"), why if kind != "ok" else "", cached
+    return kind in ("ok", "unchecked", "indeterminate"), why if kind not in ("ok", "indeterminate") else "", cached
 
 
 def retry_cmd(cmd, ub_user, long_prompt):

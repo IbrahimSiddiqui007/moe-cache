@@ -82,19 +82,30 @@ open(os.path.join(dl, "SHA256SUMS"), "w").write(hashlib.sha256(open(os.path.join
 rc, out = run(dl, "9.9.3", MOE_CACHE_ALLOW_UNVERIFIED="1")
 check(rc != 0 and "link to a file name beside it" in out and not os.path.exists(prefix), "a tarball with a symlink member is refused before it is unpacked")
 
-# ---- RELEASE-686: the build attestation. Without it the install stops unless the user asked for it; the sha256 is checked either way.
+# ---- RELEASE-686 / PACKAGING-1627: the build attestation. A check that could not run (no gh) no longer stops the install (owner box E-242): the sha256 is checked either way and the
+# output says what was not checked; --require-attestation / MOE_CACHE_REQUIRE_ATTESTATION=1 is the strict mode; a verification that ran and FAILED always refuses.
 rA = release("9.9.1")
-def refused(label, **extra):
-    rc, out = run(rA, "9.9.1", **extra)
-    check(rc != 0 and "REFUSED" in out and "NOT checked: who built the file" in out and "checked:     sha256" in out and "--yes-unverified" in out
+def refused(label, strict=True, **extra):
+    rc, out = run(rA, "9.9.1", *(["--require-attestation"] if strict else []), **extra)
+    check(rc != 0 and "REFUSED" in out and "NOT checked: who built the file" in out and "checked:     sha256" in out
           and not os.path.exists(prefix) and not os.path.exists(shim), f"{label}: refused, says what was and was not checked, nothing installed")
     return out
-out = refused("gh not installed", PATH=NOGH)
-check("is not installed" in out, "...reason named: gh not installed")
-out = refused("gh not logged in", FAKE_GH_AUTH="1")
+out = refused("gh not installed (strict)", PATH=NOGH)
+check("is not installed" in out and "--require-attestation" in out, "...reason named: gh not installed")
+out = refused("gh not logged in (strict)", FAKE_GH_AUTH="1")
 check("not logged in" in out, "...reason named: not logged in")
-out = refused("gh verify fails", FAKE_GH_VERIFY="1")
+out = refused("gh verify fails", strict=False, FAKE_GH_VERIFY="1")
 check("verify FAILED" in out, "...reason named: verify failed")
+rc, out = run(rA, "9.9.1", PATH=NOGH)
+check(rc == 0 and "installing on the sha256 check alone" in out and "NOT checked: who built the file" in out and "checked:     sha256" in out and "sha256 matches" in out and os.access(shim, os.X_OK),
+      "PACKAGING-1627: no gh and no flag: installs on the sha256 check, and the output says the attestation was not checked and how to check it")
+rc, out = run(rA, "9.9.1", "--uninstall"); check(rc == 0, "...(uninstalled again)")
+rc, out = run(rA, "9.9.1", MOE_CACHE_REQUIRE_ATTESTATION="1", PATH=NOGH)
+check(rc != 0 and "REFUSED" in out and not os.path.exists(prefix), "MOE_CACHE_REQUIRE_ATTESTATION=1 is the strict mode as well")
+rc, out = run(rA, "9.9.1", "--require-attestation", "--yes-unverified", PATH=NOGH)
+check(rc != 0 and "REFUSED" in out and not os.path.exists(prefix), "--require-attestation wins over --yes-unverified")
+rc, out = run(release("9.9.1", tamper=True), "9.9.1", PATH=NOGH)
+check(rc != 0 and "REFUSED" in out and "sha256" in out and not os.path.exists(prefix), "PACKAGING-1627: no gh does NOT mean no sha256: a wrong hash is refused")
 open(GH_LOG, "w").close()
 rc, out = run(rA, "9.9.1", "--dry-run")
 check(rc == 0 and open(GH_LOG).read() == "", "--dry-run asks gh nothing and installs nothing")
@@ -109,11 +120,14 @@ rc, out = run(rA, "9.9.1", "--yes-unverified", PATH=NOGH)
 check(rc == 0 and "WARNING: continuing without the build attestation" in out and "NOT checked" in out and os.access(shim, os.X_OK), "--yes-unverified with no gh: installs, with a warning that says what was not checked")
 rc, out = run(rA, "9.9.1", "--uninstall"); check(rc == 0, "...(uninstalled again)")
 rc, out = run(rA, "9.9.1", MOE_CACHE_ALLOW_UNVERIFIED="1", FAKE_GH_VERIFY="1")
-check(rc != 0 and "REFUSED" in out and "FAILED" in out and "never override" in out and not os.path.exists(prefix), "MOE_CACHE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED")
+check(rc != 0 and "REFUSED" in out and "FAILED" in out and "nothing overrides it" in out and not os.path.exists(prefix), "MOE_CACHE_ALLOW_UNVERIFIED=1 does NOT override a verification that ran and FAILED")
 rc, out = run(rA, "9.9.1", "--yes-unverified", FAKE_GH_VERIFY="1")
-check(rc != 0 and "never override" in out and not os.path.exists(prefix) and not os.path.exists(shim), "--yes-unverified does NOT override a failed verification either")
+check(rc != 0 and "nothing overrides it" in out and not os.path.exists(prefix) and not os.path.exists(shim), "--yes-unverified does NOT override a failed verification either")
+rc, out = run(rA, "9.9.1", "--require-attestation", FAKE_GH_VERIFY="1", FAKE_GH_MSG="dial tcp: lookup api.github.com: no such host")
+check(rc != 0 and "REFUSED" in out and "could not reach GitHub" in out and not os.path.exists(prefix), "GitHub unreachable (the check could not run), strict: refused")
 rc, out = run(rA, "9.9.1", FAKE_GH_VERIFY="1", FAKE_GH_MSG="dial tcp: lookup api.github.com: no such host")
-check(rc != 0 and "REFUSED" in out and "could not reach GitHub" in out and not os.path.exists(prefix), "GitHub unreachable (the check could not run), no flag: refused")
+check(rc == 0 and "installing on the sha256 check alone" in out and "could not reach GitHub" in out and os.access(shim, os.X_OK), "PACKAGING-1627: GitHub unreachable, no flag: installs on the sha256 check")
+rc, out = run(rA, "9.9.1", "--uninstall"); check(rc == 0, "...(uninstalled again)")
 rc, out = run(rA, "9.9.1", "--yes-unverified", FAKE_GH_VERIFY="1", FAKE_GH_MSG="dial tcp: lookup api.github.com: no such host")
 check(rc == 0 and "WARNING" in out and "could not reach GitHub" in out and os.access(shim, os.X_OK), "a verify that could not run (GitHub unreachable) + --yes-unverified: installs, with a warning")
 rc, out = run(rA, "9.9.1", "--uninstall"); check(rc == 0, "...(uninstalled again)")
@@ -278,5 +292,35 @@ rc, out = run2(r3, "9.9.3", "--force"); check(rc == 0 and "already unpacked" not
 # ---- item 9: an https download address keeps curl on https through redirects
 check("--proto '=https' --proto-redir '=https'" in _sh and 'case "$REL_BASE" in https://*) CURLP=' in _sh, "curl is told to stay on https (--proto / --proto-redir) for an https download address")
 
+# ---- PACKAGING-1627 review F3 / F7 / F8: real gh 2.107 failure strings (captured 12-21), the failed text wins, the tag is pinned, a mirror is named as trusted
+REAL = {
+    "no attestation (HTTP 404)": ('Error: HTTP 404: Not Found (https://api.github.com/repos/IbrahimSiddiqui007/moe-cache/attestations/sha256:5891?per_page=30)', "failed"),
+    "offline (proxy)": ('Error: Get "https://api.github.com/repos/IbrahimSiddiqui007/moe-cache/attestations/sha256:5891": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused', "skipped"),
+    "bad token (401)": ('Error: HTTP 401: Bad credentials (https://api.github.com/repos/IbrahimSiddiqui007/moe-cache/attestations/sha256:5891)', "skipped"),
+    "old gh without --source-ref": ('unknown flag: --source-ref', "skipped"),
+    "wrong tag (real gh 2.107, captured by the critic)": ('Error: expected SourceRepositoryRef to be refs/tags/v0.4.0, got refs/tags/v0.3.10.2', "failed"),
+    "wrong workflow (real gh 2.107, captured by the critic)": ('Error: verifying with issuer "sigstore.dev"', "failed"),
+    "old gh": ('unknown command "attestation verify x -R y" for "gh"', "skipped"),
+    "failed text that also has a network word": ('Error: HTTP 404: Not Found; the request timed out once before', "failed"),
+    "explicit verification failure": ('Error: verification failed: the attestation does not match the file', "failed"),
+}
+shutil.rmtree(prefix, ignore_errors=True)
+for _p in (shim,):
+    if os.path.lexists(_p): os.remove(_p)      # a leftover of the earlier cases in this test folder (a command that is not ours is left alone)
+for label, (msg, want) in REAL.items():
+    rc, out = run(rA, "9.9.1", FAKE_GH_VERIFY="1", FAKE_GH_MSG=msg)
+    if want == "failed":
+        check(rc != 0 and "verify FAILED" in out and "nothing overrides it" in out and not os.path.exists(prefix), f"F3: real gh text '{label}' is a FAILED check: refused, nothing installed")
+    else:
+        check(rc == 0 and "installing on the sha256 check alone" in out and os.access(shim, os.X_OK), f"F3: real gh text '{label}' is a check that could not run: installs on the sha256")
+        run(rA, "9.9.1", "--uninstall")
+rc, out = run(rA, "9.9.1", FAKE_GH_VERIFY="1", FAKE_GH_MSG="unknown flag: --source-ref")
+check("too old for --source-ref" in out, "L3: install.sh: a gh without --source-ref gets its own wording")
+run(rA, "9.9.1", "--uninstall")
+open(GH_LOG, "w").close()
+rc, out = run(rA, "9.9.1")
+check("--source-ref refs/tags/v9.9.1" in open(GH_LOG).read(), "F7: gh attestation verify is called with --source-ref refs/tags/<MOE_CACHE_REF>")
+check("that server is trusted" in out, "F8: a mirror (MOE_CACHE_BASE_URL) is named as trusted")
+run(rA, "9.9.1", "--uninstall")
 check(subprocess.run(["bash", "-n", os.path.join(HERE, "install.sh")]).returncode == 0, "install.sh parses")
 print("FAIL" if fails else "PASS", f"({len(fails)} failed)"); sys.exit(1 if fails else 0)

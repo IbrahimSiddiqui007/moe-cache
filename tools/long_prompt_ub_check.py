@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """TEST-1619 (issue 4): the long-prompt path with a forced -ub 4096, always exercised. Starts llama-server on a small model at -ub 2048 and at -ub 4096 (CPU: -ngl 0 --device none),
 sends the start-check request (bin/moe_cache_probe.py: it must pass at both) and one prompt of more than one 4096 chunk (greedy, no prompt cache), and compares: both
-answers pass the garbage check and are the same text. A model, a build or a kernel that gives garbage or another answer only at -ub 4096 fails here, on CPU, in CI.
+answers pass the garbage and loop checks (empty, one word repeated, 2 words looping) and the long answer is judged by MEANING (owner 12-21: same meaning, not same text): if the count continues with 41 at one
+-ub and not at another it fails; a readable but different text is only a note, and so is "no -ub continued the count". A model, a build or a kernel that gives garbage, a loop or the wrong meaning only at -ub 4096 fails here, on CPU, in CI.
 This does NOT exercise the plugin's GPU block or a GPU kernel (a CPU run has neither; the PC gate list in sessions/launcher-1/files/issue4/pc_gate_list_1619.md does).
    python3 tools/long_prompt_ub_check.py --llama-server llama.cpp/build/bin/llama-server --model granite.gguf [--ubs 2048,4096] [--ctx 8192] [--json out.json]
-Exit 0 = pass, 1 = a difference or garbage, 2 = could not run (no server / model)."""
-import argparse, json, os, signal, socket, subprocess, sys, tempfile, time, urllib.request
+Exit 0 = pass, 1 = garbage, no count with --require-count, a loop, a meaning that differs between -ub values or a failed check, 2 = could not run (no server / model)."""
+import argparse, json, os, re, signal, socket, subprocess, sys, tempfile, time, urllib.request
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache_probe as pr  # noqa: E402
@@ -23,11 +24,42 @@ def post(port, path, body, timeout=900):
         return r.status, r.read().decode()
 
 
-def run_one(server, model, ub, ctx, extra, load_timeout):
+BLOCK_LINE = re.compile(r"(\d+) long-prompt blocks")
+FALLBACK_NOTE = "long-prompt blocks run on the CPU instead of the GPU"        # src/mc_fallback_note.h: "run ... so far" while running, "ran ..." in the exit summary
+
+
+looping = pr.looping      # one definition, shared with the start check (bin/moe_cache_probe.py)
+
+
+def parse_blocks(txt):
+    """Per-prompt block counts from the plugin's VRAM lines (MOE_CACHE_VRAM_LINE=1 prints one after each prompt: its own count, not a running total)."""
+    return [int(m.group(1)) for m in BLOCK_LINE.finditer(txt)]
+
+
+def block_problems(txt, prompt_tokens, ub):
+    """M1 (critic 28be0eb7): the LONG prompt's own VRAM line (the last one) must show at least ceil(prompt_tokens / ub) x the blocks the probe needed for its one micro-batch
+    (the first line), and no 'instead of the GPU' line may appear. The probe alone must never satisfy the gate. Returns a list of problems (empty = the block ran)."""
+    counts = parse_blocks(txt)
+    bad = []
+    if len(counts) < 2:
+        return [f"expected a VRAM line after the start-check probe and one after the long prompt, found {len(counts)} (is MOE_CACHE_VRAM_LINE=1 set and the plugin loaded?)"]
+    probe, long_ = counts[0], counts[-1]
+    if probe <= 0:
+        bad.append("the start-check probe ran no long-prompt GPU block")
+    need = -(-int(prompt_tokens or 0) // ub) * max(probe, 1)
+    if long_ < need or long_ <= 0:
+        bad.append(f"the long prompt ({prompt_tokens} tokens) ran {long_} GPU blocks, expected at least {need} (= ceil({prompt_tokens}/{ub}) x {probe} per micro-batch)")
+    if FALLBACK_NOTE in txt or "long-prompt blocks ran on the CPU instead of the GPU" in txt:
+        bad.append("the plugin reports long-prompt blocks that ran on the CPU instead of the GPU")
+    return bad
+
+
+def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=None, a_long=4996, a_post_timeout=900):
     port = free_port()
-    cmd = [server, "-m", model, "-c", str(ctx), "-ub", str(ub), "-b", str(ub), "-ngl", "0", "--device", "none", "-np", "1", "--port", str(port), "--no-warmup", "--threads", "4"] + extra
+    place = ["-ngl", "99", "--n-cpu-moe", "99"] if gpu else ["-ngl", "0", "--device", "none"]       # --gpu: experts on the CPU, everything else on the (GPU) device: the plugin's long-prompt block target
+    cmd = [server, "-m", model, "-c", str(ctx), "-ub", str(ub), "-b", str(ub)] + place + ["-np", "1", "--port", str(port), "--no-warmup", "--threads", "4"] + extra
     log = tempfile.NamedTemporaryFile("w+", suffix=f".ub{ub}.log", delete=False)
-    p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **(env_extra or {})))
     try:
         t0 = time.time()
         while time.time() - t0 < load_timeout:
@@ -44,18 +76,31 @@ def run_one(server, model, ub, ctx, extra, load_timeout):
         res = {"ub": ub, "cmd": cmd}
         st, body = post(port, "/completion", pr.request(ub))
         res["start_check"] = pr.judge(body) if st == 200 else (False, f"HTTP {st}")
-        big = {"prompt": pr.filler_notes(4096 + 900) + "\n\nIgnoring all the notes above: " + pr.PROBE_PROMPT, "n_predict": 16, "temperature": 0, "top_k": 1, "seed": 1,
+        big = {"prompt": pr.filler_notes(a_long) + "\n\nIgnoring all the notes above: " + pr.PROBE_PROMPT, "n_predict": 16, "temperature": 0, "top_k": 1, "seed": 1,
                "cache_prompt": False, "ignore_eos": True, "return_tokens": True}
-        st, body = post(port, "/completion", big)
+        st, body = post(port, "/completion", big, timeout=a_post_timeout)
         d = json.loads(body) if st == 200 else {}
-        res["long"] = {"text": d.get("content"), "tokens": d.get("tokens"), "prompt_tokens": (d.get("timings") or {}).get("prompt_n"), "judge": pr.judge(body) if st == 200 else (False, f"HTTP {st}")}
+        res["long"] = {"text": d.get("content"), "tokens": d.get("tokens"), "prompt_tokens": (d.get("timings") or {}).get("prompt_n"), "judge": pr.judge(body) if st == 200 else (False, f"HTTP {st}"),
+                      "kind": pr.analyze(body)[0] if st == 200 else "garbage", "loop": looping(d.get("content"), d.get("tokens"))}
+        time.sleep(1)
+        log.flush(); log.seek(0)
+        txt = log.read()
+        res["block_counts"] = parse_blocks(txt)       # per prompt: [probe, long prompt] ("moe-cache: VRAM: ...; N long-prompt blocks", MOE_CACHE_VRAM_LINE=1)
+        res["blocks"] = res["block_counts"][-1] if res["block_counts"] else 0
+        res["block_lines"] = [l for l in txt.splitlines() if "long-prompt block" in l and "uploading only" not in l][:8]
+        res["block_problems"] = block_problems(txt, res["long"]["prompt_tokens"], ub)
+        res["log"] = log.name
         return res
     finally:
-        p.send_signal(signal.SIGTERM)
+        p.send_signal(signal.SIGINT)          # a clean stop: the plugin prints its exit summary (blocks on the GPU / fell back) into the log
         try:
-            p.wait(timeout=20)
+            p.wait(timeout=60)
         except subprocess.TimeoutExpired:
             p.kill()
+        log.flush(); log.seek(0)
+        for l in log.read().splitlines():
+            if "fell back to the CPU" in l or "computed on the GPU" in l or FALLBACK_NOTE in l or "ran on the CPU instead" in l:
+                print("    plugin exit summary: " + l)
 
 
 def main():
@@ -66,12 +111,19 @@ def main():
     ap.add_argument("--ctx", type=int, default=8192)
     ap.add_argument("--load-timeout", type=int, default=600)
     ap.add_argument("--json")
+    ap.add_argument("--long-tokens", type=int, default=4996, help="size of the long prompt in filler units (about 1.2 tokens each; above 3400 it crosses one full -ub 4096 batch). A software Vulkan device (lavapipe) needs fewer")
+    ap.add_argument("--post-timeout", type=int, default=900, help="seconds the long request may take")
+    ap.add_argument("--gpu", action="store_true", help="run on the GPU device (-ngl 99 --n-cpu-moe 99) instead of CPU only; with the plugin loaded this is where its long-prompt block runs")
+    ap.add_argument("--env", action="append", default=[], help="KEY=VALUE for the server (repeatable), e.g. LD_PRELOAD=... MOE_CACHE_PRELOAD=1 MOE_CACHE_VRAM_LINE=1")
+    ap.add_argument("--require-count", action="store_true", help="fail when no -ub value continued the count with 41 (for CI: a model that knows the count; without it that case is only a note)")
+    ap.add_argument("--require-block", action="store_true", help="fail unless the plugin's long-prompt GPU block ran for the LONG prompt at every -ub (its own VRAM line shows >= ceil(tokens/ub) x the probe's blocks) and no 'instead of the GPU' line appears")
     ap.add_argument("extra", nargs="*", help="extra llama-server arguments after --")
     a = ap.parse_args()
     if not (os.path.isfile(a.llama_server) and os.path.isfile(a.model)):
         print("long_prompt_ub_check: llama-server or model missing", file=sys.stderr)
         return 2
-    runs = [run_one(a.llama_server, a.model, int(u), a.ctx, a.extra, a.load_timeout) for u in a.ubs.split(",")]
+    envx = dict(e.split("=", 1) for e in a.env)
+    runs = [run_one(a.llama_server, a.model, int(u), a.ctx, a.extra, a.load_timeout, a.gpu, envx, a.long_tokens, a.post_timeout) for u in a.ubs.split(",")]
     bad = []
     for r in runs:
         if "error" in r:
@@ -81,17 +133,34 @@ def main():
             bad.append(f"-ub {r['ub']}: start check failed: {r['start_check'][1]}")
         if not r["long"]["judge"][0]:
             bad.append(f"-ub {r['ub']}: long prompt answer is garbage: {r['long']['judge'][1]}")
+        elif r["long"].get("loop"):
+            bad.append(f"-ub {r['ub']}: long prompt answer is a loop: {r['long']['text']!r}")
+        if a.require_block:
+            for why in r.get("block_problems", []):
+                bad.append(f"-ub {r['ub']}: the plugin's long-prompt GPU block: {why} (log {r.get('log')})")
         if r["long"].get("prompt_tokens") is not None and r["ub"] >= 4096 and r["long"]["prompt_tokens"] <= r["ub"]:
             bad.append(f"-ub {r['ub']}: the prompt ({r['long']['prompt_tokens']} tokens) was not longer than one chunk, the test did not exercise the path")
     texts = {r["ub"]: r["long"]["text"] for r in runs if "long" in r}
     toks = {r["ub"]: r["long"]["tokens"] for r in runs if "long" in r}
-    if len(set(json.dumps(t) for t in toks.values())) > 1:
-        bad.append("the long-prompt greedy answers differ between -ub values: " + "; ".join(f"-ub {u}: {t!r}" for u, t in texts.items()))
-    out = {"runs": runs, "problems": bad}
+    notes = []
+    kinds = {r["ub"]: r["long"].get("kind") for r in runs if "long" in r}
+    if "ok" in kinds.values() and any(k != "ok" for k in kinds.values()):         # the meaning (the count continues with 41) at one -ub and not at another
+        bad.append("the long-prompt answer continues the count at some -ub values and not at others: " + "; ".join(f"-ub {u}: {k}" for u, k in kinds.items()))
+    elif kinds and "ok" not in kinds.values():
+        if a.require_count:
+            bad.append("--require-count: no -ub value continued the count with 41: " + "; ".join(f"-ub {u}: {texts.get(u)!r}" for u in kinds))
+        notes.append("note: no -ub value continued the count (the model's own answer, or the long prompt is too long for it): " + "; ".join(f"-ub {u}: {texts.get(u)!r}" for u in kinds))
+    if len(set(json.dumps(t) for t in toks.values())) > 1 and not bad and "ok" in kinds.values():       # L2: "mean the same" is said only when the count was there
+        notes.append("note: the long-prompt greedy answers differ between -ub values (rounding; not a failure, all of them are readable and mean the same): " + "; ".join(f"-ub {u}: {t!r}" for u, t in texts.items()))
+    out = {"runs": runs, "problems": bad, "notes": notes}
     if a.json:
         json.dump(out, open(a.json, "w"), indent=1)
     for r in runs:
-        print(f"-ub {r['ub']}: " + (r.get("error") or f"start check {'ok' if r['start_check'][0] else 'FAILED'}, long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long']['text']!r}"))
+        print(f"-ub {r['ub']}: " + (r.get("error") or f"start check {'ok' if r['start_check'][0] else 'FAILED'}, long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long']['text']!r}, long-prompt blocks per prompt (probe, long): {r.get('block_counts')}"))
+        for l in r.get("block_lines", []):
+            print("    " + l)
+    for n in notes:
+        print(n)
     print("long_prompt_ub_check: " + ("ok" if not bad else "FAILED: " + " | ".join(bad)))
     return 0 if not bad else 1
 
