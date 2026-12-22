@@ -376,7 +376,7 @@ if sys.platform.startswith("linux"):
               "t=time.time()\n"
               "while time.time()-t < 20: time.sleep(0.05)\n")
     drv6 = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
-            "m.systemd_kills_group=lambda: False; "
+            "m.systemd_kills_group=lambda: False; m.nvidia_driver_version=lambda path=None: None; "
             "again=lambda *a: (print('RETRY', flush=True), [sys.executable,'-c','print(\\'SECOND-START\\', flush=True)'])[1]; "
             "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, again, again, lambda rc, seen: (again(), dict(os.environ))); "
             "print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), child6)

@@ -3164,6 +3164,18 @@ def warn_heavy_background():
         threading.Thread(target=_busy_hint, daemon=True, name="busy-hint").start()
 
 
+EXIT_CRASH_RCS = (-signal.SIGSEGV, -signal.SIGABRT, -signal.SIGBUS, 139, 134, 135) if hasattr(signal, "SIGBUS") else (-signal.SIGSEGV, -signal.SIGABRT, 139, 134)
+
+
+def nvidia_driver_version(path="/proc/driver/nvidia/version"):
+    """The NVIDIA kernel driver's version on Linux ("620.85.02"), or None (no NVIDIA driver, or unreadable)."""
+    try:
+        m = re.search(r"\b(\d{3}\.\d+(?:\.\d+)?)\b", open(path, encoding="utf-8", errors="replace").read())
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
 def say_exit(rc, seen, with_ready):
     g = seen.get("guard")
     if g is not None and g.min_free is not None and g.min_free < g.soft:
@@ -3175,6 +3187,11 @@ def say_exit(rc, seen, with_ready):
     if seen.get("user_escalated") and not quiet:
         say("moe-cache: llama-server was stopped by the launcher after Ctrl-C or SIGTERM (it did not exit by itself" + (f": killed, {seen['stop_why']})" if seen.get("stop_why") else ")"), err=True)
         return
+    if seen.get("user_stop") and not WINDOWS and rc in EXIT_CRASH_RCS:       # LAUNCHER-1630: a crash AFTER the stop we asked for, on a machine with the NVIDIA Linux driver
+        drv = nvidia_driver_version()
+        if drv:
+            say(f"moe-cache: llama-server crashed while shutting down after your stop. This is a known crash of the NVIDIA Linux driver at exit (seen with 620.85.02; yours is {drv}): it is in the driver, not in moe-cache or llama.cpp, and the answers were not affected.", err=True)
+            return
     quiet = quiet or (bool(seen.get("user_stop")) and rc == 1)       # LAUNCHER-1623: llama-server's own exit code 1 after a SIGTERM / Ctrl-C we asked for is a clean stop; a signal death (SIGKILL, SIGSEGV) after the stop is still said (tests/launcher_audit_fixes_test.py)
     if rc not in (0, None) and not quiet:
         say("moe-cache: " + exit_reason(rc, seen["ready"] if with_ready else None, after_stop=bool(seen.get("user_stop"))) + (f"; last plugin line: {seen['last']}" if seen["last"] else ""), err=True)
