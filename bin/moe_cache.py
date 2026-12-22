@@ -9098,7 +9098,7 @@ def inkling_loop_stage(a, extra, model, ub, ncmoe, ncmoe_user, stock, ctx=None, 
         say(f"moe-cache: micro-batch -ub {pick} for the looped model (source: {compact_why}; --ub N to change)")
         ub = str(pick)
     elif getattr(a, "loop_rule_compact", False) and not fit_on and a.ub == "auto" and ub and str(ub).isdigit():
-        # ENGINE-1639: the MOE_CACHE_INKLING_PLUGIN_UB option that was here is removed: `elif compact` above already takes -ub 1024 on a compact-bias build (DEFAULTS-1613), so it could not be reached
+        # ENGINE-1639: the plugin-engine -ub option that was here is removed: `elif compact` above already takes -ub 1024 on a compact-bias build (DEFAULTS-1613), so it could not be reached
         pick = LOOP_RULE_UB
         for i, x in enumerate(extra):
             if x == "-ub" and i + 1 < len(extra):
