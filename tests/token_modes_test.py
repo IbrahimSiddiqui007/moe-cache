@@ -110,7 +110,7 @@ try:
     check(ax.token_mode("mtp")["status"] == "kept" and ax.default_on("mtp") and "mtp" in ax.default_ids(), "row mtp is on by default (kept: owner decision)")
     check(mc.mtp_args(None, True, "ls", "m.gguf", [], dense=False) == mc.MTP_ARGS, "MTP head + agent mode: on by default")
     check(mc.mtp_args(None, False, "ls", "m.gguf", [], dense=False) == mc.MTP_ARGS, "no agent mode: on by default too")
-    check(mc.mtp_args(None, False, "ls", "m.gguf", [], dense=True) == [], "a dense model: off by default (measured slower)")
+    check(mc.mtp_args(None, False, "ls", "m.gguf", [], dense=True) == mc.MTP_ARGS, "a dense model: on by default too (LAUNCHER-1641: mtp_dense_stage decides per machine after the fit)")
     check(mc.mtp_args(True, True, "ls", "m.gguf", []) == mc.MTP_ARGS and mc.mtp_args(True, False, "ls", "m.gguf", []) == mc.MTP_ARGS, "--mtp turns it on, with or without agent mode")
     check(mc.mtp_args(True, True, "ls", "m.gguf", [], exact=True) == [], "--exact: no MTP")
     # LAUNCHER-1433: a server that knows --spec-draft-n-ubatch gets a 512 draft micro-batch, unless the user set it (either form)

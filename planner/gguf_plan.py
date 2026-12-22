@@ -1561,8 +1561,9 @@ def mtp_has_indexer(path):
         return False
 
 
-def mtp_draft_estimate_mib(path, ctx, draft_ub):
-    """LAUNCHER-813: the MTP draft context's GPU memory (MiB) when no load with MTP on was recorded: -> (MiB, the parts in words)."""
+def mtp_draft_estimate_mib(path, ctx, draft_ub, floor=True):
+    """LAUNCHER-813: the MTP draft context's GPU memory (MiB) when no load with MTP on was recorded: -> (MiB, the parts in words). floor=False (LAUNCHER-1641: the speed forecast,
+    not the fit) gives the estimate itself without the one-model floor."""
     kv = mtp_draft_kv_bytes(path, ctx) / 1048576
     try:
         _m = read_meta(shards(path)[0])
@@ -1584,13 +1585,13 @@ def mtp_draft_estimate_mib(path, ctx, draft_ub):
     # and 256k (tests/mtp_budget_test.py), so it keeps the constant
     hn = MTP_DRAFT_HNEXTN_MIB * (max(1.0, ctx / MTP_DRAFT_FIT_CTX) if mtp_has_indexer(path) else 1.0)
     est = kv + hn + comp + score + mask
-    floor = MTP_DRAFT_GIB * 1024
+    floor_mib = MTP_DRAFT_GIB * 1024
     parts = (f"{kv_text} + h_nextn {hn:.0f}" + (" (grows with the context on a model with an indexer: 64 at 32k, 128 measured at 64k)" if hn != MTP_DRAFT_HNEXTN_MIB else "") + f" + compute buffer {comp:.0f} at the draft micro-batch {draft_ub} "
              f"(our laptop, one model, 32k, -ub 512 and 2048: a forecast" + ("; -ub 4096 is past the measured points" if draft_ub > 2048 else "") + ")"
              + (f" + indexer scores {score:.0f} for the context above 32k (assumed: ub x ctx x 4 B, not measured; a mask of 2 B x ub x ctx may come on top of it on such a model, not checked: no draft log of one above 32k)" if score else "")
              + (f" + attention mask {mask:.0f} for the context above 32k (draft micro-batch x context x 2 B; measured on our PC at 128k and 256k, one model: a forecast for others, it errs high there by about 360 MiB)" if mask else "")
-             + f" = {est:.0f} MiB" + (f", raised to the {floor:.0f} MiB floor (one model on our PC)" if est < floor else ""))
-    return max(est, floor), parts
+             + f" = {est:.0f} MiB" + (f", raised to the {floor_mib:.0f} MiB floor (one model on our PC)" if floor and est < floor_mib else ""))
+    return (max(est, floor_mib) if floor else est), parts
 GAP_SOURCES = ("nvidia-smi", "nvidia-smi-free")  # free figures that overstate what llama.cpp can fill: nvidia-smi's (total - used) is ~0.4 GiB above CUDA's free on the RTX 4060 laptop
 
 

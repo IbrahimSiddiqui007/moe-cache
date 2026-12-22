@@ -38,7 +38,7 @@ check(not on and "quant dropped them" in why, "header declares a head the file l
 on, why = D(None, True, 1, 1, False, False, loud=False)
 check(not on and "lacks --spec-type draft-mtp" in why, "head, old llama-server: off, said (a default the user would have had)")
 on, why = D(None, True, 1, 1, True, False, dense=True)
-check(not on and "dense model" in why and "--mtp turns it on" in why, "dense model: off by default (measured slower), said")
+check(on and "forecast" in why, "dense model: on by default too, the per-machine forecast decides after the fit (LAUNCHER-1641), said")
 on, why = D(True, True, 1, 1, True, False, dense=True)
 check(on, "dense model with --mtp: on")
 on, why = D(None, True, 1, 1, True, True)
@@ -66,7 +66,7 @@ try:
     check(mc.mtp_args(None, False, "ls", "m.gguf", [], exact=True, dense=False) == [] and not said, "--exact: off, quiet (the --exact line names it)")
     check(mc.mtp_args(None, False, "ls", "m.gguf", [], dense=False, stock=True) == [], "--stock (the comparison arm): off by default")
     check(list(mc.mtp_args(True, False, "ls", "m.gguf", [], dense=False, stock=True)) == mc.MTP_ARGS, "--stock --mtp: on (you asked)")
-    check(mc.mtp_args(None, False, "ls", "m.gguf", [], dense=True) == [], "dense model: off by default")
+    check(mc.mtp_args(None, False, "ls", "m.gguf", [], dense=True) == mc.MTP_ARGS, "dense model: on by default (LAUNCHER-1641: mtp_dense_stage decides)")
     check(mc.mtp_args(None, False, "ls", "m.gguf", ["--spec-type", "ngram-simple"], dense=False) == [], "your own --spec-type: nothing added")
     mc.ls_help = lambda ls: "--spec-type draft-mtp --spec-draft-n-ubatch N"
     r = mc.mtp_args(None, False, "ls", "m.gguf", [], dense=False)
@@ -107,7 +107,33 @@ try:
     retunes.clear(); said.clear()
     ex = ["-c", "8192"] + list(mc.MTP_ARGS)
     t2, d2, u2, m2 = mc.mtp_fit_stage(a, ex, "ls", "m", 8192, None, None, "off", False, 0, dict(tuned, hard_room_mib=10), {}, None, m)
-    check(list(m2) == mc.MTP_ARGS and not retunes and not said, "a plan that fits: MTP stays, nothing said")
+    check(list(m2) == mc.MTP_ARGS and retunes == [["-c", "8192"]] and len(said) == 1 and "MTP on by the per-machine forecast" in said[0] and "same expert layers" in said[0],
+          f"a plan that fits, the plan without MTP has the same layers: MTP stays, the forecast line says why ({said[:1]})")
+    check(ex == ["-c", "8192"] + list(mc.MTP_ARGS), "a plan that fits: the command keeps MTP")
+    # LAUNCHER-1641: the plan without MTP has 10 more expert layers on the GPU: the forecast takes MTP off and the plan without it runs (no second retune)
+    retunes.clear(); said.clear()
+    a = types.SimpleNamespace(mtp=None, marker="mtp plan")
+    def fake_tl2(a_, extra, *rest):
+        retunes.append(list(extra)); a_.marker = "off plan"
+        return {"hard_room_mib": 50, "n_cpu_moe": 30, "ub": 2048, "inputs": []}, {"desk": 2}, "2048"
+    mc.tune_launch = fake_tl2
+    t2, d2, u2, m2 = mc.mtp_fit_stage(a, ex, "ls", "m", 65536, None, None, "off", False, 0, dict(tuned, hard_room_mib=10), {}, None, m)
+    check(list(m2) == [] and ex == ["-c", "8192"] and t2["n_cpu_moe"] == 30 and d2 == {"desk": 2} and len(retunes) == 1 and a.marker == "off plan",
+          "forecast off (10 layers lost at 64k): MTP leaves the command, the plan without it is the one planned for the forecast (its state kept)")
+    check(any("MTP off by the per-machine forecast" in x and "10 more expert layers" in x for x in said) and any("MTP off: the per-machine forecast says" in x for x in said),
+          f"forecast off: both lines said ({said})")
+    retunes.clear(); said.clear()
+    ex = ["-c", "8192"] + list(mc.MTP_ARGS)
+    a = types.SimpleNamespace(mtp=None, marker="mtp plan")
+    def fake_tl3(a_, extra, *rest):
+        retunes.append(list(extra)); a_.marker = "off plan"
+        return {"hard_room_mib": 50, "n_cpu_moe": 39, "ub": 2048, "inputs": []}, {"desk": 2}, "2048"
+    mc.tune_launch = fake_tl3
+    t2, d2, u2, m2 = mc.mtp_fit_stage(a, ex, "ls", "m", 8192, None, None, "off", False, 0, dict(tuned, hard_room_mib=10), {}, None, m)
+    check(list(m2) == mc.MTP_ARGS and t2["n_cpu_moe"] == 40 and a.marker == "mtp plan" and d2 == {},
+          "forecast on (1 layer lost at 8k): the MTP plan and its state stay (the plan made for the forecast leaves no trace)")
+    mc.tune_launch = fake_tl
+    retunes.clear(); said.clear()
     a = types.SimpleNamespace(mtp=True)
     t2, d2, u2, m2 = mc.mtp_fit_stage(a, ex, "ls", "m", 8192, None, None, "off", False, 0, tuned, {}, None, m)
     check(list(m2) == mc.MTP_ARGS and not retunes, "your own --mtp: kept even when the plan does not fit (you asked)")

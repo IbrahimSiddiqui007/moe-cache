@@ -2176,13 +2176,89 @@ MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 # at a fixed --n-cpu-moe 40 the 2048 draft ran out of GPU memory 2 of 2, 512 finished 2 of 2). A smaller draft micro-batch only splits the draft's
 # prompt pass and the target verifies every token (3 greedy prompts gave the same text with it as MTP without it; MTP itself differs from no MTP on 2 of 3). Added when llama-server knows the flag and the user did not set it.
 MTP_DRAFT_UB = 512
-MTP_GAIN = ("faster decode (measured on Qwen3.6-35B-A3B and Qwen4-35B-A3B on our PC; not measured on other models), slower prompt processing; speed figures follow in a later release; "
-            "on our test laptop (RTX 4060, Qwen4-35B-A3B UD-IQ3_XXS, experts on the CPU) one same-meaning run took 18 % longer in wall time with MTP, "
-            "a contended run with weights paged from disk, so not a speed figure; the speed is measured on our PC next")
+MTP_GAIN = ("faster decode, slower prompt processing: on our test PC at 64k with drafting measured alone, Qwen3.6-35B-A3B decode +42 % and prompt -13 % at the same expert placement, "
+            "Qwen4-35B-A3B decode +43 % and prompt -9 % with 2 more expert layers on the CPU (two runs per arm each, forecast); not measured on other models")
 
 
-MTP_DENSE_WHY = ("a dense model runs every layer for every token, and MTP measured slower on the Qwen3.8-27B (64k, and at 128k with part of the KV cache "
-                 "on the CPU; no figure quoted in this release)")
+MTP_DENSE_WHY = ("on a dense model MTP is decided per machine from the GPU fit (LAUNCHER-1641): on where the model's layers already run partly from system RAM, "
+                 "off where MTP would push weights or KV cache off a GPU the model fits")
+
+# LAUNCHER-1641 (owner 12-22: MTP on wherever it is faster, dense included, never a loss): the MTP default per machine. The forecast weighs the whole conversation on fixed
+# work (rule 7: the standard 6-turn test, prompt tokens about 0.9 x the context, 1600 generated tokens) with MTP on against off, on THIS machine's plan: the GPU expert layers
+# (MoE) or the GiB of weights (dense) the draft pushes off the GPU, read from the planner for both plans. MTP stays on when the forecast is not longer (ratio >= 1).
+# Constants (each a measurement, none from this machine; the start line says so):
+MTP_FC_K_MOE = 1.43         # decode with MTP / without at the SAME placement, MoE: PC RX 9070 XT, Qwen3.6-35B-A3B Q4_K_M 64k, --n-cpu-moe 21 both arms, n=2 each (chain31 mtpf/mtpg_1214):
+                            # 76.4 vs 53.6 tok/s; PC Qwen4-35B-A3B UD-Q4_K_M 64k 52.7 vs 36.8 with 2 more CPU layers (qwen4_64k_mtp_pair 12-04, n=2). The outside tester's RTX 3070 Laptop
+                            # (Vulkan, 8k, 128-token answers, n=1 warm per arm) gave less: Qwen4 1.13 and Qwen3.6 1.25 with 2 more CPU layers each (friend_bench_1221)
+MTP_FC_K_DENSE_GPU = 0.96   # dense, all on the GPU: PC Qwen3.8-27B 64k 26.8 vs 27.8 tok/s (LAUNCHER-1133, 11-12, one run each, b12207, before the Vulkan flash-attention verify fold)
+MTP_FC_K_DENSE_RAM = 1.50   # dense, layers partly in system RAM: outside tester RTX 3070 Laptop 8 GB, Qwen3.8-27B UD-Q4_K_M 8k, prose 3.08 vs 2.05, code 3.79 vs 2.07 (n=2 each, friend_bench_1221)
+MTP_FC_PREFILL = 0.87       # prompt speed with MTP / without at the same placement: PC Qwen3.6-35B-A3B 64k 1486 vs 1709 tok/s (mtpf/mtpg_1214); 3070 dense 27B 0.78-0.90
+MTP_FC_LAYER = 0.02         # decode and prompt cost of one more CPU expert layer: PC Qwen3.6-35B-A3B 64k, MTP plan 23 vs 21 layers, 73.6 vs 76.4 tok/s (mtpf_1214; our laptop's
+                            # auto-tune walks on Qwen4-35B-A3B 8k gave 4-5 % per layer, single short probes)
+MTP_FC_RAM_SLOW = 8.0       # dense: one GiB of weights read from system RAM costs this many GiB read on the GPU (GPU bandwidth / effective RAM bandwidth; a guess from the laptop's
+                            # RTX 4060 272 GB/s against about 35 GB/s from DDR5, not measured)
+MTP_FC_PP_PER_DEC = 32.0    # prompt speed / decode speed of the plan without MTP (PC Qwen3.6-35B-A3B 64k: 1709 / 53.6; our laptop Qwen4-35B-A3B 8k about 680 / 15 = 45)
+MTP_FC_DECODE_TOKENS = 1600  # the standard conversation's generated tokens (moe_cache_autotune.CONV_DECODE_TOKENS)
+
+
+def mtp_forecast(ctx, dense=False, layers_lost=0, ram_gib_off=0.0, ram_gib_on=0.0, weights_gib=0.0):
+    """LAUNCHER-1641: the forecast of MTP on vs off on this machine's plan. -> dict(on, ratio, decode, prefill, parts): ratio = the fixed-work conversation time without MTP / with it
+    (above 1 = MTP shorter), decode / prefill = the speed factors with MTP (vs off). MoE: layers_lost = the expert layers the MTP plan puts on the CPU beyond the plan without it.
+    Dense: ram_gib_off / ram_gib_on = the GiB of the model that run from system RAM without / with MTP (its head and draft context counted), weights_gib = model + KV on the GPU side."""
+    if dense:
+        w = max(float(weights_gib or 0.0), 0.1)
+        t = lambda c: (w - min(c, w) + MTP_FC_RAM_SLOW * min(c, w)) / w          # decode time per token, relative to all on the GPU
+        tau = (MTP_FC_RAM_SLOW * min(ram_gib_on, w)) / (w * t(ram_gib_on))         # the share of the MTP plan's token time spent on weights in system RAM
+        k = MTP_FC_K_DENSE_GPU + (MTP_FC_K_DENSE_RAM - MTP_FC_K_DENSE_GPU) * tau
+        loss = t(ram_gib_on) / t(ram_gib_off)
+        dec, pp = k / loss, MTP_FC_PREFILL / loss
+        parts = ("the model fits the GPU with and without MTP" if ram_gib_on < 0.05 and ram_gib_off < 0.05 else
+                 f"the model fits the GPU without MTP; with it {ram_gib_on:.1f} GiB runs from system RAM" if ram_gib_off < 0.05 else
+                 f"{ram_gib_off:.1f} GiB of the model runs from system RAM without MTP, {ram_gib_on:.1f} GiB with it")
+    else:
+        n = max(int(layers_lost or 0), 0)
+        dec = MTP_FC_K_MOE / (1 + MTP_FC_LAYER * n)
+        pp = MTP_FC_PREFILL * max(1 - MTP_FC_LAYER * n, 0.1)
+        parts = (f"the MTP plan puts {n} more expert layer{'' if n == 1 else 's'} on the CPU" if n else "the MTP plan places the same expert layers")
+    x = (0.9 * int(ctx or 0) / MTP_FC_DECODE_TOKENS) / MTP_FC_PP_PER_DEC          # prompt time / decode time of the standard conversation without MTP
+    ratio = (x + 1) / (x / pp + 1 / dec)
+    return {"on": ratio >= 1.0, "ratio": ratio, "decode": dec, "prefill": pp, "parts": parts}
+
+
+MTP_FC_UB_EXP = 0.15         # prompt speed ~ micro-batch ** this (our laptop auto-tune, Qwen3.6-35B-A3B: -ub 1024 vs 512 prompt +9 %, one probe each; a guess beyond that)
+
+
+def mtp_forecast_moe(ctx, t_on, t_off):
+    """mtp_forecast for a MoE plan: t_on = the MTP plan, t_off = the plan without MTP (tune dicts; None = unknown, the layers the draft costs are then counted as none). Adds the
+    micro-batch: a smaller -ub on the MTP plan reads prompts slower (MTP_FC_UB_EXP)."""
+    if not t_off or t_on.get("gpu_cache_mib") or t_off.get("gpu_cache_mib"):
+        fc = mtp_forecast(ctx, dense=False, layers_lost=0)
+        fc["parts"] = ("the plan without MTP could not be made, so the layers the draft costs are not known (counted as none)" if not t_off else
+                       "a plan uses a GPU expert cache, so the layers the draft costs are not known (counted as none)")
+        return fc
+    lost = max(int(t_on.get("n_cpu_moe", 0)) - int(t_off.get("n_cpu_moe", 0)), 0)
+    fc = mtp_forecast(ctx, dense=False, layers_lost=lost)
+    u_on, u_off = int(t_on.get("ub") or 0), int(t_off.get("ub") or 0)
+    if u_on and u_off and u_on < u_off:
+        f = (u_on / u_off) ** MTP_FC_UB_EXP
+        x = (0.9 * int(ctx or 0) / MTP_FC_DECODE_TOKENS) / MTP_FC_PP_PER_DEC
+        fc["prefill"] *= f
+        fc["ratio"] = (x + 1) / (x / fc["prefill"] + 1 / fc["decode"])
+        fc["on"] = fc["ratio"] >= 1.0
+        fc["parts"] += f" and reads prompts at -ub {u_on} instead of {u_off}"
+    fc["parts"] = fc["parts"].replace("the MTP plan puts", f"the MTP plan (--n-cpu-moe {t_on.get('n_cpu_moe')}) puts", 1) if lost else fc["parts"]
+    return fc
+
+
+def mtp_forecast_line(fc, ctx, dense):
+    """The start line of the LAUNCHER-1641 forecast (R19: the source of the pick and its constants)."""
+    pct = (1 / fc["ratio"] - 1) * 100
+    src = ("dense constants: PC Qwen3.8-27B all on the GPU, outside tester's RTX 3070 Laptop with layers in RAM; RAM/GPU bandwidth ratio a guess" if dense else
+           "MoE constants: PC RX 9070 XT, Qwen3.6-35B-A3B and Qwen4-35B-A3B at 64k")
+    verdict = ("MTP on" if fc["on"] else "MTP off")
+    return (f"moe-cache: {verdict} by the per-machine forecast (LAUNCHER-1641): {fc['parts']}; at {ctx // 1024}k a standard conversation on fixed work would take "
+            f"{abs(pct):.0f} % {'less' if pct <= 0 else 'more'} time with MTP (decode x{fc['decode']:.2f}, prompt x{fc['prefill']:.2f}; forecast from {src}, not measured on this machine); "
+            + ("--no-mtp turns it off" if fc["on"] else "--mtp turns it on"))
 
 
 def is_dense_model(path):
@@ -2208,8 +2284,8 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
     """Multi-token prediction (I43): the model's own draft head (blk.N.nextn.*) guesses the next 2 tokens, the model checks them in one step; the
     output can differ slightly for some models (GLM-5.3 code text did). want: True (--mtp), False (--no-mtp), None (default). agent: the default is on
     (DEFAULTS-1613, owner 2026-12-21: drafting is ON for users, OFF only in our own speed tests, which pass --no-mtp; mtp_choice() reads the TOKEN_MODES row mtp, or an --approx
-    tier asked for it); a dense model (LAUNCHER-1133, measured slower) and a `held` reason still keep it off by default, said. loud: agent mode (also says when a model
-    has no head); None = the same as agent. -> (on, one-line reason or None)."""
+    tier asked for it); a `held` reason still keeps it off by default, said. A dense model is on here too (LAUNCHER-1641): the per-machine forecast after the GPU fit (mtp_dense_stage)
+    keeps it or takes it off, as mtp_fit_stage does for a MoE model. loud: agent mode (also says when a model has no head); None = the same as agent. -> (on, one-line reason or None)."""
     loud = agent if loud is None else loud
     if user_spec:
         return False, "moe-cache: MTP: speculative decoding set by your own arguments (--spec-type / --model-draft): left as given"
@@ -2226,13 +2302,11 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
             raise SystemExit("--mtp: this llama-server has no MTP speculative decoding (no draft-mtp in its --help for --spec-type); a newer llama.cpp has it")
         return False, (f"moe-cache: MTP off: the model has an MTP head but this llama-server lacks --spec-type draft-mtp (a newer llama.cpp has it; {MTP_GAIN})"
                        if (agent or loud) else None)
-    if dense and not want:
-        return False, f"moe-cache: MTP off: {MTP_DENSE_WHY}; --mtp turns it on"
     if held and not want:
         return False, (f"moe-cache: MTP off: {held}; --mtp turns it on" if (agent or loud) else None)
     if want or agent:
         return True, (f"moe-cache: MTP on:{'' if want else ' by default,'} the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(MTP_ARGS)} "
-                      f"(the output can differ slightly for some models; {MTP_GAIN}){'' if want else '; --no-mtp turns it off'}")
+                      f"(the output can differ slightly for some models; {MTP_GAIN}){'' if want else '; the per-machine forecast after the GPU plan keeps it or takes it off; --no-mtp turns it off'}")
     return False, (f"moe-cache: MTP off (the MTP row of the mode table is off in this build): this model has an MTP head; --mtp turns it on for "
                    f"faster decode ({MTP_GAIN}; the output can differ slightly for some models)")
 
@@ -7746,6 +7820,40 @@ def dense_kv_unknown_note(model, ctx):
             "If decode is slow, -- -ctk q8_0 -ctv q8_0 halves the KV cache (answers can differ slightly)")
 
 
+def mtp_dense_stage(a, extra, ctx, ls, machine, mtp_list, dense):
+    """LAUNCHER-1641: a dense model's MTP default per machine (mtp_decide turns it on like a MoE model's; this stage keeps it or takes it off). The GPU fit of the plan with MTP (its head
+    layer plus the draft context, mtp_draft_estimate_mib) and without (the head is skipped where llama-server skips it) at the KV type the dense ladder picks (f16 when it fits, else
+    q8_0), then mtp_forecast. Only the launcher's own default: your --mtp, --no-mtp, --exact and your own --spec-type never reach it. Returns mtp_list (empty when MTP was taken
+    off; extra is changed in place). Unknown fit (no GPU figure, an unreadable layout): MTP stays on, said."""
+    if not dense or not mtp_list or not getattr(mtp_list, "added", False) or getattr(a, "mtp", None) is True:
+        return mtp_list
+    try:
+        planner_path()
+        from gguf_plan import mtp_draft_estimate_mib
+        rule = dense_spill_rule_applies(a, ctx, machine, extra)
+        off_extra = mtp_strip(extra, list(mtp_list))
+        on = dense_gpu_fit_pair(a, a.model, ctx, machine, skip_mtp=False, rule=rule, swa_full=swa_full_in(extra), n_seq=np_in(extra))
+        off = dense_gpu_fit_pair(a, a.model, ctx, machine, skip_mtp=mtp_layer_skipped(ls, off_extra, machine), rule=rule, swa_full=swa_full_in(extra), n_seq=np_in(extra))
+        if not on or not off:
+            say("moe-cache: MTP on (dense): the GPU fit of this model is not known here, so the per-machine forecast cannot weigh it (LAUNCHER-1641); --no-mtp turns it off")
+            return mtp_list
+        dub = arg_after(extra, "--spec-draft-n-ubatch")
+        draft_gib = mtp_draft_estimate_mib(a.model, ctx, int(dub) if str(dub or "").isdigit() else int(getattr(a, "plan_ub", None) or 512), floor=False)[0] / 1024     # the estimate, not the fit floor (LAUNCHER-1635)
+        pick = lambda pr: pr[0] if pr[0]["fits"] else pr[1]             # the dense ladder's pick (kv_stage): f16 when it fits, else q8_0
+        r_off, r_on = pick(off), pick(on)
+        over_on = max(r_on["need_gib"] + draft_gib - r_on["free_gib"], 0.0)
+        fc = mtp_forecast(ctx, dense=True, ram_gib_off=r_off["over_gib"], ram_gib_on=over_on, weights_gib=r_off["model_gib"] + r_off["kv_gib"])
+    except Exception as e:          # R22: said, not silent; MTP stays as mtp_decide left it
+        say(f"moe-cache: MTP on (dense): the per-machine forecast could not be made ({type(e).__name__}: {e}); --no-mtp turns it off", err=True)
+        return mtp_list
+    a.mtp_forecast = fc
+    say(mtp_forecast_line(fc, ctx, True))
+    if fc["on"]:
+        return mtp_list
+    extra[:] = mtp_strip(extra, list(mtp_list))
+    return MtpArgs()
+
+
 def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
     """ENGINE-029, stage "KV cache". LAUNCHER-1354 (owner 2026-12-03): the KV cache stays f16 (full precision) by default at every context; users report that Qwen3.8-Flash-Next
     "lobotomizes" with even an 8-bit KV cache in real use. It becomes q8_0 only when f16 cannot fit the card at all (the kv-fit row of TOKEN_MODES: a dense model here, in
@@ -7898,7 +8006,9 @@ def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_byte
     """DEFAULTS-1613 (owner 2026-12-21: drafting ON for users): MTP on by default is taken off again, said, when the plan cannot fit the card AT ALL with the MTP draft
     (hard_room_mib < 0: weights besides the experts + KV cache + the smallest compute buffer + the draft + the reserve are more than the free GPU memory with every expert
     on the CPU). The draft goes before the KV cache is cut to q8_0 (kv_fit_stage) and before any layer: it is the one part of the plan that is a speed extra. Your own --mtp is
-    kept (said by the plan's no-fit lines as before). Returns (tuned, desk_kw, ub_asked, mtp_list); mtp_list is empty when MTP was taken off (extra is changed in place)."""
+    kept (said by the plan's no-fit lines as before). LAUNCHER-1641: when the plan does fit, the per-machine forecast (mtp_forecast_moe) compares it with the plan this start would
+    run without MTP and takes MTP off when a conversation on fixed work would take longer with it. Returns (tuned, desk_kw, ub_asked, mtp_list); mtp_list is empty when MTP was taken
+    off (extra is changed in place)."""
     if mtp_list and getattr(a, "mtp", None) is True and tuned and isinstance(tuned.get("hard_room_mib"), (int, float)) and tuned["hard_room_mib"] < 0:
         # DEFAULTS-1613 (R22, laptop 12-21: Flash-Next Q2_0 at 64k with --mtp and its 2.7 GB head file: llama-server failed to load the draft after a 4.5 min load, nothing said before): your --mtp
         # is kept, but the start says it is not expected to fit
@@ -7910,13 +8020,40 @@ def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_byte
     if not mtp_list or not getattr(mtp_list, "added", False) or getattr(a, "mtp", None) is True or not tuned:
         return tuned, desk_kw, ub_asked, mtp_list
     hr = tuned.get("hard_room_mib")
-    if hr is None or hr >= 0:
-        return tuned, desk_kw, ub_asked, mtp_list
-    draft = next((r.get("value") for r in (tuned.get("inputs") or []) if r.get("setting") == "mtp_draft_mib"), None)
+    if (hr is None or hr >= 0) and is_dense_model(model):
+        return tuned, desk_kw, ub_asked, mtp_list        # a dense model's forecast ran before the KV ladder (mtp_dense_stage)
     kept = mtp_strip(extra, list(mtp_list))
-    extra[:] = kept
+    if hr is None or hr >= 0:
+        # LAUNCHER-1641: the plan fits with the draft. The per-machine forecast compares it with the plan this start would run WITHOUT MTP (planned here, silently: its
+        # expert layers and micro-batch), and weighs MTP's gain against the layers the draft costs and a smaller micro-batch (slower prompts)
+        snap, said = dict(a.__dict__), set(_SAID_ONCE)
+        old_q, old_n = getattr(_TL, "quiet", 0), _TL.__dict__.setdefault("notes", [])
+        _TL.quiet, _TL.notes = old_q + 1, []
+        try:
+            a.lp_retune = True
+            t_off, desk_off, ub_off = tune_launch(a, list(kept), ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
+        except Exception:
+            t_off = desk_off = ub_off = None
+        finally:
+            _TL.quiet, _TL.notes = old_q, old_n
+        fc = mtp_forecast_moe(ctx, tuned, t_off)
+        if fc["on"] or not t_off:
+            a.__dict__.clear()
+            a.__dict__.update(snap)              # the MTP plan's own state (mtp_layout, walk floor, batch plan) back
+            _SAID_ONCE.clear()
+            _SAID_ONCE.update(said)
+        a.mtp_forecast = fc
+        say(mtp_forecast_line(fc, ctx, False))
+        if fc["on"] or not t_off:
+            return tuned, desk_kw, ub_asked, mtp_list
+        a.mtp_fit_off = f"the per-machine forecast says a conversation takes {(1 / fc['ratio'] - 1) * 100:.0f} % more time with it ({fc['parts']})"
+        extra[:] = kept
+        say(f"moe-cache: MTP off: {a.mtp_fit_off}, so this start runs without it (--mtp keeps it on)", err=True)
+        return t_off, desk_off, ub_off, MtpArgs()
+    draft = next((r.get("value") for r in (tuned.get("inputs") or []) if r.get("setting") == "mtp_draft_mib"), None)
     a.mtp_fit_off = (f"the plan does not fit the GPU with the MTP draft ({-int(hr)} MiB short with every expert on the CPU"
                      + (f"; the draft takes {int(draft)} MiB" if isinstance(draft, (int, float)) else "") + ")")
+    extra[:] = kept
     a.lp_retune = True
     t2, desk2, ub2 = tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     say(f"moe-cache: MTP off: {a.mtp_fit_off}, so this start runs without it (--mtp keeps it on and plans with less room)", err=True)
@@ -8280,10 +8417,15 @@ def model_type(model):
     lm = loop_meta(model)
     rec = next((arch + k for k in RECURRENT_KEYS if arch + k in m), None)
     n_l = int(m.get(arch + ".block_count") or lay["n_layers"] or 0)
+    try:            # LAUNCHER-1641 (outside tester's finding 7): the head's blocks from the tensors (blk.N.nextn.*), not only those with experts: a dense model's head said "none"
+        from gguf_plan import mtp_layers
+        head = mtp_layers(model)[0] or lay.get("mtp_blocks", 0)
+    except Exception:
+        head = lay.get("mtp_blocks", 0)
     parts = [f"{'dense' if dense else 'MoE'} ({n_l} layers{'' if dense else ', ' + str(lay['n_layers']) + ' with experts'})",
              f"looped: layers {lm[2]}-{lm[3] - 1} x{lm[4]}" if lm else "looped: no",
              f"recurrent/conv state: yes ({rec})" if rec else "recurrent/conv state: no",
-             f"MTP head: {lay['mtp_blocks']} block(s)" if lay.get("mtp_blocks") else "MTP head: none"]
+             f"MTP head: {head} block(s)" if head else "MTP head: none"]
     return {"dense": dense, "n_layers": n_l, "loop": lm, "recurrent_key": rec, "mtp_blocks": lay.get("mtp_blocks", 0),
             "line": f"moe-cache: model type: arch {arch}, " + ", ".join(parts) + " (source: the GGUF header: tensor layout and " + (f"{arch}.loop.*" if lm else "metadata") + " keys)"}
 
@@ -10612,7 +10754,7 @@ def never_filter(cands, facts):
         if r:
             out.append(f"{c.id} ({r['source']})")
         elif (facts or {}).get("model") == "dense" and any(e.get("dim") == "mtp" for e in (c.edits or [])):
-            out.append(f"{c.id} (MTP on a dense model: {MTP_DENSE_WHY}; the launcher's own MTP rule keeps it off, DEFAULTS-1613)")       # the MTP row is on since DEFAULTS-1613: the tuner keeps the dense rule
+            out.append(f"{c.id} (MTP on a dense model: {MTP_DENSE_WHY}; the launcher's own per-machine forecast decides it, not the tuner)")       # LAUNCHER-1641: the forecast stage owns the dense MTP default
         elif not ok:
             out.append(f"{c.id} (changes answers: {why})")
         else:
@@ -10972,6 +11114,7 @@ def _launch_plan(a, extra, argv, machine):
     # LAUNCHER-1354 (owner 2026-12-03): the KV cache is f16 at every context; the 128k+ q8_0 default of 2026-10-30 is gone (quality gate at 4k only; users report lower quality on Flash-Next). q8_0 comes
     # only from --fast / --fast=kv / --approx safe, or when f16 cannot fit the GPU at all (kv_stage for a dense model, kv_fit_stage after the tuner for a MoE model). Not with --stock and not without a GPU
     # (q8_0 KV aborted on the CPU-only build in CI). --exact (or your own -ctk/-ctv after --) keeps llama.cpp's f16 KV.
+    _mtp = mtp_dense_stage(a, extra, ctx, ls, machine, _mtp, dense)        # LAUNCHER-1641: a dense model's MTP default per machine, before the KV ladder sizes the plan
     kv_q8 = kv_stage(a, extra, ctx, ls, listing, machine, stock, dense)
     fast_env_stage(a, env, stock, model, machine)
     pinargs = cpu_pin_stage(a, env, extra, stock, win, machine, dense, model)

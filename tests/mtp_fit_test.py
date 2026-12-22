@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""LAUNCHER-1641: the per-machine MTP forecast (mtp_forecast, mtp_forecast_moe) on the measured cases it was built from, and the dense stage (mtp_dense_stage)."""
+import os
+import sys
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "bin"))
+sys.path.insert(0, os.path.join(HERE, "..", "planner"))
+import moe_cache as mc  # noqa: E402
+import gguf_plan  # noqa: E402
+
+fails = []
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+F = mc.mtp_forecast
+# ---- 1. the measured MoE cases (each one the forecast must get right; sources in the MTP_FC_* comments) ----
+check(F(65536, layers_lost=0)["on"], "MoE, same placement at 64k (PC Qwen3.6-35B-A3B --n-cpu-moe 21 both arms: MTP whole conversation -5.6 %): on")
+r = F(65536, layers_lost=2)
+check(r["on"] and r["ratio"] > 1.0, f"MoE, 2 layers lost at 64k (PC Qwen3.6 MTP plan 23 vs 21, Qwen4 29 vs 27: MTP shorter): on (ratio {r['ratio']:.3f})")
+r = F(65536, layers_lost=5)
+check(not r["on"], f"MoE, 5 layers lost at 64k (PC Qwen4 12-14: 35 vs 30 layers, prompt 0.46x): off (ratio {r['ratio']:.3f})")
+check(F(8192, layers_lost=2)["on"], "MoE, 2 layers lost at 8k (outside tester's RTX 3070 Laptop, Qwen4 and Qwen3.6 warm runs: MTP faster): on")
+check(F(8192, layers_lost=2)["ratio"] > F(65536, layers_lost=2)["ratio"], "a longer context weighs MTP's slower prompts more (ratio falls with the context)")
+check(F(65536, layers_lost=1)["ratio"] > F(65536, layers_lost=3)["ratio"], "more layers lost = a lower ratio")
+# ---- 2. the MoE plan pair: layers from the two plans, a smaller micro-batch on the MTP plan ----
+M = mc.mtp_forecast_moe
+r = M(65536, {"n_cpu_moe": 40, "ub": 1024}, {"n_cpu_moe": 39, "ub": 2048})
+r0 = M(65536, {"n_cpu_moe": 40, "ub": 2048}, {"n_cpu_moe": 39, "ub": 2048})
+check(r["prefill"] < r0["prefill"] and "-ub 1024 instead of 2048" in r["parts"] and "--n-cpu-moe 40" in r["parts"], f"a smaller -ub on the MTP plan lowers the prompt factor and is named ({r['parts']})")
+check(not r["on"] and r0["on"], "our laptop's Qwen4-35B-A3B UD-IQ3_XXS 64k plans (40 at -ub 1024 vs 39 at -ub 2048): off; the same layers at the same -ub would be on")
+r = M(8192, {"n_cpu_moe": 33, "ub": 2048}, {"n_cpu_moe": 31, "ub": 2048})
+check(r["on"], "our laptop's Qwen4-35B-A3B 8k plans (33 vs 31): on")
+r = M(65536, {"n_cpu_moe": 40, "ub": 2048}, None)
+check(r["on"] and "could not be made" in r["parts"], "no plan without MTP: counted as no layers lost, said")
+r = M(65536, {"n_cpu_moe": 999, "gpu_cache_mib": 2000, "ub": 2048}, {"n_cpu_moe": 999, "gpu_cache_mib": 2400, "ub": 2048})
+check(r["on"] and "GPU expert cache" in r["parts"], "a GPU expert cache plan: no layer count, said")
+# ---- 3. the dense cases ----
+r = F(65536, dense=True, ram_gib_off=0.0, ram_gib_on=0.0, weights_gib=15.0)
+check(not r["on"], f"dense, all on the GPU with and without MTP (PC Qwen3.8-27B 64k: 26.8 vs 27.8 tok/s): off (ratio {r['ratio']:.3f})")
+r = F(131072, dense=True, ram_gib_off=0.0, ram_gib_on=0.8, weights_gib=15.0)
+check(not r["on"] and r["decode"] < 1.0, f"dense, fits without MTP but spills with it (PC 27B 128k: 9.55 vs 15.4): off, decode below 1 (x{r['decode']:.2f})")
+r = F(8192, dense=True, ram_gib_off=9.0, ram_gib_on=9.4, weights_gib=15.6)
+check(r["on"] and r["decode"] > 1.3, f"dense, most of the model in RAM (outside tester's 3070, 27B Q4_K_M 8k: +50 %): on, decode x{r['decode']:.2f}")
+line = mc.mtp_forecast_line(F(8192, dense=True, ram_gib_off=4.3, ram_gib_on=4.9, weights_gib=11.4), 8192, True)
+check("per-machine forecast" in line and "not measured on this machine" in line and "--no-mtp turns it off" in line, f"the start line names the forecast, its source and the way out ({line[:90]}...)")
+
+# ---- 4. mtp_dense_stage ----
+said = []
+real = (mc.say, mc.dense_gpu_fit_pair, mc.mtp_layer_skipped, mc.dense_spill_rule_applies, gguf_plan.mtp_draft_estimate_mib)
+mc.say = lambda s, err=False: said.append(s)
+mc.mtp_layer_skipped = lambda ls, extra, machine: True
+mc.dense_spill_rule_applies = lambda a, ctx, machine, extra: False
+gguf_plan.mtp_draft_estimate_mib = lambda path, ctx, ub, floor=True: (200.0, "test")
+
+
+def fit(over, model=10.5, kv=0.9, free=7.6):
+    need = model + kv + 0.3 + 0.25
+    r = {"fits": over <= 0, "over_gib": max(over, 0.0), "need_gib": free + max(over, 0.0) if over > 0 else need, "free_gib": free, "model_gib": model, "kv_gib": kv}
+    return (r, dict(r))
+
+
+try:
+    fits = {}
+    mc.dense_gpu_fit_pair = lambda a, model, ctx, machine, skip_mtp=False, **k: fits[skip_mtp]
+    m = mc.MtpArgs(mc.MTP_ARGS); m.added = True
+    a = types.SimpleNamespace(mtp=None, model="d.gguf", plan_ub=None)
+    fits.update({True: fit(4.3), False: fit(4.5)})
+    ex = ["-c", "8192"] + list(mc.MTP_ARGS)
+    out = mc.mtp_dense_stage(a, ex, 8192, "ls", None, m, True)
+    check(list(out) == mc.MTP_ARGS and ex[-len(mc.MTP_ARGS):] == mc.MTP_ARGS and any("MTP on by the per-machine forecast" in x for x in said), "dense spilled at 8k: MTP stays on, said")
+    said.clear()
+    fits.update({True: fit(-0.5, model=13.0, free=15.0), False: fit(-0.2, model=13.2, free=15.0)})
+    ex = ["-c", "65536"] + list(mc.MTP_ARGS)
+    out = mc.mtp_dense_stage(a, ex, 65536, "ls", None, m, True)
+    check(list(out) == [] and not getattr(out, "added", False) and ex == ["-c", "65536"] and any("MTP off by the per-machine forecast" in x for x in said),
+          f"dense all on the GPU at 64k: MTP leaves the command, said ({said})")
+    said.clear()
+    ex = ["-c", "65536"] + list(mc.MTP_ARGS)
+    out = mc.mtp_dense_stage(types.SimpleNamespace(mtp=True, model="d.gguf"), ex, 65536, "ls", None, m, True)
+    check(list(out) == mc.MTP_ARGS and not said, "your own --mtp: not weighed, nothing said")
+    mu = mc.MtpArgs(mc.MTP_ARGS)            # not added by the launcher (yours)
+    check(list(mc.mtp_dense_stage(a, list(ex), 65536, "ls", None, mu, True)) == mc.MTP_ARGS and not said, "MTP not added by the launcher: left alone")
+    check(mc.mtp_dense_stage(a, list(ex), 65536, "ls", None, m, False) is m, "a MoE model: not this stage's")
+    mc.dense_gpu_fit_pair = lambda *x, **k: None
+    out = mc.mtp_dense_stage(a, list(ex), 65536, "ls", None, m, True)
+    check(list(out) == mc.MTP_ARGS and said and "not known here" in said[-1], "unknown fit: MTP stays on, said (R22)")
+finally:
+    mc.say, mc.dense_gpu_fit_pair, mc.mtp_layer_skipped, mc.dense_spill_rule_applies, gguf_plan.mtp_draft_estimate_mib = real
+
+print("mtp_fit_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
+sys.exit(1 if fails else 0)
