@@ -50,6 +50,7 @@
 #include "mc_exit.h"
 #include "mc_threads.h"
 #include "mc_procmem.h"
+#include "mc_dio.h"
 #include "mc_msg.h"
 #include "mc_pack_check.h"
 #include "mc_ident.h"
@@ -96,6 +97,9 @@
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/uio.h>
+#endif
 #endif
 #include <filesystem>
 #include <stdexcept>

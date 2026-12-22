@@ -7,6 +7,9 @@ struct state_io_t {
     size_t coalesce_bytes = (size_t) 16 << 20;          // MOE_CACHE_COALESCE_MIB=N (default 16, 0 = off): neighbouring expert reads merged up to N MiB
                                                         // (synchronous reads; Flash-Next prompts: 2.5 -> 3.4 GB/s, prefill +14-24 %)
     std::atomic<uint64_t> coalesced{0};                 // expert reads merged into the previous one
+    std::atomic<uint64_t> coalesced_async{0};           // LINUX-002: of them, background (executor) reads
+    std::atomic<uint64_t> one_call_reads{0};            // LINUX-002: direct reads done as one preadv (head page + whole pages + tail page)
+    size_t coalesce_async_bytes = (size_t) 4 << 20;     // MOE_CACHE_COALESCE_ASYNC_MIB=N (default 4, 0 = off): the same merge for the executor's background reads
     size_t max_nb2_all = 0;                             // largest expert slice, for the bounce buffers
     std::thread stats_th;                                // snapshot thread (MOE_CACHE_STATS_SIGNAL: SIGUSR1 / event): joined in the destructor
 #ifdef _WIN32

@@ -477,6 +477,11 @@
             // hand the reads to the reader threads and return: the executor waits for each expert's flag when it needs it
             std::vector<pack_job_t *> pjs;
             pack_extract(jobs, pjs);
+            {   // LINUX-002: neighbours merged here too (the reader clears the merged nodes' flags from `more`)
+                const size_t f = mcdio::coalesce(jobs, coalesce_async_bytes, true);
+                coalesced += f;
+                coalesced_async += f;
+            }
             const size_t njobs = jobs.size() + pjs.size();
             if (njobs) {
                 {
@@ -512,22 +517,7 @@
         if (coalesce_bytes && jobs.size() > 1) {
             // long prompts need nearly every expert of a layer, and neighbouring experts of a tensor are neighbours in the file and in memory:
             // one large read instead of many half-megabyte ones (the drive reaches its speed only with large or many parallel reads)
-            std::sort(jobs.begin(), jobs.end(), [](const io_job_t & a, const io_job_t & b) { return a.fdi != b.fdi ? a.fdi < b.fdi : a.off < b.off; });
-            std::vector<io_job_t> merged;
-            merged.reserve(jobs.size());
-            for (const auto & j : jobs) {
-                if (!merged.empty()) {
-                    io_job_t & m = merged.back();
-                    if (m.direct && j.direct && !m.rtensor && !j.rtensor && m.fdi == j.fdi && m.off + m.nb2 == j.off && m.dst + m.nb2 == j.dst &&
-                        m.nb2 + j.nb2 <= coalesce_bytes) {
-                        m.nb2 += j.nb2;
-                        coalesced++;
-                        continue;
-                    }
-                }
-                merged.push_back(j);
-            }
-            jobs.swap(merged);
+            coalesced += mcdio::coalesce(jobs, coalesce_bytes, false);     // the same rule as before, now shared with the background path (src/mc_dio.h)
             for (const auto & j : jobs) {
                 max_nb2 = std::max(max_nb2, j.nb2);
             }

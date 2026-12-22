@@ -392,7 +392,8 @@
         }
         if (cache_on && stats && gpu_dev) {
             if (coalesced) {
-                fprintf(stderr, "moe-cache: %llu expert reads merged into their neighbours (MOE_CACHE_COALESCE_MIB)\n", (unsigned long long) coalesced.load());
+                fprintf(stderr, "moe-cache: %llu expert reads merged into their neighbours (MOE_CACHE_COALESCE_MIB; %llu of them background reads, MOE_CACHE_COALESCE_ASYNC_MIB); %llu direct reads in one call each\n",
+                        (unsigned long long) coalesced.load(), (unsigned long long) coalesced_async.load(), (unsigned long long) one_call_reads.load());
             }
             fprintf(stderr, "moe-cache: long-prompt blocks computed on the GPU %llu (in parts %llu, uploaded %.1f GB, %.1f GB saved by held GPU copies), fell back to the CPU %llu (of which too little free GPU memory: %llu)\n", (unsigned long long) gpu_segments, (unsigned long long) gpu_split_blocks, gpu_up_bytes / 1e9, gpu_up_saved.load() / 1e9, (unsigned long long) gpu_fallbacks, (unsigned long long) gpu_nomem);
             if (gpu_alloc_rules) {
@@ -713,6 +714,27 @@
             }
             return true;
         };
+#if defined(__linux__)
+        // LINUX-002: the three pieces below as ONE call (the file range is contiguous; only the destinations differ): the two partial pages were each a
+        // synchronous device round trip of their own. Any error or short read falls through to the piece by piece path (retries, buffered fallback)
+        if (direct && !inject_job && !direct_broken[(size_t) j.fdi].load(std::memory_order_relaxed)) {
+            const mcdio::plan_t pl = mcdio::plan(lo, j.nb2, (uint64_t) j.off, bounce, PAGE);
+            if (pl.ok) {
+                struct iovec iov[3];
+                for (int i = 0; i < pl.n; i++) { iov[i].iov_base = pl.p[i].buf; iov[i].iov_len = pl.p[i].len; }
+                ssize_t got;
+                do { got = preadv(fds[j.fdi].fd, iov, pl.n, (off_t) pl.foff); } while (got < 0 && errno == EINTR);
+                if (got >= 0 && (size_t) got >= pl.need) {
+                    if (pl.head_len) { memcpy(lo, pl.head_src, pl.head_len); }
+                    if (pl.tail_len) { memcpy(hi - pl.tail_len, pl.tail_src, pl.tail_len); }
+                    direct_jobs++;
+                    one_call_reads++;
+                    bytes += j.nb2;
+                    return;
+                }
+            }
+        }
+#endif
         if (direct) {
             if (in0 > lo) {                 // first partial page: aligned read into the bounce buffer, copy this expert's part
                 if (!read_piece(bounce, PAGE, PAGE, aoff)) { note_read_failed(j); return; }
