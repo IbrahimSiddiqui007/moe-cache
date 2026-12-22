@@ -178,9 +178,15 @@ try:
     FAKE_TEXT["moe-cache"] = "other"
     del EXTRAS[:]
     rc = mb.bench_report([model, "--out", out, "--warm"])
-    check(EXTRAS and all("--exact" in e_ and "--no-long-prompt" in e_ for e_ in EXTRAS), f"TOOLS-1636: in the exact mode every arm runs with --exact --no-long-prompt ({len(EXTRAS)} arms)")
+    # critic F3 / B1 on 0521d22e: the default report runs our default plans (no --exact); --exact is the mode that gives every arm --exact --no-long-prompt
+    check(EXTRAS and all("--exact" not in e_ and "--no-long-prompt" not in e_ for e_ in EXTRAS), f"TOOLS-1636: the default report runs every arm without --exact / --no-long-prompt ({len(EXTRAS)} arms)")
     md = open(os.path.join(out, sorted(f for f in os.listdir(out) if f.endswith(".md"))[-1]), encoding="utf-8").read()
-    check(rc == 0 and "tokens DIFFERENT" in md and "tokens differ: stock and moe-cache ran" in md, "different tokens: reported with the explanation, exit 0")
+    check(rc == 0 and "tokens DIFFERENT" in md and "tokens differ: stock and moe-cache ran our default plans" in md, "different tokens (default plans that match): reported with the explanation, exit 0")
+    del EXTRAS[:]
+    rc = mb.bench_report([model, "--out", out, "--warm", "--exact"])
+    check(EXTRAS and all("--exact" in e_ and "--no-long-prompt" in e_ for e_ in EXTRAS), f"TOOLS-1636: in the --exact mode every arm runs with --exact --no-long-prompt ({len(EXTRAS)} arms)")
+    md = open(os.path.join(out, sorted(f for f in os.listdir(out) if f.endswith(".md"))[-1]), encoding="utf-8").read()
+    check(rc == 0 and "tokens DIFFERENT" in md and "tokens differ: stock and moe-cache ran with --exact --no-long-prompt" in md, "different tokens (--exact): reported with the explanation, exit 0")
     FAKE_TEXT["moe-cache"] = "same"
 
 
@@ -320,6 +326,16 @@ try:
               "critic F3: default plans that differ (-ub): identity not judged in the report and 'not checked' in the record")
         m3 = _rw.search(r"Checks: tokens [^;]*; answers readable yes; plugin active yes", md)
         check(m3 is not None, "critic F3: the not-judged Checks line still matches the CI pattern (no ';' inside the tokens word)")
+        # B1 note on 0521d22e: --min-p differs on every real model (stock default vs the card's), but greedy requests make it unable to change an answer
+        line_for["stock"] = "llama-server -m x -c 8192 --n-cpu-moe 30"
+        line_for["moe"] = "env MOE_CACHE_SIZE_GIB=auto llama-server -m x -c 8192 --min-p 0 --n-cpu-moe 30"
+        o4 = os.path.join(tmp, "f3-minp")
+        rc = mb.bench_report([model, "--out", o4, "--warm"])
+        md = newest_md(o4)
+        check(rc == 0 and "Checks: tokens IDENTICAL" in md and "--min-p: stock default, moe-cache 0" in md,
+              "B1: plans that differ only in --min-p: identity still judged (greedy), the difference still in the notes")
+        check(mb.arm_differences(line_for["moe"], line_for["stock"]) and not mb.arm_differences(line_for["moe"], line_for["stock"], skip=mb.IDENTITY_IGNORE_FLAGS),
+              "B1: arm_differences reports --min-p, and leaves it out with skip=IDENTITY_IGNORE_FLAGS")
         check(mb.bench_report([model, "--out", o3, "--exact", "--fast"]) == 2 and mb.bench_report([model, "--out", o3, "--exact", "--chat"]) == 2, "critic F3: --exact with --fast or --chat is refused")
     finally:
         mb.launcher_plan, mb.run_one = saved_plan2, saved_run2

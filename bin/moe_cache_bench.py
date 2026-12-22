@@ -729,11 +729,16 @@ def mode_label(a):
     return "default plans, drafting off"
 
 
-def arm_differences(moe_line, stock_line):
+# B1 note on 0521d22e: the arms' --min-p differs on every real model (stock: llama.cpp's default; ours: the model card's), but bench requests are greedy (temperature 0),
+# so it cannot change an answer: it stays in the plan-difference note and is left out of the identity decision
+IDENTITY_IGNORE_FLAGS = ("--min-p",)
+
+
+def arm_differences(moe_line, stock_line, skip=()):
     """TOOLS-1642 item 14.9: the settings (not the engine split) in which the two arms' command lines differ, as report notes: -ub, KV types, --min-p, --cache-ram, context, flash attention,
     template. A speed ratio between arms that differ in these mixes them with the plugin's effect, so the report declares them (an arm with no entry for a flag runs llama.cpp's default)."""
     a, b = _flag_values(stock_line), _flag_values(moe_line)
-    rows = [f"{f}: stock {a.get(f, 'default')}, moe-cache {b.get(f, 'default')}" for f in ARM_FLAGS if a.get(f) != b.get(f)]
+    rows = [f"{f}: stock {a.get(f, 'default')}, moe-cache {b.get(f, 'default')}" for f in ARM_FLAGS if f not in skip and a.get(f) != b.get(f)]
     return (["the two arms did not run the same settings (" + "; ".join(rows) + "): the ratio above includes these, not only the plugin"] if rows else [])
 
 
@@ -943,7 +948,7 @@ def bench_report(argv):
     s_ = summarize(runs, exact=a.judges_identity)
     if a.chat:
         s_["identity"] = "not checked (long chat)"
-    elif a.judges_identity and not a.exact and plan_diff:
+    elif a.judges_identity and not a.exact and arm_differences(plan_line, stock_line, skip=IDENTITY_IGNORE_FLAGS):
         s_["identity"] = "not judged (the two arms ran different default plans, see Notes, and bench-report --exact runs both on one plan and judges it)"
     if s_["identity"] == "DIFFERENT":
         notes.append(("tokens differ: stock and moe-cache ran with --exact --no-long-prompt and drafting off on both arms" if a.exact else
