@@ -359,9 +359,25 @@ def run_ppl(a, base_file, test, env, extra, log, ub=None, drop=()):
     p = subprocess.run(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
     open(log, "w", encoding="utf-8").write(p.stdout)
     print(f"  done in {time.time() - t:.0f} s, exit {p.returncode}", flush=True)
-    if p.returncode != 0:
+    if p.returncode != 0 and exit_crash_after_results(p.returncode, p.stdout, "--kl-divergence" in cmd):
+        EXIT_CRASHES.append(os.path.basename(log))
+        print(f"  note: llama-perplexity crashed at exit (exit {p.returncode}) after it had printed all of its results; the results are used. "
+              "Seen on our Linux test laptop with the NVIDIA driver 620.85: the driver frees its shader compiler's memory at exit while its own compile thread "
+              "still reads it (found by AddressSanitizer; stock llama.cpp crashes the same way)", flush=True)
+    elif p.returncode != 0:
         print("FAIL: llama-perplexity failed; log", log); print("\n".join(p.stdout.splitlines()[-25:])); sys.exit(2)
     return p.stdout
+
+
+EXIT_CRASHES = []   # logs of runs that crashed only at exit, after their results (written into gate.json)
+
+
+def exit_crash_after_results(rc, text, kl):
+    """True when llama-perplexity died of SIGSEGV or SIGABRT (as a signal, or 128 + signal from a shell) after printing its last result line:
+    the KL statistics end with 'Same top p', a base run ends with 'Final estimate'. Any other failure stays a failure."""
+    if rc not in (-11, -6, 139, 134):
+        return False
+    return re.search(r"^Same top p\s*:", text, re.M) is not None if kl else re.search(r"Final estimate: PPL", text) is not None
 
 
 def num(text, pat):
@@ -624,6 +640,7 @@ def main():
     if a.stock_only:
         sys.exit(0)
     res["pass"] = not fails
+    res["exit_crashes_after_results"] = EXIT_CRASHES
     json.dump(res, open(os.path.join(a.out, "gate.json"), "w"), indent=1)
     print(json.dumps(res))
     if fails and a.report_only:
