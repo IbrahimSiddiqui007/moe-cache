@@ -53,11 +53,12 @@ check("per-machine forecast" in line and "not measured on this machine" in line 
 
 # ---- 4. mtp_dense_stage ----
 said = []
-real = (mc.say, mc.dense_gpu_fit_pair, mc.mtp_layer_skipped, mc.dense_spill_rule_applies, gguf_plan.mtp_draft_estimate_mib)
+real = (mc.say, mc.dense_gpu_fit_pair, mc.mtp_layer_skipped, mc.dense_spill_rule_applies, gguf_plan.mtp_draft_estimate_mib, mc.draft_compute_shared)
 mc.say = lambda s, err=False: said.append(s)
 mc.mtp_layer_skipped = lambda ls, extra, machine: True
 mc.dense_spill_rule_applies = lambda a, ctx, machine, extra: False
-gguf_plan.mtp_draft_estimate_mib = lambda path, ctx, ub, floor=True: (200.0, "test")
+est_kw = []
+gguf_plan.mtp_draft_estimate_mib = lambda path, ctx, ub, floor=True, shared=False: (est_kw.append(shared), (200.0, "test"))[1]
 
 
 def fit(over, model=10.5, kv=0.9, free=7.6):
@@ -88,11 +89,19 @@ try:
     mu = mc.MtpArgs(mc.MTP_ARGS)            # not added by the launcher (yours)
     check(list(mc.mtp_dense_stage(a, list(ex), 65536, "ls", None, mu, True)) == mc.MTP_ARGS and not said, "MTP not added by the launcher: left alone")
     check(mc.mtp_dense_stage(a, list(ex), 65536, "ls", None, m, False) is m, "a MoE model: not this stage's")
+    # critic 0fec64fd M5 low (mtp-fit-1): the forecast's draft estimate counts the compute buffer the way the fit does: shared on a build that shares
+    for sh in (True, False):
+        mc.draft_compute_shared = lambda ls, extra=(), n_devices=1, env=None, _v=sh: _v
+        est_kw.clear(); said.clear()
+        fits.update({True: fit(4.3), False: fit(4.5)})
+        m2 = mc.MtpArgs(mc.MTP_ARGS); m2.added = True
+        mc.mtp_dense_stage(a, ["-c", "8192"] + list(mc.MTP_ARGS), 8192, "ls", None, m2, True)
+        check(est_kw == [sh], f"dense forecast: the draft estimate gets shared={sh} from draft_compute_shared ({est_kw})")
     mc.dense_gpu_fit_pair = lambda *x, **k: None
     out = mc.mtp_dense_stage(a, list(ex), 65536, "ls", None, m, True)
     check(list(out) == mc.MTP_ARGS and said and "not known here" in said[-1], "unknown fit: MTP stays on, said (R22)")
 finally:
-    mc.say, mc.dense_gpu_fit_pair, mc.mtp_layer_skipped, mc.dense_spill_rule_applies, gguf_plan.mtp_draft_estimate_mib = real
+    mc.say, mc.dense_gpu_fit_pair, mc.mtp_layer_skipped, mc.dense_spill_rule_applies, gguf_plan.mtp_draft_estimate_mib, mc.draft_compute_shared = real
 
 print("mtp_fit_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)
