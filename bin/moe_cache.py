@@ -2176,7 +2176,9 @@ MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 # at a fixed --n-cpu-moe 40 the 2048 draft ran out of GPU memory 2 of 2, 512 finished 2 of 2). A smaller draft micro-batch only splits the draft's
 # prompt pass and the target verifies every token (3 greedy prompts gave the same text with it as MTP without it; MTP itself differs from no MTP on 2 of 3). Added when llama-server knows the flag and the user did not set it.
 MTP_DRAFT_UB = 512
-MTP_GAIN = "faster decode (measured on Qwen3.6-35B-A3B and Qwen4-35B-A3B on our PC; not measured on other models), slower prompt processing; speed figures follow in a later release"
+MTP_GAIN = ("faster decode (measured on Qwen3.6-35B-A3B and Qwen4-35B-A3B on our PC; not measured on other models), slower prompt processing; speed figures follow in a later release; "
+            "on our test laptop (RTX 4060, Qwen4-35B-A3B UD-IQ3_XXS, experts on the CPU) one same-meaning run took 18 % longer in wall time with MTP, "
+            "a contended run with weights paged from disk, so not a speed figure; the speed is measured on our PC next")
 
 
 MTP_DENSE_WHY = ("a dense model runs every layer for every token, and MTP measured slower on the Qwen3.8-27B (64k, and at 128k with part of the KV cache "
@@ -3985,7 +3987,7 @@ SERVER_HELP = """\
 --no-auto-fit  dense model: pass -ngl 99 again (a file bigger than the GPU then aborts at load)
 --no-starter  do not start from the shipped usage profile for this model family when you have no profile yet (the shipped agent one profiles/<arch>-<layers>x<experts>.agent.usage if shipped, else profiles/<arch>-<layers>x<experts>.usage)
 --mtp / --no-mtp  multi-token prediction with the model's own draft head (blk.N.nextn.*, e.g. Qwen3.6, GLM-5.3): --spec-type draft-mtp --spec-draft-n-max 2.
-           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release). ON BY DEFAULT
+           Output can differ slightly for some models (GLM-5.3 code text did); Qwen3.6 on the PC: faster decode, slower prompt processing (speed figures follow in a later release; one contended laptop run with experts on the CPU took 18 % longer, not a speed figure). ON BY DEFAULT
            for a MoE model with the head inside its file (owner 2026-12-21: drafting is on for users, off only in our own speed tests, which pass --no-mtp --no-ngram); off for a dense model
            (measured slower), a separate head file, --stock and --exact, and when the plan cannot fit the GPU with the draft; a start check that fails with MTP on, or a load out of GPU memory,
            restarts once without it. One line says why it is on or off
@@ -10193,7 +10195,7 @@ NGRAM_DEFAULT_ON = True              # DEFAULTS-1613 (owner 2026-12-21: "why is 
 NGRAM_ARCHS = ("qwen3",)            # GGUF general.architecture values measured: Qwen3-4B-Instruct-2507 (dense) only; a hybrid / recurrent file is never in scope (checkpoints, not measured)
 NGRAM_ARGS = ["--spec-type", "ngram-simple"]
 NGRAM_MEASURED = ("Qwen3-4B Q4_K_M on our test laptop (RTX 4060, Vulkan b12969 build, one pass, forecast): a typo-fix answer 7.4x decode (74.8 to 553.8 tok/s), chat / extract / rewrite 0.98-1.00x, "
-                  "same-meaning check passed with the model wholly on the GPU and with half its layers on the CPU (as many tasks right as without it, no looping, drafts accepted; speed with layers on the CPU not measured); "
+                  "same-meaning check passed on this one model, 48 copy-edit prompts, with the model wholly on the GPU and with half its layers on the CPU (as many tasks right as without it, no looping, drafts accepted; speed with layers on the CPU not measured); "
                   "other dense models, --agent / --project, several slots and a vision projector are not measured "
                   "(on there too; --no-ngram turns it off); the PC check is pending")
 NGRAM_USER_PREFIX = ("--spec-", "--spec_", "--draft", "--model-draft", "-md", "-hfd", "--hf-repo-draft", "-hfrd", "--lookup-cache", "-lcs", "-lcd", "-ctkd", "-ctvd", "-devd", "--device-draft", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft")
@@ -10316,7 +10318,7 @@ HANDOVER_DEFAULT_ON = True           # CACHE-1421 hand-over default; DEFAULTS-16
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
 HANDOVER_PATCH_DIGEST = "a7fb5fd531b7c5ab"       # first 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
-HANDOVER_MEASURED = ("our test PC only: Windows, AMD RX 9070 XT 16 GB, Vulkan; 8k, 64k and 128k; one client; MTP off (typed env, n=2, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): faster decode; same-meaning check passed on our test laptop (RTX 4060, Qwen4-35B-A3B UD-IQ3_XXS, 31 expert layers on the CPU: same top token 100 %, as many tasks right, no looping); "
+HANDOVER_MEASURED = ("our test PC only: Windows, AMD RX 9070 XT 16 GB, Vulkan; 8k, 64k and 128k; one client; MTP off (typed env, n=2, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): faster decode; same-meaning gate passed on our test laptop (RTX 4060, Qwen4-35B-A3B UD-IQ3_XXS, 31 expert layers on the CPU, one run: same top token 100 %, 142 of 202 tasks right with and without it, no looping); "
                      "other machines, contexts, --agent / --project and MTP are not measured")     # DEFAULTS-1613: what is measured is said, no longer a gate (the owner: not measured = on)
 HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")
 HANDOVER_USER_ENV = ("LLAMA_ARG_OVERRIDE_TENSOR", "LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_N_GPU_LAYERS")
