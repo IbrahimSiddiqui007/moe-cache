@@ -10955,6 +10955,20 @@ def server_default_lines(a, cmd, ctx_defaulted, user_args=()):
     return out
 
 
+def drafting_warmup(cmd, user_args):
+    """DECODE-1520: -> (cmd, start line or None). llama-server b13565 runs a 2-token probe decode at load only when the target cannot roll back recurrent state
+    (common_context_can_seq_rm); drafting (MTP, n-gram) asks for that rollback (n_rs_seq > 0), so the probe is skipped, and with the launcher's --no-warmup no graph
+    runs at load at all. The plugin's first graph (warm start fill: 4.1 s on our test PC, Qwen4-35B-A3B UD-Q4_K_M 64k, record mtc_1214 mtp_pf_q4_1_MU) then lands
+    in the user's first request: turn 1 prompt 10.9 s with MTP vs 4.7 s without (n=1 per arm, forecast). With drafting on, the launcher's own --no-warmup becomes
+    --warmup (the same 2-token decode the probe runs without drafting). Your own --warmup / --no-warmup stays as you gave it."""
+    drafting = any(x == "--spec-type" or x.startswith("--spec-type=") for x in cmd)
+    if not drafting or "--no-warmup" not in cmd or any(x in ("--warmup", "--no-warmup") for x in user_args):
+        return cmd, None
+    i = cmd.index("--no-warmup")
+    return cmd[:i] + ["--warmup"] + cmd[i + 1:], ("moe-cache: drafting on: llama-server's 2-token warm-up runs at load (--warmup instead of --no-warmup), so the plugin's "
+                                                  "start-up fill is not paid inside the first request (--no-warmup after -- turns it off)")
+
+
 def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8=False, mm_bytes=0):
     """ENGINE-029, stage "command": CPU-only mode (--device none, -ngl 0), the llama-server command line with the placement and the pinning, --auto-fit for a dense model, and the line that says what the cache will manage. Returns (the command, the arguments for llama-server)."""
     cpu_only, cpu_why = cpu_only_decision(a.cpu_only, extra, machine.list_devices(ls) if not a.cpu_only else "", bool(vram_user))
@@ -12603,6 +12617,9 @@ def _launch_plan(a, extra, argv, machine):
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
     cmd = handover_stage(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)          # CACHE-1421 hand-over default (opt-in until the PC bar): GGML_SCHED_HANDOVER + the pin, before the auto-tune sees the command
+    cmd, warm_line = drafting_warmup(cmd, list(argv) + user_extra)          # DECODE-1520: drafting skips llama-server's load-time probe graph
+    if warm_line:
+        say(warm_line)
     for line in server_default_lines(a, cmd, ctx_defaulted, list(argv) + user_extra) + llama_arg_env_lines(cmd):      # LAUNCHER-1464 (traps 13, 14)
         say(line, err="WARNING" in line)
     a.plan_facts = never_facts(dev_listing, dense, ctx)      # LAUNCHER-1225: the scope the never-list rows are checked in (auto-tune candidates, the user's own settings)
