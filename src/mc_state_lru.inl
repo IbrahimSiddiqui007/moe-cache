@@ -311,6 +311,7 @@
     // make sure all experts used by the ops of one group (same ids tensor) are resident
     // returns the number of reads handed to the reader threads (async mode), otherwise 0
     size_t prepare_group(const std::vector<int> & tidx, const std::vector<int> & cnt, bool async = false) {
+        probe_refresh();          // PACKAGING-011: the /proc readings tune() uses, at most every 250 ms, before the lock
         std::unique_lock<std::mutex> lk(mu);
         epoch++;
         if (track_crf && cur_decode) {

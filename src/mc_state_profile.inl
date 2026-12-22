@@ -425,7 +425,48 @@
                 pm.mapped / g, budget / g, resident_bytes / g, view_bytes / g, ws_min_cur / g, (unsigned long long) live_shrinks, (unsigned long long) live_grows);
     }
 
-    // auto mode: keep the real anonymous memory of the process under (limit - margin). Called every 32 groups and after every 256 MiB of reads.
+    // PACKAGING-011: the readings, through descriptors kept open (pread at 0; no fopen per call). Windows: the system calls as before
+    static size_t probe_rss_read() {
+#if defined(_WIN32)
+        return plat::rss_private();
+#else
+        static const mcproc::kept_file_t f("/proc/self/status");
+        size_t v = 0;
+        return f.read_kb("RssAnon", v) ? v : plat::rss_private();
+#endif
+    }
+    static size_t probe_avail_read() {
+#if defined(_WIN32)
+        return plat::mem_available();
+#else
+        static const mcproc::kept_file_t f("/proc/meminfo");
+        size_t v = 0;
+        return f.read_kb("MemAvailable", v) ? v : plat::mem_available();
+#endif
+    }
+    bool probe_wants_avail() const { return live_keep && mclive::follows(win_view, plat::is_windows); }
+    // called BEFORE the cache lock is taken (prepare_group): a sample at most every 250 ms, by whichever thread wins the slot; one atomic load otherwise
+    void probe_refresh() {
+        if (auto_mode) {
+            mem_probe.refresh(mcproc::now_ms(), probe_wants_avail(), probe_rss_read, probe_avail_read);
+        }
+    }
+    // mu held: the process's private RAM now (see mcproc::estimate): the last sample plus what the cache loaded or dropped since tune() first used it
+    size_t probe_rss() {
+        if (mem_probe.gen.load(std::memory_order_acquire) == 0) {
+            mem_probe.refresh(mcproc::now_ms(), probe_wants_avail(), probe_rss_read, probe_avail_read);      // no sample yet (first call): take one here
+        }
+        const size_t held = resident_bytes > view_bytes ? resident_bytes - view_bytes : 0;
+        const size_t priv_now = held > pending_bytes ? held - pending_bytes : 0;     // marked but not read yet is not in RAM yet
+        const uint64_t g = mem_probe.gen.load(std::memory_order_acquire);
+        if (g != probe_gen_used) {
+            probe_gen_used = g;
+            probe_priv_at = priv_now;
+        }
+        return mcproc::estimate(mem_probe.rss.load(std::memory_order_relaxed), probe_priv_at, priv_now);
+    }
+
+    // auto mode: keep the real anonymous memory of the process under (limit - margin). Called every 4 (async) or 32 groups and after reads.
     void tune() {
         if (max_budget == 0) {
             size_t tot = 0, big = 0;
@@ -442,7 +483,7 @@
                         limit_bytes / 1073741824.0, min_budget / 1073741824.0);
             }
         }
-        const size_t rss = read_rss_anon() + view_bytes;     // the file-view cache's experts are not private memory but are this cache's
+        const size_t rss = probe_rss() + view_bytes;     // the file-view cache's experts are not private memory but are this cache's (PACKAGING-011: sampled, see probe_rss)
         if (!rss) {
             return;
         }
@@ -458,7 +499,8 @@
         if (live_keep && mclive::follows(win_view, plat::is_windows)) {
             const uint64_t now = (uint64_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             if (!live_last_ms || now >= live_last_ms + 250) {
-                live_avail = plat::mem_available();
+                const size_t pa = mem_probe.avail.load(std::memory_order_relaxed);     // PACKAGING-011: the sample taken outside the lock
+                live_avail = pa ? pa : probe_avail_read();
                 live_last_ms = now;
             }
             const bool settling = now < live_settle_ms;

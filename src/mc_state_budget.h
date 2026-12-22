@@ -21,6 +21,9 @@ struct state_budget_t {
     size_t live_keep = 0;              // RAM-LIVE (MOE_CACHE_AVAIL_KEEP_GIB, set by the launcher): keep this much of the system's available RAM free; 0 = off
     uint64_t live_last_ms = 0, live_grow_ms = 0, live_log_ms = 0, live_settle_ms = 0;   // last probe, last grow, last status line
     size_t live_avail = 0;             // available RAM at the last probe
+    mcproc::probe_t mem_probe;         // PACKAGING-011: RssAnon / MemAvailable sampled at most every 250 ms, outside the cache lock (src/mc_procmem.h)
+    uint64_t probe_gen_used = 0;       // under mu: the sample tune() last took up, and the cache's private bytes at that moment
+    size_t probe_priv_at = 0;
     uint64_t live_shrinks = 0, live_grows = 0;
     size_t resident_bytes = 0;
     uint64_t epoch = 0;
