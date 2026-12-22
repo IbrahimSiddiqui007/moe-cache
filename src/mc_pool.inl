@@ -28,8 +28,9 @@ struct exec_task_t {
     size_t       nb01 = 0;
 };
 
+#ifdef _WIN32
 // what this thread's executor work is computing right now: the Windows crash report prints it (a fault inside a pool worker otherwise says only
-// "not inside a graph"). Plain stores, one thread-local lookup per job.
+// "not inside a graph"). Plain stores, one thread-local lookup per job; Windows-only so Linux skips ~10M TLS stores/token.
 struct exec_where_t {
     const char *        op = nullptr;     // name of the op's output tensor; nullptr: not inside executor work
     const exec_task_t * task = nullptr;
@@ -38,6 +39,7 @@ struct exec_where_t {
     const float *       dst = nullptr;
 };
 thread_local exec_where_t g_exec_where;
+#endif
 
 struct exec_job_t {
     const char * name = nullptr;          // the op (for the crash report)
@@ -64,11 +66,13 @@ inline uint64_t exec_now_ns() { return (uint64_t) std::chrono::duration_cast<std
 
 struct exec_pool_t {
     std::vector<std::thread> th;
-    std::atomic<uint32_t> gen{0};
-    std::atomic<bool> stop{false};
+    // Cache-line isolation: caller-published fields (gen, cur, stop) stay read-only to workers during a job,
+    // separated from worker-contended `inside` and sleep/wake `parked` so workers never bounce gen/cur across cores.
+    alignas(64) std::atomic<uint32_t> gen{0};
     std::atomic<exec_job_t *> cur{nullptr};
-    std::atomic<int> inside{0};
-    std::atomic<int> parked{0};
+    std::atomic<bool> stop{false};
+    alignas(64) std::atomic<int> inside{0};
+    alignas(64) std::atomic<int> parked{0};
     std::atomic<uint64_t> parks{0};    // times a worker fell asleep (stats "pool_parks"; idea N30: each one costs an OS wake-up at the next layer)
     // MOE_CACHE_EXEC_TIMES=1 (idea N25): where the executor's wall time goes. busy = threads inside the dot products, flagwait = spinning for an expert
     // still being read, wake = from publish to the moment a worker starts on the job (sum over workers), n_wake = workers that did.
@@ -84,8 +88,10 @@ struct exec_pool_t {
     std::atomic<uint64_t> ccd_stolen{0};            // chunks a thread took from another group after its own ran out
 
     static void work(exec_job_t * j, exec_pool_t * pool = nullptr, bool worker = false, int home = 0) {
+#ifdef _WIN32
         exec_where_t & wh = g_exec_where;
         wh.op = j->name;
+#endif
         const bool tm = pool && pool->times;
         uint64_t busy = 0, fw = 0, nch_done = 0;
         static const int claim_n = getenv("MOE_CACHE_POOL_CLAIM") ? std::max(1, std::min(64, atoi(getenv("MOE_CACHE_POOL_CLAIM")))) : 1;
@@ -108,7 +114,9 @@ struct exec_pool_t {
                 if (fin) {
                     j->done.fetch_add(fin, std::memory_order_release);
                 }
+#ifdef _WIN32
                 wh.op = nullptr;
+#endif
                 if (tm) {
                     pool->busy_ns += busy; pool->flagwait_ns += fw; pool->chunks += nch_done;
                 }
@@ -148,16 +156,38 @@ struct exec_pool_t {
                 }
     #endif
                 const uint64_t b0 = tm ? exec_now_ns() : 0;
-                wh.task = &t;          // idea D16: the task is the same for every row of the chunk, so it is stored once, the row once per row
-                for (int64_t r = r0; r < r1; r++) {
-                    const size_t nb01 = t.nb01 ? t.nb01 : j->nb01;
+                const size_t nb01 = t.nb01 ? t.nb01 : j->nb01;
                 const ggml_vec_dot_t dotf = t.dot ? t.dot : j->dot;
-                const char * wr = t.w + (size_t) r * nb01;       // the weight row stays in L1 while every token column uses it
-                    wh.r = r;
-                    for (int k = 0; k < t.ncol; k++) {
-                        wh.k = k;
-                        wh.dst = &t.dsts[k][r];
-                        dotf((int) j->ne00, &t.dsts[k][r], 0, wr, 0, t.cols[k], 0, 1);
+                const int ne00 = (int) j->ne00;
+                const char * wr = t.w + (size_t) r0 * nb01;
+#ifdef _WIN32
+                wh.task = &t;          // idea D16: the task is the same for every row of the chunk, so it is stored once, the row once per row
+#endif
+                if (t.ncol == 1) {
+                    const char * col0 = t.cols[0];
+                    float * dst0 = t.dsts[0];
+#ifdef _WIN32
+                    wh.k = 0;
+#endif
+                    for (int64_t r = r0; r < r1; r++, wr += nb01) {
+#ifdef _WIN32
+                        wh.r = r;
+                        wh.dst = &dst0[r];
+#endif
+                        dotf(ne00, &dst0[r], 0, wr, 0, col0, 0, 1);
+                    }
+                } else {
+                    for (int64_t r = r0; r < r1; r++, wr += nb01) {
+#ifdef _WIN32
+                        wh.r = r;
+#endif
+                        for (int k = 0; k < t.ncol; k++) {
+#ifdef _WIN32
+                            wh.k = k;
+                            wh.dst = &t.dsts[k][r];
+#endif
+                            dotf(ne00, &t.dsts[k][r], 0, wr, 0, t.cols[k], 0, 1);
+                        }
                     }
                 }
                 if (tm) {
@@ -192,6 +222,11 @@ struct exec_pool_t {
                     SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu);   // processor group 0 only
                 }
 #endif
+                static const int spin_limit = [] {
+                    const char * e = getenv("MOE_CACHE_POOL_SPIN");
+                    int v = e && *e ? atoi(e) : 40000;
+                    return v < 1000 ? 1000 : (v > 2000000 ? 2000000 : v);
+                }();
                 uint32_t seen = gen.load(std::memory_order_acquire);
                 for (;;) {
                     int spins = 0;
@@ -200,8 +235,7 @@ struct exec_pool_t {
                             return;
                         }
                         ++spins;
-                        const bool keep = spins < 40000;
-                        if (keep) {
+                        if (spins < spin_limit) {
                             cpu_relax();
                         } else {
                             // idle: sleep until run() publishes the next job. This used to wake every 200 us and spin again, so an idle server kept
@@ -217,12 +251,12 @@ struct exec_pool_t {
                         }
                     }
                     seen = gen.load(std::memory_order_acquire);
-                    inside.fetch_add(1);
+                    inside.fetch_add(1, std::memory_order_acq_rel);
                     exec_job_t * j = cur.load(std::memory_order_acquire);
                     if (j) {
                         work(j, this, true, home);
                     }
-                    inside.fetch_sub(1);
+                    inside.fetch_sub(1, std::memory_order_release);
                 }
             });
         }
@@ -251,7 +285,7 @@ struct exec_pool_t {
         }
         // a worker that saw the previous generation late may only now be entering (it counts itself in `inside` before it reads `cur`):
         // wait for it to leave before this job slot is rewritten, so no worker ever reads a job while it is being filled
-        while (inside.load() > 0) {
+        while (inside.load(std::memory_order_acquire) > 0) {
             cpu_relax();
         }
         exec_job_t * j = &jobs[which];
@@ -293,7 +327,7 @@ struct exec_pool_t {
         }
         work(j, this, false, ccd.n_groups() ? ccd.group[0] : 0);
         const uint64_t w1 = times ? exec_now_ns() : 0;
-        while (j->done.load(std::memory_order_acquire) < j->total || inside.load() > 0) {
+        while (j->done.load(std::memory_order_acquire) < j->total || inside.load(std::memory_order_acquire) > 0) {
             cpu_relax();
         }
         if (times) {
