@@ -600,13 +600,13 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     if (tskip_pct >= 0) {
         test_skip_count(s, tskip_n, tcomp_n);
     }
-    std::vector<exec_task_t> tasks;
-    tasks.reserve(all.size());
+    pr.tasks.clear();
+    pr.tasks.reserve(all.size());
     for (const auto & t : all) {
-        (__atomic_load_n(t.flag, __ATOMIC_ACQUIRE) ? late : tasks).push_back(t);   // experts already in RAM first
+        (__atomic_load_n(t.flag, __ATOMIC_ACQUIRE) ? late : pr.tasks).push_back(t);   // experts already in RAM first
     }
     for (const auto & t : late) {
-        tasks.push_back(t);
+        pr.tasks.push_back(t);
     }
     if (s.exec_check) {
         g_exec_last.nd = nd;
@@ -624,7 +624,7 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     {
         const char * lo = (const char *) nd->data, * hi = lo + ggml_nbytes(nd);
         const size_t row_bytes = (size_t) w->ne[1] * sizeof(float);
-        for (const auto & t : tasks) {
+        for (const auto & t : pr.tasks) {
             if (t.ncol < 1 || t.ncol > EXEC_MAXCOL) {
                 fprintf(stderr, "moe-cache: internal: an expert task of %s has %d columns (1-%d allowed; %d tokens, %d picks); stopping before memory is "
                         "overwritten (please report this line)\n", nd->name, t.ncol, EXEC_MAXCOL, n_tok, n_ids);
@@ -647,12 +647,11 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     pr.nd = nd;
     pr.w = w;
     pr.dot = dot;
-    pr.n_ready = tasks.size() - late.size();
+    pr.n_ready = pr.tasks.size() - late.size();
     pr.eb0 = eb0;
     pr.base = base;
     pr.stride_i11 = stride_i11;
     pr.stride_tok = stride_tok;
-    pr.tasks = std::move(tasks);
 }
 
 // runs one prepared op (n = 1) or a fused pair (n = 2, only when both have the same weight type, rows, columns, row stride and kernel)
@@ -660,8 +659,9 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
     static const bool etimes = mcenv::env_on("MOE_CACHE_EXEC_TIMES");
     const ggml_tensor * w = p[0].w;
     const std::vector<exec_task_t> * single = &p[0].tasks;
-    std::vector<exec_task_t> both;
+    static thread_local std::vector<exec_task_t> both;
     if (n == 2) {
+        both.clear();
         both.reserve(p[0].tasks.size() + p[1].tasks.size());
         both.insert(both.end(), p[0].tasks.begin(), p[0].tasks.begin() + (ptrdiff_t) p[0].n_ready);
         both.insert(both.end(), p[1].tasks.begin(), p[1].tasks.begin() + (ptrdiff_t) p[1].n_ready);
@@ -700,7 +700,7 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
 }
 
 void exec_one_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip = nullptr) {
-    exec_prep_t pr;
+    static thread_local exec_prep_t pr;
     exec_prep_op(s, nd, skip, 0, pr);
     exec_run_prepared(s, &pr, 1);
 }
