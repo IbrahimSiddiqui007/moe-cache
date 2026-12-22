@@ -92,6 +92,25 @@ finally:
     mc.DEFAULT_CACHE_DIR = saved_def
     mc.CACHE_DIR = os.path.join(TMP, "cache2")
 
+# critic F1 on 0fec64fd: the launcher's own calls pass Machine().run; with the default cache folder they must use the file (one --help start for two asks)
+saved_def, saved_sub = mc.DEFAULT_CACHE_DIR, mc.subprocess.run
+try:
+    def_dir = os.path.join(TMP, "default-cache-machine")
+    mc.CACHE_DIR = mc.DEFAULT_CACHE_DIR = def_dir
+    starts = []
+    mc.subprocess.run = lambda cmd, **kw: (starts.append(cmd), types.SimpleNamespace(returncode=0, stdout=HELP_PAD + "--cache-ram N\n", stderr=""))[1]
+    ls_m = os.path.join(TMP, "llama-server-machine"); open(ls_m, "w").write("m")
+    mach = mc.Machine()
+    h_a = mc.ls_help(ls_m, mach.run)
+    h_b = mc.ls_help(ls_m, mach.run)
+    n_help = sum(1 for c in starts if c[-1:] == ["--help"])
+    check(h_a == h_b and "--cache-ram" in h_a and n_help == 1 and os.path.isfile(os.path.join(def_dir, mc.PROBE_CACHE_NAME)),
+          f"critic F1: two asks with Machine().run and the default cache folder start llama-server --help once ({n_help}) and write probe-cache.json")
+finally:
+    mc.subprocess.run = saved_sub
+    mc.DEFAULT_CACHE_DIR = saved_def
+    mc.CACHE_DIR = os.path.join(TMP, "cache2")
+
 # ldd: one call for several asks inside the memo time (Linux only: Windows has no ldd)
 if os.name != "nt":
     import subprocess

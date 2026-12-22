@@ -37,14 +37,14 @@ comparable with the README rows.
 | prompt tok/s | how fast a ~2000-token prompt is read (agents and long documents depend on it) |
 | time to first token | wait before the answer starts |
 | cache hit rate | share of experts found in RAM; the rest were read from the drive |
-| tokens IDENTICAL / DIFFERENT | whether stock and moe-cache wrote the same answer. DIFFERENT can be normal when the two used different GPU/CPU splits (both plans are in the report); report it anyway |
+| tokens IDENTICAL / DIFFERENT / not judged | whether stock and moe-cache wrote the same answer. By default both run their default plans with drafting off, and the answer is compared only where the two plans match in the settings the report lists; otherwise it says "not judged". `--exact` runs both arms with every speed feature off on one plan, always compares, and its speeds are not the default's. DIFFERENT can be normal when the two used different GPU/CPU splits (both plans are in the report); report it anyway |
 | COLD / WARM | whether the model was pushed out of the file cache before each run |
 | Details / Record (JSON) | the benchmark card's four lines (expert layers, context, VRAM and RAM peaks, CPU, versions) and the whole record; `not recorded` marks what this machine could not read |
 | Backend | the GPU backend of your llama.cpp (Vulkan, CUDA, ROCm, CPU only); please correct it in the issue if it says UNKNOWN |
 
 The runs go stock, moe-cache, moe-cache, stock (`--pairs 2` repeats that), so both sides see the same warm-up. Coding agents (OpenCode, Hermes, Claude Code): add `--scenario agent` for a 3-turn conversation with 5 s pauses (a tool running); the report then shows
 the wait for the first token of every turn. Options: `--ram GB` (cache size),
-`--ctx`, `--tokens`, `--prompt-tokens`, `--fast` (measures an approximate mode; identity is then n/a), `--force-plugin` (measure a model that fits).
+`--ctx`, `--tokens`, `--prompt-tokens`, `--fast` (measures an approximate mode; identity is then n/a), `--exact` (both arms with every speed feature off: judges identity, the speeds are not the default's), `--force-plugin` (measure a model that fits).
 
 **Fair comparison and Long chat (control page).** The Benchmark card has a **Fair comparison** button (cold start, stock moe-cache moe-cache stock, two pairs; same as `--pairs 2`),
 a **ready-to-measure** panel above it (model against RAM, free disk, battery, other big programs, power plan, temperature, minutes to expect) and every report ends its

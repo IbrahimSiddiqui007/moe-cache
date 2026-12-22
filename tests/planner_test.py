@@ -416,7 +416,13 @@ _said = []; _say = L.say; L.say = lambda m, err=False: _said.append(m)
 check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "none.gguf"), []) == [] and len(_said) == 0, "mtp_args: no head, agent mode -> no args, no line (MTP is opt-in)")
 check(L.mtp_args(None, False, "llama-server", os.path.join(_md, "none.gguf"), [], tier=True) == [] and len(_said) == 1, "mtp_args: no head, an --approx tier asked -> no args, one line why")
 check(L.mtp_args(True, False, "llama-server", os.path.join(_md, "head.gguf"), ["--spec-type", "ngram-simple"]) == [], "mtp_args: --mtp keeps your own --spec-type")
-check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True)[:2] == ["--spec-type", "draft-mtp"], "mtp_args: dense + --agent -> the --spec-type args (LAUNCHER-1641: the forecast stage decides after the fit)")
+# hermetic (CI 51162215400 on 0fec64fd: the runner's PATH has no llama-server with draft-mtp, the laptop's has): the server's --help is a fake that knows draft-mtp
+_ls_help_saved = L.ls_help
+L.ls_help = lambda ls, run=None: "--spec-type draft-mtp --spec-draft-n-max N -c, --ctx-size N"
+try:
+    check(L.mtp_args(None, True, "llama-server", os.path.join(_md, "head.gguf"), [], dense=True)[:2] == ["--spec-type", "draft-mtp"], "mtp_args: dense + --agent -> the --spec-type args (LAUNCHER-1641: the forecast stage decides after the fit)")
+finally:
+    L.ls_help = _ls_help_saved
 L.say = _say
 
 # model-card sampling (I45): the decision table on header dicts, and the header reader on the synthetic GGUF

@@ -133,8 +133,9 @@ def can_limit():
 
 # DEFAULTS-1613 (owner 2026-12-21): MTP and n-gram drafting are ON by default for users; a speed comparison runs both arms drafting-free, so the numbers compare the engine only
 BENCH_NO_DRAFTING = ("--no-mtp", "--no-ngram")
-# TOOLS-1636 (critic M1 on 967add76): when the report JUDGES identity ("exact" mode) both arms get the launcher's --exact and --no-long-prompt too: from 32k a big MoE arm otherwise
-# got -ub 4096 and a dense one q8_0 KV, so the two arms ran different plans and the report called a plan difference "the GPU/CPU split"
+# TOOLS-1636 (critic M1 on 967add76): from 32k a big MoE arm got -ub 4096 and a dense one q8_0 KV, so the two arms ran different plans and the report called a plan
+# difference "the GPU/CPU split". Critic F3 on 0fec64fd (rule 7: test against our default): the DEFAULT report times our default plans (drafting off) and judges byte
+# identity only where the two arms' plans match (arm_differences finds nothing), else "not judged"; `bench-report --exact` gives both arms these flags and always judges
 BENCH_EXACT_ARGS = ("--exact", "--no-long-prompt")
 
 
@@ -717,6 +718,17 @@ def _flag_values(line):
     return out
 
 
+def mode_label(a):
+    """The report header's mode (critic F3 on 0fec64fd): which plans the arms ran, so a reader can tell our default's speeds from --exact's."""
+    if a.fast:
+        return f"fast={a.fast}"
+    if a.chat:
+        return "default plans, drafting off, long chat"
+    if a.exact:
+        return "exact (both arms --exact --no-long-prompt: every speed feature off, these speeds are not our default's)"
+    return "default plans, drafting off"
+
+
 def arm_differences(moe_line, stock_line):
     """TOOLS-1642 item 14.9: the settings (not the engine split) in which the two arms' command lines differ, as report notes: -ub, KV types, --min-p, --cache-ram, context, flash attention,
     template. A speed ratio between arms that differ in these mixes them with the plugin's effect, so the report declares them (an arm with no entry for a flag runs llama.cpp's default)."""
@@ -785,8 +797,11 @@ def build_record(a, argv, d, runs, devices, llama, plan_line, stock_line, condit
              "prompt_sha256": rec.sha256_text(long_prompt + "\n" + DECODE_PROMPT)[:16], "prompt_tokens": ntok[0] if ntok else a.prompt_tokens,
              "n_predict": a.tokens, "temperature": 0.0, "seed": 42, "sampler": "greedy (temperature 0, seed 42)"}
     cmd = "python bin/moe_cache.py bench-report " + os.path.basename(a.model) + " " + " ".join(x for x in argv if x != a.model and not x.endswith(".gguf"))
-    return rec.assemble(env, st, conditions, proto, entries, notes=d["notes"],
-                        reproduce={"commands": [cmd.strip()], "kit": "https://github.com/IbrahimSiddiqui007/moe-cache/releases", "model_url": a.model_url or rec.NR, "prompt_file": "built into bin/moe_cache_bench.py (PARA, DECODE_PROMPT)"})
+    r = rec.assemble(env, st, conditions, proto, entries, notes=d["notes"],
+                     reproduce={"commands": [cmd.strip()], "kit": "https://github.com/IbrahimSiddiqui007/moe-cache/releases", "model_url": a.model_url or rec.NR, "prompt_file": "built into bin/moe_cache_bench.py (PARA, DECODE_PROMPT)"})
+    if str(d["summary"].get("identity", "")).startswith("not judged") and r["outputs"].get("identical_to_baseline") in ("yes", "no"):
+        r["outputs"]["identical_to_baseline"] = "not checked"      # critic F3 on 0fec64fd: different plans (or stock varying) are not a plugin verdict
+    return r
 
 
 def build_chat_record(a, d, chat_runs, devices, llama, cond):
@@ -821,6 +836,8 @@ def bench_report(argv):
     ap.add_argument("--flush-from", default="", help="Windows: folder(s) with other big files (comma-separated), read so the file cache drops the model before each run")
     ap.add_argument("--warm", action="store_true", help="skip the cold start (the report says WARM)")
     ap.add_argument("--force-plugin", action="store_true", help="also measure when the model fits in RAM (the launcher would run stock)")
+    ap.add_argument("--exact", action="store_true", help="both arms run the launcher's --exact --no-long-prompt plan (every speed feature off, so the speeds are NOT our default's) "
+                    "and the report judges byte identity; the default report times the default plans, drafting off, and judges identity only where the two plans match")
     ap.add_argument("--fast", nargs="?", const="1", choices=["1", "2", "kv", "fewer"], help="measure an approximate mode (identity is then n/a)")
     ap.add_argument("--scenario", choices=["chat", "agent"], default="chat", help="agent: also a 3-turn conversation with --gap seconds between turns (coding agents)")
     ap.add_argument("--gap", type=float, default=5.0, help="seconds between agent turns (a tool running)")
@@ -831,8 +848,10 @@ def bench_report(argv):
     ap.add_argument("--load-timeout", type=int, default=1800)
     a = ap.parse_args(argv)
     a.extra = ["--fast=" + a.fast] if a.fast else []
-    a.judges_identity = not a.fast and not a.chat        # the "exact" mode: both arms must run the same plan, or identity is not judged
-    if a.judges_identity:
+    a.judges_identity = not a.fast and not a.chat        # identity is judged only when both arms run the same plan: always with --exact, else where the plans match
+    if a.exact and (a.fast or a.chat):
+        mc.say("bench-report: --exact is its own mode: leave --fast and --chat out", err=True); return 2
+    if a.exact:
         a.extra += [x for x in BENCH_EXACT_ARGS if x not in a.extra]
     if a.chat and a.scenario == "agent":
         mc.say("bench-report: --chat and --scenario agent are two different tests: use one", err=True); return 2
@@ -867,7 +886,7 @@ def bench_report(argv):
     pin = cache_ram_pin(plan_line, a.extra)          # TOOLS-1642 item 14.8: one prompt-cache size for both arms
     a.extra += pin
     chat_extra += pin
-    stock_plan = launcher_plan(a.model, a.llama_server, a.ram, a.ctx, ["--stock"] + (list(BENCH_EXACT_ARGS) if a.judges_identity else []) + chat_extra, a.limit_gb)
+    stock_plan = launcher_plan(a.model, a.llama_server, a.ram, a.ctx, ["--stock"] + (list(BENCH_EXACT_ARGS) if a.exact else []) + chat_extra, a.limit_gb)
     stock_line = stock_plan[1] if stock_plan and stock_plan[0] else ""      # a failed stock probe gives no plan line — "" (the record shows the reason elsewhere), not the probe's error text
     fits = plan_mode == "stock"
     if fits and not a.force_plugin:
@@ -914,17 +933,24 @@ def bench_report(argv):
                      f"{mc.meminfo_total_gb():.0f} GB. The limit counts the model's file cache like RAM does; storage and CPU are this machine's. Not the same as a real {a.limit_gb:g} GB computer")
     if a.ram:
         notes.append(f"cache limit by --ram {a.ram} GB, not an OS memory limit")
-    notes.extend(arm_differences(plan_line, stock_line))          # TOOLS-1642 item 14.9
+    plan_diff = arm_differences(plan_line, stock_line)          # TOOLS-1642 item 14.9
+    notes.extend(plan_diff)
+    if a.exact:
+        notes.append("mode exact: both arms ran the launcher's --exact --no-long-prompt plan (every speed feature off), so these speeds are not our default's; "
+                     "the default report (without --exact) times the default plans, drafting off")
     for why in sorted({r["stats_note"] for r in runs if r.get("stats_note")}):         # TOOLS-1642 item 2: say why the counters rows show "-"
         notes.append(f"cache hit rate and drive reads are empty: {why}")
     s_ = summarize(runs, exact=a.judges_identity)
     if a.chat:
         s_["identity"] = "not checked (long chat)"
+    elif a.judges_identity and not a.exact and plan_diff:
+        s_["identity"] = "not judged (the two arms ran different default plans, see Notes, and bench-report --exact runs both on one plan and judges it)"
     if s_["identity"] == "DIFFERENT":
-        notes.append("tokens differ: stock and moe-cache ran with --exact --no-long-prompt and drafting off on both arms (the plans are above: a different -ub, KV type or layer split would explain it), and a layer computed on the GPU instead of "
+        notes.append(("tokens differ: stock and moe-cache ran with --exact --no-long-prompt and drafting off on both arms" if a.exact else
+                      "tokens differ: stock and moe-cache ran our default plans with drafting off, and the plans matched in the settings the report compares") + " (the plans are above: a different -ub, KV type or layer split would explain it), and a layer computed on the GPU instead of "
                      "the CPU can change the last digits and then a token; the same-split identity proof is the CI identity suite. Please report it anyway")
     d = {"schema": SCHEMA, "version": mc.VERSION, "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M"), "start": start,
-         "mode": f"fast={a.fast}" if a.fast else "exact, long chat" if a.chat else "exact", "os": f"{platform.system()} {platform.release()} ({platform.version()})", "facts": facts,
+         "mode": mode_label(a), "os": f"{platform.system()} {platform.release()} ({platform.version()})", "facts": facts,
          "backend": backend_of(devices), "llama": llama,
          "model": model_section(a.model, size, ram_total),
          "emulated_limit_gb": a.limit_gb or None, "plan": plan_summary(plan_line), "scenario": a.scenario, "gap": a.gap, "fits": fits_text(size, ram_total, plan_mode, fits), "prompt_tokens": real_prompt_tokens(runs, a.prompt_tokens), "order": order(a.pairs),

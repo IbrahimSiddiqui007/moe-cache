@@ -285,6 +285,45 @@ try:
     md = open(os.path.join(out, sorted(f for f in os.listdir(out) if f.endswith(".md"))[-1]), encoding="utf-8").read()
     check("agent turns" not in md, "default scenario: no agent row")
 
+    # critic F3 on 0fec64fd (rule 7: test against our default): the default report times the default plans, drafting off; --exact is its own mode
+    plan_calls, run_extra = [], []
+    saved_plan2, saved_run2 = mb.launcher_plan, mb.run_one
+    line_for = {"moe": "env MOE_CACHE_SIZE_GIB=auto llama-server -m x -c 8192 --n-cpu-moe 30", "stock": "llama-server -m x -c 8192 --n-cpu-moe 30"}
+    mb.launcher_plan = lambda m_, ls_, ram_, ctx_, extra_, limit_gb=None: (plan_calls.append(list(extra_)), ("plugin", line_for["stock" if "--stock" in extra_ else "moe"]))[1]
+    mb.run_one = lambda m_, mode, a_, port: (run_extra.append((mode, list(a_.extra))), fake_run(m_, mode, a_, port))[1]
+    newest_md = lambda d_: open(os.path.join(d_, sorted(f for f in os.listdir(d_) if f.endswith(".md"))[-1]), encoding="utf-8").read()
+    newest_js = lambda d_: json.loads(open(os.path.join(d_, sorted(f for f in os.listdir(d_) if f.endswith(".json"))[-1]), encoding="utf-8").read())
+    try:
+        o1 = os.path.join(tmp, "f3-default")
+        rc = mb.bench_report([model, "--out", o1, "--warm"])
+        md = newest_md(o1)
+        check(rc == 0 and plan_calls and all("--exact" not in c and "--no-long-prompt" not in c for c in plan_calls)
+              and run_extra and all("--exact" not in e and "--no-long-prompt" not in e for _, e in run_extra),
+              f"critic F3: the default report plans and runs both arms without --exact / --no-long-prompt ({plan_calls}, {run_extra[:1]})")
+        check("mode default plans, drafting off" in md and "Checks: tokens IDENTICAL" in md, "critic F3: the header says default plans, drafting off; matching plans: identity judged")
+        plan_calls.clear(); run_extra.clear()
+        o2 = os.path.join(tmp, "f3-exact")
+        rc = mb.bench_report([model, "--out", o2, "--warm", "--exact"])
+        md = newest_md(o2)
+        check(rc == 0 and len(plan_calls) == 2 and all("--exact" in c and "--no-long-prompt" in c for c in plan_calls)
+              and all("--exact" in e and "--no-long-prompt" in e for _, e in run_extra),
+              f"critic F3: --exact gives both arms --exact --no-long-prompt ({plan_calls})")
+        check("mode exact (both arms --exact --no-long-prompt" in md and "not our default's" in md and "Checks: tokens IDENTICAL" in md,
+              "critic F3: the --exact header and a note say these speeds are not our default's")
+        line_for["stock"] = "llama-server -m x -c 8192 -ub 512 --n-cpu-moe 30"
+        line_for["moe"] = "env MOE_CACHE_SIZE_GIB=auto llama-server -m x -c 8192 -ub 4096 --n-cpu-moe 30"
+        o3 = os.path.join(tmp, "f3-differ")
+        rc = mb.bench_report([model, "--out", o3, "--warm"])
+        md, js3 = newest_md(o3), newest_js(o3)
+        check(rc == 0 and "Checks: tokens not judged (the two arms ran different default plans" in md and "-ub: stock 512, moe-cache 4096" in md
+              and js3["record"]["outputs"]["identical_to_baseline"] == "not checked",
+              "critic F3: default plans that differ (-ub): identity not judged in the report and 'not checked' in the record")
+        m3 = _rw.search(r"Checks: tokens [^;]*; answers readable yes; plugin active yes", md)
+        check(m3 is not None, "critic F3: the not-judged Checks line still matches the CI pattern (no ';' inside the tokens word)")
+        check(mb.bench_report([model, "--out", o3, "--exact", "--fast"]) == 2 and mb.bench_report([model, "--out", o3, "--exact", "--chat"]) == 2, "critic F3: --exact with --fast or --chat is refused")
+    finally:
+        mb.launcher_plan, mb.run_one = saved_plan2, saved_run2
+
     mb.doctor_facts = lambda m, ls, ram: (True, {}, ["[FAIL] plugin  not found"])
     check(mb.bench_report([model, "--out", out]) == 2, "a doctor FAIL stops with exit 2")
 finally:

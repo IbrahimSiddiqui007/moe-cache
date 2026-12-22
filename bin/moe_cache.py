@@ -476,11 +476,15 @@ class FailedHelp(str):
 
 
 def ls_help(ls, run=None):
-    """The text of `llama-server --help` (starting it costs 0.3 s, a third of a dry-run launch), remembered in memory and in CACHE_DIR/probe-cache.json
-    while the binary and its libraries are unchanged (PACKAGING-027). `run` replaces subprocess.run (tests, Machine.run)."""
+    """The text of `llama-server --help` (starting it costs 0.3 s, a third of a dry-run launch), remembered in CACHE_DIR/probe-cache.json
+    while the binary and its libraries are unchanged (PACKAGING-027). `run` replaces subprocess.run (tests, Machine.run); see can_use_disk for which runners use the file."""
     fp = ls_fingerprint(ls)
     path = os.path.join(CACHE_DIR, PROBE_CACHE_NAME)
-    can_use_disk = (run is None) or (os.path.realpath(CACHE_DIR) != os.path.realpath(DEFAULT_CACHE_DIR))
+    # critic F1 on 0fec64fd: the launcher's own calls pass machine.run, so "run is None" alone switched the cache off on every real start. The disk cache
+    # is used for no runner, for the real Machine.run (subclasses that do not replace run), and for any runner when CACHE_DIR is not the default folder;
+    # another runner (a test stub) never reads or writes the user's default cache (LAUNCHER-1615). help_cacheable() still refuses stub texts.
+    real_run = run is None or getattr(run, "__func__", None) is Machine.run
+    can_use_disk = real_run or (os.path.realpath(CACHE_DIR) != os.path.realpath(DEFAULT_CACHE_DIR))
     data = {}
     if fp and can_use_disk:
         try:
@@ -2214,7 +2218,7 @@ MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 # at a fixed --n-cpu-moe 40 the 2048 draft ran out of GPU memory 2 of 2, 512 finished 2 of 2). A smaller draft micro-batch only splits the draft's
 # prompt pass and the target verifies every token (3 greedy prompts gave the same text with it as MTP without it; MTP itself differs from no MTP on 2 of 3). Added when llama-server knows the flag and the user did not set it.
 MTP_DRAFT_UB = 512
-MTP_GAIN = ("faster decode, slower prompt processing: on our test PC at 64k with drafting measured alone, Qwen3.6-35B-A3B decode +42 % and prompt -13 % at the same expert placement, "
+MTP_GAIN = ("faster decode, slower prompt processing (drafting on, not a published number): on our test PC at 64k with drafting measured alone, Qwen3.6-35B-A3B decode +42 % and prompt -13 % at the same expert placement, "
             "Qwen4-35B-A3B decode +43 % and prompt -9 % with 2 more expert layers on the CPU (two runs per arm each, forecast); not measured on other models")
 
 
@@ -2225,13 +2229,13 @@ MTP_DENSE_WHY = ("on a dense model MTP is decided per machine from the GPU fit (
 # work (rule 7: the standard 6-turn test, prompt tokens about 0.9 x the context, 1600 generated tokens) with MTP on against off, on THIS machine's plan: the GPU expert layers
 # (MoE) or the GiB of weights (dense) the draft pushes off the GPU, read from the planner for both plans. MTP stays on when the forecast is not longer (ratio >= 1).
 # Constants (each a measurement, none from this machine; the start line says so):
-MTP_FC_K_MOE = 1.43         # decode with MTP / without at the SAME placement, MoE: PC RX 9070 XT, Qwen3.6-35B-A3B Q4_K_M 64k, --n-cpu-moe 21 both arms, n=2 each (chain31 mtpf/mtpg_1214):
-                            # 76.4 vs 53.6 tok/s; PC Qwen4-35B-A3B UD-Q4_K_M 64k 52.7 vs 36.8 with 2 more CPU layers (qwen4_64k_mtp_pair 12-04, n=2). The outside tester's RTX 3070 Laptop
-                            # (Vulkan, 8k, 128-token answers, n=1 warm per arm) gave less: Qwen4 1.13 and Qwen3.6 1.25 with 2 more CPU layers each (friend_bench_1221)
+MTP_FC_K_MOE = 1.43         # decode with MTP / without at the SAME placement, MoE: PC RX 9070 XT, Qwen3.6-35B-A3B Q4_K_M 64k, --n-cpu-moe 21 both arms, n=2 each (PC records 12-14):
+                            # 76.4 vs 53.6 tok/s; PC Qwen4-35B-A3B UD-Q4_K_M 64k 52.7 vs 36.8 with 2 more CPU layers (PC pair 12-04, n=2). The outside tester's RTX 3070 Laptop
+                            # (Vulkan, 8k, 128-token answers, n=1 warm per arm) gave less: Qwen4 1.13 and Qwen3.6 1.25 with 2 more CPU layers each (outside tester's records 12-21)
 MTP_FC_K_DENSE_GPU = 0.96   # dense, all on the GPU: PC Qwen3.8-27B 64k 26.8 vs 27.8 tok/s (LAUNCHER-1133, 11-12, one run each, b12207, before the Vulkan flash-attention verify fold)
-MTP_FC_K_DENSE_RAM = 1.50   # dense, layers partly in system RAM: outside tester RTX 3070 Laptop 8 GB, Qwen3.8-27B UD-Q4_K_M 8k, prose 3.08 vs 2.05, code 3.79 vs 2.07 (n=2 each, friend_bench_1221)
-MTP_FC_PREFILL = 0.87       # prompt speed with MTP / without at the same placement: PC Qwen3.6-35B-A3B 64k 1486 vs 1709 tok/s (mtpf/mtpg_1214); 3070 dense 27B 0.78-0.90
-MTP_FC_LAYER = 0.02         # decode and prompt cost of one more CPU expert layer: PC Qwen3.6-35B-A3B 64k, MTP plan 23 vs 21 layers, 73.6 vs 76.4 tok/s (mtpf_1214; our laptop's
+MTP_FC_K_DENSE_RAM = 1.50   # dense, layers partly in system RAM: outside tester RTX 3070 Laptop 8 GB, Qwen3.8-27B UD-Q4_K_M 8k, prose 3.08 vs 2.05, code 3.79 vs 2.07 (n=2 each, outside tester's records 12-21)
+MTP_FC_PREFILL = 0.87       # prompt speed with MTP / without at the same placement: PC Qwen3.6-35B-A3B 64k 1486 vs 1709 tok/s (PC records 12-14); 3070 dense 27B 0.78-0.90
+MTP_FC_LAYER = 0.02         # decode and prompt cost of one more CPU expert layer: PC Qwen3.6-35B-A3B 64k, MTP plan 23 vs 21 layers, 73.6 vs 76.4 tok/s (PC records 12-14; our laptop's
                             # auto-tune walks on Qwen4-35B-A3B 8k gave 4-5 % per layer, single short probes)
 MTP_FC_RAM_SLOW = 8.0       # dense: one GiB of weights read from system RAM costs this many GiB read on the GPU (GPU bandwidth / effective RAM bandwidth; a guess from the laptop's
                             # RTX 4060 272 GB/s against about 35 GB/s from DDR5, not measured)
@@ -10687,12 +10691,12 @@ def ngram_verify(a, cmd):
     return cmd
 
 
-HANDOVER_DEFAULT_ON = True           # CACHE-1421 hand-over default; DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): on for users wherever its own check passes, not only our PC class; MOE_CACHE_HANDOVER=0 or --exact turns it off
+HANDOVER_DEFAULT_ON = True           # CACHE-1421 hand-over default; DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): on for users wherever its own check passes, not only our PC class; MOE_CACHE_HANDOVER=0 or --exact turns it off. The same-meaning gate ran on the b12969 patch build (digest a7fb5fd531b7c5ab); its re-run on the b13565 port (HANDOVER_PATCH_DIGEST) and the 0107 PC proof are owed to the PC confirm night (PATCH-1336 P7)
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
 HANDOVER_PATCH_DIGEST = "1de73fd28ea89302"       # PATCH-1336: the b13565 port of 0099/0101/0107. First 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
-HANDOVER_MEASURED = ("our test PC only: Windows, AMD RX 9070 XT 16 GB, Vulkan; 8k, 64k and 128k; one client; MTP off (typed env, n=2, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): faster decode; same-meaning gate passed on our test laptop (RTX 4060, Qwen4-35B-A3B UD-IQ3_XXS, 31 expert layers on the CPU, one run: same top token 100 %, 142 of 202 tasks right with and without it, no looping); "
-                     "other machines, contexts, --agent / --project and MTP are not measured")     # DEFAULTS-1613: what is measured is said, no longer a gate (the owner: not measured = on)
+HANDOVER_MEASURED = ("our test PC only: Windows, AMD RX 9070 XT 16 GB, Vulkan; 8k, 64k and 128k; one client; MTP off (typed env, n=2, forecast, Qwen4-35B-A3B Q4_K_M, 12-20): faster decode; same-meaning gate passed on our test laptop with the llama.cpp b12969 build of these patches (RTX 4060, Qwen4-35B-A3B UD-IQ3_XXS, 31 expert layers on the CPU, one run: same top token 100 %, 142 of 202 tasks right with and without it, no looping); "
+                     "the gate is not yet re-run on this b13565 build (planned on our test PC); other machines, contexts, --agent / --project and MTP are not measured")     # DEFAULTS-1613: what is measured is said, no longer a gate (the owner: not measured = on)
 HANDOVER_USER_FLAGS = ("-ot", "--override-tensor", "-dev", "--device", "-ts", "--tensor-split", "-sm", "--split-mode", "-mg", "--main-gpu", "-ngl", "--n-gpu-layers", "--gpu-layers")
 HANDOVER_USER_ENV = ("LLAMA_ARG_OVERRIDE_TENSOR", "LLAMA_ARG_DEVICE", "LLAMA_ARG_TENSOR_SPLIT", "LLAMA_ARG_SPLIT_MODE", "LLAMA_ARG_MAIN_GPU", "LLAMA_ARG_N_GPU_LAYERS")
 
