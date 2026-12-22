@@ -7,12 +7,15 @@
 Each arm is one server start through `moe_cache.py server` (stock: --stock; ours: the default) with --no-mtp --no-ngram. Before each start the model's
 pages are dropped from the file cache (posix_fadvise, the same as bench-report's cold start), unless --warm. Each prompt is sent --repeat times
 (cache_prompt false, n_predict 8, greedy): repeat 1 is the first touch, later repeats show the steady speed. Per request the record keeps prompt_n,
-prompt_ms (= the server's time to the first token), prompt tok/s, and the answer text; the server log is saved beside it. One JSON per run.
+prompt_ms (= the server's time to the first token), prompt tok/s, and the answer text; one --decode answer per repeat gives decode tok/s;
+peak VRAM (whole card, nvidia-smi) and peak RSS of the server's processes are sampled each second; the server log is saved beside it. One JSON per run.
 """
 import argparse, json, os, subprocess, sys, threading, time, random
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BIN = os.path.join(os.path.dirname(HERE), "bin")
+# --repo DIR (read before argparse: the launcher module is imported from it): the moe-cache checkout under test; default = this one
+_REPO = next((sys.argv[i + 1] for i, x in enumerate(sys.argv[:-1]) if x == "--repo"), os.path.dirname(HERE))
+BIN = os.path.join(os.path.abspath(_REPO), "bin")
 sys.path.insert(0, BIN)
 import moe_cache as mc            # noqa: E402
 
@@ -39,6 +42,34 @@ def flush(model):
             os.close(fd)
 
 
+class Peaks:
+    """Peak VRAM in use (nvidia-smi, whole card, MiB) and peak RSS of the server's process group (MiB), sampled every second."""
+    def __init__(self, pgid):
+        self.pgid, self.vram, self.rss, self.stop = pgid, 0, 0, False
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        while not self.stop:
+            try:
+                out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5).stdout
+                self.vram = max(self.vram, max(int(x) for x in out.split()) if out.split() else 0)
+            except Exception:
+                pass
+            tot = 0
+            for d in os.listdir("/proc"):
+                if not d.isdigit():
+                    continue
+                try:
+                    if os.getpgid(int(d)) != self.pgid:
+                        continue
+                    with open(f"/proc/{d}/status") as f:
+                        tot += next((int(l.split()[1]) for l in f if l.startswith("VmRSS:")), 0)
+                except Exception:
+                    pass
+            self.rss = max(self.rss, tot // 1024)
+            time.sleep(1)
+
+
 def run_arm(a, arm, idx):
     cmd = [sys.executable, os.path.join(BIN, "moe_cache.py"), "server", a.model, "--llama-server", a.llama_server, "--port", str(a.port), "--ctx", str(a.ctx),
            "--no-warm", "--no-mtp", "--no-ngram"] + (["--stock"] if arm == "stock" else a.ours_extra.split() if arm == "idea" else [])
@@ -61,7 +92,8 @@ def run_arm(a, arm, idx):
             lf.write(raw); lf.flush()
             lines.append(raw.decode(errors="replace").rstrip())
     threading.Thread(target=pump, daemon=True).start()
-    res = {"arm": arm, "idx": idx, "cmd": cmd, "env_ours": a.env_ours if arm == "idea" else "", "ours_extra": a.ours_extra if arm == "idea" else "", "ctx": a.ctx, "warm_file_cache": a.warm, "requests": []}
+    peaks = Peaks(p.pid)
+    res = {"arm": arm, "idx": idx, "repo": BIN, "repo_head": subprocess.run(["git", "-C", BIN, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(), "cmd": cmd, "env_ours": a.env_ours if arm == "idea" else "", "ours_extra": a.ours_extra if arm == "idea" else "", "ctx": a.ctx, "warm_file_cache": a.warm, "requests": []}
     try:
         while not mc.healthy(a.port):
             if p.poll() is not None or time.time() - t0 > a.load_timeout:
@@ -81,11 +113,19 @@ def run_arm(a, arm, idx):
                 res["requests"].append({"rep": rep, "target_tokens": n, "status": st, "prompt_n": tm.get("prompt_n"), "prompt_ms": tm.get("prompt_ms"),
                                         "prompt_tps": tm.get("prompt_per_second"), "wall_s": round(wall, 2), "text": j.get("content", "")})
                 print(f"  {arm} rep {rep} {n}: prompt_n {tm.get('prompt_n')} ttft {(tm.get('prompt_ms') or 0) / 1000:.2f} s  {tm.get('prompt_per_second') or 0:.1f} tok/s", flush=True)
+            if a.decode:       # one greedy answer of --decode tokens on a short prompt: decode tok/s for the same server
+                st, out = mc.http(url, {"prompt": prompt_text(60, seed=7 + rep), "n_predict": a.decode, "temperature": 0, "top_k": 1, "seed": 42, "cache_prompt": False,
+                                        "ignore_eos": True}, timeout=7200)
+                tm = json.loads(out).get("timings", {}) if st == 200 else {}
+                res["requests"].append({"rep": rep, "decode": True, "status": st, "predicted_n": tm.get("predicted_n"), "decode_tps": tm.get("predicted_per_second")})
+                print(f"  {arm} rep {rep} decode: {tm.get('predicted_per_second') or 0:.2f} tok/s over {tm.get('predicted_n')} tokens", flush=True)
         res["plan_lines"] = [l for l in lines if l.startswith("moe-cache:") and any(k in l for k in ("micro-batch", "experts of", "layers of experts", "context", "KV", "engine"))][:20]
         res["server_cmd"] = next((l for l in lines if "llama-server" in l and " -m " in l), "")
-        res["plugin_lines"] = [l for l in lines if "long-prompt" in l or "CPU instead" in l][:40]
+        res["plugin_lines"] = [l for l in lines if "long-prompt" in l or "CPU instead" in l or "expert reuse" in l][:40]
         return res
     finally:
+        peaks.stop = True
+        res["peak_vram_mib_card"], res["peak_rss_mib"] = peaks.vram, peaks.rss
         try:
             os.killpg(p.pid, 15)
             p.wait(timeout=60)
@@ -110,6 +150,8 @@ def main():
     ap.add_argument("--env-ours", default="", help="KEY=VALUE ... for the idea arm C only")
     ap.add_argument("--server-extra", default="", help="llama-server flags after -- for both arms")
     ap.add_argument("--load-timeout", type=int, default=900)
+    ap.add_argument("--repo", default=os.path.dirname(HERE), help="the moe-cache checkout whose launcher (bin/moe_cache.py) is measured")
+    ap.add_argument("--decode", type=int, default=256, help="tokens of one greedy answer per repeat (0 = none)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     arms = {"A": "stock", "B": "ours", "C": "idea"}      # C = our default plus --ours-extra / --env-ours
