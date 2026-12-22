@@ -30,6 +30,14 @@ grep -q "need" "$T/out" || fail "wrong-base message"
 P20="$HERE/patches/llama.cpp/0020-server-slot-save-async.patch"
 grep -q 'const std::string tmp = filepath + "." + std::to_string(id_task) + ".tmp"' "$P20" || fail "0020: temp file name must be unique per task"
 if grep -q 'filepath + ".tmp"' "$P20"; then fail "0020: shared NAME.tmp temp name"; fi
+# PREFILL-093: 0110 keeps an idle slot that is not in the prompt cache (stock cleared it even when the save was skipped as too big: the conversation was read again in full)
+P110="$HERE/patches/llama.cpp/0110-idle-slot-keep-uncached.patch"
+[ -f "$P110" ] || fail "0110 patch missing"
+grep -q '^+.*getenv("LLAMA_IDLE_KEEP_UNCACHED")' "$P110" || fail "0110: the off switch LLAMA_IDLE_KEEP_UNCACHED"
+grep -q "^+.*params_base.kv_unified && keep_uncached && slot.prompt.n_tokens() > 0" "$P110" || fail "0110: only unified KV, only a non-empty slot"
+grep -q "^+.*for (const auto & st : prompt_cache->states)" "$P110" || fail "0110: the slot is looked up in the prompt cache after the save"
+awk '/^\+ *if \(!cached\) \{/{c=1} c&&/^\+ *continue;/{ok=1; exit} END{exit !ok}' "$P110" || fail "0110: an uncached idle slot skips the clear (continue)"
+grep -q "^ *slot.prompt_clear();" "$P110" || fail "0110: the stock clear (context line) is still below the new check"
 # AUD-064: a patch directory with spaces in its path (the old `for p in $(ls ...)` split it)
 git checkout -q -f "$BASE"; git clean -qfd
 mkdir "$T/with space"; cp "$T/good/"*.patch "$T/with space/"

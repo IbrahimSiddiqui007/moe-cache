@@ -1,0 +1,39 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index f1367c7e5..eed176b28 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2113,6 +2113,10 @@ private:
+             return;
+         }
+ 
++        // LLAMA_IDLE_KEEP_UNCACHED (default on, =0 = stock): with a unified KV cache, an idle slot whose state is NOT in the prompt cache after the
++        // save (bigger than --cache-ram, or the allocation failed) keeps its cells instead of being cleared, so a long conversation is not lost
++        // (and read again in full) just because another request started; when the pool runs out, try_clear_idle_slots() still purges it
++        static const bool keep_uncached = [] { const char * v = getenv("LLAMA_IDLE_KEEP_UNCACHED"); return !(v && v[0] == '0'); }();
+         for (auto & slot : slots) {
+             if (slot.id != id_slot_keep && !slot.is_processing()) {
+                 SLT_TRC(slot, "%s", "saving idle slot to prompt cache\n");
+@@ -2122,6 +2126,23 @@ private:
+                     prompt_cache->update();
+                 }
+ 
++                if (params_base.kv_unified && keep_uncached && slot.prompt.n_tokens() > 0) {
++                    bool cached = false;
++                    for (const auto & st : prompt_cache->states) {
++                        if (st.prompt.tokens.size() == slot.prompt.tokens.size() &&
++                            (size_t) st.prompt.tokens.get_common_prefix(slot.prompt.tokens) == slot.prompt.tokens.size() &&
++                            are_lora_equal(st.prompt.lora, slot.prompt.lora)) {
++                            cached = true;
++                            break;
++                        }
++                    }
++                    if (!cached) {
++                        SLT_WRN(slot, "idle slot with %d tokens is not in the prompt cache (too big for --cache-ram?): kept in the KV cache, purged only if the pool runs out (LLAMA_IDLE_KEEP_UNCACHED=0 clears it)\n",
++                                (int) slot.prompt.n_tokens());
++                        continue;
++                    }
++                }
++
+                 if (params_base.kv_unified) {
+                     // [TAG_IDLE_SLOT_CLEAR]
+                     slot.prompt_clear();
