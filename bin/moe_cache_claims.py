@@ -270,7 +270,7 @@ def parse_claim(text):
 
 
 def render_claim(c):
-    keys = ("id", "runs", "cells", "valid_moe_cache", "valid_llama_builds", "withdrawn")
+    keys = ("id", "runs", "cells", "valid_moe_cache", "valid_llama_builds", "withdrawn") + (("drafting",) if "drafting" in c else ())
     fm = "\n".join(f"{k}: {json.dumps(c[k], ensure_ascii=False)}" for k in keys)
     return f"---\n{fm}\n---\n# {c['title']}\n\n{c['statement'].strip()}\n"
 
@@ -375,6 +375,8 @@ def cmd_claim(a, bdir):
         vl = [int(x) if x.isdigit() else NR for x in a.valid_llama.split("-", 1)] if a.valid_llama else [first["software"]["llama_build"]] * 2
         c = {"id": a.id, "title": a.title or a.id, "statement": a.statement, "runs": sorted({x["run"] for x in cells}), "cells": cells,
              "valid_moe_cache": vm if len(vm) == 2 else [vm[0], vm[0]], "valid_llama_builds": vl if len(vl) == 2 else [vl[0], vl[0]], "withdrawn": ""}
+        if getattr(a, "drafting", None):
+            c["drafting"] = a.drafting
         os.makedirs(os.path.join(bdir, "claims"), exist_ok=True)
         with open(os.path.join(bdir, "claims", a.id + ".md"), "w", encoding="utf-8") as f:
             f.write(render_claim(c))
@@ -559,12 +561,66 @@ def wide_files(root=ROOT):
     return sorted(out)
 
 
-def lint_file(path, claims, status, root=ROOT, wide=False):
+# Rule 2 (owner 12-21/12-22): every public speed number says "drafting off"; the only exception is GLM-5.3-Flash, published with MTP on and labelled
+# "MTP on". The label may stand on the line itself, in its table's header row or in the nearest heading above it. The claim behind the line records
+# its setting in the front matter (`drafting: "off"` or `"mtp on"`), and its runs must not say otherwise. README also says that drafting (on for
+# users) adds more on top of the published numbers.
+DRAFTING_VALUES = ("off", "mtp on")
+LABEL_OFF = re.compile(r"\bdrafting\s+off\b", re.I)
+LABEL_MTP = re.compile(r"\bMTP\s+on\b", re.I)
+GLM_FLASH = re.compile(r"\bGLM[-\s]?5\.3[-\s]?Flash\b", re.I)
+DRAFT_ON_TOP = re.compile(r"\bdrafting\b[^\n]*\bon\b[^\n]*\b(?:on\s+top|adds|more)\b", re.I)
+HEADING = re.compile(r"^\s{0,3}#{1,6}\s|<(?:h[1-6]|caption)\b", re.I)
+
+
+def drafting_problem(text, claim_ids=(), claims=None):
+    """None, or why a line (with its table header and heading) lacks its rule-2 label."""
+    glm = bool(GLM_FLASH.search(text)) or any(GLM_FLASH.search((claims or {}).get(i, {}).get("title", "")) for i in claim_ids)
+    if glm:
+        return None if LABEL_MTP.search(text) else "a GLM-5.3-Flash speed number needs the label \"MTP on\""
+    if LABEL_MTP.search(text) and not LABEL_OFF.search(text):
+        return "\"MTP on\" is only for GLM-5.3-Flash numbers; every other speed number says \"drafting off\""
+    return None if LABEL_OFF.search(text) else "a public speed number needs the label \"drafting off\" (on the line, its table header or its heading)"
+
+
+def claim_drafting_problem(c, runs):
+    """None, or why a claim cited by public text breaks rule 2: its `drafting` field is missing, wrong for the model, or its runs say MTP was on."""
+    d = c.get("drafting")
+    glm = bool(GLM_FLASH.search(c.get("title", "")))
+    if d not in DRAFTING_VALUES:
+        return f"{c['id']}: no `drafting:` field (\"off\", or \"mtp on\" for GLM-5.3-Flash) in the claim's front matter"
+    if (d == "mtp on") != glm:
+        return f"{c['id']}: drafting \"{d}\" but the claim is {'' if glm else 'not '}about GLM-5.3-Flash (only GLM-5.3-Flash is published with MTP on)"
+    for rid in c.get("runs", []):
+        mtp = str(((runs.get(rid) or {}).get("settings") or {}).get("mtp", NR)).lower()
+        if d == "off" and mtp == "yes":
+            return f"{c['id']}: says drafting off but run {rid} records mtp yes"
+    return None
+
+
+def lint_file(path, claims, status, root=ROOT, wide=False, runs=None):
     """Problems [(line, kind, text)] and the count of lines that show numbers."""
     probs, shown, ok = [], 0, 0
     fence = skip = False
     heads = 0
-    for n, line in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
+    heading = table_head = ""
+    in_table = False
+    speed_lines = 0
+    text_all = open(path, encoding="utf-8").read()
+    claim_seen = set()
+    for n, line in enumerate(text_all.splitlines(), 1):
+        if HEADING.search(line):
+            heading, table_head = line, ""
+        st = line.strip()
+        if st.startswith("|") or re.search(r"<t[rh]\b", st, re.I):
+            if not in_table:
+                table_head, in_table = line, True
+        elif re.search(r"<table\b", st, re.I):
+            table_head, in_table = line, False
+        elif st and not re.search(r"</?(?:table|thead|tbody)\b", st, re.I):
+            in_table = False
+            if not re.search(r"<t[dr]\b|</t[dr]>", st, re.I):
+                table_head = ""
         if wide and os.path.basename(path) == "CHANGELOG.md" and line.startswith("## "):
             heads += 1
             if heads > 1:
@@ -585,6 +641,17 @@ def lint_file(path, claims, status, root=ROOT, wide=False):
             continue
         shown += 1
         ids = MARK.findall(line)
+        if any(re.search(r"tok/s|[×x]$|%|fold|times", x) for x in nums):      # a speed (rate, ratio, percent); GB/s and seconds are not drafting-sensitive here
+            speed_lines += 1
+            why = drafting_problem(" ".join((line, table_head, heading)), ids, claims)
+            if why:
+                probs.append((n, "no drafting label", why))
+            for i in ids:
+                if i in claims and i not in claim_seen and status.get(i, ("",))[0] == "current" and runs is not None:
+                    claim_seen.add(i)
+                    cwhy = claim_drafting_problem(claims[i], runs)
+                    if cwhy:
+                        probs.append((n, "claim drafting", cwhy))
         if not ids:
             probs.append((n, "unclaimed", ", ".join(nums[:4])))
             continue
@@ -597,6 +664,8 @@ def lint_file(path, claims, status, root=ROOT, wide=False):
             else:
                 line_ok = True
         ok += line_ok
+    if speed_lines and os.path.basename(path) == "README.md" and not DRAFT_ON_TOP.search(re.sub(r"<!--.*?-->", " ", text_all, flags=re.S)):
+        probs.append((0, "no drafting line", "README shows speed numbers but no line says drafting (on for users) adds more on top of them"))
     return probs, shown, ok
 
 
@@ -606,7 +675,7 @@ def cmd_lint(a, bdir):
     files = a.files or (wide_files() if a.wide else [os.path.join(ROOT, "README.md"), os.path.join(ROOT, "docs", "results", "results-current.md"), os.path.join(ROOT, "docs", "results", "benchmark-card.html")])
     total = 0
     for f in files:
-        probs, shown, ok = lint_file(f, claims, status, wide=a.wide)
+        probs, shown, ok = lint_file(f, claims, status, wide=a.wide, runs=runs)
         rel = os.path.relpath(f, ROOT) if f.startswith(ROOT) else f
         for n, kind, text in probs:
             print(f"{rel}:{n}: {kind}: {text}")
@@ -706,6 +775,7 @@ def main(argv=None, prog_cmd=None):
     c.add_argument("action", choices=["add", "show", "list"]); c.add_argument("id", nargs="?")
     c.add_argument("--run", action="append", default=[], help="a run id (file name without .json); all its arms and metrics become cells"); c.add_argument("--cell", action="append", help="RUN:ARM:METRIC[:VSARM]")
     c.add_argument("--vs", help="the arm the others are compared with (e.g. v0.3.4, stock)"); c.add_argument("--title"); c.add_argument("--statement", default="")
+    c.add_argument("--drafting", choices=DRAFTING_VALUES, help="how the runs drafted (rule 2: 'off' for every public speed number, 'mtp on' for GLM-5.3-Flash only)")
     c.add_argument("--valid-moe", help="MIN-MAX moe-cache versions (default: the runs' version)"); c.add_argument("--valid-llama", help="MIN-MAX llama.cpp builds (default: the runs' build)")
     b = sub.add_parser("board", help="write BOARD.md and JOURNAL.md"); b.add_argument("--check", action="store_true")
     l = sub.add_parser("lint", help="every performance number in README.md / the card needs a current claim marker"); l.add_argument("files", nargs="*")

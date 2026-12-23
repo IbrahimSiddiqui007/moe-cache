@@ -56,7 +56,7 @@ check(wide("<td>12.5 GB/s</td>") == ["12.5 GB/s"], "HTML tags are stripped, the 
 with tempfile.TemporaryDirectory() as td:
     p = os.path.join(td, "sample.md")
     with open(p, "w", encoding="utf-8") as f:
-        f.write("12.5 GB/s faster\n```\n12.5 GB/s faster\n```\n<!-- claim:x --> 30% faster\n")
+        f.write("12.5 GB/s faster\n```\n12.5 GB/s faster\n```\n<!-- claim:x --> 30% faster (drafting off)\n")
     probs, shown, ok = m.lint_file(p, {"x": {"id": "x"}}, {"x": ("current", "")}, wide=True)
     check(probs == [(1, "unclaimed", "12.5 GB/s")], "lint_file wide: fenced code skipped, marker clears, unclaimed line reported")
     check(shown == 2 and ok == 1, "lint_file wide: 2 lines show numbers, 1 with a current claim")
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as td:
 import tempfile
 with tempfile.TemporaryDirectory() as d:
     cl = os.path.join(d, "CHANGELOG.md")
-    open(cl, "w").write("# Changelog\n## 0.3.9\n- 12 tok/s\n## 0.3.8\n- 99 tok/s\n")
+    open(cl, "w").write("# Changelog\n## 0.3.9\n- 12 tok/s, drafting off\n## 0.3.8\n- 99 tok/s, drafting off\n")
     pr, sh, _ = m.lint_file(cl, {}, {}, wide=True)
     check(pr == [(3, "unclaimed", "12 tok/s")], "wide reads only the newest CHANGELOG section")
     check(len(m.lint_file(cl, {}, {})[0]) == 2, "default lint_file reads the whole file")
