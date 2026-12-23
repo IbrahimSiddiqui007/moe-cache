@@ -142,6 +142,7 @@ drafting_off() {   # rule 7 (critic 09e5f6a7 #2): our speed tests run drafting o
   case "$a" in *" -- "*) rest=" -- ${a#* -- }"; a="${a%% -- *} ";; esac
   case "$a" in *" --mtp "*|*" --no-mtp "*|*" --mtp="*) ;; *) add="$add --no-mtp";; esac
   case "$a" in *" --ngram "*|*" --no-ngram "*) ;; *) add="$add --no-ngram";; esac
+  case "$a" in *" --no-vk-pipeline-cache "*) ;; *) add="$add --no-vk-pipeline-cache";; esac     # PATCH-1648 F4: no arm starts with a warm pipeline cache
   echo $a$add$rest
 }
 AA=$(drafting_off "$AA"); AB=$(drafting_off "$AB")

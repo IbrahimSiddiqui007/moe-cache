@@ -38,14 +38,14 @@ foreach ($k in $kinds) { if ($k -ne "stock" -and $k -ne "mc") { Log "-Order word
 
 # the stock command: what the launcher prints for --agent --ctx N (computed once; dry run, nothing starts)
 $env:MOE_CACHE_LIB = $Lib
-$dry = @(& python $launcher server $Model --agent --ctx $Ctx --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --no-mtp --no-ngram --dry-run "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
+$dry = @(& python $launcher server $Model --agent --ctx $Ctx --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --no-mtp --no-ngram --no-vk-pipeline-cache --dry-run "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
 $m = @($dry | Where-Object { $_ -match "llama-server\.exe" })
 if ($m.Count -eq 0) { Log "could not get the launcher's command (dry run printed no llama-server line)"; $dry | ForEach-Object { Log "  $_" }; exit 1 }
 $stockArgs = (($m[$m.Count - 1] -replace '^.*llama-server\.exe"?\s+', '') -replace "'", '"')
 Log "stock arguments: $stockArgs"
 # the moe-cache command: the same dry run with the plugin (its llama-server line shows the GPU/CPU layer plan the launcher chose for the plugin arm)
 $env:MOE_CACHE_LIB = $Lib
-$dryMc = @(& python $launcher server $Model --agent --ctx $Ctx --always-plugin --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --no-mtp --no-ngram --dry-run "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
+$dryMc = @(& python $launcher server $Model --agent --ctx $Ctx --always-plugin --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --no-mtp --no-ngram --no-vk-pipeline-cache --dry-run "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
 $mm = @($dryMc | Where-Object { $_ -match "llama-server\.exe" })
 $mcArgs = if ($mm.Count -gt 0) { (($mm[$mm.Count - 1] -replace '^.*llama-server\.exe"?\s+', '') -replace "'", '"') } else { "" }
 Log "moe-cache arguments: $mcArgs"
@@ -65,7 +65,7 @@ foreach ($kind in $kinds) {
   $so = Join-Path $OutDir "server-$tag.out.log"; $se = Join-Path $OutDir "server-$tag.err.log"
   if ($kind -eq "mc") {
     $env:MOE_CACHE_LIB = $Lib; $env:MOE_CACHE_STATS_SIGNAL = "1"
-    $a = @($launcher, "server", $Model, "--agent", "--ctx", "$Ctx", "--always-plugin", "--ram", "$Ram", "--port", "$Port", "--llama-server", $LlamaServer, "--no-warm", "--no-mtp", "--no-ngram") + @("--", "--alias", $Alias, "--slot-save-path", $slots)
+    $a = @($launcher, "server", $Model, "--agent", "--ctx", "$Ctx", "--always-plugin", "--ram", "$Ram", "--port", "$Port", "--llama-server", $LlamaServer, "--no-warm", "--no-mtp", "--no-ngram", "--no-vk-pipeline-cache") + @("--", "--alias", $Alias, "--slot-save-path", $slots)
     $p = Start-Process -FilePath python -ArgumentList (Quote-Args $a) -PassThru -RedirectStandardOutput $so -RedirectStandardError $se -WindowStyle Hidden
     Remove-Item Env:MOE_CACHE_STATS_SIGNAL -ErrorAction SilentlyContinue
   } else {

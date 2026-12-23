@@ -33,7 +33,7 @@ print(f"{tot / 1e9:.2f}")
 PY
 }
 log() { echo "$(date +%T) $*" | tee -a "$O/progress.log"; }
-CMD=$(MOE_CACHE_LIB=$LIB python3 "$HERE/bin/moe_cache.py" server "$M" --agent --ram "$RAM" --port $P --llama-server "$LS" --no-warm --no-mtp --no-ngram --dry-run -- --alias "$AL" 2>/dev/null | tail -1)
+CMD=$(MOE_CACHE_LIB=$LIB python3 "$HERE/bin/moe_cache.py" server "$M" --agent --ram "$RAM" --port $P --llama-server "$LS" --no-warm --no-mtp --no-ngram --no-vk-pipeline-cache --dry-run -- --alias "$AL" 2>/dev/null | tail -1)
 CMD=$LS${CMD#*"$LS"}; log "stock command: $CMD"
 k=0
 for kind in "$@"; do
@@ -44,7 +44,7 @@ for kind in "$@"; do
   mkdir -p "$O/slots-$tag"
   if [ "$kind" = mc ]; then
     MOE_CACHE_LIB=$LIB MOE_CACHE_STATS=1 MOE_CACHE_NO_AUTOTUNE=1 systemd-run --user --scope -q --unit=$U -p MemoryMax=${LIM}G -p MemorySwapMax=0 \
-      python3 "$HERE/bin/moe_cache.py" server "$M" --agent --always-plugin --no-mtp --no-ngram --ram "$RAM" --port $P --llama-server "$LS" -- --alias "$AL" --slot-save-path "$O/slots-$tag" > "$O/server-$tag.log" 2>&1 &
+      python3 "$HERE/bin/moe_cache.py" server "$M" --agent --always-plugin --no-mtp --no-ngram --no-vk-pipeline-cache --ram "$RAM" --port $P --llama-server "$LS" -- --alias "$AL" --slot-save-path "$O/slots-$tag" > "$O/server-$tag.log" 2>&1 &
   else
     echo "stock: $CMD" > "$O/server-$tag.log"
     systemd-run --user --scope -q --unit=$U -p MemoryMax=${LIM}G -p MemorySwapMax=0 $CMD >> "$O/server-$tag.log" 2>&1 &
