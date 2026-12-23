@@ -10987,7 +10987,10 @@ def drafting_warmup(cmd, user_args):
     runs at load at all. The plugin's first graph (warm start fill: 4.1 s on our test PC, Qwen4-35B-A3B UD-Q4_K_M 64k, record mtc_1214 mtp_pf_q4_1_MU) then lands
     in the user's first request: turn 1 prompt 10.9 s with MTP vs 4.7 s without (n=1 per arm, forecast). With drafting on, the launcher's own --no-warmup becomes
     --warmup (the same 2-token decode the probe runs without drafting). Your own --warmup / --no-warmup stays as you gave it."""
-    drafting = any(x == "--spec-type" or x.startswith("--spec-type=") for x in cmd)
+    # DECODE-1661: drafting = a spec type other than "none" (command line, LLAMA_ARG_SPEC_TYPE, config.ini: they add up), or a draft model with no type at all (the
+    # server infers the type from it); "--spec-type none" alone is no drafting
+    types = spec_type_values(cmd, os.environ)
+    drafting = any(t != "none" for t in types) or (not types and any(resolve_draft_model([str(x) for x in cmd], os.environ)))
     if not drafting or "--no-warmup" not in cmd or any(x in ("--warmup", "--no-warmup") for x in user_args):
         return cmd, None
     i = cmd.index("--no-warmup")
