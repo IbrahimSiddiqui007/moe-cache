@@ -32,6 +32,15 @@ with tempfile.TemporaryDirectory() as d:
     got = mc.llama_patch_codes(os.path.join(d, "llama-server"))
     check(got == nums.split(","), f"the launcher reads the helper's line back to the same numbers ({got})")
 
+# critic 8912fa1b: llama_patch_line() cuts the line at KIT_LINE_MAX; a cut patch list would hide 0111 / 0108 / 0097 from the start lines
+more = nums + "".join(f",{9000 + i}" for i in range(20))
+long_line = subprocess.run(["bash", helper, "b13565", more], capture_output=True, text=True).stdout.strip()
+check(len(long_line) < mc.KIT_LINE_MAX, f"the line with 20 more patches ({len(long_line)} characters) is under the launcher's cut ({mc.KIT_LINE_MAX})")
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "PATCHES-moe-cache.txt"), "w").write(long_line + "\n")
+    got = mc.llama_patch_line(os.path.join(d, "llama-server"))
+    check(got == long_line, "llama_patch_line returns the whole long line (the start lines search its patch list)")
+
 bundle = open(os.path.join(HERE, "tools", "bundle_llama_patched.sh"), encoding="utf-8").read()
 check('LINE="$("$HERE/tools/kit_patch_line.sh" "$TAG" "$NUMS")"' in bundle, "the bundler writes the line through the helper")
 copies = []

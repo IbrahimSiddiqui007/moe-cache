@@ -315,13 +315,16 @@ def ls_build(ls):
         return None
 
 
+KIT_LINE_MAX = 1000      # the kit line's cut (was 200: the line was 172 characters on 12-23, so ~5 more patches would have cut the patch list; critic 8912fa1b)
+
+
 def llama_patch_line(ls):
     """The one-line note the kit's patched llama.cpp carries next to llama-server (PATCHES-moe-cache.txt, written by tools/bundle_llama_patched.sh), e.g.
     'llama.cpp b13565 + moe-cache patches 0004,0020,0030,0040,0091,0092,0093,0097 built in, switches all off'. None for an official or any other build (no such file)."""
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(ls)), "PATCHES-moe-cache.txt"), encoding="utf-8", errors="replace") as f:
             line = f.readline().strip()
-        return line[:200] if line.startswith("llama.cpp ") else None
+        return line[:KIT_LINE_MAX] if line.startswith("llama.cpp ") else None
     except Exception:
         return None
 
