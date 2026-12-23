@@ -29,6 +29,9 @@ if __name__ == "__main__":          # LAUNCHER-1158 (critic): run as a script, `
     sys.modules.setdefault("moe_cache", sys.modules["__main__"])
 
 
+import _thread  # noqa: E402  (built in; the HTTP opener lock)
+
+
 class _LazyMod:
     """Defer importing heavy stdlib modules (urllib.request/ssl/email, argparse, glob, subprocess, json, functools,
     shutil, tempfile, socket, threading, shlex) until first attribute access, cutting cold `import moe_cache` startup
@@ -68,6 +71,16 @@ subprocess = _LazyMod("subprocess")
 tempfile = _LazyMod("tempfile")
 threading = _LazyMod("threading")
 urllib = _LazyUrllib()
+
+
+def preload_lazy():
+    """Load every lazily imported module and build the HTTP openers now, in the main thread, before the launcher starts its background threads (track 3 crash fix,
+    quick CI 51181301488): an opener's HTTPS handler makes an SSL context and reads the CA certificates; built first inside the restore / warm-keeper / snippets
+    threads, that OpenSSL work could still be running when the process exits, and OpenSSL's exit cleanup then crashed it (SIGSEGV, seen on Python 3.12).
+    Costs only the time the lazy imports saved, once, when a server is about to start anyway."""
+    for m in (argparse, functools, glob, json, shlex, shutil, socket, subprocess, tempfile, threading):
+        m._load()
+    _http_opener(True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
@@ -1689,12 +1702,18 @@ def adopt_user_flags(extra):
 
 
 _HTTP_OPENERS = None
+_HTTP_OPENERS_LOCK = _thread.allocate_lock()      # _thread is built in: no import cost at start
 
 
 def _http_opener(direct):
-    """Build the no-redirect urllib openers lazily on first HTTP call so cold startup skips importing urllib.request/ssl/email."""
+    """Build the no-redirect urllib openers lazily on first HTTP call so cold startup skips importing urllib.request/ssl/email. Built once, under a lock (threads
+    call http() at the same time); the launcher builds them in the main thread first (preload_lazy) so no thread is inside OpenSSL at exit."""
     global _HTTP_OPENERS
-    if _HTTP_OPENERS is None:
+    if _HTTP_OPENERS is not None:
+        return _HTTP_OPENERS[1 if direct else 0]
+    with _HTTP_OPENERS_LOCK:
+        if _HTTP_OPENERS is not None:
+            return _HTTP_OPENERS[1 if direct else 0]
         class _NoRedirect(urllib.request.HTTPRedirectHandler):
             """urllib copies the Authorization header (our API key) onto a redirect to another host; a redirect is returned as the answer instead."""
             def redirect_request(self, *a, **k):
@@ -11553,6 +11572,7 @@ def run_launch_plan(plan):
         raise SystemExit(f"moe-cache: port {port} is already in use (another llama-server, or on-demand: moe_cache.py on-demand --status); "
                          f"stop it or pick another with --port")
     say(loading_line(model))      # CACHE-181: the first load of a big model is silent for minutes
+    preload_lazy()                # the HTTP openers (SSL context, CA certificates) and lazy modules, built here: never first inside the threads below (track 3 crash fix)
     pl = llama_patch_line(ls)     # the kit's patched llama.cpp says so (every patch built in and off); an official build prints nothing
     if pl:
         say(f"moe-cache: {pl}")
