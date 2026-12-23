@@ -136,20 +136,19 @@ open(LIB, "w").close(); mc._SCALE_PACK_CACHE.clear()
 for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_GPU_PACK"):
     os.environ.pop(k, None)
 
-# B1: every plugin start builds its load environment through plugin_load_env (so none misses the guard)
-for f in ("moe_cache.py", "moe_cache_subcmds.py", "moe_cache_bench.py", "moe_cache_ui.py"):
-    path = os.path.join(ROOT, "bin", f)
-    if not os.path.isfile(path):
-        continue
+# B1 / N3: every load_env( call in any bin/*.py file, any spelling (mc., _mc., m., self., machine., bare), goes through plugin_load_env
+import glob as _glob  # noqa: E402
+for path in sorted(_glob.glob(os.path.join(ROOT, "bin", "*.py"))):
     txt = open(path, encoding="utf-8").read()
-    calls = [m.start() for m in re.finditer(r"(?<![\w.])(?:_mc\.|machine\.)?load_env\(", txt)]
     bad = []
-    for pos in calls:
-        line = txt[txt.rfind("\n", 0, pos) + 1: txt.find("\n", pos)]
-        if re.match(r"\s*def (plugin_)?load_env\(", line) or "def load_env(self" in line or "plugin_load_env" in line or "(machine.load_env if machine" in line:
+    for m in re.finditer(r"(?<![\w])(?:[A-Za-z_][\w]*\.)*load_env\(", txt):
+        line = txt[txt.rfind("\n", 0, m.start()) + 1: txt.find("\n", m.start())]
+        if m.group(0).startswith("plugin_") or "plugin_load_env" in m.group(0):
+            continue
+        if re.match(r"\s*def load_env\(", line) or "def load_env(self" in line or "(machine.load_env if machine is not None else load_env)" in line:
             continue
         bad.append(line.strip()[:120])
-    check(not bad, f"B1: {f}: no plugin start calls load_env past plugin_load_env {bad}")
+    check(not bad, f"B1/N3: {os.path.basename(path)}: no load_env( call past plugin_load_env {bad}")
 
 # B1: learn and diffusion get the guard
 _le = mc.load_env
@@ -167,6 +166,54 @@ _src = "".join(open(os.path.join(ROOT, "bin", f_), encoding="utf-8").read() for 
 check("plugin_load_env(" in _src.split("def learn(", 1)[1].split("\ndef ", 1)[0], "B1: learn loads through plugin_load_env")
 check("plugin_load_env(" in _src.split("def diffusion_plan(", 1)[1].split("\ndef ", 1)[0], "B1: diffusion loads through plugin_load_env")
 
+
+# N1: the cost half of the line follows the real placement: Inkling's normal plugin launch puts expert layers on the CPU with an -ot and --n-cpu-moe 0
+for M in (lpt.FakeMachine, VK):
+    v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], M=M)
+    ot = mc.arg_after(plan.cmd, "-ot", "--override-tensor") or ""
+    if "=CPU" in ot:
+        check(len(g) == 1 and "are slower" in g[0] and "nothing is slower" not in g[0], f"{M.__name__} N1: experts on the CPU by -ot: the line says prompts are slower [{g}]")
+    else:
+        check(False, f"{M.__name__} N1: the synthetic Inkling plan should carry an -ot ...=CPU [{ot}]")
+check(mc.cpu_side_experts("0", ["-ot", "blk\\.(0|1)\\.ffn_(up|down)_exps\\.weight=CPU"]) and not mc.cpu_side_experts("0", ["-ot", "blk\\.0\\.attn_q\\.weight=CPU"])
+      and mc.cpu_side_experts("12", []) and mc.cpu_side_experts("0", ["--cpu-moe"]) and not mc.cpu_side_experts("0", []), "N1: cpu_side_experts reads --n-cpu-moe, --cpu-moe and expert -ot =CPU")
+
+# N2: the variable is read as the plugin reads it: spaces = unset (guard on), +32 = 32 (your value, with the WARNING)
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "   "})
+check(v == "0" and len(g) == 1 and "WARNING" not in g[0], f"N2: MOE_CACHE_GPU_MIN_TOKENS of spaces counts as unset: the guard applies [{v}, {g}]")
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "+32"})
+check(len(g) == 1 and "WARNING" in g[0], f"N2: +32 is your 32 (the plugin's strtol): it wins, with the WARNING [{g}]")
+for k in ("MOE_CACHE_GPU_MIN_TOKENS",):
+    os.environ.pop(k, None)
+
+# N5: an unreadable tensor table: the guard on, and the line says the scales are unknown
+_ets = mc.expert_scale_tensors
+mc.expert_scale_tensors = lambda m: None
+said = []; _say2 = mc.say; mc.say = lambda m, *x, **k: said.append(m)
+_le2 = mc.load_env
+mc.load_env = lambda ls, lib, method="auto": ([("LD_PRELOAD", lib)], "preload")
+load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
+check(dict(load).get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and len(said) == 1 and "could not be read" in said[0] and "unknown" in said[0],
+      f"N5: unreadable table: guard on, the line says the scales are unknown [{said}]")
+mc.expert_scale_tensors = _ets
+
+# N6: diffusion_plan puts the line in its notes and says nothing
+said.clear()
+notes_ = []
+load, method = mc.plugin_load_env(LS, LIB, "auto", INK, notes=notes_)
+check(len(notes_) == 1 and "ENGINE-1652" in notes_[0] and not said, "N6: with notes=, the line goes into the notes, nothing is said")
+_src2 = "".join(open(os.path.join(ROOT, "bin", f_), encoding="utf-8").read() for f_ in ("moe_cache.py", "moe_cache_subcmds.py") if os.path.isfile(os.path.join(ROOT, "bin", f_)))
+check("notes=notes" in _src2.split("def diffusion_plan(", 1)[1].split("\ndef ", 1)[0], "N6: diffusion_plan hands its notes to plugin_load_env")
+# N7: check / doctor says the line (once: run_check reuses that load)
+_chk = [l for l in _src2.splitlines() if 'plugin_load_env(lsp, lib, "auto", a.model' in l]
+check(len(_chk) == 1 and "say_line=False" not in _chk[0], f"N7: check / doctor says the guard line [{_chk}]")
+
+# D5a: your draft model (-md) with scaled experts brings the guard to a model without scales
+mc.say = _say2; mc.load_env = _le2
+v, g, notes, plan = run(PLAIN, ["--ctx", "8192", "--always-plugin", "--", "-md", INK])
+check(v == "0" and len(g) == 1, f"D5a: a draft file with per-expert scales: the guard applies [{v}, {g}]")
+check(len(mc.guard_models(PLAIN, ["-md", INK])) == 2 and mc.guard_models(PLAIN, ["-md", "/no/such.gguf"]) == [PLAIN], "D5a: guard_models: the model and an existing draft file")
+mc.say = _say2; mc.load_env = _le2
 for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_GPU_PACK"):
     os.environ.pop(k, None)
 print("scale_guard_plan_test: " + ("all passed" if not fails else f"{fails} FAILED"))
