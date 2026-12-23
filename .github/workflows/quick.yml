@@ -13,9 +13,12 @@ permissions:
   contents: read
 
 jobs:
-  quick:
+  # TOOLS-1654 N2: the model-free test list ran as one 12.4-min step (whole job 14.2-14.6 min with batch 2, 6.5 min on 12-05). It now runs as 3 parallel
+  # shards (tools/run_quick_tests.sh --shard I/3), beside the C++ and source checks; the job named "quick" (the required check on experimental and main)
+  # passes only when every one of them passed.
+  quick-cpp:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20   # TOOLS-1654: slowest passing run 13.2 min (median 12.4 over 12 runs), only 1.2x room at 15; 20 = 1.5x the slowest for a slow runner
+    timeout-minutes: 15   # about 2.5 min of steps
     outputs:
       sha: ${{ steps.tested.outputs.sha }}
     defaults:
@@ -64,18 +67,6 @@ jobs:
             g++ -std=c++17 -Wall -Werror -Wno-unused-function -Isrc tests/${t}_test.cpp -o /tmp/${t}_test -lpthread && /tmp/${t}_test
           done
 
-      - name: numpy for tests/expert_mix_test.py (pinned; the tool itself is not part of the kit)
-        run: python3 -m pip install --retries 8 --timeout 60 --quiet numpy==2.1.3
-
-      - name: jinja2 for tests/chat_template_fix_test.py (pinned; renders the real Qwen3.8 template, AGENTS-992)
-        run: python3 -m pip install --retries 8 --timeout 60 --quiet jinja2==3.1.6
-
-      - name: "Model-free tests (fake servers; the list lives in tools/run_quick_tests.sh - py_compile, every tests/*_test.py, apply_llama_patches_test.sh)"
-        env:
-          REQUIRE_JINJA2: "1"     # AGENTS-992: chat_template_fix_test fails instead of skipping its rendering checks
-          REQUIRE_NODE: "1"       # AUD-094: ui_test skips its JavaScript checks without node; the script then runs tests/require_node_test.py, which fails instead
-        run: tools/run_quick_tests.sh
-
       - name: Model catalogue (docs/reference/models.md is generated from models.json)
         run: |
           python3 tools/gen_models_md.py --check
@@ -104,6 +95,59 @@ jobs:
 
       - name: Shell scripts parse
         run: for f in install.sh build.sh bin/moe-cache-* bin/_moe_cache_env.sh tests/*.sh tools/*.sh; do case "$f" in *.bat) continue;; esac; bash -n "$f"; done
+
+  quick-tests:
+    name: "quick tests ${{ matrix.shard }}/3"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15   # about 5 min each at 3 shards (the whole list took 12.4 min in one step, run 51333327447)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    outputs:
+      sha: ${{ steps.tested.outputs.sha }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Record the commit this job tests
+        id: tested
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: numpy for tests/expert_mix_test.py (pinned; the tool itself is not part of the kit)
+        run: python3 -m pip install --retries 8 --timeout 60 --quiet numpy==2.1.3
+
+      - name: jinja2 for tests/chat_template_fix_test.py (pinned; renders the real Qwen3.8 template, AGENTS-992)
+        run: python3 -m pip install --retries 8 --timeout 60 --quiet jinja2==3.1.6
+
+      - name: "Model-free tests (fake servers; the list lives in tools/run_quick_tests.sh - py_compile, every tests/*_test.py, apply_llama_patches_test.sh)"
+        env:
+          REQUIRE_JINJA2: "1"     # AGENTS-992: chat_template_fix_test fails instead of skipping its rendering checks
+          REQUIRE_NODE: "1"       # AUD-094: ui_test skips its JavaScript checks without node; the script then runs tests/require_node_test.py, which fails instead
+        run: tools/run_quick_tests.sh --shard ${{ matrix.shard }}/3
+
+  quick:
+    needs: [quick-cpp, quick-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - name: Every quick job passed and tested the same commit
+        id: check
+        shell: bash
+        run: |
+          echo "quick-cpp: ${{ needs.quick-cpp.result }}, quick-tests (3 shards): ${{ needs.quick-tests.result }}"
+          [ "${{ needs.quick-cpp.result }}" = success ] && [ "${{ needs.quick-tests.result }}" = success ] || { echo "FAIL: a quick job did not pass"; exit 1; }
+          a="${{ needs.quick-cpp.outputs.sha }}"; b="${{ needs.quick-tests.outputs.sha }}"
+          [ -n "$a" ] && [ "$a" = "$b" ] || { echo "FAIL: the quick jobs tested different commits ('$a', '$b')"; exit 1; }
+          echo "sha=$a" >> "$GITHUB_OUTPUT"
 
   # RELEASE-687: the release gate must know WHICH commit this run tested, not only which commit the run was started on (a run started on one branch
   # can test another ref through the `ref` input). This job runs only when every job above passed and they all tested the same commit; it keeps that

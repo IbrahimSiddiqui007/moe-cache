@@ -20,7 +20,25 @@ NOT_QUICK="require_node_test preload_crash_test gpu_block_test gpu_squeeze_test 
 # gpu_squeeze_test (CACHE-1523 T3): the same, with the block's GPU room capped (tests/gpu_squeeze_test.sh MODEL --llama-server PATH)
 # split_exact_test (SPLIT-SUM): a split block must match stock bit for bit (tests/split_exact_test.sh MODEL --llama-server PATH)
 
-if [ "$1" = "--list" ]; then echo $PY_TESTS $SH_TESTS $CPP_TESTS; exit 0; fi
+# TOOLS-1654 N2: --shard I/N runs only every N-th test of the list (PY_TESTS, then SH_TESTS, then CPP_TESTS, counted from 0; test k goes to shard k%N+1),
+# so quick.yml runs the list as N parallel jobs. The checks of the whole tree (test-list, py_compile, require_node_test, env_names_check, g++ present)
+# run in shard 1 only. No --shard = 1/1 = everything, as before.
+SHARD=1; NSHARD=1; LIST=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --list) LIST=1; shift;;
+    --shard) case "$2" in [1-9]/[1-9]) SHARD="${2%/*}"; NSHARD="${2#*/}";; *) SHARD=0;; esac
+             [ "$SHARD" -ge 1 ] && [ "$SHARD" -le "$NSHARD" ] || { echo "run_quick_tests.sh: --shard needs I/N with 1 <= I <= N <= 9 (got '$2')"; exit 2; }
+             shift 2;;
+    *) echo "run_quick_tests.sh: unknown argument '$1' (use --list and/or --shard I/N)"; exit 2;;
+  esac
+done
+in_shard() { local off=$1 i=0 t out=""; shift; for t in "$@"; do [ $(( (off + i) % NSHARD + 1 )) = "$SHARD" ] && out="$out $t"; i=$((i + 1)); done; echo $out; }
+N_PY=$(echo $PY_TESTS | wc -w); N_SH=$(echo $SH_TESTS | wc -w)
+RUN_PY="$(in_shard 0 $PY_TESTS)"; RUN_SH="$(in_shard $N_PY $SH_TESTS)"; RUN_CPP="$(in_shard $((N_PY + N_SH)) $CPP_TESTS)"
+if [ "$LIST" = 1 ]; then echo $RUN_PY $RUN_SH $RUN_CPP; exit 0; fi
+FIRST=0; [ "$SHARD" = 1 ] && FIRST=1
+SHARD_NOTE=""; [ "$NSHARD" = 1 ] || SHARD_NOTE=" (shard $SHARD/$NSHARD: $(echo $RUN_PY $RUN_SH $RUN_CPP | wc -w) tests)"
 
 # every test's temporary files go into one folder that is removed when this script ends, pass or fail (TOOLS-1440: left-over test folders had filled /tmp)
 QT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/moe-quick.XXXXXX")" || exit 1
@@ -38,38 +56,42 @@ FAILED=""
 failed() { FAILED="$FAILED $1"; echo "FAIL: $1"; }
 [ "$fail" = 0 ] || failed "test-list"
 
-echo "::group::py_compile"
-python3 -m py_compile bin/*.py tools/*.py tests/*.py planner/*.py || failed py_compile
-echo "::endgroup::"
+if [ "$FIRST" = 1 ]; then
+  echo "::group::py_compile"
+  python3 -m py_compile bin/*.py tools/*.py tests/*.py planner/*.py || failed py_compile
+  echo "::endgroup::"
+fi
 
 if [ -n "$CI$REQUIRE_NODE" ]; then
   export REQUIRE_NODE=1
-  echo "::group::require_node_test"; python3 tests/require_node_test.py || failed require_node_test; echo "::endgroup::"
+  [ "$FIRST" = 1 ] && { echo "::group::require_node_test"; python3 tests/require_node_test.py || failed require_node_test; echo "::endgroup::"; }
 fi
 
-for t in $PY_TESTS; do
+for t in $RUN_PY; do
   [ -f "tests/$t.py" ] || { echo "tests/$t.py is listed in tools/run_quick_tests.sh but does not exist"; failed "$t"; continue; }
   echo "::group::$t"; python3 "tests/$t.py" || failed "$t"; echo "::endgroup::"
 done
-for t in $SH_TESTS; do
+for t in $RUN_SH; do
   echo "::group::$t"; bash "tests/$t.sh" || failed "$t"; echo "::endgroup::"
 done
-if command -v g++ >/dev/null 2>&1; then
-  for t in $CPP_TESTS; do
+if [ -z "$RUN_CPP" ]; then
+  :
+elif command -v g++ >/dev/null 2>&1; then
+  for t in $RUN_CPP; do
     echo "::group::${t}_test (C++)"
     g++ -std=c++17 -Wall -Wextra -Werror -Isrc "tests/${t}_test.cpp" -o "${TMPDIR:-/tmp}/moe_${t}_test.$$" -lpthread && "${TMPDIR:-/tmp}/moe_${t}_test.$$" || failed "${t}_test"
     rm -f "${TMPDIR:-/tmp}/moe_${t}_test.$$"
     echo "::endgroup::"
   done
 else
-  echo "no g++: C++ tests skipped ($CPP_TESTS)"
+  echo "no g++: C++ tests skipped ($RUN_CPP)"
   [ -z "$CI" ] || failed "g++ (CI needs it)"
 fi
 # every MOE_CACHE_ name the code reads must be in README.md or docs/reference/configuration.md (DOCS-089, strict since the Critic's round 4); fails the run
-python3 tools/env_names_check.py --config-only --strict >/dev/null || { echo "MOE_CACHE_ names the code reads and CONFIGURATION.md/README.md do not mention:"; python3 tools/env_names_check.py --config-only --missing 2>/dev/null; failed env_names_check; }
+[ "$FIRST" = 0 ] || python3 tools/env_names_check.py --config-only --strict >/dev/null || { echo "MOE_CACHE_ names the code reads and CONFIGURATION.md/README.md do not mention:"; python3 tools/env_names_check.py --config-only --missing 2>/dev/null; failed env_names_check; }
 if [ -n "$FAILED" ]; then
   n=$(echo $FAILED | wc -w)
-  echo "quick tests: $n FAILED:$FAILED"
+  echo "quick tests${SHARD_NOTE}: $n FAILED:$FAILED"
   exit 1
 fi
-echo "quick tests: all passed"
+echo "quick tests${SHARD_NOTE}: all passed"

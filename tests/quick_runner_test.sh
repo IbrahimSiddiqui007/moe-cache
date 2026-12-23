@@ -36,4 +36,26 @@ printf 'x = 1\n' > "$T/tests/b_test.py"; echo 'exit 0' > "$T/tests/d_test.sh"; r
 out="$(cd "$T" && env -u CI -u REQUIRE_NODE bash tools/run_quick_tests.sh 2>&1)"; rc=$?
 check '[ $rc -eq 0 ] && echo "$out" | grep -q "quick tests: all passed"' "a green run exits 0 and says all passed (rc $rc)"
 
+# TOOLS-1654 N2: --shard I/N runs test k (PY, then SH, counted from 0) in shard k%N+1; together the shards run every test once
+printf 'open("%s", "a").write("b\\n")\nraise SystemExit(1)\n' "$M" > "$T/tests/b_test.py"; printf 'echo d >> %q\n' "$M" > "$T/tests/d_test.sh"; rm -f "$M"
+out1="$(cd "$T" && env -u CI -u REQUIRE_NODE bash tools/run_quick_tests.sh --shard 1/2 2>&1)"; rc1=$?
+check '[ $rc1 -eq 0 ] && [ "$(tr "\n" " " < "$M")" = "a c e " ]' "shard 1/2 runs a, c, e and passes (rc $rc1, ran: $(tr '\n' ' ' < "$M"))"
+check 'echo "$out1" | grep -q "quick tests (shard 1/2: 3 tests): all passed"' "shard 1/2 names its shard in the end line"
+rm -f "$M"
+out2="$(cd "$T" && env -u CI -u REQUIRE_NODE bash tools/run_quick_tests.sh --shard 2/2 2>&1)"; rc2=$?
+check '[ $rc2 -ne 0 ] && [ "$(tr "\n" " " < "$M")" = "b d " ]' "shard 2/2 runs b and d and exits red on b (rc $rc2, ran: $(tr '\n' ' ' < "$M"))"
+check 'echo "$out2" | grep -q "quick tests (shard 2/2: 2 tests): 1 FAILED: b_test"' "shard 2/2 lists its failure"
+check '! echo "$out2" | grep -q "py_compile"' "the whole-tree checks (py_compile) run in shard 1 only"
+check '[ "$(cd "$T" && bash tools/run_quick_tests.sh --shard 1/2 --list) $(cd "$T" && bash tools/run_quick_tests.sh --shard 2/2 --list)" = "a_test c_test e_test b_test d_test" ]' "--shard I/N --list prints the shard's tests"
+check '[ "$(cd "$T" && bash tools/run_quick_tests.sh --list)" = "a_test b_test c_test d_test e_test" ]' "no --shard lists every test, as before"
+for bad in 0/2 3/2 x 2; do
+  (cd "$T" && bash tools/run_quick_tests.sh --shard "$bad" >/dev/null 2>&1); r=$?
+  check '[ $r -eq 2 ]' "--shard $bad is refused (rc $r)"
+done
+# the real list: the 3 shards quick.yml runs cover every test exactly once
+all="$(bash "$HERE/tools/run_quick_tests.sh" --list | tr ' ' '\n' | sort)"
+sh3="$(for i in 1 2 3; do bash "$HERE/tools/run_quick_tests.sh" --shard $i/3 --list; done | tr ' ' '\n' | sort)"
+check '[ -n "$all" ] && [ "$all" = "$sh3" ]' "the 3 shards of the real list run every test exactly once ($(echo $all | wc -w) tests)"
+check 'grep -q -- "--shard \${{ matrix.shard }}/3" "$HERE/.github/workflows/quick.yml" && grep -q "shard: \[1, 2, 3\]" "$HERE/.github/workflows/quick.yml"' "quick.yml runs shards 1, 2 and 3 of 3"
+
 [ $fails = 0 ] && echo "quick_runner_test: PASS" || { echo "quick_runner_test: $fails FAILED"; exit 1; }
