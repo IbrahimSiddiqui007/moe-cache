@@ -12050,6 +12050,85 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     return new
 
 
+MMVQ_IQ_PATCH = "0112"               # DECODE-1424: Vulkan integer-dot mat-vec for IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S (GGML_VK_MMVQ_IQ=1)
+MMVQ_IQ_VENDORS_ON = ("nvidia",)     # vendors whose own check passed (main 12-23: on only where the vendor passed; rule 6 per-machine check)
+MMVQ_IQ_VENDOR_OFF_WHY = {
+    "intel": "slower on Intel GPUs in its own check (our test laptop's Intel iGPU, test-backend-ops: the one-token kernel took 30-55 % longer)",
+    "amd": "not yet checked on AMD GPUs (DECODE-1424: the test on our PC's RX 9070 XT is pending)",
+}
+MMVQ_IQ_MEASURED = ("our test laptop's RTX 4060 (Vulkan): test-backend-ops 431 of 431 cases match the CPU, the one-token kernel takes 23-35 % less time; "
+                    "decode with a model is not measured yet")
+
+
+def gpu_vendor(name):
+    """'nvidia' / 'amd' / 'intel' from a device name as llama.cpp lists it, else None."""
+    n = str(name or "").lower()
+    if any(k in n for k in ("nvidia", "geforce", "quadro", "tesla", "rtx ")):
+        return "nvidia"
+    if any(k in n for k in ("amd", "radeon", "ati ")):
+        return "amd"
+    if "intel" in n or n.startswith("arc"):
+        return "intel"
+    return None
+
+
+def mmvq_iq_switch():
+    """-> (asked, off): MOE_CACHE_MMVQ_IQ=1 asks for it on any Vulkan GPU, 0 turns it off; junk is said and ignored."""
+    v = os.environ.get("MOE_CACHE_MMVQ_IQ", "").strip().lower()
+    if v in ("1", "true", "yes", "on"):
+        return True, False
+    if v in ("0", "false", "no", "off"):
+        return False, True
+    if v:
+        say(f"moe-cache: MOE_CACHE_MMVQ_IQ={v}: not understood (1 or 0): ignored", err=True)
+    return False, False
+
+
+def mmvq_iq_stage(a, env, ls):
+    """DECODE-1424 per-vendor default for patch 0112: the server gets GGML_VK_MMVQ_IQ=1 when the kit carries 0112, the picked card is a discrete Vulkan GPU of a vendor in
+    MMVQ_IQ_VENDORS_ON, and neither --exact, MOE_CACHE_MMVQ_IQ=0 nor your own GGML_VK_MMVQ_IQ says otherwise. MOE_CACHE_MMVQ_IQ=1 asks for it on any vendor.
+    env is changed in place; a.mmvq_iq_on / a.mmvq_iq_why record the outcome for the plan file. One line is said when it is on, or when it is off on a kit and card where it could run."""
+    a.mmvq_iq_on, a.mmvq_iq_why = False, None
+    if (os.environ.get("GGML_VK_MMVQ_IQ") or "").strip():
+        a.mmvq_iq_why = "your own GGML_VK_MMVQ_IQ decides"
+        return
+    if getattr(a, "exact", False):
+        a.mmvq_iq_why = "--exact"
+        return
+    asked, off = mmvq_iq_switch()
+    if off:
+        a.mmvq_iq_why = "MOE_CACHE_MMVQ_IQ=0"
+        return
+    codes = llama_patch_codes(ls) if ls else None
+    if not codes or MMVQ_IQ_PATCH not in codes:
+        a.mmvq_iq_why = "the llama-server build lacks patch " + MMVQ_IQ_PATCH
+        if asked:
+            say(f"moe-cache: IQ integer mat-vec off: {a.mmvq_iq_why}", err=True)
+        return
+    gpu = getattr(a, "ho_gpu", None)
+    ag = getattr(a, "ho_ag", None)
+    if not gpu or not str(gpu[0]).startswith("Vulkan"):
+        a.mmvq_iq_why = "no Vulkan GPU picked (patch 0112 is a Vulkan shader)"
+        return
+    why = None
+    vendor = gpu_vendor(gpu[1])
+    if ag is not None and "," in str(ag[0]):
+        why = "more than one GPU is picked (checked per vendor on one card only)"
+    elif is_igpu_name(str(gpu[1])):
+        why = MMVQ_IQ_VENDOR_OFF_WHY["intel"] if vendor == "intel" else "the picked GPU is an integrated GPU (not checked)"
+    elif vendor not in MMVQ_IQ_VENDORS_ON:
+        why = MMVQ_IQ_VENDOR_OFF_WHY.get(vendor) or "not checked on this GPU's vendor"
+    if why and not asked:
+        a.mmvq_iq_why = why
+        say(f"moe-cache: IQ integer mat-vec off on {gpu[1]}: {why}; MOE_CACHE_MMVQ_IQ=1 turns it on", err=True)
+        return
+    env.append(("GGML_VK_MMVQ_IQ", "1"))
+    a.mmvq_iq_on = True
+    a.mmvq_iq_why = "MOE_CACHE_MMVQ_IQ=1" + (f" (asked, though {why})" if why else "") if asked else f"default on {vendor} GPUs"
+    say(f"moe-cache: IQ integer mat-vec ON ({a.mmvq_iq_why}): GGML_VK_MMVQ_IQ=1 (patch {MMVQ_IQ_PATCH}: IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S weights on {gpu[1]} use the integer dot product; "
+        f"not bit-identical: the activations are rounded to 8 bits, as for llama.cpp's other quant types). Measured on {MMVQ_IQ_MEASURED}. MOE_CACHE_MMVQ_IQ=0 or --exact turns it off", err=True)
+
+
 def handover_verify(a, cmd, env, ctx, ls, machine, user_argv):
     """Phase B check on the FINISHED command (after the auto-tune, the commit check and the cache record): a later stage may have taken the experts off the CPU or changed the plan below a condition.
     Then the hand-over and the pin are undone together (the pin alone was never measured: its docstring says ONLY while the hand-over is on). Returns the command."""
@@ -12645,6 +12724,7 @@ def _launch_plan(a, extra, argv, machine):
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
     cmd = handover_stage(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)          # CACHE-1421 hand-over default (opt-in until the PC bar): GGML_SCHED_HANDOVER + the pin, before the auto-tune sees the command
+    mmvq_iq_stage(a, env, ls)          # DECODE-1424: patch 0112 per GPU vendor (GGML_VK_MMVQ_IQ=1 where its own check passed)
     cmd, warm_line = drafting_warmup(cmd, list(argv) + user_extra)          # DECODE-1520: drafting skips llama-server's load-time probe graph
     if warm_line:
         say(warm_line)
