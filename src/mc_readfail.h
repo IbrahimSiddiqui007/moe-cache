@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
 #include <vector>
 
@@ -36,5 +37,29 @@ struct registry_t {
     }
     static bool overlaps(const range_t & r, uintptr_t a, size_t len) { return r.a < a + len && a < r.a + r.len; }
 };
+
+// CACHE-693: a router id outside the expert tensor (NaN router scores, a GPU top-k fault). The executor zeroes that pick's output row and counts it here instead of
+// stopping the process; be_compute (same thread, same graph) takes the count and returns GGML_STATUS_FAILED, so the zeroed row is never served as an answer.
+// thread_local on purpose: a second context's be_compute must not take this graph's count.
+inline int & bad_id_count() {
+    static thread_local int n = 0;
+    return n;
+}
+inline int take_bad_ids() {
+    const int n = bad_id_count();
+    bad_id_count() = 0;
+    return n;
+}
+// test switch MOE_CACHE_TEST_BAD_ID=N (CI only): the Nth expert op of the process sees its first pick as id -1; checked once per op
+inline bool bad_id_inject_now() {
+    static std::atomic<long> left = [] { const char * e = getenv("MOE_CACHE_TEST_BAD_ID"); return e ? atol(e) : 0L; }();
+    long v = left.load(std::memory_order_relaxed);
+    while (v > 0) {
+        if (left.compare_exchange_weak(v, v - 1, std::memory_order_relaxed)) {
+            return v == 1;
+        }
+    }
+    return false;
+}
 
 }  // namespace mcreadfail

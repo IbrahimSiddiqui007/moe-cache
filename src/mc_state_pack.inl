@@ -305,14 +305,11 @@
         static thread_local size_t buf_size = 0;
         static thread_local char * fb = nullptr;
         static thread_local size_t fb_size = 0;
-        if (buf_size < p.len) {
-            plat::aligned_free_page(buf);
-            buf = (char *) plat::aligned_alloc_page(p.len);
-            if (!buf) {
-                fprintf(stderr, "moe-cache: out of memory for a read buffer\n");
-                abort();
-            }
-            buf_size = p.len;
+        if (!mcreadbuf::ensure(buf, buf_size, p.len, [](size_t n) { return plat::aligned_alloc_page(n); }, [](char * q) { plat::aligned_free_page(q); })) {
+            // CACHE-693: no memory for the block: every slice it carries is noted as failed (the graph that needs them fails, the server keeps running)
+            read_buf_failed("a pack read buffer");
+            note_pack_failed(p);
+            return;
         }
         size_t done = 0;
         int retries = 0;
@@ -334,13 +331,10 @@
                 fprintf(stderr, "moe-cache: a read from the pack failed (%s); using the model file for those experts (output stays correct; this may be slower)\n", plat::last_error().c_str());
             }
             const size_t need = round_up(max_nb2_all) + 2 * PAGE;
-            if (fb_size < need) {
-                plat::aligned_free_page(fb);
-                fb = (char *) plat::aligned_alloc_page(need);
-                if (!fb) {
-                    abort();
-                }
-                fb_size = need;
+            if (!mcreadbuf::ensure(fb, fb_size, need, [](size_t n) { return plat::aligned_alloc_page(n); }, [](char * q) { plat::aligned_free_page(q); })) {
+                read_buf_failed("the model-file fallback read buffer");
+                note_pack_failed(p);
+                return;
             }
             for (int i = 0; i < p.n; i++) {
                 read_job(p.j[i], fb);

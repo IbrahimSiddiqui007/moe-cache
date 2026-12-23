@@ -90,7 +90,7 @@ moe_cache_buffer_ctx * buf_ctx(ggml_backend_buffer_t buffer) {
             return b.second;
         }
     }
-    fprintf(stderr, "moe-cache: internal error: unknown buffer %p\n", (void *) buffer);
+    fprintf(stderr, "moe-cache: internal error: unknown buffer %p; stopping because continuing could write into the wrong memory. Please report this line (run with --stock to use llama.cpp without the plugin)\n", (void *) buffer);
     abort();
 }
 

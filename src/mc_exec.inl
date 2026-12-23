@@ -550,6 +550,7 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     }
     // TEST-1170 (MOE_CACHE_TEST_SKIP_PCT, timing only): one branch on a cached flag when off; when on, picks chosen by a fixed hash of (layer, expert)
     // get a zeroed output row and no task (see src/mc_test_skip.h for exactly what is and is not skipped)
+    const bool inj_bad_id = mcreadfail::bad_id_inject_now();      // CACHE-693 test switch, once per op
     const int tskip_pct = s.test_skip_pct;
     const int tskip_layer = tskip_pct >= 0 ? mctestskip::layer_of(w->name) : 0;
     uint64_t tskip_n = 0, tcomp_n = 0;
@@ -574,9 +575,16 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
                     continue;
                 }
             }
+            if (inj_bad_id && t == 0 && slot == 0) {
+                e = -1;                 // CI test switch MOE_CACHE_TEST_BAD_ID
+            }
             if (e < 0 || e >= w->ne[2]) {
-                fprintf(stderr, "moe-cache: expert id %d out of range\n", e);
-                abort();
+                // CACHE-693: bad router data, not a bookkeeping error: this pick's row is zeroed (memory stays safe) and be_compute fails the graph (no answer is built from it)
+                if (mcreadfail::bad_id_count()++ == 0) {
+                    fprintf(stderr, "moe-cache: expert id %d out of range (0..%d) in %s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n", e, (int) w->ne[2] - 1, w->name);
+                }
+                memset((char *) nd->data + (size_t) slot * nd->nb[1] + (size_t) t * nd->nb[2], 0, (size_t) w->ne[1] * sizeof(float));
+                continue;
             }
             int & ti_ = task_of[(size_t) e];
             // one column per token that picked this expert; a full task gets a second one for the same expert (an expert listed twice by one

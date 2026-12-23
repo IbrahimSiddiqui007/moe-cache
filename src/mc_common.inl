@@ -327,7 +327,7 @@ inline uint32_t crc32_update(uint32_t crc, const void * data, size_t n) {
 [[noreturn]] inline void commit_fatal(const char * what, size_t bytes) {
     const unsigned long e = plat::commit_error();
     fprintf(stderr, "moe-cache: Windows refused %.1f MiB of memory for %s (error %lu%s). A larger page file, a smaller context, fewer GPU layers or a "
-            "lower --ram leaves room; stopping here instead of writing into memory that does not exist\n", bytes / 1048576.0, what, e,
+            "lower --ram leaves room; stopping here instead of writing into memory that does not exist (this can happen in the middle of a conversation: the plugin has no safe way to go on once these pages cannot be written; llama.cpp without the plugin, --stock, maps the model file and does not need this memory)\n", bytes / 1048576.0, what, e,
             e == 1455 ? ": RAM + page file are full" : "");
     abort();
 }

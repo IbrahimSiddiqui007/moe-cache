@@ -658,7 +658,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             ggml_tensor * ids = node->src[2];
             for (int k = 0; k < i; k++) {
                 if (ggml_graph_node(cg, k) == ids) {
-                    fprintf(stderr, "moe-cache: ids tensor is computed inside the same split, not supported\n");
+                    fprintf(stderr, "moe-cache: this model's graph computes the expert ids inside the same split as the experts; the plugin cannot place that shape and stops at the first such graph (a start-up refusal, no answer is lost). Run this model with --stock (llama.cpp without the plugin) or report the model name\n");
                     abort();
                 }
             }
@@ -971,7 +971,12 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
     }
     state_t & s = S();
     std::vector<mcreadfail::registry_t::range_t> bad;
+    const int bad_ids = mcreadfail::take_bad_ids();       // CACHE-693: picks outside the expert tensor in this graph (the executor zeroed their rows)
     if (!s.read_fails.take(bad)) {
+        if (bad_ids > 0) {
+            fprintf(stderr, "moe-cache: %d expert pick(s) outside the expert tensor: this graph is failed (llama.cpp answers the request with an error), the server keeps running\n", bad_ids);
+            return GGML_STATUS_FAILED;
+        }
         return st;
     }
     s.evict_failed_reads(bad);

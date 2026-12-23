@@ -29,16 +29,6 @@
                 j = rq.front();
                 rq.pop_front();
             }
-            const size_t need = round_up(std::max(max_nb2_all, j.nb2)) + 2 * PAGE;     // a merged read (I01) can be longer than any one expert
-            if (bounce_size < need) {
-                plat::aligned_free_page(bounce);
-                bounce = (char *) plat::aligned_alloc_page(need);
-                if (!bounce) {
-                    fprintf(stderr, "moe-cache: out of memory for a read buffer\n");
-                    abort();
-                }
-                bounce_size = need;
-            }
             if (test_read_delay_us > 0) {
                 // test switch: the expert stays "loading" with its bytes not yet there for a while, so any path that does not wait for the
                 // loading flag reads stale data every time instead of only when the timing is unlucky (CI regression test for T39/T45)
@@ -60,7 +50,15 @@
                 continue;
             }
             std::unique_ptr<std::vector<int>> more_guard(j.more);
-            read_job(j, bounce);
+            // CACHE-693: no read buffer (memory pressure): this job's range is noted as failed, the graph that needs it fails and the server keeps running.
+            // (A pack job brings its own buffers in read_pack_job.) The completion below runs either way: a node left "loading" would hang every graph.
+            const size_t need = round_up(std::max(max_nb2_all, j.nb2)) + 2 * PAGE;     // a merged read (I01) can be longer than any one expert
+            if (mcreadbuf::ensure(bounce, bounce_size, need, [](size_t n) { return plat::aligned_alloc_page(n); }, [](char * q) { plat::aligned_free_page(q); })) {
+                read_job(j, bounce);
+            } else {
+                read_buf_failed("a read buffer");
+                note_read_failed(j);
+            }
             ns_read += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - r0).count();
             {
                 std::lock_guard<std::mutex> lk(mu);
@@ -594,6 +592,20 @@
         read_fails.note((uintptr_t) j.dst, j.nb2);
     }
 
+    // CACHE-693: one line per process the first time a read buffer cannot be allocated; every later one only counts (read_buf_fails)
+    void read_buf_failed(const char * what) {
+        if (read_buf_fails.fetch_add(1) == 0) {
+            fprintf(stderr, "moe-cache: out of memory for %s: the expert reads that needed it are failed. The request that needs those experts gets an error, the server keeps "
+                            "running and reads them again on the next request. Free memory, or lower --ram or the context\n", what);
+        }
+    }
+    // a pack job that could not read: every slice it carries is noted (the carrier itself has no destination)
+    void note_pack_failed(const pack_job_t & p) {
+        for (int i = 0; i < p.n; i++) {
+            note_read_failed(p.j[i]);
+        }
+    }
+
     // Called by be_compute (compute thread, no graph running) with the ranges take() returned. Every expert whose bytes overlap a failed range leaves the
     // cache (it must never be served as resident); one whose reader has not yet cleared `loading` is waited for first (the reader always clears it).
     void evict_failed_reads(const std::vector<mcreadfail::registry_t::range_t> & bad) {
@@ -776,13 +788,10 @@
             static thread_local char * bounce = nullptr;
             static thread_local size_t bounce_size = 0;
             const size_t need = round_up(max_nb2) + 2 * PAGE;
-            if (bounce_size < need) {
-                plat::aligned_free_page(bounce);
-                bounce = (char *) plat::aligned_alloc_page(need);
-                if (!bounce) {
-                    abort();
-                }
-                bounce_size = need;
+            // CACHE-693: without a buffer this thread still claims jobs (they are claimed dynamically, so returning would leave them neither read nor noted) and notes each as failed
+            const bool buf_ok = mcreadbuf::ensure(bounce, bounce_size, need, [](size_t n) { return plat::aligned_alloc_page(n); }, [](char * q) { plat::aligned_free_page(q); });
+            if (!buf_ok) {
+                read_buf_failed("a read buffer");
             }
             for (;;) {
                 const size_t i = next.fetch_add(1);
@@ -790,9 +799,11 @@
                     break;
                 }
                 if (i < n_pack) {
-                    read_pack_job(*(*pjs)[i]);
-                } else {
+                    read_pack_job(*(*pjs)[i]);          // brings its own buffers; notes its slices itself when it has none
+                } else if (buf_ok) {
                     read_job(jobs[i - n_pack], bounce);
+                } else {
+                    note_read_failed(jobs[i - n_pack]);
                 }
             }
         };
