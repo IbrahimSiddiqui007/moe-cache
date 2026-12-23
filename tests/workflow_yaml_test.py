@@ -51,6 +51,17 @@ def quick_gate_problems(text):
     for n in others:
         if not re.search(r'"\$\{\{\s*needs\.%s\.result\s*\}\}"\s*=\s*success' % re.escape(n), script):
             out.append("job quick does not require needs.%s.result = success" % n)
+    # critic 6d6bfb00 F1: a matrix job's plain output keeps one leg's value, so each shard writes its own sha_<i> and the gate compares every one
+    for n in others:
+        shards = ((jobs[n].get("strategy") or {}).get("matrix") or {}).get("shard")
+        if not shards:
+            continue
+        outs = jobs[n].get("outputs") or {}
+        for i in shards:
+            if "sha_%s" % i not in outs:
+                out.append("job %s has no output sha_%s for shard %s" % (n, i, i))
+            if not re.search(r"needs\.%s\.outputs\.sha_%s\b" % (re.escape(n), i), script):
+                out.append("job quick does not compare shard %s's commit (needs.%s.outputs.sha_%s)" % (i, n, i))
     rn = (jobs.get("record") or {}).get("needs")
     if rn not in ("quick", ["quick"]):
         out.append("job record needs %r, not quick" % (rn,))
@@ -69,7 +80,8 @@ if have_yaml:
     # the check itself catches a gate that would pass a skipped job
     for broken, what in ((q.replace("    if: always()\n", "", 1), "no if: always()"),
                          (q.replace('[ "${{ needs.quick-cpp.result }}" = success ] && ', "", 1), "a need's result not checked"),
-                         (q.replace("needs: [quick-cpp, quick-tests]", "needs: [quick-cpp]", 1), "a job left out of needs")):
+                         (q.replace("needs: [quick-cpp, quick-tests]", "needs: [quick-cpp]", 1), "a job left out of needs"),
+                         (q.replace(' "${{ needs.quick-tests.outputs.sha_3 }}"', "", 1), "a shard's commit not compared")):
         ok = broken != q and bool(quick_gate_problems(broken))
         print(("  ok   " if ok else "  FAIL ") + "the quick-gate check refuses a quick.yml with " + what)
         if not ok: bad.append("quick-gate check misses: " + what)

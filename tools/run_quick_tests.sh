@@ -21,8 +21,8 @@ NOT_QUICK="require_node_test preload_crash_test gpu_block_test gpu_squeeze_test 
 # split_exact_test (SPLIT-SUM): a split block must match stock bit for bit (tests/split_exact_test.sh MODEL --llama-server PATH)
 
 # TOOLS-1654 N2: --shard I/N runs only every N-th test of the list (PY_TESTS, then SH_TESTS, then CPP_TESTS, counted from 0; test k goes to shard k%N+1),
-# so quick.yml runs the list as N parallel jobs. The checks of the whole tree (test-list, py_compile, require_node_test, env_names_check, g++ present)
-# run in shard 1 only. No --shard = 1/1 = everything, as before.
+# so quick.yml runs the list as N parallel jobs. py_compile, require_node_test and env_names_check run in shard 1 only; the test-list check (every
+# tests/*_test.py and *_test.sh is listed) runs in every shard, and the g++ check in each shard that has C++ tests. No --shard = 1/1 = everything, as before.
 SHARD=1; NSHARD=1; LIST=0
 while [ $# -gt 0 ]; do
   case "$1" in
