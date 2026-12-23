@@ -32,9 +32,20 @@ def _has(args, *names):
 _OT_CPU_RE = re.compile(r"blk\\\.\(([0-9|]+)\)\\\.ffn_[^=]*_exps\\\.weight=CPU")
 
 
-def cpu_expert_layers(cmd):
+def cpu_expert_layers(cmd, model=None):
     """LAUNCHER-1312: the expert layers the command puts on the CPU with the launcher's own -ot rule (expert placement by use count), [] when it has none.
     The same on Linux and Windows (it only reads the command)."""
+    if model:      # ENGINE-1639 / rule 8: with the model file, the layers come from the shared per-tensor helper (planner/gguf_plan.py cpu_override_bytes, the same one the launcher's placement line and the RAM figure use), not from a second matcher
+        try:
+            here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "planner")
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            from gguf_plan import cpu_override_bytes
+            r = cpu_override_bytes(model, cmd, only_experts=True)
+            if r is not None:
+                return sorted(r["by_layer"])
+        except Exception:
+            pass
     out = []
     for i, x in enumerate(cmd):
         v = x.split("=", 1)[1] if x.startswith("--override-tensor=") else (cmd[i + 1] if x in ("-ot", "--override-tensor") and i + 1 < len(cmd) else None)
@@ -127,7 +138,7 @@ def build(plan):
 
     # n-cpu-moe
     n = _after(cmd, "--n-cpu-moe", "-ncmoe")
-    ot_cpu = cpu_expert_layers(cmd) if plan.ncmoe_user is None and n in (None, "0") and not _has(uextra, "-ot", "--override-tensor") and not _has(own, "-ot", "--override-tensor") else []
+    ot_cpu = cpu_expert_layers(cmd, getattr(plan, "model", None)) if plan.ncmoe_user is None and n in (None, "0") and not _has(uextra, "-ot", "--override-tensor") and not _has(own, "-ot", "--override-tensor") else []
     if ot_cpu:                          # LAUNCHER-1312: --n-cpu-moe says 0 because the planner's layers go in by -ot; the table shows what the command really puts on the CPU
         srcs_ot = {r["source"] for r in tuned.get("inputs", []) if r["setting"] in ("gpu_weights_mib", "gpu_kv_mib", "gpu_compute_mib", "gpu_overhead_mib")}
         rows.append(_row("n_cpu_moe", len(ot_cpu), "measured" if (picked and pick.startswith("ncmoe")) or srcs_ot == {"measured"} else "probe",   # R19: counted from the free GPU memory read at run time, never a constant
