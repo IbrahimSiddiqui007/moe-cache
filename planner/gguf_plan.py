@@ -2348,7 +2348,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     if block_cap:
         # the cut is kept only when it frees an expert layer against the full-room plan (same ncm, all layers on the CPU: the full room and no cap, as before)
         full = tune(**dict(args, cut_block=False, loop_n_head=loop_n_head))
-        if int(full.get("n_cpu_moe", 999)) <= n_cpu_moe or full.get("gpu_cache_mib"):
+        # LAUNCHER-1646: a plan above the floor's layer count goes on to the floor trim below (it caps the block, which only this cut_block plan may do, critic eb637984 B2)
+        above_floor = floor_ncmoe is not None and n_cpu_moe != 999 and plugin and not want_cache and int(n_cpu_moe) > int(floor_ncmoe)
+        if not above_floor and (int(full.get("n_cpu_moe", 999)) <= n_cpu_moe or full.get("gpu_cache_mib")):
             return full
     # PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1, default off): on tight VRAM cards (e.g. 8 GB),
     # reserving long_prompt_block_mib can cost 1-2 static GPU expert layers vs stock while leaving an undersized

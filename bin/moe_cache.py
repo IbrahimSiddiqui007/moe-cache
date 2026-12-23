@@ -6250,7 +6250,14 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
         a.floor_pin = {k: pin[k] for k in ("ncmoe", "ub_max") if k in pin}
         plan = _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)        # printed live: this is the plan that runs
         v2 = _floor_compare(a0, x0, plan, twin)
-        adopted = ", ".join(x for x in ((f"placement (--n-cpu-moe {pin['ncmoe']})" if "ncmoe" in pin else ""), (f"-ub {pin['ub_max']}" if "ub_max" in pin else "")) if x)
+        # only what the re-plan reached is said to be taken (a pin the planner could not hold is named as such, never claimed)
+        got_n = "ncmoe" in pin and v2["ours"][0] is not None and v2["ours"][0] <= pin["ncmoe"]
+        got_ub = "ub_max" in pin and v2["ours"][1] is not None and v2["ours"][1] <= pin["ub_max"]
+        adopted = ", ".join(x for x in ((f"placement (--n-cpu-moe {pin['ncmoe']})" if got_n else ""), (f"-ub {pin['ub_max']}" if got_ub else "")) if x) or None
+        if "ncmoe" in pin and not got_n:
+            v2["notes"].append(f"llama.cpp's placement (--n-cpu-moe {pin['ncmoe']}) could not be taken: " + (
+                "this plugin build cannot cap its long-prompt block, so the block keeps the GPU room those layers need (a current plugin build meets the floor here)"
+                if getattr(a, "plan_lib_nocap", False) else f"the plan still needs {v2['ours'][0]} expert layers on the CPU"))
         if pin.get("ub_why"):
             v2["notes"].append(pin["ub_why"])
         v2["first"] = v["ours"]
