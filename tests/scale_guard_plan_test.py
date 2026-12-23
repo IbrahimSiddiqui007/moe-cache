@@ -154,6 +154,12 @@ with open(LIB, "wb") as f:
 mc._SCALE_PACK_CACHE.clear()
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"])
 check((v != "0" or floor_off(plan)) and not g, f"S7: a plugin with expert_scales=packed2: no guard [{v}, {g}, floor block off {floor_off(plan)}]")
+# L2 (ENGINE-1652): with a fixed (packed2) plugin the looped note never says the executor runs the scaled layers (--no-floor reaches the note)
+_ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(len(_ln) == 1 and "leaves the expert layers with per-expert scales to llama.cpp" in _ln[0] and "expert executor runs it" not in _ln[0],
+      f"L2: packed2 + scaled looped model: the note says the executor leaves the scaled layers [{_ln[:1]}]")
+_ln = [n for n in run(LOOPNS, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(all("per-expert scales" not in n for n in _ln), f"L2: a looped model without scales: no scale wording [{_ln[:1]}]")
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "32", "MOE_CACHE_EXEC": "1"})
 check(not g and "MOE_CACHE_EXEC" not in dict(plan.env) or dict(plan.env).get("MOE_CACHE_EXEC") == "1", "S7: no warning either, the executor untouched")
 os.environ.pop("MOE_CACHE_EXEC", None)
@@ -263,7 +269,7 @@ check([mc.exec_value_on(x) for x in ("0", "00", "-1", "+0", " off ", "FALSE", "n
 _lp = open(os.path.join(ROOT, "bin", "moe_cache.py"), encoding="utf-8").read()
 _lp = _lp[_lp.index("def _loop_switch_plan("):]
 _lp = _lp[:_lp.index("\ndef ")]
-check('"the plugin runs it (its CPU executor is off for this model, ENGINE-1652)" if getattr(a, "exec_guard", False)' in _lp, "E5: the looped note follows the executor guard")
+check('if getattr(a, "exec_guard", False):\n            who = "the plugin runs it (its CPU executor is off for this model, ENGINE-1652)"' in _lp, "E5: the looped note follows the executor guard")
 for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_GPU_PACK"):
     os.environ.pop(k, None)
 print("scale_guard_plan_test: " + ("all passed" if not fails else f"{fails} FAILED"))

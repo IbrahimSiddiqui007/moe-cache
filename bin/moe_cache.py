@@ -6039,7 +6039,12 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     a.loop_check_why = why
     plan = _launch_plan(a, extra, argv, machine)
     if getattr(plan, "engine", None) == "plugin" and why:
-        who = "the plugin runs it (its CPU executor is off for this model, ENGINE-1652)" if getattr(a, "exec_guard", False) else "the plugin's expert executor runs it"
+        if getattr(a, "exec_guard", False):
+            who = "the plugin runs it (its CPU executor is off for this model, ENGINE-1652)"
+        elif getattr(a, "exec_scaled_aside", False):     # ENGINE-1652 L2: never say the executor runs the layers it leaves to llama.cpp
+            who = "the plugin runs it (its CPU executor leaves the expert layers with per-expert scales to llama.cpp's own CPU kernels, ENGINE-1652)"
+        else:
+            who = "the plugin's expert executor runs it"
         say(f"moe-cache: looped model: {who}, not plain llama-server (the old rule), because the stock plan is outside the measured case: {why}")
     return plan
 
@@ -12563,6 +12568,8 @@ def _launch_plan(a, extra, argv, machine):
     load, method, gcache, env, cap = memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine)
     a.scale_guard = scale_guard_needed(model, lib, method == "none (stock)", extra, a)      # ENGINE-1652: decided once, before the stages that plan or describe the block
     a.exec_guard = exec_guard_needed(model, lib, method == "none (stock)", extra, a)        # E1: the executor apart (E4 --fast, E5 the looped note read it)
+    a.exec_scaled_aside = (method != "none (stock)" and not a.exec_guard and lib_has_scale_pack(lib)
+                           and scale_state(model, extra, a) == "scaled")      # L2: a fixed (packed2) plugin's executor leaves the scaled layers to llama.cpp
     dev_listing = listing if listing is not None else machine.list_devices(ls)        # the server's own device list (Linux gives None up to here)
     a.cuda_listing = cuda_only_listing(dev_listing)
     refusal = hybrid_cuda_refusal(a.hybrid, dev_listing, ls_build_cached(ls) if a.hybrid and ls else None)       # CACHE-1199
