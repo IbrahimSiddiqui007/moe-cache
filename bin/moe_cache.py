@@ -9636,18 +9636,35 @@ def plugin_no_op_offload_stage(a, env, user_extra, stock, extra=()):
     return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
 
 
-def loop_block_guard_stage(env, model, stock, looped=None):
-    """ENGINE-1652 interim guard (2026-12-23): on a looped model (loop_meta: Inkling 2 Mini today) the plugin's long-prompt GPU block gives WRONG output: llama-perplexity
-    against stock, KLD 1.19-1.52 and the same top token 52-57 % at -ub 128 / 512 / 1024 on the laptop (RTX 4060 Laptop, b12969), in the experimental and the track 3
-    plugin alike; with the block off KLD 0.003 and 98 %; the task check 118 of 202 right against stock's 153. Until the block is fixed for these models the launcher turns
-    it off (MOE_CACHE_GPU_MIN_TOKENS=0) and says so. Prompts then run on the CPU expert executor, slower. A MOE_CACHE_GPU_MIN_TOKENS you set yourself wins (to test a
-    fix). Not for stock runs (no plugin). `looped` overrides the header read (tests). Returns env."""
+def expert_scale_tensors(model):
+    """ENGINE-1652: how many expert tensors of this GGUF carry a per-expert (or per-channel) scale: a `blk.N.ffn_*_exps.scale` or `.input_scale` tensor bigger than one
+    F32 (NVFP4 experts: [n_expert] F32, Inkling 2 Mini layers 0-19). A one-value scale is the same for every expert and does not count. 0 for any other model or an
+    unreadable header. Read from the tensor table, not keyed on a model or type name."""
+    try:
+        planner_path()
+        from gguf_plan import read_tensors
+        n = 0
+        for part in model_parts(model):
+            n += sum(1 for name, size in read_tensors(part) if "_exps." in name and name.endswith((".scale", ".input_scale")) and size > 4)
+        return n
+    except Exception:
+        return 0
+
+
+def scale_block_guard_stage(env, model, stock, scaled=None):
+    """ENGINE-1652 interim guard (2026-12-23): when the model's experts carry a per-expert scale (NVFP4; expert_scale_tensors), the plugin's long-prompt GPU block
+    gives WRONG output: it uploads only the used experts and renumbers their ids but uploads the scale unchanged, so the GPU reads another expert's scale. Measured on
+    Inkling 2 Mini (perplexity KL check against stock, laptop RTX 4060 Laptop, b12969): KLD 1.19-1.52, the same top token 52-57 % at -ub 128 / 512 / 1024, in the
+    experimental and the track 3 plugin alike; block off KLD 0.003 and 98 %; the task check 118 of 202 right against stock's 153. Models without expert scales
+    (Qwen) match stock's own GPU path exactly (prefill-1 fair KL). Until a plugin with the fix is shipped the launcher turns the block off (MOE_CACHE_GPU_MIN_TOKENS=0)
+    for such models and says so; prompts then run on the CPU expert executor, slower. A MOE_CACHE_GPU_MIN_TOKENS you set yourself wins (to test a fix). Not for stock
+    runs (no plugin). `scaled` overrides the header read (tests). Returns env."""
     if stock or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
         return env
-    if not (looped if looped is not None else loop_meta(model) is not None):
+    if not (scaled if scaled is not None else expert_scale_tensors(model) > 0):
         return env
-    say("moe-cache: long-prompt GPU block off for this looped model (MOE_CACHE_GPU_MIN_TOKENS=0): it gives wrong answers here until it is fixed (ENGINE-1652); "
-        "prompts run on the CPU expert path and are slower; set MOE_CACHE_GPU_MIN_TOKENS yourself to override")
+    say("moe-cache: long-prompt GPU block off for this model (MOE_CACHE_GPU_MIN_TOKENS=0): its experts carry per-expert scales (NVFP4), which the block reads wrongly "
+        "until it is fixed (ENGINE-1652); prompts run on the CPU expert path and are slower; set MOE_CACHE_GPU_MIN_TOKENS yourself to override")
     return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
 
 
@@ -11865,7 +11882,7 @@ def _launch_plan(a, extra, argv, machine):
     if (a.hybrid or a.fast or getattr(a, "min_tokens_64", False)) and not os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
         env.append(("MOE_CACHE_GPU_MIN_TOKENS", "64"))
     env = plugin_no_op_offload_stage(a, env, user_extra, stock, extra)
-    env = loop_block_guard_stage(env, model, stock)
+    env = scale_block_guard_stage(env, model, stock)
     env = block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe, a.exact)
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
