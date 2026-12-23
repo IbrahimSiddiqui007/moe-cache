@@ -247,7 +247,7 @@ index 8975eba..9ae8823 100644
 +        return;
 +    }
 +    if (const size_t swept = ggml_vk_pipeline_cache_sweep(dir, std::chrono::hours(1))) {
-+        GGML_LOG_INFO("ggml_vulkan: pipeline cache: removed %zu temporary file(s) older than 1 h left by an interrupted save\n", swept);
++        GGML_LOG_WARN("ggml_vulkan: pipeline cache: removed %zu temporary file(s) older than 1 h left by an interrupted save\n", swept);
 +    }
 +    device->pipeline_cache_path = (std::filesystem::u8path(dir) / ggml_vk_pipeline_cache_name(device->properties)).u8string();
 +    std::vector<char> file;
@@ -287,7 +287,7 @@ index 8975eba..9ae8823 100644
 +                            : file.empty() && !too_big ? std::string("new")
 +                            : !framed ? std::string("old file is damaged, cut short or in an older format: replaced")
 +                            : std::string("old file is for another device or driver: replaced");
-+    GGML_LOG_INFO("ggml_vulkan: pipeline cache %s (%s; GGML_VK_PIPELINE_CACHE_DIR)\n", device->pipeline_cache_path.c_str(), state.c_str());
++    GGML_LOG_WARN("ggml_vulkan: pipeline cache %s (%s; GGML_VK_PIPELINE_CACHE_DIR)\n", device->pipeline_cache_path.c_str(), state.c_str());
 +}
 +
 +// writes the cache when pipelines were compiled since the last write; never throws; the first failed write prints one warning
