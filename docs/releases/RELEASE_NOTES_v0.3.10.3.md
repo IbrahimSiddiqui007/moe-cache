@@ -18,13 +18,14 @@ On our laptop (RTX 4060 Laptop 8 GB, llama.cpp b12969, Vulkan), a perplexity KL 
 
 | Case | Model | KLD against stock | Same top token |
 |---|---|---|---|
-| Long-prompt block on (before) | Inkling-2-Mini-UD-IQ4_XS, 17 to 24 expert layers on the CPU | 1.19 to 1.62 | 51 to 57 % |
-| Long-prompt block off (this release's guard) | the same | 0.003 | 98 % |
+| Long-prompt block on (before; a development build of the plugin) | Inkling-2-Mini-UD-IQ4_XS, 17 or 21 expert layers on the CPU | 0.45 to 1.62 | 51 to 76 % |
+| Long-prompt block off (this release's guard; the same development build) | the same | 0.003 | 98 % |
 | Decode-shaped (-ub 8), executor on (v0.3.10.2's code, built from the tag on our laptop) | Inkling-2-Mini-UD-Q2_K_XL, every expert layer on the CPU | 12.4 | 3 % |
 | The same, executor off (this release's guard) | the same | 0.004 | 97.8 % |
+| The same, executor off by `MOE_CACHE_EXEC=0` and `MOE_CACHE_GPU_MIN_TOKENS=0` (the v0.3.10.2 workaround; v0.3.10.2's code, built from the tag on our laptop) | the same | 0.004 | 97.8 % |
 
-The release binary of v0.3.10.2 and a start through its launcher were not run; v0.3.10.2 is expected to behave as its code does.
+By reading the code, the cause is that the block uploaded the scales without renumbering them and the executor never applied them; the runs show the paths are wrong, not why. The release binary of v0.3.10.2 and a start through its launcher were not run; v0.3.10.2 is expected to behave as its code does.
 
 ## On v0.3.10.2
 
-Set `MOE_CACHE_GPU_MIN_TOKENS=0` and `MOE_CACHE_EXEC=0` for these models until you update. Details: [known issues](../reference/known-issues.md).
+For these models, set `MOE_CACHE_GPU_MIN_TOKENS=0` and `MOE_CACHE_EXEC=0` (checked on v0.3.10.2's code built from the tag on our laptop, decode-shaped KL check as below, one run: KLD 0.004, same top token 97.8 %; prompts with the block off were not run on that build) until you update. Details: [known issues](../reference/known-issues.md).
