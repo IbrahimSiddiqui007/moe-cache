@@ -15,7 +15,10 @@ static inline void cpu_relax() {
 #endif
 }
 
-constexpr int EXEC_MAXCOL = 8;   // tokens per step the executor takes (single-token decode and small batches such as speculative verification)
+constexpr int EXEC_MAXCOL = 8;
+// DECODE-818: one weight row against up to EXEC_MAXCOL activation columns (the row is unpacked once); s[k] = dot(row, vy[k]), each bit-identical
+// to the task's one-column kernel. Only the plugin's own kernels have one (fast_iq3.h); null: the columns go one by one through dot.
+using exec_multi_t = void (*)(int n, int ncol, float * const * s, const void * vx, const void * const * vy);   // tokens per step the executor takes (single-token decode and small batches such as speculative verification)
 
 struct exec_task_t {
     const char * w;        // first row of this expert's matrix
@@ -26,6 +29,7 @@ struct exec_task_t {
     int64_t      rows;
     ggml_vec_dot_t dot = nullptr;   // idea D04: this task's own kernel and row stride (the job's when null / 0), so ops of different weight types can share one job
     size_t       nb01 = 0;
+    exec_multi_t mdot = nullptr;    // DECODE-818: multi-column kernel matching dot (used when ncol > 1)
 };
 
 #ifdef _WIN32
@@ -175,6 +179,21 @@ struct exec_pool_t {
                         wh.dst = &dst0[r];
 #endif
                         dotf(ne00, &dst0[r], 0, wr, 0, col0, 0, 1);
+                    }
+                } else if (t.mdot) {      // DECODE-818: each weight row unpacked once for all its columns (same bits per column)
+                    const void * cv[EXEC_MAXCOL];
+                    for (int k = 0; k < t.ncol; k++) cv[k] = t.cols[k];
+#ifdef _WIN32
+                    wh.k = -1;
+#endif
+                    for (int64_t r = r0; r < r1; r++, wr += nb01) {
+                        float * outs[EXEC_MAXCOL];
+                        for (int k = 0; k < t.ncol; k++) outs[k] = &t.dsts[k][r];
+#ifdef _WIN32
+                        wh.r = r;
+                        wh.dst = outs[0];
+#endif
+                        t.mdot(ne00, t.ncol, outs, wr, cv);
                     }
                 } else {
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {

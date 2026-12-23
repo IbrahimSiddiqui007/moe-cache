@@ -240,4 +240,80 @@ static inline void vec_dot_q2_0_ys_avx2(int n, float * s, size_t, const void * v
     *s = up_hsum_float_8(_mm256_add_ps(acc0, acc1));
 }
 
+// ---- DECODE-818: one weight row against up to 8 activation columns (drafting verify steps give an expert 2-8 tokens) ----
+// Each Q2_0 block is unpacked once per row and kept; every column then does exactly the ops of its one-column kernel in the same order, so each
+// output is bit-identical to one vec_dot_q2_0_perm_avx2 / vec_dot_q2_0_ys_avx2 call (tests/multi_col_kernel_test.cpp).
+__attribute__((target("avx2,fma,f16c")))
+static inline void multi_q2_0_perm_avx2(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
+    const block_q2_0 * x = (const block_q2_0 *) vx;
+    const int nb = n / 64;
+    const __m256i shifts = _mm256_setr_epi64x(0, 2, 4, 6);
+    const __m256i m3 = _mm256_set1_epi8(3);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+    float sumf[8];
+    for (int k = 0; k < ncol; k++) sumf[k] = 0.0f;
+    for (int i = 0; i < nb; i++) {
+        uint64_t q0, q1;
+        memcpy(&q0, &x[i].qs[0], 8);
+        memcpy(&q1, &x[i].qs[8], 8);
+        const __m256i v0 = _mm256_and_si256(_mm256_srlv_epi64(_mm256_set1_epi64x((long long) q0), shifts), m3);
+        const __m256i v1 = _mm256_and_si256(_mm256_srlv_epi64(_mm256_set1_epi64x((long long) q1), shifts), m3);
+        const float d0 = _cvtsh_ss(x[i].d);
+        for (int k = 0; k < ncol; k++) {
+            const block_q8_0_perm * y = (const block_q8_0_perm *) vy[k];
+            const __m256i a0 = _mm256_loadu_si256((const __m256i *) y[2 * i].qs);
+            const __m256i a1 = _mm256_loadu_si256((const __m256i *) y[2 * i + 1].qs);
+            const __m256i p0 = _mm256_madd_epi16(_mm256_maddubs_epi16(v0, a0), ones16);
+            const __m256i p1 = _mm256_madd_epi16(_mm256_maddubs_epi16(v1, a1), ones16);
+            const __m128i r0 = _mm_add_epi32(_mm256_castsi256_si128(p0), _mm256_extracti128_si256(p0, 1));
+            const __m128i r1 = _mm_add_epi32(_mm256_castsi256_si128(p1), _mm256_extracti128_si256(p1, 1));
+            const __m128i h = _mm_hadd_epi32(_mm_hadd_epi32(r0, r1), _mm_setzero_si128());
+            const int sb0 = _mm_cvtsi128_si32(h) - (int) y[2 * i].sum;
+            const int sb1 = _mm_extract_epi32(h, 1) - (int) y[2 * i + 1].sum;
+            const float d1a = _cvtsh_ss(y[2 * i].d), d1b = _cvtsh_ss(y[2 * i + 1].d);
+            float sumi = __builtin_fmaf(d1a, (float) sb0, 0.0f);
+            sumi = __builtin_fmaf(d1b, (float) sb1, sumi);
+            sumf[k] = __builtin_fmaf(d0, sumi, sumf[k]);
+        }
+    }
+    for (int k = 0; k < ncol; k++) *s[k] = sumf[k];
+}
+
+// ys_acc_block with the block's two halves already unpacked (same ops, same order)
+__attribute__((target("avx2,fma,f16c")))
+static inline __m256 ys_acc_unpacked(float dx, __m256i u0, __m256i u1, const block_q8_0_ys * y, __m256 acc) {
+    const __m256 d0 = _mm256_set1_ps(dx * y[0].d);
+    const __m256 d1 = _mm256_set1_ps(dx * y[1].d);
+    const __m256i ones16 = _mm256_set1_epi16(1);
+    const __m256i y0 = _mm256_loadu_si256((const __m256i *) y[0].qs), y1 = _mm256_loadu_si256((const __m256i *) y[1].qs);
+    const __m256 p0 = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_madd_epi16(_mm256_maddubs_epi16(u0, y0), ones16), _mm256_loadu_si256((const __m256i *) y[0].ysum)));
+    const __m256 p1 = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_madd_epi16(_mm256_maddubs_epi16(u1, y1), ones16), _mm256_loadu_si256((const __m256i *) y[1].ysum)));
+    acc = _mm256_fmadd_ps(d0, p0, acc);
+    return _mm256_fmadd_ps(d1, p1, acc);
+}
+__attribute__((target("avx2,fma,f16c")))
+static inline void multi_q2_0_ys_avx2(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
+    const block_q2_0 * x = (const block_q2_0 *) vx;
+    const int nb = n / 64;
+    __m256 acc0[8], acc1[8];
+    for (int k = 0; k < ncol; k++) { acc0[k] = _mm256_setzero_ps(); acc1[k] = _mm256_setzero_ps(); }
+    int i = 0;
+    for (; i + 1 < nb; i += 2) {
+        const float dxa = _cvtsh_ss(x[i].d), dxb = _cvtsh_ss(x[i + 1].d);
+        const __m256i ua0 = up_unpack_32(x[i].qs + 0), ua1 = up_unpack_32(x[i].qs + 8);
+        const __m256i ub0 = up_unpack_32(x[i + 1].qs + 0), ub1 = up_unpack_32(x[i + 1].qs + 8);
+        for (int k = 0; k < ncol; k++) {
+            const block_q8_0_ys * y = (const block_q8_0_ys *) vy[k];
+            acc0[k] = ys_acc_unpacked(dxa, ua0, ua1, y + 2 * i + 0, acc0[k]);
+            acc1[k] = ys_acc_unpacked(dxb, ub0, ub1, y + 2 * i + 2, acc1[k]);
+        }
+    }
+    if (i < nb) {
+        const float dxa = _cvtsh_ss(x[i].d);
+        const __m256i ua0 = up_unpack_32(x[i].qs + 0), ua1 = up_unpack_32(x[i].qs + 8);
+        for (int k = 0; k < ncol; k++) acc0[k] = ys_acc_unpacked(dxa, ua0, ua1, (const block_q8_0_ys *) vy[k] + 2 * i, acc0[k]);
+    }
+    for (int k = 0; k < ncol; k++) *s[k] = up_hsum_float_8(_mm256_add_ps(acc0[k], acc1[k]));
+}
+
 }  // namespace fastk
