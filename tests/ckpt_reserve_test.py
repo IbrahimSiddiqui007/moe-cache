@@ -69,8 +69,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.host_reserve_mib("2048", False) == 2048, "no checkpoint size known: as before")
 
     # the stage: the line and the environment, plugin runs only
-    def stage(stock, agent=True, extra=("--cache-ram", "0", "--ctx-checkpoints", "8")):
-        a = types.SimpleNamespace(agent=agent, ram=None)
+    def stage(stock, agent=True, extra=("--cache-ram", "0", "--ctx-checkpoints", "8"), off=False):
+        a = types.SimpleNamespace(agent=agent, ram=None, no_ckpt_reserve=off)
         env, ex = [], list(extra)
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -85,6 +85,16 @@ with tempfile.TemporaryDirectory() as tmp:
     env, said = stage(False, agent=False, extra=("--ctx-checkpoints", "8"))
     check(env.get("MOE_CACHE_HOST_RESERVE_MIB") in (None, "0") and "context checkpoints: up to" not in said,
           "no agent: no checkpoint reserve (agent mode only, main 12-23 after critic d76e9601 N1: outside it the reserve is the owner's default change)")
+
+    # LAUNCHER-1650 (rule 6): the reserve's own off flag puts agent mode back to its old 1 GiB and says so at start
+    env, said = stage(False, off=True)
+    check(env.get("MOE_CACHE_HOST_RESERVE_MIB") == "1024", f"--no-ckpt-reserve, agent: the old 1 GiB (MOE_CACHE_HOST_RESERVE_MIB={env.get('MOE_CACHE_HOST_RESERVE_MIB')})")
+    check("no host RAM kept free for them (--no-ckpt-reserve)" in said and "kept free for them before" not in said, "--no-ckpt-reserve: its own start line, no reservation line")
+    env, said = stage(True, off=True)
+    check("--no-ckpt-reserve" not in said, "--no-ckpt-reserve with stock: no line (nothing to turn off)")
+    import subprocess
+    h = subprocess.run([sys.executable, mc.__file__, "server", "--help"], capture_output=True, text=True, timeout=60)
+    check("--no-ckpt-reserve" in (h.stdout + h.stderr), "--no-ckpt-reserve has a help line (server --help)")
 
 print("ckpt reserve: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)
