@@ -44,7 +44,7 @@ def learn(argv):
     import tempfile
     logf = tempfile.NamedTemporaryFile(prefix="moe-cache-learn.", suffix=".log", delete=False)
     _mc.say(f"learning from {len(prompts)} prompts, {a.tokens} tokens each; profile -> {out}")
-    load, _ = _mc.load_env(a.llama_server, lib, a.load_method)
+    load, _ = _mc.plugin_load_env(a.llama_server, lib, a.load_method, a.model)      # ENGINE-1652 (B1): the expert-scale guard too
     env = dict(os.environ, **dict(load + [("MOE_CACHE_SIZE_GIB", "auto"), ("MOE_CACHE_RAM_GIB", _mc.ram_gib(a.ram)), ("MOE_CACHE_GGUF", a.model), ("MOE_CACHE_PROFILE", out)]))
     cmd = [a.llama_server, "-m", a.model, "-ngl", "99", "--n-cpu-moe", a.n_cpu_moe, "-c", "4096", "-fa", "on", "--load-mode", "mmap", "--no-warmup",
            "--port", str(a.port), "--seed", "42"]
@@ -313,7 +313,7 @@ def check(argv, machine=None):
         elif want and have:
             ok("plugin build", f"build api{have}, the one this llama-server needs")
         if lsp:
-            load, method = machine.load_env(lsp, lib)
+            load, method = _mc.plugin_load_env(lsp, lib, "auto", a.model, machine=machine, say_line=False)      # ENGINE-1652 (B1): run_check reuses this load
             probe = ""
             try:
                 out = machine.run([lsp, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=dict(os.environ, **dict(load)))
@@ -649,7 +649,7 @@ def diffusion_plan(a, extra, cli, lib, stock, size, avail, machine=None):
     env = []
     method = "none (stock)"
     if not stock:
-        load, method = _mc.load_env(cli, lib, a.load_method)
+        load, method = _mc.plugin_load_env(cli, lib, a.load_method, a.model)      # ENGINE-1652 (B1): the expert-scale guard too
         env = load + [("MOE_CACHE_SIZE_GIB", "auto"), ("MOE_CACHE_GGUF", a.model)]
         if a.ram:
             env.append(("MOE_CACHE_RAM_GIB", _mc.ram_gib(a.ram)))

@@ -186,6 +186,27 @@ def _read_tensors_walk(path):
     return out
 
 
+def read_tensor_shapes(path):
+    """-> [(name, dims)] for the tensors stored in this one file, dims as stored (ne[0] first). ENGINE-1652: the expert-scale guard counts values, not the
+    padded byte gap read_tensors gives."""
+    idx = _kv_index(path)
+    if idx is None:
+        raise ValueError("not a GGUF file")
+    n_t, ents, kv_end = idx
+    out = []
+    with open(path, "rb") as f:
+        f.seek(kv_end)
+        for _ in range(n_t):
+            name = _read_str(f)
+            nd = struct.unpack("<I", f.read(4))[0]
+            if nd > 8:
+                raise ValueError(f"GGUF header: tensor {name!r} has {nd} dimensions")
+            dims = struct.unpack("<" + "Q" * nd, f.read(8 * nd)) if nd else ()
+            _skip(f, 4 + 8)
+            out.append((name, tuple(int(d) for d in dims)))
+    return out
+
+
 def sampling_meta(path):
     """-> {"arch", "name", "basename", "file_type", "sampling": {key: value}} from the GGUF header: what picks the model card's sampling defaults
     (general.sampling.* are the publisher's own, which llama.cpp already applies unless a flag is given)."""
