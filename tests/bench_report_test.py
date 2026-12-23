@@ -6,6 +6,7 @@ import json, os, re as _re_l, socket, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
 import moe_cache_bench as mb  # noqa: E402
+mb.mc.other_llama_servers = lambda: []     # MULTIMODEL-003 N8: a real llama-server on the test machine would make bench-report refuse; the refusal has its own test (share_ram_page_test)
 import moe_cache_ui as ui  # noqa: E402
 import moe_cache_record as rr  # noqa: E402
 

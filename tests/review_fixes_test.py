@@ -148,6 +148,8 @@ def _cap_build_record(*a, **k):
 _saved4 = (_bench.launcher_plan, _bench.doctor_facts, _bench.server_info, _bench.order, mc.port_busy, _bench.rec.conditions_now, _bench.build_record)
 _bench.launcher_plan = lambda *a, **k: ("plugin", "llama-server -m m -ngl 99") if "--stock" not in (a[4] or []) else (None, "the launch probe failed: BoomError: 1")
 _bench.doctor_facts = lambda *a, **k: (False, {}, [])
+_saved_others = _bench.mc.other_llama_servers
+_bench.mc.other_llama_servers = lambda: []       # a real llama-server on the test machine would make bench-report refuse (MULTIMODEL-003 N8)
 _bench.server_info = lambda *a, **k: ({}, {})
 _bench.order = lambda n: []
 mc.port_busy = lambda port: False
@@ -157,6 +159,7 @@ try:
     rc = _bench.bench_report([mdl, "--llama-server", "/bin/true", "--out", tmp4])
 finally:
     _bench.launcher_plan, _bench.doctor_facts, _bench.server_info, _bench.order, mc.port_busy, _bench.rec.conditions_now, _bench.build_record = _saved4
+    _bench.mc.other_llama_servers = _saved_others
 check(rc == 0 and _captured.get("stock_line") == "", f"a failed stock probe gives stock_line \"\" in the record, not the error text (rc={rc}, stock_line={_captured.get('stock_line')!r})")
 
 # Pool.stop: one backend that cannot stop does not leave the others running
