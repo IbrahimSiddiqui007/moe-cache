@@ -66,6 +66,10 @@ class VK(lpt.FakeMachine):
     def nvidia_reports(self): return False
 
 
+EXL = "moe-cache: the plugin's CPU executor is off for this model"
+GUARD_PREFIXES = ("moe-cache: long-prompt GPU block off for this model", "moe-cache: the plugin's CPU executor is off for this model", "moe-cache: WARNING: your MOE_CACHE_")
+
+
 def run(model, args, envset=None, M=lpt.FakeMachine, vram=(8188, 7600), ram="16"):
     for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_PROMPT_OFFLOAD", "MOE_CACHE_LOOP_FIT", "MOE_CACHE_GPU_PACK"):
         os.environ.pop(k, None)
@@ -76,7 +80,7 @@ def run(model, args, envset=None, M=lpt.FakeMachine, vram=(8188, 7600), ram="16"
         plan = mc.launch_plan(a, ex, argv, machine=M(tmp, *vram), quiet=True)
     env = dict(plan.env)
     notes = [t for t, _ in plan.notes]
-    return env.get("MOE_CACHE_GPU_MIN_TOKENS"), [n for n in notes if "ENGINE-1652" in n], notes, plan
+    return env.get("MOE_CACHE_GPU_MIN_TOKENS"), [n for n in notes if n.startswith(GUARD_PREFIXES)], notes, plan
 
 
 # 0. the detector reads shapes (D2)
@@ -107,16 +111,29 @@ for M in (lpt.FakeMachine, VK):
     # S3: --hybrid's bank is named
     v, g, notes, plan = run(PLAINSC, ["--ctx", "8192", "--hybrid"], M=M)
     check(v == "0" and len(g) == 1 and "--hybrid" in g[0], f"{nm} S3: --hybrid on a scaled model: the line says the bank is off too [{g}]")
-    # S5: --cpu-only: no GPU, no line
+    # S5 / E3: --cpu-only: no block line, but the executor's own one line
     v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin", "--cpu-only"], M=M)
-    check(not g, f"{nm} S5: --cpu-only: no guard line [{g}]")
+    check(len(g) == 1 and g[0].startswith(EXL) and dict(plan.env).get("MOE_CACHE_EXEC") == "0", f"{nm} E3: --cpu-only: one line, the executor's [{g}]")
     # S2: your value wins, with a WARNING; with MOE_CACHE_GPU_PACK=0 no warning
-    v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "32"}, M=M)
-    check(v is None and len(g) == 1 and "WARNING" in g[0], f"{nm} S2: your MOE_CACHE_GPU_MIN_TOKENS=32 wins, with one WARNING [{g}]")
-    v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "32", "MOE_CACHE_GPU_PACK": "0"}, M=M)
-    check(not g, f"{nm} S2: with MOE_CACHE_GPU_PACK=0 too (whole uploads, right answers) no warning")
-    v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "0"}, M=M)
-    check(not g, f"{nm} S2: your own 0: nothing to warn about")
+    # S2 / E1: your MOE_CACHE_GPU_MIN_TOKENS decides the block only; the executor is off whatever it says (one executor line each)
+    for envv, warn in (({"MOE_CACHE_GPU_MIN_TOKENS": "32"}, True), ({"MOE_CACHE_GPU_MIN_TOKENS": "32", "MOE_CACHE_GPU_PACK": "0"}, False),
+                       ({"MOE_CACHE_GPU_MIN_TOKENS": "0"}, False), ({"MOE_CACHE_GPU_MIN_TOKENS": "-1"}, False)):
+        v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], envv, M=M)
+        ex = [l for l in g if l.startswith(EXL)]; wn = [l for l in g if "WARNING" in l]
+        check(dict(plan.env).get("MOE_CACHE_EXEC") == "0" and len(ex) == 1 and len(wn) == (1 if warn else 0) and len(g) == 1 + warn and v is None,
+              f"{nm} E1 {envv}: your block value kept, executor off with its own line, WARNING {'yes' if warn else 'no'} [{v}, {g}]")
+        os.environ.pop("MOE_CACHE_GPU_PACK", None)
+    # E2: your MOE_CACHE_EXEC=1 / 2 is kept, with a WARNING; your 0 is kept, no warning
+    for ev, warn in (("1", True), ("2", True), ("0", False)):
+        v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_EXEC": ev}, M=M)
+        wn = [l for l in g if "WARNING: your MOE_CACHE_EXEC" in l]
+        check(len(wn) == (1 if warn else 0) and v == "0" and "MOE_CACHE_EXEC=0" not in [l for l in g if not l.startswith("moe-cache: WARNING")][0],
+              f"{nm} E2 MOE_CACHE_EXEC={ev}: kept, WARNING {'yes' if warn else 'no'}, the block line does not claim the executor off [{g}]")
+    os.environ.pop("MOE_CACHE_EXEC", None)
+    # E4: --fast on a scaled model: no routing env, and its line does not claim a skip
+    v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin", "--fast"], M=M)
+    check("MOE_CACHE_ROUTE" not in dict(plan.env) and any("--fast: no expert is skipped for this model" in n for n in notes)
+          and not any("low-ranked experts that are not in RAM are skipped" in n for n in notes), f"{nm} E4: --fast: no skip claimed, none set")
     # not touched: stock, models without scales
     v, g, notes, plan = run(INK, ["--ctx", "8192", "--stock"], M=M)
     check(v is None and not g, f"{nm} --stock: untouched")
@@ -127,12 +144,19 @@ for M in (lpt.FakeMachine, VK):
 
 # S7: a plugin build that packs the scales switches the guard off
 with open(LIB, "wb") as f:
+    f.write(b"\0moe-cache: active: expert_scales=packed2\0")
+mc._SCALE_PACK_CACHE.clear()
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"])
+check(v != "0" and not g, f"S7: a plugin with expert_scales=packed2: no guard [{v}, {g}]")
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "32", "MOE_CACHE_EXEC": "1"})
+check(not g and "MOE_CACHE_EXEC" not in dict(plan.env) or dict(plan.env).get("MOE_CACHE_EXEC") == "1", "S7: no warning either, the executor untouched")
+os.environ.pop("MOE_CACHE_EXEC", None)
+# E7: an older build marked only "expert_scales=packed" (packing, no executor gate) is not taken as fixed
+with open(LIB, "wb") as f:
     f.write(b"\0moe-cache: active: expert_scales=packed\0")
 mc._SCALE_PACK_CACHE.clear()
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"])
-check(v != "0" and not g, f"S7: a plugin with expert_scales=packed: no guard [{v}, {g}]")
-v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "32"})
-check(not g, "S7: no warning either")
+check(v == "0" and dict(plan.env).get("MOE_CACHE_EXEC") == "0" and len(g) == 1, f"E7: an expert_scales=packed build keeps both guards [{v}, {g}]")
 open(LIB, "w").close(); mc._SCALE_PACK_CACHE.clear()
 for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_GPU_PACK"):
     os.environ.pop(k, None)
@@ -156,11 +180,16 @@ _le = mc.load_env
 mc.load_env = lambda ls, lib, method="auto": ([("LD_PRELOAD", lib), ("MOE_CACHE_PRELOAD", "1")], "preload")
 said = []; _say = mc.say; mc.say = lambda m, *x, **k: said.append(m)
 load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
-check(dict(load).get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and dict(load).get("MOE_CACHE_EXEC") == "0" and len([s_ for s_ in said if "ENGINE-1652" in s_]) == 1,
+check(dict(load).get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and dict(load).get("MOE_CACHE_EXEC") == "0" and len([s_ for s_ in said if s_.startswith(GUARD_PREFIXES)]) == 1,
       "plugin_load_env: a scaled model gets the block and the executor off, and the line")
+os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "0"; said.clear()
+load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
+check(dict(load).get("MOE_CACHE_EXEC") == "0" and len(said) == 1 and said[0].startswith(EXL), f"E1: plugin_load_env with your MIN_TOKENS=0: executor off, its line [{said}]")
+os.environ.pop("MOE_CACHE_GPU_MIN_TOKENS", None)
 os.environ["MOE_CACHE_EXEC"] = "1"; said.clear()
 load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
-check("MOE_CACHE_EXEC" not in dict(load) and "MOE_CACHE_EXEC=0" not in (said[0] if said else ""), "plugin_load_env: a MOE_CACHE_EXEC of yours is kept, and the line does not claim it off")
+check("MOE_CACHE_EXEC" not in dict(load) and "MOE_CACHE_EXEC=0" not in (said[0] if said else "") and any("WARNING: your MOE_CACHE_EXEC=1" in x for x in said),
+      f"plugin_load_env: a MOE_CACHE_EXEC of yours is kept, the line does not claim it off, E2 WARNING [{said}]")
 os.environ.pop("MOE_CACHE_EXEC", None); said.clear()
 said.clear()
 load, method = mc.plugin_load_env(LS, LIB, "auto", PLAIN)
@@ -188,7 +217,7 @@ check(mc.cpu_side_experts("0", ["-ot", "blk\\.(0|1)\\.ffn_(up|down)_exps\\.weigh
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "   "})
 check(v == "0" and len(g) == 1 and "WARNING" not in g[0], f"N2: MOE_CACHE_GPU_MIN_TOKENS of spaces counts as unset: the guard applies [{v}, {g}]")
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "+32"})
-check(len(g) == 1 and "WARNING" in g[0], f"N2: +32 is your 32 (the plugin's strtol): it wins, with the WARNING [{g}]")
+check(len(g) == 2 and "WARNING" in g[1] and g[0].startswith(EXL), f"N2: +32 is your 32 (the plugin's strtol): it wins, with the WARNING [{g}]")
 for k in ("MOE_CACHE_GPU_MIN_TOKENS",):
     os.environ.pop(k, None)
 
@@ -220,6 +249,11 @@ v, g, notes, plan = run(PLAIN, ["--ctx", "8192", "--always-plugin", "--", "-md",
 check(v == "0" and len(g) == 1, f"D5a: a draft file with per-expert scales: the guard applies [{v}, {g}]")
 check(len(mc.guard_models(PLAIN, ["-md", INK])) == 2 and mc.guard_models(PLAIN, ["-md", "/no/such.gguf"]) == [PLAIN], "D5a: guard_models: the model and an existing draft file")
 mc.say = _say2; mc.load_env = _le2
+# E5: the looped-model note does not say the executor runs it when the guard turned it off
+_lp = open(os.path.join(ROOT, "bin", "moe_cache.py"), encoding="utf-8").read()
+_lp = _lp[_lp.index("def _loop_switch_plan("):]
+_lp = _lp[:_lp.index("\ndef ")]
+check('"the plugin runs it (its CPU executor is off for this model, ENGINE-1652)" if getattr(a, "exec_guard", False)' in _lp, "E5: the looped note follows the executor guard")
 for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_GPU_PACK"):
     os.environ.pop(k, None)
 print("scale_guard_plan_test: " + ("all passed" if not fails else f"{fails} FAILED"))
