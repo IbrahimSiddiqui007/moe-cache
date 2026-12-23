@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.append(os.path.join(os.path.dirname(HERE), "tools"))      # tools/conversation_bench.py (--chat); both kits have tools/ next to bin/
 import moe_cache as mc  # noqa: E402
+mc.preload_lazy()      # this command's threads call mc.http(): the HTTP openers (SSL context) are built here, in the main thread, never first in a thread at exit (critic eb637984)
 import moe_cache_probe as pr  # noqa: E402  (looping(): the one definition of a loop, shared with the start check and the long-prompt check)
 import moe_cache_record as rec  # noqa: E402
 from moe_cache_wintool import win_tool  # noqa: E402  (AUD-034: Windows tools by their System32 path)

@@ -29,6 +29,14 @@ starts = [m.start() for m in re.finditer(r"threading\.Thread\(target=(restore|wa
 check(pre > 0 and len(starts) == 4 and all(pre < s for s in starts),
       f"the launcher calls preload_lazy() before it starts the restore / warm-keeper / snippets / opener threads ({pre}, {starts})")
 
+# critic eb637984 (should fix): the other commands whose threads call mc.http() build the openers at import, in the main thread
+for name in ("moe_cache_ui", "moe_cache_on_demand", "moe_cache_bench"):
+    text = open(os.path.join(HERE, "bin", name + ".py"), encoding="utf-8").read()
+    imp = text.find("import moe_cache as mc")
+    pre = text.find("mc.preload_lazy()", imp)
+    first_thread = text.find("threading.Thread(")
+    check(0 <= imp < pre and (first_thread < 0 or pre < first_thread), f"{name}: mc.preload_lazy() right after `import moe_cache as mc`, before any thread ({imp}, {pre}, {first_thread})")
+
 # a child interpreter: daemon threads call http() on a closed port in a loop; the main thread exits while they run
 child = textwrap.dedent("""
     import sys, threading

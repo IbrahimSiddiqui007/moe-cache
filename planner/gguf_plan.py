@@ -2271,7 +2271,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1, default off): on tight VRAM cards (e.g. 8 GB),
     # reserving long_prompt_block_mib can cost 1-2 static GPU expert layers vs stock while leaving an undersized
     # split block. When enabled, keep the full static GPU expert layer count and cap the block to leftover slack.
-    if (plugin and not want_cache and block > 0 and os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on")):
+    # cut_block=False (--exact, MOE_CACHE_GPU_CHUNKS=0, a plugin without the cap): the launcher passes no cap, so the block keeps its full room (critic eb637984 B2)
+    if (plugin and cut_block and not want_cache and block > 0 and os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on")):
         no_blk_room = room + block
         gpu_no_blk = gpu_layers_that_fit(fit_lay, no_blk_room)
         cur_gpu = fit_lay["n_layers"] - n_cpu_moe

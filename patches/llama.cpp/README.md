@@ -208,9 +208,9 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 ## 0109-ho-async-record (DECODE-1571; off by default, GGML_SCHED_HANDOVER_ASYNC_REC=1 turns it on)
 
 **What:** Two improvements on top of `0099`/`0101`/`0107` in `ggml/src/ggml-backend.cpp` (without modifying `0099`/`0101`/`0107` or the handover digest):
-1. **Signal before event recycle:** calls `ho_gate_signal` to wake the pre-submitted GPU split *before* calling `ggml_backend_event_synchronize(door_pending)` to recycle the previous split's doorbell event.
+1. **Signal before event recycle (only with `GGML_SCHED_HANDOVER_ASYNC_REC=1`):** calls `ho_gate_signal` to wake the pre-submitted GPU split *before* calling `ggml_backend_event_synchronize(door_pending)` to recycle the previous split's doorbell event. With the switch off the reviewed order stays (recycle, then signal).
 2. **Concurrent GPU split recording (`GGML_SCHED_HANDOVER_ASYNC_REC=1`, off by default):** spawns one persistent lock-free-wakeup recorder thread (`ggml_ho_rec_t`) per scheduler that calls `ho_gate_wait` + `ggml_backend_sched_ho_issue_gpu(m+1)` concurrently while the main thread and CPU pool execute host splits `k..m` (covering both stock `--n-cpu-moe` and plugin host runs). Access to the GPU backend `gb` stays strictly single-threaded via acquire/release handoff before and after the CPU run.
 
-**Off = stock:** with `GGML_SCHED_HANDOVER_ASYNC_REC` unset or 0, no recorder thread is created and only the signal-before-recycle ordering applies inside `GGML_SCHED_HANDOVER=1`.
+**Off = the reviewed hand-over:** with `GGML_SCHED_HANDOVER_ASYNC_REC` unset or 0, no recorder thread is created and `GGML_SCHED_HANDOVER=1` runs in the order of `0099`/`0101`/`0107` (recycle `door_pending`, then signal), the order the hand-over digest was reviewed and measured with; the reorder above is part of the switch.
 
 **Status:** compiled cleanly against pinned `b13565` headers (`g++ -std=c++17 -O2 -Wall -Wextra -c`); hardware A/B measurement on PC/laptop pending.

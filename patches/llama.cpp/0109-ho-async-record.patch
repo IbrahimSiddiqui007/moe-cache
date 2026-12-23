@@ -204,30 +204,33 @@ index 399ffb7..53afc49 100644
          if (m + 1 < sched->n_splits && !capped) {
              const uint64_t v = sched->ho_gate_val + 1;
              if (!sched->ho_gate_wait(gb, sched->ho_gate, v)) {
-@@ -2974,10 +3142,8 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2974,10 +3142,13 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
              }
              if (htc) { ht_add(HT_HCPU, htc); }
          }
 -        if (door_pending) {
--            ggml_backend_event_synchronize(door_pending);
--            door_pending = NULL;
++        }
++        // 0109 off (GGML_SCHED_HANDOVER_ASYNC_REC unset): the reviewed order, recycle door_pending and then signal
++        if (!async_rec && door_pending) {
+             ggml_backend_event_synchronize(door_pending);
+             door_pending = NULL;
          }
-+        // 0109: signal the GPU FIRST so split m+1 starts immediately, then recycle door_pending while the GPU runs
++        // 0109 on: signal the GPU FIRST so split m+1 starts immediately, then recycle door_pending while the GPU runs
          if (gated) {
              // always signal, also on an error: the pre-submitted GPU split must not wait forever
              const int64_t hts = ht_on == 1 ? ht_now() : 0;
-@@ -2985,6 +3151,10 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
+@@ -2985,6 +3156,10 @@ static enum ggml_status ggml_backend_sched_compute_splits_handover(ggml_backend_
              if (hts) { ht_add(HT_SIGNAL, hts); }
              if (sched->ho_debug) { fprintf(stderr, "HO host run %d..%d: signaled %llu\n", k, m, (unsigned long long) sched->ho_gate_val); }
          }
-+        if (door_pending) {
++        if (door_pending) {        // set here only with 0109 on (off cleared it before the signal)
 +            ggml_backend_event_synchronize(door_pending);
 +            door_pending = NULL;
 +        }
          if (ec != GGML_STATUS_SUCCESS) {
              return ec;
          }
-@@ -3182,6 +3352,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -3182,6 +3357,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
      struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
      sched->ho_env = -1;
      sched->ho_door_env = -1;
@@ -235,7 +238,7 @@ index 399ffb7..53afc49 100644
  
      const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
      sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
-@@ -3242,6 +3413,8 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -3242,6 +3418,8 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
          }
          ggml_backend_event_free(sched->prefetch_events[b]);
      }

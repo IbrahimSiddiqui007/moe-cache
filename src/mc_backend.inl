@@ -1147,6 +1147,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             s.gpu_low_reuse_skips++;
             c->seg_why = "low expert reuse per upload (MOE_CACHE_GPU_MIN_EXPERT_REUSE)";
             c->seg_skip = true;
+            ctx_free(c, ctx);           // the block's graph context (ctx_new above) is freed on this false return too, like every other one (critic eb637984 B1)
             return false;
         }
     }
