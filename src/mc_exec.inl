@@ -783,6 +783,9 @@ void print_capabilities(state_t & s) {
             o += " long_prompt_gpu=off(no GPU device)";
         }
     }
+    // ENGINE-1652 (S7): this build packs per-expert expert scales with the packed experts (mc_expert_scale.h). The launcher reads this word in the library file
+    // (lib_has_scale_pack) and switches its interim guard off for such a build: keep the text exactly
+    o += " expert_scales=packed";
     if (s.gpu_dev) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start
         o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; MOE_CACHE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(MOE_CACHE_GPU_GIVEBACK=0)";
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
