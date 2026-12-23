@@ -31,4 +31,50 @@ q = open(os.path.join(os.path.dirname(files[0]), "quick.yml"), encoding="utf-8")
 for ok, what in (("claude/**" in q, "quick.yml runs on claude/** pushes"), ("bin/moe_cache.py VERSION is" in rl and "banner does not say" in rl, "release.yml checks the tag against VERSION and the plugin banner")):
     print(("  ok   " if ok else "  FAIL ") + what)
     if not ok: bad.append(what)
+# TOOLS-1654 N2: quick.yml runs its checks as several jobs; the job named "quick" (the required check on experimental and main) must run after ALL of them,
+# also when one failed, was cancelled or was skipped (if: always()), and pass only when each one's result is success (a skipped shard is no pass)
+def quick_gate_problems(text):
+    import yaml
+    jobs = (yaml.safe_load(text) or {}).get("jobs") or {}
+    g = jobs.get("quick")
+    if not g:
+        return ["quick.yml has no job named quick (the required check)"]
+    out = []
+    others = sorted(k for k in jobs if k not in ("quick", "record"))
+    needs = g.get("needs") or []
+    needs = [needs] if isinstance(needs, str) else list(needs)
+    if sorted(needs) != others:
+        out.append("job quick needs %s, not every other job %s" % (sorted(needs), others))
+    if str(g.get("if", "")).replace(" ", "") not in ("always()", "${{always()}}"):
+        out.append("job quick has no 'if: always()' (it would be skipped, not failed, when a job it needs is red)")
+    script = "\n".join(str(st.get("run", "")) for st in g.get("steps") or [])
+    for n in others:
+        if not re.search(r'"\$\{\{\s*needs\.%s\.result\s*\}\}"\s*=\s*success' % re.escape(n), script):
+            out.append("job quick does not require needs.%s.result = success" % n)
+    rn = (jobs.get("record") or {}).get("needs")
+    if rn not in ("quick", ["quick"]):
+        out.append("job record needs %r, not quick" % (rn,))
+    return out
+try:
+    import yaml  # noqa: F401
+    have_yaml = True
+except ImportError:
+    have_yaml = False
+if have_yaml:
+    p = quick_gate_problems(q)
+    for b in p:
+        print("  FAIL " + b)
+    print(("  ok   " if not p else "  FAIL ") + "quick.yml: the job quick fails unless every quick job succeeded (skipped, cancelled and failed count as red)")
+    bad += p
+    # the check itself catches a gate that would pass a skipped job
+    for broken, what in ((q.replace("    if: always()\n", "", 1), "no if: always()"),
+                         (q.replace('[ "${{ needs.quick-cpp.result }}" = success ] && ', "", 1), "a need's result not checked"),
+                         (q.replace("needs: [quick-cpp, quick-tests]", "needs: [quick-cpp]", 1), "a job left out of needs")):
+        ok = broken != q and bool(quick_gate_problems(broken))
+        print(("  ok   " if ok else "  FAIL ") + "the quick-gate check refuses a quick.yml with " + what)
+        if not ok: bad.append("quick-gate check misses: " + what)
+else:
+    print("  skip quick-gate check (no PyYAML)")
+    if os.environ.get("CI"):
+        bad.append("PyYAML missing in CI: the quick-gate check did not run")
 sys.exit(1 if bad else 0)
