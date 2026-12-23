@@ -301,6 +301,73 @@ def is_host_side(name):
     return name == "token_embd.weight" or "per_layer_token_embd" in name
 
 
+LLM_FFN_EXPS_REGEX = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps"     # llama.cpp common/common.h: --cpu-moe, and per layer for --n-cpu-moe
+
+
+def buft_override_rules(cmd):
+    """The tensor-placement rules a llama-server command gives, in llama.cpp's order (common/arg.cpp pushes them into tensor_buft_overrides as the arguments come):
+    -ot / --override-tensor "pattern=BUFFER[,pattern=BUFFER...]", --cpu-moe (every expert tensor to the CPU) and --n-cpu-moe N (blk\\.i + LLM_FFN_EXPS_REGEX for i < N).
+    -> [(pattern, to_cpu)]; None when a value cannot be read (no '=')."""
+    rules, cmd = [], [str(x) for x in (cmd or [])]
+    for i, x in enumerate(cmd):
+        val = None
+        if x in ("-ot", "--override-tensor") and i + 1 < len(cmd):
+            val = cmd[i + 1]
+        elif x.startswith("--override-tensor="):
+            val = x.split("=", 1)[1]
+        if val is not None:
+            for part in val.split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                if "=" not in part:
+                    return None
+                pat, buft = part.rsplit("=", 1)
+                rules.append((pat, buft.strip().upper().startswith("CPU")))
+        elif x in ("--cpu-moe", "-cmoe"):
+            rules.append((LLM_FFN_EXPS_REGEX, True))
+        elif x in ("--n-cpu-moe", "-ncmoe") and i + 1 < len(cmd):
+            if not cmd[i + 1].isdigit():
+                return None
+            rules.extend((r"blk\.%d" % k + LLM_FFN_EXPS_REGEX, True) for k in range(int(cmd[i + 1])))
+        elif x.startswith(("--n-cpu-moe=", "-ncmoe=")):
+            v = x.split("=", 1)[1]
+            if not v.isdigit():
+                return None
+            rules.extend((r"blk\.%d" % k + LLM_FFN_EXPS_REGEX, True) for k in range(int(v)))
+    return rules
+
+
+def cpu_override_bytes(path, cmd, only_experts=True):
+    """ENGINE-1639 review finding 4 (one helper for the launcher's placement line and the RAM-for-weights figure): the bytes of the model's tensors a llama-server
+    command places on the CPU through its override rules, matched per TENSOR NAME the way llama.cpp's model loader does (src/llama-model-loader.cpp: std::regex_search
+    over the rules in order, the first match decides). only_experts: count only expert tensors (blk.N.*_exps.*), as the plan's CPU-side expert figure means.
+    -> {"bytes", "by_layer": {layer: bytes}, "tensors": names matched to the CPU} or None when the rules cannot be read or a pattern is not a valid regex.
+    Python's re stands in for std::regex (ECMAScript): the same for the patterns the launcher and llama.cpp write."""
+    rules = buft_override_rules(cmd)
+    if rules is None:
+        return None
+    try:
+        comp = [(re.compile(p), cpu) for p, cpu in rules]
+    except re.error:
+        return None
+    total, by, names = 0, {}, []
+    for sp in shards(path):
+        for name, size in read_tensors(sp):
+            m = re.match(r"blk\.(\d+)\..*_exps\.", name)
+            if only_experts and not m:
+                continue
+            for rx, cpu in comp:
+                if rx.search(name):
+                    if cpu:
+                        total += size
+                        names.append(name)
+                        if m:
+                            by[int(m.group(1))] = by.get(int(m.group(1)), 0) + size
+                    break
+    return {"bytes": float(total), "by_layer": by, "tensors": names}
+
+
 def model_layout(path):
     """-> dict(n_layers, expert_bytes_per_layer, other_bytes, total_bytes, mtp_blocks). n_layers counts the MTP head's block (blk.N.nextn.*) when it
     has experts (Qwen3.6: 41 = 40 + 1); mtp_blocks says how many of the highest blocks are that head. mtp_head_blocks (TOOLS-1642 item 7) counts every block with blk.N.nextn.* tensors, experts or
