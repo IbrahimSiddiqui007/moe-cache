@@ -77,9 +77,12 @@ def preload_lazy():
     """Load every lazily imported module and build the HTTP openers now, in the main thread, before the launcher starts its background threads (track 3 crash fix,
     quick CI 51181301488): an opener's HTTPS handler makes an SSL context and reads the CA certificates; built first inside the restore / warm-keeper / snippets
     threads, that OpenSSL work could still be running when the process exits, and OpenSSL's exit cleanup then crashed it (SIGSEGV, seen on Python 3.12).
-    Costs only the time the lazy imports saved, once, when a server is about to start anyway."""
+    Costs only the time the lazy imports saved, once, when a server is about to start anyway. The split-out modules the threads reach (moe_cache_connect from the
+    snippets thread, moe_cache_subcmds through cpu_name / gpu_driver) are imported here too, so no thread is the first to import them (critic note 12-23)."""
     for m in (argparse, functools, glob, json, shlex, shutil, socket, subprocess, tempfile, threading):
         m._load()
+    _connect_mod()
+    _subcmds_mod()
     _http_opener(True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
@@ -5428,16 +5431,21 @@ def other_servers_vram(pids):
 
 def share_ram_plan(others, vram, cap, mine, ram_given):
     """MULTIMODEL-003 (pure): (the --ram GB text to set or None, the start line, True when too little is left) for the other llama-servers found. `others` [(pid, RSS bytes)], `vram` {pid: bytes},
-    `cap` the one memory cap for all servers (bytes or None), `mine` what this server could use alone (bytes or None), `ram_given` the user's --ram or None.
-    The RAM the others hold comes off the cap; this server's share is the smaller of that and what it could use alone. A --ram of yours is kept."""
+    `cap` the one memory cap for all servers (bytes, or None when the cap is off: --max-ram 0), `mine` what this server could use alone (bytes or None; free RAM, which
+    already leaves out what the others hold), `ram_given` the user's --ram or None.
+    With a cap: the RAM the others hold comes off the cap, and this server's share is the smaller of that and what it could use alone. With no cap there is nothing
+    to share: free RAM already counts the others, so the budget is not cut (critic F3 12-23: it was taken off twice). A --ram of yours is kept."""
     held = sum(b for _, b in others)
     each = ", ".join(f"pid {p}: RAM {b / 1e9:.1f} GB, VRAM " + (f"{vram[p] / 1e9:.1f} GB" if p in vram else "not readable") for p, b in others)
-    cap = cap or mine or 0
-    mine = mine or cap
-    share = max(min(mine, cap - held) if cap else mine - held, 0)
     msg = f"moe-cache: other llama-server(s) running: {len(others)} ({each}); they hold {held / 1e9:.1f} GB of RAM, left untouched"
     if ram_given:
-        return None, msg + f"; --ram {ram_given} GB as given (the cap leaves {share / 1e9:.1f} GB for this one). --no-share-ram stops this check", False
+        left = f" (the cap leaves {max(cap - held, 0) / 1e9:.1f} GB for this one)" if cap else ""
+        return None, msg + f"; --ram {ram_given} GB as given{left}. --no-share-ram stops this check", False
+    if not cap:
+        room = f"free RAM ({mine / 1e9:.1f} GB) already leaves out what they hold" if mine else "free RAM could not be read"
+        return None, msg + f"; no memory cap is set (--max-ram 0), so the budget is not cut: {room}. --no-share-ram stops this check", False
+    mine = mine or cap
+    share = max(min(mine, cap - held), 0)
     if share >= 2e9:
         if share >= mine:
             return None, msg + f"; this server's own RAM room ({mine / 1e9:.1f} GB) already fits under the {cap / 1e9:.1f} GB cap. --no-share-ram stops this check", False
@@ -5458,7 +5466,7 @@ def share_ram_start(a, machine):
         vram = machine.other_servers_vram([p for p, _ in others])
     except Exception:
         vram = {}
-    ram, line, short = share_ram_plan(others, vram, machine.mem_cap() or machine.mem_for_server(None), machine.mem_for_server(None), a.ram)
+    ram, line, short = share_ram_plan(others, vram, machine.mem_cap(), machine.mem_for_server(None), a.ram)
     if ram:
         a.ram = ram
     say(line, err=short)
@@ -8203,6 +8211,20 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
                 say("moe-cache: --exact: llama.cpp's AVX-512 IQ kernels off (GGML_IQ_AVX512=0; they are on by default, bit-identical to the AVX2 ones)")
             else:
                 say(f"moe-cache: --exact: your GGML_IQ_AVX512={_iq_user!r} is kept (--exact would set 0); llama.cpp prints whether its AVX-512 IQ kernels are on")
+    # PREFILL-093 (patch 0111, on in the kit's llama.cpp): with a unified KV cache, an idle conversation too big for --cache-ram keeps its cells when another request
+    # starts, instead of being cleared and read again in full. Rule 6: one start line, its own off switch (LLAMA_IDLE_KEEP_UNCACHED=0), and --exact sets it to 0 (stock)
+    # unless you set it yourself. Only where the server carries patch 0111; an official llama.cpp ignores the variable.
+    _pm = re.search(r"patches ([0-9,]+)", llama_patch_line(ls) or "")
+    if _pm and "0111" in _pm.group(1).split(","):
+        _ik_user = os.environ.get("LLAMA_IDLE_KEEP_UNCACHED")
+        if _ik_user is not None:
+            say(f"moe-cache: idle slots: your LLAMA_IDLE_KEEP_UNCACHED={_ik_user!r} is kept (0 = llama.cpp's own: an idle conversation too big for --cache-ram is cleared when another request starts)")
+        elif getattr(a, "exact", False):
+            env.append(("LLAMA_IDLE_KEEP_UNCACHED", "0"))
+            say("moe-cache: --exact: idle slots as in llama.cpp (LLAMA_IDLE_KEEP_UNCACHED=0): an idle conversation too big for --cache-ram is cleared when another request starts")
+        else:
+            say("moe-cache: idle slots: a conversation too big for --cache-ram stays in the KV cache while another request runs, and is cleared only when the cells are needed "
+                "(patch 0111, default on; LLAMA_IDLE_KEEP_UNCACHED=0 or --exact clears it as llama.cpp does)")
     # LAUNCHER-1396 (owner 2026-12-06, "Preload in background"): patch 0097 leaves the model file cold, so the plugin's warm start read about 12.6 GiB from disk inside turn 1
     # (35B at 128k, Windows: prompt -12 %). The plugin now asks the system to read exactly the warm start's file ranges in the background while llama.cpp loads
     # (MOE_CACHE_PREFETCH_EXPERTS; default on Windows, off on Linux, where llama.cpp keeps its own read-ahead; needs a plugin newer than v0.3.9.2, an older one ignores it).

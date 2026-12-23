@@ -30,7 +30,17 @@ check(ram is None and "--ram 12 GB as given" in line, "a --ram of the user's is 
 ram, line, short = mc.share_ram_plan([(10, 27 * GB)], {}, 28 * GB, 26 * GB, None)
 check(ram is None and short and "only 1.0 GB" in line, "others hold nearly all of the cap: no cut below 2 GB, a warning")
 ram, line, short = mc.share_ram_plan([(10, 4 * GB)], {}, None, 20 * GB, None)
-check(ram == "16.0", "no cap known: the room alone minus what the others hold")
+check(ram is None and not short and "no memory cap" in line and "20.0 GB" in line,
+      f"critic F3: no cap (--max-ram 0): free RAM already leaves out the others, so no cut (was 16.0, taken off twice) (got {ram})")
+ram, line, short = mc.share_ram_plan([(1, 5 * GB)], {}, None, 10 * GB, None)
+check(ram is None and "cut" not in line.split("not cut")[0], f"critic F3 case: 5 GB held, no cap, 10 GB free: no cut (got {ram})")
+ram, line, short = mc.share_ram_plan([(1, 5 * GB)], {}, None, None, None)
+check(ram is None and not short and "0.0 GB" not in line.split("they hold")[1] and "could not be read" in line,
+      "critic F3: cap and free RAM both unknown: the list only, never '0.0 GB of the 0.0 GB cap'")
+ram, line, short = mc.share_ram_plan([(1, 5 * GB)], {}, 28 * GB, None, None)
+check(ram == "23.0", f"cap known, free RAM not readable: cap minus held (got {ram})")
+ram, line, short = mc.share_ram_plan([(1, 5 * GB)], {}, None, 10 * GB, "8")
+check(ram is None and "--ram 8 GB as given" in line and "cap leaves" not in line, "no cap, --ram given: kept, no cap figure")
 
 # --- drm_vram_bytes: a fake /proc ---
 with tempfile.TemporaryDirectory() as proc:
@@ -74,6 +84,10 @@ try:
     said.clear(); a = types.SimpleNamespace(ram=None, share_ram=False)
     mc.share_ram_start(a, M([]))
     check(a.ram is None and not said, "default, nobody else running: nothing set, nothing printed")
+    said.clear(); a = types.SimpleNamespace(ram=None, share_ram=False)
+    m = M([(5, 10 * GB)]); m.mem_cap = lambda: None
+    mc.share_ram_start(a, m)
+    check(a.ram is None and any("no memory cap" in s for s in said), "critic F3: share_ram_start with the cap off passes no cap: no cut (was free RAM used as the cap)")
     said.clear(); a = types.SimpleNamespace(ram=None, share_ram=True)
     mc.share_ram_start(a, M([]))
     check(a.ram is None and any("no other llama-server" in s for s in said), "--share-ram asked for, nobody running: the one line")

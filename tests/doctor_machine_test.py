@@ -121,8 +121,10 @@ mc.default_llama_server = real_default
 mc._LS.clear(); mc._LS.update(real_ls)
 
 # guard: check() does not go around the Machine again
-body = inspect.getsource(mc.check) + inspect.getsource(mc.gpu_summary)
-direct = sorted(set(re.findall(r"(?<![.\w])(win_memory|win_commit|win_cores|win_dedicated_vram|mem_total|mem_for_server|cgroup_mem_limit|ls_api|lib_api|pick_lib|load_env|list_devices|pick_gpu|gpu_driver|ls_looked|ldd)\(", body)))
+# check() moved to bin/moe_cache_subcmds.py (CLEANUP-812): read the real body, not the 2-line wrapper, and count `_mc.NAME(` as a direct call too (critic N9 12-23)
+body = inspect.getsource(mc._subcmds_mod().check) + inspect.getsource(mc.gpu_summary)
+check("def check(" in body and len(body.splitlines()) > 20, "the guard reads the real check() body, not the wrapper")
+direct = sorted(set(re.findall(r"(?:(?<=\b_mc\.)|(?<![.\w]))(win_memory|win_commit|win_cores|win_dedicated_vram|mem_total|mem_for_server|cgroup_mem_limit|ls_api|lib_api|pick_lib|load_env|list_devices|pick_gpu|gpu_driver|ls_looked|ldd)\(", body)))
 check(not direct, f"check() asks the Machine, not the probes themselves ({direct})")
 check(not re.search(r"/proc/meminfo\"\):\s*\n\s*if line.startswith\(\"MemAvailable", body), "check() does not read MemAvailable itself")
 sys.exit(1 if fails else 0)
