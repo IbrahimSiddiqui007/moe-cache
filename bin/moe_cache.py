@@ -4353,13 +4353,19 @@ def decide(model, ram_gb=None, plugin_wanted=False, stock_wanted=False, machine=
     except OSError:
         size = None
     avail = machine.mem_for_server(ram_gb) if machine else mem_for_server(ram_gb)
-    return bool(stock_wanted or (size and avail and fits_ram_stable(model, size, avail, ram_gb) and not plugin_wanted)), size, avail
+    cap = None
+    if not ram_gb:
+        try:
+            cap = machine.mem_cap() if machine else mem_cap()
+        except Exception:
+            cap = None
+    return bool(stock_wanted or (size and avail and fits_ram_stable(model, size, avail, ram_gb, cap=cap) and not plugin_wanted)), size, avail
 
 
 ENGINE_FIT_MARGIN = 1.5e9      # ENGINE-1644: the band around the fit line (model + STOCK_HEADROOM against the free memory) in which the last answer is kept (our rule, not measured)
 
 
-def fits_ram_stable(model, size, avail, ram_gb=None):
+def fits_ram_stable(model, size, avail, ram_gb=None, cap=None):
     """ENGINE-1644 (rule 8: the default engine flipped between two dry runs minutes apart near the line, Inkling 2 Mini 8k on the PC): "the model fits the memory the server may
     use" with hysteresis. Outside +-ENGINE_FIT_MARGIN of the line the plain test decides and is stored (CACHE_DIR/engine_fit.json, per model file and RAM size); inside the band the
     stored answer stands, and with none stored the answer is "does not fit" (the side that keeps memory headroom). Your --ram is a fixed figure: the plain test, nothing stored."""
@@ -4369,8 +4375,8 @@ def fits_ram_stable(model, size, avail, ram_gb=None):
     if ram_gb:
         return plain
     try:
-        cap = float(mem_cap() or 0)         # ENGINE-1644 (main 12-23: the bench flushes the file cache just before a start, so the free figure jumps): the stable figure, physical RAM
-    except Exception:                       # minus max(4 GiB, 12.5 %), not the live free memory; the live figure only when no cap is known
+        cap = float(cap or 0)               # ENGINE-1644 (main 12-23: the bench flushes the file cache just before a start, so the free figure jumps): the stable figure, physical RAM
+    except Exception:                       # minus max(4 GiB, 12.5 %) of THIS machine (the caller's machine.mem_cap()), not the live free memory; the live figure when none is given
         cap = 0.0
     if cap > 0:
         avail = cap
@@ -5305,7 +5311,7 @@ def vision_dense_start(a, extra, model, stock, size, avail):
         mmb = os.path.getsize(mm)
         size = (size or 0) + mmb
         if not a.stock and not (a.fast or a.hybrid or a.always_plugin) and size and avail:
-            stock = fits_ram_stable(model, size, avail, a.ram)
+            stock = fits_ram_stable(model, size, avail, a.ram, cap=getattr(a, "mem_cap_now", None))
         say(f"moe-cache: --mmproj (PROTOTYPE): vision projector {os.path.basename(mm)} ({mmb / 1e9:.2f} GB) counted in the RAM floor and, with {MMPROJ_VRAM_HEADROOM / 1e9:.1f} GB "
             "for its compute buffer, taken off the GPU memory the planner may use; never run with a real vision model by the author")
     # LAUNCHER-732: every launch asks the header, a dense model gets the dense route. engine-review-2 (2026-11-23): the type is read once here (model_type), printed as one
@@ -5320,7 +5326,7 @@ def vision_dense_start(a, extra, model, stock, size, avail):
         mmb += side[2] + (MMPROJ_VRAM_HEADROOM if mm else 0)      # a compute buffer for each side file (the users of mm_bytes add one headroom)
         size = (size or 0) + side[2]
         if not a.stock and not (a.fast or a.hybrid or a.always_plugin) and size and avail:
-            stock = fits_ram_stable(model, size, avail, a.ram)
+            stock = fits_ram_stable(model, size, avail, a.ram, cap=getattr(a, "mem_cap_now", None))
         say(f"moe-cache: MTP head file {os.path.basename(side[0])} ({side[2] / 1e9:.2f} GB) counted in the RAM floor and, with {MMPROJ_VRAM_HEADROOM / 1e9:.1f} GB "
             "for compute (an estimate), taken off the GPU memory the planner may use; not measured")
     return mm, mmb, dense, stock, size
@@ -10468,7 +10474,7 @@ def stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=False):
                 "which is usually the better choice when everything fits. --always-plugin to use the plugin anyway.")
         env = [(k, v) for k, v in env if not (k.startswith("MOE_CACHE") or k in ("LD_PRELOAD", "GGML_BACKEND_PATH", "LD_LIBRARY_PATH"))]
         method = "none (stock)"
-        if not dense and size and avail and fits_ram_stable(getattr(a, "model", "") or "", size, avail, getattr(a, "ram", None)) and not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH") and (ncmoe != "0" or getattr(a, "loop_min_batch", None)):      # MoE only (DECODE-1168): measured with CPU expert layers; a dense layer split never had it measured
+        if not dense and size and avail and fits_ram_stable(getattr(a, "model", "") or "", size, avail, getattr(a, "ram", None), cap=getattr(a, "mem_cap_now", None)) and not os.environ.get("GGML_OP_OFFLOAD_MIN_BATCH") and (ncmoe != "0" or getattr(a, "loop_min_batch", None)):      # MoE only (DECODE-1168): measured with CPU expert layers; a dense layer split never had it measured
             # llama.cpp copies every CPU-held expert to the GPU for a batch of 32+ tokens (~1 s for Nemotron Bolt on the PC); the server cuts a prompt
             # 4 tokens before its end for a checkpoint, so every prompt of 36+ tokens paid it. Short batches are faster on the CPU (T5, RESULTS 68)
             env.append(("GGML_OP_OFFLOAD_MIN_BATCH", str(min(STOCK_OFFLOAD_MIN_BATCH, getattr(a, "loop_min_batch", None) or STOCK_OFFLOAD_MIN_BATCH))))      # a looped model with op-offload on: no higher than its -ub
@@ -12296,11 +12302,15 @@ def _launch_plan(a, extra, argv, machine):
     approx_stage(a, model)
     if a.stock and (a.fast or a.hybrid or a.always_plugin):
         raise SystemExit("--stock runs without the plugin: it cannot go with --fast, --hybrid or --always-plugin")
+    try:
+        a.mem_cap_now = None if a.ram else machine.mem_cap()      # ENGINE-1644: THIS machine's stable figure, for every fits-in-RAM test of this plan (a test's machine gives its own)
+    except Exception:
+        a.mem_cap_now = None
     stock, size, avail = decide(model, a.ram, plugin_wanted=bool(a.fast or a.hybrid or a.always_plugin), stock_wanted=a.stock, machine=machine)
     mm_file, mm_bytes, dense = None, 0, False
     mm_file, mm_bytes, dense, stock, size = vision_dense_start(a, extra, model, stock, size, avail)
     # LAUNCHER-1382: --always-plugin only forces the engine; whether the model fits in RAM still decides the long-prompt default (it was switched on for a fitting model)
-    a.model_fits_ram = bool(size and avail and fits_ram_stable(model, size, avail, a.ram))           # Opus critic #4 H2: decide()'s own size test (partial_offload stays False when --fast / --approx force the plugin); ENGINE-1644: with its margin
+    a.model_fits_ram = bool(size and avail and fits_ram_stable(model, size, avail, a.ram, cap=a.mem_cap_now))           # Opus critic #4 H2: decide()'s own size test (partial_offload stays False when --fast / --approx force the plugin); ENGINE-1644: with its margin
     a.forced_plugin_fits = bool((a.always_plugin or a.fast or a.hybrid) and a.model_fits_ram)
     vram_user, listing, gpu = gpu_stage(a, ls, win, machine, extra)         # the GPU facts first: the engine below is chosen with the memory the plan will have (follow-up 5)
     a.vram_user = vram_user           # a.vram may now be the launcher's own reading (Windows --list-devices, --multi-gpu): only this one is the user's

@@ -167,8 +167,7 @@ def engine_margin_test(tmpd):
         fresh = [mc.fits_ram_stable("/m/y.gguf", size, line + d) for d in (0.5e9, -0.5e9, 0.2e9)]
         check(not any(fresh), "ENGINE-1644: nothing stored and inside the band: always 'does not fit' (one answer, never a flip)")
         check(mc.fits_ram_stable("/m/y.gguf", size, line + 0.5e9, ram_gb="12") is True, "ENGINE-1644: your --ram is a fixed figure: the plain test")
-        mc.mem_cap = lambda: 28 * 2**30
-        swings = [mc.fits_ram_stable("/m/z.gguf", size, line + d) for d in (-9e9, -0.4e9, 3e9)]
+        swings = [mc.fits_ram_stable("/m/z.gguf", size, line + d, cap=28 * 2**30) for d in (-9e9, -0.4e9, 3e9)]
         check(len(set(swings)) == 1 and swings[0] is True, f"ENGINE-1644: with a known memory cap the live free figure (flushed file cache, open apps) does not move the answer ({swings})")
     finally:
         mc.CACHE_DIR, mc.mem_cap = saved, saved_cap
