@@ -15,7 +15,7 @@ permissions:
 jobs:
   quick:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20   # TOOLS-1654: slowest passing run 13.2 min (median 12.4 over 12 runs), only 1.2x room at 15; 20 = 1.5x the slowest for a slow runner
     outputs:
       sha: ${{ steps.tested.outputs.sha }}
     defaults:
