@@ -22,7 +22,7 @@ permissions:
 jobs:
   identity:
     runs-on: ubuntu-22.04
-    timeout-minutes: 75
+    timeout-minutes: 100   # TOOLS-1654: rows take 41-64 min on a normal runner; a slow runner makes every step 1.2-1.5x slower and cut 3 first attempts at 75 (b13565 twice, b12207 once; runs 51181181318, 51181298026, 51218766385)
     outputs:
       sha: ${{ steps.tested.outputs.sha }}
     continue-on-error: ${{ matrix.blocking == 'no' }}    # PATCH-1336 (critic 945089f8 #2): blocking is its own column; tested = in the plugin's/launcher's tested lists (tests/tested_commits_test.py)
