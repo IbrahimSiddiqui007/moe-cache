@@ -300,9 +300,13 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     }
     std::map<int, size_t> layer_bytes;                        // all expert tensors of one layer, for one expert
     for (const auto & tp : s.tensors) {
-        if (tp->layer >= 0 && !tp->repack && tp->tensor) {
+        if (tp->layer >= 0 && !tp->repack && tp->tensor && !s.scaled_layers.count(tp->layer)) {      // ENGINE-1652 F1 (old N7): no bank for scaled layers
             layer_bytes[tp->layer] += tp->nb2;
         }
+    }
+    if (layer_bytes.empty() && !s.scaled_layers.empty()) {
+        fprintf(stderr, "moe-cache: hybrid: every expert layer carries per-expert scales, so no bank (ENGINE-1652)\n");
+        return false;
     }
     std::vector<std::tuple<double, int, int>> cand;
     for (const auto & lb : layer_bytes) {

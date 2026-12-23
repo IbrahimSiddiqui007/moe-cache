@@ -40,5 +40,11 @@ check("mcscale::gather((const float *) t->data, psc->second.n_as, per_e, pack_us
       "gpu_segment: each part uploads its experts' scales in pack_used order (mcscale::gather)")
 check("psc == pack_scales.end()) {" in seg and "share_up && ch > 0" in seg, "gpu_segment: a packed scale is never shared between split parts (MOE_CACHE_GPU_SHARE_UP)")
 check("pack_scales.count(src) ? 's'" in seg, "gpu_segment: the template key marks a packed scale")
+# critic 6bd4b4e1 F1: no silent ignore: the start line says refused, --fast / --hybrid say they do nothing there, the bank leaves scaled layers out
+st = src("mc_state.inl")
+check("scaled_layers.insert(" in st, "the tensor table read records the layers with per-expert scales")
+check('o += " executor=refused(' in ex and ex.index("executor=refused(") < ex.index('o += " executor=on(<="'), "the start line says executor=refused for such a model, before executor=on")
+check("--fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing" in ex and "--hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out" in ex, "--fast and --hybrid each say they do nothing for those layers")
+check("!s.scaled_layers.count(tp->layer)" in hy, "the bank gives scaled layers no room")
 print(f"expert_scale_wiring_test: {'FAIL' if fails else 'PASS'} ({len(fails)} failure(s))")
 sys.exit(1 if fails else 0)

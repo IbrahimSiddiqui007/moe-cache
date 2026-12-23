@@ -758,6 +758,9 @@ void print_capabilities(state_t & s) {
         o += " executor=off(MOE_CACHE_EXEC=0)";
     } else if (s.repack_tag || s.gpu_min_tokens == 1) {
         o += std::string(" executor=off(") + (s.repack_tag ? "repacked weights" : "gpu_min_tokens=1") + ")";
+    } else if (!s.scaled_layers.empty()) {      // ENGINE-1652 F1: say it, do not claim executor=on
+        o += " executor=refused(" + std::to_string(s.scaled_layers.size()) + " expert layers carry per-expert scales, which it does not apply: "
+             "any graph with them runs on llama.cpp's own CPU kernels)";
     } else {
         o += " executor=on(<=" + std::to_string(EXEC_MAXCOL) + " tokens" + (s.exec_force ? ", forced" : ", steps aside when resident and bandwidth-bound") +
              (s.exec_chunk != 128 ? ", " + std::to_string(s.exec_chunk) + " rows per chunk" : "") + ")";
@@ -834,6 +837,16 @@ void print_capabilities(state_t & s) {
         }
     }
     fprintf(stderr, "%s\n", o.c_str());
+    if (!s.scaled_layers.empty() && s.exec_on) {     // ENGINE-1652 F1: the flags that live in the executor or the bank do nothing for these layers: one line each
+        if (s.route_mode || s.fewer > 0) {
+            fprintf(stderr, "moe-cache: --fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing for the %zu expert layers with per-expert scales: their graphs run on "
+                            "llama.cpp's own CPU kernels, every expert computed (ENGINE-1652)\n", s.scaled_layers.size());
+        }
+        if (hybrid_requested()) {
+            fprintf(stderr, "moe-cache: --hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with per-expert scales (their graphs run on llama.cpp's "
+                            "own CPU kernels; ENGINE-1652)\n", s.scaled_layers.size());
+        }
+    }
 }
 
 }  // namespace

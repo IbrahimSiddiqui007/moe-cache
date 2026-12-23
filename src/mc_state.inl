@@ -264,6 +264,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 const char * nm = gguf_get_tensor_name(g, i);
                 file_tensors[nm] = { data_off + gguf_get_tensor_offset(g, i), gguf_get_tensor_size(g, i) };
                 file_shard[nm] = (int) si;
+                {   // ENGINE-1652 F1: a per-expert (or per-channel) scale of an expert tensor: more than one value
+                    const std::string tn(nm);
+                    const bool sc = tn.find("_exps.") != std::string::npos && (mcscale::ends_with(tn, ".scale") || mcscale::ends_with(tn, ".input_scale"));
+                    if (sc && gguf_get_tensor_size(g, i) > ggml_type_size(gguf_get_tensor_type(g, i)) && tn.rfind("blk.", 0) == 0) {
+                        scaled_layers.insert(atoi(tn.c_str() + 4));
+                    }
+                }
             }
             // INKLING-1250 fix 2: the loop layout (<arch>.loop.start / .end / .count) for prepare_group's decode-token counting: without it every loop pass looked like a new token
             // and the recency decay ran loop.count (3 for Inkling 2 Mini) times too fast for every expert (one global clock), when loop layers are cache-managed. Only which experts stay resident is affected, never the output.

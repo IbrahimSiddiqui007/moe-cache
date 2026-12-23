@@ -11,6 +11,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace mcscale {
 
@@ -23,6 +24,11 @@ template <class T> inline bool scalar_or_none(const T * t) {
 // so renumbering its ids without gathering the scales would pick the wrong scale
 template <class T> inline bool expert_scale(const T * nd, int mmid_op) {
     return nd && (int) nd->op == mmid_op && (!scalar_or_none(nd->src[3]) || !scalar_or_none(nd->src[4]));
+}
+
+inline bool ends_with(const std::string & s, const char * suf) {
+    const size_t n = std::char_traits<char>::length(suf);
+    return s.size() >= n && s.compare(s.size() - n, n, suf) == 0;
 }
 
 // true when the node is a MUL_MAT_ID-like node with any quantization scale at all (src[3] or src[4], a scalar too): the executor, which never applies
