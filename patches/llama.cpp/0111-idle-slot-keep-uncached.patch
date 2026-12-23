@@ -1,8 +1,8 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index f1367c7e5..e18e35eb8 100644
+index f1367c7e5..686469355 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -2108,11 +2108,17 @@ private:
+@@ -2108,13 +2108,35 @@ private:
      }
  
      // save idle slots (except id_slot_keep) to the prompt cache; with a unified KV cache, also clear them
@@ -18,10 +18,28 @@ index f1367c7e5..e18e35eb8 100644
 +        // (and read again in full) just because another request started; it is cleared when the pool runs out (try_clear_idle_slots())
 +        // or when a prompt-cache restore needs its cells (update_prompt_cache() retry, force_clear)
 +        static const bool keep_uncached = [] { const char * v = getenv("LLAMA_IDLE_KEEP_UNCACHED"); return !(v && v[0] == '0'); }();
++        // a kept slot is not saved again while its prompt is the same (key: a hash of its tokens): no new save attempt on every request (after a
++        // std::bad_alloc that shrank the prompt cache each time, evicting other conversations) and one warning per prompt, not per request
++        static std::vector<uint64_t> kept_key;
++        if (kept_key.size() < slots.size()) {
++            kept_key.resize(slots.size(), 0);
++        }
++        const auto key_of = [](const server_slot & s) -> uint64_t {
++            uint64_t h = 1469598103934665603ULL ^ (uint64_t) s.prompt.tokens.size();
++            for (size_t i = 0; i < s.prompt.tokens.size(); i++) {
++                h = (h ^ (uint32_t) s.prompt.tokens[i]) * 1099511628211ULL;
++            }
++            return h ? h : 1;
++        };
          for (auto & slot : slots) {
              if (slot.id != id_slot_keep && !slot.is_processing()) {
++                if (params_base.kv_unified && keep_uncached && !force_clear && slot.prompt.n_tokens() > 0 && kept_key[slot.id] == key_of(slot)) {
++                    continue;          // kept before at this prompt: no second save, no second line
++                }
                  SLT_TRC(slot, "%s", "saving idle slot to prompt cache\n");
-@@ -2122,6 +2128,23 @@ private:
+ 
+                 if (slot.prompt_save(*prompt_cache)) {
+@@ -2122,6 +2144,25 @@ private:
                      prompt_cache->update();
                  }
  
@@ -36,16 +54,18 @@ index f1367c7e5..e18e35eb8 100644
 +                        }
 +                    }
 +                    if (!cached) {
-+                        SLT_WRN(slot, "idle slot with %d tokens is not in the prompt cache (too big for --cache-ram?): kept in the KV cache, purged only if the pool runs out (LLAMA_IDLE_KEEP_UNCACHED=0 clears it)\n",
++                        kept_key[slot.id] = key_of(slot);
++                        SLT_WRN(slot, "idle slot with %d tokens is not in the prompt cache (too big for --cache-ram?): kept in the KV cache until the pool runs out or a restore needs its cells; said once per prompt (LLAMA_IDLE_KEEP_UNCACHED=0 clears it)\n",
 +                                (int) slot.prompt.n_tokens());
 +                        continue;
 +                    }
 +                }
 +
++                kept_key[slot.id] = 0;
                  if (params_base.kv_unified) {
                      // [TAG_IDLE_SLOT_CLEAR]
                      slot.prompt_clear();
-@@ -2146,7 +2169,9 @@ private:
+@@ -2146,7 +2187,9 @@ private:
              // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
              // the cache entry is kept on failure, so free those slots and retry once
              if (params_base.kv_unified && params_base.cache_idle_slots) {

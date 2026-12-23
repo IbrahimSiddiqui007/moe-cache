@@ -244,6 +244,19 @@ jobs:
           cmp ident/official.jsonl ident/patched_off.jsonl || { echo "FAIL: patched build (switches off) answers differently from the official one"; exit 1; }
           cmp ident/official.jsonl ident/patched_on.jsonl || { echo "FAIL: patched build (switches on) answers differently from the official one"; exit 1; }
           echo "identity: 3 prompts x 100 tokens, official = patched off = patched on (byte-identical, text and token ids)"
+      - name: Patch 0111 behaviour (PREFILL-093) and the launcher's process reader (MULTIMODEL-003)
+        shell: bash
+        run: |
+          # granite (24 layers, 8 KV heads x 64, f16 KV): about 0.047 MiB a token, so a 6000-token conversation (~280 MiB) is over --cache-ram 200 and a
+          # 2000-token one (~94 MiB) is under it. Each pair has its stock control (LLAMA_IDLE_KEEP_UNCACHED=0): it must reach the bug, or the sizes are wrong.
+          set -e
+          S=pkg/llama-patched-win-x64/llama-server.exe
+          export SWAP_EXTRA="-kvu -dev none" SWAP_CHECK_PROCS=1 SWAP_PORT=8121
+          SWAP_ASSERT=stock LLAMA_IDLE_KEEP_UNCACHED=0 python tests/live/slot_swap_repro.py swap/stock "$S" granite.gguf 6000 200
+          SWAP_ASSERT=patched python tests/live/slot_swap_repro.py swap/patched "$S" granite.gguf 6000 200
+          export SWAP_CASE=retry SWAP_CTX=7000 SWAP_Q=2000
+          SWAP_ASSERT=stock LLAMA_IDLE_KEEP_UNCACHED=0 python tests/live/slot_swap_repro.py swap/retry_stock "$S" granite.gguf 6000 200
+          SWAP_ASSERT=patched python tests/live/slot_swap_repro.py swap/retry_patched "$S" granite.gguf 6000 200
       - name: Zip and sha256
         run: |
           Compress-Archive -Path pkg\llama-patched-win-x64 -DestinationPath llama-patched-win-x64.zip

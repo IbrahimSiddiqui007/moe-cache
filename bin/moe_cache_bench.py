@@ -531,6 +531,17 @@ def preset_for(ram_gb, size_gb=None, can_emulate=False):
     return p
 
 
+def other_servers_note():
+    """'' when no other llama-server runs, else one line naming them with their RAM (the launcher's own check, MULTIMODEL-003)."""
+    try:
+        others = mc.other_llama_servers()
+    except Exception:
+        return ""
+    if not others:
+        return ""
+    return f"{len(others)} other llama-server(s) running (" + ", ".join(f"pid {p}: {b / 1e9:.1f} GB" for p, b in others) + ")"
+
+
 def readiness(model, pairs=2, ram=None, chat=False, limit_gb=None):
     """The ready-to-measure panel: [{id, level 'ok'|'warn'|'bad'|'info', text, fix}] for the model about to be measured (the checks that make a report unusable:
     the model fits in RAM, little free disk, battery, other big programs, power plan, temperature). Reads only; the doctor's own checks stay in `check`."""
@@ -561,6 +572,9 @@ def readiness(model, pairs=2, ram=None, chat=False, limit_gb=None):
     bat = _on_battery()
     add("power", "info" if bat is None else "warn" if bat else "ok", "Plugged in (or no battery)." if not bat else "Running on battery.",
         "Plug in the charger: on battery the CPU slows down and the numbers are not comparable." if bat else "")
+    srv = other_servers_note()
+    add("servers", "bad" if srv else "ok", (srv + ": the arms would be planned with a cut RAM budget and timed beside it.") if srv else "No other llama-server is running.",
+        "Stop it first (the report refuses to start while one runs)." if srv else "")
     big = _big_programs()
     add("programs", "warn" if big else "ok", ("Other big programs: " + ", ".join(f"{n} {g} GB" for n, g in big) + ".") if big else "No other program holds over 1 GB of RAM.",
         "Close them (browser tabs and games also hold GPU memory)." if big else "")
@@ -864,6 +878,8 @@ def bench_report(argv):
     ap.add_argument("--model-url", default="", help="where the model file comes from (Hugging Face page); goes into the record")
     ap.add_argument("--port", type=int, default=8099)
     ap.add_argument("--load-timeout", type=int, default=1800)
+    ap.add_argument("--allow-other-servers", action="store_true", help="measure although another llama-server runs (its RAM is taken off every arm's budget and it "
+                    "shares the machine; the record says so)")
     a = ap.parse_args(argv)
     a.extra = ["--fast=" + a.fast] if a.fast else []
     a.judges_identity = not a.fast and not a.chat        # identity is judged only when both arms run the same plan: always with --exact, else where the plans match
@@ -896,6 +912,11 @@ def bench_report(argv):
             if l.startswith("[FAIL]"):
                 mc.say("  " + l, err=True)
         return 2
+    others = other_servers_note()       # MULTIMODEL-003 (critic N8 12-23): a stray llama-server cuts every arm's RAM budget and shares the machine
+    if others and not a.allow_other_servers:
+        mc.say(f"bench-report: {others}: the arms would be planned with a cut RAM budget and timed beside it. Stop it, or pass --allow-other-servers "
+               "(the record then says so)", err=True)
+        return 2
     chat_extra = ["--agent"] if a.chat else []
     plan_mode, plan_line = launcher_plan(a.model, a.llama_server, a.ram, a.ctx, a.extra + chat_extra, a.limit_gb)
     if plan_mode is None:      # the probe could not produce a plan: report its reason and skip the model, do not abort the sweep
@@ -912,7 +933,7 @@ def bench_report(argv):
                "Pick a bigger model (`moe_cache.py pick`) or pass --force-plugin.", err=True)
         return 3
     import moe_cache_ui as ui
-    notes, start = [], "WARM" if a.warm else "COLD"
+    notes, start = ([f"{others}: every arm was planned with the RAM they hold taken off its budget and timed beside them (--allow-other-servers)"] if others else []), "WARM" if a.warm else "COLD"
     other = [x for x in a.flush_from.split(",") if x]
     runs = []
     workdir = tempfile.mkdtemp(prefix="moe-cache-chat-") if a.chat else None      # the servers' logs (paths, command lines): removed when this process ends

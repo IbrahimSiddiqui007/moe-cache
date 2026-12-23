@@ -39,6 +39,11 @@ grep -q "^+.*params_base.kv_unified && keep_uncached && !force_clear && slot.pro
 grep -q "^+.*void cache_idle_slots(int32_t id_slot_keep = -1, bool force_clear = false)" "$P111" || fail "0111: cache_idle_slots takes force_clear"
 grep -q "^+.*cache_idle_slots(slot.id, /\*force_clear=\*/true);" "$P111" || fail "0111: the restore retry calls cache_idle_slots with force_clear"
 grep -q "^-.*cache_idle_slots(slot.id);" "$P111" || fail "0111: the stock retry call (without force_clear) is replaced"
+# critic N1/N2 (12-23): a kept slot is saved (and warned about) once per prompt, not on every request
+grep -q "^+.*static std::vector<uint64_t> kept_key;" "$P111" || fail "0111: per-slot key of the prompt it was kept at"
+grep -q "^+.*!force_clear && slot.prompt.n_tokens() > 0 && kept_key\[slot.id\] == key_of(slot)) {" "$P111" || fail "0111: a slot kept at the same prompt is skipped (no second save, no second line)"
+awk '/^\+ *if \(!cached\) \{/{c=1} c&&/^\+ *kept_key\[slot.id\] = key_of\(slot\);/{ok=1; exit} END{exit !ok}' "$P111" || fail "0111: the key is set when a slot is kept"
+grep -q "^+ *kept_key\[slot.id\] = 0;" "$P111" || fail "0111: the key is cleared when the slot is cleared"
 grep -q "^+.*for (const auto & st : prompt_cache->states)" "$P111" || fail "0111: the slot is looked up in the prompt cache after the save"
 awk '/^\+ *if \(!cached\) \{/{c=1} c&&/^\+ *continue;/{ok=1; exit} END{exit !ok}' "$P111" || fail "0111: an uncached idle slot skips the clear (continue)"
 grep -q "^ *slot.prompt_clear();" "$P111" || fail "0111: the stock clear (context line) is still below the new check"

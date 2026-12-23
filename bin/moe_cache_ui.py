@@ -333,6 +333,17 @@ def llama_path_refusal(path):
     return None
 
 
+PAGE_RUNNER = [None]        # the page's main server (Start restarts it): its llama-server is left out of the other-server check of a plan preview
+
+
+def restart_skip_pids():
+    """MULTIMODEL-003 (critic N4 12-23): the llama-server the page's Start stops before it starts again, so a plan preview does not count it as "another" server
+    and cut the budget the real restart will not cut. Extra servers of a group start keep counting (they keep running)."""
+    r = PAGE_RUNNER[0]
+    pid = getattr(r, "pid", None) if r is not None else None
+    return {pid} if pid and alive(pid) else set()
+
+
 class PagePlanMachine(mc.Machine):
     """The machine for plans built inside the page: the plugin build need not exist yet (the page only describes what a start would do) and
     `llama-server --list-devices` is asked once per llama-server for 30 s, not once per model of the list."""
@@ -340,6 +351,10 @@ class PagePlanMachine(mc.Machine):
 
     def lib_exists(self, lib):
         return True
+
+    def other_llama_servers(self):
+        skip = restart_skip_pids()
+        return [(p, b) for p, b in mc.other_llama_servers() if p not in skip]
 
     def list_devices(self, ls):
         t, text = self._devices.get(ls, (0.0, ""))
@@ -817,7 +832,11 @@ def dry_run(s):
     def run(flag):
         b = list(a)
         b.insert(b.index("--"), flag)          # a launcher option: after the -- it would go to llama-server
-        return subprocess.run(LAUNCHER + b, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env=child_env(key))
+        env = child_env(key)
+        skip = restart_skip_pids()
+        if skip:      # the preview plans a restart of the page's server: the server it stops first is not "another" one (critic N4)
+            env["MOE_CACHE_SHARE_RAM_SKIP"] = ",".join(str(p) for p in sorted(skip | mc.share_ram_skip()))
+        return subprocess.run(LAUNCHER + b, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env=env)
     r = run("--plan-json")
     try:
         lines = json.loads(r.stdout)["dry_run_lines"]
@@ -1863,7 +1882,7 @@ class Runner:
             return
         sh["lines"] = lines[-60:]
         sh["rc"] = rc
-        err = [l[len("bench-report:"):].strip() for l in lines if l.startswith("bench-report:") and ("fits" in l or "problem" in l or "not found" in l or "port" in l or "failed" in l or "[FAIL]" in l)]
+        err = [l[len("bench-report:"):].strip() for l in lines if l.startswith("bench-report:") and ("fits" in l or "problem" in l or "not found" in l or "port" in l or "failed" in l or "[FAIL]" in l or "other llama-server" in l)]
         if rc == 0:
             base = None
             for l in reversed(lines):
@@ -3387,7 +3406,8 @@ def make_server(port=8070, ls=None, token=None, host="127.0.0.1", lan_hosts=()):
         mc.say(line)
     downloads = dl.Downloads()
     downloads.on_change = lambda j: setattr(store, "models_at", 0)          # a finished download shows in the model list at once
-    h = type("H", (Handler,), {"store": store, "runner": Runner(), "downloads": downloads, "audit": AuditJob(), "extra": {}, "lan_hosts": tuple(lan_hosts), "token": token or secrets.token_urlsafe(24)})
+    PAGE_RUNNER[0] = Runner()
+    h = type("H", (Handler,), {"store": store, "runner": PAGE_RUNNER[0], "downloads": downloads, "audit": AuditJob(), "extra": {}, "lan_hosts": tuple(lan_hosts), "token": token or secrets.token_urlsafe(24)})
     class _Srv(ThreadingHTTPServer):
         # http.server sets SO_REUSEADDR; on Windows that lets a second instance bind the same port (a double-clicked moe-cache.bat twice gave two competing
         # managers on 8070 and "forbidden" pages from the wrong token). Linux needs it to restart on a port in TIME_WAIT, Windows does not.

@@ -326,7 +326,7 @@ with tempfile.TemporaryDirectory() as tmp:
     other["pids"] = [(111, 10 * 10**9), (222, 6 * 10**9)]
     mc.other_servers_vram = lambda pids: {111: 3 * 10**9}       # pid 222's VRAM cannot be read (another user's process, or no GPU)
     r = lp.run_case("linux", ["--always-plugin"], [], moe, tmp)
-    check("other llama-server(s) running: 2" in r["stdout"] and "pid 111: RAM 10.0 GB, VRAM 3.0 GB" in r["stdout"] and "pid 222: RAM 6.0 GB, VRAM not readable" in r["stdout"] and "16.0 GB of RAM, left untouched" in r["stdout"]
+    check("other llama-server(s) running: 2" in r["stdout"] and "pid 111: RAM 10.0 GB, VRAM 3.0 GB" in r["stdout"] and "pid 222: RAM 6.0 GB, VRAM not readable" in r["stdout"] and "16.0 GB of their own RAM (not counting mapped model files), left untouched" in r["stdout"]
           and "budget is cut to" in r["stdout"], "default with 16 GB held elsewhere: each one reported (pid, RAM, VRAM) and this budget shrunk")
     m = re.search(r"budget is cut to ([\d.]+) GB", r["stdout"])
     check(bool(m) and float(m.group(1)) <= 28 * GIB / 1e9 - 16 + 0.1, f"the new share ({m.group(1) if m else '?'} GB) fits under the 28 GiB cap next to them")

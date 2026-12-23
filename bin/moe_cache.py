@@ -328,7 +328,7 @@ def llama_patch_line(ls):
 
 def llama_patch_codes(ls):
     """LAUNCHER-1592 (Codex f77b6761 H2): the patch numbers of a kit build, parsed STRICTLY from the whole first line of PATCHES-moe-cache.txt, exactly as tools/bundle_llama_patched.sh writes it:
-    "llama.cpp bNNNNN + moe-cache patches 0004,0020,... built in, switches all off". Anything else (a partial or odd list, a longer line, duplicates, no such file) is None, and None keeps the
+    "llama.cpp bNNNNN + moe-cache patches 0004,0020,... built in, switches all off" (or, since 12-23, "... switches off except 0108,0111 (on by default)"). Anything else (a partial or odd list, a longer line, duplicates, no such file) is None, and None keeps the
     other-build compute margin. The bundler writes the list from the patch files of the checkout the kit is built from, the same directory tools/apply_llama_patches.sh applies in the same CI run
     Lines 2 and 3 (tools/bundle_llama_patched.sh, checked there against the CI build's own PATCHES-applied.txt): "patch content <16 hex>" = a digest of every patch but 0108, and "patch 0108 content <16 hex>";
     they become the tokens h<hex> and n<hex> beside the numbers (planner/load_record.py: a zero margin needs equal h tokens and the REVIEWED 0108 digest). Residual trust: the digests are of patch files, not of the binary."""
@@ -339,7 +339,7 @@ def llama_patch_codes(ls):
             line3 = f.readline().rstrip("\r\n")
     except Exception:
         return None
-    m = re.fullmatch(r"llama\.cpp b\d+ \+ moe-cache patches ((?:\d{4},)*\d{4}) built in, switches all off", line)
+    m = re.fullmatch(r"llama\.cpp b\d+ \+ moe-cache patches ((?:\d{4},)*\d{4}) built in, switches (?:all off|off except (?:\d{4},)*\d{4} \(on by default\))", line)
     if not m:
         return None
     codes = m.group(1).split(",")
@@ -1003,7 +1003,15 @@ def cache_reach_tokens(cram_mib, parts, max_ckpt, chat, step=CKPT_MIN_STEP):
     return lo
 
 
-def cache_reach_line(cram, parts, ctx, extra=()):
+def idle_keep_on(a, ls):
+    """PREFILL-093: True when the server keeps an idle conversation too big for --cache-ram in its KV cache (patch 0111 in the kit's llama.cpp, not --exact,
+    LLAMA_IDLE_KEEP_UNCACHED not 0: llama.cpp reads a value starting with 0 as off)."""
+    m = re.search(r"patches ([0-9,]+)", llama_patch_line(ls) or "")
+    v = os.environ.get("LLAMA_IDLE_KEEP_UNCACHED")
+    return bool(m and "0111" in m.group(1).split(",") and not getattr(a, "exact", False) and not (v is not None and v.startswith("0")))
+
+
+def cache_reach_line(cram, parts, ctx, extra=(), keep_idle=False):
     """LAUNCHER-1473: one start line saying about how long a conversation the prompt cache holds, when that is shorter than the context; None otherwise.
     Two estimates: one long chat prompt (CKPT_PER_PROMPT = 3 checkpoints; a raw /completion prompt keeps 2, so it reaches a little further) and a long
     chat of many turns (those 3 plus one per 8k+ tokens, up to --ctx-checkpoints)."""
@@ -1022,8 +1030,10 @@ def cache_reach_line(cram, parts, ctx, extra=()):
     k = lambda t: "the whole context" if t >= int(ctx) else f"about {t // 1000}k tokens"
     both = f"{k(one)} for one long chat prompt, {k(chat)} for a long chat of many turns" if chat < one - 999 else k(one)
     ck = (f"; each saved conversation also carries its checkpoints, about {parts[0]:.0f} MiB each, up to {max_ckpt}" if parts[0] >= 1 and max_ckpt > 0 else "")
+    later = ("(llama-server skips them; with patch 0111 one stays in the KV cache while its slot is idle and the cells are not needed, else it is processed "
+             "again when it comes back)") if keep_idle else "(llama-server skips them, and they are processed again when they come back)"
     return (f"moe-cache: prompt cache {cram} MiB holds a conversation of {both} (estimates from the model's header{ck}); longer ones are not kept "
-            "(llama-server skips them, and they are processed again when they come back). -- --cache-ram MiB changes it")
+            f"{later}. -- --cache-ram MiB changes it")
 
 
 def win_dedicated_vram():
@@ -3824,6 +3834,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             if prof_path and prof_at_stop[0] is None:
                 prof_at_stop[0] = file_mtime(prof_path)
         p = _CHILD.p = subprocess.Popen(cmd, **kw)
+        OWN_SERVER_PIDS.add(p.pid)        # MULTIMODEL-003: never counted as "another" llama-server by a later check of this launcher
     except BaseException:
         if hold:
             signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -5241,52 +5252,121 @@ def vision_dense_start(a, extra, model, stock, size, avail):
     return mm, mmb, dense, stock, size
 
 
-def win_llama_processes():
-    """MULTIMODEL-003, Windows: [(pid, working-set bytes, parent pid)] of every llama-server.exe, read with the process API (Toolhelp snapshot + K32GetProcessMemoryInfo,
-    query rights only: the processes are never touched), no subprocess, so it costs a few ms at every start. None when the API cannot be used (then the caller
-    asks tasklist). Its own function so the recorded launch-plan tests can replace it."""
+OWN_SERVER_PIDS = set()      # MULTIMODEL-003 (critic N5 12-23): the llama-servers this launcher started itself (run_child, the probe): never "another" server, on every path
+
+
+def _win_structs():
+    """The Windows structures win_llama_processes() reads (PROCESSENTRY32W, PROCESS_MEMORY_COUNTERS_EX, FILETIME), at module level so tests can check their
+    sizes on any machine (critic 12-23: the Windows reader ran in no test): 568 and 80 bytes on 64-bit Windows, as the SDK headers give."""
+    import ctypes
+    U32, I32 = ctypes.c_uint32, ctypes.c_int32          # DWORD / LONG are 32-bit on Windows; fixed widths keep the layout the same wherever it is checked
+
+    class PE32(ctypes.Structure):
+        _fields_ = [("dwSize", U32), ("cntUsage", U32), ("th32ProcessID", U32), ("th32DefaultHeapID", ctypes.c_void_p),
+                    ("th32ModuleID", U32), ("cntThreads", U32), ("th32ParentProcessID", U32), ("pcPriClassBase", I32),
+                    ("dwFlags", U32), ("szExeFile", ctypes.c_uint16 * 260)]
+
+        @property
+        def exe(self):          # WCHAR[260] (UTF-16 code units), read up to the first 0
+            units = list(self.szExeFile)
+            n = units.index(0) if 0 in units else len(units)
+            return bytes((ctypes.c_uint16 * n)(*units[:n])).decode("utf-16-le", errors="replace")
+
+    class PMCX(ctypes.Structure):
+        _fields_ = [("cb", U32), ("PageFaultCount", U32)] + [(n, ctypes.c_size_t) for n in (
+            "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
+            "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
+
+    class FT(ctypes.Structure):
+        _fields_ = [("lo", U32), ("hi", U32)]
+    return PE32, PMCX, FT
+
+
+def win_process_table():
+    """MULTIMODEL-003, Windows: {pid: (parent pid, exe name, creation time or None, private bytes or None)} of every process, from one Toolhelp snapshot; the creation
+    time (FILETIME ticks) and private bytes (PROCESS_MEMORY_COUNTERS_EX.PrivateUsage) only for llama-server.exe and for the processes asked in `ctime_of` later.
+    Query rights only (PROCESS_QUERY_LIMITED_INFORMATION): the processes are never touched. None when the API cannot be used."""
     try:
         import ctypes
         from ctypes import wintypes
+        PE32, PMCX, FT = _win_structs()
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         psapi = ctypes.WinDLL("psapi", use_last_error=True)
-
-        class PE32(ctypes.Structure):
-            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_void_p),
-                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
-                        ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
-
-        class PMC(ctypes.Structure):
-            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in (
-                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
-                "PagefileUsage", "PeakPagefileUsage")]
         k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
         k32.OpenProcess.restype = wintypes.HANDLE
         snap = k32.CreateToolhelp32Snapshot(0x2, 0)          # TH32CS_SNAPPROCESS
         if not snap or snap == wintypes.HANDLE(-1).value:
             return None
-        out, pe = [], PE32()
+        table, pe = {}, PE32()
         pe.dwSize = ctypes.sizeof(PE32)
         try:
             ok = k32.Process32FirstW(snap, ctypes.byref(pe))
             while ok:
-                if pe.szExeFile.lower().startswith("llama-server"):
-                    rss = 0
-                    h = k32.OpenProcess(0x1000, False, pe.th32ProcessID)      # PROCESS_QUERY_LIMITED_INFORMATION: read its counters, nothing else
-                    if h:
-                        try:
-                            pmc = PMC(); pmc.cb = ctypes.sizeof(PMC)
-                            if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
-                                rss = int(pmc.WorkingSetSize)
-                        finally:
-                            k32.CloseHandle(h)
-                    out.append((int(pe.th32ProcessID), rss, int(pe.th32ParentProcessID)))
+                table[int(pe.th32ProcessID)] = (int(pe.th32ParentProcessID), pe.exe, None, None)
                 ok = k32.Process32NextW(snap, ctypes.byref(pe))
         finally:
             k32.CloseHandle(snap)
-        return out
+
+        def facts(pid):
+            h = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION: read its counters and times, nothing else
+            if not h:
+                return None, None
+            try:
+                c, e, kt, ut = FT(), FT(), FT(), FT()
+                ct = (c.hi << 32 | c.lo) if k32.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(kt), ctypes.byref(ut)) else None
+                pm = PMCX(); pm.cb = ctypes.sizeof(PMCX)
+                priv = int(pm.PrivateUsage) if psapi.GetProcessMemoryInfo(h, ctypes.byref(pm), pm.cb) else None
+                return ct, priv
+            finally:
+                k32.CloseHandle(h)
+        win_process_table.facts = facts
+        for pid, (pp, name, _, _) in list(table.items()):
+            if name.lower() == "llama-server.exe" or pid == os.getpid():
+                table[pid] = (pp, name) + facts(pid)
+        return table
     except Exception:
         return None
+
+
+def win_parent_of(table):
+    """parent_of(pid) for is_descendant over a Windows process table, safe against pid reuse (critic N7 12-23): Windows keeps a dead parent's pid in its
+    children's records, and a later process may get that pid; a parent counts only when it was created before the child (creation times read as needed)."""
+    facts = getattr(win_process_table, "facts", None)
+
+    def ctime(pid):
+        rec = table.get(pid)
+        if rec is None:
+            return None
+        if rec[2] is None and facts:
+            table[pid] = rec[:2] + facts(pid)
+        return table[pid][2]
+
+    def parent_of(pid):
+        rec = table.get(pid)
+        if rec is None:
+            return None
+        pp = rec[0]
+        c, cp = ctime(pid), ctime(pp)
+        if c is None or cp is None or cp > c:
+            return None          # unknown or reused: not a parent link
+        return pp
+    return parent_of
+
+
+def win_llama_processes():
+    """MULTIMODEL-003, Windows: [(pid, private bytes, parent pid)] of every llama-server.exe (exact name), read with the process API (win_process_table), no
+    subprocess, so it costs a few ms at every start. Private bytes leave out the mapped model file, which the system can drop (critic N6). None when the API
+    cannot be used (then the caller asks PowerShell, then tasklist). Its own function so the recorded launch-plan tests can replace it."""
+    t = win_process_table()
+    if t is None:
+        return None
+    win_llama_processes.table = t
+    return [(p, rec[3] or 0, rec[0]) for p, rec in t.items() if rec[1].lower() == "llama-server.exe"]
+
+
+def share_ram_skip():
+    """Pids the user (or the control page, for the server a restart will stop first: critic N4) asks the check to leave out: MOE_CACHE_SHARE_RAM_SKIP="pid,pid"."""
+    return {int(x) for x in re.findall(r"\d+", os.environ.get("MOE_CACHE_SHARE_RAM_SKIP", ""))}
 
 
 def linux_ppid(pid, proc="/proc"):
@@ -5309,21 +5389,70 @@ def is_descendant(pid, root, parent_of, depth=64):
     return False
 
 
+def linux_private_rss(status_text):
+    """Linux: bytes of a process's own resident memory from /proc/PID/status: RssAnon + RssShmem (critic N6: VmRSS also counts the mapped model file, page cache
+    the kernel can drop). Falls back to VmRSS on a kernel without the split. None when neither is there."""
+    kv = {}
+    for line in status_text.splitlines():
+        k, _, v = line.partition(":")
+        m = re.match(r"\s*(\d+)\s*kB", v)
+        if m:
+            kv[k] = int(m.group(1)) * 1024
+    if "RssAnon" in kv:
+        return kv["RssAnon"] + kv.get("RssShmem", 0)
+    return kv.get("VmRSS")
+
+
+def linux_is_llama_server(pid, proc="/proc"):
+    """Linux: True when the process is a llama-server: its name is exactly llama-server (comm), or its program file is (critic N6: a prefix match also took
+    llama-server-anything)."""
+    try:
+        if open(os.path.join(proc, str(pid), "comm")).read().strip() == "llama-server":
+            return True
+    except OSError:
+        return False
+    try:
+        return os.path.basename(os.readlink(os.path.join(proc, str(pid), "exe"))).removesuffix(" (deleted)") == "llama-server"
+    except OSError:
+        return False
+
+
+def win_ps_llama_processes():
+    """Windows fallback when the process API fails: [(pid, private bytes, parent pid, creation time ticks)] of every llama-server.exe and of this launcher itself
+    (its creation time is what a child's is compared with), from PowerShell's Win32_Process (a second or so; critic N5: tasklist has no parent pid). None when
+    PowerShell fails."""
+    try:
+        r = subprocess.run([win_tool("powershell"), "-NoProfile", "-NonInteractive", "-Command",
+                            f"Get-CimInstance Win32_Process -Filter \"Name='llama-server.exe' OR ProcessId={os.getpid()}\" | " + "ForEach-Object { \"$($_.ProcessId),$($_.PrivatePageCount),$($_.ParentProcessId),$($_.CreationDate.ToFileTimeUtc())\" }"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        if r.returncode != 0:
+            return None
+        return [tuple(int(x) for x in row.strip().split(",")) for row in r.stdout.splitlines() if re.fullmatch(r"\s*\d+,\d+,\d+,\d+\s*", row)]
+    except Exception:
+        return None
+
+
 def other_llama_servers():
-    """[(pid, bytes of RAM in use)] of the llama-server processes that are not this launcher's own descendants (its own child on a re-plan or a retry is not
-    "another" server) nor its parent; the same answer on Linux (/proc) and Windows (the process API, tasklist when that fails). Read only: nothing is sent
-    to these processes (MULTIMODEL-003: never kill or touch them)."""
+    """[(pid, bytes of the process's own RAM)] of the llama-server processes that are not this launcher's own (the servers it started, OWN_SERVER_PIDS, and its
+    descendants: its own child on a re-plan or a retry is not "another" server) nor its parent, nor the pids in MOE_CACHE_SHARE_RAM_SKIP. The same answer on Linux
+    (/proc: RssAnon + RssShmem) and Windows (the process API: private bytes; PowerShell, then tasklist, when that fails). Read only: nothing is sent to these
+    processes (MULTIMODEL-003: never kill or touch them)."""
     out, me = [], os.getpid()
-    mine = {me, os.getppid()}
+    mine = {me, os.getppid()} | OWN_SERVER_PIDS | share_ram_skip()
     if WINDOWS:
         procs = win_llama_processes()
         if procs is not None:
-            return [(p, b) for p, b, pp in procs if p not in mine and pp != me]      # pp == me: the launcher's own server (it starts llama-server itself)
-        try:
+            parent_of = win_parent_of(getattr(win_llama_processes, "table", {}))
+            return [(p, b) for p, b, pp in procs if p not in mine and not is_descendant(p, me, parent_of)]
+        ps = win_ps_llama_processes()
+        if ps is not None:
+            mine_ct = next((ct for p, _, _, ct in ps if p == me), None)
+            return [(p, b) for p, b, pp, ct in ps if p not in mine and not (pp == me and (mine_ct is None or ct >= mine_ct))]
+        try:          # last resort: working set (counts mapped file pages), no parent pid; the launcher's own servers are left out by OWN_SERVER_PIDS
             r = subprocess.run([win_tool("tasklist"), "/FI", "IMAGENAME eq llama-server.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
             for row in r.stdout.splitlines():
                 f = [x.strip('"') for x in row.split('","')]
-                if len(f) >= 5 and f[0].lower().startswith("llama-server"):
+                if len(f) >= 5 and f[0].lower() == "llama-server.exe" and f[1].isdigit() and int(f[1]) not in mine:
                     out.append((int(f[1]), int(re.sub(r"[^0-9]", "", f[4]) or 0) * 1024))
         except Exception:
             pass
@@ -5333,13 +5462,13 @@ def other_llama_servers():
             if not d.isdigit() or int(d) in mine:
                 continue
             try:
-                if not open(f"/proc/{d}/comm").read().strip().startswith("llama-server"):
+                if not linux_is_llama_server(int(d)):
                     continue
                 if is_descendant(int(d), me, linux_ppid):
                     continue          # this launcher's own server (a re-plan or a retry while it runs)
-                for line in open(f"/proc/{d}/status"):
-                    if line.startswith("VmRSS"):
-                        out.append((int(d), int(line.split()[1]) * 1024))
+                b = linux_private_rss(open(f"/proc/{d}/status").read())
+                if b is not None:
+                    out.append((int(d), b))
             except OSError:
                 pass
     except OSError:
@@ -5429,7 +5558,18 @@ def other_servers_vram(pids):
     return out
 
 
-def share_ram_plan(others, vram, cap, mine, ram_given):
+def mem_cap_off():
+    """True when the user switched the memory cap off (--max-ram 0 / MOE_CACHE_MAX_RAM_GB=0), as mem_cap() reads it; False when it is on or only unknown."""
+    v = getattr(_TL, "max_ram", None)
+    if v is None:
+        v = os.environ.get("MOE_CACHE_MAX_RAM_GB")
+    try:
+        return v is not None and float(leading_number(v)) == 0
+    except ValueError:
+        return False
+
+
+def share_ram_plan(others, vram, cap, mine, ram_given, cap_off=True):
     """MULTIMODEL-003 (pure): (the --ram GB text to set or None, the start line, True when too little is left) for the other llama-servers found. `others` [(pid, RSS bytes)], `vram` {pid: bytes},
     `cap` the one memory cap for all servers (bytes, or None when the cap is off: --max-ram 0), `mine` what this server could use alone (bytes or None; free RAM, which
     already leaves out what the others hold), `ram_given` the user's --ram or None.
@@ -5437,13 +5577,14 @@ def share_ram_plan(others, vram, cap, mine, ram_given):
     to share: free RAM already counts the others, so the budget is not cut (critic F3 12-23: it was taken off twice). A --ram of yours is kept."""
     held = sum(b for _, b in others)
     each = ", ".join(f"pid {p}: RAM {b / 1e9:.1f} GB, VRAM " + (f"{vram[p] / 1e9:.1f} GB" if p in vram else "not readable") for p, b in others)
-    msg = f"moe-cache: other llama-server(s) running: {len(others)} ({each}); they hold {held / 1e9:.1f} GB of RAM, left untouched"
+    msg = f"moe-cache: other llama-server(s) running: {len(others)} ({each}); they hold {held / 1e9:.1f} GB of their own RAM (not counting mapped model files), left untouched"
     if ram_given:
         left = f" (the cap leaves {max(cap - held, 0) / 1e9:.1f} GB for this one)" if cap else ""
         return None, msg + f"; --ram {ram_given} GB as given{left}. --no-share-ram stops this check", False
     if not cap:
         room = f"free RAM ({mine / 1e9:.1f} GB) already leaves out what they hold" if mine else "free RAM could not be read"
-        return None, msg + f"; no memory cap is set (--max-ram 0), so the budget is not cut: {room}. --no-share-ram stops this check", False
+        why = "the memory cap is off (--max-ram 0)" if cap_off else "the memory cap is not known (total RAM could not be read)"
+        return None, msg + f"; {why}, so the budget is not cut: {room}. --no-share-ram stops this check", False
     mine = mine or cap
     share = max(min(mine, cap - held), 0)
     if share >= 2e9:
@@ -5466,7 +5607,7 @@ def share_ram_start(a, machine):
         vram = machine.other_servers_vram([p for p, _ in others])
     except Exception:
         vram = {}
-    ram, line, short = share_ram_plan(others, vram, machine.mem_cap(), machine.mem_for_server(None), a.ram)
+    ram, line, short = share_ram_plan(others, vram, machine.mem_cap(), machine.mem_for_server(None), a.ram, cap_off=mem_cap_off())
     if ram:
         a.ram = ram
     say(line, err=short)
@@ -9699,7 +9840,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
                     say(f"moe-cache: WARNING: Windows commit is nearly full ({cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB): llama-server may fail to allocate "
                         "memory and stop. Close big programs, or set the page file to system-managed (or larger) in Windows' Advanced system settings", err=True)
     say(prompt_cache_note(cram, extra, a.agent))
-    if (reach := cache_reach_line(cram, state_parts, ctx or 0, extra)):
+    if (reach := cache_reach_line(cram, state_parts, ctx or 0, extra, keep_idle=idle_keep_on(a, ls))):
         say(reach)
     if cram is not None and re.fullmatch(r"[0-9-]+", cram):
         env.append(("MOE_CACHE_HOST_RESERVE_MIB", str(host_reserve_mib(cram, a.agent))))
@@ -10326,6 +10467,7 @@ def _autotune_probe(cmd, env, left_s, decode_n, holder, record=None, load_cap=No
         kw["preexec_fn"] = _own_group_child          # SERVER-1465: a group signal reaches the probe once (the finally below stops it)
     try:
         p = subprocess.Popen(cmd, **kw)
+        OWN_SERVER_PIDS.add(p.pid)
     except OSError as e:
         errf.close()
         return {"ok": False, "error": f"could not start llama-server: {e}"}

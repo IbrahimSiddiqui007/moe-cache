@@ -8,7 +8,13 @@ Writes OUT/cram_<c>/{cmd.txt,server.log,result.json} and OUT/results.jsonl.  Liv
 SWAP_CASE=retry (critic F1 12-23, patch 0111's restore retry): a tight unified pool (-c SWAP_CTX, default N + N/6) and --cache-ram that holds a short
 conversation Q (SWAP_Q tokens, default N/3) but not the long one P (N tokens). Q on slot 1, P on slot 0 (Q goes to the prompt cache, P is kept by 0111),
 then Q again on slot 1: its restore needs the cells P holds. Pass: Q comes back from the prompt cache (cache_n about SWAP_Q, the log has "retrying prompt
-restore"), not read again from token 0. Run it with LLAMA_IDLE_KEEP_UNCACHED=0 for the stock arm."""
+restore"), not read again from token 0. Run it with LLAMA_IDLE_KEEP_UNCACHED=0 for the stock arm.
+SWAP_ASSERT=patched|stock (CI, PREFILL-093 critic FIX-5 12-23): exit 1 unless the arm behaves as that build must. patched: the long conversation is kept
+(default case: C0 cache_n >= 90 % of N; retry case: Q2 restored, cache_n >= 90 % of Q, and the retry line in the log). stock: the control, the setup
+really reaches the bug (default case: C0 re-read, cache_n under 10 % of N) and the restore (retry case: Q2 restored too); a stock arm that does not
+reach the bug means the sizes are wrong, and the patched arm proves nothing.
+SWAP_CHECK_PROCS=1: while the server runs, the launcher's own process reader (bin/moe_cache.py: win_llama_processes on Windows, /proc on Linux) must
+find it with its RAM, and other_llama_servers() must leave it out (it is this script's child: MULTIMODEL-003 critic FIX-6)."""
 import json, os, subprocess, sys, time, urllib.request
 
 PORT = int(os.environ.get("SWAP_PORT", "8392"))
@@ -48,6 +54,45 @@ def complete(prompt, slot):
     return {"prompt_n": tm.get("prompt_n"), "cache_n": tm.get("cache_n"), "prompt_ms": tm.get("prompt_ms"), "wall_s": round(time.monotonic() - t, 3)}
 
 
+def check_procs(pid):
+    """MULTIMODEL-003: the launcher's reader finds this server (exact name, its own RAM, this script as its parent) and does not call it 'another' one."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "bin"))
+    import moe_cache as mc
+    if mc.WINDOWS:
+        raw = mc.win_llama_processes() or []
+        mine = [r for r in raw if r[0] == pid]
+        ok = bool(mine) and mine[0][1] > 0 and mine[0][2] == os.getpid()
+    else:
+        mine = [(pid, mc.linux_private_rss(open(f"/proc/{pid}/status").read()) or 0, mc.linux_ppid(pid))] if mc.linux_is_llama_server(pid) else []
+        ok = bool(mine) and mine[0][1] > 0 and mine[0][2] == os.getpid()
+    others = mc.other_llama_servers()
+    return {"found": mine, "reader_ok": ok, "left_out": all(o[0] != pid for o in others), "others": others}
+
+
+def verdict(res, want):
+    """SWAP_ASSERT: [] when the arm behaved as `want` (patched | stock) must, else the reasons."""
+    bad = []
+    if res.get("error"):
+        return [f"error {res['error']}"]
+    if res.get("case") == "retry":
+        q2, nq = res.get("Q2_restore") or {}, res.get("n_q") or 1
+        if (q2.get("cache_n") or 0) < 0.9 * nq:
+            bad.append(f"Q again was not restored from the prompt cache (cache_n {q2.get('cache_n')} of {nq})")
+        if not res.get("log_retry_restore"):
+            bad.append("the restore retry was not reached (no 'retrying prompt restore' line): the pool was not tight enough, the check proves nothing")
+    else:
+        c0, n = res.get("C0_no_restore") or {}, res.get("n") or 1
+        kept = (c0.get("cache_n") or 0) >= 0.9 * n
+        if want == "patched" and not kept:
+            bad.append(f"the long conversation was read again after another slot's request (cache_n {c0.get('cache_n')} of {n})")
+        if want == "stock" and (c0.get("cache_n") or 0) >= 0.1 * n:
+            bad.append(f"control: stock kept the conversation (cache_n {c0.get('cache_n')} of {n}): --cache-ram is not below its state, the patched arm proves nothing")
+    pr = res.get("procs")
+    if pr is not None and not (pr["reader_ok"] and pr["left_out"]):
+        bad.append(f"process reader: {pr}")
+    return bad
+
+
 def run_arm(out, server, model, n, cram, extra):
     d = os.path.join(out, f"cram_{cram}")
     os.makedirs(os.path.join(d, "slots"), exist_ok=True)
@@ -72,6 +117,8 @@ def run_arm(out, server, model, n, cram, extra):
             time.sleep(0.5)
         else:
             raise RuntimeError("server not ready in 300 s")
+        if os.environ.get("SWAP_CHECK_PROCS") == "1":
+            res["procs"] = check_procs(p.pid)
         if retry:
             P, Q = sized(n, 1), sized(int(os.environ.get("SWAP_Q", n // 3)), 4)
             res["case"], res["ctx"], res["n"], res["n_q"] = "retry", ctx, ntok(P), ntok(Q)
@@ -110,11 +157,19 @@ def run_arm(out, server, model, n, cram, extra):
     open(os.path.join(out, "results.jsonl"), "a").write(json.dumps(res) + "\n")
     keys = ("Q1", "P", "Q2_restore", "log_retry_restore", "log_failed_load", "log_purging", "error") if retry else ("C0_no_restore", "C_after_restore", "D_edit", "error")
     print(cram, {k: res.get(k) for k in keys}, flush=True)
+    want = os.environ.get("SWAP_ASSERT")
+    if want:
+        bad = verdict(res, want)
+        print(("PASS " if not bad else "FAIL ") + f"{want} {res.get('case', 'default')}: " + ("; ".join(bad) if bad else "as it must"), flush=True)
+        return not bad
+    return True
 
 
 if __name__ == "__main__":
     out, server, model, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
     os.makedirs(out, exist_ok=True)
     extra = os.environ.get("SWAP_EXTRA", "").split()
+    ok = True
     for cram in sys.argv[5:]:
-        run_arm(out, server, model, n, cram, extra)
+        ok = run_arm(out, server, model, n, cram, extra) and ok
+    sys.exit(0 if ok else 1)
