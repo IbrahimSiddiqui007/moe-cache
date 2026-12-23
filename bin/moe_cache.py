@@ -4735,6 +4735,7 @@ SPEED_FEATURES = (
     {"name": "never-slower floor", "const": "FLOOR_DEFAULT_ON", "flag": "--no-floor", "on": r"^moe-cache: floor: placement, -ub and KV at least llama\.cpp's own plan"},
     {"name": "long-prompt mode (-ub 4096)", "const": None, "flag": "--no-long-prompt", "on": r"^moe-cache: long-prompt mode \(the default"},
     {"name": "auto-tune", "const": None, "flag": "--no-autotune", "on": r"^moe-cache: auto-tune: (?!off\b)"},
+    {"name": "pinning to the performance cores", "const": None, "flag": "--no-pin", "on": r"^moe-cache: hybrid CPU(?:, dense model)?: (?:pinning llama-server threads|\d+ decode threads)"},
     {"name": "expert executor on efficiency cores", "const": None, "flag": "--no-ecores", "on": r"^moe-cache: expert executor will also use \d+ efficiency cores"},
 )
 
@@ -9293,6 +9294,7 @@ def dense_runs_on_cpu(a, model, machine):
 
 def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
     """ENGINE-029, stage "CPU cores": efficiency cores for the expert executor and pinning llama-server to the performance cores on hybrid CPUs (Windows core groups, Linux sysfs). env grows in place. Returns the pinning arguments for llama-server."""
+    no_pin = a.no_pin or getattr(a, "exact", False)          # rule 6: --exact turns the pinning off too (plain llama.cpp does not pin)
     if not stock and not a.no_ecores and not getattr(a, "exact", False) and not os.environ.get("MOE_CACHE_EXEC_ECORES") and machine.has_cpu_atom():      # rule 6: --exact turns every speed feature off
         ne = min(machine.cpu_atom_count(), 4)
         if ne > 0:
@@ -9300,11 +9302,11 @@ def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
             say(f"moe-cache: expert executor will also use {ne} efficiency cores (--no-ecores to disable)")
     pinargs = []
     hm = hybrid_masks(machine.win_cores()) if win else None
-    if machine.win_core_groups() > 1 and not a.no_pin:
+    if machine.win_core_groups() > 1 and not no_pin:
         say("moe-cache: " + WIN_GROUPS_NOTE)
     if hm and not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra):
         pmask, ecpus = hm
-        if not a.no_pin:
+        if not no_pin:
             pinargs = ["-C", hex(pmask), "--cpu-strict", "1"]
             env.append(("MOE_CACHE_CPU_MASK", hex(pmask)))
             say(f"moe-cache: hybrid CPU: pinning llama-server threads to the performance cores (-C {hex(pmask)}); --no-pin to disable")
@@ -9312,7 +9314,7 @@ def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
         if ne and not stock and not a.no_ecores and not getattr(a, "exact", False) and not os.environ.get("MOE_CACHE_EXEC_ECORES"):      # rule 6: --exact turns it off
             env += [("MOE_CACHE_EXEC_ECORES", str(ne)), ("MOE_CACHE_ECORE_MASK", hex(sum(1 << c for c in ecpus)))]
             say(f"moe-cache: expert executor will also use {ne} efficiency cores (--no-ecores to disable)")
-    if not a.no_pin and machine.has_cpu_core() and not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra):
+    if not no_pin and machine.has_cpu_core() and not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra):
         mask = machine.perf_core_mask()
         # Dense thread rule (laptop, Qwen3-14B with the FFN in RAM: +30-70 % decode): 8 decode threads on 4 P-cores with two cores left for the GPU driver. It only pays when part of the model
         # really runs on the CPU, i.e. the file does not fit the free GPU memory (then the dense route keeps FFN weights in RAM or --fit splits layers). A dense model that fits the GPU
