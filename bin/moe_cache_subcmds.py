@@ -313,7 +313,7 @@ def check(argv, machine=None):
         elif want and have:
             ok("plugin build", f"build api{have}, the one this llama-server needs")
         if lsp:
-            load, method = _mc.plugin_load_env(lsp, lib, "auto", a.model, machine=machine, say_line=False)      # ENGINE-1652 (B1): run_check reuses this load
+            load, method = _mc.plugin_load_env(lsp, lib, "auto", a.model, machine=machine)      # ENGINE-1652 (B1, N7): run_check reuses this load; the line is said once here
             probe = ""
             try:
                 out = machine.run([lsp, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=dict(os.environ, **dict(load)))
@@ -649,7 +649,7 @@ def diffusion_plan(a, extra, cli, lib, stock, size, avail, machine=None):
     env = []
     method = "none (stock)"
     if not stock:
-        load, method = _mc.plugin_load_env(cli, lib, a.load_method, a.model)      # ENGINE-1652 (B1): the expert-scale guard too
+        load, method = _mc.plugin_load_env(cli, lib, a.load_method, a.model, notes=notes)      # ENGINE-1652 (B1, N6): the expert-scale guard too; its line in notes
         env = load + [("MOE_CACHE_SIZE_GIB", "auto"), ("MOE_CACHE_GGUF", a.model)]
         if a.ram:
             env.append(("MOE_CACHE_RAM_GIB", _mc.ram_gib(a.ram)))
