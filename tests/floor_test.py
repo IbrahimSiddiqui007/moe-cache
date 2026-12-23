@@ -9,7 +9,7 @@ the launcher's own verdict:
 Cases where the floor does not apply by design are listed (your own layers / -ub / KV flags count per setting; --stock, --exact, --no-floor, no GPU, --multi-gpu, and
 the modes with their own placement: --fast, --hybrid, --gpu-cache).
 The same check on the old rule (--no-floor) must find plans below the floor: shown by the test (it fails there, as the row asks).
-Then the Qwen3.6-35B-A3B UD-IQ3_XXS header twin (tests/twin35b.py) on a 16 GB card at 64k: about 3 CPU expert layers (LAUNCHER-1236 / 1323 records), not 18-20.
+Then the Qwen3.6-35B-A3B UD-IQ3_XXS header twin (tests/twin35b.py) on a 16 GB card at 64k: never more CPU expert layers than its stock twin, and at most 4 where the card has the room (LAUNCHER-1236 / 1323 records: about 3 ran fastest).
 CPU only, no model weights, no GPU, no llama-server.   python3 tests/floor_test.py [-v]"""
 import json, os, re, sys, tempfile
 
@@ -163,7 +163,7 @@ def main():
         check(p is not None and p["engine"] == "plugin" and (p.get("floor") or {}).get("adopted"), "a plan below the floor takes llama.cpp's placement and keeps the plugin (engine plugin)")
 
         # Qwen3.6-35B-A3B UD-IQ3_XXS on a 16 GB card at 64k: about 3 CPU expert layers (LAUNCHER-1236: ncmoe 2 104.3 vs 6 92.5 decode, PC 11-20, forecast;
-        # bw_levers.md: 100.8 at ncmoe 3), never the 18-20 a plan with the long-prompt block and the old reserves gave
+        # bw_levers.md: 100.8 at ncmoe 3); the rule tested is the general one: never more CPU layers than the stock twin
         twin = os.path.join(tmpd, "Qwen3.6-35B-A3B-twin.gguf")
         make_twin(twin)
         lpt.MACHINES["linux16"] = dict(lpt.MACHINES["linux"], listing="Available devices:\n  CUDA0: NVIDIA GeForce RTX 5080 (16303 MiB, 15400 MiB free)\n",

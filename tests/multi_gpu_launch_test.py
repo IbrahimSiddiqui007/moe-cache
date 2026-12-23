@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests"))
 sys.path.insert(0, os.path.join(HERE, "planner"))
 import launch_plan_test as lp         # noqa: E402
+lp.mc.FLOOR_DEFAULT_ON = False          # LAUNCHER-1646: this test checks the rules beneath the never-slower floor; the floor itself: tests/floor_test.py
 import multigpu                       # noqa: E402
 
 GIB = 2**30
@@ -93,6 +94,7 @@ check(multigpu.list_cards("") == [], "empty device list: no cards")
 
 # MG3: the check summary
 import moe_cache as mc
+mc.FLOOR_DEFAULT_ON = False          # LAUNCHER-1646: this test checks the rules beneath the never-slower floor; the floor itself: tests/floor_test.py
 lines = []
 mc.gpu_summary(WIN_TWO, lambda k, m: lines.append((k, m)))
 check(len(lines) == 1 and "9070 XT" in lines[0][1] and "left out: Vulkan0" in lines[0][1], f"moe-cache-check names the cards used and the iGPU left out: {lines}")

@@ -6021,6 +6021,9 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     return plan
 
 
+FLOOR_DEFAULT_ON = True        # LAUNCHER-1646: the floor runs on every default plan; tests of the rules beneath it (long-prompt, looped models, auto-tune) set it False to test those rules alone
+
+
 FLOOR_UB_WINS = (
     # LAUNCHER-1646: the only plans whose -ub may sit above the stock twin's: a measured win, with its record (owner 12-23 E-293: "whatever we build always has to be faster than llama.cpp").
     # (flag on the planned options, record, extra layers covered): the record's -ub 4096 arm carried more CPU expert layers than its -ub 2048 arm and still won, so up to that many
@@ -6062,7 +6065,7 @@ def floor_facts(plan):
 def floor_skip_why(a, extra):
     """None when the floor applies; else (why, say_it). The floor holds our own default plan to plain llama.cpp's own plan; it does not judge the comparison arm itself (--stock),
     --exact (unchanged by design), a plan made for the floor's own twin, or a GPU-less run (no placement to compare)."""
-    if getattr(a, "stock", False) or getattr(a, "floor_twin", False) or getattr(a, "exact", False):
+    if not FLOOR_DEFAULT_ON or getattr(a, "stock", False) or getattr(a, "floor_twin", False) or getattr(a, "exact", False):
         return "", False
     if getattr(a, "no_floor", False):
         return "off (--no-floor): the plan is not checked against plain llama.cpp's own plan", True
