@@ -340,12 +340,12 @@ with contextlib.redirect_stdout(io.StringIO()):
     check(cli("board", "--check") == 1, "board --check exits 1 when a file is out of date")
 # lint
 md = os.path.join(tmp, "page.md")
-open(md, "w").write("Plain text, no numbers.\n+20 % faster <!-- claim:second -->\n+30 % unmarked\n9.9 tok/s <!-- claim:nope -->\n5.5x <!-- claim:first -->\n```\n+99 % in code\n```\n"
+open(md, "w").write("## Speeds, drafting off\nPlain text, no numbers.\n+20 % faster <!-- claim:second -->\n+30 % unmarked\n9.9 tok/s <!-- claim:nope -->\n5.5x <!-- claim:first -->\n```\n+99 % in code\n```\n"
                     "<span>2.0x</span> <!-- claim:second -->\n")
 status_now, _ = cc.compute_status(claims, runs, version="0.3.5", pin=11966)
 probs, shown_n, ok_n = cc.lint_file(md, claims, status_now)
 kinds = sorted((n, k.split(" ")[0] if k != "unknown claim" else k) for n, k, _ in probs)
-check(shown_n == 5 and ok_n == 2 and kinds == [(3, "unclaimed"), (4, "unknown claim"), (5, "claim")], f"lint: unclaimed, unknown and non-current markers found; code fence skipped ({probs})")
+check(shown_n == 5 and ok_n == 2 and kinds == [(4, "unclaimed"), (5, "unknown claim"), (6, "claim")], f"lint: unclaimed, unknown and non-current markers found; code fence skipped ({probs})")
 check(cc.perf_numbers("<td>12 tok/s</td><!-- 5 tok/s --> +3.5 % 2x 16 GB") == ["12 tok/s", "+3.5 %", "2x"], "lint: the numbers it counts (tok/s, signed percent, N-times), not sizes or comments")
 with contextlib.redirect_stdout(io.StringIO()) as lb:
     rc_warn, rc_strict = cli("lint", md, "--warn"), cli("lint", md)
