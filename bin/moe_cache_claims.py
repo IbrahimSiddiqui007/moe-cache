@@ -211,17 +211,67 @@ def ingest_issue(body, number, bdir=BENCH, machine=None, write=True):
     return rid, issue_comment(rec, [])
 
 
-def setting_of(rec):
-    """The setting label of a run set: what distinguishes one cell of the board from another (only recorded parts)."""
+SETTING_FIELDS = (("ctx", "ctx"), ("-ub", "ubatch"), ("n-cpu-moe", "n_cpu_moe"), ("GPU expert layers", "gpu_expert_layers"), ("KV", "kv_type_k"))
+
+
+def _ot_cpu_expert_layers(cmd):
+    """The block numbers a command line's `-ot blk\\.(a|b|...)\\.ffn_..._exps...=CPU` rules put on the CPU (explicit lists only), or None."""
+    found = set()
+    for m in re.finditer(r"(?:-ot|--override-tensor)[ =]+\S*?blk\\?\.\(([0-9|]+)\)\\?\.ffn_\S*?_exps\S*?=CPU", cmd or ""):
+        found.update(int(x) for x in m.group(1).split("|") if x)
+    return found or None
+
+
+def _gpu_expert_layers(rs, top):
+    """critic 94e3c005 F2: a record whose gpu_expert_layers was derived as n_layer - n_cpu_moe ignored the -ot rule; count the -ot CPU layers instead
+    (records are content-hashed and never edited: the board reads the truth from the recorded command line)."""
+    v = rs.get("gpu_expert_layers", top.get("gpu_expert_layers"))
+    n = rs.get("n_layer", top.get("n_layer"))
+    cpu = _ot_cpu_expert_layers(rs.get("command_line") or top.get("command_line"))
+    if cpu and isinstance(n, int) and not rs.get("n_cpu_moe", top.get("n_cpu_moe")):
+        return n - len({b for b in cpu if b < n})
+    return v
+
+
+def _arm_settings(rec, arm):
+    """{field: [distinct recorded values, in run order]} over the runs of one arm: a run's own settings first, the record's top-level settings where a run has none."""
+    top = rec.get("settings", {})
+    vals = {}
+    for r in rec.get("runs", []):
+        if r.get("arm") != arm:
+            continue
+        rs = r.get("settings") or {}
+        for _, key in SETTING_FIELDS:
+            v = _gpu_expert_layers(rs, top) if key == "gpu_expert_layers" else rs.get(key, top.get(key))
+            if v not in (None, NR) and v not in vals.setdefault(key, []):
+                vals[key].append(v)
+    return vals
+
+
+def _setting_parts(vals):
+    return [f"{label} {' / '.join(str(x) for x in vals[key])}" for label, key in SETTING_FIELDS if vals.get(key)]
+
+
+def setting_of(rec, arm=None):
+    """The setting label of a run set: what distinguishes one cell of the board from another (only recorded parts).
+    TOOLS (critic 94e3c005 F2): read from each arm's own runs; with arm=None and arms that ran different settings, each arm is named with its own."""
     s, p = rec["settings"], rec["protocol"]
-    parts = []
-    for label, v in (("ctx", s.get("ctx")), ("-ub", s.get("ubatch")), ("n-cpu-moe", s.get("n_cpu_moe")), ("GPU expert layers", s.get("gpu_expert_layers")),
-                     ("KV", s.get("kv_type_k"))):
-        if v not in (None, NR):
-            parts.append(f"{label} {v}")
-    if p.get("prompt_set", NR) != NR:
-        parts.append(str(p["prompt_set"]))
-    return ", ".join(parts) or NR
+    tail = [str(p["prompt_set"])] if p.get("prompt_set", NR) != NR else []
+    arms = []
+    for r in rec.get("runs", []):
+        if r.get("arm") not in arms:
+            arms.append(r.get("arm"))
+    if arm is not None and arm in arms:
+        parts = _setting_parts(_arm_settings(rec, arm))
+    elif arms:
+        per = [(a, _setting_parts(_arm_settings(rec, a))) for a in arms]
+        if all(x[1] == per[0][1] for x in per):
+            parts = per[0][1]
+        else:
+            parts = ["; ".join(f"{a}: {', '.join(x) or NR}" for a, x in per)]
+    else:
+        parts = [f"{label} {s.get(key)}" for label, key in SETTING_FIELDS if s.get(key) not in (None, NR)]
+    return ", ".join(parts + tail) or NR
 
 
 def model_of(rec):
@@ -290,7 +340,7 @@ def claim_date(c):
 
 def cell_key(c, cell, runs):
     rec = runs[cell["run"]]
-    return (run_parts(cell["run"])[1], model_of(rec), setting_of(rec), cell["arm"], cell["metric"])
+    return (run_parts(cell["run"])[1], model_of(rec), setting_of(rec, cell["arm"]), cell["arm"], cell["metric"])
 
 
 def compute_status(claims, runs, version=None, pin=None):

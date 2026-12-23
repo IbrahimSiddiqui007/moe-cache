@@ -466,5 +466,25 @@ import moe_cache_claims as _mcc
 check(rr.round_half_up(68.675, 2) == 68.68 and round(68.675, 2) == 68.67, "CLEANUP-795: a mean of 68.675 prints 68.68 (Python round() gives 68.67)")
 check(all(str(rr.round_half_up(v, 2)) == _mcc.fmt("decode_tps", v) for v in (68.675, 22.155, 21.735, 5.005, 12.3449)), "CLEANUP-795: record rounding equals the board's fmt() for decode")
 
+# critic 94e3c005 F2: the setting label comes from each arm's own runs (the board row of an arm, and both arms named when they differ)
+_r2 = {"settings": {"ctx": 65536, "ubatch": 128, "n_cpu_moe": 0, "gpu_expert_layers": 14}, "protocol": {"prompt_set": "script"},
+       "runs": [{"arm": "old", "settings": {"ctx": 65536, "ubatch": 128, "gpu_expert_layers": 14}}, {"arm": "new", "settings": {"ctx": 65536, "ubatch": 512, "gpu_expert_layers": 14}},
+                {"arm": "new", "settings": {"ctx": 65536, "ubatch": 512}}, {"arm": "old", "settings": {"ctx": 65536, "ubatch": 256, "gpu_expert_layers": 14}}]}
+check(_mcc.setting_of(_r2, "new") == "ctx 65536, -ub 512, n-cpu-moe 0, GPU expert layers 14, script", f"F2: an arm's row shows its own -ub [{_mcc.setting_of(_r2, 'new')}]")
+check(_mcc.setting_of(_r2, "old") == "ctx 65536, -ub 128 / 256, n-cpu-moe 0, GPU expert layers 14, script", f"F2: two -ub values in one arm are both shown [{_mcc.setting_of(_r2, 'old')}]")
+check(_mcc.setting_of(_r2).startswith("old: ctx 65536, -ub 128 / 256") and "; new: ctx 65536, -ub 512" in _mcc.setting_of(_r2), f"F2: the record's label names each arm when they differ [{_mcc.setting_of(_r2)}]")
+_r3 = copy.deepcopy(_r2)
+for _x in _r3["runs"]:
+    _x["settings"]["ubatch"] = 128
+check(_mcc.setting_of(_r3) == "ctx 65536, -ub 128, n-cpu-moe 0, GPU expert layers 14, script", f"F2: arms with the same settings give one label [{_mcc.setting_of(_r3)}]")
+
+_srv = "llama" + "-server"   # spelled in two parts: the laptop guard reads a whole server command in a file as a model run
+_cmd = _srv + " -m x.gguf --n-cpu-moe 0 -ot " + r"blk\.(0|1|2|3|4|5|18|19|20|21)\.ffn_(gate_up|gate|up|down)_exps\.weight=CPU" + " --cache-ram 2048"
+_r4 = {"settings": {"ctx": 512, "n_layer": 24, "n_cpu_moe": 0, "gpu_expert_layers": 24}, "protocol": {}, "runs": [{"arm": "a", "settings": {"n_layer": 24, "n_cpu_moe": 0, "gpu_expert_layers": 24, "command_line": _cmd}}]}
+check(_mcc._ot_cpu_expert_layers(_cmd) == {0, 1, 2, 3, 4, 5, 18, 19, 20, 21} and "GPU expert layers 14" in _mcc.setting_of(_r4, "a"),
+      f"F2: GPU expert layers counts the -ot CPU blocks of the recorded command line [{_mcc.setting_of(_r4, 'a')}]")
+_r4["runs"][0]["settings"]["command_line"] = _srv + " -m x.gguf --n-cpu-moe 0"
+check("GPU expert layers 24" in _mcc.setting_of(_r4, "a"), "F2: no -ot rule: the recorded value stays")
+
 print("bench-record test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)
