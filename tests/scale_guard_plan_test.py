@@ -160,6 +160,14 @@ check(len(_ln) == 1 and "leaves the expert layers with per-expert scales to llam
       f"L2: packed2 + scaled looped model: the note says the executor leaves the scaled layers [{_ln[:1]}]")
 _ln = [n for n in run(LOOPNS, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
 check(all("per-expert scales" not in n for n in _ln), f"L2: a looped model without scales: no scale wording [{_ln[:1]}]")
+os.environ["MOE_CACHE_EXEC"] = "0"      # W3: your MOE_CACHE_EXEC=0: the note says the executor is off, not that it leaves the scaled layers
+_ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(len(_ln) == 1 and "its CPU executor is off: your MOE_CACHE_EXEC" in _ln[0] and "leaves the expert layers" not in _ln[0],
+      f"W3: packed2 + MOE_CACHE_EXEC=0: the note says the executor is off [{_ln[:1]}]")
+os.environ["MOE_CACHE_EXEC"] = "1"
+_ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(len(_ln) == 1 and "leaves the expert layers with per-expert scales" in _ln[0], f"W3: packed2 + MOE_CACHE_EXEC=1: the scaled-layer wording stays [{_ln[:1]}]")
+os.environ.pop("MOE_CACHE_EXEC", None)
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "32", "MOE_CACHE_EXEC": "1"})
 check(not g and "MOE_CACHE_EXEC" not in dict(plan.env) or dict(plan.env).get("MOE_CACHE_EXEC") == "1", "S7: no warning either, the executor untouched")
 os.environ.pop("MOE_CACHE_EXEC", None)

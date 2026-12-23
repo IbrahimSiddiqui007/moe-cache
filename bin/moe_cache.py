@@ -6043,6 +6043,8 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
             who = "the plugin runs it (its CPU executor is off for this model, ENGINE-1652)"
         elif getattr(a, "exec_scaled_aside", False):     # ENGINE-1652 L2: never say the executor runs the layers it leaves to llama.cpp
             who = "the plugin runs it (its CPU executor leaves the expert layers with per-expert scales to llama.cpp's own CPU kernels, ENGINE-1652)"
+        elif not exec_user_on():                          # W3: your MOE_CACHE_EXEC turned the executor off
+            who = "the plugin runs it (its CPU executor is off: your MOE_CACHE_EXEC)"
         else:
             who = "the plugin's expert executor runs it"
         say(f"moe-cache: looped model: {who}, not plain llama-server (the old rule), because the stock plan is outside the measured case: {why}")
@@ -10173,6 +10175,12 @@ def exec_env():
     return (os.environ.get("MOE_CACHE_EXEC") or "").strip()
 
 
+def exec_user_on():
+    """ENGINE-1652 W3: False when your MOE_CACHE_EXEC turns the plugin's CPU executor off (read as the plugin reads it, exec_value_on); True when unset or on."""
+    v = exec_env()
+    return True if not v else exec_value_on(v)
+
+
 def exec_guard_needed(model, lib, stock, extra=(), a=None):
     """ENGINE-1652 (critic 0c7b64ee E1): the plugin's CPU executor off (MOE_CACHE_EXEC=0), decided apart from the block: not stock, the experts carry
     per-expert scales (or the table is unreadable), the library is not a fixed one (lib_has_scale_pack), and no MOE_CACHE_EXEC of yours. Your
@@ -12568,8 +12576,8 @@ def _launch_plan(a, extra, argv, machine):
     load, method, gcache, env, cap = memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine)
     a.scale_guard = scale_guard_needed(model, lib, method == "none (stock)", extra, a)      # ENGINE-1652: decided once, before the stages that plan or describe the block
     a.exec_guard = exec_guard_needed(model, lib, method == "none (stock)", extra, a)        # E1: the executor apart (E4 --fast, E5 the looped note read it)
-    a.exec_scaled_aside = (method != "none (stock)" and not a.exec_guard and lib_has_scale_pack(lib)
-                           and scale_state(model, extra, a) == "scaled")      # L2: a fixed (packed2) plugin's executor leaves the scaled layers to llama.cpp
+    a.exec_scaled_aside = (method != "none (stock)" and not a.exec_guard and lib_has_scale_pack(lib) and exec_user_on()
+                           and scale_state(model, extra, a) == "scaled")      # L2: a fixed (packed2) plugin's executor leaves the scaled layers to llama.cpp (W3: not when your MOE_CACHE_EXEC turns it off)
     dev_listing = listing if listing is not None else machine.list_devices(ls)        # the server's own device list (Linux gives None up to here)
     a.cuda_listing = cuda_only_listing(dev_listing)
     refusal = hybrid_cuda_refusal(a.hybrid, dev_listing, ls_build_cached(ls) if a.hybrid and ls else None)       # CACHE-1199
