@@ -1,4 +1,4 @@
-# moe-cache v0.3.10.3 (DRAFT for the owner: not released)
+# moe-cache v0.3.10.3 (2026-12-23)
 
 **What this release is.** A point fix for wrong answers on models whose experts carry a per-expert scale (for example Inkling 2 Mini, whose files carry NVFP4, Q2_0 and IQ experts). Nothing else changes.
 
