@@ -4368,6 +4368,13 @@ def fits_ram_stable(model, size, avail, ram_gb=None):
     plain = size + STOCK_HEADROOM <= avail
     if ram_gb:
         return plain
+    try:
+        cap = float(mem_cap() or 0)         # ENGINE-1644 (main 12-23: the bench flushes the file cache just before a start, so the free figure jumps): the stable figure, physical RAM
+    except Exception:                       # minus max(4 GiB, 12.5 %), not the live free memory; the live figure only when no cap is known
+        cap = 0.0
+    if cap > 0:
+        avail = cap
+        plain = size + STOCK_HEADROOM <= avail
     gap = avail - (size + STOCK_HEADROOM)
     path = os.path.join(CACHE_DIR, "engine_fit.json")
     try:
@@ -5965,6 +5972,13 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     mdl = str(getattr(a, "model", "") or "")
     a.loop_armed = False
     if not (mdl and os.path.isfile(mdl) and loop_meta(mdl)) or getattr(a, "loop_no_switch", False):
+        return _launch_plan(a, extra, argv, machine)
+    if floor_skip_why(a, extra) is None:
+        # LAUNCHER-1646 (owner 12-22: "Why should it run plain llama.cpp when we should be the one improving upon it?"; 12-23 E-293): with the never-slower floor on, a looped
+        # model is not handed to plain llama-server; the plugin runs and the floor holds its placement to llama.cpp's own (PC Inkling 2 Mini 64k, one run each, forecast: stock with
+        # 9 CPU expert layers 242-261 prompt / 36.5-38.7 decode tok/s, with all 24 on the CPU 84.7-85.4 / 17.9-18.4: the placement is the speed). --no-floor gives the old switch.
+        a.loop_no_switch = True
+        a.loop_check_why = "the never-slower floor runs the plugin at plain llama.cpp's own placement instead (--no-floor gives the old switch)"
         return _launch_plan(a, extra, argv, machine)
     try:
         fit_budget_for(a)                                 # critic-opus-25 S1: made before the copies, so every pass spends from the same one

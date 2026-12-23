@@ -113,11 +113,49 @@ def golden_sweep(model, tmp, no_floor):
     return checked, viol, missing, rows
 
 
+def make_looped_model(path, n_layers=24, n_expert=128, ne0=2048, ne1=1536):
+    """An Inkling-2-Mini-like looped MoE header (arch inkling2_loop, layers 6..18 looped x3), sparse, no data: lpt.make_synthetic_model's writer with the loop keys."""
+    import struct
+    def string(x):
+        b = x.encode()
+        return struct.pack("<Q", len(b)) + b
+    infos, off = [], 0
+    def add(name, dims, ty, nbytes):
+        nonlocal off
+        infos.append((name, dims, ty, off))
+        off += (nbytes + 31) // 32 * 32
+    add("token_embd.weight", [ne0, 32000], 1, ne0 * 32000 * 2)
+    for l in range(n_layers):
+        add(f"blk.{l}.attn_norm.weight", [ne0], 0, ne0 * 4)
+        add(f"blk.{l}.attn_q.weight", [ne0, ne0], 12, ne0 // 256 * 144 * ne0)
+        add(f"blk.{l}.ffn_gate_inp.weight", [ne0, n_expert], 0, ne0 * n_expert * 4)
+        for nm in ("ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"):
+            add(f"blk.{l}.{nm}.weight", [ne0, ne1, n_expert], 12, ne0 // 256 * 144 * ne1 * n_expert)
+    A = "inkling2_loop"
+    u32 = lambda v: struct.pack("<I", v)
+    kv = [("general.architecture", 8, string(A)), ("general.name", 8, string("synthetic-looped")), (f"{A}.block_count", 4, u32(n_layers)),
+          (f"{A}.expert_count", 4, u32(n_expert)), (f"{A}.expert_used_count", 4, u32(8)), (f"{A}.context_length", 4, u32(131072)),
+          (f"{A}.embedding_length", 4, u32(ne0)), (f"{A}.attention.head_count", 4, u32(24)), (f"{A}.attention.head_count_kv", 4, u32(4)),
+          (f"{A}.loop.start", 4, u32(6)), (f"{A}.loop.end", 4, u32(18)), (f"{A}.loop.count", 4, u32(3))]
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv))
+    for k, t, v in kv:
+        head += string(k) + struct.pack("<I", t) + v
+    for name, dims, ty, o in infos:
+        head += string(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims) + struct.pack("<IQ", ty, o)
+    head += b"\0" * ((-len(head)) % 32)
+    import sparsefile
+    with open(path, "wb") as f:
+        f.write(head)
+        sparsefile.truncate(f, len(head) + off)
+
+
 def engine_margin_test(tmpd):
     """ENGINE-1644: the fits-in-RAM answer (stock or plugin) does not flip when the free memory swings by less than the margin around the line."""
     mc = lpt.mc
-    saved = mc.CACHE_DIR
+    saved, saved_cap = mc.CACHE_DIR, mc.mem_cap
     mc.CACHE_DIR = os.path.join(tmpd, "engine-cache")
+    mc.mem_cap = lambda: None          # the band logic on the live figure; the cap case below
+    cap_case = True
     try:
         size, line = 10e9, 10e9 + mc.STOCK_HEADROOM
         far_fit = mc.fits_ram_stable("/m/x.gguf", size, line + 3e9)
@@ -129,8 +167,11 @@ def engine_margin_test(tmpd):
         fresh = [mc.fits_ram_stable("/m/y.gguf", size, line + d) for d in (0.5e9, -0.5e9, 0.2e9)]
         check(not any(fresh), "ENGINE-1644: nothing stored and inside the band: always 'does not fit' (one answer, never a flip)")
         check(mc.fits_ram_stable("/m/y.gguf", size, line + 0.5e9, ram_gb="12") is True, "ENGINE-1644: your --ram is a fixed figure: the plain test")
+        mc.mem_cap = lambda: 28 * 2**30
+        swings = [mc.fits_ram_stable("/m/z.gguf", size, line + d) for d in (-9e9, -0.4e9, 3e9)]
+        check(len(set(swings)) == 1 and swings[0] is True, f"ENGINE-1644: with a known memory cap the live free figure (flushed file cache, open apps) does not move the answer ({swings})")
     finally:
-        mc.CACHE_DIR = saved
+        mc.CACHE_DIR, mc.mem_cap = saved, saved_cap
 
 
 def main():
@@ -182,6 +223,20 @@ def main():
             ok = n is not None and ns is not None and n <= ns and got["ours"][1] == "plugin" and (not target or n <= 4)
             check(ok, f"Qwen3.6-35B-A3B twin, 16 GB card ({mname}), 64k, --ram {ram}: {n} CPU expert layers (stock twin {ns}, old rule {no}, engine {got['ours'][1]}"
                   + ("; target about 3)" if target else "; desktop holds 1.3 GiB: the floor holds, the room itself is smaller)"))
+        # Inkling 2 Mini-like looped model, 64k, 16 GB PC (main 12-23 from the PC records, one run each, forecast: stock with 9 CPU expert layers 242-261 prompt / 36.5-38.7 decode,
+        # all 24 on the CPU 84.7-85.4 / 17.9-18.4): the default runs the plugin (not plain llama-server) and never puts more expert layers on the CPU than the stock twin
+        loopm = os.path.join(tmpd, "Inkling-2-Mini-twin.gguf")
+        make_looped_model(loopm)
+        for ram in ("12", "28"):
+            got = {}
+            for arm, more in (("ours", []), ("stock", ["--stock"]), ("old", ["--no-floor"])):
+                r = lpt.run_case("pc16", ["--ram", ram, "--ctx", "65536"] + more, [], loopm, tmp, flag="--plan-json", call=build)
+                lpt.mc._LS_BUILD.clear()
+                p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+                got[arm] = (lpt.mc.floor_facts(type("P", (), {"cmd": [str(x) for x in p["argv"]]})())[0], p["engine"]) if p else (None, None)
+            n, ns = got["ours"][0], got["stock"][0]
+            check(n is not None and ns is not None and n <= ns and got["ours"][1] == "plugin",
+                  f"Inkling-like looped model, 16 GB PC, 64k, --ram {ram}: engine {got['ours'][1]}, {n} CPU expert layers (stock twin {ns}; old rule {got['old'][0]}, engine {got['old'][1]})")
         lpt.MACHINES.pop("pc16", None)
         lpt.MACHINES.pop("linux16", None)
     engine_margin_test(tmpd)

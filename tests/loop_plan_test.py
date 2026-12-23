@@ -178,6 +178,7 @@ check(gguf_plan.tune(INK, 4096, free=15.06 * GiB, want_cache=False, loop_ubs=(12
 #    the launcher asks for it only on a Vulkan server
 import types   # noqa: E402
 import moe_cache as mc   # noqa: E402
+mc.FLOOR_DEFAULT_ON = False          # LAUNCHER-1646: this test checks the looped-model rules beneath the never-slower floor; the floor itself: tests/floor_test.py
 A = types.SimpleNamespace
 VK, CU = "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15419 MiB free)\n", "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (7806 MiB, 7600 MiB free)\n"
 check(mc.vulkan_listing(VK) and not mc.vulkan_listing(CU) and not mc.vulkan_listing(None) and not mc.vulkan_listing(VK + CU.split("\n", 1)[1]), "vulkan_listing: Vulkan only")
