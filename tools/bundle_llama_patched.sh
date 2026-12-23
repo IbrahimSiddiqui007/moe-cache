@@ -54,10 +54,7 @@ elif [ "$LLAMA_BUNDLE_ALLOW_NO_MANIFEST" = 1 ]; then
 else
   echo "FAIL: no PATCHES-applied.txt in $S (the CI build writes it beside the server: LAUNCHER-1608); LLAMA_BUNDLE_ALLOW_NO_MANIFEST=1 bundles an older build anyway"; exit 1
 fi
-# the patches that are ON in the build by default (PREFILL-093 critic N3 12-23: "switches all off" was no longer true with 0111); the launcher reads both forms
-ONNUMS=$(echo "$NUMS" | tr ',' '\n' | grep -xE '0108|0111' | paste -sd, -)
-if [ -n "$ONNUMS" ]; then LINE="llama.cpp $TAG + moe-cache patches $NUMS built in, switches off except $ONNUMS (on by default)"
-else LINE="llama.cpp $TAG + moe-cache patches $NUMS built in, switches all off"; fi
+LINE="$("$HERE/tools/kit_patch_line.sh" "$TAG" "$NUMS")"      # the one place the line is built (also read by release.yml and kit_patched.yml)
 rm -rf "$D/llama"; mkdir -p "$D/llama"
 cp -a "$S"/. "$D/llama/"
 [ "$P" = linux ] && chmod +x "$D/llama/llama-server" && chmod +x "$D/llama/llama-fit-params"
