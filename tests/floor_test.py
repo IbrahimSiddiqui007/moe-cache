@@ -232,6 +232,16 @@ def main():
         check(set(nm) == {f"{m}/old_plugin_{c}" for m in ("linux", "win") for c in ("8k", "64k")},
               f"the NOT MET plans are the old plugin builds (no block cap), and the sweep sees them ({nm})")
         import gguf_plan
+        # critic b29399c1 R2: your MOE_CACHE_GPU_MIN_TOKENS stands under the headroom, with the cap and a WARNING (synthetic header, 8 GB Linux card, --ram 12, 4k)
+        def user_min(tmp=tmp):
+            os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "32"
+        r = lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=user_min)
+        p2 = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+        env2 = dict((k, v) for k, v in (p2 or {}).get("env") or [])
+        warned = any("WARNING: your MOE_CACHE_GPU_MIN_TOKENS=32 keeps the long-prompt GPU block on" in t for t, _ in (p2 or {}).get("notes") or [])
+        check(p2 is not None and env2.get("MOE_CACHE_GPU_MIN_TOKENS") != "0" and warned and "MOE_CACHE_GPU_BLOCK_CAP_MIB" in env2,
+              f"R2: your MOE_CACHE_GPU_MIN_TOKENS stays, the block gets the cap and a WARNING (cap {env2.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')}, warned {warned})")
+        check(lpt.mc.BLOCK_HEADROOM_MIN_MIB_LAUNCHER == HEADROOM_MIN, "the launcher's copy of the block headroom is mchead::MIN too")
         check(HEADROOM_MIN == gguf_plan.BLOCK_HEADROOM_MIN_MIB == 128, f"B1: the planner's block headroom ({gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB) is the plugin's mchead::MIN ({HEADROOM_MIN} MiB)")
         offs = [r for r in rows if r[3] == "ok"]
         p, _ = plan_json("win", ["--ram", "12"], [], model, tmp)
@@ -303,6 +313,18 @@ def main():
                   and any("nearly fits the GPU, so plain llama-server runs it" in t for t in notes_) and any(t.startswith("moe-cache: floor:") and "nearly-fits rule" in t for t in notes_),
                   f"B2: Qwen3.6-35B-A3B twin, 16 GB PC, 64k, {label}: the floor cannot be held, so plain llama-server runs llama.cpp's plan "
                   f"(engine {eng}, {n} CPU layers; stock {got['stock'][0]}; --no-floor {got['old'][1]} {got['old'][0]})")
+        # critic b29399c1 R1: on a looped model the layers run by -ot (with --n-cpu-moe 0); where the floor gave the block's room to the twin's layers, the plugin is
+        # told: a cap, or the block off (the critic's 16 GB Windows card with 1000 MiB of desktop use, 8k to 131k)
+        for ctx in ("8192", "32768", "65536", "131072"):
+            r = lpt.run_case("pc16", ["--ram", "28", "--ctx", ctx], [], loopm, tmp, flag="--plan-json", call=build)
+            lpt.mc._LS_BUILD.clear()
+            p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+            env = dict((k, v) for k, v in (p or {}).get("env") or [])
+            fl = (p or {}).get("floor") or {}
+            trimmed = bool(fl.get("adopted")) or any("LAUNCHER-1646 floor: kept" in str(w) for w in (p or {}).get("reasons") or [])
+            told = "MOE_CACHE_GPU_BLOCK_CAP_MIB" in env or env.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
+            check(p is not None and (told or not trimmed),
+                  f"R1: looped twin, 16 GB PC, {int(ctx) // 1024}k: the floor's trim reaches the plugin (cap {env.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')}, MIN_TOKENS {env.get('MOE_CACHE_GPU_MIN_TOKENS')}, trimmed {trimmed})")
         lpt.MACHINES.pop("pc16", None)
         lpt.MACHINES.pop("linux16", None)
     kv_rule_test()
