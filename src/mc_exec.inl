@@ -116,6 +116,25 @@ ggml_vec_dot_t fast_iq3_dot() {
     }();
     return fn;
 }
+// DECODE-818: multi-column partners of the plugin's kernels, for expert tasks with 2-8 columns (drafting verify steps): fast_iq3_dot() (same VNNI
+// choice) and q2_0_ys_dot. MOE_CACHE_MULTI_COL=0 turns them off (the columns then go one by one through the one-column kernel, same bits).
+bool multi_col_enabled() {
+    static const bool on = mcenv::env_flag("MOE_CACHE_MULTI_COL", true);
+    return on;
+}
+void q2_0_ys_multi(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
+    fastk::multi_q2_0_ys_avx2(n, ncol, s, vx, vy);
+}
+exec_multi_t fast_iq3_multi() {
+    static const exec_multi_t fn = [] {
+        const ggml_vec_dot_t one = fast_iq3_dot();
+        if (!one || !multi_col_enabled()) {
+            return (exec_multi_t) nullptr;
+        }
+        return one == (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_vnni ? (exec_multi_t) fastk3::multi_iq3_xxs_vnni : (exec_multi_t) fastk3::multi_iq3_xxs_avx2;
+    }();
+    return fn;
+}
 }   // namespace
 #ifdef __linux__
 extern "C" MOE_CACHE_EXPORT void ggml_vec_dot_q2_0_q8_0(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
@@ -526,6 +545,14 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
         }
 #endif
     }
+    exec_multi_t mdot = nullptr;     // DECODE-818: tasks with 2-8 columns unpack each weight row once (only with the plugin's IQ3_XXS kernel)
+#ifdef MC_X86_KERNELS
+    if (dot && dot == fast_iq3_dot()) {
+        mdot = fast_iq3_multi();
+    } else if (dot == q2_0_ys_dot && multi_col_enabled()) {
+        mdot = q2_0_ys_multi;    // Q2_0 column-sum kernel: 1.31x at 2 columns on the desk; the permuted kernel's multi form gained nothing (1.02x) and is not used
+    }
+#endif
     const uint64_t eb0 = etimes ? exec_now_ns() : 0;
     if (etimes) {
         s.ex_quant_ns += eb0 - eq0;
@@ -592,6 +619,7 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
                 nt.flag = (const uint8_t *) &s.nodes[(size_t) (ti.node0 + e)].loading;
                 nt.rows = w->ne[1];
                 nt.dot = dot;
+                nt.mdot = mdot;
                 nt.nb01 = w->nb[1];
                 if (ti_ < 0) {
                     used_e.push_back(e);
@@ -772,6 +800,9 @@ void print_capabilities(state_t & s) {
                                                                 : upstream_q2_0_enabled() ? "executor(column sums, exact to llama.cpp's #30447)" : "off(llama.cpp's own)")
                                                                : preload ? "on(interposed)" : "executor only(not preloaded)");
     o += std::string(" iq3_xxs_kernel=") + (fast_iq3_dot() ? "on(executor)" : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)");
+    o += std::string(" multi_col=") + (!multi_col_enabled() ? "off(MOE_CACHE_MULTI_COL=0)"
+                                       : std::string("on(2-8 tokens:") + (fast_iq3_multi() ? " IQ3_XXS" : "") + (upstream_q2_0_enabled() ? " Q2_0" : "")
+                                             + (!fast_iq3_multi() && !upstream_q2_0_enabled() ? " no kernel here" : "") + ")");
 #endif
 #ifdef _WIN32
     cpu_traits(GGML_TYPE_F32);   // resolves the lookup once

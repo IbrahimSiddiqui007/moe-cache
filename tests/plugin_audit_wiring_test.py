@@ -103,6 +103,13 @@ chk("mcthr::stop_join(pf_th_mu, pf_th, pf_stop);" in sj and "pf_stop = true;" no
 # PACKAGING-1658: prepare_group ties a sample it took to the cache right after the lock, before the group's reads
 lru = rd("src/mc_state_lru.inl"); pg = lru[lru.index("size_t prepare_group("):lru.index("epoch++;", lru.index("size_t prepare_group("))]
 chk("const bool sampled = probe_refresh();" in pg and pg.index("std::unique_lock<std::mutex> lk(mu);") < pg.index("probe_take_base();"), "PACKAGING-1658: prepare_group takes the sample's base under mu, before the group's reads")
+# DECODE-818: the multi-column kernel is used only for tasks with 2+ columns, only as the partner of the plugin's IQ3_XXS kernel, and has its off flag
+pool = rd("src/mc_pool.inl"); ex = rd("src/mc_exec.inl")
+chk(pool.index("if (t.ncol == 1) {") < pool.index("} else if (t.mdot) {") and "t.mdot(ne00, t.ncol, outs, wr, cv);" in pool, "DECODE-818: the pool keeps one-column tasks on dot and gives 2+ columns to mdot")
+chk("if (dot && dot == fast_iq3_dot()) {\n        mdot = fast_iq3_multi();\n    } else if (dot == q2_0_ys_dot && multi_col_enabled()) {\n        mdot = q2_0_ys_multi;" in ex and "nt.mdot = mdot;" in ex,
+    "DECODE-818: mdot is set only as the partner of the plugin's IQ3_XXS kernel or its Q2_0 column-sum kernel")
+chk("fast_iq3_dot();\n        if (!one || !multi_col_enabled()) {" in ex, "DECODE-818: the IQ3_XXS multi kernel obeys the off flag")
+chk('mcenv::env_flag("MOE_CACHE_MULTI_COL", true)' in ex and "`MOE_CACHE_MULTI_COL=0`" in rd("docs/reference/configuration.md"), "DECODE-818: MOE_CACHE_MULTI_COL=0 turns it off and is documented")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")

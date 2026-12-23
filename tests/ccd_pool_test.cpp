@@ -17,6 +17,13 @@ static void fake_dot(int n, float * s, size_t, const void * x, size_t, const voi
     *s += v;      // adds: a row computed twice would show
 }
 
+static int multi_calls = 0;
+// DECODE-818: the multi-column path must give each column exactly what fake_dot gives it (one call per row, every column written once)
+static void fake_multi(int n, int ncol, float * const * s, const void * x, const void * const * y) {
+    __atomic_add_fetch(&multi_calls, 1, __ATOMIC_RELAXED);
+    for (int k = 0; k < ncol; k++) { fake_dot(n, s[k], 0, x, 0, y[k], 0, 1); }
+}
+
 static mcccd::topo_t topo(int groups, int cores) {
     mcccd::topo_t t;
     for (int g = 0; g < groups; g++) {
@@ -42,15 +49,16 @@ int main() {
         split.start(cpus, 5);      // CPUs this machine lacks stay unpinned
         for (int it = 0; it < 600; it++) {
             const int ntask = 1 + (int) (rng() % NE), ncol = 1 + (int) (rng() % EXEC_MAXCOL), chunk = it % 2 ? 32 : 128;
-            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a;
+            std::vector<float> a((size_t) ntask * ncol * ROWS, 0.f), b = a, c = a;
             std::vector<uint8_t> flag((size_t) ntask, 0);
-            auto build = [&](std::vector<float> & out, bool late) {
+            auto build = [&](std::vector<float> & out, bool late, bool multi = false) {
                 std::vector<exec_task_t> v((size_t) ntask);
                 for (int i = 0; i < ntask; i++) {
                     exec_task_t & t = v[(size_t) i];
                     t.w = (const char *) weights.data() + (size_t) i * ROWS * N00;
                     t.ncol = ncol;
                     t.rows = ROWS;
+                    t.mdot = multi ? fake_multi : nullptr;
                     for (int k = 0; k < ncol; k++) {
                         t.cols[k] = (const char *) cols.data() + k * N00;
                         t.dsts[k] = out.data() + ((size_t) i * ncol + k) * ROWS;
@@ -59,7 +67,7 @@ int main() {
                 }
                 return v;
             };
-            const auto ta = build(a, false), tb = build(b, it % 50 == 0);
+            const auto ta = build(a, false), tb = build(b, it % 50 == 0), tc = build(c, false, true);
             std::thread loader;
             if (it % 50 == 0) {
                 __atomic_store_n(&flag[(size_t) ntask - 1], 1, __ATOMIC_RELEASE);
@@ -68,7 +76,11 @@ int main() {
             plain.run(ta.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "plain");
             split.run(tb.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "split");
             if (loader.joinable()) { loader.join(); }
+            const int mc0 = multi_calls;
+            split.run(tc.data(), ntask, ROWS, N00, N00, fake_dot, chunk, "multi");
             CHECK(a == b);
+            CHECK(a == c);                                                      // DECODE-818: same values through the multi-column path
+            CHECK((multi_calls - mc0 == 0) == (ncol == 1));                     // one-column tasks never take it, 2+ columns always do
             if (fails) { break; }
         }
         printf("%d groups: %llu chunks taken from another group\n", groups, (unsigned long long) split.ccd_stolen.load());
