@@ -1,3 +1,4 @@
+#include <cstring>
 // ENGINE-1652: which MUL_MAT_ID nodes carry a per-expert (or per-channel) scale that an id-renumbering GPU path must not leave unpacked.
 //   g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/expert_scale_test.cpp -o /tmp/t && /tmp/t
 #include "mc_expert_scale.h"
@@ -50,6 +51,13 @@ int main() {
     check(!mcscale::gather(sv, 8, 1, bad, 0, 2, 2, out), "an expert id past the scale is refused");
     // has_scale: any scale at all (the executor never applies them)
     check(mcscale::has_scale(&a) && mcscale::has_scale(&c) && mcscale::has_scale(&d) && !mcscale::has_scale(&plain), "has_scale: a scalar scale counts too, no scale does not");
+    // critic 3bddc6ad B1 / B3: the start-line word and the name rule
+    check(!strcmp(mcscale::exec_word(0, 24), "on") && !strcmp(mcscale::exec_word(20, 24), "partly") && !strcmp(mcscale::exec_word(24, 24), "refused"),
+          "exec_word: none on, a mixed model (20 of 24, Inkling 2 Mini) is not refused, all refused");
+    check(mcscale::scale_tensor_name("blk.3.ffn_up_exps.scale") && mcscale::scale_tensor_name("blk.3.ffn_down_exps.input_scale") &&
+          !mcscale::scale_tensor_name("blk.3.ffn_up_exps.weight") && !mcscale::scale_tensor_name("blk.3.attn_q.scale"),
+          "scale_tensor_name: by name, a scalar scale tensor counts too (no size test), not other scales");
+    check(mcscale::expert_weight_name("blk.7.ffn_gate_exps.weight") && !mcscale::expert_weight_name("blk.7.ffn_gate_exps.scale"), "expert_weight_name");
     if (fails == 0) {
         printf("expert_scale: ok\n");
     }

@@ -31,6 +31,22 @@ inline bool ends_with(const std::string & s, const char * suf) {
     return s.size() >= n && s.compare(s.size() - n, n, suf) == 0;
 }
 
+// critic 3bddc6ad B3: a scale tensor of an expert tensor, by name: *_exps.scale or *_exps.input_scale, a scalar too (the executor gate, has_scale, refuses any
+// scale at all, so the line counts the same set)
+inline bool scale_tensor_name(const std::string & tn) {
+    return tn.find("_exps.") != std::string::npos && (ends_with(tn, ".scale") || ends_with(tn, ".input_scale"));
+}
+// an expert weight tensor (one expert layer), by name: blk.N.*_exps.weight
+inline bool expert_weight_name(const std::string & tn) {
+    return tn.rfind("blk.", 0) == 0 && tn.find("_exps.") != std::string::npos && ends_with(tn, ".weight");
+}
+
+// critic 3bddc6ad B1: the executor's word in the start line: "on" with no scaled layer; "partly" when some but not all expert layers carry scales (the
+// executor still runs the others: Inkling 2 Mini, 20 of 24 layers scaled, L14: 913 executor ops on the other 4); "refused" only when every one does
+inline const char * exec_word(size_t n_scaled, size_t n_layers) {
+    return n_scaled == 0 ? "on" : (n_layers > 0 && n_scaled >= n_layers) ? "refused" : "partly";
+}
+
 // true when the node is a MUL_MAT_ID-like node with any quantization scale at all (src[3] or src[4], a scalar too): the executor, which never applies
 // them, must not run it
 template <class T> inline bool has_scale(const T * nd) {

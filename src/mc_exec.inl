@@ -758,12 +758,14 @@ void print_capabilities(state_t & s) {
         o += " executor=off(MOE_CACHE_EXEC=0)";
     } else if (s.repack_tag || s.gpu_min_tokens == 1) {
         o += std::string(" executor=off(") + (s.repack_tag ? "repacked weights" : "gpu_min_tokens=1") + ")";
-    } else if (!s.scaled_layers.empty()) {      // ENGINE-1652 F1: say it, do not claim executor=on
-        o += " executor=refused(" + std::to_string(s.scaled_layers.size()) + " expert layers carry per-expert scales, which it does not apply: "
-             "any graph with them runs on llama.cpp's own CPU kernels)";
+    } else if (!strcmp(mcscale::exec_word(s.scaled_layers.size(), s.expert_layers.size()), "refused")) {      // ENGINE-1652 F1 / B1: every expert layer scaled
+        o += " executor=refused(all " + std::to_string(s.scaled_layers.size()) + " expert layers carry per-expert scales, which it does not apply: "
+             "llama.cpp's own CPU kernels run them)";
     } else {
         o += " executor=on(<=" + std::to_string(EXEC_MAXCOL) + " tokens" + (s.exec_force ? ", forced" : ", steps aside when resident and bandwidth-bound") +
-             (s.exec_chunk != 128 ? ", " + std::to_string(s.exec_chunk) + " rows per chunk" : "") + ")";
+             (s.exec_chunk != 128 ? ", " + std::to_string(s.exec_chunk) + " rows per chunk" : "") +
+             (s.scaled_layers.empty() ? std::string() : "; not for " + std::to_string(s.scaled_layers.size()) + " of " + std::to_string(s.expert_layers.size()) +
+                                                        " expert layers: they carry per-expert scales (ENGINE-1652)") + ")";
     }
 #ifdef MC_X86_KERNELS
     o += std::string(" q2_0_kernel=") + (!fast_kernels_enabled() ? (q2_0_library_is_plain() ? "off(MOE_CACHE_FAST_KERNELS=0 or no AVX2)"

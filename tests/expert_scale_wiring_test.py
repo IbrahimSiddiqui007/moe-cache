@@ -43,7 +43,11 @@ check("pack_scales.count(src) ? 's'" in seg, "gpu_segment: the template key mark
 # critic 6bd4b4e1 F1: no silent ignore: the start line says refused, --fast / --hybrid say they do nothing there, the bank leaves scaled layers out
 st = src("mc_state.inl")
 check("scaled_layers.insert(" in st, "the tensor table read records the layers with per-expert scales")
-check('o += " executor=refused(' in ex and ex.index("executor=refused(") < ex.index('o += " executor=on(<="'), "the start line says executor=refused for such a model, before executor=on")
+check('o += " executor=refused(' in ex and 'mcscale::exec_word(s.scaled_layers.size(), s.expert_layers.size()), "refused")' in ex and '" expert layers: they carry per-expert scales (ENGINE-1652)"' in ex,
+      "the start line: refused only when every expert layer is scaled (exec_word), else executor=on with 'not for N of M' (B1)")
+check("mcscale::scale_tensor_name(tn)" in st and "expert_layers.insert(" in st and "ggml_type_size(gguf_get_tensor_type" not in st[st.index("scale_tensor_name(tn)") - 400:st.index("scale_tensor_name(tn)") + 200],
+      "the table read counts any scale tensor by name, a scalar too (B3)")
+check("expert executor's reader threads started" in st, "the reader-thread line says what it reports (B2)")
 check("--fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing" in ex and "--hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out" in ex, "--fast and --hybrid each say they do nothing for those layers")
 check("!s.scaled_layers.count(tp->layer)" in hy, "the bank gives scaled layers no room")
 print(f"expert_scale_wiring_test: {'FAIL' if fails else 'PASS'} ({len(fails)} failure(s))")

@@ -6,6 +6,7 @@
 struct state_exec_t {
     // executor (MOE_CACHE_EXEC=1): asynchronous reads + the plugin's own expert matrix products for decode steps
     bool   exec_on = true;                              // on by default; MOE_CACHE_EXEC=0 switches the executor off
+    std::set<int> expert_layers;                        // the file's expert layers (blk.N.*_exps.weight), for "N of M" in the lines
     std::set<int> scaled_layers;                        // ENGINE-1652 (critic 6bd4b4e1 F1): layers with a per-expert scale tensor (*_exps.scale / .input_scale with
                                                         // more than one value): the executor refuses their graphs, --fast does nothing there, the bank leaves them out
     bool   tiled_cache = false;                         // MOE_CACHE_TILED_CACHE=1 (D19, default off): the tiled/duplicate-id scan runs once per ids tensor and graph run instead of for gate, up and down
