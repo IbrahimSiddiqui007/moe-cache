@@ -8597,22 +8597,25 @@ def dense_weights_ram_warn(over_gib, machine, ctx, ctx_user=False):
 def weights_ram_stage(a, model, ctx, cmd, machine, stock_path):
     """LAUNCHER-1165, plan stage: the weights_ram_check() figures from this plan and machine (Windows and Linux alike) and its lines said (to the terminal and the control
     page's log). Read-only: it changes nothing in the command. MoE models only (a dense model's RAM spill is load_mode_low_ram's job). The CPU-side part: stock path, the
-    expert layers under --n-cpu-moe (all of them and every other weight with -ngl 0) + token_embd when the model has its own output layer; plugin path, the plugin's RAM floor
+    expert layers under --n-cpu-moe and the -ot expert overrides (gguf_plan.cpu_override_bytes, per tensor name; all of them and every other weight with -ngl 0) + token_embd when the model has its own output layer; plugin path, the plugin's RAM floor
     + the streamed-file term of ram_cap_decision (its own budget already follows the available RAM, LAUNCHER-1145). Tables read from the file (Flash-Next's n-gram table) are only
     named in a note. Linux inside a cgroup limit: the system's MemAvailable is used, not the limit (not handled). Returns the check's dict or None."""
     try:
         planner_path()
-        from gguf_plan import model_layout, gpu_expert_bytes, kv_bytes
+        from gguf_plan import model_layout, kv_bytes, cpu_override_bytes
         lay = model_layout(model)
         if not lay.get("n_layers") or not lay.get("expert_bytes_per_layer"):
             return None
         experts = float(sum((lay.get("expert_bytes_by_layer") or {}).values()) or lay["n_layers"] * lay["expert_bytes_per_layer"])
         ngl = arg_after(cmd, "-ngl", "--n-gpu-layers", "--gpu-layers")
-        n = arg_after(cmd, "--n-cpu-moe", "-ncmoe")
-        if str(ngl) == "0" or (n is None and ("--cpu-moe" in cmd or "-cmoe" in cmd)):
+        if str(ngl) == "0" or "--cpu-moe" in cmd or "-cmoe" in cmd:
             cpu_exp = experts
         else:
-            cpu_exp = max(experts - gpu_expert_bytes(lay, int(n)), 0.0) if n is not None else 0.0
+            ov = cpu_override_bytes(model, cmd)        # per tensor name, as llama.cpp places them (-ot and --n-cpu-moe in command order; ENGINE-1639 review finding 4)
+            if ov is None:
+                say("moe-cache: could not read this plan's -ot / --n-cpu-moe placement: the RAM the weights need is not estimated", err=True)
+                return None
+            cpu_exp = ov["bytes"]
         table = float(lay.get("table_bytes", 0) or 0)
         side = float(lay.get("cpu_only_bytes", 0) or 0)
         if str(ngl) == "0":
