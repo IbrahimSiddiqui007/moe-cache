@@ -8526,6 +8526,29 @@ WEIGHTS_PLUGIN_MIN_GIB = 4.0       # LAUNCHER-1165: the RAM the plugin's expert 
 WEIGHTS_CTX_STEPS = (32768, 16384, 8192)     # the shorter contexts weights_ram_check may name (it never applies one: "never a shorter context", R19 + the user's --ctx wins)
 
 
+def ot_cpu_managed_text(cmd, model):
+    """ENGINE-1639 (rule 8): what the plugin manages when the placement is an -ot rule and --n-cpu-moe is 0: the CPU-side expert layers the -ot rule names and their size
+    (the plugin's own log says cache=on for them). The count and size come from the command and the GGUF header; when the rule is not the launcher's own pattern or the
+    size cannot be read, the text says that instead of a figure."""
+    try:
+        import moe_cache_planfile
+        layers = moe_cache_planfile.cpu_expert_layers(cmd)
+    except Exception:
+        layers = []
+    if not layers:
+        return "the cache manages the expert layers your -ot rule places on the CPU side (the layer list could not be read from the rule)"
+    gib = None
+    try:
+        planner_path()
+        from gguf_plan import model_layout
+        by = model_layout(model).get("expert_bytes_by_layer") or {}
+        if by:
+            gib = sum(float(by.get(l, by.get(str(l), 0)) or 0) for l in layers) / 2**30
+    except Exception:
+        gib = None
+    return f"the cache manages the {len(layers)} CPU-side expert layers placed by -ot" + (f" ({gib:.2f} GiB)" if gib else " (size not read)")
+
+
 def weights_ram_check(need, avail, total, *, ctx, ctx_user=False, stock_path=True, cpu_expert_bytes=0.0, kv_at=None, table_bytes=0.0):
     """LAUNCHER-1165: will the model's weights that stay in RAM (need, bytes: the plan's CPU-side part) fit beside the programs already open? avail = the RAM available at
     start (Windows ullAvailPhys, Linux MemAvailable), total = physical RAM; the room is avail minus what the machine keeps free (ram_keep_bytes: max(4 GiB, 12.5 %)).
@@ -11063,7 +11086,10 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
     if method == "none (stock)":
         pass
     elif ncmoe == "0":
-        say(f"moe-cache: {'the experts you placed on the CPU side are managed by the cache; the rest' if any(x in ('-ot', '--override-tensor') for x in extra) else 'all experts'} fit in your GPU memory; the cache has nothing to manage for this model/context (profile {profile}; plugin loaded by {method})")
+        if any(x in ('-ot', '--override-tensor') or x.startswith('--override-tensor=') for x in list(extra) + list(cmd)):
+            say(f"moe-cache: {ot_cpu_managed_text(cmd, model)}; the rest of the experts fit in your GPU memory (profile {profile}; plugin loaded by {method})")
+        else:
+            say(f"moe-cache: all experts fit in your GPU memory; the cache has nothing to manage for this model/context (profile {profile}; plugin loaded by {method})")
     else:
         say(f"moe-cache: experts of {ncmoe} layers stay on the CPU and are managed by the cache; profile {profile}; plugin loaded by {method}")
     return cmd, extra
