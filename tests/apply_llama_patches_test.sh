@@ -34,7 +34,11 @@ if grep -q 'filepath + ".tmp"' "$P20"; then fail "0020: shared NAME.tmp temp nam
 P111="$HERE/patches/llama.cpp/0111-idle-slot-keep-uncached.patch"
 [ -f "$P111" ] || fail "0111 patch missing"
 grep -q '^+.*getenv("LLAMA_IDLE_KEEP_UNCACHED")' "$P111" || fail "0111: the off switch LLAMA_IDLE_KEEP_UNCACHED"
-grep -q "^+.*params_base.kv_unified && keep_uncached && slot.prompt.n_tokens() > 0" "$P111" || fail "0111: only unified KV, only a non-empty slot"
+grep -q "^+.*params_base.kv_unified && keep_uncached && !force_clear && slot.prompt.n_tokens() > 0" "$P111" || fail "0111: only unified KV, only a non-empty slot, never when force_clear"
+# critic F1 (12-23): the restore retry in update_prompt_cache() must clear kept slots too, or it fails the same way and the cached conversation is read from token 0
+grep -q "^+.*void cache_idle_slots(int32_t id_slot_keep = -1, bool force_clear = false)" "$P111" || fail "0111: cache_idle_slots takes force_clear"
+grep -q "^+.*cache_idle_slots(slot.id, /\*force_clear=\*/true);" "$P111" || fail "0111: the restore retry calls cache_idle_slots with force_clear"
+grep -q "^-.*cache_idle_slots(slot.id);" "$P111" || fail "0111: the stock retry call (without force_clear) is replaced"
 grep -q "^+.*for (const auto & st : prompt_cache->states)" "$P111" || fail "0111: the slot is looked up in the prompt cache after the save"
 awk '/^\+ *if \(!cached\) \{/{c=1} c&&/^\+ *continue;/{ok=1; exit} END{exit !ok}' "$P111" || fail "0111: an uncached idle slot skips the clear (continue)"
 grep -q "^ *slot.prompt_clear();" "$P111" || fail "0111: the stock clear (context line) is still below the new check"

@@ -1,23 +1,31 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index f1367c7e5..eed176b28 100644
+index f1367c7e5..e18e35eb8 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -2113,6 +2113,10 @@ private:
+@@ -2108,11 +2108,17 @@ private:
+     }
+ 
+     // save idle slots (except id_slot_keep) to the prompt cache; with a unified KV cache, also clear them
+-    void cache_idle_slots(int32_t id_slot_keep = -1) {
++    // force_clear: clear kept (uncached) idle slots too; the restore retry needs their cells
++    void cache_idle_slots(int32_t id_slot_keep = -1, bool force_clear = false) {
+         if (!params_base.cache_idle_slots) {
              return;
          }
  
 +        // LLAMA_IDLE_KEEP_UNCACHED (default on, =0 = stock): with a unified KV cache, an idle slot whose state is NOT in the prompt cache after the
 +        // save (bigger than --cache-ram, or the allocation failed) keeps its cells instead of being cleared, so a long conversation is not lost
-+        // (and read again in full) just because another request started; when the pool runs out, try_clear_idle_slots() still purges it
++        // (and read again in full) just because another request started; it is cleared when the pool runs out (try_clear_idle_slots())
++        // or when a prompt-cache restore needs its cells (update_prompt_cache() retry, force_clear)
 +        static const bool keep_uncached = [] { const char * v = getenv("LLAMA_IDLE_KEEP_UNCACHED"); return !(v && v[0] == '0'); }();
          for (auto & slot : slots) {
              if (slot.id != id_slot_keep && !slot.is_processing()) {
                  SLT_TRC(slot, "%s", "saving idle slot to prompt cache\n");
-@@ -2122,6 +2126,23 @@ private:
+@@ -2122,6 +2128,23 @@ private:
                      prompt_cache->update();
                  }
  
-+                if (params_base.kv_unified && keep_uncached && slot.prompt.n_tokens() > 0) {
++                if (params_base.kv_unified && keep_uncached && !force_clear && slot.prompt.n_tokens() > 0) {
 +                    bool cached = false;
 +                    for (const auto & st : prompt_cache->states) {
 +                        if (st.prompt.tokens.size() == slot.prompt.tokens.size() &&
@@ -37,3 +45,14 @@ index f1367c7e5..eed176b28 100644
                  if (params_base.kv_unified) {
                      // [TAG_IDLE_SLOT_CLEAR]
                      slot.prompt_clear();
+@@ -2146,7 +2169,9 @@ private:
+             // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
+             // the cache entry is kept on failure, so free those slots and retry once
+             if (params_base.kv_unified && params_base.cache_idle_slots) {
+-                cache_idle_slots(slot.id);
++                // force_clear: a slot kept by LLAMA_IDLE_KEEP_UNCACHED is cleared here too, else the retry fails the same way
++                // and the cached conversation is read again from token 0
++                cache_idle_slots(slot.id, /*force_clear=*/true);
+ 
+                 SLT_INF(slot, "%s", "retrying prompt restore after clearing idle slots\n");
+ 
