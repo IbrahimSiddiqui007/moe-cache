@@ -9636,6 +9636,21 @@ def plugin_no_op_offload_stage(a, env, user_extra, stock, extra=()):
     return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
 
 
+def loop_block_guard_stage(env, model, stock, looped=None):
+    """ENGINE-1652 interim guard (2026-12-23): on a looped model (loop_meta: Inkling 2 Mini today) the plugin's long-prompt GPU block gives WRONG output: llama-perplexity
+    against stock, KLD 1.19-1.52 and the same top token 52-57 % at -ub 128 / 512 / 1024 on the laptop (RTX 4060 Laptop, b12969), in the experimental and the track 3
+    plugin alike; with the block off KLD 0.003 and 98 %; the task check 118 of 202 right against stock's 153. Until the block is fixed for these models the launcher turns
+    it off (MOE_CACHE_GPU_MIN_TOKENS=0) and says so. Prompts then run on the CPU expert executor, slower. A MOE_CACHE_GPU_MIN_TOKENS you set yourself wins (to test a
+    fix). Not for stock runs (no plugin). `looped` overrides the header read (tests). Returns env."""
+    if stock or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
+        return env
+    if not (looped if looped is not None else loop_meta(model) is not None):
+        return env
+    say("moe-cache: long-prompt GPU block off for this looped model (MOE_CACHE_GPU_MIN_TOKENS=0): it gives wrong answers here until it is fixed (ENGINE-1652); "
+        "prompts run on the CPU expert path and are slower; set MOE_CACHE_GPU_MIN_TOKENS yourself to override")
+    return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+
+
 def vulkan_listing(listing):
     """True when the server's own device list shows Vulkan devices and nothing else (LAUNCHER-1303 critic: where a looped model's relative-position bias is a dense buffer)."""
     kinds = re.findall(r"^\s+([A-Za-z]+)\d+: ", listing or "", re.M)
@@ -11850,6 +11865,7 @@ def _launch_plan(a, extra, argv, machine):
     if (a.hybrid or a.fast or getattr(a, "min_tokens_64", False)) and not os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
         env.append(("MOE_CACHE_GPU_MIN_TOKENS", "64"))
     env = plugin_no_op_offload_stage(a, env, user_extra, stock, extra)
+    env = loop_block_guard_stage(env, model, stock)
     env = block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe, a.exact)
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
