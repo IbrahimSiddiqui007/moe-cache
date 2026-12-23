@@ -51,6 +51,19 @@ int main() {
         CHECK(r1 < ((size_t) 1 << 30));                   // this test process holds far less than 1 GiB
     }
     // 4. the live RAM line takes the sampled MemAvailable (no read under the lock when a sample is there)
+    {   // PACKAGING-1658: a sample taken at the top of a group is tied to the cache before that group's reads, so the reads count as growth
+        s.mem_probe.thr.last = 0;
+        const bool sampled = s.probe_refresh();
+        CHECK(sampled);
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (sampled) { s.probe_take_base(); }             // what prepare_group does right after the lock
+        const size_t sample = s.mem_probe.rss.load();
+        s.resident_bytes += (size_t) 256 << 20;           // the group's reads (one flush), before tune() looks
+        CHECK(s.probe_rss() == sample + ((size_t) 256 << 20));
+        s.resident_bytes -= (size_t) 256 << 20;
+        CHECK(s.probe_rss() == sample);
+        s.mem_probe.thr.last = 0;
+    }
     {
         s.live_keep = 1;                                  // on, far below what is free
         s.mem_probe.thr.last = 0;
