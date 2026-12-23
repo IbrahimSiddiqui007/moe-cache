@@ -33,6 +33,10 @@ LAY = {"n_layers": 48, "expert_bytes_per_layer": 0.35e9, "other_bytes": 2e9, "ta
        "mtp_blocks": 0, "expert_bytes_by_layer": {i: 0.35e9 for i in range(48)}, "cpu_only_bytes": 0.6e9}
 KV_PER_TOKEN = 60e3          # bytes of KV per token (made up: 65k -> 3.9 GB)
 gguf_plan.model_layout = lambda path: dict(LAY)
+# the same layout as tensors, for gguf_plan.cpu_override_bytes (the per-tensor placement reader): each expert layer = down 0.175 GB + gate_up 0.175 GB
+TENSORS = [(f"blk.{i}.ffn_{k}_exps.weight", 0.175e9) for i in range(48) for k in ("down", "gate_up")] + [("token_embd.weight", 0.6e9), ("output.weight", 1.4e9)]
+gguf_plan.shards = lambda path: [path]
+gguf_plan.read_tensors = lambda path: list(TENSORS)
 gguf_plan.kv_bytes = lambda path, ctx, kv_q8=False, n_seq=4: ctx * KV_PER_TOKEN
 
 
@@ -103,6 +107,26 @@ d = mc.weights_ram_check(6 * GIB, 13.4 * GIB, 31.1 * GIB, ctx=65536, stock_path=
 check(d is not None and not d["warn"] and "28.8 GB table" in d["lines"][0], "Flash-Next on the PC case (plugin path): the table note, not the warning (the table's resident share is not measured)")
 d = mc.weights_ram_check(6 * GIB, 40 * GIB, 64 * GIB, ctx=65536, stock_path=False, table_bytes=28.8e9)
 check(d is None or not d["warn"], "Flash-Next on a 64 GB PC with 40 GiB free: no warning")
+
+# 8b. ENGINE-1639 review finding 4: the looped-model placement (--n-cpu-moe 0 + -ot holding layers by use count) counts its CPU-side experts.
+# Before: 0 bytes (only --n-cpu-moe was read). 20 of 48 layers by -ot = 7 GB + 0.6 GB embd = 7.6 GB; 9 GiB available -> room 5.6 GB: warned
+OT20 = "blk\\.(" + "|".join(str(i) for i in list(range(14)) + list(range(18, 24))) + ")\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
+CMD_OT = ["llama-server", "-m", "m.gguf", "-ngl", "99", "--n-cpu-moe", "0", "-ot", OT20, "-c", "65536"]
+d, say, same = stage(9 * GIB, CMD_OT)
+check(d is not None and d["warn"] and abs(d["need"] - (20 * 0.35e9 + 0.6e9)) < 1e6 and same, f"-ot placement: 20 CPU-side layers counted ({d and d['need']/1e9:.2f} GB, was 0.6)")
+DOWN20 = OT20.replace("ffn_(gate_up|gate|up|down)_exps", "ffn_down_exps")
+d, say, same = stage(4 * GIB, ["llama-server", "-m", "m.gguf", "-ngl", "99", "-ot", DOWN20])
+check(d is not None and abs(d["need"] - (20 * 0.175e9 + 0.6e9)) < 1e6, f"an -ot naming only ffn_down_exps counts only those tensors ({d and d['need']/1e9:.2f} GB, not 7.6)")
+r = gguf_plan.cpu_override_bytes("m.gguf", ["-ot", "blk\\.(0)\\.ffn_down_exps=CPU", "--n-cpu-moe", "2"])
+check(r and abs(r["bytes"] - 3 * 0.175e9 - 0.175e9) < 1, f"-ot then --n-cpu-moe: per tensor, first rule wins (layer 0 both, layer 1 both: {r and r['bytes']/1e9:.3f} GB)")
+r = gguf_plan.cpu_override_bytes("m.gguf", ["-ot", "blk\\.(1)\\.ffn_down_exps\\.weight=CUDA0", "--n-cpu-moe", "2"])
+check(r and abs(r["bytes"] - 3 * 0.175e9) < 1, "an earlier -ot to the GPU wins over --n-cpu-moe for that tensor (llama.cpp: the first match decides)")
+check(gguf_plan.cpu_override_bytes("m.gguf", ["-ot", "blk\\.(1"]) is None, "an -ot without '=' or an invalid regex: not known (None)")
+check(gguf_plan.cpu_override_bytes("m.gguf", ["--cpu-moe"])["bytes"] == 48 * 0.35e9, "--cpu-moe: every expert tensor")
+d, say, same = stage(9 * GIB, ["llama-server", "-m", "m.gguf", "-ngl", "99", "-ot", "blk\\.(1"])
+check(d is None and "could not read this plan's -ot / --n-cpu-moe placement" in say and same, "unreadable -ot: one line, no estimate (no silent 0)")
+d, say, same = stage(28 * GIB, CMD_OT)
+check(d is None and same, "-ot placement that fits: no line")
 
 # 9. a layout the reader cannot give: one line, no crash, nothing returned
 gguf_plan.model_layout = lambda path: (_ for _ in ()).throw(OSError("no file"))
