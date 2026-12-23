@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.10.3 (DRAFT for the owner: not released)
+
+| Area | Change |
+|---|---|
+| Launcher / wrong output on models with per-expert expert scales (ENGINE-1652, owner box E-295 "Off until fixed"; DRAFT for the owner: public text) | **Fix of a wrong-output bug.** On a model whose experts carry a per-expert scale (NVFP4 experts, for example Inkling 2 Mini), the plugin's long-prompt GPU block gave wrong answers: it uploads only the experts a prompt batch uses and renumbers them, but uploaded the scales unchanged, so each expert got another expert's scale. The launcher now turns the block off for such a model (`MOE_CACHE_GPU_MIN_TOKENS=0`) and says so at start; prompts of the experts on the CPU side then run on the CPU and are slower. `--hybrid`'s GPU bank goes off with it (it has the same flaw). Every plugin start gets it (server, learn, check, diffusion). A `MOE_CACHE_GPU_MIN_TOKENS` you set wins, with a WARNING. A plugin build that packs the scales (it reports `expert_scales=packed`) turns the guard off by itself. Measured on our laptop (RTX 4060 Laptop, llama.cpp b12969, a perplexity KL check against stock, one run each): block on KLD 1.19-1.62 against stock, block off 0.003. Models without expert scales are not affected. |
+
 ## 0.3.10.2 (2026-12-12)
 
 | Area | Change |

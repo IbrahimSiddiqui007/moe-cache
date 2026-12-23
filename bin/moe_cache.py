@@ -601,6 +601,23 @@ def lib_has_block_cap(lib):
     return _BLOCK_CAP_CACHE[key]
 
 
+_SCALE_PACK_CACHE = {}
+
+
+def lib_has_scale_pack(lib):
+    """ENGINE-1652 (S7): True when this plugin library packs per-expert expert scales correctly on its GPU paths; it then carries the plain string
+    `expert_scales=packed` (its start-up line). The interim guard (scale_block_guard_stage) switches itself off for such a library. False when missing,
+    unreadable or older. Read once per file."""
+    key = (lib, _file_id(lib))
+    if key not in _SCALE_PACK_CACHE:
+        try:
+            with open(lib, "rb") as f:
+                _SCALE_PACK_CACHE[key] = b"expert_scales=packed" in f.read()
+        except (OSError, TypeError):
+            _SCALE_PACK_CACHE[key] = False
+    return _SCALE_PACK_CACHE[key]
+
+
 def pick_lib(ls):
     """The plugin build in build*/ that matches the server's ggml, else the default build."""
     want = ls_api(ls)
@@ -4569,7 +4586,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
                         say(line)
             if getattr(a, "long_prompt", False) and not (ub_asked or "").isdigit() and getattr(a, "lp_kv", False):
                 kw["long_prompt"] = True
-            kw["plugin"] = getattr(a, "plan_plugin", True)          # the long-prompt GPU block only when the plugin runs (LAUNCHER-1177)
+            kw["plugin"] = getattr(a, "plan_plugin", True) and not getattr(a, "scale_guard", False)          # the long-prompt GPU block only when the plugin runs it (LAUNCHER-1177; ENGINE-1652 S4: not when guarded off)
             if kw["plugin"]:
                 from gguf_plan import model_shape, SCALABLE_SHAPES
                 if model_shape(model) in SCALABLE_SHAPES:          # LAUNCHER-1382: only these ask llama-server for its build
@@ -5763,7 +5780,7 @@ def _prefetch_switch_on(v):
 
 def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
     """ENGINE-029, stage "plugin environment": how the plugin is loaded (preload or backend path), the cache and memory settings of the plugin in environment form (RAM, cap, peers) and the memory cap the plan prints. --gpu-cache falls back to static layers when the plugin can only be loaded as a file. Returns (load settings, load method, gpu cache setting, environment, memory cap or None)."""
-    load, method = ([], "none (stock)") if stock else machine.load_env(ls, lib, a.load_method)
+    load, method = ([], "none (stock)") if stock else plugin_load_env(ls, lib, a.load_method, model, stock, machine=machine, say_line=False)
     if gcache != "off" and not stock and method == "path":
         # the plugin can feed llama.cpp's GPU cache only when preloaded; loaded as a file it would let the GPU read experts that are not in RAM (T7)
         say("moe-cache: --gpu-cache needs a llama-server that links its backends directly (LD_PRELOAD loading); this one loads them as files "
@@ -6033,7 +6050,7 @@ def long_prompt_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_
             return kv_q8, tuned, desk_kw, ub_asked             # the default mode would not have applied here (128k+ without --fast): nothing to say
         # critic 6b4a4fd3 LOW 3: the GPU block needs batches of MOE_CACHE_GPU_MIN_TOKENS+ tokens (32; 64 from 128k context), so a -ub below that does turn it off
         env_min = os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "")
-        gmin = int(env_min) if re.fullmatch(r"[0-9]+", env_min) else (64 if getattr(a, "min_tokens_64", False) else 32)
+        gmin = int(env_min) if re.fullmatch(r"[0-9]+", env_min) else 0 if getattr(a, "scale_guard", False) else (64 if getattr(a, "min_tokens_64", False) else 32)
         if re.fullmatch(r"[0-9]+", str(uba)) and gmin and int(uba) < gmin:
             block = (f"your -ub {uba} is also below the {gmin} tokens the plugin's long-prompt GPU block needs per batch, so prompt batches stay on the CPU too")
         else:
@@ -6842,8 +6859,105 @@ def plugin_no_op_offload_stage(a, env, user_extra, stock, extra=()):
         if (ours_nopo or ours_min_batch) and not env_has(env, "MOE_CACHE_GPU_MIN_TOKENS"):
             return env + [("MOE_CACHE_GPU_MIN_TOKENS", str(PLUGIN_GPU_MIN_TOKENS))]
         return env
-    say("moe-cache: your --no-op-offload also turns off the plugin's long-prompt GPU block (MOE_CACHE_GPU_MIN_TOKENS=0; before, the plugin ignored the flag); "
-        "set MOE_CACHE_GPU_MIN_TOKENS yourself to keep the block")
+    if not getattr(a, "scale_guard", False):          # ENGINE-1652 S8: the guard's own line says the block is off; no second line inviting to switch it back on
+        say("moe-cache: your --no-op-offload also turns off the plugin's long-prompt GPU block (MOE_CACHE_GPU_MIN_TOKENS=0; before, the plugin ignored the flag); "
+            "set MOE_CACHE_GPU_MIN_TOKENS yourself to keep the block")
+    return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+
+
+def expert_scale_tensors(model):
+    """ENGINE-1652: how many expert tensors of this GGUF carry a per-expert (or per-channel) scale: a `*_exps.scale` (scale_as, src[3]) or `*_exps.input_scale`
+    (scale_b, src[4]) tensor with more than one value (NVFP4 experts: [n_expert] F32, Inkling 2 Mini layers 0-19). Read from the tensor table's shapes (D2: the
+    byte gap to the next tensor is padded to the file's alignment, so a one-value scale would look bigger), not keyed on a model or type name. A one-value scale
+    is the same for every expert and does not count. 0 for any other model; None when the header cannot be read (the caller says so)."""
+    try:
+        planner_path()
+        from gguf_plan import read_tensor_shapes
+        n = 0
+        for part in model_parts(model):
+            for name, dims in read_tensor_shapes(part):
+                if "_exps." in name and name.endswith((".scale", ".input_scale")):
+                    prod = 1
+                    for d in dims:
+                        prod *= int(d)
+                    n += prod > 1
+        return n
+    except Exception:
+        return None
+
+
+def scale_guard_needed(model, lib, stock):
+    """ENGINE-1652: True when the launcher must turn the plugin's long-prompt GPU block off for this model: not stock, the model's experts carry per-expert
+    scales (expert_scale_tensors), the plugin library is not one that packs them (lib_has_scale_pack, S7), and no MOE_CACHE_GPU_MIN_TOKENS of yours. An
+    unreadable tensor table counts as scaled (safe side: right answers, slower prompts)."""
+    if stock or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
+        return False
+    n = expert_scale_tensors(model)
+    return (n is None or n > 0) and not lib_has_scale_pack(lib)
+
+
+def scale_guard_line(a=None, n_cpu_side=True):
+    """The one start line of the guard (S3, S5): what is off, why, what it costs, how to override. a: the launch args (for --hybrid), n_cpu_side: whether any
+    expert stays on the CPU side (only then are prompts slower)."""
+    cost = "prompt batches of the experts on the CPU side run on the CPU and are slower" if n_cpu_side else "no expert is on the CPU side, so nothing is slower"
+    hyb = "; --hybrid's GPU bank is off too (it has the same flaw)" if getattr(a, "hybrid", False) else ""
+    return ("moe-cache: long-prompt GPU block off for this model (MOE_CACHE_GPU_MIN_TOKENS=0): its experts carry per-expert scales (NVFP4), which this plugin "
+            f"build reads wrongly on the GPU (ENGINE-1652){hyb}; {cost}; a MOE_CACHE_GPU_MIN_TOKENS you set wins")
+
+
+def scale_guard_warning(model, lib, stock):
+    """S2: the WARNING when YOUR MOE_CACHE_GPU_MIN_TOKENS (over 0) keeps the block on for a model it gives wrong answers on. None when it does not apply
+    (also with MOE_CACHE_GPU_PACK=0, which uploads whole tensors and is right, L12)."""
+    v = (os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") or "").strip()
+    if stock or not v or not re.fullmatch(r"[0-9]+", v) or int(v) == 0 or (os.environ.get("MOE_CACHE_GPU_PACK") or "").strip() == "0":
+        return None
+    n = expert_scale_tensors(model)
+    if not (n is None or n > 0) or lib_has_scale_pack(lib):
+        return None
+    return (f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={v} keeps the long-prompt GPU block on for this model, whose experts carry per-expert scales "
+            "(NVFP4): this plugin build gives wrong answers there (ENGINE-1652); unset it, or set MOE_CACHE_GPU_PACK=0 as well")
+
+
+def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=True):
+    """ENGINE-1652 (B1): the one way a plugin start gets its load environment: load_env plus the expert-scale guard (MOE_CACHE_GPU_MIN_TOKENS=0) and its line,
+    or the S2 warning. Every plugin start goes through here (server via memory_env_stage, learn, check / doctor, diffusion); tests/inkling_loop_test.py fails
+    when bin/ calls load_env anywhere else. Returns (load, method)."""
+    load, method = (machine.load_env if machine is not None else load_env)(ls, lib, method)
+    if not model:                  # no model (a device probe): nothing to guard
+        return load, method
+    if scale_guard_needed(model, lib, stock):
+        if say_line:
+            say(scale_guard_line())
+        load = [(k, v) for k, v in load if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+    elif say_line:
+        w = scale_guard_warning(model, lib, stock)
+        if w:
+            say(w)
+    return load, method
+
+
+def scale_block_guard_stage(env, model, stock, scaled=None, a=None, n_cpu_side=True, lib=None):
+    """ENGINE-1652 interim guard (2026-12-23, owner box E-295 "Off until fixed"): when the model's experts carry a per-expert scale (NVFP4; expert_scale_tensors), the
+    plugin's long-prompt GPU block gives WRONG output: it uploads only the used experts and renumbers their ids but uploads the scale unchanged, so the GPU reads
+    another expert's scale. Measured on Inkling 2 Mini (perplexity KL check against stock, laptop RTX 4060 Laptop, b12969): KLD 1.19-1.62, the same top token 51-57 %,
+    in the experimental and the track 3 plugin alike; block off KLD 0.003 and 98 %; the task check 118 of 202 right against stock's 153. Models without expert
+    scales (Qwen) match stock's own GPU path exactly (prefill-1 fair KL). The launcher turns the block off (MOE_CACHE_GPU_MIN_TOKENS=0) for such models and says
+    so, once, as the last word on the variable (after the looped-model rule's 32, --fast's 64 and the --no-op-offload stage). It switches itself off for a plugin
+    build that packs the scales (lib_has_scale_pack, S7). A MOE_CACHE_GPU_MIN_TOKENS you set yourself wins, with a WARNING (S2). Not for stock runs. `scaled`
+    overrides the decision (tests); else a.scale_guard (set once in _launch_plan) or scale_guard_needed. Returns env."""
+    if stock:
+        return env
+    if scaled is None:
+        scaled = getattr(a, "scale_guard", None) if a is not None and hasattr(a, "scale_guard") else scale_guard_needed(model, lib, stock)
+    elif os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
+        scaled = False
+    if not scaled:
+        w = scale_guard_warning(model, lib, stock) if lib is not None and os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") else None
+        if w:
+            say(w)
+        return env
+    if not getattr(a, "cpu_only", False):          # S5: with --cpu-only there is no GPU and nothing to say
+        say(scale_guard_line(a, n_cpu_side))
     return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
 
 
@@ -8340,6 +8454,7 @@ def _launch_plan(a, extra, argv, machine):
         extra += ["--slot-save-path", slotdir]
     profile = profile_stage(a, model, pname, dry)
     load, method, gcache, env, cap = memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine)
+    a.scale_guard = scale_guard_needed(model, lib, method == "none (stock)")      # ENGINE-1652: decided once, before the stages that plan or describe the block
     dev_listing = listing if listing is not None else machine.list_devices(ls)        # the server's own device list (Linux gives None up to here)
     a.cuda_listing = cuda_only_listing(dev_listing)
     a.vulkan_listing = vulkan_listing(dev_listing)          # LAUNCHER-1303 critic: a looped model's bias is counted only on Vulkan (loop_bias_dense)
@@ -8378,7 +8493,8 @@ def _launch_plan(a, extra, argv, machine):
     if (a.hybrid or a.fast or getattr(a, "min_tokens_64", False)) and not os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
         env.append(("MOE_CACHE_GPU_MIN_TOKENS", "64"))
     env = plugin_no_op_offload_stage(a, env, user_extra, stock, extra)
-    env = block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe, a.exact)
+    env = scale_block_guard_stage(env, model, stock, a=a, n_cpu_side=str(ncmoe) != "0", lib=lib)
+    env = block_cap_stage(env, tuned, stock or getattr(a, "scale_guard", False), ncmoe_user, ncmoe, a.exact)      # ENGINE-1652 S4: no block room to cap when the block is off
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
     # LAUNCHER-1473: the size of a conversation's saved state (KV type as planned so far): the start says how long a conversation the cache holds
@@ -9967,7 +10083,7 @@ def learn(argv):
     import tempfile
     logf = tempfile.NamedTemporaryFile(prefix="moe-cache-learn.", suffix=".log", delete=False)
     say(f"learning from {len(prompts)} prompts, {a.tokens} tokens each; profile -> {out}")
-    load, _ = load_env(a.llama_server, lib, a.load_method)
+    load, _ = plugin_load_env(a.llama_server, lib, a.load_method, a.model)      # ENGINE-1652 (B1): the expert-scale guard too
     env = dict(os.environ, **dict(load + [("MOE_CACHE_SIZE_GIB", "auto"), ("MOE_CACHE_RAM_GIB", ram_gib(a.ram)), ("MOE_CACHE_GGUF", a.model), ("MOE_CACHE_PROFILE", out)]))
     cmd = [a.llama_server, "-m", a.model, "-ngl", "99", "--n-cpu-moe", a.n_cpu_moe, "-c", "4096", "-fa", "on", "--load-mode", "mmap", "--no-warmup",
            "--port", str(a.port), "--seed", "42"]
@@ -10224,7 +10340,7 @@ def check(argv):
         elif want and have:
             ok("plugin build", f"build api{have}, the one this llama-server needs")
         if lsp:
-            load, method = load_env(lsp, lib)
+            load, method = plugin_load_env(lsp, lib, "auto", a.model, say_line=False)      # ENGINE-1652 (B1): run_check reuses this load
             probe = ""
             try:
                 out = subprocess.run([lsp, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=dict(os.environ, **dict(load)))
@@ -10536,7 +10652,7 @@ def diffusion_plan(a, extra, cli, lib, stock, size, avail):
     env = []
     method = "none (stock)"
     if not stock:
-        load, method = load_env(cli, lib, a.load_method)
+        load, method = plugin_load_env(cli, lib, a.load_method, a.model)      # ENGINE-1652 (B1): the expert-scale guard too
         env = load + [("MOE_CACHE_SIZE_GIB", "auto"), ("MOE_CACHE_GGUF", a.model)]
         if a.ram:
             env.append(("MOE_CACHE_RAM_GIB", ram_gib(a.ram)))
