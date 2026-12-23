@@ -88,6 +88,7 @@ grep -q 'const bool usable = framed && ggml_vk_pipeline_cache_header_ok(data, de
 grep -q 'err = ggml_vk_pipeline_cache_write(d.pipeline_cache_path, data);' "$P110" || fail "0110: the save must go through the one writer"
 grep -q '^+        ggml_vk_pipeline_cache_save(\*this);' "$P110" || fail "0110: the exit save must go through the same save"
 grep -q 'ggml_vk_pipeline_cache_save(\*((ggml_backend_vk_context \*) backend->context)->device);' "$P110" || fail "0110: the graph save must go through the same save"
+grep -q 'GGML_LOG_WARN("ggml_vulkan: pipeline cache %s (%s; GGML_VK_PIPELINE_CACHE_DIR)' "$P110" || fail "0110: the state line must be a warning so it shows at llama-server's default log level (prefill-1 12-23)"
 [ "$(grep -c 'ggml_fopen(.*"wb")\|\.exit\.tmp\|std::remove(' "$P110")" = 0 ] || fail "0110: a writer outside ggml_vk_pipeline_cache_write (fixed temporary name or non-exclusive open) is back"
 grep -q '!d.pipeline_cache_warned.exchange(true)' "$P110" || fail "0110: a failed save must warn once"
 grep -q 'ggml_vk_pipeline_cache_sweep(dir, std::chrono::hours(1))' "$P110" || fail "0110 (DECODE-1662): the open must remove our own temporary files older than 1 h"
