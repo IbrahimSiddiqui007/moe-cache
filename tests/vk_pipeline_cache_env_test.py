@@ -60,6 +60,10 @@ if os.name != "nt":
     open(WANT, "w").close()
     check(get([], ls=PL) == [] and "off (" in OUT[0], "a file in place of the folder: not used, said")
     os.remove(WANT)
+check(mc.vk_pipeline_cache_dir(windows=True, env={"LOCALAPPDATA": r"C:\\Users\\u\\AppData\\Local"}) == os.path.join(r"C:\\Users\\u\\AppData\\Local", "moe-cache", "vk-pipeline-cache"),
+      "Windows: the folder is under %LOCALAPPDATA% (per user)")
+check(mc.vk_pipeline_cache_dir(windows=True, env={}) == WANT, "Windows without LOCALAPPDATA: the launcher's cache folder")
+check(mc.vk_pipeline_cache_dir(windows=False, env={"LOCALAPPDATA": "x"}) == WANT, "Linux: the launcher's cache folder (LOCALAPPDATA ignored)")
 os.environ["GGML_VK_PIPELINE_CACHE_DIR"] = "/my/vkc"
 check(get([], ls=PL) == [] and len(lines()) == 1 and "/my/vkc" in lines()[0] and "kept" in lines()[0], "user folder: not added twice (it reaches the server from the environment), one 'kept' line")
 check(get(["--exact"], ls=PL) == [] and "kept" in OUT[0], "user folder with --exact: the user's word wins")

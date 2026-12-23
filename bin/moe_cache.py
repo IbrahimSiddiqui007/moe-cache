@@ -8705,6 +8705,16 @@ def _prefetch_switch_on(v):
 VK_PIPELINE_CACHE_SUB = "vk-pipeline-cache"
 
 
+def vk_pipeline_cache_dir(windows=None, env=None):
+    """PATCH-1648 (engine-b2 12-23, critic_e97c669356db M1): the folder is the user's own. Linux: <CACHE_DIR>/vk-pipeline-cache (XDG_CACHE_HOME, the install's own cache, or
+    ~/.cache). Windows: %LOCALAPPDATA%\\moe-cache\\vk-pipeline-cache (per user; patch 0110 uses the folder as given there), CACHE_DIR when LOCALAPPDATA is not set."""
+    windows = (os.name == "nt") if windows is None else windows
+    env = os.environ if env is None else env
+    if windows and (env.get("LOCALAPPDATA") or "").strip():
+        return os.path.join(env["LOCALAPPDATA"], "moe-cache", VK_PIPELINE_CACHE_SUB)
+    return os.path.join(CACHE_DIR, VK_PIPELINE_CACHE_SUB)
+
+
 def vk_pipeline_cache_private_dir(d):
     """PATCH-1648 (main 12-23, 0110 review): the pipeline cache folder is the user's own and private. It is made here (mode 0700 on Linux, under the user's cache folder,
     never a shared temp folder; patch 0110 would otherwise make it with the umask). On Linux a folder that is a link, not a folder, not owned by this user, or open to group
@@ -8747,7 +8757,7 @@ def vk_pipeline_cache_stage(a, ls, env):
     if getattr(a, "exact", False) or getattr(a, "no_vk_pipeline_cache", False):
         say("moe-cache: Vulkan pipeline cache: off (" + ("--exact" if getattr(a, "exact", False) else "--no-vk-pipeline-cache") + "): llama.cpp compiles its GPU pipelines again in the first request of each start")
         return None
-    d = os.path.join(CACHE_DIR, VK_PIPELINE_CACHE_SUB)
+    d = vk_pipeline_cache_dir()
     why = vk_pipeline_cache_private_dir(d)
     if why:
         say(f"moe-cache: Vulkan pipeline cache: off ({why}); llama.cpp compiles its GPU pipelines again in the first request of each start")
