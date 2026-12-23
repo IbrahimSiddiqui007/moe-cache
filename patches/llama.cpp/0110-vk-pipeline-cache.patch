@@ -1,17 +1,26 @@
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
-index c88d4a9..dd60a7f 100644
+index c88d4a9..3c2a903 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
-@@ -82,6 +82,8 @@ typedef struct VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT {
+@@ -82,6 +82,17 @@ typedef struct VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT {
  #include <future>
  #include <condition_variable>
  #include <thread>
 +#include <atomic>
 +#include <filesystem>
++#include <cerrno>
++#include <fcntl.h>
++#include <sys/stat.h>
++#if defined(_WIN32)
++# include <io.h>
++# include <process.h>
++#else
++# include <unistd.h>
++#endif
  
  #if defined(_MSC_VER)
  # define NOMINMAX 1
-@@ -813,6 +815,12 @@ struct vk_device_struct {
+@@ -813,6 +824,13 @@ struct vk_device_struct {
      std::mutex compile_mutex;
      std::condition_variable compile_cv;
  
@@ -20,22 +29,26 @@ index c88d4a9..dd60a7f 100644
 +    std::string pipeline_cache_path;
 +    std::mutex pipeline_cache_mutex;           // one save at a time
 +    std::atomic<uint32_t> pipeline_cache_new {0};   // pipelines compiled since the last save
++    std::atomic<bool> pipeline_cache_warned {false};  // a failed save is reported once
 +
      uint32_t debug_cmdbuf_idx {};
  
      vk::PhysicalDevice physical_device;
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 8975eba..cd2e5a4 100644
+index 8975eba..568df0e 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -659,6 +659,106 @@ static void ggml_vk_init_iq_grids(vk_device & device) {
+@@ -659,6 +659,241 @@ static void ggml_vk_init_iq_grids(vk_device & device) {
      ggml_vk_buffer_write(device->iq_grid_buf, 0, grids.get(), sizeof(vk_iq_grids));
  }
  
 +// 0110 (DECODE-1385): a VkPipelineCache on disk, opt-in with GGML_VK_PIPELINE_CACHE_DIR=<folder> (unset or empty = off, the stock behaviour).
-+// One file per device and driver: <folder>/ggml-vk-<vendor>-<device>-<driver version>-<pipelineCacheUUID>.cache. The file is used only when its
-+// Vulkan header names this device and driver (any other file is ignored and replaced); it is written to a temporary name and renamed, after a graph
-+// that compiled new pipelines and when the device is destroyed. The driver gets the same pipelines either way: only their compile time changes.
++// One file per device and driver: <folder>/ggml-vk-<vendor>-<device>-<driver version>-<pipelineCacheUUID>.cache. The file holds our 24-byte frame
++// (magic, length and checksum of the driver's bytes) and then the driver's bytes; they reach the driver only when the frame matches and their Vulkan
++// header names this device and driver, so a file that is cut short, damaged or for another driver is ignored and replaced. Each save writes a
++// temporary file of its own (process id and a counter, created exclusive, mode 0600) and renames it over the old file, after a graph that compiled
++// new pipelines and when the device is destroyed. The folder is created with mode 0700; an existing one must belong to this user and must not be
++// writable by others (POSIX). The driver gets the same pipelines either way: only their compile time changes.
 +static std::string ggml_vk_pipeline_cache_name(const vk::PhysicalDeviceProperties & p) {
 +    char head[64];
 +    snprintf(head, sizeof(head), "ggml-vk-%04x-%04x-%08x-", p.vendorID, p.deviceID, p.driverVersion);
@@ -59,24 +72,162 @@ index 8975eba..cd2e5a4 100644
 +           memcmp(data.data() + 16, p.pipelineCacheUUID, VK_UUID_SIZE) == 0;
 +}
 +
++static const char     ggml_vk_pc_magic[8] = { 'g', 'g', 'm', 'l', 'v', 'k', 'p', '1' };
++static const size_t   ggml_vk_pc_frame    = 24;              // magic, payload length (u64), FNV-1a 64 of the payload (u64)
++static const uint64_t ggml_vk_pc_max      = 1ull << 30;      // a file above 1 GiB is not read
++
++static uint64_t ggml_vk_pipeline_cache_sum(const uint8_t * p, size_t n) {
++    uint64_t h = 1469598103934665603ull;
++    for (size_t i = 0; i < n; i++) {
++        h = (h ^ p[i]) * 1099511628211ull;
++    }
++    return h;
++}
++
++static std::vector<uint8_t> ggml_vk_pipeline_cache_wrap(const std::vector<uint8_t> & data) {
++    std::vector<uint8_t> out(ggml_vk_pc_frame + data.size());
++    const uint64_t n = data.size(), sum = ggml_vk_pipeline_cache_sum(data.data(), data.size());
++    memcpy(out.data(), ggml_vk_pc_magic, 8);
++    memcpy(out.data() + 8, &n, 8);
++    memcpy(out.data() + 16, &sum, 8);
++    if (!data.empty()) {
++        memcpy(out.data() + ggml_vk_pc_frame, data.data(), data.size());
++    }
++    return out;
++}
++
++// the driver's bytes of a file written by ggml_vk_pipeline_cache_wrap; false (and data empty) when the frame, the length or the checksum does not match
++static bool ggml_vk_pipeline_cache_unwrap(const std::vector<char> & file, std::vector<char> & data) {
++    data.clear();
++    if (file.size() < ggml_vk_pc_frame || memcmp(file.data(), ggml_vk_pc_magic, 8) != 0) {
++        return false;
++    }
++    uint64_t n, sum;
++    memcpy(&n, file.data() + 8, 8);
++    memcpy(&sum, file.data() + 16, 8);
++    if (n != file.size() - ggml_vk_pc_frame || sum != ggml_vk_pipeline_cache_sum((const uint8_t *) file.data() + ggml_vk_pc_frame, (size_t) n)) {
++        return false;
++    }
++    data.assign(file.begin() + ggml_vk_pc_frame, file.end());
++    return true;
++}
++
++// writes the framed bytes to a temporary file that only this call uses and renames it over path; "" on success, else what failed.
++// Two servers saving at the same time each rename a whole file of their own: the last rename wins, no file is ever a mix of both.
++static std::string ggml_vk_pipeline_cache_write(const std::string & path, const std::vector<uint8_t> & data) {
++    static std::atomic<uint64_t> seq {0};
++#if defined(_WIN32)
++    const long pid = (long) _getpid();
++#else
++    const long pid = (long) getpid();
++#endif
++    const std::string tmp = path + "." + std::to_string(pid) + "-" + std::to_string(seq++) + ".tmp";
++    const std::filesystem::path tp = std::filesystem::u8path(tmp);
++#if defined(_WIN32)
++    const int fd = _wopen(tp.wstring().c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
++#else
++    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
++#endif
++    if (fd < 0) {
++        return "cannot create " + tmp + ": " + strerror(errno);
++    }
++    const std::vector<uint8_t> framed = ggml_vk_pipeline_cache_wrap(data);
++    std::string err;
++    size_t off = 0;
++    while (off < framed.size()) {
++#if defined(_WIN32)
++        const long w = _write(fd, framed.data() + off, (unsigned) std::min<size_t>(framed.size() - off, (size_t) 1 << 30));
++#else
++        const long w = (long) write(fd, framed.data() + off, framed.size() - off);
++#endif
++        if (w < 0 && errno == EINTR) {
++            continue;
++        }
++        if (w <= 0) {
++            err = std::string("write failed: ") + (w < 0 ? strerror(errno) : "no progress");
++            break;
++        }
++        off += (size_t) w;
++    }
++#if defined(_WIN32)
++    const int cr = _close(fd);
++#else
++    const int cr = close(fd);
++#endif
++    if (cr != 0 && err.empty()) {
++        err = std::string("close failed: ") + strerror(errno);
++    }
++    std::error_code ec;
++    if (err.empty()) {
++        std::filesystem::rename(tp, std::filesystem::u8path(path), ec);      // replaces the old file in one step
++        if (ec) {
++            err = "rename failed: " + ec.message();
++        }
++    }
++    if (!err.empty()) {
++        std::filesystem::remove(tp, ec);         // a wide-character path on Windows: UTF-8 names work
++    }
++    return err;
++}
++
++// "" when dir can hold the cache: created if missing (mode 0700 on POSIX); an existing folder must belong to this user and not be writable by
++// group or others, so a shared folder such as /tmp, where anyone can plant a file the driver would read, is refused
++static std::string ggml_vk_pipeline_cache_dir_check(const std::string & dir) {
++    const std::filesystem::path d = std::filesystem::u8path(dir);
++    std::error_code ec;
++    const bool existed = std::filesystem::exists(d, ec);
++    std::filesystem::create_directories(d, ec);
++    if (!std::filesystem::is_directory(d, ec)) {
++        return "cannot create the folder " + dir + (ec ? ": " + ec.message() : "");
++    }
++#if !defined(_WIN32)
++    if (!existed && chmod(dir.c_str(), 0700) != 0) {
++        return "cannot make the folder " + dir + " private: " + strerror(errno);
++    }
++    struct stat st;
++    if (stat(dir.c_str(), &st) != 0) {
++        return "cannot read the folder " + dir + ": " + strerror(errno);
++    }
++    if (st.st_uid != geteuid()) {
++        return "the folder " + dir + " belongs to another user";
++    }
++    if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
++        return "the folder " + dir + " is writable by other users (use a private folder, mode 0700)";
++    }
++#else
++    (void) existed;
++#endif
++    return "";
++}
++
 +static void ggml_vk_pipeline_cache_open(vk_device & device) {
 +    const char * dir = getenv("GGML_VK_PIPELINE_CACHE_DIR");
 +    if (dir == nullptr || *dir == '\0') {
 +        return;
 +    }
-+    std::error_code ec;
-+    std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
++    const std::string why = ggml_vk_pipeline_cache_dir_check(dir);
++    if (!why.empty()) {
++        GGML_LOG_WARN("ggml_vulkan: pipeline cache off: %s (GGML_VK_PIPELINE_CACHE_DIR)\n", why.c_str());
++        return;
++    }
 +    device->pipeline_cache_path = (std::filesystem::u8path(dir) / ggml_vk_pipeline_cache_name(device->properties)).u8string();
-+    std::vector<char> data;
++    std::vector<char> file;
++    bool too_big = false;
 +    if (FILE * f = ggml_fopen(device->pipeline_cache_path.c_str(), "rb")) {
 +        char buf[1 << 16];
 +        size_t n;
 +        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
-+            data.insert(data.end(), buf, buf + n);
++            if (file.size() + n > ggml_vk_pc_max + ggml_vk_pc_frame) {
++                too_big = true;
++                break;
++            }
++            file.insert(file.end(), buf, buf + n);
 +        }
 +        fclose(f);
 +    }
-+    const bool usable = ggml_vk_pipeline_cache_header_ok(data, device->properties);
++    std::vector<char> data;
++    const bool framed = !too_big && ggml_vk_pipeline_cache_unwrap(file, data);
++    const bool usable = framed && ggml_vk_pipeline_cache_header_ok(data, device->properties);
 +    vk::PipelineCacheCreateInfo ci;
 +    if (usable) {
 +        ci.initialDataSize = data.size();
@@ -93,49 +244,43 @@ index 8975eba..cd2e5a4 100644
 +            return;
 +        }
 +    }
-+    GGML_LOG_INFO("ggml_vulkan: pipeline cache %s (%s; GGML_VK_PIPELINE_CACHE_DIR)\n", device->pipeline_cache_path.c_str(),
-+                  usable ? (std::to_string(data.size() / 1024) + " KiB loaded").c_str() : data.empty() ? "new" : "old file is for another device or driver: replaced");
++    const std::string state = usable ? std::to_string(data.size() / 1024) + " KiB loaded"
++                            : file.empty() && !too_big ? std::string("new")
++                            : !framed ? std::string("old file is damaged, cut short or in an older format: replaced")
++                            : std::string("old file is for another device or driver: replaced");
++    GGML_LOG_INFO("ggml_vulkan: pipeline cache %s (%s; GGML_VK_PIPELINE_CACHE_DIR)\n", device->pipeline_cache_path.c_str(), state.c_str());
 +}
 +
-+// write the cache when pipelines were compiled since the last write (or always, when forced and anything is in it); never throws
-+static void ggml_vk_pipeline_cache_save(vk_device & device, bool force) {
-+    if (!device->pipeline_cache || (!force && device->pipeline_cache_new.load() == 0)) {
++// writes the cache when pipelines were compiled since the last write; never throws; the first failed write prints one warning
++static void ggml_vk_pipeline_cache_save(vk_device_struct & d) {
++    if (!d.pipeline_cache || d.pipeline_cache_new.load() == 0) {
 +        return;
 +    }
-+    std::lock_guard<std::mutex> lock(device->pipeline_cache_mutex);
-+    const uint32_t n_new = device->pipeline_cache_new.exchange(0);
-+    if (!force && n_new == 0) {
++    std::lock_guard<std::mutex> lock(d.pipeline_cache_mutex);
++    if (d.pipeline_cache_new.exchange(0) == 0) {
 +        return;
 +    }
++    std::string err;
 +    try {
-+        const std::vector<uint8_t> data = device->device.getPipelineCacheData(device->pipeline_cache);
++        const std::vector<uint8_t> data = d.device.getPipelineCacheData(d.pipeline_cache);
 +        if (data.empty()) {
 +            return;
 +        }
-+        const std::string tmp = device->pipeline_cache_path + "." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + ".tmp";
-+        FILE * f = ggml_fopen(tmp.c_str(), "wb");
-+        if (!f) {
-+            return;
-+        }
-+        const bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
-+        if (fclose(f) != 0 || !ok) {
-+            std::remove(tmp.c_str());
-+            return;
-+        }
-+        std::error_code ec;
-+        std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(device->pipeline_cache_path), ec);     // replaces the old file in one step
-+        if (ec) {
-+            std::remove(tmp.c_str());
-+        }
++        err = ggml_vk_pipeline_cache_write(d.pipeline_cache_path, data);
++    } catch (const std::exception & e) {
++        err = e.what();
 +    } catch (...) {
-+        // a cache that cannot be written only costs the compile time next start
++        err = "unknown error";
++    }
++    if (!err.empty() && !d.pipeline_cache_warned.exchange(true)) {
++        GGML_LOG_WARN("ggml_vulkan: pipeline cache %s not saved (%s); it works for this run only (shown once)\n", d.pipeline_cache_path.c_str(), err.c_str());
 +    }
 +}
 +
  static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipeline, size_t spv_size, const void* spv_data, const std::string entrypoint,
                                           uint32_t parameter_count, std::array<uint32_t, 3> wg_denoms, std::vector<uint32_t> specialization_constants,
                                           bool disable_robustness, bool require_full_subgroups, uint32_t required_subgroup_size) {
-@@ -863,7 +963,10 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
+@@ -863,7 +1098,10 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
  #endif
  
      try {
@@ -147,7 +292,7 @@ index 8975eba..cd2e5a4 100644
      } catch (const vk::SystemError& e) {
          std::cerr << "ggml_vulkan: compute pipeline creation failed for " << pipeline->name << ": " << e.what() << std::endl;
          throw;
-@@ -6503,6 +6606,7 @@ vk_device ggml_vk_get_device(size_t idx) {
+@@ -6503,6 +6741,7 @@ vk_device ggml_vk_get_device(size_t idx) {
                                   (device->subgroup_size == 32 && device->coopmat_support_16x16x16_f32acc && (getenv("GGML_VK_FORCE_XE_FA") != nullptr)));
  #endif
  
@@ -155,39 +300,23 @@ index 8975eba..cd2e5a4 100644
          ggml_vk_load_shaders(device);
  
          // Prefer a dedicated transfer queue on AMD dGPUs (non-GCN) when graphics queue use is disabled.
-@@ -19295,7 +19399,9 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
+@@ -19295,7 +19534,9 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
  
  static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
      try {
 -        return ggml_backend_vk_graph_compute_impl(backend, cgraph);
 +        const ggml_status st = ggml_backend_vk_graph_compute_impl(backend, cgraph);
-+        ggml_vk_pipeline_cache_save(((ggml_backend_vk_context *) backend->context)->device, false);     // 0110: only when this graph compiled new pipelines
++        ggml_vk_pipeline_cache_save(*((ggml_backend_vk_context *) backend->context)->device);     // 0110: only when this graph compiled new pipelines
 +        return st;
      } catch (const vk::OutOfDeviceMemoryError & e) {
          return ggml_vk_compute_failure(backend, e.what(), GGML_STATUS_ALLOC_FAILED);
      } catch (const vk::OutOfHostMemoryError & e) {
-@@ -21395,6 +21501,28 @@ vk_device_struct::~vk_device_struct() {
+@@ -21395,6 +21636,12 @@ vk_device_struct::~vk_device_struct() {
      }
      all_pipelines.clear();
  
 +    if (pipeline_cache) {       // 0110: the last pipelines of this run, then the cache object
-+        if (pipeline_cache_new.load() > 0) {
-+            try {
-+                const std::vector<uint8_t> data = device.getPipelineCacheData(pipeline_cache);
-+                const std::string tmp = pipeline_cache_path + ".exit.tmp";
-+                if (FILE * f = ggml_fopen(tmp.c_str(), "wb")) {
-+                    const bool ok = !data.empty() && fwrite(data.data(), 1, data.size(), f) == data.size();
-+                    if (fclose(f) == 0 && ok) {
-+                        std::error_code ec;
-+                        std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(pipeline_cache_path), ec);
-+                        if (ec) { std::remove(tmp.c_str()); }
-+                    } else {
-+                        std::remove(tmp.c_str());
-+                    }
-+                }
-+            } catch (...) {
-+            }
-+        }
++        ggml_vk_pipeline_cache_save(*this);
 +        device.destroyPipelineCache(pipeline_cache);
 +        pipeline_cache = nullptr;
 +    }
