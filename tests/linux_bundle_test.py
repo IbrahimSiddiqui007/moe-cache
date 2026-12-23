@@ -2,7 +2,7 @@
 """The Linux tarball's bundled official llama.cpp (tools/bundle_llama_linux.sh, launcher search dirs, install.sh): a fake llama.cpp tarball, no network,
 no model, no compiler. Linux only (the bundle script is bash).
    python3 tests/linux_bundle_test.py"""
-import hashlib, io, os, shutil, socket, subprocess, sys, tarfile, tempfile, time
+import functools, hashlib, http.server, io, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="moe-linbundle-")
@@ -40,7 +40,9 @@ script = os.path.join(HERE, "tools", "bundle_llama_linux.sh")
 lic = os.path.join(HERE, "LICENSE")
 # offline (TOOLS-1653): downloads go to a loopback port nothing listens on, so the wrong-sha case fails at once instead of fetching from GitHub (it hit the 120 s timeout on CI)
 _s = socket.socket(); _s.bind(("127.0.0.1", 0)); CLOSED = _s.getsockname()[1]; _s.close()
-env = dict(os.environ, LLAMA_LICENSE_FILE=lic, CI_FETCH_TRIES="1", CI_FETCH_WAIT="0", LLAMA_RELEASE_BASE=f"http://127.0.0.1:{CLOSED}/releases")
+# a proxy from the caller's environment would get the loopback request (critic 13627834 #3): the proxy variables are dropped and loopback is never proxied
+env = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
+env.update(LLAMA_LICENSE_FILE=lic, CI_FETCH_TRIES="1", CI_FETCH_WAIT="0", LLAMA_RELEASE_BASE=f"http://127.0.0.1:{CLOSED}/releases", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
 
 def run(dest, tag, name, digest, cache_dir=cache):
     return subprocess.run(["bash", script, dest, tag, name, digest, cache_dir], capture_output=True, text=True, env=env, timeout=120)
@@ -57,8 +59,27 @@ check(subprocess.run([os.path.join(llama, "llama-server"), "--version"], capture
 
 dest2 = os.path.join(TMP, "dest-badsha")
 t0 = time.monotonic(); r = run(dest2, "b99999", asset, "0" * 64); took = time.monotonic() - t0
-check(took < 30 and "127.0.0.1" in r.stdout, f"the wrong-sha case stays offline: it tried only the local closed port and took {took:.1f} s")
-check(r.returncode != 0 and "sha256 does not match" in r.stdout and not os.path.exists(os.path.join(dest2, "llama")), "a download that does not match the pinned sha256 is refused, nothing is copied")
+hosts = re.findall(r"\(host ([^)\s]+)\)", r.stdout)       # fetch.sh names the host of every failed try
+check(took < 30 and set(hosts) == {f"127.0.0.1:{CLOSED}"} and "github" not in r.stdout.lower(),
+      f"the wrong-sha case stays offline: one try, at the local closed port only ({hosts}), {took:.1f} s")
+check(r.returncode != 0 and "sha256 does not match" in r.stdout and not os.path.exists(os.path.join(dest2, "llama")),
+      "a cached asset that does not match the pinned sha256, with no download to replace it, is refused, nothing is copied")
+
+# a download that completes but is not the pinned file (fetch.sh's sha256-mismatch branch; critic 13627834 #1): a local server hands out a wrong tarball
+srv_root = os.path.join(TMP, "srv"); os.makedirs(os.path.join(srv_root, "releases", "b99999"))
+make_tgz(os.path.join(srv_root, "releases", "b99999", asset), with_server=False)          # not the pinned bytes
+class _Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=srv_root))
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+cache3 = os.path.join(TMP, "cache-empty"); os.makedirs(cache3)
+env_saved = env["LLAMA_RELEASE_BASE"]; env["LLAMA_RELEASE_BASE"] = f"http://127.0.0.1:{srv.server_address[1]}/releases"
+dest3 = os.path.join(TMP, "dest-wrongfile")
+r = run(dest3, "b99999", asset, sha, cache3)
+env["LLAMA_RELEASE_BASE"] = env_saved; srv.shutdown(); srv.server_close()
+check(r.returncode != 0 and "not the pinned one" in r.stdout and not os.path.exists(os.path.join(dest3, "llama")) and not os.path.exists(os.path.join(cache3, asset)),
+      "a download that completes but does not match the pinned sha256 is refused: nothing is copied or kept in the cache")
 bad = os.path.join(cache, "llama-b99999-bin-ubuntu-x64.tar.gz"); make_tgz(bad, with_server=False)
 r = run(os.path.join(TMP, "dest-noserver"), "b99999", os.path.basename(bad), hashlib.sha256(open(bad, "rb").read()).hexdigest())
 check(r.returncode != 0 and "no llama-server" in r.stdout, "a tarball without llama-server is refused")

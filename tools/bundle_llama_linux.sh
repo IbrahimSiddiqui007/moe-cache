@@ -10,7 +10,7 @@
 # LLAMA_RELEASE_BASE=URL downloads TAG/ASSET from there instead of llama.cpp's GitHub releases (tests point it at a closed local port, so they never use the network).
 set -e
 D="$1"; TAG="$2"; ASSET="$3"; SHA="$4"; CACHE="${5:-${LLAMA_TGZ_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/moe-cache-llama}}"
-[ -n "$D" ] && [ -n "$TAG" ] && [ -n "$ASSET" ] && [ -n "$SHA" ] || { sed -n 2,12p "$0"; exit 1; }
+[ -n "$D" ] && [ -n "$TAG" ] && [ -n "$ASSET" ] && [ -n "$SHA" ] || { sed -n 2,10p "$0"; exit 1; }
 # a shared, predictable folder like /tmp/NAME lets another user on a build host plant the asset between the download, the hash check and the unpacking (AUD-064)
 mkdir -p "$CACHE"; [ -O "$CACHE" ] && [ ! -L "$CACHE" ] || { echo "FAIL: $CACHE is not a folder you own (set LLAMA_TGZ_CACHE to one)"; exit 1; }
 chmod go-w "$CACHE"; Z="$CACHE/$ASSET"
