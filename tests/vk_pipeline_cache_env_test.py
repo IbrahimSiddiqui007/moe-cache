@@ -32,6 +32,7 @@ def lines():
     return [l for l in OUT[0].splitlines() if "Vulkan pipeline cache" in l]
 os.environ.pop("GGML_VK_PIPELINE_CACHE_DIR", None)
 T = tempfile.mkdtemp(); PL = os.path.join(T, "llama-server"); NOTE = os.path.join(T, "PATCHES-moe-cache.txt")
+mc.CACHE_DIR = os.path.join(T, "cache", "moe-cache")          # never the real user cache in a test
 WANT = os.path.join(mc.CACHE_DIR, "vk-pipeline-cache")
 open(NOTE, "w").write("llama.cpp b13565 + moe-cache patches 0004,0020,0108,0110 built in, switches all off\n")
 for win in (False, True):
@@ -41,6 +42,24 @@ for win in (False, True):
 check(get([], stock=True, ls=PL) == [WANT], "stock engine on the kit's llama.cpp: also set (the patch is in llama.cpp, not the plugin)")
 check(get(["--no-vk-pipeline-cache"], ls=PL) == [] and len(lines()) == 1 and "off (--no-vk-pipeline-cache)" in lines()[0], "--no-vk-pipeline-cache: unset, one 'off' line")
 check(get(["--exact"], ls=PL) == [] and len(lines()) == 1 and "off (--exact)" in lines()[0], "--exact: unset, one 'off (--exact)' line")
+if os.name != "nt":
+    import shutil, stat
+    check(stat.S_IMODE(os.lstat(WANT).st_mode) == 0o700, "the folder is made private (mode 0700) under the user's cache folder")
+    os.chmod(WANT, 0o755)
+    check(get([], ls=PL) == [WANT] and stat.S_IMODE(os.lstat(WANT).st_mode) == 0o700, "an existing folder of ours open to others is narrowed to 0700 and used")
+    shutil.rmtree(WANT); os.makedirs(os.path.join(T, "elsewhere")); os.symlink(os.path.join(T, "elsewhere"), WANT)
+    check(get([], ls=PL) == [] and len(lines()) == 1 and "off (" in lines()[0] and "not a folder" in lines()[0], "a link in place of the folder: not used, an 'off' line says why")
+    os.remove(WANT)
+    real_uid = os.getuid
+    os.getuid = lambda: real_uid() + 1
+    try:
+        check(get([], ls=PL) == [] and "belongs to another user" in OUT[0], "a folder owned by another user: not used, said")
+    finally:
+        os.getuid = real_uid
+    shutil.rmtree(WANT)
+    open(WANT, "w").close()
+    check(get([], ls=PL) == [] and "off (" in OUT[0], "a file in place of the folder: not used, said")
+    os.remove(WANT)
 os.environ["GGML_VK_PIPELINE_CACHE_DIR"] = "/my/vkc"
 check(get([], ls=PL) == [] and len(lines()) == 1 and "/my/vkc" in lines()[0] and "kept" in lines()[0], "user folder: not added twice (it reaches the server from the environment), one 'kept' line")
 check(get(["--exact"], ls=PL) == [] and "kept" in OUT[0], "user folder with --exact: the user's word wins")

@@ -8705,6 +8705,29 @@ def _prefetch_switch_on(v):
 VK_PIPELINE_CACHE_SUB = "vk-pipeline-cache"
 
 
+def vk_pipeline_cache_private_dir(d):
+    """PATCH-1648 (main 12-23, 0110 review): the pipeline cache folder is the user's own and private. It is made here (mode 0700 on Linux, under the user's cache folder,
+    never a shared temp folder; patch 0110 would otherwise make it with the umask). On Linux a folder that is a link, not a folder, not owned by this user, or open to group
+    or others is not used (an existing one of ours is narrowed to 0700 first). On Windows the folder inherits the profile's access rules (per user). None = ready, else why not."""
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        if os.name == "nt":
+            return None if os.path.isdir(d) else f"{d} is not a folder"
+        st = os.lstat(d)
+        import stat as _stat
+        if not _stat.S_ISDIR(st.st_mode):
+            return f"{d} is not a folder"
+        if st.st_uid != os.getuid():
+            return f"{d} belongs to another user"
+        if st.st_mode & 0o077:
+            os.chmod(d, 0o700)
+            if os.lstat(d).st_mode & 0o077:
+                return f"{d} is open to other users and could not be made private"
+        return None
+    except OSError as e:
+        return f"{d} could not be made: {e.strerror or e}"
+
+
 def vk_pipeline_cache_stage(a, ls, env):
     """PATCH-1648 (main 12-23, the owner-approved fix; DECODE-1385 patch 0110): the pinned llama.cpp compiles every Vulkan compute pipeline again on each start, inside the
     first request (laptop RTX 4060, Qwen3.6-35B-A3B UD-IQ3_XXS, plain llama-server, forecast: first request 401-437 tok/s prompt and 16-17 s TTFT without a cache vs 888-890 and
@@ -8725,6 +8748,10 @@ def vk_pipeline_cache_stage(a, ls, env):
         say("moe-cache: Vulkan pipeline cache: off (" + ("--exact" if getattr(a, "exact", False) else "--no-vk-pipeline-cache") + "): llama.cpp compiles its GPU pipelines again in the first request of each start")
         return None
     d = os.path.join(CACHE_DIR, VK_PIPELINE_CACHE_SUB)
+    why = vk_pipeline_cache_private_dir(d)
+    if why:
+        say(f"moe-cache: Vulkan pipeline cache: off ({why}); llama.cpp compiles its GPU pipelines again in the first request of each start")
+        return None
     env.append(("GGML_VK_PIPELINE_CACHE_DIR", d))
     say(f"moe-cache: Vulkan pipeline cache: on (default): GPU pipelines compiled once are kept in {d} (GGML_VK_PIPELINE_CACHE_DIR), so later starts answer the first request sooner "
         "(the first start after an install or a driver update still compiles them); same answers; --no-vk-pipeline-cache turns it off")
