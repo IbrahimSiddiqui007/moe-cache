@@ -2,6 +2,7 @@
 //   g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/exit_test.cpp -o /tmp/exit_test && /tmp/exit_test
 #include "mc_exit.h"
 #include <cstdio>
+#include <cstring>
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -13,6 +14,12 @@ int main() {
     CHECK(mcexit::choose(false, true, 3) == action::leave_state);
     CHECK(mcexit::choose(false, false, 0) == action::leave_state);          // lock held
     CHECK(mcexit::choose(true, true, 0) == action::leave_state);            // Windows process teardown
+    // ENGINE-1659: the line printed when the state is left names the reason
+    CHECK(strstr(mcexit::leave_line(true, 0, true), "exit called on a plugin thread") != nullptr);          // own thread, no graph running
+    CHECK(strstr(mcexit::leave_line(true, 2, true), "during a computation") != nullptr);                   // own thread while a graph runs
+    CHECK(strstr(mcexit::leave_line(false, 0, true), "during a computation") != nullptr);                  // the lock held
+    CHECK(strstr(mcexit::leave_line(true, 1, false), "during a computation") != nullptr);
+    CHECK(strstr(mcexit::leave_line(false, 0, false), "during a computation") != nullptr);
     if (fails) return 1;
     printf("exit_test: ok\n");
     return 0;

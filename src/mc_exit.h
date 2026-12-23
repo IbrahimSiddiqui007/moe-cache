@@ -13,4 +13,13 @@ inline action choose(bool process_exiting, bool lock_free, int graph_active, boo
     return process_exiting || !lock_free || graph_active > 0 || on_own_thread ? action::leave_state : action::delete_state;
 }
 
+// ENGINE-1659: the line the exit guard prints when it leaves the state. A graph in flight (or the lock held) is named first; exit() on one of the
+// plugin's own threads with no graph running gets its own line (it used to say "during a computation" though none may run).
+inline const char * leave_line(bool lock_free, int graph_active, bool on_own_thread) {
+    if (on_own_thread && lock_free && graph_active <= 0) {
+        return "moe-cache: exit called on a plugin thread: threads left to the system, usage profile saved without waiting\n";
+    }
+    return "moe-cache: exit during a computation: threads left to the system, usage profile saved without waiting\n";
+}
+
 }   // namespace mcexit
