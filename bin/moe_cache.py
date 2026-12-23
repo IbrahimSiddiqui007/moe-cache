@@ -4252,6 +4252,10 @@ SERVER_HELP = """\
 --always-plugin  use the plugin even where the launcher would run stock llama-server (a model that fits in the memory the server may use and whose experts
            all fit the GPU, or that only nearly fits the GPU; a model that fits but keeps expert layers on the CPU already runs the plugin)
 --stock    run stock llama-server without the plugin whatever the model's size (to compare stock and moe-cache on the same model)
+--no-handover  turn off the hand-over of decode graphs to the plugin (the same as MOE_CACHE_HANDOVER=0; "hand-over" line at start)
+--no-loop-compact  looped models: the dense relative-position bias instead of the compact one (the same as MOE_CACHE_LOOP_UB=dense)
+--no-dense-margin  dense models: no spill margin (-np 1 and a fit margin) when the plan is a little over the GPU room (the same as MOE_CACHE_DENSE_SPILL_MARGIN=0)
+--no-autotune  do not tune -ub / placement at the first start, and do not use a stored pick (the same as MOE_CACHE_NO_AUTOTUNE=1)
 --no-floor  do not hold the plan to plain llama.cpp's own plan. By default the launcher also plans the model the way --stock would and never keeps more expert layers
            on the CPU, a bigger -ub (without a measured win) or a smaller KV type (without a reason) than that plan: the plugin then takes llama.cpp's placement and keeps
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
@@ -4681,6 +4685,8 @@ def parse_server(argv):
     ap.add_argument("--lan-address", default=None)          # with --lan: which private address of this PC (default: the first one found)
     ap.add_argument("--allow-public", action="store_true")  # lets --host / --lan listen on a public (internet) address; off by default
     ap.add_argument("--stock", action="store_true")
+    for _fl, (_dest, _env, _val) in FEATURE_OFF_FLAGS.items():          # rule 6: every speed feature has its own off flag (the old environment switch still works)
+        ap.add_argument(_fl, dest=_dest, action="store_true")
     ap.add_argument("--no-floor", dest="no_floor", action="store_true")      # LAUNCHER-1646: do not hold the plan to plain llama.cpp's own plan
     ap.add_argument("--agent", action="store_true"); ap.add_argument("--no-warm", action="store_true"); ap.add_argument("--no-starter", action="store_true"); ap.add_argument("--api-key", default=os.environ.get("LLAMA_API_KEY"))
     ap.add_argument("--mtp", action="store_true", default=None); ap.add_argument("--no-mtp", dest="mtp", action="store_false")
@@ -4696,6 +4702,9 @@ def parse_server(argv):
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])
     a = ap.parse_args(fast_levels_only(argv))
+    for _fl, (_dest, _env, _val) in FEATURE_OFF_FLAGS.items():
+        if getattr(a, _dest, False):
+            os.environ[_env] = _val          # the flag is the environment switch the feature already reads (one code path for both)
     if a.spec_draft_n_max is not None:
         if a.spec_draft_n_max < 1:
             raise SystemExit("--spec-draft-n-max needs a number of 1 or more (the draft length, tokens guessed per step)")
@@ -4704,6 +4713,30 @@ def parse_server(argv):
         elif arg_after(extra, "--spec-draft-n-max") != str(a.spec_draft_n_max):
             raise SystemExit(f"--spec-draft-n-max {a.spec_draft_n_max} and the one after -- differ: give one")
     return a, extra, argv
+
+
+# Rule 6 (owner 12-21 "Yes, all ON"): every built speed feature is ON for users where its own check passes, prints one line at start and has its own off flag;
+# --exact turns all of them off. tests/default_plan_features_test.py reads this list: a *_DEFAULT_ON constant that is not here, a feature without a CLI off
+# flag or without its start line in this file, or a plan that prints a feature's ON line under its off flag or --exact, fails CI.
+#   name: what it is; const: its *_DEFAULT_ON switch (None: decided per model or machine); flag: its own off flag; on: the start line when it is on (regex
+#   on one "moe-cache: ..." line); env: the old environment switch the flag sets (None: the flag is read directly)
+FEATURE_OFF_FLAGS = {          # flag -> (argparse dest, the environment switch the feature reads, its off value)
+    "--no-handover": ("no_handover", "MOE_CACHE_HANDOVER", "0"),
+    "--no-loop-compact": ("no_loop_compact", "MOE_CACHE_LOOP_UB", "dense"),
+    "--no-dense-margin": ("no_dense_margin", "MOE_CACHE_DENSE_SPILL_MARGIN", "0"),
+    "--no-autotune": ("no_autotune", "MOE_CACHE_NO_AUTOTUNE", "1"),
+}
+SPEED_FEATURES = (
+    {"name": "MTP drafting", "const": None, "flag": "--no-mtp", "on": r"^moe-cache: MTP on\b"},
+    {"name": "n-gram drafting", "const": "NGRAM_DEFAULT_ON", "flag": "--no-ngram", "on": r"^moe-cache: n-gram drafting on\b"},
+    {"name": "hand-over (decode graphs handed to the plugin)", "const": "HANDOVER_DEFAULT_ON", "flag": "--no-handover", "on": r"^moe-cache: hand-over ON\b"},
+    {"name": "looped-model compact bias", "const": "LOOP_COMPACT_DEFAULT_ON", "flag": "--no-loop-compact", "on": r"^moe-cache: micro-batch -ub \d+ for the looped model \(source: compact-bias default"},
+    {"name": "dense spill margin", "const": "DENSE_MARGIN_DEFAULT_ON", "flag": "--no-dense-margin", "on": r"^moe-cache: dense model at \d+k: the plan needs .* so llama\.cpp would place everything"},
+    {"name": "never-slower floor", "const": "FLOOR_DEFAULT_ON", "flag": "--no-floor", "on": r"^moe-cache: floor: placement, -ub and KV at least llama\.cpp's own plan"},
+    {"name": "long-prompt mode (-ub 4096)", "const": None, "flag": "--no-long-prompt", "on": r"^moe-cache: long-prompt mode \(the default"},
+    {"name": "auto-tune", "const": None, "flag": "--no-autotune", "on": r"^moe-cache: auto-tune: (?!off\b)"},
+    {"name": "expert executor on efficiency cores", "const": None, "flag": "--no-ecores", "on": r"^moe-cache: expert executor will also use \d+ efficiency cores"},
+)
 
 
 FAST_LEVELS = ("1", "2", "kv", "fewer")
@@ -9260,7 +9293,7 @@ def dense_runs_on_cpu(a, model, machine):
 
 def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
     """ENGINE-029, stage "CPU cores": efficiency cores for the expert executor and pinning llama-server to the performance cores on hybrid CPUs (Windows core groups, Linux sysfs). env grows in place. Returns the pinning arguments for llama-server."""
-    if not stock and not a.no_ecores and not os.environ.get("MOE_CACHE_EXEC_ECORES") and machine.has_cpu_atom():
+    if not stock and not a.no_ecores and not getattr(a, "exact", False) and not os.environ.get("MOE_CACHE_EXEC_ECORES") and machine.has_cpu_atom():      # rule 6: --exact turns every speed feature off
         ne = min(machine.cpu_atom_count(), 4)
         if ne > 0:
             env.append(("MOE_CACHE_EXEC_ECORES", str(ne)))
@@ -9276,7 +9309,7 @@ def cpu_pin_stage(a, env, extra, stock, win, machine, dense=False, model=None):
             env.append(("MOE_CACHE_CPU_MASK", hex(pmask)))
             say(f"moe-cache: hybrid CPU: pinning llama-server threads to the performance cores (-C {hex(pmask)}); --no-pin to disable")
         ne = min(len(ecpus), 4)
-        if ne and not stock and not a.no_ecores and not os.environ.get("MOE_CACHE_EXEC_ECORES"):
+        if ne and not stock and not a.no_ecores and not getattr(a, "exact", False) and not os.environ.get("MOE_CACHE_EXEC_ECORES"):      # rule 6: --exact turns it off
             env += [("MOE_CACHE_EXEC_ECORES", str(ne)), ("MOE_CACHE_ECORE_MASK", hex(sum(1 << c for c in ecpus)))]
             say(f"moe-cache: expert executor will also use {ne} efficiency cores (--no-ecores to disable)")
     if not a.no_pin and machine.has_cpu_core() and not any(x in ("-C", "--cpu-mask", "-Cr", "--cpu-range") for x in extra):
@@ -11354,7 +11387,7 @@ def autotune_stage(a, argv, cmd, env, key_env, model, ctx, ls, machine, engine, 
     say_fn = say_fn or say
     if not model or not os.path.isfile(model):
         return cmd, env, None
-    off = "--exact" if a.exact else "--stock" if a.stock else "MOE_CACHE_NO_AUTOTUNE is set" if os.environ.get("MOE_CACHE_NO_AUTOTUNE", "") not in ("", "0") else None
+    off = "--exact" if a.exact else "--stock" if a.stock else ("--no-autotune" if getattr(a, "no_autotune", False) else "MOE_CACHE_NO_AUTOTUNE is set") if os.environ.get("MOE_CACHE_NO_AUTOTUNE", "") not in ("", "0") else None
     if off:            # said, not silent: a user who looks for the tuner finds out why it is not there
         line = f"moe-cache: auto-tune: off ({off})"
         say_fn(line)
