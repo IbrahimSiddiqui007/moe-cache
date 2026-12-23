@@ -35,6 +35,12 @@ def main():
         ot = "blk\\.(0|1|2|3|4|5|6|18|19|20|21|22|23)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
         check(pf.cpu_expert_layers(["llama-server", "--n-cpu-moe", "0", "-ot", ot]) == [0, 1, 2, 3, 4, 5, 6, 18, 19, 20, 21, 22, 23], "1312: the -ot rule is read as the real CPU expert layers (13)")
         check(pf.cpu_expert_layers(["llama-server", "--n-cpu-moe", "0"]) == [] and pf.cpu_expert_layers(["-ot", "exps=CPU"]) == [], "1312: no launcher -ot rule = no layers")
+        _mini = os.environ.get("INKLING_MINI_GGUF", "/home/ibrum/models/inkling2/Inkling-2-Mini-UD-IQ4_XS.gguf")
+        if os.path.exists(_mini):      # ENGINE-1639 rule 8: with the model file the layers come from the shared per-tensor helper
+            _lay = list(range(14)) + list(range(18, 24))
+            _rule = "blk\\.(" + "|".join(map(str, _lay)) + ")\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"
+            check(pf.cpu_expert_layers(["llama-server", "--n-cpu-moe", "0", "-ot", _rule], _mini) == _lay, "ENGINE-1639: the plan-file layers from the shared helper on the real Inkling-2-Mini file (20 layers)")
+            check(pf.cpu_expert_layers(["llama-server", "-ot", "blk\\.(3|4)\\.ffn_down_exps\\.weight=CPU"], _mini) == [3, 4], "ENGINE-1639: a partial-type rule names only the layers it really touches")
         r, rec = plan(["--ram", "12"])
         check(rec is not None and rec["schema"] == 1 and rec["settings"], "a dry run with --plan-file writes the file")
         check(all(x["source"] in ("probe", "measured", "constant", "user", "llama") and x["why"] for x in rec["settings"]), "every row has a source and a reason")
