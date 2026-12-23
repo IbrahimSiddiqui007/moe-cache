@@ -238,3 +238,11 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 **Exact:** no tokens change (it only decides whether an idle slot is cleared early). Off = stock: `LLAMA_IDLE_KEEP_UNCACHED=0`.
 
 **Status:** compiled against `b13565` with every other patch applied (CPU build, laptop 2026-12-23). Model-free checks in `tests/apply_llama_patches_test.sh`; the live check is `tests/live/slot_swap_repro.py` with `-kvu` (stock = `LLAMA_IDLE_KEEP_UNCACHED=0`), its result is in the ledger row PREFILL-093. Not run on our test PC yet.
+
+## 0112-vk-mmvq-iq-intdot (DECODE-1424; off by default, GGML_VK_MMVQ_IQ=1 turns it on)
+
+**What:** Vulkan integer-dot mat-vec (the q8_1 MMVQ path) for IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S, which stock llama.cpp b13565 runs only through the float dequantizing mat-vec. Each 32-value block is rebuilt as signed int8 from its grid (the grids already in shared memory) and multiplied with `dotPacked4x8EXT`. With `GGML_VK_MMVQ_IQ=1` these five types take the integer path for every k (`ggml_vk_should_use_mmvq`), for MUL_MAT and MUL_MAT_ID; unset, the pipelines are not used and the stock path runs.
+
+**Exact:** not bit-identical (the activations are quantized to q8_1, as for the other MMVQ types); checked by test-backend-ops against the CPU.
+
+**Status (2026-12-23):** test-backend-ops MUL_MAT + MUL_MAT_ID for the five types: 431/431 pass on our test laptop's RTX 4060 (Vulkan), and the IQ2_S / IQ3_XXS cases 114/114 on its Intel iGPU. Kernel time on the RTX 4060, one token, m=4096 k=14336: 23-35 % less; on the Intel iGPU, one token: 30-55 % more (slower). Decode with a model is not measured yet; AMD is not measured. Off until a per-vendor check passes.

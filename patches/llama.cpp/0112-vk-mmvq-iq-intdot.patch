@@ -1,0 +1,347 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 3c2a90352..283e9a1d5 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -888,6 +888,7 @@ struct vk_device_struct {
+     bool integer_dot_unsigned {};
+     // 0: default, 1: force mmvq, -1: disable mmvq
+     int32_t mmvq_mode;
++    bool mmvq_iq = false;   // moe-cache 0112 (DECODE-1424): GGML_VK_MMVQ_IQ=1
+ 
+     bool subgroup_size_control;
+     uint32_t subgroup_min_size;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 568df0e87..48b18911b 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4264,6 +4264,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                     {GGML_TYPE_IQ1_S, arr_dmmv_iq1_s_q8_1[reduc], rm_iq_int(i)},
+                     {GGML_TYPE_IQ1_M, arr_dmmv_iq1_m_q8_1[reduc], rm_iq_int(i)},
+                     {GGML_TYPE_IQ4_XS, arr_dmmv_iq4_xs_q8_1[reduc], rm_stdq_int},
++                    {GGML_TYPE_IQ2_S, arr_dmmv_iq2_s_q8_1[reduc], rm_iq_int(i)},      // moe-cache 0112
++                    {GGML_TYPE_IQ3_XXS, arr_dmmv_iq3_xxs_q8_1[reduc], rm_iq_int(i)},
++                    {GGML_TYPE_IQ2_XXS, arr_dmmv_iq2_xxs_q8_1[reduc], rm_iq_int(i)},
++                    {GGML_TYPE_IQ2_XS, arr_dmmv_iq2_xs_q8_1[reduc], rm_iq_int(i)},
++                    {GGML_TYPE_IQ3_S, arr_dmmv_iq3_s_q8_1[reduc], rm_iq_int(i)},
+                 };
+ 
+                 const bool use_four_rows = is_rdna3_or_4 && i >= 4;
+@@ -4332,6 +4337,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_id_q8_1[w][GGML_TYPE_IQ1_S], arr_dmmv_id_iq1_s_q8_1[reduc], mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, true, use_subgroups, subgroup_size_int);
+             create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_id_q8_1[w][GGML_TYPE_IQ1_M], arr_dmmv_id_iq1_m_q8_1[reduc], mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, true, use_subgroups, subgroup_size_int);
+             create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_id_q8_1[w][GGML_TYPE_IQ4_XS], arr_dmmv_id_iq4_xs_q8_1[reduc], mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_id(1*rm_stdq_int), 1, 1}, {wg_size_subgroup_int, rm_id(1*rm_stdq_int)}, true, use_subgroups, subgroup_size_int);
++            create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_id_q8_1[w][GGML_TYPE_IQ2_S], arr_dmmv_id_iq2_s_q8_1[reduc], mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, true, use_subgroups, subgroup_size_int);      // moe-cache 0112
++            create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_id_q8_1[w][GGML_TYPE_IQ3_XXS], arr_dmmv_id_iq3_xxs_q8_1[reduc], mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, true, use_subgroups, subgroup_size_int);
++            create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_id_q8_1[w][GGML_TYPE_IQ2_XXS], arr_dmmv_id_iq2_xxs_q8_1[reduc], mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, true, use_subgroups, subgroup_size_int);
++            create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_id_q8_1[w][GGML_TYPE_IQ2_XS], arr_dmmv_id_iq2_xs_q8_1[reduc], mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, true, use_subgroups, subgroup_size_int);
++            create_mat_vec_pipelines(device->pipeline_dequant_mul_mat_vec_id_q8_1[w][GGML_TYPE_IQ3_S], arr_dmmv_id_iq3_s_q8_1[reduc], mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, true, use_subgroups, subgroup_size_int);
+         }
+     }
+ 
+@@ -6793,6 +6803,11 @@ vk_device ggml_vk_get_device(size_t idx) {
+         } else if (getenv("GGML_VK_FORCE_MMVQ")) {
+             device->mmvq_mode = 1;
+         }
++        // moe-cache 0112 (DECODE-1424): integer-dot mat-vec for IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S, off unless GGML_VK_MMVQ_IQ=1
++        {
++            const char * e = getenv("GGML_VK_MMVQ_IQ");
++            device->mmvq_iq = e != nullptr && strcmp(e, "1") == 0;
++        }
+ 
+         // publish the device only when it is fully built
+         vk_instance.devices[idx] = device;
+@@ -7438,6 +7453,15 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context *
+             case GGML_TYPE_IQ1_M:
+             case GGML_TYPE_IQ4_XS:
+                 break;
++            case GGML_TYPE_IQ2_S:          // moe-cache 0112 (DECODE-1424): opt-in, GGML_VK_MMVQ_IQ=1
++            case GGML_TYPE_IQ3_XXS:
++            case GGML_TYPE_IQ2_XXS:
++            case GGML_TYPE_IQ2_XS:
++            case GGML_TYPE_IQ3_S:
++                if (!ctx->device->mmvq_iq) {
++                    return nullptr;
++                }
++                break;
+             default:
+                 return nullptr;
+         }
+@@ -7532,6 +7556,15 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec_id(ggml_backend_vk_context
+             case GGML_TYPE_IQ1_M:
+             case GGML_TYPE_IQ4_XS:
+                 break;
++            case GGML_TYPE_IQ2_S:          // moe-cache 0112 (DECODE-1424): opt-in, GGML_VK_MMVQ_IQ=1
++            case GGML_TYPE_IQ3_XXS:
++            case GGML_TYPE_IQ2_XXS:
++            case GGML_TYPE_IQ2_XS:
++            case GGML_TYPE_IQ3_S:
++                if (!ctx->device->mmvq_iq) {
++                    return nullptr;
++                }
++                break;
+             default:
+                 return nullptr;
+         }
+@@ -9093,6 +9126,13 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
+         return false;
+     }
+ 
++    // moe-cache 0112: the IQ2/IQ3 integer-dot path (0112), when opted in, is used for every k (its point is the IQ
++    // decode cost per byte, not the quantization overhead); off, these types keep the stock answer below
++    if (device->mmvq_iq && (src0_type == GGML_TYPE_IQ2_S || src0_type == GGML_TYPE_IQ3_XXS || src0_type == GGML_TYPE_IQ2_XXS ||
++                             src0_type == GGML_TYPE_IQ2_XS || src0_type == GGML_TYPE_IQ3_S)) {
++        return true;
++    }
++
+     // MMVQ is generally good for batches
+     if (n > 1) {
+         return true;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+index 27e4f4020..96c762f7a 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+@@ -16,7 +16,7 @@ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+ #define K_PER_ITER 16
+ #elif defined(DATA_A_QUANT_LEGACY) || defined(DATA_A_MXFP4)
+ #define K_PER_ITER 8
+-#elif defined(DATA_A_IQ1_S) || defined(DATA_A_IQ1_M) || defined(DATA_A_IQ4_XS)
++#elif defined(DATA_A_IQ1_S) || defined(DATA_A_IQ1_M) || defined(DATA_A_IQ4_XS) || defined(DATA_A_IQ2_S) || defined(DATA_A_IQ3_XXS) || defined(DATA_A_IQ2_XXS) || defined(DATA_A_IQ2_XS) || defined(DATA_A_IQ3_S)
+ #define K_PER_ITER 32
+ #else
+ #error unimplemented
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
+index a8dc29e65..683fa532d 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_funcs.glsl
+@@ -541,6 +541,217 @@ FLOAT_TYPE dot_a_tile(const a_tile t) {
+ }
+ #endif
+ 
++#if defined(DATA_A_IQ2_S) || defined(DATA_A_IQ3_XXS) || defined(DATA_A_IQ2_XXS) || defined(DATA_A_IQ2_XS) || defined(DATA_A_IQ3_S)
++// moe-cache 0112 (DECODE-1424): integer-dot mat-vec for IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S, one q8_1 block (32 values) per tile.
++// Byte k of the result is 0xFF when bit k of the low 4 bits of s is set.
++uint iq_sign_mask4(const uint s) {
++    return ((((s & 0xFu) * 0x00204081u) & 0x01010101u) * 0xFFu);
++}
++// Negate the bytes of g selected by mask m. The grid bytes are never 0 (IQ2 grids: 0x08/0x19/0x2b, IQ3_XXS: 4..62, IQ3_S: 1..15),
++// so (~g + 1) never carries into the next byte.
++int32_t iq_apply_signs(const uint g, const uint m) {
++    return int32_t((g ^ m) + (m & 0x01010101u));
++}
++#endif
++
++#if defined(DATA_A_IQ2_S)
++struct a_tile {
++    i32vec4 qs0;     // values 0..15 of the q8_1 block
++    i32vec4 qs1;     // values 16..31
++    float d0;        // d * (2*ls0 + 1) / 8, for values 0..15
++    float d1;        // d * (2*ls1 + 1) / 8, for values 16..31
++};
++
++a_tile load_a_tile(const uint ib_a, const uint iqs) {
++    const uint ib = ib_a / 8;
++    const uint ib32 = ib_a % 8;
++
++    const uint qh = uint(data_a[ib].qh[ib32]);
++    int32_t v[8];
++    [[unroll]] for (uint l = 0; l < 4; ++l) {
++        const uint idx = uint(data_a[ib].qs[4 * ib32 + l]) | ((qh << (8 - 2 * l)) & 0x300u);
++        const uint s = uint(data_a[ib].qs[QUANT_K / 8 + 4 * ib32 + l]);
++        const uvec2 g = iq2s_grid[idx];
++        v[2 * l + 0] = iq_apply_signs(g.x, iq_sign_mask4(s));
++        v[2 * l + 1] = iq_apply_signs(g.y, iq_sign_mask4(s >> 4));
++    }
++
++    const uint sc = uint(data_a[ib].scales[ib32]);
++    const float d = float(data_a[ib].d) * 0.125;
++
++    a_tile t;
++    t.qs0 = i32vec4(v[0], v[1], v[2], v[3]);
++    t.qs1 = i32vec4(v[4], v[5], v[6], v[7]);
++    t.d0 = d * float(2 * (sc & 0xFu) + 1);
++    t.d1 = d * float(2 * (sc >> 4) + 1);
++    return t;
++}
++
++FLOAT_TYPE dot_a_tile(const a_tile t) {
++    int32_t s0 = 0;
++    int32_t s1 = 0;
++    s0 += dotPacked4x8EXT(t.qs0.x, cache_b_qs[0]);
++    s0 += dotPacked4x8EXT(t.qs0.y, cache_b_qs[1]);
++    s0 += dotPacked4x8EXT(t.qs0.z, cache_b_qs[2]);
++    s0 += dotPacked4x8EXT(t.qs0.w, cache_b_qs[3]);
++    s1 += dotPacked4x8EXT(t.qs1.x, cache_b_qs[4]);
++    s1 += dotPacked4x8EXT(t.qs1.y, cache_b_qs[5]);
++    s1 += dotPacked4x8EXT(t.qs1.z, cache_b_qs[6]);
++    s1 += dotPacked4x8EXT(t.qs1.w, cache_b_qs[7]);
++    return FLOAT_TYPE(float(cache_b_ds.x) * (t.d0 * float(s0) + t.d1 * float(s1)));
++}
++#endif
++
++#if defined(DATA_A_IQ3_XXS)
++struct a_tile {
++    i32vec4 qs0;
++    i32vec4 qs1;
++    float d;         // d * (2*ls + 1) / 4
++};
++
++a_tile load_a_tile(const uint ib_a, const uint iqs) {
++    const uint ib = ib_a / 8;
++    const uint ib32 = ib_a % 8;
++
++    // 4 x 7 sign bits (the 8th is the parity) and the 4-bit scale
++    const uint is = QUANT_K / 4 + 4 * ib32;
++    const uint aux = pack32(u16vec2(data_a_packed16[ib].qs[is / 2], data_a_packed16[ib].qs[is / 2 + 1]));
++
++    int32_t v[8];
++    [[unroll]] for (uint k = 0; k < 4; ++k) {
++        const uint sign7 = bitfieldExtract(aux, 7 * int(k), 7);
++        const uint sign8 = sign7 | ((bitCount(sign7) & 1u) << 7);
++        const uint g0 = iq3xxs_grid[uint(data_a[ib].qs[8 * ib32 + 2 * k + 0])];
++        const uint g1 = iq3xxs_grid[uint(data_a[ib].qs[8 * ib32 + 2 * k + 1])];
++        v[2 * k + 0] = iq_apply_signs(g0, iq_sign_mask4(sign8));
++        v[2 * k + 1] = iq_apply_signs(g1, iq_sign_mask4(sign8 >> 4));
++    }
++
++    a_tile t;
++    t.qs0 = i32vec4(v[0], v[1], v[2], v[3]);
++    t.qs1 = i32vec4(v[4], v[5], v[6], v[7]);
++    t.d = float(data_a[ib].d) * 0.25 * float(2 * (aux >> 28) + 1);
++    return t;
++}
++
++FLOAT_TYPE dot_a_tile(const a_tile t) {
++    int32_t q_sum = 0;
++    q_sum += dotPacked4x8EXT(t.qs0.x, cache_b_qs[0]);
++    q_sum += dotPacked4x8EXT(t.qs0.y, cache_b_qs[1]);
++    q_sum += dotPacked4x8EXT(t.qs0.z, cache_b_qs[2]);
++    q_sum += dotPacked4x8EXT(t.qs0.w, cache_b_qs[3]);
++    q_sum += dotPacked4x8EXT(t.qs1.x, cache_b_qs[4]);
++    q_sum += dotPacked4x8EXT(t.qs1.y, cache_b_qs[5]);
++    q_sum += dotPacked4x8EXT(t.qs1.z, cache_b_qs[6]);
++    q_sum += dotPacked4x8EXT(t.qs1.w, cache_b_qs[7]);
++    return FLOAT_TYPE(float(cache_b_ds.x) * t.d * float(q_sum));
++}
++#endif
++
++#if defined(DATA_A_IQ2_XXS) || defined(DATA_A_IQ2_XS) || defined(DATA_A_IQ3_S)
++// moe-cache 0112: one scale per 16 values (d0: values 0..15, d1: 16..31); IQ2_XXS and IQ3_S set d1 = d0
++struct a_tile {
++    i32vec4 qs0;
++    i32vec4 qs1;
++    float d0;
++    float d1;
++};
++
++FLOAT_TYPE dot_a_tile(const a_tile t) {
++    int32_t s0 = 0;
++    int32_t s1 = 0;
++    s0 += dotPacked4x8EXT(t.qs0.x, cache_b_qs[0]);
++    s0 += dotPacked4x8EXT(t.qs0.y, cache_b_qs[1]);
++    s0 += dotPacked4x8EXT(t.qs0.z, cache_b_qs[2]);
++    s0 += dotPacked4x8EXT(t.qs0.w, cache_b_qs[3]);
++    s1 += dotPacked4x8EXT(t.qs1.x, cache_b_qs[4]);
++    s1 += dotPacked4x8EXT(t.qs1.y, cache_b_qs[5]);
++    s1 += dotPacked4x8EXT(t.qs1.z, cache_b_qs[6]);
++    s1 += dotPacked4x8EXT(t.qs1.w, cache_b_qs[7]);
++    return FLOAT_TYPE(float(cache_b_ds.x) * (t.d0 * float(s0) + t.d1 * float(s1)));
++}
++#endif
++
++#if defined(DATA_A_IQ2_XXS)
++a_tile load_a_tile(const uint ib_a, const uint iqs) {
++    const uint ib = ib_a / 8;
++    const uint ib32 = ib_a % 8;
++
++    // 8 bytes per 32 values: bytes 0..3 grid indices, bytes 4..7 = 4 x 7 sign bits (the 8th is the parity) and the 4-bit scale
++    const uint aux = pack32(u16vec2(data_a_packed16[ib].qs[4 * ib32 + 2], data_a_packed16[ib].qs[4 * ib32 + 3]));
++
++    int32_t v[8];
++    [[unroll]] for (uint l = 0; l < 4; ++l) {
++        const uint sign7 = bitfieldExtract(aux, 7 * int(l), 7);
++        const uint sign8 = sign7 | ((bitCount(sign7) & 1u) << 7);
++        const uvec2 g = iq2xxs_grid[uint(data_a[ib].qs[8 * ib32 + l])];
++        v[2 * l + 0] = iq_apply_signs(g.x, iq_sign_mask4(sign8));
++        v[2 * l + 1] = iq_apply_signs(g.y, iq_sign_mask4(sign8 >> 4));
++    }
++
++    a_tile t;
++    t.qs0 = i32vec4(v[0], v[1], v[2], v[3]);
++    t.qs1 = i32vec4(v[4], v[5], v[6], v[7]);
++    t.d0 = float(data_a[ib].d) * 0.125 * float(2 * (aux >> 28) + 1);
++    t.d1 = t.d0;
++    return t;
++}
++#endif
++
++#if defined(DATA_A_IQ2_XS)
++a_tile load_a_tile(const uint ib_a, const uint iqs) {
++    const uint ib = ib_a / 8;
++    const uint ib32 = ib_a % 8;
++
++    int32_t v[8];
++    [[unroll]] for (uint l = 0; l < 4; ++l) {
++        const uint q = uint(data_a[ib].qs[4 * ib32 + l]);       // 9-bit grid index, 7 sign bits
++        const uint sign7 = q >> 9;
++        const uint sign8 = sign7 | ((bitCount(sign7) & 1u) << 7);
++        const uvec2 g = iq2xs_grid[q & 511u];
++        v[2 * l + 0] = iq_apply_signs(g.x, iq_sign_mask4(sign8));
++        v[2 * l + 1] = iq_apply_signs(g.y, iq_sign_mask4(sign8 >> 4));
++    }
++
++    const uint sc = uint(data_a[ib].scales[ib32]);
++    const float d = float(data_a[ib].d) * 0.125;
++
++    a_tile t;
++    t.qs0 = i32vec4(v[0], v[1], v[2], v[3]);
++    t.qs1 = i32vec4(v[4], v[5], v[6], v[7]);
++    t.d0 = d * float(2 * (sc & 0xFu) + 1);
++    t.d1 = d * float(2 * (sc >> 4) + 1);
++    return t;
++}
++#endif
++
++#if defined(DATA_A_IQ3_S)
++a_tile load_a_tile(const uint ib_a, const uint iqs) {
++    const uint ib = ib_a / 8;
++    const uint ib32 = ib_a % 8;
++
++    // grid index j (0..7) of this group: qs[8*ib32 + j] plus bit j of qh[ib32] as bit 8
++    const uint qh = uint(data_a[ib].qh[ib32]);
++    int32_t v[8];
++    [[unroll]] for (uint l = 0; l < 4; ++l) {
++        const uint s = uint(data_a[ib].signs[4 * ib32 + l]);
++        const uint i0 = uint(data_a[ib].qs[8 * ib32 + 2 * l + 0]) | ((qh << (8 - 2 * l)) & 256u);
++        const uint i1 = uint(data_a[ib].qs[8 * ib32 + 2 * l + 1]) | ((qh << (7 - 2 * l)) & 256u);
++        v[2 * l + 0] = iq_apply_signs(iq3s_grid[i0], iq_sign_mask4(s));
++        v[2 * l + 1] = iq_apply_signs(iq3s_grid[i1], iq_sign_mask4(s >> 4));
++    }
++
++    const uint sc = (uint(data_a[ib].scales[ib32 / 2]) >> (4 * (ib32 & 1))) & 0xFu;
++
++    a_tile t;
++    t.qs0 = i32vec4(v[0], v[1], v[2], v[3]);
++    t.qs1 = i32vec4(v[4], v[5], v[6], v[7]);
++    t.d0 = float(data_a[ib].d) * float(1 + 2 * sc);
++    t.d1 = t.d0;
++    return t;
++}
++#endif
++
+ #if defined(DATA_A_IQ1_S)
+ void repack8(uint ib, uint iqs, out i32vec4 out0, out i32vec4 out1) {
+     const uint ib32 = iqs / 32;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index 11ea2af32..a77458b86 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -89,7 +89,8 @@ bool is_k_quant(const std::string& type_name) {
+ 
+ bool has_mmvq_shader(const std::string& type_name) {
+     return is_legacy_quant(type_name) || is_k_quant(type_name) || type_name == "mxfp4" ||
+-           type_name == "iq1_s" || type_name == "iq1_m" || type_name == "iq4_xs";
++           type_name == "iq1_s" || type_name == "iq1_m" || type_name == "iq4_xs" ||
++           type_name == "iq2_s" || type_name == "iq3_xxs" || type_name == "iq2_xxs" || type_name == "iq2_xs" || type_name == "iq3_s";   // moe-cache 0112 (DECODE-1424)
+ }
+ 
+ bool is_iq_quant(const std::string& type_name) {
