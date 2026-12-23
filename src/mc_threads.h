@@ -11,6 +11,7 @@
 //      respawn() joins the old one first, under the owner's mutex, so start and join cannot interleave.
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -39,6 +40,15 @@ void respawn(std::mutex & mu, std::thread & t, F && fn) {
 
 inline void join_locked(std::mutex & mu, std::thread & t) {
     std::lock_guard<std::mutex> lk(mu);
+    join_safe(t);
+}
+
+// ENGINE-1660: ask the thread in `t` to stop and join it, with the stop flag set UNDER `mu`. Setting the flag before taking `mu` lets a restart that
+// holds `mu` in between (join the old thread, clear the flag, start a new one) clear it again: the join then waits for the whole new run.
+// The flag stays set; the caller clears it when it may run again.
+inline void stop_join(std::mutex & mu, std::thread & t, std::atomic<bool> & stop) {
+    std::lock_guard<std::mutex> lk(mu);
+    stop = true;
     join_safe(t);
 }
 

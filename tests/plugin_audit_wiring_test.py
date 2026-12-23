@@ -95,6 +95,11 @@ st = rd("src/mc_state.inl")
 i_unk = st.find("if (api < 0) {")
 chk(i_unk > 0 and "WARNING: ggml %s is a version this plugin does not know" in st[i_unk:i_unk + 600] and "UNTESTED" in st[i_unk:i_unk + 600] and st.find("ggml_abi_mismatch()") < i_unk,
     "PATCH-1336 H3: after the op and struct checks pass, an unknown ggml version prints a loud UNTESTED line")
+# ENGINE-1660: the read-ahead's stop flag is set under pf_th_mu at both of its joins (unload and shutdown), never before the lock
+pr = rd("src/mc_state_profile.inl"); fr = pr[pr.index("void forget_range("):pr.index("pf_started = false;", pr.index("void forget_range("))]
+chk("mcthr::stop_join(pf_th_mu, pf_th, pf_stop);" in fr and "pf_stop = true;" not in fr, "ENGINE-1660: forget_range stops and joins the read-ahead with stop_join")
+sio = rd("src/mc_state_io.inl"); sj = sio[sio.index("void stop_threads()"):sio.index("rb_stop = true;", sio.index("void stop_threads()"))]
+chk("mcthr::stop_join(pf_th_mu, pf_th, pf_stop);" in sj and "pf_stop = true;" not in sj, "ENGINE-1660: stop_threads stops and joins the read-ahead with stop_join")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")
