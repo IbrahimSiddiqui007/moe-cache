@@ -80,7 +80,13 @@ def run(model, args, envset=None, M=lpt.FakeMachine, vram=(8188, 7600), ram="16"
         plan = mc.launch_plan(a, ex, argv, machine=M(tmp, *vram), quiet=True)
     env = dict(plan.env)
     notes = [t for t, _ in plan.notes]
-    return env.get("MOE_CACHE_GPU_MIN_TOKENS"), [n for n in notes if n.startswith(GUARD_PREFIXES)], notes, plan
+    # LAUNCHER-1646: the floor's own block lines (block off where llama.cpp's GPU layers leave under the block headroom; its WARNING on your MOE_CACHE_GPU_MIN_TOKENS
+    # there) are not the guard's: they are left out of the guard's lines, and a 0 the floor set (plan.floor block_off) is the floor's, not the guard's
+    return env.get("MOE_CACHE_GPU_MIN_TOKENS"), [n for n in notes if n.startswith(GUARD_PREFIXES) and "block headroom" not in n], notes, plan
+
+
+def floor_off(plan):
+    return bool((getattr(plan, "floor", None) or {}).get("block_off"))
 
 
 # 0. the detector reads shapes (D2)
@@ -138,16 +144,16 @@ for M in (lpt.FakeMachine, VK):
     v, g, notes, plan = run(INK, ["--ctx", "8192", "--stock"], M=M)
     check(v is None and not g, f"{nm} --stock: untouched")
     v, g, notes, plan = run(LOOPNS, ["--ctx", "8192", "--always-plugin"], M=M)
-    check(v != "0" and not g, f"{nm} looped model without scales: untouched [{v}]")
+    check((v != "0" or floor_off(plan)) and not g, f"{nm} looped model without scales: untouched by the guard [{v}, floor block off {floor_off(plan)}]")
     v, g, notes, plan = run(PLAIN, ["--ctx", "8192", "--always-plugin"], M=M)
-    check(v != "0" and not g, f"{nm} plain model without scales: untouched [{v}]")
+    check((v != "0" or floor_off(plan)) and not g, f"{nm} plain model without scales: untouched by the guard [{v}, floor block off {floor_off(plan)}]")
 
 # S7: a plugin build that packs the scales switches the guard off
 with open(LIB, "wb") as f:
     f.write(b"\0moe-cache: active: expert_scales=packed2\0")
 mc._SCALE_PACK_CACHE.clear()
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"])
-check(v != "0" and not g, f"S7: a plugin with expert_scales=packed2: no guard [{v}, {g}]")
+check((v != "0" or floor_off(plan)) and not g, f"S7: a plugin with expert_scales=packed2: no guard [{v}, {g}, floor block off {floor_off(plan)}]")
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "32", "MOE_CACHE_EXEC": "1"})
 check(not g and "MOE_CACHE_EXEC" not in dict(plan.env) or dict(plan.env).get("MOE_CACHE_EXEC") == "1", "S7: no warning either, the executor untouched")
 os.environ.pop("MOE_CACHE_EXEC", None)
