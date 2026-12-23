@@ -311,8 +311,11 @@
     // make sure all experts used by the ops of one group (same ids tensor) are resident
     // returns the number of reads handed to the reader threads (async mode), otherwise 0
     size_t prepare_group(const std::vector<int> & tidx, const std::vector<int> & cnt, bool async = false) {
-        probe_refresh();          // PACKAGING-011: the /proc readings tune() uses, at most every 250 ms, before the lock
+        const bool sampled = probe_refresh();          // PACKAGING-011: the /proc readings tune() uses, at most every 250 ms, before the lock
         std::unique_lock<std::mutex> lk(mu);
+        if (sampled) {
+            probe_take_base();    // PACKAGING-1658: the base is the cache as it is now, before this group's reads
+        }
         epoch++;
         if (track_crf && cur_decode) {
             const int dl = tensors[tidx[0]]->layer;        // layers ascend within a decode token: a lower layer than the last one starts the next token
