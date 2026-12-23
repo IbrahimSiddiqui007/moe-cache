@@ -274,7 +274,9 @@ said.clear()
 check(mc.scale_block_guard_stage([], "m.gguf", False, scaled=False) == [] and not said, "ENGINE-1652: a model without expert scales is untouched and nothing is printed")
 check(mc.scale_block_guard_stage([], "m.gguf", True, scaled=True) == [] and not said, "ENGINE-1652: stock runs untouched")
 os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "32"
-check(mc.scale_block_guard_stage([], "m.gguf", False, scaled=True) == [] and not said, "ENGINE-1652: your own MOE_CACHE_GPU_MIN_TOKENS wins")
+check(mc.scale_block_guard_stage([], "m.gguf", False, scaled=True) == [("MOE_CACHE_EXEC", "0")] and len(said) == 1 and "CPU executor is off" in said[0],
+      "ENGINE-1652: your own MOE_CACHE_GPU_MIN_TOKENS wins for the block; the executor is still off, with its line (E1)")
+said.clear()
 del os.environ["MOE_CACHE_GPU_MIN_TOKENS"]
 check(mc.scale_block_guard_stage(mc.plugin_no_op_offload_stage(Ah(), [], ["-ub", "512"], False, ["--no-op-offload"]), "m.gguf", False, scaled=True) == [("MOE_CACHE_GPU_MIN_TOKENS", "0"), ("MOE_CACHE_EXEC", "0")],
       "ENGINE-1652: the looped-model rule's own 32 (LAUNCHER-1464) is overridden to 0 by the guard that runs after it")

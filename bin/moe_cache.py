@@ -748,13 +748,14 @@ _SCALE_PACK_CACHE = {}
 
 def lib_has_scale_pack(lib):
     """ENGINE-1652 (S7): True when this plugin library packs per-expert expert scales correctly on its GPU paths; it then carries the plain string
-    `expert_scales=packed` (its start-up line). The interim guard (scale_block_guard_stage) switches itself off for such a library. False when missing,
+    `expert_scales=packed2` (its start-up line; critic 0c7b64ee E7: "packed2" = the scales packed on the GPU paths AND the CPU executor refusing scaled
+    nodes; an older "expert_scales=packed" build lacks the second, so it is not taken as fixed). The guard switches itself off for such a library. False when missing,
     unreadable or older. Read once per file."""
     key = (lib, _file_id(lib))
     if key not in _SCALE_PACK_CACHE:
         try:
             with open(lib, "rb") as f:
-                _SCALE_PACK_CACHE[key] = b"expert_scales=packed" in f.read()
+                _SCALE_PACK_CACHE[key] = b"expert_scales=packed2" in f.read()
         except (OSError, TypeError):
             _SCALE_PACK_CACHE[key] = False
     return _SCALE_PACK_CACHE[key]
@@ -5969,7 +5970,8 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     a.loop_check_why = why
     plan = _launch_plan(a, extra, argv, machine)
     if getattr(plan, "engine", None) == "plugin" and why:
-        say(f"moe-cache: looped model: the plugin's expert executor runs it, not plain llama-server (the old rule), because the stock plan is outside the measured case: {why}")
+        who = "the plugin runs it (its CPU executor is off for this model, ENGINE-1652)" if getattr(a, "exec_guard", False) else "the plugin's expert executor runs it"
+        say(f"moe-cache: looped model: {who}, not plain llama-server (the old rule), because the stock plan is outside the measured case: {why}")
     return plan
 
 
@@ -8823,6 +8825,9 @@ def fast_env_stage(a, env, stock, model, machine):
         pass                                                    # the dense KV choice said it in kv_stage
     elif a.fast == "kv":
         say("moe-cache: --fast=kv: q8_0 KV cache only (every expert is computed; KL about 0.005-0.012 against stock, output no longer identical; users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)")
+    elif a.fast and getattr(a, "exec_guard", False):
+        say("moe-cache: --fast: no expert is skipped for this model: skipping runs in the plugin's CPU executor, which is off here (its experts carry per-expert "
+            "scales, ENGINE-1652); the output stays as without --fast")
     elif a.fast:
         env.append(("MOE_CACHE_ROUTE", "skip"))
         if a.fast == "2":
@@ -9725,6 +9730,39 @@ def scale_guard_needed(model, lib, stock, extra=(), a=None):
     return scale_state(model, extra, a) != "none" and not lib_has_scale_pack(lib)
 
 
+def exec_env():
+    """Your MOE_CACHE_EXEC, trimmed ("" = unset)."""
+    return (os.environ.get("MOE_CACHE_EXEC") or "").strip()
+
+
+def exec_guard_needed(model, lib, stock, extra=(), a=None):
+    """ENGINE-1652 (critic 0c7b64ee E1): the plugin's CPU executor off (MOE_CACHE_EXEC=0), decided apart from the block: not stock, the experts carry
+    per-expert scales (or the table is unreadable), the library is not a fixed one (lib_has_scale_pack), and no MOE_CACHE_EXEC of yours. Your
+    MOE_CACHE_GPU_MIN_TOKENS does not change it: the executor runs decode, not the long-prompt block."""
+    if stock or exec_env():
+        return False
+    return scale_state(model, extra, a) != "none" and not lib_has_scale_pack(lib)
+
+
+def exec_user_warning(model, lib, stock, extra=(), a=None):
+    """E2: the WARNING when YOUR MOE_CACHE_EXEC keeps the executor on for a model whose experts carry per-expert scales. None otherwise (also for your 0 / off)."""
+    v = exec_env()
+    if stock or not v or v.lower() in ("0", "off", "false", "no"):
+        return None
+    if scale_state(model, extra, a) == "none" or lib_has_scale_pack(lib):
+        return None
+    return (f"moe-cache: WARNING: your MOE_CACHE_EXEC={v} keeps the plugin's CPU executor on for this model, whose experts carry per-expert scales: "
+            "the executor never applies them, so the expert layers it computes give wrong answers with this plugin build (ENGINE-1652); unset it")
+
+
+def exec_guard_line(unknown=False):
+    """The executor's own line, when the block is not part of it (your MOE_CACHE_GPU_MIN_TOKENS, or --cpu-only: E1, E3)."""
+    why = ("this model's tensor table could not be read, so whether its experts carry per-expert scales is unknown: off to be safe"
+           if unknown else "its experts carry per-expert scales, which the executor never applies")
+    return (f"moe-cache: the plugin's CPU executor is off for this model (MOE_CACHE_EXEC=0): {why} (ENGINE-1652); llama.cpp's own CPU kernels compute "
+            "the experts (decode speed with them not measured); a MOE_CACHE_EXEC you set wins")
+
+
 def cpu_side_experts(ncmoe, extra):
     """ENGINE-1652 N1: whether any expert stays on the CPU side in the final placement: --n-cpu-moe over 0 (999 = all), --cpu-moe, or an -ot /
     --override-tensor that puts expert tensors (_exps / _chexps) on the CPU (the looped-model rule's placement is such an -ot with --n-cpu-moe 0)."""
@@ -9740,7 +9778,7 @@ def cpu_side_experts(ncmoe, extra):
     return False
 
 
-def scale_guard_line(a=None, n_cpu_side=True, unknown=False):
+def scale_guard_line(a=None, n_cpu_side=True, unknown=False, exec_off=True):
     """The one start line of the guard (S3, S5): what is off, why, what it costs, how to override. a: the launch args (for --hybrid), n_cpu_side: whether any
     expert stays on the CPU side (only then are prompts slower)."""
     cost = "prompt batches of the experts on the CPU side run on the CPU and are slower" if n_cpu_side else "no expert is on the CPU side, so nothing is slower"
@@ -9748,7 +9786,7 @@ def scale_guard_line(a=None, n_cpu_side=True, unknown=False):
     why = ("this model's tensor table could not be read, so whether its experts carry per-expert scales (NVFP4, which this plugin build reads wrongly on the GPU) "
            "is unknown: off to be safe (ENGINE-1652)") if unknown else \
           "its experts carry per-expert scales (NVFP4), which this plugin build reads wrongly on the GPU (ENGINE-1652)"
-    ex = "" if (os.environ.get("MOE_CACHE_EXEC") or "").strip() else "; the plugin's CPU executor is off too (MOE_CACHE_EXEC=0: it drops the scales; llama.cpp's own CPU kernels run the experts)"
+    ex = "; the plugin's CPU executor is off too (MOE_CACHE_EXEC=0: it drops the scales; llama.cpp's own CPU kernels run the experts, decode speed with them not measured)" if exec_off else ""
     return f"moe-cache: long-prompt GPU block off for this model (MOE_CACHE_GPU_MIN_TOKENS=0): {why}{hyb}{ex}; {cost}; a MOE_CACHE_GPU_MIN_TOKENS you set wins"
 
 
@@ -9766,36 +9804,52 @@ def scale_guard_warning(model, lib, stock, extra=(), a=None):
 
 
 def scale_guard_note(model, lib, stock, extra=(), a=None):
-    """ENGINE-1652: the guard's start line (guard on) or the WARNING (your value keeps the block on), or None. -> (guard_on, line)."""
-    if scale_guard_needed(model, lib, stock, extra, a):
-        return True, scale_guard_line(a, unknown=scale_state(model, extra, a) == "unknown")
-    return False, scale_guard_warning(model, lib, stock, extra, a)
+    """ENGINE-1652: the two guard decisions and their lines. -> (block_off, exec_off, lines): the block's line (with the executor clause when both), or the
+    executor's own line (E1), then the WARNINGs for your own values that keep a wrong path on (S2, E2)."""
+    block = scale_guard_needed(model, lib, stock, extra, a)
+    exe = exec_guard_needed(model, lib, stock, extra, a)
+    unknown = (block or exe) and scale_state(model, extra, a) == "unknown"
+    lines = []
+    if block:
+        lines.append(scale_guard_line(a, unknown=unknown, exec_off=exe))
+    elif exe:
+        lines.append(exec_guard_line(unknown))
+    if not block:
+        w = scale_guard_warning(model, lib, stock, extra, a)
+        if w:
+            lines.append(w)
+    w = exec_user_warning(model, lib, stock, extra, a)
+    if w:
+        lines.append(w)
+    return block, exe, lines
 
 
-def guard_pairs(env):
-    """ENGINE-1652: the guard's settings on an environment list: the long-prompt GPU block off (MOE_CACHE_GPU_MIN_TOKENS=0) and the plugin's own CPU
+def guard_pairs(env, block=True, exe=True):
+    """ENGINE-1652: the guard's settings on an environment list: the long-prompt GPU block off (MOE_CACHE_GPU_MIN_TOKENS=0) and / or the plugin's own CPU
     executor off (MOE_CACHE_EXEC=0; critic 8ac795f5 B1: it never applies MUL_MAT_ID's scales, and it runs by default for Q2_0 / IQ experts, for --hybrid
-    and --fast), so llama.cpp's own CPU kernels compute the experts. A MOE_CACHE_EXEC of yours is kept."""
-    out = [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
-    if not (os.environ.get("MOE_CACHE_EXEC") or "").strip():
+    and --fast), so llama.cpp's own CPU kernels compute the experts. Each is decided apart (E1); a value of yours is never replaced."""
+    out = list(env)
+    if block:
+        out = [(k, v) for k, v in out if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+    if exe and not exec_env():
         out = [(k, v) for k, v in out if k != "MOE_CACHE_EXEC"] + [("MOE_CACHE_EXEC", "0")]
     return out
 
 
 def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=True, notes=None):
-    """ENGINE-1652 (B1): the one way a plugin start gets its load environment: load_env plus the expert-scale guard (MOE_CACHE_GPU_MIN_TOKENS=0) and its line,
-    or the S2 warning. Every plugin start goes through here (server via memory_env_stage, learn, check / doctor, diffusion); tests/inkling_loop_test.py fails
+    """ENGINE-1652 (B1): the one way a plugin start gets its load environment: load_env plus the expert-scale guard (block and executor, each decided apart)
+    and its lines. Every plugin start goes through here (server via memory_env_stage, learn, check / doctor, diffusion); tests/scale_guard_plan_test.py fails
     when bin/ calls load_env anywhere else. Returns (load, method)."""
     load, method = (machine.load_env if machine is not None else load_env)(ls, lib, method)
     if not model:                  # no model (a device probe): nothing to guard
         return load, method
-    on, line = scale_guard_note(model, lib, stock)
-    if on:
-        load = guard_pairs(load)
-    if line and notes is not None:          # N6: a caller without side effects (diffusion_plan) gets the line back
-        notes.append(line)
-    elif line and say_line:
-        say(line)
+    block, exe, lines = scale_guard_note(model, lib, stock)
+    load = guard_pairs(load, block, exe)
+    for line in lines:
+        if notes is not None:          # N6: a caller without side effects (diffusion_plan) gets the lines back
+            notes.append(line)
+        elif say_line:
+            say(line)
     return load, method
 
 
@@ -9810,6 +9864,16 @@ def scale_block_guard_stage(env, model, stock, scaled=None, a=None, n_cpu_side=T
     overrides the decision (tests); else a.scale_guard (set once in _launch_plan) or scale_guard_needed. Returns env."""
     if stock:
         return env
+    if scaled is not None:          # tests: the model is (not) scaled; the two decisions follow your values as at a real start
+        exe = bool(scaled) and not exec_env()
+    elif a is not None and hasattr(a, "exec_guard"):
+        exe = bool(a.exec_guard)
+    else:
+        exe = exec_guard_needed(model, lib, stock, extra, a)
+    if scaled is None and not exe and lib is not None and exec_guard_needed(model, lib, stock, extra, a):
+        exe = True                  # D5a: a draft or MTP head file added after the first decision
+        if a is not None:
+            a.exec_guard = True
     if scaled is None:
         scaled = bool(getattr(a, "scale_guard", False)) if a is not None and hasattr(a, "scale_guard") else scale_guard_needed(model, lib, stock, extra, a)
         if not scaled and lib is not None and scale_guard_needed(model, lib, stock, extra, a):
@@ -9818,15 +9882,21 @@ def scale_block_guard_stage(env, model, stock, scaled=None, a=None, n_cpu_side=T
                 a.scale_guard = True
     elif min_tokens_env()[0]:
         scaled = False
+    unknown = (scaled or exe) and lib is not None and scale_state(model, extra, a) == "unknown"
+    cpu_only = getattr(a, "cpu_only", False)
+    if scaled and not cpu_only:
+        cpu_side = cpu_side_experts(ncmoe, extra) if ncmoe is not None or extra else n_cpu_side       # N1: the real placement, -ot included
+        say(scale_guard_line(a, cpu_side, unknown=unknown, exec_off=exe))
+    elif exe:                      # E1: your MOE_CACHE_GPU_MIN_TOKENS keeps the block's say, not the executor's; E3: --cpu-only has no block but still the executor
+        say(exec_guard_line(unknown))
     if not scaled:
         w = scale_guard_warning(model, lib, stock, extra, a) if lib is not None and min_tokens_env()[0] else None
         if w:
             say(w)
-        return env
-    if not getattr(a, "cpu_only", False):          # S5: with --cpu-only there is no GPU and nothing to say
-        cpu_side = cpu_side_experts(ncmoe, extra) if ncmoe is not None or extra else n_cpu_side       # N1: the real placement, -ot included
-        say(scale_guard_line(a, cpu_side, unknown=lib is not None and scale_state(model, extra, a) == "unknown"))
-    return guard_pairs(env)
+    w = exec_user_warning(model, lib, stock, extra, a) if lib is not None else None
+    if w:
+        say(w)
+    return guard_pairs(env, scaled, exe)
 
 
 def vulkan_listing(listing):
@@ -11998,6 +12068,7 @@ def _launch_plan(a, extra, argv, machine):
     profile = profile_stage(a, model, pname, dry)
     load, method, gcache, env, cap = memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine)
     a.scale_guard = scale_guard_needed(model, lib, method == "none (stock)", extra, a)      # ENGINE-1652: decided once, before the stages that plan or describe the block
+    a.exec_guard = exec_guard_needed(model, lib, method == "none (stock)", extra, a)        # E1: the executor apart (E4 --fast, E5 the looped note read it)
     dev_listing = listing if listing is not None else machine.list_devices(ls)        # the server's own device list (Linux gives None up to here)
     a.cuda_listing = cuda_only_listing(dev_listing)
     refusal = hybrid_cuda_refusal(a.hybrid, dev_listing, ls_build_cached(ls) if a.hybrid and ls else None)       # CACHE-1199
