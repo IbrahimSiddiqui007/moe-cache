@@ -8786,7 +8786,7 @@ def vk_pipeline_cache_stage(a, ls, env, cmd=None, machine=None, dry=False):
     user = os.environ.get("GGML_VK_PIPELINE_CACHE_DIR")
     if user is not None:
         if user.strip():
-            say(f"moe-cache: Vulkan pipeline cache: your GGML_VK_PIPELINE_CACHE_DIR={user!r} is kept (llama.cpp warns if it cannot use it; the file it loads is shown from -lv 3){vk_pipeline_user_dir_note(user, windows)}")
+            say(f"moe-cache: Vulkan pipeline cache: your GGML_VK_PIPELINE_CACHE_DIR={user!r} is kept (llama.cpp warns if it cannot use it; the file it loads is shown from -lv 4){vk_pipeline_user_dir_note(user, windows)}")
         else:
             say("moe-cache: Vulkan pipeline cache: off (your GGML_VK_PIPELINE_CACHE_DIR is empty)")
         return None
