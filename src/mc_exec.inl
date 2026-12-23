@@ -237,6 +237,12 @@ bool exec_eligible(state_t & s, ggml_cgraph * cg) {
         if (it == s.by_tensor.end() || s.tensors[it->second]->repack) {
             return false;
         }
+        if (mcscale::has_scale(nd)) {
+            // ENGINE-1652 (critic 8ac795f5 B1/B1b): the executor computes each row with vec_dot straight into the result and never applies MUL_MAT_ID's
+            // quantization scales (src[3] scale_as, src[4] scale_b; llama.cpp's CPU kernel multiplies them in after the dot products). Any scale, a scalar
+            // too, keeps the whole graph on llama.cpp's own CPU path (Inkling 2 Mini UD-Q2_K_XL: Q2_0 / IQ experts with per-expert scales)
+            return false;
+        }
         const ggml_type_traits_cpu * tt = cpu_traits(w->type);
         if (!tt || !tt->vec_dot || !cpu_traits(tt->vec_dot_type) || ids->type != GGML_TYPE_I32 || ids->ne[1] < 1 || ids->ne[1] > s.exec_maxcol || ids->ne[2] != 1 || ids->ne[3] != 1) {
             return false;
@@ -785,7 +791,7 @@ void print_capabilities(state_t & s) {
     }
     // ENGINE-1652 (S7): this build packs per-expert expert scales with the packed experts (mc_expert_scale.h). The launcher reads this word in the library file
     // (lib_has_scale_pack) and switches its interim guard off for such a build: keep the text exactly
-    o += " expert_scales=packed";
+    o += " expert_scales=packed2";        // packed2 (critic 0c7b64ee E7): the scales packed on the GPU paths AND the CPU executor refusing scaled nodes; "packed" builds lack the second
     if (s.gpu_dev) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start
         o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; MOE_CACHE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(MOE_CACHE_GPU_GIVEBACK=0)";
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";

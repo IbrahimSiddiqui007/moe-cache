@@ -878,7 +878,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     std::vector<int32_t> pack_used, pack_map;
     const ggml_tensor * full_ids = nullptr;
     std::vector<int32_t> full_used;
-    // ENGINE-1652: packing and split parts renumber the ids, so a per-expert scale (src[3] / src[4], NVFP4) must be packed in the same order, or the GPU
+    // ENGINE-1652: packing and split parts renumber the ids, so a per-expert scale (src[3] / src[4]; NVFP4, Q2_0, IQ types) must be packed in the same order, or the GPU
     // reads another expert's scale (Inkling, KLD 1.2-1.6). pack_scales: scale tensor -> (the dimension that runs over the experts, the expert count);
     // the upload gathers them part by part (mcscale::gather). A scale of another shape or type: the block uploads whole tensors with the ids unchanged.
     struct pack_scale_t { int dim; int64_t n_as; };

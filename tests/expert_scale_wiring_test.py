@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""ENGINE-1652 (critic 8ac795f5 B2): the expert-scale gates are wired where they must be. Fails when one of them is reverted:
+- the plugin's CPU executor (src/mc_exec.inl exec_eligible) refuses a graph whose MUL_MAT_ID carries any scale (it never applies them);
+- the hot-expert bank (src/mc_hybrid.inl) leaves a node with a per-expert scale to llama.cpp's CPU path (its ids are bank slots);
+- the long-prompt block (src/mc_backend.inl gpu_segment) collects the scales (pack_scales), packs them in the experts' order on upload
+  (mcscale::gather, every split part, not shared), sizes the clone per packed slot, and falls back to whole uploads for a shape it does not know;
+- the start-up line carries the word the launcher reads (expert_scales=packed2: packing and the executor gate; the older 'packed' builds lack the gate).
+Source check, no build.
+   python3 tests/expert_scale_wiring_test.py"""
+import os, re, sys
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def src(name):
+    return open(os.path.join(ROOT, "src", name), encoding="utf-8").read()
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+ex = src("mc_exec.inl")
+el = re.search(r"bool exec_eligible\(state_t & s, ggml_cgraph \* cg\) \{(.*?)\n\}", ex, re.S)
+check(bool(el), "exec_eligible found")
+body = el.group(1) if el else ""
+m_scale = re.search(r"if \(mcscale::has_scale\(nd\)\) \{[^}]*return false;", body, re.S)
+check(bool(m_scale), "exec_eligible: a MUL_MAT_ID with any scale returns false (mcscale::has_scale)")
+if m_scale:
+    check(body.index("mcscale::has_scale(nd)") > body.index("if (nd->op != GGML_OP_MUL_MAT_ID)"), "exec_eligible: the scale test runs on every MUL_MAT_ID of the graph")
+check('o += " expert_scales=packed2";' in ex and 'o += " expert_scales=packed";' not in ex, "the start-up line says expert_scales=packed2 (the launcher's lib_has_scale_pack reads it)")
+
+hy = src("mc_hybrid.inl")
+check(bool(re.search(r"if \(mcscale::expert_scale\(n, GGML_OP_MUL_MAT_ID\)\) \{.*?return false;", hy, re.S)), "hybrid bank: a node with a per-expert scale returns false (the CPU path)")
+
+be = src("mc_backend.inl")
+seg = be[be.index("bool gpu_segment("):]
+seg = seg[:seg.index("\n}\n")]
+check("mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID)" in seg and "pack_scales[sc] = { dim, n->src[0]->ne[2] };" in seg, "gpu_segment collects the per-expert scales (pack_scales)")
+check("if (pack_env && !scale_unknown) {" in seg, "gpu_segment: a scale of a shape it does not know turns packing off (whole uploads, ids unchanged)")
+check(re.search(r"ne\[psc->second\.dim\] = \(int64_t\) per_alloc;", seg) is not None, "gpu_segment: the scale clone has one entry per packed expert slot")
+check("mcscale::gather((const float *) t->data, psc->second.n_as, per_e, pack_used.data(), lo, hi, per_alloc, sv.data())" in seg,
+      "gpu_segment: each part uploads its experts' scales in pack_used order (mcscale::gather)")
+check("psc == pack_scales.end()) {" in seg and "share_up && ch > 0" in seg, "gpu_segment: a packed scale is never shared between split parts (MOE_CACHE_GPU_SHARE_UP)")
+check("pack_scales.count(src) ? 's'" in seg, "gpu_segment: the template key marks a packed scale")
+print(f"expert_scale_wiring_test: {'FAIL' if fails else 'PASS'} ({len(fails)} failure(s))")
+sys.exit(1 if fails else 0)

@@ -48,6 +48,8 @@ int main() {
     check(mcscale::gather(pc, 8, 3, used, 2, 4, 2, po) && po[0] == 500 && po[2] == 502 && po[3] == 600 && po[5] == 602, "per-channel: whole rows per expert");
     const int32_t bad[2] = { 3, 9 };
     check(!mcscale::gather(sv, 8, 1, bad, 0, 2, 2, out), "an expert id past the scale is refused");
+    // has_scale: any scale at all (the executor never applies them)
+    check(mcscale::has_scale(&a) && mcscale::has_scale(&c) && mcscale::has_scale(&d) && !mcscale::has_scale(&plain), "has_scale: a scalar scale counts too, no scale does not");
     if (fails == 0) {
         printf("expert_scale: ok\n");
     }

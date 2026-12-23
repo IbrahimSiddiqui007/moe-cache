@@ -1,10 +1,13 @@
 // ENGINE-1652: a MUL_MAT_ID built by ggml_mul_mat_id_ext can carry quantization scales: src[3] = scale_as ([1], [n_as] or [n_out, n_as], picked by
-// the ids) and src[4] = scale_b ([1] or [n_as]). NVFP4 experts carry a per-expert F32 scale [n_as] (Inkling 2 Mini, llama-graph.cpp build_moe_ffn).
+// the ids) and src[4] = scale_b ([1] or [n_as]). Expert tensors of several types carry a per-expert F32 scale [n_as] (Inkling 2 Mini: NVFP4 in
+// UD-IQ4_XS, and Q2_0 / IQ types too in UD-Q2_K_XL; llama-graph.cpp build_moe_ffn).
 // The plugin's GPU paths that RENUMBER the expert ids (the long-prompt block's packed upload and split parts, mc_backend.inl gpu_segment; the decode
 // hot-expert bank, mc_hybrid.inl, whose ids are bank slots) uploaded such a scale unchanged, so the GPU read the scale of another expert: wrong output
 // (Inkling, block on: KLD 1.19-1.62 against stock). A scalar scale ([1]) is the same for every expert and is safe. The long-prompt block gathers each
 // per-expert scale in the same order as the packed experts (expert_dim, gather below); a scale of a shape it does not know makes the block upload whole
-// tensors with the ids as they are (no packing, no split). The bank leaves such a node to the CPU. Header-only, no ggml: tests/expert_scale_test.cpp.
+// tensors with the ids as they are (no packing, no split). The bank leaves such a node to llama.cpp's CPU path, and so does the plugin's own CPU executor,
+// which never applies the scales (has_scale: any scale, scalar too; critic 8ac795f5 B1). Header-only, no ggml: tests/expert_scale_test.cpp; the call sites:
+// tests/expert_scale_wiring_test.py.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +23,12 @@ template <class T> inline bool scalar_or_none(const T * t) {
 // so renumbering its ids without gathering the scales would pick the wrong scale
 template <class T> inline bool expert_scale(const T * nd, int mmid_op) {
     return nd && (int) nd->op == mmid_op && (!scalar_or_none(nd->src[3]) || !scalar_or_none(nd->src[4]));
+}
+
+// true when the node is a MUL_MAT_ID-like node with any quantization scale at all (src[3] or src[4], a scalar too): the executor, which never applies
+// them, must not run it
+template <class T> inline bool has_scale(const T * nd) {
+    return nd && (nd->src[3] != nullptr || nd->src[4] != nullptr);
 }
 
 // which dimension of a scale tensor runs over the experts: 0 for a per-expert vector [n_as], 1 for a per-channel scale [n_out, n_as], -1 for any
