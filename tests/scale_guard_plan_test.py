@@ -94,6 +94,7 @@ for M in (lpt.FakeMachine, VK):
             check(v is None and not g, f"{nm} {label}: the engine went stock: no plugin variable, no line")
             continue
         check(v == "0" and len(g) == 1, f"{nm} {label}: MOE_CACHE_GPU_MIN_TOKENS=0 and one guard line [got {v}, {len(g)} lines]")
+        check(dict(plan.env).get("MOE_CACHE_EXEC") == "0" and "MOE_CACHE_EXEC=0" in (g[0] if g else ""), f"{nm} {label}: B1 (critic 8ac795f5): the executor is off too, and the line says so")
         check(not any("still runs" in n and "GPU block" in n for n in notes), f"{nm} {label}: no line says the block still runs")
         check("MOE_CACHE_GPU_BLOCK_CAP_MIB" not in dict(plan.env), f"{nm} {label}: S4: no block room is capped for a block that is off")
     # B2: with your -ub the long-prompt line no longer says the block still runs
@@ -155,7 +156,12 @@ _le = mc.load_env
 mc.load_env = lambda ls, lib, method="auto": ([("LD_PRELOAD", lib), ("MOE_CACHE_PRELOAD", "1")], "preload")
 said = []; _say = mc.say; mc.say = lambda m, *x, **k: said.append(m)
 load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
-check(dict(load).get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and len([s_ for s_ in said if "ENGINE-1652" in s_]) == 1, "plugin_load_env: a scaled model gets 0 and the line")
+check(dict(load).get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and dict(load).get("MOE_CACHE_EXEC") == "0" and len([s_ for s_ in said if "ENGINE-1652" in s_]) == 1,
+      "plugin_load_env: a scaled model gets the block and the executor off, and the line")
+os.environ["MOE_CACHE_EXEC"] = "1"; said.clear()
+load, method = mc.plugin_load_env(LS, LIB, "auto", INK)
+check("MOE_CACHE_EXEC" not in dict(load) and "MOE_CACHE_EXEC=0" not in (said[0] if said else ""), "plugin_load_env: a MOE_CACHE_EXEC of yours is kept, and the line does not claim it off")
+os.environ.pop("MOE_CACHE_EXEC", None); said.clear()
 said.clear()
 load, method = mc.plugin_load_env(LS, LIB, "auto", PLAIN)
 check("MOE_CACHE_GPU_MIN_TOKENS" not in dict(load) and not said, "plugin_load_env: a model without scales: untouched")
