@@ -10005,7 +10005,7 @@ def block_cap_lib_stage(a, lib, stock, machine, ctx=None, extra=()):
         say(f"moe-cache: block-room cut off: plugin {lib} {why}; the plan keeps the full long-prompt block room")
 
 
-def block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe=None, exact=False, extra=()):
+def block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe=None, exact=False, extra=(), user_extra=()):
     """LAUNCHER-1303/1236: at a context under 32k the planner keeps less than one expert layer of room for the plugin's long-prompt GPU block (planner/gguf_plan.py
     block_weight_share) and gives the rest to static expert layers. The plugin is told that room (MOE_CACHE_GPU_BLOCK_CAP_MIB) so a block never grows into it: it splits instead
     (the driver's free figure can overstate the real room, Windows AMD / Intel). Only for the planner's own placement (not stock, no --n-cpu-moe of yours, no GPU cache) and
@@ -10014,38 +10014,51 @@ def block_cap_stage(env, tuned, stock, ncmoe_user, ncmoe=None, exact=False, extr
     cap = int((tuned or {}).get("block_cap_mib") or 0)
     if stock or exact or not cap or ncmoe_user is not None or (tuned or {}).get("gpu_cache_mib") or os.environ.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or env_has(env, "MOE_CACHE_GPU_BLOCK_CAP_MIB"):
         return env
-    if gpu_chunks_off(env) or not planner_layers_run(ncmoe, tuned, extra):
+    if gpu_chunks_off(env) or not planner_layers_run(ncmoe, tuned, extra, user_extra):
         return env
     return env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(cap))]
 
 
-def planner_layers_run(ncmoe, tuned, extra=()):
-    """critic b29399c1 R1: True when the CPU expert layers that really run are the planner's count (tuned n_cpu_moe). A looped model's stage places them by -ot
-    and leaves --n-cpu-moe 0, so the count is the -ot layers plus any --n-cpu-moe (the floor's own reading, floor_facts). ncmoe None = no stage changed it."""
+def planner_layers_run(ncmoe, tuned, extra=(), user_extra=()):
+    """critic b29399c1 R1, b55c0972 S1: True when the CPU expert layers that really run are the planner's count (tuned n_cpu_moe). Only the launcher's own placement counts:
+    with no launcher-made -ot, --n-cpu-moe alone (as before R1); a looped model's stage places the layers by its own -ot with --n-cpu-moe 0, so then its -ot layers plus
+    --n-cpu-moe. An -ot of yours (any shape, expert ones too) is left out: the planner's cap stays, the safe side. ncmoe None = no stage changed it."""
     if ncmoe is None:
         return True
-    n = floor_facts(type("P", (), {"cmd": ["--n-cpu-moe", str(ncmoe)] + [str(x) for x in (extra or ())]})())[0]
+    ots = lambda xs: [str(xs[i + 1]) for i, x in enumerate(list(xs)[:-1]) if str(x) in ("-ot", "--override-tensor")]
+    mine = ots(extra)
+    for o in ots(user_extra or ()):
+        if o in mine:
+            mine.remove(o)
+    cmd = ["--n-cpu-moe", str(ncmoe)]
+    for o in mine:
+        cmd += ["-ot", o]
+    n = floor_facts(type("P", (), {"cmd": cmd})())[0]
     return n is not None and str(n) == str((tuned or {}).get("n_cpu_moe"))
 
 
-def floor_block_off_stage(a, env, tuned, stock, ncmoe=None, extra=()):
+def floor_block_off_stage(a, env, tuned, stock, ncmoe=None, extra=(), user_extra=()):
     """LAUNCHER-1646 (critic d76e9601 B1): the floor kept llama.cpp's GPU layers and the room left for the long-prompt block is under the plugin's block headroom
     (planner/gguf_plan.py BLOCK_HEADROOM_MIN_MIB, src/mc_headroom.h mchead::MIN): such a block never runs on the GPU, so it is switched off (MOE_CACHE_GPU_MIN_TOKENS=0)
     and the floor line says so (a.floor_block_off). Never over a MOE_CACHE_GPU_MIN_TOKENS of yours, and only for the --n-cpu-moe the planner chose. Returns env."""
     a.floor_block_off = False
-    if stock or not (tuned or {}).get("floor_block_off") or not planner_layers_run(ncmoe, tuned, extra):
+    if stock or not (tuned or {}).get("floor_block_off") or not planner_layers_run(ncmoe, tuned, extra, user_extra):
         return env
     if any(k == "MOE_CACHE_GPU_MIN_TOKENS" and v == "0" for k, v in env) or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() == "0":
         a.floor_block_off = True                      # already off (your --no-op-offload or your 0): the floor line says so
         return env
-    if os.environ.get("MOE_CACHE_GPU_MIN_TOKENS"):
-        # critic b29399c1 R2 (main 12-23): your MOE_CACHE_GPU_MIN_TOKENS keeps the block on; it is capped to the room left, and the start says the risk
+    if os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip():       # a blank one is unset for the plugin too (src/mc_env.h)
+        # critic b29399c1 R2 (main 12-23): your MOE_CACHE_GPU_MIN_TOKENS keeps the block on; it is capped to the room left (unless your own cap stands), and the start says the risk
         slack = int((tuned or {}).get("floor_block_mib") or 0)
-        say(f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={os.environ['MOE_CACHE_GPU_MIN_TOKENS']} keeps the long-prompt GPU block on, but after llama.cpp's GPU layers only "
-            f"{slack} MiB is left for it, under the plugin's {BLOCK_HEADROOM_MIN_MIB_LAUNCHER} MiB block headroom: its blocks will mostly run on the CPU, and on cards whose free figure "
-            f"overstates the room (Windows AMD / Intel) a block can spill. It is capped at {max(64, slack)} MiB; unset it to let the floor switch the block off", err=True)
-        if not os.environ.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") and not env_has(env, "MOE_CACHE_GPU_BLOCK_CAP_MIB"):
+        user_cap = (os.environ.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") or "").strip()
+        if user_cap or env_has(env, "MOE_CACHE_GPU_BLOCK_CAP_MIB"):
+            capped = f"your MOE_CACHE_GPU_BLOCK_CAP_MIB={user_cap} stands" if user_cap else f"it is capped at {dict(env).get('MOE_CACHE_GPU_BLOCK_CAP_MIB')} MiB"
+        else:
+            capped = f"it is capped at {max(64, slack)} MiB"
             env = env + [("MOE_CACHE_GPU_BLOCK_CAP_MIB", str(max(64, slack)))]
+        say(f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={os.environ['MOE_CACHE_GPU_MIN_TOKENS'].strip()} keeps the long-prompt GPU block on, but after llama.cpp's GPU layers only "
+            f"{slack} MiB is left for it, under the plugin's {BLOCK_HEADROOM_MIN_MIB_LAUNCHER} MiB block headroom: its blocks will mostly run on the CPU, and on cards whose free figure "
+            f"overstates the room (Windows AMD / Intel) a block can spill. {capped[0].upper() + capped[1:]}; unset it to let the floor switch the block off", err=True)
         return env
     a.floor_block_off = True
     return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
@@ -12570,8 +12583,8 @@ def _launch_plan(a, extra, argv, machine):
         env.append(("MOE_CACHE_GPU_MIN_TOKENS", "64"))
     env = plugin_no_op_offload_stage(a, env, user_extra, stock, extra)
     env = scale_block_guard_stage(env, model, stock, a=a, lib=lib, ncmoe=ncmoe, extra=extra)
-    env = block_cap_stage(env, tuned, stock or getattr(a, "scale_guard", False), ncmoe_user, ncmoe, a.exact, extra)      # ENGINE-1652 S4: no block room to cap when the block is off
-    env = floor_block_off_stage(a, env, tuned, stock or getattr(a, "scale_guard", False), ncmoe, extra)                     # the guard has the block off already: not the floor's doing
+    env = block_cap_stage(env, tuned, stock or getattr(a, "scale_guard", False), ncmoe_user, ncmoe, a.exact, extra, user_extra)      # ENGINE-1652 S4: no block room to cap when the block is off
+    env = floor_block_off_stage(a, env, tuned, stock or getattr(a, "scale_guard", False), ncmoe, extra, user_extra)                     # the guard has the block off already: not the floor's doing
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
     # LAUNCHER-1473: the size of a conversation's saved state (KV type as planned so far): the start says how long a conversation the cache holds

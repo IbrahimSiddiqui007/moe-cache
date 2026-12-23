@@ -241,6 +241,34 @@ def main():
         warned = any("WARNING: your MOE_CACHE_GPU_MIN_TOKENS=32 keeps the long-prompt GPU block on" in t for t, _ in (p2 or {}).get("notes") or [])
         check(p2 is not None and env2.get("MOE_CACHE_GPU_MIN_TOKENS") != "0" and warned and "MOE_CACHE_GPU_BLOCK_CAP_MIB" in env2,
               f"R2: your MOE_CACHE_GPU_MIN_TOKENS stays, the block gets the cap and a WARNING (cap {env2.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')}, warned {warned})")
+        # critic b55c0972 small items: your own MOE_CACHE_GPU_BLOCK_CAP_MIB stands and the warning says so; a blank MIN_TOKENS is unset (the floor may switch the block off, no warning)
+        for extra_env, want in ((("MOE_CACHE_GPU_MIN_TOKENS", "32"), ("MOE_CACHE_GPU_BLOCK_CAP_MIB", "900")), "stands"), ((("MOE_CACHE_GPU_MIN_TOKENS", " "),), "blank"):
+            def setenv(e=extra_env):
+                for k, v in e:
+                    os.environ[k] = v
+            r = lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=setenv)
+            p3 = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+            e3 = dict((k, v) for k, v in (p3 or {}).get("env") or [])
+            warn = [t for t, _ in (p3 or {}).get("notes") or [] if "WARNING: your MOE_CACHE_GPU_MIN_TOKENS" in t]
+            if want == "stands":
+                check(p3 is not None and warn and "your moe_cache_gpu_block_cap_mib=900 stands" in warn[0].lower() and "capped at 64" not in warn[0] and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in e3,
+                      f"R2 text: your own block cap stands and the warning says so ({warn[0][-120:] if warn else 'no warning'})")
+            else:
+                check(p3 is not None and not warn and e3.get("MOE_CACHE_GPU_MIN_TOKENS") == "0",
+                      f"a blank MOE_CACHE_GPU_MIN_TOKENS is unset: no warning, the floor switches the block off (MIN_TOKENS {e3.get('MOE_CACHE_GPU_MIN_TOKENS')!r}, warnings {len(warn)})")
+        # critic b55c0972 S1: an -ot of yours (not an expert one, or an expert one) keeps the planner's block cap, at the stage's own inputs (the critic's probe: --n-cpu-moe 15 =
+        # the planner's 15, cap 783 MiB); a looped plan's own -ot still counts, and yours on top of it does not change the answer
+        bcs = lpt.mc.block_cap_stage
+        t15 = {"n_cpu_moe": 15, "block_cap_mib": 783}
+        for user in ([], ["-ot", "token_embd.weight=CPU"], ["--override-tensor", "token_embd.weight=CPU"], ["-ot", "blk\\.(0|1)\\.ffn_(gate|up|down)_exps\\.weight=CPU"]):
+            out = dict(bcs([], t15, False, None, "15", False, list(user), list(user)))
+            check(out.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") == "783", f"S1: --n-cpu-moe 15 with {' '.join(user)[:44] or 'no -ot'}: the planner's cap stays ({out.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')})")
+        own = ["-ot", "blk\\.(" + "|".join(str(i) for i in range(15)) + ")\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"]
+        for user in ([], ["-ot", "token_embd.weight=CPU"]):
+            out = dict(bcs([], t15, False, None, "0", False, list(user) + own, list(user)))
+            check(out.get("MOE_CACHE_GPU_BLOCK_CAP_MIB") == "783", f"S1: looped plan, its own -ot of 15 layers{' + yours' if user else ''}: the cap reaches the plugin ({out.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')})")
+        out = dict(bcs([], t15, False, None, "14", False, [], []))
+        check("MOE_CACHE_GPU_BLOCK_CAP_MIB" not in out, "a stage that moved --n-cpu-moe off the planner's count still drops the cap (as before)")
         check(lpt.mc.BLOCK_HEADROOM_MIN_MIB_LAUNCHER == HEADROOM_MIN, "the launcher's copy of the block headroom is mchead::MIN too")
         check(HEADROOM_MIN == gguf_plan.BLOCK_HEADROOM_MIN_MIB == 128, f"B1: the planner's block headroom ({gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB) is the plugin's mchead::MIN ({HEADROOM_MIN} MiB)")
         offs = [r for r in rows if r[3] == "ok"]
