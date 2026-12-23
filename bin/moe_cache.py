@@ -10321,7 +10321,7 @@ def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=
 
 
 def scale_block_guard_stage(env, model, stock, scaled=None, a=None, n_cpu_side=True, lib=None, ncmoe=None, extra=()):
-    """ENGINE-1652 interim guard (2026-12-23, owner box E-295 "Off until fixed"): when the model's experts carry a per-expert scale (NVFP4; expert_scale_tensors), the
+    """Interim guard (ENGINE-1652): when the model's experts carry a per-expert scale (NVFP4; expert_scale_tensors), the
     plugin's long-prompt GPU block gives WRONG output: it uploads only the used experts and renumbers their ids but uploads the scale unchanged, so the GPU reads
     another expert's scale. Measured on Inkling 2 Mini (perplexity KL check against stock, laptop RTX 4060 Laptop, b12969): KLD 1.19-1.62, the same top token 51-57 %,
     in the experimental and the track 3 plugin alike; block off KLD 0.003 and 98 %; the task check 118 of 202 right against stock's 153. Models without expert
