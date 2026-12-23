@@ -2,7 +2,7 @@
 id: "v0310-inkling-mini-64k"
 runs: ["2026-12-11_pc_31e48e"]
 cells: [{"run": "2026-12-11_pc_31e48e", "arm": "v0.3.9.2", "metric": "prompt_tps"}, {"run": "2026-12-11_pc_31e48e", "arm": "v0.3.9.2", "metric": "decode_tps"}, {"run": "2026-12-11_pc_31e48e", "arm": "v0.3.10-rc-2ba11ca9", "metric": "prompt_tps", "vs": "v0.3.9.2"}, {"run": "2026-12-11_pc_31e48e", "arm": "v0.3.10-rc-2ba11ca9", "metric": "decode_tps", "vs": "v0.3.9.2"}]
-valid_moe_cache: ["0.3.10", "0.3.10.2"]
+valid_moe_cache: ["0.3.10", "0.3.10.3"]
 valid_llama_builds: [12969, 12969]
 withdrawn: ""
 ---

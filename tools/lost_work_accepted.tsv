@@ -76,3 +76,7 @@ archive/website-ef7a4d	archived	local archive tag on the laptop clone, not on or
 *claude/fixes-0310-2	open	v0.3.10.2 release branch: tagged from it and merged into experimental right after the tag (main38 2026-12-12)
 *claude/hot-experts*	open	CACHE-1421 hot experts (redesign B/C, patch 0098/0099): open work at the v0.3.10.2 tag; PC deciding tests tonight, then merged or archived (main38 2026-12-12)
 *claude/kv27b	open	LAUNCHER-1067 / DECODE-1335 27B 4-bit KV options (opt-in): open work at the v0.3.10.2 tag; critic and PC tests pending (main38 2026-12-12)
+*docs-20261221*	open	known-issues / exactness / how-it-works docs: on main, not yet on experimental; main->experimental merge after publish (main v0.4, v0.3.10.3 release 2026-12-23)
+*claude/hottier-1	open	CACHE-1581 patch 0108 trace ids and the K1 kill-test kit (0109): open work of a live session (v0.3.10.3 release 2026-12-23)
+*claude/prefill-vs-stock	open	prefill A/B tools (tools/prefill_summary.py): open work of a live session (v0.3.10.3 release 2026-12-23)
+*claude/quick-shards	open	TOOLS-1654 N2 quick shards: open work of a live session (v0.3.10.3 release 2026-12-23)
