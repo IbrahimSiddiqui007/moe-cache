@@ -9748,7 +9748,8 @@ def scale_guard_line(a=None, n_cpu_side=True, unknown=False):
     why = ("this model's tensor table could not be read, so whether its experts carry per-expert scales (NVFP4, which this plugin build reads wrongly on the GPU) "
            "is unknown: off to be safe (ENGINE-1652)") if unknown else \
           "its experts carry per-expert scales (NVFP4), which this plugin build reads wrongly on the GPU (ENGINE-1652)"
-    return f"moe-cache: long-prompt GPU block off for this model (MOE_CACHE_GPU_MIN_TOKENS=0): {why}{hyb}; {cost}; a MOE_CACHE_GPU_MIN_TOKENS you set wins"
+    ex = "" if (os.environ.get("MOE_CACHE_EXEC") or "").strip() else "; the plugin's CPU executor is off too (MOE_CACHE_EXEC=0: it drops the scales; llama.cpp's own CPU kernels run the experts)"
+    return f"moe-cache: long-prompt GPU block off for this model (MOE_CACHE_GPU_MIN_TOKENS=0): {why}{hyb}{ex}; {cost}; a MOE_CACHE_GPU_MIN_TOKENS you set wins"
 
 
 def scale_guard_warning(model, lib, stock, extra=(), a=None):
@@ -9771,6 +9772,16 @@ def scale_guard_note(model, lib, stock, extra=(), a=None):
     return False, scale_guard_warning(model, lib, stock, extra, a)
 
 
+def guard_pairs(env):
+    """ENGINE-1652: the guard's settings on an environment list: the long-prompt GPU block off (MOE_CACHE_GPU_MIN_TOKENS=0) and the plugin's own CPU
+    executor off (MOE_CACHE_EXEC=0; critic 8ac795f5 B1: it never applies MUL_MAT_ID's scales, and it runs by default for Q2_0 / IQ experts, for --hybrid
+    and --fast), so llama.cpp's own CPU kernels compute the experts. A MOE_CACHE_EXEC of yours is kept."""
+    out = [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+    if not (os.environ.get("MOE_CACHE_EXEC") or "").strip():
+        out = [(k, v) for k, v in out if k != "MOE_CACHE_EXEC"] + [("MOE_CACHE_EXEC", "0")]
+    return out
+
+
 def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=True, notes=None):
     """ENGINE-1652 (B1): the one way a plugin start gets its load environment: load_env plus the expert-scale guard (MOE_CACHE_GPU_MIN_TOKENS=0) and its line,
     or the S2 warning. Every plugin start goes through here (server via memory_env_stage, learn, check / doctor, diffusion); tests/inkling_loop_test.py fails
@@ -9780,7 +9791,7 @@ def plugin_load_env(ls, lib, method, model, stock=False, machine=None, say_line=
         return load, method
     on, line = scale_guard_note(model, lib, stock)
     if on:
-        load = [(k, v) for k, v in load if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+        load = guard_pairs(load)
     if line and notes is not None:          # N6: a caller without side effects (diffusion_plan) gets the line back
         notes.append(line)
     elif line and say_line:
@@ -9815,7 +9826,7 @@ def scale_block_guard_stage(env, model, stock, scaled=None, a=None, n_cpu_side=T
     if not getattr(a, "cpu_only", False):          # S5: with --cpu-only there is no GPU and nothing to say
         cpu_side = cpu_side_experts(ncmoe, extra) if ncmoe is not None or extra else n_cpu_side       # N1: the real placement, -ot included
         say(scale_guard_line(a, cpu_side, unknown=lib is not None and scale_state(model, extra, a) == "unknown"))
-    return [(k, v) for k, v in env if k != "MOE_CACHE_GPU_MIN_TOKENS"] + [("MOE_CACHE_GPU_MIN_TOKENS", "0")]
+    return guard_pairs(env)
 
 
 def vulkan_listing(listing):

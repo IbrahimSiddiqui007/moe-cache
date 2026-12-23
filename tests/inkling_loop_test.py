@@ -268,7 +268,7 @@ del os.environ["MOE_CACHE_GPU_MIN_TOKENS"]
 os.environ.pop("MOE_CACHE_GPU_MIN_TOKENS", None)
 said = []; _say = mc.say; mc.say = lambda m, *x, **k: said.append(m)
 g = mc.scale_block_guard_stage([("MOE_CACHE_GPU_MIN_TOKENS", "32"), ("X", "1")], "m.gguf", False, scaled=True)
-check(g == [("X", "1"), ("MOE_CACHE_GPU_MIN_TOKENS", "0")], f"ENGINE-1652: scaled model, our own 32 replaced by 0 [got {g}]")
+check(g == [("X", "1"), ("MOE_CACHE_GPU_MIN_TOKENS", "0"), ("MOE_CACHE_EXEC", "0")], f"ENGINE-1652: scaled model, our own 32 replaced by 0 [got {g}]")
 check(len(said) == 1 and "ENGINE-1652" in said[0] and "MOE_CACHE_GPU_MIN_TOKENS" in said[0], f"ENGINE-1652: one start line naming the row and the override [got {said}]")
 said.clear()
 check(mc.scale_block_guard_stage([], "m.gguf", False, scaled=False) == [] and not said, "ENGINE-1652: a model without expert scales is untouched and nothing is printed")
@@ -276,7 +276,7 @@ check(mc.scale_block_guard_stage([], "m.gguf", True, scaled=True) == [] and not 
 os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "32"
 check(mc.scale_block_guard_stage([], "m.gguf", False, scaled=True) == [] and not said, "ENGINE-1652: your own MOE_CACHE_GPU_MIN_TOKENS wins")
 del os.environ["MOE_CACHE_GPU_MIN_TOKENS"]
-check(mc.scale_block_guard_stage(mc.plugin_no_op_offload_stage(Ah(), [], ["-ub", "512"], False, ["--no-op-offload"]), "m.gguf", False, scaled=True) == [("MOE_CACHE_GPU_MIN_TOKENS", "0")],
+check(mc.scale_block_guard_stage(mc.plugin_no_op_offload_stage(Ah(), [], ["-ub", "512"], False, ["--no-op-offload"]), "m.gguf", False, scaled=True) == [("MOE_CACHE_GPU_MIN_TOKENS", "0"), ("MOE_CACHE_EXEC", "0")],
       "ENGINE-1652: the looped-model rule's own 32 (LAUNCHER-1464) is overridden to 0 by the guard that runs after it")
 mc.say = _say
 # ENGINE-1652: the guard's key is read from the tensor table's shapes (critic D2): per-expert scales count, a one-value scale and other tensors do not
