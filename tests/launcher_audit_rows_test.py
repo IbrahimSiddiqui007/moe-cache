@@ -23,7 +23,8 @@ with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
 check(r == [] and ("chat template" in err.getvalue() or err.getvalue() == ""), "row 14: unreadable model: no template flags (a line when the fix could not run)")
 src = open(os.path.join(HERE, "..", "bin", "moe_cache.py"), encoding="utf-8").read()
 check(not re.search(r"os\.O_RDONLY \| os\.O_DIRECT", src), "row 25: no bare os.O_DIRECT")
-check('add_argument("model", nargs="?"); ap.add_argument("--llama-server", default=default_llama_server()); ap.add_argument("--ram", type=gb_arg)' in src, "row 25: check --ram is typed")
+_sub = open(os.path.join(HERE, "..", "bin", "moe_cache_subcmds.py"), encoding="utf-8").read()      # CLEANUP-812: `check` lives there, launcher names as _mc.NAME
+check('add_argument("model", nargs="?"); ap.add_argument("--llama-server", default=_mc.default_llama_server()); ap.add_argument("--ram", type=_mc.gb_arg)' in _sub, "row 25: check --ram is typed")
 r = mc.fit_line(5.0, 6.0)
 check(r and r[0] and "5.0 GB + 1.5 GB headroom = 6.5 GB is over the 6.0 GB" in r[1], "row 9: 5 GB model, 6 GB limit: over (model + headroom), text states the sum")
 r = mc.fit_line(4.0, 6.0)

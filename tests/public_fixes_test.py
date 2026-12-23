@@ -909,7 +909,7 @@ _k = _sock.socket(); _k.bind(("127.0.0.1", 0)); _free = _k.getsockname()[1]; _k.
 assert _mc.pick_free_port(_free) == _free, "a free preferred port is kept"
 _hold.close()
 import inspect as _insp
-assert "default=None" in _insp.getsource(_mc.learn).split('"--port"')[1].split(")")[0] + ")", "learn --port no longer pins 8097"
+assert "default=None" in _insp.getsource(_mc._subcmds_mod().learn).split('"--port"')[1].split(")")[0] + ")", "learn --port no longer pins 8097"
 _sys_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
 if _sys_path not in sys.path: sys.path.insert(0, _sys_path)
 import moe_cache_ui as _ui
