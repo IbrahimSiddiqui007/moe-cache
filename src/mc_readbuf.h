@@ -2,12 +2,13 @@
 // needed them fails and llama.cpp answers that request with an error; the next request reads again. Header-only, no ggml: tests/readbuf_fail_test.cpp.
 // ensure() frees the old buffer first (as the callers did), so a failed allocation leaves buf == nullptr and size == 0: a stale size would let the next
 // smaller job pass the size test and read through a null pointer.
-// Test switches (CI only; unset = off, one relaxed load): MOE_CACHE_TEST_FAIL_ALLOC=N makes the Nth read-buffer allocation of the process fail once,
+// Test switches (CI only; unset = off, one relaxed load): MOE_CACHE_TEST_FAIL_ALLOC=N makes the Nth read-buffer request (ensure() call, i.e. read job) of the process fail once; while it is armed each call drops and re-allocates the cached buffer,
 // MOE_CACHE_TEST_FAIL_ALLOC_ALL=1 makes every one fail.
 #pragma once
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
+#include "mc_readfail.h"
 
 namespace mcreadbuf {
 
@@ -15,8 +16,9 @@ struct inject_t {
     std::atomic<long> nth{0};              // > 0: this many allocations still to go, the one that brings it to 0 fails
     std::atomic<bool> all{false};
     std::atomic<bool> on{false};           // a switch is set: the only thing the normal path reads
+    bool active() { return on.load(std::memory_order_relaxed) && mcreadfail::test_armed(); }
     bool fail_now() {
-        if (!on.load(std::memory_order_relaxed)) {
+        if (!active()) {
             return false;
         }
         if (all.load(std::memory_order_relaxed)) {
@@ -25,6 +27,9 @@ struct inject_t {
         long v = nth.load(std::memory_order_relaxed);
         while (v > 0) {
             if (nth.compare_exchange_weak(v, v - 1, std::memory_order_relaxed)) {
+                if (v == 1) {
+                    on.store(false, std::memory_order_relaxed);      // fired once: the switch is spent, buffers are kept again
+                }
                 return v == 1;
             }
         }
@@ -51,7 +56,9 @@ inline inject_t & inject() {
 // buf/size describe a thread's cached buffer. true: it holds at least `need` bytes. false: it holds nothing (buf null, size 0); the caller notes its reads as failed.
 template <class Alloc, class Free>
 inline bool ensure(char *& buf, size_t & size, size_t need, Alloc alloc_fn, Free free_fn) {
-    if (size >= need) {
+    // with a test switch armed every call drops the cached buffer and allocates again, so the Nth ensure() call (a read job, in the middle of a request) can fail;
+    // off (the normal case) this is the one relaxed load on top of the old size test
+    if (size >= need && !inject().active()) {
         return true;
     }
     free_fn(buf);

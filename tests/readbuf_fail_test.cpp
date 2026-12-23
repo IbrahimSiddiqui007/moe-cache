@@ -38,6 +38,15 @@ int main() {
         if (mcreadbuf::ensure(b, s, 10, al, fr)) { ok++; fr(b); } else { no++; which = i; }
     }
     CHECK(ok == 4 && no == 1 && which == 3);
+    CHECK(!mcreadbuf::inject().on.load());                                                           // spent: the buffers are kept again
+    {   // armed: a cached big-enough buffer is dropped and re-allocated, so the Nth CALL can fail even with nothing to grow
+        char * kb = nullptr; size_t ks = 0;
+        CHECK(mcreadbuf::ensure(kb, ks, 64, al, fr));
+        mcreadbuf::inject().set(2, false);
+        CHECK(mcreadbuf::ensure(kb, ks, 32, al, fr));           // call 1: re-allocated, fine
+        CHECK(!mcreadbuf::ensure(kb, ks, 32, al, fr) && kb == nullptr && ks == 0);   // call 2 fails
+        CHECK(mcreadbuf::ensure(kb, ks, 32, al, fr)); fr(kb);   // spent
+    }
     mcreadbuf::inject().set(0, true);
     char * b = nullptr; size_t s = 0;
     CHECK(!mcreadbuf::ensure(b, s, 10, al, fr) && !mcreadbuf::ensure(b, s, 10, al, fr));

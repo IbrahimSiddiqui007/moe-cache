@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <vector>
@@ -50,10 +51,27 @@ inline int take_bad_ids() {
     bad_id_count() = 0;
     return n;
 }
+// CI test switches (CACHE-693) can be held back until a file exists: MOE_CACHE_TEST_ARM_FILE=path. The test script creates it once the server is listening, so the injected
+// failure lands in a real request and not while the model loads. Unset = armed from the start. Only looked at while a switch is set.
+inline bool test_armed() {
+    static const char * f = getenv("MOE_CACHE_TEST_ARM_FILE");
+    if (!f || !*f) {
+        return true;
+    }
+    FILE * h = fopen(f, "rb");
+    if (!h) {
+        return false;
+    }
+    fclose(h);
+    return true;
+}
 // test switch MOE_CACHE_TEST_BAD_ID=N (CI only): the Nth expert op of the process sees its first pick as id -1; checked once per op
 inline bool bad_id_inject_now() {
     static std::atomic<long> left = [] { const char * e = getenv("MOE_CACHE_TEST_BAD_ID"); return e ? atol(e) : 0L; }();
     long v = left.load(std::memory_order_relaxed);
+    if (v > 0 && !test_armed()) {
+        return false;
+    }
     while (v > 0) {
         if (left.compare_exchange_weak(v, v - 1, std::memory_order_relaxed)) {
             return v == 1;
