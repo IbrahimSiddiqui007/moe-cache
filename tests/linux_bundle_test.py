@@ -2,7 +2,7 @@
 """The Linux tarball's bundled official llama.cpp (tools/bundle_llama_linux.sh, launcher search dirs, install.sh): a fake llama.cpp tarball, no network,
 no model, no compiler. Linux only (the bundle script is bash).
    python3 tests/linux_bundle_test.py"""
-import hashlib, io, os, shutil, subprocess, sys, tarfile, tempfile
+import hashlib, io, os, shutil, socket, subprocess, sys, tarfile, tempfile, time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="moe-linbundle-")
@@ -38,7 +38,9 @@ tgz = os.path.join(cache, asset); make_tgz(tgz)
 sha = hashlib.sha256(open(tgz, "rb").read()).hexdigest()
 script = os.path.join(HERE, "tools", "bundle_llama_linux.sh")
 lic = os.path.join(HERE, "LICENSE")
-env = dict(os.environ, LLAMA_LICENSE_FILE=lic, CI_FETCH_TRIES="1", CI_FETCH_WAIT="0")   # the wrong-sha case must not wait for retries against a host that is not there
+# offline (TOOLS-1653): downloads go to a loopback port nothing listens on, so the wrong-sha case fails at once instead of fetching from GitHub (it hit the 120 s timeout on CI)
+_s = socket.socket(); _s.bind(("127.0.0.1", 0)); CLOSED = _s.getsockname()[1]; _s.close()
+env = dict(os.environ, LLAMA_LICENSE_FILE=lic, CI_FETCH_TRIES="1", CI_FETCH_WAIT="0", LLAMA_RELEASE_BASE=f"http://127.0.0.1:{CLOSED}/releases")
 
 def run(dest, tag, name, digest, cache_dir=cache):
     return subprocess.run(["bash", script, dest, tag, name, digest, cache_dir], capture_output=True, text=True, env=env, timeout=120)
@@ -54,7 +56,8 @@ check("b99999" in note and sha in note and "unmodified" in note and "libvulkan1"
 check(subprocess.run([os.path.join(llama, "llama-server"), "--version"], capture_output=True, text=True).stdout.startswith("version: 99999"), "the bundled llama-server runs from there")
 
 dest2 = os.path.join(TMP, "dest-badsha")
-r = run(dest2, "b99999", asset, "0" * 64)
+t0 = time.monotonic(); r = run(dest2, "b99999", asset, "0" * 64); took = time.monotonic() - t0
+check(took < 30 and "127.0.0.1" in r.stdout, f"the wrong-sha case stays offline: it tried only the local closed port and took {took:.1f} s")
 check(r.returncode != 0 and "sha256 does not match" in r.stdout and not os.path.exists(os.path.join(dest2, "llama")), "a download that does not match the pinned sha256 is refused, nothing is copied")
 bad = os.path.join(cache, "llama-b99999-bin-ubuntu-x64.tar.gz"); make_tgz(bad, with_server=False)
 r = run(os.path.join(TMP, "dest-noserver"), "b99999", os.path.basename(bad), hashlib.sha256(open(bad, "rb").read()).hexdigest())
