@@ -2,10 +2,11 @@
 // the ids) and src[4] = scale_b ([1] or [n_as]). NVFP4 experts carry a per-expert F32 scale [n_as] (Inkling 2 Mini, llama-graph.cpp build_moe_ffn).
 // The plugin's GPU paths that RENUMBER the expert ids (the long-prompt block's packed upload and split parts, mc_backend.inl gpu_segment; the decode
 // hot-expert bank, mc_hybrid.inl, whose ids are bank slots) uploaded such a scale unchanged, so the GPU read the scale of another expert: wrong output
-// (Inkling, block on: KLD 1.19-1.52 against stock). A scalar scale ([1]) is the same for every expert and is safe. Until the scales are gathered by
-// the same expert map, these paths do not renumber for a node with a per-expert scale: the long-prompt block uploads whole tensors with the ids as
-// they are (no packing, no split), the bank leaves the node to the CPU. Header-only, no ggml: tests/expert_scale_test.cpp.
+// (Inkling, block on: KLD 1.19-1.62 against stock). A scalar scale ([1]) is the same for every expert and is safe. The long-prompt block gathers each
+// per-expert scale in the same order as the packed experts (expert_dim, gather below); a scale of a shape it does not know makes the block upload whole
+// tensors with the ids as they are (no packing, no split). The bank leaves such a node to the CPU. Header-only, no ggml: tests/expert_scale_test.cpp.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 namespace mcscale {
@@ -19,6 +20,45 @@ template <class T> inline bool scalar_or_none(const T * t) {
 // so renumbering its ids without gathering the scales would pick the wrong scale
 template <class T> inline bool expert_scale(const T * nd, int mmid_op) {
     return nd && (int) nd->op == mmid_op && (!scalar_or_none(nd->src[3]) || !scalar_or_none(nd->src[4]));
+}
+
+// which dimension of a scale tensor runs over the experts: 0 for a per-expert vector [n_as], 1 for a per-channel scale [n_out, n_as], -1 for any
+// other shape (including a scalar, which needs no gather). n_as: the expert count of the weight (its ne[2]).
+template <class T> inline int expert_dim(const T * t, int64_t n_as) {
+    if (!t || scalar_or_none(t) || n_as <= 1) {
+        return -1;
+    }
+    if (t->ne[0] == n_as && t->ne[1] == 1 && t->ne[2] == 1 && t->ne[3] == 1) {
+        return 0;
+    }
+    if (t->ne[1] == n_as && t->ne[2] == 1 && t->ne[3] == 1) {
+        return 1;
+    }
+    return -1;
+}
+
+// the scale values for one packed part: slot j (0 <= j < hi - lo) gets the values of expert used[lo + j]; the slots after the part's experts (padding,
+// and the ids that part_ids points at for picks of other parts, whose results are thrown away) get 0. per_expert: values per expert (1 for [n_as],
+// n_out for [n_out, n_as]); src holds n_as * per_expert values, expert after expert; out gets n_slots * per_expert values. Returns false (out untouched
+// past what was written) when an expert number is out of range.
+inline bool gather(const float * src, int64_t n_as, int64_t per_expert, const int32_t * used, size_t lo, size_t hi, size_t n_slots, float * out) {
+    for (size_t j = 0; j < n_slots; j++) {
+        const size_t k = lo + j;
+        if (k < hi) {
+            const int32_t e = used[k];
+            if (e < 0 || e >= n_as) {
+                return false;
+            }
+            for (int64_t i = 0; i < per_expert; i++) {
+                out[j * (size_t) per_expert + (size_t) i] = src[(size_t) e * (size_t) per_expert + (size_t) i];
+            }
+        } else {
+            for (int64_t i = 0; i < per_expert; i++) {
+                out[j * (size_t) per_expert + (size_t) i] = 0.0f;
+            }
+        }
+    }
+    return true;
 }
 
 }  // namespace mcscale

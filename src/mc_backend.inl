@@ -878,19 +878,36 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     std::vector<int32_t> pack_used, pack_map;
     const ggml_tensor * full_ids = nullptr;
     std::vector<int32_t> full_used;
-    // ENGINE-1652: packing and split parts renumber the ids, but a per-expert scale (src[3] / src[4], NVFP4) is uploaded as it is: the GPU would read
-    // another expert's scale (Inkling, KLD 1.2-1.5). Such a block uploads whole tensors with the ids unchanged (mc_expert_scale.h).
-    bool seg_scale = false;
+    // ENGINE-1652: packing and split parts renumber the ids, so a per-expert scale (src[3] / src[4], NVFP4) must be packed in the same order, or the GPU
+    // reads another expert's scale (Inkling, KLD 1.2-1.6). pack_scales: scale tensor -> (the dimension that runs over the experts, the expert count);
+    // the upload gathers them part by part (mcscale::gather). A scale of another shape or type: the block uploads whole tensors with the ids unchanged.
+    struct pack_scale_t { int dim; int64_t n_as; };
+    std::unordered_map<const ggml_tensor *, pack_scale_t> pack_scales;
+    bool scale_unknown = false;
     for (ggml_tensor * n : seg) {
-        seg_scale = seg_scale || mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID);
-    }
-    if (seg_scale && pack_env) {
-        static std::atomic<int> said_scale{0};
-        if (said_scale++ == 0) {
-            fprintf(stderr, "moe-cache: long-prompt GPU blocks with per-expert scales (NVFP4) upload whole expert tensors: packing and split parts are off for them (ENGINE-1652)\n");
+        if (!mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID)) {
+            continue;
+        }
+        for (int k = 3; k <= 4; k++) {
+            const ggml_tensor * sc = n->src[k];
+            if (mcscale::scalar_or_none(sc)) {
+                continue;
+            }
+            const int dim = mcscale::expert_dim(sc, n->src[0]->ne[2]);
+            if (dim < 0 || sc->type != GGML_TYPE_F32 || !ggml_is_contiguous(sc) || !sc->data) {
+                scale_unknown = true;
+            } else {
+                pack_scales[sc] = { dim, n->src[0]->ne[2] };
+            }
         }
     }
-    if (pack_env && !seg_scale) {
+    if (scale_unknown && pack_env) {
+        static std::atomic<int> said_scale{0};
+        if (said_scale++ == 0) {
+            fprintf(stderr, "moe-cache: a long-prompt GPU block has an expert scale of a shape the packing does not know: it uploads whole expert tensors (ENGINE-1652)\n");
+        }
+    }
+    if (pack_env && !scale_unknown) {
         bool ok = true;
         int64_t n_as = -1;
         for (ggml_tensor * n : seg) {
@@ -1436,7 +1453,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                         exts.push_back(src);
                     }
                     tkey += 'e' + std::to_string(o) + ',' + std::to_string((int) src->type) + ',' + std::to_string(src->ne[0]) + ',' + std::to_string(src->ne[1]) + ',' +
-                            std::to_string(src->ne[2]) + ',' + std::to_string(src->ne[3]) + (pack_weights.count(src) ? 'w' : 'n');
+                            std::to_string(src->ne[2]) + ',' + std::to_string(src->ne[3]) + (pack_weights.count(src) ? 'w' : pack_scales.count(src) ? 's' : 'n');
                 }
             }
         }
@@ -1493,6 +1510,10 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         int64_t ne[GGML_MAX_DIMS] = { t->ne[0], t->ne[1], t->ne[2], t->ne[3] };
         if (pack_weights.count(t)) {
             ne[2] = (int64_t) per_alloc;
+        }
+        const auto psc = pack_ids ? pack_scales.find(t) : pack_scales.end();
+        if (psc != pack_scales.end()) {
+            ne[psc->second.dim] = (int64_t) per_alloc;           // ENGINE-1652: one scale (row) per packed expert slot
         }
         ggml_tensor * nt = ggml_new_tensor(ctx, t->type, GGML_MAX_DIMS, ne);
         if (!nt) {
@@ -1841,7 +1862,19 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             ggml_tensor * d = u.second;
             // idea P09 (MOE_CACHE_GPU_SHARE_UP=1): in a split block everything but the part's experts and ids is the same for every part, and the
             // clones are set_input tensors (the allocator never reuses them): upload them with the first part only
-            if (share_up && ch > 0 && !pack_weights.count(t) && t != pack_ids) {
+            const auto psc = pack_ids ? pack_scales.find(t) : pack_scales.end();
+            if (share_up && ch > 0 && !pack_weights.count(t) && t != pack_ids && psc == pack_scales.end()) {
+                continue;
+            }
+            if (psc != pack_scales.end()) {
+                // ENGINE-1652: the part's experts' scales into their packed slots, the rest 0 (mcscale::gather)
+                const int64_t per_e = psc->second.dim == 0 ? 1 : t->ne[0];
+                std::vector<float> sv((size_t) (per_alloc * (size_t) per_e));
+                if (!mcscale::gather((const float *) t->data, psc->second.n_as, per_e, pack_used.data(), lo, hi, per_alloc, sv.data())) {
+                    ctx_free(c, ctx);
+                    return seg_fail(c, "an expert id outside the scale tensor");
+                }
+                ggml_backend_tensor_set(d, sv.data(), 0, sv.size() * sizeof(float));
                 continue;
             }
             if (stage && staged_ch == ch && pack_weights.count(t)) {

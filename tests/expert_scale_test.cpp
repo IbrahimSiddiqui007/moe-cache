@@ -28,6 +28,26 @@ int main() {
     fake_t f = a; f.op = OTHER;
     check(!mcscale::expert_scale(&f, MMID), "not a MUL_MAT_ID: not this rule");
     check(!mcscale::expert_scale<fake_t>(nullptr, MMID), "no node");
+    // expert_dim: which dimension runs over the experts
+    check(mcscale::expert_dim(&per_expert, 128) == 0, "a [n_as] scale runs over the experts in dim 0");
+    check(mcscale::expert_dim(&per_chan, 128) == 1, "a [n_out, n_as] scale runs over the experts in dim 1");
+    check(mcscale::expert_dim(&scalar, 128) == -1, "a scalar needs no gather");
+    fake_t odd = { 0, { 64, 1, 1, 1 }, {} };
+    check(mcscale::expert_dim(&odd, 128) == -1, "a vector of another length is not a per-expert scale");
+    check(mcscale::expert_dim<fake_t>(nullptr, 128) == -1, "no scale");
+    // gather: slot j gets the scale of expert used[lo + j], padding slots 0
+    float sv[8];
+    for (int e = 0; e < 8; e++) sv[e] = 10.0f + (float) e;
+    const int32_t used[5] = { 1, 2, 5, 6, 7 };       // the packed list (pack_used)
+    float out[4];
+    check(mcscale::gather(sv, 8, 1, used, 0, 5, 4, out) && out[0] == 11 && out[1] == 12 && out[2] == 15 && out[3] == 16, "single part: the packed order");
+    check(mcscale::gather(sv, 8, 1, used, 3, 5, 4, out) && out[0] == 16 && out[1] == 17 && out[2] == 0 && out[3] == 0, "second part: its own experts, then 0");
+    float pc[8 * 3];
+    for (int e = 0; e < 8; e++) for (int i = 0; i < 3; i++) pc[e * 3 + i] = (float) (e * 100 + i);
+    float po[2 * 3];
+    check(mcscale::gather(pc, 8, 3, used, 2, 4, 2, po) && po[0] == 500 && po[2] == 502 && po[3] == 600 && po[5] == 602, "per-channel: whole rows per expert");
+    const int32_t bad[2] = { 3, 9 };
+    check(!mcscale::gather(sv, 8, 1, bad, 0, 2, 2, out), "an expert id past the scale is refused");
     if (fails == 0) {
         printf("expert_scale: ok\n");
     }
