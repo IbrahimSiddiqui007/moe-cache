@@ -487,6 +487,15 @@
                     live_shrinks++;
                     live_settle_ms = (uint64_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() + 500;
                 }
+                if (mcshrink::under_set(budget, budget_peak, max_budget, under_set_warned)) {
+                    // LAUNCHER-1650 (PC 030): the budget fell under the CPU-held experts (9.36 -> 7.61 GiB against ~10 GB) and the half-of-peak line below never fired
+                    under_set_warned = true;
+                    const double other = (double) (rss > have ? rss - have : 0) / 1073741824.0;
+                    fprintf(stderr, "moe-cache: warning: the expert cache shrank from %.2f to %.2f GiB, under the %.2f GiB of experts it serves (the CPU layers' experts), "
+                            "because the rest of llama-server now uses %.2f GiB (limit %.2f GiB; its context checkpoints and saved conversations grow there): "
+                            "decode reads more experts again. Fewer checkpoints (-- --ctx-checkpoints N), a smaller context or a larger --ram leaves it more room\n",
+                            budget_peak / 1073741824.0, budget / 1073741824.0, max_budget / 1073741824.0, other, limit_bytes / 1073741824.0);
+                }
                 if (!shrink_warned && budget < budget_peak / 2) {
                     // desktop PC 2026-10-26: the cache fell from 14 to 2 GiB without a word; the user only saw a slow server. (The ~15 GB that
                     // llama-server took there was llama.cpp's model-file pages left in its working set, I37, now released at the first graph)

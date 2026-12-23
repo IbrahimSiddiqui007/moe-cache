@@ -770,6 +770,62 @@ def swa_kv_bytes(arch, g, blocks, heads, kvh, kv_list, ctx, kv_q8=False, n_seq=4
     return sum((swa_cells if is_swa[i] else ctx) * per_layer_kvh[i] * (k_len * ek + v_len * ev) for i in range(n_main) if per_layer_kvh[i] > 0)
 
 
+def ckpt_bytes(path, kv_q8=False, tokens=None):
+    """LAUNCHER-1650: host RAM of ONE context checkpoint of one conversation (server-context.cpp create_checkpoint saves the partial state:
+    the sliding-window layers' cells and the recurrent state, not the full-attention layers), at `tokens` tokens (None: a long conversation, every window full).
+    PC 030 (2026-12-23, Inkling-2-Mini UD-IQ4_XS, f16 KV; raw log kept outside this repository): 8.346 MiB at 30 tokens, 85.227 at 522, 163.670 at 1202+;
+    this: 8.5, 85.3, 163.8. 0 for a model with neither window layers nor recurrent state (the server makes no checkpoints there); None when the layout is not modelled."""
+    try:
+        m = read_meta(shards(path)[0])
+    except Exception:
+        return None
+    arch = m.get("general.architecture")
+    g = lambda k, d=None: m.get(f"{arch}.{k}", d)
+    blocks, heads, kvh = g("block_count"), g("attention.head_count"), g("attention.head_count_kv")
+    if isinstance(heads, list):
+        heads = max((h for h in heads if isinstance(h, int)), default=0)
+    kv_list = kvh if isinstance(kvh, list) and all(isinstance(x, int) and x >= 0 for x in kvh) else None
+    ek, ev = kv_elems(kv_q8)
+    win = g("attention.sliding_window")
+    cnt, ls_, le_, pat = g("loop.count"), g("loop.start"), g("loop.end"), g("attention.sliding_window_pattern")
+    if isinstance(cnt, int) and cnt > 1:
+        if not (isinstance(ls_, int) and isinstance(le_, int) and isinstance(blocks, int) and 0 <= ls_ < le_ <= blocks and isinstance(win, int) and win > 0
+                and isinstance(pat, list) and len(pat) >= blocks and kv_list and len(kv_list) >= blocks):
+            return None
+        k_len = g("attention.key_length_swa") or g("attention.key_length") or 0
+        v_len = g("attention.value_length_swa") or g("attention.value_length") or k_len
+        if not k_len:
+            return None
+        cells = win if tokens is None else min(int(tokens), win)
+        total, passes = 0.0, 0
+        for i in range(blocks):
+            reps = cnt if ls_ <= i < le_ else 1
+            passes += reps
+            if pat[i] and kv_list[i] > 0:
+                total += reps * cells * kv_list[i] * (k_len * ek + v_len * ev)
+        lc = g("shortconv.l_cache")
+        if isinstance(lc, int) and lc > 1:
+            total += passes * (lc - 1) * 3 * (g("embedding_length") or 0) * 4
+        return total
+    if g("ssm.inner_size"):          # hybrid recurrent (Qwen3.6 / Flash-Next): a checkpoint is the recurrent state of one slot (LAUNCHER-1473: 62.8 MiB on Qwen3.6-35B-A3B)
+        return kv_bytes(path, 0, kv_q8=kv_q8, n_seq=1)
+    if win:
+        if arch in SWA_NOT_STANDARD or arch not in SWA_DEFAULT_PATTERN or not isinstance(blocks, int) or blocks <= 0:
+            return None
+        n_main = blocks - int(g("nextn_predict_layers", 0) or 0)
+        is_swa = swa_layers(arch, g, n_main)
+        if is_swa is None or not isinstance(heads, int) or heads <= 0:
+            return None
+        per = kv_list[:n_main] if kv_list else [int(kvh or heads)] * n_main
+        k_len = g("attention.key_length") or (g("embedding_length", 0) // heads)
+        v_len = g("attention.value_length") or k_len
+        if not k_len or len(per) < n_main:
+            return None
+        cells = win if tokens is None else min(int(tokens), win)
+        return float(sum(cells * per[i] * (k_len * ek + v_len * ev) for i in range(n_main) if is_swa[i] and per[i] > 0))
+    return 0.0
+
+
 def _kv_or_flat(path, ctx, kv_q8=False):
     kv = kv_bytes(path, ctx, kv_q8)
     if kv is not None:

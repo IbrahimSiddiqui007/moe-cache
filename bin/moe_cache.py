@@ -10322,9 +10322,31 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
     return ncmoe
 
 
-def host_reserve_mib(cram, agent):
-    """The host memory (MiB) the plugin keeps free for llama-server's prompt cache: the cache size (0 for none / unlimited) plus 1 GiB for the agent's slots."""
-    return max(int(cram), 0) + (1024 if agent else 0)
+def host_reserve_mib(cram, agent, ckpt_mib=0):
+    """The host memory (MiB) the plugin keeps free for llama-server's prompt cache: the cache size (0 for none / unlimited) plus, for the conversation in use,
+    the larger of 1 GiB for the agent's slots and its context checkpoints (LAUNCHER-1650, ckpt_reserve_mib)."""
+    return max(int(cram), 0) + max(1024 if agent else 0, int(ckpt_mib or 0))
+
+
+def ckpt_reserve_mib(model, ctx, kv, extra):
+    """LAUNCHER-1650 (rule 8): (MiB, checkpoints, MiB each) of host RAM the context checkpoints of ONE conversation reach at this context: --ctx-checkpoints
+    (the launcher passes 8 in agent mode; llama-server's default CKPT_DEFAULT otherwise) x one checkpoint at min(ctx, the window) (gguf_plan.ckpt_bytes).
+    PC 030 (2026-12-23, Inkling-2-Mini UD-IQ4_XS, 8k, --ram 12): 8 checkpoints of up to 163.7 MiB grew inside the same --ram limit as the expert cache, whose
+    budget fell 9.36 -> 7.61 GiB under the CPU-held experts with no word; decode lost about 9 %. None when the size is unknown or 0."""
+    try:
+        planner_path()
+        import gguf_plan
+        one = gguf_plan.ckpt_bytes(model, kv_q8=kv, tokens=int(ctx) if ctx else None)
+    except Exception:
+        return None
+    if not one:
+        return None
+    cp = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
+    n = int(cp) if cp is not None and re.fullmatch(r"[0-9]+", str(cp)) else CKPT_DEFAULT
+    if n <= 0:
+        return None
+    each = one / 2**20
+    return int(n * each + 0.999), n, each
 
 
 def prompt_cache_fit_mib(state_parts, ctx, extra, mem_limit_bytes):
@@ -10355,7 +10377,7 @@ def prompt_cache_fit_info(state_parts, ctx, extra, mem_limit_bytes):
     return {"need": need, "alloc": alloc, "limit": limit, "ckpt": n, "step": step, "ckpt_max": max_ckpt}
 
 
-def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None):
+def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None, ckpt=None, stock=False):
     """ENGINE-029, stage "prompt cache": llama-server's --cache-ram (8 GiB by default, which competes with the expert cache): 2 GiB, 0 below 16 GB of memory, MOE_CACHE_PROMPT_CACHE_MIB, cut to what Windows' free commit can carry; and the host reserve told to the plugin. Yours after -- always wins. extra and env grow in place. Returns the cache size as text or None."""
     cram = arg_after(extra, "--cache-ram", "-cram")
     min_state = conv_state_mib_ckpt(state_parts, MIN_CACHED_TOKENS, CKPT_PER_PROMPT) if state_parts else None      # LAUNCHER-1473: a cache below this keeps nothing
@@ -10421,10 +10443,16 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
     say(prompt_cache_note(cram, extra, a.agent))
     if (reach := cache_reach_line(cram, state_parts, ctx or 0, extra, keep_idle=idle_keep_on(a, ls))):
         say(reach)
+    ck = ckpt[0] if ckpt else 0
+    if ckpt and not stock:
+        a.ckpt_reserve = ckpt
+        say(f"moe-cache: context checkpoints: up to {ckpt[1]} per conversation, about {ckpt[2]:.0f} MiB each at this context (the model's "
+            f"window layers and recurrent state, from its header): {ck / 1024:.2f} GiB of host RAM kept free for them before the expert cache is sized "
+            f"(they grow inside the same memory limit; LAUNCHER-1650). -- --ctx-checkpoints N changes how many")
     if cram is not None and re.fullmatch(r"[0-9-]+", cram):
-        env.append(("MOE_CACHE_HOST_RESERVE_MIB", str(host_reserve_mib(cram, a.agent))))
-    elif a.agent:
-        env.append(("MOE_CACHE_HOST_RESERVE_MIB", "1024"))     # told to the plugin directly instead of it parsing our command line
+        env.append(("MOE_CACHE_HOST_RESERVE_MIB", str(host_reserve_mib(cram, a.agent, ck))))
+    elif a.agent or ck:
+        env.append(("MOE_CACHE_HOST_RESERVE_MIB", str(max(1024 if a.agent else 0, ck))))     # told to the plugin directly instead of it parsing our command line
     return cram
 
 
@@ -12433,7 +12461,8 @@ def _launch_plan(a, extra, argv, machine):
     # llama-server keeps finished prompts in host RAM (--cache-ram, 8 GiB by default), which competes with the expert cache: capped at 2 GiB here
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
     # LAUNCHER-1473: the size of a conversation's saved state (KV type as planned so far): the start says how long a conversation the cache holds
-    cram = prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=conv_state_parts(model, ctx, kv_plan_type(extra, kv_q8)), ctx=ctx)
+    cram = prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=conv_state_parts(model, ctx, kv_plan_type(extra, kv_q8)), ctx=ctx,
+                              ckpt=ckpt_reserve_mib(model, ctx, kv_plan_type(extra, kv_q8), extra), stock=stock)
     env, method = stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=dense)
     if not env_has(env, "ZES_ENABLE_SYSMAN"):
         env += sycl_sysman_env(ls, listing)
@@ -12493,7 +12522,7 @@ def _launch_plan(a, extra, argv, machine):
     new_cram = arg_after(cmd, "--cache-ram")
     if new_cram is not None and cram is not None and re.fullmatch(r"[0-9]+", str(new_cram)) and str(new_cram) != str(cram):
         cram = new_cram                     # the stage shrank the prompt cache: the plan and the plugin's host reserve follow
-        env[:] = [(k, str(host_reserve_mib(new_cram, a.agent)) if k == "MOE_CACHE_HOST_RESERVE_MIB" else v) for k, v in env]
+        env[:] = [(k, str(host_reserve_mib(new_cram, a.agent, (getattr(a, "ckpt_reserve", None) or (0,))[0])) if k == "MOE_CACHE_HOST_RESERVE_MIB" else v) for k, v in env]
     if not dense:
         weights_ram_stage(a, model, ctx, cmd, machine, method == "none (stock)")      # LAUNCHER-1165: warns (never changes the plan) when the weights left in RAM will not fit beside the open apps
     if commit_refusal:

@@ -1,6 +1,7 @@
 // CLEANUP-002: cache budget, memory limit and eviction-protection members
 // A data-only base of state_t (src/mc_state.inl): the members moved here unchanged, so every s.name and every method of state_t still reads them by the same name.
 #pragma once
+#include "mc_shrink_warn.h"
 
 struct state_budget_t {
     size_t budget = 0;
@@ -9,6 +10,7 @@ struct state_budget_t {
     uint64_t commit_evictions = 0;     // experts evicted because Windows refused a commit or system commit ran low
     size_t budget_peak = 0;          // largest budget so far; a fall below half of it is reported once (shrink_warned)
     bool shrink_warned = false;
+    bool under_set_warned = false;    // LAUNCHER-1650: the first shrink under the experts this cache serves was said (mcshrink::under_set)
     bool   auto_mode = false;          // MOE_CACHE_SIZE_GIB=auto: size the cache from the real memory limit
     size_t limit_bytes = 0;
     size_t margin = (size_t) 1 << 30;  // keep this much below the limit (MOE_CACHE_MARGIN_GIB, default 1 GiB)
