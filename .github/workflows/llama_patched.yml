@@ -52,6 +52,9 @@ jobs:
         if: matrix.variant == 'patched'
         shell: bash
         run: tools/apply_llama_patches.sh llama.cpp
+      - name: The pinned release's prebuilt web UI, fetched with retries before the build (TOOLS-1663; llama.cpp's own fetch tries once)
+        shell: bash
+        run: tools/ci/prefetch_llama_ui.sh llama.cpp/build "$HF_UI_VERSION"
       - run: choco install ninja
       - name: Install LLVM 22.1.8 (llama.cpp's GGML_OPENMP_FETCH wants Clang 22.x on Windows, as its own release.yml does at this pin)
         run: |
@@ -74,7 +77,7 @@ jobs:
           llama.cpp/build/bin/Release/llama-server.exe --version
           # the UI is fetched while llama-server builds (a custom command), so its lines are in the build log
           grep "UI: " llama.cpp/cmake_configure.log llama.cpp/cmake_build.log || true
-          cat llama.cpp/cmake_configure.log llama.cpp/cmake_build.log | grep -q "UI: HF download succeeded.*resolved: $HF_UI_VERSION)" || { echo "::error::the embedded web UI is not the prebuilt UI of $HF_UI_VERSION (llama.cpp falls back to the unpinned 'latest' UI)"; exit 1; }
+          cat llama.cpp/cmake_configure.log llama.cpp/cmake_build.log | grep -qE "UI: HF download succeeded.*resolved: $HF_UI_VERSION\)|UI: HF stamp matches 'ggml-org/llama-ui[|]$HF_UI_VERSION'" || { echo "::error::the embedded web UI is not the prebuilt UI of $HF_UI_VERSION (llama.cpp falls back to the unpinned 'latest' UI)"; exit 1; }
       - name: The applied-patches manifest goes beside the server (LAUNCHER-1608)
         if: matrix.variant == 'patched'
         shell: bash
@@ -301,6 +304,9 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/lunarg-archive-keyring.gpg] https://packages.lunarg.com/vulkan jammy main" | sudo tee /etc/apt/sources.list.d/lunarg-vulkan-jammy.list
           sudo apt-get -o Acquire::Retries=5 update -y
           sudo apt-get -o Acquire::Retries=5 install -y build-essential mesa-vulkan-drivers vulkan-sdk libssl-dev
+      - name: The pinned release's prebuilt web UI, fetched with retries before the build (TOOLS-1663; llama.cpp's own fetch tries once)
+        shell: bash
+        run: tools/ci/prefetch_llama_ui.sh llama.cpp/build "$HF_UI_VERSION"
       - name: Build
         working-directory: llama.cpp
         run: |
@@ -310,7 +316,7 @@ jobs:
           cmake --build build --config Release --target $T -j $(nproc) 2>&1 | tee cmake_build.log
           # the UI is fetched while llama-server builds (a custom command), so its lines are in the build log
           grep "UI: " cmake_configure.log cmake_build.log || true
-          cat cmake_configure.log cmake_build.log | grep -q "UI: HF download succeeded.*resolved: $HF_UI_VERSION)" || { echo "::error::the embedded web UI is not the prebuilt UI of $HF_UI_VERSION (llama.cpp falls back to the unpinned 'latest' UI)"; exit 1; }
+          cat cmake_configure.log cmake_build.log | grep -qE "UI: HF download succeeded.*resolved: $HF_UI_VERSION\)|UI: HF stamp matches 'ggml-org/llama-ui[|]$HF_UI_VERSION'" || { echo "::error::the embedded web UI is not the prebuilt UI of $HF_UI_VERSION (llama.cpp falls back to the unpinned 'latest' UI)"; exit 1; }
           build/bin/llama-server --version
           test -f licenses/LICENSE-shaderc || { echo "::error::no licenses/LICENSE-shaderc: llama.cpp links Shaderc, glslang and SPIRV-Tools statically into the Vulkan backend and their licence must ship"; exit 1; }
           cp licenses/LICENSE-shaderc build/bin/LICENSE-shaderc.txt
