@@ -6958,6 +6958,20 @@ def measured_need(model, ctx, rung, ub=512, swa_full=False, n_seq=4, spec_gib_pe
         return None
 
 
+def room_by_driver(total, driver, others):
+    """LAUNCHER-1649 (rule 8): llama-server's free figure minus the part of the other programs' use it does not already count, in MiB.
+    The old rule took the others off only when the figure was at or above the card's size minus the others, and took the figure whole just under
+    that line: a 16304 MiB card with 15000 free gave 14.36 GiB of room at 1300 MiB of desktop use and 13.08 GiB at 1304 MiB. At or above the line
+    the answer stays as before (all of the others' use comes off: on our test PC the RX 9070 XT's figure did not count the desktop, 15770 of
+    16304 MiB free with about 1.3 GiB held). At or under the card's size minus twice the others the figure is taken as it is, as before. In
+    between, the part that comes off grows with the figure, so the room there is the card's size minus twice the others: the narrowest band that
+    keeps the room smooth, never rising when the others' use rises and never falling when the figure rises. Inside the band it is the careful
+    side (critic N2's 12000 free with 2400 held: 11504 MiB, not 12000)."""
+    total, driver, others = float(total), float(driver), max(0.0, float(others))
+    part = min(others, max(0.0, driver - (total - 2.0 * others)))
+    return driver - part
+
+
 def real_room_stage(a, g, machine):
     """LAUNCHER-1133 (Windows AMD / Intel, --vram not given; build's LAUNCHER-1131 WIP, pre-load half only): llama-server's free figure is the Vulkan budget; with the desktop on the card the
     process keeps only its dedicated share and the rest is paged silently (PC 2026-11-11, RX 9070 XT: 15.4 GiB "free", 13.1-13.5 GiB kept; q8_0 KV at 64k ran 18.5 tok/s against 27.8 with q4_0).
@@ -6978,7 +6992,7 @@ def real_room_stage(a, g, machine):
         ceil_ = ci[0] if ci else None                      # LAUNCHER-1131: what an earlier start of this GPU kept in dedicated memory when it paged
         if ceil_ and others is not None:
             by_card0 = total - others
-            pre = real_room_mib(min(by_card0, driver - others if driver >= by_card0 else driver), 0.0)      # the same room as below (critic N1-N3)
+            pre = real_room_mib(min(by_card0, room_by_driver(total, driver, others)), 0.0)      # the same room as below (critic N1-N3)
             mv = others_moved(CACHE_DIR, g[1], others)     # LAUNCHER-1154: the other programs' use moved since the ceiling was stored: measure again, do not wait for 30 days
             if mv:
                 room_forget(CACHE_DIR, g[1])
@@ -7001,8 +7015,9 @@ def real_room_stage(a, g, machine):
         # critic N1-N3: the room is the smaller of (a) the card's size minus the others and (b) llama-server's free figure minus the others, then the growth reserve comes off the result.
         # (b) only when that figure does not already count the others (driver >= card - others); otherwise the driver's figure is taken as it is.
         by_card = total - others
-        by_driver = driver - others if driver >= by_card else driver
-        which = "the card's size minus that" if by_card <= by_driver else "llama-server's own free figure minus that"
+        by_driver = room_by_driver(total, driver, others)          # LAUNCHER-1649: continuous in the others' use (no 1.3 GiB jump for 4 MiB)
+        which = ("the card's size minus that" if by_card <= by_driver else "llama-server's own free figure minus that" if driver >= by_card
+                 else "llama-server's own free figure as it is" if by_driver >= driver else "the card's size minus twice that, since llama-server's figure may or may not count it already")      # LAUNCHER-1649
         room = real_room_mib(min(by_card, by_driver), 0.0)     # the reserve off the smaller term; None when implausible (< 1 GiB)
         if room is None:
             say_once("room_implausible", f"moe-cache: GPU room: after the other programs' use and the reserve the card has under 1 GiB ({min(by_card, by_driver):.0f} MiB before the reserve), too little to plan with: the driver's own free figure ({driver:.0f} MiB) or a learned ceiling plans instead")

@@ -121,7 +121,13 @@ class M5(M):
     def list_devices(self, ls): return "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 12000 MiB free)\n"
     def pick_gpu_full(self, listing): return ("Vulkan0", "AMD Radeon RX 9070 XT", 12000, 16304)
 c5, said5 = stage(m=M5())
-check(abs(c5.room_gib - (12000 - 300) / 1024) < 0.01, f"N2: the driver's figure already below card - others: room = driver - reserve ({c5.room_gib:.2f} GiB), the others are not subtracted twice")
+# LAUNCHER-1649: 12000 is inside the band where it cannot be told (card - 2 x others = 11504 .. card - others = 13904): the careful side, card - 2 x others - reserve
+check(abs(c5.room_gib - (16304 - 2 * 2400 - 300) / 1024) < 0.01, f"N2 (LAUNCHER-1649): a figure inside the band: room = card - 2 x others - reserve ({c5.room_gib:.2f} GiB), not driver - others - reserve (the old rule's other side)")
+class M5b(M):
+    def list_devices(self, ls): return "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 11000 MiB free)\n"
+    def pick_gpu_full(self, listing): return ("Vulkan0", "AMD Radeon RX 9070 XT", 11000, 16304)
+c5b, said5b = stage(m=M5b())
+check(abs(c5b.room_gib - (11000 - 300) / 1024) < 0.01, f"N2: a figure under card - 2 x others already counts them: room = driver - reserve ({c5b.room_gib:.2f} GiB), the others are not subtracted twice")
 m3 = M(); m3.gpu_process_text = lambda: ""
 c, said = stage(m=m3)
 check(getattr(c, "room_gib", None) is None and sum("GPU room: the other programs' GPU memory use could not be read" in x and "free figure as before" in x for x in said) == 1,
