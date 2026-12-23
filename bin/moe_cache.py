@@ -8071,26 +8071,22 @@ WEIGHTS_CTX_STEPS = (32768, 16384, 8192)     # the shorter contexts weights_ram_
 
 
 def ot_cpu_managed_text(cmd, model):
-    """ENGINE-1639 (rule 8): what the plugin manages when the placement is an -ot rule and --n-cpu-moe is 0: the CPU-side expert layers the -ot rule names and their size
-    (the plugin's own log says cache=on for them). The count and size come from the command and the GGUF header; when the rule is not the launcher's own pattern or the
-    size cannot be read, the text says that instead of a figure."""
-    try:
-        import moe_cache_planfile
-        layers = moe_cache_planfile.cpu_expert_layers(cmd)
-    except Exception:
-        layers = []
-    if not layers:
-        return "the cache manages the expert layers your -ot rule places on the CPU side (the layer list could not be read from the rule)"
-    gib = None
+    """ENGINE-1639 (rule 8): what the plugin manages when the placement is an -ot rule and --n-cpu-moe is 0: the expert tensors the rules place on the CPU and their size,
+    counted PER TENSOR NAME the way llama.cpp's loader matches the rules (planner/gguf_plan.py cpu_override_bytes, the same helper the RAM-for-weights figure uses), so a rule
+    that names only some tensor types (ffn_down_exps) is not counted as whole layers. When the rules or the file cannot be read, the text says that instead of a figure."""
+    r = None
     try:
         planner_path()
-        from gguf_plan import model_layout
-        by = model_layout(model).get("expert_bytes_by_layer") or {}
-        if by:
-            gib = sum(float(by.get(l, by.get(str(l), 0)) or 0) for l in layers) / 2**30
+        from gguf_plan import cpu_override_bytes
+        r = cpu_override_bytes(model, cmd, only_experts=True)
     except Exception:
-        gib = None
-    return f"the cache manages the {len(layers)} CPU-side expert layers placed by -ot" + (f" ({gib:.2f} GiB)" if gib else " (size not read)")
+        r = None
+    if not r:
+        return "the cache manages the expert tensors your -ot rule places on the CPU side (the rule or the file could not be read, so no size is given)"
+    if not r["tensors"]:
+        return "your -ot rule places no expert tensor of this model on the CPU side, so the cache has nothing to manage from it"
+    layers = sorted(r["by_layer"])
+    return f"the cache manages the {len(r['tensors'])} expert tensor(s) of {len(layers)} layer(s) your -ot rule places on the CPU side ({r['bytes'] / 2**30:.2f} GiB)"
 
 
 def weights_ram_check(need, avail, total, *, ctx, ctx_user=False, stock_path=True, cpu_expert_bytes=0.0, kv_at=None, table_bytes=0.0):
