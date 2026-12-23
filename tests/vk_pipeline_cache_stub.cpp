@@ -4,6 +4,7 @@
 // processes saving at the same time never leave a file that passes the checks with the wrong bytes; the folder check refuses shared folders.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -183,6 +184,33 @@ int main() {
         CHECK(ggml_vk_pipeline_cache_unwrap(last, out) && (out.size() == na || out.size() == nb));
     }
     printf("vk_pipeline_cache: two writers x %d saves, %ld reads (%ld of A, %ld of B), %ld wrong\n", rounds, reads, seen_a, seen_b, wrong);
+
+    // DECODE-1662: the sweep at open removes our own temporary files older than the limit, nothing else
+    {
+        const std::string sd = root + "/sweep";
+        mkdir(sd.c_str(), 0700);
+        auto touch = [&](const std::string & name, int age_min) {
+            const std::string fp = sd + "/" + name;
+            if (FILE * f = fopen(fp.c_str(), "wb")) { fputs("x", f); fclose(f); }
+            std::error_code e;
+            std::filesystem::last_write_time(fp, std::filesystem::file_time_type::clock::now() - std::chrono::minutes(age_min), e);
+            return fp;
+        };
+        const std::string old1 = touch(n + ".1234-0.tmp", 120);                  // a save killed 2 h ago
+        const std::string old2 = touch("ggml-vk-10de-2684-00000001-ff.cache.99-7.tmp", 600);     // another device's, 10 h old
+        const std::string fresh = touch(n + ".5678-3.tmp", 5);                   // another server saving right now
+        const std::string cache = touch(n, 600);                                  // the cache file itself
+        const std::string other = touch("notes.tmp", 600);                        // not ours
+        const std::string odd1 = touch(n + ".12x4-0.tmp", 600);                   // not our counter shape
+        const std::string odd2 = touch(n + ".1234.tmp", 600);
+        const std::string odd3 = touch("other-" + n + ".1-1.tmp", 600);
+        const size_t removed = ggml_vk_pipeline_cache_sweep(sd, std::chrono::hours(1));
+        auto there = [](const std::string & fp) { struct stat b; return stat(fp.c_str(), &b) == 0; };
+        CHECK(removed == 2);
+        CHECK(!there(old1) && !there(old2));
+        CHECK(there(fresh) && there(cache) && there(other) && there(odd1) && there(odd2) && there(odd3));
+        CHECK(ggml_vk_pipeline_cache_sweep(root + "/no_such_folder", std::chrono::hours(1)) == 0);     // a missing folder: nothing, no throw
+    }
 
     std::error_code ec;
     chmod(ro_dir.c_str(), 0700);

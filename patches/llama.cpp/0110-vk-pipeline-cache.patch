@@ -35,10 +35,10 @@ index c88d4a9..3c2a903 100644
  
      vk::PhysicalDevice physical_device;
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 8975eba..568df0e 100644
+index 8975eba..9ae8823 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -659,6 +659,241 @@ static void ggml_vk_init_iq_grids(vk_device & device) {
+@@ -659,6 +659,280 @@ static void ggml_vk_init_iq_grids(vk_device & device) {
      ggml_vk_buffer_write(device->iq_grid_buf, 0, grids.get(), sizeof(vk_iq_grids));
  }
  
@@ -47,8 +47,9 @@ index 8975eba..568df0e 100644
 +// (magic, length and checksum of the driver's bytes) and then the driver's bytes; they reach the driver only when the frame matches and their Vulkan
 +// header names this device and driver, so a file that is cut short, damaged or for another driver is ignored and replaced. Each save writes a
 +// temporary file of its own (process id and a counter, created exclusive, mode 0600) and renames it over the old file, after a graph that compiled
-+// new pipelines and when the device is destroyed. The folder is created with mode 0700; an existing one must belong to this user and must not be
-+// writable by others (POSIX). The driver gets the same pipelines either way: only their compile time changes.
++// new pipelines and when the device is destroyed; at open, our own temporary files older than 1 h (a server killed mid-save) are removed. The folder
++// is created with mode 0700; an existing one must belong to this user and must not be writable by others (POSIX). The driver gets the same
++// pipelines either way: only their compile time changes.
 +static std::string ggml_vk_pipeline_cache_name(const vk::PhysicalDeviceProperties & p) {
 +    char head[64];
 +    snprintf(head, sizeof(head), "ggml-vk-%04x-%04x-%08x-", p.vendorID, p.deviceID, p.driverVersion);
@@ -200,6 +201,41 @@ index 8975eba..568df0e 100644
 +    return "";
 +}
 +
++// DECODE-1662: removes the temporary files a save left behind (a server killed mid-save) in the cache folder: our own names only
++// (ggml-vk-<...>.cache.<process id>-<counter>.tmp) and only when older than max_age, so a save still running in another server is never touched.
++// Returns how many were removed; never throws.
++static size_t ggml_vk_pipeline_cache_sweep(const std::string & dir, std::chrono::seconds max_age) {
++    size_t removed = 0;
++    std::error_code ec;
++    const auto now = std::filesystem::file_time_type::clock::now();
++    std::filesystem::directory_iterator it(std::filesystem::u8path(dir), ec), end;
++    for (; !ec && it != end; it.increment(ec)) {
++        const std::string n = it->path().filename().u8string();
++        const size_t c = n.rfind(".cache.");
++        if (n.rfind("ggml-vk-", 0) != 0 || c == std::string::npos || n.size() < 4 || n.compare(n.size() - 4, 4, ".tmp") != 0) {
++            continue;
++        }
++        const std::string mid = n.substr(c + 7, n.size() - 4 - (c + 7));       // <process id>-<counter>
++        const size_t dash = mid.find('-');
++        if (dash == std::string::npos || dash == 0 || dash + 1 >= mid.size() ||
++            mid.find_first_not_of("0123456789", 0) != dash || mid.find_first_not_of("0123456789", dash + 1) != std::string::npos) {
++            continue;
++        }
++        std::error_code e2;
++        if (!it->is_regular_file(e2) || e2) {
++            continue;
++        }
++        const auto t = std::filesystem::last_write_time(it->path(), e2);
++        if (e2 || now - t < max_age) {
++            continue;
++        }
++        if (std::filesystem::remove(it->path(), e2) && !e2) {
++            removed++;
++        }
++    }
++    return removed;
++}
++
 +static void ggml_vk_pipeline_cache_open(vk_device & device) {
 +    const char * dir = getenv("GGML_VK_PIPELINE_CACHE_DIR");
 +    if (dir == nullptr || *dir == '\0') {
@@ -209,6 +245,9 @@ index 8975eba..568df0e 100644
 +    if (!why.empty()) {
 +        GGML_LOG_WARN("ggml_vulkan: pipeline cache off: %s (GGML_VK_PIPELINE_CACHE_DIR)\n", why.c_str());
 +        return;
++    }
++    if (const size_t swept = ggml_vk_pipeline_cache_sweep(dir, std::chrono::hours(1))) {
++        GGML_LOG_INFO("ggml_vulkan: pipeline cache: removed %zu temporary file(s) older than 1 h left by an interrupted save\n", swept);
 +    }
 +    device->pipeline_cache_path = (std::filesystem::u8path(dir) / ggml_vk_pipeline_cache_name(device->properties)).u8string();
 +    std::vector<char> file;
@@ -280,7 +319,7 @@ index 8975eba..568df0e 100644
  static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipeline, size_t spv_size, const void* spv_data, const std::string entrypoint,
                                           uint32_t parameter_count, std::array<uint32_t, 3> wg_denoms, std::vector<uint32_t> specialization_constants,
                                           bool disable_robustness, bool require_full_subgroups, uint32_t required_subgroup_size) {
-@@ -863,7 +1098,10 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
+@@ -863,7 +1137,10 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
  #endif
  
      try {
@@ -292,7 +331,7 @@ index 8975eba..568df0e 100644
      } catch (const vk::SystemError& e) {
          std::cerr << "ggml_vulkan: compute pipeline creation failed for " << pipeline->name << ": " << e.what() << std::endl;
          throw;
-@@ -6503,6 +6741,7 @@ vk_device ggml_vk_get_device(size_t idx) {
+@@ -6503,6 +6780,7 @@ vk_device ggml_vk_get_device(size_t idx) {
                                   (device->subgroup_size == 32 && device->coopmat_support_16x16x16_f32acc && (getenv("GGML_VK_FORCE_XE_FA") != nullptr)));
  #endif
  
@@ -300,7 +339,7 @@ index 8975eba..568df0e 100644
          ggml_vk_load_shaders(device);
  
          // Prefer a dedicated transfer queue on AMD dGPUs (non-GCN) when graphics queue use is disabled.
-@@ -19295,7 +19534,9 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
+@@ -19295,7 +19573,9 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
  
  static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
      try {
@@ -311,7 +350,7 @@ index 8975eba..568df0e 100644
      } catch (const vk::OutOfDeviceMemoryError & e) {
          return ggml_vk_compute_failure(backend, e.what(), GGML_STATUS_ALLOC_FAILED);
      } catch (const vk::OutOfHostMemoryError & e) {
-@@ -21395,6 +21636,12 @@ vk_device_struct::~vk_device_struct() {
+@@ -21395,6 +21675,12 @@ vk_device_struct::~vk_device_struct() {
      }
      all_pipelines.clear();
  
