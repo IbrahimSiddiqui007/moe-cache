@@ -216,6 +216,8 @@ check("-ctk f16" in dry("--ctx", "131072", "--vram", "4", "--", "-ctk", "f16") a
 import importlib.util, struct  # noqa: E402
 _sp = importlib.util.spec_from_file_location("moe_cache_launcher", os.path.join(HERE, "bin", "moe_cache.py"))
 L = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(L)
+sys.modules["moe_cache"] = L       # CLEANUP-812 (review F2/R6): the helpers split out of moe_cache.py read the launcher as `import moe_cache`; this makes that
+                                    # the module this test patches (L.say, ...), as tests/heavy_background_test.py does
 # the 128k+ q8_0 default skips --stock (plain llama.cpp to compare against) and machines without a GPU (q8_0 KV aborted on the CPU-only build)
 check("-ctk q8_0" not in dry_nolib("--ctx", "131072", "--ram", "8", "--stock")[1], "launcher ctx 128k --stock: f16 KV")
 if L.pick_gpu(L.list_devices(L.default_llama_server())) is None and not shutil.which("nvidia-smi"):          # CPU-only machine (CI); a machine whose nvidia-smi shows a card has a GPU plan (and 0.4 GiB free would make f16 not fit: q8_0 by the kv-fit rule)
