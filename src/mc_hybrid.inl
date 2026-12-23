@@ -413,6 +413,14 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         if (it == s.by_tensor.end() || !c->hb.count(it->second)) {
             return false;
         }
+        if (mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID)) {
+            // ENGINE-1652: the bank's ids are bank slots, and a per-expert scale (NVFP4) would be read at the slot number, not the expert's: the CPU runs it
+            static std::atomic<int> said_scale{0};
+            if (said_scale++ == 0) {
+                fprintf(stderr, "moe-cache: hot-expert bank: layers with per-expert scales (NVFP4) run on the CPU path (ENGINE-1652)\n");
+            }
+            return false;
+        }
         slot = &c->hb[it->second].second;
     }
     const int64_t n_used = ids->ne[0], n_tok = ids->ne[1];

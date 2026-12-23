@@ -878,7 +878,19 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     std::vector<int32_t> pack_used, pack_map;
     const ggml_tensor * full_ids = nullptr;
     std::vector<int32_t> full_used;
-    if (pack_env) {
+    // ENGINE-1652: packing and split parts renumber the ids, but a per-expert scale (src[3] / src[4], NVFP4) is uploaded as it is: the GPU would read
+    // another expert's scale (Inkling, KLD 1.2-1.5). Such a block uploads whole tensors with the ids unchanged (mc_expert_scale.h).
+    bool seg_scale = false;
+    for (ggml_tensor * n : seg) {
+        seg_scale = seg_scale || mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID);
+    }
+    if (seg_scale && pack_env) {
+        static std::atomic<int> said_scale{0};
+        if (said_scale++ == 0) {
+            fprintf(stderr, "moe-cache: long-prompt GPU blocks with per-expert scales (NVFP4) upload whole expert tensors: packing and split parts are off for them (ENGINE-1652)\n");
+        }
+    }
+    if (pack_env && !seg_scale) {
         bool ok = true;
         int64_t n_as = -1;
         for (ggml_tensor * n : seg) {
