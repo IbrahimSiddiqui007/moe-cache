@@ -83,7 +83,8 @@ with tempfile.TemporaryDirectory() as tmp:
     env, said = stage(True)
     check("context checkpoints: up to" not in said, "stock: no reservation line (no expert cache)")
     env, said = stage(False, agent=False, extra=("--ctx-checkpoints", "8"))
-    check(env.get("MOE_CACHE_HOST_RESERVE_MIB") == str(r8[0]), "no --cache-ram and no agent: the checkpoints are still told to the plugin")
+    check(env.get("MOE_CACHE_HOST_RESERVE_MIB") in (None, "0") and "context checkpoints: up to" not in said,
+          "no agent: no checkpoint reserve (agent mode only, main 12-23 after critic d76e9601 N1: outside it the reserve is the owner's default change)")
 
 print("ckpt reserve: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

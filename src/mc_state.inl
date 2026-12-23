@@ -628,7 +628,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 if (cram > 0) {
                     const size_t extra = std::min<size_t>((size_t) cram << 20, limit_bytes / 3);
                     margin += extra;
-                    fprintf(stderr, "moe-cache: llama-server's prompt cache (--cache-ram %ld MiB, from %s) is kept free: margin now %.2f GiB\n", cram, from, margin / 1073741824.0);
+                    // critic d76e9601 N1: the reserve is the prompt cache plus the conversation in use (agent slots, context checkpoints), not --cache-ram alone
+                    if (reserve) {
+                        fprintf(stderr, "moe-cache: %ld MiB of host RAM kept free for llama-server (its prompt cache and the conversation in use: slots, context checkpoints; from %s): margin now %.2f GiB\n",
+                                cram, from, margin / 1073741824.0);
+                    } else {
+                        fprintf(stderr, "moe-cache: llama-server's prompt cache (--cache-ram %ld MiB, from %s) is kept free: margin now %.2f GiB\n", cram, from, margin / 1073741824.0);
+                    }
                 }
             }
             if (!mcenv::is_set(direct_env)) {

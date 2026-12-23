@@ -1719,6 +1719,12 @@ def gpu_fixed_weights_bytes(lay, skip_mtp=False):
 # the batch's results and the plugin's headroom (256 MiB here; the plugin now asks a quarter of a part, 128-256 MiB, CACHE-1523) are kept in full.
 # PC 2026-11-25 (chain29 item 020, RX 9070 XT, Inkling 2 Mini UD-IQ4_XS, ctx 4096, n=1 per arm = forecast): stock with no block and 2 more GPU layers
 # was 5.5 % faster on decode AND 6.7 % faster on prompts than the plugin plan with a full block. The share itself is a rule of ours, not measured.
+# LAUNCHER-1646 (critic d76e9601 B1): the plugin runs a long-prompt block (or part) on the GPU only with at least mchead::MIN = 128 MiB of headroom over what it
+# allocates (src/mc_headroom.h; tests/floor_test.py reads the constant from there). A floor trim that leaves less than this would hand the plugin a block that can
+# never run on the GPU: the plan turns the block off instead and says so. FLOOR_BLOCK_WINS would name a measured win where the block beats one more GPU layer
+# (then the trim keeps one layer fewer to give the block this much); there is none yet, so the twin's placement without the block is the default.
+BLOCK_HEADROOM_MIN_MIB = 128
+FLOOR_BLOCK_WINS = ()
 BLOCK_FULL_CTX = 32768
 BLOCK_MIN_WEIGHT_SHARE = 0.25
 
@@ -2356,7 +2362,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # reserving long_prompt_block_mib can cost 1-2 static GPU expert layers vs stock while leaving an undersized
     # split block. When enabled, keep the full static GPU expert layer count and cap the block to leftover slack.
     # cut_block=False (--exact, MOE_CACHE_GPU_CHUNKS=0, a plugin without the cap): the launcher passes no cap, so the block keeps its full room (critic eb637984 B2)
-    floor_slack = 0
+    floor_slack, floor_block_off = 0, False
     floor_on = floor_ncmoe is not None and n_cpu_moe != 999 and int(n_cpu_moe) > int(floor_ncmoe)
     if (plugin and cut_block and not want_cache and block > 0 and (floor_on or os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on"))):
         no_blk_room = room + block
@@ -2371,11 +2377,17 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             slack_mib = max(0, int((no_blk_room - used_exp) // MiB))
             n_cpu_moe = fit_lay["n_layers"] - gpu_no_blk
             block_cap = max(64, slack_mib)      # never 0: 0 means uncapped (the full block), an OOM risk on Windows AMD/Intel; with under 256 MiB of slack the block is tiny but capped (PREFILL-1640 L1, critic)
-            why.append(f"LAUNCHER-1646 floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
-                       f"PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
+            if floor_on and slack_mib < BLOCK_HEADROOM_MIN_MIB and not FLOOR_BLOCK_WINS:
+                floor_block_off = True          # B1: a cap under the plugin's headroom is a block that never runs on the GPU: no block, said in the floor line
+                block_cap = 0
+                why.append(f"LAUNCHER-1646 floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); "
+                           f"the {slack_mib} MiB left is under the plugin's {BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off")
+            else:
+                why.append(f"LAUNCHER-1646 floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
+                           f"PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
             floor_slack = slack_mib
     comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
-    return {**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe)} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
+    return {**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
             **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,

@@ -6,6 +6,7 @@ only on the launcher's code and on the model's GGUF header.
    python3 tests/launch_plan_test.py                       the same on a synthetic 18 GB MoE header (sparse file, no download): tests/launch_plan_golden_synth.json
    python3 tests/launch_plan_test.py MODEL.gguf            compare with tests/launch_plan_golden.json (skipped when the model is not the recorded one)
    python3 tests/launch_plan_test.py MODEL.gguf --record   write the golden file from the current code
+   python3 tests/launch_plan_test.py --twin35b             compare tests/launch_plan_golden.json on the model's header twin (tests/twin35b.py; CI, tests/launch_plan_twin_test.py)
 The recorded model is Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf (13 211 155 424 bytes, the dense_fits file; re-recorded 2026-11-23 from the code at experimental 9114606 because the first recorded Ollama blob was deleted): reading its header is cheap, nothing is loaded."""
 import contextlib, io, json, os, sys, tempfile, types
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
@@ -597,7 +598,13 @@ def main():
     record = "--record" in sys.argv
     global GOLDEN
     synth_dir = None
-    if args:
+    twin = "--twin35b" in sys.argv       # critic d76e9601 N5(5): the real-header golden file, compared in CI on the header twin (tests/twin35b.py: every tensor's name and size, no weights)
+    if twin:
+        synth_dir = _mkdtemp()
+        from twin35b import make_twin
+        model = os.path.join(synth_dir, "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf")
+        make_twin(model)
+    elif args:
         model = args[0]
     else:                                      # no model: the synthetic one (CI, any machine); its golden file is tests/launch_plan_golden_synth.json
         synth_dir = _mkdtemp()
@@ -662,7 +669,7 @@ def main():
     for k, r in results.items():
         if "Traceback" in r["stderr"]:
             print("  FAIL", k, "traceback"); bad += 1
-    if gold["model"] != fp:
+    if gold["model"] != fp and not twin:
         print(f"  note: the golden file is for model {gold['model']}, this one is {fp}: smoke test only ({len(results)} cases ran)")
         return 1 if (bad or consistent_bad) else 0
     for k, r in sorted(results.items()):

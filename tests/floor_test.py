@@ -45,6 +45,13 @@ def kv(cmd):
 
 
 KV_BITS = {"f32": 32, "f16": 16, "bf16": 16, "q8_0": 8, "q5_1": 5, "q5_0": 5, "q4_1": 4, "q4_0": 4, "iq4_nl": 4}
+def headroom_min_mib():
+    """mchead::MIN in src/mc_headroom.h (the plugin's smallest block headroom), in MiB: the planner's BLOCK_HEADROOM_MIN_MIB must be the same number."""
+    m = re.search(r"constexpr size_t MIN = \(size_t\) (\d+) << 20;", open(os.path.join(HERE, "src", "mc_headroom.h")).read())
+    return int(m.group(1)) if m else None
+
+
+HEADROOM_MIN = headroom_min_mib() or 128
 USER_N = ("--n-cpu-moe", "-ncmoe", "-ot", "--override-tensor", "--cpu-moe", "-cmoe")
 NOT_APPLIED = ("--stock", "--exact", "--no-floor", "--multi-gpu", "--fast", "--hybrid", "--gpu-cache", "--cpu-only")
 
@@ -77,11 +84,18 @@ def floor_violations(p, s, opts, extra):
     user_ub = "--ub" in opts or any(x in ("-ub", "--ubatch-size") for x in extra)
     user_kv = any(x in ("-ctk", "-ctv", "--cache-type-k", "--cache-type-v") for x in extra)
     n, ns = num(c, "--n-cpu-moe", "-ncmoe"), num(cs, "--n-cpu-moe", "-ncmoe")
-    if not user_n and n is not None and ns is not None and n > ns and "inside its measured win" not in text:
+    if not user_n and n is not None and ns is not None and n > ns:
         bad.append(f"--n-cpu-moe {n} > stock {ns}")
     ub, ubs = num(c, "-ub", "--ubatch-size") or 512, num(cs, "-ub", "--ubatch-size") or 512
-    if not user_ub and ub > ubs and "by a measured win" not in text:
-        bad.append(f"-ub {ub} > stock {ubs} with no measured win named")
+    if not user_ub and ub > ubs:          # critic d76e9601 B4: no measured win exempts a bigger -ub until a run against the twin's placement backs it
+        bad.append(f"-ub {ub} > stock {ubs}")
+    # critic d76e9601 B1: a block cap under the plugin's headroom is a block that never runs on the GPU; a block the floor switched off is said in the floor line
+    env = dict((k, v) for k, v in p.get("env") or [])
+    cap = env.get("MOE_CACHE_GPU_BLOCK_CAP_MIB")
+    if cap is not None and int(cap) < HEADROOM_MIN:
+        bad.append(f"block cap {cap} MiB under the plugin's {HEADROOM_MIN} MiB headroom")
+    if (p.get("floor") or {}).get("block_off") and not (env.get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and "long-prompt GPU block off" in text):
+        bad.append("the floor switched the block off but the env or the floor line does not show it")
     k, ks = kv(c), kv(cs)
     if not user_kv and (KV_BITS.get(k[0], 16) < KV_BITS.get(ks[0], 16) or KV_BITS.get(k[1], 16) < KV_BITS.get(ks[1], 16)) \
             and not re.search(r"only fits|you asked|does not fit the GPU at all|the smaller spill", text):
@@ -92,20 +106,23 @@ def floor_violations(p, s, opts, extra):
 def golden_sweep(model, tmp, no_floor):
     """-> (checked, violations {case: [..]}, missing floor lines, table rows)."""
     checked, viol, missing, rows = 0, {}, [], []
+    golden_sweep.not_met = []
     for mname in ("linux", "win"):
         for cname, opts, extra in lpt.CASES:
-            opts = [o for o in opts if o != "@oldplugin"]
             if any(o in NOT_APPLIED or o.startswith("--fast") for o in opts) or ("--vram" in opts and opts[opts.index("--vram") + 1] == "0"):
                 continue
             o2 = opts + (["--no-floor"] if no_floor else [])
             p, r = plan_json(mname, o2, extra, model, tmp)
-            s, rs = plan_json(mname, twin_opts(opts), extra, model, tmp)
+            s, rs = plan_json(mname, twin_opts([o for o in opts if o != "@oldplugin"]), extra, model, tmp)
             if p is None or s is None:
                 rows.append((f"{mname}/{cname}", "refused", "", ""))
                 continue
             checked += 1
             bad, mine, theirs = floor_violations(p, s, opts, extra)
-            if bad:
+            said = [t for t, _ in p["notes"] if t.startswith("moe-cache: floor: NOT MET") and "could not be taken:" in t]
+            if bad and said and not no_floor and not any("block" in b for b in bad):
+                golden_sweep.not_met.append(f"{mname}/{cname}")           # below the twin, and the plan says so with the reason (NOT MET is a case, not a pass)
+            elif bad:
                 viol[f"{mname}/{cname}"] = bad
             if not no_floor and not any(t.startswith("moe-cache: floor:") for t, _ in p["notes"]):
                 missing.append(f"{mname}/{cname}")
@@ -149,6 +166,16 @@ def make_looped_model(path, n_layers=24, n_expert=128, ne0=2048, ne1=1536):
         sparsefile.truncate(f, len(head) + off)
 
 
+def kv_rule_test():
+    """critic d76e9601 N3: a KV type at least as big as the twin's on K and V is not 'smaller'; a smaller one needs a reason."""
+    mc = lpt.mc
+    class A:
+        pass
+    check(mc._floor_kv_why(A(), ("f16", "f16"), ("q8_0", "q8_0"), []) == "same", "N3: ours f16 against a twin on q8_0 is not called smaller")
+    check(mc._floor_kv_why(A(), ("q8_0", "f16"), ("q8_0", "q8_0"), []) == "same", "N3: q8_0/f16 against q8_0/q8_0: as big on both, not smaller")
+    check(mc._floor_kv_why(A(), ("q8_0", "q8_0"), ("f16", "f16"), []) is None, "N3: ours q8_0 against a twin on f16 with no reason: smaller, flagged")
+
+
 def engine_margin_test(tmpd):
     """ENGINE-1644: the fits-in-RAM answer (stock or plugin) does not flip when the free memory swings by less than the margin around the line."""
     mc = lpt.mc
@@ -167,8 +194,21 @@ def engine_margin_test(tmpd):
         fresh = [mc.fits_ram_stable("/m/y.gguf", size, line + d) for d in (0.5e9, -0.5e9, 0.2e9)]
         check(not any(fresh), "ENGINE-1644: nothing stored and inside the band: always 'does not fit' (one answer, never a flip)")
         check(mc.fits_ram_stable("/m/y.gguf", size, line + 0.5e9, ram_gb="12") is True, "ENGINE-1644: your --ram is a fixed figure: the plain test")
-        swings = [mc.fits_ram_stable("/m/z.gguf", size, line + d, cap=28 * 2**30) for d in (-9e9, -0.4e9, 3e9)]
-        check(len(set(swings)) == 1 and swings[0] is True, f"ENGINE-1644: with a known memory cap the live free figure (flushed file cache, open apps) does not move the answer ({swings})")
+        # critic d76e9601 B3: the memory the server may use (a cgroup limit, or the RAM available now) bounds the answer, whatever the cap of the machine says
+        big, allowed = 18.4e9, 8e9
+        check(mc.fits_ram_stable("/m/big.gguf", big, allowed, cap=56 * 2**30) is False,
+              "B3: an 18.4 GB model with 8 GB allowed (cgroup limit or available RAM) and a 56 GiB machine cap: does not fit (the cap never raises the figure)")
+        bigf = os.path.join(tmpd, "big-18g.gguf")
+        with open(bigf, "wb") as f:
+            f.truncate(int(big))                    # sparse: the size is all decide() reads
+        class M8:
+            def mem_for_server(self, ram_gb): return allowed
+            def mem_cap(self): return 56 * 2**30
+        st, sz, av = mc.decide(bigf, machine=M8())
+        check(st is False and av == allowed, f"B3: decide(), 18.4 GB model, 8 GB the server may use, 56 GiB cap: the plugin, not stock (stock {st}, {av / 1e9:.1f} GB read)")
+        swings = [mc.fits_ram_stable("/m/z.gguf", size, line + d, cap=28 * 2**30) for d in (3e9, -0.4e9, 1.2e9, -1.2e9)]
+        check(all(swings), f"ENGINE-1644: with a cap, a flush-sized swing (up to 1.2 GB) around the line keeps the stored 'fits' ({swings})")
+        check(mc.fits_ram_stable("/m/z.gguf", size, line - 3e9, cap=28 * 2**30) is False, "ENGINE-1644: RAM held by other programs (3 GB under the line) says 'does not fit', cap or not")
     finally:
         mc.CACHE_DIR, mc.mem_cap = saved, saved_cap
 
@@ -187,7 +227,18 @@ def main():
         n_new, v_new, missing, rows = golden_sweep(model, tmp, no_floor=False)
         for k, b in sorted(v_new.items()):
             print(f"       below the floor: {k}: {'; '.join(b)}")
-        check(n_new == n_old and not v_new, f"new rule: {n_new - len(v_new)} of {n_new} golden plans pass the floor")
+        nm = golden_sweep.not_met
+        check(n_new == n_old and not v_new, f"new rule: {n_new - len(v_new) - len(nm)} of {n_new} golden plans pass the floor, {len(nm)} say NOT MET with the reason ({', '.join(nm)})")
+        check(set(nm) == {f"{m}/old_plugin_{c}" for m in ("linux", "win") for c in ("8k", "64k")},
+              f"the NOT MET plans are the old plugin builds (no block cap), and the sweep sees them ({nm})")
+        import gguf_plan
+        check(HEADROOM_MIN == gguf_plan.BLOCK_HEADROOM_MIN_MIB == 128, f"B1: the planner's block headroom ({gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB) is the plugin's mchead::MIN ({HEADROOM_MIN} MiB)")
+        offs = [r for r in rows if r[3] == "ok"]
+        p, _ = plan_json("win", ["--ram", "12"], [], model, tmp)
+        env = dict((k, v) for k, v in (p or {}).get("env") or [])
+        check(p is not None and (p.get("floor") or {}).get("block_off") and env.get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in env
+              and any("long-prompt GPU block off" in t and "under the plugin's 128 MiB block headroom" in t for t, _ in p["notes"]),
+              f"B1: a floor trim that leaves under 128 MiB (win, --ram 12) turns the block off and says so; no cap under the headroom (MOE_CACHE_GPU_MIN_TOKENS={env.get('MOE_CACHE_GPU_MIN_TOKENS')})")
         check(not missing, "every checked plan prints its floor line" + (f" (missing: {', '.join(missing)})" if missing else ""))
         if VERBOSE:
             old = {r[0]: r for r in rows_old}
@@ -236,8 +287,25 @@ def main():
             n, ns = got["ours"][0], got["stock"][0]
             check(n is not None and ns is not None and n <= ns and got["ours"][1] == "plugin",
                   f"Inkling-like looped model, 16 GB PC, 64k, --ram {ram}: engine {got['ours'][1]}, {n} CPU expert layers (stock twin {ns}; old rule {got['old'][0]}, engine {got['old'][1]})")
+        # critic d76e9601 B2 (main 12-23): the floor cannot hold llama.cpp's placement (an old plugin build, MOE_CACHE_GPU_CHUNKS=0) on a model that nearly fits the GPU:
+        # plain llama-server runs it as before the floor, at llama.cpp's own placement, and the plan says why
+        for label, opts2, env2 in (("old plugin build", ["@oldplugin"], {}), ("MOE_CACHE_GPU_CHUNKS=0", [], {"MOE_CACHE_GPU_CHUNKS": "0"})):
+            got = {}
+            for arm, more in (("ours", []), ("stock", ["--stock"]), ("old", ["--no-floor"])):
+                def build_env(tmp=tmp, env2=env2):
+                    build(tmp); os.environ.update(env2)
+                r = lpt.run_case("pc16", ["--ram", "28", "--ctx", "65536"] + more + (opts2 if arm != "stock" else []), [], twin, tmp, flag="--plan-json", call=build_env)
+                lpt.mc._LS_BUILD.clear()
+                p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+                got[arm] = (num([str(x) for x in p["argv"]], "--n-cpu-moe"), p["engine"], [t for t, _ in p["notes"]]) if p else (None, None, [])
+            n, eng, notes_ = got["ours"]
+            check(eng == "stock" and n == got["stock"][0] == got["old"][0] and got["old"][1] == "stock"
+                  and any("nearly fits the GPU, so plain llama-server runs it" in t for t in notes_) and any(t.startswith("moe-cache: floor:") and "nearly-fits rule" in t for t in notes_),
+                  f"B2: Qwen3.6-35B-A3B twin, 16 GB PC, 64k, {label}: the floor cannot be held, so plain llama-server runs llama.cpp's plan "
+                  f"(engine {eng}, {n} CPU layers; stock {got['stock'][0]}; --no-floor {got['old'][1]} {got['old'][0]})")
         lpt.MACHINES.pop("pc16", None)
         lpt.MACHINES.pop("linux16", None)
+    kv_rule_test()
     engine_margin_test(tmpd)
     print(("floor_test: all passed" if not fails else f"floor_test: {len(fails)} FAILED"))
     return 1 if fails else 0

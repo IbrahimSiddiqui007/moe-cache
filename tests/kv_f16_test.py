@@ -82,7 +82,8 @@ with tempfile.TemporaryDirectory() as t:
     ap = run("--ctx", "131072", "--approx", "safe", "--approx-unverified", "--no-approx-canary")
     check("-ctk q8_0 -ctv q8_0" in cmd(ap), "--approx safe at 128k: q8_0 KV (opt-in works)")
     own = lp.run_case("win", ["--ram", "12", "--ctx", "131072"], ["-ctk", "f16", "-ctv", "f16"], m, t)
-    check("-ctk q8_0" not in cmd(own) and mt(own) is None, "your own -ctk f16 stands (no threshold: as before)")
+    check("-ctk q8_0" not in cmd(own) and (mt(own) is None or (mt(own) == "0" and "long-prompt GPU block off" in text(own))),
+          "your own -ctk f16 stands (no 64-token threshold: as before; a 0 only where the floor switched the long-prompt block off, said in its line)")
     # the plan table says why
     pj = lp.run_case("win", ["--ram", "12", "--ctx", "131072"], [], m, t, flag="--plan-json")
     kvrow = re.search(r'"setting": "kv_type"[^}]*', pj["stdout"])

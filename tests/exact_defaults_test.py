@@ -46,12 +46,14 @@ with tempfile.TemporaryDirectory() as tmp:
         return out, cmd
 
     out, cmd = plan([])
-    check("--top-k 20" in cmd and "--temp" not in cmd and "sampling from the" in out, "default: the model-card values both modes share are set; temp is not (LAUNCHER-1464: thinking is decided per request)")
+    # the twin carries the real file's general.sampling.* keys (top_k 20, top_p 0.95, temp 1.0), so like the real file those values come from the GGUF, not as flags
+    check(("--top-k 20" in cmd or "top-k from the GGUF" in out) and "--temp" not in cmd and "--min-p 0" in cmd and "sampling from the" in out,
+          "default: the model-card values both modes share are set (top-k from the GGUF); temp is not (LAUNCHER-1464: thinking is decided per request)")
     out, cmd = plan([], ["--reasoning", "on"])
-    check("--temp 1" in cmd and "sampling from the" in out, "--reasoning on: the card's thinking values are set")
+    check(("--temp 1" in cmd or "temp, top-p, top-k from the GGUF" in out) and "--min-p 0" in cmd and "sampling from the" in out, "--reasoning on: the card's thinking values are set (temp from the GGUF)")
     check("--presence-penalty" not in cmd, "default: no presence penalty as a server default (LAUNCHER-1462: a temperature-0 request would inherit it)")
     out, cmd = plan([], ["--presence-penalty", "1.5", "--reasoning", "on"])
-    check("--presence-penalty 1.5" in cmd and cmd.count("--presence-penalty") == 1 and "--temp 1" in cmd and "presence penalty" not in out,
+    check("--presence-penalty 1.5" in cmd and cmd.count("--presence-penalty") == 1 and "--min-p 0" in cmd and "presence penalty" not in out,
           "your own --presence-penalty after -- reaches llama-server once, next to the card's other values, with no note (LAUNCHER-1462)")
     check("--chat-template-file FIXED.jinja" in cmd, "default: the chat-template fix is added (stubbed stage)")
     out, cmd = plan(["--exact"])
@@ -74,9 +76,10 @@ with tempfile.TemporaryDirectory() as tmp:
         r = lp.run_case("linux", opts, [], twin, tmp)
         out = r["stdout"] + r["stderr"]
         n = re.findall(r"--n-cpu-moe (\d+)", out)
-        return (n[-1] if n else None), re.findall(r"MOE_CACHE_GPU_BLOCK_CAP_MIB=(\d+)", out)
+        off = "MOE_CACHE_GPU_MIN_TOKENS=0" in out and "long-prompt GPU block off" in out      # critic d76e9601 B1: a cap under the plugin's headroom is a block switched off
+        return (n[-1] if n else None), (re.findall(r"MOE_CACHE_GPU_BLOCK_CAP_MIB=(\d+)", out) or (["off"] if off else []))
     (dn, dcap), (en, ecap) = ncm_cap(["--ctx", "8192"]), ncm_cap(["--exact", "--ctx", "8192"])
-    check(dn is not None and dcap and int(dn) < int(en or 0), f"default at 8k: the cut frees a layer and caps the block (--n-cpu-moe {dn}, cap {dcap})")
+    check(dn is not None and dcap and int(dn) < int(en or 0), f"default at 8k: the cut frees a layer and caps the block, or switches it off under the headroom (--n-cpu-moe {dn}, cap {dcap})")
     check(en is not None and not ecap, f"--exact at 8k: the full block room as before, no MOE_CACHE_GPU_BLOCK_CAP_MIB (--n-cpu-moe {en})")
 
 print("exact-defaults checks: " + (f"{len(fails)} failed" if fails else "all passed"))
