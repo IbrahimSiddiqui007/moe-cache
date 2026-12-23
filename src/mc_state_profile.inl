@@ -47,8 +47,7 @@
         preload_done = false;
         // LAUNCHER-1396: the read-ahead belongs to the model that was loaded: stop and join its thread (it takes no lock, so joining under mu is safe), and
         // forget what it planned from, so a model loaded again in this process is announced and read ahead again
-        pf_stop = true;
-        mcthr::join_locked(pf_th_mu, pf_th);      // ENGINE-1620: under the lock that a (re)start takes too
+        mcthr::stop_join(pf_th_mu, pf_th, pf_stop);      // ENGINE-1620/1660: flag and join under the lock a (re)start takes too
         {
             std::lock_guard<std::mutex> pl(pf_mu);
             pf_tens.clear();

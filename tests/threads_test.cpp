@@ -176,6 +176,47 @@ int main() {
         CHECK(own.load() == 1);
         CHECK(!mcthr::on_own_thread());
     }
+    // 6. ENGINE-1660: an unload's stop-and-join racing a restart. The steps run in the order of the race: (a) the unload sets the flag, (b) the restart
+    //    (holding the lock) joins the old run, clears the flag and starts a new run, (c) the unload joins. With the flag set before the lock (the old
+    //    shape) the join waits for the whole new run; stop_join sets it under the lock, so the new run stops at its next check.
+    {
+        using clk = std::chrono::steady_clock;
+        auto worker = [](std::atomic<bool> & stop) {
+            return std::thread([&stop] {
+                const auto t0 = clk::now();
+                while (!stop.load() && clk::now() - t0 < std::chrono::milliseconds(1500)) {     // a read-ahead: checks the flag between batches
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            });
+        };
+        auto restart = [&worker](std::mutex & mu, std::thread & t, std::atomic<bool> & stop) {         // prefetch_start's steps
+            std::lock_guard<std::mutex> lk(mu);
+            if (t.joinable()) { stop = true; mcthr::join_safe(t); stop = false; }
+            t = worker(stop);
+        };
+        double old_ms = 0, new_ms = 0;
+        {   // the old shape: flag, (restart), join_locked
+            std::mutex mu; std::thread t; std::atomic<bool> stop{false};
+            t = worker(stop);
+            stop = true;                        // (a)
+            restart(mu, t, stop);               // (b)
+            const auto t0 = clk::now();
+            mcthr::join_locked(mu, t);          // (c)
+            old_ms = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+        }
+        {   // the fix: (restart), then stop_join (the flag is set under the lock, after any restart that held it)
+            std::mutex mu; std::thread t; std::atomic<bool> stop{false};
+            t = worker(stop);
+            restart(mu, t, stop);
+            const auto t0 = clk::now();
+            mcthr::stop_join(mu, t, stop);
+            new_ms = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+            CHECK(stop.load());                 // the flag stays set for the caller to clear
+        }
+        printf("threads_test: unload join after a racing restart: old shape %.0f ms, stop_join %.0f ms\n", old_ms, new_ms);
+        CHECK(old_ms > 1000);                   // control: the old shape waits for the new run
+        CHECK(new_ms < 300);
+    }
     if (fails) { printf("threads_test: %d FAILED\n", fails); return 1; }
     printf("threads_test: ok\n");
     return 0;
