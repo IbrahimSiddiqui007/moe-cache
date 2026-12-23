@@ -130,7 +130,7 @@ for M in (lpt.FakeMachine, VK):
               f"{nm} E1 {envv}: your block value kept, executor off with its own line, WARNING {'yes' if warn else 'no'} [{v}, {g}]")
         os.environ.pop("MOE_CACHE_GPU_PACK", None)
     # E2: your MOE_CACHE_EXEC=1 / 2 is kept, with a WARNING; your 0 is kept, no warning
-    for ev, warn in (("1", True), ("2", True), ("0", False)):
+    for ev, warn in (("1", True), ("2", True), ("0", False), ("-1", False), ("00", False), ("off", False), ("on", True)):
         v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_EXEC": ev}, M=M)
         wn = [l for l in g if "WARNING: your MOE_CACHE_EXEC" in l]
         check(len(wn) == (1 if warn else 0) and v == "0" and "MOE_CACHE_EXEC=0" not in [l for l in g if not l.startswith("moe-cache: WARNING")][0],
@@ -257,6 +257,8 @@ v, g, notes, plan = run(PLAIN, ["--ctx", "8192", "--always-plugin", "--", "-md",
 check(v == "0" and len(g) == 1, f"D5a: a draft file with per-expert scales: the guard applies [{v}, {g}]")
 check(len(mc.guard_models(PLAIN, ["-md", INK])) == 2 and mc.guard_models(PLAIN, ["-md", "/no/such.gguf"]) == [PLAIN], "D5a: guard_models: the model and an existing draft file")
 mc.say = _say2; mc.load_env = _le2
+# F2: MOE_CACHE_EXEC read as the plugin's flag_value reads it
+check([mc.exec_value_on(x) for x in ("0", "00", "-1", "+0", " off ", "FALSE", "no", "1", "+2", "on", "yes", "x")] == [False] * 7 + [True] * 5, "F2: exec_value_on follows flag_value")
 # E5: the looped-model note does not say the executor runs it when the guard turned it off
 _lp = open(os.path.join(ROOT, "bin", "moe_cache.py"), encoding="utf-8").read()
 _lp = _lp[_lp.index("def _loop_switch_plan("):]

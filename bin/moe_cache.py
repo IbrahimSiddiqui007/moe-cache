@@ -10177,10 +10177,23 @@ def exec_guard_needed(model, lib, stock, extra=(), a=None):
     return scale_state(model, extra, a) != "none" and not lib_has_scale_pack(lib)
 
 
+def exec_value_on(v):
+    """critic 27b39530 F2: MOE_CACHE_EXEC as the plugin's flag_value reads it (src/mc_env.h): off / false / no, or a whole number of 0 or less ("-1", "00")
+    are off; on / true / yes, a number over 0 and any other text are on."""
+    t = (v or "").strip().lower()
+    if t in ("off", "false", "no"):
+        return False
+    if t in ("on", "true", "yes"):
+        return True
+    if re.fullmatch(r"[+-]?[0-9]+", t):
+        return int(t) > 0
+    return True
+
+
 def exec_user_warning(model, lib, stock, extra=(), a=None):
     """E2: the WARNING when YOUR MOE_CACHE_EXEC keeps the executor on for a model whose experts carry per-expert scales. None otherwise (also for your 0 / off)."""
     v = exec_env()
-    if stock or not v or v.lower() in ("0", "off", "false", "no"):
+    if stock or not v or not exec_value_on(v):
         return None
     if scale_state(model, extra, a) == "none" or lib_has_scale_pack(lib):
         return None
