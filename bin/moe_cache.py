@@ -10229,9 +10229,9 @@ def scale_guard_line(a=None, n_cpu_side=True, unknown=False, exec_off=True):
     expert stays on the CPU side (only then are prompts slower)."""
     cost = "prompt batches of the experts on the CPU side run on the CPU and are slower" if n_cpu_side else "no expert is on the CPU side, so nothing is slower"
     hyb = "; --hybrid's GPU bank is off too (it has the same flaw)" if getattr(a, "hybrid", False) else ""
-    why = ("this model's tensor table could not be read, so whether its experts carry per-expert scales (NVFP4, which this plugin build reads wrongly on the GPU) "
+    why = ("this model's tensor table could not be read, so whether its experts carry per-expert scales, which this plugin build reads wrongly on the GPU "
            "is unknown: off to be safe (ENGINE-1652)") if unknown else \
-          "its experts carry per-expert scales (NVFP4), which this plugin build reads wrongly on the GPU (ENGINE-1652)"
+          "its experts carry per-expert scales, which this plugin build reads wrongly on the GPU (ENGINE-1652)"
     ex = "; the plugin's CPU executor is off too (MOE_CACHE_EXEC=0: it drops the scales; llama.cpp's own CPU kernels run the experts, decode speed with them not measured)" if exec_off else ""
     return f"moe-cache: long-prompt GPU block off for this model (MOE_CACHE_GPU_MIN_TOKENS=0): {why}{hyb}{ex}; {cost}; a MOE_CACHE_GPU_MIN_TOKENS you set wins"
 
@@ -10246,7 +10246,7 @@ def scale_guard_warning(model, lib, stock, extra=(), a=None):
     if scale_state(model) == "none" or lib_has_scale_pack(lib):
         return None
     return (f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={v} keeps the long-prompt GPU block on for this model, whose experts carry per-expert scales "
-            "(NVFP4): this plugin build gives wrong answers there (ENGINE-1652); unset it, or set MOE_CACHE_GPU_PACK=0 as well")
+            "on which this plugin build gives wrong answers (ENGINE-1652); unset it, or set MOE_CACHE_GPU_PACK=0 as well")
 
 
 def scale_guard_note(model, lib, stock, extra=(), a=None):
