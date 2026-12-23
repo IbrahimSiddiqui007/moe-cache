@@ -4695,7 +4695,9 @@ def parse_server(argv):
     extra = []
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])
-    a = ap.parse_args(fast_levels_only(argv))
+    a, unknown = ap.parse_known_args(fast_levels_only(argv))
+    if unknown:
+        ap.error(unknown_args_message(unknown))
     if a.spec_draft_n_max is not None:
         if a.spec_draft_n_max < 1:
             raise SystemExit("--spec-draft-n-max needs a number of 1 or more (the draft length, tokens guessed per step)")
@@ -13402,7 +13404,35 @@ def update_cmd(*args, **kwargs):
 
 
 
+def unknown_args_message(unknown):
+    """Rule 8 (prefill-1 12-24): argparse's bare "unrecognized arguments" said nothing about where llama-server's own flags go. Flags given before
+    the bare -- now get the way to pass them (after --), with the user's own words as the example."""
+    msg = "unrecognized arguments: " + " ".join(unknown)
+    if any(str(x).startswith("-") for x in unknown):
+        msg += (". These look like llama-server flags: put them after a bare --, for example `moe_cache.py server MODEL.gguf [launcher options] -- "
+                + " ".join(unknown) + "` (launcher options such as --cpu-only, --ctx, --port come before it; --help lists them)")
+    return msg
+
+
+def restore_sigint():
+    """Rule 8 (prefill-1 12-24): a launcher started as a background job of a non-interactive shell (`moe_cache.py server ... &` in a script, some
+    service wrappers) inherits SIGINT as ignored, and Python keeps an ignored SIGINT: Ctrl-C / kill -INT then did nothing at all (the server runs in
+    its own session and only hears the SIGINT the launcher passes on), while plain llama-server, which sets its own handler, stops at once. The
+    launcher acts like llama-server: an ignored SIGINT gets Python's default handler back. Linux and macOS only (Windows unchanged: there an
+    ignored Ctrl-C is a console-group setting that this handler does not show; not tested on Windows)."""
+    if WINDOWS:
+        return False
+    try:
+        if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+            return True
+    except (ValueError, OSError):        # not the main thread (embedded use): leave it
+        pass
+    return False
+
+
 def main():
+    restore_sigint()
     cmds = {"room": room_cmd, "server": server, "pick": pick_cmd, "check": check, "doctor": check, "learn": learn, "project": project, "connect": connect, "key": key_cmd, "on-demand": on_demand_cmd, "diffusion": diffusion, "pack": pack_cmd, "update": update_cmd}
     if sys.argv[1:2] == ["ui"] or (sys.argv[1:2] == ["server"] and "--ui" in sys.argv[2:]):     # GUI1: the control page
         from moe_cache_ui import ui
