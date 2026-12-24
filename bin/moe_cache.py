@@ -4357,7 +4357,16 @@ def parse_server(argv):
     extra = []
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])
-    a = ap.parse_args(fast_levels_only(argv))
+    # critic R1 on 56784b9e: argparse reads a short flag glued to -h (llama-server's -hf / -hfr / -hff) as "-h -f": the launcher printed its own
+    # help and exited 0, and the flag never reached the hint below. Such a word is not a launcher option: it is refused with the hint like any other
+    for i, x in enumerate(argv):
+        if re.match(r"^-h[A-Za-z]", x) and x.split("=", 1)[0] not in ap._option_string_actions:
+            bad = [x] + ([argv[i + 1]] if i + 1 < len(argv) and not argv[i + 1].startswith("-") else [])
+            ap.error(unknown_args_message(bad, options=ap._option_string_actions, tool_flags=binary_flags(_arg_value(argv, "--llama-server") or default_llama_server())))
+    a, unknown = ap.parse_known_args(fast_levels_only(argv))
+    if unknown:
+        ap.error(unknown_args_message(unknown, options=ap._option_string_actions,
+                                      tool_flags=binary_flags(a.llama_server) if any(str(x).startswith("-") for x in unknown) else None))
     if a.spec_draft_n_max is not None:
         if a.spec_draft_n_max < 1:
             raise SystemExit("--spec-draft-n-max needs a number of 1 or more (the draft length, tokens guessed per step)")
@@ -12948,7 +12957,97 @@ def update_cmd(*args, **kwargs):
     return _subcmds_mod().update_cmd(*args, **kwargs)
 
 
+
+
+SERVER_USAGE = "moe_cache.py server MODEL.gguf [launcher options]"
+SERVER_OWN = "launcher options such as --cpu-only, --ctx, --port"
+def _arg_value(argv, flag):
+    """The value of FLAG in ARGV (`--flag V` or `--flag=V`), or None."""
+    for i, x in enumerate(argv):
+        if x == flag and i + 1 < len(argv):
+            return argv[i + 1]
+        if x.startswith(flag + "="):
+            return x.split("=", 1)[1]
+    return None
+
+def help_flags(text):
+    """The flags a `--help` text lists: each line that starts with a flag, every comma-separated name of it (`-hf, -hfr, --hf-repo <x>`)."""
+    flags = set()
+    for line in (text or "").splitlines():
+        if re.match(r"^\s{0,4}-[A-Za-z0-9-]", line):
+            head = re.split(r"(?<![,\s])\s{2,}", line.strip(), maxsplit=1)[0]          # the names part: "-dev,  --device <dev1,dev2,..>" (two spaces after a comma stay)
+            flags.update(re.findall(r"(?:^|,\s*)(-{1,2}[A-Za-z0-9][\w-]*)", head))
+    return flags
+
+def binary_flags(binary):
+    """The flags BINARY's --help lists (ls_help: cached per binary fingerprint), or None when it cannot be read (missing, fails, prints nothing)."""
+    try:
+        flags = help_flags(ls_help(binary))
+        return flags or None
+    except Exception:          # a missing or broken binary: the message falls back to naming both ways
+        return None
+
+def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=SERVER_OWN, options=(), tool_flags=None):
+    """Rule 8 (prefill-1 12-24): argparse's bare "unrecognized arguments" said nothing about where the wrapped program's own flags go. Flags given
+    before the bare -- now get the way to pass them (after --), with the user's own words as the example. Shared by `server`, `diffusion` and
+    `on-demand` (which rewrites the server's usage to its own, on_demand_usage_hint).
+    Critics compact-1 on a0893657 (F1) and 56784b9e (R1): a mistyped option of this command (--cpu-onyl) must not be called a llama-server flag,
+    and a real llama-server flag must not be called a typo (-hf, --no-mmap, --spec-draft-ngl sit close to launcher options; a hand-made list went
+    stale). So the tool's own --help decides (main's ruling 12-24): TOOL_FLAGS (binary_flags of the tool the user runs). A flag it lists always
+    gets the -- way, plus "did you mean" when one of OPTIONS (this parser's option strings) is close; a flag it does not list gets "did you mean"
+    when one is close, else is named as unknown to both. When TOOL_FLAGS is None (the help could not be read) a close match names both ways."""
+    import difflib
+    msg = "unrecognized arguments: " + " ".join(unknown)
+    flags = [str(x) for x in unknown if str(x).startswith("-")]
+    if not flags:
+        return msg
+    name = lambda f: f.split("=", 1)[0]
+    pool = [o for o in options if o not in ("-h", "--help")]      # "did you mean -h" for -hf helps nobody
+    close = {f: m[0] for f in flags for m in [difflib.get_close_matches(name(f), pool, 1, 0.8)] if m}
+    if tool_flags is None:
+        typo, theirs, neither = close, [f for f in flags if f not in close], []
+    else:
+        theirs = [f for f in flags if name(f) in tool_flags]
+        typo = dict(close)                    # main's ruling 12-24: a real server flag close to a launcher option gets both, the -- way and "did you mean"
+        neither = [f for f in flags if f not in theirs and f not in typo]
+    parts = []
+    if typo:
+        parts.append("Did you mean " + ", ".join(f"{m} (for {f})" for f, m in typo.items()) + "?")
+    if neither:
+        parts.append(f"{' '.join(neither)}: not an option of this command, and not in {tool} --help either")
+    if theirs or (tool_flags is None and typo):
+        words = [x for x in unknown if tool_flags is None or str(x) in theirs or not str(x).startswith("-")]
+        one = len(theirs) == 1
+        if tool_flags is None:
+            lead = "If they are" if typo else "These look like"
+        elif (set(typo) - set(theirs)) or neither:          # other words need other advice: name the server flags
+            lead = f"{' '.join(theirs)}: " + ("this is a" if one else "these are")
+        else:
+            lead = "This is a" if one else "These are"
+        sing = lead.endswith(" a")
+        parts.append(f"{lead} {tool} flag{'' if sing else 's'}: put {'it' if sing else 'them'} after a bare --, for example `{usage} -- " + " ".join(words)
+                     + f"` ({own} come before it; --help lists them)")
+    return msg + ". " + " ".join(p if p.endswith((".", "?", ")")) else p + "." for p in parts)
+
+def restore_sigint():
+    """Rule 8 (prefill-1 12-24): a launcher started as a background job of a non-interactive shell (`moe_cache.py server ... &` in a script, some
+    service wrappers) inherits SIGINT as ignored, and Python keeps an ignored SIGINT: Ctrl-C / kill -INT then did nothing at all (the server runs in
+    its own session and only hears the SIGINT the launcher passes on), while plain llama-server, which sets its own handler, stops at once. The
+    launcher acts like llama-server: an ignored SIGINT gets Python's default handler back. Linux and macOS only (Windows unchanged: there an
+    ignored Ctrl-C is a console-group setting that this handler does not show; not tested on Windows)."""
+    if WINDOWS:
+        return False
+    try:
+        if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+            return True
+    except (ValueError, OSError):        # not the main thread (embedded use): leave it
+        pass
+    return False
+
+
 def main():
+    restore_sigint()
     cmds = {"room": room_cmd, "server": server, "pick": pick_cmd, "check": check, "doctor": check, "learn": learn, "project": project, "connect": connect, "key": key_cmd, "on-demand": on_demand_cmd, "diffusion": diffusion, "pack": pack_cmd, "update": update_cmd}
     if sys.argv[1:2] == ["ui"] or (sys.argv[1:2] == ["server"] and "--ui" in sys.argv[2:]):     # GUI1: the control page
         from moe_cache_ui import ui
