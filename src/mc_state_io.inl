@@ -272,8 +272,9 @@
     }
 
     void stop_threads() {
-        pf_stop = true;                  // LAUNCHER-1396: the read-ahead thread checks it between 256 MiB batches; joined here, before anything it reads goes away
-        mcthr::join_locked(pf_th_mu, pf_th);      // ENGINE-1620: under the lock that a (re)start takes too
+        // LAUNCHER-1396: the read-ahead thread checks pf_stop between 256 MiB batches; joined here, before anything it reads goes away.
+        // ENGINE-1620/1660: the flag is set and the thread joined under the lock a (re)start takes too
+        mcthr::stop_join(pf_th_mu, pf_th, pf_stop);
         {
             std::lock_guard<std::mutex> lk(mu);
             rb_stop = true;

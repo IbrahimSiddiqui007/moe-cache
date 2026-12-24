@@ -47,8 +47,7 @@
         preload_done = false;
         // LAUNCHER-1396: the read-ahead belongs to the model that was loaded: stop and join its thread (it takes no lock, so joining under mu is safe), and
         // forget what it planned from, so a model loaded again in this process is announced and read ahead again
-        pf_stop = true;
-        mcthr::join_locked(pf_th_mu, pf_th);      // ENGINE-1620: under the lock that a (re)start takes too
+        mcthr::stop_join(pf_th_mu, pf_th, pf_stop);      // ENGINE-1620/1660: flag and join under the lock a (re)start takes too
         {
             std::lock_guard<std::mutex> pl(pf_mu);
             pf_tens.clear();
@@ -446,24 +445,32 @@
     }
     bool probe_wants_avail() const { return live_keep && mclive::follows(win_view, plat::is_windows); }
     // called BEFORE the cache lock is taken (prepare_group): a sample at most every 250 ms, by whichever thread wins the slot; one atomic load otherwise
-    void probe_refresh() {
-        if (auto_mode) {
-            mem_probe.refresh(mcproc::now_ms(), probe_wants_avail(), probe_rss_read, probe_avail_read);
+    // returns true when it took a sample (the caller then calls probe_take_base under mu)
+    bool probe_refresh() {
+        return auto_mode && mem_probe.refresh(mcproc::now_ms(), probe_wants_avail(), probe_rss_read, probe_avail_read);
+    }
+    // mu held: the cache's private bytes now (marked but not read yet is not in RAM yet)
+    size_t probe_priv_now() const {
+        const size_t held = resident_bytes > view_bytes ? resident_bytes - view_bytes : 0;
+        return held > pending_bytes ? held - pending_bytes : 0;
+    }
+    // mu held: tie a new sample to the cache's private bytes at this moment. PACKAGING-1658: prepare_group calls it right after the lock when its
+    // probe_refresh sampled, so the reads of that group count as growth since the sample (they used to be taken as the base when tune() first
+    // used the sample, after the group's reads: up to one flush missing from the estimate until the next sample)
+    void probe_take_base() {
+        const uint64_t g = mem_probe.gen.load(std::memory_order_acquire);
+        if (g != probe_gen_used) {
+            probe_gen_used = g;
+            probe_priv_at = probe_priv_now();
         }
     }
-    // mu held: the process's private RAM now (see mcproc::estimate): the last sample plus what the cache loaded or dropped since tune() first used it
+    // mu held: the process's private RAM now (see mcproc::estimate): the last sample plus what the cache loaded or dropped since the sample's base
     size_t probe_rss() {
         if (mem_probe.gen.load(std::memory_order_acquire) == 0) {
             mem_probe.refresh(mcproc::now_ms(), probe_wants_avail(), probe_rss_read, probe_avail_read);      // no sample yet (first call): take one here
         }
-        const size_t held = resident_bytes > view_bytes ? resident_bytes - view_bytes : 0;
-        const size_t priv_now = held > pending_bytes ? held - pending_bytes : 0;     // marked but not read yet is not in RAM yet
-        const uint64_t g = mem_probe.gen.load(std::memory_order_acquire);
-        if (g != probe_gen_used) {
-            probe_gen_used = g;
-            probe_priv_at = priv_now;
-        }
-        return mcproc::estimate(mem_probe.rss.load(std::memory_order_relaxed), probe_priv_at, priv_now);
+        probe_take_base();
+        return mcproc::estimate(mem_probe.rss.load(std::memory_order_relaxed), probe_priv_at, probe_priv_now());
     }
 
     // auto mode: keep the real anonymous memory of the process under (limit - margin). Called every 4 (async) or 32 groups and after reads.
