@@ -1802,7 +1802,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     comp_miss = (measured.get("miss_by_ub") or {}).get(ub) or (measured.get("miss_by_ub") or {}).get(str(ub)) or measured.get("miss")
     if mbuf.get(ub, {}).get("compute_mib"):
         _mb = mbuf[ub]
-        _over = (f"the largest of {_mb['buffer_loads']} loads" if isinstance(_mb.get("buffer_loads"), int) and _mb["buffer_loads"] > 1 else "a recorded load")
+        _over = (f"the largest of the last {min(_mb['buffer_loads'], 8)} loads" if isinstance(_mb.get("buffer_loads"), int) and _mb["buffer_loads"] > 1 else "a recorded load")
         note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context: {_over}"
              + (f", measured {_mb['compute_mib_at']}" if _mb.get("compute_mib_at") else "") + " (or the size a failed load asked for)")
     elif loop_compact and ub <= LOOP_COMPACT_MAX_UB:

@@ -599,20 +599,29 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
     return out
 
 
+BUFFER_WINDOW = 8          # LAUNCHER-1688: the largest of the last 8 loads (critic compact-1 rev2 C2: one big load must not pin an over-reserve for good)
+
+
 def keep_largest_buffers(old, new):
-    """LAUNCHER-1688: a buffers entry keeps the LARGEST compute and context buffer measured for its key, not the last. llama-server's compute buffer depends on
-    the engine and the CPU layers the load ran with, so with "the last load" each start planned from the previous start's placement and the next placement moved
-    again (v0.3.10.4 on the PC: plugin 7, then stock 3, from one command; v0.3.10.3: 8, 4, 3 CPU layers). The largest never under-reserves and stops moving.
-    Each field keeps the time it was measured ("<field>_at") and the entry counts its loads ("loads")."""
+    """LAUNCHER-1688: a buffers entry keeps the LARGEST compute and context buffer of its last BUFFER_WINDOW loads, not the last one. llama-server's compute buffer
+    depends on the engine and the CPU layers the load ran with, so with "the last load" each start planned from the previous start's placement and the next
+    placement moved again (v0.3.10.4 on the PC: plugin 7, then stock 3, from one command; v0.3.10.3: 8, 4, 3 CPU layers). The largest of recent loads never
+    under-reserves and stops moving; a big load ages out after BUFFER_WINDOW more loads. Each field keeps the time its figure was measured ("<field>_at"),
+    the recent figures ("<field>_recent": [[value, at], ...]) and the entry counts its loads ("loads")."""
     out = dict(new)
     at = new.get("at")
     o = old if isinstance(old, dict) else {}
     for k in ("compute_mib", "context_mib"):
-        nv, ov = new.get(k), o.get(k)
-        if isinstance(ov, (int, float)) and ov > 0 and not (isinstance(nv, (int, float)) and nv >= ov):
-            out[k], out[k + "_at"] = ov, o.get(k + "_at") or o.get("at")
-        elif isinstance(nv, (int, float)):
-            out[k + "_at"] = at
+        rec = [x for x in (o.get(k + "_recent") or []) if isinstance(x, list) and len(x) == 2 and isinstance(x[0], (int, float))]
+        if not rec and isinstance(o.get(k), (int, float)) and o[k] > 0:
+            rec = [[o[k], o.get(k + "_at") or o.get("at")]]              # an entry stored by v0.3.10.4 or older: its figure counts as one load
+        nv = new.get(k)
+        if isinstance(nv, (int, float)) and nv > 0:
+            rec.append([nv, at])
+        rec = rec[-BUFFER_WINDOW:]
+        if rec:
+            best = max(rec, key=lambda x: x[0])
+            out[k], out[k + "_at"], out[k + "_recent"] = best[0], best[1], rec
     out["loads"] = (int(o["loads"]) if isinstance(o.get("loads"), int) else 1 if o else 0) + 1
     return out
 

@@ -43,6 +43,13 @@ check(legacy["compute_mib"] == 578.0 and legacy["compute_mib_at"] == "old" and l
       f"an entry written by v0.3.10.4 or older (no load count) counts as one load and its figure is kept when larger ({legacy})")
 k4 = lr.keep_largest_buffers(k1, {"context_mib": 1531.2, "at": "t5"})
 check(k4["compute_mib"] == 676.0, f"a load with no compute figure keeps the stored one ({k4})")
+big = lr.keep_largest_buffers(None, {"compute_mib": 2000.0, "context_mib": 1531.2, "at": "big"})
+for i in range(lr.BUFFER_WINDOW - 1):
+    big = lr.keep_largest_buffers(big, {"compute_mib": 545.1, "context_mib": 1531.2, "at": f"s{i}"})
+check(big["compute_mib"] == 2000.0, f"one big load is kept while it is among the last {lr.BUFFER_WINDOW} ({big['compute_mib']})")
+big = lr.keep_largest_buffers(big, {"compute_mib": 545.1, "context_mib": 1531.2, "at": "s-last"})
+check(big["compute_mib"] == 545.1 and len(big["compute_mib_recent"]) == lr.BUFFER_WINDOW,
+      f"...and ages out after {lr.BUFFER_WINDOW} more loads: one big load does not pin an over-reserve for good ({big['compute_mib']})")
 
 if os.name == "nt":                       # the twin is a 13 GB sparse file (see placement_test.py): Linux / macOS only
     print("load record stable checks 2-3: run on Linux and macOS only")
@@ -115,6 +122,19 @@ try:
         plans.append(start())
     check(len(set(plans)) == 1, f"ten starts, each after one more load: the same plan every time ({plans})")
     check(plans[0] == ("plugin", 7), f"...the plan of the largest load (676 MiB): the plugin at 7 CPU layers, as newdef run 1 on the PC ({plans[0]})")
+    # critic compact-1 rev2 C1: the other order of the PC's loads. 545.1 first, then 578: the plan settles at the larger of those two (plain llama-server, 3),
+    # and stays there; the loop is gone either way, the figure it settles at is the largest load seen
+    with open(lr.store_path(store), "w", encoding="utf-8") as f:
+        json.dump({"schema": FIX["schema"], "weights": FIX["weights"], "buffers": {}, "overhead": {}, "drafts": {}, "edges": {}, "cachefail": {}, "served": {}}, f)
+    other = []
+    for c in (545.1, 578.0, 545.1, 578.0, 545.1):
+        load(c)
+        other.append(start())
+    check(len(set(other)) == 1 and other[0] == ("stock", 3), f"loads in the other order (545.1, 578, ...): the same plan every time, stock at 3 ({other})")
+    with open(lr.store_path(store), "w", encoding="utf-8") as f:
+        json.dump({"schema": FIX["schema"], "weights": FIX["weights"], "buffers": {}, "overhead": {}, "drafts": {}, "edges": {}, "cachefail": {}, "served": {}}, f)
+    for c in (676.0, 545.1, 578.0, 545.1, 676.0, 578.0, 545.1, 578.0, 676.0, 545.1):
+        load(c)
     ent = lr._read(store)["buffers"][next(iter(FIX["buffers"]))]
     check(ent["compute_mib"] == 676.0 and ent["loads"] == 10, f"the entry holds the largest of the 10 loads ({ent})")
 
@@ -131,7 +151,7 @@ try:
     check(m.get("buffers", {}).get(2048, {}).get("buffer_loads") == 2, f"measured_loads passes the load count on ({m.get('buffers')})")
     t = gguf_plan.tune(TWIN, 65536, free=int(13.75 * 1024) * 1048576, want_cache=False, kv_q8=False, plugin=True, measured=m, free_source="room")
     row = {r["setting"]: r for r in t["inputs"]}["gpu_compute_mib"]
-    check(row["source"] == "measured" and "the largest of 2 loads" in row["why"] and "measured 2026-12-25 00:35" in row["why"],
+    check(row["source"] == "measured" and "the largest of the last 2 loads" in row["why"] and "measured 2026-12-25 00:35" in row["why"],
           f"the plan row says the figure is the largest of 2 loads and when it was measured ({row})")
 finally:
     mc.measured_loads, lr.build_id, lr.model_id = real_ml, real_bid, real_mid
