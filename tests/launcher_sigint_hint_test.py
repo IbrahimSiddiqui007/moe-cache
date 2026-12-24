@@ -30,9 +30,12 @@ if not mc.WINDOWS:
     signal.signal(signal.SIGINT, mine)
     check(mc.restore_sigint() is False and signal.getsignal(signal.SIGINT) is mine, "restore_sigint: a handler someone set is left alone")
     signal.signal(signal.SIGINT, before)
-    src = open(MC).read()
-    body = src[src.index("\ndef main():"):]
-    check(body.split("\n")[2].strip() == "restore_sigint()", "main() calls restore_sigint() first, before any subcommand")
+    import ast                                                   # critic F3: read main()'s first statement from the parse tree, not a fixed source line
+    fn = next(n for n in ast.parse(open(MC).read()).body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    stmts = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]     # a docstring does not count
+    first = stmts[0]
+    check(isinstance(first, ast.Expr) and isinstance(first.value, ast.Call) and getattr(first.value.func, "id", "") == "restore_sigint",
+          "main() calls restore_sigint() first, before any subcommand")
 
 # 1b. end to end from a non-interactive bash background job (Linux: the server child is in its own session, as in run_child_once)
 if sys.platform.startswith("linux"):
@@ -90,6 +93,15 @@ def run(args):
 r = run(["/nonexistent/m.gguf", "--dry-run", "--device", "none", "-c", "4096"])
 check(r.returncode == 2 and "unrecognized arguments: --device none -c 4096" in r.stderr, "flags before --: still refused (exit 2), the words named")
 check("put them after a bare --" in r.stderr and "-- --device none -c 4096" in r.stderr, "flags before --: the hint gives the same words after --")
+r = run(["/nonexistent/m.gguf", "--dry-run", "--cpu-onyl"])     # critic F1: a mistyped launcher option is not called a llama-server flag
+check(r.returncode == 2 and "Did you mean --cpu-only (for --cpu-onyl)?" in r.stderr and "If they are llama-server flags" in r.stderr
+      and "These look like" not in r.stderr, "a mistyped launcher option: 'did you mean --cpu-only', the -- way only as a possibility")
+r = run(["/nonexistent/m.gguf", "--dry-run", "--ctxx=4096"])
+check(r.returncode == 2 and "Did you mean --ctx (for --ctxx=4096)?" in r.stderr, "a mistyped option in the = form: 'did you mean --ctx'")
+r = run(["/nonexistent/m.gguf", "--dry-run", "--no-mmap"])        # a real llama-server flag close to --no-mtp: both ways named, neither claimed
+check(r.returncode == 2 and "Did you mean --no-mtp" in r.stderr and "-- --no-mmap" in r.stderr, "a llama-server flag close to a launcher option: both ways named")
+r = run(["/nonexistent/m.gguf", "--dry-run", "--device", "none"])
+check(r.returncode == 2 and "Did you mean" not in r.stderr and "If they are llama-server flags" in r.stderr, "a llama-server flag far from every launcher option: only the -- way")
 r = run(["/nonexistent/m.gguf", "--dry-run", "stray"])
 check(r.returncode == 2 and "unrecognized arguments: stray" in r.stderr and "after a bare --" not in r.stderr, "a stray word (not a flag): plain message, no flag hint")
 r = run(["/nonexistent/m.gguf", "--dry-run", "--", "--device", "none", "-c", "4096"])
@@ -99,7 +111,7 @@ check("unrecognized arguments" not in r.stderr, "launcher options alone: no pars
 
 # 3. the same hint in the other two commands with a -- passthrough (main 12-24: rule 8, same misleading message)
 r = subprocess.run([sys.executable, MC, "diffusion", "/nonexistent/m.gguf", "--dry-run", "-lv", "4"], capture_output=True, text=True, timeout=60)
-check(r.returncode == 2 and "llama-diffusion-cli flags" in r.stderr and "`moe_cache.py diffusion MODEL.gguf -p PROMPT [options] -- -lv 4`" in r.stderr,
+check(r.returncode == 2 and "If they are llama-diffusion-cli flags" in r.stderr and "`moe_cache.py diffusion MODEL.gguf -p PROMPT [options] -- -lv 4`" in r.stderr,
       "diffusion: flags before -- get the hint with the diffusion form")
 import tempfile                                                          # noqa: E402
 with tempfile.TemporaryDirectory() as home:                              # on-demand checks its options with a dry run of the launcher; nothing is remembered on a refusal

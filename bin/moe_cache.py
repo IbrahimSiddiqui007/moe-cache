@@ -4697,7 +4697,7 @@ def parse_server(argv):
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])
     a, unknown = ap.parse_known_args(fast_levels_only(argv))
     if unknown:
-        ap.error(unknown_args_message(unknown))
+        ap.error(unknown_args_message(unknown, options=ap._option_string_actions))
     if a.spec_draft_n_max is not None:
         if a.spec_draft_n_max < 1:
             raise SystemExit("--spec-draft-n-max needs a number of 1 or more (the draft length, tokens guessed per step)")
@@ -13407,14 +13407,23 @@ def update_cmd(*args, **kwargs):
 SERVER_USAGE = "moe_cache.py server MODEL.gguf [launcher options]"
 SERVER_OWN = "launcher options such as --cpu-only, --ctx, --port"
 
-def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=SERVER_OWN):
+def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=SERVER_OWN, options=()):
     """Rule 8 (prefill-1 12-24): argparse's bare "unrecognized arguments" said nothing about where the wrapped program's own flags go. Flags given
     before the bare -- now get the way to pass them (after --), with the user's own words as the example. Shared by `server`, `diffusion` and
-    `on-demand` (which rewrites the server's usage to its own, on_demand_usage_hint)."""
+    `on-demand` (which rewrites the server's usage to its own, on_demand_usage_hint).
+    Critic compact-1 F1 on a0893657: a mistyped option of this command (--cpu-onyl) was told it looked like a llama-server flag. A flag close
+    to one of OPTIONS (the parser's own option strings) now gets "did you mean"; the -- way is still given, as a possibility, never as a claim,
+    because some real llama-server flags are close to launcher options (--no-mmap / --no-mtp, --cpu-moe / --n-cpu-moe, --no-warmup / --no-warm)."""
+    import difflib
     msg = "unrecognized arguments: " + " ".join(unknown)
-    if any(str(x).startswith("-") for x in unknown):
-        msg += (f". These look like {tool} flags: put them after a bare --, for example `{usage} -- "
-                + " ".join(unknown) + f"` ({own} come before it; --help lists them)")
+    flags = [str(x) for x in unknown if str(x).startswith("-")]
+    if not flags:
+        return msg
+    near = [(f, m[0]) for f in flags for m in [difflib.get_close_matches(f.split("=", 1)[0], list(options), 1, 0.8)] if m]
+    if near:
+        msg += ". Did you mean " + ", ".join(f"{m} (for {f})" for f, m in near) + "?"
+    msg += (f" If they are {tool} flags, put them after a bare --, for example `{usage} -- "
+            + " ".join(unknown) + f"` ({own} come before it; --help lists them)")
     return msg
 
 
