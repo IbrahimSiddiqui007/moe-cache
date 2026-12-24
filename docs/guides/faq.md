@@ -45,7 +45,7 @@ Yes, through llama.cpp as usual. `moe-cache-server` picks how many layers' exper
 
 ### Is the output really the same as stock?
 
-With `--exact`, yes (and below 32k context, and without a GPU plan with room); by default from 32k to 128k context the long-prompt mode (`-ub 4096`, f16 KV cache, not measured) can change the rounding of a few tokens (see EXACTNESS.md; `--no-long-prompt` turns it off). The plugin's own check: `tests/identity.sh` compares the tokens of stock llama-server and llama-server with the plugin (temperature 0, seed 42, same command line) and every model in [RESULTS](../results/archive/results-windows-desktop.md) and [RESULTS_OLD_LAPTOP](../results/archive/results-old-laptop.md) passed it (Hunyuan only a short test). It runs in CI on Linux and Windows. `--fast`, `--fast=kv`, `--fast=fewer`, `--fast=2` and `--hybrid` can change the output; `--fast=kv` (q8_0 KV cache) is opt-in; the launcher picks q8_0 by itself only when f16 cannot fit the GPU at all (conditions: [CONFIGURATION.md](../reference/configuration.md)), and MTP can change text too ([EXACTNESS.md](../reference/exactness.md)).
+With `--exact`, yes (and below 32k context, and without a GPU plan with room); by default from 32k to 128k context the long-prompt mode (`-ub 4096`, f16 KV cache, not measured) can change the rounding of a few tokens (see [exactness](../reference/exactness.md); `--no-long-prompt` turns it off). The plugin's own check: `tests/identity.sh` compares the tokens of stock llama-server and llama-server with the plugin (temperature 0, seed 42, same command line) and every model in [RESULTS](../results/archive/results-windows-desktop.md) and [RESULTS_OLD_LAPTOP](../results/archive/results-old-laptop.md) passed it (Hunyuan only a short test). It runs in CI on Linux and Windows. `--fast`, `--fast=kv`, `--fast=fewer`, `--fast=2` and `--hybrid` can change the output; `--fast=kv` (q8_0 KV cache) is opt-in; the launcher picks q8_0 by itself only when f16 cannot fit the GPU at all (conditions: [CONFIGURATION.md](../reference/configuration.md)), and MTP can change text too ([exactness](../reference/exactness.md)).
 
 ### Why not just let the OS page cache / mmap handle it?
 
@@ -74,7 +74,7 @@ Yes: the control page (`bin/moe-cache-server --ui`, see [docs/guides/gui.md](gui
 
 ### Why not an own inference engine?
 
-moe-cache is a small layer for the MoE models stock llama.cpp runs (tested list in platforms.md), so a new model works as soon as llama.cpp runs it. The reasoning and our measurements are in the maintainers' private note ENGINE_DECISION.
+moe-cache is a small layer for the MoE models stock llama.cpp runs (tested list in platforms.md), so a new model works as soon as llama.cpp runs it.
 
 ### Who is it for, and when does the launcher run plain llama.cpp?
 

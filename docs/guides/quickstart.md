@@ -12,12 +12,13 @@ No model yet? `python3 bin/moe_cache.py pick` names one for your machine and pri
 
 **Fastest way on a fresh Ubuntu / Debian machine:** `./install.sh` (see the README). The rest of this page is the manual route.
 
-You need: Linux, `python3`, and a MoE model in GGUF format. With the `-ggml0.26` release file (Option A in section 1) that is all: it includes llama.cpp (b12969 since v0.3.9.2, b12651 in v0.3.9; the official source plus moe-cache's patch set: switch-gated patches off, the error-path fixes 0093 and 0094 without a switch), so no compiler and no separate `llama-server` are needed. Only if you build the plugin yourself (Option B) or use another llama.cpp do you also need `g++` and a `llama-server` from a **shared-library** llama.cpp build (a distro package or an official release).
-CI tests the plugin against llama.cpp b12969, b12651 and b12207 (see [platforms](../reference/platforms.md)), and **a plugin build only works with the ggml backend API it was compiled for**:
+You need: Linux, `python3`, and a MoE model in GGUF format. With the `-ggml0.26` release file (Option A in section 1) that is all: it includes llama.cpp (b13565 from v0.4.0, b12969 in v0.3.9.2 to v0.3.10.x, b12651 in v0.3.9; our build of llama.cpp plus moe-cache's patch set: 0097 (Windows only), 0108 (AVX-512 CPUs) and 0111 on by default, the hand-over patches turned on by the launcher where their check holds, the error-path fixes 0093 and 0106 without a switch, the other patches off unless switched on), so no compiler and no separate `llama-server` are needed. Only if you build the plugin yourself (Option B) or use another llama.cpp do you also need `g++` and a `llama-server` from a **shared-library** llama.cpp build (a distro package or an official release).
+CI tests the plugin against llama.cpp b13565, b12969, b12651 and b12207 (see [platforms](../reference/platforms.md)), and **a plugin build only works with the ggml backend API it was compiled for**:
 
 | llama.cpp | ggml | backend API | build the plugin with |
 |---|---|---|---|
-| release **b12969** = commit `74e7f4465` (the build in the kits since v0.3.9.2) | 1.1.1 | 3, built as `moe-cache-api=4` | `GGML_API=4 ./build.sh` |
+| release **b13565** = commit `223a76a1f` (the build in the kits from v0.4.0) | 1.3.0 | 3, built as `moe-cache-api=4` | `GGML_API=4 ./build.sh` |
+| release **b12969** = commit `74e7f4465` (the build in the kits from v0.3.9.2 to v0.3.10.x) | 1.1.1 | 3, built as `moe-cache-api=4` | `GGML_API=4 ./build.sh` |
 | release **b12651** = commit `f5e6915c2` (the build in v0.3.9) | 1.0.0 | 3, built as `moe-cache-api=4` | `GGML_API=4 ./build.sh` |
 | release **b12207** = commit `998200491` (2026-11-08; the previous kit build, bundled until v0.3.8; the vendored headers differ from it by new declarations, optional hooks at the end of `ggml_backend_buffer_i` and one more tensor type, `tools/check_ggml_headers.py`) | 0.29.0 | 3 | `GGML_API=3 ./build.sh` |
 
@@ -33,7 +34,7 @@ Works on any Linux GPU that has a Vulkan driver (AMD with the open Mesa/RADV dri
 #   Ubuntu/Debian: sudo apt install cmake ninja-build g++ libvulkan-dev glslc spirv-headers mesa-vulkan-drivers
 #   Fedora:        sudo dnf install cmake ninja-build gcc-c++ vulkan-devel glslc spirv-headers-devel mesa-vulkan-drivers
 #   openSUSE:      sudo zypper install cmake ninja gcc-c++ vulkan-devel shaderc spirv-headers
-git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp && git checkout 7fe450e19   # the commit this recipe was tested on (API 2); for the recommended b12207 use `git checkout 998200491` and build the plugin with GGML_API=3
+git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp && git checkout 7fe450e19   # the commit this recipe was tested on (API 2); for the kits' pin b13565 use `git checkout 223a76a1f` and build the plugin with GGML_API=4 (b12207 = `998200491` with GGML_API=3)
 cmake -B build -G Ninja -DGGML_VULKAN=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON \
       -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
 cmake --build build --target llama-server -j8
@@ -47,7 +48,7 @@ The launcher detects this kind of build and loads the plugin with `GGML_BACKEND_
 
 ## 1. Get it (2 minutes)
 
-**Option A, prebuilt plugin (no compiler needed; the `-ggml0.26` file also includes llama.cpp b12207 Vulkan + CPU (official source plus moe-cache's patches, switches off except the two on by default that `llama/PATCHES-moe-cache.txt` names) in `llama/`, which the launcher finds by itself; the other file needs your own llama.cpp of the 7fe450e19 era):** download the newest `moe-cache-vX.Y.Z-ggml0.26-linux-x86_64.tar.gz` (or, for your own older llama.cpp, `moe-cache-vX.Y.Z-linux-x86_64.tar.gz`) from the [Releases page](https://github.com/IbrahimSiddiqui007/moe-cache/releases), check it against `SHA256SUMS`, unpack it and `cd` into the folder. Releases built by GitHub Actions (v0.1.3 and later) can also be verified with `gh attestation verify moe-cache-vX.Y.Z-linux-x86_64.tar.gz -R IbrahimSiddiqui007/moe-cache`, which proves the file was built from the tagged commit.
+**Option A, prebuilt plugin (no compiler needed; the `-ggml0.26` file also includes llama.cpp b13565 Vulkan + CPU (our build plus moe-cache's patches; `llama/PATCHES-moe-cache.txt` names them and which are on by default) in `llama/`, which the launcher finds by itself; the other file needs your own llama.cpp of the 7fe450e19 era):** download the newest `moe-cache-vX.Y.Z-ggml0.26-linux-x86_64.tar.gz` (or, for your own older llama.cpp, `moe-cache-vX.Y.Z-linux-x86_64.tar.gz`) from the [Releases page](https://github.com/IbrahimSiddiqui007/moe-cache/releases), check it against `SHA256SUMS`, unpack it and `cd` into the folder. Releases built by GitHub Actions (v0.1.3 and later) can also be verified with `gh attestation verify moe-cache-vX.Y.Z-linux-x86_64.tar.gz -R IbrahimSiddiqui007/moe-cache`, which proves the file was built from the tagged commit.
 The plugin in it needs glibc 2.34 or newer and a libstdc++ from GCC 12 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later; RHEL 9 has an older libstdc++; the release workflow checks both) and a llama.cpp built with shared ggml libraries.
 Each release has two Linux files; take the one that matches your llama.cpp's ggml: `moe-cache-vX.Y.Z-ggml0.26-linux-x86_64.tar.gz` for ggml 0.26 and newer (llama.cpp 23b0202a1 and newer, including today's ggml 0.28 releases), `moe-cache-vX.Y.Z-linux-x86_64.tar.gz` for ggml 0.24 / 0.25 (up to commit 7fe450e19). `bin/moe-cache-check` says so when the plugin and your llama-server do not match.
 
@@ -55,7 +56,7 @@ Each release has two Linux files; take the one that matches your llama.cpp's ggm
 
 ```bash
 git clone https://github.com/IbrahimSiddiqui007/moe-cache && cd moe-cache
-GGML_API=3 ./build.sh            # llama.cpp b12207 / 23b0202a1 and newer (backend API 3, the recommended pin); finds libggml-base.so next to your llama-server, or: GGML_LIB_DIR=/path/to/libs GGML_API=3 ./build.sh
+GGML_API=4 ./build.sh            # llama.cpp b12651 and newer, the kits' pin b13565 included (backend API 3, built as moe-cache-api=4); GGML_API=3 for b12207 / 23b0202a1; finds libggml-base.so next to your llama-server, or: GGML_LIB_DIR=/path/to/libs GGML_API=4 ./build.sh
 ./build.sh                       # legacy only: llama.cpp 7fe450e19 / ggml 0.25.1 (backend API 2); the default of build.sh
 ```
 
@@ -117,7 +118,7 @@ Run `python3 bin/moe_cache.py bench-report MODEL.gguf` (or press **Share my numb
 ## What speed to expect
 
 Rule of thumb from our measurements: if the model fits in your RAM, stock llama.cpp is usually as good or better, and the launcher runs it for a dense model, when every expert fits on the graphics card, and since v0.3.9 when the model only nearly fits the GPU (the plugin plan would keep more than 1.29 times stock's expert layers on the CPU; `--always-plugin` keeps the plugin). A MoE model that fits in RAM but keeps some expert layers on the CPU runs through the plugin by default (since v0.3.8), also with no GPU (the planner then puts every expert layer on the CPU); `--stock` or `MOE_CACHE_STOCK_WHEN_FITS=1` runs plain llama.cpp instead. Evidence: on one laptop with an 8 GB card the plugin was not faster than stock for such a model (release code, paired 40k-token chat; an earlier gain did not reproduce); on our test PC (16 GB card), Qwen3.6-35B-A3B IQ3_XXS with 7 expert layers on the CPU and the plugin forced on was about the same as stock in a 65k conversation (dated: v0.3.8, llama.cpp b12064, two runs per arm; not measured again on this release, so no figure is quoted here); a later one-run forecast on our test PC of the plugin's own plan for that model was slower than stock, but its arms also differed in `-ub`, KV type and expert layers on the CPU, so it is not a clean comparison (no figure quoted). The same rule in the FAQ: [when to use something else](faq.md#when-to-use-something-else).
-If it does not fit, moe-cache is the tool meant for it; speed numbers follow in a later release ([RESULTS.md](../results/archive/results-windows-desktop.md) for Windows, [RESULTS_OLD_LAPTOP.md](../results/archive/results-old-laptop.md) for Linux).
+If it does not fit, moe-cache is the tool meant for it; speed numbers follow in a later release ([Windows desktop results](../results/archive/results-windows-desktop.md), [old laptop results](../results/archive/results-old-laptop.md) for Linux).
 
 ## Which llama-server do I use?
 

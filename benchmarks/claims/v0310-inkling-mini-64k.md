@@ -5,6 +5,7 @@ cells: [{"run": "2026-12-11_pc_31e48e", "arm": "v0.3.9.2", "metric": "prompt_tps
 valid_moe_cache: ["0.3.10", "0.3.10.3"]
 valid_llama_builds: [12969, 12969]
 withdrawn: ""
+drafting: "off"
 ---
 # v0.3.10 against v0.3.9.2 on Inkling 2 Mini UD-IQ4_XS at 64k: prompt 305.1 -> 775.1 tok/s (2.5x), decode 35.53 -> 36.01 tok/s (+1 %, about the same), forecast n=2 per arm, on our test PC
 

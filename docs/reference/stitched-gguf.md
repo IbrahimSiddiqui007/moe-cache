@@ -31,7 +31,7 @@ quant; llama.cpp uses it only for the printed name, the real types are per tenso
 
 ## What it is not
 It is **not exact**: the result differs from both sources, and its quality is not the quality of either. It also departs from the rule that the base model is the
-IQ3_XXS file, so it needs the maintainer's word and the quality gate ([QUALITY_GATE.md](quality-gate.md)) before it is used for anything but a speed measurement.
+IQ3_XXS file, so it needs the maintainer's approval and the [quality gate](quality-gate.md) before it is used for anything but a speed measurement.
 Nothing in the launcher uses a stitched file automatically. Tested only on small synthetic files (`tests/stitch_gguf_test.py`); no real model has been stitched yet.
 
 ## Plan for the real measurement (needs the maintainer's OK; not done)
@@ -45,7 +45,7 @@ Why: the streamed layers dominate the bytes read from the SSD; Q2_0 experts are 
    bytes read from disk (`read_bytes` in the plugin's stats), cache hit rate, peak RAM. A-vs-A and B-vs-B differences are the noise floor.
 3. **Quality**, only if speed passes: the quality gate on the stitched file against the IQ3_XXS file (KL and top-1 on the gate's text, then its tasks), about 30 minutes.
 4. **Kill rule**: stop and delete the stitched file if (a) the B runs gain less than +3 % prefill **and** less than +2 % decode over the A runs, or the gain is smaller than the A-vs-A spread; or
-   (b) the quality gate shows KL above the limit fixed in `QUALITY_GATE.md` before measuring, or any task regression against the IQ3_XXS file; or (c) a B run needs more peak RAM than the A runs. One failed
+   (b) the quality gate shows KL above the limit fixed in the [quality gate](quality-gate.md) before measuring, or any task regression against the IQ3_XXS file; or (c) a B run needs more peak RAM than the A runs. One failed
    run caused by the machine (another program, thermal throttling) is repeated once, not counted.
 
 ## Per-expert mix simulation (`tools/expert_mix.py`)

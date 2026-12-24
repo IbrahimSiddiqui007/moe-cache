@@ -4,7 +4,7 @@
 <img alt="status" src="https://img.shields.io/badge/status-v0.3.10.3-blue">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows%20(experimental)-lightgrey">
-<img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b13565%20(ggml%201.3)%20bundled%2C%20CI%20tested-green">
+<img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b13565%20(ggml%201.3)%20bundled%2C%20CI%20checked-green">
 <a href="https://ko-fi.com/ibrumm"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/Ko--fi-support%20this%20project-ff5e5b?logo=ko-fi&logoColor=white"></a>
 </p>
 
@@ -69,7 +69,7 @@ moe-cache launch    # new terminal: checks this PC, offers a model, starts it
 
 ## What's new in v0.3.10.x
 
-- 🚀 **Inkling 2 runs on plain llama-server** up to 128k where the plan fits: Inkling 2 Mini read prompts **2.5× faster** at 64k than the release before, at a small cost: about 0.26 GiB more peak RAM and 0.7 GiB more GPU memory in the same runs, and answers are not exact (on our test PC, a forecast) <!-- claim:v0310-inkling-mini-64k -->
+- 🚀 **Inkling 2 runs on plain llama-server** up to 128k where the plan fits: Inkling 2 Mini read prompts **2.5× faster** at 64k than the release before (drafting off), at a small cost: about 0.26 GiB more peak RAM and 0.7 GiB more GPU memory in the same runs, and answers are not exact (on our test PC, a forecast) <!-- claim:v0310-inkling-mini-64k -->
 - 🪟 **Windows**: a lower RAM peak while a model bigger than RAM loads (load only, on our test PC: [figures](docs/releases/RELEASE_NOTES_v0.3.10.md)).
 - 🔁 **`update --apply` works again** (tested on Linux; not run on Windows).
 - 🔧 **v0.3.10.1 and v0.3.10.2**: fix releases (downloads never replace your files, `--mmproj` checked, plugin GPU-block fixes).
@@ -79,13 +79,13 @@ Details: [release notes v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md), [v
 
 ## Results
 
-| Inkling 2 Mini UD-IQ4_XS, 64k | previous release (v0.3.9.2) | v0.3.10 (release candidate 2ba11ca9) | |
+| Inkling 2 Mini UD-IQ4_XS, 64k, drafting off | previous release (v0.3.9.2) | v0.3.10 (release candidate 2ba11ca9) | |
 |---|---|---|---|
 | Prompt reading | 305 tok/s | 775 tok/s | on our test PC, A B B A, two runs per arm <!-- claim:v0310-inkling-mini-64k --> |
 | Answering (decode) | 35.5 tok/s | 36.0 tok/s | on our test PC, same runs: about the same (+1 %) <!-- claim:v0310-inkling-mini-64k --> |
 | Peak RAM / GPU memory | 15.9 / 11.6 GiB | 16.1 / 12.3 GiB | same runs: the cost of the faster prompts; answers are not exact (mean KL 0.0042) <!-- claim:v0310-inkling-mini-64k --> |
 
-No other speed figure, and no figure against plain llama.cpp, is claimed in this release. Method and quality (Inkling answers are not exact): [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
+These figures are with drafting off: our own speed tests run without it. For users, drafting (MTP and prompt n-gram) is on by default where its check passes, and where it runs it adds more on top of these numbers (not measured in these runs). No other speed figure, and no figure against plain llama.cpp, is claimed in this release. Method and quality (Inkling answers are not exact): [current results](docs/results/results-current.md) · where it does not help: [known issues](docs/reference/known-issues.md).
 
 ## Documentation
 

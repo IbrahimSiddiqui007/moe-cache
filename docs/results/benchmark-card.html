@@ -87,9 +87,9 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
 
   <section aria-label="Headline figures">
     <div class="tiles">
-      <div class="tile"><b>2.5×</b><span>faster prompts, Inkling 2 Mini at 64k: 305 → 775 tok/s (v0.3.9.2 → v0.3.10 release candidate 2ba11ca9, A B B A, two runs per arm, on our test PC, forecast) <!-- claim:v0310-inkling-mini-64k --></span></div>
+      <div class="tile"><b>2.5×</b><span>faster prompts, Inkling 2 Mini at 64k: 305 → 775 tok/s (v0.3.9.2 → v0.3.10 release candidate 2ba11ca9, A B B A, two runs per arm, on our test PC, drafting off, forecast) <!-- claim:v0310-inkling-mini-64k --></span></div>
       <div class="tile"><b>0 empty</b><span>answers: every turn of every run answered, thinking off on both versions</span></div>
-      <div class="tile"><b>36.0 tok/s</b><span>answering at 64k, was 35.5 tok/s: about the same, +1 % (same runs) <!-- claim:v0310-inkling-mini-64k --></span></div>
+      <div class="tile"><b>36.0 tok/s</b><span>answering at 64k, was 35.5 tok/s: about the same, +1 % (same runs, drafting off) <!-- claim:v0310-inkling-mini-64k --></span></div>
       <div class="tile"><b>+263 MiB</b><span>peak server RAM 15.9 → 16.1 GiB, GPU memory 11.6 → 12.3 GiB (+729 MiB; process working set with the mapped model file, and the GPU memory of the server process, peaks of the same runs). Answers are not exact (mean KL 0.0042) <!-- claim:v0310-inkling-mini-64k --></span></div>
     </div>
   </section>
@@ -101,7 +101,7 @@ footer { color: var(--ink-3); font-size: 13px; border-top: 1px solid var(--rule)
       <div class="chart-row"><svg class="bars" viewBox="0 0 470 80" role="img" aria-label="Inkling 2 Mini prompt speed, v0.3.9.2 against the v0.3.10 release candidate 2ba11ca9, on our test PC"><text class="grp" x="0" y="14">Prompt reading, tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.3.9.2</text><rect x="120" y="28" width="114.4" height="20" rx="3" fill="var(--stock)"/><text class="v" x="242.4" y="43">305</text><text x="112" y="69" text-anchor="end">64k · v0.3.10 RC</text><rect x="120" y="54" width="290.7" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="418.7" y="69">775</text></svg><svg class="bars" viewBox="0 0 470 80" role="img" aria-label="Inkling 2 Mini decode speed, v0.3.9.2 against the v0.3.10 release candidate 2ba11ca9, on our test PC"><text class="grp" x="0" y="14">Answering (decode), tok/s</text><text x="112" y="43" text-anchor="end">64k · v0.3.9.2</text><rect x="120" y="28" width="266.5" height="20" rx="3" fill="var(--stock)"/><text class="v" x="394.5" y="43">35.5</text><text x="112" y="69" text-anchor="end">64k · v0.3.10 RC</text><rect x="120" y="54" width="270.1" height="20" rx="3" fill="var(--plugin)"/><text class="v" x="398.1" y="69">36.0</text></svg></div>
     </div>
     <table class="md-only">
-      <thead><tr><th>Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs per arm</th><th>v0.3.9.2</th><th>v0.3.10 RC 2ba11ca9</th></tr></thead>
+      <thead><tr><th>Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs per arm, drafting off</th><th>v0.3.9.2</th><th>v0.3.10 RC 2ba11ca9</th></tr></thead>
       <tbody>
         <tr><td>Prompt reading</td><td>305 tok/s</td><td>775 tok/s</td></tr><!-- claim:v0310-inkling-mini-64k -->
         <tr><td>Answering (decode)</td><td>35.5 tok/s</td><td>36.0 tok/s</td></tr><!-- claim:v0310-inkling-mini-64k -->

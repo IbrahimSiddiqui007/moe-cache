@@ -20,14 +20,14 @@ moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses
 
 | Headline | What it is |
 |---|---|
-| 2.5× | faster prompts, Inkling 2 Mini at 64k: 305 → 775 tok/s (v0.3.9.2 → v0.3.10 release candidate 2ba11ca9, A B B A, two runs per arm, on our test PC, forecast) <!-- claim:v0310-inkling-mini-64k --> |
+| 2.5× | faster prompts, Inkling 2 Mini at 64k: 305 → 775 tok/s (v0.3.9.2 → v0.3.10 release candidate 2ba11ca9, A B B A, two runs per arm, on our test PC, drafting off, forecast) <!-- claim:v0310-inkling-mini-64k --> |
 | 0 empty | answers: every turn of every run answered, thinking off on both versions |
-| 36.0 tok/s | answering at 64k, was 35.5 tok/s: about the same, +1 % (same runs) <!-- claim:v0310-inkling-mini-64k --> |
+| 36.0 tok/s | answering at 64k, was 35.5 tok/s: about the same, +1 % (same runs, drafting off) <!-- claim:v0310-inkling-mini-64k --> |
 | +263 MiB | peak server RAM 15.9 → 16.1 GiB, GPU memory 11.6 → 12.3 GiB (+729 MiB; process working set with the mapped model file, and the GPU memory of the server process, peaks of the same runs). Answers are not exact (mean KL 0.0042) <!-- claim:v0310-inkling-mini-64k --> |
 
 ### Inkling 2 Mini UD-IQ4_XS at 64k, v0.3.9.2 against the v0.3.10 release candidate
 
-| Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs per arm | v0.3.9.2 | v0.3.10 RC 2ba11ca9 |
+| Inkling 2 Mini UD-IQ4_XS, 64k, mean of two runs per arm, drafting off | v0.3.9.2 | v0.3.10 RC 2ba11ca9 |
 |---|---|---|
 | Prompt reading | 305 tok/s | 775 tok/s <!-- claim:v0310-inkling-mini-64k --> |
 | Answering (decode) | 35.5 tok/s | 36.0 tok/s <!-- claim:v0310-inkling-mini-64k --> |

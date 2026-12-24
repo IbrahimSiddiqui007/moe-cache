@@ -5645,7 +5645,7 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     if not (mdl and os.path.isfile(mdl) and loop_meta(mdl)) or getattr(a, "loop_no_switch", False):
         return _launch_plan(a, extra, argv, machine)
     if floor_skip_why(a, extra) is None:
-        # LAUNCHER-1646 (owner 12-22: "Why should it run plain llama.cpp when we should be the one improving upon it?"; 12-23 E-293): with the never-slower floor on, a looped
+        # LAUNCHER-1646 (owner 12-22: "Why should it run plain llama.cpp when we should be the one improving upon it?"): with the never-slower floor on, a looped
         # model is not handed to plain llama-server; the plugin runs and the floor holds its placement to llama.cpp's own (PC Inkling 2 Mini 64k, one run each, forecast: stock with
         # 9 CPU expert layers 242-261 prompt / 36.5-38.7 decode tok/s, with all 24 on the CPU 84.7-85.4 / 17.9-18.4: the placement is the speed). --no-floor gives the old switch.
         a.loop_no_switch = True
@@ -5722,7 +5722,7 @@ FLOOR_UB_WINS = (
     # two dates and builds) are a staged laptop screen (LAUNCHER-1646 notes). Entry form: (flag on the planned options, record with its raw link, extra layers covered).
 )
 FLOOR_UB_WINS_PARKED = (
-    # LAUNCHER-1646: the only plans whose -ub may sit above the stock twin's: a measured win, with its record (owner 12-23 E-293: "whatever we build always has to be faster than llama.cpp").
+    # LAUNCHER-1646: the only plans whose -ub may sit above the stock twin's: a measured win, with its record (owner 2026-12-23: "whatever we build always has to be faster than llama.cpp").
     # (flag on the planned options, record, extra layers covered): the record's -ub 4096 arm carried more CPU expert layers than its -ub 2048 arm and still won, so up to that many
     # more layers than the stock twin are part of the measured win (the mean of the record's repeats, rounded down); beyond it the layers come first and the -ub falls back to the twin's.
     ("lp_shape35", "Qwen3.6-35B-A3B on a Windows Vulkan GPU at 64k-128k, -ub 4096 with the f16 KV cache: PC RX 9070 XT 2026-12-19, a typed --ub 4096 (the launcher placed the layers for it) "
@@ -5865,7 +5865,7 @@ def floor_line(v, adopted=None, engine=None, block_off=False):
 
 
 def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
-    """LAUNCHER-1646 (owner 12-23 E-293), the never-slower floor: our default plan is held to plain llama.cpp's own plan for the same machine, model and context (the stock twin,
+    """LAUNCHER-1646 (owner 2026-12-23), the never-slower floor: our default plan is held to plain llama.cpp's own plan for the same machine, model and context (the stock twin,
     planned as --stock plans it): never more expert layers on the CPU, never a bigger -ub without a measured win (FLOOR_UB_WINS), never a smaller KV type without a reason. When our
     plan is below it, the plan is made again with the twin's numbers as caps (a.floor_pin): the engine stays ours (the plugin keeps running, its long-prompt block gets what room is
     left, or none when that is under the plugin's block headroom: critic d76e9601 B1). Where that re-plan still cannot hold llama.cpp's placement on a model that nearly fits
@@ -7712,7 +7712,7 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         # critic d76e9601 B2: only when the floor really checks this plan (a.floor_active, set by _floor_plan); when its re-plan cannot reach llama.cpp's placement,
         # _floor_plan plans again with a.floor_old_nearly and the old rule below (plain llama-server) runs it
         a.floor_waived_nearly = (ncmoe_p, ncmoe)
-        # LAUNCHER-1646 (owner 12-23 E-293: "we never end up being like, oh, it'll default to llama.cpp"): the plugin is not given up for plain llama-server here any more. The
+        # LAUNCHER-1646 (owner 2026-12-23: "we never end up being like, oh, it'll default to llama.cpp"): the plugin is not given up for plain llama-server here any more. The
         # never-slower floor (_floor_plan) holds the plan to llama.cpp's own placement, so the plugin keeps the GPU layers stock keeps and its long-prompt block takes only the
         # room left. Plugin at stock's placement, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, A B B A, n=1 per arm (item 331, 2026-11-21, forecast): prompt +1.7 %,
         # decode +3.5 % over plain llama-server on the same plan. Built, not measured as this default.
@@ -8520,7 +8520,7 @@ def kv_stage(a, extra, ctx, ls, listing, machine, stock=False, dense=False):
         raise SystemExit("--long-prompt does not go with --exact or --stock (it changes the micro-batch to 4096, which is not what plain llama.cpp runs)")
     a.long_prompt = a.lp_explicit or (ax.default_on("long-prompt") and not getattr(a, "no_long_prompt", False) and not a.exact and not a.stock and not stock and not dense and ctx >= LONG_PROMPT_MIN_CTX
                                          and not getattr(a, "partial_offload", False) and not getattr(a, "forced_plugin_fits", False))
-    # LAUNCHER-1477 (owner box 12-19 ~09:3x; R21 review file kept outside this repository): Qwen3.6-35B-A3B (the QWEN35B shape) on the plugin with a partial offload, a Vulkan
+    # LAUNCHER-1477 (owner decision 2026-12-19, after a plan review): Qwen3.6-35B-A3B (the QWEN35B shape) on the plugin with a partial offload, a Vulkan
     # GPU, 64k to 128k, f16 KV, MTP off: -ub 4096. PC RX 9070 XT, Q4_K_M, --agent --ram 24, A B B A n=2/arm (forecast): 64k prompt +21.3 %, decode -1.3 %, whole-conversation time -7.6 %;
     # 128k prompt +12.0 %, decode -1.9 %, time -8.3 %. Not 32k (never measured), not 256k (RAM: used RAM 28 GB), not CUDA (not measured), not with MTP on (the draft is measured to -ub 2048).
     # The measured arm was a typed --ub 4096 with no other change, so the plugin's 64-token threshold (min_tokens_64) is NOT added below 128k. Quality is NOT measured (B answered shorter).
@@ -9045,7 +9045,7 @@ def loop_compute_mib(ctx, ub, n_head, staged_bytes):
     return 2 * ctx * ub * max(n_head, 1) * 4 / 1048576 + loop_base_mib(ctx, ub) + staged_bytes / 1048576
 
 
-LOOP_COMPACT_DEFAULT_ON = True    # DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): MOE_CACHE_LOOP_UB=compact is the default wherever its own check passes (was opt-in until the PC pair);
+LOOP_COMPACT_DEFAULT_ON = True    # DEFAULTS-1613 (owner 2026-12-21: every built speed feature on for users): MOE_CACHE_LOOP_UB=compact is the default wherever its own check passes (was opt-in until the PC pair);
                                   # MOE_CACHE_LOOP_UB=dense, --exact or --cpu-only turn it off. Where the stock-engine compact default (loop_default_on) applies, that rule plans first
 
 
@@ -11168,7 +11168,7 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
 DENSE_SPILL_MIN_CTX = 65536          # the floor of the env override MOE_CACHE_DENSE_SPILL_RULE=1
 DENSE_SPILL_DEFAULT_CTX = 131072     # the default turns on from here (LAUNCHER-1225 items 607 + 614); below it the rule lost 49 % prompt at 64k (item 606_r)
 DENSE_SPILL_UB = 256                 # the rule's micro-batch above 128k (not measured against another there)
-DENSE_SPILL_UB_128K = 1024           # LAUNCHER-1225 (owner box 12-19, main v0.4): at 128k exactly, -ub 1024 (27B UD-IQ4_XS, PC RX 9070 XT, 6-turn A B B A, n=2/arm, forecast: prompt +24.7 %, decode -4.4 % (misses the 3 % decode bar), whole-conversation time -16.0 %; B wrote 1290 vs 1029 decode tokens; raw record kept outside this repository). The owner judged it by the whole-conversation time (R23) with those figures shown.
+DENSE_SPILL_UB_128K = 1024           # LAUNCHER-1225 (owner decision 2026-12-19): at 128k exactly, -ub 1024 (27B UD-IQ4_XS, PC RX 9070 XT, 6-turn A B B A, n=2/arm, forecast: prompt +24.7 %, decode -4.4 % (misses the 3 % decode bar), whole-conversation time -16.0 %; B wrote 1290 vs 1029 decode tokens; raw record kept outside this repository). The owner judged it by the whole-conversation time (R23) with those figures shown.
 DENSE_SPILL_UB_SAVES_GIB = 0.137     # 140 MiB, half the 280 MiB compute buffer, 27B on the PC, TEST-1121 (the saving of -ub 256 against the plan's -ub 512); a bigger -ub costs the same per token: see dense_spill_ub_saves
 
 
@@ -11232,14 +11232,14 @@ def dense_spill_unruled_line(a, cmd, ctx, ls, machine, user_argv):
         f"The automatic -np 1 / -ub rule starts at 128k (at 64k it lost 49 % prompt in a different test); --ctx smaller or `-- -np 1` are yours to choose.", err=True)
 
 
-DENSE_MARGIN_DEFAULT_ON = True       # DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): on for users wherever its own check passes (was opt-in until the PC gates n1223np1q items 001/002); MOE_CACHE_DENSE_SPILL_MARGIN=0 or --exact turns it off
+DENSE_MARGIN_DEFAULT_ON = True       # DEFAULTS-1613 (owner 2026-12-21: every built speed feature on for users): on for users wherever its own check passes (was opt-in until the PC gates n1223np1q items 001/002); MOE_CACHE_DENSE_SPILL_MARGIN=0 or --exact turns it off
 DENSE_MARGIN_MAX_OVER_GIB = 1.25     # LAUNCHER-1395 default: the plan may be at most this far over the room (measured: 0.4 GiB placed, 1.1 GiB estimated; a model far over would move many layers: not measured)
 DENSE_MARGIN_MIN_FREE_GIB = 4.0      # DEFAULTS-1613 (main 12-21, PC n1223np1q: 27B IQ4_XS at 64k with the margin + -np 1 peaked at 16.6 GB, 3.9 GB of RAM left): not applied when the RAM left would drop under this
 DENSE_MARGIN_CARD_FRACTION = 0.20    # the margin never exceeds this share of the card (3.2 GiB on 16 GB, 1.6 GiB on 8 GB; R21 review of plan_1395_default.md, finding 8)
 
 
 def dense_spill_margin_default(a, cmd, ub, ctx, ls, machine, user_argv):
-    """LAUNCHER-1395 default (owner box E-168 12-20 'Yes, with checks'; R21 plan_review.md GO WITH FIXES): a dense/hybrid model at 64k to below 128k on Windows whose plan the estimate puts over the GPU room,
+    """LAUNCHER-1395 default (owner decision 2026-12-20: on, with its checks; after a plan review): a dense/hybrid model at 64k to below 128k on Windows whose plan the estimate puts over the GPU room,
     by at most DENSE_MARGIN_MAX_OVER_GIB, on any GPU (DEFAULTS-1613; measured only on the AMD Vulkan 15.5-16.5 GiB class), with a FRESH room measurement, gets -np 1 and a fit target of (llama-server's free
     figure minus the room), at most 20 % of the card and at least today's 256 MiB, so llama.cpp's --fit keeps room for what the desktop and other programs hold instead of placing everything and letting Windows page.
     PC n=2 per arm, kit f5d65826, Qwen3.8-27B UD-Q3_K_XL, 64k, 6 turns (n1221np1; A default, B -np 1, C -np 1 + margin 1.54 GiB): C placed 63 of 66 layers on the GPU (A 66, paging ~960 MiB into shared memory), prompt +61..+108 %
@@ -11447,7 +11447,7 @@ def ngram_verify(a, cmd):
     return cmd
 
 
-HANDOVER_DEFAULT_ON = True           # CACHE-1421 hand-over default; DEFAULTS-1613 (owner box 12-21 "Yes, all ON"): on for users wherever its own check passes, not only our PC class; MOE_CACHE_HANDOVER=0 or --exact turns it off. The same-meaning gate ran on the b12969 patch build (digest a7fb5fd531b7c5ab); its re-run on the b13565 port (HANDOVER_PATCH_DIGEST) and the 0107 PC proof are owed to the PC confirm night (PATCH-1336 P7)
+HANDOVER_DEFAULT_ON = True           # CACHE-1421 hand-over default; DEFAULTS-1613 (owner 2026-12-21: every built speed feature on for users): on for users wherever its own check passes, not only our PC class; MOE_CACHE_HANDOVER=0 or --exact turns it off. The same-meaning gate ran on the b12969 patch build (digest a7fb5fd531b7c5ab); its re-run on the b13565 port (HANDOVER_PATCH_DIGEST) and the 0107 PC proof are owed to the PC confirm night (PATCH-1336 P7)
 HANDOVER_CAP = 400                   # GGML_SCHED_HANDOVER_MAX_NODES (patch 0101): one Inkling 4-arm run and one Qwen3.6 n=1 no-cap arm on our PC, no sweep
 HANDOVER_PATCHES = ("0099", "0101", "0107")      # the hand-over, its cap + engage counter, the NaN fix (CACHE-1518)
 HANDOVER_PATCH_DIGEST = "1de73fd28ea89302"       # PATCH-1336: the b13565 port of 0099/0101/0107. First 16 hex of sha256(cat 0099-* 0101-* 0107-*) at review time (tests/handover_default_launch_test.py recomputes it from patches/llama.cpp: an edited patch fails until re-reviewed)
@@ -11607,7 +11607,7 @@ def handover_verify(a, cmd, env, ctx, ls, machine, user_argv):
 
 def dense_spill_stage(a, cmd, ub, user_argv, ctx, ls, machine, dense):
     """LAUNCHER-1067 / TEST-1205 arm D, default since LAUNCHER-1225 (items 607 + 614): a dense model that still spills out of GPU memory at 128k+ (after the KV ladder) on Windows gets
-    -np 1 (one slot: llama.cpp's per-slot buffers go; 449 MiB freed on the 27B) and -ub 256 (half the compute buffer; at 128k exactly -ub 1024, owner box 12-19: dense_spill_ub). Measured (R19 scope): PC RX 9070 XT, 27B UD-IQ4_XS, 128k,
+    -np 1 (one slot: llama.cpp's per-slot buffers go; 449 MiB freed on the 27B) and -ub 256 (half the compute buffer; at 128k exactly -ub 1024, owner decision 2026-12-19: dense_spill_ub). Measured scope: PC RX 9070 XT, 27B UD-IQ4_XS, 128k,
     6-turn, one A and one B on a quiet PC (forecast): A 270.1 prompt / 8.57 decode, B 382.7 / 10.58 = +41.7 % / +23.5 %; quality gate item 357 passed (KLD ~0, top-1 100 %).
     Below 128k it is OFF by default: at 64k the 27B lost 49 % prompt (item 606_r, +9.4 % decode). The env switch overrides both ways: MOE_CACHE_DENSE_SPILL_RULE=1 forces it on
     from 64k up (the old test switch), =0 forces it off. Never with --exact, the user's own -np / --parallel / -ub / --ub, or a plan that does not spill. Returns (cmd, ub)."""
