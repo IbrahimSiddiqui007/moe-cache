@@ -936,6 +936,21 @@ def ready_gap(rec, free_before_mib, free_after_mib):
     return round(gap, 1) if 0 <= gap <= READY_GAP_CAP_MIB else None
 
 
+def merge_overhead(old, gap_mib, at, how):
+    """LAUNCHER-1690: an overhead entry keeps a window of its last BUFFER_WINDOW figures ([value, at, how]: "ready" for a ready-time reading, "exit" for an
+    exit table) and plans with the largest. An exit-table figure no longer overwrites what ready-time loads learned (critic note bf170fcd, rule 8)."""
+    o = old if isinstance(old, dict) else {}
+    recent = [list(x[:3]) + ([] if len(x) > 2 else ["ready" if o.get("how") == "ready" else "exit"])
+              for x in (o.get("recent") or []) if isinstance(x, list) and len(x) >= 2 and isinstance(x[0], (int, float))]
+    if not recent and isinstance(o.get("gap_mib"), (int, float)):
+        recent = [[o["gap_mib"], o.get("at"), o.get("how") or "exit"]]        # an entry stored before the window counts as one
+    recent = (recent + [[float(gap_mib), at, how]])[-BUFFER_WINDOW:]
+    best = max(recent, key=lambda x: x[0])
+    out = {k: v for k, v in o.items() if k not in ("gap_mib", "at", "how", "recent")}
+    out.update({"gap_mib": best[0], "at": best[1], "how": best[2], "recent": recent})
+    return out
+
+
 def save_ready_gap(cache_dir, machine, build, engine, free_source, gap_mib, at=None):
     """LAUNCHER-1690: store a ready-time overhead as the largest of this machine's, build's and engine's last BUFFER_WINDOW (8) for this free-figure source.
     Stored under the MTP-off key the plan reads (the draft's buffers are in the figures subtracted). Returns the figure the plan will use, or None. Never raises."""
@@ -945,15 +960,11 @@ def save_ready_gap(cache_dir, machine, build, engine, free_source, gap_mib, at=N
         with _store_lock(cache_dir):
             d = _read(cache_dir)
             key = _key(machine, build, engine, False, free_source)
-            old = d["overhead"].get(key) or {}
-            recent = [x for x in (old.get("recent") or []) if isinstance(x, list) and len(x) == 2 and isinstance(x[0], (int, float))]
-            if not recent and isinstance(old.get("gap_mib"), (int, float)):
-                recent = [[old["gap_mib"], old.get("at")]]           # an exit-table figure stored before counts as one
-            now = at or time.strftime("%Y-%m-%d %H:%M")
-            recent = (recent + [[float(gap_mib), now]])[-BUFFER_WINDOW:]
-            best = max(recent, key=lambda x: x[0])
+            ent = merge_overhead(d["overhead"].get(key), gap_mib, at or time.strftime("%Y-%m-%d %H:%M"), "ready")
+            ent["free_source"] = free_source
+            best = [ent["gap_mib"]]
             d["overhead"].pop(key, None)
-            d["overhead"][key] = {"gap_mib": best[0], "at": best[1], "free_source": free_source, "how": "ready", "recent": recent}
+            d["overhead"][key] = ent
             for o in list(d["overhead"])[:-KEEP]:
                 del d["overhead"][o]
             _write(cache_dir, d)
@@ -985,6 +996,10 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
                             ent[kind]["fit_mib"], ent[kind]["fit_recipe"] = prev["fit_mib"], prev["fit_recipe"]      # critic-opus-25 R3: same build and plan: an auto-tune save keeps this build's figure
                     if kind == "buffers" and isinstance(ent[kind], dict):
                         ent[kind] = keep_largest_buffers_by_engine(d[kind].get(key), ent[kind], engine)      # LAUNCHER-1688
+                    if kind == "overhead" and isinstance(ent[kind], dict) and isinstance(ent[kind].get("gap_mib"), (int, float)):
+                        _o = merge_overhead(d[kind].get(key), ent[kind]["gap_mib"], ent[kind].get("at"), "exit")      # LAUNCHER-1690: joins the window, never overwrites it
+                        _o["free_source"] = ent[kind].get("free_source")
+                        ent[kind] = _o
                     d[kind].pop(key, None)
                     d[kind][key] = ent[kind]
                     for old in list(d[kind])[:-KEEP]:

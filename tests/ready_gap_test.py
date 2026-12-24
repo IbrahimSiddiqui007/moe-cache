@@ -42,6 +42,18 @@ for i in range(8):
     lr.save_ready_gap(cache, "g", "b", "plugin", "room", 400.0)
 check(lr.lookup(cache, "g", "b", "m", 65536, 2048, ("f16", "f16"), "plugin", False, "room").get("gap_mib") == 400.0, "a large figure ages out after 8 more loads")
 
+# critic note bf170fcd (rule 8): an exit-table figure joins the window, it does not overwrite what ready-time loads learned
+cache3 = tempfile.mkdtemp(prefix="lr1690x-")
+lr.save_ready_gap(cache3, "g", "b", "stock", "room", 700.0)
+lr.save(cache3, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, {"overhead": {"gap_mib": 300.0, "free_source": "room", "at": "exit"}}, free_source="room")
+o3 = lr.lookup(cache3, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, "room")
+e3 = lr._read(cache3)["overhead"][lr._key("g", "b", "stock", False, "room")]
+check(o3.get("gap_mib") == 700.0 and o3.get("gap_mib_how") == ("ready", 2) and [x[2] for x in e3["recent"]] == ["ready", "exit"],
+      f"a smaller exit-table figure after a ready-time one: the window keeps both, the plan uses 700 ({o3.get('gap_mib')}, {e3['recent']})")
+lr.save(cache3, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, {"overhead": {"gap_mib": 900.0, "free_source": "room", "at": "exit2"}}, free_source="room")
+o4 = lr.lookup(cache3, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, "room")
+check(o4.get("gap_mib") == 900.0 and "gap_mib_how" not in o4, f"a larger exit-table figure is used, and the row then names the exit table ({o4.get('gap_mib')}, {o4.get('gap_mib_how')})")
+
 # the launcher's path: a Recorder that saw a load, a free reading before and after
 import moe_cache as mc   # noqa: E402
 said = []
