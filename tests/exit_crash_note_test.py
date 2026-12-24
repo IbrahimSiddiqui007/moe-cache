@@ -117,28 +117,63 @@ if os.name != "nt":
         "time.sleep(30)\n"
     )
     import threading, time
-    prof2 = os.path.join(tmp, "prof_wire.bin")
-    open(prof2, "w").write("init"); os.utime(prof2, ns=(1, 1))
-    saved_drv = mc.nvidia_driver_version
+    saved_drv, saved_kg, saved_st = mc.nvidia_driver_version, mc.systemd_kills_group, mc.systemd_stopping
     mc.nvidia_driver_version = lambda path=None: "620.85.02"
-    err2 = io.StringIO()
-    def send_term():
-        time.sleep(0.4)
-        os.kill(os.getpid(), signal.SIGTERM)
+
+    def wire_run(name, sysd):
+        """TOOLS-1678: one run_child_once with the fake server. The systemd check is faked (sysd = None: not a service; else the unit tuple, not
+        stopping), so the result never depends on the host: a CI runner under a systemd unit took the other path and ran systemctl first, and a
+        stop sent after a fixed 0.4 s then came before the server's mid-run save. The stop now waits until the server has saved AND the
+        launcher's SIGTERM handler is in place (bounded: 20 s, then the check fails with a reason instead of hanging)."""
+        prof = os.path.join(tmp, f"prof_wire_{name}.bin")
+        open(prof, "w").write("init"); os.utime(prof, ns=(1, 1))
+        def kills_group():
+            if sysd:
+                time.sleep(1.0)        # a slow systemctl, as on a loaded CI runner: the stop must still come after the save and the handler
+                return sysd
+            return False
+        mc.systemd_kills_group = kills_group
+        mc.systemd_stopping = lambda unit: False
+        before = signal.getsignal(signal.SIGTERM)
+        ready = {"ok": False}
+        def send_term():
+            t_end = time.monotonic() + 20
+            while time.monotonic() < t_end:
+                try:
+                    mid = open(prof).read() == "mid"
+                except OSError:
+                    mid = False
+                if mid and signal.getsignal(signal.SIGTERM) is not before:
+                    ready["ok"] = True
+                    break
+                time.sleep(0.02)
+            os.kill(os.getpid(), signal.SIGTERM)
+        err = io.StringIO()
+        try:
+            mc.STOP_ASKED = False
+            t = threading.Thread(target=send_term, daemon=True); t.start()
+            with contextlib.redirect_stderr(err):
+                rc, seen = mc.run_child_once([sys.executable, FAKE_CHILD, "--device", "Vulkan1", "--mid-save"],
+                                             dict(os.environ, MOE_CACHE_PROFILE=prof), 0, True, None, False, final=True)
+            t.join(timeout=25)
+        finally:
+            mc.STOP_ASKED = False
+        return rc, seen, err.getvalue(), ready["ok"]
+
     try:
-        mc.STOP_ASKED = False
-        t = threading.Thread(target=send_term, daemon=True); t.start()
-        with contextlib.redirect_stderr(err2):
-            rc2, seen2 = mc.run_child_once([sys.executable, FAKE_CHILD, "--device", "Vulkan1", "--mid-save"],
-                                           dict(os.environ, MOE_CACHE_PROFILE=prof2), 0, True, None, False, final=True)
-        t.join(timeout=2)
+        rc2, seen2, out2, ok2 = wire_run("plain", None)
+        rc3, seen3, out3, ok3 = wire_run("sysd", ("moe-cache-server.service", True))
     finally:
-        mc.nvidia_driver_version = saved_drv
-        mc.STOP_ASKED = False
-    out2 = err2.getvalue()
+        mc.nvidia_driver_version, mc.systemd_kills_group, mc.systemd_stopping = saved_drv, saved_kg, saved_st
+    check(ok2 and ok3, "TOOLS-1678: each stop came after the server's mid-run save and the launcher's SIGTERM handler (not on a timer)")
     check(rc2 == -signal.SIGSEGV and seen2.get("vk_device") == "Vulkan1" and len(seen2.get("vk_devs") or []) == 2,
           f"L2: run_child_once captured two vk_devs and --device Vulkan1 (rc={rc2})")
     check(DRV in out2 and "NOT saved" in out2,
           f"L1+L2: mid-run profile save before SIGTERM crash is NOT misreported as saved at exit [{out2.strip()[:160]}]")
+    check("systemd" not in out2, "TOOLS-1678: not a systemd service (faked): no systemd line, whatever the host runs under")
+    check(rc3 == -signal.SIGSEGV and "not a systemd stop of this unit (unit still active): passed on to llama-server" in out3,
+          f"TOOLS-1678: a KillMode=control-group unit that is not stopping: the stop is passed on and said (rc={rc3}) [{out3.strip()[:160]}]")
+    check(DRV in out3 and "NOT saved" in out3,
+          f"TOOLS-1678: the same crash note under a systemd unit: mid-run save NOT misreported as saved at exit [{out3.strip()[-200:]}]")
 print("\nexit crash note tests: " + ("all passed" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)
