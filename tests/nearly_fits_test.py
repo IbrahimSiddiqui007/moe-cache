@@ -46,8 +46,12 @@ with tempfile.TemporaryDirectory() as tmp:
     check(p["ncmoe"] == "3" and p["ub"] == "2048" and p["ctk"] is None and not p["plugin"],
           f"the same on Linux (--n-cpu-moe {p['ncmoe']}, -ub {p['ub']}, KV {p['ctk'] or 'f16'})")
     p = plan("linux", ["--vram", "14"])
-    check(p["ub"] == "2048" and p["ctk"] is None and not p["plugin"] and p["ncmoe"] is not None and int(p["ncmoe"]) <= 7,
-          f"--vram 14 (the brief's laptop check): stock plan, --n-cpu-moe {p['ncmoe']}, -ub {p['ub']}, KV {p['ctk'] or 'f16'}")
+    # LAUNCHER-1675 (v0.3.10.4, n1224engpick): inside the measured 7/4 ratio the plugin's own plan runs here (it was plain llama-server)
+    import re as _re
+    m = _re.search(r"the plugin's own plan keeps (\d+) expert layers on the CPU against plain llama.cpp's (\d+)", p["out"])
+    check(p["ub"] == "2048" and p["ctk"] is None and p["plugin"] and m is not None and int(m.group(1)) == int(p["ncmoe"] or -1)
+          and int(m.group(1)) <= int(m.group(2)) * 7 / 4 and "and it runs" in p["out"],
+          f"--vram 14 (the brief's laptop check): the plugin's own plan inside 7/4 (--n-cpu-moe {p['ncmoe']}, line {m.groups() if m else None}, -ub {p['ub']}, KV {p['ctk'] or 'f16'})")
     p = plan("linux", ["--vram", "15", "--always-plugin"])
     check(p["plugin"] and "nearly fits the GPU" not in p["out"],
           f"--always-plugin keeps the plugin (--n-cpu-moe {p['ncmoe']}, -ub {p['ub']}, KV {p['ctk'] or 'f16'})")
