@@ -4,7 +4,7 @@
 <img alt="status" src="https://img.shields.io/badge/status-v0.3.10.3-blue">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows%20(experimental)-lightgrey">
-<img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b12969%20(ggml%201.1)%20bundled%2C%20CI%20tested-green">
+<img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b13565%20(ggml%201.3)%20bundled%2C%20CI%20tested-green">
 <a href="https://ko-fi.com/ibrumm"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/Ko--fi-support%20this%20project-ff5e5b?logo=ko-fi&logoColor=white"></a>
 </p>
 
@@ -59,9 +59,9 @@ moe-cache launch    # new terminal: checks this PC, offers a model, starts it
 
 ## What you get
 
-- 🧠 **A plugin for llama.cpp's `llama-server`**, no fork: the kits bundle the official llama.cpp b12969 plus a small patch set, off unless switched on ([how it is checked](docs/reference/exactness.md#the-kits-patched-llamacpp)).
+- 🧠 **A plugin for llama.cpp's `llama-server`**, no fork: the kits bundle the official llama.cpp b13565 plus a small patch set, off unless switched on ([how it is checked](docs/reference/exactness.md#the-kits-patched-llamacpp)).
 - 🖥️ **A launcher that plans from your machine**: RAM, GPU and disk measured at start; `--dry-run` prints every pick and where it came from.
-- 🎯 **Same math**: `--exact` gives plain llama.cpp's answers; the defaults can differ slightly ([what changes answers](docs/reference/configuration.md#modes-that-change-tokens-on-by-default-when-measured-as-a-win---exact-turns-all-off)).
+- 🎯 **Same math, honest defaults**: with the same settings the plugin answers as plain llama.cpp (two exceptions in v0.3.10.2: long prompts on NVIDIA cards, also with `--exact`, and models whose experts carry per-expert scales, for example Inkling 2 Mini, where v0.3.10.3 turns the affected paths off: [known issues](docs/reference/known-issues.md)). `--exact` turns our answer-changing defaults off; for a strict match also turn MTP off, set the KV type and fix the layer split and `-ub` on both sides ([exactness](docs/reference/exactness.md)). The defaults are not token-identical (long-prompt mode, model-card sampling, the Inkling plan): [what changes answers](docs/reference/configuration.md#modes-that-change-tokens-on-by-default-when-measured-as-a-win---exact-turns-all-off).
 - 💬 **Chat page, OpenAI-compatible API, coding agents** on Windows 11 and Linux. MIT, no account, no telemetry ([privacy](docs/reference/security.md#privacy-what-moe-cache-sends-and-stores)).
 
 <p align="center"><img alt="The control page: chats and the model list with the launcher's reason on the left, a chat in the middle, live numbers and the server command on the right" src="docs/img/gui-3pane-desktop.png" width="860"><br>
