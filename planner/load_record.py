@@ -918,7 +918,7 @@ def keep_largest_buffers(old, new):
     return out
 
 
-READY_GAP_CAP_MIB = 2048         # LAUNCHER-1690: a ready-time overhead above this is a misread (another program took memory during the load), not stored
+READY_GAP_CAP_MIB = 1024         # LAUNCHER-1690: a ready-time overhead above this is a misread (another program took memory during the load), not stored (critic O2: the PC's figures are 300-600 MiB)
 
 
 def ready_gap(rec, free_before_mib, free_after_mib):
@@ -928,12 +928,24 @@ def ready_gap(rec, free_before_mib, free_after_mib):
     negative or over READY_GAP_CAP_MIB (another program took or freed memory meanwhile). Needs no exit table, works for both engines and with MTP."""
     try:
         used = sum(float(rec.get(k) or 0.0) for k in ("model_mib", "context_mib", "compute_mib", "draft_mib"))
-        if free_before_mib is None or free_after_mib is None or used <= 0:
+        if free_before_mib is None or free_after_mib is None or not rec.get("model_mib") or used <= 0:
             return None
         gap = float(free_before_mib) - float(free_after_mib) - used
     except (TypeError, ValueError):
         return None
     return round(gap, 1) if 0 <= gap <= READY_GAP_CAP_MIB else None
+
+
+def plan_overhead(recent):
+    """LAUNCHER-1690 (critic O2): the window figure the plan counts: the largest, unless it stands alone (more than twice the median of a window of 3 or more and
+    above the second largest by that much too): one noisy read (another program growing during a load) then does not set the reserve for 8 loads; the second
+    largest is used. -> the [value, at, how] item."""
+    srt = sorted(recent, key=lambda x: x[0])
+    if len(srt) >= 3:
+        med = srt[len(srt) // 2][0]
+        if srt[-1][0] > 2 * med and srt[-1][0] > 2 * srt[-2][0]:
+            return srt[-2]
+    return srt[-1]
 
 
 def merge_overhead(old, gap_mib, at, how):
@@ -945,7 +957,7 @@ def merge_overhead(old, gap_mib, at, how):
     if not recent and isinstance(o.get("gap_mib"), (int, float)):
         recent = [[o["gap_mib"], o.get("at"), o.get("how") or "exit"]]        # an entry stored before the window counts as one
     recent = (recent + [[float(gap_mib), at, how]])[-BUFFER_WINDOW:]
-    best = max(recent, key=lambda x: x[0])
+    best = plan_overhead(recent)
     out = {k: v for k, v in o.items() if k not in ("gap_mib", "at", "how", "recent")}
     out.update({"gap_mib": best[0], "at": best[1], "how": best[2], "recent": recent})
     return out

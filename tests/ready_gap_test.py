@@ -42,6 +42,14 @@ for i in range(8):
     lr.save_ready_gap(cache, "g", "b", "plugin", "room", 400.0)
 check(lr.lookup(cache, "g", "b", "m", 65536, 2048, ("f16", "f16"), "plugin", False, "room").get("gap_mib") == 400.0, "a large figure ages out after 8 more loads")
 
+# critic O2 (bf170fcd): one noisy read must not set the reserve for 8 loads
+check(lr.ready_gap(REC, None, None) is None and lr.READY_GAP_CAP_MIB == 1024, "the cap is 1024 MiB (the PC's figures are 300-600)")
+check(lr.plan_overhead([[300.0, "a", "ready"]] * 7 + [[900.0, "b", "ready"]])[0] == 300.0, "a lone 900 among seven 300s is left out: the plan counts 300")
+check(lr.plan_overhead([[300.0, "a", "ready"], [450.0, "b", "ready"], [380.0, "c", "ready"]])[0] == 450.0, "300, 450, 380: the largest (450) is counted")
+check(lr.plan_overhead([[300.0, "a", "ready"], [900.0, "b", "ready"], [950.0, "c", "ready"]])[0] == 950.0, "two high figures are not noise: 950 is counted")
+check(lr.plan_overhead([[700.0, "a", "ready"]])[0] == 700.0 and lr.plan_overhead([[300.0, "a", "ready"], [900.0, "b", "ready"]])[0] == 900.0, "under 3 loads the largest is counted")
+check(lr.ready_gap({"model_mib": None, "context_mib": 1531.2, "compute_mib": 545.0}, 15000.0, 12000.0) is None, "no model buffer printed: not learned (the start says so)")
+
 # critic note bf170fcd (rule 8): an exit-table figure joins the window, it does not overwrite what ready-time loads learned
 cache3 = tempfile.mkdtemp(prefix="lr1690x-")
 lr.save_ready_gap(cache3, "g", "b", "stock", "room", 700.0)
@@ -67,6 +75,10 @@ check(g == round(15420.0 - 1700.0 - 13076.3, 1) and lr.lookup(cache2, "g", "b", 
 check(any("GPU overhead: this load held" in x and "the next start plans with" in x for x in said), f"...and says it in one line ({said[-1:]})")
 rec.ctx["read_free_mib"] = lambda: 0.0
 check(mc.learn_ready_gap(rec) is None and any("not learned from this load" in x for x in said), "a figure outside the cap is not stored, and the line says so")
+said.clear(); rec.last_rec = dict(REC, model_mib=None)
+check(mc.learn_ready_gap(rec) is None and any("printed no model buffer size" in x for x in said), f"critic O6: no model buffer printed: the line says which ({said[-1:]})")
+said.clear(); rec.last_rec = REC; rec.ctx["read_free_mib"] = lambda: (_ for _ in ()).throw(OSError("no reading"))
+check(mc.learn_ready_gap(rec) is None and any("OSError" in x for x in said), f"critic O6: a failed reading is said, not silent ({said[-1:]})")
 
 # the plan row names a ready-time figure
 import gguf_plan   # noqa: E402

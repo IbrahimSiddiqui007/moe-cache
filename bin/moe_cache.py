@@ -3397,16 +3397,20 @@ def learn_ready_gap(rec):
         if before is None or reader is None or not last:
             return None
         after = reader()
+        if not last.get("model_mib"):          # critic O6: say which buffer is missing, never drop it silently
+            say("moe-cache: GPU overhead: not learned from this load (llama-server printed no model buffer size); the next start plans with what was learned before", err=True)
+            return None
         gap = lr.ready_gap(last, before, after)
         if gap is None:
             say(f"moe-cache: GPU overhead: not learned from this load (free before {before:.0f} MiB, after {after if after is None else round(after)} MiB, "
                 f"buffers {sum(float(last.get(k) or 0) for k in ('model_mib', 'context_mib', 'compute_mib', 'draft_mib')):.0f} MiB: outside 0..{lr.READY_GAP_CAP_MIB} MiB)", err=True)
             return None
         use = lr.save_ready_gap(c["cache_dir"], c["machine"], c["build"], c.get("engine"), c.get("free_source"), gap)
-        say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers (free memory before the load minus after, {c.get('free_source') or 'this reading'}); "
-            f"the next start plans with {use if use is None else round(use)} MiB (the largest of the last loads)", err=True)
+        say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time (free memory before the load minus after, {c.get('free_source') or 'this reading'}); "
+            f"the next start plans with {use if use is None else round(use)} MiB (the largest of the last loads, one figure far above the rest left out)", err=True)
         return gap
-    except Exception:
+    except Exception as e:
+        say(f"moe-cache: GPU overhead: not learned from this load ({type(e).__name__}: {e})", err=True)          # critic O6, rule 8: never silent
         return None
 
 
@@ -3612,6 +3616,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         def _mark_prof_at_stop():
             if prof_path and prof_at_stop[0] is None:
                 prof_at_stop[0] = file_mtime(prof_path)
+        if rec is not None and callable(getattr(rec, "ctx", {}).get("read_free_mib")):
+            try:
+                rec.ctx["free_before_raw"] = rec.ctx["read_free_mib"]()      # LAUNCHER-1690 critic O4: the free figure read just before the server starts
+            except Exception:
+                pass
         p = _CHILD.p = subprocess.Popen(cmd, **kw)
         OWN_SERVER_PIDS.add(p.pid)        # MULTIMODEL-003: never counted as "another" llama-server by a later check of this launcher
     except BaseException:
