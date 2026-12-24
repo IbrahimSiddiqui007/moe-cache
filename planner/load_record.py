@@ -484,7 +484,7 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
             except ValueError:
                 continue
             if (isinstance(v, list) and len(v) == 6 and v[0] == machine and v[1] != build and v[2] == model and v[3] == int(ctx) and v[4] == int(ub or 0)
-                    and v[5] == kv_name(kv) and isinstance(e2, dict) and isinstance(e2 := ((e2.get("by_engine") or {}).get(engine) or e2), dict) and e2.get("base") == base
+                    and v[5] == kv_name(kv) and isinstance(e2, dict) and isinstance(e2 := _engine_view(e2, engine), dict) and e2.get("base") == base
                     and e2.get("engine") == engine and e2.get("mtp") is bool(mtp) and e2.get("fa") == fa
                     and isinstance(e2.get("compute_mib"), (int, float)) and e2["compute_mib"] > 0):
                 if best is None or str(e2.get("at") or "") > str(best[1].get("at") or ""):
@@ -862,6 +862,20 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
 
 
 BUFFER_WINDOW = 8          # LAUNCHER-1688: the largest of the last 8 loads (critic compact-1 rev2 C2: one big load must not pin an over-reserve for good)
+
+
+def _engine_view(entry, engine):
+    """LAUNCHER-1688: a buffers entry as one engine sees it: that engine's own window over the entry's fields; the fit figure stored later beside the entry
+    (LAUNCHER-1592 B', written into the entry itself) is kept when the window has none. An entry with no per-engine window (an older store) is returned as it is."""
+    sub = (entry.get("by_engine") or {}).get(engine) if isinstance(entry, dict) else None
+    if not isinstance(sub, dict):
+        return entry
+    out = {k: v for k, v in entry.items() if k != "by_engine"}
+    out.update(sub)
+    for k in ("fit_mib", "fit_recipe"):
+        if k not in sub and k in entry:
+            out[k] = entry[k]
+    return out
 
 
 def keep_largest_buffers_by_engine(old, new, engine):

@@ -185,7 +185,7 @@ fresh()
 store(KA, "b12969")
 d = lr._read(CACHE)
 for k in d["buffers"]:
-    for f in ("engine", "mtp", "fa"):
+    for f in ("engine", "mtp", "fa", "by_engine"):          # an older store: no per-engine window either (LAUNCHER-1688)
         d["buffers"][k].pop(f, None)
 lr._write(CACHE, d)
 check("buffers" not in ml(KB), "an entry that does not say its engine, MTP and -fa (older store) is not used")
