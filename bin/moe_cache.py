@@ -2422,6 +2422,73 @@ def mtp_forecast_moe(ctx, t_on, t_off):
     return fc
 
 
+# LAUNCHER-1641 v2c' (owner 12-24 E-324: "yes, build the MTP fix after the lift"): the MTP default per machine is a rule on the plan this start runs, not the forecast. The forecast
+# (above) stays for the cases the rule does not decide. Records (kept outside this repository): laptop RTX 4060 8 GB A B B A on whole conversations; PC records forecast.
+MTP_RULE_MOE_LEVEL = 0.70    # MoE: MTP on when the MTP plan puts under this share of the model's expert layers on the CPU (laptop Swift-Qwen4-35B-A3B IQ2_S 8k at 70 %: MTP 2.6-3.1 % slower)
+MTP_RULE_DENSE_RAM = 0.10    # dense: MTP on when at least this share of the model's weights runs from system RAM without MTP (laptop Qwen3.8-27B: about half, MTP decode x1.33-1.38)
+# (share of the expert layers on the CPU in the MTP plan, what was found, where): the nearest one is printed with the pick
+MTP_RULE_MOE_RECORDS = [
+    (0.575, "Qwen3.6-35B-A3B Q4_K_M 64k, MTP plan 23 of 40 expert layers on the CPU: decode x1.37 with MTP, a conversation about even (forecast from measured speeds, our PC)"),
+    (0.70, "Swift-Qwen4-35B-A3B IQ2_S 8k, MTP plan 28 of 40 on the CPU: a conversation took 3 % longer with MTP (measured by bench on our laptop, RTX 4060 8 GB)"),
+    (0.825, "Qwen4-35B-A3B UD-IQ3_XXS 8k, MTP plan 33 of 40 on the CPU: a conversation took about as long with MTP (measured by bench on our laptop, RTX 4060 8 GB)"),
+    (0.875, "Qwen4-35B-A3B UD-Q4_K_M 64k, MTP plan 35 of 40 on the CPU: a conversation about 4 % longer with MTP (forecast from one run, our PC)"),
+    (1.0, "Qwen4-35B-A3B UD-IQ3_XXS 64k, all 40 expert layers on the CPU: a 61k conversation took 10 % longer with MTP (measured by bench on our laptop, RTX 4060 8 GB)"),
+]
+MTP_RULE_DENSE_ON = "Qwen3.8-27B with about half its weights in system RAM: decode x1.33-1.38 with MTP (measured by bench on our laptop, RTX 4060 8 GB)"
+MTP_RULE_DENSE_OFF = "Qwen3.8-27B all on the GPU: decode x0.96 with MTP (our PC, one run each, an older build)"
+
+
+def mtp_rule_moe(t_on, t_off, n_expert):
+    """LAUNCHER-1641 v2c': the MoE MTP default from the plan this start runs with MTP (t_on: its --n-cpu-moe, from the sizes measured at the last load when there was one) and
+    the plan without it (t_off, needed to know the rule applies). -> dict(on, level, why) or None when the rule does not decide (no plan without MTP, a GPU expert cache in a
+    plan, an unknown layer count): the caller then uses the forecast and says so."""
+    if not t_off or not t_on or t_on.get("gpu_cache_mib") or t_off.get("gpu_cache_mib") or not n_expert:
+        return None
+    try:
+        n_on = min(int(t_on.get("n_cpu_moe")), int(n_expert))
+    except (TypeError, ValueError):
+        return None
+    level = n_on / float(n_expert)
+    on = level < MTP_RULE_MOE_LEVEL
+    near = min(MTP_RULE_MOE_RECORDS, key=lambda r: abs(r[0] - level))[1]
+    why = (f"the MTP plan puts {n_on} of the model's {int(n_expert)} expert layers on the CPU ({n_on * 100 / float(n_expert):.0f} %, {'under' if on else 'at or above'} the "
+           f"{MTP_RULE_MOE_LEVEL * 100:.0f} % line; without MTP {min(int(t_off.get('n_cpu_moe') or 0), int(n_expert))}); nearest record: {near}")
+    return {"on": on, "level": level, "why": why}
+
+
+def mtp_rule_dense(ram_gib_off, model_gib):
+    """LAUNCHER-1641 v2c': the dense MTP default from the share of the weights that runs from system RAM without MTP. -> dict(on, share, why), or None between 'fits' and
+    MTP_RULE_DENSE_RAM (the forecast decides there, said by the caller)."""
+    w = float(model_gib or 0.0)
+    if w <= 0:
+        return None
+    share = max(float(ram_gib_off or 0.0), 0.0) / w
+    if ram_gib_off is not None and float(ram_gib_off) < 0.05:
+        return {"on": False, "share": 0.0, "why": f"the model fits the GPU without MTP, and MTP's head and draft would take GPU memory from it; nearest record: {MTP_RULE_DENSE_OFF}"}
+    if share >= MTP_RULE_DENSE_RAM:
+        return {"on": True, "share": share, "why": (f"{ram_gib_off:.1f} GiB of the model's {w:.1f} GiB ({share * 100:.0f} %) runs from system RAM without MTP (the line is "
+                                                    f"{MTP_RULE_DENSE_RAM * 100:.0f} %); nearest record: {MTP_RULE_DENSE_ON}")}
+    return None
+
+
+def mtp_rule_line(r):
+    """The start line of the LAUNCHER-1641 rule pick (R19: the source of the pick; ends with the flag that undoes it)."""
+    return (f"moe-cache: MTP {'on' if r['on'] else 'off'} by the per-machine rule (LAUNCHER-1641): {r['why']}; "
+            + ("--no-mtp turns it off" if r["on"] else "--mtp turns it on"))
+
+
+def moe_expert_layers(model):
+    """The model's expert layers that --n-cpu-moe counts against, without its MTP block(s) (Qwen4-35B-A3B: 41 in the header, 40 main ones). None when unknown."""
+    try:
+        planner_path()
+        from gguf_plan import model_layout
+        lay = model_layout(model)
+        n = int(lay.get("n_layers") or 0) - int(lay.get("mtp_blocks") or 0)
+        return n if n > 0 and lay.get("expert_bytes_per_layer") else None
+    except Exception:
+        return None
+
+
 def mtp_forecast_line(fc, ctx, dense):
     """The start line of the LAUNCHER-1641 forecast (R19: the source of the pick and its constants)."""
     pct = (1 / fc["ratio"] - 1) * 100
@@ -2478,7 +2545,7 @@ def mtp_decide(want, agent, head, declared, server_has, user_spec, dense=False, 
         return False, (f"moe-cache: MTP off: {held}; --mtp turns it on" if (agent or loud) else None)
     if want or agent:
         return True, (f"moe-cache: MTP on:{'' if want else ' by default,'} the model has an MTP head ({head} layer) and llama-server has draft-mtp: {' '.join(MTP_ARGS)} "
-                      f"(the output can differ slightly for some models; {MTP_GAIN}){'' if want else '; the per-machine forecast after the GPU plan keeps it or takes it off; --no-mtp turns it off'}")
+                      f"(the output can differ slightly for some models; {MTP_GAIN}){'' if want else '; the per-machine rule after the GPU plan keeps it or takes it off; --no-mtp turns it off'}")
     return False, (f"moe-cache: MTP off (the MTP row of the mode table is off in this build): this model has an MTP head; --mtp turns it on for "
                    f"faster decode ({MTP_GAIN}; the output can differ slightly for some models)")
 
@@ -8908,11 +8975,18 @@ def mtp_dense_stage(a, extra, ctx, ls, machine, mtp_list, dense):
         r_off, r_on = pick(off), pick(on)
         over_on = max(r_on["need_gib"] + draft_gib - r_on["free_gib"], 0.0)
         fc = mtp_forecast(ctx, dense=True, ram_gib_off=r_off["over_gib"], ram_gib_on=over_on, weights_gib=r_off["model_gib"] + r_off["kv_gib"])
+        rule = mtp_rule_dense(r_off["over_gib"], r_off["model_gib"])
     except Exception as e:          # R22: said, not silent; MTP stays as mtp_decide left it
         say(f"moe-cache: MTP on (dense): the per-machine forecast could not be made ({type(e).__name__}: {e}); --no-mtp turns it off", err=True)
         return mtp_list
+    if rule is not None:                     # v2c': the rule decides; the forecast is kept for the plan table
+        fc = dict(fc, on=rule["on"], rule=rule)
+        say(mtp_rule_line(rule))
+    else:
+        say(f"moe-cache: MTP: not decided by the per-machine rule (LAUNCHER-1641): under {MTP_RULE_DENSE_RAM * 100:.0f} % of the model runs from system RAM without MTP; "
+            "the forecast from our PC's and an outside tester's constants is used")
+        say(mtp_forecast_line(fc, ctx, True))
     a.mtp_forecast = fc
-    say(mtp_forecast_line(fc, ctx, True))
     if fc["on"]:
         return mtp_list
     extra[:] = mtp_strip(extra, list(mtp_list))
@@ -9108,18 +9182,27 @@ def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_byte
         finally:
             _TL.quiet, _TL.notes = old_q, old_n
         fc = mtp_forecast_moe(ctx, tuned, t_off)
+        rule = mtp_rule_moe(tuned, t_off, moe_expert_layers(model))
+        if rule is not None:                 # v2c': the rule decides; the forecast is kept only as a.mtp_forecast for the plan table
+            fc = dict(fc, on=rule["on"], rule=rule)
         if fc["on"] or not t_off:
             a.__dict__.clear()
             a.__dict__.update(snap)              # the MTP plan's own state (mtp_layout, walk floor, batch plan) back
             _SAID_ONCE.clear()
             _SAID_ONCE.update(said)
         a.mtp_forecast = fc
-        say(mtp_forecast_line(fc, ctx, False))
+        if rule is not None:
+            say(mtp_rule_line(rule))
+        else:
+            say("moe-cache: MTP: not decided by the per-machine rule (LAUNCHER-1641): " + (fc["parts"] if not t_off or tuned.get("gpu_cache_mib") or t_off.get("gpu_cache_mib")
+                else "the model's expert layer count is not known") + "; the forecast from our PC's constants is used")
+            say(mtp_forecast_line(fc, ctx, False))
         if fc["on"] or not t_off:
             return tuned, desk_kw, ub_asked, mtp_list
-        a.mtp_fit_off = f"the per-machine forecast says a conversation takes {(1 / fc['ratio'] - 1) * 100:.0f} % more time with it ({fc['parts']})"
+        a.mtp_fit_off = (rule["why"] if rule is not None else
+                         f"the per-machine forecast says a conversation takes {(1 / fc['ratio'] - 1) * 100:.0f} % more time with it ({fc['parts']})")
         extra[:] = kept
-        say(f"moe-cache: MTP off: {a.mtp_fit_off}, so this start runs without it (--mtp keeps it on)", err=True)
+        rule is None and say(f"moe-cache: MTP off: {a.mtp_fit_off}, so this start runs without it (--mtp keeps it on)", err=True)
         return t_off, desk_off, ub_off, MtpArgs()
     draft = next((r.get("value") for r in (tuned.get("inputs") or []) if r.get("setting") == "mtp_draft_mib"), None)
     a.mtp_fit_off = (f"the plan does not fit the GPU with the MTP draft ({-int(hr)} MiB short with every expert on the CPU"
@@ -12212,7 +12295,7 @@ def never_filter(cands, facts):
         if r:
             out.append(f"{c.id} ({r['source']})")
         elif (facts or {}).get("model") == "dense" and any(e.get("dim") == "mtp" for e in (c.edits or [])):
-            out.append(f"{c.id} (MTP on a dense model: {MTP_DENSE_WHY}; the launcher's own per-machine forecast decides it, not the tuner)")       # LAUNCHER-1641: the forecast stage owns the dense MTP default
+            out.append(f"{c.id} (MTP on a dense model: {MTP_DENSE_WHY}; the launcher's own per-machine rule decides it, not the tuner)")       # LAUNCHER-1641: the forecast stage owns the dense MTP default
         elif not ok:
             out.append(f"{c.id} (changes answers: {why})")
         else:
