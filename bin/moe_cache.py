@@ -8138,7 +8138,7 @@ def user_device_igpu_note(extra, listing):
         return None
     return (f"moe-cache: WARNING: your --device {want} names {', '.join(f'{w} ({names[w]})' for w in ig)}, an integrated GPU: it shares system RAM and is far slower; "
             f"the discrete card here is {', '.join(f'{d[0]} ({d[1].strip()})' for d in real)}. The memory plan is sized for the discrete card. A device number copied "
-            "from an earlier command of ours can point elsewhere: with the hand-over on, llama.cpp sees only the picked card, which is then Vulkan0. "
+            "from an earlier command of ours can point elsewhere: with the hand-over on, our command shows llama.cpp the picked card alone, which is then Vulkan0. "
             f"Leave --device out to let the launcher pick, or name {real[0][0]}")
 
 
