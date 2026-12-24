@@ -612,6 +612,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     struct group_t { int first; int last; int n_tok; };
     static thread_local std::vector<group_t> groups_found;
     groups_found.clear();
+    int pre_bad_ids = 0;           // CACHE-693: picks below -1 or past the last expert, found in the group scan before any op of this graph ran
     bool exec_graph = s.cache_on && exec_eligible(s, cg);
     // --fast (routing) and --hybrid live in the executor path: when asked for explicitly they keep it, whatever the weight type
     static const bool hybrid_asked = hybrid_requested();
@@ -658,7 +659,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             ggml_tensor * ids = node->src[2];
             for (int k = 0; k < i; k++) {
                 if (ggml_graph_node(cg, k) == ids) {
-                    fprintf(stderr, "moe-cache: this model's graph computes the expert ids inside the same split as the experts; the plugin cannot place that shape and stops at the first such graph (a start-up refusal, no answer is lost). Run this model with --stock (llama.cpp without the plugin) or report the model name\n");
+                    fprintf(stderr, "moe-cache: this model's graph computes the expert ids inside the same split as the experts; the plugin cannot place that shape and stops at the first graph of that shape (normally the warm-up graph; with --no-warmup, or a shape that first appears later, the request that holds it). Run this model with --stock (llama.cpp without the plugin) or report the model name\n");
                     abort();
                 }
             }
@@ -694,11 +695,19 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             }
             const int64_t n_used = ids->ne[0];
             const int64_t n_tok = mccompact::mmid_tokens(node);    // CACHE-1535: the hand-over gate's count (ids->ne[1]), stored in the group below
+            const bool inj_bad = mcreadfail::bad_id_inject_now();      // CI test switch MOE_CACHE_TEST_BAD_ID: the Nth group sees one pick past the last expert (counted only, the ids are not changed)
             for (int64_t t = 0; t < n_tok; t++) {
                 for (int64_t u = 0; u < n_used; u++) {
                     const int32_t e = *(const int32_t *) ((const char *) ids->data + u * ids->nb[0] + t * ids->nb[1]);
-                    if (e >= 0 && e < (int32_t) used.size()) {
+                    const bool in_range = e >= 0 && e < (int32_t) used.size();
+                    if (in_range) {
                         used[(size_t) e]++;
+                    }
+                    if ((!in_range && e != -1) || (inj_bad && t == 0 && u == 0)) {      // -1 is a valid "no pick" (ggml-cpu.c)
+                        if (pre_bad_ids++ == 0) {
+                            fprintf(stderr, "moe-cache: expert id %d out of range (0..%d) in %s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n",
+                                    (int) e, (int) used.size() - 1, node->src[0]->name);
+                        }
                     }
                 }
             }
@@ -913,6 +922,10 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                 exec_wait_loaded(s, nd);
             }
         }
+    }
+    if (pre_bad_ids > 0) {         // CACHE-693: fail before any op runs: llama.cpp's own kernels GGML_ASSERT on an id past the last expert (prompt batches, steps aside, tiled), the executor would zero the row
+        mcreadfail::bad_id_count() += pre_bad_ids;      // be_compute takes the count and returns GGML_STATUS_FAILED
+        return GGML_STATUS_FAILED;
     }
     if (mcabort::stop_requested(mcabort::global())) {      // PLUGIN-1430 (audit 13): cancelled while waiting for experts a reader is still writing: llama.cpp's CPU path must not read them
         return GGML_STATUS_ABORTED;

@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOWED = {
     "mc_buffer.inl": (1, "internal error: a buffer the plugin never made (wrong tensors would follow)"),
     "mc_common.inl": (1, "Windows refused memory (commit_fatal): the message names the page file / --ram; writing into memory that does not exist is worse"),
-    "mc_interpose.inl": (1, "the CPU backend is not visible to a preloaded plugin: a launch error with the fix in the message"),
+    "mc_interpose.inl": (1, "the CPU backend is not visible to a preloaded plugin: stops at the first call of an interposed function with the fix in the message"),
     "mc_stable_vec.h": (1, "capacity programming error"),
     "mc_state_io.inl": (1, "inside the CI-only MOE_CACHE_TEST_MUTANT_DIRECT_SHARED block (never in a shipped build); the read-buffer stops became failed requests (CACHE-693)"),
     "platform.h": (1, "the address reservation could not be restored after a failed file mmap: continuing would overlap buffers (wrong tokens)"),

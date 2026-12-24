@@ -2,7 +2,7 @@
 // needed them fails and llama.cpp answers that request with an error; the next request reads again. Header-only, no ggml: tests/readbuf_fail_test.cpp.
 // ensure() frees the old buffer first (as the callers did), so a failed allocation leaves buf == nullptr and size == 0: a stale size would let the next
 // smaller job pass the size test and read through a null pointer.
-// Test switches (CI only; unset = off, one relaxed load): MOE_CACHE_TEST_FAIL_ALLOC=N makes the Nth read-buffer request (ensure() call, i.e. read job) of the process fail once; while it is armed each call drops and re-allocates the cached buffer,
+// Test switches (CI only; unset = off, a function-local static check plus one relaxed load): MOE_CACHE_TEST_FAIL_ALLOC=N makes the Nth read-buffer request (ensure() call, i.e. read job) of the process fail once; while it is armed each call drops and re-allocates the cached buffer,
 // MOE_CACHE_TEST_FAIL_ALLOC_ALL=1 makes every one fail.
 #pragma once
 #include <atomic>
@@ -57,7 +57,7 @@ inline inject_t & inject() {
 template <class Alloc, class Free>
 inline bool ensure(char *& buf, size_t & size, size_t need, Alloc alloc_fn, Free free_fn) {
     // with a test switch armed every call drops the cached buffer and allocates again, so the Nth ensure() call (a read job, in the middle of a request) can fail;
-    // off (the normal case) this is the one relaxed load on top of the old size test
+    // off (the normal case) this is the a function-local static check plus one relaxed load on top of the old size test
     if (size >= need && !inject().active()) {
         return true;
     }

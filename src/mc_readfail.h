@@ -19,9 +19,16 @@ struct registry_t {
     struct range_t { uintptr_t a; size_t len; };
     std::vector<range_t> ranges;        // destination bytes that did not arrive (a merged read, a rebalance read and a single expert all look the same here)
 
+    std::atomic<bool> all_failed{false};   // set when a range could not even be recorded (memory pressure): take() then reports every byte as failed
+
+    registry_t() { try { ranges.reserve(256); } catch (...) { } }
     void note(uintptr_t a, size_t len) {
         std::lock_guard<std::mutex> lk(mu);
-        ranges.push_back({ a, len });
+        try {
+            ranges.push_back({ a, len });
+        } catch (...) {                    // push_back can throw std::bad_alloc under exactly the memory pressure that made the read fail: never std::terminate here
+            all_failed.store(true, std::memory_order_relaxed);
+        }
         pending.fetch_add(1, std::memory_order_relaxed);
         total.fetch_add(1, std::memory_order_relaxed);
     }
@@ -34,13 +41,21 @@ struct registry_t {
         out.swap(ranges);
         ranges.clear();
         pending.store(0, std::memory_order_relaxed);
+        if (all_failed.exchange(false, std::memory_order_relaxed)) {
+            try {
+                out.push_back({ 0, SIZE_MAX });        // one range that overlaps everything: every expert is read again
+            } catch (...) {
+                out.clear();
+                return false;                      // (cannot happen after swap unless out is empty and the allocation fails: nothing more to do)
+            }
+        }
         return !out.empty();
     }
     static bool overlaps(const range_t & r, uintptr_t a, size_t len) { return r.a < a + len && a < r.a + r.len; }
 };
 
-// CACHE-693: a router id outside the expert tensor (NaN router scores, a GPU top-k fault). The executor zeroes that pick's output row and counts it here instead of
-// stopping the process; be_compute (same thread, same graph) takes the count and returns GGML_STATUS_FAILED, so the zeroed row is never served as an answer.
+// CACHE-693: a router id outside the expert tensor (below -1 or past the last expert; -1 itself is a valid "no pick" in ggml-cpu.c). be_compute_run's group scan counts it here
+// before any op runs (the executor also zeroes the row and counts it) instead of stopping the process; be_compute (same thread, same graph) takes the count and returns GGML_STATUS_FAILED, so the zeroed row is never served as an answer.
 // thread_local on purpose: a second context's be_compute must not take this graph's count.
 inline int & bad_id_count() {
     static thread_local int n = 0;
@@ -65,7 +80,7 @@ inline bool test_armed() {
     fclose(h);
     return true;
 }
-// test switch MOE_CACHE_TEST_BAD_ID=N (CI only): the Nth expert op of the process sees its first pick as id -1; checked once per op
+// test switch MOE_CACHE_TEST_BAD_ID=N (CI only): the Nth expert group of the process counts one pick as past the last expert (the ids are not changed); checked once per group
 inline bool bad_id_inject_now() {
     static std::atomic<long> left = [] { const char * e = getenv("MOE_CACHE_TEST_BAD_ID"); return e ? atol(e) : 0L; }();
     long v = left.load(std::memory_order_relaxed);

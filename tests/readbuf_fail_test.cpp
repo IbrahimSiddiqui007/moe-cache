@@ -12,7 +12,21 @@ static int g_frees = 0;
 static void * al(size_t n) { return malloc(n); }
 static void fr(char * p) { if (p) { g_frees++; free(p); } }
 
+// CACHE-693 F5: a registry that cannot record a range (bad_alloc) reports every byte as failed instead of terminating
+static void registry_all_failed_check() {
+    mcreadfail::registry_t r;
+    r.note(0x1000, 64);
+    std::vector<mcreadfail::registry_t::range_t> out;
+    CHECK(r.take(out) && out.size() == 1 && out[0].a == 0x1000);
+    r.all_failed.store(true);          // what note() sets when push_back throws
+    r.pending.store(1);
+    out.clear();
+    CHECK(r.take(out) && out.size() == 1 && out[0].a == 0 && mcreadfail::registry_t::overlaps(out[0], 0xdeadbeef000ull, 4096));
+    CHECK(!r.all_failed.load());
+}
+
 int main() {
+    registry_all_failed_check();
     // plain path: allocates, then reuses while big enough, regrows when not
     char * buf = nullptr; size_t sz = 0;
     CHECK(mcreadbuf::ensure(buf, sz, 100, al, fr) && buf && sz == 100);

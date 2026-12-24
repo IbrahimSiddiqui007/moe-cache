@@ -1,7 +1,7 @@
 #!/bin/bash
 # CACHE-693 part 1: a read buffer or an expert id that fails is a failed REQUEST, not a dead server.
 #   tests/read_alloc_fail.sh MODEL.gguf MODE      MODE = alloc (MOE_CACHE_TEST_FAIL_ALLOC: the Nth read buffer of the process cannot be allocated)
-#                                                      or id    (MOE_CACHE_TEST_BAD_ID: the Nth expert op sees an out-of-range expert id)
+#                                                      or id    (MOE_CACHE_TEST_BAD_ID: the Nth expert group counts one pick past the last expert)
 # Starts the server with the plugin and the experts on the CPU (private memory, so reads go through the buffers), sends 12 requests one after another.
 # PASS: the server is still alive at the end, the log carries the plugin's own line for the failure (and no "stopping before" / abort line), and the LAST
 # requests are answered (200): the failed request did not poison the next ones. The plugin's failure line must come AFTER the server is listening (the switch fired during a request, not while loading).
@@ -35,6 +35,9 @@ kill -0 $SPID 2>/dev/null || { echo "FAIL: the server is gone (crashed or stoppe
 L=$(grep -n -m1 -E "listening on http" "$TMP/plugin.log" | cut -d: -f1); F=$(grep -n -m1 "$WANT" "$TMP/plugin.log" | cut -d: -f1)
 [ -n "$L" ] && [ -n "$F" ] && [ "$F" -gt "$L" ] || { echo "FAIL: the switch did not fire during a request (listening line $L, plugin line $F): raise or lower FAIL_N"; ok=0; }
 last=$(echo "$codes" | awk '{print $NF}'); [ "$last" = 200 ] || { echo "FAIL: the last request was not answered (the failure poisoned later requests)"; ok=0; }
+# F6: the plugin's line for the cause is not enough (the buffer line is printed whether or not a graph was then failed): be_compute's "this graph is failed" line must follow it, after listening
+G=$(awk -v l="${L:-0}" 'NR>l && /this graph is failed/ {print NR; exit}' "$TMP/plugin.log")
+[ -n "$G" ] || { echo "FAIL: no graph was failed after the server was listening (the failed read or id was not turned into a failed request)"; ok=0; }
 grep -q "$WANT" "$TMP/plugin.log" || { echo "FAIL: the plugin did not print its line ($WANT)"; ok=0; }
 if grep -qE "stopping before memory is overwritten|Aborted|SIGABRT" "$TMP/plugin.log"; then echo "FAIL: the server stopped itself"; ok=0; fi
 kill $SPID 2>/dev/null || true; wait $SPID 2>/dev/null || true
