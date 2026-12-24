@@ -12,10 +12,10 @@ When a mixture-of-experts model nearly fits your GPU, the launcher checks whethe
 | Decode, tok/s | 81.1 | 86.6 |
 | Prompt reading, tok/s | 2155 | not compared: the plugin's two runs were 7 % apart |
 
-Setup: RX 9070 XT 16 GB, Windows 11, Vulkan, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k context, a 6-turn conversation, drafting off, A B B A, 2 runs per arm, this release's launcher with its bundled llama.cpp b12969, 2026-12-24. Drafting (on for users) adds more on top.
+Setup: RX 9070 XT 16 GB, Windows 11, Vulkan, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k context, a 6-turn conversation, drafting off, A B B A, 2 runs per arm, 2026-12-24: the plugin at the 8 CPU layers this release's plan picks (the launcher's `--dry-run` shows it), started directly with the same llama.cpp b12969, against plain llama-server at 8, with 13.59 GiB of GPU memory free (`--vram 13.59`) and programs open on the desktop. Drafting (on for users) adds more on top.
 
 - This is one model on one PC. On other machines it is a forecast.
-- Where the plugin's plan keeps more CPU layers than plain llama-server's (another llama.cpp build or another model), the plugin still runs up to 7/4 of them; beyond that plain llama-server runs, because that case is not measured, and the start line says so.
+- Where the plugin's plan keeps more CPU layers than plain llama-server's (an unknown or older (under b12651) llama.cpp build, or another model), the plugin still runs up to 7/4 of them; beyond that plain llama-server runs, because that case is not measured, and the start line says so.
 - `--stock` always runs plain llama-server. `--exact` keeps the old choice.
 
 ## Upgrade
