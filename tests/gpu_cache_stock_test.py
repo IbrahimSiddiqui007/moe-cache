@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as tmp:
     p = plan(model, tmp, ["--gpu-cache", "auto"], ["-ot", "exps=CPU"])
     check(p["lm"] != "none", "-ot of your own: no --load-mode none")
     p = plan(model, tmp, [], ["--moe-cache-mib", "2000"])
-    check(p["lm"] == "none" and p["cache"] == "2000", "a cache flag the user passed after --: the cache rule does not fire, but the stock-path default (LAUNCHER-1691) loads with none")
+    check(p["lm"] == "mmap" and p["cache"] == "2000", "a cache flag the user passed after --: mmap stays (the launcher did not choose the cache)")
     p = plan(model, tmp, ["--gpu-cache", "auto", "--max-ram", "9"])
     check(p["lm"] == "mmap", "not enough RAM for file + prompt cache + reserve: mmap stays")
     p = plan(model, tmp, ["--gpu-cache", "auto", "--always-plugin"], stock=False)      # LAUNCHER-1236: this model nearly fits the card, so only --always-plugin keeps the plugin
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
     p = plan(model, tmp, ["--gpu-cache", "auto"], vram=3.4)
     check(p["stock"] and p["ub"] == "1024" and p["cache"] is not None, f"cache under 1.5 GiB at -ub 2048 (little VRAM): -ub 1024 buys the room (cache {p['cache']} MiB)")
     p = plan(model, tmp, [])
-    check(p["lm"] == "none" and p["cache"] is None, "no --gpu-cache, llama-server without --moe-cache-mib: no cache; the stock-path default (LAUNCHER-1691) loads with none")
+    check(p["lm"] == "mmap" and p["cache"] is None, "no --gpu-cache, llama-server without --moe-cache-mib: nothing turns on, mmap")
 
     # --- the default (owner 2026-11-16): on only on Linux + CUDA llama-server + stock engine MoE with experts on the CPU, a llama-server that has --moe-cache-mib
     lp.HELP_TEXT += "  --moe-cache-mib N\n"
@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
     d = dplan([], machine="linux_vk")
     check(not d["why"] and d["cache"] is None, "default off on Linux with a Vulkan llama-server")
     d = dplan(["--gpu-cache", "auto"], machine="linux_vk")
-    check(d["cache"] is not None and d["ub"] == "1024" and d["lm"] == "none", f"--gpu-cache auto asked on Vulkan: the old -ub 1024 rule stays; the stock-path default (LAUNCHER-1691) loads with none (cache {d['cache']})")
+    check(d["cache"] is not None and d["ub"] == "1024" and d["lm"] == "mmap", f"--gpu-cache auto asked on Vulkan: the old -ub 1024 rule and mmap stay (cache {d['cache']})")
     lp.MACHINES["linux_2cuda"] = dict(lp.MACHINES["linux"], listing=lp.LINUX_LIST + "  CUDA1: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n")
     d = dplan([], machine="linux_2cuda")
     check(not d["why"] and d["cache"] is None, "default off with two CUDA devices (not measured)")

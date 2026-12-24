@@ -10790,7 +10790,15 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
     # (CACHE-1187). Same fit test and the same exceptions (--exact, --stock, -ot, a load flag of yours; --load-mode mmap after -- turns it off); the commit check may still step back to mmap.
     if (method == "none (stock)" and not dense and not cpu_only and "--load-mode" in cmd
             and ((LAUNCHER_CACHE[0] and getattr(a, "cuda_listing", False)) or str(ncmoe) not in ("", "0", "None"))):
-        why = load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"), gpu_cache=bool(LAUNCHER_CACHE[0] and getattr(a, "cuda_listing", False)))
+        _gc = bool(LAUNCHER_CACHE[0] and getattr(a, "cuda_listing", False))
+        if _gc or getattr(machine, "windows", False):
+            why = load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"), gpu_cache=_gc)
+        else:      # LAUNCHER-1691 (main 12-25): Windows only. On Linux the mapped pages are page cache the system can take back; none made them private memory
+            why = None
+            if load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"), gpu_cache=False):
+                say("moe-cache: load: --load-mode mmap kept on Linux: --load-mode none is the default on Windows only. On our test laptop (CUDA, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, "
+                    "one run per arm, contended, a forecast) none started slower (9.8 s cold instead of 6.4) and left less RAM free (8.6 GB instead of 15.5), because mapped pages "
+                    "are page cache Linux can take back; --load-mode none after -- uses it anyway")
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
             say("moe-cache: " + why)
