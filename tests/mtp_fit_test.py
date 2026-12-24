@@ -116,6 +116,8 @@ check(RM(t(27), t(26), 40)["on"], "MoE 27/40 (67.5 %): on")
 check(not RM(t(28), t(26), 40)["on"] and "Swift-Qwen4" in RM(t(28), t(26), 40)["why"], "MoE 28/40 = 70 %: off (the line is 'under 70 %'), the Swift laptop record named")
 check(not RM(t(40), t(37), 40)["on"] and "10 % longer" in RM(t(40), t(37), 40)["why"], "MoE 40/40 (laptop deep record): off")
 check(not RM(t(999), t(37), 40)["on"] and "40 of the model's 40" in RM(t(999), t(37), 40)["why"], "a placeholder --n-cpu-moe above the layer count counts as all layers")
+check(RM(t(-3), t(-1), 40)["level"] == 0 and "0 of the model's 40" in RM(t(-3), t(-1), 40)["why"] and "without MTP 0)" in RM(t(-3), t(-1), 40)["why"], "critic N4: a negative --n-cpu-moe counts as 0 layers on the CPU (no negative share)")
+check("a tie under our bar" in RM(t(28), t(26), 40)["why"], "critic N2: the 70 % record reads as a tie under our bar")
 check(RM(t(23), None, 40) is None and RM(t(23), t(21, gpu_cache_mib=500), 40) is None and RM(t(23, gpu_cache_mib=1), t(21), 40) is None and RM(t(23), t(21), None) is None and RM(t(None), t(21), 40) is None,
       "unmatched (no plan without MTP, a GPU expert cache, unknown layer count or placement): the rule does not decide")
 for r in (RM(t(23), t(21), 40), RM(t(30), t(28), 40), mc.mtp_rule_dense(5.0, 10.0), mc.mtp_rule_dense(0.0, 10.0)):

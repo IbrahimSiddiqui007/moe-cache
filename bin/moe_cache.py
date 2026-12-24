@@ -2433,7 +2433,7 @@ MTP_RULE_DENSE_RAM = 0.10    # dense: MTP on when at least this share of the mod
 # (share of the expert layers on the CPU in the MTP plan, what was found, where): the nearest one is printed with the pick
 MTP_RULE_MOE_RECORDS = [
     (0.575, "Qwen3.6-35B-A3B Q4_K_M 64k, MTP plan 23 of 40 expert layers on the CPU: decode x1.37 with MTP, a conversation about even (forecast from measured speeds, our PC)"),
-    (0.70, "Swift-Qwen4-35B-A3B IQ2_S 8k, MTP plan 28 of 40 on the CPU: a conversation took 3 % longer with MTP (measured by bench on our laptop, RTX 4060 8 GB)"),
+    (0.70, "Swift-Qwen4-35B-A3B IQ2_S 8k, MTP plan 28 of 40 on the CPU: a conversation took 3 % longer with MTP, a tie under our bar (measured by bench on our laptop, RTX 4060 8 GB)"),
     (0.825, "Qwen4-35B-A3B UD-IQ3_XXS 8k, MTP plan 33 of 40 on the CPU: a conversation took about as long with MTP (measured by bench on our laptop, RTX 4060 8 GB)"),
     (0.875, "Qwen4-35B-A3B UD-Q4_K_M 64k, MTP plan 35 of 40 on the CPU: a conversation about 4 % longer with MTP (forecast from one run, our PC)"),
     (1.0, "Qwen4-35B-A3B UD-IQ3_XXS 64k, all 40 expert layers on the CPU: a 61k conversation took 10 % longer with MTP (measured by bench on our laptop, RTX 4060 8 GB)"),
@@ -2449,14 +2449,14 @@ def mtp_rule_moe(t_on, t_off, n_expert):
     if not t_off or not t_on or t_on.get("gpu_cache_mib") or t_off.get("gpu_cache_mib") or not n_expert:
         return None
     try:
-        n_on = min(int(t_on.get("n_cpu_moe")), int(n_expert))
+        n_on = max(0, min(int(t_on.get("n_cpu_moe")), int(n_expert)))      # critic N4: a negative --n-cpu-moe counts as 0, not as "on"
     except (TypeError, ValueError):
         return None
     level = n_on / float(n_expert)
     on = level < MTP_RULE_MOE_LEVEL
     near = min(MTP_RULE_MOE_RECORDS, key=lambda r: abs(r[0] - level))[1]
     why = (f"the MTP plan puts {n_on} of the model's {int(n_expert)} expert layers on the CPU ({n_on * 100 / float(n_expert):.0f} %, {'under' if on else 'at or above'} the "
-           f"{MTP_RULE_MOE_LEVEL * 100:.0f} % line; without MTP {min(int(t_off.get('n_cpu_moe') or 0), int(n_expert))}); nearest record: {near}")
+           f"{MTP_RULE_MOE_LEVEL * 100:.0f} % line; without MTP {max(0, min(int(t_off.get('n_cpu_moe') or 0), int(n_expert)))}); nearest record: {near}")
     return {"on": on, "level": level, "why": why}
 
 
