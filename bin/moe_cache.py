@@ -13406,6 +13406,8 @@ def update_cmd(*args, **kwargs):
 
 SERVER_USAGE = "moe_cache.py server MODEL.gguf [launcher options]"
 SERVER_OWN = "launcher options such as --cpu-only, --ctx, --port"
+# real llama-server flags that a close match reads as a launcher typo (prefill-1 12-24, 90 common flags at cutoff 0.8): these keep the -- way beside "did you mean"
+NEAR_LAUNCHER_FLAGS = {"--no-mmap", "-ub", "--cpu-moe", "--no-warmup", "-cram"}
 
 def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=SERVER_OWN, options=()):
     """Rule 8 (prefill-1 12-24): argparse's bare "unrecognized arguments" said nothing about where the wrapped program's own flags go. Flags given
@@ -13422,8 +13424,10 @@ def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=S
     near = [(f, m[0]) for f in flags for m in [difflib.get_close_matches(f.split("=", 1)[0], list(options), 1, 0.8)] if m]
     if near:
         msg += ". Did you mean " + ", ".join(f"{m} (for {f})" for f, m in near) + "?"
-    msg += (f" If they are {tool} flags, put them after a bare --, for example `{usage} -- "
-            + " ".join(unknown) + f"` ({own} come before it; --help lists them)")
+    rest = [f for f in flags if f not in dict(near) or f.split("=", 1)[0] in NEAR_LAUNCHER_FLAGS]
+    if rest:
+        msg += ((" If they are" if near else ". These look like") + f" {tool} flags: put them after a bare --, for example `{usage} -- "
+                + " ".join(unknown) + f"` ({own} come before it; --help lists them)")
     return msg
 
 

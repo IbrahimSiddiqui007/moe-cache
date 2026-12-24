@@ -43,10 +43,18 @@ if sys.platform.startswith("linux"):
              "signal.signal(signal.SIGINT, lambda s,f: (print('CHILD-INT', flush=True), sys.exit(0))); time.sleep(120)")
 
     def drive(fix, tag):
-        drv = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); "
-               "print('IGNORED', signal.getsignal(signal.SIGINT) is signal.SIG_IGN, flush=True); "
-               + ("m.restore_sigint(); " if fix else "") +
-               "m.run_child_once([sys.executable,'-u','-c',%r], dict(os.environ)); print('LAUNCHER-DONE', flush=True)") % (MC, child)
+        # fix: False = control, True = restore_sigint() called by hand, "main" = the real main() of moe_cache.py with argv `server`
+        # (critic F3: the entry point itself, not a call the test makes); only `server` is swapped, for one that runs the same child
+        head = ("import sys, os, signal, importlib.util as u\n"
+                "s = u.spec_from_file_location('mc', %r); m = u.module_from_spec(s); s.loader.exec_module(m)\n"
+                "print('IGNORED', signal.getsignal(signal.SIGINT) is signal.SIG_IGN, flush=True)\n" % MC)
+        run = "m.run_child_once([sys.executable, '-u', '-c', %r], dict(os.environ))\nprint('LAUNCHER-DONE', flush=True)\n" % child
+        if fix == "main":
+            body = ("def fake(argv):\n" + "".join("    " + x + "\n" for x in run.splitlines()) + "    return 0\n"
+                    "m.server = fake\nsys.argv = ['moe_cache.py', 'server']\nsys.exit(m.main())\n")
+        else:
+            body = ("m.restore_sigint()\n" if fix else "") + run
+        drv = head + body
         out = f"/tmp/sigint_hint_test_{os.getpid()}_{tag}.out"
         # the bash prints the driver's pid; the driver is a background job of a non-interactive shell, so it starts with SIGINT ignored
         sh = subprocess.run(["bash", "-c", f'{sys.executable} -u -c "$0" > {out} 2>&1 & echo $!', drv], capture_output=True, text=True, timeout=20)
@@ -85,6 +93,9 @@ if sys.platform.startswith("linux"):
     check("IGNORED True" in txt, "fixed: the background job starts with SIGINT ignored")
     check(not da and not ca and dt < 5, f"fixed: one SIGINT stops launcher and server in {dt:.1f} s")
     check("CHILD-INT" in txt and "LAUNCHER-DONE" in txt, "fixed: the server got the SIGINT passed on and the launcher ran to its end")
+    txt, dt, da, ca = drive("main", "main")
+    check("IGNORED True" in txt and not da and not ca and dt < 5 and "CHILD-INT" in txt and "LAUNCHER-DONE" in txt,
+          f"the real main() (moe_cache.py server, started with SIGINT ignored): one SIGINT stops launcher and server in {dt:.1f} s")
 
 # 2. the hint for llama-server flags before --
 def run(args):
@@ -94,14 +105,15 @@ r = run(["/nonexistent/m.gguf", "--dry-run", "--device", "none", "-c", "4096"])
 check(r.returncode == 2 and "unrecognized arguments: --device none -c 4096" in r.stderr, "flags before --: still refused (exit 2), the words named")
 check("put them after a bare --" in r.stderr and "-- --device none -c 4096" in r.stderr, "flags before --: the hint gives the same words after --")
 r = run(["/nonexistent/m.gguf", "--dry-run", "--cpu-onyl"])     # critic F1: a mistyped launcher option is not called a llama-server flag
-check(r.returncode == 2 and "Did you mean --cpu-only (for --cpu-onyl)?" in r.stderr and "If they are llama-server flags" in r.stderr
-      and "These look like" not in r.stderr, "a mistyped launcher option: 'did you mean --cpu-only', the -- way only as a possibility")
+check(r.returncode == 2 and "Did you mean --cpu-only (for --cpu-onyl)?" in r.stderr and "after a bare --" not in r.stderr,
+      "a mistyped launcher option: 'did you mean --cpu-only', no -- advice")
 r = run(["/nonexistent/m.gguf", "--dry-run", "--ctxx=4096"])
 check(r.returncode == 2 and "Did you mean --ctx (for --ctxx=4096)?" in r.stderr, "a mistyped option in the = form: 'did you mean --ctx'")
 r = run(["/nonexistent/m.gguf", "--dry-run", "--no-mmap"])        # a real llama-server flag close to --no-mtp: both ways named, neither claimed
-check(r.returncode == 2 and "Did you mean --no-mtp" in r.stderr and "-- --no-mmap" in r.stderr, "a llama-server flag close to a launcher option: both ways named")
+check(r.returncode == 2 and "Did you mean --no-mtp" in r.stderr and "If they are llama-server flags" in r.stderr and "-- --no-mmap" in r.stderr,
+      "a real llama-server flag close to a launcher option (--no-mmap): both ways named")
 r = run(["/nonexistent/m.gguf", "--dry-run", "--device", "none"])
-check(r.returncode == 2 and "Did you mean" not in r.stderr and "If they are llama-server flags" in r.stderr, "a llama-server flag far from every launcher option: only the -- way")
+check(r.returncode == 2 and "Did you mean" not in r.stderr and "These look like llama-server flags" in r.stderr, "a llama-server flag far from every launcher option: only the -- way")
 r = run(["/nonexistent/m.gguf", "--dry-run", "stray"])
 check(r.returncode == 2 and "unrecognized arguments: stray" in r.stderr and "after a bare --" not in r.stderr, "a stray word (not a flag): plain message, no flag hint")
 r = run(["/nonexistent/m.gguf", "--dry-run", "--", "--device", "none", "-c", "4096"])
@@ -111,7 +123,7 @@ check("unrecognized arguments" not in r.stderr, "launcher options alone: no pars
 
 # 3. the same hint in the other two commands with a -- passthrough (main 12-24: rule 8, same misleading message)
 r = subprocess.run([sys.executable, MC, "diffusion", "/nonexistent/m.gguf", "--dry-run", "-lv", "4"], capture_output=True, text=True, timeout=60)
-check(r.returncode == 2 and "If they are llama-diffusion-cli flags" in r.stderr and "`moe_cache.py diffusion MODEL.gguf -p PROMPT [options] -- -lv 4`" in r.stderr,
+check(r.returncode == 2 and "These look like llama-diffusion-cli flags" in r.stderr and "`moe_cache.py diffusion MODEL.gguf -p PROMPT [options] -- -lv 4`" in r.stderr,
       "diffusion: flags before -- get the hint with the diffusion form")
 import tempfile                                                          # noqa: E402
 with tempfile.TemporaryDirectory() as home:                              # on-demand checks its options with a dry run of the launcher; nothing is remembered on a refusal
