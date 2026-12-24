@@ -348,7 +348,9 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
     b = d["buffers"].get(bkey)
     for k in ("compute_mib", "context_mib"):
         if b and isinstance(b.get(k), (int, float)) and b[k] > 0:
-            out[k], out[k + "_at"] = float(b[k]), b.get("at")
+            out[k], out[k + "_at"] = float(b[k]), b.get(k + "_at") or b.get("at")
+    if b and isinstance(b.get("loads"), int):
+        out["buffer_loads"] = b["loads"]           # LAUNCHER-1688: how many loads the largest was taken over
     o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
     if o and isinstance(o.get("gap_mib"), (int, float)):
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")
@@ -597,6 +599,24 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
     return out
 
 
+def keep_largest_buffers(old, new):
+    """LAUNCHER-1688: a buffers entry keeps the LARGEST compute and context buffer measured for its key, not the last. llama-server's compute buffer depends on
+    the engine and the CPU layers the load ran with, so with "the last load" each start planned from the previous start's placement and the next placement moved
+    again (v0.3.10.4 on the PC: plugin 7, then stock 3, from one command; v0.3.10.3: 8, 4, 3 CPU layers). The largest never under-reserves and stops moving.
+    Each field keeps the time it was measured ("<field>_at") and the entry counts its loads ("loads")."""
+    out = dict(new)
+    at = new.get("at")
+    o = old if isinstance(old, dict) else {}
+    for k in ("compute_mib", "context_mib"):
+        nv, ov = new.get(k), o.get(k)
+        if isinstance(ov, (int, float)) and ov > 0 and not (isinstance(nv, (int, float)) and nv >= ov):
+            out[k], out[k + "_at"] = ov, o.get(k + "_at") or o.get("at")
+        elif isinstance(nv, (int, float)):
+            out[k + "_at"] = at
+    out["loads"] = (int(o["loads"]) if isinstance(o.get("loads"), int) else 1 if o else 0) + 1
+    return out
+
+
 def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
@@ -610,8 +630,11 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
             for kind, key in (("weights", _key(machine, build, model, bool(mtp))), ("buffers", bkey), ("overhead", _key(machine, build, engine, bool(mtp), free_source)),
                               ("drafts", bkey), ("edges", ekey)):
                 if kind in ent:
+                    val = ent[kind]
+                    if kind == "buffers":
+                        val = keep_largest_buffers(d[kind].get(key), val)
                     d[kind].pop(key, None)
-                    d[kind][key] = ent[kind]
+                    d[kind][key] = val
                     for old in list(d[kind])[:-KEEP]:
                         del d[kind][old]
             if "edge_ok" in ent:                                   # a load at this value came up: a failure recorded at this value or a higher one is out of date

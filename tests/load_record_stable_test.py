@@ -1,0 +1,140 @@
+"""LAUNCHER-1688: the load record must not move the plan from start to start.
+
+Before: each load overwrote the one compute-buffer entry with what it measured, and that buffer depends on the engine and CPU layers the load ran with, so each
+start planned from the previous start's placement. On the owner's PC one v0.3.10.4 command ran the plugin at 7 CPU layers, then plain llama-server at 3
+(chainkit records n1224rel03104_newdef, 12-25). The fixture is that PC's own record for the v0.3.10.4 kit (tests/data/load_records/pc_rx9070xt_v03104_loads.json:
+one entry, compute 578.0 MiB at 64k / -ub 2048 / f16). The loads replayed are the ones the PC wrote that night: 676 (the smoke's auto-tune), 545.1 (newdef run 1),
+578 (newdef run 2). Now the entry keeps the largest, so every start after it plans the same; the plan row says over how many loads.
+"""
+import atexit
+import json
+import os
+import re
+import shutil
+import types  # noqa: F401
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "planner"))
+sys.path.insert(0, os.path.join(HERE, "bin"))
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import load_record as lr    # noqa: E402
+
+fails = []
+
+
+def check(cond, msg):
+    print(("  ok   " if cond else "  FAIL ") + msg)
+    if not cond:
+        fails.append(msg)
+
+
+# ---- 1. keep_largest_buffers on its own ----
+k1 = lr.keep_largest_buffers(None, {"compute_mib": 676.0, "context_mib": 1531.2, "at": "t1"})
+check(k1["compute_mib"] == 676.0 and k1["loads"] == 1 and k1["compute_mib_at"] == "t1", f"a first load is stored as it is, 1 load ({k1})")
+k2 = lr.keep_largest_buffers(k1, {"compute_mib": 545.1, "context_mib": 1531.2, "at": "t2"})
+check(k2["compute_mib"] == 676.0 and k2["compute_mib_at"] == "t1" and k2["loads"] == 2 and k2["at"] == "t2",
+      f"a smaller later load keeps the larger figure and its time ({k2})")
+k3 = lr.keep_largest_buffers(k2, {"compute_mib": 700.0, "context_mib": 1600.0, "at": "t3"})
+check(k3["compute_mib"] == 700.0 and k3["compute_mib_at"] == "t3" and k3["context_mib"] == 1600.0 and k3["loads"] == 3, f"a larger load replaces it ({k3})")
+legacy = lr.keep_largest_buffers({"compute_mib": 578.0, "context_mib": 1531.2, "at": "old"}, {"compute_mib": 545.1, "context_mib": 1531.2, "at": "t4"})
+check(legacy["compute_mib"] == 578.0 and legacy["compute_mib_at"] == "old" and legacy["loads"] == 2,
+      f"an entry written by v0.3.10.4 or older (no load count) counts as one load and its figure is kept when larger ({legacy})")
+k4 = lr.keep_largest_buffers(k1, {"context_mib": 1531.2, "at": "t5"})
+check(k4["compute_mib"] == 676.0, f"a load with no compute figure keeps the stored one ({k4})")
+
+if os.name == "nt":                       # the twin is a 13 GB sparse file (see placement_test.py): Linux / macOS only
+    print("load record stable checks 2-3: run on Linux and macOS only")
+    sys.exit(1 if fails else 0)
+
+# ---- 2. the PC's record, the loads it wrote, and the plan the next start makes ----
+from twin35b import make_twin   # noqa: E402
+import launch_plan_test as lpt   # noqa: E402
+import gguf_plan                 # noqa: E402
+mc = lpt.mc
+tmp = tempfile.mkdtemp(prefix="lr1688-")
+atexit.register(shutil.rmtree, tmp, True)
+TWIN = os.path.join(tmp, "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf")
+make_twin(TWIN)
+FIX = json.load(open(os.path.join(HERE, "tests", "data", "load_records", "pc_rx9070xt_v03104_loads.json"), encoding="utf-8"))
+key = json.loads(next(iter(FIX["buffers"])))
+GID, BUILD, MID = key[0], key[1], key[2]
+store = os.path.join(tmp, "store")
+
+
+class _M:
+    def gpu_identity(self): return GID
+
+
+real_ml, real_bid, real_mid = mc.measured_loads, lr.build_id, lr.model_id
+
+
+def ml(*a, **k):
+    a = list(a)
+    a[5] = _M()                          # this PC's GPU and driver
+    # the harness gives the room as --vram 13.75 (the PC's own room figure that night); on the PC it was measured, not pinned, so the record is read
+    # (a pinned --vram skips the record by design)
+    args, saved = a[0], (mc.CACHE_DIR, getattr(a[0], "vram_user", None), getattr(a[0], "vram", None))
+    mc.CACHE_DIR = store
+    args.vram_user = args.vram = None
+    try:
+        return real_ml(*a, **k)
+    finally:
+        mc.CACHE_DIR, args.vram_user, args.vram = saved
+
+
+def load(compute):
+    """One load of the v0.3.10.4 kit at 64k / -ub 2048 / f16, as the launcher stores it after the server starts."""
+    lr.save(store, GID, BUILD, MID, 65536, 2048, ("f16", "f16"), "stock", False,
+            {"buffers": {"compute_mib": compute, "context_mib": 1531.2, "at": "2026-12-25 00:3x"}})
+
+
+def start(build=12969):
+    """One start of the newdef command: Windows, 13.75 GiB room, 64k, drafting off. Returns (engine, CPU layers)."""
+    with tempfile.TemporaryDirectory(dir=tmp) as t:
+        mc.ls_build_cached = lambda ls: build
+        r = lpt.run_case("win", ["--ctx", "65536", "--vram", "13.75", "--agent", "--no-mtp"], [], TWIN, t)
+    o = r["stdout"] + "\n" + r["stderr"]
+    eng = "plugin" if "GGML_BACKEND_PATH" in o else "stock"
+    n = re.findall(r"--n-cpu-moe (\d+)", o)
+    return eng, (int(n[-1]) if n else None)
+
+
+mc.measured_loads = ml
+lr.build_id, lr.model_id = (lambda ls: BUILD), (lambda m: MID)
+try:
+    os.makedirs(store)
+    with open(lr.store_path(store), "w", encoding="utf-8") as f:
+        json.dump({"schema": FIX["schema"], "weights": FIX["weights"], "buffers": {}, "overhead": {}, "drafts": {}, "edges": {}, "cachefail": {}, "served": {}}, f)
+    first = start()
+    check(first == ("stock", 8), f"no buffer recorded yet: the smoke's plan, plain llama-server at 8 CPU layers ({first})")
+    plans = []
+    for c in (676.0, 545.1, 578.0, 545.1, 676.0, 578.0, 545.1, 578.0, 676.0, 545.1):    # the PC's three loads, then the same ones again in another order
+        load(c)
+        plans.append(start())
+    check(len(set(plans)) == 1, f"ten starts, each after one more load: the same plan every time ({plans})")
+    check(plans[0] == ("plugin", 7), f"...the plan of the largest load (676 MiB): the plugin at 7 CPU layers, as newdef run 1 on the PC ({plans[0]})")
+    ent = lr._read(store)["buffers"][next(iter(FIX["buffers"]))]
+    check(ent["compute_mib"] == 676.0 and ent["loads"] == 10, f"the entry holds the largest of the 10 loads ({ent})")
+
+    # the PC's own record as it was (578 MiB from v0.3.10.4, no load count): the next loads never take the plan below it
+    with open(lr.store_path(store), "w", encoding="utf-8") as f:
+        json.dump(FIX, f)
+    p0 = start()
+    load(545.1)
+    p1 = start()
+    check(p0 == p1 == ("stock", 3), f"the PC's record (578 MiB) and then a smaller load (545.1): the same plan, stock at 3 ({p0}, {p1})")
+
+    # ---- 3. the plan row names the record ----
+    m = ml(__import__("types").SimpleNamespace(vram=None, vram_user=None), "ls", TWIN, 65536, False, None, True, False, None, "room")
+    check(m.get("buffers", {}).get(2048, {}).get("buffer_loads") == 2, f"measured_loads passes the load count on ({m.get('buffers')})")
+    t = gguf_plan.tune(TWIN, 65536, free=int(13.75 * 1024) * 1048576, want_cache=False, kv_q8=False, plugin=True, measured=m, free_source="room")
+    row = {r["setting"]: r for r in t["inputs"]}["gpu_compute_mib"]
+    check(row["source"] == "measured" and "the largest of 2 loads" in row["why"] and "measured 2026-12-25 00:35" in row["why"],
+          f"the plan row says the figure is the largest of 2 loads and when it was measured ({row})")
+finally:
+    mc.measured_loads, lr.build_id, lr.model_id = real_ml, real_bid, real_mid
+
+print(f"load record stable: {len(fails)} failed")
+sys.exit(1 if fails else 0)
