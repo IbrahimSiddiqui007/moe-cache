@@ -52,7 +52,7 @@ check(mode == "none" and "moe-cache: load: --load-mode none (default on the stoc
       f"stock path, 4 expert layers on the CPU, 12.3 GiB file, 24 GiB for the server: --load-mode none and one start line ({mode})")
 check(say.count("moe-cache: load: --load-mode none") == 1, "the start line is printed once")
 mode, say = stage(windows=False)
-check(mode == "none", f"Linux too: the same rule (the laptop measured the stock path faster with none, PROMPT-1356) ({mode})")
+check(mode == "mmap" and "--load-mode mmap kept on Linux" in say and "Windows only" in say and "a forecast" in say, f"Linux: mmap stays and the start line says why (main 12-25: the laptop measured none slower and with less free RAM) ({mode})")
 mode, say = stage(ncmoe="0")
 check(mode == "mmap" and "moe-cache: load:" not in say, f"all experts on the GPU (--n-cpu-moe 0): mmap stays, nothing measured there ({mode})")
 mode, say = stage(method="preload")
