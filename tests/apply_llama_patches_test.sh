@@ -76,9 +76,19 @@ P97="$HERE/patches/llama.cpp/0097-no-mmap-prefetch.patch"
 grep -q 'no_prefetch_env != nullptr && atoi(no_prefetch_env) != 0;' "$P97" || fail "0097: the switch must be off unless LLAMA_NO_MMAP_PREFETCH is a non-zero number"
 grep -q 'prefetch && use_mmap && !no_prefetch ? -1 : 0' "$P97" || fail "0097: prefetch_size must stay stock (-1) when the switch is off"
 # 0097 applies on its own to the pinned base (0004-0093 touch other files; the full-series apply is llama_patched.yml)
-if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
-  W="$T/pin"; git clone -q -s "$LLAMA_PIN_TREE" "$W"; git -C "$W" checkout -q 223a76a1f31bb95728a96ea5278a11c5f469a9c3 || fail "0097: cannot check out the pin"
-  git -C "$W" apply --check "$P97" || fail "0097 does not apply to the pinned b13565 tree"
+# DECODE-1662 P1 (critic_fa19feab6a86): a LLAMA_PIN_TREE that is set but is not a git checkout (a worktree's .git is a file) fails, never skips silently
+PIN_TREE=""
+if [ -n "${LLAMA_PIN_TREE:-}" ]; then
+  git -C "$LLAMA_PIN_TREE" rev-parse --git-dir >/dev/null 2>&1 || fail "LLAMA_PIN_TREE=$LLAMA_PIN_TREE is not a git checkout"
+  git -C "$LLAMA_PIN_TREE" cat-file -e "223a76a1f31bb95728a96ea5278a11c5f469a9c3^{commit}" 2>/dev/null || fail "LLAMA_PIN_TREE=$LLAMA_PIN_TREE does not have the pinned commit"
+  PIN_TREE="$LLAMA_PIN_TREE"
+else
+  echo "apply_llama_patches_test: LLAMA_PIN_TREE not set: the pin-tree checks are skipped"
+fi
+if [ -n "$PIN_TREE" ]; then
+  # a temporary index of the pinned tree, so no clone or checkout is needed (a shallow pin repo cannot be cloned with -s)
+  GIT_INDEX_FILE="$T/pin.index" git -C "$PIN_TREE" read-tree 223a76a1f31bb95728a96ea5278a11c5f469a9c3 || fail "0097: cannot read the pinned tree"
+  GIT_INDEX_FILE="$T/pin.index" git -C "$PIN_TREE" apply --cached --check "$P97" || fail "0097 does not apply to the pinned b13565 tree"
 fi
 # 0110 (DECODE-1385): the Vulkan pipeline cache is opt-in (GGML_VK_PIPELINE_CACHE_DIR unset or empty = stock), every compute pipeline is created through it,
 # the folder is checked (private, not shared), a file reaches the driver only when our frame (length + checksum) and its header for this device and driver
@@ -107,8 +117,8 @@ for p in "$HERE"/patches/llama.cpp/*.patch; do
   grep -q '^+#include <chrono>' "$p" && continue
   pinf=""; for e in $CHRONO_AT_PIN; do [ "${e%%:*}" = "$pn" ] && pinf="${e#*:}"; done
   [ -n "$pinf" ] || fail "$(basename "$p") uses std::chrono but adds no #include <chrono> and names no pinned file that has it (DECODE-1662 N2)"
-  if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
-    git -C "$LLAMA_PIN_TREE" show "223a76a1f31bb95728a96ea5278a11c5f469a9c3:$pinf" | awk '/^[ \t]*#[ \t]*if/{d++} /^[ \t]*#[ \t]*endif/{d--} d==0 && /^#include <chrono>/{f=1} END{exit !f}' \
+  if [ -n "$PIN_TREE" ]; then
+    git -C "$PIN_TREE" show "223a76a1f31bb95728a96ea5278a11c5f469a9c3:$pinf" | awk '/^[ \t]*#[ \t]*if/{d++} /^[ \t]*#[ \t]*endif/{d--} d==0 && /^#include <chrono>/{f=1} END{exit !f}' \
       || fail "$(basename "$p"): $pinf has no #include <chrono> outside an #if at the pin (DECODE-1662 N2)"
   fi
 done
