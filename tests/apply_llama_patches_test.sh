@@ -96,11 +96,11 @@ grep -q 'GGML_LOG_WARN("ggml_vulkan: pipeline cache %s (%s; GGML_VK_PIPELINE_CAC
 [ "$(grep -c 'ggml_fopen(.*"wb")\|\.exit\.tmp\|std::remove(' "$P110")" = 0 ] || fail "0110: a writer outside ggml_vk_pipeline_cache_write (fixed temporary name or non-exclusive open) is back"
 grep -q '!d.pipeline_cache_warned.exchange(true)' "$P110" || fail "0110: a failed save must warn once"
 grep -q 'ggml_vk_pipeline_cache_sweep(dir, std::chrono::hours(1))' "$P110" || fail "0110 (DECODE-1662): the open must remove our own temporary files older than 1 h"
-# DECODE-1662 N2 (critic_b09ee3e380fc): a patch that adds std::chrono code must get <chrono> by a direct include: its own "+#include <chrono>", or one the patched
-# file (or the project header named below) already has at the pin. libstdc++ pulls <chrono> in through <thread>/<future>, so a Linux compile cannot catch a missing one.
-# Checked 12-25 on b13565: the critic's case (0110) is covered at the pin: ggml-vulkan-types.h:8 includes <chrono>, and ggml-vulkan.cpp reaches it through
-# ggml-vulkan-common.h -> ggml-vulkan-push-constants.h -> ggml-vulkan-types.h (the finding was wrong; no patch change).
-CHRONO_AT_PIN="0020:tools/server/server-common.h 0110:ggml/src/ggml-vulkan/ggml-vulkan-types.h"   # patch:file that has #include <chrono> at b13565 (server-context.cpp includes server-common.h)
+# DECODE-1662 N2 (critic_b09ee3e380fc, critic_888c46d14422 B1): a patch that adds std::chrono code must get <chrono> by a direct include: its own
+# "+#include <chrono>", or one that a file it names has at the pin OUTSIDE any #if (ggml-vulkan-types.h:8 at b13565 is under
+# #if GGML_VULKAN_RUN_TESTS || GGML_VULKAN_CHECK_RESULTS, so it does not count; 0110 adds its own). libstdc++ pulls <chrono> in through
+# <thread>/<future>/<filesystem>, so a Linux compile cannot catch a missing one. A tripwire on the text, not a compiler check.
+CHRONO_AT_PIN="0020:tools/server/server-common.h"   # patch:file with an unconditional #include <chrono> at b13565 (server-context.cpp includes server-common.h)
 for p in "$HERE"/patches/llama.cpp/*.patch; do
   pn="$(basename "$p" | cut -c1-4)"
   grep -q '^+.*std::chrono' "$p" || continue
@@ -108,7 +108,8 @@ for p in "$HERE"/patches/llama.cpp/*.patch; do
   pinf=""; for e in $CHRONO_AT_PIN; do [ "${e%%:*}" = "$pn" ] && pinf="${e#*:}"; done
   [ -n "$pinf" ] || fail "$(basename "$p") uses std::chrono but adds no #include <chrono> and names no pinned file that has it (DECODE-1662 N2)"
   if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
-    git -C "$LLAMA_PIN_TREE" show "223a76a1f31bb95728a96ea5278a11c5f469a9c3:$pinf" | grep -q '^#include <chrono>' || fail "$(basename "$p"): $pinf has no #include <chrono> at the pin (DECODE-1662 N2)"
+    git -C "$LLAMA_PIN_TREE" show "223a76a1f31bb95728a96ea5278a11c5f469a9c3:$pinf" | awk '/^[ \t]*#[ \t]*if/{d++} /^[ \t]*#[ \t]*endif/{d--} d==0 && /^#include <chrono>/{f=1} END{exit !f}' \
+      || fail "$(basename "$p"): $pinf has no #include <chrono> outside an #if at the pin (DECODE-1662 N2)"
   fi
 done
 awk '/^\+static std::string ggml_vk_pipeline_cache_name/{on=1} /^\+static void ggml_vk_pipeline_cache_open/{exit} on&&/^\+/{print substr($0,2)}' "$P110" > "$T/vk_pc_body.inc"

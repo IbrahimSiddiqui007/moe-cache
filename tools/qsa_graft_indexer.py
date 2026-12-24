@@ -10,9 +10,11 @@ Writes a copy of IN.gguf (every key and tensor unchanged, same order) plus:
 Mapping and the "norms are stored as 1 + w" rule follow the indexer author's own GGUF converter:
   k_norm -> indexer.k_norm.pre_weight (per-token key norm), k_block_norm -> indexer.k_norm.weight (pooled-block norm).
 
-Top-k and block size: from --top-k / --block-size, else from the indexer's config.json (qsa.budget / qsa.block_size, as the author's
-converter reads them; config.json beside the safetensors file, or --config), else 2048 / 4. A config.json that is there must agree with
-the flags and with the tensors (qsa.indexer_heads, qsa.indexer_head_dim); the OK line says whether the values were checked.
+Top-k and block size: from --top-k / --block-size, else from the QSA MODEL's config.json (its "qsa" object: budget / block_size, the file
+the author's converter reads from the model folder; pass it with --config <model folder>/config.json, or put it beside the safetensors
+file), else 2048 / 4. A config.json that is given must agree with the flags and with the tensors (qsa.indexer_heads, qsa.indexer_head_dim);
+the OK line says whether the values were checked. The published indexer download is the safetensors file alone, so without --config the
+values are unchecked.
 
 The safetensors file is untrusted data: this script parses its JSON header and reads the raw little-endian F32 bytes at
 the offsets the header names (the whole safetensors format), with bounds checks. It never unpickles anything and never
@@ -83,8 +85,8 @@ def read_safetensors(path):
 
 
 def read_qsa_config(path):
-    """PREFILL-1068 qsa N6: the indexer's config.json (untrusted JSON, as the author's converter reads it: cfg["qsa"] budget / block_size /
-    indexer_heads / indexer_head_dim). Returns that dict of integers, or FAILs."""
+    """PREFILL-1068 qsa N6: the QSA model folder's config.json (untrusted JSON, as the author's converter reads it from the model folder:
+    cfg["qsa"] budget / block_size / indexer_heads / indexer_head_dim). Returns that dict of integers, or FAILs."""
     size = os.path.getsize(path)
     if size > 1 << 20:
         raise SystemExit(f"FAIL: {path}: {size} B is too large for a config.json")
@@ -107,9 +109,9 @@ def read_qsa_config(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gguf-py", required=True, help="the llama.cpp checkout's gguf-py folder (the pinned build's)")
-    ap.add_argument("--top-k", type=int, default=None, help="token budget K; default: qsa.budget of the indexer's config.json, else 2048 (indexer README: K = 2,048 tokens, 512 blocks of 4)")
+    ap.add_argument("--top-k", type=int, default=None, help="token budget K; default: qsa.budget of the model's config.json (--config), else 2048 (indexer README: K = 2,048 tokens, 512 blocks of 4)")
     ap.add_argument("--block-size", type=int, default=None, help="tokens per block; default: qsa.block_size of the config.json, else 4 (indexer README)")
-    ap.add_argument("--config", default=None, help="the indexer's config.json (default: config.json beside the safetensors file, when there); its values must match the flags and the tensors")
+    ap.add_argument("--config", default=None, help="the QSA model folder's config.json (its \"qsa\" object; default: a config.json beside the safetensors file, when there); its values must match the flags and the tensors")
     ap.add_argument("src")
     ap.add_argument("indexer")
     ap.add_argument("dst")
@@ -205,7 +207,7 @@ def main():
     n_par = sum(v.size for v in grafts.values())
     print(f"OK: {a.dst}: {len(reader.tensors)} source tensors + {len(order)} indexer tensors ({n_par} params) on layers {full}; "
           f"heads {heads}, key length {d}, top-k {a.top_k}, block {a.block_size} "
-          f"({'checked against ' + cfg_path if qcfg is not None else 'no config.json beside the indexer: top-k and block from flags or defaults, unchecked'})")
+          f"({'checked against ' + cfg_path if qcfg is not None else 'no config.json given (--config <model folder>/config.json): top-k and block from flags or defaults, unchecked'})")
 
 
 if __name__ == "__main__":
