@@ -74,7 +74,7 @@ jobs:
           cmake -S . -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake -DLLAMA_BUILD_BORINGSSL=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON %CMAKE_ARGS% -DLLAMA_BUILD_TESTS=ON > cmake_configure.log 2>&1
           if errorlevel 1 (type cmake_configure.log & exit /b 1)
           type cmake_configure.log
-          cmake --build build --config Release --target llama-server llama-fit-params llama-perplexity test-backend-ops > cmake_build.log 2>&1
+          cmake --build build --config Release --target llama-server llama-fit-params llama-perplexity test-backend-ops llama-bench > cmake_build.log 2>&1
           if errorlevel 1 (type cmake_build.log & exit /b 1)
           type cmake_build.log
       - name: Version line, and the web UI is the pinned release's

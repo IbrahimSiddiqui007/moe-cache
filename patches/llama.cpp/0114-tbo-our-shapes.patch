@@ -1,0 +1,120 @@
+--- a/tests/test-backend-ops/attention.cpp
++++ b/tests/test-backend-ops/attention.cpp
+@@ -2141,7 +2141,28 @@
+ #pragma optimize("", on)
+ #endif
+ 
++// moe-cache rdna4-1 (Part 1): Qwen4-35B-A3B QSA prompt shapes at depth; TBO_OURS=1 runs only these perf cases.
++// 4096 prompt tokens; indexer 4 heads x 128 over n_kv/4 pooled keys; top 512 blocks of 4 (+3 tail cells);
++// attention 16 q / 2 KV heads x 256, f16 KV, the kv_rows path (one list per 8 tokens) and the dense mask path.
++static void add_perf_cases_attention_ours(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    const int64_t nb = 4096;
++    for (int64_t n_kv : {8192, 32768, 57344, 122880}) {
++        const int64_t n_pool = n_kv/4;
++        test_cases.emplace_back(new test_lightning_indexer(128, 4, n_pool, nb, 1, 1, GGML_TYPE_F16));
++        test_cases.emplace_back(new test_lightning_indexer(128, 4, n_pool, nb, 1, 1, GGML_TYPE_F32));
++        test_cases.emplace_back(new test_top_k_rows(GGML_TYPE_I32, n_kv, 4, n_pool, 512, 3, true, nb, 1, 5, true, 8));
++        test_cases.emplace_back(new test_top_k_mask(GGML_TYPE_F16, n_kv, 4, n_pool, 512, 3, true, nb, 1, 1, true));
++        for (int64_t list : {2051, 8192}) {
++            test_cases.emplace_back(new test_flash_attn_ext_kv_rows(256, 2, 8, n_kv, list, 8, nb/8));
++        }
++        if (n_kv <= 57344) {
++            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 1}, n_kv, nb, true, false, 0.0f, 0.0f, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++        }
++    }
++}
++
+ void add_perf_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    if (std::getenv("TBO_OURS")) { add_perf_cases_attention_ours(test_cases); return; } // moe-cache rdna4-1: our model shapes only
+ 
+     // Qwen3.8-Flash-Next pooled indexer prefill.
+     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_F32));
+--- a/tests/test-backend-ops/gemm.cpp
++++ b/tests/test-backend-ops/gemm.cpp
+@@ -1,5 +1,7 @@
+ #include "common.h"
+ 
++#include <cstdlib>
++
+ #include <algorithm>
+ #include <cstring>
+ #include <random>
+@@ -2001,7 +2003,33 @@
+ #pragma optimize("", on)
+ #endif
+ 
++// moe-cache rdna4-1 (Part 1): prompt shapes of our MoE models; TBO_OURS=1 runs only these perf cases.
++// Qwen4-35B-A3B / Qwen3.6-35B-A3B: 256 experts, 8 used, 2048 <-> 512; Qwen3.8-Flash-Next: 512 experts, 10 used, 2560 <-> 640;
++// Inkling-2-Mini: 128 experts, 8 used, 2304 <-> 1152 (from its decode profile). n = tokens per ubatch.
++static void add_perf_cases_gemm_ours(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    struct moe { int n_mats, n_used; int64_t hid, ffn; std::vector<ggml_type> types; };
++    const std::vector<moe> models = {
++        {256,  8, 2048,  512, {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_XXS}},
++        {512, 10, 2560,  640, {GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0, GGML_TYPE_IQ4_XS}},
++        {128,  8, 2304, 1152, {GGML_TYPE_NVFP4, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_XS}},
++    };
++    for (int64_t n : {512, 4096}) {
++        for (const moe & md : models) {
++            for (ggml_type t : md.types) {
++                test_cases.emplace_back(new test_mul_mat_id(t, GGML_TYPE_F32, md.n_mats, md.n_used, false, md.ffn, n, md.hid)); // gate / up
++                test_cases.emplace_back(new test_mul_mat_id(t, GGML_TYPE_F32, md.n_mats, md.n_used, false, md.hid, n, md.ffn)); // down
++            }
++        }
++    }
++    // dense prompt matmuls (attention / shared expert size) and the f16 practical peak
++    for (ggml_type t : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_XXS, GGML_TYPE_F16}) {
++        test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32, 4096, 4096, 2048, {1, 1}, {1, 1}));
++    }
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, 4096, 4096, 4096, {1, 1}, {1, 1}));
++}
++
+ void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    if (std::getenv("TBO_OURS")) { add_perf_cases_gemm_ours(test_cases); return; } // moe-cache rdna4-1: our model shapes only
+     // NemoChonk hyper-connection shapes: n = n_embd (3072) x n_tokens (1 = decode, 512 = one prefill ubatch)
+     for (int64_t n : {3072, 3072*512}) {
+         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32,  GGML_TYPE_F32, 1, n, 3, {1, 1}, {1, 1})); // read
+--- a/tests/test-backend-ops/other.cpp
++++ b/tests/test-backend-ops/other.cpp
+@@ -5023,7 +5023,15 @@
+ #pragma optimize("", on)
+ #endif
+ 
++// moe-cache rdna4-1 (Part 1): the QSA indexer's top-k over n_kv/4 pooled scores for 4096 prompt tokens.
++static void add_perf_cases_other_ours(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    for (int64_t n_kv : {8192, 32768, 57344, 122880}) {
++        test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {n_kv/4, 4096, 1, 1}, 512));
++    }
++}
++
+ void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    if (std::getenv("TBO_OURS")) { add_perf_cases_other_ours(test_cases); return; } // moe-cache rdna4-1: our model shapes only
+ 
+     test_cases.emplace_back(new test_timestep_embedding());
+     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {32769, 1, 1, 1}, 4096, 10000));
+--- a/tests/test-backend-ops/recurrent.cpp
++++ b/tests/test-backend-ops/recurrent.cpp
+@@ -1,5 +1,7 @@
+ #include "common.h"
+ 
++#include <cstdlib>
++
+ #include <algorithm>
+ #include <cstring>
+ #include <random>
+@@ -711,7 +713,16 @@
+ #pragma optimize("", on)
+ #endif
+ 
++// moe-cache rdna4-1 (Part 1): chunked Gated Delta Net at prompt size: Qwen4 / Qwen3.6 (16 k heads, 32 v heads), Flash-Next (16 / 48), d 128.
++static void add_perf_cases_recurrent_ours(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    for (int n : {512, 4096}) {
++        test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128, n, 1, 2));
++        test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128, n, 1, 3));
++    }
++}
++
+ void add_perf_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cases) {
++    if (std::getenv("TBO_OURS")) { add_perf_cases_recurrent_ours(test_cases); return; } // moe-cache rdna4-1: our model shapes only
+ 
+     // Examples from granite-4.0-h-1b/ggml-model-Q8_0.gguf
+     test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {515, 3328, 1, 1}, {4, 3328, 1, 1})); // prefill
