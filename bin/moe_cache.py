@@ -8297,7 +8297,7 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
     return ",".join(str(i) for i in pick), ",".join(f"Vulkan{i}" for i in range(len(pick))), None
 
 # LAUNCHER-1675 (n1224engpick, PC 12-24): the largest plugin / plain llama.cpp ratio of CPU expert layers measured as a plugin win where the model nearly fits the GPU
-# (7 vs 4, Qwen3.6-35B-A3B UD-IQ3_XXS 64k: whole conversation 52 % shorter). A plan with more CPU layers than that is not measured, so the old rule keeps plain llama-server.
+# (7 vs 4, Qwen3.6-35B-A3B UD-IQ3_XXS 64k: decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033). A plan with more CPU layers than that is not measured, so the old rule keeps plain llama-server.
 ENGPICK_MAX_RATIO = 7 / 4
 
 
@@ -8380,10 +8380,10 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
                 "prompt +1.7 %, a forecast). --stock runs plain llama-server; --no-floor gives the old rule (plain llama-server here)")
     if nearly_fits_engine(ncmoe, ncmoe_p, a) == "plugin-own":
         # LAUNCHER-1675: the floor could not hold llama.cpp's placement for the plugin; the old rule below gave the model to plain llama-server, which judged decode only
-        # (more CPU layers vs the executor) and ignored the plugin's -ub and long-prompt GPU block. Measured on the PC the plugin's own plan won by 2x (n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.7 tok/s, prompt 2146 vs 1033, whole conversation 52 % shorter; one model, forecast for others)
+        # (more CPU layers vs the executor) and ignored the plugin's -ub and long-prompt GPU block. Measured on the PC the plugin's own plan won by 2x (n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033 tok/s (means of 2 runs per arm); one model, forecast for others)
         return (f"moe-cache: the model nearly fits the GPU: the plugin's own plan keeps {a.floor_counts[1]} expert layers on the CPU against plain llama.cpp's {a.floor_counts[0]} "
                 "(room for its long-prompt block), and it runs: with its expert executor and long-prompt block it was faster there on our PC "
-                "(n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.7 tok/s, prompt 2146 vs 1033, whole conversation 52 % shorter; one model, forecast for others). --stock runs plain llama-server; --no-floor gives the old rule")
+                "(n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033 tok/s (means of 2 runs per arm); one model, forecast for others). --stock runs plain llama-server; --no-floor gives the old rule")
     if ncmoe_p > ncmoe * PLUGIN_EXECUTOR_BEST_GAIN:
         # LAUNCHER-1675: --no-floor, --exact, and a plugin plan beyond the measured ratio (ENGPICK_MAX_RATIO) still reach this old rule
         # LAUNCHER-1236 (PC, RX 9070 XT 16 GB, 35B-A3B IQ3_XXS, 64k 6-turn, b12207, n=1 = forecast): stock --n-cpu-moe 3 / -ub 2048 / f16 decoded 98.2 and read prompts at 2603 tok/s;
