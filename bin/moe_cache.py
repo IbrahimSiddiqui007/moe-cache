@@ -4252,6 +4252,8 @@ SERVER_HELP = """\
 --always-plugin  use the plugin even where the launcher would run stock llama-server (a model that fits in the memory the server may use and whose experts
            all fit the GPU, or that only nearly fits the GPU; a model that fits but keeps expert layers on the CPU already runs the plugin)
 --stock    run stock llama-server without the plugin whatever the model's size (to compare stock and moe-cache on the same model)
+--no-ckpt-reserve  in --agent mode, do not keep host RAM free for llama-server's context checkpoints (the launcher's 8 x one checkpoint at --ctx);
+           the old 1 GiB stays ("context checkpoints:" line at start)
 --no-floor  do not hold the plan to plain llama.cpp's own plan. By default the launcher also plans the model the way --stock would and never keeps more expert layers
            on the CPU, a bigger -ub (without a measured win) or a smaller KV type (without a reason) than that plan: the plugin then takes llama.cpp's placement and keeps
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
@@ -4681,6 +4683,7 @@ def parse_server(argv):
     ap.add_argument("--lan-address", default=None)          # with --lan: which private address of this PC (default: the first one found)
     ap.add_argument("--allow-public", action="store_true")  # lets --host / --lan listen on a public (internet) address; off by default
     ap.add_argument("--stock", action="store_true")
+    ap.add_argument("--no-ckpt-reserve", dest="no_ckpt_reserve", action="store_true")      # LAUNCHER-1650: agent mode keeps 1 GiB, not the checkpoints' size
     ap.add_argument("--no-floor", dest="no_floor", action="store_true")      # LAUNCHER-1646: do not hold the plan to plain llama.cpp's own plan
     ap.add_argument("--agent", action="store_true"); ap.add_argument("--no-warm", action="store_true"); ap.add_argument("--no-starter", action="store_true"); ap.add_argument("--api-key", default=os.environ.get("LLAMA_API_KEY"))
     ap.add_argument("--mtp", action="store_true", default=None); ap.add_argument("--no-mtp", dest="mtp", action="store_false")
@@ -10599,7 +10602,10 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
         say(reach)
     # critic d76e9601 N1 (main 12-23): the checkpoint reserve is for agent mode only (its 8 checkpoints per conversation); outside agent mode it would size the expert
     # cache about 2 GiB smaller from the first turn for llama-server's default 32 checkpoints, a default change that is the owner's (NEEDS_OWNER line by main)
-    ck = ckpt[0] if (ckpt and a.agent) else 0
+    ck = ckpt[0] if (ckpt and a.agent and not getattr(a, "no_ckpt_reserve", False)) else 0
+    if ckpt and a.agent and getattr(a, "no_ckpt_reserve", False) and not stock:          # LAUNCHER-1650 (rule 6): the reserve's own off flag
+        say(f"moe-cache: context checkpoints: no host RAM kept free for them (--no-ckpt-reserve): agent mode keeps its old 1 GiB; up to {ckpt[1]} checkpoints "
+            f"of about {ckpt[2]:.0f} MiB each ({ckpt[0] / 1024:.2f} GiB) can then shrink the expert cache as they grow")
     if ck and not stock:
         a.ckpt_reserve = ckpt
         say(f"moe-cache: context checkpoints: up to {ckpt[1]} per conversation, about {ckpt[2]:.0f} MiB each at this context (the model's "
