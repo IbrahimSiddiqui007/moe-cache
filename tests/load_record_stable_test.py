@@ -198,6 +198,20 @@ try:
             store = saved_store
         return seq
 
+    # the PC's own loads, each under the engine that ran it: the smoke's plain llama-server loads (the last stored: 676), then newdef run 1's plugin load (545.1)
+    st0 = tempfile.mkdtemp(dir=tmp)
+    saved_store, store = store, st0
+    try:
+        seq = [start()]
+        lr.save(st0, GID, BUILD, MID, 65536, 2048, ("f16", "f16"), "stock", False, {"buffers": {"compute_mib": 676.0, "context_mib": 1531.2, "at": "smoke"}})
+        seq.append(start())
+        lr.save(st0, GID, BUILD, MID, 65536, 2048, ("f16", "f16"), "plugin", False, {"buffers": {"compute_mib": 545.1, "context_mib": 1531.2, "at": "run1"}})
+        seq.append(start())
+    finally:
+        store = saved_store
+    check(seq == [("stock", 8), ("plugin", 7), ("plugin", 6)],
+          f"the PC's loads, each under its engine: stock 8, then the plugin with stock's figure (7), then with its own (6), as the release notes say ({seq})")
+
     for name, model, room in (("Qwen3.6-35B-A3B twin", TWIN, "13.75"), ("synthetic 40-layer MoE", SYN, "14.0")):
         for seed in (("plugin", 400.0), ("stock", 400.0)):
             seq = loop(model, room, seed)
