@@ -2144,8 +2144,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         # LAUNCHER-1690 C: on Windows with an AMD / Intel card nothing was ever learned before (the overhead came only from exit tables), and 0 spilled a
         # 3-layer plan into shared memory: until this machine's first load is learned (at ready time), our PC's figure stands in
         gap = room_gap_first_start_mib() * MiB
-        note("gpu_overhead_mib", gap / MiB, "constant", f"our PC's figure (RX 9070 XT, Windows, Vulkan: the overhead a load held beyond its buffers; "
-             f"MOE_CACHE_ROOM_GAP_MIB to change, 0 = none) until this machine's first load is learned")
+        _src = ("your MOE_CACHE_ROOM_GAP_MIB" if os.environ.get("MOE_CACHE_ROOM_GAP_MIB", "").strip()
+                else "our PC's figure (RX 9070 XT, Windows, Vulkan: the overhead a load held beyond its buffers; MOE_CACHE_ROOM_GAP_MIB to change, 0 = none)")
+        note("gpu_overhead_mib", gap / MiB, "user" if _src.startswith("your") else "constant", f"{_src}, until this machine's first load is learned")
     else:
         gap = 0.0
         note("gpu_overhead_mib", 0, "constant", f"none counted for this free figure ({free_source or 'given'}); no load recorded here")
@@ -2487,7 +2488,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             **({"ub_over": ub_over} if ub_over else {})}
 
 
-ROOM_GAP_FIRST_START_MIB = 600      # LAUNCHER-1690 C: our PC's figure (Part 0c laptop replay: the overhead that brings the unpinned plan to the 5 layers that do not spill); a forecast until the PC test
+ROOM_GAP_FIRST_START_MIB = 0        # LAUNCHER-1690 C: off until the PC test (Part 4b) measures this machine class's figure (forecast from a laptop replay: about 600 MiB); turning it on is a default change
 
 
 def room_gap_first_start_mib():
