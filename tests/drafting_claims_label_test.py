@@ -82,6 +82,10 @@ for cid, rid, want, what in (("a4", "r4", False, "F9: a run with an MTP arm cann
     _c = {"id": cid, "title": "Qwen3.6-35B-A3B", "runs": [rid], "drafting": "off"}
     check((m.claim_drafting_problem(_c, RUNS) is None) == want, what + f" ({m.claim_drafting_problem(_c, RUNS)})")
 check(m.claim_drafting_problem({"id": "g6", "title": "GLM-5.3-Flash", "runs": ["r6"], "drafting": "mtp on"}, RUNS) is not None, "F9: a GLM claim saying MTP on whose run says mtp no fails")
+RUNS["r7"] = {"settings": {"mtp": "no", "command_line": "llama-server -m m.gguf --spec-type ngram-simple -c 65536"}}
+check(m.claim_drafting_problem({"id": "a7", "title": "Qwen3.6-35B-A3B", "runs": ["r7"], "drafting": "off"}, RUNS) is not None, "a drafting-off claim whose run's command line has --spec-type ngram-simple fails")
+RUNS["r8"] = {"settings": {"mtp": "no", "command_line": "llama-server -m m.gguf -c 65536 -fa on"}}
+check(m.claim_drafting_problem({"id": "a8", "title": "Qwen3.6-35B-A3B", "runs": ["r8"], "drafting": "off"}, RUNS) is None, "mtp no and no --spec-type on the command line: drafting off is proven")
 with tempfile.TemporaryDirectory() as _d:     # F10: set the field on an existing claim with the tool
     os.makedirs(os.path.join(_d, "claims")); os.makedirs(os.path.join(_d, "runs"))
     _src = "---\nid: \"x1\"\nruns: []\ncells: []\nvalid_moe_cache: [\"0.3.10\", \"0.3.10\"]\nvalid_llama_builds: [1, 1]\nwithdrawn: \"\"\nextra_key: 5\n---\n# Qwen3.6-35B-A3B decode\n\nbody\n"

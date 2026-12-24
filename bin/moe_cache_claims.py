@@ -625,6 +625,9 @@ def claim_drafting_problem(c, runs):
             return f"{c['id']}: run {rid} does not record whether MTP was on (settings.mtp: {mtp!r}), so the claim cannot say drafting {d}"
         if d == "off" and on:
             return f"{c['id']}: says drafting off but run {rid} records mtp {mtp!r}"
+        cl = str(((runs.get(rid) or {}).get("settings") or {}).get("command_line", ""))
+        if d == "off" and re.search(r"--spec-type[= ]\S*(?:ngram|draft)", cl):       # main ruling 12-24: drafting off means no n-gram drafting either
+            return f"{c['id']}: says drafting off but run {rid}'s command line drafts ({re.search(r'--spec-type[= ]\S*', cl).group(0)})"
         if d == "mtp on" and off:
             return f"{c['id']}: says MTP on but run {rid} records mtp {mtp!r}"
     return None
