@@ -214,23 +214,109 @@ def ingest_issue(body, number, bdir=BENCH, machine=None, write=True):
 SETTING_FIELDS = (("ctx", "ctx"), ("-ub", "ubatch"), ("n-cpu-moe", "n_cpu_moe"), ("GPU expert layers", "gpu_expert_layers"), ("KV", "kv_type_k"))
 
 
-def _ot_cpu_expert_layers(cmd):
-    """The block numbers a command line's `-ot blk\\.(a|b|...)\\.ffn_..._exps...=CPU` rules put on the CPU (explicit lists only), or None."""
+# the two shapes a block's expert weights come in (separate gate / up, or one fused gate_up), each with its down tensor
+_EXP_SHAPES = (("ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"), ("ffn_gate_up_exps", "ffn_down_exps"))
+
+
+def _int_or_none(x):
+    """critic c5b80c53 N2 (e): a count stored as a string ("0", "12") is read as the number; anything else is None."""
+    if isinstance(x, bool):
+        return None
+    if isinstance(x, int):
+        return x
+    if isinstance(x, str) and re.fullmatch(r"\s*[0-9]+\s*", x):
+        return int(x)
+    return None
+
+
+def _cmd_tokens(cmd):
+    """The command line as tokens: a list as given (N2 (g)), a string split on white space with outer quotes taken off
+    (not shlex: the -ot regex's backslashes must stay)."""
+    if isinstance(cmd, (list, tuple)):
+        return [str(t) for t in cmd]
+    if not isinstance(cmd, str):
+        return []
+    return [t.strip("\"'") for t in cmd.split()]
+
+
+def _gguf_plan():
+    """planner/gguf_plan.py, the one reader of llama.cpp's tensor placement rules (shared with the launcher's placement line and its RAM figure)."""
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "planner")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import gguf_plan
+    return gguf_plan
+
+
+def _cpu_rules(cmd, ncmoe_setting=None):
+    """The command line's tensor placement rules in llama.cpp's order, as (compiled regex, goes to the CPU), read by gguf_plan.buft_override_rules
+    (-ot rules, several per token, and the rules --n-cpu-moe N / --cpu-moe add at their own place). None when the command line has no -ot rule (the recorded value stays),
+    "unreadable" when a rule cannot be read or is not a valid regex. An n_cpu_moe the record's settings hold but the command line does not is added after the -ot rules,
+    where llama.cpp puts the rules of that flag when the launcher passed it last."""
+    gp, toks = _gguf_plan(), _cmd_tokens(cmd)
+    if not any(t in ("-ot", "--override-tensor") or t.startswith("--override-tensor=") for t in toks):
+        return None
+    rules = gp.buft_override_rules(toks)
+    if rules is None:
+        return "unreadable"
+    if not any(t in ("--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe") or t.startswith(("--n-cpu-moe=", "-ncmoe=")) for t in toks):
+        rules = rules + [(r"blk\.%d" % k + gp.LLM_FFN_EXPS_REGEX, True) for k in range(_int_or_none(ncmoe_setting) or 0)]
+    try:
+        return [(re.compile(pat), cpu) for pat, cpu in rules]
+    except re.error:
+        return "unreadable"
+
+
+def _on_cpu(rules, name):
+    """llama.cpp's rule: the first pattern that matches the tensor name decides its buffer (later ones are not read)."""
+    for rx, cpu in rules:
+        if rx.search(name):
+            return cpu
+    return False
+
+
+def _ot_cpu_expert_layers(cmd, n_layer=None, ncmoe_setting=None):
+    """The block numbers whose expert weights the command line's -ot rules (with any --n-cpu-moe / --cpu-moe among them) put on the CPU,
+    as llama.cpp reads them: each rule a regex, the first match per tensor wins (critic c5b80c53 N2: ranges, classes, single blocks,
+    several rules per token, rules for other tensors and a later =CPU no longer misread). None when there is no -ot rule (or no n_layer to test against);
+    "partial" when a block has only part of its expert weights on the CPU, or the two tensor shapes disagree (N2 (f)): the count is then not knowable."""
+    rules = _cpu_rules(cmd, ncmoe_setting)
+    if rules is None or rules == "unreadable" or not isinstance(n_layer, int) or n_layer <= 0:
+        return None if rules is None or not isinstance(n_layer, int) else "partial"
     found = set()
-    for m in re.finditer(r"(?:-ot|--override-tensor)[ =]+\S*?blk\\?\.\(([0-9|]+)\)\\?\.ffn_\S*?_exps\S*?=CPU", cmd or ""):
-        found.update(int(x) for x in m.group(1).split("|") if x)
-    return found or None
+    for b in range(n_layer):
+        per_shape = []
+        for shape in _EXP_SHAPES:
+            on = [_on_cpu(rules, f"blk.{b}.{t}.weight") for t in shape]
+            per_shape.append(True if all(on) else False if not any(on) else None)
+        if None in per_shape or per_shape[0] != per_shape[1]:
+            return "partial"
+        if per_shape[0]:
+            found.add(b)
+    return found
+
+
+def _settings_dict(x):
+    """N2 (g): run settings that are not a dict (a string, a list) count as none."""
+    return x if isinstance(x, dict) else {}
 
 
 def _gpu_expert_layers(rs, top):
-    """critic 94e3c005 F2: a record whose gpu_expert_layers was derived as n_layer - n_cpu_moe ignored the -ot rule; count the -ot CPU layers instead
-    (records are content-hashed and never edited: the board reads the truth from the recorded command line)."""
+    """critic 94e3c005 F2: a record whose gpu_expert_layers was derived as n_layer - n_cpu_moe ignored the -ot rule; count the CPU blocks of the recorded
+    command line instead (records are content-hashed and never edited: the board reads the truth from the recorded command line). The recorded value stays
+    when the command line has no -ot rule; "not recorded" when the rules leave a block partly on the CPU or cannot be read (critic c5b80c53 N2)."""
+    rs, top = _settings_dict(rs), _settings_dict(top)
     v = rs.get("gpu_expert_layers", top.get("gpu_expert_layers"))
-    n = rs.get("n_layer", top.get("n_layer"))
-    cpu = _ot_cpu_expert_layers(rs.get("command_line") or top.get("command_line"))
-    if cpu and isinstance(n, int) and not rs.get("n_cpu_moe", top.get("n_cpu_moe")):
-        return n - len({b for b in cpu if b < n})
-    return v
+    n = _int_or_none(rs.get("n_layer", top.get("n_layer")))
+    cmd = rs.get("command_line") or top.get("command_line")
+    if _cpu_rules(cmd) is None:
+        return v
+    cpu = _ot_cpu_expert_layers(cmd, n, rs.get("n_cpu_moe", top.get("n_cpu_moe")))
+    if cpu is None:
+        return v
+    if cpu == "partial":
+        return NR
+    return n - len(cpu)
 
 
 def _arm_settings(rec, arm):

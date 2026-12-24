@@ -498,10 +498,37 @@ check(_mcc.setting_of(_r3) == "ctx 65536, -ub 128, n-cpu-moe 0, GPU expert layer
 _srv = "llama" + "-server"   # spelled in two parts: the laptop guard reads a whole server command in a file as a model run
 _cmd = _srv + " -m x.gguf --n-cpu-moe 0 -ot " + r"blk\.(0|1|2|3|4|5|18|19|20|21)\.ffn_(gate_up|gate|up|down)_exps\.weight=CPU" + " --cache-ram 2048"
 _r4 = {"settings": {"ctx": 512, "n_layer": 24, "n_cpu_moe": 0, "gpu_expert_layers": 24}, "protocol": {}, "runs": [{"arm": "a", "settings": {"n_layer": 24, "n_cpu_moe": 0, "gpu_expert_layers": 24, "command_line": _cmd}}]}
-check(_mcc._ot_cpu_expert_layers(_cmd) == {0, 1, 2, 3, 4, 5, 18, 19, 20, 21} and "GPU expert layers 14" in _mcc.setting_of(_r4, "a"),
+check(_mcc._ot_cpu_expert_layers(_cmd, 24) == {0, 1, 2, 3, 4, 5, 18, 19, 20, 21} and "GPU expert layers 14" in _mcc.setting_of(_r4, "a"),
       f"F2: GPU expert layers counts the -ot CPU blocks of the recorded command line [{_mcc.setting_of(_r4, 'a')}]")
 _r4["runs"][0]["settings"]["command_line"] = _srv + " -m x.gguf --n-cpu-moe 0"
 check("GPU expert layers 24" in _mcc.setting_of(_r4, "a"), "F2: no -ot rule: the recorded value stays")
+
+
+# critic c5b80c53 N2: -ot read as llama.cpp reads it (each rule a regex, first match per tensor wins, --n-cpu-moe / --cpu-moe rules in their place)
+_R = 'blk\\.(0|1|2|3|4|5|18|19|20|21)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU'
+_g = lambda cmd, **s: _mcc._gpu_expert_layers(dict(n_layer=24, gpu_expert_layers=24, command_line=cmd, **s), {})
+check(_g(f"srv -m x -ot {_R} -c 512", n_cpu_moe=0) == 14, "N2 existing record: 24 - 10 = 14")
+check(_g("srv -m x", n_cpu_moe=0) == 24, "N2 no -ot: recorded value stays")
+check(_g(r"x -ot blk\.(0|1)\.ffn_.*_exps=CPU,blk\.(2|3)\.ffn_.*_exps=CPU") == 20, "N2 (a) two rules in one token: both counted")
+check(_g(r"x -ot blk\.(0|1)\.ffn_up_exps=Vulkan0,blk\.(9)\.attn=CPU") == 24, "N2 (b) a GPU rule then a CPU rule for attention: no expert block on the CPU")
+check(_g(r"x -ot blk\.[0-9]\.ffn_.*_exps=CPU") == 14, "N2 (c) class regex [0-9]: 10 blocks")
+check(_g(r"x -ot blk\.(1[0-9]|2[0-3])\.ffn_.*_exps=CPU") == 10, "N2 (c) range alternation 10-23: 14 blocks")
+check(_g(r"x -ot blk\.7\.ffn_.*_exps=CPU") == 23, "N2 (c) single block without brackets")
+check(_g(r"x -ot exps=CPU") == 0, "N2 (c) bare exps=CPU: every block")
+check(_g(rf"x --n-cpu-moe 3 -ot blk\.(20|21)\.ffn_.*_exps=CPU", n_cpu_moe=3) == 19, "N2 (d) -ot with --n-cpu-moe 3 on the command line: 5 blocks")
+check(_g(rf"x -ot blk\.(20|21)\.ffn_.*_exps=CPU", n_cpu_moe=3) == 19, "N2 (d) -ot with n_cpu_moe 3 only in the settings: 5 blocks")
+check(_g(rf"x -ot blk\.(0|1)\.ffn_.*_exps=CPU", n_cpu_moe="0") == 22, "N2 (e) n_cpu_moe stored as the string '0'")
+check(_mcc._gpu_expert_layers({"n_layer": "24", "command_line": rf"x -ot blk\.(0|1)\.ffn_.*_exps=CPU"}, {}) == 22, "N2 (e) n_layer as a string")
+check(_g(r"x -ot blk\.(0|1)\.ffn_up_exps=CPU") == _mcc.NR, "N2 (f) only one expert tensor of a block on the CPU: not recorded, not a whole block")
+check(_g(r"x -ot blk\.(0|1)\.ffn_(gate|up|down)_exps=CPU") == _mcc.NR, "N2 (f) the separate shape on the CPU but not a fused gate_up: not knowable -> not recorded")
+check(_g(["srv", "-ot", _R]) == 14, "N2 (g) command_line as a list")
+check(_mcc._gpu_expert_layers("ctx 512", {"n_layer": 24, "gpu_expert_layers": 24, "command_line": "x -ot " + _R}) == 14, "N2 (g) run settings as a string: the record's settings are read")
+check(_g(r"x -ot blk\.(0|1)\.ffn_.*_exps=CPU -ot blk\.(0|5)\.ffn_.*_exps=Vulkan0") == 22, "N2 first match wins across two -ot flags")
+check(_g(r"x -ot blk\.(0|5)\.ffn_.*_exps=Vulkan0 -ot blk\.(0|1)\.ffn_.*_exps=CPU") == 23, "N2 first match wins: block 0 stays on the GPU")
+check(_g(r"x --override-tensor=blk\.(0|1)\.ffn_.*_exps=CPU") == 22, "N2 --override-tensor=VALUE form")
+check(_g(r"x -ot blk\.((0|1)\.ffn_.*_exps=CPU") == _mcc.NR, "N2 a broken regex: not recorded")
+check(_g(r"x -ot blk\.(30|31)\.ffn_.*_exps=CPU") == 24, "N2 blocks at or above n_layer are not counted")
+check(_mcc._gpu_expert_layers({"gpu_expert_layers": 24, "command_line": "x -ot " + _R}, {}) == 24, "N2 no n_layer: the recorded value stays")
 
 print("bench-record test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)
