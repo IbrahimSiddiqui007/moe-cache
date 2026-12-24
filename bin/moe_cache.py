@@ -5376,6 +5376,22 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
     return ",".join(d[0] for d in real), ", ".join(d[1].strip() for d in real), [d[0] for d in devs]
 
 
+# LAUNCHER-1675 (n1224engpick, PC 12-24): the largest plugin / plain llama.cpp ratio of CPU expert layers measured as a plugin win where the model nearly fits the GPU
+# (7 vs 4, Qwen3.6-35B-A3B UD-IQ3_XXS 64k: decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033). A plan with more CPU layers than that is not measured, so the old rule keeps plain llama-server.
+ENGPICK_MAX_RATIO = 7 / 4
+
+
+def nearly_fits_engine(ncmoe, ncmoe_p, a):
+    """LAUNCHER-1675 (v0.3.10.4): which engine a model that nearly fits the GPU gets. ncmoe: plain llama.cpp's CPU expert layers; ncmoe_p: the plugin's own plan's.
+    -> "fits" (the plugin keeps no more than PLUGIN_EXECUTOR_BEST_GAIN x: the usual plugin rule), "plugin-own" (up to ENGPICK_MAX_RATIO, measured: the plugin's own plan),
+    "stock" (the old rule: --exact, or a plugin plan beyond the measured ratio)."""
+    if ncmoe <= 0 or ncmoe_p <= ncmoe * PLUGIN_EXECUTOR_BEST_GAIN:
+        return "fits"
+    if getattr(a, "exact", False):
+        return "stock"
+    return "plugin-own" if ncmoe_p <= ncmoe * ENGPICK_MAX_RATIO + 1e-9 else "stock"
+
+
 def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0):
     """v0.3.8, laptop evidence (RTX 4060 8 GB, Qwen3.6-35B-A3B IQ3_XXS, 30 expert layers on the CPU, 32k chat, A B B A): a model that fits in RAM but not in VRAM decodes
     faster through the plugin's executor than through stock llama-server: +10 to +29 % in all six paired band comparisons (mean +15 %; 8k probe +26 %), prompt speed about 10 %
@@ -5423,12 +5439,21 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0)
         return None                                       # dense, unreadable or no planner answer: stock stays
     if ncmoe <= 0:
         return None                                       # every expert fits the GPU: nothing for the executor to do
+    if ncmoe_p > ncmoe * PLUGIN_EXECUTOR_BEST_GAIN and nearly_fits_engine(ncmoe, ncmoe_p, a) == "plugin-own":
+        # LAUNCHER-1675 (v0.3.10.4 point fix): the rule below gave this model to plain llama-server judging decode only (more CPU layers vs the executor) and ignored the
+        # plugin's -ub and long-prompt GPU block. Measured on the PC the plugin's own plan won by 2x (n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033 tok/s (means of 2 runs per arm); one model, forecast for others)
+        return (f"moe-cache: the model nearly fits the GPU: the plugin's own plan keeps {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} "
+                "(room for its long-prompt block), and it runs: with its expert executor and long-prompt block it was faster there on our test PC "
+                "(n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033 tok/s (means of 2 runs per arm); one model, forecast for others). --stock runs plain llama-server")
     if ncmoe_p > ncmoe * PLUGIN_EXECUTOR_BEST_GAIN:
+        # LAUNCHER-1675: --exact and a plugin plan beyond the measured ratio (ENGPICK_MAX_RATIO) still reach this old rule
         # LAUNCHER-1236 (PC, RX 9070 XT 16 GB, 35B-A3B IQ3_XXS, 64k 6-turn, b12207, n=1 = forecast): stock --n-cpu-moe 3 / -ub 2048 / f16 decoded 98.2 and read prompts at 2603 tok/s;
         # the plugin plan (6 layers on the CPU, then the long-prompt mode) 92.5 / 1859. The executor would have to run the CPU layers ncmoe_p / ncmoe times faster than stock to
         # break even on decode; the best it was ever measured is +29 % (v0.3.8 laptop band, not reproduced on the release code), so a plan that moves more layers than that runs stock
         say(f"moe-cache: the model nearly fits the GPU: stock llama-server keeps {ncmoe} expert layers on the CPU, the plugin would keep {ncmoe_p} (room for its long-prompt block), "
-            f"more than its expert executor can make up (a launcher threshold, not a speed claim): plain llama-server runs it (--always-plugin keeps the plugin)")
+            f"more than its expert executor can make up (a launcher threshold, not a speed claim): plain llama-server runs it (--always-plugin keeps the plugin)"
+            + (f"; the plugin's own plan won on our test PC only up to {ENGPICK_MAX_RATIO:g}x the CPU layers (7 vs 4, LAUNCHER-1675), this one is {ncmoe_p} vs {ncmoe}: not measured"
+               if not getattr(a, "exact", False) else ""))
         return None
     return ("moe-cache: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster "
             "than stock llama-server, but a later re-run on the release code did not reproduce that, so on your machine it can be slower). --stock runs plain llama-server instead (MOE_CACHE_STOCK_WHEN_FITS=1 does the same)")
