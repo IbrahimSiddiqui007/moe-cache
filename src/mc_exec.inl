@@ -601,9 +601,18 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
                     continue;
                 }
             }
+            if (e == -1) {              // ggml-cpu.c: id -1 is a valid "no pick" (row zeroed, work goes on): the same here, never a failure
+                memset((char *) nd->data + (size_t) slot * nd->nb[1] + (size_t) t * nd->nb[2], 0, (size_t) w->ne[1] * sizeof(float));
+                continue;
+            }
             if (e < 0 || e >= w->ne[2]) {
-                fprintf(stderr, "moe-cache: expert id %d out of range\n", e);
-                abort();
+                // CACHE-693: bad router data (below -1 or past the last expert), not a bookkeeping error. be_compute_run's group scan already failed the graph before any op ran
+                // (stock ops assert on such an id); this is the second guard: the pick's row is zeroed (memory stays safe) and be_compute fails the graph
+                if (mcreadfail::bad_id_count()++ == 0) {
+                    fprintf(stderr, "moe-cache: expert id %d out of range (0..%d) in %s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n", e, (int) w->ne[2] - 1, w->name);
+                }
+                memset((char *) nd->data + (size_t) slot * nd->nb[1] + (size_t) t * nd->nb[2], 0, (size_t) w->ne[1] * sizeof(float));
+                continue;
             }
             int & ti_ = task_of[(size_t) e];
             // one column per token that picked this expert; a full task gets a second one for the same expert (an expert listed twice by one

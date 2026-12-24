@@ -629,6 +629,14 @@ jobs:
           tests/dup_ids.sh granite.gguf 1 | tee poison_reads.txt
           grep -E "reads straight into place [1-9]" poison_reads/plugin.log
 
+      - name: A read buffer that cannot be allocated, and an out-of-range expert id, fail one request and the server keeps answering (CACHE-693)
+        env:
+          LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server
+          MOE_CACHE_LIB: ${{ github.workspace }}/build/libggml-moe-cache.so
+        run: |
+          IDENT_KEEP=alloc_fail tests/read_alloc_fail.sh granite.gguf alloc | tee alloc_fail.txt
+          IDENT_KEEP=id_fail tests/read_alloc_fail.sh granite.gguf id | tee id_fail.txt
+
       - name: Mutant check - the old direct read over the pages shared with neighbouring experts must fail the poisoned-reads step
         env:
           LLAMA_SERVER: ${{ github.workspace }}/llama.cpp/build/bin/llama-server

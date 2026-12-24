@@ -20,7 +20,7 @@ cpu_api_t & CPU() {
         cpu_api_t r;
         r.dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
         if (!r.dev) {
-            fprintf(stderr, "moe-cache: no CPU backend is loaded\n");
+            fprintf(stderr, "moe-cache: no CPU backend is loaded: the plugin needs llama.cpp's CPU backend (libggml-cpu). Use a llama.cpp build that includes it, or run with --stock; stopping at start-up\n");
             abort();
         }
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(r.dev);

@@ -47,7 +47,7 @@ public:
     void resize(size_t n) {
         if (n <= size_.load(std::memory_order_acquire)) return;
         if (n > CAPACITY) {
-            fprintf(stderr, "mc_stable_vec: requested size %zu exceeds capacity %zu\n", n, CAPACITY);
+            fprintf(stderr, "mc_stable_vec: requested size %zu exceeds the internal capacity %zu (a model with more experts than the plugin supports); stopping. Please report the model name, or run with --stock\n", n, CAPACITY);
             abort();
         }
         size_t have_chunks = published_chunks_.load(std::memory_order_relaxed);

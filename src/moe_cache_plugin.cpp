@@ -44,6 +44,7 @@
 #include "mc_ramcap.h"
 #include "mc_retry.h"
 #include "mc_readfail.h"
+#include "mc_readbuf.h"
 #include "mc_watchdog.h"
 #include "mc_sum_claim.h"
 #include "mc_profweight.h"
