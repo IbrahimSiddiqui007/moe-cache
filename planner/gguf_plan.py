@@ -2134,7 +2134,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         gap = measured["gap_mib"] * MiB
         how = measured.get("gap_mib_how")
         note("gpu_overhead_mib", gap / MiB, "measured", "what the free figure overstates (driver vs CUDA total, CUDA context, buffers made after load"
-             + (f"), learned at ready time: the free memory before a load minus after, minus its buffers; the largest of the last {how[1]} loads"
+             + (f"), learned at ready time: the free memory before a load minus after, minus its buffers; the largest of the last {how[1]} loads, a lone figure far above the rest left out; not in it: what the plugin allocates after the server is ready (its long-prompt block, the cache banks), which this plan counts itself"
                 + (f", measured {measured.get('gap_mib_at')}" if measured.get("gap_mib_at") else "")
                 if isinstance(how, (list, tuple)) and how and how[0] == "ready" else "), from the memory tables of the last load"))
     elif free_source in GAP_SOURCES:

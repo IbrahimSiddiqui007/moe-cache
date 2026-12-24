@@ -42,6 +42,15 @@ for i in range(8):
     lr.save_ready_gap(cache, "g", "b", "plugin", "room", 400.0)
 check(lr.lookup(cache, "g", "b", "m", 65536, 2048, ("f16", "f16"), "plugin", False, "room").get("gap_mib") == 400.0, "a large figure ages out after 8 more loads")
 
+# critic O1 (bf170fcd), its exact probe: ready 300, 450, 380, then an exit table of 250: the plan keeps 450 and the window keeps all four
+cache4 = tempfile.mkdtemp(prefix="lr1690p-")
+for v in (300.0, 450.0, 380.0):
+    lr.save_ready_gap(cache4, "g", "b", "stock", "room", v)
+lr.save(cache4, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, {"overhead": {"gap_mib": 250.0, "free_source": "room", "at": "exit"}}, free_source="room")
+e4 = lr._read(cache4)["overhead"][lr._key("g", "b", "stock", False, "room")]
+check(e4["gap_mib"] == 450.0 and e4["how"] == "ready" and [x[0] for x in e4["recent"]] == [300.0, 450.0, 380.0, 250.0],
+      f"critic O1 probe: ready 300/450/380 then exit 250 keeps 450 and all four ({e4})")
+
 # critic O2 (bf170fcd): one noisy read must not set the reserve for 8 loads
 check(lr.ready_gap(REC, None, None) is None and lr.READY_GAP_CAP_MIB == 1024, "the cap is 1024 MiB (the PC's figures are 300-600)")
 check(lr.plan_overhead([[300.0, "a", "ready"]] * 7 + [[900.0, "b", "ready"]])[0] == 300.0, "a lone 900 among seven 300s is left out: the plan counts 300")
