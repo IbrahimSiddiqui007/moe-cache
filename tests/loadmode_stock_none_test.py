@@ -67,6 +67,25 @@ mode, say = stage(extra=("--cache-ram", "2048", "-ot", "blk\\.0\\.ffn_.*=CPU"))
 check(mode == "mmap", f"an -ot of yours: mmap stays ({mode})")
 mode, say = stage(extra=("--cache-ram", "2048", "--no-mmap"))
 check("moe-cache: load:" not in say, "--no-mmap of yours: the rule says nothing")
-check(mc.LOAD_NONE_BY_RULE[0] is False, "not locked for the commit check: on Windows it may still step back to mmap (none raises private commit: 15.5 -> 16.8 GB on the PC)")
+check(mc.LOAD_NONE_BY_RULE[0] is False, "not locked for the commit check: on Windows it may still step back to mmap (none raises private commit: 15.1 -> 16.4 GiB on the PC)")
+# End to end (main 12-25): the whole launch plan on launch_plan_test's fake Windows and Linux machines with the Qwen3.6-35B-A3B header twin; the plugin is unavailable,
+# so the engine pick gives plain llama-server with expert layers on the CPU (the golden cases keep the plugin and never reach this rule)
+sys.path.insert(0, HERE)
+import launch_plan_test as lpt  # noqa: E402
+from twin35b import make_twin  # noqa: E402
+import re  # noqa: E402
+_keep_pick = mc.pick_lib
+try:
+    with tempfile.TemporaryDirectory() as _sd, tempfile.TemporaryDirectory() as _tmp:
+        _model = os.path.join(_sd, "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf"); make_twin(_model)
+        for _mach, _want in (("win", "none"), ("linux", "mmap")):
+            _r = lpt.run_case(_mach, ["--ram", "32", "--ctx", "65536"], [], _model, _tmp, call=lambda: setattr(mc, "pick_lib", lambda ls_: None))
+            _t = _r["stdout"] + _r["stderr"]
+            _lm, _nc = re.findall(r"--load-mode (\w+)", _t)[-1:], re.findall(r"--n-cpu-moe (\d+)", _t)[-1:]
+            _line = ("load: --load-mode none (default on the stock path" if _want == "none" else "load: --load-mode mmap kept on Linux") in _t
+            check(_r["rc"] == 0 and "engine: stock" in _t and _nc and int(_nc[0]) > 0 and _lm == [_want] and _line,
+                  f"end to end on {_mach}: stock engine, --n-cpu-moe {_nc}, --load-mode {_lm} (want {_want}) and its start line")
+finally:
+    mc.pick_lib = _keep_pick
 print("loadmode_stock_none_test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)
