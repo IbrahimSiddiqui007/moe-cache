@@ -529,7 +529,9 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
             mg = kv_other_margin(raw)
             out["compute_mib"], out["compute_mib_at"] = raw + mg, best[1].get("at")
             out["compute_from_kv"] = {"kv": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg}
-    o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
+    o = d["overhead"].get(_key(machine, build, engine, False, free_source))
+    if not (o and isinstance(o.get("gap_mib"), (int, float))) and str(engine or "stock") != "stock":
+        o = d["overhead"].get(_key(machine, build, "stock", False, free_source))      # LAUNCHER-1690: ready-time figures are learned on plain llama-server's loads only        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
     if o and isinstance(o.get("gap_mib"), (int, float)):
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")
         if o.get("how") == "ready":
@@ -885,8 +887,8 @@ def keep_largest_buffers_by_engine(old, new, engine):
     by = dict(o.get("by_engine") or {})
     eng = str(engine or "stock")
     prev = by.get(eng)
-    if prev is None and o and not o.get("by_engine"):
-        prev = o                      # an entry stored by v0.3.10.4 or older: its figure counts as one load of this engine
+    if prev is None and o and not o.get("by_engine") and str(o.get("engine") or eng) == eng:
+        prev = o                      # an entry stored by v0.3.10.4 or older: its figure counts as one load of the engine that stored it (outside review: not of whichever engine loads next)
     cur = keep_largest_buffers(prev, new)
     by[eng] = {k: v for k, v in cur.items() if k != "by_engine"}
     out = dict(by[eng])
@@ -946,6 +948,31 @@ def plan_overhead(recent):
         if srt[-1][0] > 2 * med and srt[-1][0] > 2 * srt[-2][0]:
             return srt[-2]
     return srt[-1]
+
+
+def ready_gap_why(rec, free_before_mib, free_after_mib):
+    """Why ready_gap gave None, in words for the start line (outside review: the line named the cap for every reason)."""
+    if free_before_mib is None or free_after_mib is None:
+        return "the free GPU memory could not be read " + ("before" if free_before_mib is None else "after") + " the load"
+    if not (rec or {}).get("model_mib"):
+        return "llama-server printed no model buffer size"
+    used = sum(float(rec.get(k) or 0.0) for k in ("model_mib", "context_mib", "compute_mib", "draft_mib"))
+    gap = float(free_before_mib) - float(free_after_mib) - used
+    return (f"{gap:.0f} MiB is outside 0..{READY_GAP_CAP_MIB} MiB (another program took or freed GPU memory during the load)")
+
+
+def process_gap(rec, dedicated_mib):
+    """LAUNCHER-1690, Windows: what llama-server itself holds in dedicated GPU memory (the '\\GPU Process Memory' counter of its own process, read after it is
+    ready) minus the buffers its log printed. Only this process is in that figure, so other programs' growth cannot enter it. None when a figure is missing or
+    the result is outside 0..READY_GAP_CAP_MIB."""
+    try:
+        if dedicated_mib is None or not (rec or {}).get("model_mib"):
+            return None
+        used = sum(float(rec.get(k) or 0.0) for k in ("model_mib", "context_mib", "compute_mib", "draft_mib"))
+        gap = float(dedicated_mib) - used
+    except (TypeError, ValueError):
+        return None
+    return round(gap, 1) if 0 <= gap <= READY_GAP_CAP_MIB else None
 
 
 def merge_overhead(old, gap_mib, at, how):
@@ -1109,6 +1136,10 @@ class Recorder:
         ent = entries(rec, c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), c.get("gpu_expert_mib"), c.get("free_plan_mib"), c.get("free_source"),
                       n_cpu_moe=c.get("n_cpu_moe"), free_now_mib=c.get("free_now_mib"))
         self.note = ent.get("why_not") or self.note
+        if self.saved:                         # LAUNCHER-1688/1690 (outside review): finish runs at "model loaded" and again at exit; one run enters the buffer window once,
+            ent.pop("buffers", None)           # and its exit-table overhead only when no ready-time figure was stored for it
+        if c.get("ready_gap_saved"):
+            ent.pop("overhead", None)
         fit = None
         want_probe = False
         if isinstance(ent.get("buffers"), dict) and ent["buffers"].get("compute_mib") and c.get("fit_probe") and other_build_fit_on():

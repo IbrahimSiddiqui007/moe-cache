@@ -3384,30 +3384,49 @@ def free_before_load(machine, fallback):
         return fallback
 
 
-def learn_ready_gap(rec):
-    """LAUNCHER-1690: after "model loaded", what the load held on the GPU beyond its printed buffers (planner/load_record.py ready_gap), stored for the next start
-    of this machine, build and engine (the largest of its last 8) and said in one line. The overhead was learned before only from the exit table of a stock,
-    MTP-off first load, so on most machines (servers stopped by a kill, MTP on, the plugin) it was never learned and the plan counted none."""
+def learn_ready_gap(rec, dedicated_mib=None):
+    """LAUNCHER-1690: after "model loaded", what the load held on the GPU beyond its printed buffers, stored for the next start of this machine and build (the
+    largest of its last 8, a lone outlier left out) and said in one line. Learned on plain llama-server's loads only: the plugin allocates its long-prompt block and
+    cache banks after the server is ready, which would read as overhead (the plugin's plan reads plain llama-server's figure). Two readings:
+    - dedicated_mib given (Windows: llama-server's own '\\GPU Process Memory' dedicated usage, read after ready by the room watch): that minus the buffers;
+    - else the machine's free memory just before the server started minus after the load (nvidia-smi, amdgpu sysfs), minus the buffers.
+    Windows AMD / Intel cards have no free-memory reading (free_vram_bytes is None there), so the first path is the one our test PC uses."""
     try:
         planner_path()
         import load_record as lr
         c = rec.ctx
-        before, reader = c.get("free_before_raw"), c.get("read_free_mib")
         last = getattr(rec, "last_rec", None)
-        if before is None or reader is None or not last:
+        if not last or c.get("ready_gap_saved"):
             return None
-        after = reader()
-        if not last.get("model_mib"):          # critic O6: say which buffer is missing, never drop it silently
+        if str(c.get("engine") or "stock") != "stock":
+            return None                        # the plugin's plan uses plain llama-server's figure (no line: nothing is wrong)
+        if not last.get("model_mib"):
             say("moe-cache: GPU overhead: not learned from this load (llama-server printed no model buffer size); the next start plans with what was learned before", err=True)
             return None
-        gap = lr.ready_gap(last, before, after)
+        used = sum(float(last.get(k) or 0) for k in ("model_mib", "context_mib", "compute_mib", "draft_mib"))
+        if dedicated_mib is not None:
+            gap, how = lr.process_gap(last, dedicated_mib), f"llama-server's own dedicated GPU memory {dedicated_mib:.0f} MiB minus its buffers {used:.0f} MiB"
+            why = None if gap is not None else f"{dedicated_mib - used:.0f} MiB is outside 0..{lr.READY_GAP_CAP_MIB} MiB"
+        else:
+            before, reader = c.get("free_before_raw"), c.get("read_free_mib")
+            if reader is None:
+                return None
+            after = reader() if before is not None else None
+            if before is None:
+                return None                    # this machine cannot read its free memory: Windows learns from the process counter instead (no line here)
+            gap = lr.ready_gap(last, before, after)
+            how = f"free memory before the load {before:.0f} MiB minus after {after if after is None else round(after)} MiB minus its buffers {used:.0f} MiB"
+            why = None if gap is not None else lr.ready_gap_why(last, before, after)
         if gap is None:
-            say(f"moe-cache: GPU overhead: not learned from this load (free before {before:.0f} MiB, after {after if after is None else round(after)} MiB, "
-                f"buffers {sum(float(last.get(k) or 0) for k in ('model_mib', 'context_mib', 'compute_mib', 'draft_mib')):.0f} MiB: outside 0..{lr.READY_GAP_CAP_MIB} MiB)", err=True)
+            say(f"moe-cache: GPU overhead: not learned from this load ({why}); the next start plans with what was learned before", err=True)
             return None
-        use = lr.save_ready_gap(c["cache_dir"], c["machine"], c["build"], c.get("engine"), c.get("free_source"), gap)
-        say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time (free memory before the load minus after, {c.get('free_source') or 'this reading'}); "
-            f"the next start plans with {use if use is None else round(use)} MiB (the largest of the last loads, one figure far above the rest left out)", err=True)
+        use = lr.save_ready_gap(c["cache_dir"], c["machine"], c["build"], "stock", c.get("free_source"), gap)
+        c["ready_gap_saved"] = True
+        if use is None:
+            say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time, but it could not be stored (the next start plans with what was learned before)", err=True)
+            return gap
+        say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time ({how}); "
+            f"the next start plans with {round(use)} MiB (the largest of the last loads, one figure far above the rest left out)", err=True)
         return gap
     except Exception as e:
         say(f"moe-cache: GPU overhead: not learned from this load ({type(e).__name__}: {e})", err=True)          # critic O6, rule 8: never silent
@@ -3461,9 +3480,9 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=Tr
                             "n_cpu_moe": None if "--moe-cache-mib" in cmd else int(n), "free_now_mib": free_before_load(machine, getattr(a, "plan_free_mib", None)),
                             # LAUNCHER-1690: the same reading, raw (None when the machine cannot read it), and a reader for after the load: the ready-time overhead
                             "free_before_raw": free_before_load(machine, None), "read_free_mib": (lambda: free_before_load(machine, None)),
-                            # the gap is learned only on the first load against the figure the plan used (a retry re-reads the memory; a projector's memory is not llama's)
-                            # and only on the stock engine without a GPU cache: the plugin's long-prompt block and llama.cpp's cache banks are allocated after load and would
-                            # read as overhead (the plan counts them itself)
+                            # the exit-table gap is learned only on the first load against the figure the plan used (a retry re-reads the memory; a projector's memory is not
+                            # llama's) and only on the stock engine without a GPU cache: the plugin's long-prompt block and llama.cpp's cache banks are allocated after load and
+                            # would read as overhead (the plan counts them itself). The ready-time gap (learn_ready_gap) keeps the same engine rule.
                             "free_plan_mib": free_plan if (runs[0] == 1 and engine == "stock" and not arg_after(cmd, "--mmproj", "-mm")
                                                            and "--moe-cache-mib" not in cmd) else None,
                             "free_source": getattr(a, "plan_free_source", None), "planned_compute": getattr(a, "planned_compute", None),
@@ -3845,6 +3864,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     b = rr.parse_load_buffers(seen.get("buf", []))
                     if b:
                         rr.measure_save(CACHE_DIR, cmd, dev, b, ded, sha)
+                    if rec is not None and ded is not None:
+                        learn_ready_gap(rec, dedicated_mib=ded)       # LAUNCHER-1690: Windows has no free-memory reading; llama-server's own counter instead
             threading.Thread(target=rr.watch_room, args=(p.pid, dev, CACHE_DIR, lambda m: say(m, err=True), lambda: p.poll() is None, lambda: seen["ready"]),
                              kwargs={"room_mib": REAL_ROOM.get("room_mib"), "others_mib": REAL_ROOM.get("others_mib"), "on_reading": first_reading}, daemon=True).start()
         except Exception:

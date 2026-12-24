@@ -2133,8 +2133,9 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     if measured.get("gap_mib") is not None:
         gap = measured["gap_mib"] * MiB
         how = measured.get("gap_mib_how")
-        note("gpu_overhead_mib", gap / MiB, "measured", "what the free figure overstates (driver vs CUDA total, CUDA context, buffers made after load"
-             + (f"), learned at ready time: the free memory before a load minus after, minus its buffers; the largest of the last {how[1]} loads, a lone figure far above the rest left out; not in it: what the plugin allocates after the server is ready (its long-prompt block, the cache banks), which this plan counts itself"
+        note("gpu_overhead_mib", gap / MiB, "measured", ("what a load holds on the GPU beyond the buffers llama-server prints (driver, context" if isinstance(how, (list, tuple)) and how and how[0] == "ready"
+             else "what the free figure overstates (driver vs CUDA total, CUDA context, buffers made after load")
+             + (f"), learned at ready time from plain llama-server's loads (llama-server's own GPU memory, or the free memory before a load minus after, minus its buffers); the largest of the last {how[1]} loads, a lone figure far above the rest left out; not in it: what the plugin allocates after the server is ready (its long-prompt block, the cache banks), which this plan counts itself"
                 + (f", measured {measured.get('gap_mib_at')}" if measured.get("gap_mib_at") else "")
                 if isinstance(how, (list, tuple)) and how and how[0] == "ready" else "), from the memory tables of the last load"))
     elif free_source in GAP_SOURCES:
@@ -2495,9 +2496,10 @@ def room_gap_first_start_mib():
     """LAUNCHER-1690 C: the overhead a plan on the room figure counts before this machine's first load is learned: MOE_CACHE_ROOM_GAP_MIB, else our PC's figure."""
     v = os.environ.get("MOE_CACHE_ROOM_GAP_MIB", "")
     try:
-        return max(0.0, float(v)) if v.strip() else float(ROOM_GAP_FIRST_START_MIB)
+        f = float(v) if v.strip() else float(ROOM_GAP_FIRST_START_MIB)
     except ValueError:
-        return float(ROOM_GAP_FIRST_START_MIB)
+        f = float(ROOM_GAP_FIRST_START_MIB)
+    return min(max(0.0, f), 4096.0) if math.isfinite(f) else float(ROOM_GAP_FIRST_START_MIB)      # outside review: inf / nan never reach the plan; 4 GiB at most
 
 
 def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):

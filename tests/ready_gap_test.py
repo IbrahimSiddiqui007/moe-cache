@@ -82,11 +82,13 @@ g = mc.learn_ready_gap(rec)
 check(g == round(15420.0 - 1700.0 - 13076.3, 1) and lr.lookup(cache2, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, "room").get("gap_mib") == g,
       f"learn_ready_gap stores the figure for the next start ({g})")
 check(any("GPU overhead: this load held" in x and "the next start plans with" in x for x in said), f"...and says it in one line ({said[-1:]})")
+check(mc.learn_ready_gap(rec) is None, "one run learns once (a second call for the same run stores nothing)")
+rec.ctx.pop("ready_gap_saved", None)
 rec.ctx["read_free_mib"] = lambda: 0.0
 check(mc.learn_ready_gap(rec) is None and any("not learned from this load" in x for x in said), "a figure outside the cap is not stored, and the line says so")
-said.clear(); rec.last_rec = dict(REC, model_mib=None)
+said.clear(); rec.ctx.pop("ready_gap_saved", None); rec.last_rec = dict(REC, model_mib=None)
 check(mc.learn_ready_gap(rec) is None and any("printed no model buffer size" in x for x in said), f"critic O6: no model buffer printed: the line says which ({said[-1:]})")
-said.clear(); rec.last_rec = REC; rec.ctx["read_free_mib"] = lambda: (_ for _ in ()).throw(OSError("no reading"))
+said.clear(); rec.ctx.pop("ready_gap_saved", None); rec.last_rec = REC; rec.ctx["read_free_mib"] = lambda: (_ for _ in ()).throw(OSError("no reading"))
 check(mc.learn_ready_gap(rec) is None and any("OSError" in x for x in said), f"critic O6: a failed reading is said, not silent ({said[-1:]})")
 
 # the plan row names a ready-time figure
@@ -129,6 +131,48 @@ if os.name != "nt":
     finally:
         if saved_env is not None:
             os.environ["MOE_CACHE_ROOM_GAP_MIB"] = saved_env
+
+# outside review (12-25), checked at the source: on Windows AMD / Intel free_vram_bytes() is None, so the free-memory path never fired on our test PC
+said.clear()
+cache5 = tempfile.mkdtemp(prefix="lr1690w-")
+recw = types.SimpleNamespace(ctx={"cache_dir": cache5, "machine": "g", "build": "b", "engine": "stock", "free_source": "room",
+                                  "free_before_raw": None, "read_free_mib": lambda: None}, last_rec=REC)
+check(mc.learn_ready_gap(recw) is None and not said, "Windows (no free reading): the ready-time call stores nothing and says nothing (the process counter comes next)")
+ded = sum(REC[k] for k in ("model_mib", "context_mib", "compute_mib")) + 420.0
+gw = mc.learn_ready_gap(recw, dedicated_mib=ded)
+check(gw == 420.0 and lr.lookup(cache5, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, "room").get("gap_mib") == 420.0,
+      f"Windows: llama-server's own dedicated memory minus its buffers is learned (420 MiB) ({gw})")
+check(any("llama-server's own dedicated GPU memory" in x for x in said), f"...and the line names that reading ({said[-1:]})")
+check(lr.lookup(cache5, "g", "b", "m", 65536, 2048, ("f16", "f16"), "plugin", False, "room").get("gap_mib") == 420.0,
+      "the plugin's plan reads plain llama-server's figure (ready-time figures are learned on stock loads only)")
+check(lr.process_gap(REC, ded + 5000) is None and lr.process_gap(REC, None) is None and lr.process_gap(dict(REC, model_mib=None), ded) is None,
+      "process_gap: over the cap, no counter, no model buffer: None")
+said.clear()
+recp = types.SimpleNamespace(ctx={"cache_dir": cache5, "machine": "g", "build": "b", "engine": "plugin", "free_source": "room"}, last_rec=REC)
+check(mc.learn_ready_gap(recp, dedicated_mib=ded + 900) is None and not said, "the plugin engine's own loads are not learned (its banks come after ready)")
+# reason-aware lines
+check("could not be read after" in lr.ready_gap_why(REC, 15000.0, None) and "no model buffer" in lr.ready_gap_why(dict(REC, model_mib=None), 15000.0, 1000.0)
+      and "outside 0..1024" in lr.ready_gap_why(REC, 16000.0, 0.0), "the not-learned line gives the real reason, never 'None MiB'")
+# one run enters the buffer window once (finish at ready and again at exit)
+cache6 = tempfile.mkdtemp(prefix="lr1690d-")
+rr_ = lr.Recorder({"cache_dir": cache6, "machine": "g", "build": "b", "model": "m", "ctx": 65536, "ub": 2048, "kv": ("f16", "f16"), "engine": "stock", "mtp": False})
+for ln in ("load_tensors:   Vulkan0 model buffer size =  5000.00 MiB", "llama_kv_cache:    Vulkan0 KV buffer size =   640.00 MiB",
+           "sched_reserve:    Vulkan0 compute buffer size =   811.70 MiB", "llama_context: n_ctx = 65536", "main: model loaded"):
+    rr_.feed(ln)
+rr_.finish(); rr_.finish()
+b6 = [v for v in lr._read(cache6)["buffers"].values() if isinstance(v, dict)]
+check(b6 and b6[0].get("loads") == 1, f"one run (finish at ready and at exit) counts as one load in the buffer window ({b6[0].get('loads') if b6 else None})")
+# a pre-1688 entry is seeded into its own engine's window only
+leg = {"compute_mib": 900.0, "context_mib": 1531.2, "at": "old", "engine": "stock"}
+pl = lr.keep_largest_buffers_by_engine(leg, {"compute_mib": 520.0, "context_mib": 1531.2, "at": "new"}, "plugin")
+check(pl["by_engine"]["plugin"]["compute_mib"] == 520.0, f"a v0.3.10.4 stock entry is not counted as a plugin load ({pl['by_engine']['plugin']['compute_mib']})")
+st = lr.keep_largest_buffers_by_engine(leg, {"compute_mib": 520.0, "context_mib": 1531.2, "at": "new"}, "stock")
+check(st["compute_mib"] == 900.0, "...but as one load of the stock engine that stored it")
+# MOE_CACHE_ROOM_GAP_MIB bounds
+for v, want in (("inf", 0.0), ("nan", 0.0), ("99999", 4096.0), ("-5", 0.0), ("300", 300.0)):
+    os.environ["MOE_CACHE_ROOM_GAP_MIB"] = v
+    check(gguf_plan.room_gap_first_start_mib() == want, f"MOE_CACHE_ROOM_GAP_MIB={v} -> {want} ({gguf_plan.room_gap_first_start_mib()})")
+os.environ.pop("MOE_CACHE_ROOM_GAP_MIB")
 
 print(f"ready gap: {len(fails)} failed")
 sys.exit(1 if fails else 0)
