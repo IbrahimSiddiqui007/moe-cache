@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix="mc-probe-util-") as td:
         mc.llama_candidates = lambda: [old_ls, new_ls]
         mc.shipped_apis = lambda: {"4"}
         mc.ls_api = lambda p: "4"
-        mc.ls_build = lambda p: 13565 if p == new_ls else None
+        mc.ls_build = lambda p, **kw: 13565 if p == new_ls else None
         mc._LS.clear()
         mc._LS.update({"path": old_ls, "source": "PATH", "done": True})
 

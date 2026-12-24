@@ -33,7 +33,7 @@ def run(mine, repo, llama, ls_b=None):
     old = (mc.urllib.request.urlopen, mc.VERSION, mc.ls_build, mc.say)
     out = []
     mc.urllib.request.urlopen, mc.VERSION = urlopen, mine
-    mc.ls_build = lambda p: ls_b
+    mc.ls_build = lambda p, **kw: ls_b
     mc.say = lambda m="": out.append(str(m))
     try:
         rc = mc.update_cmd(["--check", "--llama-server", sys.executable])       # an existing executable: shutil.which finds it
