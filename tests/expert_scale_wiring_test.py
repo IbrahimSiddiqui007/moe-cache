@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """ENGINE-1652 (critic 8ac795f5 B2): the expert-scale gates are wired where they must be. Fails when one of them is reverted:
-- the plugin's CPU executor (src/mc_exec.inl exec_eligible) refuses a graph whose MUL_MAT_ID carries any scale (it never applies them);
+- the plugin's CPU executor (src/mc_exec.inl exec_eligible) refuses a graph whose MUL_MAT_ID carries a scale it cannot apply (mcscale::exec_scale_ok:
+  any scale_b, or a scale_as of another type or shape), and applies scale_as itself after every op's dot products (exec_run_prepared, apply_scale_as; 2.1);
 - the hot-expert bank (src/mc_hybrid.inl) leaves a node with a per-expert scale to llama.cpp's CPU path (its ids are bank slots);
 - the long-prompt block (src/mc_backend.inl gpu_segment) collects the scales (pack_scales), packs them in the experts' order on upload
   (mcscale::gather, every split part, not shared), sizes the clone per packed slot, and falls back to whole uploads for a shape it does not know;
@@ -21,10 +22,15 @@ ex = src("mc_exec.inl")
 el = re.search(r"bool exec_eligible\(state_t & s, ggml_cgraph \* cg\) \{(.*?)\n\}", ex, re.S)
 check(bool(el), "exec_eligible found")
 body = el.group(1) if el else ""
-m_scale = re.search(r"if \(mcscale::has_scale\(nd\)\) \{[^}]*return false;", body, re.S)
-check(bool(m_scale), "exec_eligible: a MUL_MAT_ID with any scale returns false (mcscale::has_scale)")
+m_scale = re.search(r"if \(!mcscale::exec_scale_ok\(nd, GGML_TYPE_F32\)\) \{[^}]*return false;", body, re.S)
+check(bool(m_scale), "exec_eligible: a MUL_MAT_ID whose scale the executor cannot apply returns false (mcscale::exec_scale_ok)")
 if m_scale:
-    check(body.index("mcscale::has_scale(nd)") > body.index("if (nd->op != GGML_OP_MUL_MAT_ID)"), "exec_eligible: the scale test runs on every MUL_MAT_ID of the graph")
+    check(body.index("mcscale::exec_scale_ok(nd") > body.index("if (nd->op != GGML_OP_MUL_MAT_ID)"), "exec_eligible: the scale test runs on every MUL_MAT_ID of the graph")
+rp = ex[ex.index("void exec_run_prepared("):]
+rp = rp[:rp.index("\n}\n")]
+check(re.search(r"s\.pool->run\([^;]*;\s*for \(int k = 0; k < n; k\+\+\) \{\s*mcscale::apply_scale_as\(p\[k\]\.nd\);", rp) is not None,
+      "exec_run_prepared: apply_scale_as on every op of the job, right after the pool run (a fused pair: both)")
+check('o += " exec_scales=applied";' in ex, "the start-up line says exec_scales=applied")
 check('o += " expert_scales=packed2";' in ex and 'o += " expert_scales=packed";' not in ex, "the start-up line says expert_scales=packed2 (the launcher's lib_has_scale_pack reads it)")
 
 hy = src("mc_hybrid.inl")
@@ -43,8 +49,9 @@ check("pack_scales.count(src) ? 's'" in seg, "gpu_segment: the template key mark
 # critic 6bd4b4e1 F1: no silent ignore: the start line says refused, --fast / --hybrid say they do nothing there, the bank leaves scaled layers out
 st = src("mc_state.inl")
 check("scaled_layers.insert(" in st, "the tensor table read records the layers with per-expert scales")
-check('o += " executor=refused(' in ex and 'mcscale::exec_word(s.scaled_layers.size(), s.expert_layers.size()), "refused")' in ex and '" expert layers: they carry per-expert scales (ENGINE-1652)"' in ex,
-      "the start line: refused only when every expert layer is scaled (exec_word), else executor=on with 'not for N of M' (B1)")
+check('o += " executor=refused(' in ex and 'mcscale::exec_word(s.input_scaled_layers.size(), s.expert_layers.size()), "refused")' in ex and '" expert layers: they carry input scales (ENGINE-1652)"' in ex,
+      "the start line: refused only when every expert layer has input scales (exec_word), else executor=on with 'not for N of M' (B1, 2.1)")
+check('input_scaled_layers.insert(' in st, "the tensor table read records the layers with input scales (2.1)")
 check("mcscale::scale_tensor_name(tn)" in st and "expert_layers.insert(" in st and "ggml_type_size(gguf_get_tensor_type" not in st[st.index("scale_tensor_name(tn)") - 400:st.index("scale_tensor_name(tn)") + 200],
       "the table read counts any scale tensor by name, a scalar too (B3)")
 check("expert executor's reader threads started" in st, "the reader-thread line says what it reports (B2)")

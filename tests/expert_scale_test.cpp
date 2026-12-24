@@ -58,6 +58,52 @@ int main() {
           !mcscale::scale_tensor_name("blk.3.ffn_up_exps.weight") && !mcscale::scale_tensor_name("blk.3.attn_q.scale"),
           "scale_tensor_name: by name, a scalar scale tensor counts too (no size test), not other scales");
     check(mcscale::expert_weight_name("blk.7.ffn_gate_exps.weight") && !mcscale::expert_weight_name("blk.7.ffn_gate_exps.scale"), "expert_weight_name");
+    // ENGINE-1652 2.1: the executor's own scale pass (exec_scale_ok, apply_scale_as), the arithmetic of llama.cpp b13565's CPU kernel
+    {
+        const int F32 = 0, F16 = 1;
+        struct t2 { int op; int type; int64_t ne[4]; size_t nb[4]; void * data; t2 * src[10]; };
+        float wsc[4] = { 2.0f, 0.5f, -1.0f, 3.0f };                 // a per-expert [n_as = 4] weight scale
+        t2 sc = { 0, F32, { 4, 1, 1, 1 }, { 4, 16, 16, 16 }, wsc, {} };
+        t2 w = { 0, 99, { 8, 3, 4, 1 }, {}, nullptr, {} };          // weights: 8 in, 3 out, 4 experts
+        int32_t idv[2 * 2] = { 1, 3, -1, 0 };                       // 2 picks x 2 tokens; one pick -1 (skipped)
+        t2 ids = { 0, 2, { 2, 2, 1, 1 }, { 4, 8, 16, 16 }, idv, {} };
+        float out[3 * 2 * 2];
+        for (int i = 0; i < 12; i++) out[i] = 1.0f + (float) i;
+        t2 nd = { MMID, F32, { 3, 2, 2, 1 }, { 4, 12, 24, 48 }, out, {} };
+        nd.src[0] = &w; nd.src[2] = &ids; nd.src[3] = &sc;
+        check(mcscale::exec_scale_ok(&nd, F32), "exec_scale_ok: a per-expert F32 weight scale runs on the executor");
+        mcscale::apply_scale_as(&nd);
+        check(out[0] == 1.0f * 0.5f && out[2] == 3.0f * 0.5f && out[3] == 4.0f * 3.0f && out[5] == 6.0f * 3.0f, "apply_scale_as: token 0, picks 1 and 3 scaled by their experts");
+        check(out[6] == 7.0f && out[8] == 9.0f, "apply_scale_as: an id < 0 is left as it is (the CPU kernel skips it)");
+        check(out[9] == 10.0f * 2.0f && out[11] == 12.0f * 2.0f, "apply_scale_as: token 1, pick 1 (expert 0)");
+        float pcv[3 * 4];
+        for (int e = 0; e < 4; e++) for (int i = 0; i < 3; i++) pcv[e * 3 + i] = (float) (e + 1) * 10.0f + (float) i;
+        t2 pcs = { 0, F32, { 3, 4, 1, 1 }, { 4, 12, 48, 48 }, pcv, {} };
+        for (int i = 0; i < 12; i++) out[i] = 1.0f;
+        nd.src[3] = &pcs;
+        check(mcscale::exec_scale_ok(&nd, F32), "exec_scale_ok: a per-channel [n_out, n_as] scale");
+        mcscale::apply_scale_as(&nd);
+        check(out[0] == 20.0f && out[1] == 21.0f && out[2] == 22.0f && out[3] == 40.0f && out[5] == 42.0f, "apply_scale_as: per-channel, row by row of its expert");
+        float one = 0.25f;
+        t2 ss = { 0, F32, { 1, 1, 1, 1 }, { 4, 4, 4, 4 }, &one, {} };
+        for (int i = 0; i < 12; i++) out[i] = 4.0f;
+        nd.src[3] = &ss;
+        mcscale::apply_scale_as(&nd);
+        check(mcscale::exec_scale_ok(&nd, F32) && out[0] == 1.0f && out[11] == 1.0f && out[6] == 4.0f, "apply_scale_as: a scalar scales every row with an id >= 0");
+        t2 half = sc; half.type = F16;
+        nd.src[3] = &half;
+        check(!mcscale::exec_scale_ok(&nd, F32), "exec_scale_ok: a scale that is not F32 is refused");
+        t2 odd2 = sc; odd2.ne[0] = 3;
+        nd.src[3] = &odd2;
+        check(!mcscale::exec_scale_ok(&nd, F32), "exec_scale_ok: a vector of another length is refused");
+        nd.src[3] = &sc; nd.src[4] = &ss;
+        check(!mcscale::exec_scale_ok(&nd, F32), "exec_scale_ok: any scale_b (src[4]) is refused (the CPU kernel never reads it)");
+        nd.src[3] = nullptr; nd.src[4] = nullptr;
+        check(mcscale::exec_scale_ok(&nd, F32), "exec_scale_ok: no scale at all");
+        for (int i = 0; i < 12; i++) out[i] = 5.0f;
+        mcscale::apply_scale_as(&nd);
+        check(out[0] == 5.0f && out[11] == 5.0f, "apply_scale_as: no scale, no change");
+    }
     if (fails == 0) {
         printf("expert_scale: ok\n");
     }

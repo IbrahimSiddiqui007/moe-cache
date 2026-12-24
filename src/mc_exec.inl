@@ -256,10 +256,10 @@ bool exec_eligible(state_t & s, ggml_cgraph * cg) {
         if (it == s.by_tensor.end() || s.tensors[it->second]->repack) {
             return false;
         }
-        if (mcscale::has_scale(nd)) {
-            // ENGINE-1652 (critic 8ac795f5 B1/B1b): the executor computes each row with vec_dot straight into the result and never applies MUL_MAT_ID's
-            // quantization scales (src[3] scale_as, src[4] scale_b; llama.cpp's CPU kernel multiplies them in after the dot products). Any scale, a scalar
-            // too, keeps the whole graph on llama.cpp's own CPU path (Inkling 2 Mini UD-Q2_K_XL: Q2_0 / IQ experts with per-expert scales)
+        if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32)) {
+            // ENGINE-1652 2.1: the executor applies scale_as (src[3]) itself after the dot products (exec_run_prepared, mcscale::apply_scale_as), the
+            // CPU kernel's arithmetic. A scale_b (src[4]), which llama.cpp's CPU kernel never reads, or a scale of another type or shape keeps the whole
+            // graph on llama.cpp's own CPU path
             return false;
         }
         const ggml_type_traits_cpu * tt = cpu_traits(w->type);
@@ -720,6 +720,9 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
     }
     const uint64_t tp0 = etimes ? exec_now_ns() : 0;       // idea D13: the per-type time is kept only with MOE_CACHE_EXEC_TIMES (two clock reads less per op)
     s.pool->run(single->data(), (int) single->size(), w->ne[1], w->ne[0], w->nb[1], p[0].dot, s.exec_chunk, p[0].nd->name);
+    for (int k = 0; k < n; k++) {
+        mcscale::apply_scale_as(p[k].nd);       // ENGINE-1652 2.1: scale_as after every dot product of the op, as llama.cpp's CPU kernel does (no-op without src[3])
+    }
     const uint64_t rn = etimes ? exec_now_ns() - tp0 : 0;
     if (etimes && s.stats) {     // the summary used to print only at a clean shutdown, which a stopped server (PC runs) never reaches: print it as the run goes
         static std::atomic<uint64_t> et_runs{0};
@@ -795,14 +798,15 @@ void print_capabilities(state_t & s) {
         o += " executor=off(MOE_CACHE_EXEC=0)";
     } else if (s.repack_tag || s.gpu_min_tokens == 1) {
         o += std::string(" executor=off(") + (s.repack_tag ? "repacked weights" : "gpu_min_tokens=1") + ")";
-    } else if (!strcmp(mcscale::exec_word(s.scaled_layers.size(), s.expert_layers.size()), "refused")) {      // ENGINE-1652 F1 / B1: every expert layer scaled
-        o += " executor=refused(all " + std::to_string(s.scaled_layers.size()) + " expert layers carry per-expert scales, which it does not apply: "
+    } else if (!strcmp(mcscale::exec_word(s.input_scaled_layers.size(), s.expert_layers.size()), "refused")) {      // ENGINE-1652 F1 / B1, 2.1: every expert layer has input scales
+        o += " executor=refused(all " + std::to_string(s.input_scaled_layers.size()) + " expert layers carry input scales, which llama.cpp's CPU kernel never reads: "
              "llama.cpp's own CPU kernels run them)";
     } else {
         o += " executor=on(<=" + std::to_string(EXEC_MAXCOL) + " tokens" + (s.exec_force ? ", forced" : ", steps aside when resident and bandwidth-bound") +
              (s.exec_chunk != 128 ? ", " + std::to_string(s.exec_chunk) + " rows per chunk" : "") +
-             (s.scaled_layers.empty() ? std::string() : "; not for " + std::to_string(s.scaled_layers.size()) + " of " + std::to_string(s.expert_layers.size()) +
-                                                        " expert layers: they carry per-expert scales (ENGINE-1652)") + ")";
+             (s.input_scaled_layers.empty() ? std::string() : "; not for " + std::to_string(s.input_scaled_layers.size()) + " of " + std::to_string(s.expert_layers.size()) +
+                                                        " expert layers: they carry input scales (ENGINE-1652)") +
+             (s.scaled_layers.empty() ? std::string() : "; applies the per-expert weight scales of " + std::to_string(s.scaled_layers.size()) + " expert layers") + ")";
     }
 #ifdef MC_X86_KERNELS
     o += std::string(" q2_0_kernel=") + (!fast_kernels_enabled() ? (q2_0_library_is_plain() ? "off(MOE_CACHE_FAST_KERNELS=0 or no AVX2)"
@@ -836,7 +840,8 @@ void print_capabilities(state_t & s) {
     }
     // ENGINE-1652 (S7): this build packs per-expert expert scales with the packed experts (mc_expert_scale.h). The launcher reads this word in the library file
     // (lib_has_scale_pack) and switches its interim guard off for such a build: keep the text exactly
-    o += " expert_scales=packed2";        // packed2 (critic 0c7b64ee E7): the scales packed on the GPU paths AND the CPU executor refusing scaled nodes; "packed" builds lack the second
+    o += " expert_scales=packed2";        // packed2 (critic 0c7b64ee E7): the scales packed on the GPU paths AND the CPU executor never dropping a scale; "packed" builds lack the second
+    o += " exec_scales=applied";          // ENGINE-1652 2.1: the executor applies scale_as itself (and refuses scale_b); a build without this word refused every scaled node
     if (s.gpu_dev) {        // LAUNCHER-1462: the check on each GPU block's result and its off switch are named at start
         o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; MOE_CACHE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(MOE_CACHE_GPU_GIVEBACK=0)";
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
@@ -879,14 +884,14 @@ void print_capabilities(state_t & s) {
         }
     }
     fprintf(stderr, "%s\n", o.c_str());
-    if (!s.scaled_layers.empty() && s.exec_on) {     // ENGINE-1652 F1: the flags that live in the executor or the bank do nothing for these layers: one line each
-        if (s.route_mode || s.fewer > 0) {
-            fprintf(stderr, "moe-cache: --fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing for the %zu expert layers with per-expert scales: their graphs run on "
-                            "llama.cpp's own CPU kernels, every expert computed (ENGINE-1652)\n", s.scaled_layers.size());
+    if (!s.scaled_layers.empty() && s.exec_on) {     // ENGINE-1652 F1, 2.1: the flags that live in the executor or the bank do nothing for these layers: one line each
+        if ((s.route_mode || s.fewer > 0) && !s.input_scaled_layers.empty()) {
+            fprintf(stderr, "moe-cache: --fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing for the %zu expert layers with input scales: their graphs run on "
+                            "llama.cpp's own CPU kernels, every expert computed (ENGINE-1652)\n", s.input_scaled_layers.size());
         }
         if (hybrid_requested()) {
-            fprintf(stderr, "moe-cache: --hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with per-expert scales (their graphs run on llama.cpp's "
-                            "own CPU kernels; ENGINE-1652)\n", s.scaled_layers.size());
+            fprintf(stderr, "moe-cache: --hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with per-expert scales (the plugin's CPU executor "
+                            "runs them%s; ENGINE-1652)\n", s.scaled_layers.size(), s.input_scaled_layers.empty() ? "" : ", or llama.cpp's own CPU kernels for layers with input scales");
         }
     }
 }

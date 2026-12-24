@@ -92,4 +92,65 @@ inline bool gather(const float * src, int64_t n_as, int64_t per_expert, const in
     return true;
 }
 
+// ENGINE-1652 2.1 (E-346): the plugin's CPU executor applies scale_as (src[3]) itself, exactly as llama.cpp's CPU kernel does after the dot products
+// (b13565 ggml-cpu.c ggml_compute_forward_mul_mat_id_scale: per-tensor [1], per-expert [n_as] or per-channel-per-expert [n_out, n_as], picked by the
+// ids; the result row multiplied in place, float by float; expert < 0 skipped). That kernel never reads scale_b (src[4]), so a node with one is left
+// to llama.cpp (no Inkling 2 Mini file carries input scales: 40 of 48 expert tensors carry a [128] weight scale, none an input scale).
+// exec_scale_ok: true when the executor can compute the node with its scale (no src[4]; src[3] none or F32, contiguous in dim 0, of a shape the CPU
+// kernel picks the same way). f32_type: GGML_TYPE_F32 (no ggml here).
+template <class T> inline bool exec_scale_ok(const T * nd, int f32_type) {
+    if (!nd || nd->src[4] != nullptr) {
+        return false;
+    }
+    const T * sc = nd->src[3];
+    if (!sc) {
+        return true;
+    }
+    if ((int) sc->type != f32_type || sc->nb[0] != sizeof(float)) {
+        return false;
+    }
+    const int64_t ne0 = nd->ne[0], n_as = nd->src[0]->ne[2];
+    const int64_t nel = sc->ne[0] * sc->ne[1] * sc->ne[2] * sc->ne[3];
+    const bool per_ch_exp = sc->ne[0] == ne0 && sc->ne[1] == n_as;
+    return per_ch_exp || nel == n_as || nel == 1;       // the same three cases, in the same order, as the CPU kernel
+}
+
+// multiplies one result row (ne0 floats) by the scale of expert e, the CPU kernel's arithmetic: per_ch_exp -> dp[i] *= s[e][i]; else one float
+// (per-expert s[e], or the per-tensor s[0]). sd: the scale's data, nb0 / nb1 its strides in bytes.
+inline void scale_row(float * dp, int64_t ne0, const char * sd, size_t nb0, size_t nb1, bool per_ch_exp, bool per_expert, int32_t e) {
+    if (per_ch_exp) {
+        const char * sp = sd + (size_t) e * nb1;
+        for (int64_t i0 = 0; i0 < ne0; i0++) {
+            dp[i0] *= *(const float *) (sp + (size_t) i0 * nb0);
+        }
+    } else {
+        const float sv = *(const float *) (sd + (per_expert ? (size_t) e * nb0 : 0));
+        for (int64_t i0 = 0; i0 < ne0; i0++) {
+            dp[i0] *= sv;
+        }
+    }
+}
+
+// applies scale_as to every result row of the node (dst [ne0, n_used, n_tok], F32), as the CPU kernel's pass does. Rows whose id is < 0 are left.
+template <class T> inline void apply_scale_as(T * nd) {
+    const T * sc = nd->src[3];
+    if (!sc) {
+        return;
+    }
+    const T * ids = nd->src[2];
+    const int64_t ne0 = nd->ne[0], ne1 = nd->ne[1], ne2 = nd->ne[2], n_as = nd->src[0]->ne[2];
+    const bool per_ch_exp = sc->ne[0] == ne0 && sc->ne[1] == n_as;
+    const bool per_expert = sc->ne[0] * sc->ne[1] * sc->ne[2] * sc->ne[3] == n_as;
+    const char * sd = (const char *) sc->data;
+    for (int64_t i2 = 0; i2 < ne2; i2++) {
+        for (int64_t i1 = 0; i1 < ne1; i1++) {
+            const int32_t e = *(const int32_t *) ((const char *) ids->data + (size_t) i1 * ids->nb[0] + (size_t) i2 * ids->nb[1]);
+            if (e < 0) {
+                continue;
+            }
+            scale_row((float *) ((char *) nd->data + (size_t) i1 * nd->nb[1] + (size_t) i2 * nd->nb[2]), ne0, sd, sc->nb[0], sc->nb[1], per_ch_exp, per_expert, e);
+        }
+    }
+}
+
 }  // namespace mcscale

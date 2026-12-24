@@ -268,6 +268,9 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                     const std::string tn(nm);
                     if (tn.rfind("blk.", 0) == 0 && mcscale::scale_tensor_name(tn)) {
                         scaled_layers.insert(atoi(tn.c_str() + 4));
+                        if (mcscale::ends_with(tn, ".input_scale")) {
+                            input_scaled_layers.insert(atoi(tn.c_str() + 4));
+                        }
                     }
                     if (mcscale::expert_weight_name(tn)) {
                         expert_layers.insert(atoi(tn.c_str() + 4));
@@ -817,8 +820,8 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 fprintf(stderr, "moe-cache: deferred evict on: the readers give evicted experts' pages back (queue cap %zu MiB)\n", defer_cap >> 20);
             }
             fprintf(stderr, "moe-cache: expert executor's reader threads started (%d reader threads, %d extra efficiency-core workers)%s\n", exec_readers, exec_ecores,
-                    scaled_layers.empty() ? "" : (std::string("; the executor does not run the ") + std::to_string(scaled_layers.size()) + " of " +
-                                                  std::to_string(expert_layers.size()) + " expert layers with per-expert scales (ENGINE-1652)").c_str());
+                    input_scaled_layers.empty() ? "" : (std::string("; the executor does not run the ") + std::to_string(input_scaled_layers.size()) + " of " +
+                                                  std::to_string(expert_layers.size()) + " expert layers with input scales (ENGINE-1652)").c_str());
         } else if (defer_evict) {
             fprintf(stderr, "moe-cache: MOE_CACHE_DEFER_EVICT=1 needs the executor's reader threads (MOE_CACHE_EXEC=0 is set): evictions give pages back at once\n");
         }
