@@ -382,6 +382,30 @@ try:
 finally:
     mc.ls_build, mc.ls_build_cached = _keep_c
 
+
+# 8f. LAUNCHER-1692 (rule 8): a rule given only through LLAMA_ARG_OVERRIDE_TENSOR is YOUR placement: the start line names it, the launcher adds no rule of its own beside it
+_keep_d = (mc.ls_build, mc.ls_build_cached)
+mc.ls_build = lambda ls: 12969
+mc.ls_build_cached = lambda ls: 12969
+_ENV_OT = r"blk\.(0|1)\.ffn_(gate_up|gate|up|down)_exps\.weight=CPU"
+try:
+    with tempfile.TemporaryDirectory() as _t:
+        def _env_run(vram, extra, env_value=_ENV_OT):
+            _r = lpt_.run_case("win", ["--ctx", "65536", "--ram", "32", "--vram", vram, "--always-plugin"], extra, INK, _t, call=lambda: os.environ.__setitem__("LLAMA_ARG_OVERRIDE_TENSOR", env_value))
+            _txt = _r["stdout"] + _r["stderr"]
+            return _txt, next((l for l in _txt.split("\n") if "placed on the CPU side by -ot are managed by the cache" in l), "")
+        _txt, _l = _env_run("24", [])
+        check("your -ot rule" in _l and "GiB" in _l and "nothing to manage" not in _txt and "do not count it" not in _txt and "is set: taken as your -ot rule" in _txt,
+              f"LAUNCHER-1692 at --vram 24: an env-only -ot is named as your rule with its size (not 'all experts fit'), and the env line says it is used ({_l[:130]})")
+        _txt, _l = _env_run("13.58", [])      # tight room: the same as a typed -ot: no rule of the launcher's own beside yours (that path prints its own 'stay on the CPU' line)
+        check("expert placement by use count" not in _txt and "the launcher's own -ot rule" not in _txt and "is set: taken as your -ot rule" in _txt and "NOT used" not in _txt and "do not count it" not in _txt,
+              "LAUNCHER-1692 at --vram 13.58: an env-only -ot stops the launcher adding a rule of its own, and nothing says the variable is ignored")
+        _txt, _l = _env_run("24", ["-ot", r"blk\.(2)\.ffn_(gate_up|gate|up|down)_exps\.weight=CPU"])
+        check("your -ot rule" in _l and "is set: taken as your -ot rule" not in _txt and "NOT used" in _txt,
+              f"LAUNCHER-1692: with -ot after -- too, the flag wins as before and the env line still says the variable is NOT used ({_l[:100]})")
+finally:
+    mc.ls_build, mc.ls_build_cached = _keep_d
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("loop plan checks: " + (f"{fails} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

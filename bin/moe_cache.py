@@ -10597,6 +10597,8 @@ def llama_arg_env_lines(cmd, environ=None):
         if pos == "LLAMA_ARG_SPEC_TYPE" and pos in passed:      # critic 86226883 L2: --spec-type and LLAMA_ARG_SPEC_TYPE go through the same append handler: both are used
             out.append(f"moe-cache: {name}={environ[name]} is set and the launcher passes {passed[pos]} {arg_after(cmd, passed[pos]) or ''}".rstrip()
                        + ": llama-server adds the two lists together, so both are used (MTP is on if either has draft-mtp)")
+        elif name == "LLAMA_ARG_OVERRIDE_TENSOR" and pos in passed and (arg_after(cmd, passed[pos]) or "") == environ[name].strip():      # LAUNCHER-1692: taken as your -ot rule
+            out.append(f"moe-cache: {name} is set: taken as your -ot rule (planned, counted and named in the start line, as if it were given after --)")
         elif pos in passed:
             v = arg_after(cmd, passed[pos]) or ""
             v = "" if re.match(r"--?[A-Za-z]", v) else v            # a switch (--jinja): the next token is another flag, not its value
@@ -12171,6 +12173,9 @@ def _launch_plan(a, extra, argv, machine):
                 f"{a.ctx or (65536 if a.agent else 8192)} tokens while llama-server runs the model's own length; pass --ctx N instead", err=True)
     _ub = a.ub if str(a.ub).isdigit() else arg_after(extra, "-ub", "--ubatch-size")
     a.plan_ub = int(_ub) if _ub and str(_ub).isdigit() else None          # LAUNCHER-1131 F1: the user's own -ub (None: the dense plan runs at llama.cpp's default 512)
+    env_ot = (os.environ.get("LLAMA_ARG_OVERRIDE_TENSOR") or "").strip()      # LAUNCHER-1692 (rule 8): llama-server reads this variable like -ot, so it is YOUR placement: planned, counted and named in the start line, as if given after --
+    if env_ot and not a.exact and not any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra):
+        extra = list(extra) + ["-ot", env_ot]
     user_extra = list(extra)             # LAUNCHER-994: what the user gave after `--` (the stages below add their own flags to extra); the auto-tune leaves those settings alone
     if "port" in user_flags and user_flags["port"] != a.port:
         say(f"moe-cache: port {user_flags['port']} from the flags after '--' (the health checks, warm sessions and agent snippets use it)")
