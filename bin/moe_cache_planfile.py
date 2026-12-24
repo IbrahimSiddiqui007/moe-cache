@@ -320,15 +320,6 @@ def build(plan):
     else:
         rows.append(_row("handover", "off", "constant", getattr(a, "handover_why", None) or "not decided (the hand-over default did not run for this plan)"))
 
-    # IQ integer mat-vec (DECODE-1424, patch 0112): always a row, with the reason when it is off
-    if getattr(a, "mmvq_iq_on", False):
-        rows.append(_row("mmvq_iq", "on", "probe", "GGML_VK_MMVQ_IQ=1: " + (getattr(a, "mmvq_iq_why", None) or "on") + " (per-vendor check: on for vendors whose own check passed; MOE_CACHE_MMVQ_IQ=0 turns it off)"))
-    elif (env.get("GGML_VK_MMVQ_IQ") or os.environ.get("GGML_VK_MMVQ_IQ") or "").strip():
-        # the server env passed here may not carry a value the user exported, so read the launcher's own environment too (a 12-24 A/B printed "off" for a user's =1)
-        rows.append(_row("mmvq_iq", (env.get("GGML_VK_MMVQ_IQ") or os.environ.get("GGML_VK_MMVQ_IQ")).strip(), "user", "your own GGML_VK_MMVQ_IQ"))
-    else:
-        rows.append(_row("mmvq_iq", "off", "constant", getattr(a, "mmvq_iq_why", None) or "not decided (the IQ mat-vec default did not run for this plan)"))
-
     # n-gram drafting (DECODE-1612): always a row, with the reason when it is off; a speed test reads it (TOOLS-1614: an arm that is not declared drafting must show off)
     if getattr(a, "ngram_on", False):
         rows.append(_row("ngram_spec", "on", "constant", (getattr(a, "ngram_why", "") or "")[:300] + f"; counted in the GPU plan: {getattr(a, 'ngram_gib_per_slot', 0.0) * 1024:.0f} MiB per slot (upper bound)"))
