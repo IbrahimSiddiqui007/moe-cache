@@ -109,7 +109,8 @@ with open(FAKE, "w") as f:
             "-c,    --ctx-size N                     size of the prompt context\n"
             "-lv,   --verbosity, --log-verbosity N   log level\n"
             "-hf,   -hfr, --hf-repo <user>/<model>   Hugging Face repo\n"
-            "--spec-draft-ngl, -ngld N               draft GPU layers\n''')\n")
+            "--spec-draft-ngl, -ngld N               draft GPU layers\n"
+            "--no-mmproj                             no multimodal projector\n''')\n")
 os.chmod(FAKE, 0o755)
 ENV = dict(os.environ, XDG_CACHE_HOME=os.path.join(TMPH, "cache"))
 def run(args, ls=FAKE):
@@ -119,16 +120,17 @@ check(mc.help_flags(open(FAKE).read().split("print('''")[1]) >= {"-dev", "--devi
 
 r = run(["/nonexistent/m.gguf", "--dry-run", "--device", "none", "-c", "4096"])
 check(r.returncode == 2 and "unrecognized arguments: --device none -c 4096" in r.stderr, "flags before --: still refused (exit 2), the words named")
-check("These are llama-server flags: put them after a bare --" in r.stderr and "-- --device none -c 4096" in r.stderr, "server flags (in its --help) before --: the -- way, the same words after --")
+check("These are llama-server flags: put them after a bare --" in r.stderr and "-- --device none -c 4096" in r.stderr and "Did you mean" not in r.stderr, "server flags (in its --help) before --: the -- way, the same words after --")
 r = run(["/nonexistent/m.gguf", "--dry-run", "--cpu-onyl"])     # critic F1: a mistyped launcher option is not called a llama-server flag
 check(r.returncode == 2 and "Did you mean --cpu-only (for --cpu-onyl)?" in r.stderr and "after a bare --" not in r.stderr,
       "a mistyped launcher option (not in the server's help): 'did you mean --cpu-only', no -- advice")
 r = run(["/nonexistent/m.gguf", "--dry-run", "--ctxx=4096"])
 check(r.returncode == 2 and "Did you mean --ctx (for --ctxx=4096)?" in r.stderr, "a mistyped option in the = form: 'did you mean --ctx'")
-for flag, words in (("-hf", ["-hf", "x/y"]), ("--spec-draft-ngl", ["--spec-draft-ngl", "99"])):   # critic R1: real server flags close to launcher options
+for flag, words in (("-hf", ["-hf", "x/y"]), ("--spec-draft-ngl", ["--spec-draft-ngl", "99"]), ("--no-mmproj", ["--no-mmproj"])):   # critic R1, main's ruling
     r = run(["/nonexistent/m.gguf", "--dry-run"] + words)
-    check(r.returncode == 2 and "Did you mean" not in r.stderr and "-- " + " ".join(words) + "`" in r.stderr,
-          f"{flag} (in the server's help, close to a launcher option): the -- way, no 'did you mean'")
+    check(r.returncode == 2 and "This is a llama-server flag: put it after a bare --" in r.stderr and "-- " + " ".join(words) + "`" in r.stderr
+          and ("Did you mean" in r.stderr) == (flag != "-hf"),
+          f"{flag} (in the server's help): always the -- way" + (", plus 'did you mean' (close to a launcher option)" if flag != "-hf" else ""))
 r = run(["/nonexistent/m.gguf", "--dry-run", "--cpu-onyl", "-lv", "4"])
 check("Did you mean --cpu-only (for --cpu-onyl)?" in r.stderr and "-lv: this is a llama-server flag: put it after a bare --" in r.stderr and "-- -lv 4`" in r.stderr,
       "a typo and a server flag together: each gets its own advice, the example holds only the server flag")

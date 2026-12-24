@@ -13445,21 +13445,22 @@ def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=S
     `on-demand` (which rewrites the server's usage to its own, on_demand_usage_hint).
     Critics compact-1 on a0893657 (F1) and 56784b9e (R1): a mistyped option of this command (--cpu-onyl) must not be called a llama-server flag,
     and a real llama-server flag must not be called a typo (-hf, --no-mmap, --spec-draft-ngl sit close to launcher options; a hand-made list went
-    stale). So the tool's own --help decides: TOOL_FLAGS (binary_flags of the tool the user runs). A flag it lists gets the -- way; a flag it does
-    not list gets "did you mean" when one of OPTIONS (this parser's option strings) is close, else is named as unknown to both. When TOOL_FLAGS is
-    None (the tool's help could not be read) a close match names both ways, as a possibility."""
+    stale). So the tool's own --help decides (main's ruling 12-24): TOOL_FLAGS (binary_flags of the tool the user runs). A flag it lists always
+    gets the -- way, plus "did you mean" when one of OPTIONS (this parser's option strings) is close; a flag it does not list gets "did you mean"
+    when one is close, else is named as unknown to both. When TOOL_FLAGS is None (the help could not be read) a close match names both ways."""
     import difflib
     msg = "unrecognized arguments: " + " ".join(unknown)
     flags = [str(x) for x in unknown if str(x).startswith("-")]
     if not flags:
         return msg
     name = lambda f: f.split("=", 1)[0]
-    close = {f: m[0] for f in flags for m in [difflib.get_close_matches(name(f), list(options), 1, 0.8)] if m}
+    pool = [o for o in options if o not in ("-h", "--help")]      # "did you mean -h" for -hf helps nobody
+    close = {f: m[0] for f in flags for m in [difflib.get_close_matches(name(f), pool, 1, 0.8)] if m}
     if tool_flags is None:
         typo, theirs, neither = close, [f for f in flags if f not in close], []
     else:
         theirs = [f for f in flags if name(f) in tool_flags]
-        typo = {f: m for f, m in close.items() if f not in theirs}
+        typo = dict(close)                    # main's ruling 12-24: a real server flag close to a launcher option gets both, the -- way and "did you mean"
         neither = [f for f in flags if f not in theirs and f not in typo]
     parts = []
     if typo:
@@ -13467,11 +13468,16 @@ def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=S
     if neither:
         parts.append(f"{' '.join(neither)}: not an option of this command, and not in {tool} --help either")
     if theirs or (tool_flags is None and typo):
-        words = [x for x in unknown if tool_flags is None or str(x) not in typo and str(x) not in neither]
-        lead = ("If they are" if typo else "These look like") if tool_flags is None else \
-               (f"{' '.join(theirs)}: {'these are' if len(theirs) > 1 else 'this is a'}" if typo or neither else "These are")
-        kind = f"{tool} flags" if not lead.endswith(" a") else f"{tool} flag"
-        parts.append(f"{lead} {kind}: put {'it' if lead.endswith(' a') else 'them'} after a bare --, for example `{usage} -- " + " ".join(words)
+        words = [x for x in unknown if tool_flags is None or str(x) in theirs or not str(x).startswith("-")]
+        one = len(theirs) == 1
+        if tool_flags is None:
+            lead = "If they are" if typo else "These look like"
+        elif (set(typo) - set(theirs)) or neither:          # other words need other advice: name the server flags
+            lead = f"{' '.join(theirs)}: " + ("this is a" if one else "these are")
+        else:
+            lead = "This is a" if one else "These are"
+        sing = lead.endswith(" a")
+        parts.append(f"{lead} {tool} flag{'' if sing else 's'}: put {'it' if sing else 'them'} after a bare --, for example `{usage} -- " + " ".join(words)
                      + f"` ({own} come before it; --help lists them)")
     return msg + ". " + " ".join(p if p.endswith((".", "?", ")")) else p + "." for p in parts)
 
