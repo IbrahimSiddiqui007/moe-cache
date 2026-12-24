@@ -4695,9 +4695,16 @@ def parse_server(argv):
     extra = []
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], split_equals_flags(argv[i + 1:])
+    # critic R1 on 56784b9e: argparse reads a short flag glued to -h (llama-server's -hf / -hfr / -hff) as "-h -f": the launcher printed its own
+    # help and exited 0, and the flag never reached the hint below. Such a word is not a launcher option: it is refused with the hint like any other
+    for i, x in enumerate(argv):
+        if re.match(r"^-h[A-Za-z]", x) and x.split("=", 1)[0] not in ap._option_string_actions:
+            bad = [x] + ([argv[i + 1]] if i + 1 < len(argv) and not argv[i + 1].startswith("-") else [])
+            ap.error(unknown_args_message(bad, options=ap._option_string_actions, tool_flags=binary_flags(_arg_value(argv, "--llama-server") or default_llama_server())))
     a, unknown = ap.parse_known_args(fast_levels_only(argv))
     if unknown:
-        ap.error(unknown_args_message(unknown, options=ap._option_string_actions))
+        ap.error(unknown_args_message(unknown, options=ap._option_string_actions,
+                                      tool_flags=binary_flags(a.llama_server) if any(str(x).startswith("-") for x in unknown) else None))
     if a.spec_draft_n_max is not None:
         if a.spec_draft_n_max < 1:
             raise SystemExit("--spec-draft-n-max needs a number of 1 or more (the draft length, tokens guessed per step)")
@@ -13406,30 +13413,67 @@ def update_cmd(*args, **kwargs):
 
 SERVER_USAGE = "moe_cache.py server MODEL.gguf [launcher options]"
 SERVER_OWN = "launcher options such as --cpu-only, --ctx, --port"
-# real llama-server flags that a close match reads as a launcher typo (prefill-1 12-24, 90 common flags at cutoff 0.8): these keep the -- way beside "did you mean"
-NEAR_LAUNCHER_FLAGS = {"--no-mmap", "-ub", "--cpu-moe", "--no-warmup", "-cram"}
+def _arg_value(argv, flag):
+    """The value of FLAG in ARGV (`--flag V` or `--flag=V`), or None."""
+    for i, x in enumerate(argv):
+        if x == flag and i + 1 < len(argv):
+            return argv[i + 1]
+        if x.startswith(flag + "="):
+            return x.split("=", 1)[1]
+    return None
 
-def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=SERVER_OWN, options=()):
+def help_flags(text):
+    """The flags a `--help` text lists: each line that starts with a flag, every comma-separated name of it (`-hf, -hfr, --hf-repo <x>`)."""
+    flags = set()
+    for line in (text or "").splitlines():
+        if re.match(r"^\s{0,4}-[A-Za-z0-9-]", line):
+            head = re.split(r"(?<![,\s])\s{2,}", line.strip(), maxsplit=1)[0]          # the names part: "-dev,  --device <dev1,dev2,..>" (two spaces after a comma stay)
+            flags.update(re.findall(r"(?:^|,\s*)(-{1,2}[A-Za-z0-9][\w-]*)", head))
+    return flags
+
+def binary_flags(binary):
+    """The flags BINARY's --help lists (ls_help: cached per binary fingerprint), or None when it cannot be read (missing, fails, prints nothing)."""
+    try:
+        flags = help_flags(ls_help(binary))
+        return flags or None
+    except Exception:          # a missing or broken binary: the message falls back to naming both ways
+        return None
+
+def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=SERVER_OWN, options=(), tool_flags=None):
     """Rule 8 (prefill-1 12-24): argparse's bare "unrecognized arguments" said nothing about where the wrapped program's own flags go. Flags given
     before the bare -- now get the way to pass them (after --), with the user's own words as the example. Shared by `server`, `diffusion` and
     `on-demand` (which rewrites the server's usage to its own, on_demand_usage_hint).
-    Critic compact-1 F1 on a0893657: a mistyped option of this command (--cpu-onyl) was told it looked like a llama-server flag. A flag close
-    to one of OPTIONS (the parser's own option strings) now gets "did you mean"; the -- way is still given, as a possibility, never as a claim,
-    because some real llama-server flags are close to launcher options (--no-mmap / --no-mtp, --cpu-moe / --n-cpu-moe, --no-warmup / --no-warm)."""
+    Critics compact-1 on a0893657 (F1) and 56784b9e (R1): a mistyped option of this command (--cpu-onyl) must not be called a llama-server flag,
+    and a real llama-server flag must not be called a typo (-hf, --no-mmap, --spec-draft-ngl sit close to launcher options; a hand-made list went
+    stale). So the tool's own --help decides: TOOL_FLAGS (binary_flags of the tool the user runs). A flag it lists gets the -- way; a flag it does
+    not list gets "did you mean" when one of OPTIONS (this parser's option strings) is close, else is named as unknown to both. When TOOL_FLAGS is
+    None (the tool's help could not be read) a close match names both ways, as a possibility."""
     import difflib
     msg = "unrecognized arguments: " + " ".join(unknown)
     flags = [str(x) for x in unknown if str(x).startswith("-")]
     if not flags:
         return msg
-    near = [(f, m[0]) for f in flags for m in [difflib.get_close_matches(f.split("=", 1)[0], list(options), 1, 0.8)] if m]
-    if near:
-        msg += ". Did you mean " + ", ".join(f"{m} (for {f})" for f, m in near) + "?"
-    rest = [f for f in flags if f not in dict(near) or f.split("=", 1)[0] in NEAR_LAUNCHER_FLAGS]
-    if rest:
-        msg += ((" If they are" if near else ". These look like") + f" {tool} flags: put them after a bare --, for example `{usage} -- "
-                + " ".join(unknown) + f"` ({own} come before it; --help lists them)")
-    return msg
-
+    name = lambda f: f.split("=", 1)[0]
+    close = {f: m[0] for f in flags for m in [difflib.get_close_matches(name(f), list(options), 1, 0.8)] if m}
+    if tool_flags is None:
+        typo, theirs, neither = close, [f for f in flags if f not in close], []
+    else:
+        theirs = [f for f in flags if name(f) in tool_flags]
+        typo = {f: m for f, m in close.items() if f not in theirs}
+        neither = [f for f in flags if f not in theirs and f not in typo]
+    parts = []
+    if typo:
+        parts.append("Did you mean " + ", ".join(f"{m} (for {f})" for f, m in typo.items()) + "?")
+    if neither:
+        parts.append(f"{' '.join(neither)}: not an option of this command, and not in {tool} --help either")
+    if theirs or (tool_flags is None and typo):
+        words = [x for x in unknown if tool_flags is None or str(x) not in typo and str(x) not in neither]
+        lead = ("If they are" if typo else "These look like") if tool_flags is None else \
+               (f"{' '.join(theirs)}: {'these are' if len(theirs) > 1 else 'this is a'}" if typo or neither else "These are")
+        kind = f"{tool} flags" if not lead.endswith(" a") else f"{tool} flag"
+        parts.append(f"{lead} {kind}: put {'it' if lead.endswith(' a') else 'them'} after a bare --, for example `{usage} -- " + " ".join(words)
+                     + f"` ({own} come before it; --help lists them)")
+    return msg + ". " + " ".join(p if p.endswith((".", "?", ")")) else p + "." for p in parts)
 
 def restore_sigint():
     """Rule 8 (prefill-1 12-24): a launcher started as a background job of a non-interactive shell (`moe_cache.py server ... &` in a script, some
