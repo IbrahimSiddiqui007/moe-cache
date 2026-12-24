@@ -889,6 +889,14 @@ def status(c):
     return 0
 
 
+def on_demand_usage_hint(text):
+    """Rule 8 (prefill-1 12-24): llama-server flags given before -- reach `moe_cache.py server`, whose refusal shows its own usage as the example
+    (mc.unknown_args_message). The user typed on-demand, so the example says on-demand."""
+    if mc.SERVER_USAGE in text:       # only then: the cut-off server usage block above the error says nothing to an on-demand user
+        text = "\n".join(x for x in text.splitlines() if "error: unrecognized arguments" in x) or text
+    return text.replace(mc.SERVER_USAGE, "moe_cache.py on-demand MODEL.gguf [options]")
+
+
 def on_demand(argv):
     ap = argparse.ArgumentParser(prog="moe_cache.py on-demand", allow_abbrev=False, description=__doc__.split("\n\n")[0],
                                  epilog="Any other option goes to `moe_cache.py server` (for example --ram 20, --mtp, --fast, --llama-server PATH); "
@@ -970,7 +978,7 @@ def on_demand(argv):
         r = subprocess.run(LAUNCHER + [model, "--agent", "--plan-json", "--port", "1"] + args, capture_output=True, text=True,
                            env=dict(os.environ, **dict(env, **({"LLAMA_API_KEY": ukey} if ukey else {}))), timeout=600)
         if r.returncode:
-            raise SystemExit("the launcher refused these options:\n" + (r.stderr or r.stdout).strip()[-1500:])
+            raise SystemExit("the launcher refused these options:\n" + on_demand_usage_hint((r.stderr or r.stdout).strip()[-1500:]))
         # the dry run does not start llama-server: check it exists now, not at the first agent request (a 503 then; audit 2026-10-29 A1), and
         # keep its full path, since autostart has no shell PATH
         ls = (next((args[i + 1] for i, x in enumerate(args[:-1]) if x == "--llama-server"), None)

@@ -696,7 +696,10 @@ def diffusion(argv):
     extra = []
     if "--" in argv:
         i = argv.index("--"); argv, extra = argv[:i], argv[i + 1:]
-    a = ap.parse_args(argv)
+    a, unknown = ap.parse_known_args(argv)
+    if unknown:       # rule 8 (prefill-1 12-24): llama-diffusion-cli flags before -- get the hint, not argparse's bare error
+        ap.error(_mc.unknown_args_message(unknown, usage="moe_cache.py diffusion MODEL.gguf -p PROMPT [options]", tool="llama-diffusion-cli",
+                                          own="options of this command such as --canvas, --steps, --ngl"))
     if not os.path.isfile(a.model):
         raise SystemExit(f"usage: moe-cache-diffusion MODEL.gguf -p PROMPT [options]  (model file not found: '{a.model}')")
     if a.stock and a.always_plugin:

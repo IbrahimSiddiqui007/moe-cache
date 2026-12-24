@@ -13404,13 +13404,17 @@ def update_cmd(*args, **kwargs):
 
 
 
-def unknown_args_message(unknown):
-    """Rule 8 (prefill-1 12-24): argparse's bare "unrecognized arguments" said nothing about where llama-server's own flags go. Flags given before
-    the bare -- now get the way to pass them (after --), with the user's own words as the example."""
+SERVER_USAGE = "moe_cache.py server MODEL.gguf [launcher options]"
+SERVER_OWN = "launcher options such as --cpu-only, --ctx, --port"
+
+def unknown_args_message(unknown, usage=SERVER_USAGE, tool="llama-server", own=SERVER_OWN):
+    """Rule 8 (prefill-1 12-24): argparse's bare "unrecognized arguments" said nothing about where the wrapped program's own flags go. Flags given
+    before the bare -- now get the way to pass them (after --), with the user's own words as the example. Shared by `server`, `diffusion` and
+    `on-demand` (which rewrites the server's usage to its own, on_demand_usage_hint)."""
     msg = "unrecognized arguments: " + " ".join(unknown)
     if any(str(x).startswith("-") for x in unknown):
-        msg += (". These look like llama-server flags: put them after a bare --, for example `moe_cache.py server MODEL.gguf [launcher options] -- "
-                + " ".join(unknown) + "` (launcher options such as --cpu-only, --ctx, --port come before it; --help lists them)")
+        msg += (f". These look like {tool} flags: put them after a bare --, for example `{usage} -- "
+                + " ".join(unknown) + f"` ({own} come before it; --help lists them)")
     return msg
 
 

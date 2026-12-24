@@ -97,5 +97,19 @@ check("unrecognized arguments" not in r.stderr, "the same flags after --: no par
 r = run(["/nonexistent/m.gguf", "--dry-run", "--cpu-only", "--ctx", "4096"])
 check("unrecognized arguments" not in r.stderr, "launcher options alone: no parse error")
 
+# 3. the same hint in the other two commands with a -- passthrough (main 12-24: rule 8, same misleading message)
+r = subprocess.run([sys.executable, MC, "diffusion", "/nonexistent/m.gguf", "--dry-run", "-lv", "4"], capture_output=True, text=True, timeout=60)
+check(r.returncode == 2 and "llama-diffusion-cli flags" in r.stderr and "`moe_cache.py diffusion MODEL.gguf -p PROMPT [options] -- -lv 4`" in r.stderr,
+      "diffusion: flags before -- get the hint with the diffusion form")
+import tempfile                                                          # noqa: E402
+with tempfile.TemporaryDirectory() as home:                              # on-demand checks its options with a dry run of the launcher; nothing is remembered on a refusal
+    open(os.path.join(home, "m.gguf"), "w").close()
+    env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, APPDATA=home)
+    r = subprocess.run([sys.executable, MC, "on-demand", os.path.join(home, "m.gguf"), "-lv", "4", "--remember-only"], capture_output=True, text=True, timeout=120, env=env)
+    out = r.stdout + r.stderr
+    check(r.returncode != 0 and "`moe_cache.py on-demand MODEL.gguf [options] -- -lv 4`" in out and "moe_cache.py server MODEL.gguf" not in out
+          and "[--leave-room]" not in out, "on-demand: flags before -- get the hint in the on-demand form, without the server's usage block")
+    check(sorted(os.listdir(home)) == ["m.gguf"], "on-demand: nothing written on the refusal")
+
 print(f"launcher_sigint_hint_test: {'FAIL' if FAILS else 'PASS'} ({len(FAILS)} failed)")
 sys.exit(1 if FAILS else 0)
