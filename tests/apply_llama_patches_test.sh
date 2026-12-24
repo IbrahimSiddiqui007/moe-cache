@@ -47,6 +47,13 @@ grep -q "^+ *kept_key\[slot.id\] = 0;" "$P111" || fail "0111: the key is cleared
 grep -q "^+.*for (const auto & st : prompt_cache->states)" "$P111" || fail "0111: the slot is looked up in the prompt cache after the save"
 awk '/^\+ *if \(!cached\) \{/{c=1} c&&/^\+ *continue;/{ok=1; exit} END{exit !ok}' "$P111" || fail "0111: an uncached idle slot skips the clear (continue)"
 grep -q "^ *slot.prompt_clear();" "$P111" || fail "0111: the stock clear (context line) is still below the new check"
+# DECODE-1424 (critic 274f85dd F4): 0112's integer mat-vec stays off unless GGML_VK_MMVQ_IQ is exactly 1, and off means the stock path (model-free; the real build is llama_patched.yml)
+P112="$HERE/patches/llama.cpp/0112-vk-mmvq-iq-intdot.patch"
+[ -f "$P112" ] || fail "0112 patch missing"
+grep -q '^+ *bool mmvq_iq = false;' "$P112" || fail "0112: the device flag starts off"
+grep -q '^+ *device->mmvq_iq = e != nullptr && strcmp(e, "1") == 0;' "$P112" || fail "0112: only GGML_VK_MMVQ_IQ=1 turns it on"
+[ "$(grep -c '^+ *if (!ctx->device->mmvq_iq) {' "$P112")" = 2 ] || fail "0112: both q8_1 pipeline getters return no pipeline when it is off"
+grep -q '^+ *if (device->mmvq_iq && (src0_type == GGML_TYPE_IQ2_S' "$P112" || fail "0112: should_use_mmvq picks the IQ types only when it is on"
 # AUD-064: a patch directory with spaces in its path (the old `for p in $(ls ...)` split it)
 git checkout -q -f "$BASE"; git clean -qfd
 mkdir "$T/with space"; cp "$T/good/"*.patch "$T/with space/"

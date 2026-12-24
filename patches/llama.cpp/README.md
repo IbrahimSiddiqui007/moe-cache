@@ -245,4 +245,4 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Exact:** not bit-identical (the activations are quantized to q8_1, as for the other MMVQ types); checked by test-backend-ops against the CPU.
 
-**Status (2026-12-23):** test-backend-ops MUL_MAT + MUL_MAT_ID for the five types: 431/431 pass on our test laptop's RTX 4060 (Vulkan), and the IQ2_S / IQ3_XXS cases 114/114 on its Intel iGPU. Kernel time on the RTX 4060, one token, m=4096 k=14336: 23-35 % less; on the Intel iGPU, one token: 30-55 % more (slower). Decode with a model: not measured as a win. AMD is not measured. Opt-in only: the launcher does not set it.
+**Status (2026-12-23):** test-backend-ops MUL_MAT + MUL_MAT_ID for the five types: 431/431 pass on our test laptop's RTX 4060 (Vulkan), and the IQ2_S / IQ3_XXS cases 114/114 on its Intel iGPU. Speed: not measured as a win with a model (kernel timings and the decode runs are in the DECODE-1424 notes, not claimed here). AMD is not measured. Opt-in only: the launcher does not set it, and `--exact` sets a `GGML_VK_MMVQ_IQ=1` of yours to 0 and says so at start.

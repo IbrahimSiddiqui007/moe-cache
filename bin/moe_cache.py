@@ -8767,6 +8767,11 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
                 say("moe-cache: --exact: llama.cpp's AVX-512 IQ kernels off (GGML_IQ_AVX512=0; they are on by default, bit-identical to the AVX2 ones)")
             else:
                 say(f"moe-cache: --exact: your GGML_IQ_AVX512={_iq_user!r} is kept (--exact would set 0); llama.cpp prints whether its AVX-512 IQ kernels are on")
+    # DECODE-1424 (patch 0112, off unless GGML_VK_MMVQ_IQ=1): the Vulkan integer-dot mat-vec for IQ2/IQ3 weights quantizes the activations to q8_1, so its
+    # answers are not plain llama.cpp's. --exact turns it off even when you set it yourself (critic 274f85dd F5, main's ruling 2026-12-24) and says so.
+    if getattr(a, "exact", False) and (os.environ.get("GGML_VK_MMVQ_IQ") or "").strip() == "1":
+        env.append(("GGML_VK_MMVQ_IQ", "0"))
+        say("moe-cache: --exact: your GGML_VK_MMVQ_IQ=1 is set to 0 (patch 0112's integer mat-vec quantizes the activations, so its answers are not plain llama.cpp's)")
     # PREFILL-093 (patch 0111, on in the kit's llama.cpp): with a unified KV cache, an idle conversation too big for --cache-ram keeps its cells when another request
     # starts, instead of being cleared and read again in full. Rule 6: one start line, its own off switch (LLAMA_IDLE_KEEP_UNCACHED=0), and --exact sets it to 0 (stock)
     # unless you set it yourself. Only where the server carries patch 0111; an official llama.cpp ignores the variable.
