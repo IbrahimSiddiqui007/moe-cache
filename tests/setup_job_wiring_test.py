@@ -89,7 +89,7 @@ try:
 finally:
     signal.signal(signal.SIGTERM, before)
 src = open(os.path.join(R, "bin", "moe_cache.py")).read()
-check("release_setup_job_windows()" in src[src.index("return run_child(cmd, dict(os.environ, **dict(env + key_env)), port=port, expect_plugin=method") - 400:src.index("return run_child(cmd, dict(os.environ, **dict(env + key_env)), port=port, expect_plugin=method")], "release is called right before the server starts")
+check("release_setup_job_windows()" in src[src.index("return run_child(cmd, child_environ(env + key_env), port=port, expect_plugin=method") - 400:src.index("return run_child(cmd, child_environ(env + key_env), port=port, expect_plugin=method")], "release is called right before the server starts")
 c = open(os.path.join(R, "tests", "setup_job_win_test.c")).read()
 check(all(x in c for x in ("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", "AssignProcessToJobObject(job, GetCurrentProcess())")), "the C test uses the same flag and call")
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)
