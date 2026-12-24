@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
+#include <new>
 #include <vector>
 
 static int fails = 0;
@@ -11,18 +12,42 @@ static int fails = 0;
 static int g_frees = 0;
 static void * al(size_t n) { return malloc(n); }
 static void fr(char * p) { if (p) { g_frees++; free(p); } }
+static bool g_throw = false;      // while set, every operator new throws bad_alloc (memory pressure)
+void * operator new(size_t n) { if (g_throw) { throw std::bad_alloc(); } void * p = malloc(n ? n : 1); if (!p) { throw std::bad_alloc(); } return p; }
+void operator delete(void * p) noexcept { free(p); }
+void operator delete(void * p, size_t) noexcept { free(p); }
 
-// CACHE-693 F5: a registry that cannot record a range (bad_alloc) reports every byte as failed instead of terminating
+// CACHE-693 F5/G1/G6: a registry that cannot record a range (bad_alloc) reports "everything failed" and still hands over the real ranges it holds
+
 static void registry_all_failed_check() {
     mcreadfail::registry_t r;
     r.note(0x1000, 64);
     std::vector<mcreadfail::registry_t::range_t> out;
-    CHECK(r.take(out) && out.size() == 1 && out[0].a == 0x1000);
-    r.all_failed.store(true);          // what note() sets when push_back throws
-    r.pending.store(1);
+    bool all = true;
+    CHECK(r.take(out, all) && !all && out.size() == 1 && out[0].a == 0x1000);
+    // G6: note()'s own catch path, with a real bad_alloc: ranges at capacity and a vector that cannot grow
+    mcreadfail::registry_t q;
+    std::vector<mcreadfail::registry_t::range_t>().swap(q.ranges);   // drop the constructor's 256 slots
+    q.ranges.reserve(2);
+    q.note(0x2000, 8);
+    q.note(0x3000, 8);
+    g_throw = true;                                    // operator new throws from here
+    q.note(0x4000, 8);                                 // push_back must reallocate: bad_alloc, caught inside note()
+    g_throw = false;
+    CHECK(q.all_failed.load());
+    // G1: the real ranges are still handed over, and "everything" is a separate flag (take() allocates nothing)
     out.clear();
-    CHECK(r.take(out) && out.size() == 1 && out[0].a == 0 && mcreadfail::registry_t::overlaps(out[0], 0xdeadbeef000ull, 4096));
-    CHECK(!r.all_failed.load());
+    g_throw = true;
+    const bool any = q.take(out, all);
+    g_throw = false;
+    CHECK(any && all && out.size() == 2 && out[0].a == 0x2000 && out[1].a == 0x3000);
+    CHECK(!q.all_failed.load());
+    // the one-argument form adds the overlap-everything range next to the real ones
+    mcreadfail::registry_t w;
+    w.note(0x5000, 8);
+    w.all_failed.store(true);
+    out.clear();
+    CHECK(w.take(out) && out.size() == 2 && out[0].a == 0x5000 && mcreadfail::registry_t::overlaps(out[1], 0xdeadbeef000ull, 4096));
 }
 
 int main() {

@@ -608,12 +608,12 @@
 
     // Called by be_compute (compute thread, no graph running) with the ranges take() returned. Every expert whose bytes overlap a failed range leaves the
     // cache (it must never be served as resident); one whose reader has not yet cleared `loading` is waited for first (the reader always clears it).
-    void evict_failed_reads(const std::vector<mcreadfail::registry_t::range_t> & bad) {
+    void evict_failed_reads(const std::vector<mcreadfail::registry_t::range_t> & bad, bool everything = false) {
         std::unique_lock<std::mutex> lk(mu);
         for (size_t n = 0; n < node_owner.size(); n++) {
             const tinfo_t & ti = *tensors[node_owner[n]];
             const uintptr_t start = (uintptr_t) ti.data + (size_t) ((int) n - ti.node0) * ti.nb2;
-            bool hit = false;
+            bool hit = everything;       // a range that could not be recorded: every expert counts as failed
             for (const auto & r : bad) {
                 hit = hit || mcreadfail::registry_t::overlaps(r, start, ti.nb2);
             }

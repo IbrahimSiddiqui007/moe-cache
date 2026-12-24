@@ -57,7 +57,7 @@ inline inject_t & inject() {
 template <class Alloc, class Free>
 inline bool ensure(char *& buf, size_t & size, size_t need, Alloc alloc_fn, Free free_fn) {
     // with a test switch armed every call drops the cached buffer and allocates again, so the Nth ensure() call (a read job, in the middle of a request) can fail;
-    // off (the normal case) this is the a function-local static check plus one relaxed load on top of the old size test
+    // off (the normal case) this is a function-local static check plus one relaxed load on top of the old size test
     if (size >= need && !inject().active()) {
         return true;
     }

@@ -32,24 +32,29 @@ struct registry_t {
         pending.fetch_add(1, std::memory_order_relaxed);
         total.fetch_add(1, std::memory_order_relaxed);
     }
-    // true when something failed since the last take; `out` gets the destination ranges
-    bool take(std::vector<range_t> & out) {
+    // true when something failed since the last take; `out` gets the destination ranges. `everything` is set when a range could not even be recorded
+    // (memory pressure): the caller must then treat every expert as failed. Nothing here allocates, so a real failed range is never dropped.
+    bool take(std::vector<range_t> & out, bool & everything) {
+        everything = false;
         if (pending.load(std::memory_order_relaxed) == 0) {
             return false;
         }
         std::lock_guard<std::mutex> lk(mu);
         out.swap(ranges);
         ranges.clear();
+        try { ranges.reserve(256); } catch (...) { }   // the swap handed the reserved storage away (G2)
         pending.store(0, std::memory_order_relaxed);
-        if (all_failed.exchange(false, std::memory_order_relaxed)) {
-            try {
-                out.push_back({ 0, SIZE_MAX });        // one range that overlaps everything: every expert is read again
-            } catch (...) {
-                out.clear();
-                return false;                      // (cannot happen after swap unless out is empty and the allocation fails: nothing more to do)
-            }
+        everything = all_failed.exchange(false, std::memory_order_relaxed);
+        return everything || !out.empty();
+    }
+    // old form (tests): the evict-everything case shows as one range that overlaps everything, added only when it can be, never replacing real ranges
+    bool take(std::vector<range_t> & out) {
+        bool all = false;
+        const bool any = take(out, all);
+        if (all) {
+            try { out.push_back({ 0, SIZE_MAX }); } catch (...) { }
         }
-        return !out.empty();
+        return any;
     }
     static bool overlaps(const range_t & r, uintptr_t a, size_t len) { return r.a < a + len && a < r.a + r.len; }
 };

@@ -695,6 +695,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             }
             const int64_t n_used = ids->ne[0];
             const int64_t n_tok = mccompact::mmid_tokens(node);    // CACHE-1535: the hand-over gate's count (ids->ne[1]), stored in the group below
+            // G3: this scan runs only with the expert cache on (cache off: llama.cpp's own kernels see the ids)
             const bool inj_bad = mcreadfail::bad_id_inject_now();      // CI test switch MOE_CACHE_TEST_BAD_ID: the Nth group sees one pick past the last expert (counted only, the ids are not changed)
             for (int64_t t = 0; t < n_tok; t++) {
                 for (int64_t u = 0; u < n_used; u++) {
@@ -705,8 +706,8 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                     }
                     if ((!in_range && e != -1) || (inj_bad && t == 0 && u == 0)) {      // -1 is a valid "no pick" (ggml-cpu.c)
                         if (pre_bad_ids++ == 0) {
-                            fprintf(stderr, "moe-cache: expert id %d out of range (0..%d) in %s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n",
-                                    (int) e, (int) used.size() - 1, node->src[0]->name);
+                            fprintf(stderr, "moe-cache: expert id %d out of range (0..%d) in %s%s: the router gave a bad pick (NaN scores?); this request fails, the server keeps running\n",
+                                    (int) e, (int) used.size() - 1, node->src[0]->name, in_range ? " (test switch: the id itself is valid)" : "");
                         }
                     }
                 }
@@ -985,14 +986,15 @@ enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
     state_t & s = S();
     std::vector<mcreadfail::registry_t::range_t> bad;
     const int bad_ids = mcreadfail::take_bad_ids();       // CACHE-693: picks outside the expert tensor in this graph (the executor zeroed their rows)
-    if (!s.read_fails.take(bad)) {
+    bool bad_everything = false;
+    if (!s.read_fails.take(bad, bad_everything)) {
         if (bad_ids > 0) {
             fprintf(stderr, "moe-cache: %d expert pick(s) outside the expert tensor: this graph is failed (llama.cpp answers the request with an error), the server keeps running\n", bad_ids);
             return GGML_STATUS_FAILED;
         }
         return st;
     }
-    s.evict_failed_reads(bad);
+    s.evict_failed_reads(bad, bad_everything);
     // GPU copies made from the bytes that did not arrive: the hybrid bank is dropped (it loads again at the next decode step) and held block uploads are marked empty
     auto * c = (moe_cache_backend_ctx *) backend->context;
     if (c->hb_buf) {

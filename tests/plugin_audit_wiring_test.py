@@ -14,8 +14,8 @@ chk(rj.count("abort()") == 1 and "if (got <= 0) { abort(); }" in rj, "CACHE-271:
 # the poisoned-reads mutant block keeps one abort(); the production reads must note the failure instead
 chk(rj.count("note_read_failed(j)") >= 4, "CACHE-271: every failed read in read_job must call note_read_failed(j)")
 cp = rd("src/mc_compute.inl")
-chk("be_compute_run(backend, cg)" in cp and "read_fails.take(bad)" in cp and "return GGML_STATUS_FAILED;" in cp, "CACHE-271: be_compute must return GGML_STATUS_FAILED when a read failed")
-chk(cp.index("s.evict_failed_reads(bad);") < cp.index("return GGML_STATUS_FAILED;", cp.index("s.evict_failed_reads(bad);")) and "s.evict_failed_reads(bad);" in cp and "hybrid_drop(c, s);" in cp, "CACHE-271: be_compute must evict the experts of a failed read and drop the GPU copies")
+chk("be_compute_run(backend, cg)" in cp and "read_fails.take(bad, bad_everything)" in cp and "return GGML_STATUS_FAILED;" in cp, "CACHE-271: be_compute must return GGML_STATUS_FAILED when a read failed")
+chk(cp.index("s.evict_failed_reads(bad, bad_everything);") < cp.index("return GGML_STATUS_FAILED;", cp.index("s.evict_failed_reads(bad, bad_everything);")) and "s.evict_failed_reads(bad, bad_everything);" in cp and "hybrid_drop(c, s);" in cp, "CACHE-271: be_compute must evict the experts of a failed read and drop the GPU copies")
 st = rd("src/mc_state_io.inl")
 chk("evict((int) n, false);" in st and "load_cv.wait(lk)" in st, "CACHE-271: evict_failed_reads must wait for loading and evict")
 chk("read_fails.note((uintptr_t) j.dst, j.nb2)" in st, "CACHE-271: a failed read notes its destination range")
