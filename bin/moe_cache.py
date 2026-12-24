@@ -8113,6 +8113,35 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
 VK_DEV_RE = r"^\s+(Vulkan\d+): (.+?) \((\d+) MiB, (\d+) MiB free\)"
 
 
+def user_device_igpu_note(extra, listing):
+    """LAUNCHER-1679 (n1224kvonly, PC 12-24): your own --device names an integrated GPU while a discrete card is listed. -> the line, or None. A pin copied from an earlier
+    command of ours can do this: with the hand-over on, llama.cpp sees only the picked card (GGML_VK_VISIBLE_DEVICES), which is then Vulkan0; without that filter Vulkan0 is
+    the first raw device, on that PC the integrated GPU. The server then ran on the iGPU (its memory is system RAM: 13 GB private, the RAM guard stopped every run), while
+    the plan was sized for the discrete card. Your choice stays (it is yours); the line says which card it is."""
+    if not listing:
+        return None
+    want = None
+    ex = list(extra or [])
+    for i, x in enumerate(ex):
+        if x in ("--device", "-dev") and i + 1 < len(ex):
+            want = ex[i + 1]
+        elif x.startswith("--device="):
+            want = x.split("=", 1)[1]
+    if not want:
+        return None
+    devs = re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL)\d*): (.+?) \((\d+) MiB, (\d+) MiB free\)", listing, re.M)
+    names = {d[0]: d[1].strip() for d in devs}
+    real = [d for d in devs if not is_igpu_name(d[1].strip())]
+    chosen = [w.strip() for w in want.split(",") if w.strip()]
+    ig = [w for w in chosen if w in names and is_igpu_name(names[w])]
+    if not ig or not real:
+        return None
+    return (f"moe-cache: WARNING: your --device {want} names {', '.join(f'{w} ({names[w]})' for w in ig)}, an integrated GPU: it shares system RAM and is far slower; "
+            f"the discrete card here is {', '.join(f'{d[0]} ({d[1].strip()})' for d in real)}. The memory plan is sized for the discrete card. A device number copied "
+            "from an earlier command of ours can point elsewhere: with the hand-over on, llama.cpp sees only the picked card, which is then Vulkan0. "
+            f"Leave --device out to let the launcher pick, or name {real[0][0]}")
+
+
 def _handover_on(v):
     """patch 0099 reads GGML_SCHED_HANDOVER with atoi: optional leading white space, an optional sign, then the decimal digits; the rest of the text is ignored ("2debug" is 2, "0_2" is 0,
     "x" is 0). 1 = on, 2 and more = on with debug lines (the PC pairs ran 2). LAUNCHER-1501 pinned only the exact text "1"; Codex e2e23c66: same prefix rule as the patch."""
@@ -12543,6 +12572,12 @@ def _launch_plan(a, extra, argv, machine):
         ag = auto_gpu_device(extra, listing if listing is not None else machine.list_devices(ls), a.cpu_only, a.multi_gpu)
     except Exception:
         ag = None
+    try:
+        _ig_note = user_device_igpu_note(extra, listing if listing is not None else machine.list_devices(ls))
+    except Exception:
+        _ig_note = None
+    if _ig_note:
+        say(_ig_note, err=True)               # LAUNCHER-1679: a --device that names the integrated GPU next to a discrete card is said, not silent
     a.vk_visible = None
     a.ho_gpu, a.ho_ag, a.ho_pin = gpu, ag, None          # CACHE-1421 hand-over default: the facts handover_scope_why reads (phase A below probes the raw device order, nothing is set yet)
     _vk_devs = re.findall(VK_DEV_RE, (listing if listing is not None else machine.list_devices(ls)) or "", re.M)
