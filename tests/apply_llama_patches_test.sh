@@ -106,6 +106,17 @@ grep -q 'GGML_LOG_WARN("ggml_vulkan: pipeline cache %s (%s; GGML_VK_PIPELINE_CAC
 [ "$(grep -c 'ggml_fopen(.*"wb")\|\.exit\.tmp\|std::remove(' "$P110")" = 0 ] || fail "0110: a writer outside ggml_vk_pipeline_cache_write (fixed temporary name or non-exclusive open) is back"
 grep -q '!d.pipeline_cache_warned.exchange(true)' "$P110" || fail "0110: a failed save must warn once"
 grep -q 'ggml_vk_pipeline_cache_sweep(dir, std::chrono::hours(1))' "$P110" || fail "0110 (DECODE-1662): the open must remove our own temporary files older than 1 h"
+# PREFILL-1068 P1b (0114): QSA sparse attention for qwen35 is opt-in (LLAMA_QSA exactly 1), acts only on a GGUF with an indexer and a hybrid idx memory,
+# norms each token's indexer key with k_norm.pre_weight BEFORE it is cached (PR 32003 / the reference; qwen4exp caches the raw key), and says its state at load
+P114="$HERE/patches/llama.cpp/0114-qwen35-qsa-sparse-graph.patch"
+[ -f "$P114" ] || fail "0114 patch missing"
+grep -q '^+    if (e != nullptr && strcmp(e, "1") == 0) {' "$P114" && [ "$(grep -c '^+        return true;' "$P114")" -ge 1 ] || fail "0114: only LLAMA_QSA=1 turns it on"
+grep -q 'is not 0 or 1: QSA sparse attention stays off' "$P114" || fail "0114: a value other than 0 or 1 must be said, not ignored (rule 8)"
+grep -q '^+    const auto \* mctx_hyb = hparams.indexer_head_size > 0 ? dynamic_cast<const llama_memory_hybrid_idx_context \*>(inp->mctx) : nullptr;' "$P114" || fail "0114: a dense GGUF (no indexer) must never take the QSA path"
+awk '/indexer_k_normed/{n=NR} /mctx_idx->cpy_k\(ctx0, packed/{c=NR} END{exit !(n && c && n < c)}' "$P114" || fail "0114: the token key must be pre-normed before it is cached"
+grep -q 'k_tok = build_norm(k_tok, model.layers\[il\].index_k_pre_norm' "$P114" || fail "0114: the pre-norm uses k_norm.pre_weight"
+grep -q 'QSA sparse attention %s: %u indexer heads of %u, top-%u tokens in blocks of %u' "$P114" || fail "0114: the load line says on/off and the indexer shape"
+! grep -q '^+++ b/src/models/qwen4exp.cpp' "$P114" || fail "0114: qwen4exp must stay untouched (the QSA code is copied, not moved)"
 # DECODE-1662 N2 (critic_b09ee3e380fc, critic_888c46d14422 B1): a patch that adds std::chrono code must get <chrono> by a direct include: its own
 # "+#include <chrono>", or one that a file it names has at the pin OUTSIDE any #if (ggml-vulkan-types.h:8 at b13565 is under
 # #if GGML_VULKAN_RUN_TESTS || GGML_VULKAN_CHECK_RESULTS, so it does not count; 0110 adds its own). libstdc++ pulls <chrono> in through
