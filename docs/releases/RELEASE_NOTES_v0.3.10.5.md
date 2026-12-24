@@ -15,6 +15,8 @@ After each start the launcher stores what llama-server's load measured (the mode
 Setup: RX 9070 XT 16 GB, Windows 11, Vulkan, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k context, llama.cpp b12969, drafting off, 2026-12-25. The v0.3.10.4 row is the PC's own runs. The v0.3.10.3 and v0.3.10.5 rows replay the compute buffers that PC stored, on our laptop.
 
 - The store now keeps the **largest** compute buffer of the last 8 loads for each model, context, micro-batch and KV type; one unusually large load ages out after 8 more. The plan stops moving after the first loads and never reserves less than a load needed.
+- The plugin's loads and plain llama-server's are kept apart: each engine plans with the figures its own loads measured.
+- **This release makes the plan the same from start to start; it does not fix the slow case where a plan keeps too few expert layers on the CPU for the card's real free memory, and the plan can still settle there** (that is the next version's work).
 - The plan's `gpu_compute_mib` row (`--dry-run`) says over how many loads (up to the last 8) the figure was taken and when it was measured.
 - **The first start on a machine plans without a record, so it may differ. From the second start on, the plan is the same every time**; it moves only if a later load needs a larger buffer than the last 8, or when an unusually large one ages out.
 - Figures stored by older versions are kept and grow from there.

@@ -51,6 +51,23 @@ big = lr.keep_largest_buffers(big, {"compute_mib": 545.1, "context_mib": 1531.2,
 check(big["compute_mib"] == 545.1 and len(big["compute_mib_recent"]) == lr.BUFFER_WINDOW,
       f"...and ages out after {lr.BUFFER_WINDOW} more loads: one big load does not pin an over-reserve for good ({big['compute_mib']})")
 
+# ---- 1b. per engine: the plugin's loads and plain llama-server's do not overwrite each other ----
+e1 = lr.keep_largest_buffers_by_engine(None, {"compute_mib": 676.0, "context_mib": 1531.2, "at": "p1"}, "plugin")
+e2 = lr.keep_largest_buffers_by_engine(e1, {"compute_mib": 545.1, "context_mib": 1531.2, "at": "s1"}, "stock")
+check(e2["by_engine"]["plugin"]["compute_mib"] == 676.0 and e2["by_engine"]["stock"]["compute_mib"] == 545.1 and e2["compute_mib"] == 545.1,
+      f"a stock load after a plugin load: each engine keeps its own figure; the entry's own fields are the engine just loaded ({e2['by_engine']})")
+e3 = lr.keep_largest_buffers_by_engine({"compute_mib": 578.0, "context_mib": 1531.2, "at": "old"}, {"compute_mib": 545.1, "context_mib": 1531.2, "at": "p2"}, "plugin")
+check(e3["by_engine"]["plugin"]["compute_mib"] == 578.0 and "stock" not in e3["by_engine"],
+      f"an entry from v0.3.10.4 or older counts as one load of the engine that loads next ({e3['by_engine']})")
+tmpu = tempfile.mkdtemp(prefix="lr1688u-")
+atexit.register(shutil.rmtree, tmpu, True)
+for order in ((("plugin", 676.0), ("stock", 545.1), ("stock", 578.0), ("plugin", 545.1)), (("stock", 578.0), ("plugin", 545.1), ("plugin", 676.0), ("stock", 545.1))):
+    su = tempfile.mkdtemp(dir=tmpu)
+    for eng, c in order:
+        lr.save(su, "g", "b", "m", 65536, 2048, ("f16", "f16"), eng, False, {"buffers": {"compute_mib": c, "context_mib": 1531.2, "at": "t"}})
+    got = {eng: lr.lookup(su, "g", "b", "m", 65536, 2048, ("f16", "f16"), eng, False).get("compute_mib") for eng in ("plugin", "stock")}
+    check(got == {"plugin": 676.0, "stock": 578.0}, f"loads in the order {[c for _, c in order]}: plugin reads its own largest 676, stock its own 578 ({got})")
+
 if os.name == "nt":                       # the twin is a 13 GB sparse file (see placement_test.py): Linux / macOS only
     print("load record stable checks 2-3: run on Linux and macOS only")
     sys.exit(1 if fails else 0)
@@ -91,9 +108,9 @@ def ml(*a, **k):
         mc.CACHE_DIR, args.vram_user, args.vram = saved
 
 
-def load(compute):
+def load(compute, engine="stock"):
     """One load of the v0.3.10.4 kit at 64k / -ub 2048 / f16, as the launcher stores it after the server starts."""
-    lr.save(store, GID, BUILD, MID, 65536, 2048, ("f16", "f16"), "stock", False,
+    lr.save(store, GID, BUILD, MID, 65536, 2048, ("f16", "f16"), engine, False,
             {"buffers": {"compute_mib": compute, "context_mib": 1531.2, "at": "2026-12-25 00:3x"}})
 
 

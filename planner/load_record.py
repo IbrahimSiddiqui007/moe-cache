@@ -346,6 +346,8 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         out["non_expert_mib"], out["non_expert_mib_at"] = float(w["non_expert_mib"]), w.get("at")
     bkey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv))
     b = d["buffers"].get(bkey)
+    if b and isinstance((b.get("by_engine") or {}).get(engine), dict):
+        b = b["by_engine"][engine]                     # LAUNCHER-1688: this engine's own loads; another engine's figure only when this one has none
     for k in ("compute_mib", "context_mib"):
         if b and isinstance(b.get(k), (int, float)) and b[k] > 0:
             out[k], out[k + "_at"] = float(b[k]), b.get(k + "_at") or b.get("at")
@@ -602,6 +604,22 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
 BUFFER_WINDOW = 8          # LAUNCHER-1688: the largest of the last 8 loads (critic compact-1 rev2 C2: one big load must not pin an over-reserve for good)
 
 
+def keep_largest_buffers_by_engine(old, new, engine):
+    """LAUNCHER-1688: the window is kept per engine ("by_engine": {"plugin": {...}, "stock": {...}}): the plugin's loads and plain llama-server's measure different
+    compute buffers and no longer overwrite each other. The entry's own fields are the engine just loaded (what older versions and explain_miss read)."""
+    o = old if isinstance(old, dict) else {}
+    by = dict(o.get("by_engine") or {})
+    eng = str(engine or "stock")
+    prev = by.get(eng)
+    if prev is None and o and not o.get("by_engine"):
+        prev = o                      # an entry stored by v0.3.10.4 or older: its figure counts as one load of this engine
+    cur = keep_largest_buffers(prev, new)
+    by[eng] = {k: v for k, v in cur.items() if k != "by_engine"}
+    out = dict(by[eng])
+    out["by_engine"] = by
+    return out
+
+
 def keep_largest_buffers(old, new):
     """LAUNCHER-1688: a buffers entry keeps the LARGEST compute and context buffer of its last BUFFER_WINDOW loads, not the last one. llama-server's compute buffer
     depends on the engine and the CPU layers the load ran with, so with "the last load" each start planned from the previous start's placement and the next
@@ -641,7 +659,7 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
                 if kind in ent:
                     val = ent[kind]
                     if kind == "buffers":
-                        val = keep_largest_buffers(d[kind].get(key), val)
+                        val = keep_largest_buffers_by_engine(d[kind].get(key), val, engine)
                     d[kind].pop(key, None)
                     d[kind][key] = val
                     for old in list(d[kind])[:-KEEP]:
