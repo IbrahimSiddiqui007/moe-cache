@@ -167,6 +167,17 @@ o2, c2, r2 = go(Q, ["--ctx", "65536"], machine="linux_vk")
 check("hand-over ON" in o2 and has_env(o2, "GGML_SCHED_HANDOVER", "1") or "GGML_SCHED_HANDOVER=1" in o2, f"DEFAULTS-1613: Linux, one Vulkan card (an NVIDIA laptop): on ({[l for l in o2.splitlines() if 'hand-over' in l][:2]})")
 o3, c3, r3 = go(Q, ["--ctx", "65536"], machine="linux_igpu", novram=True)
 check("hand-over ON" in o3 and has_env(o3, "GGML_VK_VISIBLE_DEVICES", "1") or "GGML_VK_VISIBLE_DEVICES=1" in o3, f"DEFAULTS-1613: Linux laptop, iGPU + NVIDIA on Vulkan, the GPU figure from nvidia-smi: the launcher's pick is the card (not 'no GPU listing') ({[l for l in o3.splitlines() if 'hand-over' in l][:2]})")
+_real_pin, _pin_calls = mc.vk_visible_pin, []
+def _count_pin(*a_, **k_):
+    _pin_calls.append(bool(k_.get("force")))
+    return _real_pin(*a_, **k_)
+mc.vk_visible_pin = _count_pin
+try:
+    _pin_calls.clear(); go(Q, ["--ctx", "65536"], machine="linux_igpu", novram=True, asked=False); nv_force = sum(_pin_calls)
+    _pin_calls.clear(); go(Q, ["--ctx", "65536"], asked=False); amd_force = sum(_pin_calls)
+finally:
+    mc.vk_visible_pin = _real_pin
+check(nv_force == 0 and amd_force >= 1, f"ENGINE-1673 (critic H2): no device-order probe (vk_visible_pin force=True) for NVIDIA on Vulkan by default ({nv_force} calls); the AMD + iGPU PC still probes ({amd_force})")
 o4, c4, r4 = go(Q, ["--ctx", "65536"], machine="linux_vk", asked=False)
 check("hand-over ON" not in o4 and not has_env(o4, "GGML_SCHED_HANDOVER", "1") and "GGML_SCHED_HANDOVER=1" not in o4 and "hand-over off: the picked GPU is an NVIDIA card on Vulkan" in o4 and "MOE_CACHE_HANDOVER=1 turns it on anyway" in o4,
       f"ENGINE-1673: one NVIDIA card on Vulkan, default: off, the start says why and how to turn it on ({[l for l in o4.splitlines() if 'hand-over' in l][:2]})")

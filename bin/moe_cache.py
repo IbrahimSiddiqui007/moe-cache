@@ -11659,9 +11659,9 @@ def handover_switch():
 
 HANDOVER_NO_PROBE_WHY = "the card could not be isolated (no device probe result)"
 HANDOVER_NVIDIA_RE = re.compile(r"nvidia|geforce|quadro|tesla", re.I)
-HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server hung at its first request on our test laptop with the hand-over on (ENGINE-1673: RTX 4060, Linux, "
-                       "NVIDIA driver 620.85, Qwen4-35B-A3B UD-IQ3_XXS at 64k, 7 of 8 starts hung, 6 of 6 answered with it off; the stuck thread was compiling a Vulkan pipeline inside the driver). "
-                       "Off until that is fixed; MOE_CACHE_HANDOVER=1 turns it on anyway")
+HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server hung at its first request with the hand-over on, on our one test laptop (ENGINE-1673: RTX 4060, "
+                       "Linux, NVIDIA driver 620.85, Qwen4-35B-A3B UD-IQ3_XXS at 64k: 7 of 8 starts hung with it on, 4 of them knob-screen arms; 6 of 6 answered with it off). "
+                       "Other NVIDIA drivers and Windows are not tested either way. Off until that is fixed; MOE_CACHE_HANDOVER=1 turns it on anyway")
 
 
 def handover_vendor_why(a):
