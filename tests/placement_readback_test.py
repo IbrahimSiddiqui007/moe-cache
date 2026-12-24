@@ -41,6 +41,9 @@ check(err.getvalue().count("placement that ran") == 1, "said once")
 check(mc.OFFLOAD_RE.search("0.05.049.861 I load_tensors: offloaded 49/49 layers to GPU").groups() == ("49", "49"), "the server's 'offloaded N/M layers to GPU' line is parsed")
 l1 = mc.offload_readback_line(54, 66, None)
 check("54 of 66 layers on the GPU, 12 on the CPU" in l1 and "--fit" in l1, f"no -ngl in the plan: the line says --fit placed them ({l1})")
+l4 = mc.offload_readback_line(41, 41, "99", "4")
+check("41 of 41 layers on the GPU" in l4 and "the experts of 4 of them stay on the CPU (--n-cpu-moe 4" in l4 and "experts" not in mc.offload_readback_line(41, 41, "99", "0"),
+      "LAUNCHER-1675: --n-cpu-moe 4 is named beside llama.cpp's whole-layer count; --n-cpu-moe 0 adds nothing")
 check("asked for -ngl 99" in mc.offload_readback_line(66, 66, "99") and mc.offload_readback_line(None, 66, None) is None, "an -ngl in the plan is named; a missing figure prints nothing")
 script2 = "import sys\nprint('0.05.049.861 I load_tensors: offloaded 54/66 layers to GPU', file=sys.stderr, flush=True)\nprint('0.08 I srv  server_run_i: model loaded', file=sys.stderr, flush=True)\n"
 err2 = io.StringIO()

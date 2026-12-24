@@ -3376,13 +3376,15 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=Tr
 OFFLOAD_RE = re.compile(r"load_tensors: offloaded ([0-9]+)/([0-9]+) layers to GPU")
 
 
-def offload_readback_line(gpu_layers, total_layers, ngl_planned):
+def offload_readback_line(gpu_layers, total_layers, ngl_planned, n_cpu_moe=None):
     """LAUNCHER-1561 (R16 'compare what ran'): a run without the plugin (stock llama-server, a dense model whose layers llama.cpp's --fit places) has no placement in the plan:
     the number of layers on the GPU is what the server printed at load. Returns the line, or None."""
     if gpu_layers is None or not total_layers:
         return None
     return (f"moe-cache: placement that ran (read from the server log): {gpu_layers} of {total_layers} layers on the GPU, {total_layers - gpu_layers} on the CPU"
-            + (f"; the plan asked for -ngl {ngl_planned}" if ngl_planned else "; the plan sets no -ngl (llama.cpp's --fit places the layers by the GPU memory free at that moment)"))
+            + (f"; the plan asked for -ngl {ngl_planned}" if ngl_planned else "; the plan sets no -ngl (llama.cpp's --fit places the layers by the GPU memory free at that moment)")
+            # LAUNCHER-1675 (n1224engpick): "41 of 41 on the GPU, 0 on the CPU" with --n-cpu-moe 4 read as if no experts ran on the CPU; llama.cpp counts whole layers
+            + (f"; the experts of {n_cpu_moe} of them stay on the CPU (--n-cpu-moe {n_cpu_moe}; llama.cpp's count is whole layers)" if n_cpu_moe and int(n_cpu_moe) > 0 else ""))
 
 
 MOE_ROW_RE = re.compile(r"memory_breakdown_print: \|\s+- MOE_CACHE\s+\|\s*([0-9]+)\s*=\s*([0-9]+)")
@@ -3627,7 +3629,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     if om:
                         seen["offload_said"] = True
                         ng = arg_after(cmd, "-ngl", "--gpu-layers", "--n-gpu-layers")
-                        ln = offload_readback_line(int(om.group(1)), int(om.group(2)), ng)
+                        ln = offload_readback_line(int(om.group(1)), int(om.group(2)), ng, arg_after(cmd, "--n-cpu-moe", "-ncmoe"))
                         if ln:
                             say(ln, err=True)
                 except Exception:
@@ -5896,14 +5898,16 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
         return _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)
     a.floor_active = a0.floor_active = True        # the nearly-fits rule leaves the plugin running only under a floor that checks the plan (critic d76e9601 B2)
 
-    def old_nearly_plan(why):
-        """critic d76e9601 B2 (main's decision 12-23): where the floor cannot hold llama.cpp's placement and the model nearly fits the GPU, the old rule runs it on plain
-        llama-server (the faster answer there, rule 6); the plan is made again with that rule and printed live."""
+    def old_nearly_plan(why, counts=None):
+        """critic d76e9601 B2 (main's decision 12-23): where the floor cannot hold llama.cpp's placement and the model nearly fits the GPU, the plan is made again with
+        a.floor_old_nearly and printed live. LAUNCHER-1675 (n1224engpick, 12-24): that plan is the plugin's own (it was 2x faster there than plain llama-server); it used to be
+        plain llama-server."""
         a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
         extra[:] = x0
         a.floor_old_nearly = True
-        say(f"moe-cache: floor: {why}; the model nearly fits the GPU, so plain llama-server runs it as before the floor (faster here than the plugin with more CPU layers; "
-            "a plugin plan that meets the floor here is row LAUNCHER-1655)", err=True)
+        a.floor_counts = counts              # LAUNCHER-1675: (plain llama.cpp's, our first plan's) CPU expert layers, from the twin and the first plan; None when not known
+        say(f"moe-cache: floor: {why}; the model nearly fits the GPU, so the nearly-fits rule picks the engine (its line says which: the plugin's own plan "
+            "up to the CPU-layer ratio measured as a win, LAUNCHER-1675, else plain llama-server); a plugin plan that meets the floor here is row LAUNCHER-1655", err=True)
         return _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)
     mine = []
     saved = _TL.__dict__.get("notes")
@@ -5974,7 +5978,8 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
         _TL.quiet -= 1; _TL.notes = saved
         v2 = _floor_compare(a0, x0, plan, twin)
         if not v2["ok"] and "ncmoe" in pin and waived and (v2["ours"][0] is None or v2["ours"][0] > pin["ncmoe"]):
-            plan = old_nearly_plan(f"the plugin plan cannot hold llama.cpp's placement ({v2['ours'][0]} vs {pin['ncmoe']} expert layers on the CPU)")
+            plan = old_nearly_plan(f"the plugin plan cannot hold llama.cpp's placement ({v2['ours'][0]} vs {pin['ncmoe']} expert layers on the CPU)",
+                                   counts=(v["stock"][0], v["ours"][0]))
             v3 = _floor_compare(a0, x0, plan, twin)
             v3["notes"].append(f"the plugin's best plan kept {v2['ours'][0]} expert layers on the CPU")
             v3["first"] = v["ours"]
@@ -6534,6 +6539,8 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
             b = {k: m[k] for k in ("compute_mib", "context_mib") if k in m}
             if b and m.get("compute_from"):
                 b["from_build"] = m["compute_from"]           # LAUNCHER-1521: the compute buffer is another build's (same base tag) plus a margin
+            if b and m.get("compute_from_kv"):
+                b["from_kv"] = m["compute_from_kv"]           # LAUNCHER-1676: the compute buffer is another KV type's load plus a margin
             if b:
                 bufs[u] = b
         if bufs:
@@ -7515,6 +7522,35 @@ def auto_gpu_device(extra, listing, cpu_only=False, multi_gpu=False):
 VK_DEV_RE = r"^\s+(Vulkan\d+): (.+?) \((\d+) MiB, (\d+) MiB free\)"
 
 
+def user_device_igpu_note(extra, listing):
+    """LAUNCHER-1679 (n1224kvonly, PC 12-24): your own --device names an integrated GPU while a discrete card is listed. -> the line, or None. A pin copied from an earlier
+    command of ours can do this: with the hand-over on, llama.cpp sees only the picked card (GGML_VK_VISIBLE_DEVICES), which is then Vulkan0; without that filter Vulkan0 is
+    the first raw device, on that PC the integrated GPU. The server then ran on the iGPU (its memory is system RAM: 13 GB private, the RAM guard stopped every run), while
+    the plan was sized for the discrete card. Your choice stays (it is yours); the line says which card it is."""
+    if not listing:
+        return None
+    want = None
+    ex = list(extra or [])
+    for i, x in enumerate(ex):
+        if x in ("--device", "-dev") and i + 1 < len(ex):
+            want = ex[i + 1]
+        elif x.startswith("--device="):
+            want = x.split("=", 1)[1]
+    if not want:
+        return None
+    devs = re.findall(r"^\s+((?:CUDA|Vulkan|ROCm|HIP|SYCL)\d*): (.+?) \((\d+) MiB, (\d+) MiB free\)", listing, re.M)
+    names = {d[0]: d[1].strip() for d in devs}
+    real = [d for d in devs if not is_igpu_name(d[1].strip())]
+    chosen = [w.strip() for w in want.split(",") if w.strip()]
+    ig = [w for w in chosen if w in names and is_igpu_name(names[w])]
+    if not ig or not real:
+        return None
+    return (f"moe-cache: WARNING: your --device {want} names {', '.join(f'{w} ({names[w]})' for w in ig)}, an integrated GPU: it shares system RAM and is far slower; "
+            f"the discrete card here is {', '.join(f'{d[0]} ({d[1].strip()})' for d in real)}. The memory plan is sized for the discrete card. A device number copied "
+            "from an earlier command of ours can point elsewhere: with the hand-over on, our command shows llama.cpp the picked card alone, which is then Vulkan0. "
+            f"Leave --device out to let the launcher pick, or name {real[0][0]}")
+
+
 def _handover_on(v):
     """patch 0099 reads GGML_SCHED_HANDOVER with atoi: optional leading white space, an optional sign, then the decimal digits; the rest of the text is ignored ("2debug" is 2, "0_2" is 0,
     "x" is 0). 1 = on, 2 and more = on with debug lines (the PC pairs ran 2). LAUNCHER-1501 pinned only the exact text "1"; Codex e2e23c66: same prefix rule as the patch."""
@@ -7669,6 +7705,28 @@ def vk_visible_pin(ag, listing, ls, machine, environ=None, exact=False, max_raw=
         pick.append(hits[0])
     return ",".join(str(i) for i in pick), ",".join(f"Vulkan{i}" for i in range(len(pick))), None
 
+# LAUNCHER-1675 (n1224engpick, PC 12-24): the largest plugin / plain llama.cpp ratio of CPU expert layers measured as a plugin win where the model nearly fits the GPU
+# (7 vs 4, Qwen3.6-35B-A3B UD-IQ3_XXS 64k: decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033). A plan with more CPU layers than that is not measured, so the old rule keeps plain llama-server.
+ENGPICK_MAX_RATIO = 7 / 4
+
+
+def nearly_fits_engine(ncmoe, ncmoe_p, a):
+    """LAUNCHER-1675: which engine a model that nearly fits the GPU gets. ncmoe: plain llama.cpp's CPU expert layers; ncmoe_p: the plugin's own plan's.
+    -> "fits" (the plugin keeps no more than PLUGIN_EXECUTOR_BEST_GAIN x: the usual plugin rule), "floor" (the never-slower floor holds the plugin at llama.cpp's placement),
+    "plugin-own" (the floor could not hold it: the plugin's own plan runs, up to ENGPICK_MAX_RATIO, measured), "stock" (the old rule: --no-floor, --exact, no floor
+    check, or a plugin plan beyond the measured ratio)."""
+    if ncmoe <= 0 or ncmoe_p <= ncmoe * PLUGIN_EXECUTOR_BEST_GAIN:
+        return "fits"
+    if getattr(a, "no_floor", False) or getattr(a, "exact", False) or not getattr(a, "floor_active", False):
+        return "stock"
+    if not getattr(a, "floor_old_nearly", False):
+        return "floor"
+    counts = getattr(a, "floor_counts", None)        # the floor's own figures: the stock twin's and our first plan's (this check's quick estimate can differ from both)
+    if not counts or counts[0] is None or counts[1] is None or counts[0] <= 0:
+        return "stock"                                # no twin to compare with: not measured, the old rule
+    return "plugin-own" if counts[1] <= counts[0] * ENGPICK_MAX_RATIO + 1e-9 else "stock"
+
+
 def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0, extra=None):
     """v0.3.8, laptop evidence (RTX 4060 8 GB, Qwen3.6-35B-A3B IQ3_XXS, 30 expert layers on the CPU, 32k chat, A B B A): a model that fits in RAM but not in VRAM decodes
     faster through the plugin's executor than through stock llama-server: +10 to +29 % in all six paired band comparisons (mean +15 %; 8k probe +26 %), prompt speed about 10 %
@@ -7697,8 +7755,10 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         # engine is chosen after the GPU facts are known and with the memory the plan will really have (follow-ups 5 and 9)
         inp = gpu_room_inputs(a, machine, gpu, mm_bytes)
         lay_n = machine.planner_answer(model, ctx, ram_gib, float(a.vram) if a.vram else None)["layers"]       # raises for a dense model: stock stays
-        t = tune(model, ctx, free=inp["free"], want_cache=False, plugin=False, fit_params=plan_fit_params(ls), **inp["kw"],
-                 measured=measured_loads(a, ls, model, ctx, False, machine, False, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))      # as stock runs it: does every expert fit the GPU?
+        # LAUNCHER-1676 (q4kv pair, PC 12-24): your own -ctk / -ctv size this check as they size the plan; with f16 here it said "stock keeps 4" while the plan ran 0 at q4_0
+        kvp = kv_plan_type(extra or [], False)
+        t = tune(model, ctx, free=inp["free"], kv_q8=kvp, want_cache=False, plugin=False, fit_params=plan_fit_params(ls), **inp["kw"],
+                 measured=measured_loads(a, ls, model, ctx, kvp, machine, False, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))      # as stock runs it: does every expert fit the GPU?
         ncmoe = min(int(t["n_cpu_moe"]), int(lay_n))
         if ncmoe > 0:
             # LAUNCHER-1236: the plugin keeps room free for its long-prompt GPU block, which moves expert layers to the CPU. Same inputs, plugin on, f16 KV, usual micro-batch:
@@ -7708,16 +7768,15 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
             cut = block_cut_on(a) and (has_cap(lib) if has_cap else True)
             # LAUNCHER-1382: no llama_build here on purpose: which ENGINE runs stays decided as before (the shape's smaller buffer is not measured as an engine choice); the plan may then
             # place more layers on the GPU than this check assumed
-            tp = tune(model, ctx, free=inp["free"], want_cache=False, plugin=True, fit_params=plan_fit_params(ls), cut_block=cut, **inp["kw"],
-                      measured=measured_loads(a, ls, model, ctx, False, machine, True, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))
+            tp = tune(model, ctx, free=inp["free"], kv_q8=kvp, want_cache=False, plugin=True, fit_params=plan_fit_params(ls), cut_block=cut, **inp["kw"],
+                      measured=measured_loads(a, ls, model, ctx, kvp, machine, True, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))
             ncmoe_p = min(int(tp["n_cpu_moe"]), int(lay_n))
     except Exception as e:
         say(f"moe-cache: not using the expert executor: the stock check failed ({type(e).__name__}: {e})", err=True)      # "stock stays" was silent — a tuner bug looked like a normal dense-model answer
         return None                                       # dense, unreadable or no planner answer: stock stays
     if ncmoe <= 0:
         return None                                       # every expert fits the GPU: nothing for the executor to do
-    if (ncmoe_p > ncmoe * PLUGIN_EXECUTOR_BEST_GAIN and not getattr(a, "no_floor", False) and not getattr(a, "exact", False)
-            and getattr(a, "floor_active", False) and not getattr(a, "floor_old_nearly", False)):
+    if nearly_fits_engine(ncmoe, ncmoe_p, a) == "floor":
         # critic d76e9601 B2: only when the floor really checks this plan (a.floor_active, set by _floor_plan); when its re-plan cannot reach llama.cpp's placement,
         # _floor_plan plans again with a.floor_old_nearly and the old rule below (plain llama-server) runs it
         a.floor_waived_nearly = (ncmoe_p, ncmoe)
@@ -7728,12 +7787,22 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
                 "the plugin runs with llama.cpp's placement instead (see the floor line), so it keeps every GPU layer plain llama.cpp keeps (one PC run with the same placement: decode +3.5 %, "
                 "prompt +1.7 %, a forecast). --stock runs plain llama-server; --no-floor gives the old rule (plain llama-server here)")
+    if nearly_fits_engine(ncmoe, ncmoe_p, a) == "plugin-own":
+        # LAUNCHER-1675: the floor could not hold llama.cpp's placement for the plugin; the old rule below gave the model to plain llama-server, which judged decode only
+        # (more CPU layers vs the executor) and ignored the plugin's -ub and long-prompt GPU block. Measured on the PC the plugin's own plan won by 2x (n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033 tok/s (means of 2 runs per arm); one model, forecast for others)
+        return (f"moe-cache: the model nearly fits the GPU: the plugin's own plan keeps {a.floor_counts[1]} expert layers on the CPU against plain llama.cpp's {a.floor_counts[0]} "
+                "(room for its long-prompt block), and it runs: with its expert executor and long-prompt block it was faster there on our PC "
+                "(n1224engpick, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, drafting off, A B B A, 2026-12-24: plugin 7 CPU layers vs plain llama-server 4, decode 98.9 vs 44.6 tok/s, prompt 2146 vs 1033 tok/s (means of 2 runs per arm); one model, forecast for others). --stock runs plain llama-server; --no-floor gives the old rule")
     if ncmoe_p > ncmoe * PLUGIN_EXECUTOR_BEST_GAIN:
+        # LAUNCHER-1675: --no-floor, --exact, and a plugin plan beyond the measured ratio (ENGPICK_MAX_RATIO) still reach this old rule
         # LAUNCHER-1236 (PC, RX 9070 XT 16 GB, 35B-A3B IQ3_XXS, 64k 6-turn, b12207, n=1 = forecast): stock --n-cpu-moe 3 / -ub 2048 / f16 decoded 98.2 and read prompts at 2603 tok/s;
         # the plugin plan (6 layers on the CPU, then the long-prompt mode) 92.5 / 1859. The executor would have to run the CPU layers ncmoe_p / ncmoe times faster than stock to
         # break even on decode; the best it was ever measured is +29 % (v0.3.8 laptop band, not reproduced on the release code), so a plan that moves more layers than that runs stock
         say(f"moe-cache: the model nearly fits the GPU: stock llama-server keeps {ncmoe} expert layers on the CPU, the plugin would keep {ncmoe_p} (room for its long-prompt block), "
-            f"more than its expert executor can make up (a launcher threshold, not a speed claim): plain llama-server runs it (--always-plugin keeps the plugin)")
+            f"more than its expert executor can make up (a launcher threshold, not a speed claim): plain llama-server runs it (--always-plugin keeps the plugin)"
+            + (f"; the plugin's own plan won on our PC only up to {ENGPICK_MAX_RATIO:g}x the CPU layers (7 vs 4, LAUNCHER-1675), this one is "
+               + (f"{a.floor_counts[1]} vs {a.floor_counts[0]}" if getattr(a, "floor_counts", None) and None not in a.floor_counts else "not compared with llama.cpp's plan") + ": not measured"
+               if getattr(a, "floor_old_nearly", False) else ""))
         return None
     return ("moe-cache: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster "
             "than stock llama-server, but a later re-run on the release code did not reproduce that, so on your machine it can be slower). --stock runs plain llama-server instead (MOE_CACHE_STOCK_WHEN_FITS=1 does the same)")
@@ -12048,6 +12117,12 @@ def _launch_plan(a, extra, argv, machine):
         ag = auto_gpu_device(extra, listing if listing is not None else machine.list_devices(ls), a.cpu_only, a.multi_gpu)
     except Exception:
         ag = None
+    try:
+        _ig_note = user_device_igpu_note(extra, listing if listing is not None else machine.list_devices(ls))
+    except Exception:
+        _ig_note = None
+    if _ig_note:
+        say(_ig_note, err=True)               # LAUNCHER-1679: a --device that names the integrated GPU next to a discrete card is said, not silent
     a.vk_visible = None
     a.ho_gpu, a.ho_ag, a.ho_pin = gpu, ag, None          # CACHE-1421 hand-over default: the facts handover_scope_why reads (phase A below probes the raw device order, nothing is set yet)
     _vk_devs = re.findall(VK_DEV_RE, (listing if listing is not None else machine.list_devices(ls)) or "", re.M)
