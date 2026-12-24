@@ -18,7 +18,7 @@ moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses
 | OS | Windows 11 |
 | llama.cpp builds | bundled llama.cpp b12969 (ggml 1.1) |
 
-| Headline (drafting off) | What it is |
+| Headline | What it is |
 |---|---|
 | 2.5× | faster prompts, Inkling 2 Mini at 64k: 305 → 775 tok/s (v0.3.9.2 → v0.3.10 release candidate 2ba11ca9, A B B A, two runs per arm, on our test PC, drafting off, forecast) <!-- claim:v0310-inkling-mini-64k --> |
 | 0 empty | answers: every turn of every run answered, thinking off on both versions |
