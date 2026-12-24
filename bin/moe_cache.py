@@ -11657,6 +11657,21 @@ def handover_switch():
     return False, False
 
 
+HANDOVER_NO_PROBE_WHY = "the card could not be isolated (no device probe result)"
+HANDOVER_NVIDIA_RE = re.compile(r"nvidia|geforce|quadro|tesla", re.I)
+HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server hung at its first request on our test laptop with the hand-over on (ENGINE-1673: RTX 4060, Linux, "
+                       "NVIDIA driver 620.85, Qwen4-35B-A3B UD-IQ3_XXS at 64k, 7 of 8 starts hung, 6 of 6 answered with it off; the stuck thread was compiling a Vulkan pipeline inside the driver). "
+                       "Off until that is fixed; MOE_CACHE_HANDOVER=1 turns it on anyway")
+
+
+def handover_vendor_why(a):
+    """ENGINE-1673 (rule 8 guard): the hand-over default stays off on an NVIDIA card on Vulkan, or None. Not applied when MOE_CACHE_HANDOVER=1 asks for it (handover_stage)."""
+    gpu = getattr(a, "ho_gpu", None)
+    if gpu and str(gpu[0]).startswith("Vulkan") and HANDOVER_NVIDIA_RE.search(str(gpu[1])):
+        return HANDOVER_NVIDIA_WHY
+    return None
+
+
 def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
     """The first condition of the hand-over default that fails (a short reason), or None when all hold (R21 plan_handover_default.md, conditions 1-9). Pure: says nothing, changes nothing.
     final=True is the check on the finished command (after the auto-tune and the commit check): the kit and pin conditions were decided already."""
@@ -11694,7 +11709,7 @@ def handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=False):
         if pin and not pin[0]:
             return "the card could not be isolated: " + str(pin[2])
         if ag is not None and not pin:
-            return "the card could not be isolated (no device probe result)"
+            return HANDOVER_NO_PROBE_WHY
     return None
 
 
@@ -11709,6 +11724,8 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
         return cmd
     try:
         why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv)
+        if not asked and (not why or why == HANDOVER_NO_PROBE_WHY):
+            why = handover_vendor_why(a) or why   # ENGINE-1673: checked last, so a start that is off for another reason says that one (phase A skips the probe for this card, so 'no device probe result' is the guard's)
     except Exception as e:
         why = f"not decided ({type(e).__name__}: {e})"
     if why:
@@ -12233,7 +12250,7 @@ def _launch_plan(a, extra, argv, machine):
     else:
         user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
     _ho_asked, _ho_off = handover_switch()
-    if ag and not getattr(a, "exact", False) and not _ho_off and (_ho_asked or (HANDOVER_DEFAULT_ON and not handover_kit_why(ls))) and not user_vk and not os.environ.get("GGML_SCHED_HANDOVER", "").strip():      # DEFAULTS-1613: the default probes only a kit that has the hand-over
+    if ag and not getattr(a, "exact", False) and not _ho_off and (_ho_asked or (HANDOVER_DEFAULT_ON and not handover_kit_why(ls) and not handover_vendor_why(a))) and not user_vk and not os.environ.get("GGML_SCHED_HANDOVER", "").strip():      # DEFAULTS-1613: the default probes only a kit that has the hand-over
         try:
             a.ho_pin = vk_visible_pin(ag, listing if listing is not None else machine.list_devices(ls), ls, machine, exact=False, force=True)         # phase A: the raw index of the picked card, a probe only
         except Exception as e:

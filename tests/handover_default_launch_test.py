@@ -3,7 +3,7 @@
 The REAL launch path (lp.run_case = launch_plan with its real stage chain, the real device probe code and the real room / fit stages); only the machine probes are fake: the Windows PC of launch_plan_test with
 an RX 9070 XT behind an integrated GPU, the raw Vulkan order, the kit's patch list and the llama-server help text. The switch goes in through a wrapper (run_case clears MOE_CACHE_* from the environment).
 Forecast only: synthetic models and a fake PC, no speed is measured here.     python3 tests/handover_default_launch_test.py"""
-import hashlib, io, json, os, re, sys, tempfile, contextlib
+import hashlib, io, json, types, os, re, sys, tempfile, contextlib
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import launch_plan_test as lp   # noqa: E402
@@ -167,6 +167,16 @@ o2, c2, r2 = go(Q, ["--ctx", "65536"], machine="linux_vk")
 check("hand-over ON" in o2 and has_env(o2, "GGML_SCHED_HANDOVER", "1") or "GGML_SCHED_HANDOVER=1" in o2, f"DEFAULTS-1613: Linux, one Vulkan card (an NVIDIA laptop): on ({[l for l in o2.splitlines() if 'hand-over' in l][:2]})")
 o3, c3, r3 = go(Q, ["--ctx", "65536"], machine="linux_igpu", novram=True)
 check("hand-over ON" in o3 and has_env(o3, "GGML_VK_VISIBLE_DEVICES", "1") or "GGML_VK_VISIBLE_DEVICES=1" in o3, f"DEFAULTS-1613: Linux laptop, iGPU + NVIDIA on Vulkan, the GPU figure from nvidia-smi: the launcher's pick is the card (not 'no GPU listing') ({[l for l in o3.splitlines() if 'hand-over' in l][:2]})")
+o4, c4, r4 = go(Q, ["--ctx", "65536"], machine="linux_vk", asked=False)
+check("hand-over ON" not in o4 and not has_env(o4, "GGML_SCHED_HANDOVER", "1") and "GGML_SCHED_HANDOVER=1" not in o4 and "hand-over off: the picked GPU is an NVIDIA card on Vulkan" in o4 and "MOE_CACHE_HANDOVER=1 turns it on anyway" in o4,
+      f"ENGINE-1673: one NVIDIA card on Vulkan, default: off, the start says why and how to turn it on ({[l for l in o4.splitlines() if 'hand-over' in l][:2]})")
+o5, c5, r5 = go(Q, ["--ctx", "65536"], machine="linux_igpu", novram=True, asked=False)
+check("hand-over ON" not in o5 and "GGML_VK_VISIBLE_DEVICES=1" not in o5 and not has_env(o5, "GGML_VK_VISIBLE_DEVICES", "1") and "an NVIDIA card on Vulkan" in o5,
+      f"ENGINE-1673: iGPU + NVIDIA on Vulkan, default: off, no card pin ({[l for l in o5.splitlines() if 'hand-over' in l][:2]})")
+o6, c6, r6 = go(Q, ["--ctx", "65536"], machine="linux_vk", asked=False, off=True)
+check("hand-over ON" not in o6 and "an NVIDIA card on Vulkan" not in o6, "ENGINE-1673: NVIDIA with MOE_CACHE_HANDOVER=0: off, the guard line is not printed (the user's 0 is the reason)")
+check(mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=("Vulkan0", "AMD Radeon RX 9070 XT (RADV GFX1201)"))) is None and mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=("Vulkan1", "NVIDIA GeForce RTX 4060 Laptop GPU"))) and mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=("CUDA0", "NVIDIA GeForce RTX 4060"))) is None and mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=None)) is None,
+      "ENGINE-1673: the guard names NVIDIA on Vulkan only (AMD on Vulkan and a CUDA device are not it; no GPU is not it)")
 check(("hand-over ON" in o) == bool(re.search(r"Vulkan\d+:", lp.MACHINES["linux"]["listing"])), "DEFAULTS-1613: Linux with one Vulkan card: on like Windows (not measured there, said)")
 o, c, r = go(Q, ["--ctx", "65536"], machine="win_ho2")
 check("hand-over ON" not in o and "more than one" in o, "two discrete cards, no integrated GPU: off, says more than one (measured with exactly one)")
