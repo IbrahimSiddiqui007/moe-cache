@@ -5429,9 +5429,11 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0)
             # (this check runs before block_cap_lib_stage, so it reads the library itself)
             has_cap = getattr(machine, "lib_has_block_cap", None)
             cut = block_cut_on(a) and (has_cap(lib) if has_cap else True)
-            # LAUNCHER-1382: no llama_build here on purpose: which ENGINE runs stays decided as before (the shape's smaller buffer is not measured as an engine choice); the plan may then
-            # place more layers on the GPU than this check assumed
-            tp = tune(model, ctx, free=inp["free"], want_cache=False, plugin=True, fit_params=plan_fit_params(ls), cut_block=cut, **inp["kw"],
+            # LAUNCHER-1685 (v0.3.10.4): the same llama_build as the plan itself (LAUNCHER-1382: the Qwen 35B shapes' smaller compute buffer), so this check counts the CPU
+            # layers the plugin's plan will really keep: without it the check said 11 where the plan ran 8 (PC RX 9070 XT, --vram 13.59, b12969, chain32 n1224rel03104pin)
+            from gguf_plan import model_shape, SCALABLE_SHAPES
+            lb = {"llama_build": ls_build_cached(ls)} if model_shape(model) in SCALABLE_SHAPES else {}
+            tp = tune(model, ctx, free=inp["free"], want_cache=False, plugin=True, fit_params=plan_fit_params(ls), cut_block=cut, **inp["kw"], **lb,
                       measured=measured_loads(a, ls, model, ctx, False, machine, True, False, None, inp["kw"]["free_source"]))
             ncmoe_p = min(int(tp["n_cpu_moe"]), int(lay_n))
     except Exception as e:
