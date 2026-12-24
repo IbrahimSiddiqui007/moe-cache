@@ -709,7 +709,7 @@ old33 = subprocess.run(["git", "-C", HERE, "show", "8bb961f2:README.md"], captur
 sent = next((l for l in old33 if l.startswith("**What's new in v0.3.10.**")), None)
 wn = open(os.path.join(HERE, "docs", "releases", "whats-new-history.md"), encoding="utf-8").read()    # DOCS-1546: the release paragraphs moved out of the README
 check(sent is None or sent.replace("](docs/", "](../").replace("](CHANGELOG.md)", "](../../CHANGELOG.md)") in wn, "MA2: whats-new-history.md keeps the v0.3.10 sentence word for word")
-check("[release notes v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 130, "MA2: the release-notes links say the file they point at; README under 130 lines")
+check("[release notes v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md), [v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 130, "MA2: the release-notes links say the file they point at; README under 130 lines")
 # MA3: PLUGIN-1383 b has an off switch, a start line, documented, and honest text
 src_b = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read(); src_x = open(os.path.join(HERE, "src", "mc_exec.inl"), encoding="utf-8").read()
 cfg = open(os.path.join(HERE, "docs", "reference", "configuration.md"), encoding="utf-8").read(); cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
