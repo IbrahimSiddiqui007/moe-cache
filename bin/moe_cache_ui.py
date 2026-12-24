@@ -1669,7 +1669,7 @@ class Runner:
                 self.fit_partial = True                  # the launcher's plugin_for_partial_offload line
             elif logs.PHRASE_CACHED_LAYERS in line or logs.PHRASE_PLACED_CPU in line:
                 self.mode = "moe-cache " + {"fast": "--fast", "hybrid": "--hybrid"}.get(self.settings.get("mode"), "exact" if self.settings.get("mode") == "exact" else "default") \
-                    + (" (the experts you placed on the CPU)" if logs.PHRASE_PLACED_CPU in line
+                    + (" (the experts an -ot rule placed on the CPU)" if logs.PHRASE_PLACED_CPU in line
                        else " (the model fits in RAM, some experts on the CPU)" if getattr(self, "fit_partial", False) else "")
             elif logs.PHRASE_ALL_GPU in line:
                 self.mode = "all experts on the GPU"

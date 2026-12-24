@@ -8070,10 +8070,11 @@ WEIGHTS_PLUGIN_MIN_GIB = 4.0       # LAUNCHER-1165: the RAM the plugin's expert 
 WEIGHTS_CTX_STEPS = (32768, 16384, 8192)     # the shorter contexts weights_ram_check may name (it never applies one: "never a shorter context", R19 + the user's --ctx wins)
 
 
-def ot_cpu_managed_text(cmd, model):
+def ot_cpu_managed_text(cmd, model, own=False):
     """ENGINE-1639 (rule 8): what the plugin manages when the placement is an -ot rule and --n-cpu-moe is 0: the expert tensors the rules place on the CPU and their size,
     counted PER TENSOR NAME the way llama.cpp's loader matches the rules (planner/gguf_plan.py cpu_override_bytes, the same helper the RAM-for-weights figure uses), so a rule
     that names only some tensor types (ffn_down_exps) is not counted as whole layers. When the rules or the file cannot be read, the text says that instead of a figure."""
+    src = "the launcher's own -ot rule" if own else "your -ot rule"      # critic N1: the line is also printed for the launcher's own rule (LAUNCHER-1312), so it says whose rule it is
     r = None
     try:
         planner_path()
@@ -8082,11 +8083,11 @@ def ot_cpu_managed_text(cmd, model):
     except Exception:
         r = None
     if not r:
-        return "the experts you placed on the CPU side are managed by the cache (the -ot rule or the file could not be read, so no size is given)"
+        return f"the experts placed on the CPU side by -ot are managed by the cache ({src}; the rule or the file could not be read, so no size is given)"
     if not r["tensors"]:
-        return "the experts you placed on the CPU side are managed by the cache: your -ot rule places none of this model's expert tensors there"
+        return f"the experts placed on the CPU side by -ot are managed by the cache: {src} places none of this model's expert tensors there"
     layers = sorted(r["by_layer"])
-    return f"the experts you placed on the CPU side are managed by the cache ({len(r['tensors'])} expert tensor(s) of {len(layers)} layer(s), {r['bytes'] / 2**30:.2f} GiB)"
+    return f"the experts placed on the CPU side by -ot are managed by the cache ({src}: {len(r['tensors'])} expert tensor(s) of {len(layers)} layer(s), {r['bytes'] / 2**30:.2f} GiB)"
 
 
 def weights_ram_check(need, avail, total, *, ctx, ctx_user=False, stock_path=True, cpu_expert_bytes=0.0, kv_at=None, table_bytes=0.0):
@@ -10778,7 +10779,7 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         pass
     elif ncmoe == "0":
         if any(x in ('-ot', '--override-tensor') or x.startswith('--override-tensor=') for x in list(extra) + list(cmd)):
-            say(f"moe-cache: {ot_cpu_managed_text(cmd, model)}; the rest of the experts fit in your GPU memory (profile {profile}; plugin loaded by {method})")
+            say(f"moe-cache: {ot_cpu_managed_text(cmd, model, own=not any(x in ('-ot', '--override-tensor') or x.startswith('--override-tensor=') for x in extra))}; the rest of the experts fit in your GPU memory (profile {profile}; plugin loaded by {method})")
         else:
             say(f"moe-cache: all experts fit in your GPU memory; the cache has nothing to manage for this model/context (profile {profile}; plugin loaded by {method})")
     else:

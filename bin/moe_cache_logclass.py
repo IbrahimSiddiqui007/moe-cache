@@ -26,7 +26,7 @@ PHRASE_STOCK = "running stock llama-server"
 PHRASE_FITS_PARTIAL = "the model fits in memory but some layers keep their experts on the CPU"
 PHRASE_CACHED_LAYERS = "stay on the CPU and are managed by the cache"
 PHRASE_ALL_GPU = "all experts fit in your GPU memory"
-PHRASE_PLACED_CPU = "the experts you placed on the CPU side are managed by the cache"      # the same line with your -ot
+PHRASE_PLACED_CPU = "the experts placed on the CPU side by -ot are managed by the cache"      # the same line with an -ot rule (yours or the launcher's own)
 PHRASE_MTP = "moe-cache: MTP on:"
 
 

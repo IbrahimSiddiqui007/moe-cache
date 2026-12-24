@@ -15,7 +15,9 @@ def check(name, ok):
 
 cmd = ["llama-server", "-m", "x.gguf", "-ot", r"blk\.(3|4|5)\.ffn_(up|down|gate)_exps\.weight=CPU"]
 t = mc.ot_cpu_managed_text(cmd, "/nonexistent.gguf")
-check("an unreadable file says so and gives no figure", "could not be read" in t and "GiB" not in t and "nothing to manage" not in t and "the experts you placed on the CPU side are managed by the cache" in t)
+check("an unreadable file says so and gives no figure", "could not be read" in t and "GiB" not in t and "nothing to manage" not in t and "the experts placed on the CPU side by -ot are managed by the cache" in t and "your -ot rule" in t)
+t_own = mc.ot_cpu_managed_text(cmd, "/nonexistent.gguf", own=True)
+check("the launcher's own rule is named as such, not as yours", "the launcher's own -ot rule" in t_own and "your" not in t_own)
 src = open(os.path.join(ROOT, "bin", "moe_cache.py")).read()
 seg = src[src.index('    elif ncmoe == "0":\n        if any(x in'):][:900]
 check("no -ot keeps the old sentence", "the cache has nothing to manage for this model/context" in seg and "ot_cpu_managed_text" in seg)
