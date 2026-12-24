@@ -44,9 +44,19 @@ check(w(p_on) - w(p_off) == 75, f"tune: MTP off plans with {w(p_off)} MiB of wei
 import ast, io, contextlib, shutil
 src = open(os.path.join(R, "bin", "moe_cache.py"), encoding="utf-8").read()
 want = {"llama_config_ini_paths", "parse_llama_ini", "config_ini_spec_options", "config_ini_spec_types", "hf_cache_base", "hf_pick_draft_file", "hf_snapshot_dir", "hf_draft_cached", "draft_repo_missing_line", "spec_type_values", "resolve_draft_model", "mtp_in_args"}
-fns = [n for n in ast.parse(src).body if (isinstance(n, ast.FunctionDef) and n.name in want) or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "_SPEC_OPT_KEYS")]
+# CLEANUP-812 part 1: the draft-model helpers moved to bin/moe_cache_draft.py and read every launcher name as _mc.NAME; the ones that stayed come from
+# bin/moe_cache.py (not its thin wrappers), and _mc below is a stand-in that reads the same namespace at call time (the test changes LLAMA_SYSTEM_CONFIG in it)
+dsrc = open(os.path.join(R, "bin", "moe_cache_draft.py"), encoding="utf-8").read()
+stay = {"llama_config_ini_paths", "parse_llama_ini", "hf_cache_base", "hf_snapshot_dir"}
+fns = [n for n in ast.parse(src).body if (isinstance(n, ast.FunctionDef) and n.name in want & stay) or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "_SPEC_OPT_KEYS")]
+fns += [n for n in ast.parse(dsrc).body if isinstance(n, ast.FunctionDef) and n.name in want - stay]
+assert {n.name for n in fns if isinstance(n, ast.FunctionDef)} == want, "a helper this test runs is in neither file"
 import glob as _glob, re as _re
 ns = {"os": os, "re": _re, "sys": sys, "glob": _glob, "LLAMA_SYSTEM_CONFIG": "/nonexistent/config.ini", "_MTP_NOTE_SHOWN": set()}
+class _StandInMc:          # what the moved code reads as _mc.NAME, looked up in ns when it is read
+    def __getattr__(self, k):
+        return ns[k]
+ns["_mc"] = _StandInMc()
 sys.path.insert(0, os.path.join(R, "planner")); exec(compile(ast.Module(fns, []), "mtp_in_args", "exec"), ns)
 HOMEDIR = os.path.join(T, "home"); os.makedirs(HOMEDIR, exist_ok=True)      # hermetic: no real config.ini, no real env
 # critic fda6e34e L5: every home / config variable of both platforms points into the temp folder (no real environment, same result on Windows and Linux)
@@ -55,7 +65,7 @@ f = lambda a, e=None: ns["mtp_in_args"](a, dict(BASEENV) if e is None else {**BA
 check(f(["--spec-type", "draft-mtp"]) and f(["--spec-type", "ngram-simple,draft-mtp"]) and f(["--spec-type=draft-mtp"]) and not f(["--spec-type", "ngram-simple"]) and not f([]), "mtp_in_args: draft-mtp as a --spec-type value, in a list, or after '='")
 check(not f(["-m", "/models/draft-mtp-test.gguf"]) and not f(["--alias", "draft-mtp"]), "a model path or another argument that merely contains the text is not MTP (critic 6404c994)")
 check(f([], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}) and not f([], {"LLAMA_ARG_SPEC_TYPE": "ngram-simple"}) and f(["--spec-type", "ngram-simple"], {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}) and f(["--spec_type", "draft-mtp"]) and f(["--spec_type=ngram-simple,draft-mtp"]) and not f(["--spec-type", "ngram-simple"], {}), "LLAMA_ARG_SPEC_TYPE and the command line add up (the same append handler: env draft-mtp + CLI ngram-simple keeps MTP); --spec_type too")
-check('"draft-mtp" in extra' not in src and '"draft-mtp" in cmd' not in src, "no exact-token MTP test is left in the launcher")
+check(all('"draft-mtp" in extra' not in x and '"draft-mtp" in cmd' not in x for x in (src, dsrc)), "no exact-token MTP test is left in the launcher (bin/moe_cache.py, bin/moe_cache_draft.py)")
 import multigpu
 cards = [{"free_mib": 12000}]
 m_off = multigpu.plan(pm, 65536, [12000 * MiB], mtp=False)

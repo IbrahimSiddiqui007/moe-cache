@@ -19,7 +19,8 @@ def check(ok, what):
 mc.preload_lazy()
 lazy = [mc.argparse, mc.functools, mc.glob, mc.json, mc.shlex, mc.shutil, mc.socket, mc.subprocess, mc.tempfile, mc.threading]
 check(all(object.__getattribute__(m, "_mod") is not None for m in lazy), "preload_lazy loads every lazy module")
-check("moe_cache_connect" in sys.modules and "moe_cache_subcmds" in sys.modules, "preload_lazy imports the split-out moe_cache_connect and moe_cache_subcmds modules")
+check("moe_cache_connect" in sys.modules and "moe_cache_subcmds" in sys.modules and "moe_cache_draft" in sys.modules,
+      "preload_lazy imports the split-out moe_cache_connect, moe_cache_subcmds and moe_cache_draft modules (critic 1e4f7362 N1)")
 check(mc._HTTP_OPENERS is not None and mc._http_opener(True) is mc._HTTP_OPENERS[1] and mc._http_opener(False) is mc._HTTP_OPENERS[0],
       "preload_lazy builds both HTTP openers once (direct for this machine, proxied for remote URLs)")
 
