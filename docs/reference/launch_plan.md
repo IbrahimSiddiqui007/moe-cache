@@ -33,6 +33,7 @@ A `constant` row is the launcher's answer to "was this measured on a machine lik
 | `threads` | CPU threads and the CPU mask |
 | `load_mode` | how the model file is loaded (`--load-mode`) |
 | `cache_ram_mib` | llama-server's prompt cache size (`--cache-ram`) |
+| `ckpt_reserve_mib` | RAM kept free for llama-server's context checkpoints (agent mode; `--no-ckpt-reserve` or `MOE_CACHE_CKPT_RESERVE=0` turns it off, `--exact` keeps it: a memory safety margin) |
 | `mtp` | MTP drafting on or off |
 | `offload_min_batch` | stock run with CPU expert layers: batches below this stay on the CPU (`GGML_OP_OFFLOAD_MIN_BATCH`; never set for a dense model) |
 | `ram_lock` | the plugin's RAM lock |
