@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.10.4 (2026-12-24)
+
+| Area | Change |
+|---|---|
+| Launcher / engine choice (LAUNCHER-1675) | **Speed fix.** On a card where a mixture-of-experts model nearly fits the GPU, the launcher picked plain llama-server whenever the plugin would keep more expert layers on the CPU. The plugin now runs there with its own plan, as long as it keeps at most 7/4 of plain llama-server's CPU expert layers. On our test PC (RX 9070 XT 16 GB, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k context, a 6-turn conversation, drafting off, A B B A, 2 runs per arm; claim v03104-engpick-q36-64k), the plugin with 7 CPU expert layers decoded 98.9 tok/s and read prompts at 2146 tok/s, against 44.6 and 1033 for plain llama-server with 4. Measured on an experimental build with the same engine choice (kit d51d6959 with llama.cpp b13565, 2026-12-24); this release bundles llama.cpp b12969, where the figures are a forecast. Drafting (on for users) adds more on top. Beyond 7/4, plain llama-server still runs and the start line says that ratio is not measured; `--exact` keeps the old choice. Measured on one model and one PC; on other machines it is a forecast. `--stock` runs plain llama-server. |
+
 ## 0.3.10.3 (2026-12-23)
 
 | Area | Change |
