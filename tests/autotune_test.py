@@ -17,6 +17,7 @@ import moe_cache as mc  # noqa: E402
 mc.FLOOR_DEFAULT_ON = False          # LAUNCHER-1646: this test checks the rules beneath the never-slower floor; the floor itself: tests/floor_test.py
 import moe_cache_autotune as at  # noqa: E402
 import launch_plan_test as lpt  # noqa: E402
+import speed_feature_probe as sfp  # noqa: E402
 
 fails = []
 def check(ok, what):
@@ -321,10 +322,12 @@ try:
     check(info["state"] == "tuned" and info["picked"] != "C0" and at.flag_value(cmd, "--n-cpu-moe") == "18", f"first real start measures and applies the fastest ({info['picked']})")
     check(len(calls) >= 2 and calls[0][0] == BASE_CMD, f"C0 was measured first with the plan's own command ({len(calls)} probes)")
     check(any("picked" in l for l in out) and any("tok/s" in l for l in out), "the launcher output says what was picked and why, with the numbers")
+    sfp.on(check, "auto-tune", out, "first real start, tuned")
     n = len(calls)
     cmd, env, info, out = stage()
     check(info["state"] == "cached" and len(calls) == n and at.flag_value(cmd, "--n-cpu-moe") == "18", "second start uses the stored pick, no probe")
     check(any("cached" in l and "--retune" in l for l in out), "the cached line names --retune")
+    sfp.on(check, "auto-tune", out, "second start, the stored pick")
     cmd, env, info, out = stage(probe=False)
     check(info["state"] == "cached" and at.flag_value(cmd, "--n-cpu-moe") == "18", "dry-run / plan-json show and apply the stored pick")
     cmd, env, info, out = stage(retune=True)
@@ -333,11 +336,13 @@ try:
     n = len(calls)
     cmd, env, info, out = stage(exact=True)
     check(info["state"] == "off" and cmd == BASE_CMD and len(calls) == n and out == ["moe-cache: auto-tune: off (--exact)"], f"--exact: the tuner is off, the plan is untouched, one line says so ({out})")
+    sfp.off(check, "auto-tune", out, "--exact")
     cmd, env, info, out = stage(stock=True)
     check(info["state"] == "off" and cmd == BASE_CMD and out == ["moe-cache: auto-tune: off (--stock)"], f"--stock: the tuner is off and says so ({out})")
     os.environ["MOE_CACHE_NO_AUTOTUNE"] = "1"
     r_off = stage()
     check(r_off[2]["state"] == "off" and r_off[3] == ["moe-cache: auto-tune: off (MOE_CACHE_NO_AUTOTUNE is set)"] and r_off[0] == BASE_CMD, f"MOE_CACHE_NO_AUTOTUNE=1 skips it (scripts, CI) and says so ({r_off[3]})")
+    sfp.off(check, "auto-tune", r_off[3], "MOE_CACHE_NO_AUTOTUNE=1 (what --no-autotune sets)")
     check(stage(probe=False)[3] == ["moe-cache: auto-tune: off (MOE_CACHE_NO_AUTOTUNE is set)"], "...also in a dry-run / plan-json")
     del os.environ["MOE_CACHE_NO_AUTOTUNE"]
     # a user flag wins even against a stored pick: tuned with ncmoe free, then the user passes --n-cpu-moe 20
@@ -361,6 +366,7 @@ try:
     calls.clear()
     cmd, env, info, out = stage(runner=fake_runner)
     check(info["state"] == "too_slow" and not calls and any("not tried again" in l for l in out), "...and it is not retried at every start")
+    sfp.off(check, "auto-tune", out, "not tried again (a stored too-slow result)")
     cmd, env, info, out = stage(runner=fake_runner, retune=True)
     check(info["state"] == "tuned" and calls, "--retune tries it again")
     # LAUNCHER-994 review: a pick that puts more on the GPU (--n-cpu-moe -2) is applied only with as much free GPU memory as on the day it was measured; picks expire after 30 days
@@ -584,6 +590,7 @@ try:
     asked3 = []
     cmd, env, info, out = stage3(lambda c, e, l, n: asked3.append(c) or fake_runner(c, e, l, n))
     check(info["state"] == "skipped" and not asked3 and cmd == BASE_CMD and any("another start" in l for l in out), "concurrent tuners: the second start runs untuned and says why, no probe")
+    sfp.off(check, "auto-tune", out, "another start is measuring (critic F5)")
     check(not any(f.endswith(".json") for f in os.listdir(os.path.join(mc.CACHE_DIR, "autotune"))), "...and stores nothing")
     at.release_lock(mc.CACHE_DIR)
     cmd, env, info, out = stage3(fake_runner)

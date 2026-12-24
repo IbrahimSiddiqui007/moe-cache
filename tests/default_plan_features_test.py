@@ -106,8 +106,22 @@ with tempfile.TemporaryDirectory() as tmp:
                         continue
                     off = on_lines(lpt.run_case(mname, base + [f["flag"]], [], model, tmp))
                     check(not off[f["name"]], f"{mname} {mlabel} {ctx}: {f['flag']} turns {f['name']} off")
-print("features seen ON in these fixtures: " + (", ".join(sorted(seen_on)) or "none")
-      + "; the others are checked by their own tests on their own models (MTP head, dense model, Windows room, GPU listing)")
+print("features seen ON in these fixtures: " + (", ".join(sorted(seen_on)) or "none"))
+# 5. critic 0d3ff60e F4: a feature these two fixtures never switch on is covered by its own test, which matches the start-line pattern against REAL output
+#    (speed_feature_probe.on where it is on, .off under its flag / --exact); the quick suite runs those tests
+OWN_TESTS = {"MTP drafting": "mtp_default_test.py", "n-gram drafting": "ngram_default_test.py", "hand-over (decode graphs handed to the plugin)": "handover_default_launch_test.py",
+             "looped-model compact bias": "inkling_loop_test.py", "dense spill margin": "dense_spill_margin_launch_test.py", "long-prompt mode (-ub 4096)": "long_prompt_test.py",
+             "auto-tune": "autotune_test.py"}
+quick = open(os.path.join(HERE, "..", "tools", "run_quick_tests.sh"), encoding="utf-8").read()
+for f in FEATS:
+    if f["name"] in seen_on:
+        continue
+    t = OWN_TESTS.get(f["name"])
+    src = open(os.path.join(HERE, t), encoding="utf-8").read() if t and os.path.exists(os.path.join(HERE, t)) else ""
+    n_on = len(re.findall(r"\.on\(check, " + re.escape(repr(f["name"]).replace("'", '"')), src))
+    n_off = len(re.findall(r"\.off\(check, " + re.escape(repr(f["name"]).replace("'", '"')), src))
+    check(bool(t) and n_on >= 1 and n_off >= 1 and re.search(r"(?<![\w])" + re.escape(t[:-3]) + r"(?![\w])", quick) is not None,
+          f"{f['name']}: never on in these fixtures, so its own test ({t}) matches its start line on real output (on {n_on}, off {n_off}) and runs in the quick suite")
 check(bool(seen_on), "at least one feature is ON in the fixtures (the dynamic part checks something)")
 
 print("default plan features test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))

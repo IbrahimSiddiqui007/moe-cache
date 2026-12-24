@@ -7,6 +7,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner"))
 import sparsefile   # noqa: E402
 import launch_plan_test as lp   # noqa: E402
+import speed_feature_probe as sfp   # noqa: E402
 mc = lp.mc
 GIB = 2**30
 fails = []
@@ -90,7 +91,9 @@ with tempfile.TemporaryDirectory() as tmp:
         check(bool(ft) and ft["source"] == "probe" and "llama-server free" in ft["why"] and bool(sl) and sl["source"] == "probe" and "built, not measured" in sl["why"], f"--plan-json names the fit target and the slots with their source (critic-fable-2 L3): {ft}")
         o2, cl2, r2 = applied(fm, env={})
         check(" -np 1" in cl2 and "(on by default)" in o2 and "MOE_CACHE_DENSE_SPILL_MARGIN=1 turns it on" not in o2, "DEFAULTS-1613: the same plan without the switch: on by default (-np 1 + the margin), said")
+        sfp.on(check, "dense spill margin", o2, "default start, Windows 16 GB card, dense model a little over")
         o3, cl3, r3 = applied(fm, env={"MOE_CACHE_DENSE_SPILL_MARGIN": "0"})
+        sfp.off(check, "dense spill margin", o3, "MOE_CACHE_DENSE_SPILL_MARGIN=0 (what --no-dense-margin sets)")
         check(" -np 1" not in cl3 and "-fitt 256" in cl3, "MOE_CACHE_DENSE_SPILL_MARGIN=0: unchanged command (-fitt 256, no -np)")
         o3, cl3, r3 = applied(fm, extra=("-np", "2"))
         check(" -np 2" in cl3 and "-np 1" not in cl3 and "not applied (your own -np" in o3, "your own -np after --: wins, and the switch says why it was not applied")

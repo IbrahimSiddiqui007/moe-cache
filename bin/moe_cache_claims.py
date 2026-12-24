@@ -382,6 +382,22 @@ def cmd_claim(a, bdir):
             f.write(render_claim(c))
         print(f"claim {a.id}: {len(cells)} cells from {len(c['runs'])} run(s) -> {os.path.join(bdir, 'claims', a.id + '.md')}")
         return 0
+    if a.action == "set-drafting":
+        if a.id not in claims:
+            raise ValueError(f"no claim {a.id}")
+        if not getattr(a, "drafting", None):
+            raise ValueError("set-drafting needs --drafting off or --drafting 'mtp on'")
+        path = os.path.join(bdir, "claims", claims[a.id]["file"])
+        text = open(path, encoding="utf-8").read()
+        m = re.match(r"(---\n)(.*?)(\n---\n.*)\Z", text, re.S)
+        if not m:
+            raise ValueError(f"{path}: no front matter block")
+        fm = [l for l in m.group(2).split("\n") if not l.startswith("drafting: ")] + [f"drafting: {json.dumps(a.drafting)}"]
+        open(path, "w", encoding="utf-8").write(m.group(1) + "\n".join(fm) + m.group(3))
+        c = dict(claims[a.id], drafting=a.drafting)
+        why = claim_drafting_problem(c, runs)
+        print(f"claim {a.id}: drafting {a.drafting!r} -> {path}" + (f"\nstill a problem for the lint: {why}" if why else ""))
+        return 0
     status, conflicts = compute_status(claims, runs)
     if a.action == "list":
         for cid, c in sorted(claims.items(), key=lambda kv: (claim_date(kv[1]), kv[0]), reverse=True):
@@ -569,13 +585,23 @@ DRAFTING_VALUES = ("off", "mtp on")
 LABEL_OFF = re.compile(r"\bdrafting\s+off\b", re.I)
 LABEL_MTP = re.compile(r"\bMTP\s+on\b", re.I)
 GLM_FLASH = re.compile(r"\bGLM[-\s]?5\.3[-\s]?Flash\b", re.I)
-DRAFT_ON_TOP = re.compile(r"\bdrafting\b[^\n]*\bon\b[^\n]*\b(?:on\s+top|adds|more)\b", re.I)
+DRAFT_ON_TOP = re.compile(r"\bdrafting\b[^.\n]*\bon\s+(?:for\s+(?:users|you)|by\s+default)\b[^.\n]*\b(?:adds\b[^.\n]*\bon\s+top|on\s+top)\b", re.I)
+# critic 0d3ff60e F8b: a percent is a speed number only next to a speed word (on the line, its table header or its heading): "+20 % less memory" is not
+SPEED_WORD = re.compile(r"\b(?:decod\w*|prefill\w*|prompt\w*|speed\w*|fast\w*|slow\w*|tok(?:ens)?/s|throughput|TTFT|first[- ]token|conversation|wall|generat\w*)\b", re.I)
+# critic 0d3ff60e F8c: a line that names another model is not GLM-5.3-Flash because its heading or table names GLM-5.3-Flash too
+OTHER_MODEL = re.compile(r"\b(?:Qwen|Inkling|gpt-oss|Granite|DeepSeek|Gemma|Kimi|MiniMax|Nemotron|Mistral|Llama[-\s]?\d|GLM(?![-\s]?5\.3[-\s]?Flash))", re.I)
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s|<(?:h[1-6]|caption)\b", re.I)
 
 
-def drafting_problem(text, claim_ids=(), claims=None):
-    """None, or why a line (with its table header and heading) lacks its rule-2 label."""
-    glm = bool(GLM_FLASH.search(text)) or any(GLM_FLASH.search((claims or {}).get(i, {}).get("title", "")) for i in claim_ids)
+def drafting_problem(text, claim_ids=(), claims=None, line=None):
+    """None, or why a line (with its table header and heading) lacks its rule-2 label. `line` alone decides the model when it names one (F8c)."""
+    own = line if line is not None else text
+    if GLM_FLASH.search(own) or any(GLM_FLASH.search((claims or {}).get(i, {}).get("title", "")) for i in claim_ids):
+        glm = True
+    elif OTHER_MODEL.search(own) or any(OTHER_MODEL.search((claims or {}).get(i, {}).get("title", "")) for i in claim_ids):
+        glm = False
+    else:
+        glm = bool(GLM_FLASH.search(text))
     if glm:
         return None if LABEL_MTP.search(text) else "a GLM-5.3-Flash speed number needs the label \"MTP on\""
     if LABEL_MTP.search(text) and not LABEL_OFF.search(text):
@@ -592,9 +618,15 @@ def claim_drafting_problem(c, runs):
     if (d == "mtp on") != glm:
         return f"{c['id']}: drafting \"{d}\" but the claim is {'' if glm else 'not '}about GLM-5.3-Flash (only GLM-5.3-Flash is published with MTP on)"
     for rid in c.get("runs", []):
-        mtp = str(((runs.get(rid) or {}).get("settings") or {}).get("mtp", NR)).lower()
-        if d == "off" and mtp == "yes":
-            return f"{c['id']}: says drafting off but run {rid} records mtp yes"
+        mtp = str(((runs.get(rid) or {}).get("settings") or {}).get("mtp", NR)).strip().lower()
+        on = mtp in ("yes", "on", "true", "1") or mtp.startswith("on ") or "mtp arm" in mtp     # "on in the mtp arm only (--mtp)" (tools/chain_to_records.py)
+        off = mtp in ("no", "off", "false", "0")
+        if not (on or off):
+            return f"{c['id']}: run {rid} does not record whether MTP was on (settings.mtp: {mtp!r}), so the claim cannot say drafting {d}"
+        if d == "off" and on:
+            return f"{c['id']}: says drafting off but run {rid} records mtp {mtp!r}"
+        if d == "mtp on" and off:
+            return f"{c['id']}: says MTP on but run {rid} records mtp {mtp!r}"
     return None
 
 
@@ -612,7 +644,7 @@ def lint_file(path, claims, status, root=ROOT, wide=False, runs=None):
         if HEADING.search(line):
             heading, table_head = line, ""
         st = line.strip()
-        if st.startswith("|") or re.search(r"<t[rh]\b", st, re.I):
+        if st.startswith("|") or re.search(r"</?t[rhd]\b", st, re.I):          # critic 0d3ff60e F7: a <td> or </tr> line stays in its table
             if not in_table:
                 table_head, in_table = line, True
         elif re.search(r"<table\b", st, re.I):
@@ -641,9 +673,10 @@ def lint_file(path, claims, status, root=ROOT, wide=False, runs=None):
             continue
         shown += 1
         ids = MARK.findall(line)
-        if any(re.search(r"tok/s|[×x]$|%|fold|times", x) for x in nums):      # a speed (rate, ratio, percent); GB/s and seconds are not drafting-sensitive here
+        ctx_text = " ".join((line, table_head, heading))
+        if any(re.search(r"tok/s|[×x]$|fold|times", x) for x in nums) or (any("%" in x for x in nums) and SPEED_WORD.search(ctx_text)):   # a speed (rate, ratio, a percent next to a speed word); GB/s and seconds are not drafting-sensitive here
             speed_lines += 1
-            why = drafting_problem(" ".join((line, table_head, heading)), ids, claims)
+            why = drafting_problem(ctx_text, ids, claims, line=line)
             if why:
                 probs.append((n, "no drafting label", why))
             for i in ids:
@@ -771,8 +804,8 @@ def main(argv=None, prog_cmd=None):
     g = sub.add_parser("ingest-issue", help="the record in a GitHub issue -> runs/ (or --check: only validate and print the comment)")
     g.add_argument("number", nargs="?", type=int, help="issue number in the public repository (read from api.github.com)"); g.add_argument("--file", help="the issue text from a file (no network)")
     g.add_argument("--repo", default=REPO); g.add_argument("--check", action="store_true", help="validate only; print the comment for the issue; exit 1 when the record is missing or invalid"); g.add_argument("--machine")
-    c = sub.add_parser("claim", help="add | show | list")
-    c.add_argument("action", choices=["add", "show", "list"]); c.add_argument("id", nargs="?")
+    c = sub.add_parser("claim", help="add | show | list | set-drafting")
+    c.add_argument("action", choices=["add", "show", "list", "set-drafting"]); c.add_argument("id", nargs="?")
     c.add_argument("--run", action="append", default=[], help="a run id (file name without .json); all its arms and metrics become cells"); c.add_argument("--cell", action="append", help="RUN:ARM:METRIC[:VSARM]")
     c.add_argument("--vs", help="the arm the others are compared with (e.g. v0.3.4, stock)"); c.add_argument("--title"); c.add_argument("--statement", default="")
     c.add_argument("--drafting", choices=DRAFTING_VALUES, help="how the runs drafted (rule 2: 'off' for every public speed number, 'mtp on' for GLM-5.3-Flash only)")

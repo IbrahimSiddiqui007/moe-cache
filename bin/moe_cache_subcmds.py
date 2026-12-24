@@ -238,7 +238,7 @@ def check(argv, machine=None):
     else:
         warn("cpu", f"{platform.machine()}: only x86-64 was tested")
     if os.access("/sys/devices/cpu_core/cpus", os.R_OK):
-        ok("cpu pinning", f"hybrid Intel CPU (performance cores {open('/sys/devices/cpu_core/cpus').read().strip()}): threads are pinned to the performance cores automatically")
+        ok("cpu pinning", f"hybrid Intel CPU (performance cores {open('/sys/devices/cpu_core/cpus').read().strip()}): the launcher pins threads to the performance cores (not with --no-pin or --exact)")
     elif not _mc.WINDOWS:
         ok("cpu pinning", "not a hybrid Intel CPU: no pinning needed")
     else:
@@ -247,7 +247,7 @@ def check(argv, machine=None):
         except Exception:
             hm = None
         if hm:
-            ok("cpu pinning", "hybrid CPU: threads are pinned to the performance cores automatically")
+            ok("cpu pinning", "hybrid CPU: the launcher pins threads to the performance cores (not with --no-pin or --exact)")
         elif machine.win_core_groups() > 1:
             ok("cpu pinning", _mc.WIN_GROUPS_NOTE)
         else:

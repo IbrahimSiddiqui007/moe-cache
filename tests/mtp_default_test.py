@@ -8,6 +8,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import launch_plan_test as lp   # noqa: E402
 import gguf_plan   # noqa: E402
+import speed_feature_probe as sfp   # noqa: E402
 import moe_cache_approx as ax   # noqa: E402
 import moe_cache_probe as pr   # noqa: E402
 mc = lp.mc
@@ -232,10 +233,13 @@ with tempfile.TemporaryDirectory() as tmp:
         check("--spec-type draft-mtp" in c and "MTP on: by default" in o and "--no-mtp turns it off" in o, f"default start: --spec-type draft-mtp, and the start line says it is on and how to turn it off ({c[-90:]})")
         o, c, r = go(["--agent"])
         check("--spec-type draft-mtp" in c, "agent mode: on")
+        sfp.on(check, "MTP drafting", o, "default start")
         o, c, r = go(["--no-mtp"])
         check("draft-mtp" not in c and "MTP off (--no-mtp)" in o, "--no-mtp: off, said")
+        sfp.off(check, "MTP drafting", o, "--no-mtp")
         o, c, r = go(["--exact"])
         check("draft-mtp" not in c, "--exact: off")
+        sfp.off(check, "MTP drafting", o, "--exact")
         o, c, r = go(["--stock"])
         check("draft-mtp" not in c, "--stock: off")
         o, c, r = go(["--no-mtp", "--no-ngram"])

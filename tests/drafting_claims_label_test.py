@@ -62,6 +62,37 @@ check(m.claim_drafting_problem(CLAIMS["q"], RUNS) is None and m.claim_drafting_p
 check(kinds(lint("decode 36.0 tok/s, drafting off <!-- claim:q -->\n", "README.md")) == [(0, "no drafting line")], "README with speeds and no 'drafting adds more' line fails")
 check(kinds(lint("Drafting is on for users and adds more on top.\n\ndecode 36.0 tok/s, drafting off <!-- claim:q -->\n", "README.md")) == [], "README with that line passes")
 check(kinds(lint("No speed here.\n", "README.md")) == [], "README without speed numbers needs no such line")
+# critic 0d3ff60e round 1
+check(kinds(lint("<table>\n<tr><th>arm</th><th>decode, drafting off</th></tr>\n<tr>\n<td>B</td><td>36.0 tok/s</td><!-- claim:q -->\n</tr>\n<tr>\n<td>C</td><td>37.0 tok/s</td><!-- claim:q -->\n</tr>\n</table>\n", "card.html")) == [],
+      "F7: a multi-line HTML table keeps its header label for every row")
+check(kinds(lint("Note: drafting stays off in tests; turn it on for more.\n\ndecode 36.0 tok/s, drafting off <!-- claim:q -->\n", "README.md")) == [(0, "no drafting line")],
+      "F8a: a sentence that only mentions drafting and 'more' is not the drafting line")
+check(kinds(lint("Drafting is on by default and adds about a third on top of these numbers.\n\ndecode 36.0 tok/s, drafting off <!-- claim:q -->\n", "README.md")) == [],
+      "F8a: 'on by default ... on top' is the drafting line")
+check(kinds(lint("+20 % less memory <!-- claim:q -->\n")) == [], "F8b: a percent with no speed word is not a speed number")
+check(kinds(lint("| model | memory |\n|---|---|\n| Qwen | -12 % <!-- claim:q --> |\n")) == [], "F8b: ...also in a table with no speed word")
+check(kinds(lint("| model | decode |\n|---|---|\n| Qwen | +12 % <!-- claim:q --> |\n")) == [(3, "no drafting label")], "F8b: a percent under a speed header is a speed number")
+check(kinds(lint("## Qwen3.6-35B-A3B and GLM-5.3-Flash\n\nQwen3.6-35B-A3B decode 36 tok/s, drafting off <!-- claim:q -->\nGLM-5.3-Flash decode 52 tok/s, MTP on <!-- claim:g -->\n")) == [],
+      "F8c: under a heading naming both, each line is judged by the model it names")
+check(kinds(lint("## GLM-5.3-Flash\n\ndecode 52 tok/s, MTP on <!-- claim:g -->\n")) == [], "F8c: a line naming no model still takes GLM-5.3-Flash from its heading")
+RUNS.update({"r4": {"settings": {"mtp": "on in the mtp arm only (--mtp)"}}, "r5": {"settings": {"mtp": "not recorded"}}, "r6": {"settings": {"mtp": "no"}}})
+for cid, rid, want, what in (("a4", "r4", False, "F9: a run with an MTP arm cannot back a drafting-off claim"),
+                             ("a5", "r5", False, "F9: a run that did not record MTP cannot back a drafting claim"),
+                             ("a6", "r6", True, "F9: a run with mtp no backs a drafting-off claim")):
+    _c = {"id": cid, "title": "Qwen3.6-35B-A3B", "runs": [rid], "drafting": "off"}
+    check((m.claim_drafting_problem(_c, RUNS) is None) == want, what + f" ({m.claim_drafting_problem(_c, RUNS)})")
+check(m.claim_drafting_problem({"id": "g6", "title": "GLM-5.3-Flash", "runs": ["r6"], "drafting": "mtp on"}, RUNS) is not None, "F9: a GLM claim saying MTP on whose run says mtp no fails")
+with tempfile.TemporaryDirectory() as _d:     # F10: set the field on an existing claim with the tool
+    os.makedirs(os.path.join(_d, "claims")); os.makedirs(os.path.join(_d, "runs"))
+    _src = "---\nid: \"x1\"\nruns: []\ncells: []\nvalid_moe_cache: [\"0.3.10\", \"0.3.10\"]\nvalid_llama_builds: [1, 1]\nwithdrawn: \"\"\nextra_key: 5\n---\n# Qwen3.6-35B-A3B decode\n\nbody\n"
+    open(os.path.join(_d, "claims", "x1.md"), "w").write(_src)
+    _rc = m.main(["--dir", _d, "claim", "set-drafting", "x1", "--drafting", "off"])
+    _new = open(os.path.join(_d, "claims", "x1.md")).read()
+    check(_rc == 0 and m.parse_claim(_new).get("drafting") == "off" and "extra_key: 5" in _new and _new.endswith("# Qwen3.6-35B-A3B decode\n\nbody\n"),
+          "F10: claim set-drafting writes the field and keeps every other line")
+    m.main(["--dir", _d, "claim", "set-drafting", "x1", "--drafting", "mtp on"])
+    _new = open(os.path.join(_d, "claims", "x1.md")).read()
+    check(_new.count("drafting: ") == 1 and m.parse_claim(_new).get("drafting") == "mtp on", "F10: a second set-drafting replaces the field, not a second line")
 # lines that are not speeds and code are left alone
 check(kinds(lint("```\ndecode 36 tok/s\n```\n")) == [], "fenced code is not public speed text")
 # the claim file round trip keeps the field

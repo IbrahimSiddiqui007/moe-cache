@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join
 import sparsefile   # noqa: E402
 import launch_plan_test as lp   # noqa: E402
 import gguf_plan   # noqa: E402
+import speed_feature_probe as sfp   # noqa: E402
 mc = lp.mc
 fails = []
 SHIPPED = mc.NGRAM_DEFAULT_ON
@@ -182,12 +183,15 @@ with tempfile.TemporaryDirectory() as tmp:
     mc.NGRAM_DEFAULT_ON = SHIPPED
     o, c, r = go(q)
     check("--spec-type ngram-simple" in c and "n-gram drafting on" in o and "--no-ngram" in o, f"default start (shipped default on): --spec-type ngram-simple, and the start line says it is on and how to turn it off ({c[-80:]})")
+    sfp.on(check, "n-gram drafting", o, "default start")
     o, c, r = go(q, ["--no-ngram"])
     check("--spec-type" not in c and "n-gram drafting off (--no-ngram)" in o, "--no-ngram on a default start: off, said")
+    sfp.off(check, "n-gram drafting", o, "--no-ngram")
     o, c, r = go(q, env={"MOE_CACHE_NGRAM": "0"})
     check("--spec-type" not in c and "MOE_CACHE_NGRAM=0" in o, "MOE_CACHE_NGRAM=0 on a default start: off, said")
     o, c, r = go(q, ["--exact"])
     check("--spec-type" not in c, "--exact on a default start: off")
+    sfp.off(check, "n-gram drafting", o, "--exact")
     o, c, r = go(q, free_mib=1500)
     check("ngram-simple" in c, "a default start on a card too small for the whole model: on with layers on the CPU (DEFAULTS-1613 widening)")
     o, c, r = go(q, ["--agent"])

@@ -7,6 +7,7 @@ import hashlib, io, json, os, re, sys, tempfile, contextlib
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import launch_plan_test as lp   # noqa: E402
+import speed_feature_probe as sfp   # noqa: E402
 mc = lp.mc
 fails = []
 
@@ -94,13 +95,16 @@ def rows_of(r):
 # 1. default: nothing, and the plan file says why
 o, c, r = go(Q, ["--ctx", "65536"], asked=False)
 check(mc.HANDOVER_DEFAULT_ON and "hand-over ON (default)" in o and has_env(o, "GGML_SCHED_HANDOVER", "1") and "--device Vulkan0" in c, f"DEFAULTS-1613: default (switch not set): the hand-over is on, said, the card pinned")
+sfp.on(check, "hand-over (decode graphs handed to the plugin)", o, "default start, Windows RX 9070 XT behind an iGPU")
 o, c, r = go(Q, ["--ctx", "65536"], asked=False, flag="--plan-json")
 h = rows_of(r).get("handover") or {}
 check(h.get("value") == "on" and h.get("class") == "placement", f"plan-json: handover row 'on' by default, class placement: {h}")
 o, c, r = go(Q, ["--ctx", "65536"], asked=False, off=True)
 check("GGML_SCHED_HANDOVER" not in o and "--device Vulkan1" in c, "MOE_CACHE_HANDOVER=0: off, the picked card stays --device Vulkan1")
+sfp.off(check, "hand-over (decode graphs handed to the plugin)", o, "MOE_CACHE_HANDOVER=0 (what --no-handover sets)")
 o, c, r = go(Q, ["--ctx", "65536", "--exact"], asked=False)
 check(not has_env(o, "GGML_SCHED_HANDOVER", "1"), "--exact: off")
+sfp.off(check, "hand-over (decode graphs handed to the plugin)", o, "--exact")
 
 # 2. on at 64k, Qwen4-like hybrid MoE, plugin path (the measured case)
 o, c, r = go(Q, ["--ctx", "65536"])

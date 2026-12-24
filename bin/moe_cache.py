@@ -4203,7 +4203,7 @@ SERVER_HELP = """\
            also a q8_0 KV cache (half the KV memory; KL on its own: 0.0120 on the PC's Vulkan GPU, 0.0045 on the laptop's CUDA GPU; docs/results/archive/results-windows-desktop.md).
            Faster only in a laptop test with memory far below the model; no win on the PC. About 1 top token in 40-50 differs from stock (KL 0.005-0.012, docs/results/archive/results-old-laptop.md section 31).
 --fast=kv  only the q8_0 KV cache of --fast (no skipped experts): at 128k+ it frees VRAM for more GPU layers and a bigger micro-batch (docs/reference/quality-gate.md, level kv). OPT-IN since 2026-12-03 (the KV cache is f16 by default); users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next. The launcher also picks it by itself when the f16 cache cannot fit the GPU at all
---exact    (NOT "plain llama-server": the launcher still sets -fa on, a -fitt margin for a dense model, --load-mode mmap, --no-warmup, -ub, --cache-ram and CPU pinning, and one start line names them; pass your own value after -- to replace one) turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
+--exact    (NOT "plain llama-server": the launcher still sets -fa on, a -fitt margin for a dense model, --load-mode mmap, --no-warmup, -ub and --cache-ram, and one start line names them; it also turns off every speed feature of the default plan (MTP and n-gram drafting, the hand-over, the looped-model compact bias, the dense spill margin, the floor, the long-prompt mode, the auto-tune, pinning to the performance cores and the efficiency cores of the expert executor), so it is slower on a hybrid CPU; pass your own value after -- to replace one) turn EVERY mode off that changes tokens (the 8-bit KV cache of --fast=kv, the long-prompt mode, MTP drafting; the table is TOKEN_MODES in bin/moe_cache_approx.py): the answers are the same as plain
            llama.cpp's (docs/reference/exactness.md). It also turns off the model-card sampling defaults and the chat-template fix (--no-sampling-defaults / --chat-template-file after -- are the single switches). Without --exact the default is faster and NOT token-identical: it switches on the long-prompt mode from 32k (-ub 4096 with the f16 KV cache: quality not measured) and drafting (MTP where the model has the head; prompt n-gram for any dense, non-recurrent model, measured only on Qwen3-4B wholly on the GPU); the KV cache stays f16 unless it cannot fit the GPU at all
 --retune   auto-tune: on the first real start for a model + machine + context the launcher tries 2-4 plans (n-cpu-moe, a bigger -ub from a small plan, RAM_LOCK, -np; only what you did not set; never the KV type; one more expert layer on the GPU per load, 2 while far from a known fit limit; not for a model bigger than the memory the server may use; a first load over 60 s stops it), for at most 180 s in
            all, measures prompt and decode speed on each (a 1.5k-token prompt and 512 generated tokens; a shorter decode says "short probe"), keeps the fastest (it must beat the plan by 5 %, and its second run, the confirm run, must win too) and stores
@@ -4727,14 +4727,14 @@ FEATURE_OFF_FLAGS = {          # flag -> (argparse dest, the environment switch 
     "--no-autotune": ("no_autotune", "MOE_CACHE_NO_AUTOTUNE", "1"),
 }
 SPEED_FEATURES = (
-    {"name": "MTP drafting", "const": None, "flag": "--no-mtp", "on": r"^moe-cache: MTP on\b"},
+    {"name": "MTP drafting", "const": None, "flag": "--no-mtp", "on": r"^moe-cache: MTP on:"},      # the decision line; "MTP on by the per-machine forecast" / "MTP on (dense): ..." are notes beside it
     {"name": "n-gram drafting", "const": "NGRAM_DEFAULT_ON", "flag": "--no-ngram", "on": r"^moe-cache: n-gram drafting on\b"},
     {"name": "hand-over (decode graphs handed to the plugin)", "const": "HANDOVER_DEFAULT_ON", "flag": "--no-handover", "on": r"^moe-cache: hand-over ON\b"},
-    {"name": "looped-model compact bias", "const": "LOOP_COMPACT_DEFAULT_ON", "flag": "--no-loop-compact", "on": r"^moe-cache: micro-batch -ub \d+ for the looped model \(source: compact-bias default"},
+    {"name": "looped-model compact bias", "const": "LOOP_COMPACT_DEFAULT_ON", "flag": "--no-loop-compact", "on": r"^moe-cache: micro-batch -ub \d+ for the looped model \(source: (?:compact-bias default|the compact-bias micro-batch|MOE_CACHE_LOOP_UB=compact)"},
     {"name": "dense spill margin", "const": "DENSE_MARGIN_DEFAULT_ON", "flag": "--no-dense-margin", "on": r"^moe-cache: dense model at \d+k: the plan needs .* so llama\.cpp would place everything"},
     {"name": "never-slower floor", "const": "FLOOR_DEFAULT_ON", "flag": "--no-floor", "on": r"^moe-cache: floor: placement, -ub and KV at least llama\.cpp's own plan"},
     {"name": "long-prompt mode (-ub 4096)", "const": None, "flag": "--no-long-prompt", "on": r"^moe-cache: long-prompt mode \(the default"},
-    {"name": "auto-tune", "const": None, "flag": "--no-autotune", "on": r"^moe-cache: auto-tune: (?!off\b)"},
+    {"name": "auto-tune", "const": None, "flag": "--no-autotune", "on": r"^moe-cache: auto-tune: (?:first start for this model|--retune: measuring again|cached result\b)"},
     {"name": "pinning to the performance cores", "const": None, "flag": "--no-pin", "on": r"^moe-cache: hybrid CPU(?:, dense model)?: (?:pinning llama-server threads|\d+ decode threads)"},
     {"name": "expert executor on efficiency cores", "const": None, "flag": "--no-ecores", "on": r"^moe-cache: expert executor will also use \d+ efficiency cores"},
 )
@@ -9619,7 +9619,7 @@ def loop_rule_compact_why(a, extra, ls, lm, over_ok=False):
         return False, None
     mine = str(getattr(a, "ub", "auto"))
     for cond, why in ((getattr(a, "exact", False), "--exact"), (getattr(a, "cpu_only", False), "--cpu-only"), (loop_fit_on(), "MOE_CACHE_LOOP_FIT=1"),
-                      (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "MOE_CACHE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
+                      (os.environ.get("MOE_CACHE_LOOP_UB", "").strip(), "--no-loop-compact" if getattr(a, "no_loop_compact", False) else "MOE_CACHE_LOOP_UB is set"), (flash_attn_off(extra), "flash attention is off (the compact bias exists only inside it)"),
                       (not loop_compact_sizing_on(), "MOE_CACHE_LOOP_COMPACT_SIZING=0"),
                       ((not over_ok) and (getattr(a, "loop_ub_over", False) or (mine.isdigit() and int(mine) > LOOP_COMPACT_MAX_UB)), f"your -ub is above {LOOP_COMPACT_MAX_UB} (no compact figure there)")):
         if cond:
@@ -12046,7 +12046,7 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     a.handover_on, a.handover_why, a.handover_undo = False, None, None
     asked, off = handover_switch()
     if off or not (HANDOVER_DEFAULT_ON or asked):
-        a.handover_why = "MOE_CACHE_HANDOVER=0" if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        a.handover_why = ("--no-handover" if getattr(a, "no_handover", False) else "MOE_CACHE_HANDOVER=0") if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
         return cmd
     try:
         why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv)

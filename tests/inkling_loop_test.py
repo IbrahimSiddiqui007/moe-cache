@@ -338,6 +338,14 @@ for label, kw in (("older build", {"build": 12930}), ("build unknown", {"build":
                   ("your -ub above 1024 after --", {"loop_ub_over": True})):
     (r, x, a) = dflt(**kw)
     check(r[0] == "128" and "--no-op-offload" in x and not a.loop_locked, f"{label}: the old rule (-ub 128, no op-offload, tuner free) [got {r}, {x}]")
+import speed_feature_probe as _sfp   # noqa: E402
+_cap, _say0 = [], mc.say
+mc.say = lambda *x, **k: _cap.append(str(x[0]) if x else "")
+dflt(); _sfp.on(check, "looped-model compact bias", _cap, "stock engine default, b12969 on Vulkan")
+_cap.clear(); dflt(stock=False); _sfp.on(check, "looped-model compact bias", _cap, "plugin engine default, b12969 on Vulkan")
+_cap.clear(); dflt(env={"MOE_CACHE_LOOP_UB": "dense"}); _sfp.off(check, "looped-model compact bias", _cap, "MOE_CACHE_LOOP_UB=dense (what --no-loop-compact sets)")
+_cap.clear(); dflt(exact=True); _sfp.off(check, "looped-model compact bias", _cap, "--exact")
+mc.say = _say0
 (r, x, a) = dflt(stock=False)
 check(r[0] == "1024" and "--no-op-offload" in x and not a.loop_locked, f"DEFAULTS-1613: plugin engine: the compact-bias micro-batch by default (-ub 1024, op-offload rule unchanged, tuner free) [got {r}, {x}]")
 for _ub, _on in (("1024", True), ("2048", False)):

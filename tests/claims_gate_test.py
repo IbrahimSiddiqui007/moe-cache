@@ -27,5 +27,15 @@ check(g.run(LINT, 1, W.replace("files README.md", "files docs/results/benchmark-
 check(g.run(LINT, 1, W + "\nsecond line", TODAY)[0] == 1, "a second line is refused")
 check(g.run(LINT, 1, W.replace("reason: v0.3.6 not re-measured yet", "reason: x"), TODAY)[0] == 1, "a reason shorter than 8 characters is refused")
 check(g.run("docs/x.md:3: withdrawn: claim foo\n", 1, W, TODAY)[0] == 1, "other kinds of problem are not waivable")
+# rule 2 drafting problems (critic 0d3ff60e F1): waivable only per file, in their own `drafting` field
+DL = ("README.md:72: no drafting label: a public speed number needs the label \"drafting off\"\n"
+      "README.md:0: no drafting line: README shows speed numbers but no line says drafting adds more on top\n"
+      "README.md:72: claim drafting: q: no `drafting:` field\n"
+      "README.md: 3 lines show performance numbers; 0 with a current claim; 3 problems\n")
+WD = W.replace("; reason:", "; drafting README.md; reason:")
+check(g.run(DL, 1, WD, TODAY)[0] == 0, "a waiver with `drafting README.md` covers README's drafting label, line and claim problems")
+check(g.run(DL, 1, W, TODAY)[0] == 1, "without the drafting field they are not waived (not by `files` either)")
+check(g.run(DL, 1, WD.replace("drafting README.md", "drafting docs/results/results-current.md"), TODAY)[0] == 1, "a drafting field naming another file does not cover README")
+check(g.run(LINT, 1, WD, TODAY)[0] == 0, "the old fields still work next to the drafting field")
 print("claims gate test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

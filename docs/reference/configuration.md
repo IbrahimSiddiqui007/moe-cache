@@ -95,6 +95,23 @@ Every row is said in a start line (`moe-cache: ...`). Requests from a client nev
 |---|---|
 | `MOE_CACHE_TUNE_NP1` | `1`: the auto-tune also tries one slot (`-np 1`). Unset (default): it never does, since a speed probe with one client cannot see that a second client would wait |
 
+## Speed features: each has its own off flag, `--exact` turns all off
+
+Every built speed feature is on wherever its own check passes, prints one `moe-cache:` line at start, and has its own off flag (the old environment switch still works). `--exact` turns every one of them off, so an `--exact` start is slower, also on a hybrid CPU (no pinning, no efficiency cores). The list is `SPEED_FEATURES` in `bin/moe_cache.py`; `tests/default_plan_features_test.py` fails when a new default-on feature is missing from it.
+
+| Feature | Off flag | Same as |
+|---|---|---|
+| MTP drafting (a model with an MTP head) | `--no-mtp` | |
+| Prompt n-gram drafting | `--no-ngram` | `MOE_CACHE_NGRAM=0` |
+| Hand-over (decode graphs handed to the plugin) | `--no-handover` | `MOE_CACHE_HANDOVER=0` |
+| Looped-model compact-bias micro-batch | `--no-loop-compact` | `MOE_CACHE_LOOP_UB=dense` |
+| Dense spill margin (`-np 1` and a fit margin when a dense plan is a little over the GPU room) | `--no-dense-margin` | `MOE_CACHE_DENSE_SPILL_MARGIN=0` |
+| Never-slower floor (at least llama.cpp's own placement, `-ub` and KV) | `--no-floor` | |
+| Long-prompt mode (`-ub 4096` from 32k) | `--no-long-prompt` | |
+| Auto-tune | `--no-autotune` | `MOE_CACHE_NO_AUTOTUNE=1` |
+| Pinning llama-server to the performance cores (hybrid CPUs) | `--no-pin` | |
+| Expert executor on the efficiency cores (hybrid CPUs) | `--no-ecores` | |
+
 ## Modes that change tokens: on by default when measured as a win, `--exact` turns all off
 
 Rule of 2026-11-09: there is no opt-in for a speed-up that changes tokens but keeps the meaning. **The default launch is not token-identical to plain llama.cpp (speed numbers follow in a later release).** It enables exactly the rows below whose status is `won` (a paired run shows a speed win and the quality check passed) or `kept` (the quality gate failed, and the owner decided to keep the step on; approximate). A row stays off only when measured `lost` (slower or the meaning changed) or still `unmeasured`. **`--exact` turns every row off** and gives plain llama.cpp's output; it is refused together with `--fast`, `--mtp`, `--long-prompt` and `--approx`. The table lives in `TOKEN_MODES` in `bin/moe_cache_approx.py`; changing a status there changes the default and nothing else (`tests/token_modes_test.py` proves both directions). Exception, owner 2026-11-20: `--kv-4bit` is an explicit opt-in for a memory saving that costs quality (the dense 4-bit KV steps below).
