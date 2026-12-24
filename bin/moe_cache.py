@@ -5457,13 +5457,26 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0)
             + (f"; the plugin's own plan won on our test PC only up to {ENGPICK_MAX_RATIO:g}x the CPU layers (7 vs 4, LAUNCHER-1675), this one is {ncmoe_p} vs {ncmoe}: not measured"
                if not getattr(a, "exact", False) else ""))
         return None
-    if lb.get("llama_build") is not None and ncmoe_p < ncmoe:
-        # LAUNCHER-1685 guard (main 12-24, v0.3.10.4): with the build-aware count the plugin's plan can keep FEWER CPU layers than plain llama.cpp; only the equal case is
-        # measured (--vram 13.59: 8 vs 8, decode 84.6 vs 79.6 tok/s, claim v03104-newvsstock-q36-l46). At --vram 15.0 (2 vs 3, chain32 n1224night6_v15, PC RX 9070 XT, 6-turn,
-        # apps open, n=2 per arm) the plugin decoded 48.8 against 82.1 tok/s. So fewer layers keep v0.3.10.3's choice: plain llama-server
-        say(f"moe-cache: the model nearly fits the GPU: the plugin's plan would keep {ncmoe_p} expert layers on the CPU, fewer than plain llama.cpp's {ncmoe}: "
-            "not measured faster, so plain llama-server runs it, as in v0.3.10.3 (--always-plugin keeps the plugin)")
-        return None
+    if lb.get("llama_build") is not None and (ncmoe_p < ncmoe or getattr(a, "exact", False)):
+        # LAUNCHER-1685 guard (main 12-24, v0.3.10.4; critic 0bba5472 G1): with the build-aware count the plugin's plan can keep FEWER CPU layers than plain llama.cpp; only
+        # the equal case is measured (--vram 13.59: 8 vs 8, decode 84.6 vs 79.6 tok/s, claim v03104-newvsstock-q36-l46). At --vram 15.0 (2 vs 3, chain32 n1224night6_v15,
+        # PC RX 9070 XT, 6-turn, apps open, n=2 per arm) the plugin decoded 48.8 against 82.1 tok/s. So fewer layers take v0.3.10.3's own choice: the same check with the
+        # build-less count it used (the plugin when that count is within PLUGIN_EXECUTOR_BEST_GAIN x plain llama.cpp's, else plain llama-server). --exact always keeps that
+        # old choice (the CHANGELOG's "--exact keeps the old choice"; at --vram 13.59 v0.3.10.3 ran plain llama-server under --exact)
+        try:
+            to = tune(model, ctx, free=inp["free"], want_cache=False, plugin=True, fit_params=plan_fit_params(ls), cut_block=cut, **inp["kw"],
+                      measured=measured_loads(a, ls, model, ctx, False, machine, True, False, None, inp["kw"]["free_source"]))
+            ncmoe_o = min(int(to["n_cpu_moe"]), int(lay_n))
+        except Exception as e:
+            say(f"moe-cache: not using the expert executor: the v0.3.10.3 check failed ({type(e).__name__}: {e})", err=True)
+            return None
+        if ncmoe_o > ncmoe * PLUGIN_EXECUTOR_BEST_GAIN:
+            if ncmoe_p < ncmoe:
+                say(f"moe-cache: the model nearly fits the GPU: the plugin's plan would keep {ncmoe_p} expert layers on the CPU, fewer than plain llama.cpp's {ncmoe}: "
+                    "not measured faster, so plain llama-server runs it, as in v0.3.10.3 (--always-plugin keeps the plugin)")
+            else:
+                say("moe-cache: the model nearly fits the GPU: --exact keeps v0.3.10.3's engine choice: plain llama-server runs it (--always-plugin keeps the plugin)")
+            return None
     return ("moe-cache: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster "
             "than stock llama-server, but a later re-run on the release code did not reproduce that, so on your machine it can be slower). --stock runs plain llama-server instead (MOE_CACHE_STOCK_WHEN_FITS=1 does the same)")
     return ("moe-cache: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster "

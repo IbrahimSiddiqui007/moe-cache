@@ -68,7 +68,8 @@ with tempfile.TemporaryDirectory() as tmp:
         out = r["stdout"] + "\n" + r["stderr"]
         return r["rc"], out, [int(x) for x in re.findall(r"--n-cpu-moe (\d+)", out)], "GGML_BACKEND_PATH" in out
     GUARD = "fewer than plain llama.cpp's"
-    for vram, want_plugin, want_n in (("13.59", True, 8), ("14.0", False, 7), ("15.0", False, 3)):
+    # critic 0bba5472 G1: at 11.2 / 12.2 / 13.0 the plugin keeps fewer layers but v0.3.10.3 ran the plugin (its build-less check): that choice stays
+    for vram, want_plugin, want_n in (("11.2", True, 17), ("12.2", True, 13), ("13.0", True, 10), ("13.59", True, 8), ("14.0", False, 7), ("15.0", False, 3)):
         rc, out, cmd, plug = plan_v(12969, vram, [])
         check(rc == 0 and plug == want_plugin and cmd and cmd[-1] == want_n,
               f"build 12969 --vram {vram}: {'the plugin' if want_plugin else 'plain llama-server'} at --n-cpu-moe {want_n} (got plugin={plug}, {cmd})")
@@ -76,6 +77,12 @@ with tempfile.TemporaryDirectory() as tmp:
         if not want_plugin:
             rc_p, out_p, cmd_p, plug_p = plan_v(12969, vram, ["--always-plugin"])
             check(rc_p == 0 and plug_p and GUARD not in out_p, f"build 12969 --vram {vram}: --always-plugin still runs the plugin, no guard line")
+    # main 12-24: --stock and --exact as v0.3.10.3 (99d80335, build 12969): --stock 18 / 8 / 3; --exact plugin 17, stock 8, stock 3
+    for vram, opts, want_plugin, want_n in (("11.2", ["--stock"], False, 18), ("13.59", ["--stock"], False, 8), ("15.0", ["--stock"], False, 3),
+                                            ("11.2", ["--exact"], True, 17), ("13.59", ["--exact"], False, 8), ("15.0", ["--exact"], False, 3)):
+        rc, out, cmd, plug = plan_v(12969, vram, opts)
+        check(rc == 0 and plug == want_plugin and cmd and cmd[-1] == want_n,
+              f"build 12969 --vram {vram} {opts[0]}: as v0.3.10.3 ({'plugin' if want_plugin else 'stock'} {want_n}; got plugin={plug}, {cmd})")
     for vram, want_plugin, want_n in (("14.0", True, 10), ("15.0", False, 3)):     # recorded from 9b5187e7 (before the guard) with the build unknown
         rc, out, cmd, plug = plan_v(None, vram, [])
         check(rc == 0 and plug == want_plugin and cmd and cmd[-1] == want_n and GUARD not in out,
