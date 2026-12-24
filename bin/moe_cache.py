@@ -3978,7 +3978,8 @@ SERVER_HELP = """\
            all fit the GPU, or that only nearly fits the GPU; a model that fits but keeps expert layers on the CPU already runs the plugin)
 --stock    run stock llama-server without the plugin whatever the model's size (to compare stock and moe-cache on the same model)
 --no-ckpt-reserve  in --agent mode, do not keep host RAM free for llama-server's context checkpoints (the launcher's 8 x one checkpoint at --ctx);
-           the old 1 GiB stays ("context checkpoints:" line at start)
+           the old 1 GiB stays ("context checkpoints:" line at start); the same as MOE_CACHE_CKPT_RESERVE=0. --exact leaves the reserve on: it is a
+           memory safety margin (the checkpoints grow inside the same memory limit as the expert cache), not a speed feature
 --no-floor  do not hold the plan to plain llama.cpp's own plan. By default the launcher also plans the model the way --stock would and never keeps more expert layers
            on the CPU, a bigger -ub (without a measured win) or a smaller KV type (without a reason) than that plan: the plugin then takes llama.cpp's placement and keeps
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
@@ -10272,9 +10273,16 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
         say(reach)
     # critic d76e9601 N1 (main 12-23): the checkpoint reserve is for agent mode only (its 8 checkpoints per conversation); outside agent mode it would size the expert
     # cache about 2 GiB smaller from the first turn for llama-server's default 32 checkpoints, a default change that is the owner's (NEEDS_OWNER line by main)
-    ck = ckpt[0] if (ckpt and a.agent and not getattr(a, "no_ckpt_reserve", False)) else 0
-    if ckpt and a.agent and getattr(a, "no_ckpt_reserve", False) and not stock:          # LAUNCHER-1650 (rule 6): the reserve's own off flag
-        say(f"moe-cache: context checkpoints: no host RAM kept free for them (--no-ckpt-reserve): agent mode keeps its old 1 GiB; up to {ckpt[1]} checkpoints "
+    ck_env = os.environ.get("MOE_CACHE_CKPT_RESERVE", "").strip().lower()
+    ck_off = "--no-ckpt-reserve" if getattr(a, "no_ckpt_reserve", False) else "MOE_CACHE_CKPT_RESERVE=0" if ck_env in ("0", "false", "no", "off") else None
+    ck = ckpt[0] if (ckpt and a.agent and not ck_off) else 0
+    # critic 2eac1dfd C4: the plan file shows the reserve (setting ckpt_reserve_mib), on or off and why
+    a.ckpt_reserve_row = (None if stock else (ck, "constant", f"{ckpt[1]} checkpoints of about {ckpt[2]:.0f} MiB at this context, from the model's header (agent mode; LAUNCHER-1650)") if ck
+                          else (0, "user", f"{ck_off}: agent mode keeps its old 1 GiB") if (ckpt and a.agent and ck_off)
+                          else (0, "constant", "not agent mode: llama-server's checkpoints are not reserved (critic d76e9601 N1)") if ckpt
+                          else (0, "constant", "no checkpoint size for this model (no window layers or recurrent state in its header)"))
+    if ckpt and a.agent and ck_off and not stock:          # LAUNCHER-1650 (rule 6): the reserve's own off flag
+        say(f"moe-cache: context checkpoints: no host RAM kept free for them ({ck_off}): agent mode keeps its old 1 GiB; up to {ckpt[1]} checkpoints "
             f"of about {ckpt[2]:.0f} MiB each ({ckpt[0] / 1024:.2f} GiB) can then shrink the expert cache as they grow")
     if ck and not stock:
         a.ckpt_reserve = ckpt

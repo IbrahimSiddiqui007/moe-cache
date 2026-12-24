@@ -117,7 +117,7 @@ INPUT_SETTINGS = ("free_gpu_gib", "ram_for_server_gib")      # plan-file rows th
 # the same table as never_list.json "answer_classes", for when that file cannot be read (critic of 59abd70: a missing file made every candidate "quality" and vetoed them all)
 BUILTIN_CLASSES = {
     "ncmoe": ("placement", None), "n_cpu_moe": ("placement", None), "gpu_cache": ("placement", None),
-    "ub": ("placement", None), "b": ("placement", None), "np": ("placement", None), "slots": ("placement", None), "fit_target_mib": ("placement", None), "handover": ("placement", None), "handover_cap": ("placement", None), "threads": ("placement", None),
+    "ub": ("placement", None), "b": ("placement", None), "np": ("placement", None), "slots": ("placement", None), "fit_target_mib": ("placement", None), "handover": ("placement", None), "handover_cap": ("placement", None), "ckpt_reserve_mib": ("exact", None), "threads": ("placement", None),
     "offload_min_batch": ("placement", None),
     "ramlock": ("exact", None), "ram_lock": ("exact", None), "engine": ("exact", None), "load_mode": ("exact", None), "cache_ram_mib": ("exact", None),
     "context": ("exact", None), "load_record": ("exact", None),

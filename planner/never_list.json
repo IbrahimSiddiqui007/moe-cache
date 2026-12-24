@@ -92,6 +92,9 @@
   "handover": {
    "class": "placement"
   },
+  "ckpt_reserve_mib": {
+   "class": "exact"
+  },
   "handover_cap": {
    "class": "placement"
   },

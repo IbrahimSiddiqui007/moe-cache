@@ -311,6 +311,10 @@ def build(plan):
         else:
             rows.append(_row("fit_target_mib", ft, "constant", "the launcher's own default fit target (at start: a load retry after an out-of-memory adds 512 MiB, the plan file is not rewritten)"))
 
+    # context-checkpoint reserve (LAUNCHER-1650, critic 2eac1dfd C4): the host RAM kept free for llama-server's checkpoints before the expert cache is sized
+    if getattr(a, "ckpt_reserve_row", None):
+        v, src, why = a.ckpt_reserve_row
+        rows.append(_row("ckpt_reserve_mib", int(v), src, why))
     # hand-over (CACHE-1421, R21 F13): always a row, with the reason when it is off
     if getattr(a, "handover_on", False):
         rows.append(_row("handover", "on", "probe", "the launcher's hand-over default (DEFAULTS-1613: on wherever its own check passes: one discrete Vulkan card, experts on the CPU, kit with patches 0099 / 0101 / 0107); measured only on our test PC (Windows, RX 9070 XT, 8k / 64k / 128k, one client, MTP off), this launcher path built, not measured; MOE_CACHE_HANDOVER=0 turns it off"))
