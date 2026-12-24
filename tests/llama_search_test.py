@@ -33,7 +33,7 @@ def setup(path_ls=None, shipped=("3",), folders=(os.path.join(TMP, "home", "llam
     mc.WINDOWS = windows
     mc.shipped_apis = lambda: set(shipped)
     mc.ls_api = lambda p: api_of.get(os.path.abspath(p) if p else p)
-    mc.ls_build = lambda p: builds.get(os.path.abspath(p))
+    mc.ls_build = lambda p, **kw: builds.get(os.path.abspath(p))     # LAUNCHER-1671: ls_build takes use_env=
     mc.llama_search_dirs = lambda: list(folders)
     mc.llama_exe = lambda: EXE
     mc.win_registry_env = lambda name: ([("the user", registry_path)] if (name == "PATH" and registry_path) else [])

@@ -1568,7 +1568,7 @@ saved_env = {k: os.environ.pop(k, None) for k in ("LLAMA_SERVER", "USERPROFILE")
 saved_fns = (mc.shutil.which, mc.llama_search_dirs, mc.ls_build, mc.ls_api, mc.shipped_apis, mc.WINDOWS, sys.modules.get("winreg"))
 real_which = mc.shutil.which
 nopath = lambda n, *a, **k: None if n == "llama-server" else real_which(n, *a, **k)
-mc.shutil.which = nopath; mc.shipped_apis = lambda: set(); mc.ls_api = lambda p: None; mc.ls_build = lambda p: None
+mc.shutil.which = nopath; mc.shipped_apis = lambda: set(); mc.ls_api = lambda p: None; mc.ls_build = lambda p, **kw: None
 mc.llama_search_dirs = lambda: []
 try:
     r = mc.find_llama_server(saved="")
@@ -1577,7 +1577,7 @@ try:
     a, b, c = mkls("A"), mkls("B", "bin"), mkls("C")
     mc.llama_search_dirs = lambda: [os.path.join(root, "A"), os.path.join(root, "B"), os.path.join(root, "C"), os.path.join(root, "none")]
     builds = {a: 11000, b: 12500, c: 13000}; apis = {a: "3", b: "3", c: "2"}
-    mc.ls_build = lambda p: builds.get(p); mc.ls_api = lambda p: apis.get(p)
+    mc.ls_build = lambda p, **kw: builds.get(p); mc.ls_api = lambda p: apis.get(p)
     mc.shipped_apis = lambda: {"3"}
     r = mc.find_llama_server(saved="")
     check(r["path"] == b and r["source"] == "a default folder" and r["build"] == 12500 and sorted(r["others"]) == sorted([a, c]),
