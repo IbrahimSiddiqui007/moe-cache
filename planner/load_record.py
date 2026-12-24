@@ -439,6 +439,11 @@ def other_build_fit_on():
     return os.environ.get("MOE_CACHE_OTHER_BUILD_FIT", "1") != "0"
 
 
+def kv_other_margin(raw_mib):
+    """LAUNCHER-1676: the margin on a compute buffer measured with another KV type: max(10 %, 128 MiB), a rule of ours (one equal pair on our PC, f16 and q4_0 632 MiB)."""
+    return max(0.10 * float(raw_mib), 128.0)
+
+
 def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_source=None, draft_ub=None, base=None, fa=None, patches=None, fit_now=None):
     """The measured parts for this plan: {"non_expert_mib", "compute_mib", "context_mib", "gap_mib", "draft_mib"} (any may be missing), each with its record time
     under "<name>_at". {} when nothing was recorded, or the machine, build or model is unknown. free_source: where the plan's free GPU figure comes from; the gap is
@@ -495,6 +500,26 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
                     fit_text = "fit-figure rule not used: " + fit_text
             out["compute_mib"], out["compute_mib_at"] = raw + mg, best[1].get("at")
             out["compute_from"] = {"build": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg, "neutral_patches": nd, **({"fit_text": fit_text} if fit_text else {})}
+    if fa and "compute_mib" not in out:
+        # LAUNCHER-1676 (q4kv pair, PC 12-24): no compute buffer for THIS KV type, so the newest one of another KV type at the same machine, build, model, context,
+        # micro-batch, engine, MTP and flash attention, plus kv_other_margin. Our PC, Qwen3.6-35B-A3B UD-IQ3_XXS 64k -ub 2048 stock, b13565: f16 632 MiB, q4_0 632 MiB
+        # (n=1 each). Without it the first q4_0 start used our 1750 MiB table and kept 5 expert layers on the CPU where 0 fitted. The KV cache itself stays sized per type.
+        best = None
+        for k2, e2 in d["buffers"].items():
+            try:
+                v = json.loads(k2)
+            except ValueError:
+                continue
+            if (isinstance(v, list) and len(v) == 6 and v[0] == machine and v[1] == build and v[2] == model and v[3] == int(ctx) and v[4] == int(ub or 0)
+                    and v[5] != kv_name(kv) and isinstance(e2, dict) and e2.get("engine") == engine and e2.get("mtp") is bool(mtp) and e2.get("fa") == fa
+                    and isinstance(e2.get("compute_mib"), (int, float)) and e2["compute_mib"] > 0):
+                if best is None or str(e2.get("at") or "") > str(best[1].get("at") or ""):
+                    best = (v[5], e2)
+        if best:
+            raw = float(best[1]["compute_mib"])
+            mg = kv_other_margin(raw)
+            out["compute_mib"], out["compute_mib_at"] = raw + mg, best[1].get("at")
+            out["compute_from_kv"] = {"kv": best[0], "at": best[1].get("at"), "raw_mib": raw, "margin_mib": mg}
     o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
     if o and isinstance(o.get("gap_mib"), (int, float)):
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")

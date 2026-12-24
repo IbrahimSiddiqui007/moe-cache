@@ -6863,6 +6863,8 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
             b = {k: m[k] for k in ("compute_mib", "context_mib") if k in m}
             if b and m.get("compute_from"):
                 b["from_build"] = m["compute_from"]           # LAUNCHER-1521: the compute buffer is another build's (same base tag) plus a margin
+            if b and m.get("compute_from_kv"):
+                b["from_kv"] = m["compute_from_kv"]           # LAUNCHER-1676: the compute buffer is another KV type's load plus a margin
             if b:
                 bufs[u] = b
         if bufs:
@@ -8288,8 +8290,10 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         # engine is chosen after the GPU facts are known and with the memory the plan will really have (follow-ups 5 and 9)
         inp = gpu_room_inputs(a, machine, gpu, mm_bytes)
         lay_n = machine.planner_answer(model, ctx, ram_gib, float(a.vram) if a.vram else None)["layers"]       # raises for a dense model: stock stays
-        t = tune(model, ctx, free=inp["free"], want_cache=False, plugin=False, fit_params=plan_fit_params(ls), **inp["kw"],
-                 measured=measured_loads(a, ls, model, ctx, False, machine, False, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))      # as stock runs it: does every expert fit the GPU?
+        # LAUNCHER-1676 (q4kv pair, PC 12-24): your own -ctk / -ctv size this check as they size the plan; with f16 here it said "stock keeps 4" while the plan ran 0 at q4_0
+        kvp = kv_plan_type(extra or [], False)
+        t = tune(model, ctx, free=inp["free"], kv_q8=kvp, want_cache=False, plugin=False, fit_params=plan_fit_params(ls), **inp["kw"],
+                 measured=measured_loads(a, ls, model, ctx, kvp, machine, False, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))      # as stock runs it: does every expert fit the GPU?
         ncmoe = min(int(t["n_cpu_moe"]), int(lay_n))
         if ncmoe > 0:
             # LAUNCHER-1236: the plugin keeps room free for its long-prompt GPU block, which moves expert layers to the CPU. Same inputs, plugin on, f16 KV, usual micro-batch:
@@ -8299,8 +8303,8 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
             cut = block_cut_on(a) and (has_cap(lib) if has_cap else True)
             # LAUNCHER-1382: no llama_build here on purpose: which ENGINE runs stays decided as before (the shape's smaller buffer is not measured as an engine choice); the plan may then
             # place more layers on the GPU than this check assumed
-            tp = tune(model, ctx, free=inp["free"], want_cache=False, plugin=True, fit_params=plan_fit_params(ls), cut_block=cut, **inp["kw"],
-                      measured=measured_loads(a, ls, model, ctx, False, machine, True, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))
+            tp = tune(model, ctx, free=inp["free"], kv_q8=kvp, want_cache=False, plugin=True, fit_params=plan_fit_params(ls), cut_block=cut, **inp["kw"],
+                      measured=measured_loads(a, ls, model, ctx, kvp, machine, True, False, None, inp["kw"]["free_source"], fa=fa_key(extra or [], "on"), fit_probe=False))
             ncmoe_p = min(int(tp["n_cpu_moe"]), int(lay_n))
     except Exception as e:
         say(f"moe-cache: not using the expert executor: the stock check failed ({type(e).__name__}: {e})", err=True)      # "stock stays" was silent — a tuner bug looked like a normal dense-model answer
