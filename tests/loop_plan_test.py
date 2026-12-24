@@ -410,6 +410,10 @@ try:
         _txt, _l = _env_run("24", ["-ot", _FLAG_OT])[:2]
         check("your -ot rule" in _l and "9 expert tensor(s) of 3 layer(s)" in _l and "llama-server uses both lists, the variable's rules first" in _txt and "NOT used" not in _txt,
               f"LAUNCHER-1692 (critic F1): with the variable AND -ot after --, both lists are counted (variable first) and the line says both are used ({_l[:150]})")
+        for _spell in (["--override_tensor", _FLAG_OT], ["--override-tensor=" + _FLAG_OT], ["--override_tensor=" + _FLAG_OT]):
+            _txt, _l = _env_run("24", _spell)[:2]
+            check("your -ot rule" in _l and "9 expert tensor(s) of 3 layer(s)" in _l and "both lists" in _txt and "NOT used" not in _txt,
+                  f"LAUNCHER-1692 (outside review): {_spell[0].split('=')[0]} (llama.cpp turns _ into - in a -- argument) is the same -ot flag: counted with the variable's rules, no second copy ({_l[:110]})")
         _txt, _l = _env_run("24", [], opts=("--exact",))[:2]
         check("taken as your -ot rule" not in _txt and "do not count it" in _txt and _seen_env and all(v is True for v in _seen_env),
               "LAUNCHER-1692: with --exact the variable is neither planned nor removed, and the old 'not counted' warning stays")
@@ -417,6 +421,7 @@ try:
         check(_r["rc"] in (0, None) and "taken as your -ot rule" in _txt, f"LAUNCHER-1692 (critic N1): a whitespace-only value is passed on as llama-server would read it, the plan does not crash (rc {_r['rc']})")
 finally:
     mc.ls_build, mc.ls_build_cached, mc.llama_arg_env_lines = _keep_d
+check("LLAMA_ARG_OVERRIDE_TENSOR" not in os.environ, "LAUNCHER-1692 (outside review): the tests of 8f leave no LLAMA_ARG_OVERRIDE_TENSOR in the environment")
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("loop plan checks: " + (f"{fails} failed" if fails else "all passed"))

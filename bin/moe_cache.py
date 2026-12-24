@@ -1694,8 +1694,13 @@ def split_equals_flags(extra):
     every later check and the command llama-server gets then see one form. Short flags (-c=1) are left alone. Known limit: a VALUE that itself looks like `--name=text` (e.g. `-r "--stop=1"`) would be split too; llama.cpp takes such a value only after its flag, which is rare."""
     out = []
     for x in extra:
-        m = re.match(r"^(--[A-Za-z][A-Za-z0-9-]*)=(.*)$", x, re.S)
-        out += [m.group(1), m.group(2)] if m else [x]
+        m = re.match(r"^(--[A-Za-z][A-Za-z0-9_-]*)=(.*)$", x, re.S)
+        if m:
+            out += [m.group(1).replace("_", "-"), m.group(2)]
+        elif re.match(r"^--[A-Za-z][A-Za-z0-9_-]*$", x):
+            out.append(x.replace("_", "-"))      # LAUNCHER-1692 (outside review): llama.cpp's arg parser turns every "_" of a "--" argument into "-" (common/arg.cpp, std::replace), so --override_tensor IS --override-tensor: every check here must see the one spelling
+        else:
+            out.append(x)
     return out
 
 
