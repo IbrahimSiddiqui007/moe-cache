@@ -7328,7 +7328,7 @@ def lazy_table_stage(cmd, extra, model, machine, ls, by_rule):
         say(line)
 
 
-def load_mode_cache_none(a, cmd, extra, machine, model, cram):
+def load_mode_cache_none(a, cmd, extra, machine, model, cram, gpu_cache=True):
     """CACHE-1187 / LAUNCHER-1188: when the launcher itself turns on llama.cpp's GPU expert cache (--gpu-cache auto / MIB, stock engine) for a MoE model that fits the RAM the
     server may use, the load is `--load-mode none` instead of mmap. Measured once (laptop 4060, 35B IQ3_XXS, b12207, single request at 8k and 60k, stock cache 3000 with and without it,
     2 runs with it, 1 without): prompt +14-20 %, decode +8-11 %; llama.cpp itself warns that mmap is slow with CPU-side experts. `none` copies the whole file into private RAM, so only when the
@@ -7348,6 +7348,10 @@ def load_mode_cache_none(a, cmd, extra, machine, model, cram):
     need = size / 2**30 + cram_gib(cram, 0.0) + margin
     if need > avail / 2**30:
         return None
+    if not gpu_cache:      # LAUNCHER-1691: the stock-path default (our test PC, b13565, Qwen3.6-35B-A3B UD-IQ3_XXS at 64k, 4 expert layers on the CPU, n=2, forecast)
+        return (f"load: --load-mode none (default on the stock path with CPU-side experts): the {size / 2**30:.1f} GiB model fits the {avail / 2**30:.1f} GiB of RAM this server may use "
+                f"(with the prompt cache and a {margin:.1f} GiB reserve). On our test PC it held 3.4 GB in RAM instead of 14.2, loaded in 14 s instead of 32 and decoded +1.9 % (n=2, a forecast); "
+                "--load-mode mmap after -- or --exact keeps mmap")
     return (f"GPU expert cache: the {size / 2**30:.1f} GiB model fits the {avail / 2**30:.1f} GiB of RAM this server may use (with the prompt cache and a {margin:.1f} GiB reserve): "
             "--load-mode none (llama.cpp warns that mmap is slow with CPU-side experts; --exact or --load-mode after -- keeps mmap)")
 
@@ -10782,8 +10786,11 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
             cmd[cmd.index("--load-mode") + 1] = "none"
             LOAD_NONE_BY_RULE[0] = True
             say("moe-cache: " + why)
-    if method == "none (stock)" and not dense and LAUNCHER_CACHE[0] and getattr(a, "cuda_listing", False) and "--load-mode" in cmd:
-        why = load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"))
+    # LAUNCHER-1691 (owner yes E-344, v0.4.0): the stock path loads a MoE model with CPU-side experts with --load-mode none, not only when the launcher turns on the GPU expert cache
+    # (CACHE-1187). Same fit test and the same exceptions (--exact, --stock, -ot, a load flag of yours; --load-mode mmap after -- turns it off); the commit check may still step back to mmap.
+    if (method == "none (stock)" and not dense and not cpu_only and "--load-mode" in cmd
+            and ((LAUNCHER_CACHE[0] and getattr(a, "cuda_listing", False)) or str(ncmoe) not in ("", "0", "None"))):
+        why = load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"), gpu_cache=bool(LAUNCHER_CACHE[0] and getattr(a, "cuda_listing", False)))
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
             say("moe-cache: " + why)

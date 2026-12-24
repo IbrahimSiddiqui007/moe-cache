@@ -264,7 +264,7 @@ def build(plan):
     elif "load_mode" in cc:
         rows.append(commit_row("load_mode", lm))
     else:
-        rows.append(_row("load_mode", lm, "constant", "mmap for mixture-of-experts models; dense models switch to none when the weights fit the GPU or RAM is short (rules of ours)"))
+        rows.append(_row("load_mode", lm, "constant", "none on the stock path for a mixture-of-experts model with CPU-side experts whose file fits the RAM (LAUNCHER-1691), mmap on the plugin path; dense models switch to none when the weights fit the GPU or RAM is short (rules of ours)"))
 
     # MTP drafting
     mtp = "draft-mtp" in cmd
