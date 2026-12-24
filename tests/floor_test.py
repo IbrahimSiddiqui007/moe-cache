@@ -326,7 +326,7 @@ def main():
             check(n is not None and ns is not None and n <= ns and got["ours"][1] == "plugin",
                   f"Inkling-like looped model, 16 GB PC, 64k, --ram {ram}: engine {got['ours'][1]}, {n} CPU expert layers (stock twin {ns}; old rule {got['old'][0]}, engine {got['old'][1]})")
         # critic d76e9601 B2 (main 12-23): the floor cannot hold llama.cpp's placement (an old plugin build, MOE_CACHE_GPU_CHUNKS=0) on a model that nearly fits the GPU:
-        # plain llama-server runs it as before the floor, at llama.cpp's own placement, and the plan says why
+        # the plugin's own plan runs (LAUNCHER-1675; it was plain llama-server at llama.cpp's own placement), and the plan says why
         for label, opts2, env2 in (("old plugin build", ["@oldplugin"], {}), ("MOE_CACHE_GPU_CHUNKS=0", [], {"MOE_CACHE_GPU_CHUNKS": "0"})):
             got = {}
             for arm, more in (("ours", []), ("stock", ["--stock"]), ("old", ["--no-floor"])):
@@ -337,9 +337,11 @@ def main():
                 p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
                 got[arm] = (num([str(x) for x in p["argv"]], "--n-cpu-moe"), p["engine"], [t for t, _ in p["notes"]]) if p else (None, None, [])
             n, eng, notes_ = got["ours"]
+            # LAUNCHER-1675 (n1224engpick, 12-24): the plugin's own plan runs there only up to ENGPICK_MAX_RATIO (7 vs 4 measured as a win); this twin's plugin plan keeps
+            # 11 vs 4, beyond it, so plain llama-server still runs llama.cpp's plan and the line says the ratio is not measured; --no-floor keeps the old rule
             check(eng == "stock" and n == got["stock"][0] == got["old"][0] and got["old"][1] == "stock"
-                  and any("nearly fits the GPU, so plain llama-server runs it" in t for t in notes_) and any(t.startswith("moe-cache: floor:") and "nearly-fits rule" in t for t in notes_),
-                  f"B2: Qwen3.6-35B-A3B twin, 16 GB PC, 64k, {label}: the floor cannot be held, so plain llama-server runs llama.cpp's plan "
+                  and any("nearly fits the GPU, so the nearly-fits rule picks the engine" in t for t in notes_) and any("not measured" in t and "LAUNCHER-1675" in t for t in notes_),
+                  f"B2 / LAUNCHER-1675: Qwen3.6-35B-A3B twin, 16 GB PC, 64k, {label}: the floor cannot be held and the plugin plan is beyond the measured ratio, so plain llama-server runs llama.cpp's plan "
                   f"(engine {eng}, {n} CPU layers; stock {got['stock'][0]}; --no-floor {got['old'][1]} {got['old'][0]})")
         # critic b29399c1 R1: on a looped model the layers run by -ot (with --n-cpu-moe 0); where the floor gave the block's room to the twin's layers, the plugin is
         # told: a cap, or the block off (the critic's 16 GB Windows card with 1000 MiB of desktop use, 8k to 131k)
