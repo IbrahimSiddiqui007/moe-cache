@@ -48,6 +48,9 @@ check 'echo "$out2" | grep -q "quick tests (shard 2/2: 2 tests): 1 FAILED: b_tes
 check '! echo "$out2" | grep -q "py_compile"' "the whole-tree checks (py_compile) run in shard 1 only"
 check '[ "$(cd "$T" && bash tools/run_quick_tests.sh --shard 1/2 --list) $(cd "$T" && bash tools/run_quick_tests.sh --shard 2/2 --list)" = "a_test c_test e_test b_test d_test" ]' "--shard I/N --list prints the shard's tests"
 check '[ "$(cd "$T" && bash tools/run_quick_tests.sh --list)" = "a_test b_test c_test d_test e_test" ]' "no --shard lists every test, as before"
+# critic cef1c2e8 Q3: a shard with no test fails instead of saying "all passed" (5 tests, 6 shards: shard 6 is empty)
+out6="$(cd "$T" && env -u CI -u REQUIRE_NODE bash tools/run_quick_tests.sh --shard 6/6 2>&1)"; rc6=$?
+check '[ $rc6 -ne 0 ] && echo "$out6" | grep -q "has no test to run" && ! echo "$out6" | grep -q "all passed"' "an empty shard fails, never 'all passed' (rc $rc6)"
 for bad in 0/2 3/2 x 2; do
   (cd "$T" && bash tools/run_quick_tests.sh --shard "$bad" >/dev/null 2>&1); r=$?
   check '[ $r -eq 2 ]' "--shard $bad is refused (rc $r)"

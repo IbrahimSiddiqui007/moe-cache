@@ -37,6 +37,8 @@ in_shard() { local off=$1 i=0 t out=""; shift; for t in "$@"; do [ $(( (off + i)
 N_PY=$(echo $PY_TESTS | wc -w); N_SH=$(echo $SH_TESTS | wc -w)
 RUN_PY="$(in_shard 0 $PY_TESTS)"; RUN_SH="$(in_shard $N_PY $SH_TESTS)"; RUN_CPP="$(in_shard $((N_PY + N_SH)) $CPP_TESTS)"
 if [ "$LIST" = 1 ]; then echo $RUN_PY $RUN_SH $RUN_CPP; exit 0; fi
+# critic cef1c2e8 Q3: a run with no test at all (an empty shard: N over the number of tests, or an empty list) would end "all passed"; it is a failure
+if [ -z "$(echo $RUN_PY $RUN_SH $RUN_CPP)" ]; then echo "FAIL: shard $SHARD/$NSHARD has no test to run (a run with no tests proves nothing)"; exit 1; fi
 FIRST=0; [ "$SHARD" = 1 ] && FIRST=1
 SHARD_NOTE=""; [ "$NSHARD" = 1 ] || SHARD_NOTE=" (shard $SHARD/$NSHARD: $(echo $RUN_PY $RUN_SH $RUN_CPP | wc -w) tests)"
 
