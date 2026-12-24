@@ -1,6 +1,6 @@
 # Set up moe-cache with a coding agent
 
-For an AI coding agent (and the person who asked it) that has to install and run moe-cache on this PC. Plain steps, exact commands, what to expect. Nothing here needs administrator rights or root. Background: [INSTALL.md](install.md), [QUICKSTART.md](quickstart.md), [privacy](../reference/security.md#privacy-what-moe-cache-sends-and-stores).
+For an AI coding agent (and the person who asked it) that has to install and run moe-cache on this PC. Plain steps, exact commands, what to expect. Nothing here needs administrator rights or root. Background: [install guide](install.md), [quickstart](quickstart.md), [privacy](../reference/security.md#privacy-what-moe-cache-sends-and-stores).
 
 ## Rules for the agent
 
@@ -28,7 +28,7 @@ Linux x86-64 (downloads, then runs, so the script can be read in between):
 curl -fsSL https://github.com/IbrahimSiddiqui007/moe-cache/releases/latest/download/install.sh -o install.sh && sh install.sh
 ```
 
-Expect: a line `moe-cache X.Y.Z ...` naming the folder it installs into, a SHA-256 check of the download (it refuses and installs nothing on a mismatch), and at the end where the `moe-cache` command went. Windows: **open a new terminal** afterwards, the PATH entry is read at start. If `releases/latest` answers 404 the release is still marked pre-release: use the versioned address from [INSTALL.md](install.md#one-line-to-install-one-command-to-start).
+Expect: a line `moe-cache X.Y.Z ...` naming the folder it installs into, a SHA-256 check of the download (it refuses and installs nothing on a mismatch), and at the end where the `moe-cache` command went. Windows: **open a new terminal** afterwards, the PATH entry is read at start. If `releases/latest` answers 404 the release is still marked pre-release: use the versioned address from [install guide](install.md#one-line-to-install-one-command-to-start).
 
 Check: `moe-cache --version` prints `moe-cache X.Y.Z`.
 
@@ -78,7 +78,7 @@ moe-cache on-demand MODEL.gguf
 
 Expect, for `server`: the plan (RAM, GPU layers, context) and, once the model is loaded, the base URL `http://127.0.0.1:8080/v1` with config snippets for the agents; loading a large model takes minutes. For `on-demand`: a line saying it listens on `http://127.0.0.1:8080/v1` and that the model starts on the first request. `moe-cache on-demand --status` (from another terminal) says whether it runs. Add `--dry-run` to `server` to see the command without starting it.
 
-A third way for a person, not for an agent: `moe-cache launch` asks the five questions of INSTALL.md. For scripts: `moe-cache launch --yes --model MODEL.gguf --agent opencode` (never downloads without `--download`, never edits a config without `--agent`).
+A third way for a person, not for an agent: `moe-cache launch` asks the five questions of the [install guide](install.md). For scripts: `moe-cache launch --yes --model MODEL.gguf --agent opencode` (never downloads without `--download`, never edits a config without `--agent`).
 
 ### 6. Connect the coding agent (ask first)
 
