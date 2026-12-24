@@ -41,7 +41,7 @@ def flush(model):
 
 def run_arm(a, arm, idx):
     cmd = [sys.executable, os.path.join(BIN, "moe_cache.py"), "server", a.model, "--llama-server", a.llama_server, "--port", str(a.port), "--ctx", str(a.ctx),
-           "--no-warm", "--no-mtp", "--no-ngram"] + (["--stock"] if arm == "stock" else a.ours_extra.split() if arm == "idea" else [])
+           "--no-warm", "--no-mtp", "--no-ngram", "--no-vk-pipeline-cache"] + (["--stock"] if arm == "stock" else a.ours_extra.split() if arm == "idea" else [])
     if a.server_extra:
         cmd += ["--"] + a.server_extra.split()
     env = dict(os.environ, MOE_CACHE_NO_AUTOTUNE="1")

@@ -4689,6 +4689,7 @@ def parse_server(argv):
     ap.add_argument("--mtp", action="store_true", default=None); ap.add_argument("--no-mtp", dest="mtp", action="store_false")
     ap.add_argument("--ngram", action="store_true", default=None); ap.add_argument("--no-ngram", dest="ngram", action="store_false")      # DECODE-1612: prompt n-gram drafting
     ap.add_argument("--no-sampling-defaults", action="store_true")
+    ap.add_argument("--no-vk-pipeline-cache", action="store_true")      # PATCH-1648: keep the Vulkan pipeline cache (patch 0110, on by default where the kit has it) off
     ap.add_argument("--approx", choices=["exact", "safe", "careful", "aggressive"], default=None)      # QUALITY-970: opt-in tiers that change answers (bin/moe_cache_approx.py); off by default
     ap.add_argument("--approx-off", action="append", default=[], metavar="MODE"); ap.add_argument("--approx-unverified", action="store_true"); ap.add_argument("--no-approx-canary", action="store_true")
     ap.add_argument("--spec-draft-n-max", type=int, default=None, metavar="N")        # LAUNCHER-1565: the MTP / draft length, a launcher flag too (it used to need `-- --spec-draft-n-max N`); merged into the llama-server flags below
@@ -8707,6 +8708,113 @@ def _prefetch_switch_on(v):
     return int(s, 10) > 0 if re.fullmatch(r"[+-]?[0-9]+", s) else True      # strtoll over all of it: "0_0" is a word, not the number 0
 
 
+VK_PIPELINE_CACHE_SUB = "vk-pipeline-cache"
+
+
+def vk_pipeline_cache_dir(windows=None, env=None):
+    """PATCH-1648 (engine-b2 12-23, critic_e97c669356db M1): the folder is the user's own. Linux: <CACHE_DIR>/vk-pipeline-cache (XDG_CACHE_HOME, the install's own cache, or
+    ~/.cache). Windows: %LOCALAPPDATA%\\moe-cache\\vk-pipeline-cache (per user; patch 0110 uses the folder as given there), CACHE_DIR when LOCALAPPDATA is not set."""
+    windows = (os.name == "nt") if windows is None else windows
+    env = os.environ if env is None else env
+    if windows and (env.get("LOCALAPPDATA") or "").strip():
+        return os.path.join(env["LOCALAPPDATA"], "moe-cache", VK_PIPELINE_CACHE_SUB)
+    return os.path.join(CACHE_DIR, VK_PIPELINE_CACHE_SUB)
+
+
+def vk_pipeline_cache_private_dir(d, windows=None, make=True):
+    """PATCH-1648 (main 12-23, 0110 review): the pipeline cache folder is the user's own and private. It is made here (mode 0700 on Linux, under the user's cache folder,
+    never a shared temp folder; patch 0110 would otherwise make it with the umask). On Linux a folder that is a link, not a folder, not owned by this user, or open to group
+    or others is not used (an existing one of ours is narrowed to 0700 first). On Windows the folder inherits the profile's access rules (per user). Then a test file is
+    written and removed (critic f6b8e5f1 F2: a full disk or read-only folder is said at start, not only by llama.cpp's later warning). make=False (--dry-run,
+    --plan-json; critic F5): nothing is made or written, only a folder that is already there is checked. None = ready, else why not."""
+    windows = (os.name == "nt") if windows is None else windows
+    try:
+        if not os.path.lexists(d):
+            if not make:
+                return None
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        if windows:
+            if not os.path.isdir(d):
+                return f"{d} is not a folder"
+        else:
+            st = os.lstat(d)
+            import stat as _stat
+            if not _stat.S_ISDIR(st.st_mode):
+                return f"{d} is not a folder"
+            if st.st_uid != os.getuid():
+                return f"{d} belongs to another user"
+            if st.st_mode & 0o077:
+                if not make:
+                    return None             # a real start narrows it to 0700
+                os.chmod(d, 0o700)
+                if os.lstat(d).st_mode & 0o077:
+                    return f"{d} is open to other users and could not be made private"
+        if make:
+            fd, tmp = tempfile.mkstemp(prefix=".write-test-", dir=d)
+            try:
+                os.write(fd, b"x")
+            finally:
+                os.close(fd)
+                os.remove(tmp)
+        return None
+    except OSError as e:
+        return f"{d} cannot be used: {e.strerror or e}"
+
+
+def vk_pipeline_user_dir_note(d, windows=None):
+    """PATCH-1648 (critic f6b8e5f1 F3): patch 0110 turns the cache off for a folder that is not the user's own or is writable by group or others (Linux, macOS). Say so at
+    start for the user's own GGML_VK_PIPELINE_CACHE_DIR, so the reason is not only in the server log. '' = nothing to add."""
+    windows = (os.name == "nt") if windows is None else windows
+    if windows:
+        return ""
+    try:
+        st = os.stat(d)
+    except OSError:
+        return ""                           # 0110 makes a missing folder itself (mode 0700)
+    if st.st_uid != os.getuid():
+        return f"; llama.cpp will not use it: {d} belongs to another user"
+    if st.st_mode & 0o022:
+        return f"; llama.cpp will not use it: {d} is writable by group or others (chmod 700 {d} to use it)"
+    return ""
+
+
+def vk_pipeline_cache_stage(a, ls, env, cmd=None, machine=None, dry=False):
+    """PATCH-1648 (main 12-23, the owner-approved fix; DECODE-1385 patch 0110): the pinned llama.cpp compiles every Vulkan compute pipeline again on each start, inside the
+    first request (laptop RTX 4060, Qwen3.6-35B-A3B UD-IQ3_XXS, plain llama-server, forecast: first request 401-437 tok/s prompt and 16-17 s TTFT without a cache vs 888-890 and
+    7.9-8.0 s with a warm one; later requests the same). Patch 0110 keeps the driver's compiled pipelines in GGML_VK_PIPELINE_CACHE_DIR. Exact: the driver builds the same
+    pipelines, only the compile time changes. Set only where the kit's note lists 0110 (an official or older build would ignore it, but the start line would then be untrue);
+    your own GGML_VK_PIPELINE_CACHE_DIR wins (empty = off); --no-vk-pipeline-cache and --exact leave it off; a command with --device none (CPU-only) has no Vulkan device and
+    gets no folder (critic f6b8e5f1 F1). Runs after the command stage, so the CPU-only choice is known. One start line in every case where 0110 is in the kit."""
+    _pm = re.search(r"patches ([0-9,]+)", llama_patch_line(ls) or "")
+    if not (_pm and "0110" in _pm.group(1).split(",")):
+        return None
+    windows = bool(machine.windows) if machine is not None else None
+    user = os.environ.get("GGML_VK_PIPELINE_CACHE_DIR")
+    if user is not None:
+        if user.strip():
+            say(f"moe-cache: Vulkan pipeline cache: your GGML_VK_PIPELINE_CACHE_DIR={user!r} is kept (llama.cpp warns if it cannot use it; the file it loads is shown from -lv 4){vk_pipeline_user_dir_note(user, windows)}")
+        else:
+            say("moe-cache: Vulkan pipeline cache: off (your GGML_VK_PIPELINE_CACHE_DIR is empty)")
+        return None
+    dev = str(arg_after(cmd or [], "--device", "-dev") or "").strip().lower()
+    if dev == "none":
+        say("moe-cache: Vulkan pipeline cache: not used (--device none: no GPU device)")
+        return None
+    if getattr(a, "exact", False) or getattr(a, "no_vk_pipeline_cache", False):
+        say("moe-cache: Vulkan pipeline cache: off (" + ("--exact" if getattr(a, "exact", False) else "--no-vk-pipeline-cache") + "): llama.cpp compiles its GPU pipelines again in the first request of each start")
+        return None
+    d = vk_pipeline_cache_dir(windows=windows)
+    why = vk_pipeline_cache_private_dir(d, windows=windows, make=not dry)
+    if why:
+        say(f"moe-cache: Vulkan pipeline cache: off ({why}); llama.cpp compiles its GPU pipelines again in the first request of each start")
+        return None
+    env.append(("GGML_VK_PIPELINE_CACHE_DIR", d))
+    say(f"moe-cache: Vulkan pipeline cache: on (default): GPU pipelines compiled once are kept in {d} (GGML_VK_PIPELINE_CACHE_DIR"
+        + ("; a dry run makes no folder" if dry else "") + "), so later starts answer the first request sooner "
+        "(the first start after an install or a driver update still compiles them); --no-vk-pipeline-cache turns it off")
+    return d
+
+
 def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
     """ENGINE-029, stage "plugin environment": how the plugin is loaded (preload or backend path), the cache and memory settings of the plugin in environment form (RAM, cap, peers) and the memory cap the plan prints. --gpu-cache falls back to static layers when the plugin can only be loaded as a file. Returns (load settings, load method, gpu cache setting, environment, memory cap or None)."""
     load, method = ([], "none (stock)") if stock else plugin_load_env(ls, lib, a.load_method, model, stock, machine=machine, say_line=False)
@@ -12656,6 +12764,7 @@ def _launch_plan(a, extra, argv, machine):
         # (a split across the cards is judged by its own fit check, not by one card's estimate; Codex 3a3f83f4 note 1)
         say(a.ub_over_line, err=True)
     cmd, extra = command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8, mm_bytes)
+    vk_pipeline_cache_stage(a, ls, env, cmd, machine, dry)          # PATCH-1648: the kit's Vulkan pipeline cache (patch 0110) on by default; after the CPU-only choice
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
     cmd = handover_stage(a, cmd, env, ctx, ls, machine, list(argv) + user_extra)          # CACHE-1421 hand-over default (opt-in until the PC bar): GGML_SCHED_HANDOVER + the pin, before the auto-tune sees the command

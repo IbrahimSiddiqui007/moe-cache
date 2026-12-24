@@ -49,6 +49,7 @@ if (-not (Test-Path $csv)) { Add-Csv "run,kind,session,requests,task_s,pauses_s,
 # the stock command: what the launcher prints for --agent (computed once; dry run, nothing starts)
 $env:MOE_CACHE_LIB = $Lib
 $mtpFlag = @(switch ($Mtp) { "on" { "--mtp", "--no-ngram" } "off" { "--no-mtp", "--no-ngram" } default { } })
+$mtpFlag += @("--no-vk-pipeline-cache")      # PATCH-1648 F4 (rule 7 fair arms): no arm starts with a warm Vulkan pipeline cache
 $dry = @(& python $launcher server $Model --agent --ram $Ram --port $Port --llama-server $LlamaServer --no-warm --dry-run @mtpFlag "--" --alias $Alias 2>&1 | ForEach-Object { "$_" })
 $m = @($dry | Where-Object { $_ -match "llama-server\.exe" })
 if ($m.Count -eq 0) { Log "could not get the launcher's command (dry run printed no llama-server line)"; $dry | ForEach-Object { Log "  $_" }; exit 1 }

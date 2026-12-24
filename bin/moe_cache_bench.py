@@ -134,6 +134,9 @@ def can_limit():
 
 # DEFAULTS-1613 (owner 2026-12-21): MTP and n-gram drafting are ON by default for users; a speed comparison runs both arms drafting-free, so the numbers compare the engine only
 BENCH_NO_DRAFTING = ("--no-mtp", "--no-ngram")
+# PATCH-1648 (critic f6b8e5f1 F4, rule 7 fair arms): with patch 0110 the launcher keeps compiled Vulkan pipelines between starts, so a later arm would start warm and an
+# earlier one cold, and the stored references were measured without it. Every arm runs with the cache off (on a kit without 0110 the flag changes nothing).
+BENCH_FAIR_ARGS = ("--no-vk-pipeline-cache",)
 # TOOLS-1636 (critic M1 on 967add76): from 32k a big MoE arm got -ub 4096 and a dense one q8_0 KV, so the two arms ran different plans and the report called a plan
 # difference "the GPU/CPU split". Critic F3 on 0fec64fd (rule 7: test against our default): the DEFAULT report times our default plans (drafting off) and judges byte
 # identity only where the two arms' plans match (arm_differences finds nothing), else "not judged"; `bench-report --exact` gives both arms these flags and always judges
@@ -142,13 +145,13 @@ BENCH_EXACT_ARGS = ("--exact", "--no-long-prompt")
 
 def plan_argv(model, ls, ram, ctx, extra):
     """The launcher arguments of the plan probe (after `moe_cache.py`): tests run them through the launcher's own parser (moe_cache.parse_server)."""
-    return ["server", model, "--llama-server", ls, "--ctx", str(ctx), "--plan-json"] + list(BENCH_NO_DRAFTING) + (["--ram", str(ram)] if ram else []) + list(extra)
+    return ["server", model, "--llama-server", ls, "--ctx", str(ctx), "--plan-json"] + list(BENCH_NO_DRAFTING) + list(BENCH_FAIR_ARGS) + (["--ram", str(ram)] if ram else []) + list(extra)
 
 
 def arm_argv(model, mode, a, port, extra=()):
     """The launcher arguments of one arm's server (after `moe_cache.py`; stock: --stock, moe-cache: --always-plugin). a.extra comes last: the --cache-ram pin
     (cache_ram_pin) sits there after "--". Tests run them through moe_cache.parse_server, so a llama-server flag given as a launcher flag cannot hide again."""
-    return (["server", model, "--llama-server", a.llama_server, "--port", str(port), "--ctx", str(a.ctx), "--no-warm"] + list(BENCH_NO_DRAFTING)
+    return (["server", model, "--llama-server", a.llama_server, "--port", str(port), "--ctx", str(a.ctx), "--no-warm"] + list(BENCH_NO_DRAFTING) + list(BENCH_FAIR_ARGS)
             + ["--stock" if mode == "stock" else "--always-plugin"] + (["--ram", str(a.ram)] if a.ram else []) + list(extra) + list(a.extra))
 
 
