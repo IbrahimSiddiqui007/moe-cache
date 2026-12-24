@@ -56,7 +56,7 @@ Each release has two Linux files; take the one that matches your llama.cpp's ggm
 
 ```bash
 git clone https://github.com/IbrahimSiddiqui007/moe-cache && cd moe-cache
-GGML_API=4 ./build.sh            # llama.cpp b12651 and newer, the kits' pin b13565 included (backend API 3, built as moe-cache-api=4); GGML_API=3 for b12207 / 23b0202a1; finds libggml-base.so next to your llama-server, or: GGML_LIB_DIR=/path/to/libs GGML_API=3 ./build.sh
+GGML_API=4 ./build.sh            # llama.cpp b12651 and newer, the kits' pin b13565 included (backend API 3, built as moe-cache-api=4); GGML_API=3 for b12207 / 23b0202a1; finds libggml-base.so next to your llama-server, or: GGML_LIB_DIR=/path/to/libs GGML_API=4 ./build.sh
 ./build.sh                       # legacy only: llama.cpp 7fe450e19 / ggml 0.25.1 (backend API 2); the default of build.sh
 ```
 
