@@ -9,7 +9,7 @@ A request starts at the first prompt record after a decode record (or at the sta
 
 Bank: B (layer, expert) slots, chosen once at the start of each request by global top score, as the plugin chooses its bank from the profile.
 Policies:
-  profile   the global usage profile (--usage; without it: the decode counts of the OTHER files, leave-one-out; with one file: of the other requests)
+  profile   the global usage profile restricted to the traced layers (--usage; without it: the decode counts of the OTHER files, leave-one-out; with one file: of the other requests)
   prompt    this conversation's prompt histograms so far (every prompt batch up to this request's decode, earlier turns included)
   prompt1   this request's prompt batches only
   blend     0.3 x profile share + 0.7 x prompt share (the PREFILL-940 kill check's blend)
@@ -126,7 +126,7 @@ def replay(convs, profiles, fracs, windows, halflife):
                     sess[key] += v
                 if not r["dec"]:
                     continue
-                prof = shares(profiles[ci](qi))
+                prof = shares(collections.Counter({k: v for k, v in profiles[ci](qi).items() if k[0] in layers}))   # only the traced layers: the bank serves those
                 ps = shares(conv_prompt)
                 blend = collections.defaultdict(float)
                 for key, v in prof.items():
