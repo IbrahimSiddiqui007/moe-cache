@@ -2373,7 +2373,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                           else f"(max of 10 % and 256 MiB; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub}" + (f"; {fb['fit_text']}" if fb.get("fit_text") else "") + ")"))
                  + ": the same llama.cpp base tag, another build of it; this build's own load replaces it")
         else:
-            note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
+            _mb = mbuf[ub]
+            _over = (f"the largest of the last {min(_mb['buffer_loads'], 8)} loads" if isinstance(_mb.get("buffer_loads"), int) and _mb["buffer_loads"] > 1 else "a recorded load")
+            note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context: {_over}"
+                 + (f", measured {_mb['compute_mib_at']}" if _mb.get("compute_mib_at") else "")
+                 + ({"stock": ", from plain llama-server's loads (this engine has none yet)", "plugin": ", from the plugin's loads (this engine has none yet)"}.get(_mb.get("buffer_engine"), "")
+                    if _mb.get("buffer_engine") else "")
+                 + " (or the size a failed load asked for)")
     elif loop_compact and (ub <= LOOP_COMPACT_MAX_UB or loop_compact_over):
         note("gpu_compute_mib", comp or 0, "constant", (f"compute buffer at -ub {ub}: looped model with the compact bias, our PC's fit of its recorded loads (RX 9070 XT, "
              f"Windows Vulkan, Inkling 2 Mini, 8k-128k, -ub 128-1024: -ub/128 x ({LOOP_COMPACT_FIT[0]} + {LOOP_COMPACT_FIT[1]} x context) MiB, +{LOOP_COMPACT_FIT_MARGIN - 1:.0%})"

@@ -6612,7 +6612,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                 out.setdefault("drafts", {})[u] = m["draft_mib"]       # LAUNCHER-813: a draft measured at one -ub is used only at that -ub
                 if "draft_shared_compute_mib" in m:
                     out.setdefault("drafts_shared_compute", {})[u] = m["draft_shared_compute_mib"]       # LAUNCHER-1635: the draft's own compute if the plan turns the sharing off
-            b = {k: m[k] for k in ("compute_mib", "context_mib") if k in m}
+            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine") if k in m}     # LAUNCHER-1688: the plan row says when, over how many loads, whose
             if b and m.get("compute_from"):
                 b["from_build"] = m["compute_from"]           # LAUNCHER-1521: the compute buffer is another build's (same base tag) plus a margin
             if b and m.get("compute_from_kv"):

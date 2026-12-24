@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "weights": {
+  "[\"listdev:AMD Radeon RX 9070 XT:16304;driver 32.0.32015.7029\", \"858227fbc51c1846\", \"Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf:13211155424:4bded06061c678d9\", false]": {
+   "non_expert_mib": 1596.8,
+   "at": "2026-12-25 00:35"
+  }
+ },
+ "buffers": {
+  "[\"listdev:AMD Radeon RX 9070 XT:16304;driver 32.0.32015.7029\", \"858227fbc51c1846\", \"Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf:13211155424:4bded06061c678d9\", 65536, 2048, \"f16/f16\"]": {
+   "at": "2026-12-25 00:35",
+   "compute_mib": 578.0,
+   "context_mib": 1531.2
+  }
+ },
+ "overhead": {},
+ "drafts": {},
+ "edges": {},
+ "cachefail": {},
+ "served": {}
+}

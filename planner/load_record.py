@@ -462,11 +462,20 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         out["non_expert_mib"], out["non_expert_mib_at"] = float(w["non_expert_mib"]), w.get("at")
     bkey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv))
     b = d["buffers"].get(bkey)
+    other_engine = None
+    if b and isinstance((b.get("by_engine") or {}).get(engine), dict):
+        b = b["by_engine"][engine]                     # LAUNCHER-1688: this engine's own loads; another engine's figure only when this one has none
+    elif b and b.get("by_engine"):
+        other_engine = next((e for e in b["by_engine"] if e != engine), None)       # critic 3ccf717f R5: the plan row says so
     if b and fa and b.get("fa") and b["fa"] != fa:
         b = None            # LAUNCHER-1521 L1: flash attention is not in the key, but a load that says it ran with another setting is not this plan's (an entry that says nothing, an older store, is used as before)
     for k in ("compute_mib", "context_mib"):
         if b and isinstance(b.get(k), (int, float)) and b[k] > 0:
-            out[k], out[k + "_at"] = float(b[k]), b.get("at")
+            out[k], out[k + "_at"] = float(b[k]), b.get(k + "_at") or b.get("at")
+    if b and isinstance(b.get("loads"), int):
+        out["buffer_loads"] = b["loads"]           # LAUNCHER-1688: how many loads the largest was taken over
+    if other_engine and "compute_mib" in out:
+        out["buffer_engine"] = other_engine
     if base and fa and "compute_mib" not in out:
         best = None
         for k2, e2 in d["buffers"].items():
@@ -475,7 +484,7 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
             except ValueError:
                 continue
             if (isinstance(v, list) and len(v) == 6 and v[0] == machine and v[1] != build and v[2] == model and v[3] == int(ctx) and v[4] == int(ub or 0)
-                    and v[5] == kv_name(kv) and isinstance(e2, dict) and e2.get("base") == base
+                    and v[5] == kv_name(kv) and isinstance(e2, dict) and isinstance(e2 := ((e2.get("by_engine") or {}).get(engine) or e2), dict) and e2.get("base") == base
                     and e2.get("engine") == engine and e2.get("mtp") is bool(mtp) and e2.get("fa") == fa
                     and isinstance(e2.get("compute_mib"), (int, float)) and e2["compute_mib"] > 0):
                 if best is None or str(e2.get("at") or "") > str(best[1].get("at") or ""):
@@ -850,6 +859,49 @@ def entries(rec, ctx, ub, kv, engine, mtp, gpu_expert_mib, free_plan_mib, free_s
     return out
 
 
+BUFFER_WINDOW = 8          # LAUNCHER-1688: the largest of the last 8 loads (critic compact-1 rev2 C2: one big load must not pin an over-reserve for good)
+
+
+def keep_largest_buffers_by_engine(old, new, engine):
+    """LAUNCHER-1688: the window is kept per engine ("by_engine": {"plugin": {...}, "stock": {...}}): the plugin's loads and plain llama-server's measure different
+    compute buffers and no longer overwrite each other. The entry's own fields are the engine just loaded (what older versions and explain_miss read)."""
+    o = old if isinstance(old, dict) else {}
+    by = dict(o.get("by_engine") or {})
+    eng = str(engine or "stock")
+    prev = by.get(eng)
+    if prev is None and o and not o.get("by_engine"):
+        prev = o                      # an entry stored by v0.3.10.4 or older: its figure counts as one load of this engine
+    cur = keep_largest_buffers(prev, new)
+    by[eng] = {k: v for k, v in cur.items() if k != "by_engine"}
+    out = dict(by[eng])
+    out["by_engine"] = by
+    return out
+
+
+def keep_largest_buffers(old, new):
+    """LAUNCHER-1688: a buffers entry keeps the LARGEST compute and context buffer of its last BUFFER_WINDOW loads, not the last one. llama-server's compute buffer
+    depends on the engine and the CPU layers the load ran with, so with "the last load" each start planned from the previous start's placement and the next
+    placement moved again (v0.3.10.4 on the PC: plugin 7, then stock 3, from one command; v0.3.10.3: 8, 4, 3 CPU layers). The largest of recent loads never
+    under-reserves and stops moving; a big load ages out after BUFFER_WINDOW more loads. Each field keeps the time its figure was measured ("<field>_at"),
+    the recent figures ("<field>_recent": [[value, at], ...]) and the entry counts its loads ("loads")."""
+    out = dict(new)
+    at = new.get("at")
+    o = old if isinstance(old, dict) else {}
+    for k in ("compute_mib", "context_mib"):
+        rec = [x for x in (o.get(k + "_recent") or []) if isinstance(x, list) and len(x) == 2 and isinstance(x[0], (int, float))]
+        if not rec and isinstance(o.get(k), (int, float)) and o[k] > 0:
+            rec = [[o[k], o.get(k + "_at") or o.get("at")]]              # an entry stored by v0.3.10.4 or older: its figure counts as one load
+        nv = new.get(k)
+        if isinstance(nv, (int, float)) and nv > 0:
+            rec.append([nv, at])
+        rec = rec[-BUFFER_WINDOW:]
+        if rec:
+            best = max(rec, key=lambda x: x[0])
+            out[k], out[k + "_at"], out[k + "_recent"] = best[0], best[1], rec
+    out["loads"] = (int(o["loads"]) if isinstance(o.get("loads"), int) else 1 if o else 0) + 1
+    return out
+
+
 def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None, patches=None, fit=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
@@ -871,6 +923,8 @@ def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_s
                         prev = d[kind].get(key)
                         if isinstance(prev, dict) and prev.get("fit_mib") and prev.get("fit_recipe") and prev.get("base") == ent[kind].get("base") and prev.get("fa") == ent[kind].get("fa"):
                             ent[kind]["fit_mib"], ent[kind]["fit_recipe"] = prev["fit_mib"], prev["fit_recipe"]      # critic-opus-25 R3: same build and plan: an auto-tune save keeps this build's figure
+                    if kind == "buffers" and isinstance(ent[kind], dict):
+                        ent[kind] = keep_largest_buffers_by_engine(d[kind].get(key), ent[kind], engine)      # LAUNCHER-1688
                     d[kind].pop(key, None)
                     d[kind][key] = ent[kind]
                     for old in list(d[kind])[:-KEEP]:
