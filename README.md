@@ -1,7 +1,7 @@
 <h1 align="center">moe-cache</h1>
 <p align="center"><b>Run Mixture-of-Experts models bigger than your RAM with llama.cpp.</b><br>The experts you use stay in RAM; the rest is read from your SSD.</p>
 <p align="center">
-<img alt="status" src="https://img.shields.io/badge/status-v0.3.10.2-blue">
+<img alt="status" src="https://img.shields.io/badge/status-v0.3.10.3-blue">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows%20(experimental)-lightgrey">
 <img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b12969%20(ggml%201.1)%20bundled%2C%20CI%20tested-green">

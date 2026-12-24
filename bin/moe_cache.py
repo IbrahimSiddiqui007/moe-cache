@@ -106,7 +106,7 @@ from moe_cache_probe_util import (  # noqa: E402  (bin/: probe/compat/diagnostic
     server_missing_model_features,
 )
 
-VERSION = "0.3.10.2"                    # tools/set_version.sh fills this in with the release's version
+VERSION = "0.3.10.3"                    # tools/set_version.sh fills this in with the release's version
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOWS = os.name == "nt"
 
