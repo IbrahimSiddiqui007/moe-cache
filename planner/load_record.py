@@ -346,13 +346,18 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         out["non_expert_mib"], out["non_expert_mib_at"] = float(w["non_expert_mib"]), w.get("at")
     bkey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv))
     b = d["buffers"].get(bkey)
+    other_engine = None
     if b and isinstance((b.get("by_engine") or {}).get(engine), dict):
         b = b["by_engine"][engine]                     # LAUNCHER-1688: this engine's own loads; another engine's figure only when this one has none
+    elif b and b.get("by_engine"):
+        other_engine = next((e for e in b["by_engine"] if e != engine), None)       # critic 3ccf717f R5: the plan row says so
     for k in ("compute_mib", "context_mib"):
         if b and isinstance(b.get(k), (int, float)) and b[k] > 0:
             out[k], out[k + "_at"] = float(b[k]), b.get(k + "_at") or b.get("at")
     if b and isinstance(b.get("loads"), int):
         out["buffer_loads"] = b["loads"]           # LAUNCHER-1688: how many loads the largest was taken over
+    if other_engine and "compute_mib" in out:
+        out["buffer_engine"] = other_engine
     o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
     if o and isinstance(o.get("gap_mib"), (int, float)):
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")

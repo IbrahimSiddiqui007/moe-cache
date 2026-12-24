@@ -1804,7 +1804,10 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         _mb = mbuf[ub]
         _over = (f"the largest of the last {min(_mb['buffer_loads'], 8)} loads" if isinstance(_mb.get("buffer_loads"), int) and _mb["buffer_loads"] > 1 else "a recorded load")
         note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context: {_over}"
-             + (f", measured {_mb['compute_mib_at']}" if _mb.get("compute_mib_at") else "") + " (or the size a failed load asked for)")
+             + (f", measured {_mb['compute_mib_at']}" if _mb.get("compute_mib_at") else "")
+             + ({"stock": ", from plain llama-server's loads (this engine has none yet)", "plugin": ", from the plugin's loads (this engine has none yet)"}.get(_mb.get("buffer_engine"), "")
+                if _mb.get("buffer_engine") else "")
+             + " (or the size a failed load asked for)")
     elif loop_compact and ub <= LOOP_COMPACT_MAX_UB:
         note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: looped model with the compact bias, {LOOP_COMPACT_MIB128} MiB per 128 of -ub "
              "(laptop 4060 Vulkan, b12931, n=1) or the PC fit, the larger, +15 %" + (f"; plus {loop_stage_mib:.0f} MiB for the experts op-offload copies to the GPU "

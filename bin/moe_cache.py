@@ -4764,7 +4764,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                     out[k] = m[k]
             if "draft_mib" in m:
                 out.setdefault("drafts", {})[u] = m["draft_mib"]       # LAUNCHER-813: a draft measured at one -ub is used only at that -ub
-            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads") if k in m}     # LAUNCHER-1688: the plan row says when and over how many loads
+            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine") if k in m}     # LAUNCHER-1688: the plan row says when and over how many loads
             if b:
                 bufs[u] = b
         if bufs:

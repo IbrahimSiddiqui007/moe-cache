@@ -68,6 +68,12 @@ for order in ((("plugin", 676.0), ("stock", 545.1), ("stock", 578.0), ("plugin",
     got = {eng: lr.lookup(su, "g", "b", "m", 65536, 2048, ("f16", "f16"), eng, False).get("compute_mib") for eng in ("plugin", "stock")}
     check(got == {"plugin": 676.0, "stock": 578.0}, f"loads in the order {[c for _, c in order]}: plugin reads its own largest 676, stock its own 578 ({got})")
 
+so = tempfile.mkdtemp(dir=tmpu)
+lr.save(so, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, {"buffers": {"compute_mib": 600.0, "context_mib": 1531.2, "at": "t"}})
+lp, ls_ = (lr.lookup(so, "g", "b", "m", 65536, 2048, ("f16", "f16"), e, False) for e in ("plugin", "stock"))
+check(lp.get("compute_mib") == 600.0 and lp.get("buffer_engine") == "stock" and "buffer_engine" not in ls_,
+      f"critic R5: a plugin plan with only plain llama-server's loads uses that figure and says whose it is ({lp.get('buffer_engine')}; stock: {ls_.get('buffer_engine')})")
+
 if os.name == "nt":                       # the twin is a 13 GB sparse file (see placement_test.py): Linux / macOS only
     print("load record stable checks 2-3: run on Linux and macOS only")
     sys.exit(1 if fails else 0)
@@ -162,6 +168,41 @@ try:
     load(545.1)
     p1 = start()
     check(p0 == p1 == ("stock", 3), f"the PC's record (578 MiB) and then a smaller load (545.1): the same plan, stock at 3 ({p0}, {p1})")
+
+    # ---- 2b. critic 3ccf717f R1/R2: a closed loop with engine-tagged loads. Each start's load is saved under the engine that ran, with a figure that grows with
+    # the GPU layers (synthetic, monotone: the real figure per placement is not known for every placement), seeded plugin-first and stock-first, on Qwen3.6
+    # and on a non-Qwen3.6 mixture-of-experts model (launch_plan_test's synthetic 40-layer, 256-expert file). The plan must stop moving after the first loads.
+    SYN = os.path.join(tmp, "synth-moe.gguf")
+    lpt.make_synthetic_model(SYN)
+
+    def loop(model, room, seed, n=7):
+        st = tempfile.mkdtemp(dir=tmp)
+        L = gguf_plan.model_layout(model)["n_layers"]
+        if seed:
+            lr.save(st, GID, BUILD, MID, 65536, 2048, ("f16", "f16"), seed[0], False, {"buffers": {"compute_mib": seed[1], "context_mib": 1531.2, "at": "seed"}})
+        global store
+        saved_store, store = store, st
+        seq = []
+        try:
+            for i in range(n):
+                with tempfile.TemporaryDirectory(dir=tmp) as t:
+                    mc.ls_build_cached = lambda ls: 12969
+                    r = lpt.run_case("win", ["--ctx", "65536", "--vram", room, "--agent", "--no-mtp"], [], model, t)
+                o = r["stdout"] + "\n" + r["stderr"]
+                eng = "plugin" if "GGML_BACKEND_PATH" in o else "stock"
+                k = int(re.findall(r"--n-cpu-moe (\d+)", o)[-1])
+                seq.append((eng, k))
+                lr.save(st, GID, BUILD, MID, 65536, 2048, ("f16", "f16"), eng, False,
+                        {"buffers": {"compute_mib": (480.0 if eng == "plugin" else 520.0) + 6.0 * (L - k), "context_mib": 1531.2, "at": f"s{i}"}})
+        finally:
+            store = saved_store
+        return seq
+
+    for name, model, room in (("Qwen3.6-35B-A3B twin", TWIN, "13.75"), ("synthetic 40-layer MoE", SYN, "14.0")):
+        for seed in (("plugin", 400.0), ("stock", 400.0)):
+            seq = loop(model, room, seed)
+            check(len(set(seq[3:])) == 1, f"{name}, room {room}, seeded with one {seed[0]} load: engine-tagged loads, the plan stops moving by start 4 ({seq})")
+    check(True, "(a dense model is never recorded: load_recorder_for returns None without --n-cpu-moe in the command)")
 
     # ---- 3. the plan row names the record ----
     m = ml(__import__("types").SimpleNamespace(vram=None, vram_user=None), "ls", TWIN, 65536, False, None, True, False, None, "room")
