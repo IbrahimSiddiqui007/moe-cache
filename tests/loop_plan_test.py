@@ -364,6 +364,24 @@ os.environ.pop("MOE_CACHE_LOOP_COMPACT_FIT", None)
 src_ = open(mc.__file__).read()
 check('kw["loop_compact_fit"], _lcf_why = loop_compact_fit_why(gpu)' in src_, "tune_launch passes the scope rule to the planner for every compact-bias plan")
 
+# 8e. critic F1 (ENGINE-1639 N1): the -ot line names whose rule it is on the real launch path. The Inkling-like start adds its own rule (inkling_loop_stage); a user -ot after -- is the user's.
+_keep_c = (mc.ls_build, mc.ls_build_cached)
+mc.ls_build = lambda ls: 12969
+mc.ls_build_cached = lambda ls: 12969
+try:
+    with tempfile.TemporaryDirectory() as _t:
+        _r = lpt_.run_case("win", ["--ctx", "65536", "--ram", "32", "--vram", "13.58", "--always-plugin"], [], INK, _t)
+        _l = next((l for l in (_r["stdout"] + _r["stderr"]).split("\n") if "placed on the CPU side by -ot are managed by the cache" in l), "")
+        check("the launcher's own -ot rule" in _l and "your -ot rule" not in _l, f"F1: the Inkling-like start names the launcher's own rule ({_l[:150]})")
+        for _vr in ("13.58", "24"):
+            _r = lpt_.run_case("win", ["--ctx", "65536", "--ram", "32", "--vram", _vr, "--always-plugin"], ["-ot", r"blk\.(0|1)\.ffn_(gate_up|gate|up|down)_exps\.weight=CPU"], INK, _t)
+            _txt = _r["stdout"] + _r["stderr"]
+            _l = next((l for l in _txt.split("\n") if "placed on the CPU side by -ot are managed by the cache" in l), "")
+            check("expert placement by use count" not in _txt and "the launcher's own -ot rule" not in _txt and (not _l or "your -ot rule" in _l),
+                  f"F1/R1 at --vram {_vr}: with a typed -ot the launcher adds no rule beside it and never calls the line its own ({_l[:120] or 'the line is not printed on this path'})")
+finally:
+    mc.ls_build, mc.ls_build_cached = _keep_c
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("loop plan checks: " + (f"{fails} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

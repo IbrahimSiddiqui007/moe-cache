@@ -10710,7 +10710,7 @@ def drafting_warmup(cmd, user_args):
                                                   "start-up fill is not paid inside the first request (--no-warmup after -- turns it off)")
 
 
-def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8=False, mm_bytes=0):
+def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8=False, mm_bytes=0, user_extra=None):
     """ENGINE-029, stage "command": CPU-only mode (--device none, -ngl 0), the llama-server command line with the placement and the pinning, --auto-fit for a dense model, and the line that says what the cache will manage. Returns (the command, the arguments for llama-server)."""
     cpu_only, cpu_why = cpu_only_decision(a.cpu_only, extra, machine.list_devices(ls) if not a.cpu_only else "", bool(vram_user))
     if cpu_only:
@@ -10779,7 +10779,8 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
         pass
     elif ncmoe == "0":
         if any(x in ('-ot', '--override-tensor') or x.startswith('--override-tensor=') for x in list(extra) + list(cmd)):
-            say(f"moe-cache: {ot_cpu_managed_text(cmd, model, own=not any(x in ('-ot', '--override-tensor') or x.startswith('--override-tensor=') for x in extra))}; the rest of the experts fit in your GPU memory (profile {profile}; plugin loaded by {method})")
+            # critic F1: `extra` also holds the rule inkling_loop_stage added; only what the user typed after -- makes it "your" rule
+            say(f"moe-cache: {ot_cpu_managed_text(cmd, model, own=not any(x in ('-ot', '--override-tensor') or x.startswith('--override-tensor=') for x in (extra if user_extra is None else user_extra)))}; the rest of the experts fit in your GPU memory (profile {profile}; plugin loaded by {method})")
         else:
             say(f"moe-cache: all experts fit in your GPU memory; the cache has nothing to manage for this model/context (profile {profile}; plugin loaded by {method})")
     else:
@@ -12381,7 +12382,7 @@ def _launch_plan(a, extra, argv, machine):
         # the final plan's over-full warning: after the kv-fit retune (a q8_0 plan that fits cleared it; Codex aa551d2b note 3) and after the multi-GPU placement
         # (a split across the cards is judged by its own fit check, not by one card's estimate; Codex 3a3f83f4 note 1)
         say(a.ub_over_line, err=True)
-    cmd, extra = command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8, mm_bytes)
+    cmd, extra = command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, dense, method, profile, machine, kv_q8, mm_bytes, user_extra)
     vk_pipeline_cache_stage(a, ls, env, cmd, machine, dry)          # PATCH-1648: the kit's Vulkan pipeline cache (patch 0110) on by default; after the CPU-only choice
     cmd = cpu_gpu_split_stage(a, env, cmd, ls, dense)
     cmd, ub = dense_spill_stage(a, cmd, ub, list(argv) + user_extra, ctx, ls, machine, dense)
