@@ -7350,7 +7350,8 @@ def load_mode_cache_none(a, cmd, extra, machine, model, cram, gpu_cache=True):
         return None
     if not gpu_cache:      # LAUNCHER-1691: the stock-path default (our test PC, b13565, Qwen3.6-35B-A3B UD-IQ3_XXS at 64k, 4 expert layers on the CPU, n=2, forecast)
         return (f"load: --load-mode none (default on the stock path with CPU-side experts): the {size / 2**30:.1f} GiB model fits the {avail / 2**30:.1f} GiB of RAM this server may use "
-                f"(with the prompt cache and a {margin:.1f} GiB reserve). On our test PC it held 3.4 GB in RAM instead of 14.2, loaded in 14 s instead of 32 and decoded +1.9 % (n=2, a forecast); "
+                f"(with the prompt cache and a {margin:.1f} GiB reserve). On our test PC (two runs per arm, drafting off, a forecast) it held 3.3 GiB in RAM instead of 13.8, the server was "
+                "ready in 14 s instead of 32, decode was within the run-to-run spread, and its private memory peak was 1.3 GiB higher (16.4 instead of 15.1); "
                 "--load-mode mmap after -- or --exact keeps mmap")
     return (f"GPU expert cache: the {size / 2**30:.1f} GiB model fits the {avail / 2**30:.1f} GiB of RAM this server may use (with the prompt cache and a {margin:.1f} GiB reserve): "
             "--load-mode none (llama.cpp warns that mmap is slow with CPU-side experts; --exact or --load-mode after -- keeps mmap)")
@@ -10797,7 +10798,8 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
             why = None
             if load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"), gpu_cache=False):
                 say("moe-cache: load: --load-mode mmap kept on Linux: --load-mode none is the default on Windows only. On our test laptop (CUDA, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, "
-                    "one run per arm, contended, a forecast) none started slower (9.8 s cold instead of 6.4) and left less RAM free (8.6 GB instead of 15.5), because mapped pages "
+                    "two runs per arm, other jobs beside it, drafting off, a forecast) none was ready later (9.8 s instead of 6.4 after the file was dropped from the page cache, 14.3 s instead of 2.9 with it cached) "
+                    "and left less RAM free (8.4 GiB instead of 15.1 at the lowest), because mapped pages "
                     "are page cache Linux can take back; --load-mode none after -- uses it anyway")
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"

@@ -48,7 +48,7 @@ def stage(avail=24 * GIB, ncmoe="4", method="none (stock)", extra=("--cache-ram"
 
 
 mode, say = stage()
-check(mode == "none" and "moe-cache: load: --load-mode none (default on the stock path with CPU-side experts)" in say and "--load-mode mmap after --" in say and "a forecast" in say,
+check(mode == "none" and "moe-cache: load: --load-mode none (default on the stock path with CPU-side experts)" in say and "--load-mode mmap after --" in say and "a forecast" in say and "drafting off" in say and "1.3 GiB higher" in say and " GB" not in say.split("--load-mode none (default")[1].split("\n")[0],
       f"stock path, 4 expert layers on the CPU, 12.3 GiB file, 24 GiB for the server: --load-mode none and one start line ({mode})")
 check(say.count("moe-cache: load: --load-mode none") == 1, "the start line is printed once")
 mode, say = stage(windows=False)
