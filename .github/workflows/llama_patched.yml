@@ -52,6 +52,12 @@ jobs:
         if: matrix.variant == 'patched'
         shell: bash
         run: tools/apply_llama_patches.sh llama.cpp
+      - name: The sparse-attention indexer graft tool against the pinned gguf-py (PREFILL-1068; model-free, needs the llama.cpp checkout so it is not in quick)
+        if: matrix.variant == 'patched'
+        shell: bash
+        run: |
+          python -m pip install --retries 8 --timeout 60 --quiet -e llama.cpp/gguf-py   # numpy, tqdm, pyyaml, requests as the pinned gguf-py asks
+          python -I tests/qsa_graft_indexer_test.py --gguf-py llama.cpp/gguf-py
       - name: The pinned release's prebuilt web UI, fetched with retries before the build (TOOLS-1663; llama.cpp's own fetch tries once)
         shell: bash
         run: tools/ci/prefetch_llama_ui.sh llama.cpp/build "$HF_UI_VERSION"
