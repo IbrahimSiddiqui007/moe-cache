@@ -303,16 +303,62 @@ def tested_commit(ver):
     return bool(m) and any(t.startswith(m.group(0)) or m.group(0).startswith(t) for t in TESTED_COMMITS)
 
 
+# LAUNCHER-1646 (floor-1, 12-24): llama.cpp builds whose number is known by their commit: the pins CI builds and tests (.github/workflows/identity.yml rows,
+# llama_patched.yml LLAMA_COMMIT). A build from a shallow clone or a source tarball reports 'build 1' or a small count (llama.cpp counts the commits it can see), so its
+# number says nothing; its commit still names it. tests/ls_build_source_test.py checks this table against identity.yml.
+KNOWN_LLAMA_COMMITS = {"998200491": 12207, "f5e6915c2": 12651, "74e7f4465": 12969, "223a76a1f": 13565}
+LS_BUILD_MIN = 100            # a reported number under this is not a real build count (distro builds say 'build 1' / 0, a shallow clone a few dozen)
+_LS_BUILD_SRC = {}            # llama-server path -> (source of its build number, what --version reported): ls_build fills it, ls_build_note reads it
+
+
 def ls_build(ls):
-    """llama-server's build number (`--version`: 'version: 11966 (ff0d396e3)'), None when unknown."""
+    """llama-server's build number, None when unknown. Sources, in order (LAUNCHER-1646: an unusable number no longer means 'oldest' when the build can be named
+    another way): MOE_CACHE_LS_BUILD=N (you name it); `--version` ('version: 1.1.0-dev (build 11669, commit ...)' or the old 'version: 4567 (abc)') when the number is
+    at least LS_BUILD_MIN; the kit's own note next to it (PATCHES-moe-cache.txt, 'llama.cpp b13565 + ...'); the commit in `--version` when it is a pin CI built
+    (KNOWN_LLAMA_COMMITS). The source is kept for the plan lines (ls_build_note)."""
+    reported, commit, text = None, None, ""
     try:
         r = subprocess.run([ls, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
         text = r.stdout + r.stderr
-        m = re.search(r"\(build (\d+)", text) or re.search(r"version:\s*(\d+)\s*\(", text)     # '0.7.0-dev (build 11669, commit ...)' or the old 'version: 4567 (abc)'
-        n = int(m.group(1)) if m else 0
-        return n if n >= 100 else None        # distro builds report 'build 1' / 0: no usable number
     except Exception:
-        return None
+        text = ""
+    m = re.search(r"\(build (\d+)", text) or re.search(r"version:\s*(\d+)\s*\(", text)
+    if m:
+        reported = int(m.group(1))
+    c = re.search(r"commit ([0-9a-f]{7,})", text) or re.search(r"version:\s*\d+\s*\(([0-9a-f]{7,})\)", text)
+    commit = c.group(1) if c else None
+    env = os.environ.get("MOE_CACHE_LS_BUILD", "").strip()
+    picks = []
+    if env.isdigit() and int(env) >= LS_BUILD_MIN:
+        picks.append((int(env), "MOE_CACHE_LS_BUILD"))
+    if reported is not None and reported >= LS_BUILD_MIN:
+        picks.append((reported, "--version"))
+    tag = llama_base_tag(ls) if ls else ""
+    if tag:
+        picks.append((int(tag[1:]), "the kit note PATCHES-moe-cache.txt (" + tag + ")"))
+    if commit:
+        for k, v in KNOWN_LLAMA_COMMITS.items():
+            if commit.startswith(k) or k.startswith(commit):
+                picks.append((v, f"its commit {commit[:9]} = b{v}, a llama.cpp pin CI builds"))
+                break
+    if picks:
+        _LS_BUILD_SRC[ls] = (picks[0][1], reported, commit)
+        return picks[0][0]
+    _LS_BUILD_SRC[ls] = (None, reported, commit)
+    return None
+
+
+def ls_build_note(ls):
+    """The plan-line text for where llama-server's build number came from: '' for a plain `--version` number (or one a test set), else e.g.
+    ' (build number from its commit 74e7f4465 = b12969, a llama.cpp pin CI builds; --version reports build 38)'; for an unknown build, the reason."""
+    src, reported, commit = _LS_BUILD_SRC.get(ls, (None, None, None))
+    rep = f"build {reported}" if reported is not None else "no build number"
+    if src and src != "--version":
+        return f" (build number from {src}; --version reports {rep})"
+    if not src and ls in _LS_BUILD_SRC:
+        return (f" (--version reports {rep}" + (f", commit {commit[:9]}" if commit else "") + ": not a usable build count (a shallow clone or a source tarball"
+                " counts only the commits it has) and not a pin CI builds; MOE_CACHE_LS_BUILD=N names the build)")
+    return ""
 
 
 KIT_LINE_MAX = 1000      # the kit line's cut (was 200: the line was 172 characters on 12-23, so ~5 more patches would have cut the patch list; critic 8912fa1b)
@@ -9536,6 +9582,9 @@ def loop_compact_ub(a, ls, extra=None, lm=None):
         build = ls_build_cached(ls) if ls else None
         if not build or build < LOOP_COMPACT_BIAS_BUILD:
             r = (False, (f"llama-server build {build}" if build else "llama-server build unknown") + f" is older than b{LOOP_COMPACT_BIAS_BUILD}, the first build the compact bias was run on: the dense-bias rule stays")
+            if not build and not asked and getattr(a, "vulkan_listing", False) and lm and lm[0] in LOOP_KNOWN_ARCHS:     # LAUNCHER-1646: never a silent fallback
+                say("moe-cache: looped model: the compact-bias micro-batch needs llama.cpp b" + str(LOOP_COMPACT_BIAS_BUILD) + "+, and this llama-server's build is unknown"
+                    + ls_build_note(ls) + f"; the older dense-bias rule (-ub {LOOP_RULE_UB}, slower prompts) stays")
         elif not getattr(a, "vulkan_listing", False):
             r = (False, "the device list shows no Vulkan device; the compact bias was measured only on Vulkan (CUDA: not measured): the dense-bias rule stays")
         elif not asked and (flash_attn_off(extra or []) or getattr(a, "fa_off", False)):
@@ -9547,7 +9596,7 @@ def loop_compact_ub(a, ls, extra=None, lm=None):
             r = (False, None)          # their own rules (MOE_CACHE_LOOP_FIT, MOE_CACHE_LOOP_COMPACT_SIZING=0), or your -ub above the largest measured (no compact figure there)
         else:
             r = (True, ("MOE_CACHE_LOOP_UB=compact" if asked else "the compact-bias micro-batch (on by default, MOE_CACHE_LOOP_UB=dense turns it off; measured on one laptop only, forecast)")
-                       + f" and llama-server b{build} has the compact attention bias (llama.cpp #32740/#33053, in flash attention on "
+                       + f" and llama-server b{build}{ls_build_note(ls)} has the compact attention bias (llama.cpp #32740/#33053, in flash attention on "
                        f"Vulkan), so no dense bias buffer: the planner's -ub, at most {LOOP_COMPACT_MAX_UB} (the largest measured, laptop forecast)")
         if not asked and not r[0]:
             r = (False, None)          # the default that does not apply here says nothing (CUDA, an older build): the old rule stays, as before
