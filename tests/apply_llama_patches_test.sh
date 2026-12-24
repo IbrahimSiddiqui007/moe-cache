@@ -127,4 +127,13 @@ awk '/^\+static std::string ggml_vk_pipeline_cache_name/{on=1} /^\+static void g
 g++ -std=c++17 -O1 -Wall -Wextra -DVK_PC_BODY="\"$T/vk_pc_body.inc\"" -o "$T/vk_pc" "$HERE/tests/vk_pipeline_cache_stub.cpp" 2>"$T/vk_pc.err" || { cat "$T/vk_pc.err"; fail "0110: the helpers do not compile against the stand-ins"; }
 "$T/vk_pc" > "$T/vk_pc.out" 2>&1; cat "$T/vk_pc.out"
 grep -q "vk_pipeline_cache: PASS" "$T/vk_pc.out" || fail "0110: the helper test failed (name, header, frame, writer, two writers, folder check or temp sweep)"
+# DECODE-1345 (0115): device-to-host input reads of a host split are queued and waited for once per split, behind GGML_SCHED_BATCH_READS (default off)
+P115="$HERE/patches/llama.cpp/0115-sched-batch-host-reads.patch"
+[ -f "$P115" ] || fail "0115 patch missing"
+grep -q '^+    sched->batch_reads = GGML_SCHED_BATCH_READS ? atoi(GGML_SCHED_BATCH_READS) != 0 : false;' "$P115" || fail "0115: GGML_SCHED_BATCH_READS must default to off"
+grep -q '^+        if (sched->batch_reads && input_backend->iface.get_tensor_async != NULL' "$P115" || fail "0115: the new path must be behind the switch"
+grep -q '^+            ggml_backend_tensor_get_async(input_backend, input, input_cpy->data, 0, ggml_nbytes(input));' "$P115" || fail "0115: the read must be queued async"
+grep -q '^+                ggml_backend_synchronize(sched->backends\[b\]);' "$P115" || fail "0115: one synchronize per backend with queued reads"
+grep -q '^+        GGML_ASSERT(sched->batch_reads_pending == 0' "$P115" || fail "0115: host weights must never leave a queued read"
+awk '/batch_reads_pending & \(1u << b\)/{s=NR} /after the copies above, which may read host memory/{p=NR} END{exit !(s && p && s < p)}' "$P115" || fail "0115: the wait must come before the prefetch and the weight copies (the copy callback reads the other inputs)"
 echo "apply_llama_patches_test: PASS"
