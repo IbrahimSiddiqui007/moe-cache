@@ -249,7 +249,9 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Exact:** not bit-identical (the activations are quantized to q8_1, as for the other MMVQ types); checked by test-backend-ops against the CPU.
 
-**Status (2026-12-23):** test-backend-ops MUL_MAT + MUL_MAT_ID for the five types: 431/431 pass on our test laptop's RTX 4060 (Vulkan), and the IQ2_S / IQ3_XXS cases 114/114 on its Intel iGPU. Speed: not measured as a win with a model (kernel timings and the decode runs are in the DECODE-1424 notes, not claimed here). AMD is not measured. Opt-in only: the launcher does not set it, and `--exact` sets a `GGML_VK_MMVQ_IQ=1` of yours to 0 and says so at start.
+**Status (2026-12-23):** test-backend-ops MUL_MAT + MUL_MAT_ID for the five types: 431/431 pass on our test laptop's RTX 4060 (Vulkan), and the IQ2_S / IQ3_XXS cases 114/114 on its Intel iGPU. Speed: not measured as a win with a model (kernel timings and the decode runs are in the DECODE-1424 notes, not claimed here). On our test PC's AMD RX 9070 XT (Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, drafting off, one night of paired runs, 2026-12-24) it was slower than without it (decode about 4 % and prompt about 5 % lower), so it stays opt-in. Opt-in only: the launcher does not set it, and `--exact` sets a `GGML_VK_MMVQ_IQ=1` of yours to 0 and says so at start.
+
+**Start line (2026-12-25):** with `GGML_VK_MMVQ_IQ=1` each Vulkan device prints one warning-level line (it shows at llama-server's default log level): `ggml_vulkan: Vulkan<N>: IQ2/IQ3 integer-dot mat-vec on, not bit-exact (moe-cache 0112; GGML_VK_MMVQ_IQ=1)`, or `... off: <reason>` when the device has no signed integer dot product, `GGML_VK_DISABLE_MMVQ` is set, or it is an Arm GPU (those cases never used it). A value other than `0` or `1` prints `GGML_VK_MMVQ_IQ='<value>' is not 0 or 1: ... stays off` instead of being ignored.
 
 ## 0113-qwen35-sparse-indexer-load (PREFILL-1068 part P1a; acts only on a GGUF that carries a block indexer; a dense GGUF reads none of its keys)
 

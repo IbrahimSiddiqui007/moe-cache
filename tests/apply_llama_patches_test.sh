@@ -51,7 +51,11 @@ grep -q "^ *slot.prompt_clear();" "$P111" || fail "0111: the stock clear (contex
 P112="$HERE/patches/llama.cpp/0112-vk-mmvq-iq-intdot.patch"
 [ -f "$P112" ] || fail "0112 patch missing"
 grep -q '^+ *bool mmvq_iq = false;' "$P112" || fail "0112: the device flag starts off"
-grep -q '^+ *device->mmvq_iq = e != nullptr && strcmp(e, "1") == 0;' "$P112" || fail "0112: only GGML_VK_MMVQ_IQ=1 turns it on"
+grep -q '^+ *device->mmvq_iq = false;' "$P112" && grep -q '^+ *if (e != nullptr && strcmp(e, "1") == 0) {' "$P112" || fail "0112: only GGML_VK_MMVQ_IQ=1 turns it on"
+[ "$(grep -c '^+ *device->mmvq_iq = true;' "$P112")" = 1 ] || fail "0112: exactly one place turns it on"
+# DECODE-1424 start line (rule 6: one line at start per feature; 5c server log 12-24 had none): every outcome of GGML_VK_MMVQ_IQ=1 and a value other than 0/1 prints one warning-level line
+[ "$(grep -c '^+ *GGML_LOG_WARN("ggml_vulkan: %s: IQ2/IQ3 integer-dot mat-vec \(on\|off\)' "$P112")" = 4 ] || fail "0112: on and each reason for off (no signed int dot, GGML_VK_DISABLE_MMVQ, Arm) print one line"
+grep -q 'is not 0 or 1: IQ2/IQ3 integer-dot mat-vec stays off' "$P112" || fail "0112: a value other than 0 or 1 must be said, not ignored (rule 8)"
 [ "$(grep -c '^+ *if (!ctx->device->mmvq_iq) {' "$P112")" = 2 ] || fail "0112: both q8_1 pipeline getters return no pipeline when it is off"
 grep -q '^+ *if (device->mmvq_iq && (src0_type == GGML_TYPE_IQ2_S' "$P112" || fail "0112: should_use_mmvq picks the IQ types only when it is on"
 # AUD-064: a patch directory with spaces in its path (the old `for p in $(ls ...)` split it)
@@ -92,6 +96,21 @@ grep -q 'GGML_LOG_WARN("ggml_vulkan: pipeline cache %s (%s; GGML_VK_PIPELINE_CAC
 [ "$(grep -c 'ggml_fopen(.*"wb")\|\.exit\.tmp\|std::remove(' "$P110")" = 0 ] || fail "0110: a writer outside ggml_vk_pipeline_cache_write (fixed temporary name or non-exclusive open) is back"
 grep -q '!d.pipeline_cache_warned.exchange(true)' "$P110" || fail "0110: a failed save must warn once"
 grep -q 'ggml_vk_pipeline_cache_sweep(dir, std::chrono::hours(1))' "$P110" || fail "0110 (DECODE-1662): the open must remove our own temporary files older than 1 h"
+# DECODE-1662 N2 (critic_b09ee3e380fc): a patch that adds std::chrono code must get <chrono> by a direct include: its own "+#include <chrono>", or one the patched
+# file (or the project header named below) already has at the pin. libstdc++ pulls <chrono> in through <thread>/<future>, so a Linux compile cannot catch a missing one.
+# Checked 12-25 on b13565: the critic's case (0110) is covered at the pin: ggml-vulkan-types.h:8 includes <chrono>, and ggml-vulkan.cpp reaches it through
+# ggml-vulkan-common.h -> ggml-vulkan-push-constants.h -> ggml-vulkan-types.h (the finding was wrong; no patch change).
+CHRONO_AT_PIN="0020:tools/server/server-common.h 0110:ggml/src/ggml-vulkan/ggml-vulkan-types.h"   # patch:file that has #include <chrono> at b13565 (server-context.cpp includes server-common.h)
+for p in "$HERE"/patches/llama.cpp/*.patch; do
+  pn="$(basename "$p" | cut -c1-4)"
+  grep -q '^+.*std::chrono' "$p" || continue
+  grep -q '^+#include <chrono>' "$p" && continue
+  pinf=""; for e in $CHRONO_AT_PIN; do [ "${e%%:*}" = "$pn" ] && pinf="${e#*:}"; done
+  [ -n "$pinf" ] || fail "$(basename "$p") uses std::chrono but adds no #include <chrono> and names no pinned file that has it (DECODE-1662 N2)"
+  if [ -n "${LLAMA_PIN_TREE:-}" ] && [ -d "$LLAMA_PIN_TREE/.git" ]; then
+    git -C "$LLAMA_PIN_TREE" show "223a76a1f31bb95728a96ea5278a11c5f469a9c3:$pinf" | grep -q '^#include <chrono>' || fail "$(basename "$p"): $pinf has no #include <chrono> at the pin (DECODE-1662 N2)"
+  fi
+done
 awk '/^\+static std::string ggml_vk_pipeline_cache_name/{on=1} /^\+static void ggml_vk_pipeline_cache_open/{exit} on&&/^\+/{print substr($0,2)}' "$P110" > "$T/vk_pc_body.inc"
 [ -s "$T/vk_pc_body.inc" ] || fail "0110: could not cut the helpers out of the patch"
 g++ -std=c++17 -O1 -Wall -Wextra -DVK_PC_BODY="\"$T/vk_pc_body.inc\"" -o "$T/vk_pc" "$HERE/tests/vk_pipeline_cache_stub.cpp" 2>"$T/vk_pc.err" || { cat "$T/vk_pc.err"; fail "0110: the helpers do not compile against the stand-ins"; }

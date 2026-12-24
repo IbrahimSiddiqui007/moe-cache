@@ -10,12 +10,17 @@ Writes a copy of IN.gguf (every key and tensor unchanged, same order) plus:
 Mapping and the "norms are stored as 1 + w" rule follow the indexer author's own GGUF converter:
   k_norm -> indexer.k_norm.pre_weight (per-token key norm), k_block_norm -> indexer.k_norm.weight (pooled-block norm).
 
+Top-k and block size: from --top-k / --block-size, else from the indexer's config.json (qsa.budget / qsa.block_size, as the author's
+converter reads them; config.json beside the safetensors file, or --config), else 2048 / 4. A config.json that is there must agree with
+the flags and with the tensors (qsa.indexer_heads, qsa.indexer_head_dim); the OK line says whether the values were checked.
+
 The safetensors file is untrusted data: this script parses its JSON header and reads the raw little-endian F32 bytes at
 the offsets the header names (the whole safetensors format), with bounds checks. It never unpickles anything and never
 imports torch; the .pt copy of the same weights must not be used.
 """
 import argparse
 import json
+import math
 import os
 import re
 import struct
@@ -56,15 +61,19 @@ def read_safetensors(path):
             raise SystemExit(f"FAIL: {name}: header entry is not an object")
         if v.get("dtype") != "F32":
             raise SystemExit(f"FAIL: {name}: dtype {v.get('dtype')}, expected F32")
-        try:
-            shape = [int(s) for s in v["shape"]]
-            b, e = (int(x) for x in v["data_offsets"])
-        except (KeyError, TypeError, ValueError):
-            raise SystemExit(f"FAIL: {name}: shape or data_offsets missing or not two integers")
-        if any(s < 0 for s in shape):
+        shape, offs = v.get("shape"), v.get("data_offsets")
+        # PREFILL-1068 qsa N2 (critic_d9227dfaae23): JSON integers only (no bool, float or string), and the product in exact Python ints, bounded by
+        # the file size before anything is multiplied in numpy (np.prod wraps in int64: [2**32, 2**32] gave 0 and a reshape traceback)
+        if not (isinstance(shape, list) and len(shape) <= 8 and all(type(x) is int for x in shape)) or \
+                not (isinstance(offs, list) and len(offs) == 2 and all(type(x) is int for x in offs)):
+            raise SystemExit(f"FAIL: {name}: shape (a list of at most 8 integers) or data_offsets (two integers) missing or malformed")
+        if any(x < 0 for x in shape):
             raise SystemExit(f"FAIL: {name}: negative dimension in shape {shape}")
-        count = int(np.prod(shape)) if shape else 1
-        if not (0 <= b <= e and base + e <= size and e - b == 4 * count):
+        b, e = offs
+        if any(x > size for x in shape):
+            raise SystemExit(f"FAIL: {name}: a dimension of shape {shape} is larger than the {size} B file")
+        count = math.prod(shape)
+        if not (0 <= b <= e and base + e <= size and 4 * count <= size and e - b == 4 * count):
             raise SystemExit(f"FAIL: {name}: offsets {b}..{e} do not fit shape {shape} in a {size} B file")
         arr = np.frombuffer(data[base + b: base + e], dtype="<f4").reshape(shape)
         if not np.all(np.isfinite(arr)):
@@ -73,11 +82,34 @@ def read_safetensors(path):
     return out
 
 
+def read_qsa_config(path):
+    """PREFILL-1068 qsa N6: the indexer's config.json (untrusted JSON, as the author's converter reads it: cfg["qsa"] budget / block_size /
+    indexer_heads / indexer_head_dim). Returns that dict of integers, or FAILs."""
+    size = os.path.getsize(path)
+    if size > 1 << 20:
+        raise SystemExit(f"FAIL: {path}: {size} B is too large for a config.json")
+    try:
+        with open(path, "rb") as f:
+            cfg = json.loads(f.read())
+    except (UnicodeDecodeError, ValueError) as ex:
+        raise SystemExit(f"FAIL: {path}: not valid JSON ({ex})")
+    q = cfg.get("qsa") if isinstance(cfg, dict) else None
+    if not isinstance(q, dict):
+        raise SystemExit(f"FAIL: {path}: no \"qsa\" object (not a QSA indexer config)")
+    out = {}
+    for k in ("budget", "block_size", "indexer_heads", "indexer_head_dim"):
+        if type(q.get(k)) is not int or q[k] <= 0:
+            raise SystemExit(f"FAIL: {path}: qsa.{k} is {q.get(k)!r}, expected a positive integer")
+        out[k] = q[k]
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gguf-py", required=True, help="the llama.cpp checkout's gguf-py folder (the pinned build's)")
-    ap.add_argument("--top-k", type=int, default=2048, help="token budget K (indexer README: K = 2,048 tokens, 512 blocks of 4)")
-    ap.add_argument("--block-size", type=int, default=4, help="tokens per block (indexer README)")
+    ap.add_argument("--top-k", type=int, default=None, help="token budget K; default: qsa.budget of the indexer's config.json, else 2048 (indexer README: K = 2,048 tokens, 512 blocks of 4)")
+    ap.add_argument("--block-size", type=int, default=None, help="tokens per block; default: qsa.block_size of the config.json, else 4 (indexer README)")
+    ap.add_argument("--config", default=None, help="the indexer's config.json (default: config.json beside the safetensors file, when there); its values must match the flags and the tensors")
     ap.add_argument("src")
     ap.add_argument("indexer")
     ap.add_argument("dst")
@@ -88,6 +120,17 @@ def main():
     if os.path.exists(a.dst):
         raise SystemExit(f"FAIL: {a.dst} exists; pick a new name")
     st = read_safetensors(a.indexer)
+    cfg_path = a.config if a.config is not None else os.path.join(os.path.dirname(os.path.abspath(a.indexer)), "config.json")
+    if a.config is not None and not os.path.isfile(cfg_path):
+        raise SystemExit(f"FAIL: --config {cfg_path}: no such file")
+    qcfg = read_qsa_config(cfg_path) if os.path.isfile(cfg_path) else None
+    for flag, key, dflt in (("top_k", "budget", 2048), ("block_size", "block_size", 4)):
+        given = getattr(a, flag)
+        if qcfg is not None and given is not None and given != qcfg[key]:
+            raise SystemExit(f"FAIL: --{flag.replace('_', '-')} {given} but {cfg_path} has qsa.{key} {qcfg[key]}")
+        setattr(a, flag, given if given is not None else (qcfg[key] if qcfg is not None else dflt))
+    if a.top_k <= 0 or a.block_size <= 0:
+        raise SystemExit("FAIL: top-k and block size must be positive")
 
     reader = gguf.GGUFReader(a.src)
     arch = reader.fields["general.architecture"].contents()
@@ -118,6 +161,8 @@ def main():
     if hq % d:
         raise SystemExit(f"FAIL: q_proj rows {hq} not a multiple of the key length {d}")
     heads = hq // d
+    if qcfg is not None and (qcfg["indexer_heads"], qcfg["indexer_head_dim"]) != (heads, d):
+        raise SystemExit(f"FAIL: {cfg_path} says {qcfg['indexer_heads']} heads of {qcfg['indexer_head_dim']}, the tensors have {heads} of {d}")
     for il in full:
         want = {"q_proj.weight": (heads * d, n_embd), "k_proj.weight": (d, n_embd), "q_norm.weight": (d,), "k_norm.pre_weight": (d,), "k_norm.weight": (d,)}
         for s, shp in want.items():
@@ -159,7 +204,8 @@ def main():
     writer.close()
     n_par = sum(v.size for v in grafts.values())
     print(f"OK: {a.dst}: {len(reader.tensors)} source tensors + {len(order)} indexer tensors ({n_par} params) on layers {full}; "
-          f"heads {heads}, key length {d}, top-k {a.top_k}, block {a.block_size}")
+          f"heads {heads}, key length {d}, top-k {a.top_k}, block {a.block_size} "
+          f"({'checked against ' + cfg_path if qcfg is not None else 'no config.json beside the indexer: top-k and block from flags or defaults, unchecked'})")
 
 
 if __name__ == "__main__":

@@ -124,6 +124,49 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             fh.write(b"\x01\x02" if body is None else struct.pack("<Q", len(body)) + body)
         r = run(j("in.gguf"), j(f"m{k}.st"), j(f"om{k}.gguf"))
         check(r.returncode != 0 and "FAIL" in r.stdout + r.stderr and "Traceback" not in r.stderr, f"refused with a FAIL line, no traceback: header {nm}")
+    # qsa N2 (critic_d9227dfaae23): hostile shapes give a FAIL line, never a traceback (np.prod wrapped [2**32, 2**32] to 0 in int64)
+    for k, (nm, ent) in enumerate((("dims whose int64 product wraps to 0", {"shape": [2 ** 32, 2 ** 32], "data_offsets": [0, 0]}),
+                                   ("a dim past int64", {"shape": [2 ** 70], "data_offsets": [0, 0]}),
+                                   ("a huge product of small-looking dims", {"shape": [65536] * 6, "data_offsets": [0, 4]}),
+                                   ("a bool dim", {"shape": [True, 2], "data_offsets": [0, 8]}),
+                                   ("a float dim", {"shape": [2.0], "data_offsets": [0, 8]}),
+                                   ("a string shape", {"shape": "22", "data_offsets": [0, 16]}),
+                                   ("too many dims", {"shape": [1] * 9, "data_offsets": [0, 4]}))):
+        body = json.dumps({"a": dict(dtype="F32", **ent)}).encode()
+        with open(j(f"s{k}.st"), "wb") as fh:
+            fh.write(struct.pack("<Q", len(body)) + body + b"\0" * 16)
+        r = run(j("in.gguf"), j(f"s{k}.st"), j(f"os{k}.gguf"))
+        check(r.returncode != 0 and "FAIL" in r.stdout + r.stderr and "Traceback" not in r.stderr, f"refused with a FAIL line, no traceback: shape {nm} ({(r.stdout + r.stderr).strip()[-90:]})")
+    # qsa N6: the indexer's config.json (beside the safetensors, or --config) sets top-k and block size and must match the flags and the tensors
+    def cfg_case(name, qsa, *extra, raw=None):
+        d = j(name); os.makedirs(d)
+        make_st(os.path.join(d, "ix.safetensors"))
+        with open(os.path.join(d, "config.json"), "wb") as fh:
+            fh.write(raw if raw is not None else json.dumps({"qsa": qsa}).encode())
+        return run(j("in.gguf"), os.path.join(d, "ix.safetensors"), os.path.join(d, "out.gguf"), *extra)
+    good = {"budget": 32, "block_size": 4, "indexer_heads": H, "indexer_head_dim": D}
+    r = cfg_case("c_ok", good)
+    check(r.returncode == 0 and "top-k 32" in r.stdout and "checked against" in r.stdout, f"config.json beside the indexer sets top-k with no flag ({r.stdout.strip()[-120:] or r.stderr.strip()[-120:]})")
+    if r.returncode == 0:
+        o = gguf.GGUFReader(j("c_ok/out.gguf"))
+        check(int(o.fields["qwen35.attention.indexer.top_k"].contents()) == 32, "top_k key written from config.json qsa.budget")
+        del o; gc.collect()
+    r = cfg_case("c_same", good, "--top-k", "32", "--block-size", "4")
+    check(r.returncode == 0, "flags equal to the config.json pass")
+    for ci, (nm, q, extra) in enumerate((("--top-k differs from qsa.budget", good, ("--top-k", "64")),
+                         ("--block-size differs from qsa.block_size", good, ("--block-size", "8")),
+                         ("qsa.indexer_heads differs from the tensors", dict(good, indexer_heads=H + 1), ()),
+                         ("qsa.indexer_head_dim differs from the tensors", dict(good, indexer_head_dim=D * 2), ()),
+                         ("qsa.budget not an integer", dict(good, budget="32"), ()),
+                         ("no qsa object", None, ()))):
+        r = cfg_case(f"c_{ci}", q, *extra, raw=(b'{"text_config": {}}' if q is None else None))
+        check(r.returncode != 0 and "FAIL" in r.stdout + r.stderr and "Traceback" not in r.stderr, f"refused: config.json {nm} ({(r.stdout + r.stderr).strip()[-90:]})")
+    r = cfg_case("c_badjson", None, raw=b"{nope")
+    check(r.returncode != 0 and "FAIL" in r.stdout + r.stderr and "Traceback" not in r.stderr, "refused with a FAIL line, no traceback: config.json not JSON")
+    r = run(j("in.gguf"), j("ix.safetensors"), j("oc.gguf"), "--config", j("nowhere.json"))
+    check(r.returncode != 0 and "FAIL" in r.stdout + r.stderr, "refused: --config names a missing file")
+    r = run(j("in.gguf"), j("ix.safetensors"), j("od.gguf"))
+    check(r.returncode == 0 and "top-k 2048" in r.stdout and "unchecked" in r.stdout, "no config.json and no flags: defaults 2048 / 4, said to be unchecked")
     make_gguf(j("idx.gguf"), lambda w: w.add_uint32("qwen35.attention.indexer.head_count", 4))
     r = run(j("idx.gguf"), j("ix.safetensors"), j("oi.gguf"))
     check(r.returncode != 0 and "FAIL" in r.stdout + r.stderr, "refused: source already has indexer keys")
