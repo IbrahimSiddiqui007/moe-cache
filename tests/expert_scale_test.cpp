@@ -3,6 +3,8 @@
 //   g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/expert_scale_test.cpp -o /tmp/t && /tmp/t
 #include "mc_expert_scale.h"
 #include <cstdio>
+#include <vector>
+#include <utility>
 
 int main() {
     int fails = 0;
@@ -103,6 +105,39 @@ int main() {
         for (int i = 0; i < 12; i++) out[i] = 5.0f;
         mcscale::apply_scale_as(&nd);
         check(out[0] == 5.0f && out[11] == 5.0f, "apply_scale_as: no scale, no change");
+    }
+    // 2.1: the executor's per-row pass uses the expert each row was computed with (a --fast reroute), and leaves other rows alone
+    {
+        const int F32 = 0;
+        struct t3 { int op; int type; int64_t ne[4]; size_t nb[4]; void * data; t3 * src[10]; };
+        float wsc[4] = { 2.0f, 0.5f, -1.0f, 3.0f };
+        t3 sc = { 0, F32, { 4, 1, 1, 1 }, { 4, 16, 16, 16 }, wsc, {} };
+        t3 w = { 0, 99, { 8, 2, 4, 1 }, {}, nullptr, {} };
+        float r0[2] = { 1.0f, 2.0f }, r1[2] = { 3.0f, 4.0f }, r2[2] = { 5.0f, 6.0f };
+        t3 nd = { MMID, F32, { 2, 3, 1, 1 }, { 4, 8, 24, 24 }, nullptr, {} };
+        nd.src[0] = &w; nd.src[3] = &sc;
+        const std::pair<float *, int32_t> rows[2] = { { r0, 3 }, { r2, 0 } };      // r1: a bank / zeroed row, not listed
+        mcscale::scale_rows(&nd, rows, 2);
+        check(r0[0] == 3.0f && r0[1] == 6.0f && r2[0] == 10.0f && r2[1] == 12.0f && r1[0] == 3.0f && r1[1] == 4.0f, "scale_rows: listed rows by their computed expert, others untouched");
+        // the bank: weight scales gathered per slot
+        int slot_of[4] = { -1, 0, -1, 2 };           // expert 1 in slot 0, expert 3 in slot 2; slot 1 empty
+        std::vector<int32_t> inv;
+        mcscale::invert_slots(slot_of, 4, 3, inv);
+        check(inv.size() == 3 && inv[0] == 1 && inv[1] == -1 && inv[2] == 3, "invert_slots: slot -> expert, empty -1");
+        float g[3];
+        mcscale::gather_slots(wsc, 4, 1, inv.data(), 3, g);
+        check(g[0] == 0.5f && g[1] == 0.0f && g[2] == 3.0f, "gather_slots: per-expert values by slot, empty slot 0");
+        float pcv[2 * 4] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        float g2[3 * 2];
+        mcscale::gather_slots(pcv, 4, 2, inv.data(), 3, g2);
+        check(g2[0] == 3 && g2[1] == 4 && g2[2] == 0 && g2[3] == 0 && g2[4] == 7 && g2[5] == 8, "gather_slots: per-channel rows by slot");
+        t3 scb = sc; nd.src[4] = &scb;
+        check(!mcscale::bank_scale_ok(&nd, F32), "bank_scale_ok: a per-expert scale_b stays on the CPU");
+        nd.src[4] = nullptr;
+        check(mcscale::bank_scale_ok(&nd, F32), "bank_scale_ok: a per-expert F32 weight scale is gathered");
+        t3 odd = sc; odd.ne[0] = 3;
+        nd.src[3] = &odd;
+        check(!mcscale::bank_scale_ok(&nd, F32), "bank_scale_ok: a vector of another length stays on the CPU");
     }
     if (fails == 0) {
         printf("expert_scale: ok\n");

@@ -454,6 +454,7 @@ struct exec_prep_t {
     uint64_t               eb0 = 0;
     const char *           base = nullptr;       // the prepared activation columns (idea D03: a fused partner with the same input reuses them)
     size_t                 stride_i11 = 0, stride_tok = 0;
+    std::vector<std::pair<float *, int32_t>> scale_rows;     // ENGINE-1652 2.1: (result row, the expert really computed for it) when the op carries scale_as
 };
 
 // TEST-1170: running counts (and a progress line about every 20000 expert ops, i.e. roughly every 140 decoded tokens on a 48-layer model)
@@ -565,6 +566,7 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
     all.clear();
     late.clear();
     used_e.clear();
+    pr.scale_rows.clear();
     all.reserve((size_t) n_ids * (size_t) n_tok);
     // idea D12: the slot table stays all -1 between ops; only the slots this op touched (the experts in `all`) are reset at the end
     if (task_of.size() < (size_t) w->ne[2]) {
@@ -640,6 +642,9 @@ void exec_prep_op(state_t & s, ggml_tensor * nd, const std::vector<char> * skip,
             tk.cols[tk.ncol] = base + (size_t) (slot % ne11) * stride_i11 + (size_t) t * stride_tok;
             tk.dsts[tk.ncol] = (float *) ((char *) nd->data + (size_t) slot * nd->nb[1] + (size_t) t * nd->nb[2]);
             tk.ncol++;
+            if (nd->src[3]) {         // ENGINE-1652 2.1: the scale of the expert this row is computed with (a --fast reroute: the new one), not of the id
+                pr.scale_rows.emplace_back(tk.dsts[tk.ncol - 1], e);
+            }
         }
     }
     for (int32_t e : used_e) {
@@ -720,8 +725,8 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
     }
     const uint64_t tp0 = etimes ? exec_now_ns() : 0;       // idea D13: the per-type time is kept only with MOE_CACHE_EXEC_TIMES (two clock reads less per op)
     s.pool->run(single->data(), (int) single->size(), w->ne[1], w->ne[0], w->nb[1], p[0].dot, s.exec_chunk, p[0].nd->name);
-    for (int k = 0; k < n; k++) {
-        mcscale::apply_scale_as(p[k].nd);       // ENGINE-1652 2.1: scale_as after every dot product of the op, as llama.cpp's CPU kernel does (no-op without src[3])
+    for (int k = 0; k < n; k++) {     // ENGINE-1652 2.1: scale_as after every dot product of the op, as llama.cpp's CPU kernel does; only the rows this op computed
+        mcscale::scale_rows(p[k].nd, p[k].scale_rows.data(), p[k].scale_rows.size());       // (zeroed and bank-computed rows are left alone)
     }
     const uint64_t rn = etimes ? exec_now_ns() - tp0 : 0;
     if (etimes && s.stats) {     // the summary used to print only at a clean shutdown, which a stopped server (PC runs) never reaches: print it as the run goes
@@ -889,9 +894,9 @@ void print_capabilities(state_t & s) {
             fprintf(stderr, "moe-cache: --fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing for the %zu expert layers with input scales: their graphs run on "
                             "llama.cpp's own CPU kernels, every expert computed (ENGINE-1652)\n", s.input_scaled_layers.size());
         }
-        if (hybrid_requested()) {
-            fprintf(stderr, "moe-cache: --hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with per-expert scales (the plugin's CPU executor "
-                            "runs them%s; ENGINE-1652)\n", s.scaled_layers.size(), s.input_scaled_layers.empty() ? "" : ", or llama.cpp's own CPU kernels for layers with input scales");
+        if (hybrid_requested() && !s.input_scaled_layers.empty()) {      // 2.1: weight-scaled layers are in the bank (scales gathered per slot)
+            fprintf(stderr, "moe-cache: --hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales (llama.cpp's own CPU kernels "
+                            "run them; ENGINE-1652)\n", s.input_scaled_layers.size());
         }
     }
 }

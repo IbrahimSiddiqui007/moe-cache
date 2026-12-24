@@ -28,13 +28,19 @@ if m_scale:
     check(body.index("mcscale::exec_scale_ok(nd") > body.index("if (nd->op != GGML_OP_MUL_MAT_ID)"), "exec_eligible: the scale test runs on every MUL_MAT_ID of the graph")
 rp = ex[ex.index("void exec_run_prepared("):]
 rp = rp[:rp.index("\n}\n")]
-check(re.search(r"s\.pool->run\([^;]*;\s*for \(int k = 0; k < n; k\+\+\) \{\s*mcscale::apply_scale_as\(p\[k\]\.nd\);", rp) is not None,
-      "exec_run_prepared: apply_scale_as on every op of the job, right after the pool run (a fused pair: both)")
+check(re.search(r"s\.pool->run\([^;]*;\s*for \(int k = 0; k < n; k\+\+\) \{[^\n]*\n\s*mcscale::scale_rows\(p\[k\]\.nd, p\[k\]\.scale_rows\.data\(\), p\[k\]\.scale_rows\.size\(\)\);", rp) is not None,
+      "exec_run_prepared: scale_rows on every op of the job, right after the pool run (a fused pair: both)")
+pp = ex[ex.index("void exec_prep_op("):]
+pp = pp[:pp.index("\n}\n")]
+check("pr.scale_rows.clear();" in pp and "pr.scale_rows.emplace_back(tk.dsts[tk.ncol - 1], e);" in pp, "exec_prep_op: each computed row is listed with the expert it is computed with (a --fast reroute too)")
 check('o += " exec_scales=applied";' in ex, "the start-up line says exec_scales=applied")
 check('o += " expert_scales=packed2";' in ex and 'o += " expert_scales=packed";' not in ex, "the start-up line says expert_scales=packed2 (the launcher's lib_has_scale_pack reads it)")
 
 hy = src("mc_hybrid.inl")
-check(bool(re.search(r"if \(mcscale::expert_scale\(n, GGML_OP_MUL_MAT_ID\)\) \{.*?return false;", hy, re.S)), "hybrid bank: a node with a per-expert scale returns false (the CPU path)")
+check(bool(re.search(r"if \(mcscale::expert_scale\(n, GGML_OP_MUL_MAT_ID\) && !mcscale::bank_scale_ok\(n, GGML_TYPE_F32\)\) \{.*?return false;", hy, re.S)),
+      "hybrid bank: a node with a per-expert scale it cannot gather returns false (the CPU path)")
+check("scale_ups.push_back({ src, nt, dim, &hbe.second });" in hy and "mcscale::gather_slots(" in hy and "mcscale::invert_slots(" in hy, "hybrid bank: weight scales gathered per bank slot (2.1)")
+check("persist && !compact && !has_bank_scale" in hy, "hybrid bank: no persistent graph for a block with a gathered scale")
 
 be = src("mc_backend.inl")
 seg = be[be.index("bool gpu_segment("):]
@@ -55,7 +61,7 @@ check('input_scaled_layers.insert(' in st, "the tensor table read records the la
 check("mcscale::scale_tensor_name(tn)" in st and "expert_layers.insert(" in st and "ggml_type_size(gguf_get_tensor_type" not in st[st.index("scale_tensor_name(tn)") - 400:st.index("scale_tensor_name(tn)") + 200],
       "the table read counts any scale tensor by name, a scalar too (B3)")
 check("expert executor's reader threads started" in st, "the reader-thread line says what it reports (B2)")
-check("--fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing" in ex and "--hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out" in ex, "--fast and --hybrid each say they do nothing for those layers")
-check("!s.scaled_layers.count(tp->layer)" in hy, "the bank gives scaled layers no room")
+check("--fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing" in ex and "--hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales" in ex, "--fast and --hybrid each say they do nothing for the layers with input scales")
+check("!s.input_scaled_layers.count(tp->layer)" in hy, "the bank gives layers with input scales no room (weight-scaled layers get room: 2.1)")
 print(f"expert_scale_wiring_test: {'FAIL' if fails else 'PASS'} ({len(fails)} failure(s))")
 sys.exit(1 if fails else 0)
