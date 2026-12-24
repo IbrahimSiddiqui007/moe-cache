@@ -73,8 +73,9 @@ moe-cache launch    # new terminal: checks this PC, offers a model, starts it
 - 🪟 **Windows**: a lower RAM peak while a model bigger than RAM loads (load only, on our test PC: [figures](docs/releases/RELEASE_NOTES_v0.3.10.md)).
 - 🔁 **`update --apply` works again** (tested on Linux; not run on Windows).
 - 🔧 **v0.3.10.1 and v0.3.10.2**: fix releases (downloads never replace your files, `--mmproj` checked, plugin GPU-block fixes).
+- 🛡️ **v0.3.10.3**: a point fix for wrong answers on models whose experts carry a per-expert scale (for example Inkling 2 Mini). Nothing else changes.
 
-Details: [release notes v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md) · [CHANGELOG](CHANGELOG.md)
+Details: [release notes v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md), [v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md) · [CHANGELOG](CHANGELOG.md)
 
 ## Results
 
