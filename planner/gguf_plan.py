@@ -2132,8 +2132,11 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     fixed = weights + kv
     if measured.get("gap_mib") is not None:
         gap = measured["gap_mib"] * MiB
+        how = measured.get("gap_mib_how")
         note("gpu_overhead_mib", gap / MiB, "measured", "what the free figure overstates (driver vs CUDA total, CUDA context, buffers made after load"
-             + "), from the memory tables of the last load")
+             + (f"), learned at ready time: the free memory before a load minus after, minus its buffers; the largest of the last {how[1]} loads"
+                + (f", measured {measured.get('gap_mib_at')}" if measured.get("gap_mib_at") else "")
+                if isinstance(how, (list, tuple)) and how and how[0] == "ready" else "), from the memory tables of the last load"))
     elif free_source in GAP_SOURCES:
         gap = smi_gap_gib(free_source) * 2**30
         note("gpu_overhead_mib", gap / MiB, "constant", "nvidia-smi's free figure is about this much above what CUDA can fill (RTX 4060 laptop, 8146 vs 7745 MiB at idle); no load recorded here")

@@ -3384,6 +3384,32 @@ def free_before_load(machine, fallback):
         return fallback
 
 
+def learn_ready_gap(rec):
+    """LAUNCHER-1690: after "model loaded", what the load held on the GPU beyond its printed buffers (planner/load_record.py ready_gap), stored for the next start
+    of this machine, build and engine (the largest of its last 8) and said in one line. The overhead was learned before only from the exit table of a stock,
+    MTP-off first load, so on most machines (servers stopped by a kill, MTP on, the plugin) it was never learned and the plan counted none."""
+    try:
+        planner_path()
+        import load_record as lr
+        c = rec.ctx
+        before, reader = c.get("free_before_raw"), c.get("read_free_mib")
+        last = getattr(rec, "last_rec", None)
+        if before is None or reader is None or not last:
+            return None
+        after = reader()
+        gap = lr.ready_gap(last, before, after)
+        if gap is None:
+            say(f"moe-cache: GPU overhead: not learned from this load (free before {before:.0f} MiB, after {after if after is None else round(after)} MiB, "
+                f"buffers {sum(float(last.get(k) or 0) for k in ('model_mib', 'context_mib', 'compute_mib', 'draft_mib')):.0f} MiB: outside 0..{lr.READY_GAP_CAP_MIB} MiB)", err=True)
+            return None
+        use = lr.save_ready_gap(c["cache_dir"], c["machine"], c["build"], c.get("engine"), c.get("free_source"), gap)
+        say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers (free memory before the load minus after, {c.get('free_source') or 'this reading'}); "
+            f"the next start plans with {use if use is None else round(use)} MiB (the largest of the last loads)", err=True)
+        return gap
+    except Exception:
+        return None
+
+
 def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=True):
     """A function cmd -> Recorder that stores what one load of llama-server measured (planner/load_record.py), keyed by this machine's GPU and driver, the llama.cpp
     build and the model; None when the record is off (MOE_CACHE_LOAD_RECORD=0), --vram was given, the GPU or build is unknown, or the plan places no experts. Used for the
@@ -3429,6 +3455,8 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=Tr
                             # a load that runs out of GPU memory is a failed edge at this value (follow-up 7): with the free memory read just before this load, not the plan's
                             # (a plan with a GPU cache does not walk --n-cpu-moe: no edge from it)
                             "n_cpu_moe": None if "--moe-cache-mib" in cmd else int(n), "free_now_mib": free_before_load(machine, getattr(a, "plan_free_mib", None)),
+                            # LAUNCHER-1690: the same reading, raw (None when the machine cannot read it), and a reader for after the load: the ready-time overhead
+                            "free_before_raw": free_before_load(machine, None), "read_free_mib": (lambda: free_before_load(machine, None)),
                             # the gap is learned only on the first load against the figure the plan used (a retry re-reads the memory; a projector's memory is not llama's)
                             # and only on the stock engine without a GPU cache: the plugin's long-prompt block and llama.cpp's cache banks are allocated after load and would
                             # read as overhead (the plan counts them itself)
@@ -3729,6 +3757,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     rec.feed(line)
                     if b"model loaded" in line:
                         _ent = rec.finish()                 # the load's figures, kept even when the server is killed later
+                        threading.Thread(target=learn_ready_gap, args=(rec,), daemon=True).start()     # LAUNCHER-1690: never on the reader thread
                         _pc, _real = rec.ctx.get("planned_compute"), ((_ent or {}).get("buffers") or {}).get("compute_mib")
                         if _pc and _real and not seen.get("compute_said"):
                             seen["compute_said"] = True          # LAUNCHER-1592 B' (R22): a plan sized from another build's load says how it compared with the real one
@@ -6605,7 +6634,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         for u in ubs:
             m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa, patches=llama_patch_codes(ls),
                           fit_now=(lambda u=u, fp_=fp_: fp_(u)) if fp_ else None)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
-            for k in ("non_expert_mib", "gap_mib", "draft_mib"):
+            for k in ("non_expert_mib", "gap_mib", "gap_mib_at", "gap_mib_how", "draft_mib"):
                 if k in m:
                     out[k] = m[k]
             if "draft_mib" in m:

@@ -532,6 +532,8 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
     o = d["overhead"].get(_key(machine, build, engine, False, free_source))        # the gap is learned from loads without MTP (the exit tables of an MTP load hold two contexts)
     if o and isinstance(o.get("gap_mib"), (int, float)):
         out["gap_mib"], out["gap_mib_at"] = float(o["gap_mib"]), o.get("at")
+        if o.get("how") == "ready":
+            out["gap_mib_how"] = ("ready", len(o.get("recent") or []))        # LAUNCHER-1690: the plan row names it
     if mtp:
         dr = d["drafts"].get(bkey)
         # LAUNCHER-1433/1480: the draft is recorded with its own micro-batch (draft_ub, from its log line). A draft recorded at a smaller micro-batch than this plan gives it
@@ -902,6 +904,50 @@ def keep_largest_buffers(old, new):
     return out
 
 
+READY_GAP_CAP_MIB = 2048         # LAUNCHER-1690: a ready-time overhead above this is a misread (another program took memory during the load), not stored
+
+
+def ready_gap(rec, free_before_mib, free_after_mib):
+    """LAUNCHER-1690: what this load held on the GPU beyond its own buffers, read at ready time: the free memory just before the load minus the free memory
+    once the server is ready, minus the buffers its log printed (model, KV / recurrent state, compute, the MTP draft's). Both free figures come from the same
+    reading (the launcher's own, machine.free_vram_bytes), so a fixed offset of that source cancels out. None when a figure is missing or the result is
+    negative or over READY_GAP_CAP_MIB (another program took or freed memory meanwhile). Needs no exit table, works for both engines and with MTP."""
+    try:
+        used = sum(float(rec.get(k) or 0.0) for k in ("model_mib", "context_mib", "compute_mib", "draft_mib"))
+        if free_before_mib is None or free_after_mib is None or used <= 0:
+            return None
+        gap = float(free_before_mib) - float(free_after_mib) - used
+    except (TypeError, ValueError):
+        return None
+    return round(gap, 1) if 0 <= gap <= READY_GAP_CAP_MIB else None
+
+
+def save_ready_gap(cache_dir, machine, build, engine, free_source, gap_mib, at=None):
+    """LAUNCHER-1690: store a ready-time overhead as the largest of this machine's, build's and engine's last BUFFER_WINDOW (8) for this free-figure source.
+    Stored under the MTP-off key the plan reads (the draft's buffers are in the figures subtracted). Returns the figure the plan will use, or None. Never raises."""
+    if not (machine and build) or gap_mib is None:
+        return None
+    try:
+        with _store_lock(cache_dir):
+            d = _read(cache_dir)
+            key = _key(machine, build, engine, False, free_source)
+            old = d["overhead"].get(key) or {}
+            recent = [x for x in (old.get("recent") or []) if isinstance(x, list) and len(x) == 2 and isinstance(x[0], (int, float))]
+            if not recent and isinstance(old.get("gap_mib"), (int, float)):
+                recent = [[old["gap_mib"], old.get("at")]]           # an exit-table figure stored before counts as one
+            now = at or time.strftime("%Y-%m-%d %H:%M")
+            recent = (recent + [[float(gap_mib), now]])[-BUFFER_WINDOW:]
+            best = max(recent, key=lambda x: x[0])
+            d["overhead"].pop(key, None)
+            d["overhead"][key] = {"gap_mib": best[0], "at": best[1], "free_source": free_source, "how": "ready", "recent": recent}
+            for o in list(d["overhead"])[:-KEEP]:
+                del d["overhead"][o]
+            _write(cache_dir, d)
+        return best[0]
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None, patches=None, fit=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
@@ -1018,6 +1064,7 @@ class Recorder:
         rec = parse_log(self.lines)
         if not rec:
             return {}
+        self.last_rec = rec                    # LAUNCHER-1690: the buffers this load printed, for the ready-time overhead
         ent = entries(rec, c["ctx"], c.get("ub"), c.get("kv"), c.get("engine"), c.get("mtp"), c.get("gpu_expert_mib"), c.get("free_plan_mib"), c.get("free_source"),
                       n_cpu_moe=c.get("n_cpu_moe"), free_now_mib=c.get("free_now_mib"))
         self.note = ent.get("why_not") or self.note
