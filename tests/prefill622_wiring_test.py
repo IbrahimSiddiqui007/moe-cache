@@ -6,6 +6,7 @@
   (3) every graph context of a GPU block comes from ctx_new (it is tracked in c->inflight) and is released through ctx_free / ctx_keep; the only other
       ggml_init sites are the two documented non-block ones (the hybrid bank context, the held-upload context),
   (4) ctx_free removes the context from inflight before freeing it (a double free after a later throw is impossible).
+The ggml_init scan covers src/mc_backend.inl and src/mc_hybrid.inl only (the layout probe in mc_common.inl:55 is not a GPU block context).
 Each check is proven able to fail by applying a deletion to an in-memory copy of the source. NOT covered: a real Vulkan fault (needs a GPU run with MOE_CACHE_GPU_CATCH=2).
     python3 tests/prefill622_wiring_test.py"""
 import os, re, sys
@@ -60,8 +61,9 @@ def check(compute, backend, hybrid):
         p.append("(3) a new ggml_init site outside ctx_new would leak after a throw: " + ", ".join(bad))
     # (4) ctx_free
     cf = body(b, "void ctx_free(")
-    if not cf or cf.index("ctx_keep(c, x)") > cf.index("ggml_free(x)"):
-        p.append("(4) ctx_free must remove the context from inflight (ctx_keep) before it frees it")
+    kf, ff = cf.find("ctx_keep(c, x)"), cf.find("ggml_free(x)")
+    if not cf or kf < 0 or ff < 0 or kf > ff:
+        p.append("(4) ctx_free must remove the context from inflight (ctx_keep) before it frees it (both calls must be there, ctx_keep first)")
     return p
 
 def mutate(src, old, new, what, which):
@@ -72,6 +74,10 @@ def mutate(src, old, new, what, which):
 
 compute, backend, hybrid = read("src/mc_compute.inl"), read("src/mc_backend.inl"), read("src/mc_hybrid.inl")
 bad = 0
+def own(problems, n):
+    """a mutant passes only if the check it targets reports it (a problem starting with the expected "(n)"), not just any check"""
+    return any(x.startswith("(%s)" % n) for x in problems)
+
 def ok(cond, what):
     global bad
     print(("ok   " if cond else "FAIL ") + what)
@@ -79,10 +85,10 @@ def ok(cond, what):
 
 probs = check(compute, backend, hybrid)
 ok(not probs, "the real sources pass every check" + ("" if not probs else ": " + "; ".join(probs)))
-ok(bool(mutate(compute, "if (c->gpu_failed || s.gpu_blocks_off || s.graphs.load() < c->gpu_retry_at) {", "if (false) {", "loop check", "compute")), "mutant: the per-group skip removed -> (1) fails")
-ok(bool(mutate(compute, "    for (ggml_context * x : c->inflight) {", "    for (ggml_context * x : std::vector<ggml_context *>()) {", "inflight free", "compute")), "mutant: the inflight free removed -> (2) fails")
-ok(bool(mutate(backend, "    c->inflight.push_back(x);", "    (void) x;", "ctx_new track", "backend")), "mutant: ctx_new stops tracking -> (3) fails")
-ok(bool(mutate(backend, "    ggml_context * x = ctx_new(c, ip);", "    ggml_context * x = ggml_init(ip);", "untracked init", "backend")), "mutant: a block context made with a bare ggml_init -> (3) fails")
-ok(bool(mutate(backend, "    ctx_keep(c, x);\n    ggml_free(x);", "    ggml_free(x);\n    ctx_keep(c, x);", "free order", "backend")), "mutant: ctx_free frees before it untracks -> (4) fails")
+ok(own(mutate(compute, "if (c->gpu_failed || s.gpu_blocks_off || s.graphs.load() < c->gpu_retry_at) {", "if (false) {", "loop check", "compute"), 1), "mutant: the per-group skip removed -> (1) fails")
+ok(own(mutate(compute, "    for (ggml_context * x : c->inflight) {", "    for (ggml_context * x : std::vector<ggml_context *>()) {", "inflight free", "compute"), 2), "mutant: the inflight free removed -> (2) fails")
+ok(own(mutate(backend, "    c->inflight.push_back(x);", "    (void) x;", "ctx_new track", "backend"), 3), "mutant: ctx_new stops tracking -> (3) fails")
+ok(own(mutate(backend, "    ggml_context * x = ctx_new(c, ip);", "    ggml_context * x = ggml_init(ip);", "untracked init", "backend"), 3), "mutant: a block context made with a bare ggml_init -> (3) fails")
+ok(own(mutate(backend, "    ctx_keep(c, x);\n    ggml_free(x);", "    ggml_free(x);\n    ctx_keep(c, x);", "free order", "backend"), 4), "mutant: ctx_free frees before it untracks -> (4) fails")
 print("prefill622 wiring: " + ("all passed" if not bad else f"{bad} failed"))
 sys.exit(1 if bad else 0)
