@@ -75,12 +75,12 @@ try:
     fits.update({True: fit(4.3), False: fit(4.5)})
     ex = ["-c", "8192"] + list(mc.MTP_ARGS)
     out = mc.mtp_dense_stage(a, ex, 8192, "ls", None, m, True)
-    check(list(out) == mc.MTP_ARGS and ex[-len(mc.MTP_ARGS):] == mc.MTP_ARGS and any("MTP on by the per-machine forecast" in x for x in said), "dense spilled at 8k: MTP stays on, said")
+    check(list(out) == mc.MTP_ARGS and ex[-len(mc.MTP_ARGS):] == mc.MTP_ARGS and any("MTP on by the per-machine rule" in x and "41 %" in x and x.endswith("--no-mtp turns it off") for x in said), f"dense spilled at 8k (4.3 of 10.5 GiB in RAM): MTP stays on by the rule, said ({said})")
     said.clear()
     fits.update({True: fit(-0.5, model=13.0, free=15.0), False: fit(-0.2, model=13.2, free=15.0)})
     ex = ["-c", "65536"] + list(mc.MTP_ARGS)
     out = mc.mtp_dense_stage(a, ex, 65536, "ls", None, m, True)
-    check(list(out) == [] and not getattr(out, "added", False) and ex == ["-c", "65536"] and any("MTP off by the per-machine forecast" in x for x in said),
+    check(list(out) == [] and not getattr(out, "added", False) and ex == ["-c", "65536"] and any("MTP off by the per-machine rule" in x and "fits the GPU without MTP" in x and x.endswith("--mtp turns it on") for x in said),
           f"dense all on the GPU at 64k: MTP leaves the command, said ({said})")
     said.clear()
     ex = ["-c", "65536"] + list(mc.MTP_ARGS)
@@ -97,11 +97,34 @@ try:
         m2 = mc.MtpArgs(mc.MTP_ARGS); m2.added = True
         mc.mtp_dense_stage(a, ["-c", "8192"] + list(mc.MTP_ARGS), 8192, "ls", None, m2, True)
         check(est_kw == [sh], f"dense forecast: the draft estimate gets shared={sh} from draft_compute_shared ({est_kw})")
+    # v2c': between 'fits' and 10 % in RAM the rule does not decide; the forecast does, said
+    said.clear(); fits.update({True: fit(0.8), False: fit(0.6)})
+    m3 = mc.MtpArgs(mc.MTP_ARGS); m3.added = True
+    mc.mtp_dense_stage(a, ["-c", "8192"] + list(mc.MTP_ARGS), 8192, "ls", None, m3, True)
+    check(len(said) == 2 and "not decided by the per-machine rule" in said[0] and "per-machine forecast" in said[1], f"dense 6 % in RAM: the forecast decides, said ({said})")
     mc.dense_gpu_fit_pair = lambda *x, **k: None
     out = mc.mtp_dense_stage(a, list(ex), 65536, "ls", None, m, True)
     check(list(out) == mc.MTP_ARGS and said and "not known here" in said[-1], "unknown fit: MTP stays on, said (R22)")
 finally:
     mc.say, mc.dense_gpu_fit_pair, mc.mtp_layer_skipped, mc.dense_spill_rule_applies, gguf_plan.mtp_draft_estimate_mib, mc.draft_compute_shared = real
+
+# ---- 5. LAUNCHER-1641 v2c': the rule ----
+RM = mc.mtp_rule_moe
+t = lambda n, **k: dict({"n_cpu_moe": n}, **k)
+check(RM(t(23), t(21), 40)["on"] and "58 %" in RM(t(23), t(21), 40)["why"] and "Qwen3.6-35B-A3B" in RM(t(23), t(21), 40)["why"], "MoE 23/40 (PC Qwen3.6 record): on, the nearest record named")
+check(RM(t(27), t(26), 40)["on"], "MoE 27/40 (67.5 %): on")
+check(not RM(t(28), t(26), 40)["on"] and "Swift-Qwen4" in RM(t(28), t(26), 40)["why"], "MoE 28/40 = 70 %: off (the line is 'under 70 %'), the Swift laptop record named")
+check(not RM(t(40), t(37), 40)["on"] and "10 % longer" in RM(t(40), t(37), 40)["why"], "MoE 40/40 (laptop deep record): off")
+check(not RM(t(999), t(37), 40)["on"] and "40 of the model's 40" in RM(t(999), t(37), 40)["why"], "a placeholder --n-cpu-moe above the layer count counts as all layers")
+check(RM(t(23), None, 40) is None and RM(t(23), t(21, gpu_cache_mib=500), 40) is None and RM(t(23, gpu_cache_mib=1), t(21), 40) is None and RM(t(23), t(21), None) is None and RM(t(None), t(21), 40) is None,
+      "unmatched (no plan without MTP, a GPU expert cache, unknown layer count or placement): the rule does not decide")
+for r in (RM(t(23), t(21), 40), RM(t(30), t(28), 40), mc.mtp_rule_dense(5.0, 10.0), mc.mtp_rule_dense(0.0, 10.0)):
+    ln = mc.mtp_rule_line(r)
+    check(ln.startswith("moe-cache: MTP o") and "LAUNCHER-1641" in ln and "nearest record" in ln and ("our laptop" in ln or "our PC" in ln)
+          and ln.endswith("--no-mtp turns it off" if r["on"] else "--mtp turns it on"), f"the rule line names the record, its machine label and the way out ({ln[:80]}...{ln[-30:]})")
+RD = mc.mtp_rule_dense
+check(RD(1.0, 10.0)["on"] and RD(0.0, 10.0)["on"] is False and RD(0.5, 10.0) is None and RD(1.0, 0) is None, "dense: 10 % in RAM on, fits off, 5 % undecided, unknown size undecided")
+check(mc.moe_expert_layers("/nonexistent.gguf") is None, "expert layers of an unreadable model: unknown")
 
 print("mtp_fit_test: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)

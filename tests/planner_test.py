@@ -396,8 +396,8 @@ D = L.mtp_decide
 check(D(None, True, 1, 1, True, False)[0] is True, "mtp: --agent + head + draft-mtp in llama-server -> on")
 check(D(None, False, 1, 1, True, False)[0] is False and "--mtp" in D(None, False, 1, 1, True, False)[1], "mtp: plain server + head -> off with a --mtp hint")
 # LAUNCHER-1641 (was LAUNCHER-1133's hard off): a dense model is on by default like a MoE model; the per-machine forecast after the GPU fit (mtp_dense_stage) keeps it or takes it off
-check(D(None, True, 1, 1, True, False, dense=True)[0] is True and "forecast" in D(None, True, 1, 1, True, False, dense=True)[1],
-      "mtp: dense + --agent + head -> on, the line says the per-machine forecast decides next")
+check(D(None, True, 1, 1, True, False, dense=True)[0] is True and "per-machine rule" in D(None, True, 1, 1, True, False, dense=True)[1],
+      "mtp: dense + --agent + head -> on, the line says the per-machine rule decides next")
 check(D(None, False, 1, 1, True, False, dense=True)[0] is False, "mtp: dense, plain (the table row off for mtp_decide alone) -> off, as for MoE")
 check(D(True, False, 1, 1, True, False, dense=True)[0] is True and D(True, True, 1, 1, True, False, dense=True)[0] is True, "mtp: dense + --mtp -> on")
 check(D(False, True, 1, 1, True, False, dense=True) == (False, "moe-cache: MTP off (--no-mtp)"), "mtp: dense + --no-mtp -> the --no-mtp line")

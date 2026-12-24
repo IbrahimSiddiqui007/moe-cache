@@ -38,7 +38,7 @@ check(not on and "quant dropped them" in why, "header declares a head the file l
 on, why = D(None, True, 1, 1, False, False, loud=False)
 check(not on and "lacks --spec-type draft-mtp" in why, "head, old llama-server: off, said (a default the user would have had)")
 on, why = D(None, True, 1, 1, True, False, dense=True)
-check(on and "forecast" in why, "dense model: on by default too, the per-machine forecast decides after the fit (LAUNCHER-1641), said")
+check(on and "per-machine rule" in why, "dense model: on by default too, the per-machine rule decides after the fit (LAUNCHER-1641), said")
 on, why = D(True, True, 1, 1, True, False, dense=True)
 check(on, "dense model with --mtp: on")
 on, why = D(None, True, 1, 1, True, True)
@@ -107,9 +107,21 @@ try:
     retunes.clear(); said.clear()
     ex = ["-c", "8192"] + list(mc.MTP_ARGS)
     t2, d2, u2, m2 = mc.mtp_fit_stage(a, ex, "ls", "m", 8192, None, None, "off", False, 0, dict(tuned, hard_room_mib=10), {}, None, m)
-    check(list(m2) == mc.MTP_ARGS and retunes == [["-c", "8192"]] and len(said) == 1 and "MTP on by the per-machine forecast" in said[0] and "same expert layers" in said[0],
-          f"a plan that fits, the plan without MTP has the same layers: MTP stays, the forecast line says why ({said[:1]})")
+    check(list(m2) == mc.MTP_ARGS and retunes == [["-c", "8192"]] and len(said) == 2 and "not decided by the per-machine rule" in said[0] and "layer count is not known" in said[0]
+          and "MTP on by the per-machine forecast" in said[1] and "same expert layers" in said[1],
+          f"a plan that fits, the layer count unknown: the forecast decides, said ({said[:2]})")
     check(ex == ["-c", "8192"] + list(mc.MTP_ARGS), "a plan that fits: the command keeps MTP")
+    real_mel = mc.moe_expert_layers
+    try:
+        mc.moe_expert_layers = lambda model: 40
+        for n, want in ((24, True), (28, False)):
+            retunes.clear(); said.clear()
+            ex = ["-c", "8192"] + list(mc.MTP_ARGS)
+            t2, d2, u2, m2 = mc.mtp_fit_stage(a, ex, "ls", "m", 8192, None, None, "off", False, 0, dict(tuned, hard_room_mib=10, n_cpu_moe=n), {}, None, m)
+            check((list(m2) == mc.MTP_ARGS) == want and (ex[-len(mc.MTP_ARGS):] == mc.MTP_ARGS) == want and len(said) == 1 and f"MTP {'on' if want else 'off'} by the per-machine rule" in said[0]
+                  and f"{n} of the model's 40" in said[0], f"v2c' on the fit stage: {n}/40 on the CPU -> MTP {'on' if want else 'off'}, one line ({said[:1]})")
+    finally:
+        mc.moe_expert_layers = real_mel
     # LAUNCHER-1641: the plan without MTP has 10 more expert layers on the GPU: the forecast takes MTP off and the plan without it runs (no second retune)
     retunes.clear(); said.clear()
     a = types.SimpleNamespace(mtp=None, marker="mtp plan")
@@ -228,6 +240,12 @@ with tempfile.TemporaryDirectory() as tmp:
             r = lp.run_case(machine, ["--ctx", "8192"] + list(opts), list(extra), q, tmp, flag=flag)
             cmdl = [l for l in r["stdout"].splitlines() if "llama-server" in l and " -m " in l]
             return r["stderr"] + r["stdout"], (cmdl[-1] if cmdl else ""), r
+        o, c, r = go()      # LAUNCHER-1641 v2c': this fake machine's MTP plan puts 30 of 40 expert layers on the CPU (75 %): off by the rule, on the real path
+        check("draft-mtp" not in c and "MTP off by the per-machine rule" in o and "30 of the model's 40" in o and "--mtp turns it on" in o, f"v2c' real path: 75 % on the CPU, MTP off, said ({c[-90:]})")
+        o, c, r = go(["--mtp"])
+        check("--spec-type draft-mtp" in c and "per-machine rule" not in o, "v2c' real path: your --mtp keeps it on, the rule not asked")
+        real_lv = mc.MTP_RULE_MOE_LEVEL
+        mc.MTP_RULE_MOE_LEVEL = 0.80        # the same fake machine with the line moved above its plan, so the 'on' half of the real path is checked too
         o, c, r = go()
         check("--spec-type draft-mtp" in c and "MTP on: by default" in o and "--no-mtp turns it off" in o, f"default start: --spec-type draft-mtp, and the start line says it is on and how to turn it off ({c[-90:]})")
         o, c, r = go(["--agent"])
@@ -242,6 +260,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check("--spec-type" not in c, "our speed-test arm (--no-mtp --no-ngram): no drafting at all")
         o, c, r = go(flag="--plan-json")
         check("draft-mtp" in r["stdout"], "--plan-json: the plan carries the MTP flags")
+        mc.MTP_RULE_MOE_LEVEL = real_lv
     finally:
         gguf_plan.mtp_layers = real_ml
 
