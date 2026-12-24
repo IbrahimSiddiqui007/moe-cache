@@ -56,5 +56,30 @@ with tempfile.TemporaryDirectory() as tmp:
             check("nearly fits the GPU: the plugin's own plan keeps" not in out,
                   "build 12969: 8 vs 8 is the usual plugin rule, not the nearly-fits line")
 
+    # LAUNCHER-1685 guard (main 12-24): the plugin only where its plan keeps AT LEAST plain llama.cpp's CPU layers (the measured 13.59 case, 8 vs 8); where it would keep
+    # fewer (14.0: 6 vs 7, 15.0: 2 vs 3; n1224night6_v15 decode 48.8 vs 82.1) v0.3.10.3's choice stays: plain llama-server, said in one line. An unknown build is unchanged.
+    def plan_v(build, vram, opts):
+        old = lpt.mc.ls_build_cached
+        lpt.mc.ls_build_cached = lambda ls: build
+        try:
+            r = lpt.run_case("win", ["--ctx", "65536", "--vram", vram] + opts, [], model, tmp)
+        finally:
+            lpt.mc.ls_build_cached = old
+        out = r["stdout"] + "\n" + r["stderr"]
+        return r["rc"], out, [int(x) for x in re.findall(r"--n-cpu-moe (\d+)", out)], "GGML_BACKEND_PATH" in out
+    GUARD = "fewer than plain llama.cpp's"
+    for vram, want_plugin, want_n in (("13.59", True, 8), ("14.0", False, 7), ("15.0", False, 3)):
+        rc, out, cmd, plug = plan_v(12969, vram, [])
+        check(rc == 0 and plug == want_plugin and cmd and cmd[-1] == want_n,
+              f"build 12969 --vram {vram}: {'the plugin' if want_plugin else 'plain llama-server'} at --n-cpu-moe {want_n} (got plugin={plug}, {cmd})")
+        check((GUARD in out) == (not want_plugin), f"build 12969 --vram {vram}: the guard line {'printed' if not want_plugin else 'not printed'}")
+        if not want_plugin:
+            rc_p, out_p, cmd_p, plug_p = plan_v(12969, vram, ["--always-plugin"])
+            check(rc_p == 0 and plug_p and GUARD not in out_p, f"build 12969 --vram {vram}: --always-plugin still runs the plugin, no guard line")
+    for vram, want_plugin, want_n in (("14.0", True, 10), ("15.0", False, 3)):     # recorded from 9b5187e7 (before the guard) with the build unknown
+        rc, out, cmd, plug = plan_v(None, vram, [])
+        check(rc == 0 and plug == want_plugin and cmd and cmd[-1] == want_n and GUARD not in out,
+              f"build unknown --vram {vram}: unchanged ({'plugin' if want_plugin else 'stock'} {want_n}; got plugin={plug}, {cmd})")
+
 print(f"engine check build test: {'FAIL (' + str(len(fails)) + ')' if fails else 'PASS'}")
 sys.exit(1 if fails else 0)

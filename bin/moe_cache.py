@@ -5457,6 +5457,13 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0)
             + (f"; the plugin's own plan won on our test PC only up to {ENGPICK_MAX_RATIO:g}x the CPU layers (7 vs 4, LAUNCHER-1675), this one is {ncmoe_p} vs {ncmoe}: not measured"
                if not getattr(a, "exact", False) else ""))
         return None
+    if lb.get("llama_build") is not None and ncmoe_p < ncmoe:
+        # LAUNCHER-1685 guard (main 12-24, v0.3.10.4): with the build-aware count the plugin's plan can keep FEWER CPU layers than plain llama.cpp; only the equal case is
+        # measured (--vram 13.59: 8 vs 8, decode 84.6 vs 79.6 tok/s, claim v03104-newvsstock-q36-l46). At --vram 15.0 (2 vs 3, chain32 n1224night6_v15, PC RX 9070 XT, 6-turn,
+        # apps open, n=2 per arm) the plugin decoded 48.8 against 82.1 tok/s. So fewer layers keep v0.3.10.3's choice: plain llama-server
+        say(f"moe-cache: the model nearly fits the GPU: the plugin's plan would keep {ncmoe_p} expert layers on the CPU, fewer than plain llama.cpp's {ncmoe}: "
+            "not measured faster, so plain llama-server runs it, as in v0.3.10.3 (--always-plugin keeps the plugin)")
+        return None
     return ("moe-cache: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster "
             "than stock llama-server, but a later re-run on the release code did not reproduce that, so on your machine it can be slower). --stock runs plain llama-server instead (MOE_CACHE_STOCK_WHEN_FITS=1 does the same)")
     return ("moe-cache: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster "

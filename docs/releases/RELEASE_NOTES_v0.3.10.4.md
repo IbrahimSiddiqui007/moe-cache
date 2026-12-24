@@ -16,6 +16,7 @@ Setup: RX 9070 XT 16 GB, Windows 11, Vulkan, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k con
 
 - This is one model on one PC. On other machines it is a forecast.
 - Where the plugin's plan keeps more CPU layers than plain llama-server's (an unknown or older (under b12651) llama.cpp build, or another model), the plugin still runs up to 7/4 of them; beyond that plain llama-server runs, because that case is not measured, and the start line says so.
+- Where the plugin would keep fewer CPU layers than plain llama-server, plain llama-server still runs, as in v0.3.10.3 (not measured faster); the start line says so, and `--always-plugin` keeps the plugin.
 - `--stock` always runs plain llama-server. `--exact` keeps the old choice.
 
 ## Upgrade
