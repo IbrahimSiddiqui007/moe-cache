@@ -794,6 +794,9 @@ def update_cmd(argv):
     lsp = _mc.shutil.which(a.llama_server)
     for line in _mc.update_advice(_mc.VERSION, tag(_mc.REPO_API), _mc.ls_build(lsp) if lsp else None, tag(_mc.LLAMA_API)):
         _mc.say(line)
+    note = _mc.ls_build_note(lsp) if lsp else ""
+    if note:            # critic b0985538 L4: the advice above read this build number; say where it came from
+        _mc.say(f"moe-cache: your llama-server's build number{note}")
     _mc.say("nothing was downloaded or installed")
     return 0
 

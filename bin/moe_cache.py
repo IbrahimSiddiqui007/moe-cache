@@ -311,11 +311,17 @@ LS_BUILD_MIN = 100            # a reported number under this is not a real build
 _LS_BUILD_SRC = {}            # llama-server path -> (source of its build number, what --version reported): ls_build fills it, ls_build_note reads it
 
 
-def ls_build(ls):
-    """llama-server's build number, None when unknown. Sources, in order (LAUNCHER-1646: an unusable number no longer means 'oldest' when the build can be named
-    another way): MOE_CACHE_LS_BUILD=N (you name it); `--version` ('version: 1.1.0-dev (build 11669, commit ...)' or the old 'version: 4567 (abc)') when the number is
-    at least LS_BUILD_MIN; the kit's own note next to it (PATCHES-moe-cache.txt, 'llama.cpp b13565 + ...'); the commit in `--version` when it is a pin CI built
-    (KNOWN_LLAMA_COMMITS). The source is kept for the plan lines (ls_build_note)."""
+LS_BUILD_TRUST_MIN = min(KNOWN_LLAMA_COMMITS.values())   # critic b0985538 L1: a --version number under the oldest pin we know, with a commit we do not know, may be a shallow
+                              # clone's short count (a clone of 1000 commits says 'build 1000'): it is used, and the start line says so and names MOE_CACHE_LS_BUILD
+_LS_BUILD_WARNED = set()
+
+
+def ls_build(ls, use_env=True):
+    """llama-server's build number, None when unknown. Sources, in order (LAUNCHER-1646 + critic b0985538: an unusable or short number no longer means 'oldest'):
+    MOE_CACHE_LS_BUILD=N (you name it; use_env=False for the ranking of several servers, which it would flatten); the commit in `--version` when it is a pin CI built
+    (KNOWN_LLAMA_COMMITS: it wins over a number that disagrees, a shallow clone counts only the commits it has); the `--version` number ('version: 1.1.0-dev (build 11669,
+    commit ...)' or the old 'version: 4567 (abc)') when it is at least LS_BUILD_MIN; the kit's note next to it (PATCHES-moe-cache.txt, 'llama.cpp b13565 + ...').
+    Disagreements between them are kept, with the source, for the start line (ls_build_note)."""
     reported, commit, text = None, None, ""
     try:
         r = subprocess.run([ls, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
@@ -328,36 +334,49 @@ def ls_build(ls):
     c = re.search(r"commit ([0-9a-f]{7,})", text) or re.search(r"version:\s*\d+\s*\(([0-9a-f]{7,})\)", text)
     commit = c.group(1) if c else None
     env = os.environ.get("MOE_CACHE_LS_BUILD", "").strip()
-    picks = []
-    if env.isdigit() and int(env) >= LS_BUILD_MIN:
-        picks.append((int(env), "MOE_CACHE_LS_BUILD"))
+    picks, conflicts = [], []
+    if use_env and env:
+        if env.isdigit() and int(env) >= LS_BUILD_MIN:
+            picks.append((int(env), "MOE_CACHE_LS_BUILD"))
+        elif env not in _LS_BUILD_WARNED:
+            _LS_BUILD_WARNED.add(env)
+            say(f"moe-cache: MOE_CACHE_LS_BUILD={env}: not understood (a llama.cpp build number of {LS_BUILD_MIN} or more, digits only, for example 12969): ignored", err=True)
+    pin = next((v for k, v in KNOWN_LLAMA_COMMITS.items() if commit and (commit.startswith(k) or k.startswith(commit))), None)
+    if pin is not None and pin != reported:
+        picks.append((pin, f"its commit {commit[:9]} = b{pin}, a llama.cpp pin CI builds"))
     if reported is not None and reported >= LS_BUILD_MIN:
-        picks.append((reported, "--version"))
+        trusted = pin is not None or reported >= LS_BUILD_TRUST_MIN
+        picks.append((reported, "--version" if trusted else "--version, untrusted"))
     tag = llama_base_tag(ls) if ls else ""
     if tag:
         picks.append((int(tag[1:]), "the kit note PATCHES-moe-cache.txt (" + tag + ")"))
-    if commit:
-        for k, v in KNOWN_LLAMA_COMMITS.items():
-            if commit.startswith(k) or k.startswith(commit):
-                picks.append((v, f"its commit {commit[:9]} = b{v}, a llama.cpp pin CI builds"))
-                break
+    if pin is not None and reported is not None and reported != pin:
+        conflicts.append(f"--version reports build {reported}")
+    if tag and picks and int(tag[1:]) != picks[0][0]:
+        conflicts.append(f"the kit note PATCHES-moe-cache.txt says {tag} (a llama-server swapped into a kit folder?)")
     if picks:
-        _LS_BUILD_SRC[ls] = (picks[0][1], reported, commit)
+        _LS_BUILD_SRC[ls] = (picks[0][1], reported, commit, conflicts)
         return picks[0][0]
-    _LS_BUILD_SRC[ls] = (None, reported, commit)
+    _LS_BUILD_SRC[ls] = (None, reported, commit, conflicts)
     return None
 
 
 def ls_build_note(ls):
-    """The plan-line text for where llama-server's build number came from: '' for a plain `--version` number (or one a test set), else e.g.
+    """Where llama-server's build number came from, for the plan lines: '' for a trusted `--version` number that nothing contradicts, else e.g.
     ' (build number from its commit 74e7f4465 = b12969, a llama.cpp pin CI builds; --version reports build 38)'; for an unknown build, the reason."""
-    src, reported, commit = _LS_BUILD_SRC.get(ls, (None, None, None))
+    src, reported, commit, conflicts = (_LS_BUILD_SRC.get(ls) or (None, None, None, []))
     rep = f"build {reported}" if reported is not None else "no build number"
-    if src and src != "--version":
-        return f" (build number from {src}; --version reports {rep})"
-    if not src and ls in _LS_BUILD_SRC:
+    hint = "MOE_CACHE_LS_BUILD=N names the build"
+    if src == "--version" and not conflicts:
+        return ""
+    if src == "--version, untrusted":
+        return (f" (from --version, build {reported}, commit {commit[:9] if commit else 'not given'}: under b{LS_BUILD_TRUST_MIN}, the oldest pin we know, with a commit we do not know; "
+                f"a shallow clone or a source tarball counts only the commits it has; {hint})")
+    if src:
+        return f" (build number from {src}; " + "; ".join(conflicts or [f"--version reports {rep}"]) + ")"
+    if ls in _LS_BUILD_SRC:
         return (f" (--version reports {rep}" + (f", commit {commit[:9]}" if commit else "") + ": not a usable build count (a shallow clone or a source tarball"
-                " counts only the commits it has) and not a pin CI builds; MOE_CACHE_LS_BUILD=N names the build)")
+                f" counts only the commits it has) and not a pin CI builds; {hint})")
     return ""
 
 
@@ -446,7 +465,7 @@ def find_llama_server(saved=None):
         good = [c for c in found if ls_api(c) in apis]
         if not good:
             return None
-        best = max(good, key=lambda c: (ls_build(c) or 0, os.path.getmtime(c)))
+        best = max(good, key=lambda c: (ls_build(c, use_env=False) or 0, os.path.getmtime(c)))
         hit(best, "a default folder")
         res["build"] = ls_build(best)
         res["others"] = [c for c in found if c != best]
@@ -483,7 +502,7 @@ def find_llama_server(saved=None):
         apis = shipped_apis()
         def rank(c):
             api = ls_api(c)
-            return (2 if (not apis or api in apis) and api else 1 if api is None else 0, ls_build(c) or 0, os.path.getmtime(c))
+            return (2 if (not apis or api in apis) and api else 1 if api is None else 0, ls_build(c, use_env=False) or 0, os.path.getmtime(c))
         best = max(found, key=rank) if len(found) > 1 else found[0]
         hit(best, "a default folder")
         res["build"] = ls_build(best)
@@ -568,7 +587,7 @@ def model_compat_stage(a, ls, model, argv=()):
             apis = shipped_apis()
             def rank(c):
                 api = ls_api(c)
-                return (2 if (not apis or api in apis) and api else 1 if api is None else 0, ls_build(c) or 0, os.path.getmtime(c))
+                return (2 if (not apis or api in apis) and api else 1 if api is None else 0, ls_build(c, use_env=False) or 0, os.path.getmtime(c))
             better = max(compat, key=rank) if len(compat) > 1 else compat[0]
             a.llama_server = better
             say(f"moe-cache: {ls_path} does not support this model's {what}; using {better} instead (--llama-server forces a specific binary)")
@@ -9487,6 +9506,10 @@ def ls_build_cached(ls):
     """ls_build, asked once per llama-server path (it runs `--version`, up to 20 s)."""
     if ls not in _LS_BUILD:
         _LS_BUILD[ls] = ls_build(ls)
+        note = ls_build_note(ls) if ls in _LS_BUILD_SRC else ""
+        if note:            # critic b0985538 L4: said once for the server this start uses, so every rule that reads the number (looped -ub, LOOP_FIT, hybrid CUDA) has its source
+            b = _LS_BUILD[ls]
+            say(f"moe-cache: llama-server build {'b' + str(b) if b else 'unknown'}{note}")
     return _LS_BUILD[ls]
 
 

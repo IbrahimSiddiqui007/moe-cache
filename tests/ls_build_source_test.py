@@ -58,7 +58,8 @@ check(n is None, f"MOE_CACHE_LS_BUILD=7 (not a real count) is ignored [got {n}]"
 os.environ.pop("MOE_CACHE_LS_BUILD", None)
 # 6. the old '--version' form and a missing binary
 n, note = build(fake("old", "version: 4567 (abcdef1)"))
-check(n == 4567 and note == "", f"old form 'version: 4567 (abc)': 4567 [got {n}]")
+check(n == 4567 and "untrusted" not in note and "under b12207" in note and "MOE_CACHE_LS_BUILD" in note,
+      f"old form 'version: 4567 (abcdef1)': 4567 is used, and the note says a number under the oldest pin with an unknown commit may be a short count [got {n}, {note!r}]")
 n, _ = build(os.path.join(tmp, "missing", "llama-server"))
 check(n is None, f"no binary: None [got {n}]")
 
@@ -101,6 +102,31 @@ note = [m for m in out if "build is unknown" in m]
 check(ub == "128" and note and "dense-bias rule" in note[0] and "MOE_CACHE_LS_BUILD" in note[0], f"unknown build: -ub 128, and a start line says why (no silent fallback) [got {ub}, {note}]")
 ub, why, out = loop_ub(fake("real", "version: 1.1.0-dev (build 12969, commit 74e7f4465)"))
 check(ub == "512" and not [m for m in out if "build is unknown" in m], f"real b12969: -ub 512, no unknown-build line [got {ub}]")
+
+# 9. critic b0985538 (L1-L5)
+said.clear()
+n, note = build(fake("short1000", "version: 1000 (74e7f44)"))
+check(n == 12969 and "commit 74e7f44 = b12969" in note and "build 1000" in note, f"L1: a shallow clone of 1000 commits of the pin: the pin wins over the number, printed [got {n}, {note!r}]")
+check(any(m.startswith("moe-cache: llama-server build b12969 (build number from its commit") for m in said), f"L4: the start line names the source once [said {said[-2:]}]")
+said.clear()
+n, note = build(fake("short1000u", "version: 1.1.0-dev (build 1000, commit 0badc0de1)"))
+check(n == 1000 and "under b12207" in note and "MOE_CACHE_LS_BUILD" in note and any("llama-server build b1000 (from --version" in m for m in said),
+      f"L1: 1000 with an unknown commit is used but not silently: the start line says it may be a short count [got {n}, {said[-1:]}]")
+os.environ["MOE_CACHE_LS_BUILD"] = "13000"
+p_a, p_b = fake("rank_a", "version: 1.1.0-dev (build 12969, commit 74e7f4465)"), fake("rank_b", "version: 1.1.0-dev (build 13565, commit 223a76a1f)")
+check(mc.ls_build(p_a) == 13000 == mc.ls_build(p_b) and mc.ls_build(p_a, use_env=False) == 12969 and mc.ls_build(p_b, use_env=False) == 13565,
+      "L2: MOE_CACHE_LS_BUILD names the server you run, the ranking of several servers reads their own numbers (use_env=False)")
+_rank_src = open(mc.__file__, encoding="utf-8").read()
+check(_rank_src.count("ls_build(c, use_env=False)") == 3 and "ls_build(c) or 0" not in _rank_src, "L2: the three server rankings call ls_build(c, use_env=False)")
+for bad in ("b12969", "7", "abc"):
+    os.environ["MOE_CACHE_LS_BUILD"] = bad; said.clear(); mc._LS_BUILD_WARNED.clear()
+    build(fake("unknown", "version: 1.1.0-dev (build 1, commit 5c1d42e)"))
+    check(any(f"MOE_CACHE_LS_BUILD={bad}: not understood" in m for m in said), f"L3: MOE_CACHE_LS_BUILD={bad} is not ignored silently [said {said[:1]}]")
+os.environ.pop("MOE_CACHE_LS_BUILD", None)
+n, note = build(fake("swapped", "version: 1.1.0-dev (build 38, commit 74e7f4465)", kit_note="llama.cpp b13565 + moe-cache patches 0004,0020 built in, switches off"))
+check(n == 12969 and "kit note PATCHES-moe-cache.txt says b13565" in note, f"L5: a kit note that disagrees with the binary's commit: the commit wins, the conflict is printed [got {n}, {note!r}]")
+n, note = build(fake("kitreal", "version: 1.1.0-dev (build 13565, commit 223a76a1f)", kit_note="llama.cpp b13565 + moe-cache patches 0004,0020 built in, switches off"))
+check(n == 13565 and note == "", f"a CI kit whose note, number and commit agree: no note [got {n}, {note!r}]")
 
 print(f"ls build source test: {'PASS' if not fails else 'FAIL (' + str(len(fails)) + ')'}")
 sys.exit(1 if fails else 0)
