@@ -8082,11 +8082,11 @@ def ot_cpu_managed_text(cmd, model):
     except Exception:
         r = None
     if not r:
-        return "the cache manages the expert tensors your -ot rule places on the CPU side (the rule or the file could not be read, so no size is given)"
+        return "the experts you placed on the CPU side are managed by the cache (the -ot rule or the file could not be read, so no size is given)"
     if not r["tensors"]:
-        return "your -ot rule places no expert tensor of this model on the CPU side, so the cache has nothing to manage from it"
+        return "the experts you placed on the CPU side are managed by the cache: your -ot rule places none of this model's expert tensors there"
     layers = sorted(r["by_layer"])
-    return f"the cache manages the {len(r['tensors'])} expert tensor(s) of {len(layers)} layer(s) your -ot rule places on the CPU side ({r['bytes'] / 2**30:.2f} GiB)"
+    return f"the experts you placed on the CPU side are managed by the cache ({len(r['tensors'])} expert tensor(s) of {len(layers)} layer(s), {r['bytes'] / 2**30:.2f} GiB)"
 
 
 def weights_ram_check(need, avail, total, *, ctx, ctx_user=False, stock_path=True, cpu_expert_bytes=0.0, kv_at=None, table_bytes=0.0):

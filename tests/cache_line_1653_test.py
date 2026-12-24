@@ -15,7 +15,7 @@ def check(name, ok):
 
 cmd = ["llama-server", "-m", "x.gguf", "-ot", r"blk\.(3|4|5)\.ffn_(up|down|gate)_exps\.weight=CPU"]
 t = mc.ot_cpu_managed_text(cmd, "/nonexistent.gguf")
-check("an unreadable file says so and gives no figure", "could not be read" in t and "GiB" not in t and "nothing to manage" not in t)
+check("an unreadable file says so and gives no figure", "could not be read" in t and "GiB" not in t and "nothing to manage" not in t and "the experts you placed on the CPU side are managed by the cache" in t)
 src = open(os.path.join(ROOT, "bin", "moe_cache.py")).read()
 seg = src[src.index('    elif ncmoe == "0":\n        if any(x in'):][:900]
 check("no -ot keeps the old sentence", "the cache has nothing to manage for this model/context" in seg and "ot_cpu_managed_text" in seg)
@@ -57,7 +57,7 @@ if os.path.exists(MODEL):
     for label, layers, types in cases:
         rule = r"blk\.(%s)\.ffn_(%s)_exps\.weight=CPU" % ("|".join(map(str, layers)), types)
         text = mc.ot_cpu_managed_text(["llama-server", "-m", MODEL, "-ot", rule], MODEL)
-        m = re.search(r"\(([0-9.]+) GiB\)", text)
+        m = re.search(r"([0-9.]+) GiB\)", text)
         want = indep(set(layers), types)
         check(f"{label}: line {m.group(1) if m else None} GiB vs header {want:.2f} GiB", bool(m) and abs(float(m.group(1)) - want) < 0.006)
 else:

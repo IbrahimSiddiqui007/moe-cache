@@ -68,7 +68,7 @@ for name in sorted(n for n in dir(logs) if n.startswith("PHRASE_") and n != "PHR
     text = getattr(logs, name)
     text = text[len("moe-cache: "):] if text.startswith("moe-cache: ") else text
     check(text in launcher, f"the launcher still prints logs.{name} ('{text[:50]}')")
-check("'all experts'} fit in your GPU memory" in launcher, "the launcher still prints logs.PHRASE_ALL_GPU (built from two parts)")
+check("all experts fit in your GPU memory" in launcher, "the launcher still prints logs.PHRASE_ALL_GPU (built from two parts)")
 
 check(logs.PHRASE_ALL_GPU not in logs.PHRASE_PLACED_CPU and logs.PHRASE_CACHED_LAYERS not in logs.PHRASE_PLACED_CPU, "the -ot variant of the all-on-GPU line has its own phrase")
 
