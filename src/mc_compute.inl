@@ -721,6 +721,28 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                 g_vram_watch.end_prompt();
             }
             s.cur_scan = mclru::is_scan_batch(n_tok, s.scan_tokens);
+            if (s.trace_f && s.trace_prompt && n_tok > 1) {        // PREFILL-940: one histogram record per prompt batch and layer (counts fit int16: a batch is at most 32767 tokens)
+                std::vector<std::pair<int16_t, int16_t>> hist;
+                for (size_t e = 0; e < used.size(); e++) {
+                    if (used[e] > 0) {
+                        hist.push_back({ (int16_t) e, (int16_t) std::min<int64_t>(used[e], 32767) });
+                    }
+                }
+                int16_t hdr[2] = { (int16_t) (-1 - s.tensors[tidx[0]]->layer), (int16_t) hist.size() };
+                bool bad = fwrite(hdr, sizeof(int16_t), 2, s.trace_f) != 2;
+                for (const auto & h : hist) {
+                    if (bad) {
+                        break;
+                    }
+                    const int16_t rec[2] = { h.first, h.second };
+                    bad = fwrite(rec, sizeof(int16_t), 2, s.trace_f) != 2;
+                }
+                if (bad) {
+                    fprintf(stderr, "moe-cache: expert-id trace: a write failed; the trace stops here, what was written is kept\n");
+                    std::fclose(s.trace_f);
+                    s.trace_f = nullptr;
+                }
+            }
             if (s.trace_f && n_tok == 1) {
                 int16_t hdr[2] = { (int16_t) s.tensors[tidx[0]]->layer, (int16_t) n_used };
                 bool bad = fwrite(hdr, sizeof(int16_t), 2, s.trace_f) != 2;     // (int16 ids: expert counts per layer stay far below 32767 in real models)
