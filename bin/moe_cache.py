@@ -4769,7 +4769,7 @@ def make_replan_2048(full_argv, plan):
         p3 = launch_plan(a3, e3, v3, machine=plan.machine, quiet=True)
         if p3.commit_refusal:
             return None
-        return p3.cmd, dict(os.environ, **dict(p3.env + p3.key_env))
+        return p3.cmd, child_environ(p3.env + p3.key_env)
     return _replan_2048
 
 
@@ -10578,6 +10578,17 @@ def model_train_ctx(model):
         return None
 
 
+_ENV_OT_FOLDED = False      # LAUNCHER-1692: _launch_plan copied LLAMA_ARG_OVERRIDE_TENSOR into the command as -ot; the servers and probes it starts must not also inherit the variable
+
+
+def child_environ(pairs):
+    """The environment of a llama-server (or probe) this launcher starts: ours plus the plan's pairs, without LLAMA_ARG_OVERRIDE_TENSOR once the plan has put its value on the command line."""
+    e = dict(os.environ, **dict(pairs))
+    if _ENV_OT_FOLDED:
+        e.pop("LLAMA_ARG_OVERRIDE_TENSOR", None)
+    return e
+
+
 def llama_arg_env_lines(cmd, environ=None):
     """LAUNCHER-1464 (trap 13): one WARNING per LLAMA_ARG_* variable that is set: overridden by a flag the launcher passes, or used by llama-server but not
     counted by the launcher's plan. -> list of lines (empty when none is set)."""
@@ -10597,8 +10608,8 @@ def llama_arg_env_lines(cmd, environ=None):
         if pos == "LLAMA_ARG_SPEC_TYPE" and pos in passed:      # critic 86226883 L2: --spec-type and LLAMA_ARG_SPEC_TYPE go through the same append handler: both are used
             out.append(f"moe-cache: {name}={environ[name]} is set and the launcher passes {passed[pos]} {arg_after(cmd, passed[pos]) or ''}".rstrip()
                        + ": llama-server adds the two lists together, so both are used (MTP is on if either has draft-mtp)")
-        elif name == "LLAMA_ARG_OVERRIDE_TENSOR" and pos in passed and (arg_after(cmd, passed[pos]) or "") == environ[name].strip():      # LAUNCHER-1692: taken as your -ot rule
-            out.append(f"moe-cache: {name} is set: taken as your -ot rule (planned, counted and named in the start line, as if it were given after --)")
+        elif name == "LLAMA_ARG_OVERRIDE_TENSOR" and _ENV_OT_FOLDED:
+            pass      # LAUNCHER-1692: said when it was folded into -ot
         elif pos in passed:
             v = arg_after(cmd, passed[pos]) or ""
             v = "" if re.match(r"--?[A-Za-z]", v) else v            # a switch (--jinja): the next token is another flag, not its value
@@ -11309,14 +11320,14 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
                     return {"ok": False, "error": f"not loaded: the commit check does not pass this plan with the f16 KV cache ({why[:120]})"}
         t_start = time.monotonic()
         cap = getattr(c, "load_cap", None)
-        r = (probe(c_cmd, dict(os.environ, **dict(c_env + key_env)), left_s, n, load_cap=cap) if cap and _takes_kw(probe, "load_cap")
-             else probe(c_cmd, dict(os.environ, **dict(c_env + key_env)), left_s, n))
+        r = (probe(c_cmd, child_environ(c_env + key_env), left_s, n, load_cap=cap) if cap and _takes_kw(probe, "load_cap")
+             else probe(c_cmd, child_environ(c_env + key_env), left_s, n))
         if not r.get("ok") and r.get("kv_abort") and not kv_f16[0] and "kv" not in locked:       # a KV type the user gave (or --exact) is never changed
             new_cmd, was = kv_retry_cmd(c_cmd)
             if was and (fits is None or fits(new_cmd, c_env)[0]):
                 say_fn(f"moe-cache: auto-tune: llama.cpp aborted at load with the {was} KV cache (known: stock llama-server on Granite 1B): the plans are measured with the f16 KV cache from here, like the start's own retry")
                 kv_f16[0] = True
-                r = probe(new_cmd, dict(os.environ, **dict(c_env + key_env)), left_s - (time.monotonic() - t_start), n)
+                r = probe(new_cmd, child_environ(c_env + key_env), left_s - (time.monotonic() - t_start), n)
         return r
     res = at.tune(cands, run, agent=bool(a.agent), say=lambda t: say_fn("moe-cache: auto-tune:   " + t), progress=lambda t: say_fn("moe-cache: auto-tune: " + t),
                   walk=walk, check=walk_check, floor=_max_floor(getattr(a, "walk_floor", None), edge_floor),
@@ -12173,9 +12184,17 @@ def _launch_plan(a, extra, argv, machine):
                 f"{a.ctx or (65536 if a.agent else 8192)} tokens while llama-server runs the model's own length; pass --ctx N instead", err=True)
     _ub = a.ub if str(a.ub).isdigit() else arg_after(extra, "-ub", "--ubatch-size")
     a.plan_ub = int(_ub) if _ub and str(_ub).isdigit() else None          # LAUNCHER-1131 F1: the user's own -ub (None: the dense plan runs at llama.cpp's default 512)
-    env_ot = (os.environ.get("LLAMA_ARG_OVERRIDE_TENSOR") or "").strip()      # LAUNCHER-1692 (rule 8): llama-server reads this variable like -ot, so it is YOUR placement: planned, counted and named in the start line, as if given after --
-    if env_ot and not a.exact and not any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra):
-        extra = list(extra) + ["-ot", env_ot]
+    global _ENV_OT_FOLDED
+    _ENV_OT_FOLDED = False
+    env_ot = os.environ.get("LLAMA_ARG_OVERRIDE_TENSOR") or ""      # LAUNCHER-1692 (rule 8): the RAW value, as llama-server parses it (a whitespace-only value is not "unset": llama-server stops on it, and so does the same text as a flag)
+    if env_ot and not a.exact:
+        # llama-server (common/arg.cpp, b13565) handles every variable BEFORE the command line and -ot APPENDS: with the variable AND an -ot after -- both lists are used, the variable's rules first (the first matching rule wins).
+        # So the variable's rules go first in extra, the plan counts both in that order, and child_environ() leaves the variable out of what the server and the probes inherit, so llama-server sees each rule once, exactly as planned.
+        had_flag = any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra)
+        _ENV_OT_FOLDED = True       # child_environ() leaves the variable out of every environment a server or probe of this launcher gets
+        extra = ["-ot", env_ot] + list(extra)
+        say("moe-cache: LLAMA_ARG_OVERRIDE_TENSOR is set" + (" and -ot is given after --: llama-server uses both lists, the variable's rules first (the first matching rule wins); the plan counts both in that order"
+                                                              if had_flag else ": taken as your -ot rule (planned, counted and named in the start line, as if it were given after --)"))
     user_extra = list(extra)             # LAUNCHER-994: what the user gave after `--` (the stages below add their own flags to extra); the auto-tune leaves those settings alone
     if "port" in user_flags and user_flags["port"] != a.port:
         say(f"moe-cache: port {user_flags['port']} from the flags after '--' (the health checks, warm sessions and agent snippets use it)")
@@ -12675,7 +12694,7 @@ def run_launch_plan(plan):
         say(f"moe-cache: auto-tune: llama-server did not come up with the picked plan {t.get('picked')} (exit {rc}): the pick is marked bad and the plan as it is starts once; "
             "--retune measures again", err=True)
         cmd, env = new
-        return new[0], dict(os.environ, **dict(env + key_env))
+        return new[0], child_environ(env + key_env)
     try:
         _LOAD_RECORDER[0] = make_load_recorder(plan)          # every load is a measurement (planner map fix 1)
     except Exception:
@@ -12683,14 +12702,14 @@ def run_launch_plan(plan):
     pkw = {}
     START_CHECK_DONE.set()
     try:
-        pcfg = start_check_config(a, cmd, dict(os.environ, **dict(env + key_env)), model, port, api_key, extra, (a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")))
+        pcfg = start_check_config(a, cmd, child_environ(env + key_env), model, port, api_key, extra, (a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")))
         if pcfg:
             START_CHECK_DONE.clear()           # N1: set again by probe_check when it has finished
             pkw = {"probe": pcfg["probe"], "probe_retry": pcfg["retry"]}
     except Exception as e:            # never block a start by the check's own setup
         say(f"moe-cache: start check not set up ({type(e).__name__}: {e}); the server starts without it", err=True)
     release_setup_job_windows()          # critic 644ebfd7 M1: setup is over, the launcher's own job stops killing on close (llama-server gets its own job)
-    return run_child(cmd, dict(os.environ, **dict(env + key_env)), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
+    return run_child(cmd, child_environ(env + key_env), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
                      allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=bool(getattr(plan, "mtp_added", False)), **pkw)
 
 
@@ -12707,7 +12726,7 @@ def start_check_known_bad(a, plan):
     import moe_cache_probe as pr
     if a.dry_run or a.plan_json:
         return False
-    env = dict(os.environ, **dict(plan.env + plan.key_env))
+    env = child_environ(plan.env + plan.key_env)
     if not pr.applies(plan.cmd, env, disabled=bool(getattr(a, "no_probe", False))):
         return False
     ub_asked = a.ub if a.ub != "auto" else arg_after(plan.extra, "-ub", "--ubatch-size")
@@ -12829,7 +12848,7 @@ def start_check_mtp_bad(a, plan):
     import moe_cache_probe as pr
     if a.dry_run or a.plan_json or getattr(a, "mtp", None) is not None or not getattr(a, "mtp_launcher_args", None):
         return False
-    env = dict(os.environ, **dict(plan.env + plan.key_env))
+    env = child_environ(plan.env + plan.key_env)
     if not pr.applies(plan.cmd, env, disabled=bool(getattr(a, "no_probe", False))):
         return False
     return pr.cache_get(CACHE_DIR, pr.cache_key(plan.model, plan.cmd, env)) == "mtp-bad"
