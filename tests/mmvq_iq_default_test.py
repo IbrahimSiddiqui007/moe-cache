@@ -111,6 +111,19 @@ except Exception:
     rows = {}
 check((rows.get("mmvq_iq") or {}).get("value") == "off" and "--exact" in str((rows.get("mmvq_iq") or {}).get("why", rows.get("mmvq_iq"))), f"plan-json with --exact: the row is off and says --exact: {rows.get('mmvq_iq')}")
 
+# a user's own GGML_VK_MMVQ_IQ=1 shows as its value in the plan row, never as "off" (the 12-24 laptop A/B printed "off" for it)
+os.environ["GGML_VK_MMVQ_IQ"] = "1"
+try:
+    r = lp.run_case("linux_vk_nv", ["--vram", "7.5", "--ram", "32", "--ctx", "65536"], [], Q, tmpd, flag="--plan-json")
+finally:
+    os.environ.pop("GGML_VK_MMVQ_IQ", None)
+try:
+    js = json.loads(r["stdout"][r["stdout"].index("{"):])
+    rows = {x["setting"]: x for x in (js.get("settings") or {}).get("settings", js.get("settings") or [])}
+except Exception:
+    rows = {}
+check((rows.get("mmvq_iq") or {}).get("value") == "1" and (rows.get("mmvq_iq") or {}).get("source") == "user", f"plan-json with your own GGML_VK_MMVQ_IQ=1: the row says 1, source user: {rows.get('mmvq_iq')}")
+
 mc.llama_patch_codes = real_codes
 print(f"{'FAIL' if fails else 'PASS'}: mmvq_iq_default_test ({len(fails)} failed)")
 sys.exit(1 if fails else 0)
