@@ -61,6 +61,17 @@ check(rr.room_ceiling(d2, "GPU S", now=1001) == 13200, "paging with dedicated ne
 rr.room_learn(d2, "GPU S", 11000, 0, now=2000, room_mib=15000)
 check(rr.room_ceiling(d2, "GPU S", now=2001) is None, "a pre-load room clearly above the ceiling: the ceiling goes")
 open(os.path.join(d, "gpu_room.json"), "w").write("not json")
+dp = os.path.join(TMP, "pinned_1744")
+check(rr.room_learn(dp, "GPU P", 13200, 663, now=1000, room_mib=13505) is True, "LAUNCHER-1744 F3: before, the PC's 663 MiB of pinned host buffers alone read as paging")
+dp2 = os.path.join(TMP, "pinned_1744b")
+check(rr.room_learn(dp2, "GPU P", 13200, 663, now=1000, room_mib=13505, pinned_mib=663.0) is False and rr.room_ceiling(dp2, "GPU P", now=1001) is None, "LAUNCHER-1744 F3: with the pinned sizes known they are subtracted: no paging, no ceiling")
+check(rr.room_learn(dp2, "GPU P", 13200, 1100, now=1000, room_mib=13505, pinned_mib=663.0) is True, "LAUNCHER-1744 F3: 437 MiB beyond the pinned buffers is still paging")
+said_p = []
+rd = iter(["\\GPU Process Memory(pid_5_luid_0x0_0x1_phys_0)\\Dedicated Usage|13841203200;\\GPU Process Memory(pid_5_luid_0x0_0x1_phys_0)\\Shared Usage|1153433600"] * 3)
+kp = [0]
+rr.watch_room(5, "GPU Q", os.path.join(TMP, "q"), said_p.append, lambda: (kp.__setitem__(0, kp[0] + 1) or kp[0] < 8), lambda: True, sampler=lambda pid: next(rd, ""), sleep=lambda s: None,
+              room_mib=13505, pinned=lambda: 663.0)
+check(any("paging" in m and "437 MiB" in m for m in said_p), f"LAUNCHER-1744 F3: the paging line names the MiB beyond the pinned buffers ({said_p[:1]})")
 check(rr.room_ceiling(d, "GPU A") is None and rr.room_learn(d, "GPU A", 13000, 900) is True and rr.room_ceiling(d, "GPU A") == 13000, "a damaged store file is ignored and replaced")
 
 # --- the watcher ---

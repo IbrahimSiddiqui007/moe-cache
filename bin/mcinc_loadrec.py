@@ -92,7 +92,8 @@ def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, c
     def run():
         try:
             (watch or rr.watch_room)(pid, dev, cache_dir, lambda m: say(m, err=True), alive, lambda: seen.get("ready"),
-                                     room_mib=real_room.get("room_mib"), others_mib=real_room.get("others_mib"), on_reading=first_reading)
+                                     room_mib=real_room.get("room_mib"), others_mib=real_room.get("others_mib"), on_reading=first_reading,
+                                     **({"pinned": lambda: pinned_now(seen)} if watch is None else {}))
         except Exception as e:
             if only and not done:
                 say(f"moe-cache: GPU overhead: not learned for this load (the GPU room watch stopped: {type(e).__name__}: {e}){tail}", err=True)
@@ -327,6 +328,98 @@ def guard_child(f):
     return run
 
 
+WATCH_OFF = []        # LAUNCHER-1744: "--no-vram-watch" / "--no-stall-watch" as given on this command line
+
+
+def watches_start(cmd, env, p, seen, port, windows=None, thread=True, http_get=None, others=None, sampler=None, sleep=None, clock=None):
+    """LAUNCHER-1744: the GPU spill watch (Windows; planner/vram_watch.py) and the stall heartbeat (every platform; planner/stall_watch.py) for a running server. Both warn only.
+    seen["watch_feed"]: the functions the reader thread gives every server line; seen["vram_state"]: the spill watch's state (its summary is said at the end).
+    windows, thread, http_get, others, sampler, sleep and clock are for tests. Never raises."""
+    windows = WINDOWS if windows is None else windows
+    feeds = []
+    seen["watch_feed"] = feeds
+    try:
+        planner_path()
+        import vram_watch as vw
+        import stall_watch as sw
+    except Exception as e:
+        say(f"moe-cache: GPU spill watch and stall heartbeat: not started ({type(e).__name__}: {e})", err=True)
+        return None
+    alive = lambda: p.poll() is None
+    sayw = lambda m: say(m, err=True)
+    cmds = [str(x) for x in cmd]
+    try:
+        gpu = not ("--device" in cmds and arg_after(cmds, "--device") == "none")
+        if windows and gpu:
+            pinned = vw.Pinned()
+            seen["pinned"] = pinned                # also read by the opt-in paging watch (real_room.watch_room, plan F3), so fed with the spill watch off too
+            feeds.append(pinned.feed)
+            if vw.enabled(WATCH_OFF):
+                st = {}
+                seen["vram_state"] = st
+                def ready_v():
+                    if not seen.get("ready"):
+                        return False
+                    if "said" not in st:           # llama.cpp's pinned buffers are all printed by now (the ready line of LAUNCHER-1716 came before ready)
+                        st["said"] = True
+                        pinned_now(seen)
+                        sayw(vw.start_line(True, True, pinned.known))
+                    return True
+                def others_now():
+                    import gguf_plan as gp
+                    return gp.others_dedicated_mib(gp.counters_text(), exclude_pid=p.pid)
+                vw.start(p.pid, sayw, alive, ready_v, pinned, thread=thread, room_mib=REAL_ROOM.get("room_mib"), ncmoe=arg_after(cmds, "--n-cpu-moe", "-ncmoe"),
+                         others=others or others_now, state=st, sampler=sampler, sleep=sleep, clock=clock)
+            else:
+                sayw(vw.start_line(True, False))
+        if port:
+            if sw.enabled(WATCH_OFF):
+                try:
+                    ub = int(arg_after(cmds, "-ub", "--ubatch-size") or 512)
+                except ValueError:
+                    ub = 512
+                w = sw.StallWatch(ub=ub)
+                sleep_s = arg_after(cmds, "--sleep-idle-seconds")
+                if sleep_s is not None and str(sleep_s).strip() != "-1":
+                    # critic F1 (compact-1 on 79add7c3): /slots waits for a sleeping server to wake (b13565 server-context.cpp get_slots: create_response() without
+                    # bypass_sleep) and resets its idle clock, so a poll would wake it and keep it awake: no /slots requests when the user asked for idle sleep.
+                    w.start_log_only(f"--sleep-idle-seconds {sleep_s}: a /slots request would wake the server and keep it awake")
+                key = arg_after(cmds, "--api-key") or (env or {}).get("LLAMA_API_KEY") or (env or {}).get("LLAMA_ARG_API_KEY")
+                get = http_get or (lambda: http(f"http://127.0.0.1:{port}/slots", api_key=key, timeout=sw.SLOTS_TIMEOUT_S))
+                feeds.append(lambda line: w.feed_log(time.monotonic(), line))
+                seen["stall_watch"] = w
+                sw.start(w, get, sayw, alive, lambda: seen.get("ready"), thread=thread, sleep=sleep, clock=clock)
+            else:
+                sayw(sw.start_line(False))
+    except Exception as e:
+        say(f"moe-cache: GPU spill watch / stall heartbeat: stopped at start ({type(e).__name__}: {e})", err=True)
+    return True
+
+
+def pinned_now(seen):
+    """LAUNCHER-1744: the server's pinned host buffers in MiB (llama.cpp's _Host lines + the plugin's total), or None when not known (no buffer sizes at this log level,
+    or not ready yet). seen["pinned"] is fed by the reader thread (watches_start)."""
+    pin = seen.get("pinned")
+    if pin is None or not seen.get("ready"):
+        return None
+    if not getattr(pin, "llama_set", False):
+        pin.set_llama(seen.get("host_buf") or [], bool(seen.get("any_buf")))
+        pin.llama_set = True
+    return pin.total() if pin.known else None
+
+
+def watches_end(seen):
+    """LAUNCHER-1744 V2-5: the spill watch's summary line when the server ends (by itself, a crash, or a stop we asked for). Never raises."""
+    try:
+        planner_path()
+        import vram_watch as vw
+        ln = vw.summary_line(seen.get("vram_state"))
+        if ln:
+            say(ln, err=True)
+    except Exception:
+        pass
+
+
 @guard_child
 def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sleep=False, final=False, mtp_added=None, probe=None):
     """Run llama-server as a child (so helper threads can keep working), pass Ctrl-C / SIGTERM on and return its exit code.
@@ -476,6 +569,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         shown = LineFilter()
         plugin_held_mib = [None]
         for line in iter(p.stderr.readline, b""):
+            for f in seen.get("watch_feed") or ():         # LAUNCHER-1744: the spill watch's pinned lines, the heartbeat's progress and device-lost lines
+                try:
+                    f(line)
+                except Exception:
+                    pass
             if b"ggml_" in line:
                 try:
                     note_backend_line(line.decode(errors="replace"), seen)       # LAUNCHER-1630: which backend and devices ran (the driver-crash line is for one case only)
@@ -598,6 +696,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     pump_t = threading.Thread(target=pump, daemon=True)
     pump_t.start()
     room_watch_start(rec, cmd, p.pid, seen, lambda: p.poll() is None)      # LAUNCHER-1131 paging detector and load measurement; LAUNCHER-1690 the Windows overhead
+    watches_start(cmd, env, p, seen, port)                                 # LAUNCHER-1744: GPU spill watch (Windows) and stall heartbeat, warn only
     if port:
         def check():       # seen["ready"] for every engine (LAUNCHER-1045 needs it for stock runs too); the plugin warnings only when the plugin was meant to load
             while True:    # no cap: a model that loads in 20 minutes is ready then, and a crash hours later must not look like "never came up"
@@ -681,6 +780,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     seen["user_escalated"] = escalated[0]
     release_awake()
     pump_t.join(timeout=5)             # the last lines llama-server printed (why it stopped) come before the launcher's own verdict
+    watches_end(seen)                  # LAUNCHER-1744 V2-5: the spill watch's summary, also after a kill or a crash
     if rec is not None:
         try:
             rec.finish()                       # the exit table (what was really held) or the size a failed load asked for
