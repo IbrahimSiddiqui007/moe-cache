@@ -68,5 +68,5 @@ fn emitted_bundles() {
         assert_eq!(joined(&b.expected.stream, "out"), b.expected.stdout, "{}: plan-json stream vs stdout", p.display());
         n += 1;
     }
-    assert_eq!(n, 252, "expected 252 bundles");
+    assert_eq!(n, 264, "expected 264 bundles");
 }

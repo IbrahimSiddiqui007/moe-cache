@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LAUNCHER-1747 A.1: the launch-plan contract v1 (rust/moe-cache-cli/CONTRACT.md), checked on every golden run.
 The cases x 2 fake machines of tests/launch_plan_test.py run with --plan-json on the synthetic header and on the Qwen3.6-35B-A3B-UD-IQ3_XXS header twin
-(264 runs since the 3 preset cases, 12-26; the Rust samples under contract/samples hold the 252 of before; through that test's own run_case, so this test follows its fakes when they move). Every plan must validate against
+(264 runs, through that test's own run_case, so this test follows its fakes when they move). Every plan must validate against
 rust/moe-cache-cli/contract/launch_plan.v1.schema.json (a key added, removed or retyped fails until the schema is changed on purpose), every refusal must
 leave no plan and one "SystemExit:" line, and the machine-facts files rust/moe-cache-cli/contract/facts/*.v1.json must equal what the fake machines answer
 (the input half of the contract, read by the Rust side). CPU only, no download.
