@@ -1010,9 +1010,46 @@ def smi_gap_gib(free_source=None):
     return SMI_FREE_GAP_GIB if free_source == "nvidia-smi-free" else SMI_GAP_GIB
 
 
+SMI_TTL_S = 2.0          # LAUNCHER-1752: how long one nvidia-smi reading is shared by the stages of one plan
+_SMI = []                # [(time, rows)] of the last shared query, or empty
+
+
+def smi_forget():
+    """Drop the shared nvidia-smi reading: the next ask runs nvidia-smi again (the launcher calls it where it wants fresh numbers: list_devices(ttl=0),
+    the re-plan after a failed load)."""
+    _SMI.clear()
+
+
+def smi_rows():
+    """One nvidia-smi query for everything the plan reads from it (memory total / free / used in MiB, name, driver), shared for SMI_TTL_S seconds
+    (LAUNCHER-1752: a dry run started nvidia-smi six times, ~85 ms on the laptop). -> [{"total", "free", "used", "name", "driver"}] per GPU, or None when
+    nvidia-smi is missing or does not answer this query (an old one without memory.free: the callers fall back to their own queries). A failed query is not kept."""
+    import time
+    if _SMI and time.monotonic() - _SMI[0][0] < SMI_TTL_S:
+        return _SMI[0][1]
+    _SMI.clear()
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total,memory.free,memory.used,name,driver_version", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, errors="replace", timeout=5)
+        rows = []
+        for line in out.stdout.strip().splitlines():
+            tot, free, used, rest = (x.strip() for x in line.split(",", 3))
+            name, _, driver = rest.rpartition(",")
+            rows.append({"total": float(tot), "free": float(free), "used": float(used), "name": name.strip(), "driver": driver.strip()})
+        if out.returncode != 0 or not rows:
+            return None
+    except Exception:
+        return None
+    _SMI.append((time.monotonic(), rows))
+    return rows
+
+
 def nvidia_total_free_bytes():
     """(total, free, how) bytes of the first NVIDIA GPU (how: "memory.free" or "total minus used"), or None. LAUNCHER-1313: free is the driver's OWN memory.free; total - used overstates it by the driver's reserve
     (RTX 4060 8 GB: 8071 MiB by subtraction, 7742 MiB memory.free). Fallback when memory.free cannot be read (very old nvidia-smi): total - used, which is labelled 'total minus used' in `how`."""
+    rows = smi_rows()
+    if rows and rows[0]["free"] is not None:               # LAUNCHER-1752: the one shared query answers (one nvidia-smi start per plan instead of six)
+        return rows[0]["total"] * 1048576, rows[0]["free"] * 1048576, "memory.free"
     for fields, how in (("memory.total,memory.free", "memory.free"), ("memory.total,memory.used", "total minus used")):
         try:
             out = subprocess.run(["nvidia-smi", "--query-gpu=" + fields, "--format=csv,noheader,nounits"], capture_output=True, text=True, errors="replace", timeout=5).stdout
@@ -1464,12 +1501,16 @@ def gpu_identity():
     if _GPU_ID:
         return _GPU_ID[0]
     ident = ""
-    try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"], capture_output=True, text=True, errors="replace", timeout=5)
-        if out.returncode == 0 and out.stdout.strip():
-            ident = "nvidia:" + ";".join(out.stdout.strip().splitlines())
-    except Exception:
-        pass
+    rows = smi_rows()
+    if rows and all(r["name"] and r["driver"] for r in rows):       # LAUNCHER-1752: the same text as `--query-gpu=name,driver_version --format=csv,noheader` ("NAME, DRIVER" per GPU)
+        ident = "nvidia:" + ";".join(f"{r['name']}, {r['driver']}" for r in rows)
+    else:
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"], capture_output=True, text=True, errors="replace", timeout=5)
+            if out.returncode == 0 and out.stdout.strip():
+                ident = "nvidia:" + ";".join(out.stdout.strip().splitlines())
+        except Exception:
+            pass
     if not ident:
         ids = []
         for card in sorted(glob.glob("/sys/class/drm/card[0-9]*/device")):

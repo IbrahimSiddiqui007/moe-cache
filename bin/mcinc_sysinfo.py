@@ -512,6 +512,14 @@ def cpu_only_decision(forced, extra, listing, vram_given=False):
 def nvidia_reports():
     """True when nvidia-smi exists and reports at least one GPU's free memory."""
     try:
+        planner_path()
+        import gguf_plan
+        rows = gguf_plan.smi_rows()          # LAUNCHER-1752: the shared reading the planner uses next
+        if rows:
+            return rows[0]["free"] is not None
+    except Exception:
+        pass
+    try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         return out.returncode == 0 and out.stdout.strip()[:1].isdigit()
     except Exception:
@@ -619,6 +627,8 @@ def list_devices(ls, ttl=60.0):
     A failed or empty run is not cached: a server still unpacking may answer nothing once and fine the next time."""
     hit = _LIST_DEVICES_CACHE.get(ls)
     now = time.time()
+    if ttl <= 0 and "gguf_plan" in sys.modules:      # LAUNCHER-1752: a caller that wants fresh GPU numbers gets a fresh nvidia-smi reading too
+        sys.modules["gguf_plan"].smi_forget()
     if hit and now - hit[0] < ttl:
         return hit[1]
     try:
