@@ -190,8 +190,11 @@ with tempfile.TemporaryDirectory() as t:
     runs, _, txt, code = gate(["--no-plugin"], os.path.join(t, "np2"), parent=DIRTY, floor=True, stock_active=True)
     check(code == 2 and "plugin was active in the" in txt, "--no-plugin: an arm that still shows the plugin fails the gate (checked in every arm)")
     runs, _, txt, code = gate(HO, os.path.join(t, "fl"), floor=True)
+    check(len(runs) == 3 and "MOE_CACHE_GGUF" not in runs[2][1] and "GGML_SCHED_HANDOVER" not in runs[2][1] and code is None,
+          "stock base: the floor arm reruns the stock base (no plugin, no candidate switch; TOOLS-1738)")
+    runs, _, txt, code = gate(["--base-lib"] + HO, os.path.join(t, "flb"), floor=True)
     check(len(runs) == 3 and "MOE_CACHE_GGUF" in runs[2][1] and "GGML_SCHED_HANDOVER" not in runs[2][1] and code is None,
-          "plugin floor arm: the plugin without the candidate's switch, and checked for plugin activity")
+          "--base-lib: the floor arm reruns the plugin base (the plugin without the candidate's switch), checked for plugin activity")
     runs, _, txt, code = gate(HO, os.path.join(t, "fl2"), floor=True, plugin_seen=False)
     check(code == 2 and "not active in the candidate run" in txt, "plugin arms: a run without the plugin fails")
     # critic 7d636f2a high 2: credentials stay out of the manifest and gate.json

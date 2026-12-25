@@ -617,7 +617,7 @@ def main():
             if a.plugin_base and plugin_mode(btxt) != WANT_MODE:
                 if os.path.isfile(tmp):
                     os.replace(tmp, base + ".VOID")
-                print(f"FAIL: the plugin was not active in {WANT_MODE} in the base run (--base-lib; seen: {plugin_mode(btxt)}); its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
+                print(f"FAIL: the plugin was not active in the base run (--base-lib; wanted {WANT_MODE}, seen: {plugin_mode(btxt)}); its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
             if not a.plugin_base and re.search(r"moe-cache: (cache mode|pass-through mode)", btxt or ""):
                 if os.path.isfile(tmp):
                     os.replace(tmp, base + ".VOID")
@@ -670,7 +670,7 @@ def main():
             s_out, blog = serve_and_run_tasks(a, base_env, [], "plugin_base" if a.plugin_base else "stock", a.port, drop=base_drop)
             if a.plugin_base and plugin_mode(blog) != WANT_MODE:
                 os.replace(s_out, s_out + ".VOID")
-                print(f"FAIL: the plugin was not active in {WANT_MODE} in the base server (--base-lib; seen: {plugin_mode(blog)}); its answers were moved to .VOID"); sys.exit(2)
+                print(f"FAIL: the plugin was not active in the base server (--base-lib; wanted {WANT_MODE}, seen: {plugin_mode(blog)}); its answers were moved to .VOID"); sys.exit(2)
             if not a.plugin_base and re.search(r"moe-cache: (cache mode|pass-through mode)", blog or ""):
                 os.replace(s_out, s_out + ".VOID")
                 print("FAIL: the plugin was active in the STOCK base server; its answers were moved to .VOID"); sys.exit(2)
