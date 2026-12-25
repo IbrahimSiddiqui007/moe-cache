@@ -1,6 +1,7 @@
 {
  "cgroup_mem_limit": null,
  "cpu_hybrid_sysfs": false,
+ "default_llama_server": "<TMP>/llama-server",
  "files": {
   "llama_server": "",
   "plugin_lib": "MOE_CACHE_GPU_BLOCK_CAP_MIB (\"moe-cache-api=3\" for the @oldplugin cases)"
@@ -40,6 +41,7 @@
  },
  "python_cmd": "python3",
  "schema": 1,
+ "stored_key": "TESTKEY-xxxxxxxxxxxxxxxxxxxxxxxx",
  "vk_cache_cap": [
   null,
   null

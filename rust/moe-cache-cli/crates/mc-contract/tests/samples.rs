@@ -48,7 +48,12 @@ fn facts_files_parse() {
 
 #[test]
 fn emitted_bundles() {
-    let Ok(dir) = std::env::var("MC_BUNDLES") else { return };
+    // critic b6568ea4 F5: in CI the bundles are required (a silent skip would read as a pass); locally the test is skipped without MC_BUNDLES
+    let Ok(dir) = std::env::var("MC_BUNDLES") else {
+        assert!(std::env::var("CI").is_err(), "CI is set but MC_BUNDLES is not: run tests/launch_plan_contract_test.py --emit DIR first");
+        eprintln!("emitted_bundles: skipped (no MC_BUNDLES)");
+        return;
+    };
     let mut n = 0;
     for e in fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
@@ -56,6 +61,11 @@ fn emitted_bundles() {
         if let Some(plan) = &b.expected.plan {
             mc_contract::check_plan(plan).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         }
+        // the interleaved stream holds exactly the two recorded streams (what a Rust run will be compared on)
+        let joined = |st: &[(String, String)], tag: &str| st.iter().filter(|(t, _)| t == tag).map(|(_, x)| x.as_str()).collect::<String>();
+        assert_eq!(joined(&b.dry_run.stream, "out"), b.dry_run.stdout, "{}: dry-run stream vs stdout", p.display());
+        assert_eq!(joined(&b.dry_run.stream, "err"), b.dry_run.stderr, "{}: dry-run stream vs stderr", p.display());
+        assert_eq!(joined(&b.expected.stream, "out"), b.expected.stdout, "{}: plan-json stream vs stdout", p.display());
         n += 1;
     }
     assert_eq!(n, 252, "expected 252 bundles");

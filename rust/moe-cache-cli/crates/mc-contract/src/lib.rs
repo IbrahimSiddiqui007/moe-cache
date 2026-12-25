@@ -193,6 +193,8 @@ pub struct MachineFacts {
     pub ldd: String,
     pub vk_cache_cap: (Value, Value),
     pub python_cmd: String,
+    pub stored_key: String,
+    pub default_llama_server: String,
     pub free_vram_bytes: Option<u64>,
     pub gpu_total_free_bytes: (Option<u64>, Option<u64>),
     pub planner_answer: Value,
@@ -250,14 +252,26 @@ pub struct Expected {
 /// (tests/launch_plan_contract_test.py field_identical is the Python twin).
 pub fn field_identical(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64(), x.as_u64(), y.as_u64()) {
-            (Some(p), Some(q), _, _) => p == q,
-            (_, _, Some(p), Some(q)) => p == q,
-            _ => x.as_f64() == y.as_f64(),
-        },
+        (Value::Number(x), Value::Number(y)) => numbers_equal(x, y),
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| field_identical(p, q)),
         (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| field_identical(v, w))),
         _ => a == b,
+    }
+}
+
+/// Exact, as Python compares int and float (critic b6568ea4 F10: through f64, 2^53 + 1 would equal 2^53.0).
+fn numbers_equal(x: &Number, y: &Number) -> bool {
+    fn int(n: &Number) -> Option<i128> {
+        n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from))
+    }
+    fn float_as_int(f: f64) -> Option<i128> {
+        (f.is_finite() && f.fract() == 0.0 && f.abs() < 1.7e38).then(|| f as i128)
+    }
+    match (int(x), int(y)) {
+        (Some(p), Some(q)) => p == q,
+        (Some(p), None) => y.as_f64().and_then(float_as_int) == Some(p),
+        (None, Some(q)) => x.as_f64().and_then(float_as_int) == Some(q),
+        (None, None) => x.as_f64() == y.as_f64(),
     }
 }
 
@@ -279,5 +293,8 @@ mod tests {
         assert!(!field_identical(&json!({"a": 1}), &json!({"a": "1"})));
         assert!(!field_identical(&json!({"a": 1}), &json!({"a": 1, "b": null})));
         assert!(!field_identical(&json!([true]), &json!([1])));
+        assert!(!field_identical(&json!(9007199254740993u64), &json!(9007199254740992.0)), "2^53 + 1 is not 2^53");
+        assert!(field_identical(&json!(9007199254740992u64), &json!(9007199254740992.0)));
+        assert!(!field_identical(&json!(1), &json!(1.5)));
     }
 }

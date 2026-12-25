@@ -7,6 +7,7 @@ leave no plan and one "SystemExit:" line, and the machine-facts files rust/moe-c
 (the input half of the contract, read by the Rust side). CPU only, no download.
    python3 tests/launch_plan_contract_test.py                 check
    python3 tests/launch_plan_contract_test.py --write-facts   rewrite the facts files from the fake machines (a contract change: say so in CONTRACT.md)
+   python3 tests/launch_plan_contract_test.py --write-env     record the environment names (a drift NOTE otherwise)
    python3 tests/launch_plan_contract_test.py --emit DIR      also write one bundle per run (argv, facts name, expected rc/stdout/stderr/calls/plan) for the Rust parity harness"""
 import io, json, os, sys, tempfile
 
@@ -73,6 +74,7 @@ def machine_facts(name, tmp):
             "list_devices": mc.list_devices(ls), "list_devices_env": list(mc.list_devices_env(ls, {})), "nvidia_reports": mc.nvidia_reports(),
             "ls_found_line": mc.ls_found_line(ls), "ls_looked": mc.ls_looked(), "ls_api": mc.ls_api(ls), "lib_api": mc.lib_api("lib"),
             "ldd": mc.ldd(ls), "vk_cache_cap": list(mc.vk_cache_cap(ls, "m")), "python_cmd": mc.python_cmd(),
+            "stored_key": mc.stored_key(), "default_llama_server": mc.default_llama_server().replace(tmp, "<TMP>"),
             "free_vram_bytes": lp.gguf_plan.free_vram_bytes(), "gpu_total_free_bytes": list(lp.gguf_plan.gpu_total_free_bytes()),
             "planner_answer": mc.planner_answer("m", 8192), "llama_server_help": help_out,
             "cgroup_mem_limit": mc.cgroup_mem_limit(), "other_llama_servers": [], "win_llama_processes": mc.win_llama_processes(),
@@ -100,14 +102,14 @@ def field_identical(a, b):
 
 
 def env_names():
-    """C1b: every environment name the launcher and planner read (MOE_CACHE_*, LLAMA_ARG_*), with the files that name it. The parse rule of each is A.2's
-    job (CONTRACT.md); this freezes the set, so a new name shows up here."""
+    """C1b: every environment name the launcher and planner read (MOE_CACHE_*, LLAMA_ARG_*). The parse rule of each is A.2's job (CONTRACT.md). Names only
+    (critic b6568ea4 F6: a file list failed every branch that moved code); a difference is a drift NOTE, not a failure, while Python is the truth."""
     import glob, re
     out = {}
     for f in sorted(glob.glob(os.path.join(HERE, "bin", "*.py")) + glob.glob(os.path.join(HERE, "planner", "*.py"))):
         for name in set(re.findall(r"\b(?:MOE_CACHE|LLAMA_ARG)_[A-Z0-9_]*[A-Z0-9]", open(f, encoding="utf-8").read())):
             out.setdefault(name, []).append(os.path.relpath(f, HERE))
-    return {"schema": 1, "names": {k: sorted(v) for k, v in sorted(out.items())}}
+    return {"schema": 1, "names": sorted(out)}
 
 
 class _Tee:
@@ -143,28 +145,36 @@ def facts_path(name):
     return os.path.join(CONTRACT, "facts", f"{name}.v1.json")
 
 
-def mask_test(model, schema):
-    """F6: the masks (<MODEL>, <TMP>, <HERE>) are complete (the same case with the model and the temp folder elsewhere gives the same masked record)
-    and cannot hide a real path difference (a plan whose argv names the wrong file must not be field-identical)."""
+def mask_test(plans_by_key, schema):
+    """F6 (critic b6568ea4 F4): the masks (<MODEL>, <TMP>, <HERE>) are complete: every synthetic case run again with a fresh model file in another folder
+    gives the same masked plan; and they do not hide a real difference: the same cases with the model under another file name must differ somewhere."""
     bad = 0
-    recs = []
-    for _ in range(2):
-        d = lp._mkdtemp()
-        m2 = os.path.join(d, os.path.basename(model))
-        os.link(model, m2) if hasattr(os, "link") else None
-        with tempfile.TemporaryDirectory() as tmp:
-            recs.append(lp.run_case("linux", ["--ram", "12"], [], m2, tmp, flag="--plan-json"))
-    a, b = (json.loads(r["stdout"]) for r in recs)
-    if not field_identical(a, b) or recs[0]["stderr"] != recs[1]["stderr"]:
+    d = lp._mkdtemp()
+    same_name = os.path.join(d, "a", "synthetic-moe.gguf")
+    other_name = os.path.join(d, "b", "other-moe.gguf")
+    for m in (same_name, other_name):
+        os.makedirs(os.path.dirname(m))
+        lp.make_synthetic_model(m)
+    moved = renamed = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for mname in lp.MACHINES:
+            for cname, opts, extra in lp.CASES:
+                ref = plans_by_key.get(f"synth/{mname}/{cname}")
+                if ref is None:
+                    continue
+                a = lp.run_case(mname, opts, extra, same_name, tmp, flag="--plan-json")
+                if not field_identical(json.loads(a["stdout"]), ref):
+                    moved += 1
+                    if moved == 1:
+                        print("  FAIL masks: synth", mname, cname, "differs with the model in another folder (an unmasked path is in the output)")
+                b = lp.run_case(mname, opts, extra, other_name, tmp, flag="--plan-json")
+                renamed += not field_identical(json.loads(b["stdout"]), ref)
+    if moved:
         bad += 1
-        print("  FAIL masks: the same case in two folders gives different masked plans (an unmasked path is in the output)")
-    wrong = json.loads(json.dumps(a))
-    i = wrong["argv"].index("-m")
-    wrong["argv"][i + 1] = wrong["argv"][i + 1].replace("<MODEL>", "<TMP>/other.gguf")
-    if field_identical(a, wrong) or not field_identical(a, json.loads(json.dumps(a))):
+    if renamed == 0:
         bad += 1
-        print("  FAIL masks: C5 does not see a plan that names another model file")
-    if field_identical({"x": True}, {"x": 1}) or not field_identical({"x": 24000000000}, {"x": 24e9}):
+        print("  FAIL masks: a model under another file name gives the same masked plans in every case (the masks would hide a wrong file)")
+    if field_identical({"x": True}, {"x": 1}) or not field_identical({"x": 24000000000}, {"x": 24e9}) or field_identical({"x": 2**53 + 1}, {"x": float(2**53)}):
         bad += 1
         print("  FAIL C5: bool/number or int/float rule broken")
     return bad
@@ -172,6 +182,7 @@ def mask_test(model, schema):
 
 def main():
     write_facts = "--write-facts" in sys.argv
+    write_env = "--write-env" in sys.argv
     emit = sys.argv[sys.argv.index("--emit") + 1] if "--emit" in sys.argv else None
     schema = json.load(open(SCHEMA))
     lp.io = _TeeIO()              # record the interleaved stream of every case (F5b); run_case's own buffers keep working
@@ -189,19 +200,21 @@ def main():
                 print("  FAIL facts", name, "differ from", os.path.relpath(facts_path(name), HERE), "(--write-facts after a deliberate change)")
     env_file = os.path.join(CONTRACT, "env_names.v1.json")
     got_env = env_names()
-    if write_facts:
+    if write_env:
         with open(env_file, "w") as f:
             json.dump(got_env, f, indent=1)
             f.write("\n")
+        print("wrote", os.path.relpath(env_file, HERE))
     elif not os.path.exists(env_file) or json.load(open(env_file)) != got_env:
-        bad += 1
-        new = sorted(set(got_env["names"]) ^ set(json.load(open(env_file))["names"])) if os.path.exists(env_file) else ["(no file)"]
-        print("  FAIL env names differ from", os.path.relpath(env_file, HERE), "(names added or dropped:", new[:8], "; files that read a name changed otherwise)")
+        old = set(json.load(open(env_file))["names"]) if os.path.exists(env_file) else set()
+        print("  NOTE env names drifted from contract v1 (the Rust port owes them; --write-env records them): added", sorted(set(got_env["names"]) - old),
+              "dropped", sorted(old - set(got_env["names"])))
     d = lp._mkdtemp()
     models = {"synth": os.path.join(d, "synthetic-moe.gguf"), "twin35b": os.path.join(d, "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf")}
     lp.make_synthetic_model(models["synth"])
     make_twin(models["twin35b"])
-    n = plans = refusals = 0
+    n = plans = refusals = tied = 0
+    plans_by_key = {}
     goldens = {"synth": json.load(open(os.path.join(HERE, "tests", "launch_plan_golden_synth.json")))["cases"],
                "twin35b": json.load(open(os.path.join(HERE, "tests", "launch_plan_golden.json")))["cases"]}
     if emit:
@@ -212,14 +225,15 @@ def main():
                 for cname, opts, extra in lp.CASES:
                     n += 1
                     key = f"{mk}/{mname}/{cname}"
-                    if emit:            # the dry run first, as in the golden test: the first case of a process makes the one `llama-server --version` call (memo)
-                        _Tee.log = []
-                        dr = lp.run_case(mname, opts, extra, model, tmp)
-                        dstream, _Tee.log = _Tee.log, None
-                        gold = goldens[mk].get(f"{mname}/{cname}")
-                        if gold is not None and gold != {k: dr[k] for k in ("rc", "stdout", "stderr", "calls")}:
-                            bad += 1
-                            print("  FAIL", key, "the --dry-run record differs from the golden file")
+                    # the dry run first, as in the golden test (the child-call list depends on the in-process memo and the case order: CONTRACT.md C4)
+                    _Tee.log = []
+                    dr = lp.run_case(mname, opts, extra, model, tmp)
+                    dstream, _Tee.log = _Tee.log, None
+                    gold = goldens[mk].get(f"{mname}/{cname}")
+                    if gold is not None and gold != {k: dr[k] for k in ("rc", "stdout", "stderr", "calls")}:
+                        bad += 1
+                        print("  FAIL", key, "the --dry-run record differs from the golden file")
+                    tied += gold is not None
                     _Tee.log = []
                     r = lp.run_case(mname, opts, extra, model, tmp, flag="--plan-json")
                     stream, _Tee.log = _Tee.log, None
@@ -235,6 +249,11 @@ def main():
                             bad += 1
                             print("  FAIL", key, "--plan-json printed no JSON:", e)
                             continue
+                        want = [l for l in (dr["stdout"] + dr["stderr"]).splitlines() if l.strip()]
+                        if [masked(l) for l in plan.get("dry_run_lines", [])] != want:
+                            bad += 1
+                            print("  FAIL", key, "dry_run_lines differ from the --dry-run lines")
+                        plans_by_key[key] = plan
                         problems = validate(plan, schema)
                         if problems:
                             bad += 1
@@ -261,8 +280,13 @@ def main():
                                          "golden": gold is not None}}
                         with open(os.path.join(emit, key.replace("/", "__") + ".json"), "w") as f:
                             json.dump(b, f, indent=1)
-    bad += mask_test(models["synth"], schema)
-    print(f"{n - bad} of {n} runs keep contract v1 ({plans} plans, {refusals} refusals); facts files {'written' if write_facts else 'checked'}")
+    for f in sorted(os.listdir(os.path.join(CONTRACT, "samples"))):
+        k = f[:-len(".plan.json")].replace("__", "/")
+        if plans_by_key.get(k) is None or not field_identical(json.load(open(os.path.join(CONTRACT, "samples", f))), plans_by_key[k]):
+            bad += 1
+            print("  FAIL sample", f, "is not the current plan of", k, "(copy it again from an --emit bundle)")
+    bad += mask_test(plans_by_key, schema)
+    print(f"{n - bad} of {n} runs keep contract v1 ({plans} plans, {refusals} refusals, {tied} dry runs equal to the golden files); facts files {'written' if write_facts else 'checked'}")
     return 1 if bad else 0
 
 
