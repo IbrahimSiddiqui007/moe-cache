@@ -962,7 +962,7 @@ def cached_disk_kind(path):
         f = os.path.join(CACHE_DIR, "drive-kind.json")
         try:
             d = json.load(open(f, encoding="utf-8"))
-        except (OSError, ValueError):
+        except Exception:                 # OSError, bad JSON, or a file nested so deep that json raises RecursionError (critic c5a14244 L2): a miss, rewritten below
             d = {}
         e = d.get(letter) if isinstance(d, dict) else None
         try:
