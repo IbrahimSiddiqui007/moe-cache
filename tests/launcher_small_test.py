@@ -130,15 +130,23 @@ check("loading 6.0 GB" in ll and "about 2-12 s" in ll, f"loading line: size and 
 check("size unknown" in mc.loading_line(os.path.join(tmp2, "none.gguf")), "loading line: missing file gives a line, no crash")
 # LAUNCHER-1758: a hard disk gets its own range; SSD / unknown keep today's text; a share or a memory-served figure is no drive figure
 lh = mc.loading_line(lf, "HDD")
-check("from a hard disk" in lh and "about 30-75 s" in lh and "assumed 0.08-0.2 GB/s, not measured" in lh, f"loading line: hard disk range, labelled assumed ({lh})")
+check("hard disk" in lh and "about 30-75 s" in lh and "assumed 0.08-0.2 GB/s, not measured" in lh, f"loading line: hard disk range, labelled assumed ({lh})")
 check(mc.loading_line(lf, "SSD") == ll and mc.loading_line(lf, None) == ll, "loading line: SSD and unknown kind keep the SSD range")
-_mt = "/dev/nvme0n1p2 / ext4 rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n/dev/sdb1 /mnt/my\\040disk ext4 rw 0 0\ntmpfs /dev/shm tmpfs rw 0 0\n"
-check(mc.fstype_of("/mnt/nas/models/x.gguf", _mt) == "nfs4" and mc.fstype_of("/home/a/x.gguf", _mt) == "ext4", "fstype_of: the longest mount holds the path")
-check(mc.fstype_of("/mnt/my disk/x.gguf", _mt) == "ext4", "fstype_of: a space in the mount point (\\040) is read")
-check("network share" in (mc.drive_fs_problem("/mnt/nas/x.gguf", 1.2, mounts_text=_mt) or "") if not mc.WINDOWS else True, "drive_fs_problem: an NFS file is no drive figure")
-check(mc.drive_fs_problem("/home/a/x.gguf", 3.2, mounts_text=_mt) is None or mc.WINDOWS, "drive_fs_problem: a normal drive figure passes")
-check("memory" in (mc.drive_fs_problem("/home/a/x.gguf", 40.0, mounts_text=_mt) or ""), "drive_fs_problem: 40 GB/s is memory, not a drive")
-check("network share" in (mc.drive_fs_problem("D:\\m.gguf", 1.0, remote=True) or ""), "drive_fs_problem: a Windows network drive")
+if not mc.WINDOWS:          # realpath puts a drive letter in front on Windows; the Windows side is tests/drive_fs_win_test.py
+    _mt = "/dev/nvme0n1p2 / ext4 rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n/dev/sdb1 /mnt/my\\040disk ext4 rw 0 0\ntmpfs /dev/shm tmpfs rw 0 0\n"
+    check(mc.fstype_of("/mnt/nas/models/x.gguf", _mt) == "nfs4" and mc.fstype_of("/home/a/x.gguf", _mt) == "ext4", "fstype_of: the longest mount holds the path")
+    check(mc.fstype_of("/mnt/my disk/x.gguf", _mt) == "ext4", "fstype_of: a space in the mount point (\\040) is read")
+    _mt2 = "/dev/sdc1 /mnt/a\\134b ext4 rw 0 0\n/dev/sdd1 /mnt/t\\011ab xfs rw 0 0\n"
+    check(mc.fstype_of("/mnt/a\\b/x", _mt2) == "ext4" and mc.fstype_of("/mnt/t\tab/x", _mt2) == "xfs", "fstype_of: backslash and tab escapes in a mount point are read")
+    _mt3 = "systemd-1 /mnt/nas autofs rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n"
+    check(mc.fstype_of("/mnt/nas/x", _mt3) == "nfs4", "fstype_of: an automount line before the real mount: the real one wins")
+    check("network share" in (mc.drive_fs_problem("/mnt/nas/x.gguf", mounts_text=_mt) or ""), "drive_fs_problem: an NFS file is no drive (no read needed)")
+    check("network share" in (mc.drive_fs_problem("/mnt/nas/x.gguf", mounts_text="systemd-1 /mnt/nas autofs rw 0 0\n") or ""), "drive_fs_problem: a mount that is still an automount point")
+    check(mc.drive_fs_problem("/home/a/x.gguf", 3.2, mounts_text=_mt) is None, "drive_fs_problem: a normal drive figure passes")
+    check("memory" in (mc.drive_fs_problem("/home/a/x.gguf", 40.0, mounts_text=_mt) or ""), "drive_fs_problem: 40 GB/s is taken as memory (assumed bar)")
+    check("memory" in (mc.drive_fs_problem("/dev/shm/x.gguf", mounts_text=_mt) or ""), "drive_fs_problem: tmpfs")
+check("network share" in (mc.drive_fs_problem("D:\\m.gguf", 1.0, remote="a network share") or ""), "drive_fs_problem: a Windows network drive")
+check("RAM disk" in (mc.drive_fs_problem("R:\\m.gguf", 1.0, remote="memory (a RAM disk)") or ""), "drive_fs_problem: a Windows RAM disk")
 check(mc.drive_fs_problem("/x.gguf", None, mounts_text="") is None, "drive_fs_problem: unknown mounts and no figure give None")
 # DOCS-047: the --fast help gives the PC figure beside the laptop figure
 check("0.0120 on our test PC" in mc.SERVER_HELP, "--fast help quotes the PC KL value")

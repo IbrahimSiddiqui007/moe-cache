@@ -130,9 +130,9 @@ def disk_kind(path):
             for line in open("/proc/mounts"):
                 src, mnt = line.split()[:2]
                 mnt = mnt.replace("\\040", " ")
-                if src.startswith("/dev/") and (real == mnt or real.startswith(mnt.rstrip("/") + "/")) and len(mnt) > len(best[1]):
+                if (real == mnt or real.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best[1]):      # the longest mount first (LAUNCHER-1758: an NFS share is not its root drive)
                     best = (src, mnt)
-            p = os.path.realpath(os.path.join("/sys/class/block", os.path.basename(os.path.realpath(best[0])))) if best[0] else ""
+            p = os.path.realpath(os.path.join("/sys/class/block", os.path.basename(os.path.realpath(best[0])))) if best[0].startswith("/dev/") else ""
         for _ in range(4):                       # a partition's queue is on its parent disk; dm / md devices: their first slave
             q = os.path.join(p, "queue", "rotational")
             if os.path.isfile(q):

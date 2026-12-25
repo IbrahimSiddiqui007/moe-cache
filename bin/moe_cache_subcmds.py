@@ -428,8 +428,9 @@ def check(argv, machine=None):
             except OSError:
                 pass
             _big = max(_mc.model_parts(a.model), key=os.path.getsize)
-            gbs = _mc.drive_read_speed(_big)
-            _nd = _mc.drive_fs_problem(_big, gbs, remote=_mc._win_remote(_big))      # LAUNCHER-1758: a share or a memory-served file is no drive figure
+            _nd = _mc.drive_fs_problem(_big, remote=_mc._win_remote(_big))      # LAUNCHER-1758: a share or memory needs no 4 s read
+            gbs = None if _nd else _mc.drive_read_speed(_big)
+            _nd = _nd or _mc.drive_fs_problem(_big, gbs, remote=False)           # a figure above any drive: the file system answered from memory
             if _nd:
                 gbs = None
             if gbs is not None:
