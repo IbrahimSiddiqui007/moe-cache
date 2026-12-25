@@ -105,7 +105,7 @@ jobs:
           grep -c -E "WARNING: ThreadSanitizer|ERROR: AddressSanitizer" ident_san/plugin.log || true
           # a report fails the job only when one of its stack frames is plugin code (tools/ci/san_report.py)
           python3 tools/ci/san_report.py ident_san/plugin.log
-          grep -q "PASS" identity_san.txt || { echo "FAIL: not identical under the sanitizer"; exit 1; }
+          grep -qx "PASS" identity_san.txt || { echo "FAIL: not identical under the sanitizer"; exit 1; }
 
       - name: Pass-through identity under the sanitizer (no cache size, TOOLS-1715)
         if: ${{ !cancelled() }}
@@ -120,10 +120,10 @@ jobs:
           ASAN_OPTIONS: "detect_leaks=0 halt_on_error=0"
         run: |
           if [ ${{ matrix.san }} = thread ]; then export METHOD=preload; else export MOE_CACHE_LIB="$(gcc -print-file-name=libasan.so):$MOE_CACHE_LIB"; fi
-          tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_san_pt.txt || echo "identity.sh exit $? (the checks below decide)"
+          tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_san_pt.txt || echo "identity.sh exit ${PIPESTATUS[0]} (the checks below decide; critic 25e8d6a6 N3)"
           python3 tools/ci/san_report.py ident_san_pt/plugin.log --need-active
           grep -q "moe-cache: pass-through mode" ident_san_pt/plugin.log || { echo "FAIL: the plugin did not run in pass-through mode"; exit 1; }
-          grep -q "PASS" identity_san_pt.txt || { echo "FAIL: not identical under the sanitizer (pass-through)"; exit 1; }
+          grep -qx "PASS" identity_san_pt.txt || { echo "FAIL: not identical under the sanitizer (pass-through)"; exit 1; }
 
       - name: llama-bench under the sanitizer, cache mode and pass-through (TOOLS-1715, ENGINE-1712)
         if: ${{ !cancelled() }}
