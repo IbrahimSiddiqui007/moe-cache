@@ -116,6 +116,7 @@
   "moe-cache: Windows memory: RAM 24.0 GB free; commit 80.0 GB free of 96.0 GB (RAM + page file)",
   "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
   "moe-cache: experts of 14 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by path",
+  "moe-cache: GPU spill watch: on (every 2 s, warn only; --no-vram-watch); stall heartbeat: on (warn only; --no-stall-watch)",
   "moe-cache: context 8192 tokens (the launcher's default; plain llama-server would use the model's own training context; a longer prompt is refused; --ctx N changes it)",
   "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
@@ -195,6 +196,10 @@
    false
   ],
   [
+   "moe-cache: GPU spill watch: on (every 2 s, warn only; --no-vram-watch); stall heartbeat: on (warn only; --no-stall-watch)",
+   false
+  ],
+  [
    "moe-cache: context 8192 tokens (the launcher's default; plain llama-server would use the model's own training context; a longer prompt is refused; --ctx N changes it)",
    false
   ],
@@ -232,6 +237,7 @@
   "moe-cache: Windows memory: RAM 24.0 GB free; commit 80.0 GB free of 96.0 GB (RAM + page file)",
   "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
   "moe-cache: experts of 14 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by path",
+  "moe-cache: GPU spill watch: on (every 2 s, warn only; --no-vram-watch); stall heartbeat: on (warn only; --no-stall-watch)",
   "moe-cache: context 8192 tokens (the launcher's default; plain llama-server would use the model's own training context; a longer prompt is refused; --ctx N changes it)",
   "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",

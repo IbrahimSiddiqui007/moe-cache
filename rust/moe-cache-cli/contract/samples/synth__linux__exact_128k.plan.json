@@ -97,6 +97,7 @@
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
   "moe-cache: experts of 40 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by preload",
+  "moe-cache: GPU spill watch: off (Windows only: it reads Windows' per-process GPU counters); stall heartbeat: on (warn only; --no-stall-watch)",
   "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
   "moe-cache: --exact: no token-changing mode is on, but the command still carries flags the launcher added (-ngl 99, --n-cpu-moe 40, -fa on, --load-mode mmap, --no-warmup, --cache-ram 0; environment settings are not in this list): flash attention (-fa on) is a different compute path from the unfused one, so answers can differ slightly from it; to change one, pass your own value (or the opposite flag, such as --warmup) after --",
   "moe-cache: auto-tune: off (--exact)",
@@ -156,6 +157,10 @@
    false
   ],
   [
+   "moe-cache: GPU spill watch: off (Windows only: it reads Windows' per-process GPU counters); stall heartbeat: on (warn only; --no-stall-watch)",
+   false
+  ],
+  [
    "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
    false
   ],
@@ -188,6 +193,7 @@
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
   "moe-cache: experts of 40 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by preload",
+  "moe-cache: GPU spill watch: off (Windows only: it reads Windows' per-process GPU counters); stall heartbeat: on (warn only; --no-stall-watch)",
   "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
   "moe-cache: --exact: no token-changing mode is on, but the command still carries flags the launcher added (-ngl 99, --n-cpu-moe 40, -fa on, --load-mode mmap, --no-warmup, --cache-ram 0; environment settings are not in this list): flash attention (-fa on) is a different compute path from the unfused one, so answers can differ slightly from it; to change one, pass your own value (or the opposite flag, such as --warmup) after --",
   "moe-cache: auto-tune: off (--exact)",
