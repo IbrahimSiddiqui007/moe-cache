@@ -228,9 +228,9 @@ def check(argv, machine=None):
     if sys.platform.startswith("linux"):
         ok("system", "Linux " + platform.release())
     elif _mc.WINDOWS:
-        warn("system", f"Windows {platform.release()}: experimental (identity-tested in CI on a Windows runner; use --run to try the cache here)")
+        warn("system", f"Windows {platform.release()}: identity-tested in CI on a Windows runner; use --run to try the cache here")
     else:
-        fail("system", f"{platform.system()}: only Linux (and experimental Windows) are supported")
+        fail("system", f"{platform.system()}: only Linux and Windows are supported")
     facts["system"] = ("Linux " if sys.platform.startswith("linux") else "Windows " if _mc.WINDOWS else platform.system() + " ") + platform.release()
     facts["cpu"] = _mc.cpu_name()
     if platform.machine().lower() in ("x86_64", "amd64"):

@@ -204,7 +204,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          NOTES="Prebuilt plugin, Linux x86-64, built by GitHub Actions from this tag. Verify the download: gh attestation verify <tarball> -R ${GITHUB_REPOSITORY}. Windows: the windows-x64 zip (experimental). Not tested: macOS. Start with bin/moe-cache-check."
+          NOTES="Prebuilt plugin, Linux x86-64, built by GitHub Actions from this tag. Verify the download: gh attestation verify <tarball> -R ${GITHUB_REPOSITORY}. Windows: the windows-x64 zip. Not tested: macOS. Start with bin/moe-cache-check."
           # a draft is not found by tag name through every API, so look it up in the list (a re-run of this workflow finds its own draft or an existing release)
           if [ -n "$(gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq ".[] | select(.tagName==\"$TAG\") | .tagName")" ]; then
             gh release upload "$TAG" dist/moe-cache-v*-linux-x86_64.tar.gz dist/SHA256SUMS dist/install.sh dist/install.ps1 --clobber

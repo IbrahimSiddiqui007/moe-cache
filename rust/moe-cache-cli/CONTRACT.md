@@ -1,6 +1,6 @@
 # Launch-plan contract v1
 
-What a launcher run takes in and gives out, frozen 2026-12-25 from the golden runs (LAUNCHER-1747 A.1; plan review compact-1 F1-F6 folded in). The
+What a launcher run takes in and gives out, frozen 2026-12-25 from the golden runs. The
 Python launcher (`bin/moe_cache.py`) is the source of truth; this Rust workspace must match it under these rules. Checked by
 `tests/launch_plan_contract_test.py` (Python side, in `tools/run_quick_tests.sh`) and `cargo test` (Rust side).
 
@@ -68,12 +68,12 @@ Two outputs are field-identical when, after the path masks, their JSON values ar
 of the same value (24000000000 == 24e9), **a boolean never equals a number** (stricter than Python's ==, where True == 1), text byte-identical.
 `field_identical` in `tests/launch_plan_contract_test.py` and `mc_contract::field_identical` are the two forms.
 
-**Masks (F6).** Exactly three, applied as plain string replacement to every text and plan string: the model's full path → `<MODEL>`, the case's temp
+**Masks.** Exactly three, applied as plain string replacement to every text and plan string: the model's full path → `<MODEL>`, the case's temp
 folder → `<TMP>`, the checkout root → `<HERE>`. The test proves them complete (the same case with the model and temp folder in two other folders gives
 the same masked plan, for all 117 synthetic cases that give a plan) and not hiding (the same cases with the model under another file name differ).
 Integers and floats compare exactly in both forms (2^53 + 1 is not 2^53.0).
 
-**Python as the oracle (F22).** Every bundle records the Python version that made it (3.14.10 for v1). Known places where Python and Rust differ on
+**Python as the oracle.** Every bundle records the Python version that made it (3.14.10 for v1). Known places where Python and Rust differ on
 the same formula, to be matched on purpose (found by the A.2d differential check, not by these 252 runs): `round()` is half-to-even; `//` floors
 (Rust `/` truncates for negatives); `sum()` of floats is compensated from Python 3.12; `sorted` is stable and dicts keep insertion order (no
 `sort_unstable`, no HashMap iteration in output); float text is Python `repr`/`format` (`str(1.0)` = `1.0`); paths with spaces, non-ASCII, UNC and long
@@ -87,7 +87,7 @@ stderr. Without `MC_BUNDLES` the bundle test is skipped locally and **fails when
 compared against a Rust run yet: there is no Rust planner (A.2). Values typed loosely as JSON today (to be typed in A.2e): `approx` (in none of the 234
 plans), `autotune.picked/changed/rows/total_s/budget_s/tuned_at/prompt_tokens/decode_tokens`, the `floor` lists, each setting row's `value`.
 
-**Windows (critic b6568ea4 F8).** The test is in `tools/run_quick_tests.sh` (Linux CI); it is not in `windows.yml` yet and has not been run on Windows.
+**Windows.** The test is in `tools/run_quick_tests.sh` (Linux CI); it is not in `windows.yml` yet and has not been run on Windows.
 
 **Not done yet:** a test that `tools/set_version.sh` keeps the binary's version equal to `VERSION` (the binary reads it at build time); the crate licence
 list (serde, serde_json and their dependencies: MIT or Apache-2.0, to be listed in A.3i).
@@ -112,4 +112,4 @@ branch (version 2 and a line below).
 
 | Version | Date | Change |
 |---|---|---|
-| 1 | 2026-12-25 | frozen from the 252 runs at experimental 91042e91; review fixes F1-F6, F22 (env names, interleaved stream, dry-run tied to goldens, masks test, bool rule, oracle version); critic b6568ea4 fixes: C4 per fresh process, dry-run checks on every run, facts +2, env names only and a drift note, all synthetic cases in the mask test, samples checked current, exact int/float compare in Rust |
+| 1 | 2026-12-25 | frozen from the 252 runs at experimental 91042e91; review fixes (env names, interleaved stream, dry-run tied to goldens, masks test, bool rule, oracle version); second review fixes: C4 per fresh process, dry-run checks on every run, facts +2, env names only and a drift note, all synthetic cases in the mask test, samples checked current, exact int/float compare in Rust |
