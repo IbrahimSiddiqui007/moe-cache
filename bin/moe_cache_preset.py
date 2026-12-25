@@ -78,6 +78,7 @@ FLAG_SETTING = {"--n-cpu-moe": "n_cpu_moe", "-ncmoe": "n_cpu_moe", "-ub": "ub", 
                 "--cache-type-k": "kv_type", "--cache-type-v": "kv_type", "--load-mode": "load_mode", "-np": "slots", "--parallel": "slots",
                 "--spec-type": "mtp", "--spec-draft-n-max": "mtp", "--ctx-checkpoints": "ckpt_reserve_mib"}
 SAME_IN_BOTH = ("-m", "--model", "--port", "--host", "--alias")       # the model, the address: never a knob
+SAMPLING = ("--temp", "--temperature", "--top-p", "--top-k", "--min-p", "--presence-penalty", "--repeat-penalty")   # set by the launcher's sampling start line (bin/mcinc_rules.py SAMPLING_FLAGS)
 
 
 def _is_flag(tok):
@@ -98,7 +99,7 @@ def flag_map(argv):
     return out
 
 
-def diff_lines(preset, ours_argv, stock_argv, rows, ours_engine=None, stock_engine=None):
+def diff_lines(preset, ours_argv, stock_argv, rows, ours_engine=None, stock_engine=None, notes=()):
     """The `--dry-run --preset` lines: each llama-server flag whose value differs from the stock plan's, with where the pick came from."""
     by = {r.get("setting"): r for r in (rows or [])}
     o, s = flag_map(ours_argv), flag_map(stock_argv)
@@ -114,7 +115,13 @@ def diff_lines(preset, ours_argv, stock_argv, rows, ours_engine=None, stock_engi
         ov = "(not set)" if f not in o else (o[f] if o[f] is not None else "on")
         sv = "(not set)" if f not in s else (s[f] if s[f] is not None else "on")
         r = by.get(FLAG_SETTING.get(f, ""))
-        src = f"  [{r.get('source')}: {r.get('why')}]" if r else "  [source not recorded for this flag]"
+        samp = next((t for t in notes if t.startswith("moe-cache: sampling")), None) if f in SAMPLING else None
+        if r:
+            src = f"  [{r.get('source')}: {r.get('why')}]"
+        elif samp:        # critic a184d6ea N1: the sampling values come from the launcher's sampling line, not a settings row
+            src = "  [the launcher's sampling defaults: " + samp[len("moe-cache: "):].split(" (")[0] + "]"
+        else:
+            src = "  [source not recorded for this flag]"
         lines.append(f"  {f} {ov} (stock: {sv}){src}")
     if not n:
         lines.append("  none: the same llama-server flags as stock")
@@ -141,7 +148,7 @@ def stock_diff(preset, plan, full_argv, parse_server, launch_plan):
         sp = launch_plan(a2, e2, v2, machine=plan.machine, quiet=True)
     except SystemExit as e:
         return [f"moe-cache: --preset {preset} vs stock: the stock plan could not be made for these arguments ({e})"]
-    return diff_lines(preset, plan.cmd, sp.cmd, (plan.settings_safe() or {}).get("settings"), plan.engine, sp.engine)
+    return diff_lines(preset, plan.cmd, sp.cmd, (plan.settings_safe() or {}).get("settings"), plan.engine, sp.engine, [t for t, _ in plan.notes])
 
 
 def canary_argv(full_argv, final_tier, approx_off, tiers):

@@ -161,5 +161,13 @@ except ax_.ApproxError as e:
 first = [l for l in txt.split("moe-cache:") if "--approx safe:" in l][:1]
 check(first and "8-bit KV cache" not in first[0] and "only spec-exact runs (kv8 taken out by --approx-off)" in first[0], f"N3: the --approx line with kv8 off does not say 8-bit KV cache ({first[0][:160] if first else txt[:160]})")
 
+# --- critic a68a5b7b N1 / a184d6ea N1 follow-up ---
+res = ax_.resolve("safe", "Qwen3.8-Flash-Next-IQ3_XXS.gguf", off=["kv8", "spec-exact"], records=[])
+check(any("nothing of this tier runs" in l for l in res["lines"]) and not any("only  runs" in l for l in res["lines"]), "every mode of the tier taken out: said plainly, no empty list")
+d = pr.diff_lines("max", ["ls", "--top-k", "20"], ["ls"], [], notes=["moe-cache: sampling from the Qwen3.6 model card (thinking ...)"])
+check("  --top-k 20 (stock: (not set))  [the launcher's sampling defaults: sampling from the Qwen3.6 model card]" in d, f"a sampling flag names the launcher's sampling line as its source ({d[1:]})")
+d = pr.diff_lines("max", ["ls", "--top-k", "20"], ["ls"], [], notes=[])
+check("  --top-k 20 (stock: (not set))  [source not recorded for this flag]" in d, "with no sampling line, the source is still said to be unrecorded")
+
 print("preset tests: all passed" if not fails else f"preset tests: {len(fails)} FAILED")
 sys.exit(1 if fails else 0)

@@ -1,4 +1,4 @@
-//! The committed sample plans (contract/samples, from the 252 golden runs) and facts files parse into the v1 types and round-trip field-identically.
+//! The committed sample plans (contract/samples, 5 of the 264 golden runs) and facts files parse into the v1 types and round-trip field-identically.
 //! With MC_BUNDLES=DIR (tests/launch_plan_contract_test.py --emit DIR), every bundle is checked too.
 use std::{fs, path::PathBuf};
 
