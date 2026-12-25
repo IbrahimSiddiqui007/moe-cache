@@ -163,8 +163,39 @@ jobs:
           python -c "import sys; assert sys.version_info[:2] == (3, 8), sys.version"
           python -m compileall -q bin planner tools tests packaging
 
+  quick-rust:
+    # TEST-1775: the Rust contract tests (rust/moe-cache-cli) ran only by hand, so a wrong bundle count or a plan the v1 types cannot read went unseen.
+    # The bundles are emitted from this commit's golden runs and every crate's tests run on them (samples.rs refuses a silent skip when CI is set).
+    name: "quick rust (contract bundles + cargo test)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.tested.outputs.sha }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Record the commit this job tests
+        id: tested
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Emit the contract bundles (tests/launch_plan_contract_test.py --emit; synthetic header and the header twin, no download)
+        run: python3 tests/launch_plan_contract_test.py --emit "$RUNNER_TEMP/mc_bundles"
+
+      - name: cargo test, every crate of rust/moe-cache-cli, on the emitted bundles
+        working-directory: rust/moe-cache-cli
+        env:
+          MC_BUNDLES: ${{ runner.temp }}/mc_bundles
+        run: |
+          cargo --version
+          cargo test --workspace --locked
+
   quick:
-    needs: [quick-cpp, quick-tests, quick-py38]
+    needs: [quick-cpp, quick-tests, quick-py38, quick-rust]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -175,11 +206,11 @@ jobs:
         id: check
         shell: bash
         run: |
-          echo "quick-cpp: ${{ needs.quick-cpp.result }}, quick-tests (3 shards): ${{ needs.quick-tests.result }}, quick-py38: ${{ needs.quick-py38.result }}"
-          [ "${{ needs.quick-cpp.result }}" = success ] && [ "${{ needs.quick-tests.result }}" = success ] && [ "${{ needs.quick-py38.result }}" = success ] || { echo "FAIL: a quick job did not pass"; exit 1; }
+          echo "quick-cpp: ${{ needs.quick-cpp.result }}, quick-tests (3 shards): ${{ needs.quick-tests.result }}, quick-py38: ${{ needs.quick-py38.result }}, quick-rust: ${{ needs.quick-rust.result }}"
+          [ "${{ needs.quick-cpp.result }}" = success ] && [ "${{ needs.quick-tests.result }}" = success ] && [ "${{ needs.quick-py38.result }}" = success ] && [ "${{ needs.quick-rust.result }}" = success ] || { echo "FAIL: a quick job did not pass"; exit 1; }
           a="${{ needs.quick-cpp.outputs.sha }}"
           [ -n "$a" ] && [ "${{ needs.quick-py38.outputs.sha }}" = "$a" ] || { echo "FAIL: quick-cpp tested '$a' but quick-py38 reported '${{ needs.quick-py38.outputs.sha }}'"; exit 1; }
-          for s in "${{ needs.quick-tests.outputs.sha_1 }}" "${{ needs.quick-tests.outputs.sha_2 }}" "${{ needs.quick-tests.outputs.sha_3 }}"; do
+          for s in "${{ needs.quick-tests.outputs.sha_1 }}" "${{ needs.quick-tests.outputs.sha_2 }}" "${{ needs.quick-tests.outputs.sha_3 }}" "${{ needs.quick-rust.outputs.sha }}"; do
             [ -n "$a" ] && [ "$s" = "$a" ] || { echo "FAIL: quick-cpp tested '$a' but a shard reported '$s' (empty = the shard did not report)"; exit 1; }
           done
           echo "sha=$a" >> "$GITHUB_OUTPUT"
