@@ -146,7 +146,7 @@ if not mc.WINDOWS:          # realpath puts a drive letter in front on Windows; 
     check("memory" in (mc.drive_fs_problem("/home/a/x.gguf", 40.0, mounts_text=_mt) or ""), "drive_fs_problem: 40 GB/s is taken as memory (assumed bar)")
     check("memory" in (mc.drive_fs_problem("/dev/shm/x.gguf", mounts_text=_mt) or ""), "drive_fs_problem: tmpfs")
 check("network share" in (mc.drive_fs_problem("D:\\m.gguf", 1.0, remote="a network share") or ""), "drive_fs_problem: a Windows network drive")
-check("RAM disk" in (mc.drive_fs_problem("R:\\m.gguf", 1.0, remote="memory (a RAM disk)") or ""), "drive_fs_problem: a Windows RAM disk")
+check("RAM disk" in (mc.drive_fs_problem("R:\\m.gguf", 1.0, remote="a RAM disk (memory)") or ""), "drive_fs_problem: a Windows RAM disk")
 check(mc.drive_fs_problem("/x.gguf", None, mounts_text="") is None, "drive_fs_problem: unknown mounts and no figure give None")
 # DOCS-047: the --fast help gives the PC figure beside the laptop figure
 check("0.0120 on our test PC" in mc.SERVER_HELP, "--fast help quotes the PC KL value")

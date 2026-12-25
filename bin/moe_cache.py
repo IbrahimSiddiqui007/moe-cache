@@ -930,7 +930,7 @@ def drive_fs_problem(path, gbs=None, mounts_text=None, remote=None):
         except OSError:
             pass
     if why:
-        return f"this file is on {why}, so a read test would show that, not a drive"
+        return f"this file is on {why}" + (", so a read test would show that, not a drive" if why != "memory" else ", so a read test would show memory, not a drive")
     if gbs is not None and gbs > MAX_DRIVE_GBS:
         return f"it read {gbs:.0f} GB/s, more than a single drive is assumed to (above {MAX_DRIVE_GBS:.0f}): the file system probably answered from memory"
     return None
@@ -945,7 +945,7 @@ def _win_remote(path):
         import ctypes
         root = os.path.splitdrive(os.path.realpath(path))[0] + "\\"
         t = ctypes.windll.kernel32.GetDriveTypeW(root)
-        return "a network share" if t == 4 else "memory (a RAM disk)" if t == 6 else None
+        return "a network share" if t == 4 else "a RAM disk (memory)" if t == 6 else None
     except Exception:
         return None
 
