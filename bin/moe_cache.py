@@ -13648,23 +13648,85 @@ def exit_status(rc):
     return 128 - rc if isinstance(rc, int) and rc < 0 and not WINDOWS else rc
 
 
-def _quiet_broken_pipe():
-    """LAUNCHER-1710: the reader of our output went away (`moe_cache.py --version | head -1`): no traceback, no 'Exception ignored while flushing' line.
-    stdout points at devnull so the flush at exit cannot raise again; the code is the shell's for a SIGPIPE death (128 + 13), 1 on Windows."""
+def _std_streams():
+    """The interpreter's own stdout and stderr that still have a file behind them (None under pythonw, a daemon or `>&-`)."""
+    return [f for f in (sys.stdout, sys.stderr) if f is not None and not getattr(f, "closed", False)]
+
+
+def _flush_std():
+    """Flush stdout and stderr while a BrokenPipeError can still be caught (LAUNCHER-1710): the flush at interpreter exit would print
+    'Exception ignored ...' and exit 120 instead. A stream that is None or closed is skipped (LAUNCHER-1710 critic F1)."""
+    for f in _std_streams():
+        try:
+            f.flush()
+        except ValueError:                  # closed under us
+            pass
+
+
+def _reader_gone():
+    """True when the reader of stdout or stderr has gone away (a pipe whose read end is closed), so a BrokenPipeError means 'nobody listens';
+    False when both still have a reader, so a BrokenPipeError came from somewhere else (a socket, a child) and must show its traceback
+    (LAUNCHER-1710 critic F5). Windows has no poll() on pipes: there a broken pipe is taken as the reader going away."""
+    if WINDOWS:
+        return True
+    import select
+    fds = []
+    for f in (sys.__stdout__, sys.__stderr__):
+        try:
+            fds.append(f.fileno())
+        except (AttributeError, ValueError, OSError):
+            pass
     try:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        pl = select.poll()
+        for fd in fds:
+            pl.register(fd, select.POLLOUT)
+        return any(ev & (select.POLLERR | select.POLLHUP) for _, ev in pl.poll(0))
     except (OSError, ValueError):
-        pass
-    return 1 if WINDOWS else 141
+        return True
+
+
+def _quiet_broken_pipe():
+    """LAUNCHER-1710: the reader of our output went away (`moe_cache.py --version | head -1`): stdout and stderr point at devnull so the flush at
+    exit cannot raise again (no traceback, no 'Exception ignored while flushing' line, no exit 120)."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+    except OSError:
+        return
+    for f in (sys.__stdout__, sys.__stderr__):
+        try:
+            os.dup2(null, f.fileno())
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+def _is_broken_pipe(e):
+    """A BrokenPipeError, or on Windows the EINVAL that a write to a closed pipe raises there (LAUNCHER-1710 critic F6)."""
+    return isinstance(e, BrokenPipeError) or (WINDOWS and isinstance(e, OSError) and getattr(e, "errno", None) == 22)
+
+
+def run_cli():
+    """The launcher's command line: main() with the exit code the shell should see. Every entry point calls this (`python3 bin/moe_cache.py`,
+    bin/moe_cache_entry.py and the moe-cache-* wrappers; LAUNCHER-1710 critic F2), never main() alone.
+    - a signal death of a child comes back as 128+N (exit_status);
+    - argparse's help and errors and our own sys.exit(...) keep their code; their text is flushed here, where a broken pipe can be caught;
+    - the reader went away (`| head -1`): no traceback, exit 141 (128 + SIGPIPE, the shell's own code; 1 on Windows), or the error code main
+      already had when it was not 0;
+    - a broken pipe that is not the reader going away (a socket, a child) is raised again: its traceback is the bug report."""
+    rc = None
+    try:
+        try:
+            rc = exit_status(main())
+        except SystemExit as e:
+            rc = e.code
+        _flush_std()
+    except OSError as e:
+        if not _is_broken_pipe(e) or not _reader_gone():
+            raise
+        _quiet_broken_pipe()
+        if rc in (None, 0):
+            rc = 1 if WINDOWS else 141
+    return rc
 
 
 if __name__ == "__main__":
-    try:
-        try:
-            _rc = exit_status(main())
-        except SystemExit as _e:          # argparse's help and errors, and our own sys.exit(...): the text may still sit in stdout's buffer
-            _rc = _e.code
-        sys.stdout.flush()
-    except BrokenPipeError:
-        _rc = _quiet_broken_pipe()
-    sys.exit(_rc)
+    sys.exit(run_cli())

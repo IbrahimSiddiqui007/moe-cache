@@ -80,7 +80,7 @@ try:
         shutil.copytree(os.path.join(HERE, "profiles"), os.path.join(tmp, "profiles"))
     f = os.path.join(tmp, "bin", "moe_cache.py")
     s2 = open(f, encoding="utf-8").read()
-    tail = "            _rc = exit_status(main())"          # LAUNCHER-1710: main's call sits in the BrokenPipe/SystemExit guard
+    tail = "            rc = exit_status(main())"          # LAUNCHER-1710: main's call sits in run_cli (the BrokenPipe/SystemExit guard)
     assert tail in s2
     open(f, "w", encoding="utf-8").write(s2.replace(tail, '            import moe_cache_pick as pk; print("SAME-MODULE", pk.mc is sys.modules["__main__"]); sys.exit(0)'))
     out = subprocess.run([sys.executable, f, "--version"], capture_output=True, text=True, timeout=60)
