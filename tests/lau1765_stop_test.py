@@ -88,6 +88,8 @@ with tempfile.TemporaryDirectory() as t:           # Windows CI 51860053148: the
     pf.write(pth, rec); rec["later"] = 1                                        # and a rec changed after the write
     pf.remove(pth, rec)
     check(not os.path.exists(pth), "remove: this launcher's own file (its launcher_pid) goes, whatever the content")
+    dp = pf._diff_paths({"x": float("nan"), "s": [{"v": 1}]}, {"x": float("nan"), "s": [{"v": 2}], "later": 1})
+    check(dp == [".later (added after the write)", ".s[0].v", ".x (NaN)"], "remove names where the record no longer matches: NaN, a changed value, a key added after the write (%s)" % dp)
     pf.write(pth, {"schema": 1, "launcher_pid": d})
     pf.remove(pth, {"schema": 1, "launcher_pid": os.getpid()})
     check(os.path.exists(pth), "remove: a file of another launcher (other launcher_pid) stays")

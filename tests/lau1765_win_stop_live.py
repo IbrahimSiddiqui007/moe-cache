@@ -58,6 +58,9 @@ time.sleep(2)
 text = "\n".join(lines)
 check("stop asked (control page or on-demand listener)" in text, "the launcher said the stop line")
 check(plan is not None and not os.path.exists(plan), "its plan file is gone (atexit ran)")
+rm = [l for l in lines if l.startswith("moe-cache: plan file removed")]
+print("  diagnosis (every run, main 12-26): atexit removal line: %s" % (rm[0] if rm else "NONE (atexit did not run, or the file was not this launcher's)"))
+check(not rm or "no longer matched" not in rm[0], "the plan record still matched the file at exit (else a record bug: the line names the keys)")
 if plan and os.path.exists(plan):                  # diagnosis for the CI log: whose file is it, and was it rewritten after the start
     try:
         cur = json.load(open(plan, encoding="utf-8"))

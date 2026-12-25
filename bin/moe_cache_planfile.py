@@ -445,15 +445,38 @@ def sweep_dead(plans_dir, skip=None):
     return out
 
 
+def _diff_paths(a, b, at=""):
+    """Where two JSON values differ (paths like settings[3].value); a NaN is named as such (it never equals itself)."""
+    if isinstance(a, float) and a != a:
+        return [at + " (NaN)"]
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = []
+        for k in sorted(set(a) | set(b), key=str):
+            if k not in a or k not in b:
+                out.append("%s.%s (%s)" % (at, k, "added after the write" if k not in a else "removed after the write"))
+            else:
+                out += _diff_paths(a[k], b[k], "%s.%s" % (at, k))
+        return out
+    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        out = []
+        for n, (x, y) in enumerate(zip(a, b)):
+            out += _diff_paths(x, y, "%s[%d]" % (at, n))
+        return out
+    return [] if a == b else [at or "(whole file)"]
+
+
 def remove(path, rec):
     """Delete the file when it is still the one this launcher wrote (a newer server on the same port keeps its own). LAUNCHER-1765: a file with
     launcher_pid is this launcher's when the pid is ours (the whole-content compare failed on the Windows CI runner: the file stayed after a graceful
-    stop); a file without it (older launcher, --plan-file) is compared by content as before."""
+    stop); a file without it (older launcher, --plan-file) is compared by content as before. One line says it was removed, and where the plan record
+    no longer matched the file (main 12-26, rule 8: a record changed after the write, or a NaN, is a bug of its own and must show)."""
     try:
         with open(path, encoding="utf-8") as f:
             cur = json.load(f)
-        mine = cur.get("launcher_pid") == os.getpid() if isinstance(cur, dict) and "launcher_pid" in cur else cur == json.loads(json.dumps(rec))
+        diff = _diff_paths(cur, json.loads(json.dumps(rec)))
+        mine = cur.get("launcher_pid") == os.getpid() if isinstance(cur, dict) and "launcher_pid" in cur else not diff
         if mine:
             os.unlink(path)
+            sys.stderr.write("moe-cache: plan file removed (%s)%s\n" % (os.path.basename(path), "; it no longer matched the plan record at: " + ", ".join(diff[:6]) if diff else ""))
     except (OSError, ValueError):
         pass
