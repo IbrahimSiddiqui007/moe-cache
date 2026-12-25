@@ -382,6 +382,47 @@ try:
 finally:
     mc.ls_build, mc.ls_build_cached = _keep_c
 
+
+# 8f. LAUNCHER-1692 (rule 8): a rule given through LLAMA_ARG_OVERRIDE_TENSOR is YOUR placement. llama-server (common/arg.cpp b13565) handles variables BEFORE the command line and -ot APPENDS,
+# so with both set both lists are used, the variable's first. The launcher plans exactly that, names it in the start line, and removes the variable from its own environment (the server sees each rule once).
+_keep_d = (mc.ls_build, mc.ls_build_cached, mc.llama_arg_env_lines)
+mc.ls_build = lambda ls: 12969
+mc.ls_build_cached = lambda ls: 12969
+_ENV_OT = r"blk\.(0|1)\.ffn_(gate_up|gate|up|down)_exps\.weight=CPU"
+_FLAG_OT = r"blk\.(2)\.ffn_(gate_up|gate|up|down)_exps\.weight=CPU"
+_seen_env = []
+_real_lael = mc.llama_arg_env_lines
+mc.llama_arg_env_lines = lambda cmd, environ=None: (_seen_env.append("LLAMA_ARG_OVERRIDE_TENSOR" in mc.child_environ([])), _real_lael(cmd, environ))[1]      # does the server's environment still hold the variable, read after the fold
+try:
+    with tempfile.TemporaryDirectory() as _t:
+        def _env_run(vram, extra, env_value=_ENV_OT, opts=()):
+            del _seen_env[:]
+            _r = lpt_.run_case("win", ["--ctx", "65536", "--ram", "32", "--vram", vram, "--always-plugin", *opts], extra, INK, _t, call=lambda: os.environ.__setitem__("LLAMA_ARG_OVERRIDE_TENSOR", env_value))
+            _txt = _r["stdout"] + _r["stderr"]
+            return _txt, next((l for l in _txt.split("\n") if "placed on the CPU side by -ot are managed by the cache" in l), ""), _r
+        _txt, _l = _env_run("24", [])[:2]
+        check("your -ot rule" in _l and "GiB" in _l and "6 expert tensor(s) of 2 layer(s)" in _l and "nothing to manage" not in _txt and "LLAMA_ARG_OVERRIDE_TENSOR is set: taken as your -ot rule" in _txt and "do not count it" not in _txt,
+              f"LAUNCHER-1692 at --vram 24: an env-only -ot is named as your rule with its size (not 'all experts fit') ({_l[:150]})")
+        check(_seen_env and all(v is False for v in _seen_env), "LAUNCHER-1692 (critic F2): the variable is left out of the server environment once it is a flag (the server sees each rule once)")
+        _txt, _l = _env_run("13.58", [])[:2]
+        check("expert placement by use count" not in _txt and "the launcher's own -ot rule" not in _txt and "taken as your -ot rule" in _txt and "NOT used" not in _txt and "do not count it" not in _txt,
+              "LAUNCHER-1692 at --vram 13.58: an env-only -ot stops the launcher adding a rule of its own, and nothing says the variable is ignored")
+        _txt, _l = _env_run("24", ["-ot", _FLAG_OT])[:2]
+        check("your -ot rule" in _l and "9 expert tensor(s) of 3 layer(s)" in _l and "llama-server uses both lists, the variable's rules first" in _txt and "NOT used" not in _txt,
+              f"LAUNCHER-1692 (critic F1): with the variable AND -ot after --, both lists are counted (variable first) and the line says both are used ({_l[:150]})")
+        for _spell in (["--override_tensor", _FLAG_OT], ["--override-tensor=" + _FLAG_OT], ["--override_tensor=" + _FLAG_OT]):
+            _txt, _l = _env_run("24", _spell)[:2]
+            check("your -ot rule" in _l and "9 expert tensor(s) of 3 layer(s)" in _l and "both lists" in _txt and "NOT used" not in _txt,
+                  f"LAUNCHER-1692 (outside review): {_spell[0].split('=')[0]} (llama.cpp turns _ into - in a -- argument) is the same -ot flag: counted with the variable's rules, no second copy ({_l[:110]})")
+        _txt, _l = _env_run("24", [], opts=("--exact",))[:2]
+        check("taken as your -ot rule" not in _txt and "do not count it" in _txt and _seen_env and all(v is True for v in _seen_env),
+              "LAUNCHER-1692: with --exact the variable is neither planned nor removed, and the old 'not counted' warning stays")
+        _txt, _l, _r = _env_run("24", [], env_value="   ")
+        check(_r["rc"] in (0, None) and "taken as your -ot rule" in _txt, f"LAUNCHER-1692 (critic N1): a whitespace-only value is passed on as llama-server would read it, the plan does not crash (rc {_r['rc']})")
+finally:
+    mc.ls_build, mc.ls_build_cached, mc.llama_arg_env_lines = _keep_d
+check("LLAMA_ARG_OVERRIDE_TENSOR" not in os.environ, "LAUNCHER-1692 (outside review): the tests of 8f leave no LLAMA_ARG_OVERRIDE_TENSOR in the environment")
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("loop plan checks: " + (f"{fails} failed" if fails else "all passed"))
 sys.exit(1 if fails else 0)

@@ -1,0 +1,82 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index c1a8c9db9..d687c68fb 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1408,7 +1408,13 @@ struct ggml_backend_sched {
+     int n_prefetched;
+     int prefetch_split;     // the split that reads the prefetched inputs
+     int prefetch_backend_id; // the backend that copies them
++
++    // GGML_SCHED_BATCH_READS=1 (0115, DECODE-1345): device-to-host input reads are queued and waited for once per backend, see ggml_backend_sched_copy_input
++    bool     batch_reads;
++    bool     batch_reads_logged;
++    uint32_t batch_reads_pending; // bit per input backend with queued reads in the current split
+ };
++static_assert(GGML_SCHED_MAX_BACKENDS <= 32, "0115: batch_reads_pending has one bit per backend");
+ 
+ #define hash_id(tensor) ggml_hash_find_or_insert(&sched->hash_set, tensor)
+ #define tensor_backend_id(tensor) sched->hv_tensor_backend_ids[hash_id(tensor)]
+@@ -2426,6 +2432,23 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+     // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
+     // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
+     if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
++        // 0115: a device-to-host read is queued on the input backend, ggml_backend_sched_compute_splits waits once per backend
++        if (sched->batch_reads && input_backend->iface.get_tensor_async != NULL && input_cpy->buffer != NULL && ggml_backend_buffer_is_host(input_cpy->buffer) &&
++                input_buf != NULL && !ggml_backend_buffer_is_host(input_buf) && !ggml_backend_sched_is_host_weight(input)) {
++            if (!sched->batch_reads_logged) {
++                sched->batch_reads_logged = true;
++                GGML_LOG_INFO("%s: GGML_SCHED_BATCH_READS: queued device-to-host input read (%s -> %s), one wait per split\n", __func__,
++                    ggml_backend_name(input_backend), ggml_backend_name(split_backend));
++            }
++            if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
++                ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
++            } else {
++                ggml_backend_synchronize(split_backend);
++            }
++            ggml_backend_tensor_get_async(input_backend, input, input_cpy->data, 0, ggml_nbytes(input));
++            sched->batch_reads_pending |= 1u << tensor_backend_id(input);
++            return false;
++        }
+         ggml_backend_synchronize(input_backend);
+         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+             ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
+@@ -3229,6 +3252,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+         // copy the input tensors to the split backend
+         // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
+         bool host_read_pending = false;
++        sched->batch_reads_pending = 0;
+         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+             struct ggml_tensor * input = split->inputs[input_id].tensor;
+             if (!ggml_backend_sched_is_host_weight(input) && ggml_backend_sched_split_input_requires_copy(sched, &split->inputs[input_id])) {
+@@ -3239,6 +3263,13 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+         if (host_read_pending) {
+             ggml_backend_synchronize(split_backend);
+         }
++        // 0115: the device-to-host reads queued above, one wait per input backend
++        for (int b = 0; b < sched->n_backends && sched->batch_reads_pending != 0; b++) {
++            if (sched->batch_reads_pending & (1u << b)) {
++                ggml_backend_synchronize(sched->backends[b]);
++            }
++        }
++        sched->batch_reads_pending = 0;
+         // after the copies above, which may read host memory reused by the copies of the next split
+         // before the weights, whose copy callback may queue large uploads
+         ggml_backend_sched_prefetch_inputs(sched, split_id);
+@@ -3248,6 +3279,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+                 ggml_backend_sched_copy_input(sched, split, input_id);
+             }
+         }
++        GGML_ASSERT(sched->batch_reads_pending == 0 && "host weights are never read asynchronously");
+ 
+         if (ht_in) { ht_add(ht_cpu ? HT_IN_CPU : HT_IN_GPU, ht_in); }
+         if (!sched->callback_eval) {
+@@ -3393,6 +3425,9 @@ ggml_backend_sched_t ggml_backend_sched_new(
+     const char * GGML_SCHED_DEBUG_REALLOC = getenv("GGML_SCHED_DEBUG_REALLOC");
+     sched->debug_realloc = GGML_SCHED_DEBUG_REALLOC ? atoi(GGML_SCHED_DEBUG_REALLOC) : sched->debug_realloc;
+ 
++    const char * GGML_SCHED_BATCH_READS = getenv("GGML_SCHED_BATCH_READS");
++    sched->batch_reads = GGML_SCHED_BATCH_READS ? atoi(GGML_SCHED_BATCH_READS) != 0 : false;
++
+     sched->n_backends = n_backends;
+     sched->n_copies = parallel ? GGML_SCHED_MAX_COPIES : 1;
+ 

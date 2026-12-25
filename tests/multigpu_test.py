@@ -113,6 +113,56 @@ check(multigpu.fill_with_draft(4, 0, 0.1 * GIB, 1 * GIB, [10 * GIB, 1 * GIB], 0.
       and max(i for i, c in enumerate(multigpu.fill_with_draft(4, 0, 0.1 * GIB, 1 * GIB, [10 * GIB, 1 * GIB], 0.5 * GIB)) if c) in (0, 1), "fill_with_draft gives a fill whose last used card holds the draft")
 check(multigpu.fill_with_draft(2, 0, 0.1 * GIB, 1 * GIB, [1.5 * GIB, 1.5 * GIB], 2 * GIB) is None, "no card can take the draft: no fill (the planner then moves experts to the CPU)")
 
+# MULTIGPU-1699 P1: leave out a card the bandwidth model says slows decode (spec-sheet bandwidth; a model, not measured)
+QLAY = {"n_layers": 40, "expert_bytes_per_layer": 277715353.6, "other_bytes": 2091551232, "cpu_only_bytes": 417177600}      # Qwen3.6-35B-A3B UD-IQ3_XXS header numbers
+QKW = dict(layout=QLAY, kv=2 * GIB, compute_mib=600)
+def cards_of(*spec):
+    return [{"dev": f"Vulkan{i}", "name": n, "free_mib": int(f * 1024)} for i, (n, f) in enumerate(spec)]
+chk_bw = multigpu.spec_bandwidth
+check(chk_bw("NVIDIA GeForce RTX 4070 Ti SUPER") == 672 and chk_bw("NVIDIA GeForce RTX 4070") == 504 and chk_bw("AMD Radeon RX 9070 XT") == 640 and chk_bw("AMD Radeon RX 6600 XT") == 256,
+      "spec table: the longest pattern wins (4070 Ti SUPER 672, 4070 504, 9070 XT 640, 6600 XT 256)")
+check(chk_bw("NVIDIA GeForce RTX 4060 Laptop GPU") is None and chk_bw("RTX A") is None and chk_bw("AMD Radeon(TM) Graphics") is None, "spec table: laptop / unlisted / iGPU names are unknown (None)")
+for nm, spec, kept_n in (("9070 XT + 6600 (one much slower card)", (("AMD Radeon RX 9070 XT", 15.0), ("AMD Radeon RX 6600", 7.4)), 1),
+                         ("4070 + 3060 (same class)", (("NVIDIA GeForce RTX 4070", 11.2), ("NVIDIA GeForce RTX 3060", 11.2)), 2),
+                         ("3090 + 3060", (("NVIDIA GeForce RTX 3090", 23.0), ("NVIDIA GeForce RTX 3060", 11.2)), 2),
+                         ("4070 Super + 4060 (8 GiB): dropping the 4060 is -3.9 % at 50 GB/s CPU and +7.1 % at 80 (critic 45e23a56 F1), so it stays", (("NVIDIA GeForce RTX 4070 SUPER", 11.2), ("NVIDIA GeForce RTX 4060", 7.4)), 2)):
+    cs = cards_of(*spec)
+    kept, p, note = multigpu.pick_cards(cs, "x.gguf", 65536, QKW, active=8 / 256)
+    check(len(kept) == kept_n and note, f"pick_cards {nm}: {len(kept)} card(s) kept ({note[:70]}...)")
+    if kept_n == len(cs):
+        base = multigpu.plan("x.gguf", 65536, [c["free_mib"] * 2**20 for c in cs], **QKW)
+        check(p["tensor_split"] == base["tensor_split"] and p["n_cpu_moe"] == base["n_cpu_moe"], f"{nm}: all kept = today's plan exactly (-ts {p['tensor_split']}, N {p['n_cpu_moe']})")
+# slow card dropped: the kept plan is the one-card plan of the kept card and is modelled faster than the two-card plan
+cs = cards_of(("AMD Radeon RX 9070 XT", 15.0), ("AMD Radeon RX 6600", 7.4))
+kept, p, note = multigpu.pick_cards(cs, "x.gguf", 65536, QKW, active=8 / 256)
+two = multigpu.plan("x.gguf", 65536, [c["free_mib"] * 2**20 for c in cs], **QKW)
+t2 = multigpu.decode_seconds(two, [640, 224], active=8 / 256)
+t1 = multigpu.decode_seconds(p, [640], active=8 / 256)
+check(kept[0]["name"].endswith("9070 XT") and t1 < t2 * 0.99, f"slow card left out: modelled {t1 * 1e3:.2f} ms vs {t2 * 1e3:.2f} ms per token with both")
+# unknown bandwidth, drop off, one card: today's answer
+kept, p, note = multigpu.pick_cards(cards_of(("NVIDIA RTX A", 15.0), ("AMD Radeon RX 6600", 7.4)), "x.gguf", 65536, QKW, active=8 / 256)
+check(len(kept) == 2 and "no bandwidth for NVIDIA RTX A" in note, "unknown card: all cards, the note names it")
+kept, p, note = multigpu.pick_cards(cs, "x.gguf", 65536, QKW, drop=False, active=8 / 256)
+check(len(kept) == 2 and note is None and p["tensor_split"] == two["tensor_split"], "drop off (--exact / --no-mg-drop): today's plan, no note")
+kept, p, note = multigpu.pick_cards(cs, "x.gguf", 65536, QKW, active=None)
+check(len(kept) == 2 and "ordered by free memory" in note, "no expert share (unreadable header): all cards")
+check(multigpu.decode_seconds(two, [640, 0], active=8 / 256) is None and multigpu.decode_seconds(two, [640, 224], active=None) is None, "decode_seconds gives None, not a guess, without bandwidth or expert share")
+# no drop for equal cards at any size; a 3 % margin keeps near-ties
+eq = cards_of(("AMD Radeon RX 9070 XT", 15.0), ("AMD Radeon RX 9070 XT", 15.0))
+kept, p, note = multigpu.pick_cards(eq, "x.gguf", 65536, QKW, active=8 / 256)
+check(len(kept) == 2, "two equal cards: both kept")
+
+# critic 45e23a56 F1: the sign of a drop depends on the assumed CPU path: 4070 Super + 4060 loses at 40 GB/s, 9070 XT + 6600 gains at both
+for nm, spec, sign in (("4070 Super + 4060", (("NVIDIA GeForce RTX 4070 SUPER", 11.2), ("NVIDIA GeForce RTX 4060", 7.4)), "mixed"), ("9070 XT + 6600", (("AMD Radeon RX 9070 XT", 15.0), ("AMD Radeon RX 6600", 7.4)), "gain")):
+    cs2 = cards_of(*spec)
+    bw2 = [multigpu.spec_bandwidth(c["name"]) for c in cs2]
+    full2 = multigpu.plan("x.gguf", 65536, [c["free_mib"] * 2**20 for c in cs2], **QKW)
+    one2 = multigpu.plan("x.gguf", 65536, [cs2[0]["free_mib"] * 2**20], **QKW)
+    gs = [1 - multigpu.decode_seconds(one2, bw2[:1], cpu_bw=cb, active=8 / 256) / multigpu.decode_seconds(full2, bw2, cpu_bw=cb, active=8 / 256) for cb in (40.0, 80.0)]
+    check((min(gs) < 0.03) if sign == "mixed" else (min(gs) >= 0.03), f"{nm}: modelled gain of dropping the second card at 40 / 80 GB/s CPU = {gs[0] * 100:.1f} % / {gs[1] * 100:.1f} % ({'not' if sign == 'mixed' else ''} at least 3 % at both)")
+kept2, p2, note2 = multigpu.pick_cards(cards_of(("AMD Radeon RX 9070 XT", 15.0), ("AMD Radeon RX 6600", 7.4)), "x.gguf", 65536, QKW, active=8 / 256)
+check("prefill not modelled" in note2 and "more expert layers stay on the CPU" in note2, "the drop line says decode only, prefill not modelled, and how many expert layers move to the CPU")
+
 if fails:
     print(f"\n{len(fails)} FAILED")
     sys.exit(1)

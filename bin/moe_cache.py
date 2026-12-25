@@ -1691,11 +1691,16 @@ def parse_cpus(text):
 def split_equals_flags(extra):
     """Review finding 1/2: the checks on the flags after `--` (arg_after, -ngl, --cache-ram, --host ...) compare whole tokens, so `--host=0.0.0.0` was invisible to them
     (the bind gate and the forced API key were skipped). Splits `--name=value` (long flags only) into `--name value`, once, where the arguments after `--` are read;
-    every later check and the command llama-server gets then see one form. Short flags (-c=1) are left alone. Known limit: a VALUE that itself looks like `--name=text` (e.g. `-r "--stop=1"`) would be split too; llama.cpp takes such a value only after its flag, which is rare."""
+    every later check and the command llama-server gets then see one form. Short flags (-c=1) are left alone. Known limit: a VALUE that itself looks like `--name=text` (e.g. `-r "--stop=1"`) would be split too; llama.cpp takes such a value only after its flag, which is rare. Same for a bare VALUE token like `--alias --my_model`: its `_` is also rewritten to `-` here, which llama.cpp never does to values (critic N1)."""
     out = []
     for x in extra:
-        m = re.match(r"^(--[A-Za-z][A-Za-z0-9-]*)=(.*)$", x, re.S)
-        out += [m.group(1), m.group(2)] if m else [x]
+        m = re.match(r"^(--[A-Za-z][A-Za-z0-9_-]*)=(.*)$", x, re.S)
+        if m:
+            out += [m.group(1).replace("_", "-"), m.group(2)]
+        elif re.match(r"^--[A-Za-z][A-Za-z0-9_-]*$", x):
+            out.append(x.replace("_", "-"))      # LAUNCHER-1692 (outside review): llama.cpp's arg parser turns every "_" of a "--" argument into "-" (common/arg.cpp, std::replace), so --override_tensor IS --override-tensor: every check here must see the one spelling
+        else:
+            out.append(x)
     return out
 
 
@@ -3379,6 +3384,58 @@ def free_before_load(machine, fallback):
         return fallback
 
 
+def learn_ready_gap(rec, dedicated_mib=None):
+    """LAUNCHER-1690: after "model loaded", what the load held on the GPU beyond its printed buffers, stored for the next start of this machine and build (the
+    largest of its last 8, a lone outlier left out) and said in one line. Learned on plain llama-server's loads only: the plugin allocates its long-prompt block and
+    cache banks after the server is ready, which would read as overhead (the plugin's plan reads plain llama-server's figure). Two readings:
+    - dedicated_mib given (Windows: llama-server's own '\\GPU Process Memory' dedicated usage, read after ready by the room watch): that minus the buffers;
+    - else the machine's free memory just before the server started minus after the load (nvidia-smi, amdgpu sysfs), minus the buffers.
+    Windows AMD / Intel cards have no free-memory reading (free_vram_bytes is None there), so the first path is the one our test PC uses."""
+    try:
+        planner_path()
+        import load_record as lr
+        c = rec.ctx
+        last = getattr(rec, "last_rec", None)
+        if not last or c.get("ready_gap_saved"):
+            return None
+        if str(c.get("engine") or "stock") != "stock":
+            return None                        # the plugin's plan uses plain llama-server's figure (no line: nothing is wrong)
+        if c.get("mmproj"):
+            return None                        # critic 818d126c M1: a projector's memory would read as overhead (the exit-table path skips it too; no line: nothing is wrong)
+        if not last.get("model_mib"):
+            say("moe-cache: GPU overhead: not learned from this load (llama-server printed no model buffer size); the next start plans with what was learned before", err=True)
+            return None
+        used = sum(float(last.get(k) or 0) for k in ("model_mib", "context_mib", "compute_mib", "draft_mib"))
+        if dedicated_mib is not None:
+            gap, how = lr.process_gap(last, dedicated_mib), f"llama-server's own dedicated GPU memory {dedicated_mib:.0f} MiB minus its buffers {used:.0f} MiB"
+            why = None if gap is not None else (f"llama-server's own dedicated GPU memory {dedicated_mib:.0f} MiB is below its printed buffers {used:.0f} MiB"
+                                                if dedicated_mib < used else f"{dedicated_mib - used:.0f} MiB is outside 0..{lr.READY_GAP_CAP_MIB} MiB")
+        else:
+            before, reader = c.get("free_before_raw"), c.get("read_free_mib")
+            if reader is None:
+                return None
+            after = reader() if before is not None else None
+            if before is None:
+                return None                    # this machine cannot read its free memory: Windows learns from the process counter instead (no line here)
+            gap = lr.ready_gap(last, before, after)
+            how = f"free memory before the load {before:.0f} MiB minus after {after if after is None else round(after)} MiB minus its buffers {used:.0f} MiB"
+            why = None if gap is not None else lr.ready_gap_why(last, before, after)
+        if gap is None:
+            say(f"moe-cache: GPU overhead: not learned from this load ({why}); the next start plans with what was learned before", err=True)
+            return None
+        use = lr.save_ready_gap(c["cache_dir"], c["machine"], c["build"], "stock", c.get("free_source"), gap)
+        c["ready_gap_saved"] = True
+        if use is None:
+            say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time, but it could not be stored (the next start plans with what was learned before)", err=True)
+            return gap
+        say(f"moe-cache: GPU overhead: this load held {gap:.0f} MiB beyond its buffers at ready time ({how}); "
+            f"the next start plans with {round(use)} MiB (the largest of the last loads, one figure far above the rest left out)", err=True)
+        return gap
+    except Exception as e:
+        say(f"moe-cache: GPU overhead: not learned from this load ({type(e).__name__}: {e})", err=True)          # critic O6, rule 8: never silent
+        return None
+
+
 def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=True):
     """A function cmd -> Recorder that stores what one load of llama-server measured (planner/load_record.py), keyed by this machine's GPU and driver, the llama.cpp
     build and the model; None when the record is off (MOE_CACHE_LOAD_RECORD=0), --vram was given, the GPU or build is unknown, or the plan places no experts. Used for the
@@ -3424,9 +3481,12 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=Tr
                             # a load that runs out of GPU memory is a failed edge at this value (follow-up 7): with the free memory read just before this load, not the plan's
                             # (a plan with a GPU cache does not walk --n-cpu-moe: no edge from it)
                             "n_cpu_moe": None if "--moe-cache-mib" in cmd else int(n), "free_now_mib": free_before_load(machine, getattr(a, "plan_free_mib", None)),
-                            # the gap is learned only on the first load against the figure the plan used (a retry re-reads the memory; a projector's memory is not llama's)
-                            # and only on the stock engine without a GPU cache: the plugin's long-prompt block and llama.cpp's cache banks are allocated after load and would
-                            # read as overhead (the plan counts them itself)
+                            # LAUNCHER-1690: the same reading, raw (None when the machine cannot read it), and a reader for after the load: the ready-time overhead
+                            "free_before_raw": free_before_load(machine, None), "read_free_mib": (lambda: free_before_load(machine, None)),
+                            "mmproj": bool(arg_after(cmd, "--mmproj", "-mm")),          # critic 818d126c M1: a projector's buffers are not llama's overhead
+                            # the exit-table gap is learned only on the first load against the figure the plan used (a retry re-reads the memory; a projector's memory is not
+                            # llama's) and only on the stock engine without a GPU cache: the plugin's long-prompt block and llama.cpp's cache banks are allocated after load and
+                            # would read as overhead (the plan counts them itself). The ready-time gap (learn_ready_gap) keeps the same engine rule.
                             "free_plan_mib": free_plan if (runs[0] == 1 and engine == "stock" and not arg_after(cmd, "--mmproj", "-mm")
                                                            and "--moe-cache-mib" not in cmd) else None,
                             "free_source": getattr(a, "plan_free_source", None), "planned_compute": getattr(a, "planned_compute", None),
@@ -3579,6 +3639,11 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         def _mark_prof_at_stop():
             if prof_path and prof_at_stop[0] is None:
                 prof_at_stop[0] = file_mtime(prof_path)
+        if rec is not None and callable(getattr(rec, "ctx", {}).get("read_free_mib")):
+            try:
+                rec.ctx["free_before_raw"] = rec.ctx["read_free_mib"]()      # LAUNCHER-1690 critic O4: the free figure read just before the server starts
+            except Exception:
+                pass
         p = _CHILD.p = subprocess.Popen(cmd, **kw)
         OWN_SERVER_PIDS.add(p.pid)        # MULTIMODEL-003: never counted as "another" llama-server by a later check of this launcher
     except BaseException:
@@ -3724,6 +3789,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     rec.feed(line)
                     if b"model loaded" in line:
                         _ent = rec.finish()                 # the load's figures, kept even when the server is killed later
+                        threading.Thread(target=learn_ready_gap, args=(rec,), daemon=True).start()     # LAUNCHER-1690: never on the reader thread
                         _pc, _real = rec.ctx.get("planned_compute"), ((_ent or {}).get("buffers") or {}).get("compute_mib")
                         if _pc and _real and not seen.get("compute_said"):
                             seen["compute_said"] = True          # LAUNCHER-1592 B' (R22): a plan sized from another build's load says how it compared with the real one
@@ -3802,6 +3868,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     b = rr.parse_load_buffers(seen.get("buf", []))
                     if b:
                         rr.measure_save(CACHE_DIR, cmd, dev, b, ded, sha)
+                    if rec is not None and ded is not None:
+                        learn_ready_gap(rec, dedicated_mib=ded)       # LAUNCHER-1690: Windows has no free-memory reading; llama-server's own counter instead
             threading.Thread(target=rr.watch_room, args=(p.pid, dev, CACHE_DIR, lambda m: say(m, err=True), lambda: p.poll() is None, lambda: seen["ready"]),
                              kwargs={"room_mib": REAL_ROOM.get("room_mib"), "others_mib": REAL_ROOM.get("others_mib"), "on_reading": first_reading}, daemon=True).start()
         except Exception:
@@ -4405,6 +4473,7 @@ def parse_server(argv):
     ap.add_argument("--no-share-ram", action="store_true")  # MULTIMODEL-003: do not count the RAM other llama-servers hold (this server keeps its full budget)
     ap.add_argument("--peers", action="store_true")         # PROTOTYPE (N2/MM2): servers started with this share one memory cap at run time through a folder of small files; default off
     ap.add_argument("--multi-gpu", action="store_true")     # PROTOTYPE: plan for 2+ GPUs (planner/multigpu.py); default off
+    ap.add_argument("--no-mg-drop", action="store_true", help="with --multi-gpu: use every card (the default also leaves out a much slower card when the bandwidth model says it slows decode; --exact keeps every card too)")
     ap.add_argument("--lan", action="store_true")           # SERVER-016: listen on this PC's home-network address, API key forced (bin/moe_cache_lan.py, docs/guides/lan-access.md)
     ap.add_argument("--lan-address", default=None)          # with --lan: which private address of this PC (default: the first one found)
     ap.add_argument("--allow-public", action="store_true")  # lets --host / --lan listen on a public (internet) address; off by default
@@ -4769,7 +4838,7 @@ def make_replan_2048(full_argv, plan):
         p3 = launch_plan(a3, e3, v3, machine=plan.machine, quiet=True)
         if p3.commit_refusal:
             return None
-        return p3.cmd, dict(os.environ, **dict(p3.env + p3.key_env))
+        return p3.cmd, child_environ(p3.env + p3.key_env)
     return _replan_2048
 
 
@@ -5491,7 +5560,11 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     # capped as llama.cpp caps it; else the launcher's own -ub
     bp = batch_plan(a, extra, ctx)
     ub_n = bp["eff"] if bp["asked"] else (int(ub) if (ub or "").isdigit() else None)
+    kw["drop_slow"] = not (getattr(a, "exact", False) or getattr(a, "no_mg_drop", False))      # MULTIGPU-1699 P1: leave out a card the bandwidth model says slows decode (spec-sheet bandwidth; unknown card = all cards)
     res = multigpu.launch_args([dict(c, free_mib=f / 2**20) for c, f in zip(cards, free)], model, ctx, kv_q8=kv, ub=ub_n, **kw)
+    if res.get("kept") and len(res["kept"]) < len(cards):
+        cards = res["kept"]                                  # the cards the plan uses: the fit check below and the one-card memory figure follow them
+        a.vram = f"{cards[0]['free_mib'] / 1024:.2f}"
     a.mg_ub_over = bool((res.get("plan") or {}).get("ub_over"))      # the split's own estimate: that -ub does not fit even the largest card (used when llama-fit-params gives no projection)
     if "skip" in res:
         say(f"moe-cache: --multi-gpu: not applied ({res['skip']}): the one-card plan stands")
@@ -6595,14 +6668,14 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
         for u in ubs:
             m = lr.lookup(CACHE_DIR, gid, build, mid, ctx, u, kv_q8, engine, mtp, free_source, draft_ub=draft_ub if mtp else None, base=base_tag, fa=fa, patches=llama_patch_codes(ls),
                           fit_now=(lambda u=u, fp_=fp_: fp_(u)) if fp_ else None)          # the draft micro-batch the command gives it (None: it runs at the target's -ub, and a record at a smaller one is not used)
-            for k in ("non_expert_mib", "gap_mib", "draft_mib"):
+            for k in ("non_expert_mib", "gap_mib", "gap_mib_at", "gap_mib_how", "draft_mib"):
                 if k in m:
                     out[k] = m[k]
             if "draft_mib" in m:
                 out.setdefault("drafts", {})[u] = m["draft_mib"]       # LAUNCHER-813: a draft measured at one -ub is used only at that -ub
                 if "draft_shared_compute_mib" in m:
                     out.setdefault("drafts_shared_compute", {})[u] = m["draft_shared_compute_mib"]       # LAUNCHER-1635: the draft's own compute if the plan turns the sharing off
-            b = {k: m[k] for k in ("compute_mib", "context_mib") if k in m}
+            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine") if k in m}     # LAUNCHER-1688: the plan row says when, over how many loads, whose
             if b and m.get("compute_from"):
                 b["from_build"] = m["compute_from"]           # LAUNCHER-1521: the compute buffer is another build's (same base tag) plus a margin
             if b and m.get("compute_from_kv"):
@@ -10578,6 +10651,17 @@ def model_train_ctx(model):
         return None
 
 
+_ENV_OT_FOLDED = False      # LAUNCHER-1692: _launch_plan copied LLAMA_ARG_OVERRIDE_TENSOR into the command as -ot; the servers and probes it starts must not also inherit the variable
+
+
+def child_environ(pairs):
+    """The environment of a llama-server (or probe) this launcher starts: ours plus the plan's pairs, without LLAMA_ARG_OVERRIDE_TENSOR once the plan has put its value on the command line."""
+    e = dict(os.environ, **dict(pairs))
+    if _ENV_OT_FOLDED:
+        e.pop("LLAMA_ARG_OVERRIDE_TENSOR", None)
+    return e
+
+
 def llama_arg_env_lines(cmd, environ=None):
     """LAUNCHER-1464 (trap 13): one WARNING per LLAMA_ARG_* variable that is set: overridden by a flag the launcher passes, or used by llama-server but not
     counted by the launcher's plan. -> list of lines (empty when none is set)."""
@@ -10597,6 +10681,8 @@ def llama_arg_env_lines(cmd, environ=None):
         if pos == "LLAMA_ARG_SPEC_TYPE" and pos in passed:      # critic 86226883 L2: --spec-type and LLAMA_ARG_SPEC_TYPE go through the same append handler: both are used
             out.append(f"moe-cache: {name}={environ[name]} is set and the launcher passes {passed[pos]} {arg_after(cmd, passed[pos]) or ''}".rstrip()
                        + ": llama-server adds the two lists together, so both are used (MTP is on if either has draft-mtp)")
+        elif name == "LLAMA_ARG_OVERRIDE_TENSOR" and _ENV_OT_FOLDED:
+            pass      # LAUNCHER-1692: said when it was folded into -ot
         elif pos in passed:
             v = arg_after(cmd, passed[pos]) or ""
             v = "" if re.match(r"--?[A-Za-z]", v) else v            # a switch (--jinja): the next token is another flag, not its value
@@ -11307,14 +11393,14 @@ def _autotune_measure(a, cmd, env, key_env, ctx, n_layers, locked, parts, say_fn
                     return {"ok": False, "error": f"not loaded: the commit check does not pass this plan with the f16 KV cache ({why[:120]})"}
         t_start = time.monotonic()
         cap = getattr(c, "load_cap", None)
-        r = (probe(c_cmd, dict(os.environ, **dict(c_env + key_env)), left_s, n, load_cap=cap) if cap and _takes_kw(probe, "load_cap")
-             else probe(c_cmd, dict(os.environ, **dict(c_env + key_env)), left_s, n))
+        r = (probe(c_cmd, child_environ(c_env + key_env), left_s, n, load_cap=cap) if cap and _takes_kw(probe, "load_cap")
+             else probe(c_cmd, child_environ(c_env + key_env), left_s, n))
         if not r.get("ok") and r.get("kv_abort") and not kv_f16[0] and "kv" not in locked:       # a KV type the user gave (or --exact) is never changed
             new_cmd, was = kv_retry_cmd(c_cmd)
             if was and (fits is None or fits(new_cmd, c_env)[0]):
                 say_fn(f"moe-cache: auto-tune: llama.cpp aborted at load with the {was} KV cache (known: stock llama-server on Granite 1B): the plans are measured with the f16 KV cache from here, like the start's own retry")
                 kv_f16[0] = True
-                r = probe(new_cmd, dict(os.environ, **dict(c_env + key_env)), left_s - (time.monotonic() - t_start), n)
+                r = probe(new_cmd, child_environ(c_env + key_env), left_s - (time.monotonic() - t_start), n)
         return r
     res = at.tune(cands, run, agent=bool(a.agent), say=lambda t: say_fn("moe-cache: auto-tune:   " + t), progress=lambda t: say_fn("moe-cache: auto-tune: " + t),
                   walk=walk, check=walk_check, floor=_max_floor(getattr(a, "walk_floor", None), edge_floor),
@@ -12171,6 +12257,17 @@ def _launch_plan(a, extra, argv, machine):
                 f"{a.ctx or (65536 if a.agent else 8192)} tokens while llama-server runs the model's own length; pass --ctx N instead", err=True)
     _ub = a.ub if str(a.ub).isdigit() else arg_after(extra, "-ub", "--ubatch-size")
     a.plan_ub = int(_ub) if _ub and str(_ub).isdigit() else None          # LAUNCHER-1131 F1: the user's own -ub (None: the dense plan runs at llama.cpp's default 512)
+    global _ENV_OT_FOLDED
+    _ENV_OT_FOLDED = False
+    env_ot = os.environ.get("LLAMA_ARG_OVERRIDE_TENSOR") or ""      # LAUNCHER-1692 (rule 8): the RAW value, as llama-server parses it (a whitespace-only value is not "unset": llama-server stops on it, and so does the same text as a flag)
+    if env_ot and not a.exact:
+        # llama-server (common/arg.cpp, b13565) handles every variable BEFORE the command line and -ot APPENDS: with the variable AND an -ot after -- both lists are used, the variable's rules first (the first matching rule wins).
+        # So the variable's rules go first in extra, the plan counts both in that order, and child_environ() leaves the variable out of what the server and the probes inherit, so llama-server sees each rule once, exactly as planned.
+        had_flag = any(x in ("-ot", "--override-tensor") or x.startswith("--override-tensor=") for x in extra)
+        _ENV_OT_FOLDED = True       # child_environ() leaves the variable out of every environment a server or probe of this launcher gets
+        extra = ["-ot", env_ot] + list(extra)
+        say("moe-cache: LLAMA_ARG_OVERRIDE_TENSOR is set" + (" and -ot is given after --: llama-server uses both lists, the variable's rules first (the first matching rule wins); the plan counts both in that order"
+                                                              if had_flag else ": taken as your -ot rule (planned, counted and named in the start line, as if it were given after --)"))
     user_extra = list(extra)             # LAUNCHER-994: what the user gave after `--` (the stages below add their own flags to extra); the auto-tune leaves those settings alone
     if "port" in user_flags and user_flags["port"] != a.port:
         say(f"moe-cache: port {user_flags['port']} from the flags after '--' (the health checks, warm sessions and agent snippets use it)")
@@ -12670,7 +12767,7 @@ def run_launch_plan(plan):
         say(f"moe-cache: auto-tune: llama-server did not come up with the picked plan {t.get('picked')} (exit {rc}): the pick is marked bad and the plan as it is starts once; "
             "--retune measures again", err=True)
         cmd, env = new
-        return new[0], dict(os.environ, **dict(env + key_env))
+        return new[0], child_environ(env + key_env)
     try:
         _LOAD_RECORDER[0] = make_load_recorder(plan)          # every load is a measurement (planner map fix 1)
     except Exception:
@@ -12678,14 +12775,14 @@ def run_launch_plan(plan):
     pkw = {}
     START_CHECK_DONE.set()
     try:
-        pcfg = start_check_config(a, cmd, dict(os.environ, **dict(env + key_env)), model, port, api_key, extra, (a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")))
+        pcfg = start_check_config(a, cmd, child_environ(env + key_env), model, port, api_key, extra, (a.ub if a.ub != "auto" else arg_after(extra, "-ub", "--ubatch-size")))
         if pcfg:
             START_CHECK_DONE.clear()           # N1: set again by probe_check when it has finished
             pkw = {"probe": pcfg["probe"], "probe_retry": pcfg["retry"]}
     except Exception as e:            # never block a start by the check's own setup
         say(f"moe-cache: start check not set up ({type(e).__name__}: {e}); the server starts without it", err=True)
     release_setup_job_windows()          # critic 644ebfd7 M1: setup is over, the launcher's own job stops killing on close (llama-server gets its own job)
-    return run_child(cmd, dict(os.environ, **dict(env + key_env)), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
+    return run_child(cmd, child_environ(env + key_env), port=port, expect_plugin=method != "none (stock)", mem_limit=win_limit,
                      allow_sleep=a.allow_sleep, oom_retry=oom_retry, kv_retry=kv_retry, tune_retry=tune_retry, mtp_added=bool(getattr(plan, "mtp_added", False)), **pkw)
 
 
@@ -12702,7 +12799,7 @@ def start_check_known_bad(a, plan):
     import moe_cache_probe as pr
     if a.dry_run or a.plan_json:
         return False
-    env = dict(os.environ, **dict(plan.env + plan.key_env))
+    env = child_environ(plan.env + plan.key_env)
     if not pr.applies(plan.cmd, env, disabled=bool(getattr(a, "no_probe", False))):
         return False
     ub_asked = a.ub if a.ub != "auto" else arg_after(plan.extra, "-ub", "--ubatch-size")
@@ -12824,7 +12921,7 @@ def start_check_mtp_bad(a, plan):
     import moe_cache_probe as pr
     if a.dry_run or a.plan_json or getattr(a, "mtp", None) is not None or not getattr(a, "mtp_launcher_args", None):
         return False
-    env = dict(os.environ, **dict(plan.env + plan.key_env))
+    env = child_environ(plan.env + plan.key_env)
     if not pr.applies(plan.cmd, env, disabled=bool(getattr(a, "no_probe", False))):
         return False
     return pr.cache_get(CACHE_DIR, pr.cache_key(plan.model, plan.cmd, env)) == "mtp-bad"

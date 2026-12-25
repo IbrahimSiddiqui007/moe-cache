@@ -26,7 +26,8 @@ if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/health"; then echo 
 echo "1/2 stock server"; "${PRE[@]}" "$LS" "${COMMON[@]}" > "$TMP/stock.log" 2>&1 & SPID=$!; wait_up; python3 "$HERE/tests/ident.py" "$TMP/stock.json" $PORT $N; kill $SPID; wait $SPID 2>/dev/null || true
 echo "2/2 server with the plugin"
 . "$HERE/bin/_moe_cache_env.sh"; moe_cache_load_env "$LS" "${MOE_CACHE_LIB:-$(moe_cache_pick_lib "$LS" "$HERE")}" "${METHOD:-auto}"
-ENVV=("${MOE_CACHE_LOAD[@]}" MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF="$MODEL"); [ -n "$RAM" ] && ENVV+=(MOE_CACHE_RAM_GIB="$RAM")
+# IDENT_PASSTHROUGH=1: no MOE_CACHE_SIZE_GIB, so the plugin runs in pass-through mode (TOOLS-1715: the sanitize job covers that path too)
+ENVV=("${MOE_CACHE_LOAD[@]}" MOE_CACHE_GGUF="$MODEL"); [ -z "$IDENT_PASSTHROUGH" ] && ENVV+=(MOE_CACHE_SIZE_GIB=auto); [ -n "$RAM" ] && ENVV+=(MOE_CACHE_RAM_GIB="$RAM")
 [ -n "$IDENT_PLUGIN_ENV" ] && ENVV+=($IDENT_PLUGIN_ENV)
 "${PRE[@]}" env "${ENVV[@]}" "$LS" "${COMMON[@]}" > "$TMP/plugin.log" 2>&1 & SPID=$!; wait_up; python3 "$HERE/tests/ident.py" "$TMP/plugin.json" $PORT $N
 if [ -n "$IDENT_IDLE" ]; then
@@ -45,7 +46,7 @@ if [ -z "$IDENT_ALLOW_INACTIVE" ] && { grep -q "moe-cache: .*plugin disabled" "$
   echo "FAIL: the plugin was not active in the second run (no 'moe-cache: cache mode' line in the server log), so this comparison proves nothing."
   grep "moe-cache:" "$TMP/plugin.log" | tail -5; exit 2
 fi
-[ -n "$MOE_CACHE_STATS" ] && { grep "moe-cache: executor ran" "$TMP/plugin.log"; grep "moe-cache:" "$TMP/plugin.log" | tail -6; }      # the executor line first: later stats lines (DECODE-123 time evict) pushed it out of the tail and identity.yml greps it
+[ -n "$MOE_CACHE_STATS" ] && { grep "moe-cache: executor ran" "$TMP/plugin.log" || echo "moe-cache: (no executor line: pass-through or the executor is off)"; grep "moe-cache:" "$TMP/plugin.log" | tail -6; }   # TOOLS-1715: under set -e a missing executor line ended the script silently before the comparison      # the executor line first: later stats lines (DECODE-123 time evict) pushed it out of the tail and identity.yml greps it
 python3 - "$TMP/stock.json" "$TMP/plugin.json" "$N" <<'PY'
 import json, sys
 a, b = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))

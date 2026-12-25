@@ -826,6 +826,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         std::string trace_path;
         if (plat::env_utf8("MOE_CACHE_TRACE_IDS", trace_path)) {
             trace_f = fopen_private(trace_path.c_str());
+            trace_prompt = trace_f != nullptr && mcenv::env_on("MOE_CACHE_TRACE_PROMPT");      // PREFILL-940: prompt histograms for the hot-bank seed replay
         }
         if (const char * v = getenv("MOE_CACHE_COALESCE_MIB")) {
             coalesce_bytes = (size_t) std::max(0, atoi(v)) << 20;

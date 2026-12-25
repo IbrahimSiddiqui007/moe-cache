@@ -1,0 +1,15 @@
+{
+  "_note": "MULTIGPU-1699 P1: SPEC-SHEET memory bandwidth in GB/s per card (vendor numbers, NOT measured on any machine). Matched by the longest lower-case pattern contained in the device name; laptop / mobile / Max-Q names are never matched (their bandwidth differs from the desktop card of the same name: unknown = today's plan). An unlisted card = unknown.",
+  "cards": {
+    "rtx 5090": 1792, "rtx 5080": 960, "rtx 5070 ti": 896, "rtx 5070": 672, "rtx 5060 ti": 448, "rtx 5060": 448,
+    "rtx 4090": 1008, "rtx 4080 super": 736, "rtx 4080": 717, "rtx 4070 ti super": 672, "rtx 4070 ti": 504, "rtx 4070 super": 504, "rtx 4070": 504,
+    "rtx 4060 ti": 288, "rtx 4060": 272,
+    "rtx 3090 ti": 1008, "rtx 3090": 936, "rtx 3080 ti": 912, "rtx 3080": 760, "rtx 3070 ti": 608, "rtx 3070": 448, "rtx 3060 ti": 448, "rtx 3060": 360, "rtx 3050": 224,
+    "rtx 2080 ti": 616, "rtx 2080": 448, "rtx 2070": 448, "rtx 2060": 336,
+    "gtx 1660 super": 336, "gtx 1660": 192, "gtx 1650": 128, "gtx 1080 ti": 484, "gtx 1070": 256, "gtx 1060": 192,
+    "rx 9070 gre": 576, "rx 9070 xt": 640, "rx 9070": 624, "rx 9060 xt": 322,
+    "rx 7900 xtx": 960, "rx 7900 xt": 800, "rx 7800 xt": 624, "rx 7700 xt": 432, "rx 7600 xt": 288, "rx 7600": 288,
+    "rx 6950 xt": 576, "rx 6900 xt": 512, "rx 6800 xt": 512, "rx 6800": 512, "rx 6700 xt": 384, "rx 6600 xt": 256, "rx 6600": 224,
+    "arc a770": 560, "arc a750": 512, "arc a380": 186
+  }
+}

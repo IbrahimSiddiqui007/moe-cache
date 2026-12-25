@@ -2132,11 +2132,22 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     fixed = weights + kv
     if measured.get("gap_mib") is not None:
         gap = measured["gap_mib"] * MiB
-        note("gpu_overhead_mib", gap / MiB, "measured", "what the free figure overstates (driver vs CUDA total, CUDA context, buffers made after load"
-             + "), from the memory tables of the last load")
+        how = measured.get("gap_mib_how")
+        note("gpu_overhead_mib", gap / MiB, "measured", ("what a load holds on the GPU beyond the buffers llama-server prints (driver, context" if isinstance(how, (list, tuple)) and how and how[0] == "ready"
+             else "what the free figure overstates (driver vs CUDA total, CUDA context, buffers made after load")
+             + (f"), learned at ready time from plain llama-server's loads (llama-server's own GPU memory, or the free memory before a load minus after, minus its buffers); the largest of the last {how[1]} loads, a lone figure far above the rest left out; not in it: what the plugin allocates after the server is ready (its long-prompt block, the cache banks), which this plan counts itself"
+                + (f", measured {measured.get('gap_mib_at')}" if measured.get("gap_mib_at") else "")
+                if isinstance(how, (list, tuple)) and how and how[0] == "ready" else "), from the memory tables of the last load"))
     elif free_source in GAP_SOURCES:
         gap = smi_gap_gib(free_source) * 2**30
         note("gpu_overhead_mib", gap / MiB, "constant", "nvidia-smi's free figure is about this much above what CUDA can fill (RTX 4060 laptop, 8146 vs 7745 MiB at idle); no load recorded here")
+    elif free_source == "room" and room_gap_first_start_mib() > 0:
+        # LAUNCHER-1690 C: on Windows with an AMD / Intel card nothing was ever learned before (the overhead came only from exit tables), and 0 spilled a
+        # 3-layer plan into shared memory: until this machine's first load is learned (at ready time), our PC's figure stands in
+        gap = room_gap_first_start_mib() * MiB
+        _src = ("your MOE_CACHE_ROOM_GAP_MIB" if os.environ.get("MOE_CACHE_ROOM_GAP_MIB", "").strip()
+                else "our PC's figure (RX 9070 XT, Windows, Vulkan: the overhead a load held beyond its buffers; MOE_CACHE_ROOM_GAP_MIB to change, 0 = none)")
+        note("gpu_overhead_mib", gap / MiB, "user" if _src.startswith("your") else "constant", f"{_src}, until this machine's first load is learned")
     else:
         gap = 0.0
         note("gpu_overhead_mib", 0, "constant", f"none counted for this free figure ({free_source or 'given'}); no load recorded here")
@@ -2373,7 +2384,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                           else f"(max of 10 % and 256 MiB; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub}" + (f"; {fb['fit_text']}" if fb.get("fit_text") else "") + ")"))
                  + ": the same llama.cpp base tag, another build of it; this build's own load replaces it")
         else:
-            note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context, from the last load (or the size a failed load asked for)")
+            _mb = mbuf[ub]
+            _over = (f"the largest of the last {min(_mb['buffer_loads'], 8)} loads" if isinstance(_mb.get("buffer_loads"), int) and _mb["buffer_loads"] > 1 else "a recorded load")
+            note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context: {_over}"
+                 + (f", measured {_mb['compute_mib_at']}" if _mb.get("compute_mib_at") else "")
+                 + ({"stock": ", from plain llama-server's loads (this engine has none yet)", "plugin": ", from the plugin's loads (this engine has none yet)"}.get(_mb.get("buffer_engine"), "")
+                    if _mb.get("buffer_engine") else "")
+                 + " (or the size a failed load asked for)")
     elif loop_compact and (ub <= LOOP_COMPACT_MAX_UB or loop_compact_over):
         note("gpu_compute_mib", comp or 0, "constant", (f"compute buffer at -ub {ub}: looped model with the compact bias, our PC's fit of its recorded loads (RX 9070 XT, "
              f"Windows Vulkan, Inkling 2 Mini, 8k-128k, -ub 128-1024: -ub/128 x ({LOOP_COMPACT_FIT[0]} + {LOOP_COMPACT_FIT[1]} x context) MiB, +{LOOP_COMPACT_FIT_MARGIN - 1:.0%})"
@@ -2470,6 +2487,19 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             **({"ub_fit": ub_fit, "block_mib": int(block // MiB)} if ub_fit else {}),
             **({"ub_nofit": True, "block_mib": int(block // MiB)} if ub_nofit else {}),
             **({"ub_over": ub_over} if ub_over else {})}
+
+
+ROOM_GAP_FIRST_START_MIB = 0        # LAUNCHER-1690 C: off until the PC test (Part 4b) measures this machine class's figure (forecast from a laptop replay: about 600 MiB); turning it on is a default change
+
+
+def room_gap_first_start_mib():
+    """LAUNCHER-1690 C: the overhead a plan on the room figure counts before this machine's first load is learned: MOE_CACHE_ROOM_GAP_MIB, else our PC's figure."""
+    v = os.environ.get("MOE_CACHE_ROOM_GAP_MIB", "")
+    try:
+        f = float(v) if v.strip() else float(ROOM_GAP_FIRST_START_MIB)
+    except ValueError:
+        f = float(ROOM_GAP_FIRST_START_MIB)
+    return min(max(0.0, f), 4096.0) if math.isfinite(f) else float(ROOM_GAP_FIRST_START_MIB)      # outside review: inf / nan never reach the plan; 4 GiB at most
 
 
 def plan_free_bytes(fresh_free, room_gib=None, mm_bytes=0):

@@ -11,5 +11,7 @@ struct state_livestats_t {
     int64_t cur_ntok = 1;                               // PLUGIN-1405: tokens of the group being prepared (the usage profile weighs a prompt batch by it)
     bool cur_decode = false;                            // the group being prepared is a single-token (decode) step
     FILE * trace_f = nullptr;                           // MOE_CACHE_TRACE_IDS=file: record the experts picked in every decode step (int16 layer, int16 n, n x int16 expert)
+    bool   trace_prompt = false;                    // PREFILL-940 (MOE_CACHE_TRACE_PROMPT=1, with MOE_CACHE_TRACE_IDS): also record each prompt batch as a per-layer histogram
+                                                    // (int16 -1-layer, int16 m, then m x (int16 expert, int16 count)); decode records are unchanged
     std::vector<uint64_t> layer_hits, layer_misses;     // per layer, updated under mu
 };
