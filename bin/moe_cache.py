@@ -967,7 +967,7 @@ def cached_disk_kind(path):
         e = d.get(letter) if isinstance(d, dict) else None
         try:
             fresh = isinstance(e, dict) and 0 <= time.time() - float(e.get("t", 0)) < 30 * 86400      # a time in the future is a miss too
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):      # OverflowError: an integer too large for a float in a corrupt file (critic 2febfc85 L6); it is rewritten below
             fresh = False
         if fresh and e.get("kind") in ("SSD", "HDD", "unknown"):
             return e["kind"] if e["kind"] != "unknown" else None       # an unknown answer is kept too: PowerShell is not started on every launch (critic e9bde103 N1)

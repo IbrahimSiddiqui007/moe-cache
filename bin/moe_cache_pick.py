@@ -165,6 +165,8 @@ def disk_kind(path):
         if not os.path.exists(p):           # btrfs, overlay: st_dev is not a block device; the mount's source is
             dev = device_for(path, open("/proc/mounts").read())
             p = os.path.realpath(os.path.join("/sys/class/block", os.path.basename(os.path.realpath(dev)))) if dev else ""
+            if not p:
+                return None                  # a share or memory: no block device (critic 2febfc85 I1: never look for queue/ in the current folder)
         for _ in range(4):                       # a partition's queue is on its parent disk; dm / md devices: their first slave
             q = os.path.join(p, "queue", "rotational")
             if os.path.isfile(q):
