@@ -762,6 +762,23 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = handle_any
 
 
+def _od_limit(name, default):
+    """CLEANUP-1736 critic F10 (main 12-25, rule 6): every listener limit has an override. Unset or not a whole number: the default;
+    0 or less: no limit (None)."""
+    v = os.environ.get(name, "").strip()
+    if not v:
+        return default
+    try:
+        n = int(v)
+    except ValueError:
+        print(f"moe-cache on-demand: {name}={v!r} is not a whole number: the default {default} is used", file=sys.stderr)
+        return default
+    return n if n > 0 else None
+
+
+_NO_LIMIT = 1 << 30      # a semaphore that never runs out, for a limit set to 0
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = not WINDOWS          # on Windows SO_REUSEADDR would let two listeners share the port
@@ -771,8 +788,16 @@ class Server(ThreadingHTTPServer):
     body_limit = 512 << 20  # aggregate wire bytes across startup, queueing and proxying
 
     def __init__(self, *args, **kwargs):
-        self.connections = threading.BoundedSemaphore(64)
-        self.slots = threading.BoundedSemaphore(32)
+        # the defaults, and the variables that change them (0 = no limit; docs/reference/configuration.md)
+        conns = _od_limit("MOE_CACHE_OD_CONNECTIONS", 64)
+        slots = _od_limit("MOE_CACHE_OD_IN_FLIGHT", 32)
+        self.conn_timeout = _od_limit("MOE_CACHE_OD_TIMEOUT_S", 60)
+        budget = _od_limit("MOE_CACHE_OD_BODY_BUDGET_MIB", 512)
+        parse = _od_limit("MOE_CACHE_OD_PARSE_MIB", 32)
+        self.body_limit = (budget << 20) if budget else float("inf")
+        self.parse_limit = (parse << 20) if parse else float("inf")
+        self.connections = threading.BoundedSemaphore(conns or _NO_LIMIT)
+        self.slots = threading.BoundedSemaphore(slots or _NO_LIMIT)
         self.budget_lock = threading.Lock()
         self.body_bytes = 0
         super().__init__(*args, **kwargs)
@@ -783,7 +808,7 @@ class Server(ThreadingHTTPServer):
             self.shutdown_request(request)
             return
         try:
-            request.settimeout(60)
+            request.settimeout(self.conn_timeout)          # None (MOE_CACHE_OD_TIMEOUT_S=0): no timeout
             super().process_request(request, client_address)
         except BaseException:
             self.connections.release()

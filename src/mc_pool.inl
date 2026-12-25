@@ -15,6 +15,13 @@ static inline void cpu_relax() {
 #endif
 }
 
+// CLEANUP-1736 critic F3 (main 12-25, rule 6: own off flag): after 4095 spins an executor thread that waits for an expert read parks on a
+// condition variable (1 ms at most) and the readers wake it. MOE_CACHE_POOL_PARK=0 keeps the old wait: spin only, the stop check every 4096
+// spins, and the readers skip the fence and the wake. Built, not measured (a PC A/B is its own gate row).
+inline bool pool_park_enabled() {
+    static const bool on = mcenv::env_flag("MOE_CACHE_POOL_PARK", true);
+    return on;
+}
 // Readers publish flags with release stores. Keep the hot path lock-free.
 struct expert_completion_t {
     std::mutex mu;
@@ -22,6 +29,9 @@ struct expert_completion_t {
     std::atomic<unsigned> waiting{0};
 
     void publish() {
+        if (!pool_park_enabled()) {
+            return;
+        }
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (waiting.load(std::memory_order_relaxed)) {
             std::lock_guard<std::mutex> lock(mu);
@@ -174,6 +184,13 @@ struct exec_pool_t {
                     bool cancelled = false;
                     for (unsigned spin = 0; __atomic_load_n(t.flag, __ATOMIC_ACQUIRE); spin++) {
                         cpu_relax();
+                        if (!pool_park_enabled()) {          // MOE_CACHE_POOL_PARK=0: the wait before CLEANUP-1736
+                            if ((spin & 0xFFFu) == 0xFFFu && mcabort::stop_requested(mcabort::global())) {
+                                cancelled = true;
+                                break;
+                            }
+                            continue;
+                        }
                         if (spin < 4095) { continue; }
                         if (mcabort::stop_requested(mcabort::global())) {
                             cancelled = true;

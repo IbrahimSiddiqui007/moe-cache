@@ -102,7 +102,7 @@ IQ2_XS were measured on IQ2_XS (superseded by Q2_0). If a smaller model is enoug
 
 ## Without starting a server by hand (on-demand)
 
-The listener accepts up to 64 live connections and 32 requests in flight. Concurrent requests share a 512 MiB body budget, including requests waiting for a cold model. A busy listener returns HTTP 503 when a request cannot reserve space or a request slot. Retry after earlier requests finish. Connections beyond the live connection limit are closed. Idle client socket operations time out after 60 seconds.
+The listener accepts up to 64 live connections and 32 requests in flight (each limit here has a variable that changes it or turns it off: `MOE_CACHE_OD_*` in [the configuration reference](../reference/configuration.md)). Concurrent requests share a 512 MiB body budget, including requests waiting for a cold model. A busy listener returns HTTP 503 when a request cannot reserve space or a request slot. Retry after earlier requests finish. Connections beyond the live connection limit are closed. Idle client socket operations time out after 60 seconds.
 
 With one model, request bodies pass through without JSON parsing by default. Routing among multiple models and adding prompt progress require JSON parsing. Those POST bodies are limited to 32 MiB to bound temporary allocations. An oversized body receives HTTP 413.
 
