@@ -3,7 +3,7 @@
 converter / quantizer scripts that write small files, so every step of bin/moe_cache_ingest.py runs for real: detection, refusals, hashing, disk check, convert,
 quantize, cache reuse, no duplicate copy, the launcher hook.
    python3 tests/ingest_safetensors_test.py"""
-import json, os, shutil, struct, subprocess, sys, tempfile, hashlib
+import contextlib, io, json, os, shutil, struct, subprocess, sys, tempfile, hashlib
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -57,16 +57,33 @@ class ModelBase:
 @ModelBase.register("TinyForCausalLM", "OtherModel")
 class X: pass
 if __name__ == "__main__":
-    a = sys.argv; open({log!r}, "a").write("convert\\n")
+    a = sys.argv
+    if "--help" in a:
+        sys.exit(0)
+    open({log!r}, "a").write("convert\\n")
     open(a[a.index("--outfile") + 1], "wb").write(b"BF16" * 1000)
 ''')
 qz = os.path.join(tmp, "llama-quantize")
 open(qz, "w").write(f'''#!/usr/bin/env python3
 import sys
-open({log!r}, "a").write("quantize " + sys.argv[3] + "\\n")
-open(sys.argv[2], "wb").write(b"GGUF" + sys.argv[3].encode() * 50)
+a = sys.argv[1:]
+imx = None
+if "--imatrix" in a:
+    i = a.index("--imatrix"); imx = a[i + 1]; del a[i:i + 2]
+if a[2] in ("IQ3_XXS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ1_S", "IQ1_M", "Q2_K_S") and not imx:
+    sys.stderr.write("this quantization requires an imatrix!\\n"); sys.exit(1)      # as llama.cpp does
+open({log!r}, "a").write("quantize " + a[2] + (" imatrix" if imx else "") + "\\n")
+open(a[1], "wb").write(b"GGUF" + a[2].encode() * 50)
 ''')
 os.chmod(qz, 0o755)
+imt = os.path.join(tmp, "llama-imatrix")
+open(imt, "w").write(f'''#!/usr/bin/env python3
+import sys
+a = sys.argv[1:]
+open({log!r}, "a").write("imatrix-build " + str(open(a[a.index("-f") + 1]).read().count("harbour")) + "\\n")
+open(a[a.index("-o") + 1], "wb").write(b"matrix")
+''')
+os.chmod(imt, 0o755)
 os.environ["MOE_CACHE_CONVERT"], os.environ["MOE_CACHE_QUANTIZE"] = conv, qz
 os.environ.pop("MOE_CACHE_INGEST_QUANT", None)
 os.environ["XDG_CACHE_HOME"] = os.path.join(tmp, "xdg")
@@ -94,13 +111,15 @@ check(refuses(lambda: ing.ingest(bad, cache_dir=cache), "safetensors"), "refusal
 
 # quant pick
 check(ing.pick_quant(30e9)[0] == "IQ4_XS" and ing.pick_quant(80e9)[0] == "IQ4_XS", "quant: up to 80B is IQ4_XS")
-check(ing.pick_quant(27e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=None)[0] == "IQ3_XXS", "quant: a dense 27B with unknown GPU memory takes 3-bit (assumed), not 4-bit")
+check(ing.pick_quant(27e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=None)[0] == "IQ3_S", "quant: a dense 27B with unknown GPU memory takes 3-bit (IQ3_S, assumed), not 4-bit")
 check(ing.pick_quant(27e9, cfg={}, vram=24 * 2**30)[0] == "IQ4_XS", "quant: a dense 27B on a 24 GiB GPU gets 4-bit (it fits)")
 check(ing.pick_quant(27e9, cfg={}, vram=16 * 2**30)[0] == "IQ3_S", "quant: a dense 27B on 16 GiB gets the largest that fits (3-bit)")
 check(ing.pick_quant(27e9, cfg={"num_experts": 8}, vram=16 * 2**30)[0] == "IQ4_XS", "quant: a MoE of 27B is not the dense exception")
 check("assumed" in ing.pick_quant(400e9)[1] and "assumed" in open(os.path.join(HERE, "bin", "moe_cache_ingest.py")).read().split("ASSUMED: the 300B")[0] + "assumed", "quant: the 300B edge is labelled assumed in the printed source")
 check(not any(w in ing.pick_quant(p_)[1] + ing.pick_quant(27e9, cfg={})[1] for p_ in (1e9, 100e9, 400e9) for w in ("FACTS", "TOOLS-", "fork")), "quant: the printed source names no private file, ledger code or fork")
-check(ing.pick_quant(125e9)[0] == "IQ3_XXS" and ing.pick_quant(1e12)[0] == "Q2_K", "quant: 125B is IQ3_XXS, much larger is Q2_K")
+check(ing.pick_quant(125e9)[0] == "IQ3_S" and "ships none" in ing.pick_quant(125e9)[1], "quant: 125B without an importance matrix is IQ3_S, and the line says why")
+check(ing.pick_quant(125e9, imatrix="/x/imatrix.dat")[0] == "IQ3_XXS" and ing.pick_quant(1e12)[0] == "Q2_K", "quant: 125B with the folder's matrix is IQ3_XXS, much larger is Q2_K")
+check(all(ing.pick_quant(p_, cfg={}, vram=v_)[0] not in ing.IMATRIX_TYPES for p_ in (25e9, 30e9, 34e9) for v_ in (None, 8 * 2**30, 12 * 2**30, 16 * 2**30, 48 * 2**30)), "quant: the automatic pick is never a type that needs a matrix")
 q, why = ing.pick_quant(30e9, "Q4_K_M")
 check(q == "Q4_K_M" and "--quant" in why, "quant: the flag wins and the source line says so")
 check("model size rule" in ing.pick_quant(30e9)[1], "quant: the source line prints the size rule")
@@ -122,7 +141,7 @@ meta = json.load(open(p[:-5] + ".ingest.json"))
 check(meta["sha256"] == hashlib.sha256(open(p, "rb").read()).hexdigest() and meta["size"] == os.path.getsize(p), "the record holds the output's SHA-256 and size")
 check(all(len(h) == 64 for h in meta["inputs"].values()) and "model-00001-of-00001.safetensors" in meta["inputs"], "the record holds the SHA-256 of each input")
 left = sorted(os.listdir(os.path.dirname(p)))
-check(not any(n.startswith(".tmp") or n == "bf16.gguf" or n == ".lock" for n in left) and len([n for n in left if n.endswith(".gguf")]) == 1, f"no temporary bf16 and no second GGUF left ({left})")
+check(not any(n.startswith(".tmp") or n == "bf16.gguf" or n == "bf16.gguf" for n in left) and len([n for n in left if n.endswith(".gguf")]) == 1, f"no temporary bf16 and no second GGUF left ({left})")
 p2 = ing.ingest(m1, cache_dir=cache)
 check(p2 == p and calls() == ["convert", "quantize", "IQ4_XS"], "second run reuses the cached GGUF (no converter call)")
 ing.ingest(m1, cache_dir=cache, verify=True)
@@ -145,11 +164,11 @@ check(len(calls()) == n0, "--dry-run converts nothing")
 make_model(os.path.join(tmp, "m4")); open(os.path.join(tmp, "m4", "tokenizer.json"), "w").write("{\"x\": 4}")
 open(conv, "a").write("\n")
 bad_conv = os.path.join(tmp, "bad_convert.py")
-open(bad_conv, "w").write('class ModelBase:\n    register = staticmethod(lambda *a: (lambda c: c))\n@ModelBase.register("TinyForCausalLM")\nclass X: pass\nimport sys\nif __name__ == "__main__": sys.exit(3)\n')
+open(bad_conv, "w").write('import sys\nif "--help" in sys.argv: sys.exit(0)\nclass ModelBase:\n    register = staticmethod(lambda *a: (lambda c: c))\n@ModelBase.register("TinyForCausalLM")\nclass X: pass\nimport sys\nif __name__ == "__main__": sys.exit(3)\n')
 os.environ["MOE_CACHE_CONVERT"] = bad_conv
 check(refuses(lambda: ing.ingest(os.path.join(tmp, "m4"), cache_dir=cache), "exit code 3"), "a failing converter is a clear refusal")
 k4 = ing.hash_inputs(os.path.join(tmp, "m4"), os.path.join(cache, "models"))[1]
-check(not any(n.startswith(".") for n in os.listdir(os.path.join(cache, "models", k4))), "and leaves no temporary file or lock")
+check(not any(n.startswith(".tmp") for n in os.listdir(os.path.join(cache, "models", k4))), "and leaves no temporary folder")
 os.environ["MOE_CACHE_CONVERT"] = conv
 
 # launcher hook
@@ -196,7 +215,7 @@ P = 4e9
 need, inter, final = ing.disk_need(P, "IQ4_XS")
 check(inter == P * 2 and need > inter + final, "disk need counts the temporary bf16 and the quant")
 real_count = ing.count_params
-ing.count_params = lambda f, fl: (int(P), 8)
+ing.count_params = lambda f, fl, m=None: (int(P), 8)
 ing.free_bytes = lambda p: int(final + 1.5 * 2**30)
 check(refuses(lambda: ing.ingest(m1, cache_dir=cache, force=True), "not enough disk"), "free space above the quant but below bf16 + quant refuses")
 ing.count_params = real_count
@@ -205,32 +224,40 @@ real_exists = os.path.exists
 os.path.exists = lambda p: False
 check(refuses(lambda: ing.free_bytes("Z:\\models"), "disk that does not exist"), "free_bytes on a missing drive refuses instead of looping")
 os.path.exists = real_exists
-# lock: a held lock (live pid) refuses; a dead owner is taken over; the sweep keeps a live run's tmp folder
+# lock: an OS lock held by a live process refuses; one left by a dead owner (a file with its pid in it) is simply taken; closing it releases
 d = os.path.join(tmp, "locks"); os.makedirs(d)
 lk = os.path.join(d, ".lock")
-live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-open(lk, "w").write(str(live.pid))
-check(refuses(lambda: ing.lock(lk), "another ingest"), "a lock held by a live process refuses")
+holder_code = "import sys, time; sys.path.insert(0, %r); import moe_cache_ingest as i; f = i.lock(sys.argv[1]); print('held', flush=True); time.sleep(60)" % os.path.join(HERE, "bin")
+live = subprocess.Popen([sys.executable, "-c", holder_code, lk], stdout=subprocess.PIPE, text=True)
+live.stdout.readline()
+check(refuses(lambda: ing.lock(lk), "another ingest") and str(live.pid) in open(lk).read(), "a lock held by a live process refuses and names its pid")
 live.kill(); live.wait()
-ing.lock(lk)
-check(open(lk).read() == str(os.getpid()), "a lock whose owner is gone is taken over")
-os.unlink(lk)
-calls_alive = []
-real_alive = ing.pid_alive
-ing.pid_alive = lambda pid: calls_alive.append(pid) or False
-open(lk, "w").write("4242")
-ing.lock(lk)
-ing.pid_alive = real_alive
-check(calls_alive == [4242], "the lock asks pid_alive (the launcher's Windows-safe probe), not os.kill")
-os.unlink(lk)
+f_ = ing.lock(lk)
+check(open(lk).read() == str(os.getpid()), "a lock whose owner is gone is taken (the system dropped it)")
+ing.unlock(f_)
 
-# ingest itself takes the lock: a live holder makes a run refuse (kills 'drop the lock call')
+# ingest itself takes the lock (kills 'drop the lock call')
 k_ = ing.hash_inputs(m1, os.path.join(cache, "models"))[1]
 lk2 = os.path.join(cache, "models", k_, ".lock")
-live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-open(lk2, "w").write(str(live.pid))
+live = subprocess.Popen([sys.executable, "-c", holder_code, lk2], stdout=subprocess.PIPE, text=True)
+live.stdout.readline()
 check(refuses(lambda: ing.ingest(m1, cache_dir=cache, force=True), "another ingest"), "ingest refuses while another live run holds the model's lock")
-live.kill(); live.wait(); os.unlink(lk2)
+live.kill(); live.wait()
+
+# the tmp sweep: a dead owner's folder goes, a live owner's stays, an old one goes whatever its owner (kills 'sweep without the liveness check')
+sw = os.path.join(tmp, "sweep"); os.makedirs(sw)
+live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+dead = subprocess.Popen([sys.executable, "-c", "pass"]); dead.wait()
+for pid_ in (live.pid, dead.pid):
+    os.makedirs(os.path.join(sw, f".tmp-{pid_}"))
+os.makedirs(os.path.join(sw, f".tmp-{os.getpid()}"))
+ing.sweep_tmp(sw, os.getpid() + 0)
+names_ = set(os.listdir(sw))
+check(f".tmp-{live.pid}" in names_ and f".tmp-{dead.pid}" not in names_ and f".tmp-{os.getpid()}" in names_, "the sweep keeps a live owner's and our own folder and removes a dead owner's")
+os.utime(os.path.join(sw, f".tmp-{live.pid}"), (1, 1))
+ing.sweep_tmp(sw, os.getpid())
+check(f".tmp-{live.pid}" not in os.listdir(sw), "a folder older than a day goes even when its pid is alive (a reused pid)")
+live.kill(); live.wait()
 
 # MXFP4 source: kept native, no quantize step; other pre-quantized sources are refused
 mx = os.path.join(tmp, "mx"); make_model(mx)
@@ -265,14 +292,140 @@ os.environ["MOE_CACHE_INGEST_QUANT"] = "Q4_K_M"
 check(ing.rewrite_argv([m5], convert=False)[0] == a_[0], "check/doctor find an ingested folder without converting")
 del os.environ["MOE_CACHE_INGEST_QUANT"]
 
-# the input hash memo does not trust size + time alone
+# the input hash memo does not trust size + time alone (kills 'memo without inode and change time')
 f = os.path.join(m1, "tokenizer.json")
+open(f, "w").write("{" + " " * 30 + "}")
 h1 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0]["tokenizer.json"]
-st = os.stat(f); same = open(f).read()
-os.unlink(f); open(f, "w").write("{" + " " * (len(same) - 2) + "}")
+st = os.stat(f)
+with open(f, "r+b") as fh:                      # in place: same inode, same size
+    fh.write(b"{" + b"x" * 30 + b"}")
 os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
 h2 = ing.hash_inputs(m1, os.path.join(cache, "models"))[0]["tokenizer.json"]
-check(len(same) == 2 or h1 != h2, "a file replaced with the same size and time is hashed again")
+check(os.stat(f).st_ino == st.st_ino and os.stat(f).st_size == st.st_size and h1 != h2, "a file overwritten in place with the same size and time is hashed again")
+class FS:  # a fake stat
+    st_size, st_mtime_ns, st_ino, st_ctime_ns = 100, 5, 7, 9
+check(ing.memo_trusted(FS, [100, 5, 7, 9, "h"], windows=False) and not ing.memo_trusted(FS, [100, 5, 7, 9, "h"], windows=True), "Windows: a small file's remembered hash is not trusted")
+
+# gguf-py is part of the converter's identity (a fix in it changes the output)
+gp = os.path.join(tmp, "gp"); os.makedirs(os.path.join(gp, "gguf-py", "gguf"))
+open(os.path.join(gp, "convert_hf_to_gguf.py"), "w").write("x = 1\n")
+sha_a = ing.converter_sha256(os.path.join(gp, "convert_hf_to_gguf.py"))
+open(os.path.join(gp, "gguf-py", "gguf", "constants.py"), "w").write("A = 1\n")
+check(ing.converter_sha256(os.path.join(gp, "convert_hf_to_gguf.py")) != sha_a, "a change in gguf-py changes the converter's hash (the cached GGUF is made again)")
+
+# A: no matrix -> IQ3_S for a model over 80B; with imatrix.dat -> IQ3_XXS and --imatrix is passed; an explicit matrix type without one refuses before any work
+real_count, real_free = ing.count_params, ing.free_bytes
+ing.count_params = lambda f_, fl_, m_=None: (int(125e9), 8)
+ing.free_bytes = lambda p_: 10**15
+big = os.path.join(tmp, "big"); make_model(big)
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    pb = ing.ingest(big, cache_dir=cache)
+check(pb.endswith("-IQ3_S.gguf") and calls()[n0:] == ["convert", "quantize", "IQ3_S"] and "IQ3_XXS would need an importance matrix" in out_.getvalue(), "a 125B model without a matrix is made as IQ3_S, with one printed line giving the reason")
+open(os.path.join(big, "imatrix.dat"), "wb").write(b"matrix")
+n0 = len(calls())
+pb2 = ing.ingest(big, cache_dir=cache)
+check(pb2.endswith("-IQ3_XXS.gguf") and calls()[n0:] == ["convert", "quantize", "IQ3_XXS", "imatrix"], "with the folder's importance matrix the 3-bit pick is IQ3_XXS and --imatrix is passed")
+big2 = os.path.join(tmp, "big2"); make_model(big2); open(os.path.join(big2, "tokenizer.json"), "w").write('{"b": 2}')
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(big2, quant="IQ3_XXS", cache_dir=cache), "importance matrix") and len(calls()) == n0 and ing.hash_inputs(big2, os.path.join(cache, "models"), memo_only=True) is None, "an explicit IQ3_XXS without a matrix refuses before hashing or converting")
+ing.count_params, ing.free_bytes = real_count, real_free
+
+# C (owner 12-26): --imatrix build runs llama-imatrix on the bundled calibration text, then makes IQ3_XXS with that matrix; long, and says so
+ing.count_params = lambda f_, fl_, m_=None: (int(125e9), 8)
+ing.free_bytes = lambda p_: 10**15
+bb = os.path.join(tmp, "bb"); make_model(bb); open(os.path.join(bb, "tokenizer.json"), "w").write('{"b": "b"}')
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    pbb = ing.ingest(bb, cache_dir=cache, imatrix="build")
+check(pbb.endswith("-IQ3_XXS.gguf") and calls()[n0:] == ["convert", "imatrix-build", "1", "quantize", "IQ3_XXS", "imatrix"], f"--imatrix build: converter, llama-imatrix on the calibration text, then IQ3_XXS with the matrix ({calls()[n0:]})")
+check("LONG" in out_.getvalue() and "min extra" in out_.getvalue(), "--imatrix build prints the expected extra time and says it is long, before it starts")
+json_ = json.load(open(pbb[:-5] + ".ingest.json"))
+check(json_["imatrix"] == "built here" and json_["calibration_sha256"], "the record says the matrix was built here and with which calibration text")
+solo = os.path.join(tmp, "solo"); os.makedirs(solo); shutil.copy(qz, os.path.join(solo, "llama-quantize"))
+real_dirs, real_which = ing.llama_dirs, shutil.which
+ing.llama_dirs, shutil.which = (lambda: []), (lambda *a_, **k_: None)
+os.environ["MOE_CACHE_QUANTIZE"] = os.path.join(solo, "llama-quantize")
+bc = os.path.join(tmp, "bc"); make_model(bc); open(os.path.join(bc, "tokenizer.json"), "w").write('{"b": "c"}')
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(bc, cache_dir=cache, imatrix="build"), "needs llama-imatrix") and len(calls()) == n0 and ing.hash_inputs(bc, os.path.join(cache, "models"), memo_only=True) is None, "--imatrix build without llama-imatrix refuses before hashing")
+ing.llama_dirs, shutil.which = real_dirs, real_which
+os.environ["MOE_CACHE_QUANTIZE"] = qz
+check(refuses(lambda: ing.ingest(bc, cache_dir=cache, imatrix="yes"), "takes only `build`"), "--imatrix takes only build")
+ing.count_params, ing.free_bytes = real_count, real_free
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(m1, cache_dir=cache, imatrix="build")
+check("--imatrix build ignored" in out_.getvalue(), "--imatrix build on a model whose quant needs no matrix says it is ignored")
+check(ing.rewrite_argv(["--ingest-imatrix", "build", "--ingest-quant", "Q4_K_M", m5])[0].endswith("Tiny-Test-Q4_K_M.gguf"), "the hook reads --ingest-imatrix and does not pass it on")
+
+# B: --dry-run / --plan-json / -h never convert
+m6 = os.path.join(tmp, "m6"); make_model(m6); open(os.path.join(m6, "tokenizer.json"), "w").write('{"m": 6}')
+n0 = len(calls())
+for flag in ("--dry-run", "--plan-json", "-h"):
+    try:
+        ing.rewrite_argv([flag, m6])
+        ok_ = False
+    except SystemExit as e:
+        ok_ = e.code == 0
+    check(ok_ and len(calls()) == n0, f"server DIR {flag} on a folder that is not ingested prints the plan and converts nothing")
+check(not os.path.exists(os.path.join(cache, "models", ".hash-memo.json")) or ing.hash_inputs(m6, os.path.join(cache, "models"), memo_only=True) is None, "and hashes nothing")
+ing.rewrite_argv([m6])
+check(ing.rewrite_argv(["--dry-run", m6])[1].endswith(".gguf") and len(calls()) == n0 + 3, "--dry-run on an ingested folder hands the cached file to the launcher")
+
+# C: a python without the converter's packages refuses in one plain line before hashing
+m7 = os.path.join(tmp, "m7"); make_model(m7); open(os.path.join(m7, "tokenizer.json"), "w").write('{"m": 7}')
+fakepy = os.path.join(tmp, "fakepy"); open(fakepy, "w").write("#!/bin/sh\necho \"ModuleNotFoundError: No module named 'torch'\" >&2\nexit 1\n"); os.chmod(fakepy, 0o755)
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(m7, cache_dir=cache, python=fakepy), "lacks the Python package torch") and len(calls()) == n0, "a python without torch refuses with the package named and the flag to use")
+check(ing.hash_inputs(m7, os.path.join(cache, "models"), memo_only=True) is None, "and refuses before the inputs are hashed")
+os.environ["MOE_CACHE_INGEST_PYTHON"] = fakepy
+check(refuses(lambda: ing.rewrite_argv([m7]), "torch"), "MOE_CACHE_INGEST_PYTHON is used")
+del os.environ["MOE_CACHE_INGEST_PYTHON"]
+check(refuses(lambda: ing.rewrite_argv(["--ingest-python", fakepy, m7]), "torch"), "--ingest-python is used and not passed on")
+
+# D: MXFP4 says when it ignores --quant
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(mx, quant="Q4_K_M", cache_dir=cache)
+check("--quant Q4_K_M ignored" in out_.getvalue(), "MXFP4 prints that it ignores --quant")
+
+# E: FP8 sources are taken; GPTQ stays refused
+f8 = os.path.join(tmp, "f8"); make_model(f8); open(os.path.join(f8, "tokenizer.json"), "w").write('{"f": 8}')
+json.dump({"architectures": ["TinyForCausalLM"], "quantization_config": {"quant_method": "fp8"}}, open(os.path.join(f8, "config.json"), "w"))
+check(ing.ingest(f8, cache_dir=cache).endswith(".gguf"), "an FP8 source is converted (the converter dequantizes it)")
+
+# I: check/doctor find a file made with another quant; they never hash a folder that is not ingested
+m8 = os.path.join(tmp, "m8"); make_model(m8); open(os.path.join(m8, "tokenizer.json"), "w").write('{"m": 8}')
+p8 = ing.ingest(m8, quant="Q8_0", cache_dir=cache)
+check(ing.rewrite_argv([m8], convert=False)[0] == p8, "check/doctor use an ingested file made with another quant")
+m9 = os.path.join(tmp, "m9"); make_model(m9); open(os.path.join(m9, "tokenizer.json"), "w").write('{"m": 9}')
+check(refuses(lambda: ing.rewrite_argv([m9], convert=False), "not ingested yet") and ing.hash_inputs(m9, os.path.join(cache, "models"), memo_only=True) is None, "check/doctor on a new folder hash nothing")
+
+# J: a made GGUF is reused when the converter and quantize tool are gone
+saved = {k_: os.environ.pop(k_) for k_ in ("MOE_CACHE_CONVERT", "MOE_CACHE_QUANTIZE")}
+real_dirs, real_which = ing.llama_dirs, shutil.which
+ing.llama_dirs, shutil.which = (lambda: []), (lambda *a_, **k_: None)
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    pj = ing.ingest(m8, quant="Q8_0", cache_dir=cache)
+check(pj == p8 and "converter was not found" in out_.getvalue(), "a made GGUF is reused without a converter, with a line saying the tools could not be compared")
+check(refuses(lambda: ing.ingest(m9, cache_dir=cache), "no converter found"), "a folder that is not made yet still needs the converter")
+ing.llama_dirs, shutil.which = real_dirs, real_which
+os.environ.update(saved)
+
+# K: the hook runs before the UI branch; L: the native path names the converter
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src  # noqa: E402  (the launcher as one text)
+src_ = launcher_src.read_launcher_src()
+check(src_.index("moe_cache_ingest.rewrite_argv") < src_.index('["server"] and "--ui" in sys.argv'), "server --ui DIR: the ingest hook runs before the UI branch")
+empty_conv = os.path.join(tmp, "empty_convert.py")
+open(empty_conv, "w").write('import sys\nclass ModelBase:\n    register = staticmethod(lambda *a: (lambda c: c))\n@ModelBase.register("TinyForCausalLM")\nclass X: pass\nif "--help" in sys.argv: sys.exit(0)\na = sys.argv; open(a[a.index("--outfile") + 1], "wb").close()\n')
+os.environ["MOE_CACHE_CONVERT"] = empty_conv
+mx2 = os.path.join(tmp, "mx2"); make_model(mx2); open(os.path.join(mx2, "tokenizer.json"), "w").write('{"x": 2}')
+json.dump({"architectures": ["TinyForCausalLM"], "quantization_config": {"quant_method": "mxfp4"}}, open(os.path.join(mx2, "config.json"), "w"))
+check(refuses(lambda: ing.ingest(mx2, cache_dir=cache), "the converter finished without writing its file") or refuses(lambda: ing.ingest(mx2, cache_dir=cache), "the converter"), "an empty native output names the converter, not the quantizer")
+os.environ["MOE_CACHE_CONVERT"] = conv
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("FAIL: %d" % len(fails) if fails else "all ok")

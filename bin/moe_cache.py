@@ -9685,6 +9685,11 @@ def restore_sigint():
 def main():
     restore_sigint()
     cmds = {"room": room_cmd, "server": server, "pick": pick_cmd, "check": check, "doctor": check, "learn": learn, "project": project, "connect": connect, "key": key_cmd, "on-demand": on_demand_cmd, "diffusion": diffusion, "pack": pack_cmd, "update": update_cmd}
+    if sys.argv[1:2] == ["ingest"] or sys.argv[1:2] in (["server"], ["check"], ["doctor"], ["learn"], ["pack"]):     # TOOLS-1769: a safetensors folder where a model file goes
+        import moe_cache_ingest
+        if sys.argv[1] == "ingest":
+            return moe_cache_ingest.main(sys.argv[2:])
+        sys.argv[2:] = moe_cache_ingest.rewrite_argv(sys.argv[2:], convert=sys.argv[1] not in ("check", "doctor"))
     if sys.argv[1:2] == ["ui"] or (sys.argv[1:2] == ["server"] and "--ui" in sys.argv[2:]):     # GUI1: the control page
         from moe_cache_ui import ui
         return ui([x for x in sys.argv[2:] if x != "--ui"]) or 0
@@ -9706,11 +9711,6 @@ def main():
         if commit:
             say(f"commit {commit}")
         return 0
-    if sys.argv[1:2] == ["ingest"] or sys.argv[1:2] in (["server"], ["check"], ["doctor"], ["learn"], ["pack"]):     # TOOLS-1769: a safetensors folder where a model file goes
-        import moe_cache_ingest
-        if sys.argv[1] == "ingest":
-            return moe_cache_ingest.main(sys.argv[2:])
-        sys.argv[2:] = moe_cache_ingest.rewrite_argv(sys.argv[2:], convert=sys.argv[1] not in ("check", "doctor"))
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         say(__doc__.strip())
         return 0 if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help") else 1
