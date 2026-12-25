@@ -90,18 +90,64 @@ LS_BUILD_TRUST_MIN = min(KNOWN_LLAMA_COMMITS.values())   # critic b0985538 L1: a
 _LS_BUILD_WARNED = set()
 
 
+LS_VERSION_CACHE_MAX = 32       # entries kept in <cache>/ls_version_v1.json (one per llama-server file seen)
+
+
+def ls_version_text(ls):
+    """`llama-server --version` (stdout + stderr), kept on disk per file (LAUNCHER-1752: the spawn took 236 ms of a ~1 s dry run on the laptop, 12-25).
+    The key is (absolute path, size, mtime_ns): a rebuilt or replaced binary is asked again. Only a run that exited 0 with text is kept.
+    MOE_CACHE_LS_VERSION_CACHE=0 asks llama-server every time. A cache file that cannot be read or written is ignored (the answer is the same, only slower)."""
+    key = None
+    if os.environ.get("MOE_CACHE_LS_VERSION_CACHE", "1").strip() != "0":
+        try:
+            st = os.stat(ls)
+            key = (os.path.abspath(ls), st.st_size, st.st_mtime_ns)
+        except OSError:
+            key = None
+    path = os.path.join(CACHE_DIR, "ls_version_v1.json")
+    if key:
+        try:
+            with open(path, encoding="utf-8") as f:
+                hit = json.load(f).get(key[0])
+            if isinstance(hit, list) and len(hit) == 3 and hit[0] == key[1] and hit[1] == key[2] and isinstance(hit[2], str):
+                return hit[2]
+        except (OSError, ValueError, AttributeError):
+            pass
+    try:
+        r = subprocess.run([ls, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+        text = (r.stdout or "") + (r.stderr or "")
+    except Exception:
+        return ""
+    if key and getattr(r, "returncode", 1) == 0 and text.strip():
+        try:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    d = json.load(f)
+                d = d if isinstance(d, dict) else {}
+            except (OSError, ValueError):
+                d = {}
+            d.pop(key[0], None)
+            d[key[0]] = [key[1], key[2], text]
+            while len(d) > LS_VERSION_CACHE_MAX:
+                d.pop(next(iter(d)))
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    return text
+
+
 def ls_build(ls, use_env=True):
     """llama-server's build number, None when unknown. Sources, in order (LAUNCHER-1646 + critic b0985538: an unusable or short number no longer means 'oldest'):
     MOE_CACHE_LS_BUILD=N (you name it; use_env=False for the ranking of several servers, which it would flatten); the commit in `--version` when it is a pin CI built
     (KNOWN_LLAMA_COMMITS: it wins over a number that disagrees, a shallow clone counts only the commits it has); the `--version` number ('version: 1.1.0-dev (build 11669,
     commit ...)' or the old 'version: 4567 (abc)') when it is at least LS_BUILD_MIN; the kit's note next to it (PATCHES-moe-cache.txt, 'llama.cpp b13565 + ...').
     Disagreements between them are kept, with the source, for the start line (ls_build_note)."""
-    reported, commit, text = None, None, ""
-    try:
-        r = subprocess.run([ls, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
-        text = r.stdout + r.stderr
-    except Exception:
-        text = ""
+    reported, commit = None, None
+    text = ls_version_text(ls)
     m = re.search(r"\(build (\d+)", text) or re.search(r"version:\s*(\d+)\s*\(", text)
     if m:
         reported = int(m.group(1))
