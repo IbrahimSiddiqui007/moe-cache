@@ -108,7 +108,9 @@
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
   "moe-cache: floor: placement, -ub and KV at least llama.cpp's own plan (layers 28 vs 28 on the CPU, ub 2048 vs 2048, kv f16 vs f16); took llama.cpp's own placement (--n-cpu-moe 28) (the plugin keeps running); --no-floor turns the check off (built, not measured)"
  ],
- "warnings": [],
+ "warnings": [
+  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)"
+ ],
  "notes": [
   [
    "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: no, MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
@@ -125,6 +127,10 @@
   [
    "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
    false
+  ],
+  [
+   "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
+   true
   ],
   [
    "moe-cache: sampling from the Qwen3.5/3.6 model card (thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp (0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values): --top-k 20 --min-p 0; the card's presence penalty 1.5 is not set as a server default (llama-server would apply it to every request that leaves the field out, a temperature-0 one included): send presence_penalty 1.5 in the request, or pass --presence-penalty 1.5 after --, if long answers loop; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's (top-k 40, min-p 0.05); requests that send their own values win; --no-sampling-defaults or --exact turns it off",
@@ -197,7 +203,8 @@
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
   "moe-cache: floor: placement, -ub and KV at least llama.cpp's own plan (layers 28 vs 28 on the CPU, ub 2048 vs 2048, kv f16 vs f16); took llama.cpp's own placement (--n-cpu-moe 28) (the plugin keeps running); --no-floor turns the check off (built, not measured)",
-  "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 MOE_CACHE_AVAIL_KEEP_GIB=4.000 MOE_CACHE_GPU_BLOCK_CAP_MIB=298 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 28 -c 8192 -fa on --load-mode mmap --no-warmup --port 8080 --top-k 20 --min-p 0 -ub 2048 -b 2048 --cache-ram 0"
+  "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 MOE_CACHE_AVAIL_KEEP_GIB=4.000 MOE_CACHE_GPU_BLOCK_CAP_MIB=298 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 28 -c 8192 -fa on --load-mode mmap --no-warmup --port 8080 --top-k 20 --min-p 0 -ub 2048 -b 2048 --cache-ram 0",
+  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)"
  ],
  "autotune": {
   "state": "skipped",
@@ -394,7 +401,7 @@
     "setting": "ngram_spec",
     "value": "off",
     "source": "constant",
-    "why": "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there)",
+    "why": "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
     "class": "quality"
    }
   ]
