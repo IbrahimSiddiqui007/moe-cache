@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""LAUNCHER-1747 A.1: the launch-plan contract v1 (rust/moe-cache-cli/CONTRACT.md), checked on every golden run.
+The 63 cases x 2 fake machines of tests/launch_plan_test.py run with --plan-json on the synthetic header and on the Qwen3.6-35B-A3B-UD-IQ3_XXS header twin
+(252 runs, through that test's own run_case, so this test follows its fakes when they move). Every plan must validate against
+rust/moe-cache-cli/contract/launch_plan.v1.schema.json (a key added, removed or retyped fails until the schema is changed on purpose), every refusal must
+leave no plan and one "SystemExit:" line, and the machine-facts files rust/moe-cache-cli/contract/facts/*.v1.json must equal what the fake machines answer
+(the input half of the contract, read by the Rust side). CPU only, no download.
+   python3 tests/launch_plan_contract_test.py                 check
+   python3 tests/launch_plan_contract_test.py --write-facts   rewrite the facts files from the fake machines (a contract change: say so in CONTRACT.md)
+   python3 tests/launch_plan_contract_test.py --emit DIR      also write one bundle per run (argv, facts name, expected rc/stdout/stderr/calls/plan) for the Rust parity harness"""
+import json, os, sys, tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "tests"))
+CONTRACT = os.path.join(HERE, "rust", "moe-cache-cli", "contract")
+SCHEMA = os.path.join(CONTRACT, "launch_plan.v1.schema.json")
+_argv, sys.argv = sys.argv, sys.argv[:1]          # launch_plan_test reads sys.argv at import time only in main(); keep ours apart anyway
+import launch_plan_test as lp                     # noqa: E402
+from twin35b import make_twin                     # noqa: E402
+sys.argv = _argv
+mc = lp.mc
+
+_TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
+
+
+def _is(v, t):
+    if t == "integer":
+        return isinstance(v, int) and not isinstance(v, bool)
+    if t == "number":
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, _TYPES[t])
+
+
+def validate(v, s, path="$"):
+    """The JSON Schema subset the contract uses (type, enum, properties, required, additionalProperties: false, items). -> list of problems."""
+    bad = []
+    if "enum" in s and v not in s["enum"]:
+        return [f"{path}: {v!r} not in {s['enum']}"]
+    if "type" in s:
+        ts = s["type"] if isinstance(s["type"], list) else [s["type"]]
+        if not any(_is(v, t) for t in ts):
+            return [f"{path}: {type(v).__name__} is not {'/'.join(ts)}"]
+    if isinstance(v, dict) and "properties" in s:
+        for k in s.get("required", []):
+            if k not in v:
+                bad.append(f"{path}: key {k!r} missing")
+        for k, x in v.items():
+            if k in s["properties"]:
+                bad += validate(x, s["properties"][k], f"{path}.{k}")
+            elif s.get("additionalProperties") is False:
+                bad.append(f"{path}: key {k!r} is not in the contract")
+    if isinstance(v, list) and "items" in s:
+        for i, x in enumerate(v):
+            bad += validate(x, s["items"], f"{path}[{i}]")
+    return bad
+
+
+def machine_facts(name, tmp):
+    """C1a: what the fake machine `name` answers to every probe the plan path asks (the faked module functions, called after lp.fake_machine)."""
+    m = lp.MACHINES[name]
+    saved = {k: getattr(mc, k) for k in dir(mc) if callable(getattr(mc, k, None))}
+    saved_os = (mc.WINDOWS, mc.CACHE_DIR, mc.KEY_FILE, mc.subprocess.run, os.access)
+    try:
+        lp.fake_machine(m, tmp)
+        ls = "<TMP>/llama-server"
+        help_out = mc.subprocess.run([ls, "--help"], capture_output=True, text=True).stdout
+        facts = {
+            "schema": 1, "machine": name, "windows": mc.WINDOWS,
+            "mem_total_bytes": mc.mem_total(), "mem_available_bytes": mc._mem_for_server(None),
+            "win_memory": list(mc.win_memory()), "win_commit": list(mc.win_commit()), "win_dedicated_vram": mc.win_dedicated_vram(),
+            "win_gpu_process_text": mc.win_gpu_process_text(), "win_driver_version": mc.win_driver_version("any"),
+            "win_cores": [[e, list(c)] for e, c in mc.win_cores()], "physical_cores": mc.physical_cores(),
+            "list_devices": mc.list_devices(ls), "list_devices_env": list(mc.list_devices_env(ls, {})), "nvidia_reports": mc.nvidia_reports(),
+            "ls_found_line": mc.ls_found_line(ls), "ls_looked": mc.ls_looked(), "ls_api": mc.ls_api(ls), "lib_api": mc.lib_api("lib"),
+            "ldd": mc.ldd(ls), "vk_cache_cap": list(mc.vk_cache_cap(ls, "m")), "python_cmd": mc.python_cmd(),
+            "free_vram_bytes": lp.gguf_plan.free_vram_bytes(), "gpu_total_free_bytes": list(lp.gguf_plan.gpu_total_free_bytes()),
+            "planner_answer": mc.planner_answer("m", 8192), "llama_server_help": help_out,
+            "cgroup_mem_limit": mc.cgroup_mem_limit(), "other_llama_servers": [], "win_llama_processes": mc.win_llama_processes(),
+            "cpu_hybrid_sysfs": False,
+            "files": {"llama_server": "", "plugin_lib": "MOE_CACHE_GPU_BLOCK_CAP_MIB (\"moe-cache-api=3\" for the @oldplugin cases)"},
+        }
+        return facts
+    finally:
+        for k, f in saved.items():
+            setattr(mc, k, f)
+        mc.WINDOWS, mc.CACHE_DIR, mc.KEY_FILE, mc.subprocess.run, os.access = saved_os
+
+
+def facts_path(name):
+    return os.path.join(CONTRACT, "facts", f"{name}.v1.json")
+
+
+def main():
+    write_facts = "--write-facts" in sys.argv
+    emit = sys.argv[sys.argv.index("--emit") + 1] if "--emit" in sys.argv else None
+    schema = json.load(open(SCHEMA))
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in lp.MACHINES:
+            got = json.loads(json.dumps(machine_facts(name, tmp)))
+            if write_facts:
+                with open(facts_path(name), "w") as f:
+                    json.dump(got, f, indent=1, sort_keys=True)
+                    f.write("\n")
+                print("wrote", os.path.relpath(facts_path(name), HERE))
+            elif not os.path.exists(facts_path(name)) or json.load(open(facts_path(name))) != got:
+                bad += 1
+                print("  FAIL facts", name, "differ from", os.path.relpath(facts_path(name), HERE), "(--write-facts after a deliberate change)")
+    d = lp._mkdtemp()
+    models = {"synth": os.path.join(d, "synthetic-moe.gguf"), "twin35b": os.path.join(d, "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf")}
+    lp.make_synthetic_model(models["synth"])
+    make_twin(models["twin35b"])
+    n = plans = refusals = 0
+    if emit:
+        os.makedirs(emit, exist_ok=True)
+    for mk, model in models.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            for mname in lp.MACHINES:
+                for cname, opts, extra in lp.CASES:
+                    n += 1
+                    key = f"{mk}/{mname}/{cname}"
+                    r = lp.run_case(mname, opts, extra, model, tmp, flag="--plan-json")
+                    plan = None
+                    if r["rc"] in (0, None):
+                        try:
+                            plan = json.loads(r["stdout"])
+                        except ValueError as e:
+                            bad += 1
+                            print("  FAIL", key, "--plan-json printed no JSON:", e)
+                            continue
+                        problems = validate(plan, schema)
+                        if problems:
+                            bad += 1
+                            print("  FAIL", key, "; ".join(problems[:4]))
+                        plans += 1
+                        if plans == 1:          # the checker itself must refuse a changed plan (a validator that passes everything would make this test hollow)
+                            for mut in ({**plan, "new_key": 1}, {k: v for k, v in plan.items() if k != "argv"}, {**plan, "ctx": "8192"}, {**plan, "engine": "fast"}):
+                                if not validate(mut, schema):
+                                    bad += 1
+                                    print("  FAIL the schema check accepts a changed plan:", sorted(set(mut) ^ set(plan)) or "retyped value")
+                    else:
+                        refusals += 1
+                        sx = [l for l in r["stderr"].splitlines() if l.startswith("SystemExit:")]
+                        if r["stdout"].strip() or len(sx) != 1:
+                            bad += 1
+                            print("  FAIL", key, f"refusal (rc {r['rc']}) must print no plan and one SystemExit line, got {len(sx)}")
+                    if emit:
+                        b = {"contract": 1, "case": key, "model": mk, "machine": mname, "facts": f"facts/{mname}.v1.json",
+                             "argv": [m for m in opts if m != "@oldplugin"] + (["--"] + extra if extra else []), "old_plugin": "@oldplugin" in opts,
+                             "expected": {**{k: r[k] for k in ("rc", "stdout", "stderr", "calls")}, "plan": plan}}
+                        with open(os.path.join(emit, key.replace("/", "__") + ".json"), "w") as f:
+                            json.dump(b, f, indent=1)
+    print(f"{n - bad} of {n} runs keep contract v1 ({plans} plans, {refusals} refusals); facts files {'written' if write_facts else 'checked'}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    try:
+        rc = main()
+    finally:
+        import shutil
+        for d in lp._OWN_TMP:
+            shutil.rmtree(d, ignore_errors=True)
+    sys.exit(rc)

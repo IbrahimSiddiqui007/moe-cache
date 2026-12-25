@@ -1,0 +1,87 @@
+{
+ "$comment": "Contract v1 of `moe_cache.py server --plan-json` (LaunchPlan.to_dict, bin/moe_cache.py). Frozen 2026-12-25 from the 234 plans of the 252 golden runs (LAUNCHER-1747 A.1). A key added, removed or retyped in Python fails tests/launch_plan_contract_test.py until this file is changed on purpose (then: version 2, CONTRACT.md change log). Subset of JSON Schema: type, properties, required, additionalProperties, items, enum.",
+ "version": 1,
+ "type": "object",
+ "additionalProperties": false,
+ "required": ["engine", "method", "model", "llama_server", "ctx", "port", "n_cpu_moe", "micro_batch", "kv_cache", "prompt_cache_mib",
+              "model_bytes", "memory_bytes", "profile", "alias", "windows_job_limit_bytes", "argv", "env", "command_line", "reasons", "warnings",
+              "notes", "dry_run_lines", "autotune", "settings"],
+ "properties": {
+  "engine": {"enum": ["stock", "plugin"]},
+  "method": {"type": "string", "$comment": "seen: preload, path, none (stock)"},
+  "model": {"type": "string"},
+  "llama_server": {"type": "string"},
+  "ctx": {"type": "integer"},
+  "port": {"type": "integer"},
+  "n_cpu_moe": {"type": ["string", "null"], "$comment": "the value as passed to llama-server (a string), or null"},
+  "micro_batch": {"type": ["string", "null"]},
+  "kv_cache": {"enum": ["f16", "q8_0"]},
+  "prompt_cache_mib": {"type": ["string", "null"]},
+  "model_bytes": {"type": "integer"},
+  "memory_bytes": {"type": ["integer", "number"]},
+  "profile": {"type": ["string", "null"]},
+  "alias": {"type": ["string", "null"]},
+  "windows_job_limit_bytes": {"type": ["integer", "number", "null"]},
+  "argv": {"type": "array", "items": {"type": "string"}},
+  "env": {"type": "array", "items": {"type": "array", "items": {"type": "string"}, "$comment": "[name, value]; LLAMA_API_KEY shows (hidden)"}},
+  "command_line": {"type": "string"},
+  "reasons": {"type": "array", "items": {"type": "string"}},
+  "warnings": {"type": "array", "items": {"type": "string"}},
+  "notes": {"type": "array", "items": {"type": "array", "$comment": "[text, is_error]"}},
+  "dry_run_lines": {"type": "array", "items": {"type": "string"}},
+  "autotune": {
+   "type": ["object", "null"],
+   "additionalProperties": false,
+   "required": ["state", "picked", "changed", "why", "rows", "total_s", "budget_s", "tuned_at", "locked", "lines", "prompt_tokens", "decode_tokens"],
+   "properties": {
+    "state": {"type": "string"},
+    "picked": {}, "changed": {}, "why": {"type": ["string", "null"]}, "rows": {}, "total_s": {}, "budget_s": {}, "tuned_at": {},
+    "locked": {"type": ["object", "null"]},
+    "lines": {"type": ["array", "null"], "items": {"type": "string"}},
+    "prompt_tokens": {}, "decode_tokens": {}
+   }
+  },
+  "settings": {
+   "type": ["object", "null"],
+   "$comment": "the plan file (bin/moe_cache_planfile.py); null when building it failed",
+   "additionalProperties": false,
+   "required": ["schema", "engine", "model", "port", "context", "note", "settings", "autotune"],
+   "properties": {
+    "schema": {"enum": [1]},
+    "engine": {"enum": ["stock", "plugin"]},
+    "model": {"type": "string"},
+    "port": {"type": "integer"},
+    "context": {"type": "integer"},
+    "note": {"type": "string"},
+    "autotune": {"type": ["object", "null"]},
+    "settings": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["setting", "value", "source", "why", "class"],
+      "properties": {
+       "setting": {"type": "string"},
+       "value": {},
+       "source": {"enum": ["probe", "measured", "constant", "user", "llama"]},
+       "why": {"type": "string"},
+       "class": {"enum": ["exact", "input", "placement", "quality"]}
+      }
+     }
+    }
+   }
+  },
+  "approx": {"type": "object", "$comment": "only when --fast / approximate settings are on (a.approx_info)"},
+  "floor": {
+   "type": "object",
+   "$comment": "only when the never-slower floor ran (LAUNCHER-1646)",
+   "additionalProperties": false,
+   "required": ["applied"],
+   "properties": {
+    "applied": {"type": "boolean"}, "ok": {"type": "boolean"}, "ours": {"type": "array"}, "stock": {"type": "array"}, "first": {"type": ["array", "null"]},
+    "bad": {"type": "array", "items": {"type": "string"}}, "pin": {"type": "object"}, "adopted": {"type": ["string", "null"]},
+    "twin_cmd": {"type": "array", "items": {"type": "string"}}, "block_off": {"type": "boolean"}, "why": {"type": "string"}
+   }
+  }
+ }
+}

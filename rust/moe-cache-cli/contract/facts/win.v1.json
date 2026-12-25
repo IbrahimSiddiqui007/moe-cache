@@ -1,0 +1,87 @@
+{
+ "cgroup_mem_limit": null,
+ "cpu_hybrid_sysfs": false,
+ "files": {
+  "llama_server": "",
+  "plugin_lib": "MOE_CACHE_GPU_BLOCK_CAP_MIB (\"moe-cache-api=3\" for the @oldplugin cases)"
+ },
+ "free_vram_bytes": 15728640000,
+ "gpu_total_free_bytes": [
+  17095983104,
+  15728640000
+ ],
+ "ldd": "\tlibggml-base.so.0 => /x/libggml-base.so.0.26.0 (0x0)\n\tlibggml-cpu.so.0 => /x/libggml-cpu.so.0 (0x0)\n",
+ "lib_api": "3",
+ "list_devices": "Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15000 MiB free)\n  Vulkan1: AMD Radeon(TM) Graphics (512 MiB, 400 MiB free)\n",
+ "list_devices_env": [
+  1,
+  ""
+ ],
+ "llama_server_help": "usage: llama-server\n  --cache-ram N\n  --spec-type draft-mtp\n",
+ "ls_api": "3",
+ "ls_found_line": null,
+ "ls_looked": "(fake)",
+ "machine": "win",
+ "mem_available_bytes": 24000000000.0,
+ "mem_total_bytes": 32000000000.0,
+ "nvidia_reports": false,
+ "other_llama_servers": [],
+ "physical_cores": 10,
+ "planner_answer": {
+  "arch": "qwen35moe",
+  "cache_GiB": 6.0,
+  "cpu_experts_GiB": 18.0,
+  "experts": 256,
+  "free_vram_GiB": 7.5,
+  "layers": 40,
+  "n_cpu_moe": 21,
+  "note": "",
+  "used": 8
+ },
+ "python_cmd": "python3",
+ "schema": 1,
+ "vk_cache_cap": [
+  null,
+  null
+ ],
+ "win_commit": [
+  96000000000.0,
+  80000000000.0
+ ],
+ "win_cores": [
+  [
+   1,
+   [
+    0,
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14
+   ]
+  ],
+  [
+   0,
+   [
+    16,
+    17,
+    18,
+    19
+   ]
+  ]
+ ],
+ "win_dedicated_vram": {
+  "AMD Radeon RX 9070 XT": 17179869184,
+  "AMD Radeon(TM) Graphics": 536870912
+ },
+ "win_driver_version": "32.0.21001.1",
+ "win_gpu_process_text": "\\\\pc\\gpu process memory(pid_4_luid_0x0_0x1_phys_0)\\dedicated usage|1367343104",
+ "win_llama_processes": [],
+ "win_memory": [
+  32000000000.0,
+  24000000000.0
+ ],
+ "windows": true
+}

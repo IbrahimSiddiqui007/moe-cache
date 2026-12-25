@@ -1,0 +1,394 @@
+{
+ "engine": "plugin",
+ "method": "preload",
+ "model": "<MODEL>",
+ "llama_server": "<TMP>/llama-server",
+ "ctx": 131072,
+ "port": 8080,
+ "n_cpu_moe": "40",
+ "micro_batch": "512",
+ "kv_cache": "f16",
+ "prompt_cache_mib": "0",
+ "model_bytes": 18429067456,
+ "memory_bytes": 12000000000.0,
+ "profile": "<TMP>/cache/synthetic-moe.gguf.usage",
+ "alias": null,
+ "windows_job_limit_bytes": null,
+ "argv": [
+  "<TMP>/llama-server",
+  "-m",
+  "<MODEL>",
+  "-ngl",
+  "99",
+  "--n-cpu-moe",
+  "40",
+  "-c",
+  "131072",
+  "-fa",
+  "on",
+  "--load-mode",
+  "mmap",
+  "--no-warmup",
+  "--port",
+  "8080",
+  "-ub",
+  "512",
+  "-b",
+  "2048",
+  "--cache-ram",
+  "0"
+ ],
+ "env": [
+  [
+   "LD_PRELOAD",
+   "<TMP>/libggml-moe-cache.so"
+  ],
+  [
+   "MOE_CACHE_PRELOAD",
+   "1"
+  ],
+  [
+   "LD_LIBRARY_PATH",
+   "/x"
+  ],
+  [
+   "MOE_CACHE_SIZE_GIB",
+   "auto"
+  ],
+  [
+   "MOE_CACHE_GGUF",
+   "<MODEL>"
+  ],
+  [
+   "MOE_CACHE_PROFILE",
+   "<TMP>/cache/synthetic-moe.gguf.usage"
+  ],
+  [
+   "MOE_CACHE_RAM_GIB",
+   "11.176"
+  ],
+  [
+   "GGML_IQ_AVX512",
+   "0"
+  ],
+  [
+   "MOE_CACHE_PREFETCH_EXPERTS",
+   "0"
+  ],
+  [
+   "MOE_CACHE_HOST_RESERVE_MIB",
+   "0"
+  ],
+  [
+   "LLAMA_ARG_CORS_ORIGINS",
+   "localhost"
+  ]
+ ],
+ "command_line": "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 GGML_IQ_AVX512=0 MOE_CACHE_PREFETCH_EXPERTS=0 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 40 -c 131072 -fa on --load-mode mmap --no-warmup --port 8080 -ub 512 -b 2048 --cache-ram 0",
+ "reasons": [
+  "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: no, MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
+  "moe-cache: GPU memory: planning with 7.4 GiB free (read now from nvidia-smi or the AMD GPU's sysfs; --vram GiB sets it by hand)",
+  "moe-cache: plugin file: <TMP>/libggml-moe-cache.so (picked by the launcher; build api3); <TMP>/llama-server needs build api3",
+  "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
+  "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
+  "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
+  "moe-cache: micro-batch -ub 512 (prompt processing; --ub N to change)",
+  "moe-cache: at 128k context the KV cache stays f16 (full precision, owner decision 2026-12-03); --fast=kv would store it as q8_0 (2.7 instead of 5.0 GiB): 4 more layers of experts on the GPU (36 instead of 40 on the CPU). It changes some tokens (users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)",
+  "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
+  "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
+  "moe-cache: experts of 40 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by preload",
+  "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
+  "moe-cache: --exact: no token-changing mode is on, but the command still carries flags the launcher added (-ngl 99, --n-cpu-moe 40, -fa on, --load-mode mmap, --no-warmup, --cache-ram 0; environment settings are not in this list): flash attention (-fa on) is a different compute path from the unfused one, so answers can differ slightly from it; to change one, pass your own value (or the opposite flag, such as --warmup) after --",
+  "moe-cache: auto-tune: off (--exact)",
+  "moe-cache: web UI and API will be at http://127.0.0.1:8080",
+  "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)"
+ ],
+ "warnings": [],
+ "notes": [
+  [
+   "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: no, MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
+   false
+  ],
+  [
+   "moe-cache: GPU memory: planning with 7.4 GiB free (read now from nvidia-smi or the AMD GPU's sysfs; --vram GiB sets it by hand)",
+   false
+  ],
+  [
+   "moe-cache: plugin file: <TMP>/libggml-moe-cache.so (picked by the launcher; build api3); <TMP>/llama-server needs build api3",
+   false
+  ],
+  [
+   "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
+   false
+  ],
+  [
+   "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
+   false
+  ],
+  [
+   "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
+   false
+  ],
+  [
+   "moe-cache: micro-batch -ub 512 (prompt processing; --ub N to change)",
+   false
+  ],
+  [
+   "moe-cache: at 128k context the KV cache stays f16 (full precision, owner decision 2026-12-03); --fast=kv would store it as q8_0 (2.7 instead of 5.0 GiB): 4 more layers of experts on the GPU (36 instead of 40 on the CPU). It changes some tokens (users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)",
+   false
+  ],
+  [
+   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
+   false
+  ],
+  [
+   "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
+   false
+  ],
+  [
+   "moe-cache: experts of 40 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by preload",
+   false
+  ],
+  [
+   "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
+   false
+  ],
+  [
+   "moe-cache: --exact: no token-changing mode is on, but the command still carries flags the launcher added (-ngl 99, --n-cpu-moe 40, -fa on, --load-mode mmap, --no-warmup, --cache-ram 0; environment settings are not in this list): flash attention (-fa on) is a different compute path from the unfused one, so answers can differ slightly from it; to change one, pass your own value (or the opposite flag, such as --warmup) after --",
+   false
+  ],
+  [
+   "moe-cache: auto-tune: off (--exact)",
+   false
+  ],
+  [
+   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
+   false
+  ],
+  [
+   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
+   false
+  ]
+ ],
+ "dry_run_lines": [
+  "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: no, MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
+  "moe-cache: GPU memory: planning with 7.4 GiB free (read now from nvidia-smi or the AMD GPU's sysfs; --vram GiB sets it by hand)",
+  "moe-cache: plugin file: <TMP>/libggml-moe-cache.so (picked by the launcher; build api3); <TMP>/llama-server needs build api3",
+  "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
+  "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
+  "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
+  "moe-cache: micro-batch -ub 512 (prompt processing; --ub N to change)",
+  "moe-cache: at 128k context the KV cache stays f16 (full precision, owner decision 2026-12-03); --fast=kv would store it as q8_0 (2.7 instead of 5.0 GiB): 4 more layers of experts on the GPU (36 instead of 40 on the CPU). It changes some tokens (users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)",
+  "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
+  "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
+  "moe-cache: experts of 40 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by preload",
+  "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
+  "moe-cache: --exact: no token-changing mode is on, but the command still carries flags the launcher added (-ngl 99, --n-cpu-moe 40, -fa on, --load-mode mmap, --no-warmup, --cache-ram 0; environment settings are not in this list): flash attention (-fa on) is a different compute path from the unfused one, so answers can differ slightly from it; to change one, pass your own value (or the opposite flag, such as --warmup) after --",
+  "moe-cache: auto-tune: off (--exact)",
+  "moe-cache: web UI and API will be at http://127.0.0.1:8080",
+  "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
+  "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 GGML_IQ_AVX512=0 MOE_CACHE_PREFETCH_EXPERTS=0 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 40 -c 131072 -fa on --load-mode mmap --no-warmup --port 8080 -ub 512 -b 2048 --cache-ram 0"
+ ],
+ "autotune": {
+  "state": "off",
+  "picked": null,
+  "changed": null,
+  "why": "off (--exact)",
+  "rows": null,
+  "total_s": null,
+  "budget_s": null,
+  "tuned_at": null,
+  "locked": null,
+  "lines": [
+   "moe-cache: auto-tune: off (--exact)"
+  ],
+  "prompt_tokens": null,
+  "decode_tokens": null
+ },
+ "settings": {
+  "schema": 1,
+  "model": "synthetic-moe.gguf",
+  "port": 8080,
+  "engine": "plugin",
+  "context": 131072,
+  "note": "the plan at start; a load retry (out of memory, bad pick) may change it later",
+  "autotune": {
+   "state": "off",
+   "picked": null
+  },
+  "settings": [
+   {
+    "setting": "engine",
+    "value": "plugin",
+    "source": "probe",
+    "why": "the model file does not fit the RAM this server may use (or a GPU plan needs it): the expert-cache plugin runs (rule of ours, RAM read at start)",
+    "class": "exact"
+   },
+   {
+    "setting": "free_gpu_gib",
+    "value": 7.5,
+    "source": "probe",
+    "why": "free GPU memory read from the driver at start (before the reserves of the plan)",
+    "class": "input"
+   },
+   {
+    "setting": "ram_for_server_gib",
+    "value": 11.2,
+    "source": "user",
+    "why": "your --ram",
+    "class": "input"
+   },
+   {
+    "setting": "n_cpu_moe",
+    "value": "40",
+    "source": "constant",
+    "why": "expert layers that fit the free GPU memory (7.5 GiB) after the other weights, KV cache, compute buffer, overhead and a reserve; sizes from the model header and our tables: no load of this model was recorded on this machine yet (the first real start records it) (the rows gpu_* below)",
+    "class": "placement"
+   },
+   {
+    "setting": "gpu_weights_mib",
+    "value": 295,
+    "source": "probe",
+    "why": "the model's weights besides the expert layers, from the file's header (token_embd stays on the CPU); no load of this model was recorded on this machine yet (the first real start records it)",
+    "class": "input"
+   },
+   {
+    "setting": "gpu_kv_mib",
+    "value": 5120,
+    "source": "probe",
+    "why": "KV cache and recurrent state at this context and KV type, from the file's header",
+    "class": "input"
+   },
+   {
+    "setting": "gpu_overhead_mib",
+    "value": 0,
+    "source": "constant",
+    "why": "none counted for this free figure (given); no load recorded here",
+    "class": "input"
+   },
+   {
+    "setting": "gpu_compute_mib",
+    "value": 960,
+    "source": "constant",
+    "why": "compute buffer at -ub 512: our table (measured on Flash-Next on the PC); no load of this model was recorded on this machine yet (the first real start records it)",
+    "class": "input"
+   },
+   {
+    "setting": "long_prompt_block_mib",
+    "value": 999,
+    "source": "constant",
+    "why": "room for the plugin's long-prompt GPU block (one expert layer plus the batch's results, rule of ours)",
+    "class": "quality"
+   },
+   {
+    "setting": "gpu_reserve_mib",
+    "value": 512,
+    "source": "constant",
+    "why": "kept free for other programs and growth (0.5 GB rule of ours, more when the desktop holds GPU memory, --gpu-margin)",
+    "class": "input"
+   },
+   {
+    "setting": "load_record",
+    "value": true,
+    "source": "constant",
+    "why": "every load (a real start or an auto-tune probe, with MTP too) stores llama-server's buffer sizes (its log at verbosity 4, extra lines hidden) and a failed GPU allocation for the next plan on this machine, driver and llama.cpp build",
+    "class": "exact"
+   },
+   {
+    "setting": "ub",
+    "value": "512",
+    "source": "probe",
+    "why": "the largest micro-batch from the ladder 4096 / 2048 / 1024 / 512 that fits the free GPU memory (buffer sizes are tables of ours)",
+    "class": "placement"
+   },
+   {
+    "setting": "b",
+    "value": "2048",
+    "source": "constant",
+    "why": "the larger of -ub and 2048 (rule of ours)",
+    "class": "placement"
+   },
+   {
+    "setting": "ub_runs",
+    "value": 512,
+    "source": "llama",
+    "why": "the micro-batch llama.cpp runs with this command: the smallest of -ub (default 512), the batch size -b and the context size; pin -ub and -b to compare runs",
+    "class": "quality"
+   },
+   {
+    "setting": "kv_type",
+    "value": "f16",
+    "source": "llama",
+    "why": "no KV type passed: llama.cpp's f16 = full precision, the default at every context (owner 2026-12-03); the launcher picks q8_0 itself only when f16 cannot fit the GPU at all (kv-fit row of TOKEN_MODES), or on your --fast=kv / --approx safe",
+    "class": "quality"
+   },
+   {
+    "setting": "threads",
+    "value": null,
+    "source": "llama",
+    "why": "no pinning or thread count passed: llama.cpp's default",
+    "class": "placement"
+   },
+   {
+    "setting": "context",
+    "value": "131072",
+    "source": "user",
+    "why": "your --ctx / -c",
+    "class": "exact"
+   },
+   {
+    "setting": "load_mode",
+    "value": "mmap",
+    "source": "constant",
+    "why": "mmap for mixture-of-experts models; dense models switch to none when the weights fit the GPU or RAM is short (rules of ours)",
+    "class": "exact"
+   },
+   {
+    "setting": "mtp",
+    "value": false,
+    "source": "constant",
+    "why": "off: no MTP head in the model file, a dense model (measured slower), a separate head file, --stock, your own speculation, or a llama-server without draft-mtp (the start line says which); --mtp turns it on",
+    "class": "quality"
+   },
+   {
+    "setting": "cache_ram_mib",
+    "value": "0",
+    "source": "constant",
+    "why": "a cap of ours (2048 MiB; 0 on machines with under 16 GB RAM or when the commit check or a MOE_CACHE_ setting says so)",
+    "class": "exact"
+   },
+   {
+    "setting": "slots",
+    "value": null,
+    "source": "llama",
+    "why": "no -np passed: llama.cpp's default",
+    "class": "placement"
+   },
+   {
+    "setting": "ckpt_reserve_mib",
+    "value": 0,
+    "source": "constant",
+    "why": "no checkpoint size for this model (no window layers or recurrent state in its header)",
+    "class": "exact"
+   },
+   {
+    "setting": "handover",
+    "value": "off",
+    "source": "constant",
+    "why": "--exact",
+    "class": "placement"
+   },
+   {
+    "setting": "ngram_spec",
+    "value": "off",
+    "source": "constant",
+    "why": "moe-cache: n-gram drafting off (--exact)",
+    "class": "quality"
+   }
+  ]
+ },
+ "floor": {
+  "applied": false,
+  "why": ""
+ }
+}
