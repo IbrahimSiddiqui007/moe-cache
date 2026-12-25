@@ -1,0 +1,190 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 59251fc18..f635e4b6a 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1362,6 +1362,8 @@ struct vk_buffer_copy_region {
+     size_t size;
+ };
+ 
++struct ggml_backend_vk_context;
++
+ struct vk_context_struct {
+     vk_submission * s;
+     std::vector<vk_sequence> seqs;
+@@ -1375,10 +1377,19 @@ struct vk_context_struct {
+     std::vector<std::string> debug_labels;
+ 
+     vk_command_pool * p {};
++    // ENGINE-1673 (F1b): the backend context this context belongs to (null for temporary and sync contexts); its gated submissions are held
++    ggml_backend_vk_context * owner {};
+ };
+ 
+ typedef std::shared_ptr<vk_context_struct> vk_context;
+ 
++// ENGINE-1673 (F1b): a submission made while the hand-over gate is armed, kept on the host until the split's event is recorded
++struct vk_handover_held {
++    vk_queue * q {};
++    std::vector<vk_sequence> seqs;
++    vk::Fence fence {};
++};
++
+ typedef std::weak_ptr<vk_context_struct> vk_context_ref;
+ 
+ struct ggml_vk_garbage_collector {
+@@ -1595,6 +1606,11 @@ struct ggml_backend_vk_context {
+     bool handover_graph = false;
+     // 0098: scratch buffers replaced while a submission waits for the host; freed at the next synchronize
+     std::vector<vk_buffer> handover_retired;
++    // ENGINE-1673 (F1b): gated submissions not yet given to the driver. A gate-waiting submission in a driver queue can block
++    // vkCreateComputePipeline on NVIDIA Linux (seen 12-25: 11 queued, compile #44 never returns), and the host that would signal the gate is
++    // the thread that compiles. So gated submissions are kept here while the next GPU split is recorded (lazy compiles happen then) and go to
++    // the driver, in order, when that split's event is recorded (and at the gate signal or a failure, whichever comes first).
++    std::vector<vk_handover_held> handover_held;
+     // 0098 part D (GGML_SCHED_HANDOVER_DOORBELL): a host-visible coherent word the next event_record fills with a sequence number after its
+     // reads, so the host can spin on it instead of a semaphore wait; 0 = nothing pending
+     vk_buffer handover_door;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 3077ed6e6..0d47060a2 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1304,14 +1304,52 @@ static vk_command_buffer* ggml_vk_create_cmd_buffer(vk_device& device, vk_comman
+     return &p.cmd_buffers[p.cmd_buffers.size()-1];
+ }
+ 
++static void ggml_vk_submit_seqs(vk_queue * q, std::vector<vk_sequence> & seqs, vk::Fence fence);
++
++// 0116 (ENGINE-1673): hold gated submissions on the host (default on; GGML_VK_HANDOVER_HOLD=0 gives them to the driver at once, the old
++// behaviour, which can hang NVIDIA Linux; kept only to measure what holding costs on drivers that do not hang)
++static bool ggml_vk_handover_hold_on() {
++    static const bool on = [] { const char * e = getenv("GGML_VK_HANDOVER_HOLD"); return !(e && e[0] == '0' && e[1] == 0); }();
++    return on;
++}
++
++// ENGINE-1673 (F1b): give the held gated submissions to the driver, in the order they were made
++static void ggml_vk_handover_flush(ggml_backend_vk_context * ctx) {
++    if (ctx->handover_held.empty()) {
++        return;
++    }
++    std::vector<vk_handover_held> held;
++    held.swap(ctx->handover_held);
++    for (auto & h : held) {
++        ggml_vk_submit_seqs(h.q, h.seqs, h.fence);
++    }
++}
++
+ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+-    if (ctx->seqs.empty()) {
++    ggml_backend_vk_context * owner = ctx->owner;
++    if (owner && owner->handover_wait.s && ggml_vk_handover_hold_on()) {
++        // ENGINE-1673 (F1b): gated: keep it on the host (the empty submit that only signals a fence too, so the fence keeps its order)
++        if (ctx->seqs.empty() && !fence) {
++            return;
++        }
++        owner->handover_held.push_back({ ctx->p->q, std::move(ctx->seqs), fence });
++        ctx->seqs.clear();
++        return;
++    }
++    if (owner && !owner->handover_held.empty()) {
++        ggml_vk_handover_flush(owner);   // keeps queue order; not expected (the gate is open only after a flush)
++    }
++    ggml_vk_submit_seqs(ctx->p->q, ctx->seqs, fence);
++}
++
++static void ggml_vk_submit_seqs(vk_queue * q, std::vector<vk_sequence> & seqs, vk::Fence fence) {
++    if (seqs.empty()) {
+         if (fence) {
+-            ctx->p->q->handle->submit({}, fence);
++            q->handle->submit({}, fence);
+         }
+         return;
+     }
+-    VK_LOG_DEBUG("ggml_vk_submit(" << ctx << ", " << fence << ")");
++    VK_LOG_DEBUG("ggml_vk_submit_seqs(" << q << ", " << fence << ")");
+ 
+     std::vector<std::vector<uint64_t>> tl_wait_vals;
+     std::vector<std::vector<uint64_t>> tl_signal_vals;
+@@ -1324,7 +1362,7 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+ 
+     size_t reserve = 0;
+ 
+-    for (const auto& sequence : ctx->seqs) {
++    for (const auto& sequence : seqs) {
+         reserve += sequence.size();
+     }
+ 
+@@ -1337,7 +1375,7 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+     submit_infos.reserve(reserve);
+     stage_flags.reserve(reserve);
+ 
+-    for (const auto& sequence : ctx->seqs) {
++    for (const auto& sequence : seqs) {
+         for (const auto& submission : sequence) {
+             stage_flags.push_back({});
+             idx++;
+@@ -1346,7 +1384,7 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+             tl_signal_vals.push_back({});
+             tl_signal_semaphores.push_back({});
+             for (size_t i = 0; i < submission.wait_semaphores.size(); i++) {
+-                stage_flags[idx].push_back(ctx->p->q->stage_flags);
++                stage_flags[idx].push_back(q->stage_flags);
+                 tl_wait_vals[idx].push_back(submission.wait_semaphores[i].value);
+                 tl_wait_semaphores[idx].push_back(submission.wait_semaphores[i].s);
+             }
+@@ -1376,9 +1414,9 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
+         }
+     }
+ 
+-    ctx->p->q->handle->submit(submit_infos, fence);
++    q->handle->submit(submit_infos, fence);
+ 
+-    ctx->seqs.clear();
++    seqs.clear();
+ }
+ 
+ uint32_t ggml_vk_find_queue_family_index(std::vector<vk::QueueFamilyProperties>& queue_family_props, const vk::QueueFlags& required, const vk::QueueFlags& avoid, int32_t compute_index, uint32_t min_num_queues) {
+@@ -1477,6 +1515,7 @@ vk_context ggml_vk_create_context(ggml_backend_vk_context * ctx, vk_command_pool
+     VK_LOG_DEBUG("ggml_vk_create_context(" << result << ")");
+     ctx->gc.contexts.emplace_back(result);
+     result->p = &p;
++    result->owner = ctx;
+     return result;
+ }
+ 
+@@ -17861,6 +17900,7 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
+ 
+ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
+     VK_LOG_DEBUG("ggml_vk_synchronize()");
++    ggml_vk_handover_flush(ctx);   // ENGINE-1673 (F1b): nothing may stay held behind a wait (empty except after a misuse)
+ 
+     bool do_transfer = !ctx->compute_ctx.expired();
+ 
+@@ -19586,6 +19626,8 @@ static ggml_status ggml_vk_compute_failure(ggml_backend_t backend, const char *
+             } catch (...) {}
+             ctx->handover_wait = {};
+         }
++        // ENGINE-1673 (F1b): held submissions carry signals that later waits count on: give them to the driver before the drain
++        try { ggml_vk_handover_flush(ctx); } catch (...) { ctx->handover_held.clear(); }
+         // 1. drain the device: nothing of the half-built graph may still run when its state is dropped
+         try { ctx->device->device.waitIdle(); } catch (...) {}
+         try {
+@@ -20141,6 +20183,11 @@ static void ggml_backend_vk_event_record(ggml_backend_t backend, ggml_backend_ev
+     vkev->cmd_buffer = cmd_buf;
+     vkev->cmd_buffer_use_counter = cmd_buf->use_counter;
+     ctx->compute_ctx.reset();
++    // ENGINE-1673 (F1b): the split is recorded (every lazy compile is done): give its gated submissions to the driver now, so the GPU
++    // starts the moment the host signals, as before
++    if (ctx->handover_wait.s) {
++        ggml_vk_handover_flush(ctx);
++    }
+ }
+ 
+ static void ggml_backend_vk_event_wait(ggml_backend_t backend, ggml_backend_event_t event) {
+@@ -20202,6 +20249,8 @@ static void ggml_backend_vk_handover_gate_signal(ggml_backend_t backend, ggml_ba
+     if (ctx->handover_wait.s == vkev->tl_semaphore.s && ctx->handover_wait.value <= value) {
+         ctx->handover_wait = {};
+     }
++    // ENGINE-1673 (F1b): a gated split that ended without an event record (the last split, or an error) still has held submissions
++    ggml_vk_handover_flush(ctx);
+ }
+ 
+ // 0098: make the GPU's writes so far visible to host reads that follow a wait on the next event_record (event_synchronize)
