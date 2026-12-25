@@ -11726,15 +11726,16 @@ def ngram_user_spec(extra, env=None):
 
 def ngram_decide(want, f):
     """DECODE-1612: -> (on, one-line reason, say). want: True (--ngram), False (--no-ngram), None (default). f: the facts (see ngram_args). say: print the reason (on, or asked for and refused,
-    or turned off by you); a default-off start in or out of scope prints nothing (nothing changes). Order: your own choice, the scope conditions, then the default."""
+    or turned off by you); DEFAULTS-1703 (rule 6, main 12-25): every start says it, off included, with the reason. Order: your own choice, the scope conditions, then the default.
+    A --ngram (or MOE_CACHE_NGRAM=1) of yours is honoured on a mixture-of-experts or recurrent model too (the default there stays off: not measured), and the on line says so."""
     asked = want is True or (f.get("env") or "").strip() == "1"
     off_by_you = want is False or (f.get("env") or "").strip() == "0"
     if f.get("exact"):
-        return False, "moe-cache: n-gram drafting off (--exact)", False
+        return False, "moe-cache: n-gram drafting off (--exact)", True
     if off_by_you:
-        return False, f"moe-cache: n-gram drafting off ({'--no-ngram' if want is False else 'MOE_CACHE_NGRAM=0'})", bool(f.get("in_scope_hint"))
+        return False, f"moe-cache: n-gram drafting off ({'--no-ngram' if want is False else 'MOE_CACHE_NGRAM=0'})", True
     if not (NGRAM_DEFAULT_ON or asked):
-        return False, "n-gram drafting is off by default in this build (--ngram or MOE_CACHE_NGRAM=1 turns it on)", False
+        return False, "moe-cache: n-gram drafting off: off by default in this build (--ngram or MOE_CACHE_NGRAM=1 turns it on)", True
     why = None
     if f.get("stock"):
         why = "--stock is the comparison arm"
@@ -11742,10 +11743,10 @@ def ngram_decide(want, f):
         why = f"speculation is set by {f['user_spec']}: left as given"
     elif f.get("mtp_on"):
         why = "MTP is on (the two were not measured together)"
-    elif not f.get("dense"):
-        why = "a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there)"         # DEFAULTS-1613 (main 12-21): dense models of any architecture only
-    elif f.get("recurrent"):
-        why = "the model has recurrent / hybrid layers (not measured)"
+    elif not f.get("dense") and not asked:
+        why = "a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)"         # DEFAULTS-1613 (main 12-21): dense models of any architecture only
+    elif f.get("recurrent") and not asked:
+        why = "the model has recurrent / hybrid layers (not measured; --ngram turns it on anyway)"
     elif f.get("embeddings"):
         why = "an embeddings / rerank server"
     elif not f.get("server_has"):
@@ -11754,7 +11755,11 @@ def ngram_decide(want, f):
     # finds a match, so text with no repeats costs little (chat / extract / rewrite 0.98-1.00x measured)
     if why:
         # DEFAULTS-1613: with the default on, a model of the measured kind (qwen3, not recurrent) that loses it says why (a default the user would have had); other models stay quiet
-        return False, f"moe-cache: n-gram drafting off: {why}", bool(asked) or bool(NGRAM_DEFAULT_ON and f.get("in_scope_hint") and not f.get("recurrent"))
+        return False, f"moe-cache: n-gram drafting off: {why}", True
+    unmeasured = "a mixture-of-experts" if not f.get("dense") else ("a recurrent / hybrid" if f.get("recurrent") else "")
+    if unmeasured:       # DEFAULTS-1703: your --ngram on a model kind we have not measured: on, and said so
+        return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}) because you asked for it; NOT measured on {unmeasured} model (the default there is off); "
+                      "--no-ngram turns it off"), True
     return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}): copies runs of tokens already in the prompt or the answer and lets the model check them; "
                   f"{NGRAM_MEASURED}; --no-ngram or MOE_CACHE_NGRAM=0 turns it off"), True
 
