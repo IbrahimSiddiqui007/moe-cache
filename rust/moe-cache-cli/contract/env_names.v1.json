@@ -1,0 +1,630 @@
+{
+ "schema": 1,
+ "names": {
+  "LLAMA_ARG_ALIAS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_API_KEY": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_API_KEY_FILE": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_BATCH": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_planfile.py"
+  ],
+  "LLAMA_ARG_CACHE_RAM": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_CACHE_TYPE": [
+   "planner/gguf_plan.py"
+  ],
+  "LLAMA_ARG_CACHE_TYPE_K": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_autotune.py",
+   "bin/moe_cache_bench.py",
+   "bin/moe_cache_monitor.py",
+   "bin/moe_cache_planfile.py",
+   "bin/moe_cache_record.py",
+   "bin/moe_cache_ui.py",
+   "planner/commit_guard.py",
+   "planner/gguf_plan.py",
+   "planner/real_room.py"
+  ],
+  "LLAMA_ARG_CACHE_TYPE_V": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_autotune.py",
+   "bin/moe_cache_bench.py",
+   "bin/moe_cache_monitor.py",
+   "bin/moe_cache_planfile.py",
+   "bin/moe_cache_record.py",
+   "bin/moe_cache_ui.py",
+   "planner/commit_guard.py",
+   "planner/gguf_plan.py",
+   "planner/real_room.py"
+  ],
+  "LLAMA_ARG_CHAT_TEMPLATE": [
+   "bin/moe_cache.py",
+   "planner/chat_template_fix.py"
+  ],
+  "LLAMA_ARG_CHAT_TEMPLATE_FILE": [
+   "bin/moe_cache.py",
+   "planner/chat_template_fix.py"
+  ],
+  "LLAMA_ARG_CHAT_TEMPLATE_KWARGS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_CORS_ORIGINS": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_probe.py"
+  ],
+  "LLAMA_ARG_CTX_CHECKPOINTS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_CTX_SIZE": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_DEVICE": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_DRAFT": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_ENDPOINT_METRICS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_ENDPOINT_PROPS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_ENDPOINT_SLOTS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_ENV": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_ENV_OK": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_FIT": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_FIT_TARGET": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_FLASH_ATTN": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_HFD": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_HF_REPO_DRAFT": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_HOST": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_lan.py"
+  ],
+  "LLAMA_ARG_JINJA": [
+   "bin/moe_cache.py",
+   "planner/chat_template_fix.py"
+  ],
+  "LLAMA_ARG_LOAD_MODE": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_LOG_COLORS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_LOG_FILE": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_LOG_JSONL": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_LOG_PREFIX": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_LOG_TIMESTAMPS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_LOG_VERBOSE": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_LOG_VERBOSITY": [
+   "bin/moe_cache.py",
+   "planner/load_record.py"
+  ],
+  "LLAMA_ARG_LOOKUP": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_MAIN_GPU": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_MIN_P": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_MODEL": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_MODEL_DRAFT": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_MOE_CACHE_MIB": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_NEG_ENV": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_NO": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_NO_ENV": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_NO_HOST": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_NO_JINJA": [
+   "bin/moe_cache.py",
+   "planner/chat_template_fix.py"
+  ],
+  "LLAMA_ARG_N_CPU_MOE": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_N_GPU_LAYERS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_N_PARALLEL": [
+   "bin/moe_cache.py",
+   "planner/real_room.py"
+  ],
+  "LLAMA_ARG_OVERRIDE_TENSOR": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_PORT": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_PRESENCE_PENALTY": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_READ": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_REASONING": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_RPC": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_SLOT_SAVE_PATH": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_SPEC": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_draft.py",
+   "planner/gguf_plan.py"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V": [
+   "bin/moe_cache.py",
+   "planner/gguf_plan.py"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_HF_REPO": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_draft.py"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_MODEL": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_draft.py"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_N_MAX": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_draft.py"
+  ],
+  "LLAMA_ARG_SPEC_DRAFT_N_UBATCH": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_draft.py"
+  ],
+  "LLAMA_ARG_SPEC_TYPE": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_draft.py",
+   "planner/real_room.py"
+  ],
+  "LLAMA_ARG_SPLIT_MODE": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_SWA_FULL": [
+   "bin/moe_cache.py",
+   "planner/real_room.py"
+  ],
+  "LLAMA_ARG_TEMPERATURE": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_TENSOR_SPLIT": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_THINK_BUDGET": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_THREADS": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_TOP_K": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_TOP_P": [
+   "bin/moe_cache.py"
+  ],
+  "LLAMA_ARG_UBATCH": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_ALLOW_SLEEP": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_ALLOW_UNVERIFIED": [
+   "bin/moe_cache_update.py"
+  ],
+  "MOE_CACHE_API_KEY": [
+   "bin/moe_cache_check.py",
+   "bin/moe_cache_connect.py",
+   "bin/moe_cache_ui.py"
+  ],
+  "MOE_CACHE_AVAIL_KEEP_GIB": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_probe.py"
+  ],
+  "MOE_CACHE_BASE_URL": [
+   "bin/moe_cache_update.py"
+  ],
+  "MOE_CACHE_CKPT": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_CKPT_RESERVE": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_COMMIT_CHECK": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_COMMIT_GUARD": [
+   "bin/moe_cache.py",
+   "planner/commit_guard.py"
+  ],
+  "MOE_CACHE_CPU_MASK": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_DEBUG": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_DENSE_KV_FIT_ONLY": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_DENSE_SPILL_MARGIN": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_planfile.py"
+  ],
+  "MOE_CACHE_DENSE_SPILL_RULE": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_planfile.py"
+  ],
+  "MOE_CACHE_DISABLE": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_DROP_READAHEAD": [
+   "bin/moe_cache_autotune.py"
+  ],
+  "MOE_CACHE_ECORE_MASK": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_EXEC": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_EXEC_ECORES": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_probe.py"
+  ],
+  "MOE_CACHE_FEWER": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_approx.py",
+   "bin/moe_cache_monitor.py",
+   "bin/moe_cache_ui.py"
+  ],
+  "MOE_CACHE_FIT_CACHE": [
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_FIT_PARAMS": [
+   "bin/moe_cache.py",
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_GGUF": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_probe.py",
+   "bin/moe_cache_subcmds.py",
+   "planner/plan.py"
+  ],
+  "MOE_CACHE_GPU_BLOCK_CAP_MIB": [
+   "bin/moe_cache.py",
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_GPU_CACHE": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_GPU_CHUNKS": [
+   "bin/moe_cache.py",
+   "planner/gguf_plan.py",
+   "planner/multigpu.py"
+  ],
+  "MOE_CACHE_GPU_COMPACT": [
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_GPU_DEV2": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_GPU_MEM_LOG": [
+   "bin/moe_cache.py",
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_GPU_MIN_TOKENS": [
+   "bin/moe_cache.py",
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_GPU_PACK": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_GTM": [
+   "bin/moe_cache_record.py"
+  ],
+  "MOE_CACHE_HANDOVER": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_planfile.py"
+  ],
+  "MOE_CACHE_HF_BASE": [
+   "bin/moe_cache_download.py"
+  ],
+  "MOE_CACHE_HOST_RESERVE_MIB": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_probe.py"
+  ],
+  "MOE_CACHE_HYBRID": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_INKLING_OP_OFFLOAD": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_KEEP_PREVIOUS": [
+   "bin/moe_cache_update.py"
+  ],
+  "MOE_CACHE_LAN_ADDRS": [
+   "bin/moe_cache_lan.py"
+  ],
+  "MOE_CACHE_LEARN_ROOM": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_subcmds.py",
+   "planner/real_room.py"
+  ],
+  "MOE_CACHE_LEAVE_ROOM": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_LIB": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_on_demand.py",
+   "bin/moe_cache_probe.py",
+   "bin/moe_cache_subcmds.py",
+   "bin/moe_cache_ui.py"
+  ],
+  "MOE_CACHE_LINUX_VIEW": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_LIVE_FOLLOW": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_LOAD_RECORD": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_planfile.py",
+   "planner/load_record.py"
+  ],
+  "MOE_CACHE_LOOP_COMPACT_FIT": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_LOOP_COMPACT_SIZING": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_LOOP_FIT": [
+   "bin/moe_cache.py",
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_LOOP_UB": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_LOOP_UB_STEP": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_planfile.py"
+  ],
+  "MOE_CACHE_LS_BUILD": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_MAX_RAM_GB": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_pick.py",
+   "bin/moe_cache_probe.py",
+   "bin/moe_cache_subcmds.py"
+  ],
+  "MOE_CACHE_MMAP_SPIKE": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_MODELS_JSON": [
+   "bin/moe_cache_catalogue.py"
+  ],
+  "MOE_CACHE_MONITOR": [
+   "bin/moe_cache_monitor.py"
+  ],
+  "MOE_CACHE_NGRAM": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_NO_AUTOTUNE": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_approx.py",
+   "bin/moe_cache_autotune.py",
+   "bin/moe_cache_bench.py"
+  ],
+  "MOE_CACHE_OTHER_BUILD_FIT": [
+   "bin/moe_cache.py",
+   "planner/load_record.py"
+  ],
+  "MOE_CACHE_PACK": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_pack.py"
+  ],
+  "MOE_CACHE_PACK_VERIFY": [
+   "bin/moe_cache_pack.py"
+  ],
+  "MOE_CACHE_PEERS": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_PEER_CAP_GIB": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_PLAN_RULE": [
+   "bin/moe_cache.py",
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_PREFETCH_EXPERTS": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_PREFILL_NO_LAYER_LOSS": [
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_PRELOAD": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_PROBE": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_probe.py"
+  ],
+  "MOE_CACHE_PROFILE": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_probe.py",
+   "bin/moe_cache_subcmds.py",
+   "planner/plan.py"
+  ],
+  "MOE_CACHE_PROMPT_CACHE_MIB": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_PROMPT_OFFLOAD": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_PROMPT_PROGRESS": [
+   "bin/moe_cache_on_demand.py"
+  ],
+  "MOE_CACHE_PYTHON": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_QUICKEDIT": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_RAM_GIB": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_probe.py",
+   "bin/moe_cache_subcmds.py",
+   "planner/commit_guard.py",
+   "planner/plan.py"
+  ],
+  "MOE_CACHE_RAM_LOCK": [
+   "bin/moe_cache_autotune.py",
+   "bin/moe_cache_planfile.py"
+  ],
+  "MOE_CACHE_RAM_NOTE": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_REAL_ROOM": [
+   "bin/moe_cache_subcmds.py",
+   "planner/real_room.py"
+  ],
+  "MOE_CACHE_REF": [
+   "bin/moe_cache_update.py"
+  ],
+  "MOE_CACHE_REQUIRE_ATTESTATION": [
+   "bin/moe_cache_update.py"
+  ],
+  "MOE_CACHE_ROOM_GAP_MIB": [
+   "planner/gguf_plan.py"
+  ],
+  "MOE_CACHE_ROOM_RESERVE": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_ROUTE": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_approx.py",
+   "bin/moe_cache_ui.py"
+  ],
+  "MOE_CACHE_ROUTE_DROP": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_approx.py",
+   "bin/moe_cache_ui.py"
+  ],
+  "MOE_CACHE_SHARE_RAM_SKIP": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_ui.py"
+  ],
+  "MOE_CACHE_SIZE_GIB": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_bench.py",
+   "bin/moe_cache_probe.py",
+   "bin/moe_cache_subcmds.py",
+   "planner/plan.py"
+  ],
+  "MOE_CACHE_SKIP_ATTESTATION": [
+   "bin/moe_cache_update.py"
+  ],
+  "MOE_CACHE_SLOT_SAVE_DAYS": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_SLOT_SIMILARITY": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_START_CHECK": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_probe.py"
+  ],
+  "MOE_CACHE_START_CHECK_LONG": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_STATS": [
+   "bin/moe_cache_subcmds.py",
+   "planner/plan.py"
+  ],
+  "MOE_CACHE_STATS_SIGNAL": [
+   "bin/moe_cache_bench.py",
+   "bin/moe_cache_ui.py"
+  ],
+  "MOE_CACHE_STOCK_WHEN_FITS": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_ui.py"
+  ],
+  "MOE_CACHE_STREAM_GIB": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_TESTED_GGML": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_TUNE_MTP": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_autotune.py"
+  ],
+  "MOE_CACHE_TUNE_NP1": [
+   "bin/moe_cache_autotune.py"
+  ],
+  "MOE_CACHE_TUNE_THREADS": [
+   "bin/moe_cache.py",
+   "bin/moe_cache_autotune.py"
+  ],
+  "MOE_CACHE_WARM_KEEP": [
+   "bin/moe_cache.py"
+  ],
+  "MOE_CACHE_WIN_VIEW": [
+   "bin/moe_cache.py",
+   "planner/commit_guard.py"
+  ]
+ }
+}

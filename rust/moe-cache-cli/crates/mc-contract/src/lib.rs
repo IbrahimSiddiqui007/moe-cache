@@ -215,7 +215,24 @@ pub struct Bundle {
     pub facts: String,
     pub argv: Vec<String>,
     pub old_plugin: bool,
+    /// the Python that recorded it (the oracle's version, F22)
+    pub python: String,
+    /// the --plan-json run
     pub expected: Expected,
+    /// the --dry-run run of the same case (equal to the golden file's record where that file has the case)
+    pub dry_run: DryRun,
+}
+
+/// One `--dry-run` run: the separate streams, the child calls, and the interleaved stream a terminal shows (`[["out"|"err", text], ...]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DryRun {
+    pub rc: Option<i64>,
+    pub stdout: String,
+    pub stderr: String,
+    pub calls: Vec<String>,
+    pub stream: Vec<(String, String)>,
+    pub golden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -226,9 +243,11 @@ pub struct Expected {
     pub stderr: String,
     pub calls: Vec<String>,
     pub plan: Option<Value>,
+    pub stream: Vec<(String, String)>,
 }
 
-/// C5: Python's `json.loads(a) == json.loads(b)`: same keys (order free), same values, an integer equals a float of the same value, text byte-identical.
+/// C5: same keys (order free), same values, an integer equals a float of the same value, a boolean never equals a number, text byte-identical
+/// (tests/launch_plan_contract_test.py field_identical is the Python twin).
 pub fn field_identical(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64(), x.as_u64(), y.as_u64()) {
