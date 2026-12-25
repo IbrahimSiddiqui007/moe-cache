@@ -386,6 +386,65 @@ def write(path, rec):
         return False
 
 
+def pid_alive(pid):
+    """True when process `pid` runs (or cannot be asked: kept, the safe side)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return True
+    if pid <= 0:
+        return True
+    if os.name == "nt":
+        try:
+            import ctypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.OpenProcess.restype = ctypes.c_void_p
+            h = k.OpenProcess(0x1000, False, pid)                 # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return ctypes.get_last_error() == 5               # ERROR_ACCESS_DENIED: it exists
+            code = ctypes.c_ulong(0)
+            ok = k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
+            k.CloseHandle(ctypes.c_void_p(h))
+            return not ok or code.value == 259                    # STILL_ACTIVE
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:                                               # EPERM: another user's process
+        return True
+
+
+def sweep_dead(plans_dir, skip=None):
+    """LAUNCHER-1765: remove plans/port-*.json files whose launcher (launcher_pid) no longer runs: a launcher ended by SIGKILL or TerminateProcess
+    never ran its atexit removal, and its file still said a server runs. Files without launcher_pid (older launchers) are left alone. Returns the removed paths."""
+    out = []
+    try:
+        names = os.listdir(plans_dir)
+    except OSError:
+        return out
+    for n in names:
+        if not (n.startswith("port-") and n.endswith(".json")):
+            continue
+        path = os.path.join(plans_dir, n)
+        if skip and os.path.abspath(path) == os.path.abspath(skip):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                pid = json.load(f).get("launcher_pid")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if pid is not None and not pid_alive(pid):
+            try:
+                os.unlink(path)
+                out.append(path)
+            except OSError:
+                pass
+    return out
+
+
 def remove(path, rec):
     """Delete the file when it is still the one this launcher wrote (a newer server on the same port keeps its own)."""
     try:

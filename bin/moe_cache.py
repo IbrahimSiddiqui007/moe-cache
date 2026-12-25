@@ -1214,6 +1214,9 @@ def plan_file_stage(a, plan):
     path = a.plan_file or (pf.default_path(CACHE_DIR, plan.port) if real else None)
     if path and real and not a.plan_file and port_busy(plan.port):
         path = None                                   # another server holds this port: its plan file stays (run_launch_plan refuses this start)
+    if path and real and not a.plan_file:
+        rec["launcher_pid"] = os.getpid()            # LAUNCHER-1765: a file whose launcher died without its atexit (SIGKILL, TerminateProcess) is swept at the next start
+        pf.sweep_dead(os.path.dirname(path), skip=path)
     if path and pf.write(path, rec) and not a.plan_json:
         say(f"moe-cache: plan file: {path}")
         if real and not a.plan_file:
