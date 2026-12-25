@@ -1,4 +1,4 @@
-//! The committed sample plans (contract/samples, 5 of the 264 golden runs) and facts files parse into the v1 types and round-trip field-identically.
+//! The committed sample plans (contract/samples, 5 of the 268 golden runs) and facts files parse into the v1 types and round-trip field-identically.
 //! With MC_BUNDLES=DIR (tests/launch_plan_contract_test.py --emit DIR), every bundle is checked too.
 use std::{fs, path::PathBuf};
 
@@ -68,5 +68,5 @@ fn emitted_bundles() {
         assert_eq!(joined(&b.expected.stream, "out"), b.expected.stdout, "{}: plan-json stream vs stdout", p.display());
         n += 1;
     }
-    assert_eq!(n, 264, "expected 264 bundles");
+    assert_eq!(n, 268, "expected 268 bundles");          // DEFAULTS-1761: + ngram_user (2 models x 2 machines)
 }

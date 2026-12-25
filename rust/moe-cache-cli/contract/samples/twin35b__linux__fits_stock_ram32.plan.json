@@ -93,6 +93,7 @@
   "moe-cache: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster than stock llama-server, but a later re-run on the release code did not reproduce that, so on your machine it can be slower). --stock runs plain llama-server instead (MOE_CACHE_STOCK_WHEN_FITS=1 does the same)",
   "moe-cache: plugin file: <TMP>/libggml-moe-cache.so (picked by the launcher; build api3); <TMP>/llama-server needs build api3",
   "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
+  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
   "moe-cache: sampling from the Qwen3.5/3.6 model card (thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp (0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values): --min-p 0; top-k from the GGUF; the card's presence penalty 1.5 is not set as a server default (llama-server would apply it to every request that leaves the field out, a temperature-0 one included): send presence_penalty 1.5 in the request, or pass --presence-penalty 1.5 after --, if long answers loop; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's (min-p 0.05); requests that send their own values win; --no-sampling-defaults or --exact turns it off",
   "moe-cache: live RAM follow: off on Linux's default path (the cached experts are read-only file mappings: page cache the kernel manages itself); MOE_CACHE_LINUX_VIEW=0 uses private memory, where the cache follows the system's available RAM; the plugin's own line says which applies",
   "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
@@ -110,7 +111,6 @@
  ],
  "warnings": [
   "moe-cache: warning: --ram 32 GB, and even the memory cap of 30.1 GB it is cut to, is more than the 24.0 GB of RAM available now: the machine can run out of memory, swap or stop programs; close programs or give a smaller --ram (a warning only: the plan is not changed)",
-  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
   "moe-cache: --ram 32 GB is above the memory cap: the cap (30.1 GB) wins"
  ],
  "notes": [
@@ -140,7 +140,7 @@
   ],
   [
    "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
-   true
+   false
   ],
   [
    "moe-cache: sampling from the Qwen3.5/3.6 model card (thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp (0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values): --min-p 0; top-k from the GGUF; the card's presence penalty 1.5 is not set as a server default (llama-server would apply it to every request that leaves the field out, a temperature-0 one included): send presence_penalty 1.5 in the request, or pass --presence-penalty 1.5 after --, if long answers loop; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's (min-p 0.05); requests that send their own values win; --no-sampling-defaults or --exact turns it off",
@@ -209,6 +209,7 @@
   "moe-cache: the model fits in memory but some layers keep their experts on the CPU: the plugin's expert executor runs those layers (on our test laptop with one model it was faster than stock llama-server, but a later re-run on the release code did not reproduce that, so on your machine it can be slower). --stock runs plain llama-server instead (MOE_CACHE_STOCK_WHEN_FITS=1 does the same)",
   "moe-cache: plugin file: <TMP>/libggml-moe-cache.so (picked by the launcher; build api3); <TMP>/llama-server needs build api3",
   "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
+  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
   "moe-cache: sampling from the Qwen3.5/3.6 model card (thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp (0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values): --min-p 0; top-k from the GGUF; the card's presence penalty 1.5 is not set as a server default (llama-server would apply it to every request that leaves the field out, a temperature-0 one included): send presence_penalty 1.5 in the request, or pass --presence-penalty 1.5 after --, if long answers loop; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's (min-p 0.05); requests that send their own values win; --no-sampling-defaults or --exact turns it off",
   "moe-cache: live RAM follow: off on Linux's default path (the cached experts are read-only file mappings: page cache the kernel manages itself); MOE_CACHE_LINUX_VIEW=0 uses private memory, where the cache follows the system's available RAM; the plugin's own line says which applies",
   "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
@@ -225,7 +226,6 @@
   "moe-cache: floor: llama.cpp's own placement, long-prompt GPU block off (layers 25 vs 25 on the CPU, ub 2048 vs 2048, kv f16 vs f16); took llama.cpp's own placement (--n-cpu-moe 25) (the plugin keeps running); the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, so the long-prompt GPU block is off (prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp); --no-floor turns the check off (built, not measured)",
   "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf.usage MOE_CACHE_RAM_GIB=29.802 MOE_CACHE_AVAIL_KEEP_GIB=4.000 MOE_CACHE_GPU_MIN_TOKENS=0 MOE_CACHE_HOST_RESERVE_MIB=2048 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 25 -c 8192 -fa on --load-mode mmap --no-warmup --port 8080 --min-p 0 -ub 2048 -b 2048 --cache-ram 2048",
   "moe-cache: warning: --ram 32 GB, and even the memory cap of 30.1 GB it is cut to, is more than the 24.0 GB of RAM available now: the machine can run out of memory, swap or stop programs; close programs or give a smaller --ram (a warning only: the plan is not changed)",
-  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
   "moe-cache: --ram 32 GB is above the memory cap: the cap (30.1 GB) wins"
  ],
  "autotune": {

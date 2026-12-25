@@ -117,6 +117,7 @@
   "moe-cache: this server needs an API key (agent mode / projects keep conversations on disk); it is stored in <TMP>/cache/api.key (`python3 bin/moe_cache.py key` prints it; `connect hermes|opencode --write` puts it into the agent's config)",
   "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
   "moe-cache: context checkpoints: 8 per conversation (our default from tests on our test PC, not measured on this machine; MOE_CACHE_CKPT=N or -- --ctx-checkpoints N changes it)",
+  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
   "moe-cache: sampling from the Qwen3.5/3.6 model card (thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp (0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values; with --agent, --reasoning on gives the card's precise-coding values): --min-p 0; top-k from the GGUF; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's (min-p 0.05); requests that send their own values win; --no-sampling-defaults or --exact turns it off",
   "moe-cache: live RAM follow: off (default on Windows; the cache keeps the size it was planned with); MOE_CACHE_LIVE_FOLLOW=1 turns it on",
   "moe-cache: memory cap 25.8 GiB (27.7 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
@@ -136,9 +137,7 @@
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 13.2 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
   "moe-cache: floor: llama.cpp's own placement, long-prompt GPU block off (layers 10 vs 10 on the CPU, ub 2048 vs 2048, kv f16 vs f16); took llama.cpp's own placement (--n-cpu-moe 10) (the plugin keeps running); the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, so the long-prompt GPU block is off (prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp); --no-floor turns the check off (built, not measured)"
  ],
- "warnings": [
-  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)"
- ],
+ "warnings": [],
  "notes": [
   [
    "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: yes (qwen35moe.ssm.inner_size), MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
@@ -174,7 +173,7 @@
   ],
   [
    "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
-   true
+   false
   ],
   [
    "moe-cache: sampling from the Qwen3.5/3.6 model card (thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp (0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values; with --agent, --reasoning on gives the card's precise-coding values): --min-p 0; top-k from the GGUF; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's (min-p 0.05); requests that send their own values win; --no-sampling-defaults or --exact turns it off",
@@ -258,6 +257,7 @@
   "moe-cache: this server needs an API key (agent mode / projects keep conversations on disk); it is stored in <TMP>/cache/api.key (`python3 bin/moe_cache.py key` prints it; `connect hermes|opencode --write` puts it into the agent's config)",
   "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
   "moe-cache: context checkpoints: 8 per conversation (our default from tests on our test PC, not measured on this machine; MOE_CACHE_CKPT=N or -- --ctx-checkpoints N changes it)",
+  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)",
   "moe-cache: sampling from the Qwen3.5/3.6 model card (thinking or not is decided per request, so only the values the card's modes share; temperature and top-p are left to llama.cpp (0.8 / 0.95) or the request; --reasoning on|off after -- fixes the mode and sets its card values; with --agent, --reasoning on gives the card's precise-coding values): --min-p 0; top-k from the GGUF; these are server defaults: a request that leaves a field out gets them, so its answers differ from plain llama.cpp's (min-p 0.05); requests that send their own values win; --no-sampling-defaults or --exact turns it off",
   "moe-cache: live RAM follow: off (default on Windows; the cache keeps the size it was planned with); MOE_CACHE_LIVE_FOLLOW=1 turns it on",
   "moe-cache: memory cap 25.8 GiB (27.7 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
@@ -276,8 +276,7 @@
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 13.2 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
   "moe-cache: floor: llama.cpp's own placement, long-prompt GPU block off (layers 10 vs 10 on the CPU, ub 2048 vs 2048, kv f16 vs f16); took llama.cpp's own placement (--n-cpu-moe 10) (the plugin keeps running); the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, so the long-prompt GPU block is off (prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp); --no-floor turns the check off (built, not measured)",
-  "$env:GGML_BACKEND_PATH=\"<TMP>/libggml-moe-cache.so\"; $env:MOE_CACHE_SIZE_GIB=\"auto\"; $env:MOE_CACHE_GGUF=\"<MODEL>\"; $env:MOE_CACHE_PROFILE=\"<TMP>/cache/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf.usage\"; $env:MOE_CACHE_RAM_GIB=\"11.176\"; $env:LLAMA_NO_MMAP_PREFETCH=\"1\"; $env:MOE_CACHE_CPU_MASK=\"0x1\"; $env:MOE_CACHE_EXEC_ECORES=\"4\"; $env:MOE_CACHE_ECORE_MASK=\"0xf0000\"; $env:MOE_CACHE_GPU_MIN_TOKENS=\"0\"; $env:MOE_CACHE_HOST_RESERVE_MIB=\"1024\"; $env:LLAMA_API_KEY=\"(hidden)\"; $env:LLAMA_ARG_CORS_ORIGINS=\"localhost\"; & <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 10 -c 65536 -fa on --load-mode mmap --no-warmup --port 8080 -C 0x1 --cpu-strict 1 --device Vulkan0 --jinja --ctx-checkpoints 8 --alias Qwen3.6-35B-A3B-UD-IQ3_XXS --slot-save-path <TMP>/cache/slots/agent --min-p 0 -ub 2048 -b 2048 --cache-ram 0",
-  "moe-cache: n-gram drafting off: a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)"
+  "$env:GGML_BACKEND_PATH=\"<TMP>/libggml-moe-cache.so\"; $env:MOE_CACHE_SIZE_GIB=\"auto\"; $env:MOE_CACHE_GGUF=\"<MODEL>\"; $env:MOE_CACHE_PROFILE=\"<TMP>/cache/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf.usage\"; $env:MOE_CACHE_RAM_GIB=\"11.176\"; $env:LLAMA_NO_MMAP_PREFETCH=\"1\"; $env:MOE_CACHE_CPU_MASK=\"0x1\"; $env:MOE_CACHE_EXEC_ECORES=\"4\"; $env:MOE_CACHE_ECORE_MASK=\"0xf0000\"; $env:MOE_CACHE_GPU_MIN_TOKENS=\"0\"; $env:MOE_CACHE_HOST_RESERVE_MIB=\"1024\"; $env:LLAMA_API_KEY=\"(hidden)\"; $env:LLAMA_ARG_CORS_ORIGINS=\"localhost\"; & <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 10 -c 65536 -fa on --load-mode mmap --no-warmup --port 8080 -C 0x1 --cpu-strict 1 --device Vulkan0 --jinja --ctx-checkpoints 8 --alias Qwen3.6-35B-A3B-UD-IQ3_XXS --slot-save-path <TMP>/cache/slots/agent --min-p 0 -ub 2048 -b 2048 --cache-ram 0"
  ],
  "autotune": {
   "state": "skipped",

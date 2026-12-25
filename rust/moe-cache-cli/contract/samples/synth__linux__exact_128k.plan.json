@@ -90,6 +90,7 @@
   "moe-cache: GPU memory: planning with 7.4 GiB free (read now from nvidia-smi or the AMD GPU's sysfs; --vram GiB sets it by hand)",
   "moe-cache: plugin file: <TMP>/libggml-moe-cache.so (picked by the launcher; build api3); <TMP>/llama-server needs build api3",
   "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
+  "moe-cache: n-gram drafting off (--exact)",
   "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
   "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
   "moe-cache: micro-batch -ub 512 (prompt processing; --ub N to change)",
@@ -104,9 +105,7 @@
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)"
  ],
- "warnings": [
-  "moe-cache: n-gram drafting off (--exact)"
- ],
+ "warnings": [],
  "notes": [
   [
    "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: no, MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
@@ -126,7 +125,7 @@
   ],
   [
    "moe-cache: n-gram drafting off (--exact)",
-   true
+   false
   ],
   [
    "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
@@ -186,6 +185,7 @@
   "moe-cache: GPU memory: planning with 7.4 GiB free (read now from nvidia-smi or the AMD GPU's sysfs; --vram GiB sets it by hand)",
   "moe-cache: plugin file: <TMP>/libggml-moe-cache.so (picked by the launcher; build api3); <TMP>/llama-server needs build api3",
   "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
+  "moe-cache: n-gram drafting off (--exact)",
   "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
   "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
   "moe-cache: micro-batch -ub 512 (prompt processing; --ub N to change)",
@@ -199,8 +199,7 @@
   "moe-cache: auto-tune: off (--exact)",
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
-  "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 GGML_IQ_AVX512=0 MOE_CACHE_PREFETCH_EXPERTS=0 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 40 -c 131072 -fa on --load-mode mmap --no-warmup --port 8080 -ub 512 -b 2048 --cache-ram 0",
-  "moe-cache: n-gram drafting off (--exact)"
+  "env LD_PRELOAD=<TMP>/libggml-moe-cache.so MOE_CACHE_PRELOAD=1 LD_LIBRARY_PATH=/x MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GGUF=<MODEL> MOE_CACHE_PROFILE=<TMP>/cache/synthetic-moe.gguf.usage MOE_CACHE_RAM_GIB=11.176 GGML_IQ_AVX512=0 MOE_CACHE_PREFETCH_EXPERTS=0 MOE_CACHE_HOST_RESERVE_MIB=0 LLAMA_ARG_CORS_ORIGINS=localhost <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 40 -c 131072 -fa on --load-mode mmap --no-warmup --port 8080 -ub 512 -b 2048 --cache-ram 0"
  ],
  "autotune": {
   "state": "off",

@@ -110,6 +110,7 @@ CASES = [
     ("extra_jinja_user", ["--ram", "12", "--agent"], ["--no-jinja"]),
     ("old_plugin_8k", ["--ram", "12", "--ctx", "8192", "@oldplugin"], []),       # LAUNCHER-1303 critic (pick-3): a plugin build without the block cap keeps the full block room, says so once
     ("old_plugin_64k", ["--ram", "12", "--ctx", "65536", "@oldplugin"], []),     # ...and says nothing at 64k, where no cut would apply
+    ("ngram_user", ["--ram", "12", "--ngram"], []),          # DEFAULTS-1761 (compact-1 a10210de N3): a --ngram of yours the server cannot run (no ngram-simple in HELP_TEXT): one warning with the reason
 ]
 
 
