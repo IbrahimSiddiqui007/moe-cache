@@ -8,8 +8,12 @@ import ast, glob, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import launcher_src as L  # noqa: E402
 
-CEILING = {"bin/moe_cache.py": 13317}     # may only go down; every include: 1000
+# bin/moe_cache.py gets its 1,000-line ceiling at the last part (P7). Until then other branches keep adding lines to it, so its size is printed,
+# not capped; each move commit is checked with --splice-equal instead (a pure move).
+CEILING = {}
 INC_MAX = 1000
+# install.sh and install.ps1 search the TEXT of bin/moe_cache.py for own_cache_base (LAUNCHER-1754): it and CACHE_DIR stay in that file (K1, K2)
+STAY = ("def own_cache_base(", "\nCACHE_DIR = ")
 bad = []
 main_text = open(os.path.join(L.BIN, "moe_cache.py"), encoding="utf-8").read()
 used = [stem for _, stem in L.includes(main_text)]
@@ -44,6 +48,9 @@ for rel, cap in CEILING.items():
     n = open(os.path.join(L.HERE, rel), encoding="utf-8").read().count("\n")
     if n > cap:
         bad.append(f"{rel}: {n} lines, over its ceiling {cap} (the ceiling only goes down)")
+for m in STAY:
+    if m not in main_text:
+        bad.append(f"bin/moe_cache.py: {m.strip()!r} is not in the file itself (it must not move to an include: LAUNCHER-1754, plan K1/K2)")
 whole = L.splice(main_text)
 compile(whole, "bin/moe_cache.py (spliced)", "exec")
 if "--splice-equal" in sys.argv:
@@ -54,5 +61,5 @@ if "--splice-equal" in sys.argv:
         bad.append(f"splice differs from {sys.argv[sys.argv.index('--splice-equal') + 1]} at line {i + 1}: {a[i:i + 1]} vs {b[i:i + 1]}")
 for b in bad:
     print("FAIL", b)
-print(f"include_split_test: {len(files)} include files, {len(used)} include lines, {len(bad)} problem(s)")
+print(f"include_split_test: {len(files)} include files, {len(used)} include lines, bin/moe_cache.py {main_text.count(chr(10))} lines, {len(bad)} problem(s)")
 sys.exit(1 if bad else 0)
