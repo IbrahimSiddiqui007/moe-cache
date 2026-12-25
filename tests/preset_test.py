@@ -139,5 +139,27 @@ TI = {"safe": {"modes": ["kv8", "spec-exact"]}, "careful": {"modes": ["fast1", "
 check(pr.canary_argv(["m.gguf", "--preset", "max", "--ram", "12"], "safe", ["kv8", "fast2"], TI) == ["m.gguf", "--ram", "12", "--approx-off", "kv8", "--approx=safe"],
       "canary_argv: the preset becomes --approx TIER (last) with the preset's --approx-off for that tier only")
 
+# --- critic a184d6ea fixes ---
+import moe_cache_approx as ax_  # noqa: E402
+ca = pr.canary_argv(["m.gguf", "--preset", "max"], "exact", ["kv8"], ax_.TIERS)
+check(ca == ["m.gguf", "--approx=exact"], f"F1: every tier failed its canary: --approx=exact, no KeyError ({ca})")
+a, _, _ = mc.parse_server(ca)
+check(a.approx == "exact" and a.preset is None, "F1: the step-down argv parses (the launcher's own --approx exact)")
+REC = {}
+ps = pr.preset_settings("max", "x.gguf", records=REC, no_mtp=True)
+check(("spec-exact", "your --no-mtp turns it off") in ps["left_out"], f"N6: --no-mtp: spec-exact left out as the user's off ({ps['left_out']})")
+check(not any("spec-exact" in l and "tier (" in l for l in ps["lines"]), "N6: --no-mtp: the tier line does not name spec-exact as on")
+try:
+    mc.parse_server(["m.gguf", "--preset", "max", "--stock"]); check(False, "N4: --preset max --stock refused")
+except SystemExit as e:
+    check("--stock" in str(e) and "--approx" not in str(e), f"N4: --preset max --stock refused naming --stock ({e})")
+try:
+    res = ax_.resolve("safe", "Qwen3.8-Flash-Next-IQ3_XXS.gguf", off=["kv8"], records=[])
+    txt = " ".join(str(x) for x in (res.get("lines") if isinstance(res, dict) else getattr(res, "lines", [res])))
+except ax_.ApproxError as e:
+    txt = str(e)
+first = [l for l in txt.split("moe-cache:") if "--approx safe:" in l][:1]
+check(first and "8-bit KV cache" not in first[0] and "only spec-exact runs (kv8 taken out by --approx-off)" in first[0], f"N3: the --approx line with kv8 off does not say 8-bit KV cache ({first[0][:160] if first else txt[:160]})")
+
 print("preset tests: all passed" if not fails else f"preset tests: {len(fails)} FAILED")
 sys.exit(1 if fails else 0)

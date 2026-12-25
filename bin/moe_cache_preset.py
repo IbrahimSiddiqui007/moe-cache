@@ -11,6 +11,8 @@ _ORDER = ("fast2", "fast1", "kv8", "spec-exact")
 def _left_out_reason(mode, st, kv_ok, expert_used):
     """Why a mode of the max preset is not used. st(mode) -> ax.mode_status; expert_used is the expert mode the result runs (None when nothing approximate is on)."""
     s = st(mode)
+    if s == "off":
+        return "your --no-mtp turns it off"
     if s == "failed":
         return "its gate record FAILED for this model"
     if s == "unverified":
@@ -24,7 +26,7 @@ def _left_out_reason(mode, st, kv_ok, expert_used):
     return "no passing plan for this model uses it"
 
 
-def preset_settings(name, model_name, records=None, dense=False):
+def preset_settings(name, model_name, records=None, dense=False, no_mtp=False):
     """-> dict(preset=name, exact=bool, approx=None|tier name, approx_off=list of mode ids, lines=list of str, left_out=list of (mode_id, reason)).
     Raises ax.ApproxError for an unknown name."""
     if name not in PRESETS:
@@ -37,7 +39,7 @@ def preset_settings(name, model_name, records=None, dense=False):
                     lines=["moe-cache: --preset fast: the default plan (every built speed feature that passed its check)"])
 
     recs = ax.gate_records() if records is None else records
-    st = lambda m: ax.mode_status(m, model_name, recs, dense=dense)
+    st = lambda m: "off" if (no_mtp and m == "spec-exact") else ax.mode_status(m, model_name, recs, dense=dense)      # --no-mtp: the drafting mode is the user's off (critic N6)
     kv_ok = st("kv8") == "verified"
     if st("fast2") == "verified" and kv_ok:
         expert, tier = "fast2", "aggressive"
@@ -144,5 +146,5 @@ def stock_diff(preset, plan, full_argv, parse_server, launch_plan):
 
 def canary_argv(full_argv, final_tier, approx_off, tiers):
     """--preset max stepped down by the start canary (bin/moe_cache.py approx_canary step-down): the same launch with --approx FINAL and the preset's --approx-off for the modes of that tier."""
-    off = [m for m in approx_off if m in tiers[final_tier]["modes"]]
+    off = [m for m in approx_off if m in tiers.get(final_tier, {}).get("modes", [])]      # "exact": every tier failed its canary (critic a184d6ea F1)
     return without_preset(full_argv) + [x for m in off for x in ("--approx-off", m)] + [f"--approx={final_tier}"]      # --approx=TIER last: the caller points at it

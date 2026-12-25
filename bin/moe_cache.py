@@ -774,6 +774,8 @@ def parse_server(argv):
     if a.preset:          # LAUNCHER-1770: one preset, no silent winner over the switches it stands for
         if a.approx or a.approx_off or a.approx_unverified or (a.exact and a.preset != "exact"):
             raise SystemExit(f"--preset {a.preset} does not go with " + ("--exact" if a.exact else "--approx / --approx-off / --approx-unverified") + ": the preset sets those itself; give one")
+        if a.preset == "max" and a.stock:      # critic a184d6ea N4: said --approx, which the user never typed
+            raise SystemExit("--preset max does not go with --stock: its speed-ups need the plugin (--preset exact gives plain llama.cpp's output)")
         if a.preset == "exact":
             a.exact = True
     return a, extra, argv
@@ -4858,7 +4860,7 @@ def approx_stage(a, model):
     a.approx_info = None
     if getattr(a, "preset", None):          # LAUNCHER-1770: --preset max takes, per class, the strongest mode with a passing gate record for this model
         import moe_cache_preset as mp
-        ps = mp.preset_settings(a.preset, os.path.basename(model), dense=is_dense_model(model))
+        ps = mp.preset_settings(a.preset, os.path.basename(model), dense=is_dense_model(model), no_mtp=getattr(a, "mtp", None) is False)
         for line in ps["lines"]:
             say(line)
         if a.preset == "max":

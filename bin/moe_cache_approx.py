@@ -190,7 +190,9 @@ def resolve(tier, model_name, off=(), unverified=False, user_fast=None, records=
         lines.append(f"moe-cache: --approx {tier}: your --fast={user_fast} wins over the tier's expert mode (--fast={fast}); the tier's gate no longer describes this run")
         fast = None
     dropped = [o for o in off if o in t["modes"]]      # LAUNCHER-1770: the tier's plain text names every mode; say the ones --approx-off (or --preset max) took out
-    lines.append(f"moe-cache: --approx {tier}: {t['plain']}" + (f" (without {', '.join(dropped)}: --approx-off)" if dropped else "") + f". Gate: {t['gate']} level (docs/reference/quality-gate.md). Modes: " + "; ".join(f"{m['id']} [{m['status']}]" for m in modes))
+    kept = [m for m in t["modes"] if m not in dropped]
+    plain = t["plain"] if not dropped else f"answers are NOT identical to stock: of this tier only {', '.join(kept)} runs ({', '.join(dropped)} taken out by --approx-off)"      # critic a184d6ea N3: the tier text named the modes taken out
+    lines.append(f"moe-cache: --approx {tier}: {plain}" + f". Gate: {t['gate']} level (docs/reference/quality-gate.md). Modes: " + "; ".join(f"{m['id']} [{m['status']}]" for m in modes))
     for m in modes:
         if m["status"] == "unverified":
             lines.append(f"moe-cache: --approx-unverified: {m['id']} has NO gate record for this model: it runs, nobody measured its quality here")
