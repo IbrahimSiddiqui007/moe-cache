@@ -41,6 +41,14 @@ if None not in (passthru, gib_ret, disable, api, abi):
 # a disabled plugin claims no op
 m = re.search(r'bool dev_supports_op\([^)]*\)\s*\{\s*if \(S\(\)\.disabled\)\s*\{\s*return false;', dev)
 check(m is not None, "dev_supports_op returns false first when the plugin is disabled")
+# TOOLS-1738: a set-but-empty MOE_CACHE_SIZE_GIB gets its own message (both ways out), after the pass-through return and before the size is parsed
+empty = first(r'if \(!\*gib\)', "the empty-size check `if (!*gib)`")
+emsg = first(r'MOE_CACHE_SIZE_GIB is set but empty: unset it for pass-through mode, or give a size in GiB or auto', "the empty-size message")
+parse = first(r'parse_gib\("MOE_CACHE_SIZE_GIB"', "the size parse")
+auto = first(r'strcmp\(gib, "auto"\)', "the auto branch")
+if None not in (empty, emsg, parse, auto, gib_ret):
+    check(gib_ret < empty < auto < parse, f"empty check (line {empty}) is after the pass-through return (line {gib_ret}) and before the auto branch (line {auto}) and the parse (line {parse})")
+    check(empty < emsg <= empty + 2 and re.search(r'^\s*fail\(', src[emsg - 1]), f"the empty-size message (line {emsg}) is a fail() right under the check")
 
 if fails:
     print(f"passthrough_order_test: {len(fails)} failure(s)")

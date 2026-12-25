@@ -106,8 +106,12 @@ for f in ("base.kld",):
     open(os.path.join(os.environ.get("TMPDIR", "/tmp"), "qg1249", f), "w").close()
 runs = gate(["--env", "MOE_CACHE_RAM_GIB=12", "--cache-dir", os.path.join(os.environ.get("TMPDIR", "/tmp"), "qg1249")])
 plug_runs = [e for c, e in runs if "MOE_CACHE_GGUF" in e]
-check(len(plug_runs) == 2, f"gate: candidate and floor arm both run the plugin ({len(plug_runs)} plugin runs)")
-check(all(e.get("MOE_CACHE_RAM_GIB") == "12" for e in plug_runs), "--env MOE_CACHE_RAM_GIB=12 reaches the candidate AND the floor arm")
+# TOOLS-1738: the floor arm reruns the base arm (stock here), so the candidate is the only plugin run; with --base-lib the floor is a plugin run (below)
+check(len(plug_runs) == 1, f"gate: the candidate is the only plugin run with a stock base; the floor arm runs stock ({len(plug_runs)} plugin runs)")
+check(all(e.get("MOE_CACHE_RAM_GIB") == "12" for e in plug_runs), "--env MOE_CACHE_RAM_GIB=12 reaches the candidate")
+runs_bl = gate(["--env", "MOE_CACHE_RAM_GIB=12", "--base-lib", "--cache-dir", os.path.join(os.environ.get("TMPDIR", "/tmp"), "qg1249bl")])
+plug_bl = [e for c, e in runs_bl if "MOE_CACHE_GGUF" in e]
+check(len(plug_bl) >= 2 and all(e.get("MOE_CACHE_RAM_GIB") == "12" for e in plug_bl), f"--base-lib: every plugin run (base, candidate, floor) gets --env MOE_CACHE_RAM_GIB=12 ({len(plug_bl)} plugin runs)")
 check(all(e.get("MOE_CACHE_MAX_RAM_GB") == "20.000" for e in plug_runs), "the launcher's machine limit reaches every plugin run as MOE_CACHE_MAX_RAM_GB")
 check(all("MOE_CACHE_GGUF" not in e for c, e in runs if e not in plug_runs), "the stock run gets no plugin environment")
 runs = gate(["--ram-env", "MOE_CACHE_MAX_RAM_GB=15", "--cache-dir", os.path.join(os.environ.get("TMPDIR", "/tmp"), "qg1249")])

@@ -212,6 +212,12 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             fprintf(stderr, "moe-cache: pass-through mode (no cache), layers %s\n", layer_range().c_str());
             return;
         }
+        // TOOLS-1738 (rule 8): set but empty (a script's `MOE_CACHE_SIZE_GIB=` or an unset variable expanded) is not pass-through: say exactly that,
+        // with both ways out, instead of the generic "'' is not a valid size"
+        if (!*gib) {
+            fail("MOE_CACHE_SIZE_GIB is set but empty: unset it for pass-through mode, or give a size in GiB or auto");
+            return;
+        }
         if (!file) {
             fail("MOE_CACHE_GGUF is not set");
             return;
