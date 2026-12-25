@@ -3398,6 +3398,76 @@ def free_before_load(machine, fallback):
         return fallback
 
 
+def _gap_stock(rec):
+    """LAUNCHER-1690: a load whose ready-time overhead is learned (plain llama-server). The same test as learn_ready_gap's (critic 94ccb03d F6)."""
+    return rec is not None and str((getattr(rec, "ctx", None) or {}).get("engine") or "stock") == "stock"
+
+
+def room_watch_start(rec, cmd, pid, seen, alive, windows=None, real_room=None, cache_dir=None, watch=None, thread=True):
+    """LAUNCHER-1131 / LAUNCHER-1690: start the Windows room watch for a running server (paging detector, learned ceiling, load measurement, and on a plain llama-server load
+    the ready-time overhead from its own dedicated GPU memory). Rule 8 (PC Part 4b 12-25: a stock start learned nothing and said nothing): where the watch is the only way this
+    load's overhead can be learned (Windows, plain llama-server, no free-memory reading: AMD / Intel cards; critic 94ccb03d F1), every way it ends without a figure says one line,
+    and its first reading is said. windows, real_room, cache_dir, watch (real_room.watch_room) and thread=False are for tests. Never raises."""
+    windows = WINDOWS if windows is None else windows
+    real_room = REAL_ROOM if real_room is None else real_room
+    cache_dir = CACHE_DIR if cache_dir is None else cache_dir
+    if not windows or "--device none" in " ".join(cmd):
+        return None
+    only = _gap_stock(rec) and (getattr(rec, "ctx", None) or {}).get("free_before_raw") is None       # the watch is the only overhead reading for this load
+    tail = "; the next start plans with what was learned before (no change in what is learned, only in what is said)"
+    try:
+        sys.path.insert(0, os.path.join(HERE, "planner"))
+        import real_room as rr
+    except Exception as e:
+        if only:
+            say(f"moe-cache: GPU overhead: not learned for this load (the GPU room watch could not be loaded: {type(e).__name__}: {e}){tail}", err=True)
+        return None
+    if not real_room.get("device"):
+        if only:
+            try:
+                off = not rr.enabled()
+            except Exception:
+                off = False
+            say_once("gap_nowatch", "moe-cache: GPU overhead: not learned for this load (no GPU room watch on this start: "
+                     + ("MOE_CACHE_LEARN_ROOM=0" if off else "the GPU's per-process counters were not set up when it was planned") + f"){tail}", err=True)
+        return None
+    dev, done = real_room["device"], []
+    def first_reading(ded, sha):
+        if done:
+            return
+        done.append(1)                    # the first reading after the load: the overhead (first, critic F4a), then the buffers and counters as this plan's measurement
+        if only:
+            say(f"moe-cache: GPU room watch: first reading after ready: llama-server's own dedicated GPU memory {ded:.0f} MiB, shared {sha or 0:.0f} MiB", err=True)
+        if rec is not None and ded is not None:
+            try:
+                learn_ready_gap(rec, dedicated_mib=ded)       # LAUNCHER-1690: Windows has no free-memory reading; llama-server's own counter instead
+            except Exception as e:
+                if only:
+                    say(f"moe-cache: GPU overhead: not learned for this load ({type(e).__name__}: {e}){tail}", err=True)
+        try:
+            b = rr.parse_load_buffers(seen.get("buf", []))
+            if b:
+                rr.measure_save(cache_dir, cmd, dev, b, ded, sha)
+        except Exception:
+            pass
+    def run():
+        try:
+            (watch or rr.watch_room)(pid, dev, cache_dir, lambda m: say(m, err=True), alive, lambda: seen.get("ready"),
+                                     room_mib=real_room.get("room_mib"), others_mib=real_room.get("others_mib"), on_reading=first_reading)
+        except Exception as e:
+            if only and not done:
+                say(f"moe-cache: GPU overhead: not learned for this load (the GPU room watch stopped: {type(e).__name__}: {e}){tail}", err=True)
+                done.append(1)
+        if only and not done:
+            say("moe-cache: GPU overhead: not learned for this load (the GPU room watch ended before its first reading: the server ended or never became ready, "
+                f"or the GPU's per-process counter could not be read){tail}", err=True)
+    if thread:
+        threading.Thread(target=run, daemon=True).start()
+    else:
+        run()
+    return True
+
+
 def learn_ready_gap(rec, dedicated_mib=None):
     """LAUNCHER-1690: after "model loaded", what the load held on the GPU beyond its printed buffers, stored for the next start of this machine and build (the
     largest of its last 8, a lone outlier left out) and said in one line. Learned on plain llama-server's loads only: the plugin allocates its long-prompt block and
@@ -3888,28 +3958,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                     seen["disabled"] = line.decode(errors="replace").strip()
     pump_t = threading.Thread(target=pump, daemon=True)
     pump_t.start()
-    if WINDOWS and rec is not None and str((getattr(rec, "ctx", None) or {}).get("engine") or "") == "stock" and not REAL_ROOM.get("device") and "--device none" not in " ".join(cmd):
-        # LAUNCHER-1690 rule 8 (PC 4b 12-25): the Windows overhead is read by the room watch below; a stock start without it says so instead of learning nothing silently
-        say("moe-cache: GPU overhead: not learned from this load (no GPU room watch on this start: the GPU's per-process counters were not set up when it was planned"
-            + (", MOE_CACHE_LEARN_ROOM=0" if os.environ.get("MOE_CACHE_LEARN_ROOM", "").strip() == "0" else "") + "); the next start plans with what was learned before", err=True)
-    if WINDOWS and REAL_ROOM.get("device") and "--device none" not in " ".join(cmd):      # LAUNCHER-1131: paging detector, learned ceiling, load measurement (planner/real_room.py)
-        try:
-            sys.path.insert(0, os.path.join(HERE, "planner"))
-            import real_room as rr
-            dev, done = REAL_ROOM["device"], []
-            def first_reading(ded, sha):
-                if not done:                  # the first reading after the load: store the buffers and the counters as this plan's measurement
-                    done.append(1)
-                    b = rr.parse_load_buffers(seen.get("buf", []))
-                    if b:
-                        rr.measure_save(CACHE_DIR, cmd, dev, b, ded, sha)
-                    if rec is not None and ded is not None:
-                        learn_ready_gap(rec, dedicated_mib=ded)       # LAUNCHER-1690: Windows has no free-memory reading; llama-server's own counter instead
-            threading.Thread(target=rr.watch_room, args=(p.pid, dev, CACHE_DIR, lambda m: say(m, err=True), lambda: p.poll() is None, lambda: seen["ready"]),
-                             kwargs={"room_mib": REAL_ROOM.get("room_mib"), "others_mib": REAL_ROOM.get("others_mib"), "on_reading": first_reading}, daemon=True).start()
-        except Exception as e:
-            if rec is not None and str((getattr(rec, "ctx", None) or {}).get("engine") or "") == "stock":
-                say(f"moe-cache: GPU overhead: not learned from this load (the GPU room watch did not start: {type(e).__name__}: {e})", err=True)      # LAUNCHER-1690 rule 8
+    room_watch_start(rec, cmd, p.pid, seen, lambda: p.poll() is None)      # LAUNCHER-1131 paging detector and load measurement; LAUNCHER-1690 the Windows overhead
     if port:
         def check():       # seen["ready"] for every engine (LAUNCHER-1045 needs it for stock runs too); the plugin warnings only when the plugin was meant to load
             while True:    # no cap: a model that loads in 20 minutes is ready then, and a crash hours later must not look like "never came up"
