@@ -294,9 +294,10 @@ int main(int argc, char ** argv) {
                 tf->from_float(act.data(), a.data(), n);
                 volatile float psink = 0;
                 auto timed = [&](dot_fn f) { return [&, f] { float acc = 0; for (int i = 0; i < 64; i++) { float v = 0; f((int) n, &v, 0, w.data() + (size_t) (i % nrows) * rs, 0, a.data(), 0, 1); acc += v; } psink = psink + acc; }; };
-                const double lib_ns = fastk3::median_ns(timed(t->vec_dot)) / 64, mine_ns = fastk3::median_ns(timed(mine)) / 64;
-                printf("%-8s pick (plugin start rule, ENGINE-1739): llama.cpp's own %.0f ns, the plugin's %s %.0f ns: %s\n", c.name, lib_ns,
-                       vnni ? "AVX-VNNI" : "AVX2", mine_ns, fastk3::library_faster(lib_ns, mine_ns) ? "llama.cpp's own (at least 5 % faster)" : "the plugin's");
+                const fastk3::pick_t pr = fastk3::pick_kernel(timed(t->vec_dot), timed(mine));
+                // the plugin's own pick uses 8 blocks (2048 weights) of the bit check, these rows are n weights long: the two can differ
+                printf("%-8s pick (plugin start rule, ENGINE-1739; %lld-weight rows here, 2048 in the plugin): llama.cpp's own %.0f ns, the plugin's %s %.0f ns: %s\n",
+                       c.name, (long long) n, pr.lib_ns / 64, vnni ? "AVX-VNNI" : "AVX2", pr.mine_ns / 64, pr.use_library ? "llama.cpp's own (at least 5 % faster)" : "the plugin's");
             }
         }
         if (check_only) continue;

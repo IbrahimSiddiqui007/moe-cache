@@ -124,6 +124,8 @@ ggml_vec_dot_t fast_iq3_dot() {
         // MOE_CACHE_IQ3_KERNEL=1 forces the plugin's kernel, time both on these blocks and keep llama.cpp's own when it is at least 5 % faster
         // (fastk3::library_faster; a tie keeps the plugin's, as before). Our patch 0108 gives llama.cpp an AVX-512 kernel that was faster than
         // ours on the test PC (microbench, forecast; not measured on Intel); a stock llama.cpp has none, so the plugin measures instead of guessing.
+        // The multi-column kernel (drafting's 2-8 column steps) goes with this pick: fast_iq3_multi() is used only beside the plugin's own one-
+        // column kernel (critic N1: the pick times one column only; DECODE-818's multi-column gain is not measured either).
         if (!mcenv::is_yes_word(k)) {
             constexpr int kDots = 64;            // dots of 8 blocks per timed call
             auto timed = [&](ggml_vec_dot_t f) {
@@ -137,12 +139,13 @@ ggml_vec_dot_t fast_iq3_dot() {
                     g_iq3_pick_sink = g_iq3_pick_sink + acc;
                 };
             };
-            const double lib_ns = fastk3::median_ns(timed(tt->vec_dot)) / kDots;
-            const double mine_ns = fastk3::median_ns(timed(mine)) / kDots;
-            const bool lib = fastk3::library_faster(lib_ns, mine_ns);
+            const fastk3::pick_t pr = fastk3::pick_kernel(timed(tt->vec_dot), timed(mine));
+            const double lib_ns = pr.lib_ns / kDots, mine_ns = pr.mine_ns / kDots;
+            const bool lib = pr.use_library;
             const char * name = avx512 ? "AVX-512" : (vnni ? "AVX-VNNI" : "AVX2");
-            fprintf(stderr, "moe-cache: IQ3_XXS kernel picked at start: llama.cpp's own %.0f ns, the plugin's %s %.0f ns per 8-block dot (median of %d): "
-                            "%s; MOE_CACHE_IQ3_KERNEL=1 forces the plugin's, =0 turns it off\n",
+            fprintf(stderr, "moe-cache: IQ3_XXS kernel (for IQ3_XXS expert weights, if the model has any) picked at start: llama.cpp's own %.0f ns, "
+                            "the plugin's %s %.0f ns per 2048-weight dot (median of %d, alternating): %s; the multi-column kernel follows this pick; "
+                            "MOE_CACHE_IQ3_KERNEL=1 forces the plugin's, =0 turns it off\n",
                     lib_ns, name, mine_ns, fastk3::kPickReps,
                     lib ? "llama.cpp's own is used (at least 5 % faster)" : "the plugin's is used (llama.cpp's own is not at least 5 % faster)");
             if (lib) {

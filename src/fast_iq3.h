@@ -272,12 +272,12 @@ inline bool usable(bool & vnni, bool any_vendor = false) {
 
 // ENGINE-1739 (owner E-389 via main 2026-12-25: "let the faster kernel run"): where the plugin's IQ3_XXS kernel would run, fast_iq3_dot()
 // times it and llama.cpp's own once at first use, on the same blocks, and keeps llama.cpp's own only when it is at least 5 % faster. Our patch
-// 0108 gives llama.cpp an AVX-512 IQ3_XXS kernel that beat ours on the test PC (231 vs 411 ns median, Ryzen 9 7950X, microbench, forecast); a
+// 0108 gives llama.cpp an AVX-512 IQ3_XXS kernel that beat ours on the test PC (231 vs 411 ns median per 4096-weight dot in tests/kernel_variants.cpp, Ryzen 9 7950X, one run, forecast); a
 // stock llama.cpp, a library variant built without AVX-512 or GGML_IQ_AVX512=0 does not have it, and the plugin cannot see which one runs.
 // Both kernels give the same bits (checked before the pick), so the pick changes only speed. A tie or anything unclear keeps today's kernel.
 constexpr double kPickMargin = 1.05;     // llama.cpp's own must take at most 1/1.05 of the plugin's time
-constexpr int kPickReps = 7;             // timed repeats per kernel (the median is used), after kPickWarm untimed ones
-constexpr int kPickWarm = 2;
+constexpr int kPickReps = 31;            // timed repeats per kernel, alternating with the other kernel (the median is used), after kPickWarm untimed rounds
+constexpr int kPickWarm = 20;            // critic N2: the CPU is often at idle clock at start
 inline bool library_faster(double lib_ns, double mine_ns) {
     return lib_ns > 0.0 && mine_ns > 0.0 && lib_ns * kPickMargin <= mine_ns;
 }
@@ -288,6 +288,36 @@ inline double median_of(std::vector<double> t) {
     std::sort(t.begin(), t.end());
     const size_t m = t.size() / 2;
     return t.size() % 2 ? t[m] : 0.5 * (t[m - 1] + t[m]);
+}
+// The pick itself (critic N6: one function, tested with stub kernels): kPickWarm untimed rounds of both, then kPickReps timed rounds that
+// alternate which kernel goes first (so a slow first call or a clock change falls on both alike); the medians decide (library_faster).
+struct pick_t {
+    double lib_ns, mine_ns;
+    bool use_library;
+};
+template <class FL, class FM> pick_t pick_kernel(FL && lib, FM && mine) {
+    for (int i = 0; i < kPickWarm; i++) {
+        lib();
+        mine();
+    }
+    std::vector<double> tl, tm;
+    auto once = [](auto & f) {
+        const auto t0 = std::chrono::steady_clock::now();
+        f();
+        return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+    };
+    for (int i = 0; i < kPickReps; i++) {
+        if (i % 2 == 0) {
+            tl.push_back(once(lib));
+            tm.push_back(once(mine));
+        } else {
+            tm.push_back(once(mine));
+            tl.push_back(once(lib));
+        }
+    }
+    pick_t r{ median_of(tl), median_of(tm), false };
+    r.use_library = library_faster(r.lib_ns, r.mine_ns);
+    return r;
 }
 // Median wall time of one call of f, in ns, over kPickReps timed calls after kPickWarm untimed ones.
 template <class F> double median_ns(F && f) {
