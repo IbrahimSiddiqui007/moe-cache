@@ -6788,7 +6788,7 @@ def commit_check_on(a, machine):
     return bool(machine.windows and not a.no_commit_check and os.environ.get("MOE_CACHE_COMMIT_CHECK") != "0")
 
 
-_GPU_PROC = [0.0, ""]
+_GPU_PROC = [0.0, "", None]       # time, text, the reader that gave it (LAUNCHER-1725, critic F3: kept with the text, not read from the module's last-reader global)
 GPU_PROC_TTL_S = 15.0       # the control page plans every model of its list: one PowerShell read serves them all (a plan only describes; a start a few seconds later sees the same desktop)
 
 
@@ -6802,7 +6802,12 @@ def win_gpu_process_text():
     from gguf_plan import counters_text
     text = counters_text()
     if text:
-        _GPU_PROC[0], _GPU_PROC[1] = now, text
+        try:
+            import win_counters as wc_
+            src = wc_.LAST_SOURCE[0]
+        except Exception:
+            src = None
+        _GPU_PROC[:] = [now, text, src]
     return text
 
 
@@ -6879,11 +6884,7 @@ def real_room_stage(a, g, machine):
         total, driver = float(g[3]), float(g[2])
         REAL_ROOM.clear(); REAL_ROOM["device"] = g[1]
         others = others_dedicated_mib(machine.gpu_process_text())
-        try:
-            import win_counters as wc_
-            how = {"native": ", Windows counters read natively", "PowerShell": ", Windows counters read through PowerShell"}.get(wc_.LAST_SOURCE[0], "")     # LAUNCHER-1725 (R19): which reader answered
-        except Exception:
-            how = ""
+        how = {"native": ", Windows counters read natively", "PowerShell": ", Windows counters read through PowerShell"}.get((_GPU_PROC[2:] or [None])[0], "")     # LAUNCHER-1725 (R19): which reader gave the text this plan used
         learn = enabled()                                  # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays)
         if not learn:
             REAL_ROOM.pop("device")

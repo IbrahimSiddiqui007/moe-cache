@@ -71,16 +71,27 @@ def now_text(adapters=None, counters=None):
         src = wc.LAST_SOURCE[0]
     except Exception:
         src = None
-    others = gp.others_dedicated_mib(counters or "")
+    def others_on(luid):
+        """critic F4: the other programs' use on THIS adapter (its LUID's instances only); the busiest adapter's figure when the LUID is not known"""
+        if not luid:
+            return gp.others_dedicated_mib(counters or "")
+        key = f"luid_0x{int(luid[0]) & 0xFFFFFFFF:08x}_0x{int(luid[1]) & 0xFFFFFFFF:08x}"
+        return gp.others_dedicated_mib(";".join(x for x in (counters or "").replace("\n", ";").split(";") if key in x.lower()))
     hw_ = [x for x in adapters or [] if not x.get("software")]
     if not hw_:
         out.append("  DXGI: no hardware adapter read")
     mib = lambda b: f"{b / 1048576:.0f} MiB" if isinstance(b, (int, float)) else "not read"
     for x in hw_:
+        others = others_on(x.get("luid"))
         room = gp.real_room_mib(x["dedicated"] / 1048576, others) if others is not None and x.get("dedicated") else None
-        out.append(f"  {x.get('name')}: dedicated {mib(x.get('dedicated'))}; DXGI budget {mib(x.get('budget'))}, used by this process {mib(x.get('usage'))}; "
-                   f"counters: other programs {f'{others:.0f} MiB' if others is not None else 'not read'}" + (f" ({src})" if src else "")
-                   + (f", room {room:.0f} MiB (size - others - {gp.ROOM_RESERVE_MIB} MiB reserve)" if room else ""))
+        if room:
+            rtxt = f", room {room:.0f} MiB (DXGI dedicated size - others - {gp.ROOM_RESERVE_MIB} MiB reserve; a start takes the card's size from llama-server's device list instead)"
+        elif others is not None and x.get("dedicated"):
+            rtxt = ", room under 1 GiB after the others and the reserve (a start does not plan with it)"
+        else:
+            rtxt = ""
+        out.append(f"  {x.get('name')}: dedicated {mib(x.get('dedicated'))} (DXGI); DXGI budget {mib(x.get('budget'))}, used by this process {mib(x.get('usage'))}; "
+                   f"counters: other programs on this card {f'{others:.0f} MiB' if others is not None else 'not read'}" + (f" ({src})" if src else "") + rtxt)
     return out
 
 

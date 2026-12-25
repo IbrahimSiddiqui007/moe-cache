@@ -73,11 +73,17 @@ ad = [{"name": "AMD Radeon RX 9070 XT", "dedicated": 16304 * 2**20, "budget": 13
       {"name": "Microsoft Basic Render Driver", "dedicated": 0, "budget": None, "usage": None, "software": True}]
 wc.LAST_SOURCE[0] = "native"
 lines = rr.now_text(adapters=ad, counters=nat)
-check(len(lines) == 2 and "9070 XT" in lines[1] and "DXGI budget 13800 MiB" in lines[1] and "other programs 1965 MiB (native)" in lines[1]
+check(len(lines) == 2 and "9070 XT" in lines[1] and "DXGI budget 13800 MiB" in lines[1] and "other programs on this card 1965 MiB (native)" in lines[1] and "(DXGI)" in lines[1]
       and f"room {16304 - new - 300:.0f} MiB" in lines[1] and "Basic Render" not in "".join(lines), f"room: one line per hardware adapter, budget and counters' room side by side ({lines})")
 wc.LAST_SOURCE[0] = None
 l2 = rr.now_text(adapters=[dict(ad[0], budget=None, usage=None)], counters="")
-check("DXGI budget not read" in l2[1] and "other programs not read" in l2[1] and "room " not in l2[1].split("counters:")[1], f"room: missing figures say 'not read', no room without the counters ({l2})")
+check("DXGI budget not read" in l2[1] and "other programs on this card not read" in l2[1] and "room " not in l2[1].split("counters:")[1], f"room: missing figures say 'not read', no room without the counters ({l2})")
+# critic F4: each adapter gets the other programs' use on ITS LUID (the capture: card 0x145FA, iGPU 0x16A03), not the busiest card's figure
+two = [dict(ad[0], luid=(0, 0x145FA)), {"name": "AMD Radeon(TM) Graphics", "luid": (0, 0x16A03), "dedicated": 512 * 2**20, "budget": 400 * 2**20, "usage": 0, "software": False}]
+l3 = rr.now_text(adapters=two, counters=nat)
+ig = gp.others_dedicated_mib(";".join(x for x in nat.split(";") if "0x00016a03" in x.lower()))
+check(len(l3) == 3 and "on this card 1965 MiB" in l3[1] and (f"on this card {ig:.0f} MiB" in l3[2]) and ig != new and "room under 1 GiB" in l3[2],
+      f"per-LUID figures: the iGPU line has its own ({ig} MiB) and says its room is under 1 GiB ({l3})")
 check(rr.now_text(adapters=[], counters="")[1].strip() == "DXGI: no hardware adapter read", "room: no adapter read: one plain line")
 if os.name != "nt":
     check(rr.now_text() == [], "room: not Windows: no section")
