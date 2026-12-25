@@ -889,7 +889,7 @@ def loading_line(model, kind=None):
 
 
 NOT_A_DRIVE_FS = {t: "a network share" for t in ("nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "ceph", "glusterfs", "fuse.glusterfs", "afs", "lustre", "beegfs",
-                                                  "gpfs", "davfs", "fuse.davfs", "fuse.rclone", "fuse.s3fs", "fuse.gcsfuse", "fuse.juicefs", "juicefs", "fuse.gvfsd-fuse")}
+                                                  "gpfs", "davfs", "fuse.davfs", "fuse.rclone", "fuse.s3fs", "fuse.gcsfuse", "fuse.juicefs", "juicefs", "fuse.gvfsd-fuse", "fuse.blobfuse2", "fuse.curlftpfs", "fuse.smbnetfs", "fuse.mount-s3")}
 NOT_A_DRIVE_FS["autofs"] = "an automount point (not mounted yet) or a share"
 NOT_A_DRIVE_FS.update({"9p": "a network or VM share", "virtiofs": "a VM share", "vboxsf": "a VM share", "vmhgfs": "a VM share", "fuse.vmhgfs-fuse": "a VM share",
                        "drvfs": "a Windows folder shared into WSL", "tmpfs": "memory", "ramfs": "memory"})
@@ -966,7 +966,7 @@ def cached_disk_kind(path):
             d = {}
         e = d.get(letter) if isinstance(d, dict) else None
         try:
-            fresh = isinstance(e, dict) and time.time() - float(e.get("t", 0)) < 30 * 86400
+            fresh = isinstance(e, dict) and 0 <= time.time() - float(e.get("t", 0)) < 30 * 86400      # a time in the future is a miss too
         except (TypeError, ValueError):
             fresh = False
         if fresh and e.get("kind") in ("SSD", "HDD", "unknown"):
@@ -982,7 +982,10 @@ def cached_disk_kind(path):
                     json.dump(d, fh)
                 os.replace(tmp, f)
             except OSError:
-                pass                                                 # a failed write keeps the answer
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass                                             # a failed write keeps the answer
         return k
     except Exception:
         return None

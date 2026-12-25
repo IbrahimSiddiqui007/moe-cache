@@ -24,8 +24,6 @@ calls = []
 pk.disk_kind = lambda p: calls.append(p) or "HDD"
 f = os.path.abspath(sys.executable)
 check(mc.cached_disk_kind(f) == "HDD" and mc.cached_disk_kind(f) == "HDD" and len(calls) == 1, "cached_disk_kind: asked once, then kept")
-pk.disk_kind = lambda p: None
-os.remove(os.path.join(tmp, "drive-kind.json"))
 calls.clear()
 pk.disk_kind = lambda p: calls.append(p) or None
 os.remove(os.path.join(tmp, "drive-kind.json"))
