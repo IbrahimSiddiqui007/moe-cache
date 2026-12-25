@@ -4,13 +4,10 @@
     "homepage": "https://github.com/IbrahimSiddiqui007/moe-cache",
     "license": "MIT",
     "notes": [
-        "Needs Python 3.8+. The kit bundles a patched llama.cpp Windows build (Vulkan) in its llama folder; your own llama-server (LLAMA_SERVER, PATH) still wins.",
-        "Run 'moe-cache' to open the control page (http://127.0.0.1:8070). Command line: python \"$dir\\bin\\moe_cache.py\" check MODEL.gguf --run",
+        "The kit brings its own Python (its python folder; MOE_CACHE_PYTHON names your own instead) and bundles a patched llama.cpp Windows build (Vulkan) in its llama folder; your own llama-server (LLAMA_SERVER, PATH) still wins.",
+        "Run 'moe-cache' to open the control page (http://127.0.0.1:8070). Command line: \"$dir\\python\\python.exe\" \"$dir\\bin\\moe_cache.py\" check MODEL.gguf --run",
         "Read $dir\\README_WINDOWS.txt first."
     ],
-    "suggest": {
-        "Python": "main/python"
-    },
     "architecture": {
         "64bit": {
             "url": "https://github.com/IbrahimSiddiqui007/moe-cache/releases/download/v@VERSION@/moe-cache-v@VERSION@-windows-x64.zip",

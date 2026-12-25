@@ -12,10 +12,10 @@ launcher then runs it stock by itself.
      folder). Nothing to download. For the official build instead, download it from the
      llama.cpp releases page and point LLAMA_SERVER at it (below). To use another llama.cpp build instead, run once in a Command Prompt and open a
      new window:  setx LLAMA_SERVER "D:\path\to\llama-server.exe"
-   - Python 3.8 or newer (python.org; tick "Add python.exe to PATH"; if typing python opens the
-     Microsoft Store, use py instead)
+   - Python: the kit brings its own (the python folder, python.org's Python, isolated from any
+     other Python). To use your own (3.8 or newer) instead, set MOE_CACHE_PYTHON to its python.exe
    - a MoE model in GGUF format, on an SSD, with its size plus 10 GB of disk free (most are
-     20-120 GB). Not sure which? python bin\moe_cache.py pick  names one and prints the download
+     20-120 GB). Not sure which? python\python.exe bin\moe_cache.py pick  names one and prints the download
      command (it starts with hf: pip install -U huggingface_hub)
    - for an AMD GPU: Adrenalin driver 32.0.32015.7029 or newer is best
      (older drivers crash on Flash-Next checkpoints; the launcher then turns them off)
@@ -38,17 +38,17 @@ launcher then runs it stock by itself.
    (moe-cache.exe does the same as moe-cache.bat; it is there for winget and scoop.)
 
    Or from a command prompt in this folder:
-     python bin\moe_cache.py check D:\models\model.gguf --llama-server C:\llama\llama-server.exe --run
-     python bin\moe_cache.py server D:\models\model.gguf --llama-server C:\llama\llama-server.exe --ram 24 --open
+     python\python.exe bin\moe_cache.py check D:\models\model.gguf --llama-server C:\llama\llama-server.exe --run
+     python\python.exe bin\moe_cache.py server D:\models\model.gguf --llama-server C:\llama\llama-server.exe --ram 24 --open
    --ram is the memory in GB the server may use (leave it out to use what is free).
 
 3. Coding agents (Hermes Agent, OpenCode)
-     python bin\moe_cache.py server D:\models\model.gguf --llama-server C:\llama\llama-server.exe --agent
-     python bin\moe_cache.py connect opencode --write
-     python bin\moe_cache.py connect hermes --write
+     python\python.exe bin\moe_cache.py server D:\models\model.gguf --llama-server C:\llama\llama-server.exe --agent
+     python\python.exe bin\moe_cache.py connect opencode --write
+     python\python.exe bin\moe_cache.py connect hermes --write
    The control page has Connect buttons for both.
    Or let the agents start the model when they need it (stops after 15 idle minutes):
-     python bin\moe_cache.py on-demand D:\models\model.gguf --llama-server C:\llama\llama-server.exe
+     python\python.exe bin\moe_cache.py on-demand D:\models\model.gguf --llama-server C:\llama\llama-server.exe
    Details: docs\guides\agents.md
 
 4. Good to know
@@ -59,8 +59,8 @@ launcher then runs it stock by itself.
      the plugin and your llama.cpp do not match (an old llama.cpp with ggml 0.25), run once in the kit
      folder:  setx MOE_CACHE_LIB "%CD%\ggml-moe-cache-api2.dll"
    - Problems: docs\guides\install.md and docs\guides\troubleshooting.md. Report issues at github.com/IbrahimSiddiqui007/moe-cache/issues
-     with the output of "python bin\moe_cache.py check MODEL.gguf --run".
-   - Share your speed: python bin\moe_cache.py bench-report D:\models\model.gguf --flush-from D:\other-big-files
+     with the output of "python\python.exe bin\moe_cache.py check MODEL.gguf --run".
+   - Share your speed: python\python.exe bin\moe_cache.py bench-report D:\models\model.gguf --flush-from D:\other-big-files
      (a model bigger than your RAM; 5-20 minutes) writes a report to paste into a "Benchmark report"
      issue. Recipe: docs\guides\share-your-numbers.md. The report holds no prompts, answers or names.
 
