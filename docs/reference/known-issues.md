@@ -4,7 +4,7 @@ Moved from the README on 2026-12-18, then corrected the same day where it no lon
 
 ## Results of this release
 
-**No stock-against-moe-cache table in this release.** No speed figure is shown and no headline speed claim is made for the default model, Q2_0 or Qwen3.6-35B; this release adds no numbers for them. Older records on the earlier head kit (v0.3.7.1 code, b12064) are kept in [docs/results/archive/](../results/archive/results-windows-desktop.md); they are not numbers for this release. Test PC of earlier records: Windows desktop, Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM at 6000 MT/s (EXPO), Vulkan.
+**No stock-against-moe-cache table in this release.** No speed figure is shown and no headline speed claim is made for the default model, Q2_0 or Qwen3.6-35B; this release adds no numbers for them. Older records on the earlier head kit (v0.3.7.1 code, b12064) are kept in [docs/results/archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md); they are not numbers for this release. Test PC of earlier records: Windows desktop, Ryzen 9 7950X, RX 9070 XT 16 GB, 32 GB RAM at 6000 MT/s (EXPO), Vulkan.
 
 **The long-prompt mode (the default)** has no table in this release. With the f16 KV cache the mode's speed was measured for one model at 64k only (a forecast) and its quality is not measured (see [long-prompt mode](configuration.md#long-prompt-mode)); `--no-long-prompt` and `--exact` turn the mode off.
 

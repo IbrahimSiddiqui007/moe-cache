@@ -2,7 +2,7 @@
 
 moe-cache runs MoE models bigger than your RAM inside llama-server (the official one, or the kit's b13565 build (from v0.4.0; b12969 in v0.3.9.2 to v0.3.10.x, b12651 in v0.3.9) with the moe-cache patch set: the official source plus patches that stay off until their own switch is set, except the few named in [the kit section](#the-kits-patched-llamacpp)). The plugin itself changes no number: with the same settings the answer is the one stock
 llama.cpp gives for the same model and layer split. Since 2026-12-03 the launcher's KV cache is f16 by default at every context, so the KV type no longer makes answers differ; the long-prompt mode (`-ub 4096`, from 32k to 128k context) still uses a bigger batch than plain llama.cpp (quality not measured with f16), and the launcher picks q8_0 by itself only when f16 cannot fit the GPU at all; `--exact` restores the promise. This page lists how that is checked, when the checks run, and where the promise has limits.
-Numbers and logs: [RESULTS](../results/archive/results-windows-desktop.md) and [RESULTS_OLD_LAPTOP](../results/archive/results-old-laptop.md) (the identity checks of results 1, 10 and 36 are in the laptop file); the approximate modes: [QUALITY_GATE.md](quality-gate.md).
+Numbers and logs: [RESULTS](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md) and [RESULTS_OLD_LAPTOP](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-old-laptop.md) (the identity checks of results 1, 10 and 36 are in the laptop file); the approximate modes: [QUALITY_GATE.md](quality-gate.md).
 
 ## What "the same" means
 

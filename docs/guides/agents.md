@@ -23,7 +23,7 @@ python3 bin/moe_cache.py on-demand /path/to/model.gguf --install-autostart   # l
 | Install | Hermes Agent CLI, or Hermes Desktop on Windows (hermes-agent.nousresearch.com). Windows: add `%LOCALAPPDATA%\hermes\bin` to PATH so `connect` finds `hermes` |
 | Connect | `python3 bin/moe_cache.py connect hermes --write` (or the control page's **Connect Hermes** button): provider `custom`, URL, model name, context 65536 and the API key go into Hermes' `config.yaml`. Hermes Desktop reads the same file |
 | Use | `hermes chat` (CLI), `hermes dashboard` (web UI), or Hermes Desktop: Settings > Model shows the moe-cache model |
-| Measured | Windows desktop, Flash-Next IQ2_XS (68 GB, bigger than RAM), a recorded Hermes bug-fix session: about half the time with moe-cache as with stock llama.cpp, first token about three times sooner (2026-10-27, kit of that day, no benchmark record; numbers: [RESULTS section 60](../results/archive/results-windows-desktop.md) and the [older card page](../results/archive/benchmark-card-older.html)) |
+| Measured | Windows desktop, Flash-Next IQ2_XS (68 GB, bigger than RAM), a recorded Hermes bug-fix session: about half the time with moe-cache as with stock llama.cpp, first token about three times sooner (2026-10-27, kit of that day, no benchmark record; numbers: [RESULTS section 60](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md) and the [older card page](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/benchmark-card-older.html)) |
 
 ### OpenCode
 
@@ -32,7 +32,7 @@ python3 bin/moe_cache.py on-demand /path/to/model.gguf --install-autostart   # l
 | Install | OpenCode CLI, or OpenCode Desktop (opencode.ai/download) |
 | Connect | `python3 bin/moe_cache.py connect opencode --write` (or **Connect OpenCode** on the control page): adds a `moe-cache` provider to `opencode.json` (or `opencode.jsonc`) and selects it; OpenCode Desktop reads the same folder |
 | Use | `opencode`, `opencode web`, or OpenCode Desktop; pick `moe-cache/<model>` in the model list |
-| Measured | same PC and model, a recorded OpenCode bug-fix session: less than half the time with moe-cache as with stock llama.cpp, first token about three times sooner (same day and kit, no benchmark record; numbers: [RESULTS section 60](../results/archive/results-windows-desktop.md) and the [older card page](../results/archive/benchmark-card-older.html)) |
+| Measured | same PC and model, a recorded OpenCode bug-fix session: less than half the time with moe-cache as with stock llama.cpp, first token about three times sooner (same day and kit, no benchmark record; numbers: [RESULTS section 60](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md) and the [older card page](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/benchmark-card-older.html)) |
 
 ### Other agents
 
@@ -262,7 +262,7 @@ with a 9 GiB cache, OpenCode 1.19.4, task "fix the bug in calc.py"):
 | whole session: OpenCode 1 / OpenCode 2 / after restart / Hermes | | speed figures follow in a later release |
 
 With Flash-Next (64 GB, 23 GB limit) the cold first turn is 7,461 tokens; after a restart with the warm session the whole OpenCode
-session is shorter (times follow in a later release). Details: [RESULTS_OLD_LAPTOP.md, results 51-52](../results/archive/results-old-laptop.md). Saved conversations live in `~/.cache/moe-cache/slots/agent/`, one file per
+session is shorter (times follow in a later release). Details: [RESULTS_OLD_LAPTOP.md, results 51-52](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-old-laptop.md). Saved conversations live in `~/.cache/moe-cache/slots/agent/`, one file per
 model, context and slot.
 
 OpenCode's title request runs in parallel in its own slot and does not disturb the main conversation.
@@ -306,7 +306,7 @@ The replay generates greedily and stops at the recorded number of tokens, so sto
 same prompt reuse. Follow-up turns re-send the agent's original assistant message, which the server processes again if the model now writes something
 else (a few hundred tokens per turn). Recording replaces the home folder, user and host names. Agent-mode servers want the per-user API key: the replay sends `LLAMA_API_KEY`, or the launcher's stored key when the server asks for one (`--api-key` to give another). Start the server fresh for a cold first turn (with
 `--agent`, also give it an empty `--slot-save-path` after `--`, or it restores the last warm session). Measured on the laptop, stock vs moe-cache:
-[RESULTS_OLD_LAPTOP.md, result 57](../results/archive/results-old-laptop.md).
+[RESULTS_OLD_LAPTOP.md, result 57](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-old-laptop.md).
 
 ## Agent notes
 

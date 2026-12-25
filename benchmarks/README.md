@@ -13,8 +13,8 @@ and whether it still holds is **computed**, not remembered.
 Status of a claim: **current**, **stale** (the moe-cache version or the llama.cpp pin moved past what the claim is valid for; the number may still hold, nobody has
 re-measured), **superseded** (a newer claim covers the same cell) or **withdrawn** (written by hand, with the reason). A value nobody measured is `not recorded`.
 
-Runs that were converted from [docs/results/archive/results-windows-desktop.md](../docs/results/archive/results-windows-desktop.md) (everything before the record format existed) say so in their `notes`: only the numbers written
-down at the time are in them, and VRAM, process RAM and CPU are `not recorded`. `docs/results/archive/results-windows-desktop.md` stays as the numbered history up to section 79.
+Runs that were converted from [docs/results/archive/results-windows-desktop.md](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md) (everything before the record format existed) say so in their `notes`: only the numbers written
+down at the time are in them, and VRAM, process RAM and CPU are `not recorded`. That diary (the numbered history up to section 79) left the tree in v0.4.0; the link above opens it at the last commit that had it.
 
 Commands (all `python3 bin/moe_cache.py bench-record ...`; the format and the rules are in [docs/reference/benchmark-template.md](../docs/reference/benchmark-template.md), the schema in
 [docs/reference/bench-record.schema.json](../docs/reference/bench-record.schema.json)):

@@ -75,13 +75,21 @@ check(files == sorted(files), "wide file list is sorted")
 check(m.wide_files() == m.wide_files(), "wide file list is deterministic")
 check("README.md" in files, "wide includes README.md")
 check("CHANGELOG.md" in files and "CONTRIBUTING.md" in files and "benchmarks/README.md" in files, "wide includes CHANGELOG, CONTRIBUTING, benchmarks/README")
-check("docs/mockup/chat-3pane.html" in files and "docs/results/benchmark-card.html" in files, "wide includes the docs html files")
+check("docs/results/benchmark-card.html" in files, "wide includes the docs html files")
 check("docs/guides/faq.md" in files and "docs/reference/exactness.md" in files and "docs/results/results-current.md" in files, "wide includes the docs guides, reference and results pages")
 check(not any("/archive/" in f for f in files), "wide excludes docs/results/archive")
 check(not any(f.startswith(("docs/internal/", "docs/results-archive/", "archive/", "third_party/", "benchmarks/claims/", "tests/")) for f in files), "wide excludes internal, results-archive, archive, third_party, claims, tests")
 check("benchmarks/BOARD.md" not in files and "benchmarks/JOURNAL.md" not in files, "wide excludes the generated board and journal")
-check("docs/releases/RELEASE_NOTES_v0.3.8.md" not in files, "wide excludes older release notes")
 check("docs/releases/RELEASE_NOTES_v" + m.current_version() + ".md" in files, "wide keeps the release notes of the current version")
+# older release notes are left out: a made-up tree (the repository keeps only the current notes file since DOCS-1735)
+with tempfile.TemporaryDirectory() as t:
+    os.makedirs(os.path.join(t, "bin")); os.makedirs(os.path.join(t, "docs", "releases"))
+    open(os.path.join(t, "bin", "moe_cache.py"), "w").write('VERSION = "0.3.10.3"\n')
+    for v in ("0.3.8", "0.3.10.3", "0.4.0"):
+        open(os.path.join(t, "docs", "releases", "RELEASE_NOTES_v" + v + ".md"), "w").write("notes\n")
+    tf = [os.path.relpath(f, t).replace(os.sep, "/") for f in m.wide_files(t)]
+    check("docs/releases/RELEASE_NOTES_v0.3.8.md" not in tf, "wide excludes older release notes")
+    check("docs/releases/RELEASE_NOTES_v0.3.10.3.md" in tf and "docs/releases/RELEASE_NOTES_v0.4.0.md" in tf, "wide keeps the current and newer release notes")
 
 # -- command line: --warn exits 0; default lint reads exactly the default three files; --wide reads the wide set
 def lint(args):
@@ -98,7 +106,7 @@ check(rc == 0, "wide lint --warn exits 0")
 wide_out = sorted(l.split(": ", 1)[0] for l in out.splitlines() if " lines show performance numbers" in l)
 check("README.md" in wide_out and "benchmarks/README.md" in wide_out, "wide lint reports on README.md and benchmarks/README.md")
 check(not any(f.startswith("docs/internal/") or f.startswith("docs/results-archive/") for f in wide_out), "wide lint never reads internal or archived files")
-check("docs/releases/RELEASE_NOTES_v0.3.8.md" not in wide_out, "wide lint never reads older release notes")
+check(not any(f.startswith("docs/releases/RELEASE_NOTES_v") and not f.endswith("_v" + m.current_version() + ".md") for f in wide_out), "wide lint never reads older release notes")
 
 print("claims lint wide test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

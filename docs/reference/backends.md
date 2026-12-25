@@ -41,7 +41,7 @@ GGML_API=3 GGML_LIB_DIR=/path/to/llama.cpp/build/bin ./build.sh      # llama.cpp
 tools/friend_test.sh --llama-server /path/to/llama.cpp/build/bin/llama-server --model /path/to/small-moe.gguf
 ```
 
-`tools/friend_test.sh` writes one report file (hardware names, results, no prompts or paths); see `docs/guides/friend-test.md`.
+`tools/friend_test.sh` writes one report file (hardware names, results, no prompts or paths); to share it, see [share your numbers](../guides/share-your-numbers.md).
 
 ## What to expect on a unified-memory machine (Ryzen AI Max, Apple-like layouts)
 

@@ -493,7 +493,7 @@ def peek_servers(ports=None, own=None, extra=()):
     return [dict(res[p], started_here=p == own or p in extra) for p in ports if p in res and res[p].get("up")]
 
 
-# Measured decode speeds from README "Results" / docs/results/archive/results-windows-desktop.md, by model family (gguf_plan.model_key) and file size (GB, so each quant has its own
+# Measured decode speeds from README "Results" / the old Windows results diary (docs/results/archive/results-windows-desktop.md, in git history at 2ebe88b5), by model family (gguf_plan.model_key) and file size (GB, so each quant has its own
 # row): (machine, RAM GB, setting, stock tok/s or None, moe-cache tok/s, where). Machines: laptop = i7-13620H, 31 GB RAM, RTX 4060 8 GB, Linux;
 # PC = Ryzen 9 7950X, 32 GB RAM, RX 9070 XT 16 GB, Windows (cold, ABBA, launcher defaults, RESULTS 59-60).
 LAPTOP, PC = "laptop", "PC"

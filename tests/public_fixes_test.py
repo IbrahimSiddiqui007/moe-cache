@@ -705,17 +705,14 @@ with tempfile.TemporaryDirectory() as tS:        # reaches pick, launch and the 
     check("not byte-equal" in r_["local_note"] and "not byte-equal" in "\n".join(ML.candidate_lines(1, r_, True)) and any(x["note"] for x in mm.rows(sp_, "agents", 65536, True) if x["id"] == "qwen3.6-35b"), "MA1: pick, launch and the models list all carry the note for a -1 byte single file")
 # MA2: README line 33 holds the v0.3.10 sentence word for word; links say what they point at
 rd = open(os.path.join(HERE, "README.md"), encoding="utf-8").read()
-old33 = subprocess.run(["git", "-C", HERE, "show", "8bb961f2:README.md"], capture_output=True, text=True).stdout.split("\n")
-sent = next((l for l in old33 if l.startswith("**What's new in v0.3.10.**")), None)
-wn = open(os.path.join(HERE, "docs", "releases", "whats-new-history.md"), encoding="utf-8").read()    # DOCS-1546: the release paragraphs moved out of the README
-check(sent is None or sent.replace("](docs/", "](../").replace("](CHANGELOG.md)", "](../../CHANGELOG.md)") in wn, "MA2: whats-new-history.md keeps the v0.3.10 sentence word for word")
-check("[release notes v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md), [v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 130, "MA2: the release-notes links say the file they point at; README under 130 lines")
+# DOCS-1735: whats-new-history.md and the older release notes left the tree (git history keeps them); older notes are linked at their own tag
+GHB = "https://github.com/IbrahimSiddiqui007/moe-cache/blob/"
+check("[release notes v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md), [v0.3.10.2](" + GHB + "v0.3.10.2/docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](" + GHB + "v0.3.10.1/docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](" + GHB + "v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md)" in rd and len(rd.split("\n")) < 130, "MA2: the release-notes links say the file they point at (older ones at their tag); README under 130 lines")
 # MA3: PLUGIN-1383 b has an off switch, a start line, documented, and honest text
 src_b = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read(); src_x = open(os.path.join(HERE, "src", "mc_exec.inl"), encoding="utf-8").read()
 cfg = open(os.path.join(HERE, "docs", "reference", "configuration.md"), encoding="utf-8").read(); cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
-rn = open(os.path.join(HERE, "docs", "releases", "RELEASE_NOTES_v0.3.10.1.md"), encoding="utf-8").read()
 check("s.gpu_giveback && mcgiveback::drop_held(" in src_b and "MOE_CACHE_GPU_GIVEBACK" in open(os.path.join(HERE, "src", "mc_state.inl"), encoding="utf-8").read() and "gpu_block_giveback=on" in src_x and "`MOE_CACHE_GPU_GIVEBACK=0`" in cfg, "MA3: give-back has its off switch, a start line and a configuration row")
-check("new default, not measured on a PC" in cl and "MOE_CACHE_GPU_GIVEBACK=0" in cl and "not measured on a PC" in rn and "MOE_CACHE_GPU_GIVEBACK=0" in rn, "MA3: CHANGELOG and release notes say it is a new default, not measured, with the off switch")
+check("new default, not measured on a PC" in cl and "MOE_CACHE_GPU_GIVEBACK=0" in cl, "MA3: CHANGELOG says it is a new default, not measured, with the off switch (the v0.3.10.1 notes are in git history)")
 # m1, m2, m3, m4, m5, m7
 i_h = src_p.index("Nothing was started. Run the same command again"); check("hf download" not in src_p[i_h:i_h + 330], "m1: the own-fetch failure hint does not talk about hf")
 check("names which sampling keys" in cl and "general.sampling.temp" in cl and "not print their values" in cl, "m2: CHANGELOG says the line names the keys, as the code prints")

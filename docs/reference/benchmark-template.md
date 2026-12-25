@@ -263,5 +263,5 @@ claim's own first/second spread and the new record's spread. Exit 1 when a cell 
 
 ## Old RESULTS.md sections (up to 79)
 
-Sections 1-79 of `docs/results/archive/results-windows-desktop.md` keep their text; where they lack a field, the field is not recorded. `bench-record card FILE --as results --section N --title "..."`
+Sections 1-79 of the old Windows results diary ([at commit 2ebe88b5](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md); no longer in the tree) keep their text; where they lack a field, the field is not recorded. `bench-record card FILE --as results --section N --title "..."`
 still prints the old-style section for anyone who wants one in `RESULTS.md`.

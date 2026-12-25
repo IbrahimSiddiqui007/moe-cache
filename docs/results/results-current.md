@@ -1,6 +1,6 @@
 # Current results (v0.3.10.x)
 
-> **The only speed figures claimed for v0.3.10.x** are for Inkling 2 Mini on our test PC, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2 ([release notes v0.3.10](../releases/RELEASE_NOTES_v0.3.10.md)). No figure against plain llama.cpp is claimed in this release. Older pages (earlier llama.cpp builds, not v0.3.10 numbers) are in [archive/](archive/results-windows-desktop.md).
+> **The only speed figures claimed for v0.3.10.x** are for Inkling 2 Mini on our test PC, v0.3.10 (measured on its release candidate 2ba11ca9) against v0.3.9.2 ([release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md)). No figure against plain llama.cpp is claimed in this release. Older pages (earlier llama.cpp builds, not v0.3.10 numbers) are in [archive/](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md).
 
 The block between the `card` markers is generated from [benchmark-card.html](benchmark-card.html) (`python3 tools/card_markdown.py --write`; the quick tests check it). The README image is `python3 tools/card_image.py --width 1100`.
 
@@ -48,9 +48,9 @@ moe-cache is a llama.cpp plugin and launcher that keeps the experts a model uses
 ### What the Inkling figures mean
 
 - **Where it comes from.** In v0.3.10 the launcher runs Inkling 2 on plain llama-server (llama.cpp b12931 or newer, Vulkan) up to 128k where the plan fits, with op offload on and `-ub` 512 (256 in the tight 128k step); v0.3.9.2 planned `-ub` 128 without op offload, and its start-up auto-tune picked and ran `-ub` 256 in both measured runs (server logs); that is the v0.3.9.2 arm. The rule and its switches: [CONFIGURATION](../reference/configuration.md) (`MOE_CACHE_LOOP_UB`).
-- **128k.** The 128k figures are in the [release notes v0.3.10](../releases/RELEASE_NOTES_v0.3.10.md); they are not on this card (not paired, and the v0.3.9.2 runs are not booked as a claim).
+- **128k.** The 128k figures are in the [release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md); they are not on this card (not paired, and the v0.3.9.2 runs are not booked as a claim).
 - **Quality.** Not exact: the GPU computes the prompt of the CPU-held layers. Mean KL divergence 0.0042 against 0.0040 for halving `-ub` alone, on 2,048-token windows; quality at 128k is not measured.
-- **Scope.** One PC, one model and quant, two runs per arm: a forecast, not a promise. Inkling 2 Small is not measured. Full table: [release notes v0.3.10](../releases/RELEASE_NOTES_v0.3.10.md).
+- **Scope.** One PC, one model and quant, two runs per arm: a forecast, not a promise. Inkling 2 Small is not measured. Full table: [release notes v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md).
 
 ### Where it does not help
 
@@ -90,9 +90,9 @@ python3 bin/moe_cache.py bench-report MODEL.gguf
 
 | Page | What is in it |
 |---|---|
-| [Windows desktop results](archive/results-windows-desktop.md) | every earlier measurement on our test PC, newest first |
-| [Current results of v0.3.8](archive/results-current-v0.3.8.md) | the per-depth tables of v0.3.8 (llama.cpp b12064) |
-| [Benchmark card v0.3.8](archive/benchmark-card-v0.3.8.html) and [older card](archive/benchmark-card-older.html) | the earlier cards |
-| [Old Linux laptop results](archive/results-old-laptop.md) | the first measurements, on a Linux laptop with an 8 GB card |
+| [Windows desktop results](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md) | every earlier measurement on our test PC, newest first |
+| [Current results of v0.3.8](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-current-v0.3.8.md) | the per-depth tables of v0.3.8 (llama.cpp b12064) |
+| [Benchmark card v0.3.8](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/benchmark-card-v0.3.8.html) and [older card](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/benchmark-card-older.html) | the earlier cards |
+| [Old Linux laptop results](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-old-laptop.md) | the first measurements, on a Linux laptop with an 8 GB card |
 
 Measure your own machine: the control page's **Share my numbers** button, or the `bench-report` command ([share-your-numbers](../guides/share-your-numbers.md)).

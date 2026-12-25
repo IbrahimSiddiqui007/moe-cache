@@ -70,12 +70,12 @@ moe-cache launch    # new terminal: checks this PC, offers a model, starts it
 ## What's new in v0.3.10.x
 
 - 🚀 **Inkling 2 runs on plain llama-server** up to 128k where the plan fits: Inkling 2 Mini read prompts **2.5× faster** at 64k than the release before (drafting off), at a small cost: about 0.26 GiB more peak RAM and 0.7 GiB more GPU memory in the same runs, and answers are not exact (on our test PC, a forecast) <!-- claim:v0310-inkling-mini-64k -->
-- 🪟 **Windows**: a lower RAM peak while a model bigger than RAM loads (load only, on our test PC: [figures](docs/releases/RELEASE_NOTES_v0.3.10.md)).
+- 🪟 **Windows**: a lower RAM peak while a model bigger than RAM loads (load only, on our test PC: [figures](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md)).
 - 🔁 **`update --apply` works again** (tested on Linux; not run on Windows).
 - 🔧 **v0.3.10.1 and v0.3.10.2**: fix releases (downloads never replace your files, `--mmproj` checked, plugin GPU-block fixes).
 - 🛡️ **v0.3.10.3**: a point fix for wrong answers on models whose experts carry a per-expert scale (for example Inkling 2 Mini). Nothing else changes.
 
-Details: [release notes v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md), [v0.3.10.2](docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](docs/releases/RELEASE_NOTES_v0.3.10.md) · [CHANGELOG](CHANGELOG.md)
+Details: [release notes v0.3.10.3](docs/releases/RELEASE_NOTES_v0.3.10.3.md), [v0.3.10.2](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.2/docs/releases/RELEASE_NOTES_v0.3.10.2.md), [v0.3.10.1](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10.1/docs/releases/RELEASE_NOTES_v0.3.10.1.md), [v0.3.10](https://github.com/IbrahimSiddiqui007/moe-cache/blob/v0.3.10/docs/releases/RELEASE_NOTES_v0.3.10.md) · [CHANGELOG](CHANGELOG.md)
 
 ## Results
 
@@ -92,7 +92,7 @@ These figures are with drafting off: our own speed tests run without it. For use
 | Start here | Reference | When something is off |
 |---|---|---|
 | [Install](docs/guides/install.md) · [Windows](docs/guides/windows.md) · [AI-agent setup](docs/guides/ai-setup.md) | [Models](docs/reference/models.md) · [Configuration](docs/reference/configuration.md) · [How it works](docs/reference/how-it-works.md) | [Troubleshooting](docs/guides/troubleshooting.md) · [Known issues](docs/reference/known-issues.md) · [FAQ](docs/guides/faq.md) |
-| [Coding agents](docs/guides/agents.md) · [Control page](docs/guides/gui.md) | [Exactness](docs/reference/exactness.md) · [Hardware and limits](docs/reference/platforms.md) · [Results](docs/results/results-current.md) | [Security and privacy](docs/reference/security.md) · [Roadmap](docs/reference/roadmap.md) · [Older releases](docs/releases/whats-new-history.md) |
+| [Coding agents](docs/guides/agents.md) · [Control page](docs/guides/gui.md) | [Exactness](docs/reference/exactness.md) · [Hardware and limits](docs/reference/platforms.md) · [Results](docs/results/results-current.md) | [Security and privacy](docs/reference/security.md) · [Older releases](https://github.com/IbrahimSiddiqui007/moe-cache/releases) · [All docs](docs/README.md) |
 
 ## Support, credits, license
 
