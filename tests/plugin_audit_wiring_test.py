@@ -117,6 +117,16 @@ chk(pub.index("if (!pool_park_enabled()) {") < pub.index("std::atomic_thread_fen
 wl = pool[pool.index("for (unsigned spin = 0;"):pool.index("expert_completion.park(t.flag);")]
 chk(wl.index("if (!pool_park_enabled()) {") < wl.index("if (spin < 4095) { continue; }") and "(spin & 0xFFFu) == 0xFFFu && mcabort::stop_requested" in wl, "F3: with the flag off the wait is the old spin loop with its stop check")
 chk('" pool_park="' in ex, "F3: the start summary says whether the park wait is on")
+# ENGINE-1739: the run-time pick between llama.cpp's own IQ3_XXS kernel and the plugin's
+fq = ex[ex.index("ggml_vec_dot_t fast_iq3_dot() {"):ex.index("// DECODE-818: multi-column partners")]
+chk("mcenv::is_off(e) || mcenv::is_off(k)" in fq and fq.index("mcenv::is_off(k)") < fq.index("fastk3::median_ns("), "ENGINE-1739: MOE_CACHE_IQ3_KERNEL=0 turns the plugin's kernel off before any timing")
+chk("if (!mcenv::is_yes_word(k)) {" in fq and fq.index("if (!mcenv::is_yes_word(k)) {") < fq.index("fastk3::median_ns("), "ENGINE-1739: MOE_CACHE_IQ3_KERNEL=1 forces the plugin's kernel (no pick)")
+chk(fq.index("memcmp(&x, &y, sizeof(float)) != 0") < fq.index("fastk3::median_ns("), "ENGINE-1739: the same-bits check runs before the pick, so either kernel gives the same answers")
+chk("fastk3::library_faster(lib_ns, mine_ns)" in fq and "median_ns(timed(tt->vec_dot))" in fq and "median_ns(timed(mine))" in fq, "ENGINE-1739: both kernels are timed on the same blocks and compared with the 5 % rule")
+lib_branch = fq[fq.index("if (lib) {"):fq.index("return mine;", fq.index("if (lib) {"))]
+chk("g_iq3_library_won = true;" in lib_branch and "return (ggml_vec_dot_t) nullptr;" in lib_branch, "ENGINE-1739: when llama.cpp's own wins, the plugin's kernel is not used (nullptr) and the reason is kept")
+chk("IQ3_XXS kernel picked at start: llama.cpp's own %.0f ns, the plugin's %s %.0f ns" in fq, "ENGINE-1739: one start line prints both times and the winner")
+chk("g_iq3_library_won ? \"off(llama.cpp's own measured" in ex, "ENGINE-1739: the plugin's start summary says when llama.cpp's own won the pick")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")

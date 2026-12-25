@@ -82,6 +82,8 @@ void q2_0_ys_dot(int n, float * s, size_t bs, const void * vx, size_t bx, const 
 }
 // IQ3_XXS weights (GLM-5.3-Flash down projections): gather-based dot product, bit-identical, about 1.2x; Intel CPUs only by default (slow gathers
 // on AMD Zen 2/3, and 0.58-0.64x on a Zen 4 7950X); MOE_CACHE_IQ3_KERNEL=1 uses it on any AVX2 CPU, =0 turns it off
+bool g_iq3_library_won = false;          // ENGINE-1739: fast_iq3_dot() measured llama.cpp's own IQ3_XXS kernel faster and left it in place
+volatile float g_iq3_pick_sink = 0.0f;   // keeps the timed dots from being optimised away
 ggml_vec_dot_t fast_iq3_dot() {
     static const ggml_vec_dot_t fn = [] {
         bool vnni = false;
@@ -115,6 +117,36 @@ ggml_vec_dot_t fast_iq3_dot() {
             mine(8 * 256, &y, 0, w.data(), 0, a.data(), 0, 1);
             if (memcmp(&x, &y, sizeof(float)) != 0) {
                 fprintf(stderr, "moe-cache: this llama.cpp's IQ3_XXS kernel gives other bits than the plugin's: llama.cpp's own is used\n");
+                return (ggml_vec_dot_t) nullptr;
+            }
+        }
+        // ENGINE-1739 (owner E-389 via main 12-25): the bits are the same (checked just above), so only speed is left to decide. Unless
+        // MOE_CACHE_IQ3_KERNEL=1 forces the plugin's kernel, time both on these blocks and keep llama.cpp's own when it is at least 5 % faster
+        // (fastk3::library_faster; a tie keeps the plugin's, as before). Our patch 0108 gives llama.cpp an AVX-512 kernel that was faster than
+        // ours on the test PC (microbench, forecast; not measured on Intel); a stock llama.cpp has none, so the plugin measures instead of guessing.
+        if (!mcenv::is_yes_word(k)) {
+            constexpr int kDots = 64;            // dots of 8 blocks per timed call
+            auto timed = [&](ggml_vec_dot_t f) {
+                return [&, f] {
+                    float acc = 0.0f;
+                    for (int i = 0; i < kDots; i++) {
+                        float v = 0.0f;
+                        f(8 * 256, &v, 0, w.data(), 0, a.data(), 0, 1);
+                        acc += v;
+                    }
+                    g_iq3_pick_sink = g_iq3_pick_sink + acc;
+                };
+            };
+            const double lib_ns = fastk3::median_ns(timed(tt->vec_dot)) / kDots;
+            const double mine_ns = fastk3::median_ns(timed(mine)) / kDots;
+            const bool lib = fastk3::library_faster(lib_ns, mine_ns);
+            const char * name = avx512 ? "AVX-512" : (vnni ? "AVX-VNNI" : "AVX2");
+            fprintf(stderr, "moe-cache: IQ3_XXS kernel picked at start: llama.cpp's own %.0f ns, the plugin's %s %.0f ns per 8-block dot (median of %d): "
+                            "%s; MOE_CACHE_IQ3_KERNEL=1 forces the plugin's, =0 turns it off\n",
+                    lib_ns, name, mine_ns, fastk3::kPickReps,
+                    lib ? "llama.cpp's own is used (at least 5 % faster)" : "the plugin's is used (llama.cpp's own is not at least 5 % faster)");
+            if (lib) {
+                g_iq3_library_won = true;
                 return (ggml_vec_dot_t) nullptr;
             }
         }
@@ -850,7 +882,8 @@ void print_capabilities(state_t & s) {
     o += std::string(" q2_0_kernel=") + (!fast_kernels_enabled() ? (q2_0_library_is_plain() ? "off(MOE_CACHE_FAST_KERNELS=0 or no AVX2)"
                                                                 : upstream_q2_0_enabled() ? "executor(column sums, exact to llama.cpp's #30447)" : "off(llama.cpp's own)")
                                                                : preload ? "on(interposed)" : "executor only(not preloaded)");
-    o += std::string(" iq3_xxs_kernel=") + (fast_iq3_dot() ? "on(executor)" : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)");
+    o += std::string(" iq3_xxs_kernel=") + (fast_iq3_dot() ? "on(executor)" : (g_iq3_library_won ? "off(llama.cpp's own measured at least 5 % faster at start: MOE_CACHE_IQ3_KERNEL=1 forces it on)"
+                                                                    : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)"));
     o += std::string(" pool_park=") + (pool_park_enabled() ? "on(MOE_CACHE_POOL_PARK=0 turns it off)" : "off(MOE_CACHE_POOL_PARK=0)");
     o += std::string(" multi_col=") + (!multi_col_enabled() ? "off(MOE_CACHE_MULTI_COL=0)"
                                        : std::string("on(2-8 tokens:") + (fast_iq3_multi() ? " IQ3_XXS" : "") + (upstream_q2_0_enabled() ? " Q2_0" : "")

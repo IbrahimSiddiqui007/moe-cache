@@ -287,6 +287,18 @@ int main(int argc, char ** argv) {
             printf("%-8s %-20s bit-exact vs library: %s (%ld dots, %d mismatches)\n", c.name, "plugin multi avx512", bad ? "NO" : "yes", cmp, bad);
             bad_total += bad;
         }
+        if (c.type == 18) {   // ENGINE-1739: the plugin's start rule (fast_iq3_dot) on this machine and library: same timer, same 5 % bar
+            bool vnni = false;
+            if (fastk3::usable(vnni, true)) {
+                const dot_fn mine = vnni ? (dot_fn) fastk3::vec_dot_iq3_xxs_vnni : (dot_fn) fastk3::vec_dot_iq3_xxs_avx2;
+                tf->from_float(act.data(), a.data(), n);
+                volatile float psink = 0;
+                auto timed = [&](dot_fn f) { return [&, f] { float acc = 0; for (int i = 0; i < 64; i++) { float v = 0; f((int) n, &v, 0, w.data() + (size_t) (i % nrows) * rs, 0, a.data(), 0, 1); acc += v; } psink = psink + acc; }; };
+                const double lib_ns = fastk3::median_ns(timed(t->vec_dot)) / 64, mine_ns = fastk3::median_ns(timed(mine)) / 64;
+                printf("%-8s pick (plugin start rule, ENGINE-1739): llama.cpp's own %.0f ns, the plugin's %s %.0f ns: %s\n", c.name, lib_ns,
+                       vnni ? "AVX-VNNI" : "AVX2", mine_ns, fastk3::library_faster(lib_ns, mine_ns) ? "llama.cpp's own (at least 5 % faster)" : "the plugin's");
+            }
+        }
         if (check_only) continue;
         // ---- timing: library function and variants, interleaved rounds ----
         tf->from_float(act.data(), a.data(), n);
