@@ -108,6 +108,27 @@ DRAFT_SHARE_RE = re.compile(r"sharing the compute buffers of the parent context"
 # the target's -ub is at least the draft's (the launcher's 512 draft vs -ub 512-2048)
 DRAFT_END_RE = re.compile(r"adding speculative implementation|load_model: initializing")
 HNEXTN_RE = re.compile(r"(\S+) h_nextn buffer size =\s*([\d.]+) MiB")       # the MTP path's hidden-state rows on the device: the draft's memory
+# LAUNCHER-1716: llama.cpp's pinned host buffers ("Vulkan_Host compute buffer size", "CUDA_Host  output buffer size", ...): memory of the GPU device's host buffer
+# type, which Windows counts as the process's "Shared GPU memory". A spill check that reads that counter subtracts them (host_pinned_line).
+HOST_BUF_RE = re.compile(r"\b(\w+?)_Host\s+(model|output|compute) buffer size\s*=\s*" + _NUM + r" MiB")
+
+
+def host_pinned_line(lines):
+    """LAUNCHER-1716: one line with the sum of llama.cpp's pinned host buffers in lines (str or bytes), by kind, or None when the log has none
+    (a log below verbosity 4 prints no buffer sizes). Text fixed for chainkit's spill tool (TOOLS-1721): "moe-cache: pinned host buffers (llama.cpp): <total> MiB (...)"."""
+    by, devs = {}, []
+    for ln in lines:
+        if isinstance(ln, bytes):
+            ln = ln.decode("utf-8", "replace")
+        m = HOST_BUF_RE.search(ln)
+        if m:
+            by[m.group(2)] = by.get(m.group(2), 0.0) + float(m.group(3))
+            if m.group(1) not in devs:
+                devs.append(m.group(1))
+    if not by:
+        return None
+    parts = " + ".join(f"{k} {by[k]:.2f}" for k in ("compute", "output", "model") if k in by)
+    return f"moe-cache: pinned host buffers (llama.cpp): {sum(by.values()):.2f} MiB ({'/'.join(d + '_Host' for d in devs)} {parts})"
 OOM_ALLOC_RE = re.compile(r"allocating " + _NUM + r" MiB on device ([0-9]+): \w+ failed")
 # Vulkan / HIP / CUDA-style out-of-memory lines that do not match OOM_ALLOC_RE (Vulkan and HIP errors, and CUDA's plain "out of memory")
 VK_OOM_RE = re.compile(r"ggml_vulkan: (?:Device memory allocation of size [0-9]+ failed|vk::Device::allocateMemory: ErrorOutOfDeviceMemory)"

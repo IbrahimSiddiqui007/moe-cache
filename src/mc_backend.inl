@@ -389,10 +389,10 @@ void be_free(ggml_backend_t backend) {
         ggml_free(c->hb_ctx);
     }
     if (c->up_buf) {
-        ggml_backend_buffer_free(c->up_buf);
+        pinned_free(c->up_buf);
     }
     if (c->rb_buf) {                  // pinned read-back buffer: freed before its backend
-        ggml_backend_buffer_free(c->rb_buf);
+        pinned_free(c->rb_buf);
     }
     for (auto & t : c->alt.tmpls) {         // the second card (MOE_CACHE_GPU_DEV2): same order, buffers before their backend
         ggml_free(t.ctx);
@@ -405,10 +405,10 @@ void be_free(ggml_backend_t backend) {
         ggml_gallocr_free(c->alt.galloc);
     }
     if (c->alt.up_buf) {
-        ggml_backend_buffer_free(c->alt.up_buf);
+        pinned_free(c->alt.up_buf);
     }
     if (c->alt.rb_buf) {
-        ggml_backend_buffer_free(c->alt.rb_buf);
+        pinned_free(c->alt.rb_buf);
     }
     if (c->alt.gpu) {
         ggml_backend_free(c->alt.gpu);
@@ -1715,11 +1715,12 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (!c->rb_buf || ggml_backend_buffer_get_size(c->rb_buf) < out_bytes) {
             ggml_backend_buffer_type_t hbt = ggml_backend_dev_host_buffer_type(gdev);
             if (c->rb_buf) {
-                ggml_backend_buffer_free(c->rb_buf);
+                pinned_free(c->rb_buf);
                 c->rb_buf = nullptr;
             }
             const size_t want = (out_bytes + ((size_t) 16 << 20) - 1) & ~(((size_t) 16 << 20) - 1);     // 16 MiB steps: few re-allocations
             c->rb_buf = hbt ? ggml_backend_buft_alloc_buffer(hbt, want) : nullptr;
+            pinned_note(c->rb_buf, "the long-prompt block's read-back");
             if (!c->rb_buf) {
                 c->rb_failed = true;
                 fprintf(stderr, "moe-cache: no pinned host buffer for the long-prompt block's result (%s): it is read back the plain way\n",
@@ -1749,12 +1750,14 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (stage_env && total && !c->up_buf) {
             ggml_backend_buffer_type_t hbt = ggml_backend_dev_host_buffer_type(gdev);
             c->up_buf = hbt ? ggml_backend_buft_alloc_buffer(hbt, total) : nullptr;
+            pinned_note(c->up_buf, "the long-prompt block's weight staging");
         }
         if (c->up_buf && ggml_backend_buffer_get_size(c->up_buf) < total) {
-            ggml_backend_buffer_free(c->up_buf);
+            pinned_free(c->up_buf);
             c->up_buf = nullptr;        // PLUGIN-1404: a throw from the allocation below must not leave a freed pointer for the retry or the teardown
             ggml_backend_buffer_type_t hbt = ggml_backend_dev_host_buffer_type(gdev);
             c->up_buf = hbt ? ggml_backend_buft_alloc_buffer(hbt, total + ((size_t) 64 << 20)) : nullptr;
+            pinned_note(c->up_buf, "the long-prompt block's weight staging");
         }
         if (c->up_buf && stage_env) {
             stage = (char *) ggml_backend_buffer_get_base(c->up_buf);
