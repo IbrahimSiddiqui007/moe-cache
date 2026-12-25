@@ -2,6 +2,7 @@
 """INKLING-SUPPORT-1 + LOOP-SPEED-1: inkling_loop_stage (bin/moe_cache.py) without a model: a mocked GGUF header. Standard library only.
    python3 tests/inkling_loop_test.py"""
 import os, sys, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
@@ -207,7 +208,7 @@ META.update({"inkling2_loop.loop.count": 1})
 check(mc.model_type("m.gguf")["loop"] is None and "looped: no" in mc.model_type("m.gguf")["line"], "model_type: loop.count 1 -> not looped")
 
 # LAUNCHER-1285: with MOE_CACHE_LOOP_FIT=1 the stage runs after gpu_cache_stage, without it before (default command unchanged)
-src = open(os.path.join(HERE, "bin", "moe_cache.py")).read()
+src = launcher_src.read_launcher_src()
 k = src.index("    if loop_fit_on():\n        ncmoe = gpu_cache_stage(")
 check(src.index("ncmoe = gpu_cache_stage(", k) < src.index("ub, ncmoe = inkling_loop_stage(", k) < src.index("    else:\n        ub, ncmoe = inkling_loop_stage(", k) < src.index("ncmoe = gpu_cache_stage(", src.index("    else:\n        ub, ncmoe = inkling_loop_stage(", k)),
       "LAUNCHER-1285: LOOP_FIT=1 runs gpu_cache_stage then the loop stage; default keeps the old order (loop stage first)")

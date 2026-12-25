@@ -6,6 +6,7 @@ and every missing piece, keeps today's margin and says why. The fit figure is a 
 buffer, a donor figure or an input of anything but this rule. Model-free (a header twin, fake llama-server files, a stubbed probe).
 Forecast only: one model class on our PC (Qwen4-35B-A3B, kits of one llama commit); across different llama commits untested."""
 import atexit
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import os, time
 import shutil
 import sys
@@ -282,7 +283,7 @@ for lab, ho_on in (("hand-over off", False), ("hand-over on", True)):
 # N2: the auto-tune's recorders carry no probe; N4: the probe child is stopped at exit; N3: the spent budget is named
 import inspect
 check(inspect.signature(mc.load_recorder_for).parameters["fit_probe"].default is True, "load_recorder_for: the real start probes by default")
-check("recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine, fit_probe=False)" in inspect.getsource(mc), "the auto-tune's recorder is built with fit_probe=False (N2)")
+check("recorder = load_recorder_for(a, cmd, machine, ls, model, ctx, engine, fit_probe=False)" in launcher_src.read_launcher_src(), "the auto-tune's recorder is built with fit_probe=False (N2)")
 check(not gguf_plan._PROBE_PROCS, "no probe child is left running")
 fresh()
 store(KA, "b12969", fit=(5000.0, R1))

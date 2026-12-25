@@ -5,6 +5,7 @@ fake machine probes only). The checkpoint size itself comes from the model heade
 --no-ckpt-reserve, its environment twin MOE_CACHE_CKPT_RESERVE=0, --exact (keeps it: a memory safety margin, main ruling 12-24) and plain mode (none).
 CPU only, no model weights.   python3 tests/ckpt_reserve_launch_test.py"""
 import json, os, sys, tempfile
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, "..", "bin")); sys.path.insert(0, os.path.join(HERE, "..", "planner"))
 import launch_plan_test as lp   # noqa: E402
@@ -66,7 +67,7 @@ check(row.get("value") == 0 and "not agent mode" in row.get("why", ""), f"plain 
 a = type("A", (), {"agent": True, "ckpt_reserve": CK})()
 check(mc.host_reserve_mib("512", True, (getattr(a, "ckpt_reserve", None) or (0,))[0]) > mc.host_reserve_mib("512", True, 0),
       "the re-plan's formula (host_reserve_mib with a.ckpt_reserve) keeps the checkpoints; without them it falls back to the old reserve")
-src = open(str(mc.__file__), encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 check(src.count('host_reserve_mib(new_cram, a.agent, (getattr(a, "ckpt_reserve", None) or (0,))[0])') == 1, "the re-plan line passes a.ckpt_reserve (the line this test mirrors)")
 
 print("ckpt reserve launch test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))

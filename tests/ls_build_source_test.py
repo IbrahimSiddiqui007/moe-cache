@@ -4,6 +4,7 @@ source tarball reports 'build 1' or a small count; before this, that meant 'unkn
 prompts) even on the pinned build. Fake llama-server scripts print each --version form; no model, no GPU. Standard library only.
    python3 tests/ls_build_source_test.py"""
 import os, re, stat, sys, tempfile, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
@@ -116,7 +117,7 @@ os.environ["MOE_CACHE_LS_BUILD"] = "13000"
 p_a, p_b = fake("rank_a", "version: 1.1.0-dev (build 12969, commit 74e7f4465)"), fake("rank_b", "version: 1.1.0-dev (build 13565, commit 223a76a1f)")
 check(mc.ls_build(p_a) == 13000 == mc.ls_build(p_b) and mc.ls_build(p_a, use_env=False) == 12969 and mc.ls_build(p_b, use_env=False) == 13565,
       "L2: MOE_CACHE_LS_BUILD names the server you run, the ranking of several servers reads their own numbers (use_env=False)")
-_rank_src = open(mc.__file__, encoding="utf-8").read()
+_rank_src = launcher_src.read_launcher_src()
 check(_rank_src.count("ls_build(c, use_env=False)") == 3 and "ls_build(c) or 0" not in _rank_src, "L2: the three server rankings call ls_build(c, use_env=False)")
 for bad in ("b12969", "7", "abc"):
     os.environ["MOE_CACHE_LS_BUILD"] = bad; said.clear(); mc._LS_BUILD_WARNED.clear()

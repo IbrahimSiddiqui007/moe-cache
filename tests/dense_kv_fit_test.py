@@ -3,6 +3,7 @@
    python3 tests/dense_kv_fit_test.py
 PC 2026-11-08: Qwen3.8-27B at --ctx 65536 on a 16 GB card ran 18.9 tok/s against 35 at 24k because the f16 KV cache did not fit beside the model and llama.cpp moved work to the CPU."""
 import os, struct, sys, tempfile, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -176,7 +177,7 @@ with tempfile.TemporaryDirectory() as tmp:
     kq = mc.kv_quantized
     check(kq(["-ctk", "q8_0", "-ctv", "q8_0"]) and kq(["-ctk", "q4_0", "-ctv", "q4_0"]) and kq(["-ctk", "q8_0", "-ctv", "q4_0"]) and not kq(["-ctk", "f16", "-ctv", "f16"]) and not kq(["-c", "1"]),
           "kv_quantized: q8_0, q4_0 and the mix count as a quantized KV cache, f16 and no flag do not (the auto-tune path compared -ctk with 'q8_0' only: q4_0 read as f16)")
-    _src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+    _src = launcher_src.read_launcher_src()
     check('"--cache-type-k") == "q8_0"' not in _src, "no caller decides 'KV quantized' with == \"q8_0\" any more")
     # --- the MTP layer is not on the GPU when MTP is off (the pinned llama.cpp skips its tensors without load_mtp: 0.327 GiB on Qwen3.8-27B) ---
     mtp_model = os.path.join(tmp, "dense-mtp-Q4.gguf"); make_dense(mtp_model, nextn=1)

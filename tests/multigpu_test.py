@@ -4,6 +4,7 @@
 Rules that must hold: one card gives the same N as gguf_plan.tune(); a second card never puts more experts on the CPU; every card stays inside its own
 memory; the split counts add up to layers + 1 and reproduce llama.cpp's own slot-to-card rule; an iGPU-sized second card changes little."""
 import os, sys, tempfile
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner"))
@@ -83,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(cut_differs, "the switch matters: with the cut (default) some 4k/8k pair keeps fewer expert layers on the CPU")
     la = multigpu.launch_args([{"dev": "CUDA0", "free_mib": 8192}, {"dev": "CUDA1", "free_mib": 8192}], model, 4096, cut_block=False)
     check(la["n_cpu_moe"] == olds[(4096, (8, 8))]["n_cpu_moe"], "launch_args passes cut_block through")
-    src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+    src = launcher_src.read_launcher_src()
     check('kw["cut_block"] = block_cut_on(a)          # --exact / MOE_CACHE_GPU_CHUNKS=0: the first card' in src, "the launcher's --multi-gpu path uses the one-card switch (block_cut_on)")
 
     # a dense model (no experts) is not this planner's job

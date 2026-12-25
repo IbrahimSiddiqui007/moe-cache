@@ -3,6 +3,7 @@
 measured 805 MiB non-expert weights on Qwen3.6-35B-A3B Q4_K_M against the header's 1330 (525 MiB over, 6 expert layers at 256k). Synthetic header: 2 main blocks + 1 MTP
 block (blk.2.nextn.*), the same plan with MTP on counts it, off does not; a model with no MTP block is unchanged."""
 import os, struct, sys, tempfile
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(R, "planner"))
 import gguf_plan
@@ -42,7 +43,7 @@ w = lambda t: next(i for i in t["inputs"] if i["setting"] == "gpu_weights_mib")[
 check(w(p_on) - w(p_off) == 75, f"tune: MTP off plans with {w(p_off)} MiB of weights, MTP on with {w(p_on)} (75 MiB more)")
 # critic f4fdfd51: MTP asked in any --spec-type form (also "ngram-simple,draft-mtp"), by the same helper everywhere the plan reads it; the multi-GPU plan counts it like tune()
 import ast, io, contextlib, shutil
-src = open(os.path.join(R, "bin", "moe_cache.py"), encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 want = {"llama_config_ini_paths", "parse_llama_ini", "config_ini_spec_options", "config_ini_spec_types", "hf_cache_base", "hf_pick_draft_file", "hf_snapshot_dir", "hf_draft_cached", "draft_repo_missing_line", "spec_type_values", "resolve_draft_model", "mtp_in_args"}
 # CLEANUP-812 part 1: the draft-model helpers moved to bin/moe_cache_draft.py and read every launcher name as _mc.NAME; the ones that stayed come from
 # bin/moe_cache.py (not its thin wrappers), and _mc below is a stand-in that reads the same namespace at call time (the test changes LLAMA_SYSTEM_CONFIG in it)

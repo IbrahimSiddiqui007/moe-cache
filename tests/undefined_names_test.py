@@ -9,6 +9,10 @@ bad = []
 for rel in ("bin/moe_cache.py", "bin/moe_cache_connect.py", "bin/moe_cache_subcmds.py", "bin/moe_cache_draft.py", "bin/moe_cache_probe_util.py", "bin/moe_cache_ui.py", "bin/moe_cache_on_demand.py", "bin/moe_cache_launch.py"):
     path = os.path.join(HERE, rel)
     src = open(path, encoding="utf-8").read()
+    if rel == "bin/moe_cache.py":      # CLEANUP-1697: its include files bin/mcinc_*.py run in its globals: check the spliced whole as one namespace
+        sys.path.insert(0, os.path.join(HERE, "tests"))
+        import launcher_src
+        src = launcher_src.splice(src)
     top = symtable.symtable(src, path, "exec")
     module_names = set(top.get_identifiers()) | set(dir(builtins)) | {"__file__", "__name__", "__doc__"}
     def walk(t):

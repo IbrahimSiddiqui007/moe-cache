@@ -87,6 +87,8 @@ def preload_lazy():
     _http_opener(True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
+from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1697: include files bin/mcinc_<area>.py run into these globals)
+_INC_DIR = os.path.dirname(os.path.abspath(__file__))
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
 from moe_cache_llama_flags import LLAMA_VALUE_FLAGS  # noqa: E402  (bin/: llama-server flags that take a value, LAUNCHER-1464 follow-up)
 from moe_cache_probe_util import (  # noqa: E402  (bin/: probe/compat/diagnostic helpers)

@@ -5,6 +5,7 @@ Pure parts: share_ram_plan (budget cut, --ram kept, 2 GB floor, the line names e
 counted once), win_vram_by_pid (Windows GPU Process Memory counters). share_ram_start on a fake machine: a.ram set only when the budget really shrinks.
 Never touch: os.kill / signal sending raise while the whole check runs. The launcher path end to end is in tests/dense_share_test.py."""
 import os, sys, tempfile, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -105,7 +106,7 @@ try:
 finally:
     mc.WINDOWS, mc.win_llama_processes, mc.win_ps_llama_processes, mc.subprocess.run = real_win, real_wlp, real_ps, real_run
     mc.OWN_SERVER_PIDS.discard(4242)
-src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 check(src.count("OWN_SERVER_PIDS.add(p.pid)") == 2, "both places that start a llama-server (run_child_once, the probe) record its pid")
 
 # --- drm_vram_bytes: a fake /proc ---

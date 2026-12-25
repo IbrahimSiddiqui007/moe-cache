@@ -4,6 +4,7 @@ like ctypes on Windows does (critic 644ebfd7 H2): every handle argument must be 
 must be set. Also: install_setup_sigterm ties only on a real start (not --dry-run / --plan-json / --print-systemd), is silent off Windows, a refusal prints ONE line,
 and release_setup_job_windows clears KILL_ON_JOB_CLOSE after setup (M1)."""
 import ctypes, importlib.util, os, signal, sys, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 from ctypes import wintypes
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def load():
@@ -88,7 +89,7 @@ try:
     check(m.install_setup_sigterm(A()) is True and signal.getsignal(signal.SIGTERM) is not before and not calls, "Linux: handler installed, job helper not called")
 finally:
     signal.signal(signal.SIGTERM, before)
-src = open(os.path.join(R, "bin", "moe_cache.py")).read()
+src = launcher_src.read_launcher_src()
 check("release_setup_job_windows()" in src[src.index("return run_child(cmd, child_environ(env + key_env), port=port, expect_plugin=method") - 400:src.index("return run_child(cmd, child_environ(env + key_env), port=port, expect_plugin=method")], "release is called right before the server starts")
 c = open(os.path.join(R, "tests", "setup_job_win_test.c")).read()
 check(all(x in c for x in ("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", "AssignProcessToJobObject(job, GetCurrentProcess())")), "the C test uses the same flag and call")

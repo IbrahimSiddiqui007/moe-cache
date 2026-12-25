@@ -3,6 +3,7 @@
 No model, no server (server_info / server_models are replaced), temporary HOME; standard library only.
    python3 tests/connect_agents_test.py"""
 import re, contextlib, io, json, os, sys, tempfile
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="moe-connect-test-")
@@ -221,7 +222,7 @@ mc.server_info, mc.http = _si, _http
 alt = os.path.join(TMP, "alt", "c.toml")
 run("codex", "--write", "--config", alt)
 check(os.path.isfile(alt), "--config PATH writes there")
-check("codex|pi|openclaw|aider|qwen" in open(os.path.join(HERE, "bin", "moe_cache.py")).read().split('"""')[1], "the usage text lists the new agents")
+check("codex|pi|openclaw|aider|qwen" in launcher_src.read_launcher_src().split('"""')[1], "the usage text lists the new agents")
 # ---- writer robustness (audit 2026-11-03: AUD-066 .. AUD-078) ----
 W = os.path.join(TMP, "w"); os.makedirs(W)
 

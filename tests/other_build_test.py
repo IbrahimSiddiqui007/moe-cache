@@ -9,6 +9,7 @@ another llama.cpp build") and put 25 expert layers on the CPU; the next start, f
   5. the margin is max(10 %, 256 MiB).
 Model-free (a header twin, fake llama-server files)."""
 import atexit
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import os
 import shutil
 import sys
@@ -207,7 +208,7 @@ check(mc.fa_key(["-fa"], "on") == "on" and mc.fa_key(["-fa", "-ub", "512"], "on"
       and mc.fa_key(["--no-flash-attn"], "on") == "off", "a bare -fa (last token, or before another flag) is on, as -fa on; -fa off and --no-flash-attn are off")
 
 # the start-up warning for a bare -fa (source check: the warning is in main's flow)
-_src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+_src = launcher_src.read_launcher_src()
 check("your -fa has no value (on, off or auto)" in _src and '(i_ + 1 >= len(ex_) or ex_[i_ + 1].startswith("-"))' in _src, "a bare -fa after -- gets a start-up warning (llama.cpp's -fa needs a value)")
 
 # 7: the row says the real reason (critic 9653046d N1, L1, L2)

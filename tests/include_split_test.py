@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""CLEANUP-1697: bin/moe_cache.py runs include files bin/mcinc_<area>.py into its own globals (one namespace). This checks the rules that keep that safe:
+every include starts with its header comment and has no docstring (it would replace moe_cache's __doc__, the usage text); no include imports moe_cache, has a
+__main__ block, or is imported by anything; every include is used exactly once; each file stays under its line ceiling; the spliced text compiles; with
+--splice-equal OLD, the spliced text equals OLD byte for byte (a move commit is a pure move).   python3 tests/include_split_test.py [--splice-equal OLD]"""
+import ast, glob, os, re, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import launcher_src as L  # noqa: E402
+
+CEILING = {"bin/moe_cache.py": 13317}     # may only go down; every include: 1000
+INC_MAX = 1000
+bad = []
+main_text = open(os.path.join(L.BIN, "moe_cache.py"), encoding="utf-8").read()
+used = [stem for _, stem in L.includes(main_text)]
+files = sorted(os.path.basename(p)[:-3] for p in glob.glob(os.path.join(L.BIN, "mcinc_*.py")))
+for stem in sorted(set(used) | set(files)):
+    if stem not in files:
+        bad.append(f"{stem}: included but bin/{stem}.py is missing")
+        continue
+    if used.count(stem) != 1:
+        bad.append(f"{stem}: included {used.count(stem)} times (must be once)")
+    src = open(os.path.join(L.BIN, stem + ".py"), encoding="utf-8").read()
+    n = src.count("\n")
+    if n > INC_MAX:
+        bad.append(f"{stem}: {n} lines (ceiling {INC_MAX})")
+    if not L.HEADER_RE.match(src.split("\n", 1)[0]):
+        bad.append(f"{stem}: first line is not the '# {stem}: part of bin/moe_cache.py' header")
+    tree = ast.parse(src, stem)
+    if ast.get_docstring(tree, clean=False) is not None:
+        bad.append(f"{stem}: starts with a docstring (it would replace moe_cache.__doc__, the usage text); use # comments")
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            if any(x == "moe_cache" or x.startswith("mcinc_") for x in names):
+                bad.append(f"{stem}:{node.lineno}: imports {names} (an include runs inside moe_cache; it never imports it)")
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "__name__":
+            bad.append(f"{stem}:{node.lineno}: tests __name__ (an include has no __main__ block)")
+imp = re.compile(r"^\s*(?:import|from)\s+(mcinc_\w+)|import_module\(\s*['\"](mcinc_\w+)", re.M)
+for p in glob.glob(os.path.join(L.HERE, "bin", "*.py")) + glob.glob(os.path.join(L.HERE, "tests", "*.py")) + glob.glob(os.path.join(L.HERE, "tools", "*.py")):
+    for m in imp.finditer(open(p, encoding="utf-8").read()):
+        bad.append(f"{os.path.relpath(p, L.HERE)}: imports {m.group(1) or m.group(2)} (include files are never imported)")
+for rel, cap in CEILING.items():
+    n = open(os.path.join(L.HERE, rel), encoding="utf-8").read().count("\n")
+    if n > cap:
+        bad.append(f"{rel}: {n} lines, over its ceiling {cap} (the ceiling only goes down)")
+whole = L.splice(main_text)
+compile(whole, "bin/moe_cache.py (spliced)", "exec")
+if "--splice-equal" in sys.argv:
+    old = open(sys.argv[sys.argv.index("--splice-equal") + 1], encoding="utf-8").read()
+    if whole != old:
+        a, b = old.split("\n"), whole.split("\n")
+        i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
+        bad.append(f"splice differs from {sys.argv[sys.argv.index('--splice-equal') + 1]} at line {i + 1}: {a[i:i + 1]} vs {b[i:i + 1]}")
+for b in bad:
+    print("FAIL", b)
+print(f"include_split_test: {len(files)} include files, {len(used)} include lines, {len(bad)} problem(s)")
+sys.exit(1 if bad else 0)
