@@ -2045,7 +2045,7 @@ function monPaint() {
   monPanels(); monHeat(); monLog(true);
 }
 async function monPoll() {
-  if (!M.open || M.paused || M.busy) return;
+  if (!M.open || M.paused || M.busy || (typeof document !== "undefined" && document.hidden)) return;
   M.busy = true;
   try {
     const j = await api(`/api/monitor?since=${M.since}&log=${M.logSeq}`);
@@ -2077,6 +2077,7 @@ $("monrange").onchange = () => monPaint();
 $("monq").oninput = () => monLog(true); $("monlevel").onchange = () => monLog(true); document.querySelectorAll(".monsrc").forEach(e => e.onchange = () => monLog(true));
 $("monlogtxt").onclick = () => monDownload("txt"); $("monlogjson").onclick = () => monDownload("jsonl");
 document.addEventListener("keydown", e => { if (e.key == "Escape" && M.open && document.activeElement !== $("monq")) monClose(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && M.open && !M.paused) monPoll(); });
 $("resopen").onclick = openResults;
 $("resclose").onclick = () => { $("resdlg").hidden = true; $("chart-tip").hidden = true; };
 $("reslist").onchange = () => showResult($("reslist").value);

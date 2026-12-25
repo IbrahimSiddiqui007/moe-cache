@@ -10,21 +10,27 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(HERE, "never_list.json")
-_ROWS = None
+_CACHE = {}
 
 
 def rows(path=None):
-    """The rows of the list (cached for the default file); [] when the file is missing or unreadable (nothing is vetoed then)."""
-    global _ROWS
-    if path is None and _ROWS is not None:
-        return _ROWS
+    """The rows of the list (cached by path, mtime_ns, and size); [] when missing or unreadable (nothing is vetoed then)."""
+    p = path or PATH
     try:
-        with open(path or PATH, encoding="utf-8") as f:
+        st = os.stat(p)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        _CACHE.pop(p, None)
+        return []
+    hit = _CACHE.get(p)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    try:
+        with open(p, encoding="utf-8") as f:
             r = [x for x in (json.load(f).get("rows") or []) if isinstance(x, dict) and x.get("id") and x.get("kind") in ("flag", "env") and x.get("name")]
     except (OSError, ValueError, AttributeError):
         r = []
-    if path is None:
-        _ROWS = r
+    _CACHE[p] = (sig, r)
     return r
 
 

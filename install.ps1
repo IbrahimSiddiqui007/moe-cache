@@ -310,7 +310,11 @@ function Install-MoeCache {
         'echo Python 3.8 or newer is needed: https://www.python.org/downloads/ ^(tick "Add python.exe to PATH"^)',
         'exit /b 1',
         ':run',
-        '%PY% "%KIT%\bin\moe_cache.py" %*',
+        'if exist "%KIT%\bin\moe_cache_entry.py" (',
+        '  %PY% "%KIT%\bin\moe_cache_entry.py" %*',
+        ') else (',
+        '  %PY% "%KIT%\bin\moe_cache.py" %*',
+        ')',
         'exit /b %errorlevel%'
     ) -join "`r`n"
     $shimTouched = $true

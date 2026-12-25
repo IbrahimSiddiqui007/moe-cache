@@ -158,8 +158,9 @@ if [ $BUILD = 0 ] && [ -z "$LLAMA_SHA_GIVEN" ] && [ $OWN = 0 ] && { [ -z "$SELF_
   fi
   say "3/3 the moe-cache command"
   # single-quoted path: bash's %q writes $'..' for non-ASCII names, which /bin/sh (dash) cannot read (AUD-055)
+  QENTRY="'$(printf %s "$REL_PREFIX/current/bin/moe_cache_entry.py" | sed "s/'/'\\\\''/g")'"
   QPY="'$(printf %s "$REL_PREFIX/current/bin/moe_cache.py" | sed "s/'/'\\\\''/g")'"
-  printf '#!/bin/sh\n%s\nexec "${MOE_CACHE_PYTHON:-python3}" %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "$QPY" > "$NEWSHIM"
+  printf '#!/bin/sh\n%s\nif [ -f %s ]; then exec "${MOE_CACHE_PYTHON:-python3}" %s "$@"; fi\nexec "${MOE_CACHE_PYTHON:-python3}" %s "$@"\n' "$REL_MARK (remove: sh install.sh --uninstall)" "$QENTRY" "$QENTRY" "$QPY" > "$NEWSHIM"
   chmod +x "$NEWSHIM"
   ln -sfn "versions/$REL_NAME" "$NEWLINK"
   # LAUNCHER-1222 item 5: an install under its own --prefix keeps its own launcher cache (<prefix>/cache/moe-cache; bin/moe_cache.py reads own_cache=1 from this record).
