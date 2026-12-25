@@ -159,6 +159,51 @@ said.clear()
 recn = types.SimpleNamespace(ctx={"cache_dir": cache5, "machine": "g3", "build": "b", "engine": "stock", "free_source": "room"}, last_rec=REC)
 check(mc.learn_ready_gap(recn, dedicated_mib=ded - 1500) is None and any("below its printed buffers" in x for x in said), f"M2: a reading below the buffers says so ({said[-1:]})")
 check("less than the printed buffers" in lr.ready_gap_why(REC, 15000.0, 15000.0), "M2: the free-memory path says the same for a negative gap")
+# PC Part 4b (12-25, records n1225win4_fbs4b): a stock start on Windows learned nothing and said nothing; every path without a figure now says one line (rule 8)
+said.clear()
+recz = types.SimpleNamespace(ctx={"cache_dir": cache5, "machine": "g4", "build": "b", "engine": "stock", "free_source": "room"}, last_rec=None)
+check(mc.learn_ready_gap(recz, dedicated_mib=ded) is None and any("buffer sizes were not parsed" in x for x in said), f"4b: a Windows reading with no parsed buffers says so ({said[-1:]})")
+said.clear()
+check(mc.learn_ready_gap(recz) is None and not said, "4b: the ready-time call without a reading stays quiet (the Windows reading comes next)")
+# critic 94ccb03d F2: room_watch_start run for real with a fake watch (no thread, no Windows needed)
+def rws(engine="stock", free_before=None, device="AMD Radeon RX 9070 XT", windows=True, watch=None, rec_none=False, cmd=("llama-server", "-m", "x.gguf")):
+    said.clear()
+    try:
+        mc._SAID_ONCE.clear()
+    except Exception:
+        pass
+    c = {"cache_dir": cache5, "machine": "g9", "build": "b", "engine": engine, "free_source": "room", "free_before_raw": free_before}
+    r = None if rec_none else types.SimpleNamespace(ctx=c, last_rec=REC)
+    out = mc.room_watch_start(r, list(cmd), 1234, {"ready": True, "buf": []}, lambda: True, windows=windows,
+                              real_room=({"device": device} if device else {}), cache_dir=cache5, watch=watch, thread=False)
+    return out, list(said)
+def reads(*vals):
+    def w(pid, dev, cache, say_fn, alive, ready, room_mib=None, others_mib=None, on_reading=None):
+        for v in vals:
+            on_reading(v, 12.0)
+    return w
+out, ss = rws(device=None)
+check(out is None and any("no GPU room watch on this start" in x for x in ss), f"F2: Windows AMD stock start, no watch: one line says the overhead is not learned ({ss[-1:]})")
+out, ss = rws(device=None, free_before=9000.0)
+check(not ss, f"F1: a card with a free-memory reading (NVIDIA on Windows) learns at ready: no 'no watch' line ({ss})")
+out, ss = rws(device=None, engine="plugin")
+check(not ss, f"F2: the plugin engine says nothing (it reads plain llama-server's figure by design) ({ss})")
+out, ss = rws(device=None, windows=False)
+check(out is None and not ss, "F2: Linux: no watch, no line")
+out, ss = rws(device=None, rec_none=True)
+check(not ss, "F4f: no load recorder (a user placement): nothing is learned and that is by design: no line")
+ded9 = sum(REC[k] for k in ("model_mib", "context_mib", "compute_mib")) + 250.0
+out, ss = rws(watch=reads(ded9))
+check(out and any("first reading after ready" in x for x in ss) and any("this load held 250 MiB" in x for x in ss),
+      f"F2: the watch's first reading is said and the overhead learned from it (250 MiB) ({ss})")
+out, ss = rws(watch=reads())
+check(any("ended before its first reading" in x for x in ss), f"F4b-d: a watch that ends with no reading says so ({ss[-1:]})")
+def boom(*a, **k):
+    raise RuntimeError("sampler broke")
+out, ss = rws(watch=boom)
+check(any("the GPU room watch stopped: RuntimeError" in x for x in ss) and not any("ended before" in x for x in ss), f"F4e: a watch that raises says so once ({ss})")
+out, ss = rws(watch=reads(ded9), engine="plugin")
+check(not any("GPU overhead" in x or "first reading" in x for x in ss), f"F2: a plugin start's watch learns nothing and says nothing about the overhead ({ss})")
 
 # reason-aware lines
 check("could not be read after" in lr.ready_gap_why(REC, 15000.0, None) and "no model buffer" in lr.ready_gap_why(dict(REC, model_mib=None), 15000.0, 1000.0)
