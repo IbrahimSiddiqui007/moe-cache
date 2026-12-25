@@ -77,6 +77,62 @@ def _skip_value(f, t):
 
 
 _KV = {}
+_DISK_CACHE_LOADED = False
+_DISK_CACHE_DATA = None
+_DISK_CACHE_MAX = 64
+
+
+def _gguf_cache_file():
+    if os.environ.get("MOE_CACHE_LOAD_RECORD") in ("0", "off", "false", "no"):
+        return None
+    base = os.environ.get("XDG_CACHE_HOME") or (
+        os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "moe-cache")
+        if os.name == "nt"
+        else os.path.join(os.path.expanduser("~"), ".cache", "moe-cache")
+    )
+    return os.path.join(base, "gguf_tensors_v1.json") if os.path.basename(base) == "moe-cache" else os.path.join(base, "moe-cache", "gguf_tensors_v1.json")
+
+
+def _disk_cache_load():
+    global _DISK_CACHE_LOADED, _DISK_CACHE_DATA
+    if _DISK_CACHE_LOADED:
+        return _DISK_CACHE_DATA
+    _DISK_CACHE_LOADED = True
+    p = _gguf_cache_file()
+    if not p:
+        return None
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and d.get("v") == 1 and isinstance(d.get("t"), dict):
+            _DISK_CACHE_DATA = d
+    except (OSError, ValueError, TypeError):
+        _DISK_CACHE_DATA = None
+    return _DISK_CACHE_DATA
+
+
+def _disk_cache_save(key_str, tensors):
+    p = _gguf_cache_file()
+    if not p:
+        return
+    d = _disk_cache_load()
+    if not isinstance(d, dict):
+        d = {"v": 1, "t": {}}
+    t = d["t"]
+    t[key_str] = tensors
+    if len(t) > _DISK_CACHE_MAX:
+        for k in list(t.keys())[:-_DISK_CACHE_MAX]:
+            t.pop(k, None)
+    global _DISK_CACHE_DATA
+    _DISK_CACHE_DATA = d
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = f"{p}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, separators=(",", ":"))
+        os.replace(tmp, p)
+    except OSError:
+        pass
 
 
 def _kv_index(path):
@@ -138,9 +194,19 @@ _TENSORS = {}
 def read_tensors(path):
     """-> [(name, size_bytes)] for the tensors stored in this one file (kept per file, size and modification time: a launch reads it several times)."""
     st = os.stat(path)
-    k = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    ap = os.path.abspath(path)
+    k = (ap, st.st_size, st.st_mtime_ns)
     if k not in _TENSORS:
-        _TENSORS[k] = _read_tensors(path)
+        sk = f"{ap}|{st.st_size}|{st.st_mtime_ns}"
+        dc = _disk_cache_load()
+        hit = dc["t"].get(sk) if dc else None
+        if isinstance(hit, list):
+            _TENSORS[k] = [tuple(x) for x in hit]
+        else:
+            res = _read_tensors(path)
+            _TENSORS[k] = res
+            if st.st_size >= (1 << 20):     # persist only real models (>= 1 MiB), not tiny synthetic test files
+                _disk_cache_save(sk, res)
     return list(_TENSORS[k])
 
 
