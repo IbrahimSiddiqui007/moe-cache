@@ -103,17 +103,19 @@ if os.name != "nt":
     open(FAKE_CHILD, "w").write(
         "import os, signal, sys, time\n"
         "prof = os.environ.get('MOE_CACHE_PROFILE')\n"
-        "if prof and '--mid-save' in sys.argv:\n"
-        "    open(prof, 'w').write('mid')\n"
-        "sys.stderr.write('ggml_vulkan: 0 = Intel(R) Graphics (RPL-P) (Mesa) | uma: 1\\n')\n"
-        "sys.stderr.write('ggml_vulkan: 1 = NVIDIA GeForce RTX 4060 Laptop GPU (NVIDIA) | uma: 0\\n')\n"
-        "sys.stderr.flush()\n"
         "def die(s, f):\n"
         "    if prof and '--exit-save' in sys.argv:\n"
         "        open(prof, 'w').write('exit')\n"
         "    os.kill(os.getpid(), signal.SIGSEGV)\n"
+        # LAUNCHER-1747 A.1 CI (quick 51787541491, rc -15): the handlers go in BEFORE the mid-run save, because the test sends the stop as soon as it
+        # sees 'mid'; with the save first, a slow runner delivered SIGTERM before the handler existed and the child died of plain SIGTERM (-15)
         "signal.signal(signal.SIGTERM, die)\n"
         "signal.signal(signal.SIGINT, die)\n"
+        "sys.stderr.write('ggml_vulkan: 0 = Intel(R) Graphics (RPL-P) (Mesa) | uma: 1\\n')\n"
+        "sys.stderr.write('ggml_vulkan: 1 = NVIDIA GeForce RTX 4060 Laptop GPU (NVIDIA) | uma: 0\\n')\n"
+        "sys.stderr.flush()\n"
+        "if prof and '--mid-save' in sys.argv:\n"
+        "    open(prof, 'w').write('mid')\n"
         "time.sleep(30)\n"
     )
     import threading, time

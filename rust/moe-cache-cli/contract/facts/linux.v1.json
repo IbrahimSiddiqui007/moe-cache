@@ -1,0 +1,63 @@
+{
+ "cgroup_mem_limit": null,
+ "cpu_hybrid_sysfs": false,
+ "default_llama_server": "<TMP>/llama-server",
+ "files": {
+  "llama_server": "",
+  "plugin_lib": "MOE_CACHE_GPU_BLOCK_CAP_MIB (\"moe-cache-api=3\" for the @oldplugin cases)"
+ },
+ "free_vram_bytes": 7969177600,
+ "gpu_total_free_bytes": [
+  8585740288,
+  7969177600
+ ],
+ "ldd": "\tlibggml-base.so.0 => /x/libggml-base.so.0.26.0 (0x0)\n\tlibggml-cpu.so.0 => /x/libggml-cpu.so.0 (0x0)\n",
+ "lib_api": "3",
+ "list_devices": "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n",
+ "list_devices_env": [
+  1,
+  ""
+ ],
+ "llama_server_help": "usage: llama-server\n  --cache-ram N\n  --spec-type draft-mtp\n",
+ "ls_api": "3",
+ "ls_found_line": null,
+ "ls_looked": "(fake)",
+ "machine": "linux",
+ "mem_available_bytes": 24000000000.0,
+ "mem_total_bytes": 34359738368,
+ "nvidia_reports": true,
+ "other_llama_servers": [],
+ "physical_cores": 10,
+ "planner_answer": {
+  "arch": "qwen35moe",
+  "cache_GiB": 6.0,
+  "cpu_experts_GiB": 18.0,
+  "experts": 256,
+  "free_vram_GiB": 7.5,
+  "layers": 40,
+  "n_cpu_moe": 21,
+  "note": "",
+  "used": 8
+ },
+ "python_cmd": "python3",
+ "schema": 1,
+ "stored_key": "TESTKEY-xxxxxxxxxxxxxxxxxxxxxxxx",
+ "vk_cache_cap": [
+  null,
+  null
+ ],
+ "win_commit": [
+  null,
+  null
+ ],
+ "win_cores": [],
+ "win_dedicated_vram": {},
+ "win_driver_version": "",
+ "win_gpu_process_text": "\\\\pc\\gpu process memory(pid_4_luid_0x0_0x1_phys_0)\\dedicated usage|616562688",
+ "win_llama_processes": [],
+ "win_memory": [
+  null,
+  null
+ ],
+ "windows": false
+}

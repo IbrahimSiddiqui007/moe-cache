@@ -1,0 +1,115 @@
+# Launch-plan contract v1
+
+What a launcher run takes in and gives out, frozen 2026-12-25 from the golden runs (LAUNCHER-1747 A.1; plan review compact-1 F1-F6 folded in). The
+Python launcher (`bin/moe_cache.py`) is the source of truth; this Rust workspace must match it under these rules. Checked by
+`tests/launch_plan_contract_test.py` (Python side, in `tools/run_quick_tests.sh`) and `cargo test` (Rust side).
+
+Parts marked **frozen** are checked today. Parts marked **defined** say what will be compared; their files and checks are built in the milestone named.
+
+## The runs it is frozen on
+
+`tests/launch_plan_test.py` has 63 option sets (CASES) × 2 fake machines (MACHINES: a Linux laptop with an 8 GB NVIDIA card, a Windows PC with a 16 GB
+AMD card) = 126 runs per GGUF header. Two headers: the synthetic 18 GB MoE (`tests/launch_plan_golden_synth.json`) and the Qwen3.6-35B-A3B-UD-IQ3_XXS
+header twin (`tests/twin35b.py`, `tests/launch_plan_golden.json`). So the contract covers **252 runs**: 234 give a plan, 18 are refusals (no plan,
+rc 1, one `SystemExit:` line). Every run's `--dry-run` record is checked equal to its golden file record, and its plan's `dry_run_lines` equal to
+its `--dry-run` lines, on every run of the test (not only with `--emit`).
+
+The golden test fakes the planner's answer (`PLANNER_ANSWER`, tests/launch_plan_test.py), so these runs fix the launcher's decisions and text, **not**
+the placement in `planner/gguf_plan.py`. The planner gets its own differential check (track plan, A.2d).
+
+The golden runs start with an empty cache folder and no environment settings (run_case clears `MOE_CACHE_*`): the state and environment paths below
+are not exercised by them.
+
+## C1 inputs
+
+| Part | State | What |
+|---|---|---|
+| argv | frozen | `server MODEL --llama-server PATH [--dry-run | --plan-json] OPTIONS [-- LLAMA-SERVER OPTIONS]` |
+| C1a machine facts | frozen | the fake machines' answers to the probes the golden test fakes (27 patched functions: memory, Windows commit, GPU listing, free/total VRAM, drivers, CPU cores, plugin API, stored key, default llama-server, other servers). `contract/facts/{linux,win}.v1.json`, written with `--write-facts`, drift-checked. `other_llama_servers`, `cpu_hybrid_sysfs` and `files` are fixed constants of the fake. **Not covered:** reads the fake does not replace (os.cpu_count, /proc, /sys, `which`, the environment): A.2a runs the goldens under a read tracer and lists them |
+| C1b environment | names recorded, parse rules defined (A.2a) | `contract/env_names.v1.json`: every `MOE_CACHE_*` / `LLAMA_ARG_*` name in bin/ and planner/ (names only). A new or dropped name prints a drift NOTE (not a failure: Python is the truth until cut-over); `--write-env` records it. A.2a adds per name: type, parse rule (env_on, flag, int), default. Also read: XDG_CACHE_HOME, LOCALAPPDATA |
+| C1c state tree | defined (A.2a list, A.2e checks) | the files a plan reads: load records, learned room ceilings and overheads, profiles/*.usage, never_list.json, models.json, plan files, install.json / .installed (own_cache), the GGUF tensor cache. The goldens run with none of them |
+| C1d llama-server texts | defined (A.2b) | the real `--help`, `--version` and `--list-devices` output per supported llama.cpp pin and backend (CUDA, Vulkan, CPU; Linux and Windows), as a corpus; parity runs over the corpus, not only the two strings the goldens fake |
+| GGUF header | frozen (by the two headers) | header and tensor table only; the file size counts, the weights are never read |
+
+## C2 plan JSON (`--plan-json`) — frozen
+
+`LaunchPlan.to_dict()`. Schema: `contract/launch_plan.v1.schema.json`; Rust types: `crates/mc-contract` (`LaunchPlan`, `PlanFile`, `SettingRow`,
+`Autotune`, `Floor`). 24 keys always present, `approx` and `floor` when those steps ran. The plan file block (`settings`) has schema 1 and one row per
+decided setting `{setting, value, source, why, class}`; source is one of probe / measured / constant / user / llama. An unknown, missing or retyped key
+fails both checks; the Python check also refuses four mutated plans (so it cannot pass everything).
+
+There is no `--dry-run --json` flag: the JSON form is `--plan-json`, and the Rust binary keeps that name.
+
+**Key order and number type (F5a).** On `--plan-json` stdout they are not part of v1 (C5 decides). In the plan file written to disk (`--plan-file`,
+`<cache>/plans/port-PORT.json`) they are: Rust writes the same key order, the same int/float type per value, and the same JSON formatting as Python's
+`json.dump` call there (checked in A.2e5).
+
+## C3 dry-run text — frozen
+
+`--dry-run` prints the reasons (stdout), the Windows job-limit note, the command line (PowerShell form on Windows), then the warnings (stderr).
+`dry_run_lines` equals those lines (non-empty ones, in order). A refusal prints no plan and exactly one `SystemExit: <message>` line, rc 1. Text is
+compared byte for byte: 246 distinct reason/warning lines (113 templates) in the 252 runs.
+
+**Interleaved stream (F5b).** Each bundle also records `[["out"|"err", text], ...]` in write order (Python's writes to its stdout and stderr buffers, in
+process; the terminal's own merge of two pipes may differ). Rust must give the same write sequence. The Python test checks the stream's stdout part; the
+Rust test checks both parts of both runs.
+
+## C4 child-call log — recorded, not yet a parity rule
+
+The commands the launcher runs while planning, in order. In the 252 runs they are `llama-server --help` (0-4 per dry run; 22 dry runs make no call) and `llama-server --version` once per process
+(the first case's dry run, synth and twin `linux/plain_ram12`), and
+the list depends on in-process memos and the case order (the bundles run each case's dry run first, as the golden test does; 2 bundles' `--plan-json`
+calls differ from their dry run's). A Rust run is a fresh process per case, so C4 is defined **per fresh process**: A.2f records Python one case per
+process and compares that list.
+
+## C5 equality ("field-identical") — frozen
+
+Two outputs are field-identical when, after the path masks, their JSON values are equal: same keys (order free), same values, an integer equals a float
+of the same value (24000000000 == 24e9), **a boolean never equals a number** (stricter than Python's ==, where True == 1), text byte-identical.
+`field_identical` in `tests/launch_plan_contract_test.py` and `mc_contract::field_identical` are the two forms.
+
+**Masks (F6).** Exactly three, applied as plain string replacement to every text and plan string: the model's full path → `<MODEL>`, the case's temp
+folder → `<TMP>`, the checkout root → `<HERE>`. The test proves them complete (the same case with the model and temp folder in two other folders gives
+the same masked plan, for all 117 synthetic cases that give a plan) and not hiding (the same cases with the model under another file name differ).
+Integers and floats compare exactly in both forms (2^53 + 1 is not 2^53.0).
+
+**Python as the oracle (F22).** Every bundle records the Python version that made it (3.14.10 for v1). Known places where Python and Rust differ on
+the same formula, to be matched on purpose (found by the A.2d differential check, not by these 252 runs): `round()` is half-to-even; `//` floors
+(Rust `/` truncates for negatives); `sum()` of floats is compensated from Python 3.12; `sorted` is stable and dicts keep insertion order (no
+`sort_unstable`, no HashMap iteration in output); float text is Python `repr`/`format` (`str(1.0)` = `1.0`); paths with spaces, non-ASCII, UNC and long
+Windows paths, `\` vs `/` in printed text.
+
+## What the Rust side checks today
+
+`cargo test`: the committed samples (checked current by the Python test) and the facts files round-trip through the typed structs; four mutated plans
+are refused; with `MC_BUNDLES=DIR` (from `--emit DIR`) every bundle parses, its plan round-trips field-identically and its streams hold its stdout and
+stderr. Without `MC_BUNDLES` the bundle test is skipped locally and **fails when `CI` is set**. The dry-run text, the child calls and the facts are not
+compared against a Rust run yet: there is no Rust planner (A.2). Values typed loosely as JSON today (to be typed in A.2e): `approx` (in none of the 234
+plans), `autotune.picked/changed/rows/total_s/budget_s/tuned_at/prompt_tokens/decode_tokens`, the `floor` lists, each setting row's `value`.
+
+**Windows (critic b6568ea4 F8).** The test is in `tools/run_quick_tests.sh` (Linux CI); it is not in `windows.yml` yet and has not been run on Windows.
+
+**Not done yet:** a test that `tools/set_version.sh` keeps the binary's version equal to `VERSION` (the binary reads it at build time); the crate licence
+list (serde, serde_json and their dependencies: MIT or Apache-2.0, to be listed in A.3i).
+
+## C6 behaviour traces — defined (A.3)
+
+Runtime behaviour outside the dry run, recorded from Python against a scripted fake llama-server and replayed on Rust: the out-of-memory re-plan,
+the cache fallback command, ready-time learning, the Ctrl-C ladder, exit status 128 + signal, the environment handed to the child (LD_PRELOAD ...), log
+pass-through. A trace is argv, env, signals sent, exit codes, the interleaved stream.
+
+## C7 state-file compatibility — defined (A.2a / A.2e)
+
+During the opt-in release and for a rollback both launchers read and write the same files (load records, room ceilings and learned overheads,
+`gguf_tensors_v1.json`, XUSE profiles, plan files). Each format gets a spec and cross-read tests both ways (Python writes, Rust reads, and back).
+
+## Cut-over
+
+Python stays the truth until every item of the track plan's cut-over rule holds. A Python change to the plan shape changes the schema here in the same
+branch (version 2 and a line below).
+
+## Change log
+
+| Version | Date | Change |
+|---|---|---|
+| 1 | 2026-12-25 | frozen from the 252 runs at experimental 91042e91; review fixes F1-F6, F22 (env names, interleaved stream, dry-run tied to goldens, masks test, bool rule, oracle version); critic b6568ea4 fixes: C4 per fresh process, dry-run checks on every run, facts +2, env names only and a drift note, all synthetic cases in the mask test, samples checked current, exact int/float compare in Rust |

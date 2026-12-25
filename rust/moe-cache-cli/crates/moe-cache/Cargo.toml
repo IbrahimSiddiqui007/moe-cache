@@ -1,0 +1,15 @@
+[package]
+name = "moe-cache"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "moe-cache launcher (Rust port, Track A scaffold)"
+
+[[bin]]
+name = "moe-cache"
+path = "src/main.rs"
+
+[dependencies]
+mc-contract = { path = "../mc-contract" }
+serde_json.workspace = true
