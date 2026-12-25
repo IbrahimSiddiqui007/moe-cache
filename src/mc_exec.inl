@@ -87,10 +87,12 @@ ggml_vec_dot_t fast_iq3_dot() {
         bool vnni = false;
         const char * e = getenv("MOE_CACHE_FAST_KERNELS");
         const char * k = getenv("MOE_CACHE_IQ3_KERNEL");
-        if (mcenv::is_off(e) || mcenv::is_off(k) || !fastk3::usable(vnni, mcenv::is_yes_word(k))) {     // TRAPS-D: off / false / no as 0
+        const bool avx512 = fastk3::usable_avx512();
+        if (mcenv::is_off(e) || mcenv::is_off(k) || (!avx512 && !fastk3::usable(vnni, mcenv::is_yes_word(k)))) {     // TRAPS-D: off / false / no as 0
             return (ggml_vec_dot_t) nullptr;
         }
-        const ggml_vec_dot_t mine = vnni ? (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_vnni : (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx2;
+        const ggml_vec_dot_t mine = avx512 ? (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx512
+                                           : (vnni ? (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_vnni : (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx2);
         // bit-identical only to upstream's AVX2 function: compare with the running library's own on random blocks first, as for Q2_0 (a llama.cpp
         // built without AVX2, or a later change to that kernel, would otherwise give other tokens than stock without a word; audit 2026-10-29 N3)
         const ggml_type_traits_cpu * tt = cpu_traits(GGML_TYPE_IQ3_XXS);
@@ -130,6 +132,9 @@ exec_multi_t fast_iq3_multi() {
         const ggml_vec_dot_t one = fast_iq3_dot();
         if (!one || !multi_col_enabled()) {
             return (exec_multi_t) nullptr;
+        }
+        if (one == (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx512) {
+            return (exec_multi_t) fastk3::multi_iq3_xxs_avx512;
         }
         return one == (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_vnni ? (exec_multi_t) fastk3::multi_iq3_xxs_vnni : (exec_multi_t) fastk3::multi_iq3_xxs_avx2;
     }();

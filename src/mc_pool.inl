@@ -156,9 +156,12 @@ struct exec_pool_t {
             if (ng && g_empty && pool) {
                 pool->ccd_stolen.fetch_add((uint64_t) (c1 - c0), std::memory_order_relaxed);
             }
+            int ti_idx = c0 / j->nch;
+            int ch_idx = c0 % j->nch;
             for (int c = c0; c < c1; c++) {
-                const exec_task_t & t = j->tasks[ng ? j->gtask[g][c / j->nch] : c / j->nch];
-                const int64_t r0 = (int64_t) (c % j->nch) * j->chunk;
+                const exec_task_t & t = j->tasks[ng ? j->gtask[g][ti_idx] : ti_idx];
+                const int64_t r0 = (int64_t) ch_idx * j->chunk;
+                if (++ch_idx == j->nch) { ch_idx = 0; ti_idx++; }
                 const int64_t r1 = std::min<int64_t>(r0 + j->chunk, t.rows);
                 if (mcabort::stop_requested(mcabort::global())) {   // SERVER-012: cancelled request: skip the chunk (counted as done so the barrier ends); the graph returns ABORTED
                     fin++;
@@ -202,6 +205,9 @@ struct exec_pool_t {
                     wh.k = 0;
 #endif
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
+#if defined(__x86_64__)
+                        if (r + 2 < r1) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); }
+#endif
 #ifdef _WIN32
                         wh.r = r;
                         wh.dst = &dst0[r];
@@ -215,6 +221,9 @@ struct exec_pool_t {
                     wh.k = -1;
 #endif
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
+#if defined(__x86_64__)
+                        if (r + 2 < r1) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); }
+#endif
                         float * outs[EXEC_MAXCOL];
                         for (int k = 0; k < t.ncol; k++) outs[k] = &t.dsts[k][r];
 #ifdef _WIN32
@@ -225,6 +234,9 @@ struct exec_pool_t {
                     }
                 } else {
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
+#if defined(__x86_64__)
+                        if (r + 2 < r1) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); }
+#endif
 #ifdef _WIN32
                         wh.r = r;
 #endif

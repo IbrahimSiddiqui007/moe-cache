@@ -14,6 +14,7 @@ namespace fastk3 {
 
 #define FASTK3 __attribute__((target("avx2,fma,f16c")))
 #define FASTK3_VNNI __attribute__((target("avx2,fma,f16c,avxvnni")))
+#define FASTK3_AVX512 __attribute__((target("avx512f,avx512bw,avx512vl,avx512vbmi,avx512vnni,fma,f16c")))
 
 inline const uint64_t * signs_table() {   // 8 sign bytes (+1 / -1) per 7-bit index, same as llama.cpp's keven_signs_q2xs
     static const struct T {
@@ -137,6 +138,123 @@ inline void vec_dot_iq3_xxs_avx2(int n, float * s, size_t, const void * vx, size
 using multi_dot_t = void (*)(int n, int ncol, float * const * s, const void * vx, const void * const * vy);
 FASTK3_VNNI inline void multi_iq3_xxs_vnni(int n, int ncol, float * const * s, const void * vx, const void * const * vy) { FASTK3_IQ3_MULTI_BODY(true) }
 FASTK3 inline void multi_iq3_xxs_avx2(int n, int ncol, float * const * s, const void * vx, const void * const * vy) { FASTK3_IQ3_MULTI_BODY(false) }
+
+// Zen 4 / AVX-512VBMI + AVX-512VNNI IQ3_XXS kernel:
+//   - Eliminates all sign memory gathers by keeping KSIGNS_IQ2XS[128] in two ZMM registers (vpermt2b)
+//   - Processes 64 weights (2x32) per 512-bit VNNI step (vpdpwssd)
+//   - Reduces low+high 256-bit halves identically to FASTK3_IQ3_BODY so every float lane is bit-identical to AVX2/VNNI.
+FASTK3_AVX512 inline __mmask64 iq3_signs_mask_512(const __m512i z_lo, const __m512i z_hi, uint32_t a0, uint32_t a1) {
+    // 8 7-bit indices (4 from a0, 4 from a1) -> 8 sign-mask bytes via single vpermt2b -> exact 64-bit negate mask
+    const __m128i sh = _mm_setr_epi32(0, 7, 14, 21);
+    const __m128i m127 = _mm_set1_epi32(127);
+    const __m128i idx0 = _mm_and_si128(_mm_srlv_epi32(_mm_set1_epi32((int) a0), sh), m127);
+    const __m128i idx1 = _mm_and_si128(_mm_srlv_epi32(_mm_set1_epi32((int) a1), sh), m127);
+    const __m128i idx8 = _mm_packus_epi16(_mm_packus_epi32(idx0, idx1), _mm_setzero_si128());
+    const __m512i sbytes = _mm512_permutex2var_epi8(z_lo, _mm512_castsi128_si512(idx8), z_hi);
+    return (__mmask64) _mm_cvtsi128_si64(_mm512_castsi512_si128(sbytes));
+}
+
+FASTK3_AVX512 inline void dot_iq3_xxs_avx512(int n, float * s, const void * vx, const void * vy) {
+    const fastk::block_iq3_xxs * x = (const fastk::block_iq3_xxs *) vx;
+    const fastk::block_q8_K    * y = (const fastk::block_q8_K *) vy;
+    const __m512i z_lo = _mm512_loadu_si512((const void *) fastk::KSIGNS_IQ2XS);
+    const __m512i z_hi = _mm512_loadu_si512((const void *) (fastk::KSIGNS_IQ2XS + 64));
+    const __m512i zero = _mm512_setzero_si512();
+    const int nb = n / 256;
+    __m256 accumf = _mm256_setzero_ps();
+    for (int i = 0; i < nb; ++i) {
+        const float d = _cvtsh_ss(x[i].d) * y[i].d;
+        const uint8_t * q3 = x[i].qs;
+        const uint8_t * gas = x[i].qs + 64;
+        const int8_t * q8 = y[i].qs;
+        __m512i sumi = _mm512_setzero_si512();
+        for (int ib32 = 0; ib32 < 8; ib32 += 2) {
+            const __m512i q8_64 = _mm512_loadu_si512((const void *) q8);
+            q8 += 64;
+            uint32_t aux32[2];
+            memcpy(aux32, gas, 8);
+            gas += 8;
+            const __m512i g = _mm512_i32gather_epi32(_mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i *) q3)), (const int *) fastk::IQ3XXS_GRID, 4);
+            q3 += 16;
+            const __mmask64 neg = iq3_signs_mask_512(z_lo, z_hi, aux32[0], aux32[1]);
+            const __m512i q8_signed = _mm512_mask_sub_epi8(q8_64, neg, zero, q8_64);
+            const __m512i dot = _mm512_maddubs_epi16(g, q8_signed);
+            const __m256i sc0 = _mm256_set1_epi16((short) (2 * (aux32[0] >> 28) + 1));
+            const __m256i sc1 = _mm256_set1_epi16((short) (2 * (aux32[1] >> 28) + 1));
+            const __m512i sc = _mm512_inserti64x4(_mm512_castsi256_si512(sc0), sc1, 1);
+            sumi = _mm512_dpwssd_epi32(sumi, dot, sc);
+        }
+        const __m256i sumi_lo = _mm512_castsi512_si256(sumi);
+        const __m256i sumi_hi = _mm512_extracti64x4_epi64(sumi, 1);
+        accumf = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(_mm256_add_epi32(sumi_lo, sumi_hi)), accumf);
+    }
+    __m128 r = _mm256_extractf128_ps(accumf, 1);
+    r = _mm_add_ps(r, _mm256_castps256_ps128(accumf));
+    r = _mm_add_ps(r, _mm_movehl_ps(r, r));
+    r = _mm_add_ss(r, _mm_movehdup_ps(r));
+    *s = 0.25f * _mm_cvtss_f32(r);
+}
+
+inline void vec_dot_iq3_xxs_avx512(int n, float * s, size_t, const void * vx, size_t, const void * vy, size_t, int) {
+    dot_iq3_xxs_avx512(n, s, vx, vy);
+}
+
+FASTK3_AVX512 inline void multi_iq3_xxs_avx512(int n, int ncol, float * const * s, const void * vx, const void * const * vy) {
+    const fastk::block_iq3_xxs * x = (const fastk::block_iq3_xxs *) vx;
+    const __m512i z_lo = _mm512_loadu_si512((const void *) fastk::KSIGNS_IQ2XS);
+    const __m512i z_hi = _mm512_loadu_si512((const void *) (fastk::KSIGNS_IQ2XS + 64));
+    const __m512i zero = _mm512_setzero_si512();
+    const int nb = n / 256;
+    __m256 accumf[8];
+    for (int k = 0; k < ncol; k++) accumf[k] = _mm256_setzero_ps();
+    for (int i = 0; i < nb; ++i) {
+        const float xd = _cvtsh_ss(x[i].d);
+        const uint8_t * q3 = x[i].qs;
+        const uint8_t * gas = x[i].qs + 64;
+        __m512i G[4], SC[4];
+        __mmask64 NEG[4];
+        for (int p = 0; p < 4; p++) {
+            uint32_t aux32[2];
+            memcpy(aux32, gas, 8);
+            gas += 8;
+            G[p] = _mm512_i32gather_epi32(_mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i *) q3)), (const int *) fastk::IQ3XXS_GRID, 4);
+            q3 += 16;
+            NEG[p] = iq3_signs_mask_512(z_lo, z_hi, aux32[0], aux32[1]);
+            const __m256i sc0 = _mm256_set1_epi16((short) (2 * (aux32[0] >> 28) + 1));
+            const __m256i sc1 = _mm256_set1_epi16((short) (2 * (aux32[1] >> 28) + 1));
+            SC[p] = _mm512_inserti64x4(_mm512_castsi256_si512(sc0), sc1, 1);
+        }
+        for (int k = 0; k < ncol; k++) {
+            const fastk::block_q8_K * y = (const fastk::block_q8_K *) vy[k];
+            const float d = xd * y[i].d;
+            const int8_t * q8 = y[i].qs;
+            __m512i sumi = _mm512_setzero_si512();
+            for (int p = 0; p < 4; p++) {
+                const __m512i q8_64 = _mm512_loadu_si512((const void *) q8);
+                q8 += 64;
+                const __m512i q8_signed = _mm512_mask_sub_epi8(q8_64, NEG[p], zero, q8_64);
+                sumi = _mm512_dpwssd_epi32(sumi, _mm512_maddubs_epi16(G[p], q8_signed), SC[p]);
+            }
+            const __m256i sumi_lo = _mm512_castsi512_si256(sumi);
+            const __m256i sumi_hi = _mm512_extracti64x4_epi64(sumi, 1);
+            accumf[k] = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(_mm256_add_epi32(sumi_lo, sumi_hi)), accumf[k]);
+        }
+    }
+    for (int k = 0; k < ncol; k++) {
+        __m128 r = _mm256_extractf128_ps(accumf[k], 1);
+        r = _mm_add_ps(r, _mm256_castps256_ps128(accumf[k]));
+        r = _mm_add_ps(r, _mm_movehl_ps(r, r));
+        r = _mm_add_ss(r, _mm_movehdup_ps(r));
+        *s[k] = 0.25f * _mm_cvtss_f32(r);
+    }
+}
+
+inline bool usable_avx512() {
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+           __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vbmi") &&
+           __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("f16c");
+}
 
 // Intel CPU with AVX2 + FMA + F16C (and AVX-VNNI for the faster version); MOE_CACHE_FAST_KERNELS=0 turns it off with the other kernels.
 // any_vendor (MOE_CACHE_IQ3_KERNEL=1) drops the Intel check: the result is bit-identical anyway, only the speed on AMD is unmeasured (Zen 4 gathers
