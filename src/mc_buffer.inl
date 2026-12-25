@@ -5,6 +5,28 @@ namespace {
 
 // ---- buffer type ----
 
+// LAUNCHER-1716: memory of the GPU device's host buffer type (pinned host memory) is counted by Windows as "Shared GPU memory" of the process,
+// so a spill check that reads that counter must subtract it. Every such buffer of ours goes through these two, and each allocation prints its size
+// and the running total at the normal log level (llama.cpp's own Vulkan_Host buffers are summed by the launcher from llama's buffer lines).
+std::atomic<size_t> g_pinned_bytes{0};
+
+void pinned_note(ggml_backend_buffer_t b, const char * what) {
+    if (!b) {
+        return;
+    }
+    const size_t n = ggml_backend_buffer_get_size(b);
+    const size_t t = g_pinned_bytes.fetch_add(n) + n;
+    fprintf(stderr, "moe-cache: pinned host buffer: +%.2f MiB for %s, plugin total %.2f MiB\n", n / 1048576.0, what, t / 1048576.0);
+}
+
+void pinned_free(ggml_backend_buffer_t b) {
+    if (!b) {
+        return;
+    }
+    g_pinned_bytes.fetch_sub(ggml_backend_buffer_get_size(b));
+    ggml_backend_buffer_free(b);
+}
+
 struct moe_cache_buffer_ctx {
     void * base;
     size_t size;
@@ -136,7 +158,7 @@ void buf_free(ggml_backend_buffer_t buffer) {
         S().forget_range((const char *) c->base, c->size);
     }
     if (c->pin) {
-        ggml_backend_buffer_free(c->pin);
+        pinned_free(c->pin);
     } else {
         plat::mem_release(c->base, c->size);
     }
@@ -250,6 +272,9 @@ ggml_backend_buffer_t buft_alloc(ggml_backend_buffer_type_t buft, size_t size) {
             }
         } else if (getenv("GGML_SCHED_HANDOVER") && atoi(getenv("GGML_SCHED_HANDOVER")) >= 2) {
             fprintf(stderr, "moe-cache: GGML_SCHED_HANDOVER: compute buffer %.1f MiB in pinned memory of %s\n", size / 1048576.0, ggml_backend_dev_name(d));
+        }
+        if (pin) {
+            pinned_note(pin, "a hand-over compute buffer");
         }
     }
     void * p = pin ? ggml_backend_buffer_get_base(pin) : plat::mem_reserve(size);
