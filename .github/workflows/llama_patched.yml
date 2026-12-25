@@ -58,6 +58,10 @@ jobs:
         run: |
           python -m pip install --retries 8 --timeout 60 --quiet -e llama.cpp/gguf-py   # numpy, tqdm, pyyaml, requests as the pinned gguf-py asks
           python -I tests/qsa_graft_indexer_test.py --gguf-py llama.cpp/gguf-py
+      - name: The arch kit's touch points against the pinned tree (TOOLS-1768; model-free; a pin move that changes where an architecture is registered fails here)
+        if: matrix.variant == 'patched'
+        shell: bash
+        run: ARCH_KIT_LLAMA_SRC=llama.cpp python -I tests/arch_kit_test.py
       - name: The pinned release's prebuilt web UI, fetched with retries before the build (TOOLS-1663; llama.cpp's own fetch tries once)
         shell: bash
         run: tools/ci/prefetch_llama_ui.sh llama.cpp/build "$HF_UI_VERSION"

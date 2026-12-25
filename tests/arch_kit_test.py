@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""tests for patches/arch_kit (TOOLS-1768): the parity math, the dump reader and touch_points.py. numpy only, no model.
+
+  python3 tests/arch_kit_test.py                     # synthetic arrays + a fake llama.cpp tree
+  ARCH_KIT_LLAMA_SRC=/path/llama.cpp python3 tests/arch_kit_test.py   # also: touch_points finds every MUST site in a real tree
+"""
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KIT = os.path.join(HERE, "..", "patches", "arch_kit")
+sys.path.insert(0, KIT)
+import arch_kit_report as rep  # noqa: E402
+
+FAILS = []
+
+
+def check(cond, what):
+    print(("ok   " if cond else "FAIL ") + what)
+    if not cond:
+        FAILS.append(what)
+
+
+def make_pair(n_layer=3, T=8, E=16, V=50, seed=0):
+    rng = np.random.default_rng(seed)
+    ref = {"tok_embd_out": rng.normal(size=(T, E)).astype(np.float32)}
+    for il in range(n_layer):
+        for p in rep.LAYER_PROBES:
+            shape = (T, 2, E // 2) if p in ("Qcur_normed", "Kcur_normed") else (T, E)
+            ref[f"{p}-{il}"] = rng.normal(size=shape).astype(np.float32)
+    ref["result_norm"] = rng.normal(size=(T, E)).astype(np.float32)
+    ref["logits"] = (rng.normal(size=(T, V)) * 3).astype(np.float32)
+    test = {k: v.copy() for k, v in ref.items()}
+    return ref, test
+
+
+def t_identical():
+    ref, test = make_pair()
+    v = rep.judge(ref, test, 3)
+    check(v.passed and v.kld_max == 0.0 and v.top1 == 1.0 and v.first_over is None, "identical arrays PASS with KLD 0")
+
+
+def t_kld_value():
+    # two-token vocab: P = softmax([0, 0]) = (.5, .5), Q = softmax([0, log 3]) = (.25, .75): KL = .5 ln 2 + .5 ln(2/3)
+    r = np.array([[0.0, 0.0]], dtype=np.float32)
+    t = np.array([[0.0, math.log(3.0)]], dtype=np.float32)
+    k = rep.kld_per_position(r, t)[0]
+    want = 0.5 * math.log(0.5 / 0.25) + 0.5 * math.log(0.5 / 0.75)
+    check(abs(k - want) < 1e-7, f"KLD matches the closed form (float32 input) ({k:.9f} vs {want:.9f})")
+    check(rep.kld_per_position(r, r)[0] == 0.0, "KLD of a distribution with itself is 0")
+    big = np.array([[1000.0, 0.0]], dtype=np.float32)
+    check(np.isfinite(rep.kld_per_position(big, big[:, ::-1].copy())[0]), "KLD is finite for large logits (log-softmax, no overflow)")
+
+
+def t_first_divergence():
+    ref, test = make_pair()
+    test["ffn_norm-1"] = test["ffn_norm-1"] * 1.01
+    for p in ["ffn_out-1", "l_out-1", "attn_norm-2", "l_out-2", "result_norm"]:
+        test[p] = test[p] + 0.1
+    test["logits"] = test["logits"] + np.random.default_rng(1).normal(size=test["logits"].shape).astype(np.float32)
+    v = rep.judge(ref, test, 3)
+    check(not v.passed and v.first_over == "ffn_norm-1", f"first divergence named in graph order (got {v.first_over})")
+    txt = rep.format_report(v)
+    check("first divergence: ffn_norm-1" in txt and "last probe still matching: ffn_inp-1" in txt, "report names the probe and the last good one")
+    check(rep.HINTS["ffn_norm"].split(":")[0] in txt, "report carries the hint for the probe")
+
+
+def t_small_noise_passes():
+    ref, test = make_pair()
+    rng = np.random.default_rng(2)
+    for k in test:
+        test[k] = (test[k] * (1 + rng.normal(size=test[k].shape) * 1e-7)).astype(np.float32)
+    v = rep.judge(ref, test, 3)
+    check(v.passed, f"float32 rounding noise passes (max KLD {v.kld_max:.2e}, first over {v.first_over})")
+
+
+def t_tolerance_edges():
+    ref, test = make_pair()
+    test["logits"] = test["logits"].copy()
+    test["logits"][3] += np.linspace(0, 0.2, test["logits"].shape[1]).astype(np.float32)
+    v = rep.judge(ref, test, 3)
+    check(not v.passed and any("max KLD" in r for r in v.reasons) and v.kld_argmax == 3, "a single bad position fails on max KLD and names it")
+    ref2, test2 = make_pair()
+    ref2["logits"] = ref2["logits"] * 0.01
+    test2["logits"] = ref2["logits"].copy()
+    v2 = rep.judge(ref2, test2, 3)
+    check(not v2.passed and any("too flat" in r for r in v2.reasons), "flat reference logits fail (the KLD bar would say little)")
+
+
+def t_shape_and_missing():
+    ref, test = make_pair()
+    test["l_out-2"] = test["l_out-2"][:-1]
+    del test["Qcur_normed-0"]
+    test["extra-0"] = np.zeros(3, dtype=np.float32)
+    v = rep.judge(ref, test, 3)
+    check(not v.passed and v.first_over == "l_out-2" and any("shape differs at l_out-2" in r for r in v.reasons),
+          "a shape mismatch fails at its probe, never reshaped")
+    check("Qcur_normed-0" in v.not_compared and "extra-0" in v.not_compared, "one-sided probes are listed as not compared")
+
+
+def t_load_dump():
+    with tempfile.TemporaryDirectory() as d:
+        T, E, V = 4, 6, 10
+        rng = np.random.default_rng(3)
+        logits = rng.normal(size=(T, V)).astype(np.float32)
+        logits.tofile(os.path.join(d, "logits.f32"))
+        a = rng.normal(size=(T, E)).astype(np.float32)
+        a.tofile(os.path.join(d, "l_out-0.f32"))
+        q = rng.normal(size=(T, 2, 3)).astype(np.float32)
+        q.tofile(os.path.join(d, "Qcur_normed-0.f32"))
+        logits.tofile(os.path.join(d, "result_output.f32"))
+        idx = {"n_tokens": T, "n_vocab": V, "tensors": {"l_out-0": {"type": "f32", "shape": [T, E]},
+               "Qcur_normed-0": {"type": "f32", "shape": [T, 2, 3]}, "result_output": {"type": "f32", "shape": [T, V]}}, "skipped": []}
+        with open(os.path.join(d, "index.json"), "w") as f:
+            json.dump(idx, f)
+        arrs, _ = rep.load_dump(d)
+        check(np.array_equal(arrs["l_out-0"], a) and np.array_equal(arrs["Qcur_normed-0"], q) and np.array_equal(arrs["logits"], logits),
+              "dump reader: shapes slowest-first, values exact")
+        check("result_output" not in arrs, "result_output folded into logits")
+        idx["tensors"]["l_out-0"]["shape"] = [T, E + 1]
+        with open(os.path.join(d, "index.json"), "w") as f:
+            json.dump(idx, f)
+        try:
+            rep.load_dump(d)
+            check(False, "dump reader refuses a size that does not match the index")
+        except ValueError:
+            check(True, "dump reader refuses a size that does not match the index")
+
+
+FAKE = {
+    "src/llama-arch.h": "enum llm_arch {\n    LLM_ARCH_FOO,\n    LLM_ARCH_UNKNOWN,\n};\n",
+    "src/llama-arch.cpp": '    { LLM_ARCH_FOO,             "foo"              },\n',
+    "src/llama-model.cpp": "        case LLM_ARCH_FOO:\n            return new llama_model_foo(params);\n"
+                           "    switch (arch) {\n        case LLM_ARCH_FOO:\n            return LLAMA_ROPE_TYPE_NEOX;\n",
+    "src/models/models.h": "struct llama_model_foo : public llama_model_base {\n    llama_model_foo(const struct llama_model_params & params) : llama_model_base(params) {}\n};\n"
+                           "struct llama_model_bar : public llama_model_foo {\n};\n",
+    "src/models/foo.cpp": '#include "models.h"\nvoid llama_model_foo::load_arch_hparams(llama_model_loader & ml) {\n}\n',
+    "gguf-py/gguf/constants.py": "class MODEL_ARCH(IntEnum):\n    FOO              = auto()\n\nMODEL_ARCH_NAMES = {\n    MODEL_ARCH.FOO:              \"foo\",\n}\n"
+                                 "MODEL_TENSORS = {\n    MODEL_ARCH.FOO: [\n    ],\n}\n",
+    "conversion/foo.py": '@ModelBase.register("FooForCausalLM")\n# a comment between decorators\n@ModelBase.example("x")\nclass FooModel(TextModel):\n    model_arch = gguf.MODEL_ARCH.FOO\n',
+    "conversion/__init__.py": 'TEXT_MODEL_MAP: dict[str, str] = {\n    "FooForCausalLM": "foo",\n}\nMMPROJ_MODEL_MAP: dict[str, str] = {\n    "FooForCausalLM": "foo_mm",\n}\n',
+    "tests/test-llama-archs.cpp": "    if (arch == LLM_ARCH_FOO) {\n",
+    "convert_hf_to_gguf.py": "# nothing\n",
+}
+
+
+def t_touch_points_fake():
+    with tempfile.TemporaryDirectory() as d:
+        for rel, text in FAKE.items():
+            os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+            with open(os.path.join(d, rel), "w") as f:
+                f.write(text)
+        r = subprocess.run([sys.executable, os.path.join(KIT, "touch_points.py"), "--llama-src", d, "--like", "foo", "--new", "baz"],
+                           capture_output=True, text=True)
+        out = r.stdout
+        check(r.returncode == 0 and "NOT FOUND" not in out, f"touch_points finds every MUST site in the fake tree (exit {r.returncode})")
+        must = out.split("## DECIDE")[0]
+        decide = out.split("## DECIDE")[1].split("## CHILD")[0]
+        child = out.split("## CHILD")[1]
+        for label in ["enum value", "name table", "factory", "class declaration", "model file", "gguf-py arch name",
+                      "gguf-py tensor list", "gguf-py enum", "converter class", "converter lazy map", "HF architecture names"]:
+            check(f"**{label}" in must, f"touch_points MUST lists: {label}")
+        check("src/llama-model.cpp:4" in decide and "tests/test-llama-archs.cpp:1" in decide, "rope-type case and test case go to DECIDE")
+        check("src/llama-model.cpp:1" not in decide, "the factory's own case line is not repeated in DECIDE")
+        check("llama_model_bar : public llama_model_foo" in child, "a class built on the like goes to CHILD")
+        check("foo_mm" not in must, "the mmproj map is not the text converter's lazy map")
+        os.remove(os.path.join(d, "gguf-py/gguf/constants.py"))
+        os.makedirs(os.path.join(d, "gguf-py/gguf"), exist_ok=True)
+        with open(os.path.join(d, "gguf-py/gguf/constants.py"), "w") as f:
+            f.write("# layout changed\n")
+        r = subprocess.run([sys.executable, os.path.join(KIT, "touch_points.py"), "--llama-src", d, "--like", "foo"], capture_output=True, text=True)
+        check(r.returncode == 1 and "NOT FOUND" in r.stdout, "a missing MUST site exits 1 (a pin move that changes the layout is caught)")
+
+
+def t_touch_points_real():
+    src = os.environ.get("ARCH_KIT_LLAMA_SRC")
+    if not src:
+        print("skip touch_points on a real tree (set ARCH_KIT_LLAMA_SRC)")
+        return
+    for like in ["qwen3", "llama", "qwen2", "gemma3", "qwen3moe", "deepseek2"]:
+        r = subprocess.run([sys.executable, os.path.join(KIT, "touch_points.py"), "--llama-src", src, "--like", like], capture_output=True, text=True)
+        check(r.returncode == 0, f"touch_points on the real tree: every MUST site of {like} found")
+
+
+def t_kit_files():
+    for f in ["README.md", "ADD_ARCH.md", "parity.py", "touch_points.py", "make_tiny.py", "convert_dummy_vocab.py",
+              "arch_kit_report.py", "dump/arch_kit_dump.cpp", "template/model.cpp.tmpl"]:
+        check(os.path.exists(os.path.join(KIT, f)), f"kit file exists: {f}")
+
+
+if __name__ == "__main__":
+    for fn in [t_identical, t_kld_value, t_first_divergence, t_small_noise_passes, t_tolerance_edges, t_shape_and_missing,
+               t_load_dump, t_touch_points_fake, t_touch_points_real, t_kit_files]:
+        fn()
+    print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failure(s)")
+    sys.exit(1 if FAILS else 0)
