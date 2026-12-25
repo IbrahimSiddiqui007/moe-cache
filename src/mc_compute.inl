@@ -721,7 +721,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
                 g_vram_watch.end_prompt();
             }
             s.cur_scan = mclru::is_scan_batch(n_tok, s.scan_tokens);
-            if (s.trace_f && s.trace_prompt && n_tok > 1) {        // PREFILL-940: one histogram record per prompt batch and layer (counts fit int16: a batch is at most 32767 tokens)
+            if (s.trace_f && s.trace_prompt && n_tok > 1) {        // PREFILL-940: one histogram record per prompt batch and layer (a count saturates at 32767, it never wraps; exact up to a 32767-token ubatch)
                 std::vector<std::pair<int16_t, int16_t>> hist;
                 for (size_t e = 0; e < used.size(); e++) {
                     if (used[e] > 0) {
