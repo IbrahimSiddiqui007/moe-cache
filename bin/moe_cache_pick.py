@@ -110,17 +110,41 @@ def dedicated_vram():
     return best
 
 
-def mount_source(path, mounts_text):
-    """(source, mount point) of the longest mount holding `path`, from /proc/mounts text; ("", "") when none (LAUNCHER-1758: an NFS file is on the NFS mount, not on the root drive)."""
+def mount_source(path, mounts_text, dev_only=False):
+    """(source, mount point) of the longest mount holding `path`, from /proc/mounts text; ("", "") when none. With dev_only only mounts whose source is a /dev block device count
+    (the old rule, for stacked file systems such as ecryptfs, overlay or ZFS that sit on a local drive)."""
     real, best = os.path.realpath(path), ("", "")
     for line in mounts_text.splitlines():
         f = line.split()
-        if len(f) < 2:
+        if len(f) < 3 or (dev_only and not f[0].startswith("/dev/")):
             continue
-        mnt = f[1].replace("\\040", " ")
+        mnt = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[1])
         if (real == mnt or real.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best[1]):
-            best = (f[0], mnt)
-    return best
+            best = (f[0], mnt, f[2])
+    return best[:2] if best[1] else ("", "")
+
+
+def _mount_fstype(path, mounts_text):
+    real, best = os.path.realpath(path), ("", "")
+    for line in mounts_text.splitlines():
+        f = line.split()
+        if len(f) < 3:
+            continue
+        mnt = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[1])
+        if (real == mnt or real.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best[0]):
+            best = (mnt, f[2])
+    return best[1] or ""
+
+
+def device_for(path, mounts_text):
+    """The /dev block device behind `path`: its own mount's source when that is one; a network or memory mount has none (None: an NFS file is not on the root drive,
+    LAUNCHER-1758); any other stacked file system falls back to the longest mount that is a /dev device (the rule before LAUNCHER-1758)."""
+    src, _ = mount_source(path, mounts_text)
+    if src.startswith("/dev/"):
+        return src
+    if _mount_fstype(path, mounts_text) in mc.NOT_A_DRIVE_FS:
+        return None
+    return mount_source(path, mounts_text, dev_only=True)[0] or None
 
 
 def disk_kind(path):
@@ -139,8 +163,8 @@ def disk_kind(path):
         st = os.stat(path)
         p = os.path.realpath(f"/sys/dev/block/{os.major(st.st_dev)}:{os.minor(st.st_dev)}")
         if not os.path.exists(p):           # btrfs, overlay: st_dev is not a block device; the mount's source is
-            best = mount_source(path, open("/proc/mounts").read())
-            p = os.path.realpath(os.path.join("/sys/class/block", os.path.basename(os.path.realpath(best[0])))) if best[0].startswith("/dev/") else ""
+            dev = device_for(path, open("/proc/mounts").read())
+            p = os.path.realpath(os.path.join("/sys/class/block", os.path.basename(os.path.realpath(dev)))) if dev else ""
         for _ in range(4):                       # a partition's queue is on its parent disk; dm / md devices: their first slave
             q = os.path.join(p, "queue", "rotational")
             if os.path.isfile(q):

@@ -26,5 +26,8 @@ f = os.path.abspath(sys.executable)
 check(mc.cached_disk_kind(f) == "HDD" and mc.cached_disk_kind(f) == "HDD" and len(calls) == 1, "cached_disk_kind: asked once, then kept")
 pk.disk_kind = lambda p: None
 os.remove(os.path.join(tmp, "drive-kind.json"))
-check(mc.cached_disk_kind(f) is None and not os.path.exists(os.path.join(tmp, "drive-kind.json")), "cached_disk_kind: an unknown kind is never kept")
+calls.clear()
+pk.disk_kind = lambda p: calls.append(p) or None
+os.remove(os.path.join(tmp, "drive-kind.json"))
+check(mc.cached_disk_kind(f) is None and mc.cached_disk_kind(f) is None and len(calls) == 1, "cached_disk_kind: an unknown answer is kept too (PowerShell asked once)")
 sys.exit(1 if fails else 0)

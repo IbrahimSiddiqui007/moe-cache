@@ -138,6 +138,10 @@ if not mc.WINDOWS:          # realpath puts a drive letter in front on Windows; 
     import moe_cache_pick as _pk
     check(_pk.mount_source("/mnt/nas/m/x.gguf", _mt) == ("server:/m", "/mnt/nas") and not _pk.mount_source("/mnt/nas/m/x.gguf", _mt)[0].startswith("/dev/"),
           "mount_source: an NFS file is on the NFS mount (so disk_kind says unknown), not on the root drive")
+    _mt4 = "/dev/nvme0n1p2 / ext4 rw 0 0\n/home/a/.Private /home/a ecryptfs rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n"
+    check(_pk.device_for("/mnt/nas/x", _mt4) is None, "device_for: an NFS file has no drive (not the root drive)")
+    check(_pk.device_for("/home/a/x", _mt4) == "/dev/nvme0n1p2", "device_for: an ecryptfs home still resolves to the drive under it (no regression)")
+    check(_pk.device_for("/srv/x", _mt4) == "/dev/nvme0n1p2" and _pk.device_for("/dev/shm/x", "tmpfs /dev/shm tmpfs rw 0 0\n") is None, "device_for: a plain path, and memory")
     check(_pk.mount_source("/home/a/x", _mt) == ("/dev/nvme0n1p2", "/") and _pk.mount_source("/mnt/my disk/x", _mt) == ("/dev/sdb1", "/mnt/my disk"), "mount_source: a drive path gets its own /dev source")
     check(mc.fstype_of("/mnt/my disk/x.gguf", _mt) == "ext4", "fstype_of: a space in the mount point (\\040) is read")
     _mt2 = "/dev/sdc1 /mnt/a\\134b ext4 rw 0 0\n/dev/sdd1 /mnt/t\\011ab xfs rw 0 0\n"
@@ -145,7 +149,7 @@ if not mc.WINDOWS:          # realpath puts a drive letter in front on Windows; 
     _mt3 = "systemd-1 /mnt/nas autofs rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n"
     check(mc.fstype_of("/mnt/nas/x", _mt3) == "nfs4", "fstype_of: an automount line before the real mount: the real one wins")
     check("network share" in (mc.drive_fs_problem("/mnt/nas/x.gguf", mounts_text=_mt) or ""), "drive_fs_problem: an NFS file is no drive (no read needed)")
-    check("network share" in (mc.drive_fs_problem("/mnt/nas/x.gguf", mounts_text="systemd-1 /mnt/nas autofs rw 0 0\n") or ""), "drive_fs_problem: a mount that is still an automount point")
+    check("automount" in (mc.drive_fs_problem("/mnt/nas/x.gguf", mounts_text="systemd-1 /mnt/nas autofs rw 0 0\n") or ""), "drive_fs_problem: a mount that is still an automount point")
     check(mc.drive_fs_problem("/home/a/x.gguf", 3.2, mounts_text=_mt) is None, "drive_fs_problem: a normal drive figure passes")
     check("memory" in (mc.drive_fs_problem("/home/a/x.gguf", 40.0, mounts_text=_mt) or ""), "drive_fs_problem: 40 GB/s is taken as memory (assumed bar)")
     check("memory" in (mc.drive_fs_problem("/dev/shm/x.gguf", mounts_text=_mt) or ""), "drive_fs_problem: tmpfs")

@@ -875,7 +875,7 @@ HDD_LOAD_GBS = (0.08, 0.2)   # assumed sequential read of a hard disk, GB/s: gen
 def loading_line(model, kind=None):
     """CACHE-181: one line before llama-server starts: how much is read and a rough time. The range is from a slow SATA SSD (0.5 GB/s) to a fast NVMe
     drive (3 GB/s); a file already in the OS page cache loads faster, so it is an upper bound for a cold load, not a promise.
-    LAUNCHER-1758: `kind` is disk_kind() ('SSD', 'HDD' or None); a hard disk gets its own, slower range (the SSD range would say a minute for what takes ten)."""
+    LAUNCHER-1758: `kind` is disk_kind() ('SSD', 'HDD' or None); a hard disk gets its own, slower range (the SSD range gives the figures of a fast drive; a hard disk is slower, the real time was not measured)."""
     try:
         gb = sum(os.path.getsize(f) for f in model_parts(model)) / 1e9
     except OSError:
@@ -889,7 +889,8 @@ def loading_line(model, kind=None):
 
 
 NOT_A_DRIVE_FS = {t: "a network share" for t in ("nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "ceph", "glusterfs", "fuse.glusterfs", "afs", "lustre", "beegfs",
-                                                  "gpfs", "davfs", "fuse.davfs", "fuse.rclone", "fuse.s3fs", "fuse.gcsfuse", "fuse.juicefs", "juicefs", "autofs")}
+                                                  "gpfs", "davfs", "fuse.davfs", "fuse.rclone", "fuse.s3fs", "fuse.gcsfuse", "fuse.juicefs", "juicefs", "fuse.gvfsd-fuse")}
+NOT_A_DRIVE_FS["autofs"] = "an automount point (not mounted yet) or a share"
 NOT_A_DRIVE_FS.update({"9p": "a network or VM share", "virtiofs": "a VM share", "vboxsf": "a VM share", "vmhgfs": "a VM share", "fuse.vmhgfs-fuse": "a VM share",
                        "drvfs": "a Windows folder shared into WSL", "tmpfs": "memory", "ramfs": "memory"})
 MAX_DRIVE_GBS = 16.0         # ASSUMED bar, not measured: random 1 MiB reads above this are taken as memory (a PCIe 5 NVMe reads about 14 GB/s sequential; a tmpfs read 20.7 GB/s on the laptop,
@@ -930,7 +931,7 @@ def drive_fs_problem(path, gbs=None, mounts_text=None, remote=None):
         except OSError:
             pass
     if why:
-        return f"this file is on {why}" + (", so a read test would show that, not a drive" if why != "memory" else ", so a read test would show memory, not a drive")
+        return ("this file is in memory, so a read test would show memory, not a drive" if why == "memory" else f"this file is on {why}, so a read test would show that, not a drive")
     if gbs is not None and gbs > MAX_DRIVE_GBS:
         return f"it read {gbs:.0f} GB/s, more than a single drive is assumed to (above {MAX_DRIVE_GBS:.0f}): the file system probably answered from memory"
     return None
@@ -952,7 +953,7 @@ def _win_remote(path):
 
 def cached_disk_kind(path):
     """LAUNCHER-1758: disk_kind (SSD / HDD / None) of the drive holding `path`. Linux reads sysfs (fast). Windows starts PowerShell (about a second), so a found kind
-    is kept per drive letter in CACHE_DIR/drive-kind.json for 30 days; an unknown kind is never kept. Never raises."""
+    is kept per drive letter in CACHE_DIR/drive-kind.json for 30 days (an unknown answer too). Never raises."""
     try:
         from moe_cache_pick import disk_kind
         if not WINDOWS:
@@ -964,17 +965,24 @@ def cached_disk_kind(path):
         except (OSError, ValueError):
             d = {}
         e = d.get(letter) if isinstance(d, dict) else None
-        if isinstance(e, dict) and e.get("kind") in ("SSD", "HDD") and time.time() - float(e.get("t", 0)) < 30 * 86400:
-            return e["kind"]
+        try:
+            fresh = isinstance(e, dict) and time.time() - float(e.get("t", 0)) < 30 * 86400
+        except (TypeError, ValueError):
+            fresh = False
+        if fresh and e.get("kind") in ("SSD", "HDD", "unknown"):
+            return e["kind"] if e["kind"] != "unknown" else None       # an unknown answer is kept too: PowerShell is not started on every launch (critic e9bde103 N1)
         k = disk_kind(path)
-        if k and letter:
-            d = d if isinstance(d, dict) else {}
-            d[letter] = {"kind": k, "t": time.time()}
-            os.makedirs(CACHE_DIR, exist_ok=True)
-            tmp = f"{f}.{os.getpid()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(d, fh)
-            os.replace(tmp, f)
+        if letter:
+            try:
+                d = d if isinstance(d, dict) else {}
+                d[letter] = {"kind": k or "unknown", "t": time.time()}
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                tmp = f"{f}.{os.getpid()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(d, fh)
+                os.replace(tmp, f)
+            except OSError:
+                pass                                                 # a failed write keeps the answer
         return k
     except Exception:
         return None
