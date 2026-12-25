@@ -11734,6 +11734,9 @@ def ngram_decide(want, f):
         return False, "moe-cache: n-gram drafting off (--exact)", True
     if off_by_you:
         return False, f"moe-cache: n-gram drafting off ({'--no-ngram' if want is False else 'MOE_CACHE_NGRAM=0'})", True
+    if f.get("user_spec") and not f.get("stock") and not f.get("mtp_on"):
+        # DEFAULTS-1703 (engine-b2-1 12-25): your own --spec-type is not "off": it runs as you gave it; the launcher adds no n-gram flags of its own
+        return False, f"moe-cache: n-gram drafting not added by the launcher: {f['user_spec']} sets the speculation, and it runs as you gave it", True
     if not (NGRAM_DEFAULT_ON or asked):
         return False, "moe-cache: n-gram drafting off: off by default in this build (--ngram or MOE_CACHE_NGRAM=1 turns it on)", True
     why = None

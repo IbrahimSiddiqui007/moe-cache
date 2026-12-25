@@ -54,7 +54,7 @@ mc.NGRAM_DEFAULT_ON = True
 on, why, say = mc.ngram_decide(None, dict(base))
 check(on and say and "--no-ngram" in why and "MOE_CACHE_NGRAM=0" in why and "forecast" in why, f"default on, everything holds: on, said, with the way out and the label ({why[:90]}...)")
 for lab, over, want, needle in (("--exact", dict(exact=True), None, "--exact"), ("--no-ngram", {}, False, "--no-ngram"), ("kill switch", dict(env="0"), None, "MOE_CACHE_NGRAM=0"),
-                                ("--stock", dict(stock=True), None, "--stock"), ("user spec", dict(user_spec="your own --spec-type"), None, "left as given"), ("MTP on", dict(mtp_on=True), None, "MTP is on"),
+                                ("--stock", dict(stock=True), None, "--stock"), ("user spec", dict(user_spec="your own --spec-type"), None, "runs as you gave it"), ("MTP on", dict(mtp_on=True), None, "MTP is on"),
                                 ("MoE", dict(dense=False), None, "mixture-of-experts"), ("recurrent", dict(recurrent=True), None, "recurrent"), 
                                 ("embeddings", dict(embeddings=True), None, "embeddings"), ("no server support", dict(server_has=False), None, "ngram-simple"),
                                 ):
@@ -84,6 +84,11 @@ on, why, say = mc.ngram_decide(True, dict(base))
 check(on, "--ngram turns it on while the default is off")
 on, why, say = mc.ngram_decide(None, {**base, "env": "1"})
 check(on, "MOE_CACHE_NGRAM=1 turns it on while the default is off")
+for _dflt in (True, False):
+    mc.NGRAM_DEFAULT_ON = _dflt
+    on, why, say = mc.ngram_decide(None, {**base, "arch": "qwen3moe", "dense": False, "in_scope_hint": False, "user_spec": "your own --spec-type"})
+    check(not on and say and "runs as you gave it" in why and "drafting off" not in why, f"DEFAULTS-1703 (engine-b2-1): your own --spec-type on a MoE model (build default {'on' if _dflt else 'off'}): not called off; it runs as you gave it")
+mc.NGRAM_DEFAULT_ON = False
 on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own --spec-type"})
 check(not on and say, "--ngram with your own spec-type: refused, and said")
 
