@@ -120,7 +120,7 @@ jobs:
           ASAN_OPTIONS: "detect_leaks=0 halt_on_error=0"
         run: |
           if [ ${{ matrix.san }} = thread ]; then export METHOD=preload; else export MOE_CACHE_LIB="$(gcc -print-file-name=libasan.so):$MOE_CACHE_LIB"; fi
-          tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_san_pt.txt || true
+          tests/identity.sh granite.gguf --tokens 24 --ctx 2048 --n-cpu-moe 999 | tee identity_san_pt.txt || echo "identity.sh exit $? (the checks below decide)"
           python3 tools/ci/san_report.py ident_san_pt/plugin.log --need-active
           grep -q "moe-cache: pass-through mode" ident_san_pt/plugin.log || { echo "FAIL: the plugin did not run in pass-through mode"; exit 1; }
           grep -q "PASS" identity_san_pt.txt || { echo "FAIL: not identical under the sanitizer (pass-through)"; exit 1; }

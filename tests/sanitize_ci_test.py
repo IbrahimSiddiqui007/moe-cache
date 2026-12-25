@@ -27,4 +27,6 @@ check(re.search(r"san_report\.py \$log --rc \$rc --need-active", t) is not None,
 check(re.search(r"\|\| rc=\$\?", t) is not None, "the exit code is kept under bash -e (|| rc=$?)")
 ident = open(os.path.join(HERE, "identity.sh"), encoding="utf-8").read()
 check('[ -z "$IDENT_PASSTHROUGH" ] && ENVV+=(MOE_CACHE_SIZE_GIB=auto)' in ident, "tests/identity.sh: IDENT_PASSTHROUGH=1 leaves MOE_CACHE_SIZE_GIB out")
+check('grep "moe-cache: executor ran" "$TMP/plugin.log" || echo' in ident, "tests/identity.sh: a log with no executor line (pass-through) does not end the script under set -e before the comparison")
+check(t.count('| tee identity_san_pt.txt || echo "identity.sh exit') == 1, "the pass-through step prints identity.sh's own exit code")
 sys.exit(1 if fails else 0)
