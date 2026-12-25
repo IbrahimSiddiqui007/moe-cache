@@ -46,6 +46,7 @@ while [ $# -gt 0 ]; do
 done
 # owner E-418: a local run runs 4 tests at once by default (each in its own TMPDIR; -j 1 runs them one by one, in list order). CI (CI set) keeps 1:
 # quick.yml already splits the list into 3 shard jobs, and a runner's 4 cores are shared with the C++ checks.
+# Anything that times itself (a test with a time limit you are judging, a measurement) runs with -j 1: 4 at once share the CPU.
 if [ -z "$JOBS" ]; then
   if [ -n "$CI" ]; then JOBS=1; WHY="the default in CI"; else JOBS=4; WHY="the local default"; fi
   [ "$LIST" = 1 ] || echo "quick tests: $JOBS at once ($WHY; -j N changes it, -j 1 runs them one by one in list order)"
