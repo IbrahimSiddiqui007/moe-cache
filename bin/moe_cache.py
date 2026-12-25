@@ -2826,7 +2826,7 @@ def oom_replan_free(a, tf, mm_bytes=0):
     plan's (gguf_plan.plan_free_bytes). Reserve: the user's --gpu-margin as given; on the room the 1.0 GB retry floor (2 GB with --leave-room) and no desk reserve on top (the room
     keeps the other programs' memory and its growth reserve); else the fresh desk reserve, at least 1.0 GB (2 with --leave-room). Returns (free bytes, reserve GB)."""
     from gguf_plan import plan_free_bytes, desk_reserve_gb
-    mmb = (mm_bytes + MMPROJ_VRAM_HEADROOM) if mm_bytes else 0          # LAUNCHER-1324: the vision projector's weights and compute buffer, as gpu_room_inputs takes them off the plan's figure
+    mmb = ((mm_bytes + MMPROJ_VRAM_HEADROOM) if mm_bytes else 0) + int(getattr(a, "ngram_moe_bytes", 0) or 0)          # DEFAULTS-1703: + the MoE n-gram buffers; LAUNCHER-1324: the vision projector's weights and compute buffer, as gpu_room_inputs takes them off the plan's figure
     free, from_room = plan_free_bytes(tf[1], getattr(a, "room_gib", None), mmb)
     floor = max(1.0, LEAVE_ROOM_VRAM_GB if a.leave_room else 0)
     if a.gpu_margin is not None:
@@ -6302,6 +6302,7 @@ def gpu_room_inputs(a, machine, gpu, mm_bytes, say_desk=None, say_leave=None):
     from gguf_plan import plan_free_bytes
     fresh = plan_vram_bytes(a, machine)
     mmb = (mm_bytes + MMPROJ_VRAM_HEADROOM) if mm_bytes else 0        # MM6: the projector's weights and its compute buffer sit in VRAM too
+    mmb += int(getattr(a, "ngram_moe_bytes", 0) or 0)          # DEFAULTS-1703: a --ngram of yours on a MoE model: its output buffers, all slots
     kw = {"reserve_gb": a.gpu_margin * 2**30 / 1e9} if a.gpu_margin is not None else {}     # default: the tuner's own 0.5 GB
     desk_kw = None
     room = getattr(a, "room_gib", None)          # LAUNCHER-1133: Windows AMD / Intel, the room the card really gives (never set for the user's own --vram)
@@ -11726,15 +11727,20 @@ def ngram_user_spec(extra, env=None):
 
 def ngram_decide(want, f):
     """DECODE-1612: -> (on, one-line reason, say). want: True (--ngram), False (--no-ngram), None (default). f: the facts (see ngram_args). say: print the reason (on, or asked for and refused,
-    or turned off by you); a default-off start in or out of scope prints nothing (nothing changes). Order: your own choice, the scope conditions, then the default."""
+    or turned off by you); DEFAULTS-1703 (rule 6, main 12-25): every start says it, off included, with the reason. Order: your own choice, the scope conditions, then the default.
+    A --ngram (or MOE_CACHE_NGRAM=1) of yours is honoured on a mixture-of-experts or recurrent model too (the default there stays off: not measured), and the on line says so."""
     asked = want is True or (f.get("env") or "").strip() == "1"
     off_by_you = want is False or (f.get("env") or "").strip() == "0"
     if f.get("exact"):
-        return False, "moe-cache: n-gram drafting off (--exact)", False
+        return False, "moe-cache: n-gram drafting off (--exact)", True
     if off_by_you:
-        return False, f"moe-cache: n-gram drafting off ({'--no-ngram' if want is False else 'MOE_CACHE_NGRAM=0'})", bool(f.get("in_scope_hint"))
+        return False, f"moe-cache: n-gram drafting off ({'--no-ngram' if want is False else 'MOE_CACHE_NGRAM=0'})", True
+    if f.get("user_spec") and not f.get("stock") and not f.get("mtp_on"):
+        # DEFAULTS-1703 (engine-b2-1 12-25): your own --spec-type is not "off": it runs as you gave it; the launcher adds no n-gram flags of its own
+        return False, (f"moe-cache: n-gram drafting not added by the launcher: {f['user_spec']} sets the speculation, and it runs as you gave it"
+                       + ("; your --spec-type wins over --ngram (one speculation setting at a time)" if asked else "")), True
     if not (NGRAM_DEFAULT_ON or asked):
-        return False, "n-gram drafting is off by default in this build (--ngram or MOE_CACHE_NGRAM=1 turns it on)", False
+        return False, "moe-cache: n-gram drafting off: off by default in this build (--ngram or MOE_CACHE_NGRAM=1 turns it on)", True
     why = None
     if f.get("stock"):
         why = "--stock is the comparison arm"
@@ -11742,10 +11748,10 @@ def ngram_decide(want, f):
         why = f"speculation is set by {f['user_spec']}: left as given"
     elif f.get("mtp_on"):
         why = "MTP is on (the two were not measured together)"
-    elif not f.get("dense"):
-        why = "a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there)"         # DEFAULTS-1613 (main 12-21): dense models of any architecture only
-    elif f.get("recurrent"):
-        why = "the model has recurrent / hybrid layers (not measured)"
+    elif not f.get("dense") and not asked:
+        why = "a mixture-of-experts model (each drafted token reads more experts; MTP is the drafting there; --ngram turns it on anyway)"         # DEFAULTS-1613 (main 12-21): dense models of any architecture only
+    elif f.get("recurrent") and not asked:
+        why = "the model has recurrent / hybrid layers (not measured; --ngram turns it on anyway)"
     elif f.get("embeddings"):
         why = "an embeddings / rerank server"
     elif not f.get("server_has"):
@@ -11754,25 +11760,77 @@ def ngram_decide(want, f):
     # finds a match, so text with no repeats costs little (chat / extract / rewrite 0.98-1.00x measured)
     if why:
         # DEFAULTS-1613: with the default on, a model of the measured kind (qwen3, not recurrent) that loses it says why (a default the user would have had); other models stay quiet
-        return False, f"moe-cache: n-gram drafting off: {why}", bool(asked) or bool(NGRAM_DEFAULT_ON and f.get("in_scope_hint") and not f.get("recurrent"))
+        return False, f"moe-cache: n-gram drafting off: {why}", True
+    unmeasured = "a mixture-of-experts" if not f.get("dense") else ("a recurrent / hybrid" if f.get("recurrent") else "")
+    if unmeasured:       # DEFAULTS-1703: your --ngram on a model kind we have not measured: on, and said so
+        return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}) because you asked for it; NOT measured on {unmeasured} model (the default there is off); "
+                      + "--no-ngram turns it off"), True
     return True, (f"moe-cache: n-gram drafting on ({' '.join(NGRAM_ARGS)}): copies runs of tokens already in the prompt or the answer and lets the model check them; "
                   f"{NGRAM_MEASURED}; --no-ngram or MOE_CACHE_NGRAM=0 turns it off"), True
 
 
-def ngram_args(a, ls, model, extra, ctx, machine, exact=False):
+def ngram_over_mtp(a, extra, env=None, ls=None, model=None, dense=False, ctx=None, machine=None, will_ngram=None):
+    """DEFAULTS-1703 (main 12-25, rule 8: a refused --ngram is a silent ignore): a --ngram (or MOE_CACHE_NGRAM=1) of yours turns the MTP DEFAULT off, with one line; with --mtp
+    of yours as well the start is refused (one drafting at a time). Not under --exact or --stock, or with a --spec-type of your own (that one wins, and ngram_decide says so)."""
+    env = os.environ if env is None else env
+    a.ngram_blocked_why = None          # compact-1 cc2d555e N1: each plan decides afresh (no reason carried over from an earlier plan of the same a)
+    asked = getattr(a, "ngram", None) is True or (env.get("MOE_CACHE_NGRAM") or "").strip() == "1"
+    if not asked or getattr(a, "exact", False) or getattr(a, "stock", False) or ngram_user_spec(extra, env):
+        return
+    src = "--ngram" if getattr(a, "ngram", None) is True else "MOE_CACHE_NGRAM=1"          # compact-1 3956a2ca N2: name where it came from
+    if getattr(a, "mtp", None) is True:
+        raise SystemExit(f"moe-cache: --mtp and {src} both asked for: llama-server runs one speculative drafting at a time. Keep one: --mtp (the default on a model with an MTP "
+                         "head) or --ngram (then MTP is turned off)")
+    if getattr(a, "mtp", None) is None:
+        # compact-1 3956a2ca F1: MTP goes off only when the n-gram drafting will really go on (a server with ngram-simple, not an embeddings server, not --cpu-only,
+        # a readable header): the n-gram verdict is taken first, quietly, on a copy, with MTP off
+        import copy
+        probe = copy.copy(a); probe.mtp = False
+        if will_ngram is None:
+            try:
+                will_ngram = bool(ngram_args(probe, ls, model, list(extra), ctx, machine, exact=getattr(a, "exact", False), quiet=True)) if model else False
+            except Exception as e:          # compact-1 a10210de N4: the failure is named, not swallowed
+                will_ngram = False
+                probe.ngram_why = f"moe-cache: n-gram drafting off: the n-gram check failed: {e or type(e).__name__}"
+        if not will_ngram:
+            # main 12-25: MTP stays, and the n-gram line says why your --ngram did not take. compact-1 a10210de N1: the real ngram_args runs after mtp_args put MTP in the
+            # command, and would say "MTP is on" (as if --no-mtp --ngram would run it); it prints the probe's reason instead (a.ngram_blocked_why), so the cause is said once, truly
+            if getattr(probe, "ngram_why", "") and probe.ngram_why != "not decided":
+                a.ngram_blocked_why = probe.ngram_why
+            if model and mtp_will_run(a, ls, model, extra, dense):
+                say(f"moe-cache: MTP stays on: your {src} cannot run here (the n-gram line says why)", err=True)
+            return
+        would = bool(model) and mtp_will_run(a, ls, model, extra, dense)          # said only when MTP would have run (a model with a head, a server with draft-mtp)
+        a.mtp = False
+        if would:
+                say(f"moe-cache: MTP off because you asked for {src} (one speculative drafting at a time; --mtp instead of --ngram keeps MTP)", err=True)
+
+
+def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
     """The --spec-type ngram-simple arguments (an empty list when off) and the reason, decided BEFORE the placement and fit stages so their GPU plan counts the output buffers the flag adds
     (plan review F1: +(1 + 48 rows) x vocab x 4 B per slot at most; a.ngram_gib_per_slot). Sets a.ngram_on / a.ngram_why for the plan file. The auto-tune never sees it: the scope is a dense model
     wholly on the GPU, where it tunes no placement (critic L4); a probe load that did run with it would be stored with spec=True and counted as such."""
     a.ngram_on, a.ngram_why, a.ngram_gib_per_slot = False, "not decided", 0.0
+    a.ngram_moe_bytes = 0
+    blocked = getattr(a, "ngram_blocked_why", None)
+    if blocked:          # compact-1 a10210de N1: ngram_over_mtp's probe found your --ngram cannot run here; that reason, not "MTP is on"
+        a.ngram_why = blocked
+        if not quiet:
+            say(blocked, err=True)
+        return []
     if getattr(a, "cpu_only", False):
-        a.ngram_why = "--cpu-only"
+        a.ngram_why = "moe-cache: n-gram drafting off: --cpu-only (the n-gram stage plans GPU buffers; not set up for a CPU-only server)"
+        if not quiet:
+            say(a.ngram_why, err=True)          # DEFAULTS-1703 (compact-1 F2): every start says it
         return []
     try:
         planner_path()
         from gguf_plan import ngram_header_facts, ngram_gib_per_slot
         h = ngram_header_facts(model)
     except Exception as e:
-        a.ngram_why = f"the model header could not be read ({type(e).__name__})"
+        a.ngram_why = f"moe-cache: n-gram drafting off: the model header could not be read ({e or type(e).__name__})"
+        if not quiet:
+            say(a.ngram_why, err=True)          # DEFAULTS-1703 (compact-1 F2)
         return []
     mtp_on = bool(mtp_in_args(extra))
     own = None if mtp_on else ngram_user_spec(extra)
@@ -11791,14 +11849,24 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False):
             f["server_has"] = "ngram-simple" in ls_help(ls)
         except Exception:
             f["server_has"] = False
+        if f["server_has"] and not h.get("vocab"):
+            # DEFAULTS-1703 (main 12-25 test): ngram_header_facts gives vocab 0 for a file it cannot read (it does not raise); checked only here, where the buffers are sized,
+            # so --exact, --stock and the other reasons keep their own line
+            a.ngram_why = "moe-cache: n-gram drafting off: the model header could not be read (no vocabulary size in it)"
+            if not quiet:
+                say(a.ngram_why, err=True)
+            return []
         if f["server_has"]:
-            a.ngram_gib_per_slot = ngram_gib_per_slot(h["vocab"])          # the fit below counts it
+            a.ngram_gib_per_slot = ngram_gib_per_slot(h["vocab"])          # the dense fit and the MoE placement below count it (a.ngram_moe_bytes)
             f["fits"] = True          # DEFAULTS-1613: not a gate any more; the plan counts the n-gram buffers (a.ngram_gib_per_slot) wherever it puts the layers
     on, why, say_it = ngram_decide(getattr(a, "ngram", None), f)
     a.ngram_on, a.ngram_why = on, why
+    # DEFAULTS-1703 (compact-1 F1, main 12-25): the dense fit counts the buffers per slot (dense_gpu_fit_pair / measured_need); the MoE placement takes them off its free figure,
+    # all slots at once (gpu_room_inputs and the out-of-memory re-plan, as the vision projector's share), so a --ngram of yours on a MoE model is planned with them
+    a.ngram_moe_bytes = int(a.ngram_gib_per_slot * np_in(extra) * 2**30) if (on and not f.get("dense")) else 0
     if not on:
         a.ngram_gib_per_slot = 0.0
-    if say_it:
+    if say_it and not quiet:
         say(why, err=not on)
     return list(NGRAM_ARGS) if on else []
 
@@ -12483,6 +12551,7 @@ def _launch_plan(a, extra, argv, machine):
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
     # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
     extra += template_own_note(a, extra, model) if (a.exact or a.stock) else template_stage(a, extra, model, dry)
+    ngram_over_mtp(a, extra, ls=ls, model=model, dense=dense, ctx=ctx, machine=machine)          # DEFAULTS-1703 (main 12-25, rule 8): your --ngram wins over the MTP default; with your --mtp too it is refused
     _mtp = mtp_args(a.mtp, a.agent, ls, model, extra, exact=a.exact, dense=dense, tier=getattr(a, "approx_spec", False), stock=bool(getattr(a, "stock", False)))
     extra += _mtp
     mtp_added = bool(getattr(_mtp, "added", False))          # this plan's own answer: carried on the plan

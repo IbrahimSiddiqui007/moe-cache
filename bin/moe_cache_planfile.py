@@ -337,7 +337,8 @@ def build(plan):
 
     # n-gram drafting (DECODE-1612): always a row, with the reason when it is off; a speed test reads it (TOOLS-1614: an arm that is not declared drafting must show off)
     if getattr(a, "ngram_on", False):
-        rows.append(_row("ngram_spec", "on", "constant", (getattr(a, "ngram_why", "") or "")[:300] + f"; counted in the GPU plan: {getattr(a, 'ngram_gib_per_slot', 0.0) * 1024:.0f} MiB per slot (upper bound)"))
+        rows.append(_row("ngram_spec", "on", "constant", (getattr(a, "ngram_why", "") or "")[:300] + (f"; counted in the expert placement: {getattr(a, 'ngram_moe_bytes', 0) / 2**20:.0f} MiB for all slots (upper bound)" if getattr(a, "ngram_moe_bytes", 0)
+           else f"; counted in the GPU plan: {getattr(a, 'ngram_gib_per_slot', 0.0) * 1024:.0f} MiB per slot (upper bound)")))
     elif _has(uextra, "--spec-type") or any(str(x).startswith("--spec-type=") for x in uextra):
         rows.append(_row("ngram_spec", "user", "user", "your own --spec-type"))
     else:

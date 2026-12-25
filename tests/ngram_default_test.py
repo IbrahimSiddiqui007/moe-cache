@@ -54,7 +54,7 @@ mc.NGRAM_DEFAULT_ON = True
 on, why, say = mc.ngram_decide(None, dict(base))
 check(on and say and "--no-ngram" in why and "MOE_CACHE_NGRAM=0" in why and "forecast" in why, f"default on, everything holds: on, said, with the way out and the label ({why[:90]}...)")
 for lab, over, want, needle in (("--exact", dict(exact=True), None, "--exact"), ("--no-ngram", {}, False, "--no-ngram"), ("kill switch", dict(env="0"), None, "MOE_CACHE_NGRAM=0"),
-                                ("--stock", dict(stock=True), None, "--stock"), ("user spec", dict(user_spec="your own --spec-type"), None, "left as given"), ("MTP on", dict(mtp_on=True), None, "MTP is on"),
+                                ("--stock", dict(stock=True), None, "--stock"), ("user spec", dict(user_spec="your own --spec-type"), None, "runs as you gave it"), ("MTP on", dict(mtp_on=True), None, "MTP is on"),
                                 ("MoE", dict(dense=False), None, "mixture-of-experts"), ("recurrent", dict(recurrent=True), None, "recurrent"), 
                                 ("embeddings", dict(embeddings=True), None, "embeddings"), ("no server support", dict(server_has=False), None, "ngram-simple"),
                                 ):
@@ -66,14 +66,106 @@ for lab, over in (("another dense architecture", dict(arch="llama")), ("GPU unkn
 on, why, say = mc.ngram_decide(None, {**base, "np_user": 1})
 check(on, "your own -np 1 stays in scope")
 on, why, say = mc.ngram_decide(None, {**base, "arch": "qwen3moe", "dense": False, "in_scope_hint": False})
-check(not on and say is False, "out of scope by default: off, and nothing is printed for a model it was never for")
+check(not on and say is True and "mixture-of-experts" in why and "--ngram turns it on anyway" in why, "DEFAULTS-1703: a MoE model by default: off, and the line says why (rule 6: every start says it)")
+on, why, say = mc.ngram_decide(True, {**base, "arch": "qwen3moe", "dense": False, "in_scope_hint": False})
+check(on and say and "because you asked for it" in why and "NOT measured on a mixture-of-experts" in why, "DEFAULTS-1703: --ngram on a MoE model is honoured, and the line says it is not measured there")
+on, why, say = mc.ngram_decide(None, {**base, "env": "1", "recurrent": True, "in_scope_hint": False})
+check(on and say and "NOT measured on a recurrent" in why, "DEFAULTS-1703: MOE_CACHE_NGRAM=1 on a recurrent model is honoured, and said")
+on, why, say = mc.ngram_decide(None, {**base, "recurrent": True, "in_scope_hint": False})
+check(not on and say and "recurrent" in why, "DEFAULTS-1703: a recurrent model by default: off, said")
+on, why, say = mc.ngram_decide(None, {**base, "exact": True})
+check(not on and say and "--exact" in why, "DEFAULTS-1703: --exact: off, said")
+on, why, say = mc.ngram_decide(False, dict(base))
+check(not on and say and "--no-ngram" in why, "DEFAULTS-1703: --no-ngram: off, said")
 mc.NGRAM_DEFAULT_ON = False
 on, why, say = mc.ngram_decide(None, dict(base))
-check(not on and not say and "off by default" in why, "a build with NGRAM_DEFAULT_ON False: off, quiet")
+check(not on and say and "off by default" in why and why.startswith("moe-cache: "), "DEFAULTS-1703: a build with NGRAM_DEFAULT_ON False: off, and said")
 on, why, say = mc.ngram_decide(True, dict(base))
 check(on, "--ngram turns it on while the default is off")
 on, why, say = mc.ngram_decide(None, {**base, "env": "1"})
 check(on, "MOE_CACHE_NGRAM=1 turns it on while the default is off")
+for _dflt in (True, False):
+    mc.NGRAM_DEFAULT_ON = _dflt
+    on, why, say = mc.ngram_decide(None, {**base, "arch": "qwen3moe", "dense": False, "in_scope_hint": False, "user_spec": "your own --spec-type"})
+    check(not on and say and "runs as you gave it" in why and "drafting off" not in why, f"DEFAULTS-1703 (engine-b2-1): your own --spec-type on a MoE model (build default {'on' if _dflt else 'off'}): not called off; it runs as you gave it")
+mc.NGRAM_DEFAULT_ON = False
+on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own --spec-type"})
+check(not on and say and "your --spec-type wins over --ngram" in why, "DEFAULTS-1703 (compact-1 N2): --ngram with your own --spec-type: said that --ngram is not used")
+import types
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={}, will_ngram=True)
+check(_a.mtp is False, "DEFAULTS-1703 (main N1): --ngram turns the MTP default off")
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={}, will_ngram=False)
+check(_a.mtp is None, "DEFAULTS-1703 (compact-1 3956a2ca F1): --ngram that will not go on (no ngram-simple, embeddings, --cpu-only, bad header): MTP default stays")
+_ra = mc.ngram_args
+mc.ngram_args = lambda *x, **k: []
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={}, ls="ls", model="m.gguf")
+check(_a.mtp is None, "DEFAULTS-1703 (compact-1 3956a2ca F1): the quiet n-gram probe says off (server without ngram-simple): MTP default stays")
+mc.ngram_args = lambda *x, **k: ["--spec-type", "ngram-simple"]
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={}, ls="ls", model="m.gguf")
+check(_a.mtp is False, "DEFAULTS-1703: the quiet n-gram probe says on: MTP default off")
+mc.ngram_args = _ra
+# main 12-25: the three real reasons the quiet probe says no, through the real ngram_args; MTP stays and the line says why
+_said = []; _rs, _rw, _rh = mc.say, mc.mtp_will_run, mc.ls_help
+mc.say = lambda m, err=False: _said.append(m); mc.mtp_will_run = lambda *x, **k: True
+_tmpd = tempfile.mkdtemp(); _q = os.path.join(_tmpd, "q.gguf"); make_qwen3(_q)
+_mach = types.SimpleNamespace()
+for _lab, _kw, _model, _help, _needle in (("--cpu-only", dict(cpu_only=True), _q, "--spec-type ngram-simple", "--cpu-only"),
+                                          ("an unreadable header", {}, os.path.join(_tmpd, "missing.gguf"), "--spec-type ngram-simple", "header could not be read"),
+                                          ("a server without ngram-simple", {}, _q, "--spec-type none,draft-mtp", "no ngram-simple")):
+    _said.clear(); mc.ls_help = lambda ls, _h=_help: _h
+    _a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False, agent=False, project=None, **_kw)
+    mc.ngram_over_mtp(_a, ["-c", "8192"], env={}, ls="ls", model=_model, ctx=8192, machine=_mach)
+    check(_a.mtp is None and any("MTP stays on" in x for x in _said), f"DEFAULTS-1703 (main 12-25): --ngram with {_lab}: MTP stays on, said ({_said[-1][:120] if _said else 'nothing said'})")
+    # compact-1 a10210de N1: the real ngram_args, run after mtp_args put MTP in the command, says the probe's reason, never "MTP is on"
+    _said.clear()
+    _out = mc.ngram_args(_a, "ls", _model, ["-c", "8192", "--spec-type", "draft-mtp"], 8192, _mach)
+    check(_out == [] and any(_needle in x for x in _said) and not any("MTP is on" in x for x in _said) and _needle in str(_a.ngram_why),
+          f"DEFAULTS-1703 (compact-1 a10210de N1): --ngram with {_lab}: the n-gram line gives the true reason, not 'MTP is on' ({_said})")
+# compact-1 cc2d555e N1: the same a planned again on a server with ngram-simple decides afresh
+_said.clear(); mc.ls_help = lambda ls: "--spec-type ngram-simple"
+_a2 = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False, agent=False, project=None, ngram_blocked_why="moe-cache: n-gram drafting off: stale")
+mc.ngram_over_mtp(_a2, ["-c", "8192"], env={}, ls="ls", model=_q, ctx=8192, machine=_mach)
+check(_a2.mtp is False and not _a2.ngram_blocked_why and mc.ngram_args(_a2, "ls", _q, ["-c", "8192"], 8192, _mach) != [], "DEFAULTS-1703 (compact-1 cc2d555e N1): no reason carried over from an earlier plan")
+mc.say, mc.mtp_will_run, mc.ls_help = _rs, _rw, _rh
+_said = []; _rs = mc.say; _rw = mc.mtp_will_run
+mc.say = lambda m, err=False: _said.append(m)
+for _will in (True, False):
+    _said.clear(); mc.mtp_will_run = lambda *x, **k: _will
+    _a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+    mc.ngram_over_mtp(_a, [], env={}, ls="ls", model="m.gguf", will_ngram=True)
+    check(_a.mtp is False and (any("MTP off because you asked for --ngram" in x for x in _said) == _will), f"DEFAULTS-1703 (main N1): the MTP-off line is said only when MTP would have run (would run: {_will}; said: {_said})")
+mc.say, mc.mtp_will_run = _rs, _rw
+_a = types.SimpleNamespace(ngram=None, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={"MOE_CACHE_NGRAM": "1"}, will_ngram=True)
+check(_a.mtp is False, "DEFAULTS-1703 (main N1): MOE_CACHE_NGRAM=1 turns the MTP default off")
+_a = types.SimpleNamespace(ngram=True, mtp=True, exact=False, stock=False)
+try:
+    mc.ngram_over_mtp(_a, [], env={}); _ref = None
+except SystemExit as e:
+    _ref = str(e)
+_a2 = types.SimpleNamespace(ngram=None, mtp=True, exact=False, stock=False)
+try:
+    mc.ngram_over_mtp(_a2, [], env={"MOE_CACHE_NGRAM": "1"}); _ref2 = None
+except SystemExit as e:
+    _ref2 = str(e)
+check(_ref2 and "--mtp and MOE_CACHE_NGRAM=1 both" in _ref2, f"DEFAULTS-1703 (compact-1 3956a2ca N2): MOE_CACHE_NGRAM=1 with --mtp: refused, names the variable ({str(_ref2)[:70]})")
+check(_ref and "--mtp and --ngram both" in _ref, f"DEFAULTS-1703 (main N1): --mtp with --ngram: refused, said ({str(_ref)[:80]})")
+for _kw, _lab in ((dict(ngram=None, mtp=None), "no --ngram"), (dict(ngram=True, mtp=False), "--no-mtp"), (dict(ngram=True, mtp=None, exact=True), "--exact")):
+    _a = types.SimpleNamespace(**{"exact": False, "stock": False, **_kw}); _m = _a.mtp
+    mc.ngram_over_mtp(_a, [], env={})
+    check(_a.mtp == _m, f"DEFAULTS-1703: MTP untouched with {_lab}")
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, ["--spec-type", "draft-mtp"], env={})
+check(_a.mtp is None, "DEFAULTS-1703: a --spec-type of yours wins: MTP default untouched")
+import moe_cache_planfile as _pf
+_src = open(_pf.__file__).read()
+check("counted in the expert placement" in _src and "ngram_moe_bytes" in _src and "ngram_moe_bytes" in open(mc.__file__).read().split("def gpu_room_inputs", 1)[1][:3000],
+      "DEFAULTS-1703 (compact-1 F1, source check): the MoE placement takes the n-gram buffers off its free figure, and the plan file says so")
+mc.NGRAM_DEFAULT_ON = False
 on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own --spec-type"})
 check(not on and say, "--ngram with your own spec-type: refused, and said")
 
@@ -217,10 +309,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check("ngram-simple" in c, "a card too small for the whole model: on (DEFAULTS-1613 widening)")
     hy = os.path.join(tmp, "hy2.gguf"); make_qwen3(hy, extra_kv=[("qwen3.ssm.inner_size", 4, struct.pack("<I", 1))])
     o, c, r = go(hy, ["--ngram"])
-    check("ngram-simple" not in c and "recurrent" in o, "a hybrid / recurrent file: off, said")
+    check("ngram-simple" in c and "NOT measured on a recurrent" in o, "DEFAULTS-1703: --ngram on a hybrid / recurrent file is honoured, and the line says it is not measured")
+    o, c, r = go(hy, [])
+    check("ngram-simple" not in c and "recurrent" in o, "DEFAULTS-1703: a hybrid / recurrent file by default: off, said")
     mo = os.path.join(tmp, "moe.gguf"); make_qwen3(mo, arch="qwen3moe")
     o, c, r = go(mo, ["--ngram"])
     check("ngram-simple" in c, "another architecture, dense: on (DEFAULTS-1613 widening; the test file has no expert tensors)")
+    o, c, r = go(q, ["--cpu-only"])
+    check("n-gram drafting off: --cpu-only" in o, "DEFAULTS-1703 (compact-1 F2): --cpu-only: the n-gram line is printed")
     o, c, r = go(q, ["--ngram"], flag="--plan-json")
     import json
     js = json.loads(r["stdout"][r["stdout"].index("{"):])
