@@ -644,13 +644,23 @@ jobs:
           MOE_CACHE_LINUX_VIEW: "0"
           MOE_CACHE_TEST_POISON_READS: "1"
           MOE_CACHE_TEST_READ_DELAY_US: "2000"
+          MUTANT_SHARED_RUNS: "5"     # TEST-1764: one run caught the mutant only sometimes (51813063172: fail, then pass on the same SHA); every run must catch it
         run: |
           if [ "${{ matrix.api }}" = 3 ]; then export GGML_API=3; elif [ "${{ matrix.api }}" = 4 ]; then export GGML_API=4; fi
           MOE_CACHE_CXXFLAGS=-DMOE_CACHE_TEST_MUTANT_DIRECT_SHARED BUILD_DIR=build-mut-shared ./build.sh --portable
-          if MOE_CACHE_LIB=$PWD/build-mut-shared/libggml-moe-cache.so IDENT_KEEP=mut_poison timeout 900 tests/dup_ids.sh granite.gguf 1 2>&1 | tee poison_mutant.txt; then
-            echo "FAIL: the mutant passed, so the poisoned-reads step does not cover reads over shared pages"; exit 1; fi
-          grep -q "moe-cache: cache mode" mut_poison/plugin.log || { echo "FAIL: the mutant plugin was not active"; tail -5 mut_poison/plugin.log; exit 1; }
-          echo "OK: the mutant fails (mismatch or crash)"
+          caught=0
+          for r in $(seq "$MUTANT_SHARED_RUNS"); do
+            rm -rf mut_poison
+            if MOE_CACHE_LIB=$PWD/build-mut-shared/libggml-moe-cache.so IDENT_KEEP=mut_poison timeout 900 tests/dup_ids.sh granite.gguf 1 > "poison_mutant_$r.txt" 2>&1; then
+              echo "run $r: the mutant PASSED (not caught)"; tail -3 "poison_mutant_$r.txt"
+            else
+              grep -q "moe-cache: cache mode" mut_poison/plugin.log || { echo "FAIL: run $r: the mutant plugin was not active"; tail -5 mut_poison/plugin.log; exit 1; }
+              echo "run $r: caught ($(grep -E '^FAIL' "poison_mutant_$r.txt" | head -1))"; caught=$((caught + 1))
+            fi
+          done
+          echo "mutant caught in $caught of $MUTANT_SHARED_RUNS runs (read delay ${MOE_CACHE_TEST_READ_DELAY_US} us)"
+          [ "$caught" = "$MUTANT_SHARED_RUNS" ] || { echo "FAIL: the poisoned-reads step does not catch reads over shared pages every time"; exit 1; }
+          echo "OK: the mutant fails in every run (mismatch or crash)"
 
       - name: Noise floor - plugin loaded but disabled, no repacking (must equal stock; if it does not, the comparison itself is not deterministic)
         env:
