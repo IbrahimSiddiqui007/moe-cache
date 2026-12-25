@@ -468,8 +468,8 @@ def _diff_paths(a, b, at=""):
 def remove(path, rec):
     """Delete the file when it is still the one this launcher wrote (a newer server on the same port keeps its own). LAUNCHER-1765: a file with
     launcher_pid is this launcher's when the pid is ours (the whole-content compare failed on the Windows CI runner: the file stayed after a graceful
-    stop); a file without it (older launcher, --plan-file) is compared by content as before. One line says it was removed, and where the plan record
-    no longer matched the file (main 12-26, rule 8: a record changed after the write, or a NaN, is a bug of its own and must show)."""
+    stop); a file without it (older launcher, --plan-file) is compared by content as before. A line says where the plan record no longer matched the file (and,
+    with MOE_CACHE_DEBUG=1, that it was removed) (main 12-26, rule 8: a record changed after the write, or a NaN, is a bug of its own and must show)."""
     try:
         with open(path, encoding="utf-8") as f:
             cur = json.load(f)
@@ -477,6 +477,7 @@ def remove(path, rec):
         mine = cur.get("launcher_pid") == os.getpid() if isinstance(cur, dict) and "launcher_pid" in cur else not diff
         if mine:
             os.unlink(path)
-            sys.stderr.write("moe-cache: plan file removed (%s)%s\n" % (os.path.basename(path), "; it no longer matched the plan record at: " + ", ".join(diff[:6]) if diff else ""))
+            if diff or os.environ.get("MOE_CACHE_DEBUG"):    # main 12-26: no extra line on a normal exit; the mismatch always shows, MOE_CACHE_DEBUG=1 shows the removal too
+                sys.stderr.write("moe-cache: plan file removed (%s)%s\n" % (os.path.basename(path), "; it no longer matched the plan record at: " + ", ".join(diff[:6]) if diff else ""))
     except (OSError, ValueError):
         pass

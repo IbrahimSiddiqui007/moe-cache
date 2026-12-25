@@ -12,7 +12,7 @@ import moe_cache_stopevent as se  # noqa: E402
 
 GGUF, SRV, PORT = os.environ["GGUF"], os.environ["LLAMA_SERVER"], 8511
 T = tempfile.mkdtemp()
-env = dict(os.environ, XDG_CACHE_HOME=os.path.join(T, "cache"), MOE_CACHE_NO_AUTOTUNE="1")
+env = dict(os.environ, XDG_CACHE_HOME=os.path.join(T, "cache"), MOE_CACHE_NO_AUTOTUNE="1", MOE_CACHE_DEBUG="1")      # DEBUG: the removal line shows on every run (the diagnosis)
 cmd = [sys.executable, os.path.join(R, "bin", "moe_cache.py"), "server", GGUF, "--llama-server", SRV, "--port", str(PORT), "--ctx", "2048", "--no-mtp", "--no-ngram"]
 p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True, errors="replace")
 lines = []
