@@ -139,7 +139,9 @@ using multi_dot_t = void (*)(int n, int ncol, float * const * s, const void * vx
 FASTK3_VNNI inline void multi_iq3_xxs_vnni(int n, int ncol, float * const * s, const void * vx, const void * const * vy) { FASTK3_IQ3_MULTI_BODY(true) }
 FASTK3 inline void multi_iq3_xxs_avx2(int n, int ncol, float * const * s, const void * vx, const void * const * vy) { FASTK3_IQ3_MULTI_BODY(false) }
 
-// Zen 4 / AVX-512VBMI + AVX-512VNNI IQ3_XXS kernel:
+// AVX-512VBMI + AVX-512VNNI IQ3_XXS kernel (picked by mc_exec.inl only where usable() allows the fast kernel at all: Intel by default; AMD,
+// Zen 4 included, only with MOE_CACHE_IQ3_KERNEL=1 until a PC check shows it faster than the library there: the earlier AVX-512 IQ3_XXS
+// kernels measured 0.60-0.77x on a 7950X and were killed, R12):
 //   - Eliminates all sign memory gathers by keeping KSIGNS_IQ2XS[128] in two ZMM registers (vpermt2b)
 //   - Processes 64 weights (2x32) per 512-bit VNNI step (vpdpwssd)
 //   - Reduces low+high 256-bit halves identically to FASTK3_IQ3_BODY so every float lane is bit-identical to AVX2/VNNI.
