@@ -8,7 +8,7 @@
   make_starter_profile.py --agent MODEL.gguf PROFILE1.usage [PROFILE2.usage ...] [--out-dir DIR]
       merge several recorded sessions into one starter: every profile must be XUSE with the model's n_layers x n_experts,
       each is scaled to the same total weight (its counts / its sum, so one long session does not dominate), the scaled
-      profiles are summed and rescaled so the merged sum equals the mean of the non-zero input sums (rounded to int32, clamped >= 0),
+      profiles are summed and rescaled so the merged sum equals the mean of the non-zero input sums (float32),
       then written as DIR/<key>.agent.usage (no fingerprint, same header). This is what a PC run of per-agent replays feeds in.
 
   make_starter_profile.py --export-prompts OUT.json SESSION.json [SESSION2.json ...]
@@ -16,7 +16,7 @@
       tests/agent_sessions/opencode_stats.json): OUT.json = {"format": "moe-cache starter prompts 1", "requests":
       [body of every POST /v1/chat/completions request, in order, with "stream" forced false]}. Nothing is run here.
 """
-import json, os, struct, sys
+import json, math, os, struct, sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner"))
 from gguf_plan import model_key
@@ -25,19 +25,24 @@ from gguf_plan import model_key
 def read_usage(path):
     """One XUSE profile -> (n_layers, n_experts, counts). SystemExit with a clear message when it is not one."""
     data = open(path, "rb").read()
-    if data[:4] != b"XUSE":
+    if len(data) < 12 or data[:4] != b"XUSE":
         raise SystemExit(f"{path}: not an XUSE usage profile")
     n_l, n_e = struct.unpack("<ii", data[4:12])
+    if n_l <= 0 or n_e <= 0:
+        raise SystemExit(f"{path}: invalid profile dimensions")
     body = data[12:12 + 4 * n_l * n_e]
     if len(body) != 4 * n_l * n_e:
         raise SystemExit(f"{path}: profile is truncated")
-    return n_l, n_e, list(struct.unpack(f"<{n_l * n_e}i", body))
+    counts = list(struct.unpack(f"<{n_l * n_e}f", body))
+    if any(v < 0 or not math.isfinite(v) for v in counts):
+        raise SystemExit(f"{path}: invalid profile counts")
+    return n_l, n_e, counts
 
 
 def merge_usage(profiles):
     """CACHE-146: merge count lists of equal length into one. Each profile is scaled to the same total weight
     (counts / its own sum, a zero-sum profile contributes zeros and does not divide by zero), the scaled profiles
-    are summed, then rescaled so the merged sum equals the mean of the non-zero input sums (rounded, clamped >= 0). Pure: no I/O."""
+    are summed, then rescaled so the merged sum equals the mean of the non-zero input sums. Pure: no I/O."""
     n = len(profiles)
     sums = [sum(p) for p in profiles]
     scaled = [[c / s for c in p] if s else [0.0] * len(p) for p, s in zip(profiles, sums)]
@@ -46,7 +51,7 @@ def merge_usage(profiles):
     target = sum(live) / len(live) if live else 0.0
     norm = sum(acc)
     scale = target / norm if norm else 0.0
-    return [max(0, min(2**31 - 1, int(round(v * scale)))) for v in acc]
+    return [v * scale for v in acc]
 
 
 def export_prompts(out_path, sessions):
@@ -79,7 +84,7 @@ def run_agent(model, profiles, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, key + ".agent.usage")
     with open(out, "wb") as f:
-        f.write(b"XUSE" + struct.pack("<ii", want_l, want_e) + struct.pack(f"<{len(merged)}i", *merged))
+        f.write(b"XUSE" + struct.pack("<ii", want_l, want_e) + struct.pack(f"<{len(merged)}f", *merged))
         f.truncate(12 + 4 * want_l * want_e)         # no trailing fingerprint: accepted for every quant of the family
     print(f"{out}: {want_l} layers x {want_e} experts from {len(profiles)} session(s)")
 
