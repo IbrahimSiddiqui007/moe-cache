@@ -1691,7 +1691,7 @@ def parse_cpus(text):
 def split_equals_flags(extra):
     """Review finding 1/2: the checks on the flags after `--` (arg_after, -ngl, --cache-ram, --host ...) compare whole tokens, so `--host=0.0.0.0` was invisible to them
     (the bind gate and the forced API key were skipped). Splits `--name=value` (long flags only) into `--name value`, once, where the arguments after `--` are read;
-    every later check and the command llama-server gets then see one form. Short flags (-c=1) are left alone. Known limit: a VALUE that itself looks like `--name=text` (e.g. `-r "--stop=1"`) would be split too; llama.cpp takes such a value only after its flag, which is rare."""
+    every later check and the command llama-server gets then see one form. Short flags (-c=1) are left alone. Known limit: a VALUE that itself looks like `--name=text` (e.g. `-r "--stop=1"`) would be split too; llama.cpp takes such a value only after its flag, which is rare. Same for a bare VALUE token like `--alias --my_model`: its `_` is also rewritten to `-` here, which llama.cpp never does to values (critic N1)."""
     out = []
     for x in extra:
         m = re.match(r"^(--[A-Za-z][A-Za-z0-9_-]*)=(.*)$", x, re.S)
