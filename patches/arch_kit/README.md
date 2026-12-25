@@ -34,7 +34,7 @@ $PY patches/arch_kit/parity.py --hf <hf_folder> --llama-src <llama.cpp> --llama-
 | `--gguf` | convert | use this GGUF; it must be F32 for the gate |
 | `--probe-map` | llama-like | a JSON map for other Hugging Face layouts (below) |
 | `--trust-remote-code` | off | run the checkpoint's own modeling code (read it first) |
-| `--device all` | `cpu` | also offload to GPUs: the report is printed but it is not the gate |
+| `--device all` | `cpu` | also offload to GPUs: the report is printed but it is not the gate (not run yet: a GPU model run on the laptop must run alone) |
 | `--kld-tol` / `--layer-tol` | 1e-5 / 1e-4 | the bars |
 
 What it holds fixed, so a difference is the graph and not the setup:
