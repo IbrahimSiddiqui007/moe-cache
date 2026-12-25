@@ -105,6 +105,32 @@ def get(path, **kw):
     return out
 
 
+# Hold one incomplete body while competing requests arrive. No model should start.
+srv.body_limit = 10
+hold = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
+hold.putrequest("POST", "/v1/chat/completions")
+hold.putheader("Authorization", "Bearer " + KEY)
+hold.putheader("Content-Length", "9")
+hold.endheaders()
+hold.send(b"x")
+end = time.time() + 5
+while not srv.body_bytes and time.time() < end:
+    time.sleep(0.01)
+check("pending body reserves its full length", srv.body_bytes == 9)
+for chunked in (False, True):
+    client = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
+    client.request("POST", "/v1/chat/completions", [b"{}"] if chunked else b"{}",
+                   {"Authorization": "Bearer " + KEY}, encode_chunked=chunked)
+    response = client.getresponse()
+    check(f"concurrent body over budget refused, chunked={chunked}", response.status == 503)
+    response.read()
+    client.close()
+hold.close()
+end = time.time() + 5
+while srv.body_bytes and time.time() < end:
+    time.sleep(0.01)
+check("disconnect returns the aggregate body reservation", srv.body_bytes == 0)
+srv.body_limit = od.Server.body_limit
 chat = {"messages": [{"role": "user", "content": "there"}]}
 
 # 1

@@ -100,6 +100,13 @@ with tempfile.TemporaryDirectory(prefix="mc-probe-util-") as td:
     check(pu.server_missing_model_features(pack_ls, "qwen4exp", "qwen4") is None,
           "binary without llama anchor -> None (no false positive)")
 
+    original = open(old_lib, "rb").read()
+    with open(old_lib, "wb") as f:
+        f.write(original.ljust(256 * 1024 - 2, b"\0") + b"qwen4\0")
+    check(pu.server_missing_model_features(old_ls, "qwen4exp", "qwen4") == [],
+          "a library-only upgrade invalidates the result and a marker may cross a read boundary")
+    open(old_lib, "wb").write(original)
+
     # 4. model_compat_stage auto-switch (auto-found old PATH server -> switches to compatible candidate)
     gguf = os.path.join(td, "qwen4-test.gguf")
     write_minimal_gguf(gguf, {"general.architecture": "qwen4exp", "tokenizer.ggml.pre": "qwen4"})

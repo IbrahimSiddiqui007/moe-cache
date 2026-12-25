@@ -6,7 +6,7 @@ needed to test it (tests/fetch_test.py serves a small file from a local HTTP ser
   free_check(folder, need_bytes, margin)    -> None, or one sentence with both numbers (needed, free)
   fetch(url, dest, size, sha256, ...)       -> None, or one sentence saying what went wrong; a cut connection is resumed, not restarted
 """
-import hashlib, http.client, os, shutil, time
+import contextlib, hashlib, http.client, os, shutil, stat, time
 import urllib.error, urllib.request
 
 MARGIN = 2e9           # free disk kept beyond the download itself (same margin as moe_cache_pick.need_free)
@@ -69,19 +69,104 @@ def _unlock(f):
         pass
 
 
-def sha256_of(path, chunk=8 * CHUNK):
+def _safe_open(path):
+    # Never follow a link or truncate a pre-existing file before taking the lock.
+    if os.path.islink(path):
+        raise OSError(f"refusing linked download file {path}")
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not os.path.samestat(st, os.lstat(path)):
+            raise OSError(f"unsafe download file {path}")
+        return os.fdopen(fd, "a+b")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextlib.contextmanager
+def destination_lock(dest):
+    # A stable inode covers the close-before-rename interval on Windows too.
+    # Unlinking this file would let concurrent clients lock different inodes.
+    with _safe_open(dest + ".part.lock") as guard:
+        if not _lock(guard):
+            raise OSError(f"{dest} is in use by another download")
+        try:
+            yield
+        finally:
+            _unlock(guard)
+
+
+def check_identity(part, identity):
+    now = os.lstat(part)
+    if (not os.path.samestat(now, identity) or now.st_nlink != 1 or now.st_size != identity.st_size
+            or (os.name != "nt" and now.st_mtime_ns != identity.st_mtime_ns)):
+        raise OSError(f"{part} changed while downloading")
+
+
+def publish(part, dest, identity, sleep=time.sleep):
+    check_identity(part, identity)
+    if os.name == "nt":
+        # On Windows rename refuses an existing target. Retry transient scanner locks.
+        err = _replace(part, dest, sleep=sleep, rename=os.rename)
+        if err:
+            raise OSError(err)
+    else:
+        # POSIX rename can overwrite a file created after an existence check.
+        os.link(part, dest, follow_symlinks=False)
+        os.unlink(part)
+
+
+class BoundedWriter:
+    """Hash a resumed prefix once, then account for every byte accepted from the server."""
+    def __init__(self, stream, size, checksum, cancel=None):
+        self.stream, self.size, self.checksum = stream, size, checksum
+        stream.seek(0, os.SEEK_END)
+        self.have = stream.tell()
+        self.digest = hashlib.sha256() if checksum else None
+        if self.have > size:
+            self.restart()
+        if self.digest and self.have:
+            stream.seek(0)
+            for block in iter(lambda: stream.read(CHUNK), b""):
+                if cancel:
+                    cancel()
+                self.digest.update(block)
+        stream.seek(0, os.SEEK_END)
+
+    def restart(self):
+        self.stream.seek(0)
+        self.stream.truncate()
+        self.have = 0
+        if self.checksum:
+            self.digest = hashlib.sha256()
+
+    def write(self, block):
+        if len(block) > self.size - self.have:
+            raise ValueError(f"server sent more than the expected {self.size} bytes")
+        if self.stream.write(block) != len(block):
+            raise OSError("short write")
+        if self.digest:
+            self.digest.update(block)
+        self.have += len(block)
+
+
+def sha256_of(path, chunk=8 * CHUNK, cancel=None):
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for b in iter(lambda: f.read(chunk), b""):
+            if cancel:
+                cancel()
             h.update(b)
     return h.hexdigest()
 
 
-def _replace(src, dst, tries=5, sleep=time.sleep):
+def _replace(src, dst, tries=5, sleep=time.sleep, rename=None):
     """os.replace with retries: on Windows a virus scanner or indexer can hold the new file for a moment (PermissionError)."""
     for i in range(tries):
         try:
-            os.replace(src, dst)
+            (rename or os.replace)(src, dst)
             return None
         except PermissionError as e:
             if i == tries - 1:
@@ -98,7 +183,18 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
         os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
     except OSError as e:
         return f"cannot create the folder for {dest}: {e}"
+    try:
+        with destination_lock(dest):
+            return _fetch(url, dest, size, sha256, say, headers, retries, sleep, margin, timeout)
+    except OSError as e:
+        return f"cannot complete {dest}: {e}"
+
+
+def _fetch(url, dest, size, sha256, say, headers, retries, sleep, margin, timeout):
+    part = dest + ".part"
     if os.path.isfile(dest) and os.path.getsize(dest) == size:
+        if sha256 and sha256_of(dest) != sha256.lower():
+            return f"{dest} has the wrong sha256 and is not replaced"
         say(f"     {os.path.basename(dest)} is already here ({gb(size)}); not downloaded again")
         return None
     if os.path.lexists(dest):          # the hard rule: only .part files are resumed; a final-name file that is not the expected one is never replaced
@@ -106,18 +202,18 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
     have = os.path.getsize(part) if os.path.isfile(part) else 0
     if have > size:
         say(f"     the old partial file is bigger than the expected {size} bytes; starting again")
-        os.remove(part)
         have = 0
     err = free_check(os.path.dirname(os.path.abspath(dest)), size - have, margin)
     if err:
         return err
     try:
-        f = open(part, "ab")
+        f = _safe_open(part)
     except OSError as e:
         return f"cannot open {part}: {e}"
     try:
         if not _lock(f):
             return f"{part} is in use by another download (or another program holds it open); wait for it or close it, then run again"
+        writer = BoundedWriter(f, size, sha256)
         if have:
             say(f"     resuming {os.path.basename(dest)} at {gb(have)} of {gb(size)}")
         fails = 0
@@ -130,8 +226,7 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
                 req = urllib.request.Request(url, headers={**(headers or {}), "Range": f"bytes={have}-"} if have else dict(headers or {}))
                 with urllib.request.urlopen(req, timeout=timeout) as r:
                     if have and r.status != 206:           # the server ignored the Range: the body is the whole file
-                        f.truncate(0)
-                        f.seek(0)
+                        writer.restart()
                         have = 0
                     elif have:
                         cr = r.headers.get("Content-Range") or ""
@@ -142,7 +237,7 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
                         b = r.read(CHUNK)
                         if not b:
                             break
-                        f.write(b)
+                        writer.write(b)
                         have += len(b)
                         pct = have * 100 // max(size, 1) // 10 * 10
                         if pct != last:
@@ -151,10 +246,11 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
                     f.flush()
                 if have < size:
                     raise ConnectionError(f"connection closed at {have} of {size} bytes")
+            except ValueError as e:
+                return str(e)
             except urllib.error.HTTPError as e:
                 if e.code == 416:      # Range not satisfiable: the .part is not a prefix of what the server has -> start over
-                    f.truncate(0)
-                    f.seek(0)
+                    writer.restart()
                     fails += 1
                     if fails > retries:
                         return f"the server refuses to resume {url} (HTTP 416)"
@@ -170,19 +266,23 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
                 say(f"     connection lost ({e}); resuming (try {fails} of {retries})")
                 f.flush()
                 sleep(min(2.0 * fails, 10.0))
+        f.flush()
+        identity = os.fstat(f.fileno())
     finally:
         _unlock(f)
         f.close()
-    got = os.path.getsize(part)
+    check_identity(part, identity)
+    got = identity.st_size
     if got != size:
         os.remove(part)
         return f"{os.path.basename(dest)} is {got} bytes but {size} were expected; the partial file was deleted, run again"
     if sha256:
         say(f"     checking {os.path.basename(dest)} ...")
-        h = sha256_of(part)
+        h = writer.digest.hexdigest()
         if h != sha256.lower():
             os.remove(part)         # a resumed corrupt prefix would stay corrupt: start clean next time
             return f"{os.path.basename(dest)}: sha256 {h} but the catalogue says {sha256}; the partial file was deleted, run again"
     if os.path.lexists(dest):          # re-checked right before the rename (critic m4): a file that appeared meanwhile is never replaced; the .part is kept
         return f"{dest} appeared while downloading and is not replaced; the .part file is kept. Move that file away and run again"
-    return _replace(part, dest, sleep=sleep)
+    publish(part, dest, identity, sleep=sleep)
+    return None

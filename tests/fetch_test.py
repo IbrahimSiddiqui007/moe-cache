@@ -50,6 +50,19 @@ def lines():
     l = []
     return l, l.append
 
+oversize = os.path.join(TMP, "oversize")
+err = fx.fetch(URL, oversize, len(DATA) - 1, SHA, margin=0)
+check(err and "more than" in err and os.path.getsize(oversize + ".part") < len(DATA)
+      and not os.path.exists(oversize), "reject excess bytes before writing or publishing")
+if os.name == "posix":
+    protect = os.path.join(TMP, "keep")
+    open(protect, "wb").write(b"unchanged")
+    for link in (os.link, os.symlink):
+        linked = os.path.join(TMP, link.__name__)
+        link(protect, linked + ".part")
+        check(fx.fetch(URL, linked, 1, margin=0) and open(protect, "rb").read() == b"unchanged",
+              "linked partial refused without modifying the target")
+
 # ---- plain download ----
 d = os.path.join(TMP, "a", "b"); dest = os.path.join(d, "m.gguf")
 l, say = lines()

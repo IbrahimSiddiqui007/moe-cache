@@ -351,8 +351,8 @@ button.danger { border-color:var(--ink); }
     <span class="grow"></span>
     <span class="state"><span class="dot" id="statedot"></span><b id="state">idle</b> <span class="small only-wide" id="statemodel"></span></span>
     <span class="startgrp"><button class="primary" id="start">Start</button><button class="primary" id="switch" hidden title="Stop the running model and start the selected one with the settings shown">Switch</button><button class="danger" id="stop" hidden>Stop</button><button class="primary" id="startmenu" title="More ways to start">▾</button></span>
-    <button class="ghost" id="monpop" title="Small always-on-top-able window (360 x 480): speed, context, cache, SSD, memory and the last log lines">⧉ Mini</button>
-    <button class="ghost" id="monopen" title="Live monitor: speed, cache, SSD, memory, per-layer hits, plan and a searchable log">📈 Monitor</button>
+    <button class="ghost" id="monpop" title="Small always-on-top-able window (360 x 480): speed, context, cache, expert reads, memory and the last log lines">⧉ Mini</button>
+    <button class="ghost" id="monopen" title="Live monitor: speed, cache, expert reads, memory, per-layer hits, plan and a searchable log">📈 Monitor</button>
     <button class="icon" id="tglRight" title="Status, context, files, agents, log">◧</button>
     <div class="menu rowmenu" id="rowmenu" role="menu" hidden></div>
     <div class="menu" id="menu" hidden>
@@ -419,7 +419,7 @@ button.danger { border-color:var(--ink); }
           <div class="stat"><b id="s-dec">–</b><span>decode tok/s</span></div>
           <div class="stat"><b id="s-pre">–</b><span>prefill tok/s</span></div>
           <div class="stat"><b id="s-hit">–</b><span>cache hit</span></div>
-          <div class="stat"><b id="s-read">–</b><span>SSD MB/s</span></div>
+          <div class="stat"><b id="s-read">–</b><span>Expert MB/s</span></div>
           <div class="stat" title=""><b id="s-ram">–</b><span id="s-ram-l">RAM</span></div>
           <div class="stat"><b id="s-vram">–</b><span id="s-vram-l">VRAM</span></div>
         </div>
@@ -501,7 +501,7 @@ button.danger { border-color:var(--ink); }
       <div class="mcard"><h4>Speed <span class="mleg"><i style="background:var(--accent)"></i>decode tok/s</span><span class="mleg"><i style="background:var(--gpu)"></i>prompt tok/s</span></h4><div id="ch-speed"></div></div>
       <div class="mcard"><h4>Context depth <span class="small" id="ch-ctx-n"></span></h4><div id="ch-ctx"></div></div>
       <div class="mcard moe-only"><h4>Cache hit rate <span class="mleg"><i style="background:var(--ok)"></i>all</span><span class="mleg"><i style="background:var(--accent)"></i>decode only</span></h4><div id="ch-hit"></div></div>
-      <div class="mcard moe-only"><h4>SSD reads <span class="mleg"><i style="background:var(--gpu)"></i>GB/s</span><span class="mleg"><i style="background:var(--warn)"></i>wait, s per s</span></h4><div id="ch-ssd"></div></div>
+      <div class="mcard moe-only"><h4>Logical expert reads <span class="mleg"><i style="background:var(--gpu)"></i>GB/s</span><span class="mleg"><i style="background:var(--warn)"></i>wait, s per s</span></h4><div id="ch-ssd"></div></div>
       <div class="mcard"><h4>Memory <span class="mleg"><i style="background:var(--ok)"></i>llama-server</span><span class="mleg"><i style="background:var(--accent)"></i>whole machine</span><span class="mleg"><i style="background:var(--gpu)"></i>VRAM</span><span class="mleg"><i style="background:var(--warn)"></i>commit</span><span class="mleg"><i style="background:var(--bad)"></i>cap</span></h4><div id="ch-mem"></div></div>
       <div class="mcard moe-only"><h4>CPU expert executor <span class="mleg"><i style="background:var(--accent)"></i>share of cache time</span><span class="mleg"><i style="background:var(--muted)"></i>evictions/s</span></h4><div id="ch-cpu"></div></div>
     </div>
@@ -1198,12 +1198,12 @@ function resultCharts(rec) {
     if (runs.some(r => nz(r[k]))) out.push({ title: label, unit, type: "bar", dec: 1, cats: ["mean of the runs"], series: ser(a => [mean(of(a).map(r => nz(r[k]) ? r[k] / div : null))]) });
   return out;
 }
-// the per-turn numbers of one run (the deep view: new and cached tokens, speeds, SSD read per answered token, expert hits)
+// the per-turn numbers of one run (the deep view: new and cached tokens, speeds, Expert read per answered token, expert hits)
 function turnsHtml(run) {
   const t = (run && run.turns) || [];
   if (!t.length) return '<div class="small">This run has no per-turn numbers (only conversation runs do).</div>';
   const f = (v, d) => nz(v) ? v.toFixed(d) : "–";
-  return `<table><tr><th>turn</th><th>kind</th><th class="num">depth</th><th class="num">new / cached</th><th class="num">prompt tok/s</th><th class="num">answer tok/s</th><th class="num">first token s</th><th class="num">SSD MB per token</th><th class="num">expert hits</th></tr>` +
+  return `<table><tr><th>turn</th><th>kind</th><th class="num">depth</th><th class="num">new / cached</th><th class="num">prompt tok/s</th><th class="num">answer tok/s</th><th class="num">first token s</th><th class="num">Expert MB per token</th><th class="num">expert hits</th></tr>` +
     t.map(x => `<tr><td>${esc(x.turn)}</td><td>${esc(x.kind || "")}</td><td class="num">${f(x.depth_after, 0)}</td><td class="num">${f(x.prompt_n, 0)} / ${f(x.cache_n, 0)}</td><td class="num">${f(x.prompt_tps, 0)}</td><td class="num">${f(x.decode_tps, 1)}</td><td class="num">${f(x.ttft_s, 2)}</td>` +
       `<td class="num">${nz(x.read_gb) && x.predicted_n ? f(1000 * x.read_gb / x.predicted_n, 2) : "–"}</td><td class="num">${nz(x.hits_dec) && x.hits_dec + x.misses_dec ? f(100 * x.hits_dec / (x.hits_dec + x.misses_dec), 1) + " %" : "–"}</td></tr>`).join("") + "</table>";
 }
@@ -1506,7 +1506,12 @@ $("newchat").onclick = () => { if (!C.busy) newChat(); };
 async function saveChat() {
   const c = C.chat; if (!c.messages.length) return;
   if (!c.title) { c.title = (c.messages.find(m => m.role == "user") || {}).shown?.slice(0, 70) || "chat"; $("chattitle").textContent = c.title; }
-  try { await api("/api/chats/save", c); await loadChatList(); } catch (e) { showErr("could not save the chat: " + e.message); }
+  try {
+    const row = await api("/api/chats/save", c);
+    if (row.n == null) return await loadChatList();
+    C.list = [row, ...C.list.filter(x => x.id !== row.id)].sort((a, b) => b.t - a.t);
+    paintChatList();
+  } catch (e) { showErr("could not save the chat: " + e.message); }
 }
 $("trashchat").onclick = async () => {
   if (C.busy || !C.chat.messages.length) return;
@@ -1951,8 +1956,10 @@ function monTiles() {
   tile(nz(last.pre) ? last.pre.toFixed(0) : (M.data.requests || []).length ? (M.data.requests.slice(-1)[0].prefill_tps || 0).toFixed(0) + " (last)" : "–", "prompt tok/s");
   tile(d.ctx && nz(d.ctx.depth) ? d.ctx.depth + (d.ctx.max ? " / " + d.ctx.max : "") : "–", "context tokens", d.ctx && d.ctx.max && d.ctx.depth > d.ctx.max * 0.9 ? "warn" : "");
   tile(pct(lastOf("hit")), "hit rate (now)", "moe-only"); tile(pct(tot.hits_total), "hit rate (run)", "moe-only");
-  tile(nz(lastOf("ssd")) ? lastOf("ssd").toFixed(2) + " GB/s" : "–", "SSD read", "moe-only");
-  const w = lastOf("wait"); tile(nz(w) ? (w * 100).toFixed(0) + " %" : "–", "time waiting for SSD", "moe-only" + (w > 0.3 ? " warn" : ""), "seconds the model thread waited for the SSD per second");
+  tile(nz(lastOf("ssd")) ? lastOf("ssd").toFixed(2) + " GB/s" : "–", "Expert read", "moe-only");
+  const w = lastOf("wait"); tile(nz(w) ? (w * 100).toFixed(0) + " %" : "–", "GPU upload wait", "moe-only" + (w > 0.3 ? " warn" : ""), "seconds waiting for expert data before GPU upload per second, excluding executor worker waits");
+  const workerWait = lastOf("worker_wait");
+  if (nz(workerWait)) tile(workerWait.toFixed(2) + " s/s", "Worker wait", "moe-only", "Wait time summed across CPU workers per second. Parallel waits can exceed one second.");
   tile(pct(lastOf("cpu")), "CPU expert executor", "moe-only");
   const m = d.mtp || {}; tile(nz(m.rate) ? (m.rate * 100).toFixed(0) + " %" : "–", "MTP acceptance" + (nz(m.last) ? "" : " (off)"));
   tile(nz(ram) ? fmtGiB(ram) + (cap ? " / " + fmtGiB(cap) : "") : "–", "llama-server RAM / cap", cap && ram > cap ? "bad" : cap && ram > cap * 0.92 ? "warn" : "");

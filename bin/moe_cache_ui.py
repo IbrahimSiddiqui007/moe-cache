@@ -2294,16 +2294,35 @@ def chat_path(cid):
     return os.path.join(CHAT_DIR, cid + ".json")
 
 
+_CHAT_SUMMARIES = {}
+_CHAT_SUMMARY_LOCK = threading.Lock()
+
+
+def _chat_summary(c, mtime):
+    return {"id": c["id"], "title": c.get("title") or "", "model": c.get("model") or "",
+            "t": c.get("t") or mtime, "n": len(c.get("messages") or []), "tokens": c.get("tokens")}
+
+
 def list_chats():
     out = []
+    current = {}
+    with _CHAT_SUMMARY_LOCK:
+        previous = _CHAT_SUMMARIES.copy()
     for f in glob.glob(os.path.join(glob.escape(CHAT_DIR), "*.json")):
         try:
-            with open(f, encoding="utf-8") as fh:
-                c = json.load(fh)
-            out.append({"id": c["id"], "title": c.get("title") or "", "model": c.get("model") or "", "t": c.get("t") or os.path.getmtime(f),
-                        "n": len(c.get("messages") or []), "tokens": c.get("tokens")})
+            st = os.stat(f)
+            key = (f, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            summary = previous.get(key)
+            if summary is None:
+                with open(f, encoding="utf-8") as fh:
+                    summary = _chat_summary(json.load(fh), st.st_mtime)
+            current[key] = summary
+            out.append(summary.copy())
         except (OSError, ValueError, KeyError, TypeError):
             continue
+    with _CHAT_SUMMARY_LOCK:
+        _CHAT_SUMMARIES.clear()
+        _CHAT_SUMMARIES.update(current)
     return sorted(out, key=lambda c: -c["t"])
 
 
@@ -2345,7 +2364,7 @@ def save_chat(c):
             except OSError:
                 pass
             raise
-    return {"id": keep["id"], "t": keep["t"]}
+    return _chat_summary(keep, keep["t"])
 
 
 def chat_request(body):

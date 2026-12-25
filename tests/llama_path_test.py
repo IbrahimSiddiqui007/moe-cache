@@ -27,7 +27,13 @@ if os.name == "posix":
     out = tempfile.mkdtemp(prefix="moe-llpath-out-")
     p = os.path.join(out, "llama-server"); open(p, "wb").write(b"\x7fELF" + b"\0" * 16); os.chmod(p, 0o755)
     if not os.path.realpath(out).startswith(home + os.sep):
-        check("outside" in (ui.llama_path_refusal(p) or ""), "a program outside home, program and kit folders is refused")
+        # TMPDIR can itself be under the checkout. Give this fixture a separate kit root.
+        original = ui.mc.HERE
+        ui.mc.HERE = d
+        try:
+            check("outside" in (ui.llama_path_refusal(p) or ""), "a program outside home, program and kit folders is refused")
+        finally:
+            ui.mc.HERE = original
     os.remove(p); os.rmdir(out)
 check("cannot be read" in (ui.llama_path_refusal(os.path.join(d, "missing")) or ""), "a missing file is refused, not a crash")
 

@@ -549,7 +549,7 @@ with tempfile.TemporaryDirectory() as tG:
     with open(pg, "wb") as f_:
         f_.write(b"USERS OWN FILE"); f_.truncate(int(feg["bytes"] * 0.85))
     dl.free_disk = lambda f_: 10 ** 13
-    D = dl.Downloads(); D.get = lambda j, url, part, have, want: open(part, "ab").truncate(want); D.verify = lambda j: None
+    D = dl.Downloads(); D.get = lambda *args: (_ for _ in ()).throw(AssertionError("unexpected transfer"))
     try:
         D.start(kg, tG, [feg["path"]]); err_g = ""
         D.job.thread.join(30)
@@ -560,15 +560,17 @@ with tempfile.TemporaryDirectory() as tG:
         head_g = f_.read(14)
     check("Not downloading" in err_g and "never replaces or deletes" in err_g and head_g == b"USERS OWN FILE" and not os.path.exists(pg + ".part"),
           f"B1: the GUI download refuses a non-exact final-name file with the reason, and the file is untouched ({err_g[:60]})")
-    # a file that appears after start is never replaced by the job's rename (fetch re-checks right before os.replace)
+    # a file that appears after start is never replaced by the job's rename (fetch re-checks before publication)
     os.remove(pg)
-    D2 = dl.Downloads(); D2.verify = lambda j: None
-    def get2(j, url, part, have, want):
-        open(part, "ab").truncate(want)
+    D2 = dl.Downloads()
+    def get2(j, url, writer, have, want):
+        writer.write(b"NEW")
         with open(pg, "wb") as f_:
             f_.write(b"APPEARED")
     D2.get = get2
-    D2.start(kg, tG, [feg["path"]]); D2.job.thread.join(30)
+    entry2 = dict(pk.CAT[kg], files=[dict(feg, bytes=3, sha256="")])
+    D2.job = dl.Job(kg, entry2, tG, [feg["path"]])
+    D2.run(D2.job)
     with open(pg, "rb") as f_:
         h2 = f_.read(8)
     check(D2.status()["status"] == "failed" and h2 == b"APPEARED" and os.path.exists(pg + ".part"), "B1: a file that appears while downloading is not replaced; the .part is kept")
@@ -725,18 +727,13 @@ check("a dense model sends no --approx tier" not in html_ and "settings() sends 
 with tempfile.TemporaryDirectory() as tB6:
     kb = "qwen3.6-35b"; fb = pk.CAT[kb]["files"][0]; pb = os.path.join(tB6, *fb["path"].split("/")); os.makedirs(os.path.dirname(pb), exist_ok=True)
     open(pb + ".bad", "wb").write(b"EARLIER BAD")
-    with open(pb, "wb") as f_:
-        f_.write(b"NEW"); f_.truncate(fb["bytes"])
-    dl.free_disk = lambda f_: 10 ** 13
-    Dm = dl.Downloads(); Dm.get = lambda j, url, part, have, want: None
-    _vd = pk.verify_download; pk.verify_download = lambda k_, folder_, say=None, files=None: ([f"{fb['path']}: sha256 x is not the expected y"], 1)
-    try:
-        class _J: pass
-        jj = dl.Job(kb, pk.CAT[kb], tB6, [fb["path"]]); Dm.verify(jj)
-    except Exception:
-        pass
-    finally:
-        pk.verify_download = _vd
+    Dm = dl.Downloads()
+    Dm.get = lambda j, url, writer, have, want: writer.write(b"NEW")
+    entry6 = dict(pk.CAT[kb], files=[dict(fb, bytes=3, sha256="0" * 64)])
+    jj = dl.Job(kb, entry6, tB6, [fb["path"]])
+    Dm.run(jj)
+    check(jj.status == "failed" and not os.path.exists(pb) and open(pb + ".bad2", "rb").read() == b"NEW",
+          "m6: a bad new shard is quarantined before publication")
     check(open(pb + ".bad", "rb").read() == b"EARLIER BAD" and os.path.exists(pb + ".bad2"), "m6: an existing .bad is never overwritten (the new one is .bad2)")
 # m8: GUI and launch agree on an exact-name, within-tolerance, non-exact single file
 with tempfile.TemporaryDirectory() as tG8:

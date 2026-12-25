@@ -124,6 +124,15 @@ try:
 except ValueError as e:
     check("already here" in str(e), "a second start for a complete model is refused")
 
+prior = fresh("wrong-prefix")
+os.makedirs(os.path.join(prior, "sub"))
+first = os.path.join(prior, "sub", "A.gguf")
+open(first, "wb").write(b"x" * len(A))
+d.start("fake", prior, ["B.gguf"])
+bad = wait(d)
+check(bad["status"] == "failed" and "sha256" in bad["message"] and open(first, "rb").read() == b"x" * len(A),
+      "a wrong existing shard blocks completion without overwriting it")
+
 # ---- resume after cancel ----
 f2 = fresh("m2"); LOG.clear(); MODE["slow"] = 0.1
 d = dl.Downloads()
