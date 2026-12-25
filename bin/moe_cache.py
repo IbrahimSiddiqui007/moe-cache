@@ -869,15 +869,128 @@ def model_parts(model):
     return [model]
 
 
-def loading_line(model):
+HDD_LOAD_GBS = (0.08, 0.2)   # assumed sequential read of a hard disk, GB/s: general figure, NOT measured on our machines (LAUNCHER-1758); only a hard disk (disk_kind) uses it
+
+
+def loading_line(model, kind=None):
     """CACHE-181: one line before llama-server starts: how much is read and a rough time. The range is from a slow SATA SSD (0.5 GB/s) to a fast NVMe
-    drive (3 GB/s); a file already in the OS page cache loads faster, so it is an upper bound for a cold load, not a promise."""
+    drive (3 GB/s); a file already in the OS page cache loads faster, so it is an upper bound for a cold load, not a promise.
+    LAUNCHER-1758: `kind` is disk_kind() ('SSD', 'HDD' or None); a hard disk gets its own, slower range (the SSD range gives the figures of a fast drive; a hard disk is slower, the real time was not measured)."""
     try:
         gb = sum(os.path.getsize(f) for f in model_parts(model)) / 1e9
     except OSError:
         return "moe-cache: loading the model (size unknown); a first load of a big model can take minutes, the server prints when it is ready"
+    if kind == "HDD":
+        lo, hi = max(1, round(gb / HDD_LOAD_GBS[1])), max(2, round(gb / HDD_LOAD_GBS[0]))
+        return (f"moe-cache: loading {gb:.1f} GB from what the system reports as a hard disk, about {lo}-{hi} s on a cold start (assumed {HDD_LOAD_GBS[0]}-{HDD_LOAD_GBS[1]} GB/s, not measured; "
+                f"less when the file is already cached); the server prints when it is ready")
     lo, hi = max(1, round(gb / 3.0)), max(2, round(gb / 0.5))
     return f"moe-cache: loading {gb:.1f} GB, about {lo}-{hi} s on a cold start (fast NVMe to SATA SSD; less when the file is already cached); the server prints when it is ready"
+
+
+NOT_A_DRIVE_FS = {t: "a network share" for t in ("nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "ceph", "glusterfs", "fuse.glusterfs", "afs", "lustre", "beegfs",
+                                                  "gpfs", "davfs", "fuse.davfs", "fuse.rclone", "fuse.s3fs", "fuse.gcsfuse", "fuse.juicefs", "juicefs", "fuse.gvfsd-fuse", "fuse.blobfuse2", "fuse.curlftpfs", "fuse.smbnetfs", "fuse.mount-s3")}
+NOT_A_DRIVE_FS["autofs"] = "an automount point (not mounted yet) or a share"
+NOT_A_DRIVE_FS.update({"9p": "a network or VM share", "virtiofs": "a VM share", "vboxsf": "a VM share", "vmhgfs": "a VM share", "fuse.vmhgfs-fuse": "a VM share",
+                       "drvfs": "a Windows folder shared into WSL", "tmpfs": "memory", "ramfs": "memory"})
+MAX_DRIVE_GBS = 16.0         # ASSUMED bar, not measured: random 1 MiB reads above this are taken as memory (a PCIe 5 NVMe reads about 14 GB/s sequential; a tmpfs read 20.7 GB/s on the laptop,
+                             # one 2 s run, forecast). A file system that serves O_DIRECT from RAM at a lower speed (btrfs / ZFS: NOT CHECKED here) is not caught
+
+
+def _unescape_mount(t):
+    """/proc/mounts writes a space, tab, newline and backslash in a mount point as \\040, \\011, \\012 and \\134."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), t)
+
+
+def fstype_of(path, mounts_text):
+    """The file system type of the longest mount point holding `path`, from /proc/mounts text (the LAST line wins when two mounts sit on one point: an automount
+    line comes before the real mount); None when unknown (LAUNCHER-1758)."""
+    real, best = os.path.realpath(path), ("", None)
+    for line in mounts_text.splitlines():
+        f = line.split()
+        if len(f) < 3:
+            continue
+        mnt = _unescape_mount(f[1])
+        if (real == mnt or real.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best[0]):
+            best = (mnt, f[2])
+    return best[1]
+
+
+def drive_fs_problem(path, gbs=None, mounts_text=None, remote=None):
+    """LAUNCHER-1758 (review CACHE-1746 R10): a sentence when the figure of drive_read_speed cannot describe a drive, else None. Three cases: the file system is
+    a network share or memory (Linux: the mount type; Windows: `remote` from _win_remote), or the figure is above MAX_DRIVE_GBS (an assumed bar). Call it
+    without `gbs` first: a share needs no 4 s read."""
+    why = None
+    if remote:
+        why = remote if isinstance(remote, str) else "a network share"
+    elif not WINDOWS:
+        try:
+            if mounts_text is None:
+                mounts_text = open("/proc/mounts", encoding="utf-8", errors="replace").read()
+            why = NOT_A_DRIVE_FS.get(fstype_of(path, mounts_text) or "")
+        except OSError:
+            pass
+    if why:
+        return ("this file is in memory, so a read test would show memory, not a drive" if why == "memory" else f"this file is on {why}, so a read test would show that, not a drive")
+    if gbs is not None and gbs > MAX_DRIVE_GBS:
+        return f"it read {gbs:.0f} GB/s, more than a single drive is assumed to (above {MAX_DRIVE_GBS:.0f}): the file system probably answered from memory"
+    return None
+
+
+def _win_remote(path):
+    """On Windows: a phrase when `path` is on a network drive (GetDriveTypeW 4) or a RAM disk (6), else None; None elsewhere or when it cannot be asked.
+    The real path is used, so a link to a share is seen too."""
+    if not WINDOWS:
+        return None
+    try:
+        import ctypes
+        root = os.path.splitdrive(os.path.realpath(path))[0] + "\\"
+        t = ctypes.windll.kernel32.GetDriveTypeW(root)
+        return "a network share" if t == 4 else "a RAM disk (memory)" if t == 6 else None
+    except Exception:
+        return None
+
+
+def cached_disk_kind(path):
+    """LAUNCHER-1758: disk_kind (SSD / HDD / None) of the drive holding `path`. Linux reads sysfs (fast). Windows starts PowerShell (about a second), so a found kind
+    is kept per drive letter in CACHE_DIR/drive-kind.json for 30 days (an unknown answer too). Never raises."""
+    try:
+        from moe_cache_pick import disk_kind
+        if not WINDOWS:
+            return disk_kind(path)
+        letter = os.path.splitdrive(os.path.abspath(path))[0].rstrip(":").upper()
+        f = os.path.join(CACHE_DIR, "drive-kind.json")
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        e = d.get(letter) if isinstance(d, dict) else None
+        try:
+            fresh = isinstance(e, dict) and 0 <= time.time() - float(e.get("t", 0)) < 30 * 86400      # a time in the future is a miss too
+        except (TypeError, ValueError):
+            fresh = False
+        if fresh and e.get("kind") in ("SSD", "HDD", "unknown"):
+            return e["kind"] if e["kind"] != "unknown" else None       # an unknown answer is kept too: PowerShell is not started on every launch (critic e9bde103 N1)
+        k = disk_kind(path)
+        if letter:
+            try:
+                tmp = None
+                d = d if isinstance(d, dict) else {}
+                d[letter] = {"kind": k or "unknown", "t": time.time()}
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                tmp = f"{f}.{os.getpid()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(d, fh)
+                os.replace(tmp, f)
+            except OSError:
+                try:
+                    if tmp:
+                        os.remove(tmp)
+                except OSError:
+                    pass                                             # a failed write keeps the answer
+        return k
+    except Exception:
+        return None
 
 
 def plugin_off_line(line):
@@ -12756,7 +12869,7 @@ def run_launch_plan(plan):
     if port_busy(port):
         raise SystemExit(f"moe-cache: port {port} is already in use (another llama-server, or on-demand: moe_cache.py on-demand --status); "
                          f"stop it or pick another with --port")
-    say(loading_line(model))      # CACHE-181: the first load of a big model is silent for minutes
+    say(loading_line(model, cached_disk_kind(model)))      # Windows: the kind is asked once per drive (PowerShell, about a second), then kept 30 days      # CACHE-181: the first load of a big model is silent for minutes
     preload_lazy()                # the HTTP openers (SSL context, CA certificates) and lazy modules, built here: never first inside the threads below (track 3 crash fix)
     pl = llama_patch_line(ls)     # the kit's patched llama.cpp says so (every patch built in and off); an official build prints nothing
     if pl:
