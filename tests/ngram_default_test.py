@@ -93,24 +93,56 @@ on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own --spec-type
 check(not on and say and "your --spec-type wins over --ngram" in why, "DEFAULTS-1703 (compact-1 N2): --ngram with your own --spec-type: said that --ngram is not used")
 import types
 _a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
-mc.ngram_over_mtp(_a, [], env={})
+mc.ngram_over_mtp(_a, [], env={}, will_ngram=True)
 check(_a.mtp is False, "DEFAULTS-1703 (main N1): --ngram turns the MTP default off")
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={}, will_ngram=False)
+check(_a.mtp is None, "DEFAULTS-1703 (compact-1 3956a2ca F1): --ngram that will not go on (no ngram-simple, embeddings, --cpu-only, bad header): MTP default stays")
+_ra = mc.ngram_args
+mc.ngram_args = lambda *x, **k: []
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={}, ls="ls", model="m.gguf")
+check(_a.mtp is None, "DEFAULTS-1703 (compact-1 3956a2ca F1): the quiet n-gram probe says off (server without ngram-simple): MTP default stays")
+mc.ngram_args = lambda *x, **k: ["--spec-type", "ngram-simple"]
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={}, ls="ls", model="m.gguf")
+check(_a.mtp is False, "DEFAULTS-1703: the quiet n-gram probe says on: MTP default off")
+mc.ngram_args = _ra
+# main 12-25: the three real reasons the quiet probe says no, through the real ngram_args; MTP stays and the line says why
+_said = []; _rs, _rw, _rh = mc.say, mc.mtp_will_run, mc.ls_help
+mc.say = lambda m, err=False: _said.append(m); mc.mtp_will_run = lambda *x, **k: True
+_tmpd = tempfile.mkdtemp(); _q = os.path.join(_tmpd, "q.gguf"); make_qwen3(_q)
+_mach = types.SimpleNamespace()
+for _lab, _kw, _model, _help, _needle in (("--cpu-only", dict(cpu_only=True), _q, "--spec-type ngram-simple", "--cpu-only"),
+                                          ("an unreadable header", {}, os.path.join(_tmpd, "missing.gguf"), "--spec-type ngram-simple", "header could not be read"),
+                                          ("a server without ngram-simple", {}, _q, "--spec-type none,draft-mtp", "no ngram-simple")):
+    _said.clear(); mc.ls_help = lambda ls, _h=_help: _h
+    _a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False, agent=False, project=None, **_kw)
+    mc.ngram_over_mtp(_a, ["-c", "8192"], env={}, ls="ls", model=_model, ctx=8192, machine=_mach)
+    check(_a.mtp is None and any("MTP stays on" in x and _needle in x for x in _said), f"DEFAULTS-1703 (main 12-25): --ngram with {_lab}: MTP stays on, said why ({_said[-1][:120] if _said else 'nothing said'})")
+mc.say, mc.mtp_will_run, mc.ls_help = _rs, _rw, _rh
 _said = []; _rs = mc.say; _rw = mc.mtp_will_run
 mc.say = lambda m, err=False: _said.append(m)
 for _will in (True, False):
     _said.clear(); mc.mtp_will_run = lambda *x, **k: _will
     _a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
-    mc.ngram_over_mtp(_a, [], env={}, ls="ls", model="m.gguf")
+    mc.ngram_over_mtp(_a, [], env={}, ls="ls", model="m.gguf", will_ngram=True)
     check(_a.mtp is False and (any("MTP off because you asked for --ngram" in x for x in _said) == _will), f"DEFAULTS-1703 (main N1): the MTP-off line is said only when MTP would have run (would run: {_will}; said: {_said})")
 mc.say, mc.mtp_will_run = _rs, _rw
 _a = types.SimpleNamespace(ngram=None, mtp=None, exact=False, stock=False)
-mc.ngram_over_mtp(_a, [], env={"MOE_CACHE_NGRAM": "1"})
+mc.ngram_over_mtp(_a, [], env={"MOE_CACHE_NGRAM": "1"}, will_ngram=True)
 check(_a.mtp is False, "DEFAULTS-1703 (main N1): MOE_CACHE_NGRAM=1 turns the MTP default off")
 _a = types.SimpleNamespace(ngram=True, mtp=True, exact=False, stock=False)
 try:
     mc.ngram_over_mtp(_a, [], env={}); _ref = None
 except SystemExit as e:
     _ref = str(e)
+_a2 = types.SimpleNamespace(ngram=None, mtp=True, exact=False, stock=False)
+try:
+    mc.ngram_over_mtp(_a2, [], env={"MOE_CACHE_NGRAM": "1"}); _ref2 = None
+except SystemExit as e:
+    _ref2 = str(e)
+check(_ref2 and "--mtp and MOE_CACHE_NGRAM=1 both" in _ref2, f"DEFAULTS-1703 (compact-1 3956a2ca N2): MOE_CACHE_NGRAM=1 with --mtp: refused, names the variable ({str(_ref2)[:70]})")
 check(_ref and "--mtp and --ngram both" in _ref, f"DEFAULTS-1703 (main N1): --mtp with --ngram: refused, said ({str(_ref)[:80]})")
 for _kw, _lab in ((dict(ngram=None, mtp=None), "no --ngram"), (dict(ngram=True, mtp=False), "--no-mtp"), (dict(ngram=True, mtp=None, exact=True), "--exact")):
     _a = types.SimpleNamespace(**{"exact": False, "stock": False, **_kw}); _m = _a.mtp
