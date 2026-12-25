@@ -137,17 +137,22 @@ check(not ps, f"no fake llama-server process is left ({ps})")
 
 # ---- SIGTERM to the driver's own pid only (not its group), while it waits before the conversation: the arm is stopped at once, not after the conversation
 out6 = os.path.join(tmp, "out6")
-c6 = cmd[:3] + [out6] + cmd[4:-2] + ["--settle-s", "60"]
+# TEST-1772: the settle is 600 s, so an end well before it can only come from the trap; the wait allows the driver's own stop bound (kill_wait 4 s + 40 s for the
+# group + 1 s, tools/conversation_bench_pair.sh stop_arm) plus room for a loaded machine. The two halves are separate checks, so a failure says which one missed.
+c6 = cmd[:3] + [out6] + cmd[4:-2] + ["--settle-s", "600"]
 p = subprocess.Popen(c6, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
 wait_until(lambda: alive(PORT), 120)
 time.sleep(1)
+t_kill = time.time()
 os.kill(p.pid, signal.SIGTERM)
 try:
-    p.wait(30); ended = True
+    p.wait(120); ended = True
 except subprocess.TimeoutExpired:
     ended = False; os.killpg(p.pid, signal.SIGKILL); p.wait()
-wait_until(lambda: not alive(PORT), 3)
-check(ended and not alive(PORT), "SIGTERM to the driver pid alone stops the arm at once (the trap runs while it waits)")
+took = time.time() - t_kill
+check(ended and took < 120, f"SIGTERM to the driver pid alone ends the driver long before the 600 s settle (the trap runs while it waits; {took:.1f} s)")
+freed = wait_until(lambda: not alive(PORT), 15)
+check(freed, f"... and the arm's server port is free after it ({time.time() - t_kill:.1f} s after the SIGTERM)")
 ps = subprocess.run(["pgrep", "-f", FAKE], capture_output=True, text=True).stdout.split()
 check(not ps, f"(pid-only stop) no fake llama-server process is left ({ps})")
 
