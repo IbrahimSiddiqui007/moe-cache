@@ -285,6 +285,13 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $sc -notmatch "Added") { throw "kit: moe-cache.exe through a symlink did not run moe-cache.bat ($LASTEXITCODE): $sc" }
           $global:LASTEXITCODE = 0   # on-demand --status exits 1 when no model is chosen; that is the expected answer here
 
+      - name: "LAUNCHER-1765: the stop event ends a real launcher by itself (its plan file and llama-server gone), as the control page now stops it"
+        run: |
+          $env:GGUF = "$env:GITHUB_WORKSPACE\granite.gguf"; $env:LLAMA_SERVER = "$env:LLAMA_DIR\llama-server.exe"
+          python tests\lau1765_win_stop_live.py
+          if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1765 live stop test failed ($LASTEXITCODE)" }
+          python tests\lau1765_stop_test.py
+
       - name: bench-report from the kit (R2-1; real servers stock / moe-cache / moe-cache / stock, Granite fits so the plugin is forced, warm) and its test
         run: |
           python tests\bench_report_test.py
