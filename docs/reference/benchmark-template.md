@@ -263,5 +263,11 @@ claim's own first/second spread and the new record's spread. Exit 1 when a cell 
 
 ## Old RESULTS.md sections (up to 79)
 
-Sections 1-79 of the old Windows results diary ([at commit 2ebe88b5](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md); no longer in the tree) keep their text; where they lack a field, the field is not recorded. `bench-record card FILE --as results --section N --title "..."`
-still prints the old-style section for anyone who wants one in `RESULTS.md`.
+Older pages and code comments cite "RESULTS n" (or "RESULTS.md section n"): section n of one of the two old results diaries, no longer in the tree and kept in git at commit 2ebe88b5:
+
+| Sections | Diary |
+|---|---|
+| 1-48, 51-53, 57, 66, 70 | [old laptop results diary](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-old-laptop.md) |
+| 49-50, 54-56, 58-65, 67-69, 71-80 | [old Windows results diary](https://github.com/IbrahimSiddiqui007/moe-cache/blob/2ebe88b56f8041e6273db424ded95fb1427da1cf/docs/results/archive/results-windows-desktop.md) |
+
+They keep their text; where they lack a field, the field is not recorded. `bench-record card FILE --as results --section N --title "..."` still prints the old-style section for anyone who wants one.

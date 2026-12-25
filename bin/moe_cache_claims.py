@@ -674,7 +674,7 @@ def perf_numbers(line, wide=False):
 
 
 WIDE_PATTERNS = ("README.md", "CHANGELOG.md", "CONTRIBUTING.md", "docs/*.md", "docs/guides/*.md", "docs/reference/*.md", "docs/results/*.md",
-                 "docs/releases/*.md", "docs/*.html", "docs/results/*.html", "docs/mockup/*.html", "benchmarks/README.md")
+                 "docs/releases/*.md", "docs/*.html", "docs/results/*.html", "benchmarks/README.md")
 WIDE_EXCLUDE = re.compile(r"(?:^|/)(?:docs/internal|docs/results-archive|archive|third_party|benchmarks/claims|tests)(?:/|$)")
 
 

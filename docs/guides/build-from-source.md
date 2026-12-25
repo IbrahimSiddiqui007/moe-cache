@@ -86,6 +86,7 @@ tools/friend_test.sh --llama-server /path/to/llama.cpp/build/bin/llama-server --
 The kit already ships the DLLs (`ggml-moe-cache-api4.dll` for llama.cpp b12651 and newer, `ggml-moe-cache-api3.dll` for b12207 and older ggml 0.26 to 0.29 builds). To build one yourself, cross-compile on Linux with mingw-w64:
 
 - `GGML_API=4 ./build.sh --windows` (`GGML_API=3` for b12207, `./build.sh --windows` for API 2) writes `build/win/ggml-moe-cache.dll`, or `$BUILD_DIR` (`BUILD_DIR=build/win-api3 GGML_API=3 ./build.sh --windows` keeps both APIs side by side). The launcher picks the DLL that matches the server's ggml (it also finds the kit's `ggml-moe-cache-api2.dll` / `-api3.dll` next to `moe_cache.py`).
+- Your own llama.cpp instead of the kit's: an official release zip from https://github.com/ggml-org/llama.cpp/releases works (for an NVIDIA GPU the `win-cuda` build plus its `cudart` zip, unpacked into the same folder); pick the DLL for its ggml API as above.
 - Point the launcher at it when it is not next to `moe-cache.bat` or in `build\win*\`:
 
 ```

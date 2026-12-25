@@ -55,7 +55,7 @@ llama.cpp build uses (CUDA, ROCm/HIP, Vulkan, SYCL, ...). That makes it independ
 
 | Platform | Status | Notes |
 |---|---|---|
-| Linux + Intel CPU + NVIDIA GPU (CUDA) | **Tested** | all results in `RESULTS.md` |
+| Linux + Intel CPU + NVIDIA GPU (CUDA) | **Tested** | results in the old laptop results diary (see the note at the end of this page) |
 | Linux + AMD CPU (x86-64) | **Tested** (Ryzen 7 5800H, Zen 3, 2026-10-16): identity 4/4 with forced eviction, executor byte-checked (0 mismatches); Qwen3.6 at 12 GB (speed figures follow in a later release) | the plugin uses llama.cpp's own CPU kernels, nothing Intel-specific; needs the AVX2 CPU variant like llama.cpp itself |
 | Linux, CPU only (no GPU usable by llama.cpp) | **Tested**: identity 4/4; speed figures follow in a later release | stock llama.cpp repacks CPU expert weights when no GPU is present; the plugin does the same per expert (`MOE_CACHE_REPACK=auto`). With a memory limit smaller than the model (Qwen3.6, 12 GB, stock needs `--no-repack`) the plugin can be faster; measured numbers follow in a later release. |
 | Linux + Vulkan, Intel integrated GPU | **Tested**: identity 4/4 (Granite), plugin active (3,549 expert loads, 97 % hits) | llama.cpp built from the same commit with `GGML_VULKAN=ON GGML_BACKEND_DL=ON GGML_CPU_ALL_VARIANTS=ON` (how official releases are built); loaded with `GGML_BACKEND_PATH` |
@@ -193,3 +193,5 @@ Quantisation types seen working: Q4_K, Q6_K, Q5_0, Q8_0, MXFP4, IQ4_XS, IQ2_XS a
 ## Stopping the server on Linux
 
 The launcher starts llama-server in a session of its own, so a Ctrl-C or a stop sent to the launcher's process group reaches llama-server once, passed on by the launcher (a second one makes llama-server exit with code 1). The server's stdin is then not the terminal; Ctrl-Z and Ctrl-\ reach only the launcher. The systemd units moe-cache installs set `KillMode=mixed` so that a service stop goes to the launcher, which passes it on; a unit installed before v0.3.10 (default `KillMode=control-group`) is detected at start and the launcher then leaves the stop to systemd and says so: install the unit again (`moe_cache.py on-demand --install-autostart`) or add `KillMode=mixed` to your own unit. With such an old unit the launcher still passes on a SIGTERM that is not a stop of the unit (`kill <pid>`, the on-demand idle stop), at most once; if it cannot read the unit's state it waits 10 s first. Known limit: `systemctl kill` (which signals every process of the unit and leaves it active, whatever `KillMode`) reaches llama-server directly and through the launcher, so llama-server may exit with code 1; use `systemctl stop`.
+
+"RESULTS n" on this page is section n of an old results diary, no longer in the tree: [which diary holds which section](benchmark-template.md#old-resultsmd-sections-up-to-79).

@@ -81,3 +81,5 @@ machine it says "untested on this class of machine". The rules, from the measure
 | 16 GB + 6 GB GPU, or no GPU | Qwen3.6-35B-A3B (runs with moe-cache at 12 GB RAM + 8 GB GPU and without a GPU; agents on such a machine untested at 64k) | Qwen3.6-35B-A3B | Qwen3.6-35B-A3B |
 Bolt needs llama.cpp **b11966 or newer** (the picker checks `llama-server --version` and says so); models bigger than RAM are not suggested when they sit
 on a hard disk, and a model is skipped when the disk has less free space than its size. Bolt's general knowledge beyond our 202 tasks is not checked.
+
+"RESULTS n" on this page is section n of an old results diary, no longer in the tree: [which diary holds which section](benchmark-template.md#old-resultsmd-sections-up-to-79).

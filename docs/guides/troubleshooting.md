@@ -128,3 +128,5 @@ The causes below come from the llama.cpp issue pages and from our own code; the 
 | `--moe-cache-mib` on AMD cards under Vulkan | aborts at load on some cards (table above) | Leave it off on AMD |
 | a draft model (`-md` / `--model-draft`) together with it | reported broken upstream (llama.cpp #31497); we have not tested a draft model with that cache | Use only one of the two |
 | the launcher's default cache (`--gpu-cache auto` is on by default on Linux with a CUDA llama-server for a MoE model that fits in RAM) | it is off whenever you pass `-md`, MTP, your own `--n-cpu-moe`, `--moe-cache-mib` or `-ot`, `--exact`, `--stock` or `--hybrid` | `--gpu-cache off` turns it off for good |
+
+"RESULTS n" on this page is section n of an old results diary, no longer in the tree: [which diary holds which section](../reference/benchmark-template.md#old-resultsmd-sections-up-to-79).

@@ -319,3 +319,5 @@ If you open the page without the password you see a short note: open the address
   ports 8080-8089, marking the one the page started. Only this machine is asked.
 - Tests: `tests/ui_test.py` (no model) and `tests/ui_live.py MODEL.gguf --llama-server PATH` (a real model); CI runs both on Linux and Windows.
 - Remote access: only with `--ui-lan` (docs/guides/lan-access.md). Not yet: TLS.
+
+"RESULTS n" on this page is section n of an old results diary, no longer in the tree: [which diary holds which section](../reference/benchmark-template.md#old-resultsmd-sections-up-to-79).

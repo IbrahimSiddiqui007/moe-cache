@@ -57,7 +57,7 @@ Releases are normal (not pre-release) releases, so the `releases/latest/` addres
 | What for | | **1** plain chat in the browser, **2** a coding agent (server starts in agent mode, 64k context), **3** long documents. Sets the context size and the suggestion |
 | 2. Models | two or three models that fit this PC, from `pick`: size, whether they are already on the PC, the speed **only if it was measured on a PC like this one** (otherwise "not measured"), why | the number of the model (Enter = the first). Your own `.gguf` file: `--model FILE` |
 | 3. Getting the model | if it is not on the PC: the exact download command (`hf download ...`), the size and the folder | `y` runs that command (needs the `hf` tool: `pip install -U huggingface_hub`); anything else prints it and stops, you run it yourself. Disk too small: it says so and stops |
-| 4. Starting | | **1** the server in this window (Ctrl+C stops it), **2** on-demand: a small listener that loads the model on the first request and lets go of the memory when idle, **3** only print the commands. It waits until the model answers |
+| 4. Starting | | **1** the server in this window (Ctrl+C stops it), **2** on-demand: a small listener that loads the model on the first request and lets go of the memory when idle (the expert cache's RAM after 5 minutes without a request, the whole model after 15; `on-demand --idle-release N --idle N` changes them), **3** only print the commands. It waits until the model answers |
 | 5. Coding agents | the agents found on this PC (`hermes`, `opencode`, `claude`) | in agent mode (answer 2 at "What for"): `y` per agent runs `connect NAME --write` (the old config is kept as `.bak`; Claude Code gets no file: start it with `moe-cache launch claude`, the key goes only into its environment). In plain chat it connects nothing: it names the agents found and the command to start in agent mode, `moe-cache launch --agent`. With `--dry-run` or "only print the commands" it prints the `connect` command it would offer |
 
 A short session (typed answers after each question; `[...]` is trimmed output):
@@ -225,6 +225,7 @@ Update: `moe-cache update --check`, then `update --apply` (see the table at the 
 |---|---|
 | `plugin disabled` message | `MOE_CACHE_GGUF` must be the model file the server loads; with `moe-cache-server` this is automatic |
 | `plugin not loaded` / a version warning | the plugin and your llama-server do not match: take the other release file, or [build the matching plugin](build-from-source.md#which-plugin-build-for-which-llamacpp); `MOE_CACHE_DISABLE=1` runs without the plugin |
+| `check` warns "this llama.cpp build is not one we tested" | only a note: the warning names the builds we tested, and other builds usually work; if the plugin does not load, the lines after it say why |
 | Server killed by the system ("out of memory") | Lower `--ram`, or close other programs; the cache sizes itself to `--ram` but is not a hard limit, and the rest of the system matters |
 | Slower than stock | Normal when the model fits in RAM and the cache is cold: run `bin/moe-cache-learn` once, or just use it for a while |
 

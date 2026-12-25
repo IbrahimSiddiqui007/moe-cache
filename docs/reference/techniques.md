@@ -32,3 +32,5 @@ Audit of 2026-10-10; rows re-checked against the code on 2026-11-03 (defaults of
 | IQ3_XXS gather kernel | on for Intel CPUs only; `MOE_CACHE_IQ3_KERNEL=1` forces it on any AVX2 CPU | bit-identical dot product inside the executor | speed figures follow in a later release; off on AMD by design decision (earlier Zen 4 test) | not used where gathers are slow | keep (Intel only) |
 | AVX-512 IQ kernels | Linux preload only, `MOE_CACHE_AVX512=1` | bit-exact | slower than llama.cpp's on Zen 4 | slower than AVX2 on Zen 4; not on Windows | code removed 2026-11-23 (patch in archive/plugin/) |
 | Compressed RAM cache | not built | | zstd on 1 GiB of IQ2_XS expert data: 97.4 % of original size | no | rejected |
+
+"RESULTS n" on this page is section n of an old results diary, no longer in the tree: [which diary holds which section](benchmark-template.md#old-resultsmd-sections-up-to-79).
