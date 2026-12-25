@@ -6,7 +6,7 @@
 
 Serves one local page at http://127.0.0.1:8070 (this machine only) that lists the GGUF models in the model folders with the planner's verdict
 and its reasons (fits in RAM / does not fit / experts on the GPU), starts and stops one server through the launcher (`moe_cache.py server`),
-and shows live speed, cache hit rate, SSD reads, RAM and VRAM, llama-server's own chat page and the log.
+and shows live speed, cache hit rate, expert reads, RAM and VRAM, llama-server's own chat page and the log.
 Live numbers: the plugin's stats snapshot (MOE_CACHE_STATS_SIGNAL: SIGUSR1 on Linux, a named event on Windows), llama-server's /slots and
 its timing lines. The plugin and llama.cpp are not changed.
 """

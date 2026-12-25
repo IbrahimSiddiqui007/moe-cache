@@ -140,6 +140,32 @@ gguf_plan.read_tensors(small)
 check(not os.path.exists(cache_file()) or not any(k.startswith(os.path.abspath(small) + "|") for k in cache_json()["t"]),
       "a file under 1 MiB is not written to the cache")
 
+# critic F5: under the launcher, both planner disk caches live in the launcher's own cache folder (an install under its own --prefix keeps
+# <prefix>/cache); without it (tools, tests) they keep their own defaults
+import types  # noqa: E402
+check(gguf_plan.launcher_cache_dir() is None, "no launcher loaded: no launcher cache folder")
+default_file = gguf_plan._gguf_cache_file()
+check(default_file == os.path.join(T, "cache", "moe-cache", "gguf_tensors_v1.json"), "without the launcher: XDG_CACHE_HOME/moe-cache, as before")
+own = os.path.join(T, "prefix", "cache", "moe-cache")
+fake = types.ModuleType("moe_cache"); fake.CACHE_DIR = own; fake.own_cache_base = lambda *a, **k: os.path.dirname(own)
+sys.modules["moe_cache"] = fake
+try:
+    check(gguf_plan._gguf_cache_file() == os.path.join(own, "gguf_tensors_v1.json"), "under the launcher: the GGUF table cache is in the launcher's cache folder")
+    check(gguf_plan.fit_disk_file() == os.path.join(own, gguf_plan.FIT_DISK_NAME), "under the launcher: the fit cache is in the launcher's cache folder")
+    os.environ["MOE_CACHE_GGUF_CACHE"] = "0"
+    check(gguf_plan._gguf_cache_file() is None, "MOE_CACHE_GGUF_CACHE=0 still turns it off under the launcher")
+    os.environ.pop("MOE_CACHE_GGUF_CACHE")
+    other = types.ModuleType("moe_cache"); other.CACHE_DIR = own          # a module of that name without own_cache_base is not the launcher
+    sys.modules["moe_cache"] = other
+    check(gguf_plan.launcher_cache_dir() is None, "a module named moe_cache without own_cache_base is not taken for the launcher")
+finally:
+    sys.modules.pop("moe_cache", None)
+# the real launcher: its CACHE_DIR is what the planner uses
+sys.path.insert(0, os.path.join(HERE, "bin"))
+import moe_cache as real_mc  # noqa: E402
+check(gguf_plan.launcher_cache_dir() == real_mc.CACHE_DIR and gguf_plan._gguf_cache_file() == os.path.join(real_mc.CACHE_DIR, "gguf_tensors_v1.json"),
+      "with the real launcher imported, the planner uses its CACHE_DIR")
+
 shutil.rmtree(T, ignore_errors=True)
 print(f"gguf_disk_cache_test: {'PASS' if not fails else f'{fails} FAIL'}")
 sys.exit(1 if fails else 0)

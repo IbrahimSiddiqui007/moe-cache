@@ -113,8 +113,18 @@ def publish(part, dest, identity, sleep=time.sleep):
         if err:
             raise OSError(err)
     else:
-        # POSIX rename can overwrite a file created after an existence check.
-        os.link(part, dest, follow_symlinks=False)
+        # POSIX rename can overwrite a file created after an existence check, so a hard link (which refuses an existing target) comes first.
+        try:
+            os.link(part, dest, follow_symlinks=False)
+        except FileExistsError:
+            raise
+        except OSError:
+            # CLEANUP-1736 (critic F2): a file system without hard links (exFAT, FAT32, some network or FUSE mounts) refuses link() after the
+            # whole file was downloaded and checked; fall back to the rename it used before, after checking again that nothing took the name.
+            if os.path.lexists(dest):
+                raise FileExistsError(f"{dest} appeared while downloading")
+            os.rename(part, dest)
+            return
         os.unlink(part)
 
 

@@ -63,6 +63,41 @@ if os.name == "posix":
         check(fx.fetch(URL, linked, 1, margin=0) and open(protect, "rb").read() == b"unchanged",
               "linked partial refused without modifying the target")
 
+# ---- publish on a file system without hard links (critic F2: exFAT / FAT32 / some network mounts refuse link()) ----
+if os.name == "posix":
+    import errno
+    real_link = os.link
+    def no_link(*a, **k):
+        raise OSError(errno.EPERM, "Operation not permitted")
+    nl_dest = os.path.join(TMP, "nolink.gguf"); nl_part = nl_dest + ".part"
+    open(nl_part, "wb").write(b"payload")
+    os.link = no_link
+    try:
+        fx.publish(nl_part, nl_dest, os.lstat(nl_part))
+        ok = open(nl_dest, "rb").read() == b"payload" and not os.path.exists(nl_part)
+    except OSError as e:
+        ok = False; print("   ", e)
+    finally:
+        os.link = real_link
+    check(ok, "publish without hard links falls back to rename: the file is in place and the .part is gone")
+    taken = os.path.join(TMP, "taken.gguf"); taken_part = taken + ".part"
+    open(taken, "wb").write(b"theirs"); open(taken_part, "wb").write(b"ours")
+    os.link = no_link
+    try:
+        fx.publish(taken_part, taken, os.lstat(taken_part)); refused = False
+    except FileExistsError:
+        refused = True
+    finally:
+        os.link = real_link
+    check(refused and open(taken, "rb").read() == b"theirs" and os.path.exists(taken_part),
+          "publish without hard links still refuses a name another program took (the file there is untouched)")
+    open(taken_part, "wb").write(b"ours")
+    try:
+        fx.publish(taken_part, taken, os.lstat(taken_part)); refused = False
+    except FileExistsError:
+        refused = True
+    check(refused and open(taken, "rb").read() == b"theirs", "with hard links, an existing target is refused as before")
+
 # ---- plain download ----
 d = os.path.join(TMP, "a", "b"); dest = os.path.join(d, "m.gguf")
 l, say = lines()

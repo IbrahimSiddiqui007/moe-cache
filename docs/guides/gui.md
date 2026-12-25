@@ -133,7 +133,7 @@ few seconds to a few minutes; the state shows *starting…* until it is ready.
 | decode tok/s | how fast it writes: live while it answers, else the last answer |
 | prefill tok/s | how fast it read the last prompt |
 | cache hit rate | share of experts found in RAM (plugin only); higher is better |
-| SSD reads MB/s | how much it reads from the disk right now (plugin only) |
+| Expert MB/s | how many MB of expert weights the plugin reads per second right now (plugin only); part of it can come from the system's file cache, so it is not the same as reads from the disk |
 | RAM | the expert cache's use and budget (plugin), or llama-server's memory (stock) |
 | VRAM | graphics memory used (NVIDIA; AMD on Linux; AMD/Intel on Windows through the launcher's GPU check) |
 
@@ -302,7 +302,7 @@ If you open the page without the password you see a short note: open the address
 | the model stops right after Start (state "ended") | open the **Log** tab: the last lines say why (out of memory, a wrong argument, a crash) |
 | llama-server's own chat page asks for an API key | Agent mode is on: press **Copy key** (Live card) and paste it there; the page's own chat needs no key |
 | the chat says "no model is running" | press **Start** and wait until the state says running |
-| hit rate and SSD reads stay "–" | the model runs stock (it fits in RAM): there is no cache to measure |
+| hit rate and Expert MB/s stay "–" | the model runs stock (it fits in RAM): there is no cache to measure |
 | "Cold start: not available" | not supported on this system (Windows needs `tools\win_flush_cache.ps1` and PowerShell) |
 | cold start: "another program uses this model file" | another program (another llama-server, Ollama) has the model open: stop it first, or run a warm benchmark |
 

@@ -1,6 +1,6 @@
 """Minimal GGUF header reader (standard library only) and GPU placement planner.
    fit_n_cpu_moe(path, ctx) -> how many layers keep their experts on the CPU so that the rest fill the free VRAM."""
-import atexit, glob, json, math, os, re, struct, subprocess, threading
+import atexit, glob, json, math, os, re, struct, subprocess, sys, threading
 
 def _win_ps():
     """powershell by its System32 path on Windows (a bare name searches the current folder first, AUD-034); the bare name elsewhere."""
@@ -85,10 +85,26 @@ _DISK_CACHE_MAX = 64
 _OFF_WORDS = ("0", "off", "false", "no")
 
 
+def launcher_cache_dir():
+    """The running launcher's own cache folder (bin/moe_cache.py CACHE_DIR: XDG_CACHE_HOME, else the install's own cache of an install under its
+    own --prefix / -Root, else ~/.cache/moe-cache), or None when the planner runs without the launcher (tools, tests). CLEANUP-1736 critic F5: the
+    planner's disk caches wrote to ~/.cache/moe-cache even for an install that keeps its cache in <prefix>/cache. The launcher may run as
+    __main__ (python moe_cache.py) or as the module moe_cache (bin/moe_cache_entry.py); both carry own_cache_base beside CACHE_DIR."""
+    for name in ("moe_cache", "__main__"):
+        m = sys.modules.get(name)
+        d = getattr(m, "CACHE_DIR", None) if m is not None and callable(getattr(m, "own_cache_base", None)) else None
+        if isinstance(d, str) and d:
+            return d
+    return None
+
+
 def _gguf_cache_file():
     # MOE_CACHE_GGUF_CACHE=0: this cache's own off switch (rule 6); MOE_CACHE_LOAD_RECORD=0 keeps turning it off too
     if os.environ.get("MOE_CACHE_GGUF_CACHE", "").strip().lower() in _OFF_WORDS or os.environ.get("MOE_CACHE_LOAD_RECORD") in _OFF_WORDS:
         return None
+    own = launcher_cache_dir()
+    if own:
+        return os.path.join(own, "gguf_tensors_v1.json")
     base = os.environ.get("XDG_CACHE_HOME") or (
         os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "moe-cache")
         if os.name == "nt"
@@ -1411,7 +1427,9 @@ _GPU_ID = []
 
 
 def fit_disk_file():
-    return os.environ.get("MOE_CACHE_FIT_CACHE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "moe-cache", FIT_DISK_NAME)
+    own = launcher_cache_dir()      # CLEANUP-1736 critic F5 (same gap, older): an own-prefix install keeps this beside its other caches too
+    return os.environ.get("MOE_CACHE_FIT_CACHE") or (os.path.join(own, FIT_DISK_NAME) if own else
+                                                     os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "moe-cache", FIT_DISK_NAME))
 
 
 def drm_driver_version():
