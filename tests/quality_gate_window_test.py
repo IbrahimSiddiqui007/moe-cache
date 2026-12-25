@@ -41,6 +41,13 @@ f, ab = qg.judge(0.012, 96.0, None, None, 0.015, 95.0)
 check(f == ab == [], "judge: no floor arm -> the old absolute rule")
 f, ab = qg.judge(0.02, 96.0, None, None, 0.015, 95.0)
 check(len(f) == 1 and f == ab, "judge: no floor arm, KL over the limit -> fails as before")
+# TOOLS-1756: level exact is judged by the absolute rule even with a floor arm (the Inkling 2 Mini numbers: plugin 0.004101 / 97.647 %, stock floor 0.004235 / 97.516 %)
+f, ab = qg.judge(0.004101, 97.647, 0.004235, 97.516, 1e-5, 100.0, absolute_only=True)
+check(len(f) == 2 and f == ab, "judge exact: KL 0.0041 under the floor still fails the 1e-5 limit and the 100 % top-1 (absolute rule)")
+f, ab = qg.judge(0.004101, 97.647, 0.004235, 97.516, 1e-5, 100.0)
+check(f == [], "judge without absolute_only (the lossy levels): the same numbers pass against the floor")
+f, ab = qg.judge(0.000001, 100.0, 0.004235, 97.516, 1e-5, 100.0, absolute_only=True)
+check(f == [], "judge exact: stock vs stock (1e-06, 100 %) passes")
 h = subprocess.run([sys.executable, os.path.join(HERE, "tools", "quality_gate.py"), "--help"], capture_output=True, text=True).stdout
 check("--no-floor" in h and "--batch" in h, "--batch and --no-floor are in --help")
 # --- KV27B-2: the host RAM of a long KL window, and the load mode of the long-window runs ---

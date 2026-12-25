@@ -35,9 +35,12 @@ if "--kl-divergence" not in argv:
     open(base, "wb").write(b"logits")
     print("Final estimate: PPL = 4.0 +/- 0.1")
 else:
+    kld, top = (os.environ.get("QG_PT_KL") or "0.000000,100.000").split(",") if plugin else ("0.004235", "97.516")   # TOOLS-1756: the stock floor of L28
+    if not plugin and argv[argv.index("-ub") + 1] != "4":
+        kld, top = "0.000000", "100.000"
     print("Mean PPL(Q)                   :   4.000000 +/-   0.1\nMean PPL(base)                :   4.000000 +/-   0.1\n"
-          "Mean PPL(Q)/PPL(base)         :   1.000000 +/-   0.0\nMean    KLD:   0.000000 +/-   0.000000\nMaximum KLD:   0.000001\n"
-          "Same top p: 100.000 +/- 0.000 %")
+          f"Mean PPL(Q)/PPL(base)         :   1.000000 +/-   0.0\nMean    KLD:   {kld} +/-   0.000000\nMaximum KLD:   0.000001\n"
+          f"Same top p: {top} +/- 0.000 %")
 '''
 fake = os.path.join(d, "llama-perplexity")
 open(fake, "w").write(f"#!{sys.executable}\n" + FAKE)
@@ -87,6 +90,18 @@ check(rc == 0 and len(fl) == 1 and fl[0]["plugin"] and fl[0]["size"] == "auto", 
 rc, out, runs = gate("baselib-pt", ["--lib", lib, "--base-lib", "--passthrough"], {"MOE_CACHE_SIZE_GIB": "4"})
 pl = [r for r in runs if r["plugin"]]
 check(rc == 0 and len(pl) == 3 and all(r["size"] is None for r in pl), f"--base-lib --passthrough: base, candidate and floor all in pass-through (exit {rc}): {pl}")
+
+# TOOLS-1756: level exact uses the absolute rule even with a floor; the lossy levels keep the floor rule
+rc, out, _ = gate("ex-abs", ["--lib", lib], {"QG_PT_KL": "0.004101,97.647"})
+gj = json.load(open(os.path.join(d, "ex-abs", "gate.json")))
+check(gj.get("pass") is False and gj.get("rule") == "absolute" and "judged by the absolute rule" in out,
+      f"exact, plugin KLD 0.0041 under a stock floor 0.0042: FAIL by the absolute rule (pass {gj.get('pass')}, rule {gj.get('rule')})")
+rc, out, _ = gate("ex-zero", ["--lib", lib])
+gj = json.load(open(os.path.join(d, "ex-zero", "gate.json")))
+check(gj.get("pass") is True and gj.get("rule") == "absolute", f"exact, plugin KLD 0: PASS (pass {gj.get('pass')}, rule {gj.get('rule')})")
+rc, out, _ = gate("kv-floor", ["--lib", lib, "--level", "kv"], {"QG_PT_KL": "0.004101,97.647"})
+gj = json.load(open(os.path.join(d, "kv-floor", "gate.json")))
+check(gj.get("rule") == "floor" and gj.get("pass") is True, f"kv level, the same numbers: judged against the floor and pass (pass {gj.get('pass')}, rule {gj.get('rule')})")
 
 rc, out, _ = gate("pt-wrong", ["--lib", lib, "--passthrough"], force="cache mode, 1.00 GiB, 2 tensors in m.gguf, layers 0-1")
 check(rc == 2 and "ran in cache mode" in out and "not in pass-through mode" in out, f"--passthrough, the plugin says cache mode: FAIL (exit {rc})")
