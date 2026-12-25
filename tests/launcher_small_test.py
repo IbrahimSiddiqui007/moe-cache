@@ -129,7 +129,7 @@ ll = mc.loading_line(lf)
 check("loading 6.0 GB" in ll and "about 2-12 s" in ll, f"loading line: size and range ({ll})")
 check("size unknown" in mc.loading_line(os.path.join(tmp2, "none.gguf")), "loading line: missing file gives a line, no crash")
 # DOCS-047: the --fast help gives the PC figure beside the laptop figure
-check("0.0120 on the PC" in mc.SERVER_HELP, "--fast help quotes the PC KL value")
+check("0.0120 on our test PC" in mc.SERVER_HELP, "--fast help quotes the PC KL value")
 # DOCS-058 item 19: the registry name and the listed name need not match exactly
 D = {"AMD Radeon(TM) RX 9070 XT": 16 << 30, "AMD Radeon(TM) Graphics": 512 << 20}
 check(mc.dedicated_for("AMD Radeon(TM) RX 9070 XT", D) == 16 << 30, "dedicated VRAM: exact name")
