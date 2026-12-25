@@ -2,6 +2,7 @@
 # The model-free test set, in ONE place (AUD-087). quick.yml calls this; so does a contributor before a commit:
 #   tools/run_quick_tests.sh            compile check + every test below (needs python3 and bash; node for ui_test)
 #   tools/run_quick_tests.sh --list     print the test names
+#   tools/run_quick_tests.sh -j N       N tests at once (default 4 locally, 1 in CI; -j auto = one per CPU; owner E-418)
 # A new tests/*_test.py must be added to PY_TESTS (or to NOT_QUICK with a reason): the script fails on a test file it does not know,
 # so a test cannot be written and then never run.
 # The C++ checks (plugin syntax with both header sets, most tests/*.cpp) stay in quick.yml's "Plugin syntax" step: they need g++ and ggml headers only.
@@ -27,7 +28,7 @@ NOT_QUICK="drive_fs_win_test qsa_graft_indexer_test require_node_test preload_cr
 # TOOLS-1654 N2: --shard I/N runs only every N-th test of the list (PY_TESTS, then SH_TESTS, then CPP_TESTS, counted from 0; test k goes to shard k%N+1),
 # so quick.yml runs the list as N parallel jobs. py_compile, require_node_test and env_names_check run in shard 1 only; the test-list check (every
 # tests/*_test.py and *_test.sh is listed) runs in every shard, and the g++ check in each shard that has C++ tests. No --shard = 1/1 = everything, as before.
-SHARD=1; NSHARD=1; LIST=0; JOBS=1
+SHARD=1; NSHARD=1; LIST=0; JOBS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) LIST=1; shift;;
@@ -43,6 +44,12 @@ while [ $# -gt 0 ]; do
     *) echo "run_quick_tests.sh: unknown argument '$1' (use --list, --shard I/N, and/or -j N)"; exit 2;;
   esac
 done
+# owner E-418: a local run runs 4 tests at once by default (each in its own TMPDIR; -j 1 runs them one by one, in list order). CI (CI set) keeps 1:
+# quick.yml already splits the list into 3 shard jobs, and a runner's 4 cores are shared with the C++ checks.
+if [ -z "$JOBS" ]; then
+  if [ -n "$CI" ]; then JOBS=1; WHY="the default in CI"; else JOBS=4; WHY="the local default"; fi
+  [ "$LIST" = 1 ] || echo "quick tests: $JOBS at once ($WHY; -j N changes it, -j 1 runs them one by one in list order)"
+fi
 in_shard() { local off=$1 i=0 t out=""; shift; for t in "$@"; do [ $(( (off + i) % NSHARD + 1 )) = "$SHARD" ] && out="$out $t"; i=$((i + 1)); done; echo $out; }
 N_PY=$(echo $PY_TESTS | wc -w); N_SH=$(echo $SH_TESTS | wc -w)
 RUN_PY="$(in_shard 0 $PY_TESTS)"; RUN_SH="$(in_shard $N_PY $SH_TESTS)"; RUN_CPP="$(in_shard $((N_PY + N_SH)) $CPP_TESTS)"
