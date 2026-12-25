@@ -84,10 +84,10 @@ index 24f11e8fb..f573e4164 100644
      target_compile_features(${GGML_CPU_NAME} PRIVATE c_std_11 cxx_std_17)
 diff --git a/ggml/src/ggml-cpu/cpu-gpu-split.cpp b/ggml/src/ggml-cpu/cpu-gpu-split.cpp
 new file mode 100644
-index 000000000..597290321
+index 000000000..8bd298a9e
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/cpu-gpu-split.cpp
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,534 @@
 +// CPU + GPU row split of the decode-time mat-vec on host-resident weights (moe-cache patch 0091).
 +//
 +// The CPU backend computes the first rows of a weight matrix, a GPU computes the last rows from the same host memory:
@@ -115,6 +115,7 @@ index 000000000..597290321
 +
 +bool g_dead = false;                 // set when the state is destroyed at exit: the free hook then does nothing
 +thread_local bool t_freeing = false; // free_plans() is running on this thread: the buffers it frees are ours
++thread_local bool t_in_split = false; // PATCH-1727: this thread is between begin() and finish() (holds g_inflight; test mode computes the stand-in's graph here)
 +
 +struct plan {
 +    ggml_context *        ctx   = nullptr;
@@ -312,9 +313,9 @@ index 000000000..597290321
 +    return true;
 +}
 +
-+int64_t gpu_rows_for(const ggml_tensor * dst) {
++int64_t gpu_rows_for(const ggml_tensor * dst, double frac) {
 +    const int64_t n  = dst->src[0]->ne[1];
-+    int64_t       ng = (int64_t) (st().frac * (double) n);
++    int64_t       ng = (int64_t) (frac * (double) n);
 +    ng -= ng % 32;
 +    return ng > 0 && ng < n ? ng : 0;
 +}
@@ -507,18 +508,21 @@ index 000000000..597290321
 +
 +} // namespace
 +
-+// PATCH-1727: called by the CPU backend at the start of each graph, before its threads start, so every thread of every op in the
-+// graph reads the same share (a share change in the middle of an op could make threads disagree on the row count). While auto has
-+// the split off, every reprobe_graphs graphs it tries the floor share again for off_windows windows: a short slowdown (a clock ramp,
-+// a busy CPU) does not cost the split for good; a GPU half that is still slower turns it off again within those windows.
-+extern "C" void ggml_cpu_gpu_split_graph_start(void) {
++// PATCH-1727: called by the CPU backend at the start of each graph, before its threads start. It returns the share for the whole
++// graph: the backend keeps it in the graph's thread pool and every thread of every op reads that copy, so the threads of one op
++// always agree on its row count, whatever adapt() (this or another context, a path with no barrier inside the op such as
++// GGML_CPU_TILED_MM_FORCE) changes meanwhile; a change takes effect at the next graph. While auto has the split off, every
++// reprobe_graphs graphs it tries the floor share again for off_windows windows: a short slowdown (a clock ramp, a busy CPU) does not
++// cost the split for good; a GPU half that is still slower turns it off again within those windows.
++extern "C" double ggml_cpu_gpu_split_graph_start(void) {
 +    std::call_once(g_once, init);
 +    state & s = st();
-+    if (!s.enabled || !s.auto_off || s.reprobe_graphs <= 0) {
-+        return;
++    if (!s.enabled || t_in_split) { // t_in_split: test mode's stand-in "GPU" graph, computed inside begin(); its ops are never split
++        return 0.0;
 +    }
-+    if (++s.off_graphs < s.reprobe_graphs) {
-+        return;
++    if (!s.auto_off || s.reprobe_graphs <= 0 || ++s.off_graphs < s.reprobe_graphs) {
++        std::lock_guard<std::mutex> lock(g_mutex); // frac is written under g_mutex
++        return s.frac;
 +    }
 +    std::lock_guard<std::mutex> lock_op(g_inflight); // lock order: g_inflight, then g_mutex; no split op is running
 +    std::lock_guard<std::mutex> lock(g_mutex);
@@ -532,14 +536,15 @@ index 000000000..597290321
 +    if (s.stats) {
 +        fprintf(stderr, "cpu_gpu_split: auto: re-probe %lld at share 0.05\n", (long long) s.n_reprobe);
 +    }
++    return s.frac;
 +}
 +
-+extern "C" int64_t ggml_cpu_gpu_split_rows(const struct ggml_tensor * dst) {
++extern "C" int64_t ggml_cpu_gpu_split_rows(const struct ggml_tensor * dst, double frac) {
 +    std::call_once(g_once, init);
-+    if (!st().enabled || !eligible(dst)) {
++    if (!st().enabled || frac <= 0.0 || !eligible(dst)) {
 +        return 0;
 +    }
-+    const int64_t ng = gpu_rows_for(dst);
++    const int64_t ng = gpu_rows_for(dst, frac);
 +    if (ng == 0) {
 +        return 0;
 +    }
@@ -554,6 +559,7 @@ index 000000000..597290321
 +extern "C" void * ggml_cpu_gpu_split_begin(const struct ggml_tensor * dst, int64_t ng) {
 +    state & s = st();
 +    g_inflight.lock(); // released in finish() by the same thread
++    t_in_split = true;
 +    std::lock_guard<std::mutex> lock(g_mutex);
 +    const ggml_tensor * a = dst->src[0];
 +    const ggml_tensor * b = dst->src[1];
@@ -613,14 +619,15 @@ index 000000000..597290321
 +    if (s.autoratio) {
 +        adapt(cpu_us, wait_us);
 +    }
++    t_in_split = false;
 +    g_inflight.unlock();
 +}
 diff --git a/ggml/src/ggml-cpu/cpu-gpu-split.h b/ggml/src/ggml-cpu/cpu-gpu-split.h
 new file mode 100644
-index 000000000..01ba70dfd
+index 000000000..a58e9c9eb
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/cpu-gpu-split.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,33 @@
 +#pragma once
 +
 +// Optional CPU + GPU row split of the decode-time mat-vec on host-resident weights (moe-cache patch 0091).
@@ -637,8 +644,9 @@ index 000000000..01ba70dfd
 +// ggml_cpu_gpu_split_finish(). One op at a time over the whole process: a second context waits here.
 +void * ggml_cpu_gpu_split_begin(const struct ggml_tensor * dst, int64_t n_gpu);
 +
-+// Called once at the start of each CPU graph, before its threads start (PATCH-1727: the auto re-probe after a switch-off).
-+void ggml_cpu_gpu_split_graph_start(void);
++// Called once at the start of each CPU graph, before its threads start (PATCH-1727): returns the share of rows for the GPU for the
++// whole graph (0 = no split), which every thread passes to ggml_cpu_gpu_split_rows(); also runs the auto re-probe after a switch-off.
++double ggml_cpu_gpu_split_graph_start(void);
 +
 +// number of ops split so far (tests)
 +int64_t ggml_cpu_gpu_split_ops_done(void);
@@ -647,13 +655,14 @@ index 000000000..01ba70dfd
 +void ggml_cpu_gpu_split_finish(struct ggml_tensor * dst, void * handle);
 +
 +// Cheap check used by all threads (same answer as begin() would give for "split or not", before any state changes).
-+int64_t ggml_cpu_gpu_split_rows(const struct ggml_tensor * dst);
++// `frac` = the share ggml_cpu_gpu_split_graph_start() returned for this graph, so all threads of one op get the same row count.
++int64_t ggml_cpu_gpu_split_rows(const struct ggml_tensor * dst, double frac);
 +
 +#ifdef __cplusplus
 +}
 +#endif
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index dc1a34978..d7f0ec831 100644
+index dc1a34978..40161fc72 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
 @@ -5,6 +5,7 @@
@@ -664,7 +673,16 @@ index dc1a34978..d7f0ec831 100644
  #include "ggml-impl.h"
  #include "quants.h"
  #include "ggml-threading.h"
-@@ -1358,9 +1359,42 @@ static void ggml_compute_forward_mul_mat_scale(
+@@ -517,6 +518,8 @@ struct ggml_threadpool {
+     uint32_t     poll;        // Polling level (0 - no polling)
+ 
+     enum ggml_status ec;
++
++    double cpu_gpu_split_frac; // moe-cache 0091 / PATCH-1727: the CPU + GPU row split share of the current graph
+ };
+ 
+ // Per-thread state
+@@ -1358,9 +1361,42 @@ static void ggml_compute_forward_mul_mat_scale(
      }
  }
  
@@ -676,7 +694,7 @@ index dc1a34978..d7f0ec831 100644
  void ggml_compute_forward_mul_mat(
          const struct ggml_compute_params * params,
                struct ggml_tensor * dst) {
-+    const int64_t n_gpu = ggml_cpu_gpu_split_rows(dst);
++    const int64_t n_gpu = ggml_cpu_gpu_split_rows(dst, params->threadpool->cpu_gpu_split_frac);
 +    if (n_gpu == 0) {
 +        ggml_compute_forward_mul_mat_rows(params, dst);
 +        return;
@@ -707,14 +725,22 @@ index dc1a34978..d7f0ec831 100644
  
      const struct ggml_tensor * src0 = dst->src[0];
      const struct ggml_tensor * src1 = dst->src[1];
-@@ -3593,6 +3627,7 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
+@@ -3593,6 +3629,7 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
  
  enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cplan * cplan) {
      ggml_cpu_init();
-+    ggml_cpu_gpu_split_graph_start(); // moe-cache 0091 / PATCH-1727: a share change only between graphs
++    const double cpu_gpu_split_frac = ggml_cpu_gpu_split_graph_start(); // moe-cache 0091 / PATCH-1727: one share per graph
  
      GGML_ASSERT(cplan);
      GGML_ASSERT(cplan->n_threads > 0);
+@@ -3618,6 +3655,7 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+         threadpool->abort            = -1;
+         threadpool->ec               = GGML_STATUS_SUCCESS;
+     }
++    threadpool->cpu_gpu_split_frac = cpu_gpu_split_frac; // read by every thread of this graph (moe-cache 0091)
+ 
+ #ifdef GGML_USE_OPENMP
+     if (n_threads > 1) {
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
 index bd05bfbb8..160ec353f 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.cpp
