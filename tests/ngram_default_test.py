@@ -162,8 +162,9 @@ _a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
 mc.ngram_over_mtp(_a, ["--spec-type", "draft-mtp"], env={})
 check(_a.mtp is None, "DEFAULTS-1703: a --spec-type of yours wins: MTP default untouched")
 import moe_cache_planfile as _pf
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 _src = open(_pf.__file__).read()
-check("counted in the expert placement" in _src and "ngram_moe_bytes" in _src and "ngram_moe_bytes" in open(mc.__file__).read().split("def gpu_room_inputs", 1)[1][:3000],
+check("counted in the expert placement" in _src and "ngram_moe_bytes" in _src and "ngram_moe_bytes" in launcher_src.read_launcher_src().split("def gpu_room_inputs", 1)[1][:3000],
       "DEFAULTS-1703 (compact-1 F1, source check): the MoE placement takes the n-gram buffers off its free figure, and the plan file says so")
 mc.NGRAM_DEFAULT_ON = False
 on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own --spec-type"})
