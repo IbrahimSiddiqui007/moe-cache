@@ -4,6 +4,6 @@
 # python.org ships its later security fixes as source only, so a 3.12 pin would ship 20 months of unfixed security issues. Windows CI runs the
 # launcher with this kit Python (PACKAGING-1753 P3) before a release carries it.
 # The SHA-256 below was read on python.org's release page (https://www.python.org/downloads/release/python-3153/, Windows embeddable package
-# (64-bit) row, the file link is the URL below), 12-26, by rust-launcher-1 in its browser.
+# (64-bit) row, the file link is the URL below), read there on 2026-12-26.
 # One line: VERSION URL SHA256 (the SHA-256 python.org publishes for that file). Bump it at each release when CPython had a security release since.
 3.15.3 https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip 7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50
