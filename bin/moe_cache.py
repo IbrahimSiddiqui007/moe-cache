@@ -11773,6 +11773,7 @@ def ngram_over_mtp(a, extra, env=None, ls=None, model=None, dense=False, ctx=Non
     """DEFAULTS-1703 (main 12-25, rule 8: a refused --ngram is a silent ignore): a --ngram (or MOE_CACHE_NGRAM=1) of yours turns the MTP DEFAULT off, with one line; with --mtp
     of yours as well the start is refused (one drafting at a time). Not under --exact or --stock, or with a --spec-type of your own (that one wins, and ngram_decide says so)."""
     env = os.environ if env is None else env
+    a.ngram_blocked_why = None          # compact-1 cc2d555e N1: each plan decides afresh (no reason carried over from an earlier plan of the same a)
     asked = getattr(a, "ngram", None) is True or (env.get("MOE_CACHE_NGRAM") or "").strip() == "1"
     if not asked or getattr(a, "exact", False) or getattr(a, "stock", False) or ngram_user_spec(extra, env):
         return

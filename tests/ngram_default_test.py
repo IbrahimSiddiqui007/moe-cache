@@ -125,6 +125,11 @@ for _lab, _kw, _model, _help, _needle in (("--cpu-only", dict(cpu_only=True), _q
     _out = mc.ngram_args(_a, "ls", _model, ["-c", "8192", "--spec-type", "draft-mtp"], 8192, _mach)
     check(_out == [] and any(_needle in x for x in _said) and not any("MTP is on" in x for x in _said) and _needle in str(_a.ngram_why),
           f"DEFAULTS-1703 (compact-1 a10210de N1): --ngram with {_lab}: the n-gram line gives the true reason, not 'MTP is on' ({_said})")
+# compact-1 cc2d555e N1: the same a planned again on a server with ngram-simple decides afresh
+_said.clear(); mc.ls_help = lambda ls: "--spec-type ngram-simple"
+_a2 = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False, agent=False, project=None, ngram_blocked_why="moe-cache: n-gram drafting off: stale")
+mc.ngram_over_mtp(_a2, ["-c", "8192"], env={}, ls="ls", model=_q, ctx=8192, machine=_mach)
+check(_a2.mtp is False and not _a2.ngram_blocked_why and mc.ngram_args(_a2, "ls", _q, ["-c", "8192"], 8192, _mach) != [], "DEFAULTS-1703 (compact-1 cc2d555e N1): no reason carried over from an earlier plan")
 mc.say, mc.mtp_will_run, mc.ls_help = _rs, _rw, _rh
 _said = []; _rs = mc.say; _rw = mc.mtp_will_run
 mc.say = lambda m, err=False: _said.append(m)
