@@ -84,10 +84,10 @@ index 24f11e8fb..f573e4164 100644
      target_compile_features(${GGML_CPU_NAME} PRIVATE c_std_11 cxx_std_17)
 diff --git a/ggml/src/ggml-cpu/cpu-gpu-split.cpp b/ggml/src/ggml-cpu/cpu-gpu-split.cpp
 new file mode 100644
-index 000000000..8bd298a9e
+index 000000000..733939605
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/cpu-gpu-split.cpp
-@@ -0,0 +1,534 @@
+@@ -0,0 +1,561 @@
 +// CPU + GPU row split of the decode-time mat-vec on host-resident weights (moe-cache patch 0091).
 +//
 +// The CPU backend computes the first rows of a weight matrix, a GPU computes the last rows from the same host memory:
@@ -149,6 +149,7 @@ index 000000000..8bd298a9e
 +    bool                  auto_off = false;   // auto turned the split off: every op runs on the CPU alone until the next re-probe
 +    int64_t               reprobe_graphs = 512; // PATCH-1727: while off, every this many CPU graphs auto tries the floor share again (GGML_CPU_GPU_SPLIT_REPROBE, 0 = never)
 +    int64_t               off_graphs = 0;     // CPU graphs since the switch-off
++    bool                  off_freed = false;  // the plans rebuilt by the rest of the switch-off graph were freed
 +    int64_t               n_off = 0, n_reprobe = 0;
 +    int64_t               stats_every = 0;    // PATCH-1727: GGML_CPU_GPU_SPLIT_STATS prints its line every this many ops too (a stopped server never reaches the exit line)
 +    int64_t               min_rows = 1024;
@@ -407,10 +408,15 @@ index 000000000..8bd298a9e
 +// compute time. wait above 5 % of the CPU time -> the GPU is the slower half, give it less; wait below 1 % -> the GPU
 +// is idle part of the time, give it more (but not right after a decrease). Steps of 0.025, share kept in 0.05..0.60.
 +// PATCH-1727: at the 0.05 floor with the wait still above 5 % for off_windows windows in a row, the GPU half is slower even at its
-+// smallest share (on the PC's Vulkan zero-copy path each op cost more than it saved): auto turns the split off for the rest of the
-+// process, one line says so, and every op runs on the CPU alone (the same path as GGML_CPU_GPU_SPLIT unset).
++// smallest share (on the PC's Vulkan zero-copy path each op cost more than it saved): auto turns the split off from the next graph
++// until a re-probe (ggml_cpu_gpu_split_graph_start), one line says so, and every op runs on the CPU alone (the same path as GGML_CPU_GPU_SPLIT unset).
 +void adapt(double cpu_us, double wait_us) {
 +    state & s = st();
++    if (s.auto_off) {
++        // PATCH-1727: switched off in the middle of a graph; the rest of that graph runs on with its share (one share per graph), and
++        // must not move the share back up from 0: it stays 0 until a re-probe in ggml_cpu_gpu_split_graph_start()
++        return;
++    }
 +    s.win_ops++; s.win_cpu_us += cpu_us; s.win_wait_us += wait_us;
 +    if (s.win_ops < 64) {
 +        return;
@@ -426,6 +432,7 @@ index 000000000..8bd298a9e
 +        std::lock_guard<std::mutex> lock(g_mutex);
 +        s.auto_off = true;
 +        s.off_graphs = 0;
++        s.off_freed = false;
 +        s.floor_slow = 0;
 +        s.frac = 0.0; // gpu_rows_for() gives 0 rows from now on: the CPU computes every row
 +        free_plans();
@@ -520,12 +527,32 @@ index 000000000..8bd298a9e
 +    if (!s.enabled || t_in_split) { // t_in_split: test mode's stand-in "GPU" graph, computed inside begin(); its ops are never split
 +        return 0.0;
 +    }
-+    if (!s.auto_off || s.reprobe_graphs <= 0 || ++s.off_graphs < s.reprobe_graphs) {
-+        std::lock_guard<std::mutex> lock(g_mutex); // frac is written under g_mutex
-+        return s.frac;
++    bool reprobe = false, free_now = false;
++    {
++        std::lock_guard<std::mutex> lock(g_mutex); // frac, auto_off and the off counters are written under g_mutex
++        if (!s.auto_off) {
++            return s.frac;
++        }
++        // switched off: this graph does not split. The ops of the graph that switched it off ran on with that graph's share and may
++        // have rebuilt plans: free them once, here, between graphs
++        if (s.reprobe_graphs > 0 && ++s.off_graphs >= s.reprobe_graphs) {
++            reprobe = true;
++        } else if (!s.off_freed) {
++            free_now = true;
++        } else {
++            return 0.0;
++        }
 +    }
 +    std::lock_guard<std::mutex> lock_op(g_inflight); // lock order: g_inflight, then g_mutex; no split op is running
 +    std::lock_guard<std::mutex> lock(g_mutex);
++    if (!s.auto_off) { // another context re-probed meanwhile
++        return s.frac;
++    }
++    if (free_now || !reprobe) {
++        free_plans();
++        s.off_freed = true;
++        return 0.0;
++    }
 +    s.auto_off = false;
 +    s.off_graphs = 0;
 +    s.floor_slow = 0;
@@ -805,10 +832,10 @@ index 3c61e1c06..49191b8f7 100644
      set(FP8_MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-models-fp8")
 diff --git a/tests/test-cpu-gpu-split.cpp b/tests/test-cpu-gpu-split.cpp
 new file mode 100644
-index 000000000..17a3a91a5
+index 000000000..6153b66f0
 --- /dev/null
 +++ b/tests/test-cpu-gpu-split.cpp
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,215 @@
 +// moe-cache patch 0091: the CPU + GPU row split of the decode mat-vec must give the same answer as the plain CPU path, for every row,
 +// across share changes and a weight buffer that is freed and replaced. A second CPU backend plays the GPU (GGML_CPU_GPU_SPLIT_TEST=1),
 +// so this runs without a GPU. Exit code 0 = pass.
@@ -868,6 +895,31 @@ index 000000000..17a3a91a5
 +    ggml_backend_buffer_free(buf);
 +    ggml_free(ctx);
 +    return out;
++}
++
++// PATCH-1727: m mat-vecs on the same weights in ONE graph (a decode graph has about 100 eligible ops), so a switch-off lands mid-graph;
++// returns the split ops of that graph and checks the first and the last answer
++static int64_t run_many(ggml_backend_t cpu, ggml_tensor * w, const std::vector<float> & x, int m, std::vector<float> & first, std::vector<float> & last) {
++    ggml_init_params ip = { ggml_tensor_overhead() * (size_t) (2 * m + 8) + ggml_graph_overhead_custom(4 * m, false) + 4096, nullptr, true };
++    ggml_context * ctx = ggml_init(ip);
++    ggml_tensor * xt = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, w->ne[0]);
++    ggml_cgraph * g  = ggml_new_graph_custom(ctx, 4 * m, false);
++    std::vector<ggml_tensor *> ys;
++    for (int i = 0; i < m; i++) {
++        ys.push_back(ggml_mul_mat(ctx, w, xt));
++        ggml_build_forward_expand(g, ys.back());
++    }
++    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, ggml_backend_cpu_buffer_type());
++    ggml_backend_tensor_set(xt, x.data(), 0, x.size() * sizeof(float));
++    const int64_t before = ops_done();
++    ggml_backend_graph_compute(cpu, g);
++    const int64_t n_split = ops_done() - before;
++    first.resize(w->ne[1]); last.resize(w->ne[1]);
++    ggml_backend_tensor_get(ys.front(), first.data(), 0, first.size() * sizeof(float));
++    ggml_backend_tensor_get(ys.back(),  last.data(),  0, last.size()  * sizeof(float));
++    ggml_backend_buffer_free(buf);
++    ggml_free(ctx);
++    return n_split;
 +}
 +
 +// float reference from the dequantised weights; tolerance covers the activation quantisation (Q8) of the CPU path
@@ -972,6 +1024,26 @@ index 000000000..17a3a91a5
 +        for (int i = 0; i < 100; i++) run(cpu, w.w, x);
 +        CHECK(ops_done() - tail0 == 100, "re-probe, fast again: the split did not stay on (%lld of the last 100 graphs split)", (long long) (ops_done() - tail0));
 +        printf("  re-probe: %lld split ops while still slow, %lld after the slowdown ended\n", (long long) probed, (long long) (ops_done() - before));
++
++        // PATCH-1727 (critic of 45355a29): graphs of 200 split ops, the "GPU" slow again: the switch-off lands mid-graph; the rest of
++        // that graph must not bring the share back, so the graph after it splits nothing, and nothing splits until the re-probe
++        setenv("GGML_CPU_GPU_SPLIT_TEST_GPU_DELAY_US", "2000", 1);
++        std::vector<float> y0, y1;
++        int off_graph = -1;
++        int64_t last_split = 0;
++        for (int i = 0; i < 60; i++) {
++            const int64_t ns = run_many(cpu, w.w, x, 200, y0, y1);
++            if (i % 10 == 0) { compare("mid-graph off, first op", w.w, x, y0); compare("mid-graph off, last op", w.w, x, y1); }
++            if (ns == 0) { off_graph = i; break; }
++            last_split = ns;
++        }
++        CHECK(off_graph > 0, "mid-graph off: no graph of 200 ops ran without a split within 60 graphs (the rest of a graph brought the share back)");
++        CHECK(last_split == 200, "mid-graph off: the switch-off graph split %lld of its 200 ops (expected all: one share per graph)", (long long) last_split);
++        int64_t later = 0;
++        for (int i = 0; i < 100; i++) { later += run_many(cpu, w.w, x, 200, y0, y1); if (i % 25 == 0) compare("mid-graph off, after", w.w, x, y1); }
++        CHECK(later == 0, "mid-graph off: %lld split ops in the 100 graphs after the switch-off (before the re-probe at 200)", (long long) later);
++        printf("  mid-graph switch-off: graph %d is the first with no split, 0 split ops in the next 100 graphs\n", off_graph);
++        unsetenv("GGML_CPU_GPU_SPLIT_TEST_GPU_DELAY_US");
 +        free_weights(w);
 +    }
 +
