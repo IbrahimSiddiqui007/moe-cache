@@ -801,6 +801,9 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             rec.finish()                       # the exit table (what was really held) or the size a failed load asked for
         except Exception:
             pass
+    if WINDOWS:
+        import moe_cache_stopevent
+        moe_cache_stopevent.release(win_stop)      # LAUNCHER-1765 F2: a stop before the next run (retry) is kept for it, not taken by this ended run
     if final:
         say_exit(rc, seen, expect_plugin and port)
     return rc, seen
