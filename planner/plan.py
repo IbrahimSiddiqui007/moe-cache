@@ -203,6 +203,12 @@ def _compute(a):
     def predicted_vram(n_gpu_layers): return gpu_fixed + n_gpu_layers * per_layer
 
     def smi(q):
+        if q == "memory.free":      # LAUNCHER-1752: the shared nvidia-smi reading of this plan (first GPU, MiB), so a plan starts nvidia-smi once
+            try:
+                import gguf_plan as _gp
+                rows = _gp.smi_rows()
+                if rows and rows[0]["free"] is not None: return float(rows[0]["free"]) * 2**20
+            except Exception: pass
         try: return float(subprocess.check_output(["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader,nounits"], stderr=subprocess.DEVNULL, timeout=5).decode().split()[0]) * 2**20
         except Exception: return None
     def amd_free():

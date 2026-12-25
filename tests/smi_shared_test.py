@@ -81,6 +81,19 @@ try:
     check(sum(1 for x in calls[n:] if len(x[1].split(",")) > 3) == 1, "a failed combined query is not kept (asked again)")
     GPU["combined"] = True
 
+    # planner/plan.py (the planner's answer, loaded in this process) asked nvidia-smi for memory.free on its own: it now takes the shared reading
+    import tempfile
+    sys.path.insert(0, os.path.join(HERE, "tests"))
+    import launch_plan_test as lp  # noqa: E402
+    with tempfile.TemporaryDirectory() as td:
+        model = os.path.join(td, "synthetic-moe.gguf")
+        lp.make_synthetic_model(model)
+        fresh()
+        gp.free_vram_bytes()
+        info = mc.planner_answer(model, 32768)
+        check(len([x for x in calls if x[0] == "nvidia-smi"]) == 1, f"plan.py's free VRAM takes the shared reading (nvidia-smi starts: {len(calls)})")
+        check(abs(info["free_vram_GiB"] - 7819 / 1024) < 1e-9, f"plan.py's free VRAM is the memory.free figure ({info['free_vram_GiB']!r} GiB)")
+
     GPU["name"] = "NVIDIA RTX PRO 6000 Blackwell, Max-Q"
     fresh()
     c3 = gp.gpu_identity()
