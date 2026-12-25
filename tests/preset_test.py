@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""LAUNCHER-1770: --preset exact|fast|max. exact and fast change nothing, max picks per class the strongest mode with a passing gate record for this model and says what is left out,
+and every max plan it builds is accepted by ax.resolve. Gate records are built here as lists of dicts, no model, no GPU.
+   python3 tests/preset_test.py"""
+import os, sys
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin"))
+import moe_cache_approx as ax  # noqa: E402
+import moe_cache_preset as pr  # noqa: E402
+
+fails = []
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+def rec(**modes):
+    """One gate record matching testmodel; modes are given as pass flags."""
+    return {"match": "testmodel", "modes": {k: {"pass": v} for k, v in modes.items()}}
+
+MODEL = "testmodel-q4.gguf"          # matches no name list in ax.MODES: the records decide everything
+
+def mx(records, model=MODEL, dense=False):
+    return pr.preset_settings("max", model, records=records, dense=dense)
+
+def resolves(r, records, model=MODEL, dense=False):
+    """Rule 5: a max result with an approx tier must be accepted by ax.resolve with the same records."""
+    if r["approx"] is None:
+        return True
+    try:
+        ax.resolve(r["approx"], model, off=r["approx_off"], records=records, dense=dense)
+        return True
+    except ax.ApproxError:
+        return False
+
+# --- exact and fast: nothing approximate, nothing left out ---
+r = pr.preset_settings("exact", MODEL, records=[])
+check((r["preset"], r["exact"], r["approx"], r["approx_off"], r["left_out"]) == ("exact", True, None, [], []), "exact: exact=True, no approx, nothing off, nothing left out")
+check(r["lines"] == ["moe-cache: --preset exact: every speed feature off; the output is the same as plain llama.cpp (= --exact)"], "exact: the one line says the output equals stock")
+r = pr.preset_settings("fast", MODEL, records=[])
+check((r["preset"], r["exact"], r["approx"], r["approx_off"], r["left_out"]) == ("fast", False, None, [], []), "fast: exact=False, no approx, nothing off, nothing left out")
+check(r["lines"] == ["moe-cache: --preset fast: the default plan (every built speed feature that passed its check)"], "fast: the one line says it is the default plan")
+
+# --- unknown name refuses with ApproxError ---
+try:
+    pr.preset_settings("bogus", MODEL, records=[]); check(False, "an unknown preset name is refused")
+except ax.ApproxError as e:
+    check("unknown preset" in str(e) and "bogus" in str(e), "an unknown preset name is refused with ApproxError")
+
+# --- all of kv8, fast1, fast2 verified -> aggressive; fast1 left out as the weaker expert ---
+r = mx([rec(kv8=True, fast1=True, fast2=True)])
+check(r["approx"] == "aggressive" and r["approx_off"] == [], "all verified: aggressive tier, nothing off")
+check(r["left_out"] == [("fast1", "a stronger expert mode is used")], "all verified: only fast1 is left out, as the weaker expert")
+check(r["lines"][0] == "moe-cache: --preset max: aggressive tier (fast2, spec-exact)", "all verified: the first line names the tier and its modes")
+check(r["lines"][1] == "moe-cache: --preset max: fast1 left out: a stronger expert mode is used", "all verified: the left-out line says fast1's reason")
+check(resolves(r, [rec(kv8=True, fast1=True, fast2=True)]), "all verified: ax.resolve accepts the aggressive plan")
+
+# --- fast2 failed, fast1 + kv8 verified -> careful; fast2 left out as FAILED ---
+r = mx([rec(kv8=True, fast1=True, fast2=False)])
+check(r["approx"] == "careful" and r["approx_off"] == [], "fast2 failed: careful tier, nothing off")
+check(r["left_out"] == [("fast2", "its gate record FAILED for this model")], "fast2 failed: left out with the FAILED reason")
+check(resolves(r, [rec(kv8=True, fast1=True, fast2=False)]), "fast2 failed: ax.resolve accepts the careful plan")
+
+# --- kv8 unverified, fast1 + fast2 verified -> safe with kv8 off; the experts need kv8 ---
+r = mx([rec(fast1=True, fast2=True)])
+check(r["approx"] == "safe" and r["approx_off"] == ["kv8"], "kv8 unverified: safe tier, kv8 off")
+check(r["left_out"] == [("fast2", "needs kv8 (8-bit KV cache), which has no passing gate record for this model"),
+                        ("fast1", "needs kv8 (8-bit KV cache), which has no passing gate record for this model"),
+                        ("kv8", "no gate record for this model")], "kv8 unverified: both experts left out as needing kv8, kv8 as unrecorded")
+check(r["lines"][0] == "moe-cache: --preset max: safe tier (spec-exact)", "kv8 unverified: only spec-exact stays on")
+check(resolves(r, [rec(fast1=True, fast2=True)]), "kv8 unverified: ax.resolve accepts safe with kv8 off")
+
+# --- only kv8 verified -> safe; both experts left out as unrecorded ---
+r = mx([rec(kv8=True)])
+check(r["approx"] == "safe" and r["approx_off"] == [], "only kv8: safe tier, nothing off")
+check(r["left_out"] == [("fast2", "no gate record for this model"), ("fast1", "no gate record for this model")],
+      "only kv8: both experts left out with the no-record reason")
+check(resolves(r, [rec(kv8=True)]), "only kv8: ax.resolve accepts the safe plan")
+
+# --- (review addition) nothing passes: spec-exact FAILED and no other record -> nothing approximate, the default plan, all four said ---
+recs = [rec(**{"spec-exact": False})]
+r = mx(recs)
+check(r["approx"] is None and r["approx_off"] == [] and not r["exact"], "nothing passes: no tier, nothing off (the default plan)")
+check(r["lines"][0] == "moe-cache: --preset max: no accelerator has a passing gate record for this model; the plan is the default (fast)", "nothing passes: the first line says so")
+check(r["left_out"] == [("fast2", "no gate record for this model"), ("fast1", "no gate record for this model"), ("kv8", "no gate record for this model"),
+                        ("spec-exact", "its gate record FAILED for this model")], "nothing passes: all four modes left out with their reasons")
+
+# --- (review addition) spec-exact FAILED next to a verified expert: aggressive without drafting ---
+recs = [rec(kv8=True, fast2=True, **{"spec-exact": False})]
+r = mx(recs)
+check(r["approx"] == "aggressive" and r["approx_off"] == ["spec-exact"], "spec-exact failed: aggressive tier with spec-exact off")
+check(r["left_out"] == [("fast1", "no gate record for this model"), ("spec-exact", "its gate record FAILED for this model")], "spec-exact failed: fast1 and spec-exact left out")
+check(resolves(r, recs), "spec-exact failed: ax.resolve accepts aggressive with spec-exact off")
+
+# --- dense=True on a dense file of a verified MoE family: the lists do not count, safe with kv8 off ---
+DENSE = "qwen3.6-27b-q4.gguf"
+r = pr.preset_settings("max", DENSE, records=[], dense=True)
+check(r["approx"] == "safe" and r["approx_off"] == ["kv8"], "dense file: safe tier with kv8 off (the name lists are MoE-only)")
+check([m for m, _ in r["left_out"]] == ["fast2", "fast1", "kv8"] and all(why == "no gate record for this model" for _, why in r["left_out"]),
+      "dense file: kv8 and both experts left out as unrecorded, spec-exact is used")
+check(resolves(r, [], model=DENSE, dense=True), "dense file: ax.resolve accepts safe with kv8 off")
+
+# --- a model in the MODES lists, no records, dense False: whatever mode_status says, resolve takes it ---
+LISTED = "Qwen3.6-35B-A3B-Q4.gguf"
+r = pr.preset_settings("max", LISTED, records=[], dense=False)
+try:
+    if r["approx"] is not None:
+        ax.resolve(r["approx"], LISTED, off=r["approx_off"], records=[], dense=False)
+    check(True, "listed model: ax.resolve accepts the plan mode_status picked")
+except ax.ApproxError:
+    check(False, "listed model: ax.resolve accepts the plan mode_status picked")
+check(r["lines"][0].startswith("moe-cache: --preset max:"), "listed model: the first line is a --preset max line")
+
+print("preset tests: all passed" if not fails else f"preset tests: {len(fails)} FAILED")
+sys.exit(1 if fails else 0)
