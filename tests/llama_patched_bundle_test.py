@@ -20,7 +20,7 @@ lic = os.path.join(HERE, "LICENSE")
 env = dict(os.environ, LLAMA_LICENSE_FILE=lic)
 nums = ",".join(re.match(r"\d+", os.path.basename(p)).group(0) for p in sorted(glob.glob(os.path.join(HERE, "patches", "llama.cpp", "[0-9]*.patch"))))
 want = f"llama.cpp b13565 + moe-cache patches {nums} built in, switches off except 0108,0111 (on by default)"      # PREFILL-093 critic N3: the default-on patches are named
-check(nums == "0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0115", f"the patch set is 0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0115 (got {nums}); update the docs and this test when it changes")
+check(nums == "0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0115,0116,0117", f"the patch set is 0004,0020,0030,0040,0091,0092,0093,0097,0098,0099,0101,0106,0107,0108,0109,0110,0111,0112,0113,0115,0116,0117 (got {nums}); update the docs and this test when it changes")
 
 def write(path, data=b"x"):
     os.makedirs(os.path.dirname(path), exist_ok=True)
