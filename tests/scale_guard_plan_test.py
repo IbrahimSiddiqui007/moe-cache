@@ -168,6 +168,18 @@ os.environ["MOE_CACHE_EXEC"] = "1"
 _ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
 check(len(_ln) == 1 and "leaves the expert layers with per-expert scales" in _ln[0], f"W3: packed2 + MOE_CACHE_EXEC=1: the scaled-layer wording stays [{_ln[:1]}]")
 os.environ.pop("MOE_CACHE_EXEC", None)
+# F1 (critic e6b7fc42, ENGINE-1652 2.1): a build whose executor applies the scales (exec_scales=applied) runs the scaled layers: the note says so
+with open(LIB, "wb") as f:
+    f.write(b"\0moe-cache: active: expert_scales=packed2 exec_scales=applied\0")
+mc._SCALE_PACK_CACHE.clear()
+_ln = [n for n in run(INK, ["--ctx", "65536", "--no-floor"])[2] if "looped model:" in n]
+check(len(_ln) == 1 and "the plugin's expert executor runs it" in _ln[0] and "leaves the expert layers" not in _ln[0],
+      f"F1: packed2 + exec_scales=applied: the note says the executor runs it [{_ln[:1]}]")
+v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"])
+check(dict(plan.env).get("MOE_CACHE_EXEC") != "0" and not g, f"F1: exec_scales=applied: no executor guard [{dict(plan.env).get('MOE_CACHE_EXEC')}, {g}]")
+with open(LIB, "wb") as f:
+    f.write(b"\0moe-cache: active: expert_scales=packed2\0")
+mc._SCALE_PACK_CACHE.clear()
 v, g, notes, plan = run(INK, ["--ctx", "8192", "--always-plugin"], {"MOE_CACHE_GPU_MIN_TOKENS": "32", "MOE_CACHE_EXEC": "1"})
 check(not g and "MOE_CACHE_EXEC" not in dict(plan.env) or dict(plan.env).get("MOE_CACHE_EXEC") == "1", "S7: no warning either, the executor untouched")
 os.environ.pop("MOE_CACHE_EXEC", None)

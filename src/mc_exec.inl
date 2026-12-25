@@ -256,10 +256,10 @@ bool exec_eligible(state_t & s, ggml_cgraph * cg) {
         if (it == s.by_tensor.end() || s.tensors[it->second]->repack) {
             return false;
         }
-        if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32)) {
-            // ENGINE-1652 2.1: the executor applies scale_as (src[3]) itself after the dot products (exec_run_prepared, mcscale::apply_scale_as), the
-            // CPU kernel's arithmetic. A scale_b (src[4]), which llama.cpp's CPU kernel never reads, or a scale of another type or shape keeps the whole
-            // graph on llama.cpp's own CPU path
+        if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32) || (nd->src[3] && (!nd->src[3]->buffer || !ggml_backend_buffer_is_host(nd->src[3]->buffer)))) {
+            // ENGINE-1652 2.1: the executor applies scale_as (src[3]) itself after the dot products (exec_run_prepared, mcscale::scale_rows), the
+            // CPU kernel's arithmetic. A scale_b (src[4]), which llama.cpp's CPU kernel never reads, a scale of another type or shape, or a scale that is
+            // not in host memory (critic e6b7fc42 F6: a hand-written -ot that moves only the .weight tensors) keeps the whole graph on llama.cpp's own path
             return false;
         }
         const ggml_type_traits_cpu * tt = cpu_traits(w->type);

@@ -827,6 +827,20 @@ def lib_has_scale_pack(lib):
     return _SCALE_PACK_CACHE[key]
 
 
+def lib_exec_scales_applied(lib):
+    """ENGINE-1652 2.1 (critic e6b7fc42 F1): True when this plugin library's CPU executor applies per-expert weight scales itself; it then carries the plain
+    string `exec_scales=applied` (its start-up line). An older packed2 build lacks it: its executor leaves the scaled layers to llama.cpp. False when missing,
+    unreadable or older. Read once per file (same cache as lib_has_scale_pack, keyed by the marker)."""
+    key = (lib, _file_id(lib), "exec_scales=applied")
+    if key not in _SCALE_PACK_CACHE:
+        try:
+            with open(lib, "rb") as f:
+                _SCALE_PACK_CACHE[key] = b"exec_scales=applied" in f.read()
+        except (OSError, TypeError):
+            _SCALE_PACK_CACHE[key] = False
+    return _SCALE_PACK_CACHE[key]
+
+
 def pick_lib(ls):
     """The plugin build in build*/ that matches the server's ggml, else the default build."""
     want = ls_api(ls)
@@ -12421,6 +12435,7 @@ def _launch_plan(a, extra, argv, machine):
     a.scale_guard = scale_guard_needed(model, lib, method == "none (stock)", extra, a)      # ENGINE-1652: decided once, before the stages that plan or describe the block
     a.exec_guard = exec_guard_needed(model, lib, method == "none (stock)", extra, a)        # E1: the executor apart (E4 --fast, E5 the looped note read it)
     a.exec_scaled_aside = (method != "none (stock)" and not a.exec_guard and lib_has_scale_pack(lib) and exec_user_on()
+                           and not lib_exec_scales_applied(lib)      # F1 (critic e6b7fc42): a 2.1 build's executor runs the scaled layers itself
                            and scale_state(model, extra, a) == "scaled")      # L2: a fixed (packed2) plugin's executor leaves the scaled layers to llama.cpp (W3: not when your MOE_CACHE_EXEC turns it off)
     dev_listing = listing if listing is not None else machine.list_devices(ls)        # the server's own device list (Linux gives None up to here)
     a.cuda_listing = cuda_only_listing(dev_listing)
