@@ -113,6 +113,17 @@ HNEXTN_RE = re.compile(r"(\S+) h_nextn buffer size =\s*([\d.]+) MiB")       # th
 HOST_BUF_RE = re.compile(r"\b(\w+?)_Host\s+(model|output|compute) buffer size\s*=\s*" + _NUM + r" MiB")
 
 
+# LAUNCHER-1716 N1 (critic 28d12a42): said at ready when the log has no pinned host buffer line, so a reader never takes a missing line for 0 (TOOLS-1721)
+HOST_NONE_LINE = "moe-cache: pinned host buffers (llama.cpp): 0.00 MiB (none in this log's buffer lines)"
+HOST_UNKNOWN_LINE = ("moe-cache: pinned host buffers (llama.cpp): not known: llama-server printed no buffer sizes (a log level or log flags of yours, or another build); "
+                     "the GPU's shared memory may include pinned host memory")
+
+
+def host_pinned_ready_line(lines, any_buffer):
+    """-> the line said at ready: the sum (host_pinned_line), else 0 when the log printed other buffer sizes (none pinned), else not known."""
+    return host_pinned_line(lines) or (HOST_NONE_LINE if any_buffer else HOST_UNKNOWN_LINE)
+
+
 def host_pinned_line(lines):
     """LAUNCHER-1716: one line with the sum of llama.cpp's pinned host buffers in lines (str or bytes), by kind, or None when the log has none
     (a log below verbosity 4 prints no buffer sizes). Text fixed for chainkit's spill tool (TOOLS-1721): "moe-cache: pinned host buffers (llama.cpp): <total> MiB (...)"."""

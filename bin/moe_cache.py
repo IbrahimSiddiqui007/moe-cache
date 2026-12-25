@@ -3816,15 +3816,15 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 except Exception:
                     pass
             try:                                # LAUNCHER-1716: llama.cpp's pinned host buffers, said once at ready (chainkit's spill tool subtracts them, TOOLS-1721)
-                if b"_Host" in line and b"buffer size" in line:
-                    seen.setdefault("host_buf", []).append(line)
-                elif b"model loaded" in line and seen.get("host_buf") and not seen.get("host_said"):
-                    seen["host_said"] = True
+                if b"buffer size" in line:
+                    seen["any_buf"] = True
+                    if b"_Host" in line:
+                        seen.setdefault("host_buf", []).append(line)
+                elif b"model loaded" in line and not seen.get("host_said"):
+                    seen["host_said"] = True              # N1 (critic 28d12a42): always one line at ready, 0 or "not known" when no pinned buffer was printed
                     planner_path()
                     import load_record as _lr
-                    _hl = _lr.host_pinned_line(seen["host_buf"])
-                    if _hl:
-                        say(_hl, err=True)
+                    say(_lr.host_pinned_ready_line(seen.get("host_buf") or [], bool(seen.get("any_buf"))), err=True)
             except Exception:
                 pass
             if place_watch and b"model loaded" in line and not seen.get("place_said"):

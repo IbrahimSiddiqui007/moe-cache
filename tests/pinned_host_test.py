@@ -64,10 +64,16 @@ fmt = 'moe-cache: pinned host buffer: +%.2f MiB for %s, plugin total %.2f MiB'
 check("the plugin's line has the agreed text", fmt in src["mc_buffer.inl"])
 check("chainkit's plugin regex reads the line", PLUGIN_RE.search(fmt.replace("%.2f", "12.00").replace("%s", "x")) is not None)
 
-# 5. the launcher says the line once at ready
+# 5. the launcher says one line at ready, always (critic 28d12a42 N1: a missing line is never read as 0)
 mc = open(os.path.join(ROOT, "bin", "moe_cache.py")).read()
-i = mc.find("host_pinned_line(seen[\"host_buf\"])")
-check("the launcher calls host_pinned_line at model loaded", i > 0 and 'b"model loaded" in line and seen.get("host_buf")' in mc[i - 600:i], i)
+i = mc.find("host_pinned_ready_line(")
+check("the launcher calls host_pinned_ready_line at model loaded", i > 0 and 'b"model loaded" in line and not seen.get("host_said")' in mc[i - 600:i], i)
+ln = lr.host_pinned_ready_line([], True)
+check("N1: other buffer lines but no _Host: 0.00 MiB, read as 0 by chainkit", ln == lr.HOST_NONE_LINE and float(CHAIN_RE.search(ln).group(1)) == 0.0, ln)
+ln = lr.host_pinned_ready_line([], False)
+check("N1: no buffer lines at all (log level): 'not known', chainkit's number regex finds nothing", ln == lr.HOST_UNKNOWN_LINE and CHAIN_RE.search(ln) is None, ln)
+ln = lr.host_pinned_ready_line(pc, True)
+check("N1: with _Host lines the sum is said as before", ln.startswith("moe-cache: pinned host buffers (llama.cpp): 676.98 MiB"), ln)
 
 print(f"pinned_host_test: {len(fails)} FAIL" if fails else "pinned_host_test: all passed")
 sys.exit(1 if fails else 0)
