@@ -239,13 +239,13 @@ bool exec_view_op(ggml_op op) {
     return op == GGML_OP_NONE || op == GGML_OP_RESHAPE || op == GGML_OP_VIEW || op == GGML_OP_PERMUTE || op == GGML_OP_TRANSPOSE;
 }
 
-// true when every expert op of the graph is a single-token decode step that the executor can reproduce exactly
 // critic e6b7fc42 F6: the executor and the bank read a scale's data on the host. The plugin's own MOE_CACHE buffers are host memory although they report
 // is_host false in cache mode (buft_is_host: only the GPU-cache and prompt-offload modes say true), so they count; a device buffer does not.
 bool scale_on_host(const ggml_tensor * sc) {
     return sc->buffer && (ggml_backend_buffer_is_host(sc->buffer) || is_our_buft(ggml_backend_buffer_get_type(sc->buffer)));
 }
 
+// true when every expert op of the graph is a single-token decode step that the executor can reproduce exactly
 bool exec_eligible(state_t & s, ggml_cgraph * cg) {
     if (!s.exec_on || s.repack_tag || s.gpu_min_tokens == 1) {
         return false;
