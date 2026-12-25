@@ -155,6 +155,32 @@ if not mc.WINDOWS:          # realpath puts a drive letter in front on Windows; 
     check("memory" in (mc.drive_fs_problem("/dev/shm/x.gguf", mounts_text=_mt) or ""), "drive_fs_problem: tmpfs")
 check("network share" in (mc.drive_fs_problem("D:\\m.gguf", 1.0, remote="a network share") or ""), "drive_fs_problem: a Windows network drive")
 check("RAM disk" in (mc.drive_fs_problem("R:\\m.gguf", 1.0, remote="a RAM disk (memory)") or ""), "drive_fs_problem: a Windows RAM disk")
+# LAUNCHER-1760 / critic 2febfc85 L6: a corrupt drive-kind.json (a huge integer timestamp) is a cache miss that is rewritten, not a None for ever
+import ntpath, json as _json
+import moe_cache_pick as _pk          # also on Windows, where the Linux-only block above does not run (critic c5a14244 L1)
+_w, _sd, _cd, _dk0, _ab = mc.WINDOWS, mc.os.path.splitdrive, mc.CACHE_DIR, _pk.disk_kind, mc.os.path.abspath
+try:
+    mc.WINDOWS, mc.os.path.splitdrive, mc.CACHE_DIR, mc.os.path.abspath = True, ntpath.splitdrive, os.path.join(tmp2, "dk-cache"), (lambda p: p)      # a Windows path on Linux: abspath would add the cwd
+    os.makedirs(mc.CACHE_DIR, exist_ok=True)
+    open(os.path.join(mc.CACHE_DIR, "drive-kind.json"), "w").write('{"C": {"kind": "SSD", "t": ' + "9" * 400 + '}}')
+    _pk.disk_kind = lambda p: "HDD"
+    check(mc.cached_disk_kind("C:\\m.gguf") == "HDD", "cached_disk_kind: an OverflowError timestamp is a miss, the found kind is returned")
+    check(_json.load(open(os.path.join(mc.CACHE_DIR, "drive-kind.json")))["C"]["kind"] == "HDD", "cached_disk_kind: the corrupt entry is rewritten")
+    open(os.path.join(mc.CACHE_DIR, "drive-kind.json"), "w").write("[" * 100000)          # critic c5a14244 L2: json raises RecursionError
+    check(mc.cached_disk_kind("C:\\m.gguf") == "HDD" and _json.load(open(os.path.join(mc.CACHE_DIR, "drive-kind.json")))["C"]["kind"] == "HDD", "cached_disk_kind: a deeply nested cache file is a miss, rewritten")
+finally:
+    mc.WINDOWS, mc.os.path.splitdrive, mc.CACHE_DIR, _pk.disk_kind, mc.os.path.abspath = _w, _sd, _cd, _dk0, _ab
+# critic c5a14244 L3: a share has no block device: disk_kind says None and never looks for queue/rotational in the current folder
+if not mc.WINDOWS and os.path.isdir("/dev/shm"):
+    _qd = os.path.join(tmp2, "qcwd"); os.makedirs(os.path.join(_qd, "queue"), exist_ok=True)
+    open(os.path.join(_qd, "queue", "rotational"), "w").write("1")
+    _shm = os.path.join("/dev/shm", f"moe-dk-{os.getpid()}.gguf"); open(_shm, "w").close()
+    _cwd0, _dv0 = os.getcwd(), _pk.device_for
+    try:
+        os.chdir(_qd); _pk.device_for = lambda p, t: None
+        check(_pk.disk_kind(_shm) is None, "disk_kind: no block device (a share) gives None, not the kind of a queue/ folder in the current directory")
+    finally:
+        os.chdir(_cwd0); _pk.device_for = _dv0; os.remove(_shm)
 check(mc.drive_fs_problem("/x.gguf", None, mounts_text="") is None, "drive_fs_problem: unknown mounts and no figure give None")
 # DOCS-047: the --fast help gives the PC figure beside the laptop figure
 check("0.0120 on our test PC" in mc.SERVER_HELP, "--fast help quotes the PC KL value")
