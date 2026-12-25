@@ -958,7 +958,9 @@ def ready_gap_why(rec, free_before_mib, free_after_mib):
         return "llama-server printed no model buffer size"
     used = sum(float(rec.get(k) or 0.0) for k in ("model_mib", "context_mib", "compute_mib", "draft_mib"))
     gap = float(free_before_mib) - float(free_after_mib) - used
-    return (f"{gap:.0f} MiB is outside 0..{READY_GAP_CAP_MIB} MiB (another program took or freed GPU memory during the load)")
+    if gap < 0:
+        return f"the free memory fell by less than the printed buffers ({-gap:.0f} MiB less: another program freed GPU memory during the load)"
+    return (f"{gap:.0f} MiB is outside 0..{READY_GAP_CAP_MIB} MiB (another program took GPU memory during the load)")
 
 
 def process_gap(rec, dedicated_mib):

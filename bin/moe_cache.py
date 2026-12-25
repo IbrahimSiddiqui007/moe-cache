@@ -3400,13 +3400,16 @@ def learn_ready_gap(rec, dedicated_mib=None):
             return None
         if str(c.get("engine") or "stock") != "stock":
             return None                        # the plugin's plan uses plain llama-server's figure (no line: nothing is wrong)
+        if c.get("mmproj"):
+            return None                        # critic 818d126c M1: a projector's memory would read as overhead (the exit-table path skips it too; no line: nothing is wrong)
         if not last.get("model_mib"):
             say("moe-cache: GPU overhead: not learned from this load (llama-server printed no model buffer size); the next start plans with what was learned before", err=True)
             return None
         used = sum(float(last.get(k) or 0) for k in ("model_mib", "context_mib", "compute_mib", "draft_mib"))
         if dedicated_mib is not None:
             gap, how = lr.process_gap(last, dedicated_mib), f"llama-server's own dedicated GPU memory {dedicated_mib:.0f} MiB minus its buffers {used:.0f} MiB"
-            why = None if gap is not None else f"{dedicated_mib - used:.0f} MiB is outside 0..{lr.READY_GAP_CAP_MIB} MiB"
+            why = None if gap is not None else (f"llama-server's own dedicated GPU memory {dedicated_mib:.0f} MiB is below its printed buffers {used:.0f} MiB"
+                                                if dedicated_mib < used else f"{dedicated_mib - used:.0f} MiB is outside 0..{lr.READY_GAP_CAP_MIB} MiB")
         else:
             before, reader = c.get("free_before_raw"), c.get("read_free_mib")
             if reader is None:
@@ -3480,6 +3483,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=Tr
                             "n_cpu_moe": None if "--moe-cache-mib" in cmd else int(n), "free_now_mib": free_before_load(machine, getattr(a, "plan_free_mib", None)),
                             # LAUNCHER-1690: the same reading, raw (None when the machine cannot read it), and a reader for after the load: the ready-time overhead
                             "free_before_raw": free_before_load(machine, None), "read_free_mib": (lambda: free_before_load(machine, None)),
+                            "mmproj": bool(arg_after(cmd, "--mmproj", "-mm")),          # critic 818d126c M1: a projector's buffers are not llama's overhead
                             # the exit-table gap is learned only on the first load against the figure the plan used (a retry re-reads the memory; a projector's memory is not
                             # llama's) and only on the stock engine without a GPU cache: the plugin's long-prompt block and llama.cpp's cache banks are allocated after load and
                             # would read as overhead (the plan counts them itself). The ready-time gap (learn_ready_gap) keeps the same engine rule.

@@ -150,6 +150,16 @@ check(lr.process_gap(REC, ded + 5000) is None and lr.process_gap(REC, None) is N
 said.clear()
 recp = types.SimpleNamespace(ctx={"cache_dir": cache5, "machine": "g", "build": "b", "engine": "plugin", "free_source": "room"}, last_rec=REC)
 check(mc.learn_ready_gap(recp, dedicated_mib=ded + 900) is None and not said, "the plugin engine's own loads are not learned (its banks come after ready)")
+# critic 818d126c M1 / M2
+said.clear()
+recm = types.SimpleNamespace(ctx={"cache_dir": cache5, "machine": "g2", "build": "b", "engine": "stock", "free_source": "room", "mmproj": True}, last_rec=REC)
+check(mc.learn_ready_gap(recm, dedicated_mib=ded + 300) is None and lr.lookup(cache5, "g2", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, "room").get("gap_mib") is None,
+      "M1: a start with a projector learns nothing (its buffers are not llama's overhead)")
+said.clear()
+recn = types.SimpleNamespace(ctx={"cache_dir": cache5, "machine": "g3", "build": "b", "engine": "stock", "free_source": "room"}, last_rec=REC)
+check(mc.learn_ready_gap(recn, dedicated_mib=ded - 1500) is None and any("below its printed buffers" in x for x in said), f"M2: a reading below the buffers says so ({said[-1:]})")
+check("less than the printed buffers" in lr.ready_gap_why(REC, 15000.0, 15000.0), "M2: the free-memory path says the same for a negative gap")
+
 # reason-aware lines
 check("could not be read after" in lr.ready_gap_why(REC, 15000.0, None) and "no model buffer" in lr.ready_gap_why(dict(REC, model_mib=None), 15000.0, 1000.0)
       and "outside 0..1024" in lr.ready_gap_why(REC, 16000.0, 0.0), "the not-learned line gives the real reason, never 'None MiB'")
