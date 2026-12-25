@@ -11788,13 +11788,16 @@ def ngram_over_mtp(a, extra, env=None, ls=None, model=None, dense=False, ctx=Non
         if will_ngram is None:
             try:
                 will_ngram = bool(ngram_args(probe, ls, model, list(extra), ctx, machine, exact=getattr(a, "exact", False), quiet=True)) if model else False
-            except Exception:
+            except Exception as e:          # compact-1 a10210de N4: the failure is named, not swallowed
                 will_ngram = False
+                probe.ngram_why = f"moe-cache: n-gram drafting off: the n-gram check failed: {e or type(e).__name__}"
         if not will_ngram:
-            # main 12-25: MTP stays, and the line says why your --ngram did not take (the n-gram line itself follows with the same reason)
+            # main 12-25: MTP stays, and the n-gram line says why your --ngram did not take. compact-1 a10210de N1: the real ngram_args runs after mtp_args put MTP in the
+            # command, and would say "MTP is on" (as if --no-mtp --ngram would run it); it prints the probe's reason instead (a.ngram_blocked_why), so the cause is said once, truly
+            if getattr(probe, "ngram_why", "") and probe.ngram_why != "not decided":
+                a.ngram_blocked_why = probe.ngram_why
             if model and mtp_will_run(a, ls, model, extra, dense):
-                pw = str(getattr(probe, "ngram_why", "") or "").replace("moe-cache: n-gram drafting off: ", "").replace("moe-cache: ", "")
-                say(f"moe-cache: MTP stays on: your {src} cannot run here ({pw or 'the n-gram check said no'})", err=True)
+                say(f"moe-cache: MTP stays on: your {src} cannot run here (the n-gram line says why)", err=True)
             return
         would = bool(model) and mtp_will_run(a, ls, model, extra, dense)          # said only when MTP would have run (a model with a head, a server with draft-mtp)
         a.mtp = False
@@ -11808,6 +11811,12 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
     wholly on the GPU, where it tunes no placement (critic L4); a probe load that did run with it would be stored with spec=True and counted as such."""
     a.ngram_on, a.ngram_why, a.ngram_gib_per_slot = False, "not decided", 0.0
     a.ngram_moe_bytes = 0
+    blocked = getattr(a, "ngram_blocked_why", None)
+    if blocked:          # compact-1 a10210de N1: ngram_over_mtp's probe found your --ngram cannot run here; that reason, not "MTP is on"
+        a.ngram_why = blocked
+        if not quiet:
+            say(blocked, err=True)
+        return []
     if getattr(a, "cpu_only", False):
         a.ngram_why = "moe-cache: n-gram drafting off: --cpu-only (the n-gram stage plans GPU buffers; not set up for a CPU-only server)"
         if not quiet:

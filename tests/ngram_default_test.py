@@ -119,7 +119,12 @@ for _lab, _kw, _model, _help, _needle in (("--cpu-only", dict(cpu_only=True), _q
     _said.clear(); mc.ls_help = lambda ls, _h=_help: _h
     _a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False, agent=False, project=None, **_kw)
     mc.ngram_over_mtp(_a, ["-c", "8192"], env={}, ls="ls", model=_model, ctx=8192, machine=_mach)
-    check(_a.mtp is None and any("MTP stays on" in x and _needle in x for x in _said), f"DEFAULTS-1703 (main 12-25): --ngram with {_lab}: MTP stays on, said why ({_said[-1][:120] if _said else 'nothing said'})")
+    check(_a.mtp is None and any("MTP stays on" in x for x in _said), f"DEFAULTS-1703 (main 12-25): --ngram with {_lab}: MTP stays on, said ({_said[-1][:120] if _said else 'nothing said'})")
+    # compact-1 a10210de N1: the real ngram_args, run after mtp_args put MTP in the command, says the probe's reason, never "MTP is on"
+    _said.clear()
+    _out = mc.ngram_args(_a, "ls", _model, ["-c", "8192", "--spec-type", "draft-mtp"], 8192, _mach)
+    check(_out == [] and any(_needle in x for x in _said) and not any("MTP is on" in x for x in _said) and _needle in str(_a.ngram_why),
+          f"DEFAULTS-1703 (compact-1 a10210de N1): --ngram with {_lab}: the n-gram line gives the true reason, not 'MTP is on' ({_said})")
 mc.say, mc.mtp_will_run, mc.ls_help = _rs, _rw, _rh
 _said = []; _rs = mc.say; _rw = mc.mtp_will_run
 mc.say = lambda m, err=False: _said.append(m)
