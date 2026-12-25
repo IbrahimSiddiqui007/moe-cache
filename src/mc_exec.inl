@@ -772,6 +772,11 @@ int exec_fuse_partner(state_t & s, ggml_cgraph * cg, int i, int n_nodes) {
         if (b->op != GGML_OP_MUL_MAT_ID || s.by_tensor.find(b->src[0]) == s.by_tensor.end() || stock_uses_tiled(b)) {
             return -1;
         }
+        if (a->src[3] || b->src[3]) {
+            // ENGINE-1652 2.1 (main, critic e6b7fc42 F4): a scaled gate+up pair is not fused until a run has checked it (MOE_CACHE_EXEC_CHECK turns fusing
+            // off, so it cannot); each op runs on its own, with its scale. Inkling 2 Mini has one fused gate_up tensor, so it never reaches this
+            return -1;
+        }
         const ggml_tensor * wa = a->src[0], * wb = b->src[0];
         // idea D04 (MOE_CACHE_EXEC_FUSE_ANY=1, default off): gate and up may differ in weight type and row stride (the tasks carry their own kernel and stride)
         static const bool fuse_any = mcenv::env_on("MOE_CACHE_EXEC_FUSE_ANY");
