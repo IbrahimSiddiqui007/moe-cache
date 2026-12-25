@@ -164,6 +164,18 @@ gp.counters_text = lambda pid=None, timeout=8: (reads.append(1), "")[1]
 mc._GPU_PROC[:] = [0.0, ""]
 mc.win_gpu_process_text(); mc.win_gpu_process_text()
 check(len(reads) == 4, "a failed read ('') is not kept: the next plan tries again")
+# LAUNCHER-1725 critic F3: the reader that gave the cached text is kept WITH it; a later read by another caller (the paging watch) does not rename it
+import win_counters as _wc
+def _ps_read(pid=None, timeout=8):
+    _wc.LAST_SOURCE[0] = "PowerShell"
+    return line(100, "dedicated", 1000)
+gp.counters_text = _ps_read
+mc._GPU_PROC[:] = [0.0, ""]
+mc.win_gpu_process_text()
+_wc.LAST_SOURCE[0] = "native"                 # the watcher's native read in between
+mc.win_gpu_process_text()
+check(mc._GPU_PROC[2] == "PowerShell", f"the cached text keeps its own reader ({mc._GPU_PROC[2:]})")
+_wc.LAST_SOURCE[0] = None
 gp.counters_text = _ct
 print(f"\n{len(fails)} failed" if fails else "\nall passed")
 sys.exit(1 if fails else 0)

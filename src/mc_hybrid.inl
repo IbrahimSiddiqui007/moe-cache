@@ -300,12 +300,12 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     }
     std::map<int, size_t> layer_bytes;                        // all expert tensors of one layer, for one expert
     for (const auto & tp : s.tensors) {
-        if (tp->layer >= 0 && !tp->repack && tp->tensor && !s.scaled_layers.count(tp->layer)) {      // ENGINE-1652 F1 (old N7): no bank for scaled layers
-            layer_bytes[tp->layer] += tp->nb2;
+        if (tp->layer >= 0 && !tp->repack && tp->tensor && !s.input_scaled_layers.count(tp->layer)) {      // ENGINE-1652 F1 (old N7), 2.1: no bank for layers with input scales
+            layer_bytes[tp->layer] += tp->nb2;                                                                   // (weight scales are gathered per bank slot: hybrid_group)
         }
     }
-    if (layer_bytes.empty() && !s.scaled_layers.empty()) {
-        fprintf(stderr, "moe-cache: hybrid: every expert layer carries per-expert scales, so no bank (ENGINE-1652)\n");
+    if (layer_bytes.empty() && !s.input_scaled_layers.empty()) {
+        fprintf(stderr, "moe-cache: hybrid: every expert layer carries input scales, so no bank (ENGINE-1652)\n");
         return false;
     }
     std::vector<std::tuple<double, int, int>> cand;
@@ -409,6 +409,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         return false;
     }
     const std::vector<int> * slot = nullptr;
+    bool has_bank_scale = false;           // ENGINE-1652 2.1: a weight scale to gather per bank slot (no persistent graph then: its inputs are uploaded as they are)
     for (ggml_tensor * n : seg) {
         if (n->op != GGML_OP_MUL_MAT_ID) {
             continue;
@@ -417,14 +418,23 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         if (it == s.by_tensor.end() || !c->hb.count(it->second)) {
             return false;
         }
-        if (mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID)) {
-            // ENGINE-1652: the bank's ids are bank slots, and a per-expert scale would be read at the slot number, not the expert's: the CPU runs it
+        if (mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID) && !mcscale::bank_scale_ok(n, GGML_TYPE_F32)) {
+            // ENGINE-1652: the bank's ids are bank slots. A per-expert weight scale is gathered per slot below (2.1); any other per-expert scale (scale_b,
+            // a scale of another type or shape) would be read at the slot number, not the expert's: the executor (or llama.cpp's CPU path) runs it
             static std::atomic<int> said_scale{0};
             if (said_scale++ == 0) {
-                fprintf(stderr, "moe-cache: hot-expert bank: layers whose experts carry per-expert scales run on llama.cpp's CPU path (ENGINE-1652)\n");
+                fprintf(stderr, "moe-cache: hot-expert bank: layers whose experts carry input scales or scales of another shape run on the CPU (ENGINE-1652)\n");
             }
             return false;
         }
+        if (mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID) && n->src[3] && !scale_on_host(n->src[3])) {
+            static std::atomic<int> said_dev{0};     // main 12-25 (rule 8): say why, once
+            if (said_dev++ == 0) {
+                fprintf(stderr, "moe-cache: hot-expert bank: the weight scale of %s is not in host memory: its layer runs without the bank (ENGINE-1652)\n", n->name);
+            }
+            return false;      // critic e6b7fc42 F6: the per-slot gather reads the scale on the host; a scale held on a device stays with the executor's refusal too
+        }
+        has_bank_scale = has_bank_scale || mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID);
         slot = &c->hb[it->second].second;
     }
     const int64_t n_used = ids->ne[0], n_tok = ids->ne[1];
@@ -506,7 +516,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     const int64_t R = (int64_t) hrows.size();
     // MOE_CACHE_HYBRID_PERSIST=1 (default off): the graph of this layer's block is built once and reused while the block has the same shape (see hb_pg_t)
     static const bool persist = mcenv::env_on("MOE_CACHE_HYBRID_PERSIST");
-    const bool use_pg = persist && !compact;
+    const bool use_pg = persist && !compact && !has_bank_scale;
     std::vector<int64_t> sig;
     moe_cache_backend_ctx::hb_pg_t * pg = nullptr;
     if (use_pg) {
@@ -530,6 +540,8 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
     ggml_context * ctx = nullptr;
     std::unordered_map<const ggml_tensor *, ggml_tensor *> clone;
     std::vector<std::pair<const ggml_tensor *, ggml_tensor *>> uploads;
+    struct scale_up_t { const ggml_tensor * src; ggml_tensor * dst; int dim; const std::vector<int> * slot; };
+    std::vector<scale_up_t> scale_ups;       // ENGINE-1652 2.1: per-slot weight scales (filled from the slot map below)
     ggml_tensor * gids = nullptr, * gout = nullptr;
     ggml_cgraph * g = nullptr;
     ggml_gallocr_t own_ga = nullptr;
@@ -593,6 +605,21 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
                     nn->src[k] = c->hb[s.by_tensor.at(src)].first;
                 } else if (n->op == GGML_OP_MUL_MAT_ID && k == 2) {
                     nn->src[k] = gids;
+                } else if (n->op == GGML_OP_MUL_MAT_ID && k == 3 && mcscale::expert_dim(src, n->src[0]->ne[2]) >= 0) {
+                    // ENGINE-1652 2.1: the weight scale of the BANK: one entry per bank slot (the bank tensor's ne[2]), slot j = its expert's value, empty slots 0
+                    const auto & hbe = c->hb[s.by_tensor.at(n->src[0])];
+                    const int dim = mcscale::expert_dim(src, n->src[0]->ne[2]);
+                    int64_t sne[GGML_MAX_DIMS] = { src->ne[0], src->ne[1], src->ne[2], src->ne[3] };
+                    sne[dim] = hbe.first->ne[2];
+                    ggml_tensor * nt = ggml_new_tensor(ctx, GGML_TYPE_F32, GGML_MAX_DIMS, sne);
+                    if (!nt) {
+                        ctx_free(c, ctx);
+                        return false;
+                    }
+                    ggml_set_input(nt);
+                    clone[src] = nt;
+                    scale_ups.push_back({ src, nt, dim, &hbe.second });
+                    nn->src[k] = nt;
                 } else {
                     // uploaded row by row below: whole rows of F32 / I32 only (the same rule as gpu_segment)
                     if (src->nb[0] != ggml_type_size(src->type) || (src->type != GGML_TYPE_F32 && src->type != GGML_TYPE_I32)) {
@@ -690,6 +717,14 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
         } else {
             ggml_backend_tensor_set(up.second, pk.data(), 0, pk.size());
         }
+    }
+    for (const auto & su : scale_ups) {      // ENGINE-1652 2.1: slot j gets the scale of the expert in slot j (the inverse of the slot map), empty slots 0
+        const int64_t n_as = su.src->ne[su.dim], n_sl = su.dst->ne[su.dim], per_e = su.dim == 1 ? su.src->ne[0] : 1;
+        std::vector<int32_t> inv;
+        mcscale::invert_slots(su.slot->data(), su.slot->size(), n_sl, inv);
+        std::vector<float> sv((size_t) (n_sl * per_e));
+        mcscale::gather_slots((const float *) su.src->data, n_as, per_e, inv.data(), (size_t) n_sl, sv.data());
+        ggml_backend_tensor_set(su.dst, sv.data(), 0, sv.size() * sizeof(float));
     }
     lap(2);
     if (ggml_backend_graph_compute_async(c->gpu, g) != GGML_STATUS_SUCCESS) {

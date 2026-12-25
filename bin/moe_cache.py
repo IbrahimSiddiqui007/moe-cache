@@ -827,6 +827,20 @@ def lib_has_scale_pack(lib):
     return _SCALE_PACK_CACHE[key]
 
 
+def lib_exec_scales_applied(lib):
+    """ENGINE-1652 2.1 (critic e6b7fc42 F1): True when this plugin library's CPU executor applies per-expert weight scales itself; it then carries the plain
+    string `exec_scales=applied` (its start-up line). An older packed2 build lacks it: its executor leaves the scaled layers to llama.cpp. False when missing,
+    unreadable or older. Read once per file (same cache as lib_has_scale_pack, keyed by the marker)."""
+    key = (lib, _file_id(lib), "exec_scales=applied")
+    if key not in _SCALE_PACK_CACHE:
+        try:
+            with open(lib, "rb") as f:
+                _SCALE_PACK_CACHE[key] = b"exec_scales=applied" in f.read()
+        except (OSError, TypeError):
+            _SCALE_PACK_CACHE[key] = False
+    return _SCALE_PACK_CACHE[key]
+
+
 def pick_lib(ls):
     """The plugin build in build*/ that matches the server's ggml, else the default build."""
     want = ls_api(ls)
@@ -6788,7 +6802,7 @@ def commit_check_on(a, machine):
     return bool(machine.windows and not a.no_commit_check and os.environ.get("MOE_CACHE_COMMIT_CHECK") != "0")
 
 
-_GPU_PROC = [0.0, ""]
+_GPU_PROC = [0.0, "", None]       # time, text, the reader that gave it (LAUNCHER-1725, critic F3: kept with the text, not read from the module's last-reader global)
 GPU_PROC_TTL_S = 15.0       # the control page plans every model of its list: one PowerShell read serves them all (a plan only describes; a start a few seconds later sees the same desktop)
 
 
@@ -6802,7 +6816,12 @@ def win_gpu_process_text():
     from gguf_plan import counters_text
     text = counters_text()
     if text:
-        _GPU_PROC[0], _GPU_PROC[1] = now, text
+        try:
+            import win_counters as wc_
+            src = wc_.LAST_SOURCE[0]
+        except Exception:
+            src = None
+        _GPU_PROC[:] = [now, text, src]
     return text
 
 
@@ -6879,6 +6898,7 @@ def real_room_stage(a, g, machine):
         total, driver = float(g[3]), float(g[2])
         REAL_ROOM.clear(); REAL_ROOM["device"] = g[1]
         others = others_dedicated_mib(machine.gpu_process_text())
+        how = {"native": ", Windows counters read natively", "PowerShell": ", Windows counters read through PowerShell"}.get((_GPU_PROC[2:] or [None])[0], "")     # LAUNCHER-1725 (R19): which reader gave the text this plan used
         learn = enabled()                                  # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays)
         if not learn:
             REAL_ROOM.pop("device")
@@ -6898,7 +6918,7 @@ def real_room_stage(a, g, machine):
                 say(f"moe-cache: GPU room: the card has {pre / 1024:.1f} GiB of room now, more than the {ceil_ / 1024:.1f} GiB learned {_age_text(ci[1])} ago: that ceiling is dropped ({const_label('NEAR_ROOM_MIB')}; MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
                 ceil_ = None
         if others is None:
-            say("moe-cache: GPU room: the other programs' GPU memory use could not be read (Windows counters): planning with llama-server's free figure as before")
+            say("moe-cache: GPU room: the other programs' GPU memory use could not be read (Windows counters, natively and through PowerShell): planning with llama-server's free figure as before")
             if ceil_ and ceil_ < driver - 256:
                 a.room_gib = ceil_ / 1024
                 a.room_fresh = False          # placement-1: a learned ceiling, not a fresh measurement
@@ -6931,7 +6951,7 @@ def real_room_stage(a, g, machine):
             return
         # LAUNCHER-1480 (R22): said whenever the room replaces the driver's figure; with under 1 GiB held by others it was silent
         say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
-            f"{total / 1024:.1f} GiB: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
+            f"{total / 1024:.1f} GiB{how}: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
     except Exception:
         pass
 
@@ -12415,6 +12435,7 @@ def _launch_plan(a, extra, argv, machine):
     a.scale_guard = scale_guard_needed(model, lib, method == "none (stock)", extra, a)      # ENGINE-1652: decided once, before the stages that plan or describe the block
     a.exec_guard = exec_guard_needed(model, lib, method == "none (stock)", extra, a)        # E1: the executor apart (E4 --fast, E5 the looped note read it)
     a.exec_scaled_aside = (method != "none (stock)" and not a.exec_guard and lib_has_scale_pack(lib) and exec_user_on()
+                           and not lib_exec_scales_applied(lib)      # F1 (critic e6b7fc42): a 2.1 build's executor runs the scaled layers itself
                            and scale_state(model, extra, a) == "scaled")      # L2: a fixed (packed2) plugin's executor leaves the scaled layers to llama.cpp (W3: not when your MOE_CACHE_EXEC turns it off)
     dev_listing = listing if listing is not None else machine.list_devices(ls)        # the server's own device list (Linux gives None up to here)
     a.cuda_listing = cuda_only_listing(dev_listing)

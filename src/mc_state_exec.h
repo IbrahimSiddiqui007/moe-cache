@@ -8,7 +8,9 @@ struct state_exec_t {
     bool   exec_on = true;                              // on by default; MOE_CACHE_EXEC=0 switches the executor off
     std::set<int> expert_layers;                        // the file's expert layers (blk.N.*_exps.weight), for "N of M" in the lines
     std::set<int> scaled_layers;                        // ENGINE-1652 (critic 6bd4b4e1 F1): layers with a per-expert scale tensor (*_exps.scale / .input_scale with
-                                                        // more than one value): the executor refuses their graphs, --fast does nothing there, the bank leaves them out
+                                                        // more than one value): the bank leaves them out (its ids are slots). The executor applies weight scales itself (ENGINE-1652 2.1)
+    std::set<int> input_scaled_layers;                  // ENGINE-1652 2.1: layers with an *_exps.input_scale (scale_b, src[4]), which llama.cpp's CPU kernel never reads:
+                                                        // the executor refuses their graphs (mcscale::exec_scale_ok) and --fast does nothing there
     bool   tiled_cache = false;                         // MOE_CACHE_TILED_CACHE=1 (D19, default off): the tiled/duplicate-id scan runs once per ids tensor and graph run instead of for gate, up and down
     bool   exec_force = false;                          // MOE_CACHE_EXEC=2: the executor runs every eligible step (tests)
     int    exec_chunk = 128;                            // MOE_CACHE_EXEC_CHUNK=N: weight rows per pool chunk; 128 decodes +3.9 % over 32 on the PC (N25, every ABBA pair), the arithmetic per row is unchanged
@@ -27,6 +29,7 @@ struct state_exec_t {
     std::deque<io_job_t> rq;
     bool   rq_stop = false;
     std::atomic<uint64_t> exec_fused{0}, exec_ops{0}, exec_mismatch{0}, exec_wait_ns{0}, exec_checked{0};
+    std::atomic<uint64_t> exec_scaled_ops{0};               // ENGINE-1652 2.1: ops the executor ran with a weight scale (the "with weight scales" count; tests/exec_scaled_floor.sh fails under a floor)
     uint64_t stepaside_graphs = 0, stepaside_waits = 0;   // executor graphs handed back to llama.cpp with everything resident / of them, graphs that had to wait for a load
     // per weight type: wall time of the expert products (includes waiting for experts still loading), ops, expert bytes touched
     std::atomic<uint64_t> exec_type_ns[64] = {}, exec_type_ops[64] = {}, exec_type_bytes[64] = {};

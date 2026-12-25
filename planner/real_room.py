@@ -34,6 +34,12 @@ def _win_ps():
 
 
 def process_counters_text(pid, timeout=8):
+    """LAUNCHER-1725: the native read first (planner/win_counters.py; every process's instances, parse_gpu_process_counters keeps this pid's), else _process_counters_text_ps."""
+    import win_counters as wc
+    return wc.read([wc.PROC_DEDICATED, wc.PROC_SHARED], lambda: _process_counters_text_ps(pid, timeout))
+
+
+def _process_counters_text_ps(pid, timeout=8):
     """One PowerShell read of this process's '\\GPU Process Memory' Dedicated and Shared Usage ('path|value;...', what gguf_plan.parse_gpu_process_counters reads). '' when it fails."""
     pat = f"pid_{pid}_*"
     cmd = ("Get-Counter -Counter '\\GPU Process Memory(P)\\Dedicated Usage','\\GPU Process Memory(P)\\Shared Usage' -ErrorAction SilentlyContinue | "
@@ -42,6 +48,51 @@ def process_counters_text(pid, timeout=8):
         return subprocess.run([_win_ps(), "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True, errors="replace", timeout=timeout).stdout
     except Exception:
         return ""
+
+
+def now_text(adapters=None, counters=None):
+    """LAUNCHER-1725 (E-356 B.1, `moe_cache.py room`): this machine's GPU room right now, from both Windows sources, so they can be compared: per DXGI adapter (not software) its
+    dedicated size and the QueryVideoMemoryInfo budget and usage of this process, and the room the planner computes from the counters (the card's size minus the other programs'
+    dedicated use minus the reserve). adapters: [dict as bin/moe_cache_hw.dxgi_adapters], counters: the counter text (both read now when None). [] when not Windows and nothing given."""
+    import gguf_plan as gp
+    if adapters is None and counters is None and os.name != "nt":
+        return []
+    out = ["this machine now (Windows; LAUNCHER-1725):"]
+    if adapters is None:
+        try:
+            import win_counters as wc
+            adapters = wc._hw().dxgi_adapters()
+        except Exception:
+            adapters = []
+    if counters is None:
+        counters = gp.counters_text()
+    try:
+        import win_counters as wc
+        src = wc.LAST_SOURCE[0]
+    except Exception:
+        src = None
+    def others_on(luid):
+        """critic F4: the other programs' use on THIS adapter (its LUID's instances only); the busiest adapter's figure when the LUID is not known"""
+        if not luid:
+            return gp.others_dedicated_mib(counters or "")
+        key = f"luid_0x{int(luid[0]) & 0xFFFFFFFF:08x}_0x{int(luid[1]) & 0xFFFFFFFF:08x}"
+        return gp.others_dedicated_mib(";".join(x for x in (counters or "").replace("\n", ";").split(";") if key in x.lower()))
+    hw_ = [x for x in adapters or [] if not x.get("software")]
+    if not hw_:
+        out.append("  DXGI: no hardware adapter read")
+    mib = lambda b: f"{b / 1048576:.0f} MiB" if isinstance(b, (int, float)) else "not read"
+    for x in hw_:
+        others = others_on(x.get("luid"))
+        room = gp.real_room_mib(x["dedicated"] / 1048576, others) if others is not None and x.get("dedicated") else None
+        if room:
+            rtxt = f", room {room:.0f} MiB (DXGI dedicated size - others - {gp.ROOM_RESERVE_MIB} MiB reserve; a start takes the card's size from llama-server's device list instead)"
+        elif others is not None and x.get("dedicated"):
+            rtxt = ", room under 1 GiB after the others and the reserve (a start does not plan with it)"
+        else:
+            rtxt = ""
+        out.append(f"  {x.get('name')}: dedicated {mib(x.get('dedicated'))} (DXGI); DXGI budget {mib(x.get('budget'))}, used by this process {mib(x.get('usage'))}; "
+                   f"counters: other programs on this card {f'{others:.0f} MiB' if others is not None else 'not read'}" + (f" ({src})" if src else "") + rtxt)
+    return out
 
 
 # ---- the learned ceiling ----
