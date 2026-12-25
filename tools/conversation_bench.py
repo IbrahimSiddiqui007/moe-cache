@@ -353,23 +353,19 @@ def model_drive(cmd):
 
 
 def disk_read_facts(plugin_gb, nt, io0, io1, dr0, dr1, drive):
-    """The run's disk-read fields. Order of trust: the plugin's own counter (plugin_gb: per-turn values, summed); on Linux /proc/<pid>/io; on Windows the model
-    drive's raw disk counter (sees mapped page-ins), else the process ReadTransferCount (a lower bound with mmap). The process figure is always kept next to it.
-    Nothing readable: no field (the record says "not recorded")."""
+    """Separate logical expert loads, process I/O and whole-device measurements."""
     out = {}
-    if io0 is not None and io1 is not None:
+    if io0 is not None and io1 is not None and io1 >= io0:
         out["disk_read_process_gb"] = round((io1 - io0) / 1e9, 2)
         out["disk_read_process_source"] = ("/proc/<pid>/io read_bytes of llama-server over the run" if not nt else
                                            "Windows ReadTransferCount of llama-server over the run (explicit reads only; memory-mapped page-ins are not counted: a lower bound with --load-mode mmap)")
     if plugin_gb:
-        out["disk_read_gb"], out["disk_read_source"] = round(sum(plugin_gb), 2), "the plugin's own read_bytes counter, summed over the turns"
-    elif not nt and "disk_read_process_gb" in out:
+        out["logical_expert_gb"] = round(sum(plugin_gb), 2)
+    if not nt and "disk_read_process_gb" in out:
         out["disk_read_gb"], out["disk_read_source"] = out["disk_read_process_gb"], out["disk_read_process_source"]
-    elif dr0 is not None and dr1 is not None:
+    elif dr0 is not None and dr1 is not None and dr1 >= dr0:
         out["disk_read_gb"] = round((dr1 - dr0) / 1e9, 2)
         out["disk_read_source"] = f"Windows PhysicalDisk raw Disk Read Bytes of the model's drive {drive}: over the run, whole drive (other programs and mapped page-ins included)"
-    elif "disk_read_process_gb" in out:
-        out["disk_read_gb"], out["disk_read_source"] = out["disk_read_process_gb"], out["disk_read_process_source"]
     return out
 
 
@@ -487,7 +483,7 @@ def save_answers_file(path, answers, meta):
 
 def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="conversation-bench", timeout=1800, stats=None, max_turns=None,
                      script=None, no_think=False, ignore_eos=False, log=print, monitor_pid=None, drive=None, answer_hint=False, min_median=MIN_MEDIAN_ANSWER,
-                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None):
+                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None, sample_resources=True):
     """Play the conversation; returns the run dict (turns, bands, stop reason). monitor_pid: llama-server's pid, sampled during the whole run for VRAM, process
     RAM, free RAM and CPU peaks (the same Sampler as bench-report, bin/moe_cache_record.py). ignore_eos_from_depth: from this many tokens of depth on every
     answer is forced to max_tokens with ignore_eos, so the deep bands have decode turns (TEST-1184)."""
@@ -514,7 +510,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     if effort_on:
         effort_value(reasoning_effort)          # a bad number fails here, before the first turn
     smp = None
-    if monitor_pid:
+    if monitor_pid and sample_resources:
         try:
             import moe_cache_record as rr
             smp = rr.Sampler(int(monitor_pid)); smp.start()
@@ -696,7 +692,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
     rb = [t["read_gb"] for t in turns if t["read_gb"] is not None]
     io1 = proc_read_bytes(monitor_pid) if monitor_pid else None
     dr1 = drive_read_bytes(drive) if drive else None
-    # the plugin's own counters, run total = the sum over the turns (the same rule as the disk reads: time between turns is not counted)
+    # the plugin's own counters, run total = the sum over the turns (the same rule as the logical expert bytes: time between turns is not counted)
     for field in ("gpu_blocks", "gpu_up_saved_gb", "ssd_wait_s"):
         vals = [t[field] for t in turns if t.get(field) is not None]
         if vals:
@@ -968,7 +964,7 @@ def build_record(runs, a):
                                                            "text_sha256": answers_sha256(run)}, run.get("monitor"))
         e["hit_rate_dec_pct"] = rr.rnd(o["hit_rate_dec_pct"], 1) if o["hit_rate_dec_pct"] is not None else ("n/a (no cache)" if run["arm"] == "stock" else rr.NR)
         e["disk_read_source"] = run.get("disk_read_source", rr.NR)
-        for k in ("disk_read_process_gb", "disk_read_process_source", "gpu_up_saved_gb", "ssd_wait_s"):
+        for k in ("logical_expert_gb", "disk_read_process_gb", "disk_read_process_source", "gpu_up_saved_gb", "ssd_wait_s"):
             e[k] = run.get(k, rr.NR)
         e["settings"] = run.get("settings") or rr.NR
         e["server_log_facts"] = run.get("server_log_facts") or rr.NR
@@ -1006,7 +1002,8 @@ def build_record(runs, a):
                              f"settings in this record: {src}; each run carries its own settings, server-log facts, resource peaks, load time and disk reads (runs[]), "
                              "because the arms can start llama-server with different GPU layers",
                              "resource peaks come from the bench-report sampler on llama-server's process tree; VRAM is the server's own share when the OS reports it, else the whole "
-                             "card (runs[].vram_source says which); disk reads are the plugin's own counter or /proc/<pid>/io on Linux, else not recorded",
+                             "card (runs[].vram_source says which). Storage reads use OS counters where available. Logical expert loads include cache hits in mapped files.",
+                             "Sampling window: " + (r0.get("monitor_window") or "conversation only when --monitor-pid is supplied"),
                              "per-turn and per-depth-band numbers are in runs[].turns and runs[].bands; the summary below is the mean over whole runs"])
     rec["outputs"]["identical_to_baseline"] = "not checked"
     return rec
@@ -1099,7 +1096,7 @@ def _one(a, url, arm, log=print):
         cmd = ""
     run = run_conversation(url, arm, ctx, a.max_tokens, a.seed, key, a.model, a.timeout, stats, a.max_turns, script, no_think, a.ignore_eos, log, a.monitor_pid,
                            model_drive(cmd) if os.name == "nt" else None, hint, a.min_median_answer,
-                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers)
+                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers, sample_resources=getattr(a, "sample_resources", True))
     try:
         import moe_cache_record as rr
         lines = []

@@ -77,6 +77,17 @@ def fake_run(model_, mode, a, port, text="Once upon a time"):
 
 # 3b. the noise label: under 10 % is never a claim; the arms' own spread widens the band
 r2 = lambda mode, dec, pre=100.0: {"mode": mode, "decode": dec, "prefill": pre, "text": "a", "plugin_active": mode == "moe-cache"}
+block = [r2("stock", 10), r2("moe-cache", 20), r2("moe-cache", 20), r2("stock", 10)]
+chats = [dict(r, chat={"answer_stats": {"turns": 1}, "turns": [{"answer_chars": 10}]}) for r in block]
+for run in chats:
+    del run["text"]
+check(mb.summarize(chats, False)["noise"]["claimable"], "long chat checks the nested visible answers")
+chats[0]["chat"]["turns"][0]["answer_chars"] = 0
+check(not mb.summarize(chats, False)["noise"]["claimable"], "an empty chat turn blocks speed claims")
+for invalid in (block[:2], block[:2] + [dict(block[2], error="OOM"), dict(block[3], error="timeout")],
+                block[:2] + [dict(block[2], plugin_active=False), block[3]], block[:3] + [dict(block[3], text="different")]):
+    check(not mb.summarize(invalid, True)["noise"]["claimable"], "no claim from missing, failed, inactive or mismatched runs")
+check(mb.summarize(block[:3] + [dict(block[3], decode=None)], True)["decode_x"] is None, "missing metric cannot produce a ratio")
 nv = mb.summarize([r2("stock", 10.0, 100.0), r2("moe-cache", 19.0, 190.0), r2("moe-cache", 19.4, 192.0), r2("stock", 10.2, 101.0)], exact=True)["noise"]
 check(nv["claimable"] and nv["decode"] == "faster" and nv["prefill"] == "faster" and "larger than the noise" in nv["sentence"] and "1.9x on prompt reading" in nv["sentence"],
       f"noise: 1.9x with tight runs is a claim ({nv['sentence']})")

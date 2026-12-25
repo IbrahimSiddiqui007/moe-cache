@@ -190,7 +190,7 @@ check(mb.arm_differences(moe_l, moe_l) == [], "item 14.9: equal arms: no note")
 
 # ---- the cache-hit note (item 2): the report says why the counters are empty
 src_b = open(os.path.join(HERE, "..", "bin", "moe_cache_bench.py"), encoding="utf-8").read()
-check('res["stats_note"]' in src_b and "cache hit rate and drive reads are empty" in src_b, "item 2: a run records why its counters are missing and the report prints it")
+check('res["stats_note"]' in src_b and "cache hit rate and logical expert reads are empty" in src_b, "item 2: a run records why its counters are missing and the report prints it")
 
 print("bench-bugs-1642 test: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)})"))
 sys.exit(1 if FAILS else 0)

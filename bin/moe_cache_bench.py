@@ -355,7 +355,7 @@ def run_chat_arm(model, mode, a, port, workdir, key, plan_line):
         load_s = round(time.time() - t0, 1)
         pid = ui.child_pid(p.pid) or p.pid
         ns = cb.default_args(ctx=a.ctx, api_key=key, stats_pid=pid if mode != "stock" else None, stats_log=log if mode != "stock" else None, max_turns=a.max_turns or None,
-                             monitor_pid=pid, server_cmd=plan_line, server_log=[log], load_s=load_s)
+                             monitor_pid=pid, sample_resources=False, server_cmd=plan_line, server_log=[log], load_s=load_s)
         run = cb._one(ns, f"http://127.0.0.1:{port}", "stock" if mode == "stock" else "moe-cache", log=lambda m: mc.say("bench-report:   " + m))
         o = cb.overall(run)
         res.update(chat=run, decode=o["decode_tps"], prefill=o["prompt_tps"], ttft_s=o["ttft_s"], load_s=load_s, hit_rate=o["hit_rate_dec_pct"], wall_s=run.get("wall_s"),
@@ -368,6 +368,9 @@ def run_chat_arm(model, mode, a, port, workdir, key, plan_line):
         return res
     finally:
         res["monitor"] = smp.stop()
+        if "chat" in res:
+            res["chat"]["monitor"] = res["monitor"]
+            res["chat"]["monitor_window"] = "launcher process tree from start through conversation"
         res["log_facts"] = _log_facts(lines)
         _stop_server(p, port)
 
@@ -639,11 +642,33 @@ def summarize(runs, exact):
         else:
             out["identity"] = "DIFFERENT"
     # owner 12-21 "same meaning, not same text": the answers must be readable (not empty, not a loop); identical text is only the --exact promise (tests/identity.sh)
-    out["readable"] = all(readable_answer(t) for m in texts for t in texts[m]) if any(texts.values()) else True
+    def readable_run(r):
+        if "chat" not in r:
+            return readable_answer(r.get("text") or "")
+        chat = r["chat"]
+        turns, stats = chat.get("turns") or [], chat.get("answer_stats") or {}
+        return (bool(turns) and stats.get("turns") == len(turns) and not stats.get("error_turns")
+                and not stats.get("empty_turns") and not stats.get("warnings")
+                and all((t.get("answer_chars") or 0) > 0 and not t.get("error") for t in turns))
+
+    out["readable"] = all(readable_run(r) for rs in side.values() for r in rs)
     ratio = lambda k: round(out["moe-cache"][k] / out["stock"][k], 2) if out["moe-cache"][k] and out["stock"][k] else None
     out["decode_x"], out["prefill_x"] = ratio("decode"), ratio("prefill")
-    out["plugin_active"] = any(r.get("plugin_active") for r in side["moe-cache"])
+    out["plugin_active"] = bool(side["moe-cache"]) and all(r.get("plugin_active") for r in side["moe-cache"])
+    # Keep successful samples for diagnosis. Only a complete, matched ABBA can support a claim.
+    reasons = []
+    if not runs or [r["mode"] for r in runs] != order(len(runs) // 4) or any(r.get("error") for r in runs):
+        reasons.append("incomplete or failed ABBA block")
+    if not out["plugin_active"] or any(r.get("plugin_active") for r in side["stock"]):
+        reasons.append("plugin engagement unconfirmed or wrong arm")
+    if not out["readable"] or (exact and out["identity"] != "IDENTICAL"):
+        reasons.append("answer check failed or identity unconfirmed")
+    for metric in ("decode", "prefill"):
+        if reasons or not all(isinstance(r.get(metric), (int, float)) and 0 < r[metric] < float("inf") for r in runs):
+            out[metric + "_x"] = None
     out["noise"] = noise_verdict(out)
+    if reasons:
+        out["noise"]["sentence"] = "No claim. " + ", ".join(reasons) + "."
     return out
 
 
@@ -717,7 +742,7 @@ def report_md(d, record_json=None):
                 *([f"| agent turns: time to first token, s (turn 1 / 2 / 3, {d.get('gap', 0)} s gaps) | {' / '.join(map(str, s['stock'].get('agent_ttft_s') or ['-']))} | "
                    f"{' / '.join(map(str, s['moe-cache'].get('agent_ttft_s') or ['-']))} | |"] if d.get("scenario") == "agent" else []),
                 f"| cache hit rate | | {v(s['moe-cache']['hit_rate'], ' %')} | |",
-                f"| read from the drive | | {v(s['moe-cache']['gb_read'], ' GB')} | |",
+                f"| logical expert reads | | {v(s['moe-cache']['gb_read'], ' GB')} | |",
                 ""]),
              f"Checks: tokens {s['identity']}; answers readable {'yes' if s.get('readable', True) else 'NO'}; plugin active {'yes' if s['plugin_active'] else 'NO'}; order {' / '.join(d['order'])}",
              ]
@@ -893,7 +918,7 @@ def bench_report(argv):
     if a.chat and a.scenario == "agent":
         mc.say("bench-report: --chat and --scenario agent are two different tests: use one", err=True); return 2
     if a.chat and a.fast:
-        mc.say("bench-report: --chat measures the exact mode; leave --fast out", err=True); return 2
+        mc.say("bench-report: --chat measures default settings; leave --fast out", err=True); return 2
     ram_gb = mc.win_memory()[0] / 1e9 if mc.WINDOWS and mc.win_memory()[0] else mc.meminfo_total_gb()
     if a.limit_gb:
         ok_, why_ = can_limit()
@@ -981,7 +1006,7 @@ def bench_report(argv):
         notes.append("mode exact: both arms ran the launcher's --exact --no-long-prompt plan (every speed feature off), so these speeds are not our default's; "
                      "the default report (without --exact) times the default plans, drafting off")
     for why in sorted({r["stats_note"] for r in runs if r.get("stats_note")}):         # TOOLS-1642 item 2: say why the counters rows show "-"
-        notes.append(f"cache hit rate and drive reads are empty: {why}")
+        notes.append(f"cache hit rate and logical expert reads are empty: {why}")
     s_ = summarize(runs, exact=a.judges_identity)
     if a.chat:
         s_["identity"] = "not checked (long chat)"

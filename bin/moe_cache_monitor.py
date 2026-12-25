@@ -1,7 +1,7 @@
 """moe-cache monitor (GUI-041): the numbers behind the control page's Monitor view. Python 3.8+, standard library only.
 
 One Monitor per server run (Runner.reset makes a new one). It keeps, in memory only:
-  * samples   one row every ~2 s (decode / prompt tok/s, context depth, hit rate, SSD GB/s and wait, executor share, RAM / commit / VRAM)
+  * samples   one row every ~2 s (decode / prompt tok/s, context depth, hit rate, logical expert GB/s and GPU upload wait, executor share, RAM / commit / VRAM)
   * layer cols one column of per-layer hit rates per plugin snapshot (the heat map)
   * requests  the last finished requests (prompt / decode speed, tokens, MTP acceptance)
   * log       the last 20000 lines with time, source (launcher / plugin / llama-server / ui) and level
@@ -209,12 +209,16 @@ class Monitor:
                 dhd, dmd = s.get("hits_dec", 0) - p.get("hits_dec", 0), s.get("misses_dec", 0) - p.get("misses_dec", 0)
                 dns_total = s.get("ns_total", 0) - p.get("ns_total", 0)
                 r = {"hit": dh / (dh + dm) if dh + dm > 0 else None, "hit_dec": dhd / (dhd + dmd) if dhd + dmd > 0 else None,
-                     "ssd_gbs": max(0, s.get("read_bytes", 0) - p.get("read_bytes", 0)) / dt / 1e9,
-                     "ssd_wait": max(0, s.get("ns_ssd_wait", 0) - p.get("ns_ssd_wait", 0)) / 1e9 / dt,       # seconds waiting for the SSD per second
+                     "logical_expert_gbs": max(0, s.get("read_bytes", 0) - p.get("read_bytes", 0)) / dt / 1e9,
+                     "ssd_wait": max(0, s.get("ns_ssd_wait", 0) - p.get("ns_ssd_wait", 0)) / 1e9 / dt,       # seconds waiting for expert data during GPU upload per second
                      "ssd_waits": max(0, s.get("n_ssd_wait", 0) - p.get("n_ssd_wait", 0)),
                      "cpu": min(1.0, max(0, s.get("ns_cpu", 0) - p.get("ns_cpu", 0)) / dns_total) if dns_total > 0 else None,    # share of the cache's time spent in the CPU expert executor
                      "evict": max(0, s.get("evictions", 0) - p.get("evictions", 0)) / dt,
                      "gpu_up_gbs": max(0, s.get("gpu_up_bytes", 0) - p.get("gpu_up_bytes", 0)) / dt / 1e9}
+                # CPU time summed over workers can exceed wall time. Keep it separate
+                # from the single-thread GPU upload wait, and absent without timing.
+                if "flagwait_ns" in (s.get("ex") or {}) and "flagwait_ns" in (p.get("ex") or {}):
+                    r["worker_wait_s_per_s"] = max(0, s["ex"]["flagwait_ns"] - p["ex"]["flagwait_ns"]) / 1e9 / dt
                 a1, a0 = s.get("approx") or {}, p.get("approx") or {}
                 if a1:                  # picks the plugin changed per second (given up + replaced + dropped by "fewer experts")
                     ch = lambda a: a.get("skipped", 0) + a.get("substituted", 0) + a.get("fewer_dropped", 0)
@@ -294,7 +298,7 @@ class Monitor:
             r, pr = self.rates, self.prom_rates
             ctx = self.prom_now.get("kv_cache_tokens") or self.ctx_depth
             self.samples.append({"t": round(t, 1), "dec": pr.get("dec") if pr.get("dec") is not None else live_tps, "pre": pr.get("pre"), "ctx": ctx, "busy": 1 if busy else 0,
-                                 "hit": r.get("hit"), "hit_dec": r.get("hit_dec"), "ssd": r.get("ssd_gbs"), "wait": r.get("ssd_wait"), "cpu": r.get("cpu"),
+                                 "hit": r.get("hit"), "hit_dec": r.get("hit_dec"), "ssd": r.get("logical_expert_gbs"), "wait": r.get("ssd_wait"), "worker_wait": r.get("worker_wait_s_per_s"), "cpu": r.get("cpu"),
                                  "evict": r.get("evict"), "up": r.get("gpu_up_gbs"), "alt": r.get("alt"), "rss": rss,
                                  "ram": ram[0] if ram else None, "commit": commit[0] if commit else None, "vram": vram[0] if vram else None})
             if hw:

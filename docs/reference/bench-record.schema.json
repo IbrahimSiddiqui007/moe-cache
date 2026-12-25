@@ -497,6 +497,9 @@
      "cache_hit_pct": {
       "$ref": "#/$defs/num"
      },
+     "logical_expert_gb": {
+      "$ref": "#/$defs/num"
+     },
      "disk_read_gb": {
       "$ref": "#/$defs/num"
      },
