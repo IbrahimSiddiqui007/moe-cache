@@ -87,3 +87,37 @@ archive/website-ef7a4d	archived	local archive tag on the laptop clone, not on or
 *claude/cpu-kernel-1	open	open: unmerged, merge into experimental after publish (ENGINE-1569: patch 0108 text fix e19bedfa)
 *claude/bench-suite-revive	open	open: unmerged, merge into experimental after publish (hard_tasks F4/F11 and UI contrast, dc5adf3e; its ledger row opens after publish: FREEZE refuses new rows)
 *claude/docs-format	open	open: unmerged, merge into experimental after publish (A-39 docs format and archive, 61e82044 / 910bea36; its ledger row opens after publish: FREEZE refuses new rows)
+# 2026-12-25 (v0.3.10.6 tag, main v0.4; owner E-372 "yours do all 3 questions"): open branches with work in review or test at the tag; each is reviewed, then merged into experimental or archived after it
+*claude/ckpt-reserve-1650	open	claude/ckpt-reserve-1650: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/compact-1383	open	claude/compact-1383: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/decode-1345-b13565	open	claude/decode-1345-b13565: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/engine1652-exec-scale	open	claude/engine1652-exec-scale: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/habitchecks	open	claude/habitchecks: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/hotbank-seed	open	claude/hotbank-seed: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/killretest	open	claude/killretest: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/launcher-1501	open	claude/launcher-1501: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/loadmode-none	open	claude/loadmode-none: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/mdaudit-42	open	claude/mdaudit-42: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/multigpu-planner	open	claude/multigpu-planner: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/overhead-learn	open	claude/overhead-learn: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/qsa-1068	open	claude/qsa-1068: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/qsa-p1b	open	claude/qsa-p1b: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/rdna4-kernels	open	claude/rdna4-kernels: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/readme-1	open	claude/readme-1: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/upload-overlap	open	claude/upload-overlap: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/prefill622-wiring	open	claude/prefill622-wiring: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/ngram-line	open	claude/ngram-line: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/tools1715-sanitize-passthrough	open	claude/tools1715-sanitize-passthrough: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/launcher-1710-brokenpipe	open	claude/launcher-1710-brokenpipe: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/cleanup-1697-p3a	open	claude/cleanup-1697-p3a: open work at the v0.3.10.6 tag (critic or tests pending)
+*claude/rel-0310*	open	release branches: their tags are on main; the version commits are not merged back into experimental
+floor-1646-pre-rebase	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
+floor-rebase-2	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
+floor-rebase-trial	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
+local-habitchecks	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
+local-mdaudit-42	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
+local-prefill622	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
+local-sigint-rebased-1224	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
+qsa-1068	open	local-only scratch branch of a worker at the v0.3.10.6 tag (not pushed); checked and deleted or merged after it
+*claude/ot-followup	open	claude/ot-followup (bench-bugs-1 docs/test notes N1/N2 after LAUNCHER-1692): open work at the v0.3.10.6 tag
+local-ot-followup	open	local copy of claude/ot-followup at the v0.3.10.6 tag
