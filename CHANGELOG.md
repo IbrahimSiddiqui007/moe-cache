@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.3.10.5 (2026-12-25)
+## 0.3.10.6 (2026-12-25)
+
+v0.3.10.5 was tagged but never published (its release check stopped on an out-of-date speed claim); v0.3.10.6 is the same code with that claim updated.
 
 | Area | Change |
 |---|---|
