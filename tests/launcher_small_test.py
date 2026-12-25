@@ -135,6 +135,10 @@ check(mc.loading_line(lf, "SSD") == ll and mc.loading_line(lf, None) == ll, "loa
 if not mc.WINDOWS:          # realpath puts a drive letter in front on Windows; the Windows side is tests/drive_fs_win_test.py
     _mt = "/dev/nvme0n1p2 / ext4 rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n/dev/sdb1 /mnt/my\\040disk ext4 rw 0 0\ntmpfs /dev/shm tmpfs rw 0 0\n"
     check(mc.fstype_of("/mnt/nas/models/x.gguf", _mt) == "nfs4" and mc.fstype_of("/home/a/x.gguf", _mt) == "ext4", "fstype_of: the longest mount holds the path")
+    import moe_cache_pick as _pk
+    check(_pk.mount_source("/mnt/nas/m/x.gguf", _mt) == ("server:/m", "/mnt/nas") and not _pk.mount_source("/mnt/nas/m/x.gguf", _mt)[0].startswith("/dev/"),
+          "mount_source: an NFS file is on the NFS mount (so disk_kind says unknown), not on the root drive")
+    check(_pk.mount_source("/home/a/x", _mt) == ("/dev/nvme0n1p2", "/") and _pk.mount_source("/mnt/my disk/x", _mt) == ("/dev/sdb1", "/mnt/my disk"), "mount_source: a drive path gets its own /dev source")
     check(mc.fstype_of("/mnt/my disk/x.gguf", _mt) == "ext4", "fstype_of: a space in the mount point (\\040) is read")
     _mt2 = "/dev/sdc1 /mnt/a\\134b ext4 rw 0 0\n/dev/sdd1 /mnt/t\\011ab xfs rw 0 0\n"
     check(mc.fstype_of("/mnt/a\\b/x", _mt2) == "ext4" and mc.fstype_of("/mnt/t\tab/x", _mt2) == "xfs", "fstype_of: backslash and tab escapes in a mount point are read")
