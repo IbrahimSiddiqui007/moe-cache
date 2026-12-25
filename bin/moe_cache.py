@@ -13648,5 +13648,23 @@ def exit_status(rc):
     return 128 - rc if isinstance(rc, int) and rc < 0 and not WINDOWS else rc
 
 
+def _quiet_broken_pipe():
+    """LAUNCHER-1710: the reader of our output went away (`moe_cache.py --version | head -1`): no traceback, no 'Exception ignored while flushing' line.
+    stdout points at devnull so the flush at exit cannot raise again; the code is the shell's for a SIGPIPE death (128 + 13), 1 on Windows."""
+    try:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except (OSError, ValueError):
+        pass
+    return 1 if WINDOWS else 141
+
+
 if __name__ == "__main__":
-    sys.exit(exit_status(main()))
+    try:
+        try:
+            _rc = exit_status(main())
+        except SystemExit as _e:          # argparse's help and errors, and our own sys.exit(...): the text may still sit in stdout's buffer
+            _rc = _e.code
+        sys.stdout.flush()
+    except BrokenPipeError:
+        _rc = _quiet_broken_pipe()
+    sys.exit(_rc)
