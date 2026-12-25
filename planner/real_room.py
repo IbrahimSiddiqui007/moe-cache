@@ -210,12 +210,14 @@ def reset_learned(cache_dir):
     return n
 
 
-def room_learn(cache_dir, device, ded, sha, now=None, room_mib=None, others_mib=None):
+def room_learn(cache_dir, device, ded, sha, now=None, room_mib=None, others_mib=None, pinned_mib=None):
     """Record one reading of our own process. Paging = shared above GPU_PAGED_MIB while dedicated memory is within NEAR_ROOM_MIB of room_mib (the pre-load room; unknown: any shared use counts):
     the dedicated figure becomes the ceiling. Shared use with dedicated far below the room is staging, not paging. No paging with more dedicated memory than a stored ceiling, or a pre-load
     room clearly above it: the desktop gave room back, the ceiling goes. Returns True when the process is paging."""
     if ded is None:
         return False
+    if pinned_mib is not None and sha is not None:
+        sha = max(0.0, sha - pinned_mib)     # LAUNCHER-1744 (plan F3): pinned host buffers count as Shared Usage on Windows (LAUNCHER-1716, 663 MiB on our PC with no paging): not paging
     paging = sha is not None and sha > GPU_PAGED_MIB
     if paging and room_mib and ded < room_mib - NEAR_ROOM_MIB:
         paging = False
@@ -236,7 +238,7 @@ def room_learn(cache_dir, device, ded, sha, now=None, room_mib=None, others_mib=
     return paging
 
 
-def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=None, delays=(5, 25, 60), every=300, room_mib=None, on_reading=None, others_mib=None):
+def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=None, delays=(5, 25, 60), every=300, room_mib=None, on_reading=None, others_mib=None, pinned=None):
     """After the load (ready() true) read our own process's dedicated and shared GPU memory at `delays`, then every `every` seconds while alive(): learn the ceiling and say one
     'moe-cache: warning:' line when paging starts. on_reading(ded, sha) gets every reading (the measurement store uses the first). Stops after 3 readings in a row without a counter.
     sampler(pid) -> text and sleep(s) are injectable for tests."""
@@ -266,7 +268,12 @@ def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=No
                 on_reading(ded, sha)
             except Exception:
                 pass
-        if room_learn(cache_dir, device, ded, sha, room_mib=room_mib, others_mib=others_mib) and not warned:
+        try:
+            pin = pinned() if pinned else None        # LAUNCHER-1744: the server's pinned host buffers (MiB) or None when not known
+        except Exception:
+            pin = None
+        if room_learn(cache_dir, device, ded, sha, room_mib=room_mib, others_mib=others_mib, pinned_mib=pin) and not warned:
+            sha = max(0.0, sha - pin) if pin is not None and sha is not None else sha
             warned = True
             say(f"moe-cache: warning: GPU memory is paging: {sha:.0f} MiB of this server sit in shared system memory (the card keeps {ded / 1024:.1f} GiB of dedicated memory for it, "
                 f"the desktop and other programs hold the rest; paging means more than {GPU_PAGED_MIB} MiB shared with dedicated memory within {NEAR_ROOM_MIB} MiB of the room: " + const_label("GPU_PAGED_MIB", "NEAR_ROOM_MIB") + "), so decode is slower. A dense model's next start plans with that room and takes a smaller KV cache type first "
