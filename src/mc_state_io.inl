@@ -47,18 +47,11 @@
                     }
                 }
                 load_cv.notify_all();
+                expert_completion.publish();
                 continue;
             }
             std::unique_ptr<std::vector<int>> more_guard(j.more);
-            // CACHE-693: no read buffer (memory pressure): this job's range is noted as failed, the graph that needs it fails and the server keeps running.
-            // (A pack job brings its own buffers in read_pack_job.) The completion below runs either way: a node left "loading" would hang every graph.
-            const size_t need = round_up(std::max(max_nb2_all, j.nb2)) + 2 * PAGE;     // a merged read (I01) can be longer than any one expert
-            if (mcreadbuf::ensure(bounce, bounce_size, need, [](size_t n) { return plat::aligned_alloc_page(n); }, [](char * q) { plat::aligned_free_page(q); })) {
-                read_job(j, bounce);
-            } else {
-                read_buf_failed("a read buffer");
-                note_read_failed(j);
-            }
+            read_job(j, bounce, bounce_size);
             ns_read += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - r0).count();
             {
                 std::lock_guard<std::mutex> lk(mu);
@@ -72,6 +65,7 @@
             }
             more_guard.reset();
             load_cv.notify_all();
+            expert_completion.publish();
         }
     }
 
@@ -631,10 +625,16 @@
         }
     }
 
-    // read one expert slice into place (or through the bounce buffer); retries, then falls back to a buffered read, then fails the request (no abort)
-    void read_job(const io_job_t & j, char * bounce) {
+    bool is_view_job(const io_job_t & j) const {
+        const auto i = (size_t) j.fdi;
+        if (i >= views.size() || !views[i]) { return false; }
+        const uintptr_t offset = (uintptr_t) j.dst - (uintptr_t) views[i];
+        return offset < view_sizes[i] && j.nb2 <= view_sizes[i] - offset;
+    }
+
+    void read_job(const io_job_t & j, char *& bounce, size_t & capacity) {
         // idea I08: a job's expert lives in the view of its own file (ti->data = views[ti->fdi] + offset), so test that one view instead of searching all
-        if ((size_t) j.fdi < views.size() && j.dst >= views[(size_t) j.fdi] && j.dst < views[(size_t) j.fdi] + view_sizes[(size_t) j.fdi]) {
+        if (is_view_job(j)) {
             if (!plat::file_view_load(j.dst, j.nb2)) {      // Windows file-view cache: bring the expert's file pages into the working set
                 // CACHE-685: the model file is cut short or unreadable here. The expert's bytes must come from the view (compute reads them there), so
                 // there is no buffered fallback; stop with the reason like a failed buffered read does, instead of a SIGBUS in the next touch.
@@ -728,6 +728,15 @@
             }
             return true;
         };
+        {
+            // Only partial edge pages use scratch on a direct read (2 pages for Linux preadv head+tail, 1 page otherwise).
+            const size_t need = direct ? (in0 > lo || in1 < hi ? 2 * PAGE : 0) : len;
+            if (need && !mcreadbuf::ensure(bounce, capacity, need, [](size_t n) { return plat::aligned_alloc_page(n); }, [](char * q) { plat::aligned_free_page(q); })) {
+                read_buf_failed("a read buffer");
+                note_read_failed(j);
+                return;
+            }
+        }
 #if defined(__linux__)
         // LINUX-002: the three pieces below as ONE call (the file range is contiguous; only the destinations differ): the two partial pages were each a
         // synchronous device round trip of their own. Any error or short read falls through to the piece by piece path (retries, buffered fallback)
@@ -783,18 +792,16 @@
     }
 
     // read the jobs (and the pack jobs, which this function deletes) on the reader threads and the caller; returns when all are done
-    void do_reads(const std::vector<io_job_t> & jobs, size_t max_nb2, std::vector<pack_job_t *> * pjs = nullptr) {
+    void do_reads(const std::vector<io_job_t> & jobs, std::vector<pack_job_t *> * pjs = nullptr) {
         std::atomic<size_t> next{0};
         const size_t n_pack = pjs ? pjs->size() : 0;
         auto fn = [&](int) {
-            static thread_local char * bounce = nullptr;
-            static thread_local size_t bounce_size = 0;
-            const size_t need = round_up(max_nb2) + 2 * PAGE;
-            // CACHE-693: without a buffer this thread still claims jobs (they are claimed dynamically, so returning would leave them neither read nor noted) and notes each as failed
-            const bool buf_ok = mcreadbuf::ensure(bounce, bounce_size, need, [](size_t n) { return plat::aligned_alloc_page(n); }, [](char * q) { plat::aligned_free_page(q); });
-            if (!buf_ok) {
-                read_buf_failed("a read buffer");
-            }
+            struct tls_bounce_t {
+                char * ptr = nullptr;
+                size_t sz = 0;
+                ~tls_bounce_t() { plat::aligned_free_page(ptr); }
+            };
+            static thread_local tls_bounce_t tb;
             for (;;) {
                 const size_t i = next.fetch_add(1);
                 if (i >= n_pack + jobs.size()) {
@@ -802,10 +809,8 @@
                 }
                 if (i < n_pack) {
                     read_pack_job(*(*pjs)[i]);          // brings its own buffers; notes its slices itself when it has none
-                } else if (buf_ok) {
-                    read_job(jobs[i - n_pack], bounce);
                 } else {
-                    note_read_failed(jobs[i - n_pack]);
+                    read_job(jobs[i - n_pack], tb.ptr, tb.sz);
                 }
             }
         };

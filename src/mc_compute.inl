@@ -803,7 +803,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
             // each expert's flag before copying it); before this the whole fill finished first (34k prompt, PC: fill 32 s, then upload 22 s, serial).
             // MOE_CACHE_GPU_PIPE=0: off. A block that ends up on the CPU waits for all of its experts first (below).
             static const bool pipe_env = mcenv::env_flag("MOE_CACHE_GPU_PIPE", true);
-            const bool pipe = pipe_env && !exec_graph && s.gpu_dev && !c->gpu_failed && mccompact::gpu_batch(n_tok, s.gpu_min_tokens) &&
+            const bool pipe = pipe_env && !s.readers.empty() && !exec_graph && s.gpu_dev && !c->gpu_failed && mccompact::gpu_batch(n_tok, s.gpu_min_tokens) &&
                               s.graphs.load() >= c->gpu_retry_at && !(s.route_mode || s.fewer > 0);
             exec_jobs += s.prepare_group(tidx, used, exec_graph || pipe);
             piped = piped || pipe;

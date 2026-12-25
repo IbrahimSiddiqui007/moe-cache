@@ -316,6 +316,9 @@
         if (sampled) {
             probe_take_base();    // PACKAGING-1658: the base is the cache as it is now, before this group's reads
         }
+        // Enforce this at the producer as well as the GPU selector. No loading
+        // flag may be published unless a reader exists to complete it.
+        async = async && !readers.empty();
         epoch++;
         if (track_crf && cur_decode) {
             const int dl = tensors[tidx[0]]->layer;        // layers ascend within a decode token: a lower layer than the last one starts the next token
@@ -327,6 +330,19 @@
         std::vector<int> wait_list;       // experts a background read (rebalance) is still filling
         groups++;
         (cur_decode ? g_saw_dec : g_saw_pre) = true;
+        // A miss early in ID order must not evict a later hit in this group.
+        // Mark only required tensors, never speculative siblings, before tune().
+        if (resident_bytes && (auto_mode || resident_bytes >= budget || cur_scan)) {
+            for (int idx : tidx) {
+                const auto & ti = *tensors[idx];
+                for (int64_t e = 0; e < ti.n_expert; ++e) {
+                    if (cnt[(size_t) e]) {
+                        auto & node = nodes[(size_t) ti.node0 + (size_t) e];
+                        if (node.resident) { node.epoch = epoch; }
+                    }
+                }
+            }
+        }
         if (auto_mode && (groups % (async ? 4 : 32)) == 1) {
             tune();
         }
@@ -350,7 +366,6 @@
             }
         }
         std::vector<io_job_t> jobs;
-        size_t max_nb2 = 0;
         // The gate, up and down tensors of a layer use the same experts. Some models (gpt-oss: bias operations in between) hand them to us in
         // separate calls; then load the siblings' experts in the same parallel batch now, instead of three small batches one after the other.
         std::vector<int> tl = tidx;
@@ -369,7 +384,6 @@
             const int ti_i = tl[q];
             const bool counted = q < n_counted;     // sibling tensors are loaded now, but their hits and misses are counted when their own call comes
             tinfo_t & ti = *tensors[ti_i];
-            max_nb2 = std::max(max_nb2, ti.nb2);
             for (int64_t e = 0; e < ti.n_expert; e++) {
                 if (!cnt[(size_t) e]) {
                     continue;
@@ -409,7 +423,7 @@
                     { io_job_t jb{ ti.data + (size_t) e * ti.nb2, ti.file_off + (size_t) e * ti.nb2, ti.nb2, ti.fdi, ti.direct, ti.repack ? ti.tensor : nullptr }; jb.node = s; if (async) { __atomic_store_n(&n.loading, true, __ATOMIC_RELEASE); } jobs.push_back(jb); }
                     pending_bytes += ti.nb2;
                     if (!async && auto_mode && pending_bytes >= ((size_t) 256 << 20)) {
-                        flush_reads(jobs, max_nb2);
+                        flush_reads(jobs);
                     }
                     continue;
                 }
@@ -472,7 +486,7 @@
                 { io_job_t jb{ ti.data + (size_t) e * ti.nb2, ti.file_off + (size_t) e * ti.nb2, ti.nb2, ti.fdi, ti.direct, ti.repack ? ti.tensor : nullptr }; jb.node = s; if (async) { __atomic_store_n(&n.loading, true, __ATOMIC_RELEASE); } jobs.push_back(jb); }
                 pending_bytes += ti.nb2;
                 if (!async && auto_mode && pending_bytes >= ((size_t) 256 << 20)) {
-                    flush_reads(jobs, max_nb2);
+                    flush_reads(jobs);
                 }
             }
         }
@@ -495,15 +509,34 @@
                         pjob.pk = pj;
                         rq.push_back(pjob);
                     }
-                    for (const auto & j : jobs) {
+                    // Keep decode order and its first ready expert. For scans, batch adjacent
+                    // view ranges only within this group. A failed range invalidates every slice.
+                    const size_t cap = std::min(coalesce_bytes, (size_t) 4 << 20);
+                    for (size_t i = 0; i < jobs.size();) {
+                        io_job_t j = jobs[i++];
+                        std::unique_ptr<std::vector<int>> more;
+                        if (cur_scan && cap && !j.rtensor && is_view_job(j)) {
+                            while (i < jobs.size()) {
+                                const auto & next = jobs[i];
+                                if (next.rtensor || next.fdi != j.fdi || j.nb2 >= cap || next.nb2 > cap - j.nb2 ||
+                                    j.off + j.nb2 != next.off || j.dst + j.nb2 != next.dst || !is_view_job(next)) { break; }
+                                if (!more) { more.reset(new std::vector<int>()); }
+                                more->push_back(next.node);
+                                j.nb2 += next.nb2;
+                                coalesced++;
+                                ++i;
+                            }
+                        }
+                        j.more = more.get();
                         rq.push_back(j);
+                        more.release(); // queue/reader now owns the additional completion flags
                     }
                 }
                 rq_cv.notify_all();
             }
             return njobs;
         }
-        flush_reads(jobs, max_nb2);
+        flush_reads(jobs);
         for (int s : wait_list) {
             while (nodes[s].loading) {
                 load_cv.wait(lk);
@@ -513,21 +546,35 @@
     }
 
     // read the queued experts, then (auto mode) look at the real memory use again
-    void flush_reads(std::vector<io_job_t> & jobs, size_t max_nb2) {
+    void flush_reads(std::vector<io_job_t> & jobs) {
         const bool did_reads = !jobs.empty();
         std::vector<pack_job_t *> pjs;
         pack_extract(jobs, pjs);       // expert pack: experts with two or more slices to read come from the pack, one read each
         if (coalesce_bytes && jobs.size() > 1) {
             // long prompts need nearly every expert of a layer, and neighbouring experts of a tensor are neighbours in the file and in memory:
             // one large read instead of many half-megabyte ones (the drive reaches its speed only with large or many parallel reads)
-            coalesced += mcdio::coalesce(jobs, coalesce_bytes, false);     // the same rule as before, now shared with the background path (src/mc_dio.h)
+            std::sort(jobs.begin(), jobs.end(), [](const io_job_t & a, const io_job_t & b) { return a.fdi != b.fdi ? a.fdi < b.fdi : a.off < b.off; });
+            std::vector<io_job_t> merged;
+            merged.reserve(jobs.size());
             for (const auto & j : jobs) {
-                max_nb2 = std::max(max_nb2, j.nb2);
+                if (!merged.empty()) {
+                    io_job_t & m = merged.back();
+                    const bool view = !m.direct && !j.direct && is_view_job(m) && is_view_job(j);
+                    const size_t cap = view ? std::min(coalesce_bytes, (size_t) 4 << 20) : coalesce_bytes;
+                    if (((m.direct && j.direct) || view) && !m.rtensor && !j.rtensor && m.fdi == j.fdi &&
+                        m.off + m.nb2 == j.off && m.dst + m.nb2 == j.dst && m.nb2 <= cap && j.nb2 <= cap - m.nb2) {
+                        m.nb2 += j.nb2;
+                        coalesced++;
+                        continue;
+                    }
+                }
+                merged.push_back(j);
             }
+            jobs.swap(merged);
         }
         if (!jobs.empty() || !pjs.empty()) {
             const auto r0 = std::chrono::steady_clock::now();
-            do_reads(jobs, max_nb2, &pjs);
+            do_reads(jobs, &pjs);
             ns_read += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - r0).count();
             jobs.clear();
         }

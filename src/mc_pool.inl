@@ -15,6 +15,32 @@ static inline void cpu_relax() {
 #endif
 }
 
+// Readers publish flags with release stores. Keep the hot path lock-free.
+struct expert_completion_t {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::atomic<unsigned> waiting{0};
+
+    void publish() {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (waiting.load(std::memory_order_relaxed)) {
+            std::lock_guard<std::mutex> lock(mu);
+            cv.notify_all();
+        }
+    }
+
+    void park(const uint8_t * flag) {
+        std::unique_lock<std::mutex> lock(mu);
+        waiting.fetch_add(1, std::memory_order_seq_cst);
+        // A timeout also handles cancellation and independent flag producers.
+        cv.wait_for(lock, std::chrono::milliseconds(1), [flag] {
+            return !__atomic_load_n(flag, __ATOMIC_ACQUIRE);
+        });
+        waiting.fetch_sub(1, std::memory_order_relaxed);
+    }
+};
+static expert_completion_t expert_completion;
+
 constexpr int EXEC_MAXCOL = 8;
 // DECODE-818: one weight row against up to EXEC_MAXCOL activation columns (the row is unpacked once); s[k] = dot(row, vy[k]), each bit-identical
 // to the task's one-column kernel. Only the plugin's own kernels have one (fast_iq3.h); null: the columns go one by one through dot.
@@ -145,10 +171,12 @@ struct exec_pool_t {
                     bool cancelled = false;
                     for (unsigned spin = 0; __atomic_load_n(t.flag, __ATOMIC_ACQUIRE); spin++) {
                         cpu_relax();
-                        if ((spin & 0xFFFu) == 0xFFFu && mcabort::stop_requested(mcabort::global())) {
+                        if (spin < 4095) { continue; }
+                        if (mcabort::stop_requested(mcabort::global())) {
                             cancelled = true;
                             break;
                         }
+                        expert_completion.park(t.flag);
                     }
                     if (f0) {
                         fw += exec_now_ns() - f0;
