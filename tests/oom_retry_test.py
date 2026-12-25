@@ -298,6 +298,11 @@ f, r = mc.oom_replan_free(_A(), _TF, 2 * _G)
 check(abs(f - (14.65 * _G - 2 * _G - mc.MMPROJ_VRAM_HEADROOM)) < 1, f"MoE re-plan: the 2 GiB projector and its headroom come off the fresh figure ({f / _G:.2f} GiB)")
 f, r = mc.oom_replan_free(_A(13.08), _TF, 2 * _G)
 check(abs(f - (13.08 * _G - 2 * _G - mc.MMPROJ_VRAM_HEADROOM)) < 1, "MoE re-plan on the measured room: the projector comes off the room too")
+# DEFAULTS-1761 (compact-1 586b23e2 N1): a --ngram of yours on a MoE model: its buffers (a.ngram_moe_bytes, all slots) come off the re-plan's free figure, fresh figure and room alike
+f, r = mc.oom_replan_free(_A(ngram_moe_bytes=2**29), _TF)
+check(abs(f - (14.65 * _G - 2**29)) < 1, f"MoE re-plan with --ngram: 512 MiB of n-gram buffers come off the fresh figure ({f / _G:.2f} GiB)")
+f, r = mc.oom_replan_free(_A(13.08, ngram_moe_bytes=2**29), _TF, 2 * _G)
+check(abs(f - (13.08 * _G - 2 * _G - mc.MMPROJ_VRAM_HEADROOM - 2**29)) < 1, f"MoE re-plan on the room with --ngram and a projector: both come off ({f / _G:.2f} GiB)")
 
 # --- LAUNCHER-1324 critic: the three retry reads of the plan's projector bytes are direct reads (a missing attribute fails loudly) and none was dropped ---
 import inspect  # noqa: E402

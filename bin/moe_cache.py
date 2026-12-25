@@ -8004,7 +8004,13 @@ def ngram_over_mtp(a, extra, env=None, ls=None, model=None, dense=False, ctx=Non
         would = bool(model) and mtp_will_run(a, ls, model, extra, dense)          # said only when MTP would have run (a model with a head, a server with draft-mtp)
         a.mtp = False
         if would:
-                say(f"moe-cache: MTP off because you asked for {src} (one speculative drafting at a time; --mtp instead of --ngram keeps MTP)", err=True)
+                say(f"moe-cache: MTP off because you asked for {src} (one speculative drafting at a time; --mtp instead of --ngram keeps MTP)")          # DEFAULTS-1761: doing what you asked: information
+
+
+def _ngram_asked(a, env=None):
+    """DEFAULTS-1761: a --ngram (or MOE_CACHE_NGRAM=1) of yours: only then is an n-gram off line a warning (stderr)."""
+    env = os.environ if env is None else env
+    return getattr(a, "ngram", None) is True or (env.get("MOE_CACHE_NGRAM") or "").strip() == "1"
 
 
 def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
@@ -8022,7 +8028,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
     if getattr(a, "cpu_only", False):
         a.ngram_why = "moe-cache: n-gram drafting off: --cpu-only (the n-gram stage plans GPU buffers; not set up for a CPU-only server)"
         if not quiet:
-            say(a.ngram_why, err=True)          # DEFAULTS-1703 (compact-1 F2): every start says it
+            say(a.ngram_why, err=_ngram_asked(a))          # DEFAULTS-1703 (compact-1 F2): every start says it; DEFAULTS-1761: a warning only when you asked for it
         return []
     try:
         planner_path()
@@ -8031,7 +8037,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
     except Exception as e:
         a.ngram_why = f"moe-cache: n-gram drafting off: the model header could not be read ({e or type(e).__name__})"
         if not quiet:
-            say(a.ngram_why, err=True)          # DEFAULTS-1703 (compact-1 F2)
+            say(a.ngram_why, err=_ngram_asked(a))          # DEFAULTS-1703 (compact-1 F2); DEFAULTS-1761
         return []
     mtp_on = bool(mtp_in_args(extra))
     own = None if mtp_on else ngram_user_spec(extra)
@@ -8055,7 +8061,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
             # so --exact, --stock and the other reasons keep their own line
             a.ngram_why = "moe-cache: n-gram drafting off: the model header could not be read (no vocabulary size in it)"
             if not quiet:
-                say(a.ngram_why, err=True)
+                say(a.ngram_why, err=_ngram_asked(a))          # DEFAULTS-1761
             return []
         if f["server_has"]:
             a.ngram_gib_per_slot = ngram_gib_per_slot(h["vocab"])          # the dense fit and the MoE placement below count it (a.ngram_moe_bytes)
@@ -8068,7 +8074,7 @@ def ngram_args(a, ls, model, extra, ctx, machine, exact=False, quiet=False):
     if not on:
         a.ngram_gib_per_slot = 0.0
     if say_it and not quiet:
-        say(why, err=not on)
+        say(why, err=(not on) and _ngram_asked(a))          # DEFAULTS-1761 (compact-1 babbe402 N2): a plain default's off line is information (stdout, plan notes); a warning only for a --ngram of yours that does not run
     return list(NGRAM_ARGS) if on else []
 
 
