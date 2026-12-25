@@ -221,6 +221,14 @@ int main(int argc, char ** argv) {
         }
         printf("no AVX-VNNI on this CPU: the AVX-VNNI variants are skipped\n");
     }
+    // CLEANUP-1736 P0 (agy 8aa7f0ea): the plugin's AVX-512VBMI+VNNI IQ3_XXS kernel (single column here, multi column below), only where the CPU has it
+    const bool avx512 = fastk3::usable_avx512();
+    printf("cpu: avx512 (f bw vl vbmi vnni)=%d\n", (int) avx512);
+    if (avx512) {
+        for (auto & c : cases) if (c.type == 18) c.v.push_back({ "plugin fast_iq3 avx512", fastk3::vec_dot_iq3_xxs_avx512 });
+    } else {
+        printf("not run on AVX-512: this CPU lacks AVX-512VBMI+VNNI, the plugin's AVX-512 IQ3_XXS kernel is not checked here\n");
+    }
     const int64_t n = 4096, nrows = 64;
     std::mt19937 rng(1);
     std::normal_distribution<float> nd(0.f, 1.f);
@@ -253,6 +261,30 @@ int main(int argc, char ** argv) {
                 }
             }
             printf("%-8s %-20s bit-exact vs library: %s (%ld dots, %d mismatches)\n", c.name, v.name, bad ? "NO" : "yes", cmp, bad);
+            bad_total += bad;
+        }
+        if (c.type == 18 && avx512) {   // multi column: every column of multi_iq3_xxs_avx512 equals the library's single dot of that column, bit for bit
+            int bad = 0; long cmp = 0;
+            std::vector<std::vector<uint8_t>> acts(8, std::vector<uint8_t>(as + 64));
+            for (int it = 0; it < 10; it++) for (int ncol = 1; ncol <= 8; ncol++) {
+                const void * vy[8]; float out[8]; float * outs[8];
+                for (int k = 0; k < ncol; k++) {
+                    for (auto & x : act) x = nd(rng);
+                    tf->from_float(act.data(), acts[k].data(), n);
+                    vy[k] = acts[k].data(); outs[k] = &out[k];
+                }
+                for (int pass = 0; pass < 2; pass++) for (int64_t r = 0; r < nrows; r++) {
+                    const uint8_t * row = (pass ? wr.data() : w.data()) + r * rs;
+                    fastk3::multi_iq3_xxs_avx512((int) n, ncol, outs, row, vy);
+                    for (int k = 0; k < ncol; k++) {
+                        float ref = 0;
+                        t->vec_dot((int) n, &ref, 0, row, 0, vy[k], 0, 1);
+                        cmp++;
+                        if (memcmp(&ref, &out[k], 4) != 0) bad++;
+                    }
+                }
+            }
+            printf("%-8s %-20s bit-exact vs library: %s (%ld dots, %d mismatches)\n", c.name, "plugin multi avx512", bad ? "NO" : "yes", cmp, bad);
             bad_total += bad;
         }
         if (check_only) continue;
