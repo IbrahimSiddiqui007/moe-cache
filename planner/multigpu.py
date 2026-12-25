@@ -12,6 +12,7 @@ share is above i/(L+1), so counts that add up to L+1 reproduce the fill exactly)
 
 Same arithmetic as gguf_plan.tune() for one card (tests/multigpu_test.py checks that), so a single-GPU machine gets the same answer as today.
 """
+import itertools
 import os
 import sys
 
@@ -105,6 +106,7 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
     why.append(f"{L - n} of {L} layers of experts on the GPUs; layers per card (of {L + 1} slots incl. the output layer): {counts}; planned use per card GiB: {per}"
                + (f" (incl. {draft_mib:.0f} MiB of draft memory on the last card)" if draft else ""))
     return {"n_cpu_moe": n, "ub": u, "tensor_split": ",".join(str(c) for c in counts), "per_card_gib": per, "cards_used": used, "gpu_cache_mib": 0, "why": why,
+            "model_inputs": {"L": L, "light": light, "expert": expert, "counts": counts},      # MULTIGPU-1699 P1: what decode_seconds() needs
             **({"ub_over": probe["ub_over"]} if probe.get("ub_over") else {})}      # LAUNCHER-1480: an asked -ub over-full even on the largest card (launcher warns)
 
 
@@ -149,19 +151,109 @@ def user_split_flags(extra):
     return [x for x in extra if x in USER_SPLIT_FLAGS or any(x.startswith(f + "=") for f in USER_SPLIT_FLAGS if f.startswith("--"))]
 
 
-def launch_args(cards, path, ctx, kv_q8=False, ub=None, reserve_gb=0.5, cut_block=True, mtp=False, mtp_draft_ub=None, draft_model=None, mtp_head_loaded=False, mtp_draft_shared=False):
-    """What the launcher adds for 2+ cards: {"n_cpu_moe": N, "args": ["--device", "A,B", "-ts", "a,b"], "line": str}, or {"skip": reason}."""
+CPU_BW_SWEEP = (40.0, 80.0)  # a drop must hold at both of these CPU-path figures (critic 45e23a56 F1)
+CPU_BW_GBPS = 80.0          # the CPU's expert path, GB/s: an ASSUMED constant (dual-channel DDR5 class), labelled in the plan line; not measured on the user's machine
+DROP_MARGIN = 0.03          # a card is left out only when the model says the rest is at least 3 % faster (the park bar of rule 10) (equal / near-equal / unknown stays today's plan)
+BW_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu_bandwidth.json")
+
+
+def spec_bandwidth(name, table=None):
+    """Spec-sheet memory bandwidth (GB/s) of a card by its device name, or None (unknown, or a laptop / mobile / Max-Q card, whose figure differs from the desktop card's).
+    The longest listed pattern contained in the lower-case name wins. SPEC TABLE, not measured (planner/gpu_bandwidth.json)."""
+    n = (name or "").lower()
+    if any(w in n for w in ("laptop", "mobile", "max-q", "notebook")):
+        return None
+    if table is None:
+        import json
+        try:
+            table = json.load(open(BW_FILE, encoding="utf-8")).get("cards", {})
+        except (OSError, ValueError):
+            return None
+    hits = [k for k in table if k in n]
+    return float(table[max(hits, key=len)]) if hits else None
+
+
+def decode_seconds(p, bws, cpu_bw=CPU_BW_GBPS, active=None):
+    """MODEL (forecast, decode only; prefill, PCIe hops and the plugin's block are NOT in it): per-token read time of a plan p from plan(): every slot's fixed + KV bytes and
+    (for the layers whose experts are on a card) active x expert bytes at that card's bandwidth, plus active x the CPU-side experts at cpu_bw. bws: GB/s per card of p's order.
+    active: the share of experts one token reads (expert_used / expert_count); None -> None (unknown model shape: no judgement)."""
+    mi = p.get("model_inputs")
+    if not mi or not active or any(not b for b in bws):
+        return None
+    n, L = p["n_cpu_moe"], mi["L"]
+    t, i = 0.0, 0
+    for k, c in enumerate(mi["counts"]):
+        for s in range(i, i + c):
+            b = mi["light"] + (active * mi["expert"][s] if n <= s < L else 0.0)
+            t += b / (bws[k] * 1e9)
+        i += c
+    t += sum(active * mi["expert"][s] for s in range(min(n, L))) / (cpu_bw * 1e9)
+    return t
+
+
+def active_share(path):
+    """expert_used_count / expert_count from the header; None when unreadable."""
+    sh = gguf_plan.model_shape(path)
+    try:
+        return sh[4] / sh[3] if sh and sh[3] and sh[4] else None
+    except (TypeError, ZeroDivisionError):
+        return None
+
+
+def pick_cards(cards, path, ctx, plan_kw, drop=True, table=None, active=None):
+    """Which cards to use (MULTIGPU-1699 P1). cards as list_cards gives them (largest free first). Every subset that keeps that order is planned and modelled with
+    decode_seconds; the full set (today's plan) stays unless a subset is faster by DROP_MARGIN or more. Unknown bandwidth for any card, an unreadable expert share, drop=False
+    or a failing plan: all cards, today's answer exactly. -> (kept cards, plan of kept, note): the note says the source of the numbers and what was left out."""
+    full = plan(path, ctx, [c["free_mib"] * MIB for c in cards], **plan_kw)
+    if not drop or full is None or not full.get("tensor_split") or len(cards) < 2:
+        return cards, full, None
+    bws = [spec_bandwidth(c["name"], table) for c in cards]
+    a = active if active is not None else active_share(path)
+    if a is None or any(b is None for b in bws):
+        unk = [c["name"] for c, b in zip(cards, bws) if b is None]
+        return cards, full, ("no bandwidth for " + ", ".join(unk) + ": all cards, ordered by free memory" if unk else "unreadable expert share: all cards, ordered by free memory")
+    # the CPU path's bandwidth is an assumption (CPU_BW_GBPS) and the sign of a drop depends on it (critic 45e23a56 F1: 4070 Super + 4060 is -3.9 % at 50 GB/s, +7.1 % at 80):
+    # a card is left out only when the gain is at least DROP_MARGIN at EVERY CPU figure of CPU_BW_SWEEP
+    def gains(p, sub_bws):
+        out = []
+        for cb in CPU_BW_SWEEP:
+            tf, ts = decode_seconds(full, bws, cpu_bw=cb, active=a), decode_seconds(p, sub_bws, cpu_bw=cb, active=a)
+            out.append(None if tf is None or ts is None else 1 - ts / tf)
+        return out
+    best = (0.0, cards, full)
+    for r in range(len(cards) - 1, 0, -1):
+        for idx in itertools.combinations(range(len(cards)), r):
+            sub = [cards[i] for i in idx]
+            p = plan(path, ctx, [c["free_mib"] * MIB for c in sub], **plan_kw)
+            if p is None or not p.get("tensor_split"):
+                continue
+            g = gains(p, [bws[i] for i in idx])
+            if all(x is not None for x in g) and min(g) > best[0]:
+                best = (min(g), sub, p)
+    spec = "/".join(f"{b:.0f}" for b in bws)
+    if best[1] is not cards and best[0] >= DROP_MARGIN:
+        left = [c["name"] for c in cards if c not in best[1]]
+        moved = best[2]["n_cpu_moe"] - full["n_cpu_moe"]
+        return best[1], best[2], (f"left out {', '.join(left)}: modelled decode at least {100 * best[0]:.1f} % faster without it at every CPU figure of {'/'.join(f'{c:.0f}' for c in CPU_BW_SWEEP)} GB/s "
+                                  f"(spec-sheet bandwidth {spec} GB/s; decode only, prefill not modelled; {moved} more expert layers stay on the CPU; a model, not measured)")
+    return cards, full, f"all cards kept (spec-sheet bandwidth {spec} GB/s: no card is modelled to slow decode by {100 * DROP_MARGIN:.0f} % or more at every CPU figure of {'/'.join(f'{c:.0f}' for c in CPU_BW_SWEEP)} GB/s)"
+
+
+def launch_args(cards, path, ctx, kv_q8=False, ub=None, reserve_gb=0.5, cut_block=True, mtp=False, mtp_draft_ub=None, draft_model=None, mtp_head_loaded=False, mtp_draft_shared=False, drop_slow=False):
+    """What the launcher adds for 2+ cards: {"n_cpu_moe": N, "args": ["--device", "A,B", "-ts", "a,b"], "line": str}, or {"skip": reason}.
+    drop_slow (MULTIGPU-1699 P1): leave out a card the bandwidth model says slows decode (pick_cards); when one card stays, only --device is added."""
     if len(cards) < 2:
         return {"skip": "fewer than two usable cards"}
-    p = plan(path, ctx, [c["free_mib"] * MIB for c in cards], kv_q8=kv_q8, ub=ub, reserve_gb=reserve_gb, cut_block=cut_block, mtp=mtp, mtp_draft_ub=mtp_draft_ub, mtp_draft_shared=mtp_draft_shared,
-             draft_model=draft_model, mtp_head_loaded=mtp_head_loaded)
+    kw = dict(kv_q8=kv_q8, ub=ub, reserve_gb=reserve_gb, cut_block=cut_block, mtp=mtp, mtp_draft_ub=mtp_draft_ub, draft_model=draft_model, mtp_head_loaded=mtp_head_loaded, mtp_draft_shared=mtp_draft_shared)
+    kept, p, note = pick_cards(cards, path, ctx, kw, drop=True) if drop_slow else (cards, plan(path, ctx, [c["free_mib"] * MIB for c in cards], **kw), None)
     if p is None:
         return {"skip": "no expert layers to place (dense model or unreadable header): llama.cpp splits the layers itself"}
     if not p["tensor_split"]:
         return {"skip": p["why"][0]}
-    devs = ",".join(c["dev"] for c in cards)
-    return {"n_cpu_moe": p["n_cpu_moe"], "args": ["--device", devs, "-ts", p["tensor_split"]], "plan": p,
-            "line": f"--device {devs} -ts {p['tensor_split']} --n-cpu-moe {p['n_cpu_moe']}: " + p["why"][0]}
+    devs = ",".join(c["dev"] for c in kept)
+    split = f" -ts {p['tensor_split']}" if len(kept) > 1 else ""
+    return {"n_cpu_moe": p["n_cpu_moe"], "args": ["--device", devs] + (["-ts", p["tensor_split"]] if len(kept) > 1 else []), "plan": p, "kept": kept, "note": note,
+            "line": f"--device {devs}{split} --n-cpu-moe {p['n_cpu_moe']}: " + p["why"][0] + (f"; {note}" if note else "")}
 
 
 # ---- MG2: ask llama.cpp's own llama-fit-params whether the plan fits (PROTOTYPE, behind `--multi-gpu`, only when the tool is found) ----------------------

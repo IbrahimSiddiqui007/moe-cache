@@ -79,6 +79,18 @@ with tempfile.TemporaryDirectory() as tmp:
     check("--device" not in plan_line(wo) and flag(wp, "--device") == "Vulkan0" and wp.replace(" --device Vulkan0", "") == plan_line(wo), "Windows 9070 XT + iGPU: one usable card, plan unchanged except the plain launch leaves the iGPU out")
     check(flag(wl, "-ts") is not None and len(flag(wl, "-ts").split(",")) == 2, "Windows plan has two shares")
 
+    # MULTIGPU-1699 P1: a much slower card with more free memory is left out (spec-sheet bandwidth, a model); --no-mg-drop / --exact / unknown cards keep every card
+    MIXSLOW = "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4090 (16304 MiB, 3000 MiB free)\n  Vulkan1: NVIDIA GeForce GTX 1650 (8176 MiB, 6000 MiB free)\n"
+    lp.MACHINES["mixslow"] = machine("linux", MIXSLOW)
+    d = run("mixslow", ["--multi-gpu"]); ld = plan_line(d)
+    check(flag(ld, "--device") == "Vulkan0" and flag(ld, "-ts") is None and "left out NVIDIA GeForce GTX 1650" in d["stdout"] and "prefill not modelled" in d["stdout"] and "not measured" in d["stdout"],
+          f"slow card with more free memory left out: --device {flag(ld, '--device')}, no -ts, the line names the card and says it is a model")
+    for opt in (["--multi-gpu", "--no-mg-drop"], ["--multi-gpu", "--exact"]):
+        k = run("mixslow", opt); lk = plan_line(k)
+        check(flag(lk, "--device") == "Vulkan1,Vulkan0" and flag(lk, "-ts") is not None and "left out" not in k["stdout"], f"{' '.join(opt[1:])}: every card kept ({flag(lk, '--device')})")
+    u = run("linux2", ["--multi-gpu"])
+    check(flag(plan_line(u), "--device") == "CUDA0,CUDA1" and "no bandwidth for" in u["stdout"], "cards the table does not know (RTX A / RTX B): all cards, the line says why")
+
     # same cards, same plan on both systems (the differences allowed: quoting, Windows commit cap)
     wm = machine("win", WIN_TWO.replace("Vulkan", "CUDA"), commit=(200e9, 190e9))
     lp.MACHINES["win2b"] = wm

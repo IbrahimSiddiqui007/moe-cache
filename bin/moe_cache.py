@@ -4410,6 +4410,7 @@ def parse_server(argv):
     ap.add_argument("--no-share-ram", action="store_true")  # MULTIMODEL-003: do not count the RAM other llama-servers hold (this server keeps its full budget)
     ap.add_argument("--peers", action="store_true")         # PROTOTYPE (N2/MM2): servers started with this share one memory cap at run time through a folder of small files; default off
     ap.add_argument("--multi-gpu", action="store_true")     # PROTOTYPE: plan for 2+ GPUs (planner/multigpu.py); default off
+    ap.add_argument("--no-mg-drop", action="store_true", help="with --multi-gpu: use every card (the default also leaves out a much slower card when the bandwidth model says it slows decode; --exact keeps every card too)")
     ap.add_argument("--lan", action="store_true")           # SERVER-016: listen on this PC's home-network address, API key forced (bin/moe_cache_lan.py, docs/guides/lan-access.md)
     ap.add_argument("--lan-address", default=None)          # with --lan: which private address of this PC (default: the first one found)
     ap.add_argument("--allow-public", action="store_true")  # lets --host / --lan listen on a public (internet) address; off by default
@@ -5496,7 +5497,11 @@ def multi_gpu_apply(mg, a, extra, model, ctx, kv_q8, ub, gcache, ncmoe, ncmoe_us
     # capped as llama.cpp caps it; else the launcher's own -ub
     bp = batch_plan(a, extra, ctx)
     ub_n = bp["eff"] if bp["asked"] else (int(ub) if (ub or "").isdigit() else None)
+    kw["drop_slow"] = not (getattr(a, "exact", False) or getattr(a, "no_mg_drop", False))      # MULTIGPU-1699 P1: leave out a card the bandwidth model says slows decode (spec-sheet bandwidth; unknown card = all cards)
     res = multigpu.launch_args([dict(c, free_mib=f / 2**20) for c, f in zip(cards, free)], model, ctx, kv_q8=kv, ub=ub_n, **kw)
+    if res.get("kept") and len(res["kept"]) < len(cards):
+        cards = res["kept"]                                  # the cards the plan uses: the fit check below and the one-card memory figure follow them
+        a.vram = f"{cards[0]['free_mib'] / 1024:.2f}"
     a.mg_ub_over = bool((res.get("plan") or {}).get("ub_over"))      # the split's own estimate: that -ub does not fit even the largest card (used when llama-fit-params gives no projection)
     if "skip" in res:
         say(f"moe-cache: --multi-gpu: not applied ({res['skip']}): the one-card plan stands")
