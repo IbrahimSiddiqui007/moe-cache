@@ -450,13 +450,25 @@ def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
 
 
 PLUGIN_SEEN = r"moe-cache: (cache mode|pass-through mode)"
+WANT_MODE = "cache mode"     # TOOLS-1738: the mode every plugin arm must print ("pass-through mode" under --passthrough)
+
+
+def plugin_mode(text):
+    """The plugin's mode line in a run's log: "cache mode", "pass-through mode", or None (the plugin did not start)."""
+    m = re.search(PLUGIN_SEEN, text or "")
+    return m.group(1) if m else None
 
 
 def arm_check(what, text, want_plugin):
-    """Every arm is checked for what really ran (critic 7d636f2a high 1): a plugin arm must show the plugin, a stock arm (--no-plugin) must not."""
-    seen = bool(re.search(PLUGIN_SEEN, text or ""))
+    """Every arm is checked for what really ran (critic 7d636f2a high 1): a plugin arm must show the plugin, a stock arm (--no-plugin) must not.
+    TOOLS-1738: a plugin arm must also be in the mode asked for (cache mode, or pass-through under --passthrough), so a size the plugin
+    refused or ignored never passes as the other mode."""
+    mode = plugin_mode(text)
+    seen = mode is not None
     if want_plugin and not seen:
         print(f"FAIL: the plugin was not active in the {what}"); sys.exit(2)
+    if want_plugin and mode != WANT_MODE:
+        print(f"FAIL: the plugin ran in {mode} in the {what}, not in {WANT_MODE}"); sys.exit(2)
     if not want_plugin and seen:
         print(f"FAIL: the plugin was active in the {what}, which must run stock llama.cpp (--no-plugin)"); sys.exit(2)
 
@@ -469,6 +481,9 @@ def main():
                     help="CACHE-1421: the base (KL logits and task answers) also runs the plugin (--lib, same memory settings) WITHOUT the level, --env and --args: "
                          "isolates a candidate setting on the plugin path, and fits a model bigger than RAM, where a stock base would page the whole file. "
                          "Its own cache files (base_plugin.kld, tasks_plugin_base.json)")
+    ap.add_argument("--passthrough", action="store_true",
+                    help="TOOLS-1738: every plugin run in pass-through mode (MOE_CACHE_SIZE_GIB unset, also when the shell exported it): the plugin loads "
+                         "and claims its ops but keeps no expert cache; each plugin arm must print the pass-through line")
     ap.add_argument("--no-plugin", action="store_true", help="candidate = stock llama.cpp with --args (e.g. upstream --moe-cache-mib 1024), no plugin: measures a llama.cpp option against stock")
     ap.add_argument("--level", required=True, choices=sorted(LEVELS)); ap.add_argument("--smoke", action="store_true", help="CI smoke limits (small model)")
     ap.add_argument("--n-cpu-moe", default="999"); ap.add_argument("--ngl", default="99"); ap.add_argument("--ctx", type=int, default=4096)
@@ -499,6 +514,10 @@ def main():
         sys.exit("--no-kl with --no-tasks checks nothing: a gate with no evidence cannot pass; keep the KL run or the tasks")
     if a.plugin_base and a.no_plugin:
         sys.exit("--base-lib runs the plugin in the base; --no-plugin has no plugin: choose one")
+    if a.passthrough and a.no_plugin:
+        sys.exit("--passthrough is a plugin mode; --no-plugin has no plugin: choose one")
+    global WANT_MODE
+    WANT_MODE = "pass-through mode" if a.passthrough else "cache mode"
     a.out = a.out or tempfile.mkdtemp(prefix="qgate_")
     os.makedirs(a.out, exist_ok=True)
     if a.cache_dir:
@@ -510,6 +529,8 @@ def main():
     mem_env = {k: cand_env[k] for k in MEMORY_ENV if k in cand_env}    # LAUNCHER-1249: --env RAM settings belong to EVERY plugin run (floor arm too), not the candidate alone
     cand_args = ([] if a.no_kv else list(largs)) + a.args.split()
     both_env = dict(kv.split("=", 1) for kv in a.ram_env)
+    if a.passthrough and ("MOE_CACHE_SIZE_GIB" in cand_env or "MOE_CACHE_SIZE_GIB" in both_env):
+        sys.exit("--passthrough runs the plugin with MOE_CACHE_SIZE_GIB unset; drop MOE_CACHE_SIZE_GIB from --env / --ram-env (or drop --passthrough)")
     # shared settings are resolved once (critic 46a103a7 finding 2): a key given by --env and --ram-env with different values is refused, and the
     # candidate's own env never overrides a shared one
     clash = sorted(k for k in set(cand_env) & set(both_env) if cand_env[k] != both_env[k])
@@ -532,7 +553,9 @@ def main():
         plug = {}
     else:
         load = plugin_env(a.llama_server, a.lib)
-        plug = dict(load, MOE_CACHE_GGUF=a.model, MOE_CACHE_SIZE_GIB=both_env.pop("MOE_CACHE_SIZE_GIB", "auto"), MOE_CACHE_STATS="1")
+        plug = dict(load, MOE_CACHE_GGUF=a.model, MOE_CACHE_STATS="1")
+        if not a.passthrough:
+            plug["MOE_CACHE_SIZE_GIB"] = both_env.pop("MOE_CACHE_SIZE_GIB", "auto")
         plug.update(mem_env)
         plug.update(both_env)
         if "MOE_CACHE_MAX_RAM_GB" not in plug and "MOE_CACHE_MAX_RAM_GB" not in os.environ:
@@ -547,21 +570,28 @@ def main():
     print(f"quality gate, level {a.level}{' (smoke limits)' if a.smoke else ''}: KLD <= {kld_max}, top-1 >= {top_min} %, tasks >= {'base' if a.plugin_base else 'stock'} - {tol}; out {a.out}")
     print(f"candidate: env {redact_env(cand_own)} (shared by every plugin run: {redact_env(plug) if not a.no_plugin else {}}), args {redact_cmd(cand_args)}")
     base_env = dict(plug) if a.plugin_base else dict(st_add)
-    floor_drop = list(base_drop)          # the floor arm is a plugin run: it drops what the base drops, but not the stock-only list
     if not a.plugin_base:
         base_drop = sorted(set(base_drop) | st_drop)
     cand_drop = sorted(st_drop) if a.no_plugin else []
+    if a.passthrough:        # TOOLS-1738: an exported MOE_CACHE_SIZE_GIB would turn the cache on in a plugin arm: every plugin arm drops it
+        pt_drop = ["MOE_CACHE_SIZE_GIB"] if "MOE_CACHE_SIZE_GIB" in os.environ else []
+        if pt_drop:
+            print("plugin arms: inherited MOE_CACHE_SIZE_GIB removed (--passthrough)")
+        cand_drop = sorted(set(cand_drop) | set(pt_drop))
+        if a.plugin_base:
+            base_drop = sorted(set(base_drop) | set(pt_drop))
     cand_add = dict(st_add) if a.no_plugin else {}
-    if a.no_plugin:          # critic 7d636f2a high 1: under --no-plugin the floor is a stock run too: no inherited loader or plugin setting reaches it
-        floor_drop = sorted(set(floor_drop) | st_drop)
-    floor_add = dict(st_add) if a.no_plugin else {}
+    # TOOLS-1738 (main 12-25, rule 8): the floor arm is the BASE arm with only -ub halved (stock, clean env; the plugin base under --base-lib). It measures how far
+    # the reference itself moves when nothing but the micro-batch changes. It used to run the candidate's plugin env, so a plugin error that is the same at
+    # both micro-batches was in the floor too and cancelled out of "KL over the floor" (a bad plugin could pass); the Inkling L26/L28 runs showed the two floors differ
+    floor_env, floor_drop = base_env, base_drop
     left = sorted(k for k in child_env(base_env, base_drop) if is_compute_switch(k))
     if left:          # the policy is checked on the final environment, not on the lists that built it
         sys.exit("internal: compute switches would reach the base arm: " + ", ".join(left))
     bname = "plugin base (the plugin, without the candidate's settings)" if a.plugin_base else "stock"
     blabel = "base" if a.plugin_base else "stock"          # the reference arm's short name in every line and JSON key (critic 46a103a7 finding 4)
     print(f"base: {bname}")
-    res, fails = {"base": "plugin" if a.plugin_base else "stock", "base_env_removed": base_drop, "level": a.level, "smoke": a.smoke, "model": os.path.basename(a.model), "env": redact_env(cand_env), "args": redact_cmd(cand_args), "no_plugin": a.no_plugin, "window": a.window, "chunks": a.chunks}, []
+    res, fails = {"base": "plugin" if a.plugin_base else "stock", "base_env_removed": base_drop, "level": a.level, "smoke": a.smoke, "model": os.path.basename(a.model), "env": redact_env(cand_env), "args": redact_cmd(cand_args), "no_plugin": a.no_plugin, "passthrough": a.passthrough, "window": a.window, "chunks": a.chunks}, []
     res["max_ram_gb"] = (plug.get("MOE_CACHE_MAX_RAM_GB") or os.environ.get("MOE_CACHE_MAX_RAM_GB") or "plugin default") if not a.no_plugin else None     # LAUNCHER-1249: the whole-server cap the plugin runs had (None: no plugin run)
     if not a.no_kl:
         if not a.text:
@@ -584,10 +614,10 @@ def main():
             print(f"1. KL: {bname} (f16 KV) writes the base logits ({why})")
             tmp = tmp_name(base)
             btxt = run_ppl(a, tmp, False, base_env, [], os.path.join(a.out, "kl_plugin_base.log" if a.plugin_base else "kl_stock.log"), drop=base_drop)
-            if a.plugin_base and not re.search(r"moe-cache: (cache mode|pass-through mode)", btxt or ""):
+            if a.plugin_base and plugin_mode(btxt) != WANT_MODE:
                 if os.path.isfile(tmp):
                     os.replace(tmp, base + ".VOID")
-                print(f"FAIL: the plugin was not active in the base run (--base-lib); its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
+                print(f"FAIL: the plugin was not active in {WANT_MODE} in the base run (--base-lib; seen: {plugin_mode(btxt)}); its logits were moved to {base}.VOID so no later run reuses them"); sys.exit(2)
             if not a.plugin_base and re.search(r"moe-cache: (cache mode|pass-through mode)", btxt or ""):
                 if os.path.isfile(tmp):
                     os.replace(tmp, base + ".VOID")
@@ -612,13 +642,13 @@ def main():
         fkld = ftop = None
         fub = floor_ub(a)
         if not a.no_floor and fub:
-            print(f"2b. KL: floor arm (f16 KV, -ub {fub} instead of {batch}, same base)")
-            ftxt = run_ppl(a, base_use, True, dict(plug, **floor_add), [], os.path.join(a.out, "kl_floor.log"), ub=fub, drop=floor_drop)
-            arm_check("floor run", ftxt, not a.no_plugin)
+            print(f"2b. KL: floor arm ({bname} again, f16 KV, -ub {fub} instead of {batch}, same base logits)")
+            ftxt = run_ppl(a, base_use, True, floor_env, [], os.path.join(a.out, "kl_floor.log"), ub=fub, drop=floor_drop)
+            arm_check("floor run", ftxt, a.plugin_base)
             fkld, _ = num(ftxt, r"Mean +KLD"); ftop, _ = num(ftxt, r"Same top p"); fppl, _ = num(ftxt, r"Mean PPL\(Q\)/PPL\(base\)")
             if fkld is None or ftop is None:
                 print("FAIL: could not read the floor result"); sys.exit(2)
-            res.update(floor_kld=fkld, floor_top1=ftop, floor_ppl_ratio=fppl, floor_ub=fub, kld_over_floor=round(kld - fkld, 6), top1_under_floor=round(ftop - top, 3))
+            res.update(floor_kld=fkld, floor_top1=ftop, floor_ppl_ratio=fppl, floor_ub=fub, floor_arm=blabel, kld_over_floor=round(kld - fkld, 6), top1_under_floor=round(ftop - top, 3))
             print(f"   floor: mean KLD {fkld}, same top token {ftop} %, PPL ratio {fppl}; the mode is {kld - fkld:+.4f} KLD and {top - ftop:+.2f} points of top token against it")
         fl, absolute = judge(kld, top, fkld, ftop, kld_max, top_min)
         if fkld is not None:
@@ -638,9 +668,9 @@ def main():
         else:
             print(f"3. tasks: {bname} server ({why})")
             s_out, blog = serve_and_run_tasks(a, base_env, [], "plugin_base" if a.plugin_base else "stock", a.port, drop=base_drop)
-            if a.plugin_base and not re.search(r"moe-cache: (cache mode|pass-through mode)", blog or ""):
+            if a.plugin_base and plugin_mode(blog) != WANT_MODE:
                 os.replace(s_out, s_out + ".VOID")
-                print("FAIL: the plugin was not active in the base server (--base-lib); its answers were moved to .VOID"); sys.exit(2)
+                print(f"FAIL: the plugin was not active in {WANT_MODE} in the base server (--base-lib; seen: {plugin_mode(blog)}); its answers were moved to .VOID"); sys.exit(2)
             if not a.plugin_base and re.search(r"moe-cache: (cache mode|pass-through mode)", blog or ""):
                 os.replace(s_out, s_out + ".VOID")
                 print("FAIL: the plugin was active in the STOCK base server; its answers were moved to .VOID"); sys.exit(2)
