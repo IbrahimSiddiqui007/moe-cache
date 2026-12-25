@@ -4,7 +4,7 @@ move into one LaunchPlan. A matrix of option sets runs in-process on two FAKE ma
 card); every outside fact (memory, GPU list, commit, driver, CPU topology, the planner and llama-server child processes) is replaced, so the output depends
 only on the launcher's code and on the model's GGUF header.
    python3 tests/launch_plan_test.py                       the same on a synthetic 18 GB MoE header (sparse file, no download): tests/launch_plan_golden_synth.json
-   python3 tests/launch_plan_test.py MODEL.gguf            compare with tests/launch_plan_golden.json (skipped when the model is not the recorded one)
+   python3 tests/launch_plan_test.py MODEL.gguf            compare with tests/launch_plan_golden.json (fails, with the reason, when the model is not the recorded one)
    python3 tests/launch_plan_test.py MODEL.gguf --record   write the golden file from the current code
    python3 tests/launch_plan_test.py --twin35b             compare tests/launch_plan_golden.json on the model's header twin (tests/twin35b.py; CI, tests/launch_plan_twin_test.py)
 The recorded model is Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf (13 211 155 424 bytes, the dense_fits file; re-recorded 2026-11-23 from the code at experimental 9114606 because the first recorded Ollama blob was deleted): reading its header is cheap, nothing is loaded."""
@@ -567,6 +567,9 @@ def page_test(model):
     return bad
 
 
+REAL_MODEL_FP = "13211155424:4a73923cb22ef80a"   # Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf (the laptop's dense_fits file); the header twin stands for this file
+
+
 def fingerprint(model):
     import hashlib
     h = hashlib.sha256()
@@ -664,6 +667,8 @@ def main():
     if consistent_bad:
         print(f"{consistent_bad} checks failed (--plan-json vs --dry-run, injected machine)")
     if record:
+        if twin:                      # DEFAULTS-1761: the twin stands for the real file, so the golden file keeps the real file's fingerprint (8b81db63 wrote the twin's)
+            fp = REAL_MODEL_FP
         json.dump({"model": fp, "cases": results}, open(GOLDEN, "w"), indent=1, sort_keys=True)
         print(f"recorded {len(results)} cases for model {fp}")
         return 1 if consistent_bad else 0
@@ -673,9 +678,18 @@ def main():
     for k, r in results.items():
         if "Traceback" in r["stderr"]:
             print("  FAIL", k, "traceback"); bad += 1
-    if gold["model"] != fp and not twin:
-        print(f"  note: the golden file is for model {gold['model']}, this one is {fp}: smoke test only ({len(results)} cases ran)")
-        return 1 if (bad or consistent_bad) else 0
+    want_fp = REAL_MODEL_FP if twin else fp
+    if gold["model"] != want_fp:      # DEFAULTS-1761 (rule 8): never a quiet smoke test; a model the golden file was not recorded for fails with the reason
+        if twin:
+            why = f"it was recorded for {gold['model']}, not for the file the twin stands for ({REAL_MODEL_FP}); re-record with that file or --twin35b --record"
+        elif fp == REAL_MODEL_FP:
+            why = f"it was recorded for {gold['model']}, but this is the recorded model ({fp}): re-record with this file and --record"
+        else:
+            why = (f"it is for model {gold['model']}, this one is {fp} (a different file): the plans were not compared, only the no-traceback "
+                   f"and --plan-json checks ran ({len(results)} cases); use {REAL_MODEL_FP.split(':')[0]}-byte Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf, "
+                   "--twin35b, or no model (the synthetic golden file)")
+        print(f"  FAIL golden file {os.path.basename(GOLDEN)} not compared: {why}")
+        return 1
     for k, r in sorted(results.items()):
         g = gold["cases"].get(k)
         if g is None and k.split("/", 1)[1] in NEW_CASES:           # recorded for the synthetic model only (the real-model golden file predates them)
