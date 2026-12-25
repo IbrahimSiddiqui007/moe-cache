@@ -849,9 +849,29 @@ def startup_link():
     return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs", "Startup", LINK)
 
 
+def installed_kit_python(here=None):
+    """PACKAGING-1753: the kit's own Python as install.ps1 copied it (<root>\\python\\<VERSION>\\, outside kit\\, marked complete), or None.
+    The autostart link must name that copy, not kit\\python\\ (an update swaps kit\\, which Windows refuses while a process runs from it)."""
+    here = here or mc.HERE
+    try:
+        v = open(os.path.join(here, "python", "VERSION"), encoding="utf-8").read().strip()
+    except OSError:
+        return None
+    d = os.path.join(os.path.dirname(here), "python", v)
+    return d if v and os.path.isfile(os.path.join(d, ".moe-cache-complete")) and os.path.isfile(os.path.join(d, "pythonw.exe")) else None
+
+
 def pythonw():
+    k = installed_kit_python()
+    if k:
+        return os.path.join(k, "pythonw.exe")
     w = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     return w if os.path.isfile(w) else sys.executable
+
+
+def outside_kit():
+    """The folder a Windows autostart runs in: the user's home, not the kit (PACKAGING-1753: a cwd inside kit\\ blocks the update's swap)."""
+    return os.path.expanduser("~")
 
 
 def unit_text():
@@ -868,9 +888,9 @@ def install_autostart(dry=False):
     if WINDOWS:
         link = startup_link()
         ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:MC_LINK); $s.TargetPath = $env:MC_PY; "
-              "$s.Arguments = '\"' + $env:MC_SCRIPT + '\" on-demand'; $s.WorkingDirectory = $env:MC_HERE; $s.WindowStyle = 7; "
+              "$s.Arguments = '\"' + $env:MC_SCRIPT + '\" on-demand'; $s.WorkingDirectory = $env:MC_CWD; $s.WindowStyle = 7; "
               "$s.Description = 'moe-cache on-demand endpoint for coding agents'; $s.Save()")
-        env = dict(os.environ, MC_LINK=link, MC_PY=pythonw(), MC_SCRIPT=os.path.join(mc.HERE, "bin", "moe_cache.py"), MC_HERE=mc.HERE)
+        env = dict(os.environ, MC_LINK=link, MC_PY=pythonw(), MC_SCRIPT=os.path.join(mc.HERE, "bin", "moe_cache.py"), MC_HERE=mc.HERE, MC_CWD=outside_kit())
         if dry:
             print(f"{link} -> {env['MC_PY']} \"{env['MC_SCRIPT']}\" on-demand"); return 0
         os.makedirs(os.path.dirname(link), exist_ok=True)
@@ -881,7 +901,7 @@ def install_autostart(dry=False):
         if not running_pid():
             os.makedirs(mc.CACHE_DIR, exist_ok=True)
             with open(LISTENER_LOG, "a", encoding="utf-8") as lf:      # the same file the login start (no console) writes to
-                subprocess.Popen([pythonw(), os.path.join(mc.HERE, "bin", "moe_cache.py"), "on-demand"], cwd=mc.HERE, stdin=subprocess.DEVNULL,
+                subprocess.Popen([pythonw(), os.path.join(mc.HERE, "bin", "moe_cache.py"), "on-demand"], cwd=outside_kit(), stdin=subprocess.DEVNULL,
                                  stdout=lf, stderr=lf, creationflags=0x00000008 | 0x00000200 | 0x08000000)
             say("autostart: started it now too")      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         return 0

@@ -55,6 +55,7 @@ with tempfile.TemporaryDirectory() as d:
     check(lines == ["python315.zip", ".", "..\\bin", "..\\planner"], f"._pth: stdlib zip, python\\, ..\\bin, ..\\planner ({lines})")
     check("import site" not in pth and "\r\n" in pth, "._pth: no 'import site' (no site-packages, no user site), Windows line ends")
     check(wk.layout_problems(pydir, "3.15.3") == [], "a complete python\\ has no layout problem")
+    check(open(os.path.join(pydir, "VERSION"), encoding="utf-8").read().strip() == "3.15.3", "python\\VERSION names the pinned version (the finders read it)")
     check(raises(lambda: wk.unpack(z, kit, "3.15.3"), "already exists"), "unpacking twice into one kit is refused")
 
     k2 = os.path.join(d, "k2"); os.makedirs(k2); z2 = os.path.join(d, "nolic.zip"); fake_zip(z2, drop=("LICENSE.txt",))
@@ -74,6 +75,34 @@ check('fetch.sh" "$PY_URL" "$PZ" "$PY_SHA"' in sh and 'sha256sum -c' in sh.split
 check("MOE_CACHE_KIT_NO_PYTHON" in sh, "MOE_CACHE_KIT_NO_PYTHON=1 builds a kit without python\\ (the old path)")
 check(sh.index("tools/win_kit_python.py\" unpack") < sh.index("find \"$K\" -name __pycache__"), "python\\ is in place before the kit is zipped")
 check(sha not in sh, "the sha256 lives only in tools/win_python_pin.txt")
+
+# P2: every Windows finder takes MOE_CACHE_PYTHON, then the installed copy (<root>\python\<VERSION>, complete), then the kit's python\, then the system Python
+bat = open(os.path.join(HERE, "bin", "moe-cache-ui.bat"), encoding="utf-8").read()
+order = [bat.index(s) for s in ('set "PY=%MOE_CACHE_PYTHON%"', '..\\..\\python\\%PYV%\\.moe-cache-complete', '"%HERE%..\\python\\python.exe"', "$PATH:py.exe", "$PATH:python.exe")]
+check(order == sorted(order), "moe-cache-ui.bat: MOE_CACHE_PYTHON, installed kit Python, kit python\\, py, python.exe (in that order)")
+check(bat.index('cd /d "%USERPROFILE%"') < bat.index('%PY% "%HERE%moe_cache.py" ui'), "moe-cache-ui.bat: the working folder leaves the kit before Python starts")
+ps = open(os.path.join(HERE, "install.ps1"), encoding="utf-8").read()
+s0 = ps.index("$cmd = @("); shim = ps[s0:ps.index(") -join", s0)]
+order = [shim.index(s) for s in ('%MOE_CACHE_PYTHON%', '..\\python\\%PYV%\\.moe-cache-complete', '"%KIT%\\python\\python.exe"', "$PATH:py.exe", "$PATH:python.exe")]
+check(order == sorted(order), "install.ps1 shim: the same finder order")
+f = ps[ps.index("function Install-KitPython"):ps.index("function Get-File")]
+check(f.index("Copy-Item") < f.index("python$tag._pth") < f.index("python.exe') -c") < f.index("[IO.Directory]::Move($part, $dst)") < f.index(".moe-cache-complete'), \"$v"),
+      "install.ps1: copy, absolute ._pth, run check, rename, complete marker last")
+check("Join-Path $root 'kit\\bin'" in f and "Join-Path $root 'kit\\planner'" in f, "install.ps1: the installed ._pth names the installed kit's bin\\ and planner\\")
+check("Say-NoPython; throw 'REFUSED: this release brings no Python" in ps and "python\\VERSION'))) { Remove-Tree $stage" in ps, "install.ps1: an older kit without python\\ and no system Python is refused after the unpack, nothing installed")
+check("$pyU = Join-Path $Root 'python'" in ps, "install.ps1 -Uninstall removes the kit's own Python")
+od = open(os.path.join(HERE, "bin", "moe_cache_on_demand.py"), encoding="utf-8").read()
+check("k = installed_kit_python()" in od and "cwd=outside_kit()" in od and "$s.WorkingDirectory = $env:MC_CWD" in od, "on-demand autostart: the installed kit Python, started outside the kit")
+sys.path.insert(0, os.path.join(HERE, "bin"))
+with tempfile.TemporaryDirectory() as d:
+    import moe_cache_on_demand as od_  # noqa: E402
+    kit = os.path.join(d, "kit"); os.makedirs(os.path.join(kit, "python"))
+    open(os.path.join(kit, "python", "VERSION"), "w").write("3.15.3\r\n")
+    check(od_.installed_kit_python(kit) is None, "installed_kit_python: no copy yet -> None (the running Python is used)")
+    inst = os.path.join(d, "python", "3.15.3"); os.makedirs(inst); open(os.path.join(inst, "pythonw.exe"), "w").write("x")
+    check(od_.installed_kit_python(kit) is None, "installed_kit_python: a copy without its complete marker is not used")
+    open(os.path.join(inst, ".moe-cache-complete"), "w").write("3.15.3")
+    check(od_.installed_kit_python(kit) == inst, "installed_kit_python: the complete copy of the kit's version")
 
 print("win_kit_python tests: all passed" if not fails else f"win_kit_python tests: {fails} FAILED")
 sys.exit(1 if fails else 0)
