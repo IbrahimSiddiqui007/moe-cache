@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tests/no_core_dump.py: a test fake that kills itself with SIGSEGV or SIGABRT writes no core dump, so its death does not wait on the machine's
 core handler (CI: a fake server's wait timed out after 10 s, quick 51834275696). Checks: with PRELUDE the fake is not dumpable and still dies with
--11 / -6; and every Python test whose fake kills itself with a core-dump signal uses PRELUDE (a new fake without it brings the flake back).
+-11 / -6; every self-kill with a core-dump signal in a test file has PRELUDE just before it, and no shell fake kills itself so.
    python3 tests/no_core_dump_test.py"""
 import os, re, signal, subprocess, sys
 
@@ -29,14 +29,21 @@ if sys.platform.startswith("linux"):
 else:
     print("  skip the dumpable check (Linux only)")
 
-# every fake that kills itself with a core-dump signal carries PRELUDE
-KILL = re.compile(r"os\.kill\(os\.getpid\(\), *signal\.SIG(?:SEGV|ABRT|BUS|FPE|ILL|QUIT|TRAP)\)|os\.abort\(\)")
+# every self-kill with a core-dump signal in a test file has PRELUDE in the text just before it (the fake's own source); a self-kill by a
+# variable or a number counts; a shell fake that kills itself so cannot carry PRELUDE, so it fails (write it in Python with PRELUDE)
+PY_KILL = re.compile(r"os\.kill\(os\.getpid\(\), *(?! )(?!signal\.SIG(?:TERM|INT|KILL|HUP|USR1|USR2|ALRM|CHLD|CONT|STOP|PIPE)\b)[^)]+\)"
+                     r"|os\.abort\(\)|signal\.raise_signal\(|faulthandler\._sig")
+SH_KILL = re.compile(r"kill +-(?:SIG)?(?:SEGV|ABRT|BUS|ILL|FPE|QUIT|TRAP|SYS|XCPU|XFSZ|3|4|5|6|7|8|11) +\$\$")
+NEAR = 1500
 for name in sorted(os.listdir(HERE)):
-    if not name.endswith(".py") or name in ("no_core_dump.py", "no_core_dump_test.py"):
+    if not name.endswith((".py", ".sh")) or name == "no_core_dump.py":
         continue
     text = open(os.path.join(HERE, name), encoding="utf-8", errors="replace").read()
-    if KILL.search(text):
-        check("PRELUDE" in text, f"{name}: its self-killing fake starts with no_core_dump.PRELUDE")
+    for m in PY_KILL.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        check("PRELUDE" in text[max(0, m.start() - NEAR):m.start()], f"{name}:{line}: the self-killing fake starts with no_core_dump.PRELUDE")
+    for m in SH_KILL.finditer(text):
+        check(False, f"{name}:{text.count(chr(10), 0, m.start()) + 1}: a shell fake kills itself with a core-dump signal (write it in Python with PRELUDE)")
 
 print(f"no core dump tests: {'%d FAILED' % len(fails) if fails else 'all passed'}")
 sys.exit(1 if fails else 0)
