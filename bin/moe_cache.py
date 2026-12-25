@@ -13648,5 +13648,108 @@ def exit_status(rc):
     return 128 - rc if isinstance(rc, int) and rc < 0 and not WINDOWS else rc
 
 
+def _std_streams():
+    """The interpreter's own stdout and stderr that still have a file behind them (None under pythonw, a daemon or `>&-`)."""
+    return [f for f in (sys.stdout, sys.stderr) if f is not None and not getattr(f, "closed", False)]
+
+
+def _flush_std():
+    """Flush stdout and stderr while a BrokenPipeError can still be caught (LAUNCHER-1710): the flush at interpreter exit would print
+    'Exception ignored ...' and exit 120 instead. A stream that is None or closed is skipped (LAUNCHER-1710 critic F1)."""
+    for f in _std_streams():
+        try:
+            f.flush()
+        except ValueError:                  # closed under us
+            pass
+
+
+def _reader_gone(streams=None):
+    """True when the reader of stdout or stderr has gone away (a pipe whose read end is closed), so a BrokenPipeError means 'nobody listens';
+    False when both still have a reader, so a BrokenPipeError came from somewhere else (a socket, a child) and must show its traceback
+    (LAUNCHER-1710 critic F5). Windows has no poll() on pipes: there a broken pipe is taken as the reader going away."""
+    if WINDOWS:
+        return True
+    import select
+    fds = []
+    for f in (streams or (sys.__stdout__, sys.__stderr__)):
+        try:
+            fds.append(f.fileno())
+        except (AttributeError, ValueError, OSError):
+            pass
+    try:
+        pl = select.poll()
+        for fd in fds:
+            pl.register(fd, select.POLLOUT)
+        return any(ev & (select.POLLERR | select.POLLHUP) for _, ev in pl.poll(0))
+    except (OSError, ValueError):
+        return True
+
+
+def _quiet_broken_pipe():
+    """LAUNCHER-1710: the reader of our output went away (`moe_cache.py --version | head -1`): stdout and stderr point at devnull so the flush at
+    exit cannot raise again (no traceback, no 'Exception ignored while flushing' line, no exit 120). Both fds go to devnull even when only one
+    reader is gone, so after `2>file | head -0` the tail of stderr that was still buffered is lost (critic N1 on d4732697)."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+    except OSError:
+        return
+    for f in (sys.__stdout__, sys.__stderr__):
+        try:
+            os.dup2(null, f.fileno())
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+def _is_broken_pipe(e, from_flush=False):
+    """A BrokenPipeError; or, only from our own flush of stdout/stderr on Windows, the EINVAL that a write to a closed pipe raises there
+    (LAUNCHER-1710 critic F6). An EINVAL out of main() is a real error (a bad path, handle or socket option) and is never taken for a pipe
+    (critic W1 on d4732697/addeb39a)."""
+    if isinstance(e, BrokenPipeError):
+        return True
+    return from_flush and WINDOWS and isinstance(e, OSError) and getattr(e, "errno", None) == 22
+
+
+def run_cli():
+    """The launcher's command line: main() with the exit code the shell should see. Every entry point calls this (`python3 bin/moe_cache.py`,
+    bin/moe_cache_entry.py and the moe-cache-* wrappers; LAUNCHER-1710 critic F2), never main() alone.
+    - a signal death of a child comes back as 128+N (exit_status);
+    - argparse's help and errors and our own sys.exit(...) keep their code; their text is flushed here, where a broken pipe can be caught;
+    - the reader went away (`| head -1`): no traceback, exit 141 (128 + SIGPIPE, the shell's own code; 1 on Windows), or the error code main
+      already had when it was not 0;
+    - a broken pipe that is not the reader going away (a socket, a child) is raised again: its traceback is the bug report."""
+    rc = None
+    argparse_exit = False
+    try:
+        try:
+            rc = exit_status(main())
+        except SystemExit as e:
+            rc = e.code
+            argparse_exit = True
+    except OSError as e:
+        if not _is_broken_pipe(e) or not _reader_gone():
+            raise
+        return _gone_rc(rc)
+    try:
+        _flush_std()
+    except OSError as e:
+        if not _is_broken_pipe(e, from_flush=True) or not _reader_gone():
+            raise
+        return _gone_rc(rc)
+    # argparse's help and version text swallow their own write error (ArgumentParser._print_message catches OSError): with unbuffered
+    # output (PYTHONUNBUFFERED, `python -u`) or a text over the buffer, `server --help | head -0` lost its text and still said 0
+    # (LAUNCHER-1710, CI quick 51825838867). A clean SystemExit whose stdout reader is gone exits as if the write had failed.
+    if argparse_exit and rc in (None, 0) and not WINDOWS and sys.__stdout__ is not None and _reader_gone((sys.__stdout__,)):
+        return _gone_rc(rc)
+    return rc
+
+
+def _gone_rc(rc):
+    """The reader went away: quiet the streams; exit 141 (1 on Windows) unless main already had an error code."""
+    _quiet_broken_pipe()
+    if rc in (None, 0):
+        rc = 1 if WINDOWS else 141
+    return rc
+
+
 if __name__ == "__main__":
-    sys.exit(exit_status(main()))
+    sys.exit(run_cli())
