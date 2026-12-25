@@ -58,7 +58,7 @@ launcher then runs it stock by itself.
    - You do not need to choose a plugin DLL: moe-cache.bat picks the right one. Only if check says
      the plugin and your llama.cpp do not match (an old llama.cpp with ggml 0.25), run once in the kit
      folder:  setx MOE_CACHE_LIB "%CD%\ggml-moe-cache-api2.dll"
-   - Problems: docs\guides\windows.md. Report issues at github.com/IbrahimSiddiqui007/moe-cache/issues
+   - Problems: docs\guides\install.md and docs\guides\troubleshooting.md. Report issues at github.com/IbrahimSiddiqui007/moe-cache/issues
      with the output of "python bin\moe_cache.py check MODEL.gguf --run".
    - Share your speed: python bin\moe_cache.py bench-report D:\models\model.gguf --flush-from D:\other-big-files
      (a model bigger than your RAM; 5-20 minutes) writes a report to paste into a "Benchmark report"

@@ -24,6 +24,16 @@ measures (the report itself downloads, uploads and changes nothing; you need a m
 Windows' file cache, so stock and moe-cache both start cold, as in the README tables. Without it the report says **WARM**: still useful, but not
 comparable with the README rows.
 
+## Fair stock-vs-plugin timings on Windows: empty the file cache first
+
+Stock llama-server reads the model through Windows' file cache, so a run after another run of the same model finds it in RAM. The file-view cache uses the same file cache (its evicted pages stay there, which is why a warm restart answers sooner than stock). So a run right after another run of the same model is warm for both; timing one side warm and the other cold compares two different things. Before **every** timed run (stock and plugin alike) push the model out of the cache by reading other big files (`bench-report --flush-from` does this for you):
+
+```
+powershell -ExecutionPolicy Bypass -File tools\win_flush_cache.ps1 -Target D:\models\model.gguf -Other D:\models\other1.gguf,E:\old-models
+```
+
+It reads other files (files of 100 MB or more in a folder, searched recursively) for 1.15x the machine's RAM, skips the target, and prints GB read and seconds (about 100 GB in 40 s on our test PC, one run). No admin rights; it only reads, never writes or deletes. It needs other big files totalling more than your RAM: if they are fewer it says so and exits with 1. For an A B B A series call it between runs.
+
 ## Linux
 
 `./install.sh` (or your own llama.cpp built with `-DBUILD_SHARED_LIBS=ON`), then `python3 bin/moe_cache.py doctor MODEL.gguf` and

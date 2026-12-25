@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.ngram_verify(A(), cmd) == cmd, "the finished plan puts layers on the CPU: the flag stays")
 
 # ---- 6. user text matches the widened scope (critic 09e5f6a7 #4, #5) ----
-for rel in ("bin/moe_cache.py", "bin/moe_cache_ui.py", "docs/guides/quickstart.md", "docs/reference/configuration.md", "README.md"):
+for rel in ("bin/moe_cache.py", "bin/moe_cache_ui.py", "docs/guides/install.md", "docs/reference/configuration.md", "README.md"):
     txt = open(os.path.join(HERE, rel), encoding="utf-8").read()
     check("dense Qwen3 wholly on the GPU" not in txt and "dense Qwen3 that fits the GPU" not in txt, f"{rel}: no old 'n-gram only on a dense Qwen3 on the GPU' text (the default is any dense, non-recurrent model)")
 check("any dense, non-recurrent model" in mc.SERVER_HELP, "--help says n-gram is on for any dense, non-recurrent model")

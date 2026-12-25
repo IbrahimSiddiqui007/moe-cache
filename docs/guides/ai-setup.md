@@ -1,6 +1,6 @@
 # Set up moe-cache with a coding agent
 
-For an AI coding agent (and the person who asked it) that has to install and run moe-cache on this PC. Plain steps, exact commands, what to expect. Nothing here needs administrator rights or root. Background: [install guide](install.md), [quickstart](quickstart.md), [privacy](../reference/security.md#privacy-what-moe-cache-sends-and-stores).
+For an AI coding agent (and the person who asked it) that has to install and run moe-cache on this PC. Plain steps, exact commands, what to expect. Nothing here needs administrator rights or root. Background: [install guide](install.md), [build from source](build-from-source.md), [privacy](../reference/security.md#privacy-what-moe-cache-sends-and-stores).
 
 ## Rules for the agent
 

@@ -29,7 +29,7 @@ SPAN = re.compile(r"`((?:docs|tools|bin|tests|src|benchmarks|patches|\.github)/[
 CODESPAN_SKIP = ("archive/", "patches/", "docs/releases/", "CHANGELOG.md", "docs/results/archive/", "benchmarks/claims/")
 
 
-SPAN_OK = {"docs/build.md"}      # llama.cpp's own file (named in backends.md), not ours
+SPAN_OK = {"docs/build.md"}      # llama.cpp's own file (named in docs/guides/build-from-source.md), not ours
 
 
 def broken_spans(path):

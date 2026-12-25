@@ -91,7 +91,7 @@ These figures are with drafting off: our own speed tests run without it. For use
 
 | Start here | Reference | When something is off |
 |---|---|---|
-| [Install](docs/guides/install.md) · [Windows](docs/guides/windows.md) · [AI-agent setup](docs/guides/ai-setup.md) | [Models](docs/reference/models.md) · [Configuration](docs/reference/configuration.md) · [How it works](docs/reference/how-it-works.md) | [Troubleshooting](docs/guides/troubleshooting.md) · [Known issues](docs/reference/known-issues.md) · [FAQ](docs/guides/faq.md) |
+| [Install](docs/guides/install.md) · [Build from source](docs/guides/build-from-source.md) · [AI-agent setup](docs/guides/ai-setup.md) | [Models](docs/reference/models.md) · [Configuration](docs/reference/configuration.md) · [How it works](docs/reference/how-it-works.md) | [Troubleshooting](docs/guides/troubleshooting.md) · [Known issues](docs/reference/known-issues.md) · [FAQ](docs/guides/faq.md) |
 | [Coding agents](docs/guides/agents.md) · [Control page](docs/guides/gui.md) | [Exactness](docs/reference/exactness.md) · [Hardware and limits](docs/reference/platforms.md) · [Results](docs/results/results-current.md) | [Security and privacy](docs/reference/security.md) · [Older releases](https://github.com/IbrahimSiddiqui007/moe-cache/releases) · [All docs](docs/README.md) |
 
 ## Support, credits, license
