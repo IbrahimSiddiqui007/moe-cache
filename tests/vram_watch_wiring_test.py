@@ -105,7 +105,9 @@ mc.http = old
 check(got.get("url") == "http://127.0.0.1:8080/slots" and got.get("key") == "k123", f"loopback /slots with the server's key ({got.get('url')})")
 
 print("the reader feed in run_child_once: every line reaches the watches (source check)")
-src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src  # noqa: E402  (the launcher as one text, include files spliced in)
+src = launcher_src.read_launcher_src()
 i = src.index("def run_child_once(")
 body = src[i:i + 40000]
 check('for f in seen.get("watch_feed") or ():' in body and "watches_start(cmd, env, p, seen, port)" in body and "watches_end(seen)" in body, "feed, start and end are wired in run_child_once")
