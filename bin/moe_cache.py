@@ -3855,6 +3855,11 @@ def watches_start(cmd, env, p, seen, port, windows=None, thread=True, http_get=N
                 except ValueError:
                     ub = 512
                 w = sw.StallWatch(ub=ub)
+                sleep_s = arg_after(cmds, "--sleep-idle-seconds")
+                if sleep_s is not None and str(sleep_s).strip() != "-1":
+                    # critic F1 (compact-1 on 79add7c3): /slots waits for a sleeping server to wake (b13565 server-context.cpp get_slots: create_response() without
+                    # bypass_sleep) and resets its idle clock, so a poll would wake it and keep it awake: no /slots requests when the user asked for idle sleep.
+                    w.start_log_only(f"--sleep-idle-seconds {sleep_s}: a /slots request would wake the server and keep it awake")
                 key = arg_after(cmds, "--api-key") or (env or {}).get("LLAMA_API_KEY") or (env or {}).get("LLAMA_ARG_API_KEY")
                 get = http_get or (lambda: http(f"http://127.0.0.1:{port}/slots", api_key=key, timeout=sw.SLOTS_TIMEOUT_S))
                 feeds.append(lambda line: w.feed_log(time.monotonic(), line))

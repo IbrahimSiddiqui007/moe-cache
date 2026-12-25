@@ -75,6 +75,9 @@ class StallWatch:
         self.stalled = None                   # the event said for the current stall, or None
         self.lost_said = False
         self.pending = []
+        self.lock = threading.Lock()         # critic N2: feed_log (reader thread) appends while tick (poller thread) takes the list
+        self.answered = False                 # critic N3: /slots answered at least once
+        self.log_only_why = None              # why the heartbeat is log-only from the start (critic F1: --sleep-idle-seconds)
         self.log_pp = None                    # log-only: (t, progress) of the last progress line
 
     # -- thresholds --
@@ -92,6 +95,7 @@ class StallWatch:
     # -- inputs --
     def feed_slots(self, t, slots):
         self.noanswer_since = None
+        self.answered = True
         busy = any(p for _, _, p, _, _ in slots)
         moved, kinds, ddec = False, set(), 0
         new = {}
@@ -137,7 +141,19 @@ class StallWatch:
         if not self.log_only:
             self.log_only = True
             self.busy, self.phase, self.last_move_t = False, None, None
-            self.pending.append({"kind": "log_only", "status": status})
+            self._emit({"kind": "log_only", "status": status})
+
+    def start_log_only(self, why):
+        """Log-only from the start, no /slots request at all (critic F1: a server started with --sleep-idle-seconds; /slots would wake it and keep it awake)."""
+        self.log_only, self.log_only_why = True, why
+
+    def noanswer_from_start(self, t):
+        """Critic N3: /slots has never answered and keeps not answering: nothing could fire while busy is unknown, so go log-only and say it."""
+        return (not self.answered and not self.log_only and self.noanswer_since is not None and t - self.noanswer_since >= self.noanswer_s())
+
+    def _emit(self, ev):
+        with self.lock:
+            self.pending.append(ev)
 
     def feed_log(self, t, line):
         if isinstance(line, bytes):
@@ -146,7 +162,7 @@ class StallWatch:
             return
         if DEVICE_LOST_RE.search(line) and not self.lost_said:
             self.lost_said = True
-            self.pending.append({"kind": "device_lost", "line": line.strip()[:200]})
+            self._emit({"kind": "device_lost", "line": line.strip()[:200]})
         if self.log_only:
             m = PROGRESS_RE.search(line)
             if m:
@@ -161,10 +177,11 @@ class StallWatch:
         if self.stalled is not None:
             ev = {"kind": "resumed", "after": t - self.stalled["since"], "idle": idle}
             self.stalled = None
-            self.pending.append(ev)
+            self._emit(ev)
 
     def tick(self, t):
-        out, self.pending = self.pending, []
+        with self.lock:
+            out, self.pending = self.pending, []
         if self.stalled is None:
             ev = None
             if self.log_only:
@@ -197,14 +214,19 @@ def event_line(ev):
                 "will fail from now on: stop it and start again. Usual causes: a single GPU job longer than Windows' TDR limit (try a smaller -ub), "
                 "an overclock or undervolt, or the driver itself")
     if k == "log_only":
-        return (f"moe-cache: stall heartbeat: /slots is not available here (HTTP {ev.get('status')}): it now reads llama.cpp's prompt progress lines only, "
+        st = ev.get('status')
+        why = f"HTTP {st}" if isinstance(st, int) else str(st)
+        return (f"moe-cache: stall heartbeat: /slots is not available here ({why}): it now reads llama.cpp's prompt progress lines only, "
                 "so a stall while decoding is not seen")
     return None
 
 
-def start_line(on):
+def start_line(on, log_only_why=None):
     if not on:
         return "moe-cache: stall heartbeat: off (--no-stall-watch or MOE_CACHE_STALL_WATCH=0)"
+    if log_only_why:
+        return (f"moe-cache: stall heartbeat: log-only ({log_only_why}): no /slots requests; it reads llama.cpp's prompt progress lines only, so a stall while "
+                f"decoding is not seen, and a GPU device lost; never stops the server; --no-stall-watch turns it off")
     return (f"moe-cache: stall heartbeat: on (reads /slots every {POLL_BUSY_S:.0f} s during a request; says no progress after {DECODE_FLOOR_S:.0f} s decoding / "
             f"{PREFILL_FLOOR_S:.0f} s on the prompt or more on a slow machine, {RULE_LABEL}, and a GPU device lost; never stops the server; --no-stall-watch turns it off)")
 
@@ -223,7 +245,7 @@ def run(watch, get_slots, say, alive, ready, sleep=None, clock=None):
             sleep(1)
         if not alive():
             return
-        say(start_line(True))
+        say(start_line(True, watch.log_only_why))
         while alive():
             t = clock()
             if not watch.log_only:
@@ -238,6 +260,8 @@ def run(watch, get_slots, say, alive, ready, sleep=None, clock=None):
                     watch.feed_unavailable(t, st)
                 elif alive():
                     watch.feed_noanswer(t)
+                    if watch.noanswer_from_start(t):
+                        watch.feed_unavailable(t, f"no answer for {t - watch.noanswer_since:.0f} s since the start")
             for ev in watch.tick(t):
                 ln = event_line(ev)
                 if ln:

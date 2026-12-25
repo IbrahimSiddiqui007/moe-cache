@@ -176,5 +176,51 @@ said = []
 sw.run(sw.StallWatch(), get_slots, said.append, lambda: False, lambda: False, sleep=lambda s: None)
 check(said == [], "the server ends before ready: nothing said")
 
+print("critic N1: each error status 401 / 403 / 405 / 501 switches the poller to log-only, and it stops polling")
+for st in (401, 403, 405, 501):
+    calls = {"n": 0}; said = []; t = {"v": 0.0}
+    def get_st(st=st):
+        calls["n"] += 1
+        return (st, "")
+    def sl(x):
+        t["v"] += x
+    sw.run(sw.StallWatch(), get_st, said.append, lambda: t["v"] < 30, lambda: True, sleep=sl, clock=lambda: t["v"])
+    check(calls["n"] == 1 and any(f"(HTTP {st})" in m for m in said), f"HTTP {st}: log-only after one request ({calls['n']} requests)")
+
+print("critic N3: /slots never answers from the start: log-only, said once, no more requests")
+calls = {"n": 0}; said = []; t = {"v": 0.0}
+def get_none():
+    calls["n"] += 1
+    return (0, "")
+def sl(x):
+    t["v"] += x
+sw.run(sw.StallWatch(), get_none, said.append, lambda: t["v"] < 400, lambda: True, sleep=sl, clock=lambda: t["v"])
+lo = [m for m in said if "not available here" in m]
+check(len(lo) == 1 and "no answer for" in lo[0] and "since the start" in lo[0], f"one log-only line naming the silence ({lo})")
+n_at = calls["n"]
+check(n_at <= 61 // 10 + 3, f"it stopped polling after the switch ({n_at} requests in 400 s)")
+w3 = sw.StallWatch(); w3.feed_slots(0, [(0, 1, True, 10, 0)]); w3.feed_noanswer(1)
+check(not w3.noanswer_from_start(500), "a server that answered once is not switched by a later silence (the busy-no-answer stall rule covers it)")
+
+print("critic F1: log-only from the start (--sleep-idle-seconds): no /slots request at all, and the start line says why")
+calls = {"n": 0}; said = []; t = {"v": 0.0}
+def get_any():
+    calls["n"] += 1
+    return (200, J(slot(0, None, False, 0, 0)))
+w4 = sw.StallWatch(); w4.start_log_only("--sleep-idle-seconds 300: a /slots request would wake the server")
+sw.run(w4, get_any, said.append, lambda: t["v"] < 60, lambda: True, sleep=sl, clock=lambda: t["v"])
+check(calls["n"] == 0, f"no /slots request ({calls['n']})")
+check(said and "log-only (--sleep-idle-seconds 300" in said[0] and "no /slots requests" in said[0], f"start line ({said[:1]})")
+w4.feed_log(1.0, "ggml_vulkan: device lost on Vulkan0")
+check([e["kind"] for e in w4.tick(2.0)] == ["device_lost"], "device lost is still said in log-only mode")
+
+print("critic N2: the event list is only touched under the lock (a threaded test could not hit the race in CPython; checked on the source instead)")
+src = open(os.path.join(HERE, "planner", "stall_watch.py"), encoding="utf-8").read()
+uses = [l.strip() for l in src.splitlines() if "self.pending" in l]
+check(uses == ["self.pending = []", "self.pending.append(ev)", "out, self.pending = self.pending, []"], f"self.pending: set once, appended in _emit, swapped in tick ({uses})")
+check("def _emit(self, ev):\n        with self.lock:\n            self.pending.append(ev)" in src and "with self.lock:\n            out, self.pending = self.pending, []" in src, "_emit and tick hold the lock")
+import threading as _th
+check(isinstance(sw.StallWatch().lock, type(_th.Lock())), "the lock is a real threading lock")
+
 print(f"\n{'FAILED: ' + str(len(fails)) if fails else 'all passed'}")
 sys.exit(1 if fails else 0)

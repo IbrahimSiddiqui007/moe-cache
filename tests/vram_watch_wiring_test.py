@@ -104,6 +104,18 @@ mc.watches_start(CMD, {"LLAMA_API_KEY": "k123"}, FakeP(4), {"ready": True}, 8080
 mc.http = old
 check(got.get("url") == "http://127.0.0.1:8080/slots" and got.get("key") == "k123", f"loopback /slots with the server's key ({got.get('url')})")
 
+print("critic F1: --sleep-idle-seconds N: no /slots request (it would wake the server and keep it awake), the start line says log-only")
+for sleep_arg in (["--sleep-idle-seconds", "300"], ["--sleep-idle-seconds=60"]):
+    got.clear(); said.clear(); mc.http = fake_http
+    mc.watches_start(CMD + sleep_arg, {}, FakeP(4), {"ready": True}, 8080, windows=False, thread=False, sleep=lambda s: None, clock=lambda: 0.0)
+    mc.http = old
+    check("url" not in got, f"{sleep_arg}: no /slots request ({got.get('url')})")
+    check(any("stall heartbeat: log-only (--sleep-idle-seconds" in m for m in said), f"{sleep_arg}: log-only start line ({said[:2]})")
+got.clear(); said.clear(); mc.http = fake_http
+mc.watches_start(CMD + ["--sleep-idle-seconds", "-1"], {}, FakeP(4), {"ready": True}, 8080, windows=False, thread=False, sleep=lambda s: None, clock=lambda: 0.0)
+mc.http = old
+check(got.get("url") == "http://127.0.0.1:8080/slots", "--sleep-idle-seconds -1 (llama.cpp's 'disabled'): /slots is polled as usual")
+
 print("the reader feed in run_child_once: every line reaches the watches (source check)")
 sys.path.insert(0, os.path.join(HERE, "tests"))
 import launcher_src  # noqa: E402  (the launcher as one text, include files spliced in)
