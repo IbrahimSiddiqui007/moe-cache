@@ -6,6 +6,7 @@ import os, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "bin"))
 import moe_cache as mc  # noqa: E402
+from no_core_dump import PRELUDE  # noqa: E402  (fakes that kill themselves write no core dump: tests/no_core_dump.py)
 
 TMP = tempfile.mkdtemp(prefix="oom-test-")
 fails = []
@@ -22,7 +23,7 @@ for line in ("llama_model_load: error loading model: unable to allocate CPU buff
     check(not mc.GPU_OOM_RE.search(line), "not a GPU out-of-memory: " + line[:60])
 
 fake = os.path.join(TMP, "fake.py")
-open(fake, "w").write('''
+open(fake, "w").write(PRELUDE + '''
 import os, sys
 mark = sys.argv[1]; mode = sys.argv[2]
 n = int(open(mark).read()) if os.path.exists(mark) else 0

@@ -6,6 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
 sys.path.insert(0, os.path.join(HERE, "..", "planner"))
 import moe_cache as mc  # noqa: E402
+from no_core_dump import PRELUDE  # noqa: E402  (fakes that kill themselves write no core dump: tests/no_core_dump.py)
 FAILS = []
 def check(c, w):
     print(("  ok   " if c else "  FAIL ") + w)
@@ -370,7 +371,7 @@ if sys.platform.startswith("linux"):
             check("out of memory?" not in e5 and "killed after the stop request" in e5,
                   f"systemd's own stop ended with SIGKILL: the exit line says killed after the stop, not 'out of memory?' ({[x for x in e5.splitlines() if 'stopped' in x]})")
     # DeepSeek 62d202bd item 2: the server crashes by itself (SIGSEGV) while it stops after a SIGTERM: no retry, and the crash is still said
-    child6 = ("import signal,time,os,sys\n"
+    child6 = (PRELUDE + "import signal,time,os,sys\n"
               "def h(s, f):\n time.sleep(0.3); signal.signal(signal.SIGSEGV, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGSEGV)\n"
               "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
               "print('ggml_vulkan: Device memory allocation of 1 bytes failed. ErrorOutOfDeviceMemory', file=sys.stderr, flush=True)\n"
