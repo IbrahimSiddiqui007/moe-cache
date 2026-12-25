@@ -29,7 +29,7 @@ A `constant` row is the launcher's answer to "was this measured on a machine lik
 | `fit_target_mib` | what llama.cpp's `--fit` keeps free on the GPU (`-fitt`, MiB) and where the number came from (yours, `--gpu-margin`, the launcher's default, or the dense spill margin option) |
 | `handover` | the scheduler hand-over (`GGML_SCHED_HANDOVER`): `on` with the reason, `off` with the first condition that failed, or yours |
 | `handover_cap` | `GGML_SCHED_HANDOVER_MAX_NODES` the hand-over runs with (400 is ours, from two models on our PC) |
-| `ngram_spec` | prompt n-gram drafting (`--spec-type ngram-simple`, DECODE-1612): `on` with the buffers counted in the GPU plan, `off` with the reason, or `user` when your own `--spec-type` decides |
+| `ngram_spec` | prompt n-gram drafting (`--spec-type ngram-simple`): `on` with the buffers counted in the GPU plan, `off` with the reason, or `user` when your own `--spec-type` decides |
 | `threads` | CPU threads and the CPU mask |
 | `load_mode` | how the model file is loaded (`--load-mode`) |
 | `cache_ram_mib` | llama-server's prompt cache size (`--cache-ram`) |

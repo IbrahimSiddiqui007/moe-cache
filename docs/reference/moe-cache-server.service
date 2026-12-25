@@ -12,7 +12,7 @@ StartLimitIntervalSec=300
 StartLimitBurst=5
 
 [Service]
-# SERVER-1375: the launcher passes the stop on to llama-server once; systemd's default (control-group) would send it a second SIGTERM
+# The launcher passes the stop on to llama-server once; systemd's default (control-group) would send it a second SIGTERM
 KillMode=mixed
 # EDIT 1: the folder you unpacked moe-cache into, your model, and your llama-server
 ExecStart=/opt/moe-cache/bin/moe-cache-server /models/MODEL.gguf --agent --llama-server /opt/llama/llama-server
