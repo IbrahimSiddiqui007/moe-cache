@@ -111,5 +111,19 @@ except ax.ApproxError:
     check(False, "listed model: ax.resolve accepts the plan mode_status picked")
 check(r["lines"][0].startswith("moe-cache: --preset max:"), "listed model: the first line is a --preset max line")
 
+# --- the launcher's parse step (bin/moe_cache.py parse_server): --preset exact is --exact; a preset next to the switches it sets is refused ---
+import moe_cache as mc  # noqa: E402
+a, _, _ = mc.parse_server(["m.gguf", "--preset", "exact"])
+check(a.exact is True and a.preset == "exact", "parse: --preset exact sets --exact")
+a, _, _ = mc.parse_server(["m.gguf", "--preset", "fast"])
+check(not a.exact and a.approx is None, "parse: --preset fast changes nothing")
+for extra, what in ((["--exact"], "--exact"), (["--approx", "safe"], "--approx"), (["--approx-off", "kv8"], "--approx-off"), (["--approx-unverified"], "--approx-unverified")):
+    try:
+        mc.parse_server(["m.gguf", "--preset", "max", *extra]); check(False, f"parse: --preset max with {what} is refused")
+    except SystemExit as e:
+        check("--preset max does not go with" in str(e), f"parse: --preset max with {what} is refused ({e})")
+a, _, _ = mc.parse_server(["m.gguf", "--preset", "exact", "--exact"])
+check(a.exact is True, "parse: --preset exact with --exact is the same thing, not refused")
+
 print("preset tests: all passed" if not fails else f"preset tests: {len(fails)} FAILED")
 sys.exit(1 if fails else 0)
