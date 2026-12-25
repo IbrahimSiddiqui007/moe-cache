@@ -18,12 +18,12 @@ def s(x): return struct.pack("<Q", len(x)) + x.encode()
 m = os.path.join(TMP, "m.gguf")
 open(m, "wb").write(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 0, 1) + s("general.architecture") + struct.pack("<I", 8) + s("qwen3moe") + b"\0" * 64)
 
-calls = []
+calls, seen = [], []
 def run(speed, mounts=None, remote=None):
-    calls.clear()
+    calls.clear(); seen.clear()
     mc.drive_read_speed = lambda path, **k: calls.append(path) or speed
     real = mc.__dict__["_real_fs_problem"]
-    mc.drive_fs_problem = lambda path, gbs=None, mounts_text=None, remote=None, _r=remote: real(path, gbs, mounts_text=mounts, remote=_r)
+    mc.drive_fs_problem = lambda path, gbs=None, mounts_text=None, remote=None: seen.append(remote) or real(path, gbs, mounts_text=mounts, remote=remote)
     mc._win_remote = lambda path: remote
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
@@ -42,4 +42,7 @@ l = run(3.2, "server:/m / nfs4 rw 0 0\n") if os.name != "nt" else run(3.2, None,
 check(len(l) == 1 and "[WARN]" in l[0] and "network share" in l[0] and calls == [], f"check: a network share gives no figure and no read ({l}, reads: {calls})")
 l = run(None, here)
 check(len(l) == 1 and "[WARN]" in l[0] and "not measured" in l[0] and "bypass" in l[0], f"check: unbuffered reads impossible keeps its own line ({l})")
+l = run(3.2, here, "a network share")
+check(len(l) == 1 and "network share" in l[0] and calls == [] and seen[0] == "a network share", f"check: the remote value _win_remote gives reaches drive_fs_problem ({seen})")
+check("slower than a local drive" in run(3.2, "server:/m / nfs4 rw 0 0\n")[0] if os.name != "nt" else True, "check: a share's line says its misses are read over the network")
 sys.exit(1 if fails else 0)

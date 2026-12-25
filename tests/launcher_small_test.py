@@ -131,7 +131,11 @@ check("size unknown" in mc.loading_line(os.path.join(tmp2, "none.gguf")), "loadi
 # LAUNCHER-1758: a hard disk gets its own range; SSD / unknown keep today's text; a share or a memory-served figure is no drive figure
 lh = mc.loading_line(lf, "HDD")
 check("hard disk" in lh and "about 30-75 s" in lh and "assumed 0.08-0.2 GB/s, not measured" in lh, f"loading line: hard disk range, labelled assumed ({lh})")
-check(mc.loading_line(lf, "SSD") == ll and mc.loading_line(lf, None) == ll, "loading line: SSD and unknown kind keep the SSD range")
+_ls = mc.loading_line(lf, "SSD")
+check("about 2-12 s" in _ls and "not known" not in _ls and "about 2-12 s" in ll and "the range assumes an SSD" in ll, "loading line: SSD keeps the range; an unknown kind says the range assumes an SSD")
+_lp = mc.loading_line(lf, None, "this file is on a network share, so a read test would show that")
+check("network share" in _lp and "no estimate" in _lp and " s on a cold start" not in _lp, f"loading line: a share gets no SSD range ({_lp})")
+check("about 2-12 s" in mc.loading_line(lf, "SSD", "this file is in memory, so a read test would show memory, not a drive"), "loading line: a file in memory keeps the range")
 if not mc.WINDOWS:          # realpath puts a drive letter in front on Windows; the Windows side is tests/drive_fs_win_test.py
     _mt = "/dev/nvme0n1p2 / ext4 rw 0 0\nserver:/m /mnt/nas nfs4 rw 0 0\n/dev/sdb1 /mnt/my\\040disk ext4 rw 0 0\ntmpfs /dev/shm tmpfs rw 0 0\n"
     check(mc.fstype_of("/mnt/nas/models/x.gguf", _mt) == "nfs4" and mc.fstype_of("/home/a/x.gguf", _mt) == "ext4", "fstype_of: the longest mount holds the path")
@@ -154,7 +158,7 @@ if not mc.WINDOWS:          # realpath puts a drive letter in front on Windows; 
     check("memory" in (mc.drive_fs_problem("/home/a/x.gguf", 40.0, mounts_text=_mt) or ""), "drive_fs_problem: 40 GB/s is taken as memory (assumed bar)")
     check("memory" in (mc.drive_fs_problem("/dev/shm/x.gguf", mounts_text=_mt) or ""), "drive_fs_problem: tmpfs")
 check("network share" in (mc.drive_fs_problem("D:\\m.gguf", 1.0, remote="a network share") or ""), "drive_fs_problem: a Windows network drive")
-check("RAM disk" in (mc.drive_fs_problem("R:\\m.gguf", 1.0, remote="a RAM disk (memory)") or ""), "drive_fs_problem: a Windows RAM disk")
+check("in memory" in (mc.drive_fs_problem("R:\\m.gguf", 1.0, remote="a RAM disk (memory)") or ""), "drive_fs_problem: a Windows RAM disk")
 # LAUNCHER-1760 / critic 2febfc85 L6: a corrupt drive-kind.json (a huge integer timestamp) is a cache miss that is rewritten, not a None for ever
 import ntpath, json as _json
 import moe_cache_pick as _pk          # also on Windows, where the Linux-only block above does not run (critic c5a14244 L1)

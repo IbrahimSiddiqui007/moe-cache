@@ -874,20 +874,24 @@ def model_parts(model):
 HDD_LOAD_GBS = (0.08, 0.2)   # assumed sequential read of a hard disk, GB/s: general figure, NOT measured on our machines (LAUNCHER-1758); only a hard disk (disk_kind) uses it
 
 
-def loading_line(model, kind=None):
+def loading_line(model, kind=None, problem=None):
     """CACHE-181: one line before llama-server starts: how much is read and a rough time. The range is from a slow SATA SSD (0.5 GB/s) to a fast NVMe
     drive (3 GB/s); a file already in the OS page cache loads faster, so it is an upper bound for a cold load, not a promise.
-    LAUNCHER-1758: `kind` is disk_kind() ('SSD', 'HDD' or None); a hard disk gets its own, slower range (the SSD range gives the figures of a fast drive; a hard disk is slower, the real time was not measured)."""
+    LAUNCHER-1758: `kind` is disk_kind() ('SSD', 'HDD' or None); a hard disk gets its own, slower range (the SSD range gives the figures of a fast drive; a hard disk is slower, the real time was not measured).
+    LAUNCHER-1761: `problem` is drive_fs_problem(model): a network share gets no SSD range (the time is the network's); an unknown kind says the range assumes an SSD."""
     try:
         gb = sum(os.path.getsize(f) for f in model_parts(model)) / 1e9
     except OSError:
         return "moe-cache: loading the model (size unknown); a first load of a big model can take minutes, the server prints when it is ready"
+    if problem and "memory" not in problem:
+        return f"moe-cache: loading {gb:.1f} GB from a network share or another file system that is not a local drive; the time depends on the network and its server (no estimate), the server prints when it is ready"
     if kind == "HDD":
         lo, hi = max(1, round(gb / HDD_LOAD_GBS[1])), max(2, round(gb / HDD_LOAD_GBS[0]))
         return (f"moe-cache: loading {gb:.1f} GB from what the system reports as a hard disk, about {lo}-{hi} s on a cold start (assumed {HDD_LOAD_GBS[0]}-{HDD_LOAD_GBS[1]} GB/s, not measured; "
                 f"less when the file is already cached); the server prints when it is ready")
     lo, hi = max(1, round(gb / 3.0)), max(2, round(gb / 0.5))
-    return f"moe-cache: loading {gb:.1f} GB, about {lo}-{hi} s on a cold start (fast NVMe to SATA SSD; less when the file is already cached); the server prints when it is ready"
+    unk = "" if kind == "SSD" else "; the type of this drive is not known, the range assumes an SSD"
+    return f"moe-cache: loading {gb:.1f} GB, about {lo}-{hi} s on a cold start (fast NVMe to SATA SSD{unk}; less when the file is already cached); the server prints when it is ready"
 
 
 NOT_A_DRIVE_FS = {t: "a network share" for t in ("nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "ceph", "glusterfs", "fuse.glusterfs", "afs", "lustre", "beegfs",
@@ -933,9 +937,11 @@ def drive_fs_problem(path, gbs=None, mounts_text=None, remote=None):
         except OSError:
             pass
     if why:
-        return ("this file is in memory, so a read test would show memory, not a drive" if why == "memory" else f"this file is on {why}, so a read test would show that, not a drive")
+        if "memory" in why:
+            return "this file is in memory, so a read test would show memory, not a drive"
+        return f"this file is on {why}, so a read test would show that, not a drive; experts that miss the cache are read over that connection, which is usually slower than a local drive"
     if gbs is not None and gbs > MAX_DRIVE_GBS:
-        return f"it read {gbs:.0f} GB/s, more than a single drive is assumed to (above {MAX_DRIVE_GBS:.0f}): the file system probably answered from memory"
+        return f"it read {gbs:.0f} GB/s, more than a single drive is assumed to (above {MAX_DRIVE_GBS:.0f}): the file system probably answered from memory (or this is a striped array of several drives)"
     return None
 
 
@@ -12871,7 +12877,7 @@ def run_launch_plan(plan):
     if port_busy(port):
         raise SystemExit(f"moe-cache: port {port} is already in use (another llama-server, or on-demand: moe_cache.py on-demand --status); "
                          f"stop it or pick another with --port")
-    say(loading_line(model, cached_disk_kind(model)))      # Windows: the kind is asked once per drive (PowerShell, about a second), then kept 30 days      # CACHE-181: the first load of a big model is silent for minutes
+    say(loading_line(model, cached_disk_kind(model), drive_fs_problem(model, remote=_win_remote(model))))      # Windows: the kind is asked once per drive (PowerShell, about a second), then kept 30 days      # CACHE-181: the first load of a big model is silent for minutes
     preload_lazy()                # the HTTP openers (SSL context, CA certificates) and lazy modules, built here: never first inside the threads below (track 3 crash fix)
     pl = llama_patch_line(ls)     # the kit's patched llama.cpp says so (every patch built in and off); an official build prints nothing
     if pl:
