@@ -2,6 +2,7 @@
 """LAUNCHER-007: resumable download and free-disk check (bin/moe_cache_fetch.py), model-free. A local HTTP server serves a 3 MB file; it can cut the
 connection half way, ignore Range, or serve garbage. Deps.fetch_files is checked with a fake catalogue entry pointed at the same server (HF_ENDPOINT)."""
 import hashlib, http.server, os, shutil, sys, tempfile, threading
+os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp(prefix="fetch_test_cache_")     # locks and the verified-hash record never touch the real cache
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin"))
 import moe_cache_fetch as fx
 import moe_cache_launch as L
@@ -97,6 +98,30 @@ if os.name == "posix":
     except FileExistsError:
         refused = True
     check(refused and open(taken, "rb").read() == b"theirs", "with hard links, an existing target is refused as before")
+
+# ---- critic F11: no lock file beside the model; a complete file is not hashed again while its size and time are unchanged ----
+lk_dest = os.path.join(TMP, "lockplace", "m.gguf")
+os.makedirs(os.path.dirname(lk_dest), exist_ok=True)
+check(fx.fetch(URL, lk_dest, len(DATA), SHA, sleep=nosleep, margin=0) is None, "a download for the lock and hash checks")
+check(not os.path.exists(lk_dest + ".part.lock") and os.path.isfile(fx.lock_path(lk_dest))
+      and os.path.commonpath([fx.cache_dir(), fx.lock_path(lk_dest)]) == fx.cache_dir(), "the download lock is in the cache folder, not beside the model")
+check(fx.lock_path(lk_dest) == fx.lock_path(os.path.join(TMP, "lockplace", ".", "m.gguf")) and fx.lock_path(lk_dest) != fx.lock_path(lk_dest + "2"),
+      "one lock per destination: the same file gives the same lock, another file another")
+real_sha = fx.sha256_of
+hashed = []
+fx.sha256_of = lambda p, **k: (hashed.append(p), real_sha(p, **k))[1]
+try:
+    check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [], "a complete file checked at download is not hashed again")
+    os.utime(lk_dest, ns=(os.stat(lk_dest).st_atime_ns, os.stat(lk_dest).st_mtime_ns + 10**9))
+    check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [lk_dest], "a changed modification time hashes it again")
+    check(fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0) is None and hashed == [lk_dest], "... and then remembers it")
+    with open(lk_dest, "r+b") as f:
+        f.write(b"\0")                                                         # same size, other bytes, new time
+    os.utime(lk_dest, ns=(os.stat(lk_dest).st_atime_ns, os.stat(lk_dest).st_mtime_ns + 2 * 10**9))
+    err = fx.fetch(URL, lk_dest, len(DATA), SHA, margin=0)
+    check(err and "wrong sha256" in err, "a changed file with the same size is hashed and refused")
+finally:
+    fx.sha256_of = real_sha
 
 # ---- plain download ----
 d = os.path.join(TMP, "a", "b"); dest = os.path.join(d, "m.gguf")

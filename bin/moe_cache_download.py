@@ -205,7 +205,7 @@ class Downloads:
                     if os.path.getsize(path) == f["bytes"] and f["sha256"]:
                         with j.lock:
                             j.message = f"Checking existing shard {f['path']}"
-                        if transfer.sha256_of(path, cancel=j.check_cancel) != f["sha256"]:
+                        if not transfer.sha256_matches(path, f["sha256"], cancel=j.check_cancel):
                             raise RuntimeError(f"{path}: existing file has the wrong sha256 and is not replaced")
                         with j.lock:
                             j.message = ""
@@ -270,6 +270,8 @@ class Downloads:
         if os.path.lexists(dest):
             raise RuntimeError(f"{dest} appeared while downloading and is not replaced")
         transfer.publish(part, dest, identity)
+        if writer.digest:
+            transfer.note_verified(dest, f["sha256"])
 
     def transfer(self, j, f, writer):
         fails = 0

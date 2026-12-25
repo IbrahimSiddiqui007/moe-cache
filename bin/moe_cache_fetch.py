@@ -6,7 +6,7 @@ needed to test it (tests/fetch_test.py serves a small file from a local HTTP ser
   free_check(folder, need_bytes, margin)    -> None, or one sentence with both numbers (needed, free)
   fetch(url, dest, size, sha256, ...)       -> None, or one sentence saying what went wrong; a cut connection is resumed, not restarted
 """
-import contextlib, hashlib, http.client, os, shutil, stat, time
+import contextlib, hashlib, http.client, json, os, shutil, stat, sys, time
 import urllib.error, urllib.request
 
 MARGIN = 2e9           # free disk kept beyond the download itself (same margin as moe_cache_pick.need_free)
@@ -85,11 +85,34 @@ def _safe_open(path):
         raise
 
 
+def cache_dir():
+    """moe-cache's cache folder: the running launcher's CACHE_DIR (an install under its own --prefix / -Root keeps <prefix>/cache), else
+    XDG_CACHE_HOME/moe-cache or ~/.cache/moe-cache."""
+    for name in ("moe_cache", "__main__"):
+        m = sys.modules.get(name)
+        d = getattr(m, "CACHE_DIR", None) if m is not None and callable(getattr(m, "own_cache_base", None)) else None
+        if isinstance(d, str) and d:
+            return d
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "moe-cache")
+
+
+def lock_path(dest):
+    """CLEANUP-1736 critic F11: the download lock of dest lives in the cache folder (one file per destination, named by a hash of its full
+    path), not as a permanent <name>.part.lock beside the model. Falls back to the old place when the cache folder cannot be made."""
+    key = hashlib.sha256(os.path.realpath(os.path.abspath(dest)).encode("utf-8", "surrogateescape")).hexdigest()[:32]
+    d = os.path.join(cache_dir(), "download-locks")
+    try:
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, key + ".lock")
+    except OSError:
+        return dest + ".part.lock"
+
+
 @contextlib.contextmanager
 def destination_lock(dest):
     # A stable inode covers the close-before-rename interval on Windows too.
-    # Unlinking this file would let concurrent clients lock different inodes.
-    with _safe_open(dest + ".part.lock") as guard:
+    # Unlinking this file would let concurrent clients lock different inodes (so it stays, in the cache folder).
+    with _safe_open(lock_path(dest)) as guard:
         if not _lock(guard):
             raise OSError(f"{dest} is in use by another download")
         try:
@@ -162,6 +185,54 @@ class BoundedWriter:
         self.have += len(block)
 
 
+_VERIFIED_NAME = "verified_sha256_v1.json"
+
+
+def _file_key(path):
+    st = os.stat(path)
+    return f"{os.path.realpath(path)}|{st.st_size}|{st.st_mtime_ns}"
+
+
+def _verified_load():
+    try:
+        with open(os.path.join(cache_dir(), _VERIFIED_NAME), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def note_verified(path, sha256):
+    """Remember that path (at its current size and modification time) has this sha256, so the next Download press does not hash it again."""
+    try:
+        d = _verified_load()
+        d[_file_key(path)] = sha256.lower()
+        if len(d) > 512:
+            d = dict(list(d.items())[-512:])
+        os.makedirs(cache_dir(), exist_ok=True)
+        tmp = os.path.join(cache_dir(), _VERIFIED_NAME + f".{os.getpid()}.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        os.replace(tmp, os.path.join(cache_dir(), _VERIFIED_NAME))
+    except OSError:
+        pass
+
+
+def sha256_matches(path, sha256, cancel=None):
+    """CLEANUP-1736 critic F11: True when path has this sha256. A file already checked at the same size and modification time is not hashed
+    again (a complete shard used to be re-hashed, minutes for tens of GB, on every Download press); any change of size or time hashes it."""
+    want = sha256.lower()
+    try:
+        if _verified_load().get(_file_key(path)) == want:
+            return True
+    except OSError:
+        pass
+    ok = sha256_of(path, cancel=cancel) == want
+    if ok:
+        note_verified(path, want)
+    return ok
+
+
 def sha256_of(path, chunk=8 * CHUNK, cancel=None):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -203,7 +274,7 @@ def fetch(url, dest, size, sha256=None, say=print, headers=None, retries=RETRIES
 def _fetch(url, dest, size, sha256, say, headers, retries, sleep, margin, timeout):
     part = dest + ".part"
     if os.path.isfile(dest) and os.path.getsize(dest) == size:
-        if sha256 and sha256_of(dest) != sha256.lower():
+        if sha256 and not sha256_matches(dest, sha256):
             return f"{dest} has the wrong sha256 and is not replaced"
         say(f"     {os.path.basename(dest)} is already here ({gb(size)}); not downloaded again")
         return None
@@ -295,4 +366,6 @@ def _fetch(url, dest, size, sha256, say, headers, retries, sleep, margin, timeou
     if os.path.lexists(dest):          # re-checked right before the rename (critic m4): a file that appeared meanwhile is never replaced; the .part is kept
         return f"{dest} appeared while downloading and is not replaced; the .part file is kept. Move that file away and run again"
     publish(part, dest, identity, sleep=sleep)
+    if sha256:
+        note_verified(dest, sha256)
     return None
