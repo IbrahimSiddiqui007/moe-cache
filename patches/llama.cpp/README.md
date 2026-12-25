@@ -269,6 +269,8 @@ It checks the base commit, runs `git apply --check` on each patch, then applies 
 
 **Soundness:** exact by construction (the same bytes are read, and they are complete before the split reads them); checked by greedy identity (switch off vs on, same build). Backends whose `get_tensor_async` is not "queue in order, complete at synchronize" were read but not run: Metal, CUDA, multi-GPU and pipeline parallel (`n_copies > 1`) are untested with the switch on.
 
-**Measured:** not yet on b13565. On b12931 (as 0097 then, 12-03): a laptop A B B A was -1.4 % (bar not met; one machine, forecast); the PC 12-11 run was void (that plan had no reads to batch). Off until a paired run on the PC shows a win.
+**Measured:** not yet on b13565. On b12931 (as 0097 then, 12-03) one laptop A B B A did not meet its bar, and the PC run of 12-11 was void (that plan had no reads to batch). The launcher keeps the hand-over off on NVIDIA cards on Vulkan (ENGINE-1673), so there 0115 is on the default path; on our AMD test PC the hand-over takes the graph and 0115 changes nothing. Off until a paired run where it engages shows a win.
+
+**What it batches into:** only reads whose destination is the device's own host buffer (on Vulkan the pinned host buffer that llama.cpp uses for the CPU compute buffer) are queued; with any other destination Vulkan's asynchronous read falls back to a full submit and wait per read, which is correct but gains nothing.
 
 **Pin moves:** ported from b12931 to b13565 on 2026-12-25 (`split->inputs[i]` is now a struct, `ggml_backend_sched_copy_input` takes the input index; upstream's prefetch step was added between the host-read wait and the weight copies, and the one wait per backend stays before it). On a pin move, check that the fallback branch of `ggml_backend_sched_copy_input` and the order wait, prefetch, weight copies in `ggml_backend_sched_compute_splits` still hold.
