@@ -54,6 +54,9 @@ CASES = [
     ("fast_fewer", ["--ram", "12", "--fast=fewer"], []),
     ("hybrid", ["--ram", "12", "--hybrid"], []),
     ("exact_128k", ["--ram", "12", "--ctx", "131072", "--exact"], []),
+    ("preset_exact", ["--ram", "12", "--preset", "exact"], []),          # LAUNCHER-1770: the presets, with the knob diff against the stock plan
+    ("preset_fast", ["--ram", "12", "--preset", "fast"], []),
+    ("preset_max", ["--ram", "12", "--preset", "max"], []),
     ("ctx_8k", ["--ram", "12", "--ctx", "8192"], []),
     ("ctx_64k", ["--ram", "12", "--ctx", "65536"], []),
     ("ctx_128k", ["--ram", "12", "--ctx", "131072"], []),

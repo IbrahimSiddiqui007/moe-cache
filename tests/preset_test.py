@@ -125,5 +125,19 @@ for extra, what in ((["--exact"], "--exact"), (["--approx", "safe"], "--approx")
 a, _, _ = mc.parse_server(["m.gguf", "--preset", "exact", "--exact"])
 check(a.exact is True, "parse: --preset exact with --exact is the same thing, not refused")
 
+# --- P3 helpers: the stock diff and the canary step-down argv ---
+check(pr.without_preset(["m.gguf", "--preset", "max", "--ram", "12", "--preset=fast"]) == ["m.gguf", "--ram", "12"], "without_preset drops both forms")
+check(pr.flag_map(["ls", "-m", "x", "-ub", "2048", "--no-warmup", "-ot", "a", "-ot", "b", "--n-gpu-layers", "-1"]) ==
+      {"-m": "x", "-ub": "2048", "--no-warmup": None, "-ot": "a b", "--n-gpu-layers": "-1"}, "flag_map: values, bare flags, repeats, a negative number is a value")
+rows = [{"setting": "ub", "source": "probe", "why": "room for 2048"}, {"setting": "engine", "source": "probe", "why": "does not fit"}]
+d = pr.diff_lines("max", ["ls", "-m", "x", "--port", "1", "-ub", "2048", "-fa", "on", "--no-warmup"], ["ls", "-m", "y", "--port", "2", "-ub", "512", "-fa", "on"], rows, "plugin", "stock")
+check(d[0].startswith("moe-cache: --preset max vs stock") and "  engine: plugin (stock: stock)  [probe: does not fit]" in d, "diff: the engine line with its source")
+check("  -ub 2048 (stock: 512)  [probe: room for 2048]" in d and "  --no-warmup on (stock: (not set))  [source not recorded for this flag]" in d, "diff: a changed value with its source, a flag stock does not set")
+check(not any(x.startswith("  -m ") or x.startswith("  --port ") or x.startswith("  -fa ") for x in d), "diff: the model, the port and equal flags are not listed")
+check(pr.diff_lines("fast", ["ls", "-ub", "512"], ["ls", "-ub", "512"], [])[1:] == ["  none: the same llama-server flags as stock"], "diff: no difference is said")
+TI = {"safe": {"modes": ["kv8", "spec-exact"]}, "careful": {"modes": ["fast1", "spec-exact"]}}
+check(pr.canary_argv(["m.gguf", "--preset", "max", "--ram", "12"], "safe", ["kv8", "fast2"], TI) == ["m.gguf", "--ram", "12", "--approx-off", "kv8", "--approx=safe"],
+      "canary_argv: the preset becomes --approx TIER (last) with the preset's --approx-off for that tier only")
+
 print("preset tests: all passed" if not fails else f"preset tests: {len(fails)} FAILED")
 sys.exit(1 if fails else 0)

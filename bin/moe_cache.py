@@ -1038,6 +1038,12 @@ def server(argv):
         raise SystemExit(plan.commit_refusal)       # LAUNCHER-991: before anything loads a model, the --approx canary included
     if a.max_ram and not a.plan_json:
         os.environ["MOE_CACHE_MAX_RAM_GB"] = a.max_ram     # this process is the launch: its later memory decisions (OOM retry, warm-keeper threads) keep the cap
+    if (a.dry_run or a.plan_json) and getattr(a, "preset", None):       # LAUNCHER-1770: the knob diff against the stock plan, only with --preset (a plain dry run says what it always said)
+        import moe_cache_preset as mp
+        for line in mp.stock_diff(a.preset, plan, full_argv, parse_server, launch_plan):
+            plan.notes.append((line, False))          # in the plan's dry_run_lines too: --plan-json shows what --dry-run says
+            if a.dry_run:
+                say(line)
     if a.dry_run or a.plan_json:
         plan_file_stage(a, plan)
     if a.plan_json:
@@ -1051,6 +1057,9 @@ def server(argv):
         if final and final != a.approx:
             argv_full = list(full_argv)
             i = next((k for k, t in enumerate(argv_full) if t == "--approx" or t.startswith("--approx=")), None)
+            if i is None and getattr(a, "preset", None) == "max":      # LAUNCHER-1770: --preset max has no --approx to step down; the stepped-down tier replaces the preset
+                import moe_cache_approx as ax_, moe_cache_preset as mp_
+                argv_full = mp_.canary_argv(argv_full, final, a.approx_off or [], ax_.TIERS); i = len(argv_full) - 1
             if i is not None:
                 argv_full[i:i + (1 if "=" in argv_full[i] else 2)] = [f"--approx={final}"]
                 a2, extra2, argv2 = parse_server(argv_full)
