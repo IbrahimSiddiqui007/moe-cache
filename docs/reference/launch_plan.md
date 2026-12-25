@@ -1,6 +1,6 @@
 # The launch plan file: what the launcher decided, and where each value came from
 
-A real start writes `<cache dir>/plans/port-<PORT>.json` and prints a short summary (`--plan-file PATH` writes it elsewhere; `--plan-json` shows the same under `settings`). Every setting the launcher decides has a value, a **source** and one plain line of why. The file only describes the plan; it changes no decision and no command.
+A real start writes `<cache dir>/plans/port-<PORT>.json` and prints a short summary (`--plan-file PATH` writes it elsewhere; `--plan-json` shows the same under `settings`). Every setting the launcher decides has a value, a **source** and one plain line of why. The file only describes the plan; it changes no decision and no command. The file is removed when the launcher ends by a normal stop (Ctrl-C, SIGTERM, or on Windows the control page's or on-demand listener's stop). A launcher that was killed (SIGKILL, or the Windows fallback after 45 s) cannot remove it: the next real start removes any plan file whose launcher no longer runs (the file's `launcher_pid` key; files without it are left alone).
 
 ## What the sources mean
 

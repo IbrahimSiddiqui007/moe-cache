@@ -29,24 +29,56 @@ def _k32():
     return k
 
 
+_LOCK = threading.Lock()
+_SLOT = {"handler": None, "pending": False, "waiting": False}     # one waiter per process; each run of the server swaps its own handler in
+
+
+def _deliver():
+    """The event was set: hand it to the run that holds the slot now; between runs (a retry, a re-plan) keep it pending for the next one."""
+    with _LOCK:
+        h = _SLOT["handler"]
+        if h is None:
+            _SLOT["pending"] = True
+            return
+    h()
+
+
 def listen(on_stop, pid=None):
-    """Windows: create the event for this process and call on_stop() once, on a daemon thread, when it is set. Returns True when listening;
-    False elsewhere or when the event cannot be made (the stop then stays TerminateProcess, as before)."""
+    """Windows: make sure the event for this process exists and one waiter thread watches it, and make on_stop the handler of the current run
+    (critic compact-1 F2 on ac873b82: a launcher runs llama-server more than once (OOM re-plan, KV retry, probes); one waiter per run let a stale
+    run's handler take the stop). A stop that came between runs is handed to this one at once. Returns True when listening; False elsewhere or
+    when the event cannot be made (the stop then stays TerminateProcess, as before)."""
     if not WINDOWS:
         return False
-    try:
-        k = _k32()
-        h = k.CreateEventW(None, False, False, event_name(pid or os.getpid()))
-        if not h:
+    with _LOCK:
+        _SLOT["handler"] = on_stop
+        pending, _SLOT["pending"] = _SLOT["pending"], False
+        start = not _SLOT["waiting"]
+    if start:
+        try:
+            k = _k32()
+            h = k.CreateEventW(None, False, False, event_name(pid or os.getpid()))
+            if not h:
+                return False
+        except Exception:
             return False
-    except Exception:
-        return False
 
-    def wait():
-        if k.WaitForSingleObject(h, 0xFFFFFFFF) == 0:
-            on_stop()
-    threading.Thread(target=wait, daemon=True).start()
+        def wait():
+            while k.WaitForSingleObject(h, 0xFFFFFFFF) == 0:
+                _deliver()
+        with _LOCK:
+            _SLOT["waiting"] = True
+        threading.Thread(target=wait, daemon=True).start()
+    if pending:
+        threading.Thread(target=on_stop, daemon=True).start()
     return True
+
+
+def release(on_stop):
+    """The run that installed on_stop has ended: a stop from now until the next run is kept pending (no effect when another run took the slot)."""
+    with _LOCK:
+        if _SLOT["handler"] is on_stop:
+            _SLOT["handler"] = None
 
 
 def request_stop(pid, timeout=45.0, proc=None):

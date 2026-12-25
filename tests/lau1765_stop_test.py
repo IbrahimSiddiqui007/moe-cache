@@ -28,6 +28,39 @@ if os.name != "nt":
     check(se.request_stop(os.getpid(), timeout=0.1) is False, "request_stop() is a no-op off Windows (returns False: the caller stops as before)")
 check(se.event_name(1234) == "Local\\moe-cache-stop-1234", "event name is Local\\moe-cache-stop-<launcher pid>")
 
+# critic compact-1 F2 on ac873b82: one waiter per process, the current run's handler takes the stop, a stop between runs waits for the next run
+import threading, time  # noqa: E402
+class _FakeK32:
+    def __init__(self):
+        self.ev = threading.Event()
+    def CreateEventW(self, *a):
+        return 1
+    def WaitForSingleObject(self, h, ms):
+        self.ev.wait(); self.ev.clear(); return 0
+fk = _FakeK32()
+se.WINDOWS, se._k32 = True, (lambda: fk)
+got = []
+def h1(): got.append("run1")
+def h2(): got.append("run2")
+def h3(): got.append("run3")
+def settle(n):
+    t = time.time()
+    while len(got) < n and time.time() - t < 3:
+        time.sleep(0.01)
+check(se.listen(h1) is True, "slot: run 1 listens")
+se.release(h1)                                     # run 1 ended (a retry follows)
+check(se.listen(h2) is True and threading.active_count() >= 2, "slot: run 2 listens (no second waiter needed)")
+fk.ev.set(); settle(1)
+check(got == ["run2"], "slot: the stop goes to the live run 2, not to the ended run 1 (got %s)" % got)
+se.release(h2)
+fk.ev.set(); time.sleep(0.2)
+check(got == ["run2"] and se._SLOT["pending"] is True, "slot: a stop between runs is kept pending, no ended run takes it")
+se.listen(h3); settle(2)
+check(got == ["run2", "run3"] and se._SLOT["pending"] is False, "slot: the next run gets the pending stop at once (got %s)" % got)
+se.release(h1)                                     # releasing a handler that no longer holds the slot changes nothing
+check(se._SLOT["handler"] is h3, "slot: release of an old handler leaves the current one")
+se.WINDOWS = os.name == "nt"
+
 check(pf.pid_alive(os.getpid()) is True, "pid_alive: this process runs")
 d = dead_pid()
 check(pf.pid_alive(d) is False, "pid_alive: an ended child does not")
@@ -53,7 +86,7 @@ check(pf.sweep_dead(os.path.join(HERE, "no-such-dir-1765")) == [], "sweep_dead o
 src = "".join(open(os.path.join(HERE, "bin", n), encoding="utf-8").read() for n in ("moe_cache.py", "mcinc_loadrec.py"))
 check('rec["launcher_pid"] = os.getpid()' in src and "pf.sweep_dead(os.path.dirname(path), skip=path)" in src,
       "plan_file_stage writes launcher_pid and sweeps before its own write")
-check("moe_cache_stopevent.listen(win_stop)" in src, "the launcher listens for the stop event (Windows branch)")
+check("moe_cache_stopevent.listen(win_stop)" in src and "moe_cache_stopevent.release(win_stop)" in src, "the launcher listens for the stop event and releases its handler when the run ends (Windows branch)")
 for name in ("moe_cache_ui.py", "moe_cache_on_demand.py"):
     s = open(os.path.join(HERE, "bin", name), encoding="utf-8").read()
     check("stopevent.request_stop(p.pid, timeout=45, proc=p)" in s, name + ": the Windows stop asks the launcher first, terminate stays the fallback")
