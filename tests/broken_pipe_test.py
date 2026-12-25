@@ -37,15 +37,19 @@ def noisy(err):
     return any(k in err for k in ("Traceback", "BrokenPipe", "Exception ignored", "AttributeError"))
 
 
-# 1. stdout on a gone reader
+# 1. stdout on a gone reader, buffered and unbuffered (CI quick 51825838867: with unbuffered output argparse swallowed the write error of
+#    server --help's 20 kB text and the launcher said 0)
 for args in (["--version"], ["--help"], ["server", "--help"]):
+  for py in ([sys.executable], [sys.executable, "-u"]):
     w = gone_pipe()
-    rc, _, err = run([sys.executable, MC] + args, stdout=w)
+    rc, _, err = run(py + [MC] + args, stdout=w)
     os.close(w)
+    tag = " (python -u)" if "-u" in py else ""
     if noisy(err):
-        bad.append(f"{' '.join(args)} | (gone reader): stderr shows {err.strip().splitlines()[-1][:120]!r}")
-    if rc != GONE:
-        bad.append(f"{' '.join(args)} | (gone reader): exit {rc}, expected {GONE}")
+        bad.append(f"{' '.join(args)} | (gone reader){tag}: stderr shows {err.strip().splitlines()[-1][:120]!r}")
+    if rc != GONE and not (WIN and "-u" in py):
+        bad.append(f"{' '.join(args)} | (gone reader){tag}: exit {rc}, expected {GONE}")
+for args in (["--version"], ["--help"], ["server", "--help"]):
     rc, out, _ = run([sys.executable, MC] + args)
     if rc != 0 or not out.strip():
         bad.append(f"{' '.join(args)}: the normal run changed (rc {rc})")

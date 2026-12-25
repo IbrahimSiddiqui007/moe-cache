@@ -13663,7 +13663,7 @@ def _flush_std():
             pass
 
 
-def _reader_gone():
+def _reader_gone(streams=None):
     """True when the reader of stdout or stderr has gone away (a pipe whose read end is closed), so a BrokenPipeError means 'nobody listens';
     False when both still have a reader, so a BrokenPipeError came from somewhere else (a socket, a child) and must show its traceback
     (LAUNCHER-1710 critic F5). Windows has no poll() on pipes: there a broken pipe is taken as the reader going away."""
@@ -13671,7 +13671,7 @@ def _reader_gone():
         return True
     import select
     fds = []
-    for f in (sys.__stdout__, sys.__stderr__):
+    for f in (streams or (sys.__stdout__, sys.__stderr__)):
         try:
             fds.append(f.fileno())
         except (AttributeError, ValueError, OSError):
@@ -13718,11 +13718,13 @@ def run_cli():
       already had when it was not 0;
     - a broken pipe that is not the reader going away (a socket, a child) is raised again: its traceback is the bug report."""
     rc = None
+    argparse_exit = False
     try:
         try:
             rc = exit_status(main())
         except SystemExit as e:
             rc = e.code
+            argparse_exit = True
     except OSError as e:
         if not _is_broken_pipe(e) or not _reader_gone():
             raise
@@ -13732,6 +13734,11 @@ def run_cli():
     except OSError as e:
         if not _is_broken_pipe(e, from_flush=True) or not _reader_gone():
             raise
+        return _gone_rc(rc)
+    # argparse's help and version text swallow their own write error (ArgumentParser._print_message catches OSError): with unbuffered
+    # output (PYTHONUNBUFFERED, `python -u`) or a text over the buffer, `server --help | head -0` lost its text and still said 0
+    # (LAUNCHER-1710, CI quick 51825838867). A clean SystemExit whose stdout reader is gone exits as if the write had failed.
+    if argparse_exit and rc in (None, 0) and not WINDOWS and sys.__stdout__ is not None and _reader_gone((sys.__stdout__,)):
         return _gone_rc(rc)
     return rc
 
