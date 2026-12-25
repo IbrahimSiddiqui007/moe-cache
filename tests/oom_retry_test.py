@@ -365,7 +365,7 @@ def _drive(cmd, *, mm_bytes, vram, vram_user, windows, free_mib=10 * 1024, src="
         out["dense"] = (free, free_source); return list(c) + ["-ot", "x"], "FFN in RAM"
     def fake_tune(model, ctx, **kw):
         out["tune"] = (kw.get("free"), kw.get("free_source")); return {"n_cpu_moe": 30, "ub": 512}
-    mc.WINDOWS, mc.port_busy, mc.loading_line, mc.llama_patch_line = windows, (lambda p: False), (lambda m, k=None: ""), (lambda ls: "")
+    mc.WINDOWS, mc.port_busy, mc.loading_line, mc.llama_patch_line = windows, (lambda p: False), (lambda m, k=None, p=None: ""), (lambda ls: "")
     mc.list_devices, mc.pick_gpu_full = (lambda ls, ttl=None: "x"), (lambda listing: ("Vulkan0", "AMD Radeon", free_mib, 16 * 1024))
     mc.dense_oom_replan, mc.plan_fit_params, mc.kv_plan_type, mc.make_load_recorder = fake_dense, (lambda ls: None), (lambda extra, kv: None), (lambda p: None)
     mc.say = lambda msg, err=False: out["said"].append(msg)
