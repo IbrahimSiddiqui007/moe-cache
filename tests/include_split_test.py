@@ -44,6 +44,15 @@ imp = re.compile(r"^\s*(?:import|from)\s+(mcinc_\w+)|import_module\(\s*['\"](mci
 for p in glob.glob(os.path.join(L.HERE, "bin", "*.py")) + glob.glob(os.path.join(L.HERE, "tests", "*.py")) + glob.glob(os.path.join(L.HERE, "tools", "*.py")):
     for m in imp.finditer(open(p, encoding="utf-8").read()):
         bad.append(f"{os.path.relpath(p, L.HERE)}: imports {m.group(1) or m.group(2)} (include files are never imported)")
+# a test that reads bin/moe_cache.py as text misses every line moved into an include: it reads launcher_src.read_launcher_src() instead
+# (the spliced text). Writing a fake moe_cache.py, or running it, is fine; only a read of the file's text is caught.
+rd = re.compile(r"""open\([^\n]*["']moe_cache\.py["']\)[^\n]*\)?\s*\.read\(|["']moe_cache\.py["']\)\s*\.read_text\(|open\(\s*(?:MC|MC_PY|LAUNCHER)\s*[,)][^\n]*\.read\(""")
+for p in glob.glob(os.path.join(L.HERE, "tests", "*.py")) + glob.glob(os.path.join(L.HERE, "tools", "*.py")):
+    if os.path.basename(p) in ("launcher_src.py", "include_split_test.py"):
+        continue
+    for n, line in enumerate(open(p, encoding="utf-8"), 1):
+        if rd.search(line) and not re.search(r"""["']w["']""", line):
+            bad.append(f"{os.path.relpath(p, L.HERE)}:{n}: reads bin/moe_cache.py as text; use launcher_src.read_launcher_src() (CLEANUP-1697)")
 for rel, cap in CEILING.items():
     n = open(os.path.join(L.HERE, rel), encoding="utf-8").read().count("\n")
     if n > cap:

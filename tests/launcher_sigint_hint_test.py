@@ -6,6 +6,7 @@
    that with it one SIGINT ends both within seconds.
 2. llama-server flags placed before the bare -- get a hint that says to put them after it."""
 import os, signal, subprocess, sys, time
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MC = os.path.join(HERE, "..", "bin", "moe_cache.py")
@@ -31,7 +32,7 @@ if not mc.WINDOWS:
     check(mc.restore_sigint() is False and signal.getsignal(signal.SIGINT) is mine, "restore_sigint: a handler someone set is left alone")
     signal.signal(signal.SIGINT, before)
     import ast                                                   # critic F3: read main()'s first statement from the parse tree, not a fixed source line
-    fn = next(n for n in ast.parse(open(MC).read()).body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    fn = next(n for n in ast.parse(launcher_src.read_launcher_src()).body if isinstance(n, ast.FunctionDef) and n.name == "main")
     stmts = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]     # a docstring does not count
     first = stmts[0]
     check(isinstance(first, ast.Expr) and isinstance(first.value, ast.Call) and getattr(first.value.func, "id", "") == "restore_sigint",

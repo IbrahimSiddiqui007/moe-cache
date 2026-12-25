@@ -8,6 +8,7 @@ Windows counts memory of the GPU device's host buffer type (pinned host memory) 
 The texts are fixed: the tool's regexes match them.
 """
 import os
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import re
 import sys
 
@@ -65,7 +66,7 @@ check("the plugin's line has the agreed text", fmt in src["mc_buffer.inl"])
 check("chainkit's plugin regex reads the line", PLUGIN_RE.search(fmt.replace("%.2f", "12.00").replace("%s", "x")) is not None)
 
 # 5. the launcher says one line at ready, always (critic 28d12a42 N1: a missing line is never read as 0)
-mc = open(os.path.join(ROOT, "bin", "moe_cache.py")).read()
+mc = launcher_src.read_launcher_src()
 i = mc.find("host_pinned_ready_line(")
 check("the launcher calls host_pinned_ready_line at model loaded", i > 0 and 'b"model loaded" in line and not seen.get("host_said")' in mc[i - 600:i], i)
 ln = lr.host_pinned_ready_line([], True)
