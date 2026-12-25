@@ -24,12 +24,12 @@ check(bool(el), "exec_eligible found")
 body = el.group(1) if el else ""
 m_scale = re.search(r"if \(!mcscale::exec_scale_ok\(nd, GGML_TYPE_F32\)( \|\| [^{]*)?\) \{[^}]*return false;", body, re.S)
 check(bool(m_scale), "exec_eligible: a MUL_MAT_ID whose scale the executor cannot apply returns false (mcscale::exec_scale_ok)")
-check(bool(m_scale) and "ggml_backend_buffer_is_host(nd->src[3]->buffer)" in m_scale.group(0), "exec_eligible: a scale not in host memory keeps the graph on llama.cpp (critic e6b7fc42 F6)")
+check(bool(m_scale) and "!scale_on_host(nd->src[3])" in m_scale.group(0) and "is_our_buft(ggml_backend_buffer_get_type(sc->buffer))" in ex, "exec_eligible: a scale not in host memory keeps the graph on llama.cpp (critic e6b7fc42 F6)")
 _fp = ex[ex.index("int exec_fuse_partner("):]
 _fp = _fp[:_fp.index("\n}\n")]
 check("if (a->src[3] || b->src[3]) {" in _fp and _fp.index("if (a->src[3] || b->src[3]) {") < _fp.index("return j;"), "exec_fuse_partner: a scaled gate+up pair is not fused (not run yet, F4)")
 _hy = open(os.path.join(ROOT, "src", "mc_hybrid.inl"), encoding="utf-8").read()
-check("ggml_backend_buffer_is_host(n->src[3]->buffer)" in _hy, "hot-expert bank: a scale not in host memory is not gathered per slot (F6)")
+check("!scale_on_host(n->src[3])" in _hy, "hot-expert bank: a scale not in host memory is not gathered per slot (F6)")
 if m_scale:
     check(body.index("mcscale::exec_scale_ok(nd") > body.index("if (nd->op != GGML_OP_MUL_MAT_ID)"), "exec_eligible: the scale test runs on every MUL_MAT_ID of the graph")
 rp = ex[ex.index("void exec_run_prepared("):]

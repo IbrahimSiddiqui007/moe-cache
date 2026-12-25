@@ -427,7 +427,7 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
             }
             return false;
         }
-        if (mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID) && n->src[3] && (!n->src[3]->buffer || !ggml_backend_buffer_is_host(n->src[3]->buffer))) {
+        if (mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID) && n->src[3] && !scale_on_host(n->src[3])) {
             return false;      // critic e6b7fc42 F6: the per-slot gather reads the scale on the host; a scale held on a device stays with the executor's refusal too
         }
         has_bank_scale = has_bank_scale || mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID);

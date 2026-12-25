@@ -240,6 +240,12 @@ bool exec_view_op(ggml_op op) {
 }
 
 // true when every expert op of the graph is a single-token decode step that the executor can reproduce exactly
+// critic e6b7fc42 F6: the executor and the bank read a scale's data on the host. The plugin's own MOE_CACHE buffers are host memory although they report
+// is_host false in cache mode (buft_is_host: only the GPU-cache and prompt-offload modes say true), so they count; a device buffer does not.
+bool scale_on_host(const ggml_tensor * sc) {
+    return sc->buffer && (ggml_backend_buffer_is_host(sc->buffer) || is_our_buft(ggml_backend_buffer_get_type(sc->buffer)));
+}
+
 bool exec_eligible(state_t & s, ggml_cgraph * cg) {
     if (!s.exec_on || s.repack_tag || s.gpu_min_tokens == 1) {
         return false;
@@ -256,7 +262,7 @@ bool exec_eligible(state_t & s, ggml_cgraph * cg) {
         if (it == s.by_tensor.end() || s.tensors[it->second]->repack) {
             return false;
         }
-        if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32) || (nd->src[3] && (!nd->src[3]->buffer || !ggml_backend_buffer_is_host(nd->src[3]->buffer)))) {
+        if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32) || (nd->src[3] && !scale_on_host(nd->src[3]))) {
             // ENGINE-1652 2.1: the executor applies scale_as (src[3]) itself after the dot products (exec_run_prepared, mcscale::scale_rows), the
             // CPU kernel's arithmetic. A scale_b (src[4]), which llama.cpp's CPU kernel never reads, a scale of another type or shape, or a scale that is
             // not in host memory (critic e6b7fc42 F6: a hand-written -ot that moves only the .weight tensors) keeps the whole graph on llama.cpp's own path
