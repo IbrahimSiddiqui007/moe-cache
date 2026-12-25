@@ -13687,7 +13687,8 @@ def _reader_gone():
 
 def _quiet_broken_pipe():
     """LAUNCHER-1710: the reader of our output went away (`moe_cache.py --version | head -1`): stdout and stderr point at devnull so the flush at
-    exit cannot raise again (no traceback, no 'Exception ignored while flushing' line, no exit 120)."""
+    exit cannot raise again (no traceback, no 'Exception ignored while flushing' line, no exit 120). Both fds go to devnull even when only one
+    reader is gone, so after `2>file | head -0` the tail of stderr that was still buffered is lost (critic N1 on d4732697)."""
     try:
         null = os.open(os.devnull, os.O_WRONLY)
     except OSError:
@@ -13699,9 +13700,13 @@ def _quiet_broken_pipe():
             pass
 
 
-def _is_broken_pipe(e):
-    """A BrokenPipeError, or on Windows the EINVAL that a write to a closed pipe raises there (LAUNCHER-1710 critic F6)."""
-    return isinstance(e, BrokenPipeError) or (WINDOWS and isinstance(e, OSError) and getattr(e, "errno", None) == 22)
+def _is_broken_pipe(e, from_flush=False):
+    """A BrokenPipeError; or, only from our own flush of stdout/stderr on Windows, the EINVAL that a write to a closed pipe raises there
+    (LAUNCHER-1710 critic F6). An EINVAL out of main() is a real error (a bad path, handle or socket option) and is never taken for a pipe
+    (critic W1 on d4732697/addeb39a)."""
+    if isinstance(e, BrokenPipeError):
+        return True
+    return from_flush and WINDOWS and isinstance(e, OSError) and getattr(e, "errno", None) == 22
 
 
 def run_cli():
@@ -13718,13 +13723,24 @@ def run_cli():
             rc = exit_status(main())
         except SystemExit as e:
             rc = e.code
-        _flush_std()
     except OSError as e:
         if not _is_broken_pipe(e) or not _reader_gone():
             raise
-        _quiet_broken_pipe()
-        if rc in (None, 0):
-            rc = 1 if WINDOWS else 141
+        return _gone_rc(rc)
+    try:
+        _flush_std()
+    except OSError as e:
+        if not _is_broken_pipe(e, from_flush=True) or not _reader_gone():
+            raise
+        return _gone_rc(rc)
+    return rc
+
+
+def _gone_rc(rc):
+    """The reader went away: quiet the streams; exit 141 (1 on Windows) unless main already had an error code."""
+    _quiet_broken_pipe()
+    if rc in (None, 0):
+        rc = 1 if WINDOWS else 141
     return rc
 
 

@@ -90,6 +90,25 @@ if not WIN:
     if "Traceback" not in err or "a socket, not stdout" not in err or rc == 0:
         bad.append(f"a BrokenPipeError with both readers alive was hidden: rc {rc}, stderr {err.strip()[-160:]!r}")
 
+# 6b. Windows (forced here, so it runs on every OS): an EINVAL out of main() is a real error and keeps its traceback; only our own flush's
+#     EINVAL is a closed pipe (critic W1 on d4732697/addeb39a)
+BIN = os.path.join(HERE, "bin")
+EINVAL_MAIN = ("import sys; sys.path.insert(0, %r); sys.argv = ['moe-cache', '--version']; import moe_cache\n"
+               "moe_cache.WINDOWS = True\n"
+               "def boom():\n    raise OSError(22, 'a bad handle, not a pipe')\n"
+               "moe_cache.main = boom; sys.exit(moe_cache.run_cli())" % BIN)
+rc, _, err = run([sys.executable, "-c", EINVAL_MAIN])
+if "Traceback" not in err or "a bad handle, not a pipe" not in err or rc == 0:
+    bad.append(f"Windows: an EINVAL out of main() was taken for a broken pipe: rc {rc}, stderr {err.strip()[-160:]!r}")
+EINVAL_FLUSH = ("import sys; sys.path.insert(0, %r); sys.argv = ['moe-cache', '--version']; import moe_cache\n"
+                "moe_cache.WINDOWS = True\n"
+                "moe_cache.main = lambda: 0\n"
+                "def fl():\n    raise OSError(22, 'Invalid argument')\n"
+                "moe_cache._flush_std = fl; sys.exit(moe_cache.run_cli())" % BIN)
+rc, _, err = run([sys.executable, "-c", EINVAL_FLUSH])
+if rc != 1 or "Traceback" in err:
+    bad.append(f"Windows: the flush's EINVAL (a closed pipe) did not exit 1 quietly: rc {rc}, stderr {err.strip()[-160:]!r}")
+
 # 7. every entry goes through run_cli (F2): no bin/*.py calls moe_cache.main() itself
 for p in glob.glob(os.path.join(HERE, "bin", "*.py")):
     if os.path.basename(p) == "moe_cache.py":
