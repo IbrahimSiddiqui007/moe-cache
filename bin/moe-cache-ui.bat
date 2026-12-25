@@ -3,7 +3,7 @@ rem moe-cache control page for Windows: double-click this file (or a Start-menu 
 rem machine and this user only: the address carries a per-run token).
 rem   moe-cache-ui.bat [--ui-port N] [--llama-server PATH] [--no-browser]     options go to "moe_cache.py ui"
 rem   moe-cache-ui.bat --shortcut                                            adds "moe-cache" to your Start menu (and nothing else)
-rem Finds: Python (MOE_CACHE_PYTHON, else the py launcher, else a real python.exe), the plugin DLL (MOE_CACHE_LIB, else ggml-moe-cache-api4.dll / ggml-moe-cache-api3.dll /
+rem Finds: Python (MOE_CACHE_PYTHON, else the kit's own Python (installed copy, then the kit's python\), else the py launcher, else a real python.exe), the plugin DLL (MOE_CACHE_LIB, else ggml-moe-cache-api4.dll / ggml-moe-cache-api3.dll /
 rem ggml-moe-cache.dll next to this file or one folder up (the kit), else build\win-api4, build\win-api3 or build\win), llama-server (LLAMA_SERVER, else on the PATH,
 rem else C:\llama\llama-server.exe). Set any of these variables yourself to override. Programs are started by their full path, from this folder.
 setlocal
@@ -18,6 +18,14 @@ if /i [%1]==[--shortcut] goto shortcut
 if /i [%1]==["--shortcut"] goto shortcut
 
 set "PY=%MOE_CACHE_PYTHON%"
+if defined PY goto have_python
+rem PACKAGING-1753: the kit's own Python. install.ps1 copies the kit's python\ to <install root>\python\<VERSION>\ (outside kit\, so an update can swap kit\
+rem while it runs) and marks it complete last; a kit run in place (zip, scoop, winget) uses its own python\. Your Python wins only through MOE_CACHE_PYTHON.
+set "PYV="
+if exist "%HERE%..\python\VERSION" set /p PYV=<"%HERE%..\python\VERSION"
+if defined PYV if exist "%HERE%..\..\python\%PYV%\.moe-cache-complete" if exist "%HERE%..\..\python\%PYV%\python.exe" set "PY="%HERE%..\..\python\%PYV%\python.exe""
+if defined PY goto have_python
+if exist "%HERE%..\python\python.exe" set "PY="%HERE%..\python\python.exe""
 if defined PY goto have_python
 rem the py launcher, by its full path
 for /f "delims=" %%P in ('%WHERE% $PATH:py.exe 2^>nul') do if not defined PY (
@@ -49,6 +57,8 @@ if defined MOE_CACHE_LIB (echo plugin: "%MOE_CACHE_LIB%") else (echo plugin: not
 rem llama-server: the launcher looks itself (LLAMA_SERVER also as stored in the registry, the page's saved path, PATH, C:\llama*, Downloads, ...); the page asks when there is none
 if defined LLAMA_SERVER echo llama-server: "%LLAMA_SERVER%"
 
+rem the working folder leaves the kit before Python starts (PACKAGING-1753: an update renames kit\, which Windows refuses while a process has its cwd there)
+cd /d "%USERPROFILE%"
 %PY% "%HERE%moe_cache.py" ui %*
 rem pause (so a double-clicked window can be read) only when no arguments were given: a script that passes arguments must not wait for a key
 if errorlevel 1 if [%1]==[] pause

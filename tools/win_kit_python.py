@@ -50,13 +50,16 @@ def pth_lines(version):
 def layout_problems(pydir, version):
     """What a finished kit\\python folder lacks ([] = good)."""
     t = tag(version)
-    out = [f"python\\{n} missing" for n in ("python.exe", "pythonw.exe", f"python{t}.dll", f"python{t}.zip", "LICENSE.txt", f"python{t}._pth")
+    out = [f"python\\{n} missing" for n in ("python.exe", "pythonw.exe", f"python{t}.dll", f"python{t}.zip", "LICENSE.txt", f"python{t}._pth", "VERSION")
            if not os.path.isfile(os.path.join(pydir, n))]
     pth = os.path.join(pydir, f"python{t}._pth")
     if os.path.isfile(pth):
         got = [l.strip() for l in open(pth, encoding="utf-8") if l.strip() and not l.lstrip().startswith("#")]
         if got != pth_lines(version):
             out.append(f"python\\python{t}._pth is {got}, want {pth_lines(version)}")
+    vf = os.path.join(pydir, "VERSION")
+    if os.path.isfile(vf) and open(vf, encoding="utf-8").read().strip() != version:
+        out.append(f"python\\VERSION is not {version}")
     others = [n for n in os.listdir(pydir) if n.endswith("._pth") and n != f"python{t}._pth"] if os.path.isdir(pydir) else []
     if others:
         out.append(f"python\\ holds another ._pth ({', '.join(others)}): the zip is not the pinned version")
@@ -77,6 +80,8 @@ def unpack(zip_path, kit_dir, version):
     with open(os.path.join(pydir, f"python{t}._pth"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write("# moe-cache kit: isolated (no site-packages, no PYTHONPATH); the launcher is in ..\\bin (tools/win_kit_python.py)\n")
         f.write("\n".join(pth_lines(version)) + "\n")
+    with open(os.path.join(pydir, "VERSION"), "w", encoding="utf-8", newline="\r\n") as f:
+        f.write(version + "\n")         # P2: install.ps1 copies python\ to <root>\python\<VERSION>\ and every finder reads this file
     bad = layout_problems(pydir, version)
     if bad:
         raise KitError("the kit's python\\ is not complete: " + "; ".join(bad))

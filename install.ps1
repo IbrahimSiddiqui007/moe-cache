@@ -13,7 +13,7 @@
 #   5. prints the version and how to undo it
 # Run it again to update in place (same version: it only repairs the command and the PATH entry; -Force reinstalls).
 #
-#   -Uninstall   remove exactly what it added: the kit folder, the command, the PATH entry (only when this installer added it), the record.
+#   -Uninstall   remove exactly what it added: the kit folder, the kit's own Python (<root>\python), the command, the PATH entry (only when this installer added it), the record.
 #                Your models, your settings (the moe-cache folder under your user cache; for an install in its own -Root: <root>\cache) and every other file stay.
 #   -DryRun      print what it would do and stop
 #   -Version X   install release X (default: the release this file belongs to; run from a checkout: the newest)
@@ -91,6 +91,37 @@ function Find-Python {
     return $null
 }
 
+function Install-KitPython([string]$kitDir, [string]$root) {
+    # PACKAGING-1753 (plan rev 2 option (d)): the kit's python\ is copied to <root>\python\<VERSION>\ (outside kit\, so a later update can swap kit\
+    # while the control page, the server or the on-demand listener runs from this Python). Its ._pth lists the installed kit's bin\ and planner\ by
+    # absolute path; the copy is proven to run, then marked complete last. An existing complete copy of the same version is reused as is.
+    # Returns @{Exe; Args; Version; Kit = $true}, or $null when the kit carries no python\ (an older release: the system Python path stays).
+    $vf = Join-Path $kitDir 'python\VERSION'
+    if (-not (Test-Path -LiteralPath $vf)) { return $null }
+    $v = ([IO.File]::ReadAllText($vf)).Trim()
+    if ($v -notmatch '^3\.[0-9]+\.[0-9]+$') { throw "REFUSED: $vf names '$v', not a Python version" }
+    $tag = ($v -split '\.')[0] + ($v -split '\.')[1]
+    $pyRoot = Join-Path $root 'python'; $dst = Join-Path $pyRoot $v; $part = "$dst.part"
+    if (-not (Test-Path -LiteralPath (Join-Path $dst '.moe-cache-complete'))) {
+        if (Test-Path -LiteralPath $dst) { Remove-Tree $dst }
+        if (Test-Path -LiteralPath $part) { Remove-Tree $part }
+        [void](New-Item -ItemType Directory -Force -Path $pyRoot)
+        Copy-Item -LiteralPath (Join-Path $kitDir 'python') -Destination $part -Recurse -ErrorAction Stop
+        $pth = @("python$tag.zip", '.', (Join-Path $root 'kit\bin'), (Join-Path $root 'kit\planner')) -join "`r`n"
+        [IO.File]::WriteAllText((Join-Path $part "python$tag._pth"), "# moe-cache install: isolated (no site-packages, no PYTHONPATH)`r`n$pth`r`n", (New-Object Text.ASCIIEncoding))
+        $out = & (Join-Path $part 'python.exe') -c "import sys; print('%d.%d.%d' % sys.version_info[:3])" 2>$null
+        if ($LASTEXITCODE -ne 0 -or ($out | Select-Object -First 1) -ne $v) { Remove-Tree $part -Quiet; throw "REFUSED: the kit's Python $v did not run from $part (got '$out'). If your antivirus removed python.exe, allow it and run this again. The previous install is untouched." }
+        [IO.Directory]::Move($part, $dst)
+        [IO.File]::WriteAllText((Join-Path $dst '.moe-cache-complete'), "$v`r`n")
+    }
+    # older version folders go when no process runs from them (a running one stays until the next install)
+    foreach ($d in @(Get-ChildItem -LiteralPath $pyRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne $v })) {
+        $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($d.FullName + '\', [StringComparison]::OrdinalIgnoreCase) })
+        if (-not $busy.Count) { Remove-Tree $d.FullName -Quiet }
+    }
+    return @{ Exe = (Join-Path $dst 'python.exe'); Args = @(); Version = $v; Kit = $true }
+}
+
 function Get-File([string]$base, [string]$name, [string]$dest) {
     if (Test-Path -LiteralPath $base -PathType Container) { Copy-Item -LiteralPath (Join-Path $base $name) -Destination $dest -ErrorAction Stop; return }
     $u = $base.TrimEnd('/') + '/' + $name
@@ -160,6 +191,7 @@ function Install-MoeCache {
         if (-not $old) { Say "moe-cache: nothing to remove: $rec does not exist (this installer added nothing under $Root)"; return 0 }
         if ($DryRun) { Say "install.ps1: would remove $kit, $shim, the PATH entry $bin$(if ($old.added_path) { '' } else { ' (not added by us: stays)' }) and $rec"; return 0 }
         if (Test-Path -LiteralPath $kit) { Remove-Tree $kit; Say "removed $kit" }
+        $pyU = Join-Path $Root 'python'; if (Test-Path -LiteralPath $pyU) { Remove-Tree $pyU; Say "removed $pyU (the kit's own Python)" }
         $kitPrevU = Join-Path $Root 'kit.prev'; if (Test-Path -LiteralPath $kitPrevU) { Remove-Tree $kitPrevU; Say "removed $kitPrevU" }
         if ((Test-Path -LiteralPath $shim) -and ((Get-Content -LiteralPath $shim -Raw) -like "*$Marker*")) { Remove-Item -LiteralPath $shim -Force; Say "removed $shim" }
         if ($old.added_path -and -not $NoPath) {
@@ -175,13 +207,12 @@ function Install-MoeCache {
         return 0
     }
 
-    $py = Find-Python
-    if (-not $py) {
+    $py = Find-Python      # PACKAGING-1753: no longer refused here: a kit that brings its own Python (python\) needs none; an older kit without it is refused after the unpack
+    function Say-NoPython {
         Say 'Python 3.8 or newer is needed and was not found (a python.exe that only opens the Microsoft Store does not count).'
         Say '  Get it with:   winget install Python.Python.3.12'
         Say '  or from:       https://www.python.org/downloads/   (tick "Add python.exe to PATH")'
         Say 'Then open a NEW terminal and run this installer again. Nothing was installed.'
-        return 1
     }
     if (-not $BaseUrl -and $env:MOE_CACHE_BASE_URL) { $BaseUrl = $env:MOE_CACHE_BASE_URL }
     if ($Version -like '@*@') {       # run from a checkout, not from a release: take the newest release (not a pre-release or draft: the same one `releases/latest` gives; PACKAGING-832 item 17)
@@ -198,7 +229,7 @@ function Install-MoeCache {
     # PACKAGING-832 item 9: a UNC path (\\host\share or //host/share) makes Windows send the user's NTLM sign-in to that host; only a local folder (drive letter) or an address is allowed
     if ($BaseUrl -match '^(\\\\|//)' -or $BaseUrl -match '^(?i)(file:|ftp:)') { throw "REFUSED: the download address $BaseUrl is a network share or not http(s) (-BaseUrl / MOE_CACHE_BASE_URL may be https or a folder on this PC)" }
     if ($BaseUrl -match '^(?i)https?://[^/]*@') { throw "REFUSED: the download address $BaseUrl has a user part (user@host)" }
-    Say "moe-cache $Version for Windows: installing into $Root (Python $($py.Version) found)"
+    Say "moe-cache $Version for Windows: installing into $Root ($(if ($py) { "Python $($py.Version) found; the kit's own Python is used when the release brings one" } else { "no Python found: the kit's own Python is used when the release brings one" }))"
     if ($DryRun) { Say "install.ps1: would download $BaseUrl/$name.zip and SHA256SUMS-windows, check the hash, unpack to $kit, write $shim$(if (-not $NoPath) { " and add $bin to your user PATH" })"; return 0 }
 
     # preflight: what can refuse runs before anything is downloaded or touched
@@ -274,6 +305,7 @@ function Install-MoeCache {
             $required = @('bin\moe_cache.py', 'moe-cache.exe', 'ggml-moe-cache-api3.dll', 'llama\llama-server.exe')
             $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $stage $_)) })
             if ($missing.Count) { Remove-Tree $stage -Quiet; throw ("REFUSED: after unpacking, the kit is missing: " + ($missing -join ', ') + ". If your antivirus (Windows Security, Defender) removed or quarantined a file, restore it or add an exception for the install folder and run this again; otherwise the zip is incomplete. Nothing was installed.") }
+            if (-not $py -and -not (Test-Path -LiteralPath (Join-Path $stage 'python\VERSION'))) { Remove-Tree $stage -Quiet; Say-NoPython; throw 'REFUSED: this release brings no Python of its own and none was found. Nothing was installed.' }
             [IO.File]::WriteAllText((Join-Path $stage '.moe-cache-complete'), "$Version`r`n")
             Fail-At 'unpack'
             # swap by renames ([IO.Directory]::Move is a real rename; Move-Item falls back to copy + delete when the rename is refused and then leaves a half kit behind, seen on Windows CI): kit -> kit.old (fails at once when a running llama-server / python holds a file in it, and then nothing has changed),
@@ -290,6 +322,10 @@ function Install-MoeCache {
         } finally { Remove-Tree $tmp -Quiet; if (Test-Path -LiteralPath $stage) { Remove-Tree $stage -Quiet } }
     }
 
+    $kitPy = Install-KitPython $kit $Root
+    if ($kitPy) { $py = $kitPy; Say "Python: the kit's own Python $($py.Version) in $(Split-Path -Parent $py.Exe) (set MOE_CACHE_PYTHON to use yours)" }
+    elseif ($py) { Say "Python: your Python $($py.Version) ($($py.Exe))" }
+    else { Say-NoPython; throw 'REFUSED: no Python to run moe-cache with.' }
     Say '3/3 the moe-cache command'
     [void](New-Item -ItemType Directory -Force -Path $bin)
     $cmd = @(
@@ -298,6 +334,13 @@ function Install-MoeCache {
         'setlocal',
         'set "KIT=%~dp0..\kit"',
         'set "PY=%MOE_CACHE_PYTHON%"',
+        'if defined PY goto run',
+        'rem the kit''s own Python (PACKAGING-1753): the installed copy in ..\python\<VERSION>, then the kit''s python\; your Python only through MOE_CACHE_PYTHON',
+        'set "PYV="',
+        'if exist "%KIT%\python\VERSION" set /p PYV=<"%KIT%\python\VERSION"',
+        'if defined PYV if exist "%~dp0..\python\%PYV%\.moe-cache-complete" if exist "%~dp0..\python\%PYV%\python.exe" set "PY="%~dp0..\python\%PYV%\python.exe""',
+        'if defined PY goto run',
+        'if exist "%KIT%\python\python.exe" set "PY="%KIT%\python\python.exe""',
         'if defined PY goto run',
         'for /f "delims=" %%P in (''%SystemRoot%\System32\where.exe $PATH:py.exe 2^>nul'') do if not defined PY (',
         '  "%%~fP" -3 -c "import sys" >nul 2>nul && set "PY="%%~fP" -3"',
