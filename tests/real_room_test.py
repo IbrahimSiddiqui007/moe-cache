@@ -245,7 +245,8 @@ with contextlib.redirect_stdout(buf):
     mc.room_cmd(["--reset"])
     mc.room_cmd([])
 out = buf.getvalue()
-check("11.72 GiB" in out and "forgot 2 file(s)" in out and out.rstrip().endswith("nothing learned yet"), "F4: `moe_cache.py room` shows, `--reset` forgets, then there is nothing")
+after = out.split("forgot 2 file(s)")[-1]     # LAUNCHER-1725: on Windows the DXGI lines follow the learned part, so the check reads that part, not the last line
+check("11.72 GiB" in out and "forgot 2 file(s)" in out and "nothing learned yet" in after and "11.72 GiB" not in after, "F4: `moe_cache.py room` shows, `--reset` forgets, then there is nothing")
 
 # --- LAUNCHER-1154: labels and the "other programs moved" invalidation ---
 check(rr.const_label("ROOM_KEEP_S", "NEAR_ROOM_MIB") == "our-PC constants: ROOM_KEEP_S 30 d, NEAR_ROOM_MIB 1024 MiB" and set(rr.OUR_PC_CONSTANTS) >= {"GPU_PAGED_MIB", "NEAR_ROOM_MIB", "ROOM_KEEP_S", "OTHERS_MOVED_MIB"}, "1154: const_label names each figure as our-PC constant")
