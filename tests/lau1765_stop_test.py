@@ -82,6 +82,17 @@ with tempfile.TemporaryDirectory() as t:
     check([os.path.basename(g) for g in gone] == ["port-8001.json"], "sweep_dead removes only the dead launcher's plan file (got %s)" % gone)
     check(left == ["other.json", "port-8002.json", "port-8003.json", "port-8004.json", "port-8005.json"], "sweep_dead keeps live, pid-less, skipped, foreign and unreadable files (%s)" % left)
 check(pf.sweep_dead(os.path.join(HERE, "no-such-dir-1765")) == [], "sweep_dead on a missing folder returns [] (first start)")
+with tempfile.TemporaryDirectory() as t:           # Windows CI 51860053148: the plan file stayed after a graceful stop (content compare); now by launcher_pid
+    pth = os.path.join(t, "port-8600.json")
+    rec = {"schema": 1, "launcher_pid": os.getpid(), "x": float("nan")}        # NaN never equals itself: the old content compare kept such a file
+    pf.write(pth, rec); rec["later"] = 1                                        # and a rec changed after the write
+    pf.remove(pth, rec)
+    check(not os.path.exists(pth), "remove: this launcher's own file (its launcher_pid) goes, whatever the content")
+    pf.write(pth, {"schema": 1, "launcher_pid": d})
+    pf.remove(pth, {"schema": 1, "launcher_pid": os.getpid()})
+    check(os.path.exists(pth), "remove: a file of another launcher (other launcher_pid) stays")
+    pf.write(pth, {"schema": 1}); pf.remove(pth, {"schema": 1})
+    check(not os.path.exists(pth), "remove: a file without launcher_pid is still compared by content")
 
 src = "".join(open(os.path.join(HERE, "bin", n), encoding="utf-8").read() for n in ("moe_cache.py", "mcinc_loadrec.py"))
 check('rec["launcher_pid"] = os.getpid()' in src and "pf.sweep_dead(os.path.dirname(path), skip=path)" in src,

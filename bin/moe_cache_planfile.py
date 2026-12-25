@@ -446,10 +446,14 @@ def sweep_dead(plans_dir, skip=None):
 
 
 def remove(path, rec):
-    """Delete the file when it is still the one this launcher wrote (a newer server on the same port keeps its own)."""
+    """Delete the file when it is still the one this launcher wrote (a newer server on the same port keeps its own). LAUNCHER-1765: a file with
+    launcher_pid is this launcher's when the pid is ours (the whole-content compare failed on the Windows CI runner: the file stayed after a graceful
+    stop); a file without it (older launcher, --plan-file) is compared by content as before."""
     try:
         with open(path, encoding="utf-8") as f:
-            if json.load(f) == json.loads(json.dumps(rec)):
-                os.unlink(path)
+            cur = json.load(f)
+        mine = cur.get("launcher_pid") == os.getpid() if isinstance(cur, dict) and "launcher_pid" in cur else cur == json.loads(json.dumps(rec))
+        if mine:
+            os.unlink(path)
     except (OSError, ValueError):
         pass

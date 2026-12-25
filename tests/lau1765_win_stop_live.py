@@ -58,6 +58,12 @@ time.sleep(2)
 text = "\n".join(lines)
 check("stop asked (control page or on-demand listener)" in text, "the launcher said the stop line")
 check(plan is not None and not os.path.exists(plan), "its plan file is gone (atexit ran)")
+if plan and os.path.exists(plan):                  # diagnosis for the CI log: whose file is it, and was it rewritten after the start
+    try:
+        cur = json.load(open(plan, encoding="utf-8"))
+        print("  plan file left: launcher_pid %s (launcher was %d), keys %s, mtime %.1f s after the start" % (cur.get("launcher_pid"), p.pid, sorted(cur)[:12], os.path.getmtime(plan) - t0))
+    except Exception as e:
+        print("  plan file left, unreadable: %r" % e)
 left = [k for k in kids if running(k)]
 check(not left, "no llama-server left (%s)" % left)
 if p.poll() is None or left:                 # cleanup of this test's own processes only, by PID
