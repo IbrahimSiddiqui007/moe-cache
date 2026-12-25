@@ -36,7 +36,7 @@ int wmain(void) {
                    "moe-cache.exe starts the moe-cache control page (the same as moe-cache.bat) and passes its arguments on.\n"
                    "  moe-cache.exe --version   print the version and exit\n"
                    "  moe-cache.exe --help      print this and exit\n"
-                   "The command line is python bin\\moe_cache.py (python bin\\moe_cache.py --help lists the commands).\n", MC_VERSION);
+                   "The command line is python\\python.exe bin\\moe_cache.py (add --help to list the commands).\n", MC_VERSION);
             return 0;
         }
     }
