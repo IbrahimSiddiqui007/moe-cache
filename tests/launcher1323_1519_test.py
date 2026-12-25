@@ -11,6 +11,7 @@ R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(R, "planner")); sys.path.insert(0, os.path.join(R, "bin")); sys.path.insert(0, os.path.join(R, "tests"))
 import gguf_plan
 import moe_cache as mc
+from no_core_dump import PRELUDE  # fakes that kill themselves write no core dump: tests/no_core_dump.py
 bad = 0
 MiB = 1 << 20
 
@@ -246,7 +247,7 @@ del os.environ["LLAMA_ARG_DEVICE"]
 part_ls = os.path.join(tmp, "partls"); open(part_ls, "w").write("#!/bin/sh\necho 'Available devices:'\necho '  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)'\nexit 3\n"); os.chmod(part_ls, 0o755)
 mc._LIST_DEVICES_CACHE.pop(part_ls, None)
 check(mc.list_devices(part_ls) == "" and part_ls not in mc._LIST_DEVICES_CACHE, "a probe that exited with an error (even with a device row printed) is unknown, not cached")
-crash_ls = os.path.join(tmp, "crashls"); open(crash_ls, "w").write("#!/bin/sh\necho 'Available devices:'\necho '  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)'\nkill -SEGV $$\n"); os.chmod(crash_ls, 0o755)
+crash_ls = os.path.join(tmp, "crashls"); open(crash_ls, "w").write(f"#!{sys.executable}\n" + PRELUDE + "import os, signal\nprint('Available devices:')\nprint('  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)', flush=True)\nos.kill(os.getpid(), signal.SIGSEGV)\n"); os.chmod(crash_ls, 0o755)
 mc._LIST_DEVICES_CACHE.pop(crash_ls, None)
 check("15900 MiB free" in mc.list_devices(crash_ls), "a complete list followed by a crash at exit is kept (LAUNCHER-1471)")
 
@@ -314,7 +315,7 @@ _note = mc.list_devices_crash_note("llama-server", 139, ROCM)
 check(_note is not None and "stricter" in _note, "L2: the crash-at-exit note says the Linux fallback does not use that list")
 # L3: a real crashing probe through Machine.list_devices into gpu_stage
 _cd = tempfile.mkdtemp(); _cs = os.path.join(_cd, "crash_server")
-open(_cs, "w").write("#!/bin/sh\nif [ \"$1\" = --list-devices ]; then printf 'Available devices:\\n  ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)\\n'; kill -SEGV $$; fi\nexit 0\n")
+open(_cs, "w").write(f"#!{sys.executable}\n" + PRELUDE + "import os, signal, sys\nif sys.argv[1:2] == ['--list-devices']:\n    print('Available devices:')\n    print('  ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 15900 MiB free)', flush=True)\n    os.kill(os.getpid(), signal.SIGSEGV)\n")
 os.chmod(_cs, 0o755)
 mc._LIST_DEVICES_CACHE.clear(); mc._LIST_DEVICES_RC.clear()
 _mach = mc.Machine() if hasattr(mc, "Machine") else None

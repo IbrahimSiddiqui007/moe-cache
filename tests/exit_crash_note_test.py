@@ -8,6 +8,7 @@ import contextlib, io, os, signal, subprocess, sys, tempfile, atexit, shutil
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
 import moe_cache as mc  # noqa: E402
+from no_core_dump import PRELUDE  # noqa: E402  (fakes that kill themselves write no core dump: tests/no_core_dump.py)
 
 fails = []
 def check(ok, what):
@@ -17,7 +18,7 @@ def check(ok, what):
 
 tmp = tempfile.mkdtemp(); atexit.register(lambda: shutil.rmtree(tmp, ignore_errors=True))
 FAKE = os.path.join(tmp, "fake-server.py")
-open(FAKE, "w").write("import os, signal, sys, time\nsig = getattr(signal, sys.argv[1])\nprof = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+open(FAKE, "w").write(PRELUDE + "import os, signal, sys, time\nsig = getattr(signal, sys.argv[1])\nprof = sys.argv[2] if len(sys.argv) > 2 else ''\n"
                       "def die(*a):\n    if prof:\n        open(prof, 'w').write('profile')\n    signal.signal(sig, signal.SIG_DFL); os.kill(os.getpid(), sig)\n"
                       "signal.signal(signal.SIGTERM, die)\nprint('ready', flush=True)\ntime.sleep(30)\n")
 
@@ -100,7 +101,7 @@ if os.name != "nt":
     check(DRV not in out_igpu and "was stopped" in out_igpu, "M1: two-device Intel+NVIDIA log with --device Vulkan0 (Intel) does NOT print the NVIDIA driver line")
     # critic_a2967d15397e L2: real run_child_once wiring with a fake two-device server (and L1 mid-run profile save)
     FAKE_CHILD = os.path.join(tmp, "fake_child.py")
-    open(FAKE_CHILD, "w").write(
+    open(FAKE_CHILD, "w").write(PRELUDE +
         "import os, signal, sys, time\n"
         "prof = os.environ.get('MOE_CACHE_PROFILE')\n"
         "def die(s, f):\n"

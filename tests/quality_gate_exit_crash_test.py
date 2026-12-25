@@ -5,6 +5,7 @@ import os, shutil, stat, sys, tempfile, types
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tools"))
 import quality_gate as qg      # noqa: E402
+from no_core_dump import PRELUDE  # noqa: E402  (fakes that kill themselves write no core dump: tests/no_core_dump.py)
 
 fails = 0
 def check(ok, what):
@@ -25,7 +26,7 @@ check(not qg.exit_crash_after_results(-9, KL, True), "SIGKILL: still a failure")
 d = tempfile.mkdtemp(prefix="qg-exit-")
 fake = os.path.join(d, "llama-perplexity")
 for crash_first in (False, True):
-    body = ("import os, signal, sys\n" + ("os.kill(os.getpid(), signal.SIGSEGV)\n" if crash_first else "") +
+    body = (PRELUDE + "import os, signal, sys\n" + ("os.kill(os.getpid(), signal.SIGSEGV)\n" if crash_first else "") +
             f"sys.stdout.write({KL!r}); sys.stdout.flush()\nos.kill(os.getpid(), signal.SIGSEGV)\n")
     open(fake, "w").write(f"#!{sys.executable}\n" + body)
     os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
@@ -40,7 +41,7 @@ for crash_first in (False, True):
     want = "exit 2" if crash_first else "used"
     check(got == want, f"run_ppl, fake binary {'crashes before printing' if crash_first else 'prints, then crashes'}: {got} (want {want})")
 # critic 94a80126 F3: crashes are counted per arm with a ceiling, and a candidate-only crash is not reported as the driver's
-body = f"import os, signal, sys\nsys.stdout.write({KL!r}); sys.stdout.flush()\nos.kill(os.getpid(), signal.SIGSEGV)\n"
+body = PRELUDE + f"import os, signal, sys\nsys.stdout.write({KL!r}); sys.stdout.flush()\nos.kill(os.getpid(), signal.SIGSEGV)\n"
 open(fake, "w").write(f"#!{sys.executable}\n" + body); os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
 qg.EXIT_CRASHES.clear(); qg.EXIT_CRASH_ARMS.clear(); qg.EXIT_CRASH_MAX = 1
 qg.run_ppl(a, "base.kld", True, {}, [], os.path.join(d, "kl_candidate.log"))
