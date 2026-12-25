@@ -85,11 +85,13 @@ def floor_ub(a):
     return b // 2 if b >= 2 else None
 
 
-def judge(kld, top, floor_kld, floor_top, kld_max, top_min):
+def judge(kld, top, floor_kld, floor_top, kld_max, top_min, absolute_only=False):
     """The verdict of one KL cell: the mode's excess over the floor when a floor arm ran (QUALITY-014: a KL that an f16 KV cache with only the micro-batch changed also reaches
     measures the model and text, not the KV type), else the absolute rule. -> (list of failures, absolute-rule failures for the continuity line)."""
     absolute = ([f"mean KLD {kld} > {kld_max}"] if kld > kld_max else []) + ([f"same top token {top} % < {top_min} %"] if top < top_min else [])
-    if floor_kld is None or floor_top is None:
+    if floor_kld is None or floor_top is None or absolute_only:
+        # TOOLS-1756 (critic compact-1 N3 on 25c0b56c, main 12-25): level exact is judged by the absolute rule only. "KL over the floor" forgives a
+        # candidate error up to the floor, and a stock floor (only -ub changed) is ~0.004 on Inkling 2 Mini, about 400x the exact limit of 1e-5
         return absolute, absolute
     f = []
     if kld - floor_kld > kld_max:
@@ -650,8 +652,12 @@ def main():
                 print("FAIL: could not read the floor result"); sys.exit(2)
             res.update(floor_kld=fkld, floor_top1=ftop, floor_ppl_ratio=fppl, floor_ub=fub, floor_arm=blabel, kld_over_floor=round(kld - fkld, 6), top1_under_floor=round(ftop - top, 3))
             print(f"   floor: mean KLD {fkld}, same top token {ftop} %, PPL ratio {fppl}; the mode is {kld - fkld:+.4f} KLD and {top - ftop:+.2f} points of top token against it")
-        fl, absolute = judge(kld, top, fkld, ftop, kld_max, top_min)
-        if fkld is not None:
+        exact_abs = a.level == "exact"
+        fl, absolute = judge(kld, top, fkld, ftop, kld_max, top_min, absolute_only=exact_abs)
+        res["rule"] = "absolute" if (exact_abs or fkld is None) else "floor"
+        if fkld is not None and exact_abs:
+            print(f"   level exact is judged by the absolute rule (KLD <= {kld_max}, top-1 >= {top_min} %); the floor is shown for scale only (TOOLS-1756)")
+        elif fkld is not None:
             print("   old absolute rule (kept for continuity): " + ("would fail: " + "; ".join(absolute) if absolute else "would pass"))
         fails.extend(fl)
     if not a.no_tasks:
