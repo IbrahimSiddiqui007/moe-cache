@@ -3,9 +3,10 @@
 # per-expert weight scales. Runs llama-bench with the plugin in cache mode, all experts on the CPU, and FAILS when the plugin's count
 # "weight-scaled expert ops run by the executor: N" is under MIN. Laptop / PC only: it needs a GGUF with expert scales (Inkling 2 Mini NVFP4 layers);
 # CI has none (tests/expert_scale_wiring_test.py checks the counter and the line exist).
-# usage: tests/exec_scaled_floor.sh LIB LLAMA_BENCH MODEL [MIN=100] [TOKENS=32]
+# usage: tests/exec_scaled_floor.sh LIB LLAMA_BENCH MODEL [MIN=1000] [TOKENS=32]
+# MIN 1000 = about half of the laptop count at tg32 (2013 on Inkling-2-Mini UD-Q2_K_XL, L26, plugin 70a647b1); PC twin: chainkit items_extra/ck_exec_scaled_floor.ps1
 set -u
-LIB=$1; LB=$2; MODEL=$3; MIN=${4:-100}; N=${5:-32}
+LIB=$1; LB=$2; MODEL=$3; MIN=${4:-1000}; N=${5:-32}
 LOG=$(mktemp); trap 'rm -f "$LOG"' EXIT
 env LD_PRELOAD="$LIB" MOE_CACHE_PRELOAD=1 MOE_CACHE_GGUF="$MODEL" MOE_CACHE_SIZE_GIB=auto MOE_CACHE_GPU_MIN_TOKENS=0 MOE_CACHE_STATS=1 \
   "$LB" -m "$MODEL" -ngl 99 --n-cpu-moe 99 -fa 1 -p 0 -n "$N" -r 1 -o md > /dev/null 2> "$LOG"; rc=$?
