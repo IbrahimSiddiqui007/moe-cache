@@ -90,6 +90,41 @@ for _dflt in (True, False):
     check(not on and say and "runs as you gave it" in why and "drafting off" not in why, f"DEFAULTS-1703 (engine-b2-1): your own --spec-type on a MoE model (build default {'on' if _dflt else 'off'}): not called off; it runs as you gave it")
 mc.NGRAM_DEFAULT_ON = False
 on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own --spec-type"})
+check(not on and say and "your --spec-type wins over --ngram" in why, "DEFAULTS-1703 (compact-1 N2): --ngram with your own --spec-type: said that --ngram is not used")
+import types
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={})
+check(_a.mtp is False, "DEFAULTS-1703 (main N1): --ngram turns the MTP default off")
+_said = []; _rs = mc.say; _rw = mc.mtp_will_run
+mc.say = lambda m, err=False: _said.append(m)
+for _will in (True, False):
+    _said.clear(); mc.mtp_will_run = lambda *x, **k: _will
+    _a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+    mc.ngram_over_mtp(_a, [], env={}, ls="ls", model="m.gguf")
+    check(_a.mtp is False and (any("MTP off because you asked for --ngram" in x for x in _said) == _will), f"DEFAULTS-1703 (main N1): the MTP-off line is said only when MTP would have run (would run: {_will}; said: {_said})")
+mc.say, mc.mtp_will_run = _rs, _rw
+_a = types.SimpleNamespace(ngram=None, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, [], env={"MOE_CACHE_NGRAM": "1"})
+check(_a.mtp is False, "DEFAULTS-1703 (main N1): MOE_CACHE_NGRAM=1 turns the MTP default off")
+_a = types.SimpleNamespace(ngram=True, mtp=True, exact=False, stock=False)
+try:
+    mc.ngram_over_mtp(_a, [], env={}); _ref = None
+except SystemExit as e:
+    _ref = str(e)
+check(_ref and "--mtp and --ngram both" in _ref, f"DEFAULTS-1703 (main N1): --mtp with --ngram: refused, said ({str(_ref)[:80]})")
+for _kw, _lab in ((dict(ngram=None, mtp=None), "no --ngram"), (dict(ngram=True, mtp=False), "--no-mtp"), (dict(ngram=True, mtp=None, exact=True), "--exact")):
+    _a = types.SimpleNamespace(**{"exact": False, "stock": False, **_kw}); _m = _a.mtp
+    mc.ngram_over_mtp(_a, [], env={})
+    check(_a.mtp == _m, f"DEFAULTS-1703: MTP untouched with {_lab}")
+_a = types.SimpleNamespace(ngram=True, mtp=None, exact=False, stock=False)
+mc.ngram_over_mtp(_a, ["--spec-type", "draft-mtp"], env={})
+check(_a.mtp is None, "DEFAULTS-1703: a --spec-type of yours wins: MTP default untouched")
+import moe_cache_planfile as _pf
+_src = open(_pf.__file__).read()
+check("counted in the expert placement" in _src and "ngram_moe_bytes" in _src and "ngram_moe_bytes" in open(mc.__file__).read().split("def gpu_room_inputs", 1)[1][:3000],
+      "DEFAULTS-1703 (compact-1 F1, source check): the MoE placement takes the n-gram buffers off its free figure, and the plan file says so")
+mc.NGRAM_DEFAULT_ON = False
+on, why, say = mc.ngram_decide(True, {**base, "user_spec": "your own --spec-type"})
 check(not on and say, "--ngram with your own spec-type: refused, and said")
 
 # ---- 2. the user's own speculation, every spelling (review F7) ----
@@ -238,6 +273,8 @@ with tempfile.TemporaryDirectory() as tmp:
     mo = os.path.join(tmp, "moe.gguf"); make_qwen3(mo, arch="qwen3moe")
     o, c, r = go(mo, ["--ngram"])
     check("ngram-simple" in c, "another architecture, dense: on (DEFAULTS-1613 widening; the test file has no expert tensors)")
+    o, c, r = go(q, ["--cpu-only"])
+    check("n-gram drafting off: --cpu-only" in o, "DEFAULTS-1703 (compact-1 F2): --cpu-only: the n-gram line is printed")
     o, c, r = go(q, ["--ngram"], flag="--plan-json")
     import json
     js = json.loads(r["stdout"][r["stdout"].index("{"):])
