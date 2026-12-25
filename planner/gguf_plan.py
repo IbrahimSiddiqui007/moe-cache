@@ -82,8 +82,12 @@ _DISK_CACHE_DATA = None
 _DISK_CACHE_MAX = 64
 
 
+_OFF_WORDS = ("0", "off", "false", "no")
+
+
 def _gguf_cache_file():
-    if os.environ.get("MOE_CACHE_LOAD_RECORD") in ("0", "off", "false", "no"):
+    # MOE_CACHE_GGUF_CACHE=0: this cache's own off switch (rule 6); MOE_CACHE_LOAD_RECORD=0 keeps turning it off too
+    if os.environ.get("MOE_CACHE_GGUF_CACHE", "").strip().lower() in _OFF_WORDS or os.environ.get("MOE_CACHE_LOAD_RECORD") in _OFF_WORDS:
         return None
     base = os.environ.get("XDG_CACHE_HOME") or (
         os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "moe-cache")
@@ -119,6 +123,9 @@ def _disk_cache_save(key_str, tensors):
     if not isinstance(d, dict):
         d = {"v": 1, "t": {}}
     t = d["t"]
+    path_part = key_str.rsplit("|", 2)[0] + "|"
+    for k in [k for k in t if k.startswith(path_part) and k != key_str]:
+        t.pop(k, None)              # an older (size, mtime) of the same file is stale: drop it rather than keep it until the cap
     t[key_str] = tensors
     if len(t) > _DISK_CACHE_MAX:
         for k in list(t.keys())[:-_DISK_CACHE_MAX]:
@@ -191,6 +198,20 @@ def model_key(path):
 _TENSORS = {}
 
 
+def _cache_entry_ok(hit):
+    """A disk-cache entry -> [(name, size)] only if every item is [str, int >= 0]; anything else (a damaged or hand-edited file) -> None,
+    and the GGUF is read again: a bad entry must never give the planner wrong tensor sizes without a word (rule 8)."""
+    if not isinstance(hit, list) or not hit:
+        return None
+    out = []
+    for x in hit:
+        if not (isinstance(x, (list, tuple)) and len(x) == 2 and isinstance(x[0], str)
+                and isinstance(x[1], int) and not isinstance(x[1], bool) and x[1] >= 0):
+            return None
+        out.append((x[0], x[1]))
+    return out
+
+
 def read_tensors(path):
     """-> [(name, size_bytes)] for the tensors stored in this one file (kept per file, size and modification time: a launch reads it several times)."""
     st = os.stat(path)
@@ -199,9 +220,9 @@ def read_tensors(path):
     if k not in _TENSORS:
         sk = f"{ap}|{st.st_size}|{st.st_mtime_ns}"
         dc = _disk_cache_load()
-        hit = dc["t"].get(sk) if dc else None
-        if isinstance(hit, list):
-            _TENSORS[k] = [tuple(x) for x in hit]
+        hit = _cache_entry_ok(dc["t"].get(sk)) if dc else None
+        if hit is not None:
+            _TENSORS[k] = hit
         else:
             res = _read_tensors(path)
             _TENSORS[k] = res
