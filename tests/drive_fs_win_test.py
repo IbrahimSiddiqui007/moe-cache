@@ -28,4 +28,16 @@ calls.clear()
 pk.disk_kind = lambda p: calls.append(p) or None
 os.remove(os.path.join(tmp, "drive-kind.json"))
 check(mc.cached_disk_kind(f) is None and mc.cached_disk_kind(f) is None and len(calls) == 1, "cached_disk_kind: an unknown answer is kept too (PowerShell asked once)")
+# the cache folder cannot be made: the kind found is still returned (critic 7b5a8538 L7)
+import shutil
+shutil.rmtree(tmp, ignore_errors=True)
+mc.CACHE_DIR = os.path.join(tmp, "x")
+pk.disk_kind = lambda p: "HDD"
+_mk = os.makedirs
+def _boom(*a, **k): raise OSError("read-only")
+os.makedirs = _boom
+try:
+    check(mc.cached_disk_kind(f) == "HDD", "cached_disk_kind: the cache folder cannot be made: the kind is still returned")
+finally:
+    os.makedirs = _mk
 sys.exit(1 if fails else 0)

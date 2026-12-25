@@ -974,6 +974,7 @@ def cached_disk_kind(path):
         k = disk_kind(path)
         if letter:
             try:
+                tmp = None
                 d = d if isinstance(d, dict) else {}
                 d[letter] = {"kind": k or "unknown", "t": time.time()}
                 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -983,7 +984,8 @@ def cached_disk_kind(path):
                 os.replace(tmp, f)
             except OSError:
                 try:
-                    os.remove(tmp)
+                    if tmp:
+                        os.remove(tmp)
                 except OSError:
                     pass                                             # a failed write keeps the answer
         return k
