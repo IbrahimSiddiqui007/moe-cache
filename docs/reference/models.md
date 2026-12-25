@@ -2,6 +2,8 @@
 
 `python bin/moe_cache.py pick` applies these rules for your machine; `python bin/moe_cache.py models` lists the catalogue below for your PC (fits / tight / no, size, downloaded or not; `--all` adds the ones that do not fit, `--json` for scripts).
 
+One file from two quantisations of one model (the layers that stay in memory from one, the streamed ones from the other): [stitched GGUF](stitched-gguf.md).
+
 ## The catalogue
 
 One file, [`models.json`](../../models.json), holds every model moe-cache recommends: files with sizes and sha256, Hugging Face repo and revision, licence, uses, the fit thresholds and the measured numbers (each with machine, date and source). `pick`, `launch`, `models`, this table (`tools/gen_models_md.py`) and `tools/check_model_links.py` all read it. **fits** = it runs on your PC and we measured a machine like it; **tight** = it runs but is outside what we measured (smaller PC, longer context, untested use or drive); **no** = will not run (too little memory or VRAM, a hard disk, llama.cpp too old, wrong use). The fit rule is `fit()` in `bin/moe_cache_pick.py`, built from the launcher's memory cap (RAM minus max(4 GiB, 12.5 %)) and the planner's KV size.
