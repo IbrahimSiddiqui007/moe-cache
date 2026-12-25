@@ -6879,6 +6879,11 @@ def real_room_stage(a, g, machine):
         total, driver = float(g[3]), float(g[2])
         REAL_ROOM.clear(); REAL_ROOM["device"] = g[1]
         others = others_dedicated_mib(machine.gpu_process_text())
+        try:
+            import win_counters as wc_
+            how = {"native": ", Windows counters read natively", "PowerShell": ", Windows counters read through PowerShell"}.get(wc_.LAST_SOURCE[0], "")     # LAUNCHER-1725 (R19): which reader answered
+        except Exception:
+            how = ""
         learn = enabled()                                  # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays)
         if not learn:
             REAL_ROOM.pop("device")
@@ -6898,7 +6903,7 @@ def real_room_stage(a, g, machine):
                 say(f"moe-cache: GPU room: the card has {pre / 1024:.1f} GiB of room now, more than the {ceil_ / 1024:.1f} GiB learned {_age_text(ci[1])} ago: that ceiling is dropped ({const_label('NEAR_ROOM_MIB')}; MOE_CACHE_LEARN_ROOM=0 turns the learning off)")
                 ceil_ = None
         if others is None:
-            say("moe-cache: GPU room: the other programs' GPU memory use could not be read (Windows counters): planning with llama-server's free figure as before")
+            say("moe-cache: GPU room: the other programs' GPU memory use could not be read (Windows counters, natively and through PowerShell): planning with llama-server's free figure as before")
             if ceil_ and ceil_ < driver - 256:
                 a.room_gib = ceil_ / 1024
                 a.room_fresh = False          # placement-1: a learned ceiling, not a fresh measurement
@@ -6931,7 +6936,7 @@ def real_room_stage(a, g, machine):
             return
         # LAUNCHER-1480 (R22): said whenever the room replaces the driver's figure; with under 1 GiB held by others it was silent
         say(f"moe-cache: GPU room: planning with {a.room_gib:.2f} GiB, not llama-server's {driver / 1024:.2f} GiB (the desktop and other programs hold {others / 1024:.1f} GiB of the card's "
-            f"{total / 1024:.1f} GiB: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
+            f"{total / 1024:.1f} GiB{how}: {which}, minus a {ROOM_RESERVE_MIB} MiB reserve for their growth); --vram GiB sets it by hand")
     except Exception:
         pass
 

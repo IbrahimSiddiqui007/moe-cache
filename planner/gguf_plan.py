@@ -1055,6 +1055,12 @@ ROOM_RESERVE_MIB = 300      # kept free below the card's size minus the other pr
 
 
 def counters_text(pid=None, timeout=8):
+    """LAUNCHER-1725: the native read first (planner/win_counters.py, PDH through ctypes, no PowerShell start), else _counters_text_ps. '' when both fail."""
+    import win_counters as wc
+    return wc.read([wc.PROC_DEDICATED, wc.ADAPTER_DEDICATED], lambda: _counters_text_ps(pid, timeout))
+
+
+def _counters_text_ps(pid=None, timeout=8):
     """One PowerShell read of '\\GPU Process Memory(*)' Dedicated Usage and, in the same read, '\\GPU Adapter Memory(*)' Dedicated Usage ('path|value;...', the format others_dedicated_mib
     reads; the adapter counter is the card's own total, the figure that caps the sum of the processes). '' when the process read fails."""
     pat = f"pid_{pid}_*" if pid else "*"
