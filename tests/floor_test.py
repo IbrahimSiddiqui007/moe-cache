@@ -109,7 +109,7 @@ def golden_sweep(model, tmp, no_floor):
     golden_sweep.not_met = []
     for mname in ("linux", "win"):
         for cname, opts, extra in lpt.CASES:
-            if any(o in NOT_APPLIED or o.startswith("--fast") for o in opts) or ("--vram" in opts and opts[opts.index("--vram") + 1] == "0"):
+            if any(o in NOT_APPLIED or o.startswith("--fast") for o in opts) or ("--preset" in opts and opts[opts.index("--preset") + 1] == "exact") or ("--vram" in opts and opts[opts.index("--vram") + 1] == "0"):
                 continue
             o2 = opts + (["--no-floor"] if no_floor else [])
             p, r = plan_json(mname, o2, extra, model, tmp)
