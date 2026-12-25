@@ -9,6 +9,7 @@
 #   README_WINDOWS.txt            what to install and the first commands
 #   ggml-moe-cache-api3.dll       for llama.cpp with ggml 0.26 - 0.29 (b11669 to b12207, the older kits); -api4.dll for ggml 1.0 (Inkling 2 pin); -api2.dll for ggml 0.25
 #   bin\ planner\ ui\ tools\ profiles\ docs\ LICENSE   the launcher, the page and what they read (Python 3.8+, standard library only)
+#   python\                       python.org's Windows embeddable Python (pinned in tools/win_python_pin.txt; PACKAGING-1753): no Python install needed
 #   llama\                        the llama.cpp Vulkan build (b13565, MIT) so a friend downloads one zip: our patched build (patches built in, all off) when LLAMA_PATCHED_WIN_DIR is set, else the official one
 set -e
 cd "$(dirname "$0")/.."
@@ -67,6 +68,16 @@ elif [ "${MOE_CACHE_KIT_NO_LLAMA:-0}" != 1 ]; then
   cp "$CD/LICENSE-llama.cpp-$LLAMA_TAG.txt" "$K/llama/LICENSE-llama.cpp.txt"
   printf 'Official llama.cpp %s Vulkan build for Windows x64, unmodified (%s, sha256 %s), from\r\nhttps://github.com/ggml-org/llama.cpp/releases/tag/%s\r\nLicence: MIT (LICENSE-llama.cpp.txt). moe-cache finds it here; set LLAMA_SERVER to use another build.\r\n' \
     "$LLAMA_TAG" "$LLAMA_ZIP" "$LLAMA_SHA" "$LLAMA_TAG" > "$K/llama/README-moe-cache.txt"
+fi
+# PACKAGING-1753: the kit brings its own Python (python.org's Windows embeddable zip, pinned in tools/win_python_pin.txt with its sha256) in python\,
+# isolated by its ._pth (tools/win_kit_python.py); MOE_CACHE_KIT_NO_PYTHON=1 builds the kit without it (a system Python is then needed, as before)
+if [ "${MOE_CACHE_KIT_NO_PYTHON:-0}" != 1 ]; then
+  read -r PY_VER PY_URL PY_SHA <<<"$(python3 "$X/tools/win_kit_python.py" pin)" && [ -n "$PY_SHA" ] || { echo "FAIL: tools/win_python_pin.txt"; exit 1; }
+  PC="${LLAMA_ZIP_CACHE:-$X}"; mkdir -p "$PC"; [ -O "$PC" ] && [ ! -L "$PC" ] || { echo "FAIL: $PC is not a folder you own (set LLAMA_ZIP_CACHE to one)"; exit 1; }
+  chmod go-w "$PC"; PZ="$PC/python-$PY_VER-embed-amd64.zip"
+  "$X/tools/ci/fetch.sh" "$PY_URL" "$PZ" "$PY_SHA" || exit 1
+  echo "$PY_SHA  $PZ" | sha256sum -c - >/dev/null || { echo "FAIL: the Python embeddable zip's sha256 does not match tools/win_python_pin.txt"; exit 1; }
+  python3 "$X/tools/win_kit_python.py" unpack "$PZ" "$K" || exit 1
 fi
 # every module of the kit's bin\ imports from there alone (nothing from the repository): catches a launcher file left out of the copy above
 ( cd "$K/bin" && XDG_CACHE_HOME="$X/xdg" python3 -I -c "import sys; sys.path.insert(0, '.'); import moe_cache, moe_cache_logclass, moe_cache_ui, moe_cache_on_demand, moe_cache_pick, moe_cache_pack, moe_cache_model, moe_cache_launch" ) \

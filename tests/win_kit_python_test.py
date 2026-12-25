@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""PACKAGING-1753 P1: the Windows kit's own Python (tools/win_kit_python.py, tools/win_python_pin.txt, tools/make_windows_kit.sh). Linux, no download:
+a fake embeddable zip stands in for python.org's. The real zip and its ._pth isolation are proven in Windows CI (P3)."""
+import os
+import sys
+import tempfile
+import zipfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "tools"))
+import win_kit_python as wk  # noqa: E402
+
+fails = 0
+
+
+def check(ok, what):
+    global fails
+    print(("  ok   " if ok else "  FAIL ") + what)
+    fails += 0 if ok else 1
+
+
+def fake_zip(path, t="315", extra=(), drop=()):
+    names = ["python.exe", "pythonw.exe", f"python{t}.dll", f"python{t}.zip", "LICENSE.txt", f"python{t}._pth", *extra]
+    with zipfile.ZipFile(path, "w") as z:
+        for n in names:
+            if n not in drop:
+                z.writestr(n, "import site\n" if n.endswith("._pth") else "x")
+
+
+def raises(fn, text):
+    try:
+        fn()
+    except wk.KitError as e:
+        return text in str(e)
+    return False
+
+
+# the committed pin
+ver, url, sha = wk.read_pin()
+check(url == f"https://www.python.org/ftp/python/{ver}/python-{ver}-embed-amd64.zip" and len(sha) == 64, f"the pin file is VERSION URL SHA256 of python.org's embeddable zip ({ver})")
+with tempfile.TemporaryDirectory() as d:
+    def pin(text):
+        p = os.path.join(d, "pin.txt"); open(p, "w").write(text); return p
+    check(raises(lambda: wk.read_pin(pin("# c\n")), "exactly one pin line"), "a pin file with no line is refused")
+    check(raises(lambda: wk.read_pin(pin("3.15.3 https://example.com/x.zip " + "a" * 64 + "\n")), "the URL must be"), "a pin URL that is not python.org's zip of that version is refused")
+    check(raises(lambda: wk.read_pin(pin("3.15.0rc1 https://www.python.org/ftp/python/3.15.0rc1/python-3.15.0rc1-embed-amd64.zip " + "a" * 64 + "\n")), "final CPython"), "a pre-release is refused")
+    check(raises(lambda: wk.read_pin(pin(f"{ver} {url} abc\n")), "not a sha256"), "a short sha256 is refused")
+
+    # unpack: layout, ._pth replaced (no 'import site'), isolation lines
+    z = os.path.join(d, "py.zip"); fake_zip(z)
+    kit = os.path.join(d, "kit"); os.makedirs(kit)
+    pydir = wk.unpack(z, kit, "3.15.3")
+    pth = open(os.path.join(pydir, "python315._pth"), encoding="utf-8", newline="").read()
+    lines = [l for l in pth.split("\r\n") if l and not l.startswith("#")]
+    check(lines == ["python315.zip", ".", "..\\bin", "..\\planner"], f"._pth: stdlib zip, python\\, ..\\bin, ..\\planner ({lines})")
+    check("import site" not in pth and "\r\n" in pth, "._pth: no 'import site' (no site-packages, no user site), Windows line ends")
+    check(wk.layout_problems(pydir, "3.15.3") == [], "a complete python\\ has no layout problem")
+    check(raises(lambda: wk.unpack(z, kit, "3.15.3"), "already exists"), "unpacking twice into one kit is refused")
+
+    k2 = os.path.join(d, "k2"); os.makedirs(k2); z2 = os.path.join(d, "nolic.zip"); fake_zip(z2, drop=("LICENSE.txt",))
+    check(raises(lambda: wk.unpack(z2, k2, "3.15.3"), "LICENSE.txt missing"), "a zip without the PSF LICENSE.txt is refused")
+    k3 = os.path.join(d, "k3"); os.makedirs(k3); z3 = os.path.join(d, "old.zip"); fake_zip(z3, t="314")
+    check(raises(lambda: wk.unpack(z3, k3, "3.15.3"), "python315.dll missing"), "a zip of another version than the pin is refused")
+    k4 = os.path.join(d, "k4"); os.makedirs(k4); z4 = os.path.join(d, "evil.zip")
+    with zipfile.ZipFile(z4, "w") as zz:
+        zz.writestr("../escape.txt", "x")
+    check(raises(lambda: wk.unpack(z4, k4, "3.15.3"), "unsafe member"), "a zip member outside python\\ is refused")
+    check(not os.path.exists(os.path.join(d, "escape.txt")), "nothing was written outside the kit")
+
+# make_windows_kit.sh calls it, checks the sha256, and has the opt-out; the pin is not repeated anywhere else
+sh = open(os.path.join(HERE, "tools", "make_windows_kit.sh"), encoding="utf-8").read()
+check('tools/win_kit_python.py" pin' in sh and 'tools/win_kit_python.py" unpack "$PZ" "$K"' in sh, "make_windows_kit.sh reads the pin and unpacks through tools/win_kit_python.py")
+check('fetch.sh" "$PY_URL" "$PZ" "$PY_SHA"' in sh and 'sha256sum -c' in sh.split("PACKAGING-1753")[1], "make_windows_kit.sh fetches the zip with its sha256 and checks it again")
+check("MOE_CACHE_KIT_NO_PYTHON" in sh, "MOE_CACHE_KIT_NO_PYTHON=1 builds a kit without python\\ (the old path)")
+check(sh.index("tools/win_kit_python.py\" unpack") < sh.index("find \"$K\" -name __pycache__"), "python\\ is in place before the kit is zipped")
+check(sha not in sh, "the sha256 lives only in tools/win_python_pin.txt")
+
+print("win_kit_python tests: all passed" if not fails else f"win_kit_python tests: {fails} FAILED")
+sys.exit(1 if fails else 0)
