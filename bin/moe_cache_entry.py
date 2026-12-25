@@ -15,4 +15,4 @@ if _BIN not in sys.path:
 import moe_cache  # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(moe_cache.exit_status(moe_cache.main()))
+    sys.exit(moe_cache.run_cli())
