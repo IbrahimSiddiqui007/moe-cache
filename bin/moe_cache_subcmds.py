@@ -427,10 +427,16 @@ def check(argv, machine=None):
                 facts["disk"] = f"{du.free / 1e9:.0f} GB free of {du.total / 1e9:.0f} GB where the model is"
             except OSError:
                 pass
-            gbs = _mc.drive_read_speed(max(_mc.model_parts(a.model), key=os.path.getsize))
+            _big = max(_mc.model_parts(a.model), key=os.path.getsize)
+            gbs = _mc.drive_read_speed(_big)
+            _nd = _mc.drive_fs_problem(_big, gbs, remote=_mc._win_remote(_big))      # LAUNCHER-1758: a share or a memory-served file is no drive figure
+            if _nd:
+                gbs = None
             if gbs is not None:
                 facts["disk"] = facts.get("disk", "the model's drive") + f"; reads {gbs:.1f} GB/s"
-            if gbs is None:
+            if _nd:
+                warn("drive speed", f"not measured: {_nd}")
+            elif gbs is None:
                 warn("drive speed", "not measured: reads that bypass the file cache are not possible on this file")
             elif gbs < _mc.SLOW_DRIVE_GBS:
                 warn("drive speed", f"{gbs:.1f} GB/s (random 1 MiB reads, 4 s): a slow drive (SATA, hard disk or USB?); experts that miss the cache "

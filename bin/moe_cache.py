@@ -869,15 +869,76 @@ def model_parts(model):
     return [model]
 
 
-def loading_line(model):
+HDD_LOAD_GBS = (0.08, 0.2)   # assumed sequential read of a hard disk, GB/s: general figure, NOT measured on our machines (LAUNCHER-1758); only a hard disk (disk_kind) uses it
+
+
+def loading_line(model, kind=None):
     """CACHE-181: one line before llama-server starts: how much is read and a rough time. The range is from a slow SATA SSD (0.5 GB/s) to a fast NVMe
-    drive (3 GB/s); a file already in the OS page cache loads faster, so it is an upper bound for a cold load, not a promise."""
+    drive (3 GB/s); a file already in the OS page cache loads faster, so it is an upper bound for a cold load, not a promise.
+    LAUNCHER-1758: `kind` is disk_kind() ('SSD', 'HDD' or None); a hard disk gets its own, slower range (the SSD range would say a minute for what takes ten)."""
     try:
         gb = sum(os.path.getsize(f) for f in model_parts(model)) / 1e9
     except OSError:
         return "moe-cache: loading the model (size unknown); a first load of a big model can take minutes, the server prints when it is ready"
+    if kind == "HDD":
+        lo, hi = max(1, round(gb / HDD_LOAD_GBS[1])), max(2, round(gb / HDD_LOAD_GBS[0]))
+        return (f"moe-cache: loading {gb:.1f} GB from a hard disk, about {lo}-{hi} s on a cold start (assumed {HDD_LOAD_GBS[0]}-{HDD_LOAD_GBS[1]} GB/s, not measured; "
+                f"less when the file is already cached); the server prints when it is ready")
     lo, hi = max(1, round(gb / 3.0)), max(2, round(gb / 0.5))
     return f"moe-cache: loading {gb:.1f} GB, about {lo}-{hi} s on a cold start (fast NVMe to SATA SSD; less when the file is already cached); the server prints when it is ready"
+
+
+NOT_A_DRIVE_FS = {"nfs": "a network share", "nfs4": "a network share", "cifs": "a network share", "smb3": "a network share", "smbfs": "a network share",
+                  "9p": "a network or VM share", "virtiofs": "a VM share", "sshfs": "a network share", "fuse.sshfs": "a network share", "ceph": "a network share",
+                  "glusterfs": "a network share", "fuse.glusterfs": "a network share", "afs": "a network share",
+                  "tmpfs": "memory", "ramfs": "memory"}
+MAX_DRIVE_GBS = 16.0         # random 1 MiB reads above this are not a drive (a PCIe 5 NVMe reads about 14 GB/s sequential): the answer came from memory or a cache
+
+
+def fstype_of(path, mounts_text):
+    """The file system type of the longest mount point holding `path`, from /proc/mounts text; None when unknown (LAUNCHER-1758)."""
+    real, best = os.path.realpath(path), ("", None)
+    for line in mounts_text.splitlines():
+        f = line.split()
+        if len(f) < 3:
+            continue
+        mnt = f[1].replace("\\040", " ")
+        if (real == mnt or real.startswith(mnt.rstrip("/") + "/")) and len(mnt) > len(best[0]):
+            best = (mnt, f[2])
+    return best[1]
+
+
+def drive_fs_problem(path, gbs=None, mounts_text=None, remote=None):
+    """LAUNCHER-1758 (review CACHE-1746 R10): a sentence when the figure of drive_read_speed cannot describe a drive, else None. Three cases: the file system is
+    a network share or memory (Linux: the mount type; Windows: `remote`, GetDriveTypeW == DRIVE_REMOTE), or the figure is above MAX_DRIVE_GBS (btrfs / ZFS
+    accept O_DIRECT and answer from RAM)."""
+    why = None
+    if remote:
+        why = "a network share"
+    elif not WINDOWS:
+        try:
+            if mounts_text is None:
+                mounts_text = open("/proc/mounts", encoding="utf-8", errors="replace").read()
+            why = NOT_A_DRIVE_FS.get(fstype_of(path, mounts_text) or "")
+        except OSError:
+            pass
+    if why:
+        return f"this file is on {why}, so the figure is the speed of that, not of a drive"
+    if gbs is not None and gbs > MAX_DRIVE_GBS:
+        return f"{gbs:.0f} GB/s is more than any drive reads: the file system answered from memory"
+    return None
+
+
+def _win_remote(path):
+    """True when `path` is on a Windows network drive (GetDriveTypeW == DRIVE_REMOTE, 4); False elsewhere or when it cannot be asked."""
+    if not WINDOWS:
+        return False
+    try:
+        import ctypes
+        root = os.path.splitdrive(os.path.abspath(path))[0] + "\\"
+        return ctypes.windll.kernel32.GetDriveTypeW(root) == 4
+    except Exception:
+        return False
 
 
 def plugin_off_line(line):
@@ -12756,7 +12817,12 @@ def run_launch_plan(plan):
     if port_busy(port):
         raise SystemExit(f"moe-cache: port {port} is already in use (another llama-server, or on-demand: moe_cache.py on-demand --status); "
                          f"stop it or pick another with --port")
-    say(loading_line(model))      # CACHE-181: the first load of a big model is silent for minutes
+    try:
+        from moe_cache_pick import disk_kind as _dk
+        dkind = None if WINDOWS else _dk(model)     # Linux reads sysfs (fast); on Windows disk_kind starts PowerShell (about a second), so the SSD range stays there
+    except Exception:
+        dkind = None
+    say(loading_line(model, dkind))      # CACHE-181: the first load of a big model is silent for minutes
     preload_lazy()                # the HTTP openers (SSL context, CA certificates) and lazy modules, built here: never first inside the threads below (track 3 crash fix)
     pl = llama_patch_line(ls)     # the kit's patched llama.cpp says so (every patch built in and off); an official build prints nothing
     if pl:
