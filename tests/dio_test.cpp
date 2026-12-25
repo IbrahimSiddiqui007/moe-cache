@@ -130,6 +130,36 @@ int main() {
         std::vector<fake_job> cap = { { b, 0, 600, 0, true }, { b + 600, 600, 600, 0, true }, { b + 1200, 1200, 600, 0, true } };
         CHECK(mcdio::coalesce(cap, 1200, false) == 1 && cap.size() == 2 && cap[0].nb2 == 1200 && cap[1].nb2 == 600);
     }
+    // merge_views (scans): view neighbours merge in queue order; every merged read keeps the nodes coalesce() gave it (2fbbca74 dropped them:
+    // the experts stayed "loading" and the first graph hung, CI identity poisoned-reads step)
+    {
+        char * b = arena;
+        auto view = [b](const fake_job & j) { return j.dst >= b + 50000; };      // pretend everything from 50000 up lands in a file view
+        std::vector<fake_job> js = {
+            { b + 50000, 50000, 1000, 0, false }, { b + 51000, 51000, 1000, 0, false }, { b + 52000, 52000, 1000, 0, false },   // three view neighbours
+            { b + 60000, 60000, 1000, 0, false },                  // gap
+            { b + 1000, 1000, 1000, 0, false }, { b + 2000, 2000, 1000, 0, false },   // neighbours, not in a view: never merged here
+        };
+        for (size_t i = 0; i < js.size(); i++) { js[i].node = (int) i; }
+        std::vector<fake_job> a = js;
+        a[0].more = new std::vector<int>{ 10, 11 };             // coalesce() folded nodes 10 and 11 into read 0 already
+        a[1].more = new std::vector<int>{ 12 };                 // and node 12 into read 1 (merge_views takes it over and deletes it)
+        const size_t f = mcdio::merge_views(a, (size_t) 4 << 20, view);
+        CHECK(f == 2 && a.size() == 4);
+        CHECK(a[0].off == 50000 && a[0].nb2 == 3000 && a[0].node == 0);
+        CHECK(a[0].more && *a[0].more == (std::vector<int>{ 10, 11, 1, 12, 2 }));    // kept 10, 11; took over 1 and its 12; then 2
+        CHECK(a[1].node == 3 && !a[1].more && a[2].node == 4 && a[3].node == 5 && a[2].nb2 == 1000 && a[3].nb2 == 1000);
+        delete a[0].more;
+        std::vector<fake_job> c = js;                            // cap 2000: the first two merge, the third starts a new read
+        c[0].more = new std::vector<int>{ 10, 11 }; c[1].more = new std::vector<int>{ 12 };
+        CHECK(mcdio::merge_views(c, 2000, view) == 1 && c.size() == 5 && c[0].nb2 == 2000 && *c[0].more == (std::vector<int>{ 10, 11, 1, 12 }));
+        CHECK(c[1].node == 2 && !c[1].more);
+        delete c[0].more;
+        std::vector<fake_job> off = js;                          // cap 0: untouched, the existing lists stay where they were
+        off[0].more = new std::vector<int>{ 10, 11 }; off[1].more = new std::vector<int>{ 12 };
+        CHECK(mcdio::merge_views(off, 0, view) == 0 && off.size() == js.size() && off[0].more->size() == 2 && off[1].more->size() == 1);
+        delete off[0].more; delete off[1].more;
+    }
     close(fd);
     remove(path.c_str());
     free(arena);

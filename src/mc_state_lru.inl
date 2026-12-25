@@ -509,27 +509,13 @@
                         pjob.pk = pj;
                         rq.push_back(pjob);
                     }
-                    // Keep decode order and its first ready expert. For scans, batch adjacent
-                    // view ranges only within this group. A failed range invalidates every slice.
-                    const size_t cap = std::min(coalesce_bytes, (size_t) 4 << 20);
-                    for (size_t i = 0; i < jobs.size();) {
-                        io_job_t j = jobs[i++];
-                        std::unique_ptr<std::vector<int>> more;
-                        if (cur_scan && cap && !j.rtensor && is_view_job(j)) {
-                            while (i < jobs.size()) {
-                                const auto & next = jobs[i];
-                                if (next.rtensor || next.fdi != j.fdi || j.nb2 >= cap || next.nb2 > cap - j.nb2 ||
-                                    j.off + j.nb2 != next.off || j.dst + j.nb2 != next.dst || !is_view_job(next)) { break; }
-                                if (!more) { more.reset(new std::vector<int>()); }
-                                more->push_back(next.node);
-                                j.nb2 += next.nb2;
-                                coalesced++;
-                                ++i;
-                            }
-                        }
-                        j.more = more.get();
-                        rq.push_back(j);
-                        more.release(); // queue/reader now owns the additional completion flags
+                    // Scans: neighbouring view reads of this group merged in queue order (decode keeps its first ready expert). Every
+                    // merged read keeps the nodes coalesce() gave it in `more` (mcdio::merge_views; tests/dio_test.cpp).
+                    if (cur_scan) {
+                        coalesced += mcdio::merge_views(jobs, std::min(coalesce_bytes, (size_t) 4 << 20), [this](const io_job_t & j) { return is_view_job(j); });
+                    }
+                    for (const auto & j : jobs) {
+                        rq.push_back(j);      // the reader that dequeues it owns j.more
                     }
                 }
                 rq_cv.notify_all();

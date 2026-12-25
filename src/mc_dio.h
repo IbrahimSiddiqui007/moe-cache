@@ -86,4 +86,39 @@ size_t coalesce(std::vector<J> & jobs, size_t cap, bool keep_nodes) {
     return folded;
 }
 
+// Scans (long prompts): merge neighbouring file-view reads of one group, in queue order (not sorted: decode keeps its first ready expert),
+// up to `cap` bytes; is_view(j) says the read lands in a file view. A merged read KEEPS the `more` list coalesce() gave it and takes over
+// the merged read's node and that read's own `more` (then deleted): the reader clears every loading flag a queued read stands for.
+// (2fbbca74 set `more` to a fresh list here and dropped coalesce()'s: those experts stayed "loading" and the first graph waited for them
+// forever, CI identity poisoned-reads step, MOE_CACHE_DIRECT=1.) Returns how many reads were folded in.
+template <class J, class IsView>
+size_t merge_views(std::vector<J> & jobs, size_t cap, IsView is_view) {
+    if (!cap || jobs.size() < 2) { return 0; }
+    std::vector<J> out;
+    out.reserve(jobs.size());
+    size_t folded = 0;
+    for (size_t i = 0; i < jobs.size();) {
+        J j = jobs[i++];
+        if (!j.rtensor && is_view(j)) {
+            while (i < jobs.size()) {
+                const J & next = jobs[i];
+                if (next.rtensor || next.fdi != j.fdi || j.nb2 >= cap || next.nb2 > cap - j.nb2 ||
+                    j.off + j.nb2 != next.off || j.dst + j.nb2 != next.dst || !is_view(next)) { break; }
+                if (!j.more) { j.more = new std::vector<int>(); }
+                j.more->push_back(next.node);
+                if (next.more) {
+                    j.more->insert(j.more->end(), next.more->begin(), next.more->end());
+                    delete next.more;
+                }
+                j.nb2 += next.nb2;
+                folded++;
+                ++i;
+            }
+        }
+        out.push_back(j);
+    }
+    jobs.swap(out);
+    return folded;
+}
+
 }   // namespace mcdio
