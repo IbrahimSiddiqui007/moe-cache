@@ -21,6 +21,7 @@ import moe_cache_catalogue as catalogue  # noqa: E402
 import moe_cache_download as dl  # noqa: E402
 import moe_cache_lan as lan  # noqa: E402
 import moe_cache_concurrent as cc  # noqa: E402
+import moe_cache_stopevent as stopevent  # noqa: E402  (LAUNCHER-1765: graceful stop of the launcher on Windows)
 import moe_cache_monitor as monitor  # noqa: E402
 import moe_cache_logclass as logs  # noqa: E402
 from moe_cache_logclass import is_warning  # noqa: E402,F401
@@ -1614,8 +1615,10 @@ class Runner:
         if not p or p.poll() is not None:
             return
         self.state = "stopping"
-        if WINDOWS:
-            # a server on Windows is killed, so the plugin's save at exit never runs: ask for the usage profile first (as the launcher does)
+        if WINDOWS and stopevent.request_stop(p.pid, timeout=45, proc=p):
+            pass                             # LAUNCHER-1765: the launcher stopped itself (save request, server stop, its exit work)
+        elif WINDOWS:
+            # an older launcher (no stop event) or one that did not end in 45 s: ask for the usage profile, then TerminateProcess as before
             kid = child_pid(p.pid)
             if kid and self.profile:
                 mc.win_request_save(kid, self.profile, timeout=30)

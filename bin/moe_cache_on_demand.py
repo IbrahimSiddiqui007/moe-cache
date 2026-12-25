@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import moe_cache as mc  # noqa: E402
 mc.preload_lazy()      # this command's threads call mc.http(): the HTTP openers (SSL context) are built here, in the main thread, never first in a thread at exit (critic eb637984)
 from moe_cache_wintool import win_tool  # noqa: E402
+import moe_cache_stopevent as stopevent  # noqa: E402  (LAUNCHER-1765: graceful stop of the launcher on Windows)
 
 WINDOWS = mc.WINDOWS
 # server-type probes that llama-server answers with 404: answered the same while the model is stopped, so a probe does not load it
@@ -368,8 +369,10 @@ class Backend:
             self.state = "idle"
             return
         self.state = "stopping"
-        if WINDOWS:
-            # a server on Windows is killed, so the plugin's save at exit never runs: ask for the usage profile first (as the launcher does)
+        if WINDOWS and stopevent.request_stop(p.pid, timeout=45, proc=p):
+            pass                                 # LAUNCHER-1765: the launcher stopped itself (save request, server stop, its exit work)
+        elif WINDOWS:
+            # an older launcher (no stop event) or one that did not end in 45 s: ask for the usage profile, then TerminateProcess as before
             try:
                 from moe_cache_ui import child_pid
                 kid = child_pid(p.pid)

@@ -525,6 +525,21 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         threading.Thread(target=decide, daemon=True).start()
     if not WINDOWS:
         signal.signal(signal.SIGTERM, stop)        # at once after the start (DeepSeek d290e818 item 4): a SIGTERM from here on reaches the server
+    else:
+        def win_stop():
+            """LAUNCHER-1765: the GUI / on-demand stop (named event) instead of TerminateProcess on this launcher: save request, then the SIGTERM
+            path's own forward (the main loop terminates llama-server, kills it STOP_KILL_S later); this launcher lives on for its exit work."""
+            global STOP_ASKED
+            STOP_ASKED = True
+            if term["asked"]:
+                return
+            term["asked"] = True
+            note("moe-cache: stop asked (control page or on-demand listener): the usage profile is saved, then llama-server is stopped")
+            if env.get("MOE_CACHE_PROFILE") and p.poll() is None:
+                win_request_save(p.pid, env["MOE_CACHE_PROFILE"], timeout=30, proc=p)
+            term["at"] = time.monotonic()
+        import moe_cache_stopevent
+        moe_cache_stopevent.listen(win_stop)
     def fwd_int():
         """SERVER-1375: on Linux the server is in its own session, so the terminal's Ctrl-C does not reach it: the launcher passes each one on."""
         if own_group:
