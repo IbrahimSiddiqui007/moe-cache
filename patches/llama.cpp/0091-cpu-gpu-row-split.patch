@@ -84,10 +84,10 @@ index 24f11e8fb..f573e4164 100644
      target_compile_features(${GGML_CPU_NAME} PRIVATE c_std_11 cxx_std_17)
 diff --git a/ggml/src/ggml-cpu/cpu-gpu-split.cpp b/ggml/src/ggml-cpu/cpu-gpu-split.cpp
 new file mode 100644
-index 000000000..55b281b7f
+index 000000000..6103f7fd0
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/cpu-gpu-split.cpp
-@@ -0,0 +1,434 @@
+@@ -0,0 +1,485 @@
 +// CPU + GPU row split of the decode-time mat-vec on host-resident weights (moe-cache patch 0091).
 +//
 +// The CPU backend computes the first rows of a weight matrix, a GPU computes the last rows from the same host memory:
@@ -107,6 +107,7 @@ index 000000000..55b281b7f
 +#include <utility>
 +#include <cstring>
 +#include <mutex>
++#include <thread>
 +#include <unordered_map>
 +#include <unordered_set>
 +
@@ -142,6 +143,10 @@ index 000000000..55b281b7f
 +    int                   win_ops  = 0;
 +    double                win_cpu_us = 0, win_wait_us = 0;
 +    int                   hold     = 0;       // windows during which the share may not grow (after a decrease)
++    int                   floor_slow = 0;     // PATCH-1727: windows in a row at the floor share with the GPU still the slower half
++    int                   off_windows = 3;    // that many windows in a row = auto turns the split off (GGML_CPU_GPU_SPLIT_OFF_WINDOWS)
++    bool                  auto_off = false;   // auto turned the split off: every op runs on the CPU alone from then on
++    int64_t               stats_every = 0;    // PATCH-1727: GGML_CPU_GPU_SPLIT_STATS prints its line every this many ops too (a stopped server never reaches the exit line)
 +    int64_t               min_rows = 1024;
 +    ggml_backend_t        gpu      = nullptr;
 +    ggml_backend_dev_t    dev      = nullptr;
@@ -165,14 +170,21 @@ index 000000000..55b281b7f
 +    double  t_begin_us = 0, t_wait_us = 0, t_cpu_us = 0;
 +    std::chrono::steady_clock::time_point t_mark;
 +
++    void print_stats(const char * when) const {
++        if (n_ops <= 0) {
++            return;
++        }
++        fprintf(stderr, "cpu_gpu_split: %s: ops %lld, %s frac %.3f, begin %.1f us/op, cpu rows %.1f us/op, gpu wait after cpu done %.1f us/op\n",
++                when, (long long) n_ops, auto_off ? "auto off, share" : "share", frac, t_begin_us / n_ops, t_cpu_us / n_ops, t_wait_us / n_ops);
++        if (serial) {
++            fprintf(stderr, "cpu_gpu_split: serial GPU path %.1f us/op, %.2f GB/s of weights\n", t_gpu_us / n_ops, gpu_bytes / t_gpu_us / 1e3);
++        }
++    }
++
 +    ~state() {
 +        g_dead = true;
-+        if (stats && n_ops > 0) {
-+            fprintf(stderr, "cpu_gpu_split: ops %lld, final frac %.3f, begin %.1f us/op, cpu rows %.1f us/op, gpu wait after cpu done %.1f us/op\n",
-+                    (long long) n_ops, frac, t_begin_us / n_ops, t_cpu_us / n_ops, t_wait_us / n_ops);
-+            if (serial) {
-+                fprintf(stderr, "cpu_gpu_split: serial GPU path %.1f us/op, %.2f GB/s of weights\n", t_gpu_us / n_ops, gpu_bytes / t_gpu_us / 1e3);
-+            }
++        if (stats) {
++            print_stats("at exit");
 +        }
 +    }
 +};
@@ -210,7 +222,16 @@ index 000000000..55b281b7f
 +    if (m && *m) {
 +        s.min_rows = atoll(m);
 +    }
-+    s.stats  = getenv("GGML_CPU_GPU_SPLIT_STATS") != nullptr;
++    const char * sv = getenv("GGML_CPU_GPU_SPLIT_STATS");
++    s.stats  = sv != nullptr;
++    if (s.stats) {
++        const long long every = atoll(sv);
++        s.stats_every = every > 1 ? every : 8192; // "1" (or any non-number) = every 8192 ops plus the exit line
++    }
++    const char * ow = getenv("GGML_CPU_GPU_SPLIT_OFF_WINDOWS");
++    if (ow && atoi(ow) >= 1) {
++        s.off_windows = atoi(ow);
++    }
 +    s.serial = getenv("GGML_CPU_GPU_SPLIT_SERIAL") != nullptr;
 +
 +    if (getenv("GGML_CPU_GPU_SPLIT_TEST")) {
@@ -377,6 +398,9 @@ index 000000000..55b281b7f
 +// auto mode: every 64 ops compare the time the CPU waited for the GPU after it finished its own rows (wait) with its own
 +// compute time. wait above 5 % of the CPU time -> the GPU is the slower half, give it less; wait below 1 % -> the GPU
 +// is idle part of the time, give it more (but not right after a decrease). Steps of 0.025, share kept in 0.05..0.60.
++// PATCH-1727: at the 0.05 floor with the wait still above 5 % for off_windows windows in a row, the GPU half is slower even at its
++// smallest share (on the PC's Vulkan zero-copy path each op cost more than it saved): auto turns the split off for the rest of the
++// process, one line says so, and every op runs on the CPU alone (the same path as GGML_CPU_GPU_SPLIT unset).
 +void adapt(double cpu_us, double wait_us) {
 +    state & s = st();
 +    s.win_ops++; s.win_cpu_us += cpu_us; s.win_wait_us += wait_us;
@@ -384,6 +408,24 @@ index 000000000..55b281b7f
 +        return;
 +    }
 +    const double r = s.win_wait_us / (s.win_cpu_us > 1.0 ? s.win_cpu_us : 1.0);
++    if (r > 0.05 && s.frac <= 0.05 + 1e-9) {
++        s.floor_slow++;
++    } else {
++        s.floor_slow = 0;
++    }
++    if (s.floor_slow >= s.off_windows) {
++        s.win_ops = 0; s.win_cpu_us = 0; s.win_wait_us = 0;
++        std::lock_guard<std::mutex> lock(g_mutex);
++        s.auto_off = true;
++        s.frac = 0.0; // gpu_rows_for() gives 0 rows from now on: the CPU computes every row
++        free_plans();
++        fprintf(stderr, "cpu_gpu_split: auto: the GPU half was still the slower one at the 0.05 floor share (GPU wait %.0f %% of the CPU rows' time over the last 64 ops, %d windows in a row); split off, the CPU computes every row\n",
++                100.0 * r, s.off_windows);
++        if (s.stats) {
++            s.print_stats("auto off");
++        }
++        return;
++    }
 +    double f = s.frac;
 +    if (r > 0.05) {
 +        f -= 0.025; s.hold = 4;
@@ -509,6 +551,12 @@ index 000000000..55b281b7f
 +    state & s = st();
 +    pending * pd = (pending *) handle;
 +    const auto t1 = std::chrono::steady_clock::now();
++    if (s.test_mode) { // test mode only: GGML_CPU_GPU_SPLIT_TEST_GPU_DELAY_US plays a slow "GPU" (read per op, so a test can switch it on late)
++        const char * td = getenv("GGML_CPU_GPU_SPLIT_TEST_GPU_DELAY_US");
++        if (td && atoi(td) > 0) {
++            std::this_thread::sleep_for(std::chrono::microseconds(atoi(td)));
++        }
++    }
 +    ggml_backend_synchronize(s.gpu);
 +    const auto t2 = std::chrono::steady_clock::now();
 +    memcpy((float *) dst->data + pd->n_cpu, s.bounce_o, (size_t) pd->n_gpu * sizeof(float));
@@ -517,6 +565,9 @@ index 000000000..55b281b7f
 +    const double wait_us = std::chrono::duration<double, std::micro>(t2 - t1).count();
 +    s.t_cpu_us  += cpu_us;
 +    s.t_wait_us += wait_us;
++    if (s.stats_every > 0 && s.n_ops % s.stats_every == 0) {
++        s.print_stats("running");
++    }
 +    if (s.autoratio) {
 +        adapt(cpu_us, wait_us);
 +    }
@@ -675,10 +726,10 @@ index 3c61e1c06..49191b8f7 100644
      set(FP8_MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-models-fp8")
 diff --git a/tests/test-cpu-gpu-split.cpp b/tests/test-cpu-gpu-split.cpp
 new file mode 100644
-index 000000000..6bd7da524
+index 000000000..a13a43f70
 --- /dev/null
 +++ b/tests/test-cpu-gpu-split.cpp
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,152 @@
 +// moe-cache patch 0091: the CPU + GPU row split of the decode mat-vec must give the same answer as the plain CPU path, for every row,
 +// across share changes and a weight buffer that is freed and replaced. A second CPU backend plays the GPU (GGML_CPU_GPU_SPLIT_TEST=1),
 +// so this runs without a GPU. Exit code 0 = pass.
@@ -802,6 +853,29 @@ index 000000000..6bd7da524
 +        weights b = make_weights(GGML_TYPE_Q4_0, k, n, data2);
 +        for (int i = 0; i < 3; i++) compare("after reload", b.w, x, run(cpu, b.w, x));
 +        free_weights(b);
++    }
++
++    // PATCH-1727: a "GPU" that stays slower even at the 0.05 floor share: auto must turn the split off (no more split ops) and every
++    // answer must stay right. Runs last: the off state lasts for the rest of the process.
++    {
++        setenv("GGML_CPU_GPU_SPLIT_TEST_GPU_DELAY_US", "2000", 1);
++        weights w = make_weights(GGML_TYPE_Q4_0, k, n, data);
++        // from at most 0.60: about 22 windows of 64 ops down to the floor, then 3 at the floor = off; 2000 ops is ample
++        int64_t at_off = -1, prev = ops_done();
++        for (int i = 0; i < 2000; i++) {
++            std::vector<float> y = run(cpu, w.w, x);
++            if (i % 200 == 0 || i == 1999) compare("auto off", w.w, x, y);
++            const int64_t now = ops_done();
++            if (now == prev && at_off < 0) at_off = i;
++            prev = now;
++        }
++        CHECK(at_off >= 0, "auto off: the split never turned itself off with a GPU slower at the floor share");
++        const int64_t frozen = ops_done();
++        for (int i = 0; i < 50; i++) compare("after auto off", w.w, x, run(cpu, w.w, x));
++        CHECK(ops_done() == frozen, "auto off: split ops ran after the split was turned off (%lld more)", (long long) (ops_done() - frozen));
++        printf("  auto off after %lld loop ops\n", (long long) at_off);
++        free_weights(w);
++        unsetenv("GGML_CPU_GPU_SPLIT_TEST_GPU_DELAY_US");
 +    }
 +
 +    printf(g_fail ? "test-cpu-gpu-split: FAIL (%d)\n" : "test-cpu-gpu-split: PASS\n", g_fail);
