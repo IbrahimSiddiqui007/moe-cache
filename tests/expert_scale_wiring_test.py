@@ -22,7 +22,7 @@ ex = src("mc_exec.inl")
 el = re.search(r"bool exec_eligible\(state_t & s, ggml_cgraph \* cg\) \{(.*?)\n\}", ex, re.S)
 check(bool(el), "exec_eligible found")
 body = el.group(1) if el else ""
-m_scale = re.search(r"if \(!mcscale::exec_scale_ok\(nd, GGML_TYPE_F32\)( \|\| [^{]*)?\) \{[^}]*return false;", body, re.S)
+m_scale = re.search(r"if \(!mcscale::exec_scale_ok\(nd, GGML_TYPE_F32\)( \|\| [^{]*)?\) \{.*?\n            return false;", body, re.S)
 check(bool(m_scale), "exec_eligible: a MUL_MAT_ID whose scale the executor cannot apply returns false (mcscale::exec_scale_ok)")
 check(bool(m_scale) and "!scale_on_host(nd->src[3])" in m_scale.group(0) and "is_our_buft(ggml_backend_buffer_get_type(sc->buffer))" in ex, "exec_eligible: a scale not in host memory keeps the graph on llama.cpp (critic e6b7fc42 F6)")
 _fp = ex[ex.index("int exec_fuse_partner("):]
@@ -69,5 +69,11 @@ check("mcscale::scale_tensor_name(tn)" in st and "expert_layers.insert(" in st a
 check("expert executor's reader threads started" in st, "the reader-thread line says what it reports (B2)")
 check("--fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing" in ex and "--hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales" in ex, "--fast and --hybrid each say they do nothing for the layers with input scales")
 check("!s.input_scaled_layers.count(tp->layer)" in hy, "the bank gives layers with input scales no room (weight-scaled layers get room: 2.1)")
+_io = src("mc_state_io.inl")
+check("weight-scaled expert ops run by the executor: %llu" in _io and "s.exec_scaled_ops++" in ex, "the executor counts and prints its weight-scaled ops (tests/exec_scaled_floor.sh reads the line)")
+check(ex.count("graphs with it run on llama.cpp's own path (ENGINE-1652)") == 3, "every executor refusal of a scaled node says why (scale_b, type/shape, not on the host)")
+_fl = open(os.path.join(ROOT, "tests", "exec_scaled_floor.sh"), encoding="utf-8").read()
+check("weight-scaled expert ops run by the executor: [0-9]+" in _fl, "exec_scaled_floor.sh greps the plugin's exact line")
+
 print(f"expert_scale_wiring_test: {'FAIL' if fails else 'PASS'} ({len(fails)} failure(s))")
 sys.exit(1 if fails else 0)

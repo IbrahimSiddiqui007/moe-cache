@@ -436,6 +436,7 @@
                 fprintf(stderr, "moe-cache: executor ran %llu expert ops itself%s%s\n", (unsigned long long) exec_ops,
                         exec_check ? (std::string(", checked ") + std::to_string(exec_checked.load()) + ", mismatches " + std::to_string(exec_mismatch.load())).c_str() : "",
                         exec_fuse ? (std::string("; ") + std::to_string(exec_fused.load()) + " gate+up pairs as one pool job").c_str() : "");
+                fprintf(stderr, "moe-cache: weight-scaled expert ops run by the executor: %llu\n", (unsigned long long) exec_scaled_ops.load());     // ENGINE-1652: tests/exec_scaled_floor.sh reads it
                 fprintf(stderr, "moe-cache: executor stepped aside (all resident) in %llu graphs; %llu of them waited for experts still loading\n",
                         (unsigned long long) stepaside_graphs, (unsigned long long) stepaside_waits);
             }

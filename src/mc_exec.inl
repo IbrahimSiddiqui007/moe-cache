@@ -263,6 +263,16 @@ bool exec_eligible(state_t & s, ggml_cgraph * cg) {
             return false;
         }
         if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32) || (nd->src[3] && !scale_on_host(nd->src[3]))) {
+            // main 12-25 (rule 8): a refusal says why, once per reason, so the executor can never fall back silently on scaled layers again (L24: 906 ops, no word)
+            static std::atomic<int> said_b{0}, said_shape{0}, said_dev{0};
+            if (nd->src[4]) {
+                if (said_b++ == 0) fprintf(stderr, "moe-cache: executor: %s carries an input scale (scale_b), which llama.cpp's CPU kernel never reads: graphs with it run on llama.cpp's own path (ENGINE-1652)\n", nd->name);
+            } else if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32)) {
+                if (said_shape++ == 0) fprintf(stderr, "moe-cache: executor: %s carries a weight scale of a type or shape it does not apply: graphs with it run on llama.cpp's own path (ENGINE-1652)\n", nd->name);
+            } else if (said_dev++ == 0) {
+                fprintf(stderr, "moe-cache: executor: the weight scale of %s is not in host memory (buffer %s): graphs with it run on llama.cpp's own path (ENGINE-1652)\n", nd->name,
+                        nd->src[3]->buffer ? ggml_backend_buffer_name(nd->src[3]->buffer) : "none");
+            }
             // ENGINE-1652 2.1: the executor applies scale_as (src[3]) itself after the dot products (exec_run_prepared, mcscale::scale_rows), the
             // CPU kernel's arithmetic. A scale_b (src[4]), which llama.cpp's CPU kernel never reads, a scale of another type or shape, or a scale that is
             // not in host memory (critic e6b7fc42 F6: a hand-written -ot that moves only the .weight tensors) keeps the whole graph on llama.cpp's own path
@@ -758,6 +768,9 @@ void exec_run_prepared(state_t & s, exec_prep_t * p, int n) {
             s.exec_type_bytes[w->type] += bytes;
         }
         s.exec_ops++;
+        if (p[k].nd->src[3]) {
+            s.exec_scaled_ops++;
+        }
     }
 }
 
