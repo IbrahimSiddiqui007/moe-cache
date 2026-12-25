@@ -3,6 +3,7 @@
 HTTP script); no model weights, no real server.
    python3 tests/autotune_test.py"""
 import contextlib, io, json, os, stat, sys, tempfile, time, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import atexit, shutil
 _tmp_dirs = []                      # every mkdtemp folder of this test (fake 18 GB models inside): removed at exit (CI disk, 2026-12-03)
 def _mkdtemp_clean(**kw):
@@ -788,7 +789,7 @@ try:
     check(r_free and "not changed" not in r_free and r_lock and "given by you are not changed" in r_lock, "commit_stage: -ngl from the user's own flags locks the weights layout (finding 6)")
     check("given by you are not changed" in (mc.commit_stage(a_w, list(wcmd), [], ["m"] + mc.split_equals_flags(["--n-gpu-layers=30"]), model, 65536, "20", "512", False, None, WM(tmp, 80e9, 3e9))[4] or ""),
           "commit_stage: `--n-gpu-layers=30` after -- (split) locks it too")
-    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "moe_cache.py"), encoding="utf-8").read()
+    src = launcher_src.read_launcher_src()
     check(src.count("list(argv) + user_extra, model, ctx, ncmoe") >= 1 and "= commit_stage(a, cmd, env, argv, model" not in src, "the launch plan hands commit_stage argv + the user's flags after -- (finding 6 call site)")
     a_w.no_commit_check = True
     ok_nc, _w = mc.commit_fits(a_w, wcmd, [], ["m"], model, 65536, "20", "512", False, None, WM(tmp, 80e9, 3e9))
@@ -906,7 +907,7 @@ with tempfile.TemporaryDirectory() as tmp_w:
     check(len(seen_vram) == 3 and seen_vram[0][0] != seen_vram[1][0] and seen_vram[0][1] is None and seen_vram[1][1] is None,
           f"Windows AMD: a.vram is the free memory of the moment ({[x[0] for x in seen_vram[:2]]}) but the tuner gets vram_user None for both ({seen_vram[:2]})")
     check(seen_vram[2][1] == "9", f"...and the user's own --vram 9 is passed as given ({seen_vram[2:]})")
-check("vram_user=vram_user" in open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "moe_cache.py"), encoding="utf-8").read(), "the launcher passes vram_user to autotune_stage")
+check("vram_user=vram_user" in launcher_src.read_launcher_src(), "the launcher passes vram_user to autotune_stage")
 
 # --- pre-tag (Granite 1B, PC 2026-11-11): the plan's first probe aborts at load with the known ggml-impl.h q8_0 KV abort ---
 tmp4 = _mkdtemp_clean(prefix="autotune-d-")

@@ -6,6 +6,7 @@ page's Runner.sessions() reads them as it does on a real machine. With MOE_REAL_
 live and its result is compared with the fixture's first words.
    python3 tests/agent_guess_test.py"""
 import http.server, json, os, shutil, struct, subprocess, sys, tempfile, threading
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="moe-guess-test-")
@@ -79,7 +80,7 @@ slot_file(tag + "-s2.bin", convo(get("Hermes", "title")))
 slot_file(tag + "-s3.bin", convo(get("OpenCode", "main")))
 
 # the launcher's own words for restoring (bin/moe_cache.py): the page matches them with regexes, so keep the two in step
-src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 check("warm session: restored a saved agent conversation (" in src and ") into slot " in src and "warm session: could not restore " in src,
       "the launcher still prints 'restored ... into slot N' and 'could not restore <file>' (the page reads both)")
 r = ui.Runner()

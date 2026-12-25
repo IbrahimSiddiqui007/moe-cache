@@ -1,4 +1,4 @@
-moe-cache v@VERSION@ for Windows (x64), built from commit @COMMIT@. Experimental.
+moe-cache v@VERSION@ for Windows (x64), built from commit @COMMIT@.
 
 moe-cache is a plugin for llama.cpp's llama-server that runs MoE models bigger than your RAM:
 it keeps the experts that are used most in RAM and reads the rest from the SSD. Output is

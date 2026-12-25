@@ -6,6 +6,7 @@ DOCS-002    docs/reference/launch_plan.md lists every setting the plan file writ
 DOCS-742    the README row for the plugin on models that fit in RAM carries the start-up time
 BENCH-1294  benchmarks/README.md documents the resolved_plan column (the chainkit side is tested outside this repository)"""
 import os, re, sys, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
 import moe_cache as mc            # noqa: E402
@@ -70,7 +71,7 @@ bd = open(os.path.join(HERE, "benchmarks", "README.md"), encoding="utf-8").read(
 check("`resolved_plan`" in bd and "plan_hash" in bd, "benchmarks/README.md documents resolved_plan next to plan_hash")
 
 # DECODE-817 (long-prompt default excludes dense models)
-src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 m = re.search(r"a\.long_prompt = a\.lp_explicit or \(ax\.default_on\(\"long-prompt\"\)[^\n]*", src)
 check(m is not None and " not dense " in m.group(0), "DECODE-817: the long-prompt default is off for dense models (moe_cache.py, 'not dense' in the long_prompt default line)")
 

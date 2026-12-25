@@ -5,6 +5,7 @@ src/llama-model.cpp:4269 and set_swa_pattern() in src/llama-hparams.cpp:8), and 
 Before this change kv_bytes() returned None for every model with attention.sliding_window, so the dense f16 -> q8_0 KV step never ran for them.
    python3 tests/dense_swa_test.py"""
 import os, struct, sys, tempfile, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import gguf_plan as gp             # noqa: E402
@@ -149,7 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(mc.dense_kv_unknown_note(g3, 32768) is None and mc.dense_kv_unknown_note(gn, 32768) is None, "dense_kv_unknown_note: no line when the layout is modelled")
     check(mc.dense_kv_unknown_note(os.path.join(tmp, "missing.gguf"), 32768) is None, "dense_kv_unknown_note: an unreadable file gives no line (no crash)")
     # --- the wiring: kv_stage prints the note when the fit is unknown ---
-    src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+    src = launcher_src.read_launcher_src()
     i = src.index("def kv_stage(")
     body = src[i:src.index("\ndef ", i + 10)]
     check("if triple is None:" in body and "dense_kv_unknown_note(a.model, ctx)" in body, "kv_stage calls dense_kv_unknown_note when the dense fit is unknown")

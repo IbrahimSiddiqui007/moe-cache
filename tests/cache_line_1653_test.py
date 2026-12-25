@@ -4,6 +4,7 @@ CPU-side expert tensors). The text names the tensors, layers and size, counted P
 cpu_override_bytes); the old sentence stays only when there is no -ot rule. The size is checked against an INDEPENDENT parser of the GGUF header (tensor offsets) on the
 real Inkling-2-Mini file when it is on this machine (skipped otherwise). Model-free part runs everywhere."""
 import os, re, struct, sys
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "bin"))
 import moe_cache as mc
@@ -18,7 +19,7 @@ t = mc.ot_cpu_managed_text(cmd, "/nonexistent.gguf")
 check("an unreadable file says so and gives no figure", "could not be read" in t and "GiB" not in t and "nothing to manage" not in t and "the experts placed on the CPU side by -ot are managed by the cache" in t and "your -ot rule" in t)
 t_own = mc.ot_cpu_managed_text(cmd, "/nonexistent.gguf", own=True)
 check("the launcher's own rule is named as such, not as yours", "the launcher's own -ot rule" in t_own and "your" not in t_own)
-src = open(os.path.join(ROOT, "bin", "moe_cache.py")).read()
+src = launcher_src.read_launcher_src()
 seg = src[src.index('    elif ncmoe == "0":\n        if any(x in'):][:900]
 check("no -ot keeps the old sentence", "the cache has nothing to manage for this model/context" in seg and "ot_cpu_managed_text" in seg)
 

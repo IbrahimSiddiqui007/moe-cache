@@ -8,6 +8,7 @@
   - the compute buffer estimate at -ub 128 against the PC (153.3 MiB at 4k, 1699.2 MiB at 64k).
 Forecasts of the planner checked against recorded buffer sizes; no speed is measured here."""
 import os
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 import shutil
 import struct
@@ -152,7 +153,7 @@ check(lm_["n_cpu_moe"] <= new["n_cpu_moe"], f"a recorded load never puts more la
 check(any(r["setting"] == "gpu_kv_mib" and r["source"] == "measured" for r in lm_["inputs"]), "the plan file marks the KV figure measured")
 
 # 5. the launcher passes the rule's -ub (source check: tune_launch and inkling_loop_stage share LOOP_RULE_UB)
-src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 check('kw["loop_ubs"] = LOOP_UBS if loop_fit_on() else (LOOP_RULE_UB,)' in src and "pick = LOOP_RULE_UB" in src, "the launcher plans at the -ub its looped-model rule runs")
 check('kw["loop_n_head"] = 0' in src, "--exact / --cpu-only keep the old plan (bias not counted)")
 
@@ -284,7 +285,7 @@ check(_d["compute_mib"] > 40000 and abs(_c["compute_mib"] - gguf_plan.loop_compa
       f"typed -ub 4096 at 64k: compute {_d['compute_mib']:.0f} MiB (dense bias) -> {_c['compute_mib']:.0f} (compact line), CPU layers {_d['n_cpu_moe']} -> {_c['n_cpu_moe']}")
 _why = next((x.get("why", "") for x in _c["inputs"] if x["setting"] == "gpu_compute_mib"), "")
 check("above the largest measured -ub" in _why and "forecast" in _why, "the plan line says the figure is carried above the measured -ub (forecast)")
-src8 = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "moe_cache.py")).read()
+src8 = launcher_src.read_launcher_src()
 check("_over_scope" in src8 and "not _over_scope and not getattr(a, \"loop_compact_note_said\"" in src8, "the 'compact sizing is not used' note is skipped where the -ub-over branch applies (critic-opus-8 M3)")
 check("loop_stage_mib_for(model_parts(model)[0], 0, layers=" in src8, "the op-offload line and its room test use the by-tensor figure (critic-opus-8 M2)")
 check('kw["loop_compact_over"] = True' in src8 and "over_ok=True" in src8, "the launcher passes loop_compact_over for a typed -ub above 1024 inside the compact scope")
@@ -361,7 +362,7 @@ for env_, g, win, want in ((None, VK0, True, True), (None, VK0, False, False), (
     elif env_ is None and g is not None and not want:     # outside the scope: the older sizing, and the line says why and how to force the fit on
         check("MOE_CACHE_LOOP_COMPACT_FIT=1" in why and "RX 9070 XT" in why, f"outside the scope the line names the measured card and the switch: {g[1]}")
 os.environ.pop("MOE_CACHE_LOOP_COMPACT_FIT", None)
-src_ = open(mc.__file__).read()
+src_ = launcher_src.read_launcher_src()
 check('kw["loop_compact_fit"], _lcf_why = loop_compact_fit_why(gpu)' in src_, "tune_launch passes the scope rule to the planner for every compact-bias plan")
 
 # 8e. critic F1 (ENGINE-1639 N1): the -ot line names whose rule it is on the real launch path. The Inkling-like start adds its own rule (inkling_loop_stage); a user -ot after -- is the user's.

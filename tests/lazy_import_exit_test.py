@@ -5,6 +5,7 @@ the process exited, and OpenSSL's exit cleanup crashed it. Checked here: preload
 the launcher calls it before it starts those threads; daemon threads that keep calling http() while the main thread exits leave the process exiting 0.
    python3 tests/lazy_import_exit_test.py"""
 import os, re, subprocess, sys, textwrap
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "bin"))
@@ -25,7 +26,7 @@ check(mc._HTTP_OPENERS is not None and mc._http_opener(True) is mc._HTTP_OPENERS
       "preload_lazy builds both HTTP openers once (direct for this machine, proxied for remote URLs)")
 
 # the launcher: preload_lazy() runs before the first background thread that calls http()
-src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 pre = src.find("\n    preload_lazy()")
 starts = [m.start() for m in re.finditer(r"threading\.Thread\(target=(restore|warm_keeper|snippets|opener)\b", src)]
 check(pre > 0 and len(starts) == 4 and all(pre < s for s in starts),

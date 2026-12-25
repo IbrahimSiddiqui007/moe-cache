@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """launcher_audit_fixes_test: the launcher audit of 2026-12-06 (LAUNCHER-1408, LAUNCHER-1409, rows 6, 8, 9, 10). Model-free: fake files, fake plan, a child that ignores signals."""
 import contextlib, io, os, signal, subprocess, sys, tempfile, threading, time, types
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
 sys.path.insert(0, os.path.join(HERE, "..", "planner"))
@@ -31,7 +32,7 @@ with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, f"m-0000{i}-of-00002.gguf"), "wb") as f:
             f.truncate(1000 * i)
     check(mc.model_file_bytes(os.path.join(d, "m-00001-of-00002.gguf")) == 3000, "model_file_bytes sums every shard")
-    src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
+    src = launcher_src.read_launcher_src()
     body = src[src.index("def load_mode_cache_none"):src.index("def load_mode_fit_none")]
     with open(os.path.join(d, "m-00001-of-00003.gguf"), "wb") as f:
         f.truncate(1000)
@@ -260,7 +261,7 @@ if sys.platform.startswith("linux"):
     time.sleep(0.2)
     got4 = [x.strip() for x in lines4 if x.startswith("GOT")]
     check(len(got4) == 1 and any(x.strip() == "PLAIN-RC 0" for x in lines4), f"SERVER-1465: run_plain_child's child gets a group SIGTERM once ({got4}, {[x.strip() for x in lines4 if x.startswith('PLAIN-RC')]})")
-check(all("_own_group_child" in open(os.path.join(HERE, "..", "bin", f)).read() for f in ("moe_cache.py", "moe_cache_bench.py")), "SERVER-1465: the probe, check, measure and bench children use _own_group_child")
+check(all("_own_group_child" in (launcher_src.read_launcher_src() if f == "moe_cache.py" else open(os.path.join(HERE, "..", "bin", f)).read()) for f in ("moe_cache.py", "moe_cache_bench.py")), "SERVER-1465: the probe, check, measure and bench children use _own_group_child")
 
 # DeepSeek 73a87bcd items 2-4: one forward per stop on the plain path too; a server that ignores the SIGTERM is killed (after STOP_KILL_S, or at once on a
 # second SIGTERM that comes STOP_REPEAT_S or more after the first); the real systemd_stopping against a stub systemctl; the real 10 s grace
@@ -601,7 +602,7 @@ os.environ.pop("MOE_CACHE_RAM_GIB", None)
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
     mc.memory_env_stage(a, "llama-server", "lib.so", "m.gguf", "p", False, "off", Mach())
 check("guesses from our test PC" in out.getvalue(), "the RAM line labels the 3.0 + 3.5 GiB constants as our test PC's")
-src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
+src = launcher_src.read_launcher_src()
 for key in ("our-PC rule, not measured: 0 when the server may use under 16 GB", "context checkpoints: 8 per conversation (our default", "our-PC rule, not measured: a fixed figure", "a value from our test PC, not measured on this machine"):
     check(key in src, f"label present: {key[:40]}")
 # LAUNCHER-1431: regression tests for the earlier 1408 and 1409 fixes through the whole `server --dry-run` path (the fake machines of launch_plan_test). They add coverage, not a fix:

@@ -6,6 +6,7 @@ Pins (R21 review findings): F1 the dense ladder has its own row (kv8 lost does n
 F4/F5 the MoE fallback comes from the plan's own numbers (tune() hard_room_mib), the plan runs f16 first and tunes again with q8_0 only on a no-fit; F6/D3 the Windows
 commit guard takes q8_0 last; F8 the same inputs always give the same KV type; the plan table says why."""
 import os, re, struct, sys, tempfile
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import sparsefile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "bin")); sys.path.insert(0, os.path.join(HERE, "planner"))
@@ -165,7 +166,7 @@ with tempfile.TemporaryDirectory() as t:
 src = open(os.path.join(HERE, "planner", "commit_guard.py")).read()
 iw, iq = src.index("_more_weights_to_ram(f, cur, est, free, limit, windows)"), src.index('settle(dict(cur, kv_q8=True)')
 check(iw < iq, "commit_guard.decide: the 'more weights in RAM' step comes before the q8_0 KV step")
-check('ax.default_on("kv-fit")' in open(os.path.join(HERE, "bin", "moe_cache.py")).read().split("def commit_stage", 1)[1].split("def ", 1)[0], "commit_stage: allow_q8 follows the kv-fit row")
+check('ax.default_on("kv-fit")' in launcher_src.read_launcher_src().split("def commit_stage", 1)[1].split("def ", 1)[0], "commit_stage: allow_q8 follows the kv-fit row")
 
 print("FAILED: " + "; ".join(fails) if fails else "kv_f16_test: all passed")
 sys.exit(1 if fails else 0)

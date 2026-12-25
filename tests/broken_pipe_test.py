@@ -120,7 +120,9 @@ for p in glob.glob(os.path.join(HERE, "bin", "*.py")):
     for n, line in enumerate(open(p, encoding="utf-8"), 1):
         if re.search(r"\bmoe_cache\.main\(\)|\bmc\.main\(\)", line):
             bad.append(f"{os.path.relpath(p, HERE)}:{n}: calls moe_cache.main() itself; call moe_cache.run_cli() (the broken-pipe and exit-code guard)")
-src = open(MC, encoding="utf-8").read()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
+src = launcher_src.read_launcher_src()
 if not re.search(r'^if __name__ == "__main__":\n    sys\.exit\(run_cli\(\)\)\s*$', src, re.M):
     bad.append("bin/moe_cache.py: the __main__ block does not end in sys.exit(run_cli())")
 

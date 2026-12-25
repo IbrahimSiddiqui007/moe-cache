@@ -6,6 +6,7 @@ and a header twin of that model (tests/data/qwen36_35b_iq3xxs_layout.json: every
 section 3): the lowest --n-cpu-moe that loads is 25 at 32k (23 runs out of GPU memory) and 27 at 64k (25 runs out); nvidia-smi showed 7.97 GiB free.
 Model-free: nothing is loaded, no GPU is used."""
 import json
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import os
 import sys
 import tempfile
@@ -741,7 +742,7 @@ mc.plugin_for_partial_offload(_a9, LS, TWIN, 32768, _PM2(free=4 * 2**30, tf=(8 *
 mc.plugin_for_partial_offload(_a9, LS, TWIN, 32768, _PM2(free=4 * 2**30, tf=(8 * 2**30, 4 * 2**30), src="nvidia-smi"), None, 0)
 mc.measured_loads = _real_ml
 check(_fa_seen[:1] == ["off"] and "MISSING" not in _fa_seen and _fa_seen[-1] == "on", f"engine check: measured_loads gets fa (your -fa off, else on): {_fa_seen}")
-src_order = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+src_order = launcher_src.read_launcher_src()
 i_g, i_p = src_order.index("vram_user, listing, gpu = gpu_stage(a, ls, win, machine, extra)"), src_order.index("plugin_for_partial_offload(a, ls, model, ctx, machine, gpu, mm_bytes, extra)")
 check(i_g < i_p, "launch order: the GPU facts (room) come before the engine choice")
 

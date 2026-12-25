@@ -4,6 +4,7 @@
 Fails when the guard call in _launch_plan is removed or moved before a stage that sets MOE_CACHE_GPU_MIN_TOKENS, when a plugin start builds its load
 environment without plugin_load_env, or when the start lines contradict the guard."""
 import contextlib, io, os, re, struct, sys, tempfile
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -271,7 +272,7 @@ said.clear()
 notes_ = []
 load, method = mc.plugin_load_env(LS, LIB, "auto", INK, notes=notes_)
 check(len(notes_) == 1 and "ENGINE-1652" in notes_[0] and not said, "N6: with notes=, the line goes into the notes, nothing is said")
-_src2 = "".join(open(os.path.join(ROOT, "bin", f_), encoding="utf-8").read() for f_ in ("moe_cache.py", "moe_cache_subcmds.py") if os.path.isfile(os.path.join(ROOT, "bin", f_)))
+_src2 = launcher_src.read_launcher_src() + "".join(open(os.path.join(ROOT, "bin", f_), encoding="utf-8").read() for f_ in ("moe_cache_subcmds.py",) if os.path.isfile(os.path.join(ROOT, "bin", f_)))
 check("notes=notes" in _src2.split("def diffusion_plan(", 1)[1].split("\ndef ", 1)[0], "N6: diffusion_plan hands its notes to plugin_load_env")
 # N7: check / doctor says the line (once: run_check reuses that load)
 _chk = [l for l in _src2.splitlines() if 'plugin_load_env(lsp, lib, "auto", a.model' in l]
@@ -286,7 +287,7 @@ mc.say = _say2; mc.load_env = _le2
 # F2: MOE_CACHE_EXEC read as the plugin's flag_value reads it
 check([mc.exec_value_on(x) for x in ("0", "00", "-1", "+0", " off ", "FALSE", "no", "1", "+2", "on", "yes", "x")] == [False] * 7 + [True] * 5, "F2: exec_value_on follows flag_value")
 # E5: the looped-model note does not say the executor runs it when the guard turned it off
-_lp = open(os.path.join(ROOT, "bin", "moe_cache.py"), encoding="utf-8").read()
+_lp = launcher_src.read_launcher_src()
 _lp = _lp[_lp.index("def _loop_switch_plan("):]
 _lp = _lp[:_lp.index("\ndef ")]
 check('if getattr(a, "exec_guard", False):\n            who = "the plugin runs it (its CPU executor is off for this model, ENGINE-1652)"' in _lp, "E5: the looped note follows the executor guard")

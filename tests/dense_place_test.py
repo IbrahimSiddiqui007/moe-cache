@@ -4,6 +4,7 @@
 Before: dense plans have no load recorder, llama-server stayed at verbosity 3 and printed none of these lines (PC record rel27b_20261206, 27B 64k: 0 of 135 lines).
    python3 tests/dense_place_test.py"""
 import io, os, sys, tempfile, contextlib
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import moe_cache as mc             # noqa: E402
@@ -32,7 +33,7 @@ check(bool(part) and "weights in GPU memory not recorded" in part and "KV cache 
 check(mc.dense_placement_line([]) is None and mc.dense_placement_line(["random text"]) is None, "dense_placement_line: no buffer line -> None")
 
 # command_stage wiring: the flag is set for a dense --fit plan (no -ngl in the command) and cleared otherwise
-src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 i = src.index("def command_stage(")
 body = src[i:src.index("\ndef ", i + 10)]
 check('DENSE_PLACEMENT_WATCH[0] = bool(dense and not cpu_only and "-ngl" not in cmd)' in body, "command_stage sets DENSE_PLACEMENT_WATCH for a dense --fit plan only")

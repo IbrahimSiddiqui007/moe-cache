@@ -2,6 +2,7 @@
 """LAUNCHER-1429 #13: slot saves of OTHER model tags older than 30 days are deleted at start (one line per file + a total); the current tag's saves, new files, anything
 that is a symlink or points out of the folder, and a --slot-save-path outside the launcher's cache are never touched; --exact and MOE_CACHE_SLOT_SAVE_DAYS=0 turn it off."""
 import importlib.util, os, sys, tempfile, time
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import atexit as _ae, shutil as _sh, tempfile as _tf
 _mk, _made = _tf.mkdtemp, []
 _tf.mkdtemp = lambda *a, **k: (_made.append(_mk(*a, **k)) or _made[-1])      # every temp folder this test makes is removed when it ends
@@ -45,7 +46,7 @@ check(mc.prune_old_slot_saves(D, "cur-xyz", emit=lambda m: None)[0] >= 1 and not
 del os.environ["MOE_CACHE_SLOT_SAVE_DAYS"]
 check(mc.slot_save_days() == 30, "default is 30 days")
 # wiring: only the folder the launcher chose itself, never under --exact (the launch path itself is run in slot_prune_launch_test.py)
-src = open(os.path.join(R, "bin", "moe_cache.py")).read()
+src = launcher_src.read_launcher_src()
 i = src.index("prune_old_slot_saves(slotdir")
 check("not a.exact" in src[i - 300:i] and "SLOT_DIR_OURS[0] == slotdir" in src[i - 300:i], "the call is skipped under --exact and for any folder the user gave")
 print("FAIL" if bad else "ok"); sys.exit(1 if bad else 0)

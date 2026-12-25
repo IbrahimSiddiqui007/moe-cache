@@ -3,6 +3,7 @@
 load-time probe decode and the plugin's start-up fill would land in the first request. Model-free.
    python3 tests/drafting_warmup_test.py"""
 import os, sys
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin"))
 import moe_cache as mc
 
@@ -50,7 +51,7 @@ try:
 finally:
     os.environ.clear(); os.environ.update(saved_env)
 # the stage is wired into the server path right after the hand-over stage
-src = open(mc.__file__, encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 check("cmd, warm_line = drafting_warmup(cmd, list(argv) + user_extra)" in src, "wired into the server command path")
 # DECODE-1661: end to end, the real server stage chain in --dry-run on a fake machine (tests/launch_plan_test.py helpers, a synthetic MoE header with an MTP head)
 import tempfile                                    # noqa: E402

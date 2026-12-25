@@ -3,7 +3,7 @@
 <p align="center">
 <img alt="status" src="https://img.shields.io/badge/status-v0.3.10.3-blue">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
-<img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows%20(experimental)-lightgrey">
+<img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%2B%20Windows-lightgrey">
 <img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-b13565%20(ggml%201.3)%20bundled%2C%20CI%20checked-green">
 <a href="https://ko-fi.com/ibrumm"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/Ko--fi-support%20this%20project-ff5e5b?logo=ko-fi&logoColor=white"></a>
 </p>

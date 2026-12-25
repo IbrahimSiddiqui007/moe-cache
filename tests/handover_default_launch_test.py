@@ -4,6 +4,7 @@ The REAL launch path (lp.run_case = launch_plan with its real stage chain, the r
 an RX 9070 XT behind an integrated GPU, the raw Vulkan order, the kit's patch list and the llama-server help text. The switch goes in through a wrapper (run_case clears MOE_CACHE_* from the environment).
 Forecast only: synthetic models and a fake PC, no speed is measured here.     python3 tests/handover_default_launch_test.py"""
 import hashlib, io, json, types, os, re, sys, tempfile, contextlib
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "tests")); sys.path.insert(0, os.path.join(HERE, "planner")); sys.path.insert(0, os.path.join(HERE, "bin"))
 import launch_plan_test as lp   # noqa: E402
@@ -205,7 +206,7 @@ check("hand-over OFF after all" in o and not has_env(o, "GGML_SCHED_HANDOVER", "
       "a stage that leaves the scope after the hand-over was chosen: env and pin undone together, --device back to the picked card, said")
 
 # 9. the auto-tune key carries the hand-over (R21 F5)
-src_t = open(os.path.join(HERE, "bin", "moe_cache.py")).read()
+src_t = launcher_src.read_launcher_src()
 check('limits["moe_cache_handover"] = "1"' in src_t and 'getattr(a, "handover_on", False)' in src_t, "the auto-tune key has a hand-over entry (a pick tuned with it is kept apart)")
 
 # 10. critic-opus-25 R5: the REAL path of LAUNCHER-1592 B' on the iGPU + 9070 machine: kit A's load is stored through load_recorder_for -> Recorder.finish -> _probe_later

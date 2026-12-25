@@ -3,6 +3,7 @@
 One block per item from the outside tester's 2026-12-21 findings (kept outside this repository). No model, no server, no GPU, no Windows: the Windows parts are pure
 functions driven with the tester's own strings. Same file on Linux and Windows CI."""
 import contextlib, io, os, sys, tempfile
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
@@ -65,7 +66,7 @@ bar0, _ = mc.commit_bar(46.7e9, None)
 check(abs(bar8 - (keep + 8192 * 2 ** 20)) < 1 and keep == max(6e9, 0.125 * 46.7e9) and bar0 == keep, f"item 6: bar = GPU memory + the launcher's kept commit ({bar8 / 1e9:.1f} GB for 8 GB, {bar0 / 1e9:.1f} GB without a GPU)")
 w8 = mc.commit_bar_words(bar8, keep, 8192)
 check("16 GB" not in w8 and "8 GB GPU" in w8, f"item 6: the words name the detected 8 GB card ({w8[:70]})")
-src = open(os.path.join(HERE, "..", "bin", "moe_cache.py"), encoding="utf-8").read()
+src = launcher_src.read_launcher_src()
 check("tight for a 16 GB GPU" not in src and "cfree >= 20e9" not in src, "item 6: neither the 16 GB text nor the 20e9 bar is in the launcher")
 
 # ---- item 14.6: the commit limit cross-check against Windows' own counter

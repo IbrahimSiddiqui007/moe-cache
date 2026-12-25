@@ -2,6 +2,7 @@
 """MOE_CACHE_PLAN_RULE helpers and the GPU memory log parsers (no model, no GPU): the rule's reserve never falls when -ub or the context grows,
 llama-fit-params output and Windows GPU Process Memory counters are parsed, the log is off unless its switch is set."""
 import os, re, sys
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 import sparsefile                       # big fake files stay sparse on Windows too (CI disk)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,7 +51,7 @@ check("2.5 %" in gp.plan_table_lines([], 8192)[-1], "plan_table_lines footer nam
 # use the same compute-buffer rule as the plan (rule off -> None -> the table, as before)
 import inspect
 check("fit_params" in inspect.signature(gp.fast_kv_hint).parameters, "fast_kv_hint takes fit_params")
-src = open(os.path.join(HERE, "bin", "moe_cache.py")).read().splitlines()
+src = launcher_src.read_launcher_src().splitlines()
 tune_stmts = ["\n".join(src[i:i + 3]) for i, l in enumerate(src) if re.search(r"\btune\(model, ctx", l)]
 with_fp = sum(1 for s in tune_stmts if "fit_params" in s)
 check(with_fp >= 4, f"tune(model, ctx calls carrying fit_params: {with_fp} (the two plugin_for_partial_offload calls and the two oom retunes; the main plan ones pass it via **kw/**fkw)")

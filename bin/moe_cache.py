@@ -87,6 +87,8 @@ def preload_lazy():
     _http_opener(True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) if os.path.dirname(os.path.abspath(__file__)) not in sys.path else None   # tests load this file by path
+from moe_cache_codecache import _code_of  # noqa: E402  (CLEANUP-1697: include files bin/mcinc_<area>.py run into these globals)
+_INC_DIR = os.path.dirname(os.path.realpath(__file__))   # realpath: a launcher started through a file symlink finds its includes (critic F1 on 015ca60f)
 from moe_cache_wintool import win_tool  # noqa: E402  (bin/: Windows helpers by full System32 path, AUD-034)
 from moe_cache_llama_flags import LLAMA_VALUE_FLAGS  # noqa: E402  (bin/: llama-server flags that take a value, LAUNCHER-1464 follow-up)
 from moe_cache_probe_util import (  # noqa: E402  (bin/: probe/compat/diagnostic helpers)
@@ -962,12 +964,12 @@ def cached_disk_kind(path):
         f = os.path.join(CACHE_DIR, "drive-kind.json")
         try:
             d = json.load(open(f, encoding="utf-8"))
-        except (OSError, ValueError):
+        except Exception:                 # OSError, bad JSON, or a file nested so deep that json raises RecursionError (critic c5a14244 L2): a miss, rewritten below
             d = {}
         e = d.get(letter) if isinstance(d, dict) else None
         try:
             fresh = isinstance(e, dict) and 0 <= time.time() - float(e.get("t", 0)) < 30 * 86400      # a time in the future is a miss too
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):      # OverflowError: an integer too large for a float in a corrupt file (critic 2febfc85 L6); it is rewritten below
             fresh = False
         if fresh and e.get("kind") in ("SSD", "HDD", "unknown"):
             return e["kind"] if e["kind"] != "unknown" else None       # an unknown answer is kept too: PowerShell is not started on every launch (critic e9bde103 N1)
