@@ -1640,7 +1640,7 @@ def fit_recipe_tag(device=None, pin=None):
 
 def fit_probe_mib(fit_params, path, ctx, ub, kv, fa=None, timeout=FIT_PROBE_SECONDS, device=None, pin=None):
     """LAUNCHER-1592 B': what THIS build's llama-fit-params says the compute buffer is for this model, context, -ub, KV type and flash-attention setting. A BIAS-CANCELLING PROBE,
-    never a size: the tool reads 1.9-3.1x the real compute buffer (laptop run, forecast), so the figure is only ever compared with the same recipe's figure stored beside an
+    never a size: the tool read 1.02-8.15x the real compute buffer in 23 stored loads (never under; our PC 21 pairs 1.02-5.34x, laptop 2 pairs 4.21-8.15x; 4 models: Qwen3.6-35B-A3B, Qwen4-35B-A3B, Qwen3.8-Flash-Next, Inkling 2 Mini, 12-26; the old '1.9-3.1x' was one laptop model), so the figure is only ever compared with the same recipe's figure stored beside an
     earlier real load (load_record: fit_mib). The recipe (flags, order, parse) is the one thing that must not change between the store and the compare; an edit here changes FIT_RECIPE.
     None on any failure (tool missing, timeout, no figure). Cached for the process and on disk (a failure is never written)."""
     if not fit_params:
@@ -2150,6 +2150,10 @@ def qwen35b_dims_ok(path):
 
 QWEN4_35B_SHAPE = ("qwen4exp", 41, 2048, 256, 8)         # Qwen3.8-Flash-Next is qwen4exp too, with another shape: not covered
 SCALABLE_SHAPES = (QWEN35B_SHAPE, QWEN4_35B_SHAPE)       # shapes whose buffer was measured linear in -ub
+# LAUNCHER-1784 (main 12-26, option z): the last resort for a model with no load of its own at any -ub and none of the other engine's: the Flash-Next table, said so.
+# A first-start llama-fit-params probe was dropped: its figure read 1.02-8.15x the real buffer in 23 stored loads (never under; our PC 21, laptop 2; 4 models, 7 files), so it can
+# be as careful as the table or more, for 3 s per -ub; the first real load replaces the table from the next start anyway. bin/moe_cache.py prints this line at start.
+COMPUTE_TABLE_LABEL = ("a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start")
 # MiB at -ub 2048 by context, each +25 %: 32k = the laptop's 361 times the PC / laptop ratio at 64k (676 / 489; no PC figure at 32k), 64k and 128k = the PC's figure (676, 816).
 # 256k (LAUNCHER-1491): the PC's 1316 MiB at -ub 2048 (RX 9070 XT, b12969, Q4_K_M, 2026-12-13 n1212d; 660 at -ub 1024; one run per ub = forecast) +25 % = 1645. No row past 256k (our table as before).
 # Scaling a recorded load linearly in -ub (+10 %) is not below any measured figure of either model from any other measured -ub (tests/compute_shape_test.py).
@@ -2612,8 +2616,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     elif rule:
         note("gpu_compute_mib", comp or 0, "measured" if fit_params else "constant", "compute buffer by MOE_CACHE_PLAN_RULE (" + ("llama-fit-params" if fit_params else "formula") + ")")
     else:
-        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: our table (measured on Flash-Next on the PC" + ("" if model_shape(path) in SCALABLE_SHAPES else "; NOT measured for this model's shape: a model with a wider hidden size or more layers can need more, "
-             "and llama-fit-params (MOE_CACHE_PLAN_RULE=1) measures it; a real start records this machine's own figure") + "); "
+        note("gpu_compute_mib", comp or 0, "constant", f"compute buffer at -ub {ub}: {COMPUTE_TABLE_LABEL}" + ("" if model_shape(path) in SCALABLE_SHAPES else " (NOT measured for this model's shape: a model with a wider hidden size or more layers can need more)") + "; "
              + (comp_miss or "no recorded load was looked up for this plan"))      # LAUNCHER-1480: which stored load was skipped and why
     share = 1.0 if want_cache else block_weight_share(ctx)
     note("long_prompt_block_mib", block / MiB, "constant",
