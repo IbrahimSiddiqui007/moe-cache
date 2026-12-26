@@ -49,8 +49,11 @@ def make_model(d, arch="TinyForCausalLM", shards=1):
 tmp = tempfile.mkdtemp(prefix="ingest_test_")
 log = os.path.join(tmp, "calls.log")
 open(os.path.join(tmp, "stubgguf.py"), "w").write('''import struct
-def write(fn, names):
-    b = b"GGUF" + struct.pack("<IQQ", 3, len(names), 2)
+def write(fn, names, ints=None):
+    ints = ints or {}
+    b = b"GGUF" + struct.pack("<IQQ", 3, len(names), 2 + len(ints))
+    for k, v in ints.items():
+        b += struct.pack("<Q", len(k)) + k.encode() + struct.pack("<I", 4) + struct.pack("<I", v)
     b += struct.pack("<Q", 12) + b"general.name" + struct.pack("<I", 8) + struct.pack("<Q", 4) + b"tiny"
     b += struct.pack("<Q", 1) + b"a" + struct.pack("<I", 9) + struct.pack("<IQ", 4, 3) + b"\\0" * 12          # an array value, to be skipped
     for n in names:
@@ -81,7 +84,9 @@ if __name__ == "__main__":
     import os
     if os.environ.get("STUB_GGUF"):
         import stubgguf
-        stubgguf.write(a[a.index("--outfile") + 1], ["token_embd.weight", "blk.0.attn_q.weight", "blk.0.attn_norm.weight", "blk.1.attn_q.weight"])      # layer 1 is the NextN layer
+        nx = int(os.environ.get("STUB_NEXTN", "0"))
+        stubgguf.write(a[a.index("--outfile") + 1], ["token_embd.weight"] + ["blk.%d.attn_q.weight" % i for i in range(2 + nx)] + ["blk.0.attn_norm.weight"],
+                       {{"tiny.block_count": 2 + nx, "tiny.nextn_predict_layers": nx}})      # blocks 0-1 are the trunk, the last nx blocks are NextN layers
     else:
         open(a[a.index("--outfile") + 1], "wb").write(b"BF16" * 1000)
 ''')
@@ -90,11 +95,18 @@ open(qz, "w").write(f'''#!/usr/bin/env python3
 import sys
 a = sys.argv[1:]
 imx = None
+tt = []
+while "--tensor-type" in a:
+    i = a.index("--tensor-type"); tt.append(a[i + 1]); del a[i:i + 2]
 if "--imatrix" in a:
     i = a.index("--imatrix"); imx = a[i + 1]; del a[i:i + 2]
+import os
+for n in range(2, 2 + int(os.environ.get("STUB_NEXTN", "0"))):
+    if imx and "blk\\\\.%d\\\\.=q8_0" % n not in tt:
+        sys.stderr.write("Missing importance matrix for tensor blk.%d.attn_q.weight in a very low-bit quantization\\n" % n); sys.exit(1)      # as llama.cpp does
 if a[2] in ("IQ3_XXS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ1_S", "IQ1_M", "Q2_K_S") and not imx:
     sys.stderr.write("this quantization requires an imatrix!\\n"); sys.exit(1)      # as llama.cpp does
-open({log!r}, "a").write("quantize " + a[2] + (" imatrix" if imx else "") + "\\n")
+open({log!r}, "a").write("quantize " + a[2] + (" imatrix" if imx else "") + "".join(" tt:" + t for t in tt) + "\\n")
 open(a[1], "wb").write(b"GGUF" + a[2].encode() * 50)
 ''')
 os.chmod(qz, 0o755)
@@ -105,11 +117,11 @@ a = sys.argv[1:]
 txt = open(a[a.index("-f") + 1]).read()
 if len(txt) // 4 < 1024:                                             # as llama-imatrix: two chunks of 512 tokens at least (about 4 characters a token)
     sys.stderr.write("you need at least 1024 tokens for a context of 512\\n"); sys.exit(1)
-open({log!r}, "a").write("imatrix-build " + str(txt.count("harbour")) + " c" + a[a.index("-c") + 1] + " chunks" + a[a.index("--chunks") + 1] + (" nextn b" + a[a.index("-b") + 1] if "--nextn" in a else "") + "\\n")
+open({log!r}, "a").write("imatrix-build " + str(txt.count("harbour")) + " c" + a[a.index("-c") + 1] + " chunks" + a[a.index("--chunks") + 1] + (" NEXTN-FLAG" if "--nextn" in a else "") + "\\n")
 import os
 if os.environ.get("STUB_GGUF"):
     import stubgguf
-    stubgguf.write(a[a.index("-o") + 1], ["blk.0.attn_q.weight.in_sum2", "blk.0.attn_q.weight.counts"] + (["blk.1.attn_q.weight.in_sum2", "blk.1.attn_q.weight.counts"] if "--nextn" in a else []))
+    stubgguf.write(a[a.index("-o") + 1], ["blk.0.attn_q.weight.in_sum2", "blk.0.attn_q.weight.counts"] + ([] if os.environ.get("STUB_MISS") else ["blk.1.attn_q.weight.in_sum2", "blk.1.attn_q.weight.counts"]))
 else:
     open(a[a.index("-o") + 1], "wb").write(b"matrix")
 ''')
@@ -653,15 +665,26 @@ check(ing.rewrite_argv([pq])[0].endswith(("-Q8_0.gguf", "-Q4_K_M.gguf")) and len
 check(ing.ingest(pq, cache_dir=cache).endswith("-IQ4_XS.gguf") and len(calls()) == n1 + 3, "P1: the `ingest` command itself without a flag still makes its default pick")
 ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
 
-# P2: a model with NextN layers: the matrix is built with --nextn -b 512 and checked for coverage before the quantize step
+# P2/Q2: NextN layers are found in the converted GGUF (config.json says nothing here), never get --nextn, and are quantized as Q8_0 (no matrix needed)
 os.environ["STUB_GGUF"] = "1"
-pn = big_model("P2-mtp", num_nextn_predict_layers=1)
+for nx_ in (0, 1, 3):
+    os.environ["STUB_NEXTN"] = str(nx_)
+    pn = big_model(f"P2-mtp{nx_}")
+    n0 = len(calls())
+    out_ = io.StringIO()
+    with contextlib.redirect_stdout(out_):
+        ing.ingest(pn, cache_dir=cache, imatrix="build")
+    tt_ = "".join(f" tt:blk\\.{2 + k}\\.=q8_0" for k in range(nx_))
+    want_ = ("convert imatrix-build 1 c512 chunks40 quantize IQ3_XXS imatrix" + tt_).split()
+    check(calls()[n0:] == want_, f"Q2: {nx_} NextN layer(s) in the GGUF: no --nextn, the layers go as Q8_0 ({calls()[n0:]})")
+    check(("NextN/MTP layer" in out_.getvalue()) == (nx_ > 0), f"Q2: {nx_} NextN layers: the start says so only when there are some")
+os.environ["STUB_NEXTN"] = "1"
+pm_ = big_model("P2-miss")                                        # the matrix has no data for a trunk layer: refused before the quantize step, per layer
+os.environ["STUB_MISS"] = "1"
 n0 = len(calls())
-ing.ingest(pn, cache_dir=cache, imatrix="build")
-check(calls()[n0:] == ["convert", "imatrix-build", "1", "c512", "chunks40", "nextn", "b512", "quantize", "IQ3_XXS", "imatrix"], f"P2: a NextN model gets llama-imatrix --nextn -b 512 ({calls()[n0:]})")
-pm_ = big_model("P2-nomtp-config")                                       # config.json does not list the layers but the GGUF has them: the gap is caught before the quantize
-n0 = len(calls())
-check(refuses(lambda: ing.ingest(pm_, cache_dir=cache, imatrix="build"), "no data for layer(s) 1") and "quantize" not in calls()[n0:], "P2: a matrix that misses a layer refuses with a clear line before the quantize step")
+check(refuses(lambda: ing.ingest(pm_, cache_dir=cache, imatrix="build"), "no data at all for layer(s) 1") and "quantize" not in calls()[n0:], "P2/Q3: a matrix that misses a layer refuses with a clear per-layer line before the quantize step")
+del os.environ["STUB_MISS"]
+os.environ.pop("STUB_NEXTN")
 del os.environ["STUB_GGUF"]
 names_ = ing.gguf_tensor_names(os.path.join(tmp, "stubgguf.py"))
 check(names_ is None, "P2: a file that is not a GGUF is not judged (legacy matrix)")
@@ -669,7 +692,8 @@ import importlib
 sys.path.insert(0, tmp)
 stubgguf = importlib.import_module("stubgguf")
 stubgguf.write(os.path.join(tmp, "t.gguf"), ["blk.2.ffn_up.weight", "x"])
-check(ing.gguf_tensor_names(os.path.join(tmp, "t.gguf")) == ["blk.2.ffn_up.weight", "x"], "P2: the GGUF header reader skips string and array values and returns the tensor names")
+stubgguf.write(os.path.join(tmp, "t2.gguf"), ["blk.0.a.weight"], {"tiny.block_count": 5, "tiny.nextn_predict_layers": 2})
+check(ing.gguf_tensor_names(os.path.join(tmp, "t.gguf")) == ["blk.2.ffn_up.weight", "x"] and ing.nextn_layers(os.path.join(tmp, "t2.gguf")) == [3, 4] and ing.nextn_layers(os.path.join(tmp, "t.gguf")) == [], "P2: the GGUF header reader skips string and array values, returns the tensor names and the NextN blocks (the last nextn_predict_layers of block_count)")
 ing.count_params, ing.free_bytes = real_count, real_free
 
 # L2: GPTQ bit width from the config
@@ -690,9 +714,31 @@ with contextlib.redirect_stdout(out_):
 ing.free_bytes = real_free_
 check(pmv == p8 and len(calls()) == n0 and "hashing the inputs to look for it" in out_.getvalue(), "L5: a moved folder (memo miss) with a made file is hashed and reused before the disk check")
 
+# Q1: after a converter update a start remakes the quant that was made (once, said once), not the default pick; L7: the dry-run says stale
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
+ing.free_bytes = lambda p_: 10**15
+open(conv, "a").write("# a llama.cpp update\n")
+n0 = len(calls())
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    r_ = ing.rewrite_argv([bp])
+check(r_[0] == pb1 and calls()[n0:] == "convert imatrix-build 1 c512 chunks40 quantize IQ3_XXS imatrix".split(), f"Q1: a stale file made with --imatrix build is made again with that quant and matrix, not as IQ3_S ({calls()[n0:]})")
+check(out_.getvalue().count("is stale") == 1 and out_.getvalue().count("not used") == 0 and not [n for n in os.listdir(os.path.dirname(pb1)) if n.endswith("-IQ3_S.gguf")], "Q1: the reason is said once and no second file is left")
+open(conv, "a").write("# another update\n")
+out_ = io.StringIO()
+try:
+    with contextlib.redirect_stdout(out_):
+        ing.rewrite_argv(["--dry-run", bp])
+    code_ = None
+except SystemExit as e:
+    code_ = e.code
+check(code_ == 0 and "the made file is stale" in out_.getvalue() and "not ingested yet" not in out_.getvalue(), "L7: --dry-run on a stale made file says stale, not 'not ingested yet'")
+ing.count_params, ing.free_bytes = real_count, real_free
+
 # L1 / L3 / L4 / L6: wording and file name
 cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
 row = [l for l in cl.splitlines() if l.startswith("| Launcher / run a model from its Hugging Face safetensors folder")][0]
+check("gets `--nextn`" not in row and "quantized as Q8_0" in row, "Q2: the CHANGELOG says what is done for NextN layers")
 check("a quant method the converter in use does not unpack" in row and "20,000" not in row and "quality has not been judged" in row, "L1/L3/L6: the CHANGELOG row says method, one token figure, and that the matrix quality is not judged")
 src_ = open(os.path.join(HERE, "bin", "moe_cache_ingest.py"), encoding="utf-8").read()
 check('"imatrix.gguf"' in src_ and '"imatrix.dat")' not in src_ and "at most 20,480 are used" in src_, "L3/L4: the built matrix is named imatrix.gguf and the start line says 30,000 tokens of which 20,480 are used")

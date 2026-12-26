@@ -155,23 +155,11 @@ def quantization_bits(cfg):
         return None
 
 
-def has_nextn(cfg):
-    """True when config.json says the model has MTP / NextN layers (the converter keeps them by default)."""
-    c = dict(cfg, **(cfg.get("text_config") or {}))
-    for k in ("num_nextn_predict_layers", "mtp_num_hidden_layers", "num_mtp_layers"):
-        try:
-            if int(c.get(k) or 0) > 0:
-                return True
-        except (TypeError, ValueError):
-            pass
-    return False
+_GGUF_FMT = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 
 
-_GGUF_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-
-
-def gguf_tensor_names(fn):
-    """The tensor names in a GGUF file's header (None when it is not a readable GGUF: a legacy .dat matrix, a stub). Reads the header only."""
+def gguf_info(fn):
+    """(tensor names, {key: integer value}) from a GGUF file's header, or None when it is not a readable GGUF (a legacy .dat matrix, a stub). Reads the header only."""
     try:
         with open(fn, "rb") as f:
             if f.read(4) != b"GGUF":
@@ -183,47 +171,67 @@ def gguf_tensor_names(fn):
             if n_t > 10_000_000 or n_kv > 10_000_000:
                 return None
 
-            def skip(t):
+            def value(t):
                 if t == 8:
                     string()
                 elif t == 9:
                     at, n = rd("<IQ")
                     for _ in range(n):
-                        skip(at)
+                        value(at)
                 else:
-                    f.seek(_GGUF_SIZES[t], 1)
+                    return rd(_GGUF_FMT[t])[0]
+            ints = {}
             for _ in range(n_kv):
-                string()
-                skip(rd("<I")[0])
+                k = string().decode("utf-8", "replace")
+                v = value(rd("<I")[0])
+                if isinstance(v, int) and not isinstance(v, bool):
+                    ints[k] = v
             names = []
             for _ in range(n_t):
                 names.append(string().decode("utf-8", "replace"))
                 nd = rd("<I")[0]
                 f.seek(8 * nd + 4 + 8, 1)
-            return names
+            return names, ints
     except (OSError, struct.error, KeyError, MemoryError):
         return None
 
 
-def check_matrix_covers(bf, mat):
-    """Before the long quantize step: every layer that has weights in the bf16 GGUF must have data in the importance matrix. The quantize tool stops with "Missing importance
-    matrix" at the first tensor without one, hours in (an MTP / NextN layer is the usual gap: the matrix tool collects it only with --nextn). A matrix that cannot be read
-    (legacy .dat) is not judged."""
+def gguf_tensor_names(fn):
+    r = gguf_info(fn)
+    return r[0] if r else None
+
+
+def nextn_layers(bf):
+    """The block numbers of the NextN / MTP layers in the converted bf16 GGUF (the last `<arch>.nextn_predict_layers` blocks of `<arch>.block_count`), read from the file the
+    converter wrote: config.json does not always say (some converters count them from tensor names or hardcode them). [] when there are none or the file cannot be read."""
+    r = gguf_info(bf)
+    if not r:
+        return []
+    ints = r[1]
+    n = next((v for k, v in ints.items() if k.endswith(".nextn_predict_layers")), 0)
+    blocks = next((v for k, v in ints.items() if k.endswith(".block_count")), 0)
+    return list(range(blocks - n, blocks)) if 0 < n <= blocks else []
+
+
+def check_matrix_covers(bf, mat, skip=()):
+    """Before the long quantize step: every layer (not tensor by tensor) that has weights in the bf16 GGUF must have some data in the importance matrix, except the layers in
+    `skip` (the NextN layers, quantized with a type that needs no matrix). The quantize tool stops with "Missing importance matrix" at the first tensor without one, hours in:
+    this is a guard against the usual gaps, not a proof that every tensor is covered. A matrix that cannot be read (legacy .dat) is not judged."""
     names, have = gguf_tensor_names(bf), gguf_tensor_names(mat)
     if not names or not have:
         say("moe-cache ingest: the importance matrix could not be read to check that it covers every layer; the quantize step will say if a tensor has no data")
         return
     layer = lambda n: (re.match(r"blk\.(\d+)\.", n) or [None, None])[1]
     base = lambda n: re.sub(r"\.(in_sum2|counts)$", "", n)
-    need = {layer(n) for n in names if n.endswith(".weight") and layer(n)}
+    need = {layer(n) for n in names if n.endswith(".weight") and layer(n)} - {str(k) for k in skip}
     got = {layer(base(n)) for n in have if layer(base(n))}
     if not got:
         say("moe-cache ingest: the importance matrix has no per-layer names this tool knows, so its coverage was not checked")
         return
     gap = sorted(need - got, key=int)
     if gap:
-        raise Refuse(f"the importance matrix has no data for layer(s) {', '.join(gap)} of the model, and the quantize step would stop there (\"Missing importance matrix\") after its long run. "
-                     "This is usually a NextN/MTP layer: llama-imatrix collects those only with --nextn (this tool passes it when config.json lists NextN layers). The model was not made")
+        raise Refuse(f"the importance matrix has no data at all for layer(s) {', '.join(gap)} of the model (checked per layer), and the quantize step would stop there (\"Missing importance matrix\") "
+                     "after its long run. The model was not made")
 
 
 def converter_files(script):
@@ -598,7 +606,17 @@ def find_cached(dest, stem, lookup_only):
     return out_fn, meta_fn
 
 
-def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_run=False, python=None, lookup_only=False, imatrix=None, any_made=False):
+STALE = [None]            # why the made file of the folder is not used (the last look-up), for the --dry-run text
+
+
+class _Remake(Exception):
+    """The file a start found (made earlier with another quant) is stale: make it again with the quant (and matrix) it was made with."""
+    def __init__(self, name, quant, built, reason):
+        super().__init__(reason)
+        self.name, self.quant, self.built, self.reason = name, quant, built, reason
+
+
+def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_run=False, python=None, lookup_only=False, imatrix=None, any_made=False, remade=False):
     """Returns the path of the quantized GGUF for the safetensors folder (converting on the first run; lookup_only: never hash, never convert, refuse when it is not
     cached yet; dry_run: print what would happen, read and write nothing big, and return the path only when it is already cached, else None; any_made: when no quant and no
     --imatrix was asked for, a file already made for this folder with another quant is used instead of making the default one). Raises Refuse."""
@@ -661,6 +679,8 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
             raise Refuse(f"the calibration text{' ' + calib if calib else ''} is only {len(text)} characters (about {len(text) // 4} tokens); llama-imatrix needs at least "
                          f"{IMATRIX_MIN_TOKENS} tokens (two chunks of {IMATRIX_CTX}) and refuses less, so it would fail after the whole conversion. Use a longer text")
         tools["calibration_sha256"] = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+    said = set()
+
     def reuse(key, want):
         """The made file for these inputs (the default one, or with reuse_any the newest made one), or None. Says which one is used and why."""
         out_fn, meta_fn = find_cached(os.path.join(models, key), stem, reuse_any)
@@ -673,7 +693,17 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
                     + f"), used because no quant was asked for; pass --ingest-quant TYPE (or --quant on ingest) to make another")
             return out_fn
         if reason != "none yet":
-            say(f"moe-cache ingest: the cached GGUF is not used: {reason}; converting again")
+            STALE[0] = reason
+            if reuse_any and os.path.basename(out_fn) != stem + ".gguf":           # a file made earlier with another quant: that quant is made again, not the default pick
+                try:
+                    rec = json.load(open(meta_fn))
+                except (OSError, ValueError):
+                    rec = {}
+                if rec.get("quant"):
+                    raise _Remake(os.path.basename(out_fn), rec["quant"], str(rec.get("imatrix") or "").startswith("built"), reason)
+            if reason not in said and not remade:          # remade: the stale-file line already said why
+                said.add(reason)
+                say(f"moe-cache ingest: the cached GGUF is not used: {reason}; converting again")
         return None
 
     # the cache first: nothing is hashed or checked for tools when the hashes are remembered and the GGUF is there (a moved llama.cpp must not lose a made GGUF)
@@ -772,16 +802,20 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
                     cal = os.path.join(tmpd, "calibration.txt")
                     open(cal, "w", encoding="utf-8").write(calibration_text())
                 use_imx = os.path.join(tmpd, "imatrix.gguf")
-                nextn = has_nextn(cfg)
-                say(f"moe-cache ingest: building the importance matrix now with {im_tool} (long; see the time guess above)"
-                    + (" with --nextn: config.json lists NextN/MTP layers, which the matrix must cover too" if nextn else ""))
-                run([im_tool, "-m", bf, "-f", cal, "-o", use_imx, "-c", str(IMATRIX_CTX), "--chunks", str(IMATRIX_CHUNKS)] + (["--nextn", "-b", str(IMATRIX_CTX)] if nextn else []), env)
+                say(f"moe-cache ingest: building the importance matrix now with {im_tool} (long; see the time guess above)")
+                run([im_tool, "-m", bf, "-f", cal, "-o", use_imx, "-c", str(IMATRIX_CTX), "--chunks", str(IMATRIX_CHUNKS)], env)
                 if not os.path.isfile(use_imx) or os.path.getsize(use_imx) == 0:
                     raise Refuse("llama-imatrix finished without writing the importance matrix")
+            keep = []
             if use_imx and q in IMATRIX_TYPES:
-                check_matrix_covers(bf, use_imx)
+                nx = nextn_layers(bf)
+                if nx:
+                    say(f"moe-cache ingest: the model has {len(nx)} NextN/MTP layer(s) (blocks {nx[0]}-{nx[-1]}): llama-imatrix collects data for one such layer at most, so they are quantized as Q8_0, "
+                        "a type that needs no importance matrix (they are kept, MTP stays usable)")
+                    keep = [a for n in nx for a in ("--tensor-type", f"blk\\.{n}\\.=q8_0")]
+                check_matrix_covers(bf, use_imx, nx)
             qtmp = os.path.join(tmpd, stem + ".gguf")
-            run([qz] + (["--imatrix", use_imx] if use_imx and q in IMATRIX_TYPES else []) + [bf, qtmp, q], env)
+            run([qz] + (["--imatrix", use_imx] if use_imx and q in IMATRIX_TYPES else []) + keep + [bf, qtmp, q], env)
             os.unlink(bf)                        # one copy of the weights: the temporary bf16 goes before the result is hashed and moved
         if not os.path.isfile(qtmp) or os.path.getsize(qtmp) == 0:
             raise Refuse(("llama-quantize" if not native else "the converter") + " finished without writing its file")
@@ -799,6 +833,17 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
     finally:
         shutil.rmtree(tmpd, ignore_errors=True)
         unlock(lk)
+
+
+def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_run=False, python=None, lookup_only=False, imatrix=None, any_made=False):
+    """See _ingest. When the file a start found (any_made) is stale (a llama.cpp update), it is made again with the quant and matrix choice it was made with, once, and the reason is said once."""
+    STALE[0] = None
+    try:
+        return _ingest(folder, quant, cache_dir, force, verify, dry_run, python, lookup_only, imatrix, any_made)
+    except _Remake as r:
+        say(f"moe-cache ingest: the made file {r.name} is stale ({r.reason}); making it again with the quant it had ({r.quant}"
+            + (", importance matrix built here" if r.built else "") + "); pass --ingest-quant TYPE to make another instead")
+        return _ingest(folder, r.quant, cache_dir, force, verify, dry_run, python, lookup_only, "build" if r.built else imatrix, False, True)
 
 
 def parse_args(argv):
@@ -865,7 +910,8 @@ def rewrite_argv(argv, convert=True):
                 say(f"moe-cache ingest: --dry-run: a real run would stop here: {e.code}")          # a plan shows what would refuse, it does not fail
                 raise SystemExit(0)
             if r is None:
-                say("moe-cache ingest: this folder is not ingested yet, so there is no launcher plan to show: run `moe_cache.py ingest " + x + "` first")
+                say("moe-cache ingest: the made file is stale (" + STALE[0] + "); a real start makes it again, so there is no launcher plan to show: run `moe_cache.py ingest " + x + "` first"
+                    if STALE[0] else "moe-cache ingest: this folder is not ingested yet, so there is no launcher plan to show: run `moe_cache.py ingest " + x + "` first")
                 raise SystemExit(0)
             out[j] = r
     return out
