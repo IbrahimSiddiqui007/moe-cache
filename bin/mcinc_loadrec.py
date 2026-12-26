@@ -227,7 +227,10 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=Tr
     return make
 
 
-BLOCK_SHORT_RE = re.compile(r"a long-prompt block needs ([0-9.]+) MiB of GPU memory but only ([0-9.]+) MiB are free")      # LAUNCHER-1817: the plugin line (src/mc_backend.inl)
+# LAUNCHER-1817: the plugin's lines with the whole block's need and the free figure: the block on the CPU (src/mc_backend.inl), or run in token slices (src/mc_compute.inl,
+# printed once per start); either way the block did not fit whole, and the next plan keeps the difference
+BLOCK_SHORT_RE = re.compile(r"a long-prompt block needs ([0-9.]+) MiB of GPU memory but only ([0-9.]+) MiB are free"
+                            r"|a long-prompt block does not fit the free GPU memory as a whole \(needs ([0-9.]+) MiB, ([0-9.]+) MiB free\)")
 OFFLOAD_RE = re.compile(r"load_tensors: offloaded ([0-9]+)/([0-9]+) layers to GPU")
 
 
@@ -747,11 +750,12 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 if bsm:                   # LAUNCHER-1817: the first long-prompt block found less GPU memory free than it needs: the next plan keeps that much more room
                     seen["block_short"] = True
                     try:
-                        use = rec.block_short(float(bsm.group(1)), float(bsm.group(2)))
+                        bneed, bfree = (bsm.group(1), bsm.group(2)) if bsm.group(1) else (bsm.group(3), bsm.group(4))
+                        use = rec.block_short(float(bneed), float(bfree))
                     except Exception:
                         use = None
                     if use:
-                        say(f"moe-cache: the long-prompt block found {float(bsm.group(2)):.0f} MiB of GPU memory free and needs {float(bsm.group(1)):.0f} MiB: "
+                        say(f"moe-cache: the long-prompt block found {float(bfree):.0f} MiB of GPU memory free and needs {float(bneed):.0f} MiB: "
                             f"the next start with this plan keeps {use:.0f} MiB more room for it (one CPU expert layer more when that is what it takes; --n-cpu-moe after -- or --exact keeps yours)", err=True)
                 note = slow_path_note(seen["last"])
                 if note and note[0] not in seen.setdefault("slow", set()):
