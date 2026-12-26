@@ -1015,10 +1015,11 @@ def _key(url, given):
     if given:
         return given
     try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))          # agent_bench sits next to this file, however this one was imported
         import agent_bench
         return agent_bench._key_for(url)
-    except Exception:
-        return ""
+    except Exception as ex:                                                      # TOOLS-1779: never go on without a key silently (an --agent server then answers 401 to every request)
+        raise SystemExit(f"the bench could not look up the API key ({type(ex).__name__}: {ex}); pass --api-key KEY (or fix the import above) and run it again")
 
 
 def _run_args(p):

@@ -263,8 +263,8 @@ def _key_for(url):
         import moe_cache as _mc
         if not _mc.launcher_owns(url):
             return ""
-    except Exception:
-        return ""
+    except Exception as ex:      # TOOLS-1779: a failed lookup is not "this server needs no key": say so and stop instead of sending requests that answer 401
+        raise SystemExit(f"could not check whether this server needs moe-cache's stored API key ({type(ex).__name__}: {ex}); pass --api-key KEY and run again")
     try:
         c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=5); c.request("GET", "/v1/models"); st = c.getresponse().status; c.close()
     except OSError:
