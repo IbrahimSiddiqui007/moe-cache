@@ -527,7 +527,7 @@ def _floor_offset_plan(a, a0, x0, extra, argv, machine, plan, v, twin):
     keep_a, keep_x = copy.deepcopy(a.__dict__), list(extra)
     a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
     extra[:] = x0
-    a.n_cpu_moe = target
+    a.n_cpu_moe = str(target)          # as argparse gives it (a string; the PC plan check of 47dc810c failed on an int)
     a.floor_offset = target
     notes_t = []
     saved = _TL.__dict__.get("notes")
