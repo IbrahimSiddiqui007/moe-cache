@@ -49,16 +49,20 @@ check(nl.veto([{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}], cu) is Non
 # the auto-tune filter in the launcher
 cands = [at.Candidate("C0", "plan", []), at.Candidate("ub8192", "-ub 8192", ub8k), at.Candidate("np1", "-np 1", [{"dim": "np", "flag": "-np", "value": "1"}])]
 kept, out = mc.never_filter(cands, vk)
-check([c.id for c in kept] == ["C0", "np1"] and out == ["ub8192 (a micro-batch of 8192 for a MoE model at 64k and up on Vulkan)"], f"never_filter drops the listed candidate, keeps C0 and the rest ({[c.id for c in kept]}, {out})")
+check([c.id for c in kept] == ["C0", "np1"] and out == ["ub8192 (a micro-batch of 8192 or more for a MoE model at 64k and up on Vulkan)"], f"never_filter drops the listed candidate, keeps C0 and the rest ({[c.id for c in kept]}, {out})")
 kept, out = mc.never_filter(cands[:1], cu)
 check([c.id for c in kept] == ["C0"] and out == [], "C0 alone: kept")
 
 # notes for the user's own settings
 vkd = {"backend": "vulkan", "model": "dense", "ctx": 65536}
 notes = nl.user_notes(["llama-server", "-ub", "8192", "--spec-type", "draft-dflash"], [], vkd, environ={}) + nl.user_notes(["llama-server", "-ub", "8192"], [], vk, environ={})
-check(len(notes) == 2 and all("yours is kept" in n for n in notes) and any("(a micro-batch of 8192 for a MoE model at 64k and up on Vulkan)" in n for n in notes)
+check(len(notes) == 2 and all("yours is kept" in n for n in notes) and any("(a micro-batch of 8192 or more for a MoE model at 64k and up on Vulkan)" in n for n in notes)
       and any("(DFlash drafting on a dense model at 64k and up on Vulkan)" in n for n in notes) and not any(_code.search(n) for n in notes),
       "user's -ub 8192 (Vulkan MoE 64k) and DFlash (Vulkan dense 64k): a note each with the row's plain title and its measured loss, no row code, nothing refused")
+n16 = nl.user_notes(["llama-server", "-ub", "16384"], [], vk, environ={})
+n64 = nl.user_notes(["llama-server"], [], vk, environ={"GGML_VK_SUBALLOCATION_BLOCK_SIZE": "64M"})
+check(len(n16) == 1 and "-ub 16384 (a micro-batch of 8192 or more" in n16[0] and len(n64) == 1 and "(a changed Vulkan memory block size (measured at 256 MiB))" in n64[0],
+      f"a title stays true for every value its row vetoes: -ub 16384 and a 64M block size (critic compact-1 F1, F2 on b93147d9) ({n16}, {n64})")
 check(nl.user_notes(["llama-server", "-ub", "8192", "--spec-type", "draft-dflash"], [], cu, environ={}) == [],
       "...on CUDA (not measured there) neither is noted: the rows stay inside their measured scope (backend, model, context)")
 check(nl.user_notes(["llama-server", "-ub", "8192"], [], dict(vk, ctx=32768), environ={}) == [], "...-ub 8192 at 32k: out of the measured scope")
