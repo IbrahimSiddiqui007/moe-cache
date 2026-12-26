@@ -81,6 +81,11 @@ check(_f.show("ggml_vulkan: WARNING: Instance extension VK_KHR_portability_enume
       and _f.show("llama_model_loader: cannot use mmap here, reading the file instead\n"),
       "a raw warning (ggml_vulkan: WARNING, WARNING:, name: cannot) shows right after a hidden verbosity-4 line (LAUNCHER-1810)")
 _f = lr.LineFilter(); _f.show("0.00.100.000 I load_tensors: CPU_Mapped model buffer size = 100 MiB\n")
+check(_f.show("[WARN] the driver is older than the one this build was tested with\n") and _f.show("*** WARNING: GPU clock is throttled\n")
+      and _f.show("!!! warning: shader cache is full\n") and _f.show("(warning) falling back to the scalar path\n")
+      and _f.show("DeprecationWarning: this option will be removed\n") and _f.show("ggml_vulkan: subgroup size control not supported\n"),
+      "...and so do [WARN], *** WARNING:, !!! warning, (warning), DeprecationWarning: and 'not supported' lines (LAUNCHER-1810 r2, critic N1/N2)")
+_f = lr.LineFilter(); _f.show("0.00.100.000 I load_tensors: CPU_Mapped model buffer size = 100 MiB\n")
 check(not _f.show("  offloading the output layer\n") and not _f.show("<|im_start|>system: you cannot see this, warning the user is not found\n")
       and not _f.show("ggml_vulkan: 0 = NVIDIA GeForce RTX (NVIDIA) | uma: 0 | fp16: 1\n"),
       "...while a plain continuation, template text and a raw line with no warning word stay hidden (LAUNCHER-1810)")
