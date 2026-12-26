@@ -104,7 +104,8 @@ class Verdict:
 
 
 # What a correct graph gave in the kill test (CPU F32): max KLD 2e-12 to 7e-11, probe rel err at most 3.7e-6.
-# The mildest planted bug (RMS eps 1e-6 -> 1e-5) gave max KLD 4.2e-5. KLD_WARN sits well above the first and far below the second.
+# The mildest planted bug (RMS eps 1e-6 -> 1e-5) gave max KLD 4.2e-5. KLD grows with the square of the logit error, so 1e-8 warns on a
+# bug about 65x milder in error than that one (the probe bar 1e-4 sees about 110x milder); it sits two orders over the correct-graph noise.
 KLD_WARN = 1e-8
 
 

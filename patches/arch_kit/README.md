@@ -105,13 +105,15 @@ In every PASS, top-1 agreement is 100 %, no warning is printed, and the largest 
 
 ### What each bar can see
 
-| Bar | Correct graphs gave | Mildest planted bug (K2b, wrong eps) gave | Margin |
-|---|---|---|---|
-| max KLD <= 1e-5 (the gate) | 2e-12 to 7e-11 | 4.2e-5 | the bug is only 4x over the bar; on a bigger model the same bug can fall under it |
-| max KLD <= 1e-8 (`--kld-warn`) | 2e-12 to 7e-11 | 4.2e-5 | a bug about 1000x milder than K2b still prints a warning |
-| probe rel err <= 1e-4 | at most 3.7e-6 | 1.1e-2 at `attn_norm-0` | the probe bar catches K2b by 100x and names the step |
+KL divergence grows with the square of the logit error, and the probe bar is linear in the error. So the margins below are given as error ratios: how much milder than K2b a bug can be and still be caught.
 
-So the per-layer probes are the sharp check. The KLD gate is a second line that also covers what no probe sees.
+| Bar | Correct graphs gave | Mildest planted bug (K2b, wrong eps) gave | Catches a bug down to |
+|---|---|---|---|
+| max KLD <= 1e-5 (the gate) | 2e-12 to 7e-11 | 4.2e-5 (4.2x the bar in KLD) | about 2x milder than K2b; on a bigger model the same bug can fall under it |
+| max KLD <= 1e-8 (`--kld-warn`) | 2e-12 to 7e-11 | 4.2e-5 (4200x in KLD) | about 65x milder than K2b (a warning, not a FAIL) |
+| probe rel err <= 1e-4 | at most 3.7e-6 | 1.1e-2 at `attn_norm-0` | about 110x milder than K2b, and it names the step |
+
+So the per-layer probes are the sharp check, and the warn bar sees about the same size of bug in the logits. The KLD gate is a second line that also covers what no probe sees. A bug more than about 100x milder than a wrong eps is not seen by any bar.
 
 `make_tiny.py` writes the random-weight models. It re-draws every weight, because the default init leaves norm weights at 1 and would hide norm bugs.
 
