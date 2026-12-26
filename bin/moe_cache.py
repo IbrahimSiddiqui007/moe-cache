@@ -2426,6 +2426,7 @@ LOOP_MAX_TENSOR_SRC = "our constant, assumed: low end of the 2-4 GiB Vulkan sing
 
 LOOP_KNOWN_ARCHS = ("inkling2_loop",)   # where the bias formula, the NaN rule and PR 32704 were seen; any other looped arch gets them as "assumed from Inkling 2" (printed)
 _LS_BUILD = {}
+COMPUTE_TABLE_LABEL = ("a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start")      # = gguf_plan.COMPUTE_TABLE_LABEL
 _LS_BUILD_TEXT = {}     # the build line of each server (once per plan, see ls_build_cached)
 
 
