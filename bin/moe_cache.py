@@ -4688,7 +4688,9 @@ VK_WRITE_TEST_OLD_S = 3600                  # a .write-test-* file of a start ki
 def vk_pipeline_cache_sweep(d, now=None):
     """PATCH-1670 (critic f6b8e5f1 F8): patch 0110 writes one file per card and driver, ggml-vk-<vendor>-<device>-<driver>-<uuid>.cache, about 5-7 MB each, and never
     removes the file of an older driver. Per card (vendor and device) the newest file stays; any other file of that card whose last save (mtime) is over 30 days old is
-    removed: after a driver update the old one is no longer loaded or saved. Files of another card, newer files, files that are not 0110's and links are left alone.
+    removed. mtime is the last SAVE, not the last use: 0110 saves only after a graph that compiled new pipelines, so a file loaded at every
+    start keeps an old mtime (critic 0210a4df F1). One driver per card is never affected (its file is the newest); a card used with two drivers (dual boot, two
+    Vulkan ICDs) can lose the older driver's file about monthly, which costs one slow first request on that driver (a patch-side touch on load would fix it). Files of another card, newer files, files that are not 0110's and links are left alone.
     Also removes our own .write-test-* files over 1 h old (a start killed between write and remove, PATCH-1674 G2). Returns the names removed; never raises."""
     now = time.time() if now is None else now
     gone, cards = [], {}
@@ -4782,7 +4784,7 @@ def vk_pipeline_cache_stage(a, ls, env, cmd=None, machine=None, dry=False):
         gone = [n for n in vk_pipeline_cache_sweep(d) if n.endswith(".cache")]        # a left .write-test-* file goes without a line
         if gone:
             say(f"moe-cache: Vulkan pipeline cache: removed {len(gone)} old file(s) ({', '.join(gone[:4])}{', ...' if len(gone) > 4 else ''}): "
-                "a newer file for the same card has replaced each one, and it was not used for 30 days (a driver update makes a new file)")
+                "a newer file for the same card exists (a driver update makes a new file), and llama.cpp had not saved to this one for 30 days")
     env.append(("GGML_VK_PIPELINE_CACHE_DIR", d))
     say(f"moe-cache: Vulkan pipeline cache: on (default): GPU pipelines compiled once are kept in {d} (GGML_VK_PIPELINE_CACHE_DIR"
         + ("; a dry run makes no folder" if dry else "") + "), so later starts answer the first request sooner "
