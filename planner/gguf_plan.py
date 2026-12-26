@@ -2620,6 +2620,12 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     # reserving long_prompt_block_mib can cost 1-2 static GPU expert layers vs stock while leaving an undersized
     # split block. When enabled, keep the full static GPU expert layer count and cap the block to leftover slack.
     # cut_block=False (--exact, MOE_CACHE_GPU_CHUNKS=0, a plugin without the cap): the launcher passes no cap, so the block keeps its full room (critic eb637984 B2)
+    # LAUNCHER-1728 fix 1 (owner 12-25 E-376; critic plan review F6): the expert layers the long-prompt block's reserve costs this plan, against the same room without it.
+    # The floor reads it (bin/moe_cache.py _floor_compare): on the plugin, CPU layers above the stock twin up to this many are the block's room, not a fault. 0 where the
+    # block does not run as planned here: not the plugin, a GPU expert cache, no cut (--exact, MOE_CACHE_GPU_CHUNKS=0, a plugin without the cap; F7), or no block.
+    block_cost_layers = 0
+    if plugin and cut_block and not want_cache and block > 0 and n_cpu_moe != 999:
+        block_cost_layers = max(gpu_layers_that_fit(fit_lay, room + block) - (fit_lay["n_layers"] - int(n_cpu_moe)), 0)
     floor_slack, floor_block_off = 0, False
     floor_on = floor_ncmoe is not None and n_cpu_moe != 999 and int(n_cpu_moe) > int(floor_ncmoe)
     if (plugin and cut_block and not want_cache and block > 0 and (floor_on or os.environ.get("MOE_CACHE_PREFILL_NO_LAYER_LOSS", "").strip().lower() in ("1", "true", "yes", "on"))):
@@ -2642,7 +2648,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                 why.append(f"LAUNCHER-1646 floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); "
                            + (f"the {slack_mib} MiB left is under the plugin's {BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off" if slack_mib < BLOCK_HEADROOM_MIN_MIB else
                               f"the {slack_mib} MiB left is under {pays_mib} MiB ({floor_block_pays_share():.0%} of the block's {int(block // MiB)} MiB room), where the block would be split "
-                              f"into many parts and run slower than without it (LAUNCHER-1728, one PC run, forecast), so the long-prompt GPU block is off"))
+                              f"into many parts and run slower than without it (one PC run, forecast), so the long-prompt GPU block is off"))
             else:
                 why.append(f"LAUNCHER-1646 floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
                            f"PREFILL-1640 L1 (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
@@ -2650,7 +2656,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     comp_measured = any(r["setting"] == "gpu_compute_mib" and r["source"] == "measured" for r in inputs)
     return {**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
             **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
-            "n_cpu_moe": n_cpu_moe, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
+            "n_cpu_moe": n_cpu_moe, "block_cost_layers": block_cost_layers, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
             "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
             # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
             # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick
