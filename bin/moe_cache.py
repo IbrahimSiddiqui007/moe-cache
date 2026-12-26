@@ -2740,6 +2740,9 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             a.planned_compute = (float(row["value"]), str(row["why"]).split(" (", 1)[0])
     except Exception:
         a.planned_compute = None
+    _tb = next((r for r in (tuned.get("inputs") or []) if r.get("setting") == "gpu_compute_mib" and str(r.get("why", "")).startswith(f"compute buffer at -ub {tuned.get('ub')}: " + COMPUTE_TABLE_LABEL[:30])), None)
+    if _tb:          # LAUNCHER-1784 (main 12-26, z): the one start line when the compute buffer comes from the table of another model
+        say(f"moe-cache: compute buffer {_tb['value']} MiB at -ub {tuned.get('ub')}: {COMPUTE_TABLE_LABEL}")
     return tuned, desk_kw, ub_asked
 
 
@@ -5504,6 +5507,7 @@ LOOP_MAX_TENSOR_SRC = "our constant, assumed: low end of the 2-4 GiB Vulkan sing
 
 LOOP_KNOWN_ARCHS = ("inkling2_loop",)   # where the bias formula, the NaN rule and PR 32704 were seen; any other looped arch gets them as "assumed from Inkling 2" (printed)
 _LS_BUILD = {}
+COMPUTE_TABLE_LABEL = ("a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start")      # = gguf_plan.COMPUTE_TABLE_LABEL
 
 
 def ls_build_cached(ls):
