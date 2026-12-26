@@ -110,6 +110,32 @@ def floor_ub_win(pa, ub):
                  and not any(getattr(pa, f, False) for f in FLOOR_UB_WINS_NOT.get(e[0], ()))), None)
 
 
+# LAUNCHER-1792 follow-up (n1227fnmid, main 12-26): a measured win of more CPU expert layers under an FLOOR_UB_WINS entry, per model shape (gguf_plan.model_shape):
+# (shape, CPU layers above llama.cpp's own placement, record). Taken only where the entry's win holds, its extra layers cover it, the plan kept fewer layers, and the
+# layers are not yours; the re-plan must keep the same -ub and meet the floor, else the first plan stays.
+FLOOR_UB_LAYER_OFFSET = (
+    (("qwen4exp", 48, 2560, 512, 10), 3,
+     "Qwen3.8-Flash-Next at -ub 4096: our test PC (RX 9070 XT), 64k, 6-turn replay, drafting off, auto-tune off, n=2, forecast: 45 CPU expert layers took 10.7 % less time "
+     "over the conversation than 44, with short-turn decode no slower (46 was faster still but decoded 2.4 % slower on the first turn) (item fnmid_c)"),
+)
+
+
+def floor_layer_offset(pa):
+    """-> (layers above llama.cpp's own placement, record) for the planned model's shape, or None."""
+    sh = floor_model_shape(pa)
+    return next(((o, r) for s, o, r in FLOOR_UB_LAYER_OFFSET if sh == s), None)
+
+
+def floor_model_shape(pa):
+    """-> gguf_plan.model_shape of the planned model, None when unreadable."""
+    try:
+        planner_path()
+        from gguf_plan import model_shape
+        return model_shape(getattr(pa, "model", None))
+    except Exception:
+        return None
+
+
 FLOOR_UB_WINS_PARKED = (
     # LAUNCHER-1646: the only plans whose -ub may sit above the stock twin's: a measured win, with its record (owner 2026-12-23: "whatever we build always has to be faster than llama.cpp").
     # (flag on the planned options, record, extra layers covered): the record's -ub 4096 arm carried more CPU expert layers than its -ub 2048 arm and still won, so up to that many
@@ -442,6 +468,9 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
         v2["pin"] = pin
         v = v2
     else:
+        got = _floor_offset_plan(a, a0, x0, extra, argv, machine, plan, v, twin)
+        if got:
+            plan, v, mine = got
         for t, e in mine:
             say(t, err=e)
     block_off = bool(getattr(a, "floor_block_off", False)) and getattr(plan, "engine", None) == "plugin"
@@ -451,6 +480,50 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
     # a new key would change the launch-plan contract (rust/moe-cache-cli/CONTRACT.md, v1)
     say(floor_line(v, adopted, getattr(plan, "engine", None), block_off), err=not v["ok"])
     return plan
+
+
+def _floor_offset_plan(a, a0, x0, extra, argv, machine, plan, v, twin):
+    """LAUNCHER-1792 follow-up: where a plan that meets the floor runs a -ub by a measured win (FLOOR_UB_WINS) and its model shape has a measured layer offset
+    (FLOOR_UB_LAYER_OFFSET), the plan is made again with llama.cpp's CPU layers + that offset, the way the measured run was planned (a typed --n-cpu-moe).
+    -> (plan, verdict, notes) when that plan holds the same -ub and meets the floor, else None (the first plan stays, `a` as it was)."""
+    import copy
+    n_o, ub_o, _kv = v["ours"]
+    n_s = v["stock"][0]
+    pa = getattr(plan, "a", None) or a
+    win_e = floor_ub_win(pa, ub_o)
+    if not win_e or n_o is None or n_s is None or n_o == 999 or ub_o is None or ub_o <= (v["stock"][1] or 0):
+        return None
+    if getattr(a0, "n_cpu_moe", None) is not None or getattr(a0, "exact", False) or any(x in ("-ot", "--override-tensor", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe") for x in x0):
+        return None
+    off = floor_layer_offset(pa)
+    if not off:
+        return None
+    target = n_s + off[0]
+    if not (n_o < target <= n_s + win_e[2]):
+        return None
+    keep_a, keep_x = copy.deepcopy(a.__dict__), list(extra)
+    a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
+    extra[:] = x0
+    a.n_cpu_moe = target
+    a.floor_offset = target
+    notes_t = []
+    saved = _TL.__dict__.get("notes")
+    _TL.notes = [notes_t]
+    _TL.quiet = getattr(_TL, "quiet", 0) + 1
+    try:
+        plan_t = _loop_switch_plan(a, extra, argv, machine, notes_t, _TL.quiet)
+        v_t = _floor_compare(a0, x0, plan_t, twin)
+    except Exception:
+        plan_t, v_t = None, None
+    finally:
+        _TL.quiet -= 1; _TL.notes = saved
+    if plan_t is None or not v_t["ok"] or v_t["ours"][0] != target or v_t["ours"][1] != ub_o:
+        a.__dict__.clear(); a.__dict__.update(keep_a)
+        extra[:] = keep_x
+        return None
+    v_t["notes"].append(f"{target} CPU layers where the first plan kept {n_o}: a measured win at -ub {ub_o} for this model shape ({off[1]})")
+    v_t["first"] = v["ours"]
+    return plan_t, v_t, notes_t
 
 
 _PLAN_MODULE = []
