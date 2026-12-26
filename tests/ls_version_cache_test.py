@@ -56,6 +56,11 @@ with tempfile.TemporaryDirectory() as d:
         os.utime(ls, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))      # replaced with the same size: new mtime
         mc.ls_version_text(ls)
         check(len(calls) == n + 2, "a changed mtime asks again")
+        st = os.stat(ls)
+        open(ls, "a").write("w")                      # critic 76048f4a N1: a bigger file with its old mtime put back is still a new binary
+        os.utime(ls, ns=(st.st_atime_ns, st.st_mtime_ns))
+        mc.ls_version_text(ls)
+        check(len(calls) == n + 3, "a changed size with the same mtime asks again")
         ls2 = os.path.join(d, "llama-server-2")
         open(ls2, "w").write("z")
         state.update(rc=1, out="error: boom\n")

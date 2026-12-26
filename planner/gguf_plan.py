@@ -1025,9 +1025,12 @@ def smi_rows():
     (LAUNCHER-1752: a dry run started nvidia-smi six times, ~85 ms on the laptop). -> [{"total", "free", "used", "name", "driver"}] per GPU, or None when
     nvidia-smi is missing or does not answer this query (an old one without memory.free: the callers fall back to their own queries). A failed query is not kept."""
     import time
-    if _SMI and time.monotonic() - _SMI[0][0] < SMI_TTL_S:
-        return _SMI[0][1]
-    _SMI.clear()
+    try:                        # one snapshot: the control page plans on request threads while another one calls smi_forget() (critic 76048f4a F1:
+        t0, rows0 = _SMI[0]     # checking the list and then indexing it raised IndexError when the list was emptied in between)
+    except IndexError:
+        t0 = rows0 = None
+    if rows0 is not None and time.monotonic() - t0 < SMI_TTL_S:
+        return rows0
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total,memory.free,memory.used,name,driver_version", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, errors="replace", timeout=5)
@@ -1040,7 +1043,7 @@ def smi_rows():
             return None
     except Exception:
         return None
-    _SMI.append((time.monotonic(), rows))
+    _SMI[:] = [(time.monotonic(), rows)]      # replaced in one step, never appended (two threads asking at once keep one entry)
     return rows
 
 

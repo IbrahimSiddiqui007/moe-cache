@@ -98,6 +98,25 @@ try:
     fresh()
     c3 = gp.gpu_identity()
     check(c3 == "nvidia:NVIDIA RTX PRO 6000 Blackwell, Max-Q, 620.85.02", f"a name with a comma keeps the old text ({c3!r})")
+    # critic 76048f4a F1: the control page plans on request threads while another one calls smi_forget(); reading the shared entry must never raise
+    import threading, time as _t
+    errs, stop = [], _t.monotonic() + 2.0
+    def reader():
+        while _t.monotonic() < stop:
+            try:
+                gp.smi_rows()
+            except Exception as ex:      # noqa: BLE001
+                errs.append(type(ex).__name__)
+    def forgetter():
+        while _t.monotonic() < stop:
+            gp.smi_forget()
+    ths = [threading.Thread(target=reader) for _ in range(4)] + [threading.Thread(target=forgetter)]
+    for th in ths:
+        th.start()
+    for th in ths:
+        th.join()
+    check(not errs, f"4 reader threads and 1 forgetter for 2 s: no error ({len(errs)}: {sorted(set(errs))})")
+    check(len(gp._SMI) <= 1, "the shared reading is one entry at most (replaced, never appended)")
 finally:
     gp.subprocess.run, mc.subprocess.run = real_gp, real_mc
     gp.drm_driver_version = real_drm
