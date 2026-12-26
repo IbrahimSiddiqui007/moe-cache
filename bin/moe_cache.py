@@ -3555,9 +3555,12 @@ def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail, stock=False)
     off = ("--no-deep-checkpoints" if getattr(a, "no_deep_ckpt", False) else "MOE_CACHE_DEEP_CKPT=0" if str(os.environ.get("MOE_CACHE_DEEP_CKPT", "")).strip().lower() in ("0", "off", "false", "no")
            else "--exact" if a.exact else "--stock" if getattr(a, "stock", False) else None)      # the --stock comparison arm, not the stock engine
     a.deep_ckpt = None
+    a.deep_ckpt_row = None
+    has = bool(ckpt_reserve_mib(model, ctx, False, extra))
     if off:
-        if not getattr(a, "stock", False) and ckpt_reserve_mib(model, ctx, False, extra):
+        if not getattr(a, "stock", False) and has:
             say(f"moe-cache: context checkpoints: deep checkpoints off ({off}): llama-server's own spacing (one per 8192 tokens at most) is kept")
+            a.deep_ckpt_row = (0, "user", f"{off}: llama-server's own spacing")
         return None
     try:
         help_text = ls_help(ls, machine.run) if machine else ls_help(ls)
@@ -3567,7 +3570,11 @@ def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail, stock=False)
     if plan:
         extra += plan["args"]
         a.deep_ckpt = plan
+        a.deep_ckpt_row = (plan["n"], "probe", f"{plan['n']} x about {plan['each']:.0f} MiB, fitted to {plan['source']} (the server's memory, measured at start)")
         say(plan["line"])
+    elif has:
+        a.deep_ckpt_row = (0, "probe", "not applied: your own checkpoint flags, a llama-server without --checkpoint-min-step, or fewer than "
+                           f"{DEEP_CKPT_MIN} fit in the RAM left")
     return plan
 
 
