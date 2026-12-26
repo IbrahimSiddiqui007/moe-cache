@@ -151,10 +151,11 @@ KVTYPE_RE = re.compile(r"llama_kv_cache: size =.*K \((\w+)\).*V \((\w+)\)")
 LOG_LINE_RE = re.compile(r"^\s*[0-9.]+ ([DIWE]) (\S+)")
 ERROR_LINE_RE = re.compile(r"error|fail|abort|assert|out of memory|exception|terminate|segmentation", re.I)
 # LAUNCHER-1810 (rule 8): a program's own warning printed without the log prefix ("ggml_vulkan: WARNING: ...", "WARNING: ...", a patch's raw line): it starts
-# with a name and a colon, or with the word warning, and says warn / cannot / could not / not found / unsupported. Such a line always shows, even right after a
-# hidden verbosity-4 line. The name-and-colon start keeps the chat-template dump (free text after "example_format:") hidden.
-RAW_WARN_RE = re.compile(r"^\s*(?:[A-Za-z_][\w.\-]*:|warn)", re.I)
-RAW_WARN_WORDS_RE = re.compile(r"\bwarn(?:ing)?\b|\bcannot\b|\bcould not\b|\bnot found\b|\bunsupported\b", re.I)
+# with a name and a colon, or with warn after nothing, "[", "(", "***" or "!!!" ("[WARN] ...", "*** WARNING: ...", "(warning) ...", "DeprecationWarning: ..."),
+# and says warn / deprecated / cannot / could not / not found / unsupported / not supported. Such a line always shows, even right after a hidden
+# verbosity-4 line. The start rule keeps the chat-template dump (free text after "example_format:", lines starting with "<" or "{") hidden.
+RAW_WARN_RE = re.compile(r"^\s*(?:[A-Za-z_][\w.\-]*:|warn|\[\s*warn|\*{2,}\s*warn|!{2,}\s*warn|\(\s*warn)", re.I)
+RAW_WARN_WORDS_RE = re.compile(r"warn(?:ing)?\b|\bdeprecat|\bcannot\b|\bcould not\b|\bnot found\b|\bunsupported\b|\bnot supported\b", re.I)
 
 
 # tagged info lines that llama-server prints only at verbosity 4 ((tag, function) as the log shows them; laptop logs of 2026-11-13 / 2026-11-15, verbosity 3 vs 4)
