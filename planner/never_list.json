@@ -1,9 +1,10 @@
 {
  "schema": 1,
- "about": "Settings measured as a loss (LAUNCHER-1225 step 2, idea from the scout's planner study). The auto-tune never tries a row's setting inside its scope (the planner does not read this list yet); when the user sets one, the launcher says what was measured and runs it anyway (the user's flags win). Each row names its evidence; one-run rows are forecasts. A row is removed only by a new measurement that beats it.",
+ "about": "Settings measured as a loss (LAUNCHER-1225 step 2, idea from the scout's planner study). The auto-tune never tries a row's setting inside its scope (the planner does not read this list yet); when the user sets one, the launcher says what was measured and runs it anyway (the user's flags win). Each row has a plain title (the words the launcher prints) and names its evidence (source: our row code, kept in this file only, never printed); one-run rows are forecasts. A row is removed only by a new measurement that beats it.",
  "rows": [
   {
    "id": "dflash-draft",
+   "title": "DFlash drafting on a dense model at 64k and up on Vulkan",
    "kind": "flag",
    "name": "--spec-type",
    "value": "draft-dflash",
@@ -17,6 +18,7 @@
   },
   {
    "id": "vk-no-host-visible-vidmem",
+   "title": "no host-visible GPU memory on Vulkan",
    "kind": "env",
    "name": "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM",
    "value": "1",
@@ -28,6 +30,7 @@
   },
   {
    "id": "vk-suballoc-256m",
+   "title": "a larger Vulkan memory block size",
    "kind": "env",
    "name": "GGML_VK_SUBALLOCATION_BLOCK_SIZE",
    "value": "*",
@@ -39,6 +42,7 @@
   },
   {
    "id": "ub-8192",
+   "title": "a micro-batch of 8192 for a MoE model at 64k and up on Vulkan",
    "kind": "flag",
    "name": "-ub",
    "min": 8192,
@@ -52,6 +56,7 @@
   },
   {
    "id": "mtp-dense-128k",
+   "title": "MTP drafting on a dense model at 128k and up",
    "kind": "flag",
    "name": "--spec-type",
    "value": "draft-mtp",
