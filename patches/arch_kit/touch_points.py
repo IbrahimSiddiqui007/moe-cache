@@ -52,7 +52,7 @@ def walk(src: str):
 
 
 def find_enum(src: str, like: str) -> str | None:
-    with open(os.path.join(src, "src", "llama-arch.cpp")) as f:
+    with open(os.path.join(src, "src", "llama-arch.cpp"), encoding="utf-8", errors="replace") as f:
         for line in f:
             m = re.match(r'\s*\{\s*(LLM_ARCH_\w+),\s*"([^"]+)"\s*\}', line)
             if m and m.group(2) == like:
@@ -75,9 +75,9 @@ def scan(src: str, like: str) -> dict:
     hits: list[tuple[str, int, str, str]] = []   # (relpath, line, kind, text)
     conv_classes: list[tuple[str, str]] = []      # (relpath, class name)
     for p in walk(src):
-        rel = os.path.relpath(p, src)
+        rel = os.path.relpath(p, src).replace(os.sep, "/")   # "/" on Windows too
         try:
-            with open(p, errors="replace") as f:
+            with open(p, encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
         except OSError:
             continue
@@ -98,7 +98,7 @@ def scan(src: str, like: str) -> dict:
     # HF architecture names registered by the converter classes (decorator lines above "class X(")
     hf_names: list[tuple[str, str, str]] = []
     for rel, cname in conv_classes:
-        with open(os.path.join(src, rel)) as f:
+        with open(os.path.join(src, rel), encoding="utf-8", errors="replace") as f:
             text = f.read()
         m = re.search(rf"((?:(?:@ModelBase\.\w+\([^)]*\)|#[^\n]*)\s*)+)class {cname}\(", text, re.S)
         if m:
@@ -114,7 +114,7 @@ def scan(src: str, like: str) -> dict:
     if os.path.exists(init) and primary:
         module = os.path.splitext(os.path.basename(primary[0]))[0]
         in_text = False
-        with open(init) as f:
+        with open(init, encoding="utf-8", errors="replace") as f:
             for i, line in enumerate(f, 1):
                 if line.startswith("TEXT_MODEL_MAP"):
                     in_text = True
@@ -129,7 +129,7 @@ def scan(src: str, like: str) -> dict:
 
 
 def _class_at(src: str, rel: str, line_no: int) -> str | None:
-    with open(os.path.join(src, rel)) as f:
+    with open(os.path.join(src, rel), encoding="utf-8", errors="replace") as f:
         lines = f.readlines()[:line_no]
     for line in reversed(lines):
         m = re.match(r"class (\w+)\(", line)
@@ -184,6 +184,8 @@ def main(argv=None) -> int:
     ap.add_argument("--like", required=True, help="llama.cpp name of the closest existing architecture (e.g. qwen3)")
     ap.add_argument("--new", help="the new architecture's name (only printed in the checklist)")
     a = ap.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # source lines are UTF-8; a Windows console is not
     s = scan(a.llama_src, a.like)
     g = classify(a.llama_src, a.like, s)
     new = a.new or "<new>"

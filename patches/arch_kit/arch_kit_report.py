@@ -185,7 +185,7 @@ def verdict_json(v: Verdict) -> dict:
 
 def load_dump(dir_: str) -> tuple[dict[str, np.ndarray], dict]:
     """Read an arch_kit_dump output folder: index.json, logits.f32, <name>.f32."""
-    with open(os.path.join(dir_, "index.json")) as f:
+    with open(os.path.join(dir_, "index.json"), encoding="utf-8") as f:
         idx = json.load(f)
     n, nv = idx["n_tokens"], idx["n_vocab"]
     arrs: dict[str, np.ndarray] = {"logits": np.fromfile(os.path.join(dir_, "logits.f32"), dtype=np.float32).reshape(n, nv)}

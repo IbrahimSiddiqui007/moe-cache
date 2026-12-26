@@ -117,14 +117,14 @@ def t_load_dump():
         logits.tofile(os.path.join(d, "result_output.f32"))
         idx = {"n_tokens": T, "n_vocab": V, "tensors": {"l_out-0": {"type": "f32", "shape": [T, E]},
                "Qcur_normed-0": {"type": "f32", "shape": [T, 2, 3]}, "result_output": {"type": "f32", "shape": [T, V]}}, "skipped": []}
-        with open(os.path.join(d, "index.json"), "w") as f:
+        with open(os.path.join(d, "index.json"), "w", encoding="utf-8") as f:
             json.dump(idx, f)
         arrs, _ = rep.load_dump(d)
         check(np.array_equal(arrs["l_out-0"], a) and np.array_equal(arrs["Qcur_normed-0"], q) and np.array_equal(arrs["logits"], logits),
               "dump reader: shapes slowest-first, values exact")
         check("result_output" not in arrs, "result_output folded into logits")
         idx["tensors"]["l_out-0"]["shape"] = [T, E + 1]
-        with open(os.path.join(d, "index.json"), "w") as f:
+        with open(os.path.join(d, "index.json"), "w", encoding="utf-8") as f:
             json.dump(idx, f)
         try:
             rep.load_dump(d)
@@ -154,10 +154,10 @@ def t_touch_points_fake():
     with tempfile.TemporaryDirectory() as d:
         for rel, text in FAKE.items():
             os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
-            with open(os.path.join(d, rel), "w") as f:
+            with open(os.path.join(d, rel), "w", encoding="utf-8") as f:
                 f.write(text)
         r = subprocess.run([sys.executable, os.path.join(KIT, "touch_points.py"), "--llama-src", d, "--like", "foo", "--new", "baz"],
-                           capture_output=True, text=True)
+                           capture_output=True, encoding="utf-8", errors="replace")
         out = r.stdout
         check(r.returncode == 0 and "NOT FOUND" not in out, f"touch_points finds every MUST site in the fake tree (exit {r.returncode})")
         must = out.split("## DECIDE")[0]
@@ -172,9 +172,9 @@ def t_touch_points_fake():
         check("foo_mm" not in must, "the mmproj map is not the text converter's lazy map")
         os.remove(os.path.join(d, "gguf-py/gguf/constants.py"))
         os.makedirs(os.path.join(d, "gguf-py/gguf"), exist_ok=True)
-        with open(os.path.join(d, "gguf-py/gguf/constants.py"), "w") as f:
+        with open(os.path.join(d, "gguf-py/gguf/constants.py"), "w", encoding="utf-8") as f:
             f.write("# layout changed\n")
-        r = subprocess.run([sys.executable, os.path.join(KIT, "touch_points.py"), "--llama-src", d, "--like", "foo"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, os.path.join(KIT, "touch_points.py"), "--llama-src", d, "--like", "foo"], capture_output=True, encoding="utf-8", errors="replace")
         check(r.returncode == 1 and "NOT FOUND" in r.stdout, "a missing MUST site exits 1 (a pin move that changes the layout is caught)")
 
 
@@ -184,7 +184,7 @@ def t_touch_points_real():
         print("skip touch_points on a real tree (set ARCH_KIT_LLAMA_SRC)")
         return
     for like in ["qwen3", "llama", "qwen2", "gemma3", "qwen3moe", "deepseek2"]:
-        r = subprocess.run([sys.executable, os.path.join(KIT, "touch_points.py"), "--llama-src", src, "--like", like], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, os.path.join(KIT, "touch_points.py"), "--llama-src", src, "--like", like], capture_output=True, encoding="utf-8", errors="replace")
         check(r.returncode == 0, f"touch_points on the real tree: every MUST site of {like} found")
 
 

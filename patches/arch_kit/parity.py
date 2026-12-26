@@ -93,7 +93,7 @@ def convert(args, work: str) -> str:
     cmd += [args.hf, "--outtype", "f32", "--outfile", out + ".tmp"]
     print("parity: convert:", " ".join(cmd))
     env = dict(os.environ, PYTHONPATH=os.path.join(args.llama_src, "gguf-py") + os.pathsep + os.environ.get("PYTHONPATH", ""))
-    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    r = subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         sys.stderr.write(r.stdout[-4000:] + r.stderr[-4000:])
         die("conversion failed")
@@ -230,7 +230,7 @@ def build_dump(args, work: str) -> str:
            f"-I{L}/include", f"-I{L}/ggml/include", f"-I{L}/common", f"-I{L}/vendor",
            f"-L{bindir}", f"-Wl,-rpath,{bindir}", "-lllama-common", "-lllama", "-lggml", "-lggml-base"]
     print("parity: build dump:", " ".join(cmd))
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         sys.stderr.write(r.stderr[-6000:])
         die("building arch_kit_dump failed")
@@ -243,14 +243,14 @@ def run_dump(args, exe: str, gguf: str, ids: list[int], work: str) -> tuple[dict
     for f in os.listdir(d):
         os.remove(os.path.join(d, f))
     tok = os.path.join(work, "tokens.txt")
-    with open(tok, "w") as f:
+    with open(tok, "w", encoding="utf-8") as f:
         f.write(" ".join(map(str, ids)) + "\n")
     env = {k: v for k, v in os.environ.items() if not (k.startswith("LLAMA_") or k.startswith("GGML_"))}
     cleared = sorted(k for k in os.environ if k not in env)
     cmd = [exe, "--model", gguf, "--tokens", tok, "--out", d, "--threads", str(args.threads), "--device", args.device]
-    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    r = subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace")
     log = r.stderr
-    with open(os.path.join(work, "dump.log"), "w") as f:
+    with open(os.path.join(work, "dump.log"), "w", encoding="utf-8") as f:
         f.write(log)
     if r.returncode != 0:
         sys.stderr.write(log[-6000:])
@@ -264,7 +264,7 @@ def run_dump(args, exe: str, gguf: str, ids: list[int], work: str) -> tuple[dict
 def parse_ids(args, n_vocab: int) -> list[int]:
     if args.tokens:
         if os.path.exists(args.tokens):
-            with open(args.tokens) as f:
+            with open(args.tokens, encoding="utf-8") as f:
                 txt = f.read()
         else:
             txt = args.tokens
@@ -302,9 +302,9 @@ def main(argv=None) -> int:
     os.makedirs(work, exist_ok=True)
     probe_map = DEFAULT_PROBE_MAP
     if args.probe_map:
-        with open(args.probe_map) as f:
+        with open(args.probe_map, encoding="utf-8") as f:
             probe_map = json.load(f)
-    with open(os.path.join(args.hf, "config.json")) as f:
+    with open(os.path.join(args.hf, "config.json"), encoding="utf-8") as f:
         cfg = json.load(f)
     tcfg = cfg.get("text_config", cfg)
     ids = parse_ids(args, int(tcfg["vocab_size"]))
@@ -319,7 +319,7 @@ def main(argv=None) -> int:
     patches = ""
     pf = os.path.join(args.llama_src, "PATCHES-applied.txt")
     if os.path.exists(pf):
-        with open(pf) as f:
+        with open(pf, encoding="utf-8") as f:
             patches = f.readline().strip()
     header = [
         f"arch-kit parity: {info['hf_class']} ({tcfg.get('model_type', '?')}), {n_layer} layers, {len(ids)} tokens, "
@@ -337,9 +337,9 @@ def main(argv=None) -> int:
     report = rep.format_report(v, header=header, all_probes=args.all_probes)
     print(report)
     print(f"  ({time.time() - t0:.1f} s; report and JSON in {work})")
-    with open(os.path.join(work, "report.txt"), "w") as f:
+    with open(os.path.join(work, "report.txt"), "w", encoding="utf-8") as f:
         f.write(report + "\n")
-    with open(os.path.join(work, "report.json"), "w") as f:
+    with open(os.path.join(work, "report.json"), "w", encoding="utf-8") as f:
         json.dump(rep.verdict_json(v) | {"info": info, "ids": ids, "gguf": gguf}, f, indent=1, default=str)
     return 0 if v.passed else 1
 

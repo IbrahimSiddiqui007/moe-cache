@@ -67,7 +67,7 @@ def main():
             model.get_input_embeddings().weight.mul_(1.0 / (0.02 * a.hidden ** 0.5))
     os.makedirs(a.out, exist_ok=True)
     model.save_pretrained(a.out, safe_serialization=True)
-    with open(os.path.join(a.out, "arch_kit_tiny.json"), "w") as f:
+    with open(os.path.join(a.out, "arch_kit_tiny.json"), "w", encoding="utf-8") as f:
         json.dump(vars(a), f, indent=1)
     print(f"make_tiny: {model_cls} {sum(p.numel() for p in model.parameters())} params -> {a.out}")
 
