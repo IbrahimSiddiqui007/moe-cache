@@ -45,6 +45,29 @@ def amd_windows_checkpoint_args(gpu, model, extra, agent=False):
     return ["--ctx-checkpoints", "0"]
 
 
+RESTORE_GUARD_ENV = "MOE_CACHE_QWEN4EXP_RESTORE"     # ENGINE-1822: "1" lets a qwen4exp model restore saved states again (your risk: picks may be wrong after a restore)
+RESTORE_GUARD_WHY = ("Qwen3.8-Flash-Next / Qwen4 (qwen4exp) can pick the wrong context blocks after a saved state is loaded back (llama.cpp's indexer "
+                     "cache keeps no 2D position in a saved state; ENGINE-1822)")
+RESTORE_GUARD_COST = "a repeated or switched-back prompt is processed again instead of loaded from the cache (slower prefill on repeats; answers unchanged)"
+
+
+def seq_restore_guard(model):
+    """ENGINE-1822 emergency guard (rule 8, wrong output): True when this model is qwen4exp and the launcher must not load a saved sequence state back
+    (llama-server's --cache-ram prompt cache, --project restore, the agent warm states). llama.cpp's llama_memory_hybrid_idx_context::set_input_kpool
+    rotates each re-pooled block key with the 2D position of the indexer cache, which runs without RoPE, so a saved state keeps none: after a restore
+    the keys use height/width position 0 (shown on Qwen3.8-27B + patch 0114: 510 of 512 picks changed; PREFILL-1068 K1f). Context checkpoints are not
+    affected (a non-SWA attention cache saves no cells under PARTIAL_ONLY). MOE_CACHE_QWEN4EXP_RESTORE=1 turns the guard off. An unreadable model counts
+    as not qwen4exp (the guard is for one architecture; a GGUF we cannot read starts as before)."""
+    if os.environ.get(RESTORE_GUARD_ENV, "") == "1":
+        return False
+    try:
+        planner_path()
+        from gguf_plan import model_key
+        return (model_key(model) or "").startswith("qwen4exp")
+    except Exception:
+        return False
+
+
 MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 # draft length 2 (DECODE-1427, drafting-1 2026-12-09): best of 1 / 2 / 3 on Qwen4-35B Q4_K_M, laptop forecast, one run each (handover drafting-1 step1_results.md s6)
 # LAUNCHER-1433 / DECODE-1427 (drafting-1, 2026-12-09): the MTP draft context takes the target's -ub by default, and its compute buffer is sized for it

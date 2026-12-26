@@ -3634,9 +3634,16 @@ def prompt_cache_fit_info(state_parts, ctx, extra, mem_limit_bytes):
     return {"need": need, "alloc": alloc, "limit": limit, "ckpt": n, "step": step, "ckpt_max": max_ckpt}
 
 
-def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None, ckpt=None, stock=False):
+def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, ctx=None, ckpt=None, stock=False, model=None):
     """ENGINE-029, stage "prompt cache": llama-server's --cache-ram (8 GiB by default, which competes with the expert cache): 2 GiB, 0 below 16 GB of memory, MOE_CACHE_PROMPT_CACHE_MIB, cut to what Windows' free commit can carry; and the host reserve told to the plugin. Yours after -- always wins. extra and env grow in place. Returns the cache size as text or None."""
     cram = arg_after(extra, "--cache-ram", "-cram")
+    if model is not None and seq_restore_guard(model):
+        if cram is None:
+            extra += ["--cache-ram", "0"]
+            cram = "0"
+            say(f"moe-cache: prompt cache off (--cache-ram 0): {RESTORE_GUARD_WHY}; cost: {RESTORE_GUARD_COST}; {RESTORE_GUARD_ENV}=1 turns it back on")
+        elif cram_gib(cram) != 0:
+            say(f"moe-cache: WARNING: your --cache-ram {cram} keeps the prompt cache on: {RESTORE_GUARD_WHY}; -- --cache-ram 0 avoids it", err=True)
     min_state = conv_state_mib_ckpt(state_parts, MIN_CACHED_TOKENS, CKPT_PER_PROMPT) if state_parts else None      # LAUNCHER-1473: a cache below this keeps nothing
     cram_auto = False             # True when the launcher chose it (yours after -- always wins)
     if cram is None:
@@ -5938,7 +5945,7 @@ def _launch_plan(a, extra, argv, machine):
     # (the plugin keeps the same amount free). Pass --cache-ram yourself to change it.
     # LAUNCHER-1473: the size of a conversation's saved state (KV type as planned so far): the start says how long a conversation the cache holds
     cram = prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=conv_state_parts(model, ctx, kv_plan_type(extra, kv_q8)), ctx=ctx,
-                              ckpt=ckpt_reserve_mib(model, ctx, kv_plan_type(extra, kv_q8), extra), stock=stock)
+                              ckpt=ckpt_reserve_mib(model, ctx, kv_plan_type(extra, kv_q8), extra), stock=stock, model=model)
     env, method = stock_env_stage(a, env, stock, ncmoe, size, avail, method, dense=dense)
     if not env_has(env, "ZES_ENABLE_SYSMAN"):
         env += sycl_sysman_env(ls, listing)
@@ -6079,7 +6086,10 @@ def run_launch_plan(plan):
     pl = llama_patch_line(ls)     # the kit's patched llama.cpp says so (every patch built in and off); an official build prints nothing
     if pl:
         say(f"moe-cache: {pl}")
-    if a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")) and not project_id_ok(slotdir, a.project):
+    if a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")) and seq_restore_guard(model):
+        say(f"moe-cache: not restoring the saved state of project {a.project}: {RESTORE_GUARD_WHY}; the project's prompt is processed again; "
+            f"{RESTORE_GUARD_ENV}=1 restores it anyway", err=True)
+    elif a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")) and not project_id_ok(slotdir, a.project):
         say(f"moe-cache: not restoring the saved state of project {a.project}: it has no record of the model, context and cache types it was made with, "
             "or they differ from this server's (a state is only valid for the same model file); save it again with `moe_cache.py project save`", err=True)
     elif a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")):
@@ -6101,7 +6111,9 @@ def run_launch_plan(plan):
         tag = re.sub(r"[^A-Za-z0-9_-]", "_", f"{alias}-{ident}")      # file name + size + content fingerprint + ctx + KV types: files of another model never match
         if ident and not a.exact and slotdir and SLOT_DIR_OURS[0] == slotdir:
             prune_old_slot_saves(slotdir, tag.rstrip("-_"))      # LAUNCHER-1429 #13: only the folder the launcher chose itself; any --slot-save-path of yours (even one under the cache) is never pruned
-        if ident: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag.rstrip("-_")), daemon=True).start()
+        if ident and seq_restore_guard(model):
+            say(f"moe-cache: agent warm states off: {RESTORE_GUARD_WHY}; {RESTORE_GUARD_COST}; {RESTORE_GUARD_ENV}=1 turns them back on", err=True)
+        elif ident: threading.Thread(target=warm_keeper, args=(port, api_key, slotdir, tag.rstrip("-_")), daemon=True).start()
     if a.agent:
         def snippets():
             for _ in range(1800):
