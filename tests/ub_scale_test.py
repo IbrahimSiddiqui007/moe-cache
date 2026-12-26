@@ -61,6 +61,12 @@ try:
     nob = gguf_plan.tune(MODEL, 65536, measured={"buffers": {4096: bor["buffers"][4096]}}, plugin=False, stock_row_ok=True, **base)
     check(comp(nob)["value"] == 1579 and comp(nob)["source"] == "forecast" and "margin" in comp(nob)["why"], f"with no own load at any -ub: the other engine's figure + margin ({comp(nob)['value']})")
 
+    # critic 7bd1c042 F4: off a measured shape, a figure from a LARGER -ub is used as it is, never scaled down (a fixed part can make it too small)
+    gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 4096, 256, 8)      # a shape we never measured
+    dn = gguf_plan.tune(MODEL, 65536, measured={"buffers": {4096: {"compute_mib": 1129.0}}}, **dict(base, ub=2048))
+    gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 2048, 256, 8)
+    check(comp(dn)["value"] == 1129 and "not scaled down" in comp(dn)["why"] and "NOT measured for this model's shape" in comp(dn)["why"],
+          f"-ub 2048 with only an own load at 4096 (1129): 1129 as it is, said ({comp(dn)['value']}: {comp(dn)['why'][:110]})")
     # borrowed, other-build and other-KV figures at another -ub are not this engine's own load: they are not scaled
     for k, v in (("buffer_engine", "plugin"), ("from_build", {"build": "abcdef12", "margin_mib": 256, "raw_mib": 500}), ("from_kv", {"kv": "q8_0", "margin_mib": 128, "raw_mib": 500})):
         x = gguf_plan.tune(MODEL, 65536, measured={"buffers": {2048: {"compute_mib": 600.0, k: v}}}, **base)
@@ -71,9 +77,14 @@ try:
     other = gguf_plan.tune(MODEL, 65536, **base)
     gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 2048, 256, 8)
     check(comp(other)["why"].startswith("compute buffer at -ub 4096: " + gguf_plan.COMPUTE_TABLE_LABEL), f"the first start of an unmeasured shape: another model's table, labelled ({comp(other)['why'][:120]})")
-    import launcher_src
-    src = launcher_src.read_launcher_src()
-    check(repr(gguf_plan.COMPUTE_TABLE_LABEL)[1:-1] in src.replace('("', "'").replace('")', "'") or gguf_plan.COMPUTE_TABLE_LABEL in src, "the launcher's start line uses the same label")
+    # the launcher's start line itself, once per start (critic 7bd1c042 F2, F8): every case of the synthetic set that plans from the table says it exactly once
+    gguf_plan.model_shape = orig
+    lines = {}
+    for name, opts, extra in [c for c in lpt.CASES if c[0] in ("plain_ram12", "vram2_margin", "ctx_256k")]:
+        r = lpt.run_case("linux", opts, extra, MODEL, TMP)
+        lines[name] = [l for l in (r["stdout"] + r["stderr"]).splitlines() if l.startswith("moe-cache: compute buffer ") and gguf_plan.COMPUTE_TABLE_LABEL in l]
+    check(all(len(v) == 1 for v in lines.values()), f"the table start line, once per start ({ {k: len(v) for k, v in lines.items()} })")
+    gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 2048, 256, 8)
     second = gguf_plan.tune(MODEL, 65536, measured={"buffers": {4096: {"compute_mib": 1129.0}}}, **base)
     check(comp(second)["value"] == 1129 and comp(second)["source"] == "measured" and gguf_plan.COMPUTE_TABLE_LABEL not in comp(second)["why"],
           f"the second start: the load recorded at the first start, not the table ({comp(second)['value']})")
