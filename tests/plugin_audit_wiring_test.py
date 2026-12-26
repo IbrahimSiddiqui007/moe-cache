@@ -153,15 +153,23 @@ chk("pinned = sched_setaffinity(0, sizeof(set), &set) == 0;" in st and "pinned =
 chk('static_assert(fastk3::kCoreEff == 2' in ex, "ENGINE-1773: the pool's literal 2 is fastk3::kCoreEff")
 chk("efficiency cores pick at first use" in ex and "on(executor, performance and efficiency cores)" in ex, "ENGINE-1773: the start summary says how the efficiency cores picked")
 # ENGINE-1799: with the executor off, the executor-only kernels say "unused" with the reason, and the IQ3_XXS pick is not timed
-pc = ex[ex.index("void print_capabilities(state_t & s) {"):ex.index(" pool_park=")]
-chk('const std::string unused = "unused(the executor is off: " + exec_off_why + ")";' in pc and '"every expert layer carries input scales"' in pc
+pc = ex[ex.index("void print_capabilities(state_t & s, const char * graph_refusal) {"):ex.index(" pool_park=")]
+chk('"unused(the executor is off: " + exec_off_why + ")"' in pc and '"every expert layer carries input scales"' in pc
     and "s.repack_tag ? \"repacked weights\"" in pc, "ENGINE-1799: one reason string for an executor that never runs (MOE_CACHE_EXEC=0, repacked weights, gpu_min_tokens=1, all layers refused)")
-chk('" iq3_xxs_kernel=") + (!exec_off_why.empty() ? unused.c_str() : fast_iq3_dot()' in pc,
+chk('" iq3_xxs_kernel=") + (kernels_idle ? unused.c_str() : fast_iq3_dot()' in pc,
     "ENGINE-1799: with the executor off the IQ3_XXS field says unused before fast_iq3_dot() is called (no timing, no pick line)")
-chk('exec_off_why.empty() ? "executor(column sums, exact to llama.cpp\'s #30447)" : unused.c_str()' in pc and 'exec_off_why.empty() ? "executor only(not preloaded)" : unused.c_str()' in pc,
+chk('!kernels_idle ? "executor(column sums, exact to llama.cpp\'s #30447)" : unused.c_str()' in pc and '!kernels_idle ? "executor only(not preloaded)" : unused.c_str()' in pc,
     "ENGINE-1799: the executor-only q2_0 cases say unused with the executor off; on(interposed) is unchanged (it runs inside llama.cpp)")
 ml = ex[ex.index('o += std::string(" multi_col=")'):ex.index("#endif", ex.index('o += std::string(" multi_col=")'))]
-chk("!exec_off_why.empty() ? unused" in ml, "ENGINE-1799: multi_col says unused with the executor off")
+chk("kernels_idle ? unused" in ml, "ENGINE-1799: multi_col says unused with the executor off")
+# ENGINE-1812: a scale refusal of the first graph shows in the start summary too (the executor-only kernels say unused, the executor field says why)
+el = ex[ex.index("bool exec_eligible(state_t & s, ggml_cgraph * cg) {"):ex.index("enum ggml_status exec_run_nodes(")]
+chk("if (exec_scale_refusal(nd)) {" in el and "said_b++ == 0" in el, "ENGINE-1812: exec_eligible refuses by the same exec_scale_refusal() the summary reads, and still says each reason once")
+gs = ex[ex.index("const char * graph_scale_refusal(state_t & s, ggml_cgraph * cg) {"):ex.index("bool exec_eligible(state_t & s, ggml_cgraph * cg) {")]
+chk("s.tensors[it->second]->repack" in gs and "exec_scale_refusal(nd)" in gs, "ENGINE-1812: the summary's graph check skips the ops the executor would not take anyway, like exec_eligible")
+chk("const bool graph_refused = exec_off_why.empty() && graph_refusal;" in pc and "unused(the executor refuses graphs with " in pc and "refuses the first graph: it carries " in ex,
+    "ENGINE-1812: with the first graph refused, the kernels say unused and the executor field names the refusal")
+chk("print_capabilities(s, s.cache_on ? graph_scale_refusal(s, cg) : nullptr);" in rd("src/mc_compute.inl"), "ENGINE-1812: the summary gets the first graph's refusal (only when the cache, and so the executor, is on)")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")
