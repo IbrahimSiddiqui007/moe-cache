@@ -193,6 +193,22 @@ def kv_rule_test():
     check(mc._floor_kv_why(A(), ("q8_0", "q8_0"), ("f16", "f16"), []) is None, "N3: ours q8_0 against a twin on f16 with no reason: smaller, flagged")
 
 
+def ub_win_scope_test():
+    """LAUNCHER-1792, critic d1ffd762 F2: the lp_kv win backs -ub 4096 on a long-prompt plan of a model bigger than its RAM budget (Qwen4-35B-A3B,
+    Flash-Next), never on the Qwen3.6-35B-A3B shape (lp_shape35, which also sets lp_kv): that shape failed the short-turn bar of 12-26."""
+    mc = lpt.mc
+    class A:
+        pass
+    q4 = A(); q4.lp_kv = True; q4.lp_shape35 = False
+    q36 = A(); q36.lp_kv = True; q36.lp_shape35 = True
+    none = A()
+    e = mc.floor_ub_win(q4, 4096)
+    check(e is not None and e[0] == "lp_kv", "F2: a long-prompt plan with lp_kv only (the Qwen4-35B-A3B shape) takes the lp_kv win at -ub 4096")
+    check(mc.floor_ub_win(q4, 2048) is None, "F2: the win backs -ub 4096 only")
+    check(mc.floor_ub_win(q36, 4096) is None, "F2: the Qwen3.6-35B-A3B shape (lp_shape35 + lp_kv) does not take the lp_kv win")
+    check(mc.floor_ub_win(none, 4096) is None, "F2: a plan without a win flag takes no win")
+
+
 def engine_margin_test(tmpd):
     """ENGINE-1644: the fits-in-RAM answer (stock or plugin) does not flip when the free memory swings by less than the margin around the line."""
     mc = lpt.mc
@@ -429,6 +445,7 @@ def main():
         lpt.MACHINES.pop("pc16", None)
         lpt.MACHINES.pop("linux16", None)
     kv_rule_test()
+    ub_win_scope_test()
     engine_margin_test(tmpd)
     print(("floor_test: all passed" if not fails else f"floor_test: {len(fails)} FAILED"))
     return 1 if fails else 0
