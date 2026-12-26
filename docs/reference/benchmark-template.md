@@ -67,6 +67,7 @@ The drive that holds the model matters more than the CPU for the cache's misses:
 | MTP, `--fast` (`mtp`, `fast_flag`) | yes | yes / no, from the command line |
 | threads (`threads`) | yes | `-t`; `not recorded` = llama.cpp default |
 | stock arm's command line (`stock_command_line`) | optional | the `--stock` plan (bench-report) |
+| stock arm's compute-buffer source | yes | the `--stock` plan's `gpu_compute_mib` row must say the figure came from plain llama-server's own recorded load ("a recorded load" or "the largest of the last N loads"), not a forecast from the plugin's figure: a first `--stock` start on a machine with only plugin loads plans with a margin that errs high, keeps more expert layers on the CPU and runs slower than llama.cpp really is, so a stock arm counts only after one uncounted `--stock` warm-up start |
 | `-ngl`, `n_layer`, flash attention | optional | command line / log |
 
 ## 5. Conditions (`conditions`)
