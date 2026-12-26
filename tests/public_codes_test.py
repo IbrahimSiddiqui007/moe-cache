@@ -6,12 +6,17 @@ a critic id ("critic d76e9601"), an old rule code (R19), a work-session name (ch
   - the launcher's printed text: every string literal in bin/*.py and planner/*.py except docstrings, plus the module docstrings that are printed
     (a file that uses __doc__ for --help or argparse);
   - the plugin's printed text: every string literal in src/ (comments are not printed and are not checked).
+  - the tools a user runs (shipped_tools): the ones the Windows kit copies (parsed from tools/make_windows_kit.sh) and every tools/ script README or
+    docs/ names; .py as above, .sh and .ps1 every line without its comment. The rest of tools/ is for us and keeps its codes (the Linux tarball
+    ships all of tools/ and tests/: widening to that is an idea row).
+Not checked because nothing prints it today: planner/never_list.json and gpu_bandwidth.json (the launcher prints never-list row names only),
+ui/index.html, install.sh, install.ps1, build.sh and the rust .rs files (codes in comments only). Add them here if one is ever shown to a user.
 Comments, docstrings that are not printed, tests and tools/ keep their codes: they are for us. Standard names (AVX-512, SHA-256, UTF-8, ...) are not codes.
 "run R11" (a published result's run id, linked from the docs) is not a rule code. Needs git (or run from a checkout); standard library only."""
 import io, os, re, subprocess, sys, tokenize
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STANDARD = r"AVX|SHA|UTF|ISO|RFC|CVE|PEP|IEEE|CRC|ECMA|POSIX|RTX|RX|GTX|ARC"     # names of standards and products, not ours
+STANDARD = r"AVX|SHA|UTF|ISO|RFC|CVE|PEP|IEEE|CRC|ECMA|POSIX|RTX|RX|GTX|ARC|DDR|LPDDR|GDDR|PCIE|USB"     # names of standards and products, not ours
 PATTERNS = [
     ("row code", re.compile(r"\b(?!(?:" + STANDARD + r")-)[A-Z][A-Z0-9]{1,15}-[0-9]{3,4}\b")),
     ("ask or event id", re.compile(r"\b[AE]-[0-9]{3}\b")),
@@ -23,6 +28,26 @@ PATTERNS = [
 DOC_GLOBS = ["README.md", "CHANGELOG.md", "docs/**", "rust/**/*.md", "rust/**/*.json"]
 PY_GLOBS = ["bin/*.py", "planner/*.py"]
 C_GLOBS = ["src/*"]
+KIT_SCRIPT = "tools/make_windows_kit.sh"     # its `cp ... "$K/tools/"` line is the list of tools the Windows kit ships (no manifest file)
+TOOL_REF = re.compile(r"\btools/[A-Za-z0-9_./-]+\.(?:py|sh|ps1)\b")
+
+
+def shipped_tools(root=ROOT):
+    """The tools a user gets and runs: the ones the Windows kit copies (parsed from KIT_SCRIPT, globs expanded against git) and every tools/ script
+    that README or docs/ names (the Linux tarball ships all of tools/, and the docs are where a user is told to run one). The rest of tools/ is for us."""
+    kit = open(os.path.join(root, KIT_SCRIPT), encoding="utf-8").read()
+    line = next((l for l in kit.splitlines() if l.startswith("cp ") and '"$K/tools/"' in l), None)
+    if line is None:
+        sys.exit("public codes test: no `cp ... \"$K/tools/\"` line in " + KIT_SCRIPT + " (the kit's tool list moved: update shipped_tools)")
+    globs = [g for g in re.findall(r'"\$X"/(tools/[^\s"]+)', line)]
+    names = set(tracked([":(glob)" + g for g in globs], root))      # the shell glob: tools/*.ps1 is the top folder only
+    for f in tracked(["README.md", "docs/**"], root):
+        if not f.lower().endswith(BINARY):
+            names.update(TOOL_REF.findall(open(os.path.join(root, f), encoding="utf-8", errors="replace").read()))
+    have = set(tracked(["tools/"], root))
+    return sorted(n for n in names if n in have and n.endswith((".py", ".sh", ".ps1")))
+
+
 BINARY = (".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".svg", ".webp", ".woff", ".woff2")
 
 
@@ -116,6 +141,43 @@ def c_strings(src):
     return out + joined_extra(runs)
 
 
+def _cut_comment(line):
+    """A shell or PowerShell line without its comment: a # at the start of a word, outside quotes."""
+    q = None
+    for i, ch in enumerate(line):
+        if q:
+            if ch == q:
+                q = None
+        elif ch in "\"'":
+            q = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t;"):
+            return line[:i]
+    return line
+
+
+def script_text(src, ps1=False):
+    """(line, text) of what a shell or PowerShell script can print: every line without its comment (an echo needs no quotes, so the whole
+    code part is read; codes do not occur in our variable names); PowerShell <# ... #> blocks are comments."""
+    out, block = [], False
+    for i, line in enumerate(src.split("\n"), 1):
+        if ps1:
+            if block:
+                if "#>" in line:
+                    block, line = False, line.split("#>", 1)[1]
+                else:
+                    continue
+            if "<#" in line:
+                head, tail = line.split("<#", 1)
+                if "#>" in tail:
+                    line = head + tail.split("#>", 1)[1]
+                else:
+                    block, line = True, head
+        if line.lstrip().startswith("#!"):
+            continue
+        out.append((i, _cut_comment(line)))
+    return out
+
+
 def find_bad(root=ROOT):
     bad = []
     def scan(f, pieces):
@@ -131,6 +193,9 @@ def find_bad(root=ROOT):
         scan(f, [(i + 1, l) for i, l in enumerate(data.decode("utf-8", "replace").split("\n"))])
     for f in tracked(PY_GLOBS, root):
         scan(f, py_strings(open(os.path.join(root, f), encoding="utf-8").read()))
+    for f in shipped_tools(root):
+        src = open(os.path.join(root, f), encoding="utf-8", errors="replace").read()
+        scan(f, py_strings(src) if f.endswith(".py") else script_text(src, ps1=f.endswith(".ps1")))
     for f in tracked(C_GLOBS, root):
         scan(f, c_strings(open(os.path.join(root, f), encoding="utf-8", errors="replace").read()))
     return bad
@@ -165,6 +230,10 @@ def self_test():
     got = [c for _, s in c_strings('fprintf(stderr, "x (CACHE-" /* c */\n "988)\\n");\n') for _, c in hits(s)]
     want(got == ["CACHE-988"], f"C: a code split over two adjacent literals is caught ({got})")
     want([c for _, s in c_strings('f("a LAUNCHER-", x, "1641");') for _, c in hits(s)] == [], "C: literals with code between them are not joined")
+    got = [c for _, t in script_text('#!/bin/bash\n# TOOLS-1 comment\necho "FAIL (LAUNCHER-1641)" # ENGINE-1652\necho no-quotes TOOLS-1759\n') for _, c in hits(t)]
+    want(got == ["LAUNCHER-1641", "TOOLS-1759"], f"shell: the code part of a line is checked, comments are not ({got})")
+    got = [c for _, t in script_text('<# LAUNCHER-1 \n DOCS-1735 #>\nWrite-Host "x (ENGINE-1652)"  # TOOLS-1\n', ps1=True) for _, c in hits(t)]
+    want(got == ["ENGINE-1652"], f"PowerShell: block and line comments are skipped ({got})")
     return fails
 
 

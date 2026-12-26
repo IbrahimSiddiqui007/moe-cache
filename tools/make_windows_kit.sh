@@ -63,7 +63,7 @@ elif [ "${MOE_CACHE_KIT_NO_LLAMA:-0}" != 1 ]; then
   mkdir -p "$K/llama"
   python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$Z" "$K/llama"
   [ -f "$K/llama/llama-server.exe" ] || { echo "FAIL: no llama-server.exe in $LLAMA_ZIP"; exit 1; }
-  [ -f "$K/llama/llama-perplexity.exe" ] || { echo "FAIL: no llama-perplexity.exe in $LLAMA_ZIP (TOOLS-1504)"; exit 1; }
+  [ -f "$K/llama/llama-perplexity.exe" ] || { echo "FAIL: no llama-perplexity.exe in $LLAMA_ZIP (the --approx canary needs it)"; exit 1; }
   "$X/tools/ci/fetch.sh" "https://raw.githubusercontent.com/ggml-org/llama.cpp/$LLAMA_TAG/LICENSE" "$CD/LICENSE-llama.cpp-$LLAMA_TAG.txt" "$LLAMA_LICENSE_SHA" || exit 1   # pinned by the tag and by its sha256; cached next to the zip
   cp "$CD/LICENSE-llama.cpp-$LLAMA_TAG.txt" "$K/llama/LICENSE-llama.cpp.txt"
   printf 'Official llama.cpp %s Vulkan build for Windows x64, unmodified (%s, sha256 %s), from\r\nhttps://github.com/ggml-org/llama.cpp/releases/tag/%s\r\nLicence: MIT (LICENSE-llama.cpp.txt). moe-cache finds it here; set LLAMA_SERVER to use another build.\r\n' \

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""conversation_bench.py (TEST-699): a REAL multi-turn conversation against a running llama-server, filled up to a context limit such as 65,536 tokens.
+"""conversation_bench.py: a REAL multi-turn conversation against a running llama-server, filled up to a context limit such as 65,536 tokens.
 
 Single prompts and 8k contexts do not show what a user sees in a long coding or agent session: there the model reads a growing history, turn after turn, and
 most of the history is reused from the server's prompt cache while every new paste still has to be read. This tool plays such a session: a fixed,
@@ -997,7 +997,7 @@ def build_record(runs, a):
     cond = rr.conditions_now(cold={"cold": True, "warm": False}.get(a.cache), baseline=a.baseline, other_programs=a.other_programs)
     rec = rr.assemble(env, st, cond, proto, entries, reproduce={"commands": ["python tools/conversation_bench.py run --ctx %d --max-tokens %d --seed %d ..." % (r0["ctx"], r0["max_tokens"], r0["seed"])],
                                                                 "kit": rr.NR, "model_url": rr.nr(a.model_url)},
-                      notes=["conversation benchmark (TEST-699): the same seeded multi-turn conversation per run, history re-sent every turn with the prompt cache on",
+                      notes=["conversation benchmark: the same seeded multi-turn conversation per run, history re-sent every turn with the prompt cache on",
                              "runs in this order: " + ", ".join(seq),
                              f"settings in this record: {src}; each run carries its own settings, server-log facts, resource peaks, load time and disk reads (runs[]), "
                              "because the arms can start llama-server with different GPU layers",
