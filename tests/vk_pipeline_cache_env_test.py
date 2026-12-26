@@ -151,6 +151,10 @@ if os.name != "nt":
     os.symlink(new_nv, os.path.join(SW, "ggml-vk-10de-28e0-00000001-%s.cache" % U2))
     check(sorted(mc.vk_pipeline_cache_sweep(SW, now=NOW + 100 * DAY)) == sorted([os.path.basename(mid_nv), ".write-test-now"]) and os.path.exists(new_nv), "sweep never follows or removes a link; the newest real file stays")
 check(mc.vk_pipeline_cache_sweep(os.path.join(T, "no-such")) == [], "sweep of a missing folder: nothing, no error")
+outside = os.path.join(T, "ggml-vk-10de-28e0-00000001-%s.cache" % U1)          # main 12-26: a 0110-named file outside our folder, very old
+open(outside, "w").write("x"); os.utime(outside, (NOW - 400 * DAY, NOW - 400 * DAY))
+mc.vk_pipeline_cache_sweep(SW, now=NOW + 400 * DAY)
+check(os.path.exists(outside), "sweep never touches a file outside its own folder (a 0110-named file in the parent folder stays)")
 import launcher_src  # noqa: E402
 _src = launcher_src.read_launcher_src()
 check("a.vk_devices = vk_devices_listed(dev_listing)" in _src and _src.index("a.vk_devices = vk_devices_listed(dev_listing)") < _src.index("    vk_pipeline_cache_stage(a, ls, env, cmd, machine, dry)"),
