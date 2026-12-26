@@ -65,9 +65,20 @@ port = free_port()
 env = dict(os.environ, XDG_CACHE_HOME=os.path.join(tempfile.mkdtemp(), "cache"))
 env.pop("MOE_CACHE_LIB", None)
 p = subprocess.Popen([EXE, "--no-browser", "--ui-port", str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                     text=True, errors="replace", env=env, cwd=KIT, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+                     env=env, cwd=KIT, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
 buf = []
-rd = threading.Thread(target=lambda: [buf.append(l) for l in p.stdout], daemon=True)
+
+
+def reader():                                            # critic 857cbfd0 F2: raw chunks, not lines: cmd.exe's batch prompt has no newline
+    fd = p.stdout.fileno()
+    while True:
+        b = os.read(fd, 4096)
+        if not b:
+            return
+        buf.append(b.decode("utf-8", "replace"))
+
+
+rd = threading.Thread(target=reader, daemon=True)
 rd.start()
 pys = []
 try:
@@ -103,7 +114,7 @@ try:
     rd.join(timeout=10)
     out = "".join(buf)
     print("  output tail: %r" % out[-600:])
-    check("Terminate batch job" not in out, "no 'Terminate batch job (Y/N)?' prompt was printed")
+    check("Terminate batch job" not in out and "(Y/N)" not in out, "no 'Terminate batch job (Y/N)?' prompt was printed")
 finally:
     left = [x for x in pys if running(x)]
     check(not left, "no launcher Python left (%s)" % left)
