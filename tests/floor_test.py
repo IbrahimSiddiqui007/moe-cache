@@ -246,11 +246,11 @@ def layer_offset_test():
         got, a = run(FN, n_o=46, n_s=42)
         check(got is None, "more layers than the target: no re-plan (the floor's own rules hold)")
         got, a = run(FN, user=44)
-        check(got is None, "your own --n-cpu-moe: no offset")
+        check(isinstance(got, str) and "are set" in got, "your own --n-cpu-moe: no offset, said")
         got, a = run(FN, extra=["--n-cpu-moe", "44"])
-        check(got is None, "your --n-cpu-moe after --: no offset")
+        check(isinstance(got, str) and "are set" in got, "your --n-cpu-moe after --: no offset, said")
         got, a = run(FN, ub_t=2048)
-        check(got is None and a.n_cpu_moe is None, "a re-plan that loses -ub 4096 is dropped and the options are restored")
+        check(isinstance(got, str) and "-ub 2048" in got and a.n_cpu_moe is None, "a re-plan that loses -ub 4096 is dropped, said, and the options are restored")
     finally:
         mc.floor_model_shape, mc._loop_switch_plan = saved
 
