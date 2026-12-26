@@ -67,7 +67,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
                 break
             common += toks(b, div)
         pn = total - common
-        answer = f"Answer {len(msgs)}: " + "word " * 30
+        answer = f"Answer {len(msgs)}: " + "word " * (120 if getattr(s, "long_answer", False) else 30)      # TOOLS-1562: long_answer makes every answer over 400 characters
         pred = body["max_tokens"] // 2
         short_from = getattr(s, "short_from", None)       # TEST-1184: from this depth the model answers in 4 tokens, unless ignore_eos forces the full length
         if short_from is not None and body.get("ignore_eos"):
@@ -517,18 +517,52 @@ with tempfile.TemporaryDirectory() as bomd:
     check(sb == sp and sb[0]["text"] == "hello" and sb[1]["text"] == "w\u00f6rld", "TOOLS-1567: a --script file with a UTF-8 BOM loads the same as one without (utf-8-sig)")
 # TOOLS-1562: --full-answers keeps the whole visible answer of every turn (answer_text); without it only the 400-character head
 S25, u25 = start("S25", 8192, 100.0, 10.0)
+S25.long_answer = True                         # every served answer is over 400 characters, so a cut at 400 cannot pass as the whole answer
 r25 = cb.run_conversation(u25, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet, full_answers=True)
 r25n = cb.run_conversation(u25, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet)
-check(all("answer_text" in t and t["answer_text"] and len(t["answer_text"]) >= len(t.get("answer_head") or "") for t in r25["turns"] if not t.get("error")) and r25["turns"],
-      "TOOLS-1562: --full-answers puts answer_text (the whole visible answer, never shorter than answer_head) into every turn")
+r25k = cb.run_conversation(u25, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet, keep_answers=False, full_answers=True)
+_ok25 = [t for t in r25["turns"] if not t.get("error")]
+check(_ok25 and all(len(t["answer_text"]) > 400 and len(t["answer_head"]) == 400 and t["answer_text"].startswith(t["answer_head"]) and t["answer_chars"] == len(t["answer_text"]) for t in _ok25),
+      "TOOLS-1562: --full-answers puts the WHOLE answer (over 400 characters) into answer_text, and answer_head stays the first 400")
 check(all("answer_text" not in t for t in r25n["turns"]) and all("answer_head" in t for t in r25n["turns"]), "TOOLS-1562: without --full-answers a turn has only the 400-character answer_head")
-# TOOLS-1567 guard: no INPUT read of a JSON file or a prompt file in the bench tools uses plain utf-8 (a PowerShell BOM would break it or ride into the prompt)
-import glob as _g, re as _re
+check(all("answer_text" not in t and "answer_head" not in t for t in r25k["turns"]), "TOOLS-1562: --no-keep-answers wins over --full-answers (no answer text is saved)")
+_rs_full = dict(rs, turns=[dict(tn, answer_text="x" * 500) for tn in rs["turns"]])
+_mc_full = dict(mc_lib, turns=[dict(tn, answer_text="y" * 500) for tn in mc_lib["turns"]])
+_rec_full = cb.build_record([dict(_rs_full), _mc_full, dict(_mc_full), dict(_rs_full)], ns4)
+check('"answer_text"' not in json.dumps(_rec_full, default=str), "TOOLS-1562: a record assembled from --full-answers runs carries no answer_text (critic F5)")
+# TOOLS-1567 guard (AST walk, critic e7a093df F2): no read-only open(..., encoding="utf-8") in the tools or the record tool, except the repo's own files and logs listed here
+import ast as _ast
+_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+_ALLOW = {      # (file, text on the line): reads of the repo's own docs / logs / schema, /proc, or a file this tool wrote itself; a new read in these files must still say utf-8-sig unless it is added here on purpose
+    "tools/card_image.py": "open(CARD", "tools/card_markdown.py": ("open(CARD", "open(README"), "tools/check_doc_links.py": "errors=\"replace\"", "tools/check_ggml_headers.py": "errors=\"replace\"",
+    "tools/ci/san_report.py": "errors=\"replace\"", "tools/claim_worklist.py": "open(f,", "tools/claims_gate.py": ("open(a.waiver", "open(a.lint_file"), "tools/conversation_bench.py": "/proc/",
+    "tools/env_names_check.py": "open(f,", "tools/gen_llama_flags.py": ("arg.cpp", "open(OUT"), "tools/gen_models_md.py": "open(DOC", "tools/quality_gate.py": ("logf.name", "open(p,"),
+    "tools/rn_blanks_check.py": "open(path", "tools/win_kit_python.py": ("open(path", "open(pth", "open(vf"), "bin/moe_cache_record.py": ("errors=\"replace\"", "SCHEMA_PATH")}
+import glob as _g
+_files = sorted(_g.glob(os.path.join(_ROOT, "tools", "**", "*.py"), recursive=True)) + [os.path.join(_ROOT, "bin", "moe_cache_record.py")]
 _bad = []
-for _f in sorted(_g.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "*.py"))) + [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "moe_cache_record.py")]:
-    for _n, _l in enumerate(open(_f, encoding="utf-8"), 1):
-        if _re.search(r'json\.load\(open\([^)]*encoding="utf-8"\)\)', _l) or _re.search(r'open\(a\.(prompt_file|file|files?|runs|env)\b[^)]*encoding="utf-8"\)', _l):
-            _bad.append("%s:%d" % (os.path.basename(_f), _n))
-check(not _bad, "TOOLS-1567: no bench input read uses plain utf-8 (a BOM would break it): " + ", ".join(_bad))
+for _f in _files:
+    _rel = os.path.relpath(_f, _ROOT).replace(os.sep, "/")
+    _src = open(_f, encoding="utf-8").read()
+    _lines = _src.split("\n")
+    try:
+        _tree = _ast.parse(_src)
+    except SyntaxError:
+        continue
+    for _n in _ast.walk(_tree):
+        if not (isinstance(_n, _ast.Call) and isinstance(_n.func, _ast.Name) and _n.func.id == "open"):
+            continue
+        _kw = {k.arg: k.value for k in _n.keywords}
+        _enc = _kw.get("encoding")
+        if not (isinstance(_enc, _ast.Constant) and _enc.value == "utf-8"):
+            continue
+        _mode = _kw.get("mode") or (_n.args[1] if len(_n.args) > 1 else None)
+        if any(c in str(_mode.value if isinstance(_mode, _ast.Constant) else "") for c in "wax+"):
+            continue
+        _al = _ALLOW.get(_rel)
+        _al = (_al,) if isinstance(_al, str) else (_al or ())
+        if not any(s in _lines[_n.lineno - 1] for s in _al):
+            _bad.append("%s:%d" % (_rel, _n.lineno))
+check(not _bad, "TOOLS-1567: every read-only open(..., utf-8) in the tools and the record tool is on the allow-list (else it breaks on a PowerShell BOM): " + ", ".join(_bad))
 print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)
