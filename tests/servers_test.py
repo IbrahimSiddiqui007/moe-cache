@@ -74,16 +74,24 @@ def req(path, body=None):
             return x.status, x.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
-def wait_ready(port, t=60):
-    """TEST-1819: -> "ready", "gone" (it left the page's list: the fake exited) or "timeout". 60 s (was 30): on a busy machine the fake's Python
-    start alone took most of 30 s."""
-    end = time.time() + t                  # called right after a start that answered 200, which lists the server: not listed now = it exited
+def wait_ready(port, t=60, listed=False):
+    """TEST-1819: True when the server on port is ready within t s (60, was 30: on a busy machine the fake's Python start alone took most of 30 s).
+    wait_why() says why not."""
+    return wait_why(port, t, listed) == "ready"
+
+def wait_why(port, t=60, listed=False):
+    """-> "ready", "gone" (it was listed and left the page's list: the fake exited) or "timeout". listed=True when the caller's start answered 200,
+    which lists the server at once (Runner.life sets 'starting' before start() returns); otherwise a server not yet listed (a group starts its servers
+    one after the other) is waited for, not taken as gone (critic N-b; r2 CI 52012672013 failed there)."""
+    end, seen = time.time() + t, listed
     while time.time() < end:
         m = {x["port"]: x for x in json.loads(req("/api/servers")[1])["managed"]}
-        if port not in m:
+        if port in m:
+            if m[port]["state"] == "ready":
+                return "ready"
+            seen = True
+        elif seen:
             return "gone"
-        if m[port]["state"] == "ready":
-            return "ready"
         time.sleep(0.3)
     return "timeout"
 
@@ -97,7 +105,7 @@ def start_ready(path, model, port, tries=3):
         st, body = req(path, {"model": model, "port": port})
         if st != 200:
             return st, body, port
-        why = wait_ready(port)
+        why = wait_why(port, listed=True)
         if why == "ready":
             return st, body, port
         argv = os.path.join(TMP, f"argv-{port}.json")
