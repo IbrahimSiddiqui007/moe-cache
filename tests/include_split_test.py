@@ -81,9 +81,27 @@ def _loop_names(tree, src):
     return out
 
 
+def _is_read(node):
+    f = node.func
+    return (isinstance(f, ast.Name) and f.id in ("open", "io_open") or isinstance(f, ast.Attribute) and f.attr == "open" and isinstance(f.value, ast.Name)
+            and f.value.id in ("io", "codecs") or isinstance(f, ast.Attribute) and f.attr in ("read_text", "read_bytes"))
+
+
+def _reader_funcs(tree):
+    """Names of the file's own functions that read a file, e.g. slow_path_test's joined(*patterns) (CLEANUP-1697 P6: it read moe_cache.py
+    through such a helper and missed the moved lines); a call of one with the launcher's path is a read of the launcher."""
+    return {d.name for d in ast.walk(tree) if isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(isinstance(c, ast.Call) and _is_read(c) for c in ast.walk(d))}
+
+
 def _reads_launcher(tree, src):
     loops = _loop_names(tree, src)
+    readers = _reader_funcs(tree)
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in readers:
+            if any(LREF.search(ast.get_source_segment(src, a) or "") for a in node.args):
+                yield node.lineno
+            continue
         if not isinstance(node, ast.Call):
             continue
         f = node.func
