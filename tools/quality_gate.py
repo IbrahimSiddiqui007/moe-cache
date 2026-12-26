@@ -480,11 +480,11 @@ def main():
     ap.add_argument("--llama-server", required=True); ap.add_argument("--perplexity", required=True); ap.add_argument("--model", required=True)
     ap.add_argument("--lib", default="", help="the plugin library (libggml-moe-cache.so / ggml-moe-cache.dll); not needed with --no-plugin")
     ap.add_argument("--base-lib", "--plugin-base", dest="plugin_base", action="store_true",
-                    help="CACHE-1421: the base (KL logits and task answers) also runs the plugin (--lib, same memory settings) WITHOUT the level, --env and --args: "
+                    help="the base (KL logits and task answers) also runs the plugin (--lib, same memory settings) WITHOUT the level, --env and --args: "
                          "isolates a candidate setting on the plugin path, and fits a model bigger than RAM, where a stock base would page the whole file. "
                          "Its own cache files (base_plugin.kld, tasks_plugin_base.json)")
     ap.add_argument("--passthrough", action="store_true",
-                    help="TOOLS-1738: every plugin run in pass-through mode (MOE_CACHE_SIZE_GIB unset, also when the shell exported it): the plugin loads "
+                    help="every plugin run in pass-through mode (MOE_CACHE_SIZE_GIB unset, also when the shell exported it): the plugin loads "
                          "and claims its ops but keeps no expert cache; each plugin arm must print the pass-through line")
     ap.add_argument("--no-plugin", action="store_true", help="candidate = stock llama.cpp with --args (e.g. upstream --moe-cache-mib 1024), no plugin: measures a llama.cpp option against stock")
     ap.add_argument("--level", required=True, choices=sorted(LEVELS)); ap.add_argument("--smoke", action="store_true", help="CI smoke limits (small model)")
@@ -656,7 +656,7 @@ def main():
         fl, absolute = judge(kld, top, fkld, ftop, kld_max, top_min, absolute_only=exact_abs)
         res["rule"] = "absolute" if (exact_abs or fkld is None) else "floor"
         if fkld is not None and exact_abs:
-            print(f"   level exact is judged by the absolute rule (KLD <= {kld_max}, top-1 >= {top_min} %); the floor is shown for scale only (TOOLS-1756)")
+            print(f"   level exact is judged by the absolute rule (KLD <= {kld_max}, top-1 >= {top_min} %); the floor is shown for scale only")
         elif fkld is not None:
             print("   old absolute rule (kept for continuity): " + ("would fail: " + "; ".join(absolute) if absolute else "would pass"))
         fails.extend(fl)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PREFILL-940 / CACHE-1099 replay: seed the hot bank from the conversation's own prompt routing instead of the global usage profile.
+"""Seed replay: seed the hot bank from the conversation's own prompt routing instead of the global usage profile.
 usage: seed_replay.py TRACE.bin [TRACE2.bin ...] [--usage PROFILE.usage] [--fracs 0.073,0.125] [--windows 256,1024,4096] [--halflife 4096] [--json OUT]
 
 TRACE: a MOE_CACHE_TRACE_IDS recording made with MOE_CACHE_TRACE_PROMPT=1. Records (all int16, little endian):
@@ -12,8 +12,8 @@ Policies:
   profile   the global usage profile restricted to the traced layers (--usage; without it: the decode counts of the OTHER files, leave-one-out; with one file: of the other requests)
   prompt    this conversation's prompt histograms so far (every prompt batch up to this request's decode, earlier turns included)
   prompt1   this request's prompt batches only
-  blend     0.3 x profile share + 0.7 x prompt share (the PREFILL-940 kill check's blend)
-  session   CACHE-1099: prompt and decode picks of this conversation so far, decayed with --halflife tokens (decode tokens and prompt tokens count alike)
+  blend     0.3 x profile share + 0.7 x prompt share (the blend of the earlier kill check)
+  session   prompt and decode picks of this conversation so far, decayed with --halflife tokens (decode tokens and prompt tokens count alike)
   oracle    this request's own decode picks (upper bound for any bank chosen at request start)
 Hit = share of the request's decode picks that the bank holds, over the first W decode tokens of each request (each --windows value) and over all;
 requests are pooled by pick count. Placement only (exact): no answer changes, the replay says nothing about speed."""
