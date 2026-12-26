@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import time
 
 SCHEMA = 1
 SOURCES = ("probe", "measured", "constant", "user", "llama")
@@ -467,17 +468,39 @@ def _diff_paths(a, b, at=""):
 
 def remove(path, rec):
     """Delete the file when it is still the one this launcher wrote (a newer server on the same port keeps its own). LAUNCHER-1765: a file with
-    launcher_pid is this launcher's when the pid is ours (the whole-content compare failed on the Windows CI runner: the file stayed after a graceful
-    stop); a file without it (older launcher, --plan-file) is compared by content as before. A line says where the plan record no longer matched the file (and,
-    with MOE_CACHE_DEBUG=1, that it was removed) (main 12-26, rule 8: a record changed after the write, or a NaN, is a bug of its own and must show)."""
+    launcher_pid is this launcher's when the pid is ours; a file without it (older launcher, --plan-file) is compared by content as before. A line says
+    where the plan record no longer matched the file (and, with MOE_CACHE_DEBUG=1, that it was removed) (main 12-26, rule 8). A delete that fails
+    (Windows: a scanner or indexer still holds the file) is tried again for up to 2 s and then said in one line, never swallowed: Windows CI
+    51860053148 left the file once with no word, and the same code with diagnosis lines removed it in 3 of 3 runs (51874680363), so the cause was a
+    one-off the old code hid."""
+    def _say(line):
+        try:
+            sys.stderr.write(line + "\n")
+        except Exception:                                # no stderr at exit (pythonw, a closed pipe): nothing to tell (critic f083a44f N1)
+            pass
     try:
         with open(path, encoding="utf-8") as f:
             cur = json.load(f)
         diff = _diff_paths(cur, json.loads(json.dumps(rec)))
-        mine = cur.get("launcher_pid") == os.getpid() if isinstance(cur, dict) and "launcher_pid" in cur else not diff
-        if mine:
+    except (OSError, ValueError, TypeError):
+        return                                           # gone already, or not a plan file of ours: nothing to remove
+    mine = cur.get("launcher_pid") == os.getpid() if isinstance(cur, dict) and "launcher_pid" in cur else not diff
+    if not mine:
+        return
+    err = None
+    for _ in range(9):                                   # 9 tries, 0.25 s apart: about 2 s
+        try:
             os.unlink(path)
-            if diff or os.environ.get("MOE_CACHE_DEBUG"):    # main 12-26: no extra line on a normal exit; the mismatch always shows, MOE_CACHE_DEBUG=1 shows the removal too
-                sys.stderr.write("moe-cache: plan file removed (%s)%s\n" % (os.path.basename(path), "; it no longer matched the plan record at: " + ", ".join(diff[:6]) if diff else ""))
-    except (OSError, ValueError):
-        pass
+            err = None
+            break
+        except FileNotFoundError:
+            err = None
+            break
+        except OSError as e:
+            err = e
+            time.sleep(0.25)
+    name = os.path.basename(path)
+    if err is not None:
+        _say("moe-cache: plan file NOT removed (%s: %s): delete %s by hand; the next start on this port replaces it" % (name, type(err).__name__, path))
+    elif diff or os.environ.get("MOE_CACHE_DEBUG"):      # main 12-26: no extra line on a normal exit; the mismatch always shows, MOE_CACHE_DEBUG=1 shows the removal too
+        _say("moe-cache: plan file removed (%s)%s" % (name, "; it no longer matched the plan record at: " + ", ".join(diff[:6]) if diff else ""))

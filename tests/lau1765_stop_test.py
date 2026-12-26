@@ -99,6 +99,24 @@ with tempfile.TemporaryDirectory() as t:           # Windows CI 51860053148: the
     pf.write(pth, {"schema": 1, "launcher_pid": d})
     pf.remove(pth, {"schema": 1, "launcher_pid": os.getpid()})
     check(os.path.exists(pth), "remove: a file of another launcher (other launcher_pid) stays")
+    import unittest.mock as um
+    pf.write(pth, {"schema": 1, "launcher_pid": os.getpid()}); buf = io.StringIO()
+    with um.patch.object(pf.os, "unlink", side_effect=PermissionError(13, "in use")), um.patch.object(pf.time, "sleep"), contextlib.redirect_stderr(buf):
+        pf.remove(pth, {"schema": 1, "launcher_pid": os.getpid()})
+    check("plan file NOT removed" in buf.getvalue() and "PermissionError" in buf.getvalue(), "remove: a delete that keeps failing is said in one line, never swallowed (%r)" % buf.getvalue())
+    calls = []
+    def flaky(x, _u=os.unlink):
+        calls.append(x)
+        if len(calls) < 3:
+            raise PermissionError(13, "in use")
+        _u(x)
+    buf = io.StringIO()
+    with um.patch.object(pf.os, "unlink", side_effect=flaky), um.patch.object(pf.time, "sleep"), contextlib.redirect_stderr(buf):
+        pf.remove(pth, {"schema": 1, "launcher_pid": os.getpid()})
+    check(not os.path.exists(pth) and buf.getvalue() == "" and len(calls) == 3, "remove: a delete that fails twice (a scanner holds the file) is tried again and succeeds quietly")
+    with um.patch.object(pf.sys, "stderr", None):
+        pf.write(pth, {"schema": 1, "launcher_pid": os.getpid(), "y": float("nan")}); pf.remove(pth, {"schema": 1, "launcher_pid": os.getpid(), "y": float("nan")})
+    check(not os.path.exists(pth), "remove: no stderr at exit does not stop the removal (critic N1)")
     pf.write(pth, {"schema": 1}); pf.remove(pth, {"schema": 1})
     check(not os.path.exists(pth), "remove: a file without launcher_pid is still compared by content")
 
