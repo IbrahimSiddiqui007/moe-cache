@@ -132,6 +132,7 @@ struct moe_cache_backend_ctx {
     const char *       seg_why = nullptr;    // TRAPS-A: why the last gpu_segment() call kept the block on the CPU (nullptr: not recorded), for the running fallback line
     bool               tok_slice_ok = false; // PREFILL-1786: this gpu_segment() call may ask for token slices (set by gpu_segment_guarded, which runs them)
     bool               in_tok_slice = false; // PREFILL-1786: this call is one token slice: it never asks for slices again (it may still split by experts)
+    bool               tok_slice_probed = false;   // PREFILL-1786: the last call reached the slice check (for the "cannot run in token slices" line)
     double             tok_slice_need = 0;   // LAUNCHER-1817: MiB the whole block needed (not held + headroom), for the start line
     size_t             tok_slice_parts = 0;  // LAUNCHER-1817: expert parts each slice is expected to split into (0: slices hold their experts whole); for the start line
     size_t             tok_slice_k = 0;      // PREFILL-1786: the slices the last call asked for (0: none); it returned false without touching the GPU
@@ -1087,6 +1088,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             // PREFILL-1786: before splitting the experts, try the whole block over token slices (run by gpu_segment_guarded, mc_compute.inl): the weights
             // count whole, every other tensor of the block for one slice's tokens. Nothing is on the GPU yet, so this call ends here and the slices run as blocks of their own.
             if (c->tok_slice_ok) {
+                c->tok_slice_probed = true;
                 size_t need_w = 0, need_t = 0, w_expert = 0;      // w_expert: one expert's bytes over the block's weight tensors (LAUNCHER-1817)
                 const size_t n_w = pack_ids ? pack_used.size() : 0;
                 std::unordered_set<const ggml_tensor *> seen;
@@ -1117,8 +1119,8 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                     c->tok_slice_k = k;
                     c->tok_slice_free = gpu_free / 1048576.0;
                     {   // LAUNCHER-1817 (floor-1 reads it): the whole block's need as the CPU fallback line counts it, the part not held plus the headroom
-                        const size_t whole = need_w + need_t;
-                        c->tok_slice_need = ((whole > held ? whole - held : 0) + mchead::for_need(whole)) / 1048576.0;
+                        const size_t need = need_w + need_t;
+                        c->tok_slice_need = ((need > held ? need - held : 0) + (chunks_env != 0 ? mchead::for_need(need) : headroom)) / 1048576.0;
                     }
                     ctx_free(c, ctx);
                     c->seg_why = "token slices asked";
