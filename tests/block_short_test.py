@@ -1,0 +1,98 @@
+"""LAUNCHER-1817: the plugin's long-prompt block found less GPU memory free than it needs (our test PC, Qwen3.6-35B-A3B UD-IQ3_XXS 64k, 4 CPU expert layers:
+"needs 627 MiB ... only 321 MiB are free", the driver's free figure about 1.7 GB under the card's free memory on Windows AMD, n=1). The launcher reads that line,
+stores the shortfall in the load record (planner/load_record.py save_block_short), and the next plan of the same machine, build, model, context, micro-batch and KV
+type keeps that much more block room. Checks, with a header twin of the model (no weights, no GPU):
+  - the store: a shortfall round-trips through lookup for the plugin engine only, keeps the largest of the last loads, refuses misreads (<= 0, over the cap);
+  - the recorder: the shortfall stored adds the room the plan already kept (a second short load raises the figure, never lowers it), once per load, plugin only;
+  - the launcher's pattern reads the plugin's own printf (src/mc_backend.inl) and a real line from the PC log;
+  - the plan: with a recorded shortfall the block room grows by it, the row says so (source measured), the plan keeps at least as many CPU layers and never
+    plans more GPU memory than the room; a stock plan and a GPU-cache plan are unchanged. Forecasts of the planner, nothing here is measured on a GPU."""
+import os
+import re
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "planner"))
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import gguf_plan          # noqa: E402
+import load_record as lr  # noqa: E402
+from twin35b import make_twin   # noqa: E402
+
+fails = 0
+
+
+def check(ok, what):
+    global fails
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        fails += 1
+
+
+MiB, GiB = 1 << 20, 1 << 30
+tmp = tempfile.mkdtemp(prefix="block_short_")
+cache = os.path.join(tmp, "cache")
+os.makedirs(cache)
+KEY = ("gpu1", "b13565-kit", "qwen36", 65536, 2048, ("f16", "f16"))
+
+# the store
+check(lr.save_block_short(cache, *KEY, 306) == 306, "a shortfall is stored and returned")
+m = lr.lookup(cache, "gpu1", "b13565-kit", "qwen36", 65536, 2048, ("f16", "f16"), "plugin", False)
+check(m.get("block_short_mib") == 306 and m.get("block_short_loads") == 1 and m.get("block_short_at"), "lookup returns it for the plugin engine, with its time")
+check("block_short_mib" not in lr.lookup(cache, "gpu1", "b13565-kit", "qwen36", 65536, 2048, ("f16", "f16"), "stock", False), "stock never reads it (no plugin, no block)")
+check("block_short_mib" not in lr.lookup(cache, "gpu1", "b13565-kit", "qwen36", 65536, 1024, ("f16", "f16"), "plugin", False), "another micro-batch does not read it")
+check(lr.save_block_short(cache, *KEY, 120) == 306, "a smaller later figure keeps the largest of the window")
+check(lr.save_block_short(cache, *KEY, 0) is None and lr.save_block_short(cache, *KEY, -5) is None and lr.save_block_short(cache, *KEY, lr.BLOCK_SHORT_CAP_MIB + 1) is None,
+      "no figure, a negative one or one over the cap is not stored")
+for i in range(lr.BLOCK_SHORT_WINDOW):
+    lr.save_block_short(cache, *KEY, 50 + i)
+check(lr.lookup(cache, "gpu1", "b13565-kit", "qwen36", 65536, 2048, ("f16", "f16"), "plugin", False)["block_short_mib"] == 50 + lr.BLOCK_SHORT_WINDOW - 1,
+      "only the last loads count (an old figure leaves the window)")
+
+# the recorder
+cache2 = os.path.join(tmp, "cache2")
+os.makedirs(cache2)
+ctx = {"cache_dir": cache2, "machine": "gpu1", "build": "b", "model": "m", "ctx": 65536, "ub": 2048, "kv": ("f16", "f16"), "engine": "plugin", "planned_block_short": 0}
+check(lr.Recorder(dict(ctx)).block_short(627, 321) == 306, "the recorder stores need minus free")
+r = lr.Recorder(dict(ctx, planned_block_short=306))
+check(r.block_short(627, 500) == 433 and r.block_short(627, 100) is None, "a plan that already kept 306 MiB more and is still 127 short stores 433; once per load")
+check(lr.Recorder(dict(ctx, engine="stock")).block_short(627, 321) is None, "a stock load stores nothing")
+
+# the launcher's pattern against the plugin source and a real PC line
+src = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read()
+check("a long-prompt block needs %.0f MiB of GPU memory but only %.0f MiB are free" in src, "the plugin still prints the line the launcher reads")
+loadrec = open(os.path.join(HERE, "bin", "mcinc_loadrec.py"), encoding="utf-8").read()
+pat = re.search(r'BLOCK_SHORT_RE = re\.compile\(r"([^"]+)"\)', loadrec)
+line = ("moe-cache: a long-prompt block needs 627 MiB of GPU memory but only 321 MiB are free: it stays on the CPU (a smaller --moe-cache-mib or --gpu-margin "
+        "leaves room; about 251 MiB per layer for this model) [fallback 1: weights 259 + inputs 16 + results 224 MiB, 0 MiB already held, 128 MiB headroom]")
+mm = re.search(pat.group(1), line) if pat else None
+check(bool(mm) and mm.group(1) == "627" and mm.group(2) == "321", "the launcher's pattern reads need and free from the PC's line")
+check("rec.block_short(" in loadrec and "planned_block_short" in loadrec, "the server-log reader stores it, with the room the plan already kept")
+
+# the plan
+TWIN = os.path.join(tmp, "twin35b.gguf")
+make_twin(TWIN)
+
+
+def plan(short=None, **kw):
+    meas = {"buffers": {2048: {"compute_mib": 529.0, "block_short_mib": short}}} if short else {"buffers": {2048: {"compute_mib": 529.0}}}
+    return gguf_plan.tune(TWIN, 65536, free=13.67 * GiB, want_cache=kw.pop("want_cache", False), plugin=kw.pop("plugin", True), free_source="room", ub=2048, measured=meas, **kw)
+
+
+def row(t, name):
+    return next(r for r in t["inputs"] if r["setting"] == name)
+
+
+base, short = plan(), plan(306)
+bb, bs = row(base, "long_prompt_block_mib"), row(short, "long_prompt_block_mib")
+check(abs(bs["value"] - bb["value"] - 306) <= 1, f"the block room grows by the shortfall ({bb['value']} -> {bs['value']} MiB)")
+check(bs["source"] == "measured" and "came up short" in bs["why"] and bb["source"] == "constant", "the plan row says where the extra room comes from")
+check(int(short["n_cpu_moe"]) >= int(base["n_cpu_moe"]), f"the plan keeps at least as many CPU layers ({base['n_cpu_moe']} -> {short['n_cpu_moe']})")
+check(int(short["n_cpu_moe"]) > int(base["n_cpu_moe"]) or base.get("room_left_mib", 0) >= 306, "a 306 MiB shortfall on a plan with no slack costs a CPU layer")
+check(short.get("block_short_mib") == 306 and base.get("block_short_mib") == 0, "the plan returns the extra room (the next load's shortfall adds to it)")
+check(row(plan(306, plugin=False), "long_prompt_block_mib")["value"] == 0, "stock: no block, the shortfall is not read")
+c0, c1 = plan(want_cache=True), plan(306, want_cache=True)
+check(row(c0, "long_prompt_block_mib")["value"] == row(c1, "long_prompt_block_mib")["value"], "a GPU expert cache plan is unchanged")
+
+print(f"block_short_test: {'all passed' if not fails else f'{fails} failed'}")
+sys.exit(1 if fails else 0)
