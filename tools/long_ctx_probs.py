@@ -66,7 +66,7 @@ def probs_of(resp):
 
 
 def cmd_run(a):
-    prompt = open(a.prompt_file, encoding="utf-8").read() if a.prompt_file else make_prompt(a.words)
+    prompt = open(a.prompt_file, encoding="utf-8-sig").read() if a.prompt_file else make_prompt(a.words)
     body = {"prompt": prompt, "n_predict": a.n_predict, "temperature": 0, "top_k": 1, "seed": a.seed, "cache_prompt": False, "n_probs": a.n_probs, "stream": False}
     resp = post(a.url, body, a.send_key)
     p = probs_of(resp)
