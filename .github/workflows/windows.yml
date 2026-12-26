@@ -295,7 +295,7 @@ jobs:
       - name: "The kit's own Python (PACKAGING-1753): install.ps1 from a local release folder with only System32 on the PATH (no py, no python), then the command, the page's child and the fallbacks"
         run: |
           $ErrorActionPreference = 'Stop'
-          $rel = "$env:RUNNER_TEMP\rel_ownpy"; $root = "$env:RUNNER_TEMP\root_ownpy"
+          $rel = "$env:RUNNER_TEMP\rel_ownpy"; $root = "$env:RUNNER_TEMP\root_ownpy_Jos$([char]0xE9)"   # a non-ASCII folder, like a profile C:\Users\Jos<e-acute> (critic 9435bc08 F1)
           New-Item -ItemType Directory -Force $rel | Out-Null
           $zipName = 'moe-cache-v0.0.0-ci-windows-x64.zip'
           Copy-Item "kitzip\$zipName" $rel
