@@ -298,7 +298,7 @@ The table above is the short list. This part covers the remaining `MOE_CACHE_*` 
 | `MOE_CACHE_IMATRIX` | Path of `llama-imatrix`, used only with `--imatrix build`. Without it: next to `llama-quantize`, then on the PATH. | searched | advanced |
 | `MOE_CACHE_INGEST_PYTHON` | The Python that runs the converter on the ingest step (it needs numpy, torch, transformers and gguf). Same as `--python` on `ingest` and `--ingest-python` on `server`, `learn`, `pack`. | the launcher's own Python | advanced |
 | `MOE_CACHE_INGEST_QUANT` | The quant the ingest step makes (for example `Q4_K_M`). Same as `--quant` on `ingest` and `--ingest-quant` on `server`, `learn`, `pack`. | by model size (the start line prints the rule) | advanced |
-| `MOE_CACHE_INGEST_IMATRIX` | `build`: build an importance matrix with `llama-imatrix` before making a 3-bit quant that needs one (long; the start line prints a time guess). Same as `--imatrix build` on `ingest` and `--ingest-imatrix build` on `server`, `learn`, `pack`. Any other value is refused. | off | advanced |
+| `MOE_CACHE_INGEST_IMATRIX` | `build`: build an importance matrix with `llama-imatrix` before making a 3-bit quant that needs one, or a 2-bit Q2_K (which then uses it) (long; the start line prints a time guess). Same as `--imatrix build` on `ingest` and `--ingest-imatrix build` on `server`, `learn`, `pack`. Any other value is refused. | off | advanced |
 | `MOE_CACHE_INGEST_CALIBRATION` | Text file used instead of the bundled calibration text by `--imatrix build`. It must hold at least 1024 tokens (about 4,000 characters), or the ingest step refuses before converting. | the bundled text (about 30,000 tokens) | advanced |
 
 ### Names that are not run-time settings

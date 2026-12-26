@@ -102,7 +102,7 @@ if "--imatrix" in a:
     i = a.index("--imatrix"); imx = a[i + 1]; del a[i:i + 2]
 import os
 for n in range(2, 2 + int(os.environ.get("STUB_NEXTN", "0"))):
-    if imx and "blk\\\\.%d\\\\.=q4_k" % n not in tt:
+    if imx and a[2] in ("IQ3_XXS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ1_S", "IQ1_M", "Q2_K_S") and "blk\\\\.%d\\\\.=q4_k" % n not in tt:
         sys.stderr.write("Missing importance matrix for tensor blk.%d.attn_q.weight in a very low-bit quantization\\n" % n); sys.exit(1)      # as llama.cpp does
 if a[2] in ("IQ3_XXS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ1_S", "IQ1_M", "Q2_K_S") and not imx:
     sys.stderr.write("this quantization requires an imatrix!\\n"); sys.exit(1)      # as llama.cpp does
@@ -390,6 +390,9 @@ check(ph2.endswith("-Q2_K.gguf") and calls()[n0:] == ["convert", "quantize", "Q2
 ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
 # R2: the dense ladder can end at Q2_K: same warning
 dq = ing.pick_quant(25e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=8 * 2**30)
+dq2 = ing.pick_quant(25e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=12 * 2**30)
+check(dq2[0] == "Q2_K" and "WARNING" in dq2[1] and "the largest quant that fits" in dq2[1], "S4: the in-loop dense Q2_K pick (25B on 12 GiB) carries the warning")
+check("folder's importance matrix imatrix.dat is used" in ing.pick_quant(500e9, imatrix="/x/imatrix.dat")[1], "S3: the Q2_K start line says the folder's matrix is used")
 check(dq[0] == "Q2_K" and "WARNING" in dq[1] and ing.pick_quant(25e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=8 * 2**30, imatrix="/x/imatrix.dat")[1].count("WARNING") == 0, "R2: a dense model whose pick falls to Q2_K carries the warning (none with a matrix)")
 # R6: an old IQ3_S file is reused with a note
 old = os.path.join(tmp, "oldq"); make_model(old); open(os.path.join(old, "tokenizer.json"), "w").write('{"o": 1}')
@@ -713,6 +716,26 @@ os.environ["STUB_MISS"] = "1"
 n0 = len(calls())
 check(refuses(lambda: ing.ingest(pm_, cache_dir=cache, imatrix="build"), "no data at all for layer(s) 1") and "quantize" not in calls()[n0:], "P2/Q3: a matrix that misses a layer refuses with a clear per-layer line before the quantize step")
 del os.environ["STUB_MISS"]
+# S1 (critic, 12-26): a matrix that misses a layer does not refuse a Q2_K (llama.cpp does not need one there); S2: an explicit --quant Q2_K with no matrix warns, with the server flag names too
+os.environ["STUB_MISS"] = "1"
+pq2 = big_model("S1-q2")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    r_q2 = ing.ingest(pq2, quant="Q2_K", cache_dir=cache, imatrix="build")
+check(r_q2.endswith("-Q2_K.gguf") and calls()[n0:] == "convert imatrix-build 1 c512 chunks40 quantize Q2_K imatrix".split() and "with an importance matrix built here" in out_.getvalue(),
+      f"S1: Q2_K with a built matrix that misses a layer is made, with the matrix, and the line says it is used ({calls()[n0:]})")
+del os.environ["STUB_MISS"]
+pq3 = big_model("S2-q2")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(pq3, quant="Q2_K", cache_dir=cache)
+check("WARNING: a 2-bit file made without an importance matrix may give poor answers" in out_.getvalue() and "--ingest-quant" in out_.getvalue() and "--ingest-imatrix build" in out_.getvalue(),
+      "S2: an explicit --quant Q2_K without a matrix prints the warning, and names the server flags too")
+# S7: a folder matrix goes to every type llama-quantize takes it for (IQ4_XS here), the record says so
+pq4 = big_model("S7-iq4"); open(os.path.join(pq4, "imatrix.dat"), "wb").write(b"matrix")
+n0 = len(calls())
+r_q4 = ing.ingest(pq4, quant="IQ4_XS", cache_dir=cache)
+check(calls()[n0:] == ["convert", "quantize", "IQ4_XS", "imatrix"] and json.load(open(r_q4[:-5] + ".ingest.json"))["imatrix"] == "imatrix.dat", f"S7: a folder matrix is passed to IQ4_XS too, and the record names it ({calls()[n0:]})")
 os.environ.pop("STUB_NEXTN")
 del os.environ["STUB_GGUF"]
 names_ = ing.gguf_tensor_names(os.path.join(tmp, "stubgguf.py"))
