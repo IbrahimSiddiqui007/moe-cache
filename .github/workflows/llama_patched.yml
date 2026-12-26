@@ -80,12 +80,13 @@ jobs:
           $ok = $false
           foreach ($i in 1..3) {
             choco install llvm --version=22.1.8 -y
-            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            if ($LASTEXITCODE -in 0, 1641, 3010) { $ok = $true; break }   # 1641, 3010: choco's "installed, reboot needed"
             Write-Host "choco install llvm: try $i of 3 failed (exit $LASTEXITCODE)"
             if ($i -lt 3) { Start-Sleep -Seconds 30 }
           }
           if (-not $ok) { Write-Host "::error::choco install llvm --version=22.1.8 failed 3 times"; exit 1 }
           echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          exit 0
       - name: Build
         shell: cmd
         working-directory: llama.cpp
