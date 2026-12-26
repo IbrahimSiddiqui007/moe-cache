@@ -91,9 +91,17 @@ lr.save(sp, "g", "b", "m", 65536, 1024, ("f16", "f16"), "plugin", False, {"buffe
 lr.save(sp, "g", "b", "m", 65536, 1024, ("f16", "f16"), "stock", False, {"buffers": {"compute_mib": 543.0, "context_mib": 1531.2, "at": "t"}})
 st2 = lr.lookup(sp, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False)
 pl2 = lr.lookup(sp, "g", "b", "m", 65536, 2048, ("f16", "f16"), "plugin", False)
-check(st2.get("compute_mib") == 642.0 and st2.get("buffer_engine") == "plugin" and (st2.get("buffer_gap") or {}).get("mib") == 143.0 and pl2.get("compute_mib") == 499.0
-      and "buffer_gap" not in pl2,
-      f"LAUNCHER-1784: with a gap measured between the engines (stock 543 vs plugin 400 at -ub 1024), stock at -ub 2048 = the plugin's 499 + 143 ({st2.get('compute_mib')}, gap {st2.get('buffer_gap')}); the plugin reads its own ({pl2.get('compute_mib')})")
+sp5 = tempfile.mkdtemp(dir=tmpu)
+for eng, mib in (("stock", 543.0), ("plugin", 400.0)):
+    lr.save(sp5, "g", "b", "m", 65536, 512, ("f16", "f16"), eng, False, {"buffers": {"compute_mib": mib, "context_mib": 1531.2, "at": "t"}})
+lr.save(sp5, "g", "b", "m", 65536, 4096, ("f16", "f16"), "plugin", False, {"buffers": {"compute_mib": 3200.0, "context_mib": 1531.2, "at": "t"}})
+st5 = lr.lookup(sp5, "g", "b", "m", 65536, 4096, ("f16", "f16"), "stock", False)
+check(abs(st5.get("compute_mib", 0) - 3200.0 * 543.0 / 400.0) < 0.01,
+      f"critic 7bd1c042 F3: a pair at -ub 512 (+143 MiB, x1.36) and a plan at -ub 4096: the plugin's 3200 x 1.36 = {3200 * 543 / 400:.0f}, not 3200 + 143 ({st5.get('compute_mib')})")
+want2 = 499.0 * 543.0 / 400.0
+check(abs(st2.get("compute_mib", 0) - want2) < 0.01 and st2.get("buffer_engine") == "plugin" and abs((st2.get("buffer_gap") or {}).get("ratio", 0) - 543.0 / 400.0) < 1e-9
+      and pl2.get("compute_mib") == 499.0 and "buffer_gap" not in pl2,
+      f"LAUNCHER-1784: with a pair measured between the engines (stock 543 vs plugin 400 at -ub 1024), stock at -ub 2048 = the plugin's 499 x 1.3575 = {want2:.1f}, a ratio, not +143 MiB (critic 7bd1c042 F3) ({st2.get('compute_mib')})")
 
 if os.name == "nt":                       # the twin is a 13 GB sparse file (see placement_test.py): Linux / macOS only
     print("load record stable checks 2-3: run on Linux and macOS only")
