@@ -264,10 +264,11 @@ def _key_for(url):
         if not _mc.launcher_owns(url):
             return ""
     except Exception as ex:      # TOOLS-1779: a failed lookup is not "this server needs no key": say so and stop instead of sending requests that answer 401
-        raise SystemExit(f"could not check whether this server needs moe-cache's stored API key ({type(ex).__name__}: {ex}); pass --api-key KEY and run again")
+        raise SystemExit(f"could not check whether this server needs moe-cache's stored API key ({type(ex).__name__}: {ex}). Pass --api-key KEY (any text works when the server needs no key) and run again")
     try:
         c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=5); c.request("GET", "/v1/models"); st = c.getresponse().status; c.close()
-    except OSError:
+    except OSError as ex:
+        print(f"no API key is sent: this server did not answer the key check ({type(ex).__name__}: {ex}); if it needs a key every request will fail with 401: pass --api-key KEY", flush=True)
         return ""
     if st not in (401, 403):
         return ""
@@ -278,7 +279,7 @@ def _key_for(url):
         print(f"the server wants an API key: using moe-cache's stored key ({kf})", flush=True)
         return k
     except OSError:
-        print(f"the server answers {st} without an API key and {kf} does not exist: pass --api-key", flush=True)
+        print(f"no API key is sent: the server answers {st} without one and {kf} does not exist, so every request will fail with {st}: pass --api-key KEY", flush=True)
         return ""
 
 

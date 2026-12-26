@@ -24,7 +24,7 @@ check(cb._key("http://127.0.0.1:1", "given") == "given", "a given key is used as
 real = ab._key_for
 ab._key_for = lambda url: (_ for _ in ()).throw(ImportError("No module named moe_cache"))
 m = exits(cb._key, "http://127.0.0.1:1", "")
-check(m is not None and "ImportError" in m and "--api-key" in m, "conversation_bench._key: a failed lookup stops with the exception and --api-key (got %r)" % m)
+check(m is not None and "ImportError" in m and "--api-key" in m and "above" not in m and "any text works" in m, "conversation_bench._key: a failed lookup stops with the exception and --api-key (got %r)" % m)
 ab._key_for = lambda url: "k-from-launcher"
 check(cb._key("http://127.0.0.1:1", "") == "k-from-launcher", "conversation_bench._key: a working lookup still returns the key")
 ab._key_for = real
@@ -37,6 +37,14 @@ m = exits(ab._key_for, "http://127.0.0.1:1")
 check(m is not None and "RuntimeError" in m and "--api-key" in m, "agent_bench._key_for: launcher_owns failing stops with the exception (got %r)" % m)
 fake.launcher_owns = lambda url: False
 check(ab._key_for("http://127.0.0.1:1") == "", "agent_bench._key_for: a server the launcher does not own gets no key, no stop")
+# F1: a launcher-owned server that does not answer the key check, or has no stored key: one line says no key was sent
+import io, contextlib, socket
+fake.launcher_owns = lambda url: True
+s0 = socket.socket(); s0.bind(("127.0.0.1", 0)); dead = s0.getsockname()[1]; s0.close()
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    k = ab._key_for(f"http://127.0.0.1:{dead}")
+check(k == "" and "no API key is sent" in buf.getvalue() and "did not answer" in buf.getvalue(), "agent_bench._key_for: an owned server that does not answer says no key was sent (got %r)" % buf.getvalue())
 if saved is not None:
     sys.modules["moe_cache"] = saved
 print("bench key lookup test: " + ("FAIL" if fails else "PASS"))
