@@ -102,7 +102,7 @@ if "--imatrix" in a:
     i = a.index("--imatrix"); imx = a[i + 1]; del a[i:i + 2]
 import os
 for n in range(2, 2 + int(os.environ.get("STUB_NEXTN", "0"))):
-    if imx and "blk\\\\.%d\\\\.=q8_0" % n not in tt:
+    if imx and "blk\\\\.%d\\\\.=q4_k" % n not in tt:
         sys.stderr.write("Missing importance matrix for tensor blk.%d.attn_q.weight in a very low-bit quantization\\n" % n); sys.exit(1)      # as llama.cpp does
 if a[2] in ("IQ3_XXS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ1_S", "IQ1_M", "Q2_K_S") and not imx:
     sys.stderr.write("this quantization requires an imatrix!\\n"); sys.exit(1)      # as llama.cpp does
@@ -674,10 +674,10 @@ for nx_ in (0, 1, 3):
     out_ = io.StringIO()
     with contextlib.redirect_stdout(out_):
         ing.ingest(pn, cache_dir=cache, imatrix="build")
-    tt_ = "".join(f" tt:blk\\.{2 + k}\\.=q8_0" for k in range(nx_))
+    tt_ = "".join(f" tt:blk\\.{2 + k}\\.=q4_k" for k in range(nx_))
     want_ = ("convert imatrix-build 1 c512 chunks40 quantize IQ3_XXS imatrix" + tt_).split()
-    check(calls()[n0:] == want_, f"Q2: {nx_} NextN layer(s) in the GGUF: no --nextn, the layers go as Q8_0 ({calls()[n0:]})")
-    check(("NextN/MTP layer" in out_.getvalue()) == (nx_ > 0), f"Q2: {nx_} NextN layers: the start says so only when there are some")
+    check(calls()[n0:] == want_, f"Q2: {nx_} NextN layer(s) in the GGUF: no --nextn, the layers go as q4_k ({calls()[n0:]})")
+    check(("NextN/MTP layer(s) (blocks" in out_.getvalue()) == (nx_ > 0) and "kept at q4_k" in out_.getvalue(), f"Q2: {nx_} NextN layers: the start says so only when there are some")
 os.environ["STUB_NEXTN"] = "1"
 pm_ = big_model("P2-miss")                                        # the matrix has no data for a trunk layer: refused before the quantize step, per layer
 os.environ["STUB_MISS"] = "1"
@@ -735,10 +735,38 @@ except SystemExit as e:
 check(code_ == 0 and "the made file is stale" in out_.getvalue() and "not ingested yet" not in out_.getvalue(), "L7: --dry-run on a stale made file says stale, not 'not ingested yet'")
 ing.count_params, ing.free_bytes = real_count, real_free
 
+# L9: check / doctor never remake: a stale made file is "stale", not "making it again" and "not ingested yet"; a remake does not say "--quant flag" and prints the architecture line once
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
+ing.free_bytes = lambda p_: 10**15
+out_ = io.StringIO()
+try:
+    with contextlib.redirect_stdout(out_):
+        ing.rewrite_argv([bp], convert=False)
+    msg_ = ""
+except SystemExit as e:
+    msg_ = str(e.code)
+check("made but stale" in msg_ and "making it again" not in out_.getvalue() and "not ingested yet" not in msg_, "L9: check/doctor on a stale made file say stale and never print 'making it again'")
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.rewrite_argv([bp])
+check("--quant flag" not in out_.getvalue() and "from its record" in out_.getvalue() and out_.getvalue().count("architecture TinyForCausalLM") == 1, "L9: a remake says its quant comes from the record, and prints the architecture line once")
+# L8: the NextN layers' size is counted in the disk check right after the convert, before the long matrix build
+os.environ["STUB_GGUF"] = "1"; os.environ["STUB_NEXTN"] = "3"
+pd_ = big_model("L8-disk")
+nfree = [0]
+def free_after_convert(p_):
+    nfree[0] += 1
+    return 10**15 if nfree[0] == 1 else 1 << 20
+ing.free_bytes = free_after_convert
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(pd_, cache_dir=cache, imatrix="build"), "NextN layers") and "imatrix-build" not in calls()[n0:], "L8: not enough disk for the NextN layers refuses after the convert and before the matrix build")
+del os.environ["STUB_GGUF"]; del os.environ["STUB_NEXTN"]
+ing.count_params, ing.free_bytes = real_count, real_free
+
 # L1 / L3 / L4 / L6: wording and file name
 cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
 row = [l for l in cl.splitlines() if l.startswith("| Launcher / run a model from its Hugging Face safetensors folder")][0]
-check("gets `--nextn`" not in row and "quantized as Q8_0" in row, "Q2: the CHANGELOG says what is done for NextN layers")
+check("gets `--nextn`" not in row and "kept at q4_k" in row, "Q2: the CHANGELOG says what is done for NextN layers")
 check("a quant method the converter in use does not unpack" in row and "20,000" not in row and "quality has not been judged" in row, "L1/L3/L6: the CHANGELOG row says method, one token figure, and that the matrix quality is not judged")
 src_ = open(os.path.join(HERE, "bin", "moe_cache_ingest.py"), encoding="utf-8").read()
 check('"imatrix.gguf"' in src_ and '"imatrix.dat")' not in src_ and "at most 20,480 are used" in src_, "L3/L4: the built matrix is named imatrix.gguf and the start line says 30,000 tokens of which 20,480 are used")

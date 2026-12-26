@@ -29,6 +29,7 @@ IMATRIX_TYPES = {"IQ3_XXS", "IQ3_XS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ
 PACKED_METHODS = ("compressed-tensors", "modelopt", "modelopt_mixed", "bitnet", "gptq")      # sources whose parameter count is estimated from packed tensors
 WIN_MEMO_MIN = 64 << 20                   # Windows: st_ctime is the creation time, so a file under this size is hashed again each time (cheap)
 TMP_MAX_AGE = 24 * 3600
+NEXTN_TYPE, NEXTN_BPW = "q4_k", 4.5           # the NextN / MTP layers: a type that needs no importance matrix (about half the size of Q8_0); 4.5 bits per weight is an estimate for the disk check
 IMATRIX_CTX, IMATRIX_CHUNKS = 512, 40      # llama-imatrix: 512-token chunks (its default), at most 40 of them (20,480 tokens of the bundled ~30,000) so the build time stays bounded
 IMATRIX_MIN_TOKENS = 2 * IMATRIX_CTX         # llama-imatrix refuses a text under two chunks ("you need at least 1024 tokens")
 CALIB_MIN_CHARS = 4 * IMATRIX_MIN_TOKENS     # a file under this is refused before anything is converted (4 characters per token is the usual English figure; the check is an estimate)
@@ -656,9 +657,14 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         say(f"moe-cache ingest: note: quant {q} is not in the size table; the disk estimate uses 8.5 bits per weight")
     cache = os.path.abspath(cache_dir or default_cache_dir())
     models = os.path.join(cache, "models")
-    say(f"moe-cache ingest: {os.path.basename(folder)}: architecture {arch}, {params / 1e9:.2f}B parameters" + (" (estimated from packed weights)" if method in PACKED_METHODS else "")
-        + f", {nbytes / GIB:.1f} GiB of safetensors")
+    if remade:
+        why = f"the quant the stale file was made with ({q}, from its record)"
+    else:
+        say(f"moe-cache ingest: {os.path.basename(folder)}: architecture {arch}, {params / 1e9:.2f}B parameters" + (" (estimated from packed weights)" if method in PACKED_METHODS else "")
+            + f", {nbytes / GIB:.1f} GiB of safetensors")
     say(f"moe-cache ingest: quant {q}: {why}")
+    if q in IMATRIX_TYPES:
+        say(f"moe-cache ingest: if the model has NextN/MTP layers they are kept at {NEXTN_TYPE} (a type that needs no importance matrix; a little larger than the rest, and counted in the disk check once the converted file shows how many)")
     stem = f"{model_stem(cfg, folder)}-{q}"
     conv = find_tool("MOE_CACHE_CONVERT", "convert_hf_to_gguf.py")
     qz = None if native else find_tool("MOE_CACHE_QUANTIZE", "llama-quantize" + (".exe" if os.name == "nt" else ""), "llama-quantize")
@@ -694,14 +700,14 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             return out_fn
         if reason != "none yet":
             STALE[0] = reason
-            if reuse_any and os.path.basename(out_fn) != stem + ".gguf":           # a file made earlier with another quant: that quant is made again, not the default pick
+            if reuse_any and not lookup_only and os.path.basename(out_fn) != stem + ".gguf":           # a file made earlier with another quant: that quant is made again, not the default pick
                 try:
                     rec = json.load(open(meta_fn))
                 except (OSError, ValueError):
                     rec = {}
                 if rec.get("quant"):
                     raise _Remake(os.path.basename(out_fn), rec["quant"], str(rec.get("imatrix") or "").startswith("built"), reason)
-            if reason not in said and not remade:          # remade: the stale-file line already said why
+            if reason not in said and not remade and not lookup_only:          # remade: the stale-file line already said why; check / doctor never convert
                 said.add(reason)
                 say(f"moe-cache ingest: the cached GGUF is not used: {reason}; converting again")
         return None
@@ -714,6 +720,8 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             if not conv:
                 say("moe-cache ingest: the converter was not found, so the tools that made the cached file could not be compared with the installed ones")
             return got
+    if lookup_only and STALE[0]:
+        raise Refuse(f"{folder} is made but stale ({STALE[0]}): a `server` start (or `moe_cache.py ingest {folder}`) makes it again; check and doctor never convert")
     if lookup_only:
         raise Refuse(f"{folder} is not ingested yet (a first run hashes {nbytes / GIB:.0f} GiB of inputs, converts and quantizes, which takes long): run `moe_cache.py ingest {folder}` first")
     if not known and not force and not dry_run and glob.glob(os.path.join(glob.escape(models), "*", glob.escape(model_stem(cfg, folder)) + "-*.ingest.json")):
@@ -793,6 +801,15 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         if not os.path.isfile(bf):
             raise Refuse("the converter finished without writing its file")
         use_imx = imx
+        nx = nextn_layers(bf) if (not native and q in IMATRIX_TYPES) else []
+        if nx:
+            per_layer = os.path.getsize(bf) / (nx[-1] + 1)                       # the bf16 file split evenly over its blocks: rough
+            extra = len(nx) * per_layer * max(0.0, NEXTN_BPW - BPW.get(q, 8.5)) / 16
+            free_now = free_bytes(models)
+            say(f"moe-cache ingest: the model has {len(nx)} NextN/MTP layer(s) (blocks {nx[0]}-{nx[-1]}): llama-imatrix collects data for one such layer at most, so they are kept at {NEXTN_TYPE}, "
+                f"a type that needs no importance matrix (MTP stays usable); about {extra / GIB:.1f} GiB more than {q} would give (a rough estimate); {free_now / GIB:.1f} GiB free")
+            if free_now < (final + extra) * 1.02 + DISK_MARGIN_GIB * GIB:
+                raise Refuse(f"not enough disk for the quantized file with its NextN layers: about {(final + extra) / GIB:.1f} GiB + {DISK_MARGIN_GIB:.0f} GiB margin needed, {free_now / GIB:.1f} GiB free on the disk of {models}")
         if native:
             qtmp = bf
         else:
@@ -808,11 +825,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                     raise Refuse("llama-imatrix finished without writing the importance matrix")
             keep = []
             if use_imx and q in IMATRIX_TYPES:
-                nx = nextn_layers(bf)
-                if nx:
-                    say(f"moe-cache ingest: the model has {len(nx)} NextN/MTP layer(s) (blocks {nx[0]}-{nx[-1]}): llama-imatrix collects data for one such layer at most, so they are quantized as Q8_0, "
-                        "a type that needs no importance matrix (they are kept, MTP stays usable)")
-                    keep = [a for n in nx for a in ("--tensor-type", f"blk\\.{n}\\.=q8_0")]
+                keep = [a for n in nx for a in ("--tensor-type", f"blk\\.{n}\\.={NEXTN_TYPE}")]
                 check_matrix_covers(bf, use_imx, nx)
             qtmp = os.path.join(tmpd, stem + ".gguf")
             run([qz] + (["--imatrix", use_imx] if use_imx and q in IMATRIX_TYPES else []) + keep + [bf, qtmp, q], env)
