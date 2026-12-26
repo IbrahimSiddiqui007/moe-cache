@@ -8161,8 +8161,8 @@ def handover_vendor_why(a):
 def handover_kv_why(cmd):
     """ENGINE-1705 (rule 8 guard): the hand-over default stays off when the command quantizes the KV cache (llama.cpp's flash attention then takes the growing-scratch path on every
     vendor), or None. Not applied when MOE_CACHE_HANDOVER=1 asks for it."""
-    for flags in (("--cache-type-k", "-ctk"), ("--cache-type-v", "-ctv")):
-        t = arg_after(cmd, *flags)
+    for flags, env_name in ((("--cache-type-k", "-ctk"), "LLAMA_ARG_CACHE_TYPE_K"), (("--cache-type-v", "-ctv"), "LLAMA_ARG_CACHE_TYPE_V")):
+        t = arg_after(cmd, *flags) or os.environ.get(env_name, "")   # llama-server reads the env when the flag is absent
         if t and str(t).strip().lower() not in HANDOVER_KV_PLAIN:
             return HANDOVER_KV_WHY
     return None

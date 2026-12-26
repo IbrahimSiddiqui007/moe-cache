@@ -201,6 +201,9 @@ check(mc.handover_vendor_why(NS(ho_gpu=("CUDA0", "AMD Radeon RX 7900 XTX"))) is 
 check(mc.handover_kv_why(["-ctk", "q8_0", "-ctv", "q8_0"]) == mc.HANDOVER_KV_WHY and mc.handover_kv_why(["--cache-type-v=q4_0"]) == mc.HANDOVER_KV_WHY
       and mc.handover_kv_why(["-ctk", "f16", "-ctv", "f16"]) is None and mc.handover_kv_why(["--cache-type-k", "BF16"]) is None and mc.handover_kv_why(["-ub", "2048"]) is None,
       "ENGINE-1705: a quantized K or V cache is off; f16 / bf16 / no flag is not")
+os.environ["LLAMA_ARG_CACHE_TYPE_V"] = "q8_0"
+check(mc.handover_kv_why(["-ub", "2048"]) == mc.HANDOVER_KV_WHY and mc.handover_kv_why(["-ctv", "f16"]) is None, "ENGINE-1705: LLAMA_ARG_CACHE_TYPE_V=q8_0 counts when no -ctv is given; the flag wins over the env")
+del os.environ["LLAMA_ARG_CACHE_TYPE_V"]
 lp.MACHINES["win_rdna3"] = dict(lp.MACHINES["win"], listing="Available devices:\n  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 23000 MiB free)\n")
 o7, c7, r7 = go(Q, ["--ctx", "65536"], machine="win_rdna3", asked=False)
 check("hand-over ON" not in o7 and not has_env(o7, "GGML_SCHED_HANDOVER", "1") and "hand-over off: the picked GPU is not an AMD RDNA4 card" in o7 and "ENGINE-1705" in o7 and "MOE_CACHE_HANDOVER=1 turns it on anyway" in o7,
