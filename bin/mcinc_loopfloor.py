@@ -91,10 +91,21 @@ FLOOR_UB_WINS = (
     # LAUNCHER-1792: backed by the twin-pack runs of 12-26, which ran our -ub 4096 plan against both the stock twin's placement and our own plan at the twin's -ub.
     # lp_shape35 (Qwen3.6-35B-A3B) is NOT here: its -ub 4096 plan won the whole conversation but decoded 3.7 % slower on the short turn of the 6-turn replay
     # (bar 3 %, written before the run; about 1 GB of spill over the turns), so it waits for its next screen (LAUNCHER-1792 notes, 12-26).
-    ("lp_kv", "long-prompt mode with the f16 KV cache, a model bigger than its RAM budget (Qwen4-35B-A3B UD-Q4_K_M): our test PC (RX 9070 XT), 64k, one 58k-token request + 512 tokens, "
-              "A B S S B A n=2 per arm, auto-tune off, a screen: -ub 4096 with 27 CPU expert layers 53.3 s against plain llama-server's own plan (24, -ub 2048) 136.8 s "
-              "and our plan at -ub 2048 (26) 55.7 s, forecast", 3),
+    ("lp_kv", "long-prompt mode with the f16 KV cache, a model bigger than its RAM budget (Qwen4-35B-A3B UD-Q4_K_M): our test PC (RX 9070 XT), kit 9f5ad9a0, 64k, "
+              "one 58k-token request + 512 tokens, A B S S B A n=2 per arm, auto-tune off, a screen: -ub 4096 with 27 CPU expert layers 53.3 s against plain llama-server's "
+              "own plan (24, -ub 2048) 136.7 s and our plan at -ub 2048 (26) 55.7 s, forecast (raw records kept outside this repository: item f1a_main_q4, LAUNCHER-1728 notes)", 3),
 )
+# LAUNCHER-1792, critic d1ffd762 F2: an entry does not apply where one of these flags is also set on the planned options (lp_kv is also set in the
+# Qwen3.6-35B-A3B long-prompt shape, lp_shape35, whose -ub 4096 plan failed the short-turn bar of 12-26: it waits for its own screen, n1227q36ub)
+FLOOR_UB_WINS_NOT = {"lp_kv": ("lp_shape35",)}
+
+
+def floor_ub_win(pa, ub):
+    """-> the FLOOR_UB_WINS entry that backs -ub `ub` on the planned options `pa`, or None."""
+    return next((e for e in FLOOR_UB_WINS if ub == 4096 and getattr(pa, e[0], False)
+                 and not any(getattr(pa, f, False) for f in FLOOR_UB_WINS_NOT.get(e[0], ()))), None)
+
+
 FLOOR_UB_WINS_PARKED = (
     # LAUNCHER-1646: the only plans whose -ub may sit above the stock twin's: a measured win, with its record (owner 2026-12-23: "whatever we build always has to be faster than llama.cpp").
     # (flag on the planned options, record, extra layers covered): the record's -ub 4096 arm carried more CPU expert layers than its -ub 2048 arm and still won, so up to that many
@@ -224,7 +235,7 @@ def _floor_compare(a, extra, ours, twin):
                or bool(getattr(a, "fast", None)) or bool(getattr(a, "approx", None)) or bool(getattr(a, "long_prompt", False)))     # a mode you asked for (--fast, --approx, --long-prompt) sets its own -ub
     bad, pin, why = [], {}, []
     pa = getattr(ours, "a", None) or a          # the planned options carry the measured-win flags (lp_shape35, lp_kv), the copy made before planning does not
-    win_e = next((e for e in FLOOR_UB_WINS if getattr(pa, e[0], False) and ub_o == 4096), None)
+    win_e = floor_ub_win(pa, ub_o)
     win = win_e[1] if win_e else None
     if n_o == 999 and n_s != 999:
         why.append("a GPU expert cache plan (its experts are not placed by layer)")
@@ -358,7 +369,7 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
             tn = floor_facts(trial)[0]
             if tn is not None and v["stock"][0] is not None and tn > v["stock"][0]:
                 pin["ub_max"] = v["stock"][1]
-                pin["ub_why"] = f"-ub {v['ours'][1]} (a measured win) cannot hold llama.cpp's GPU layers here ({tn} vs {v['stock'][0]} on the CPU): the layers come first"
+                pin["ub_why"] = f"-ub {v['ours'][1]} (a measured win on our test PC, forecast) cannot hold llama.cpp's GPU layers here ({tn} vs {v['stock'][0]} on the CPU): the layers come first"
         def replan(p):
             a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
             extra[:] = x0
