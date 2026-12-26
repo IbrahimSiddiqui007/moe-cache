@@ -5,7 +5,7 @@
  "llama_server": "<TMP>/llama-server",
  "ctx": 8192,
  "port": 8080,
- "n_cpu_moe": "14",
+ "n_cpu_moe": "16",
  "micro_batch": "2048",
  "kv_cache": "f16",
  "prompt_cache_mib": "0",
@@ -21,7 +21,7 @@
   "-ngl",
   "99",
   "--n-cpu-moe",
-  "14",
+  "16",
   "-c",
   "8192",
   "-fa",
@@ -86,8 +86,8 @@
    "0xf0000"
   ],
   [
-   "MOE_CACHE_GPU_MIN_TOKENS",
-   "0"
+   "MOE_CACHE_GPU_BLOCK_CAP_MIB",
+   "783"
   ],
   [
    "MOE_CACHE_HOST_RESERVE_MIB",
@@ -98,8 +98,9 @@
    "localhost"
   ]
  ],
- "command_line": "$env:GGML_BACKEND_PATH=\"<TMP>/libggml-moe-cache.so\"; $env:MOE_CACHE_SIZE_GIB=\"auto\"; $env:MOE_CACHE_GGUF=\"<MODEL>\"; $env:MOE_CACHE_PROFILE=\"<TMP>/cache/synthetic-moe.gguf.usage\"; $env:MOE_CACHE_RAM_GIB=\"11.176\"; $env:LLAMA_NO_MMAP_PREFETCH=\"1\"; $env:MOE_CACHE_CPU_MASK=\"0x1\"; $env:MOE_CACHE_EXEC_ECORES=\"4\"; $env:MOE_CACHE_ECORE_MASK=\"0xf0000\"; $env:MOE_CACHE_GPU_MIN_TOKENS=\"0\"; $env:MOE_CACHE_HOST_RESERVE_MIB=\"0\"; $env:LLAMA_ARG_CORS_ORIGINS=\"localhost\"; & <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 14 -c 8192 -fa on --load-mode mmap --no-warmup --port 8080 -C 0x1 --cpu-strict 1 --device Vulkan0 --top-k 20 --min-p 0 -ub 2048 -b 2048 --cache-ram 0",
+ "command_line": "$env:GGML_BACKEND_PATH=\"<TMP>/libggml-moe-cache.so\"; $env:MOE_CACHE_SIZE_GIB=\"auto\"; $env:MOE_CACHE_GGUF=\"<MODEL>\"; $env:MOE_CACHE_PROFILE=\"<TMP>/cache/synthetic-moe.gguf.usage\"; $env:MOE_CACHE_RAM_GIB=\"11.176\"; $env:LLAMA_NO_MMAP_PREFETCH=\"1\"; $env:MOE_CACHE_CPU_MASK=\"0x1\"; $env:MOE_CACHE_EXEC_ECORES=\"4\"; $env:MOE_CACHE_ECORE_MASK=\"0xf0000\"; $env:MOE_CACHE_GPU_BLOCK_CAP_MIB=\"783\"; $env:MOE_CACHE_HOST_RESERVE_MIB=\"0\"; $env:LLAMA_ARG_CORS_ORIGINS=\"localhost\"; & <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 16 -c 8192 -fa on --load-mode mmap --no-warmup --port 8080 -C 0x1 --cpu-strict 1 --device Vulkan0 --top-k 20 --min-p 0 -ub 2048 -b 2048 --cache-ram 0",
  "reasons": [
+  "moe-cache: llama-server build unknown (--version reports no build number: not a usable build count (a shallow clone or a source tarball counts only the commits it has) and not a pin CI builds; MOE_CACHE_LS_BUILD=N names the build)",
   "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: no, MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
   "moe-cache: GPU AMD Radeon RX 9070 XT (Vulkan0): 14.65 GiB free (llama-server --list-devices; --vram GiB to override)",
   "moe-cache: GPU room: planning with 13.08 GiB, not llama-server's 14.65 GiB (the desktop and other programs hold 1.3 GiB of the card's 15.9 GiB: llama-server's own free figure minus that, minus a 300 MiB reserve for their growth); --vram GiB sets it by hand",
@@ -117,16 +118,20 @@
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: Windows memory: RAM 24.0 GB free; commit 80.0 GB free of 96.0 GB (RAM + page file)",
   "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
-  "moe-cache: experts of 14 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by path",
+  "moe-cache: experts of 16 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by path",
   "moe-cache: GPU spill watch: on (every 2 s, warn only; --no-vram-watch); stall heartbeat: on (warn only; --no-stall-watch)",
   "moe-cache: context 8192 tokens (the launcher's default; plain llama-server would use the model's own training context; a longer prompt is refused; --ctx N changes it)",
   "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
-  "moe-cache: floor: llama.cpp's own placement, long-prompt GPU block off (layers 14 vs 14 on the CPU, ub 2048 vs 2048, kv f16 vs f16); took llama.cpp's own placement (--n-cpu-moe 14) (the plugin keeps running); the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, so the long-prompt GPU block is off (prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp); --no-floor turns the check off (built, not measured)"
+  "moe-cache: floor: placement, -ub and KV at least llama.cpp's own plan (layers 16 vs 14 on the CPU, ub 2048 vs 2048, kv f16 vs f16); 16 CPU layers where llama.cpp keeps 14: the long-prompt block's room (2 layers; one PC run, forecast; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds the plan to llama.cpp's placement); --no-floor turns the check off (built, not measured)"
  ],
  "warnings": [],
  "notes": [
+  [
+   "moe-cache: llama-server build unknown (--version reports no build number: not a usable build count (a shallow clone or a source tarball counts only the commits it has) and not a pin CI builds; MOE_CACHE_LS_BUILD=N names the build)",
+   false
+  ],
   [
    "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: no, MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
    false
@@ -196,7 +201,7 @@
    false
   ],
   [
-   "moe-cache: experts of 14 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by path",
+   "moe-cache: experts of 16 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by path",
    false
   ],
   [
@@ -220,11 +225,12 @@
    false
   ],
   [
-   "moe-cache: floor: llama.cpp's own placement, long-prompt GPU block off (layers 14 vs 14 on the CPU, ub 2048 vs 2048, kv f16 vs f16); took llama.cpp's own placement (--n-cpu-moe 14) (the plugin keeps running); the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, so the long-prompt GPU block is off (prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp); --no-floor turns the check off (built, not measured)",
+   "moe-cache: floor: placement, -ub and KV at least llama.cpp's own plan (layers 16 vs 14 on the CPU, ub 2048 vs 2048, kv f16 vs f16); 16 CPU layers where llama.cpp keeps 14: the long-prompt block's room (2 layers; one PC run, forecast; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds the plan to llama.cpp's placement); --no-floor turns the check off (built, not measured)",
    false
   ]
  ],
  "dry_run_lines": [
+  "moe-cache: llama-server build unknown (--version reports no build number: not a usable build count (a shallow clone or a source tarball counts only the commits it has) and not a pin CI builds; MOE_CACHE_LS_BUILD=N names the build)",
   "moe-cache: model type: arch qwen35moe, MoE (40 layers, 40 with experts), looped: no, recurrent/conv state: no, MTP head: none (source: the GGUF header: tensor layout and metadata keys)",
   "moe-cache: GPU AMD Radeon RX 9070 XT (Vulkan0): 14.65 GiB free (llama-server --list-devices; --vram GiB to override)",
   "moe-cache: GPU room: planning with 13.08 GiB, not llama-server's 14.65 GiB (the desktop and other programs hold 1.3 GiB of the card's 15.9 GiB: llama-server's own free figure minus that, minus a 300 MiB reserve for their growth); --vram GiB sets it by hand",
@@ -242,14 +248,14 @@
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: Windows memory: RAM 24.0 GB free; commit 80.0 GB free of 96.0 GB (RAM + page file)",
   "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
-  "moe-cache: experts of 14 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by path",
+  "moe-cache: experts of 16 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/synthetic-moe.gguf.usage; plugin loaded by path",
   "moe-cache: GPU spill watch: on (every 2 s, warn only; --no-vram-watch); stall heartbeat: on (warn only; --no-stall-watch)",
   "moe-cache: context 8192 tokens (the launcher's default; plain llama-server would use the model's own training context; a longer prompt is refused; --ctx N changes it)",
   "moe-cache: flash attention on (-fa on; plain llama-server's default is auto; -- -fa auto or off changes it)",
   "moe-cache: web UI and API will be at http://127.0.0.1:8080",
   "moe-cache: engine: the plugin. Rule: stock when the model plus a 1.5 GB headroom (our-PC rule, not measured: a fixed figure) fits the memory the server may use: 18.4 + 1.5 GB against 12.0 GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)",
-  "moe-cache: floor: llama.cpp's own placement, long-prompt GPU block off (layers 14 vs 14 on the CPU, ub 2048 vs 2048, kv f16 vs f16); took llama.cpp's own placement (--n-cpu-moe 14) (the plugin keeps running); the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, so the long-prompt GPU block is off (prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp); --no-floor turns the check off (built, not measured)",
-  "$env:GGML_BACKEND_PATH=\"<TMP>/libggml-moe-cache.so\"; $env:MOE_CACHE_SIZE_GIB=\"auto\"; $env:MOE_CACHE_GGUF=\"<MODEL>\"; $env:MOE_CACHE_PROFILE=\"<TMP>/cache/synthetic-moe.gguf.usage\"; $env:MOE_CACHE_RAM_GIB=\"11.176\"; $env:LLAMA_NO_MMAP_PREFETCH=\"1\"; $env:MOE_CACHE_CPU_MASK=\"0x1\"; $env:MOE_CACHE_EXEC_ECORES=\"4\"; $env:MOE_CACHE_ECORE_MASK=\"0xf0000\"; $env:MOE_CACHE_GPU_MIN_TOKENS=\"0\"; $env:MOE_CACHE_HOST_RESERVE_MIB=\"0\"; $env:LLAMA_ARG_CORS_ORIGINS=\"localhost\"; & <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 14 -c 8192 -fa on --load-mode mmap --no-warmup --port 8080 -C 0x1 --cpu-strict 1 --device Vulkan0 --top-k 20 --min-p 0 -ub 2048 -b 2048 --cache-ram 0"
+  "moe-cache: floor: placement, -ub and KV at least llama.cpp's own plan (layers 16 vs 14 on the CPU, ub 2048 vs 2048, kv f16 vs f16); 16 CPU layers where llama.cpp keeps 14: the long-prompt block's room (2 layers; one PC run, forecast; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds the plan to llama.cpp's placement); --no-floor turns the check off (built, not measured)",
+  "$env:GGML_BACKEND_PATH=\"<TMP>/libggml-moe-cache.so\"; $env:MOE_CACHE_SIZE_GIB=\"auto\"; $env:MOE_CACHE_GGUF=\"<MODEL>\"; $env:MOE_CACHE_PROFILE=\"<TMP>/cache/synthetic-moe.gguf.usage\"; $env:MOE_CACHE_RAM_GIB=\"11.176\"; $env:LLAMA_NO_MMAP_PREFETCH=\"1\"; $env:MOE_CACHE_CPU_MASK=\"0x1\"; $env:MOE_CACHE_EXEC_ECORES=\"4\"; $env:MOE_CACHE_ECORE_MASK=\"0xf0000\"; $env:MOE_CACHE_GPU_BLOCK_CAP_MIB=\"783\"; $env:MOE_CACHE_HOST_RESERVE_MIB=\"0\"; $env:LLAMA_ARG_CORS_ORIGINS=\"localhost\"; & <TMP>/llama-server -m <MODEL> -ngl 99 --n-cpu-moe 16 -c 8192 -fa on --load-mode mmap --no-warmup --port 8080 -C 0x1 --cpu-strict 1 --device Vulkan0 --top-k 20 --min-p 0 -ub 2048 -b 2048 --cache-ram 0"
  ],
  "autotune": {
   "state": "skipped",
@@ -305,7 +311,7 @@
    },
    {
     "setting": "n_cpu_moe",
-    "value": "14",
+    "value": "16",
     "source": "constant",
     "why": "expert layers that fit the free GPU memory (13.08 GiB) after the other weights, KV cache, compute buffer, overhead and a reserve; sizes from the model header and our tables: no load of this model was recorded on this machine yet (the first real start records it) (the rows gpu_* below)",
     "class": "placement"
@@ -354,7 +360,7 @@
    },
    {
     "setting": "walk_floor_n_cpu_moe",
-    "value": 14,
+    "value": 15,
     "source": "constant",
     "why": "the lowest --n-cpu-moe the auto-tune walk may load here (a load that does not fit spills instead of failing): the same sizes with 0.00 GB kept free",
     "class": "input"
@@ -467,7 +473,7 @@
   "applied": true,
   "ok": true,
   "ours": [
-   14,
+   16,
    2048,
    [
     "f16",
@@ -483,18 +489,9 @@
    ]
   ],
   "bad": [],
-  "pin": {
-   "ncmoe": 14
-  },
-  "adopted": "placement (--n-cpu-moe 14)",
-  "first": [
-   16,
-   2048,
-   [
-    "f16",
-    "f16"
-   ]
-  ],
+  "pin": {},
+  "adopted": null,
+  "first": null,
   "twin_cmd": [
    "<TMP>/llama-server",
    "-m",
@@ -525,6 +522,6 @@
    "--cache-ram",
    "0"
   ],
-  "block_off": true
+  "block_off": false
  }
 }
