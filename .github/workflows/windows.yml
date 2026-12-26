@@ -369,6 +369,11 @@ jobs:
           python tests\lau1787_win_break_live.py
           if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1787 live Ctrl+Break test failed ($LASTEXITCODE)" }
 
+      - name: "LAUNCHER-1744: the GPU spill watch's exit summary line after one real CTRL_BREAK_EVENT (fake server, fake counters)"
+        run: |
+          python tests\lau1744_exit_summary_live_test.py
+          if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1744 exit summary test failed ($LASTEXITCODE)" }
+
       - name: bench-report from the kit (R2-1; real servers stock / moe-cache / moe-cache / stock, Granite fits so the plugin is forced, warm) and its test
         run: |
           python tests\bench_report_test.py
