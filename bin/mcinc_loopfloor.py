@@ -245,6 +245,11 @@ def _floor_compare(a, extra, ours, twin):
 
     elif kv_why != "same":
         why.append(f"KV {kv_o[0]} ({kv_why})")
+    trow = next((r for r in ((getattr(twin, "tuned", None) or {}).get("inputs") or []) if r.get("setting") == "gpu_compute_mib"), None)
+    if trow and "the floor's comparison plan: no margin" in str(trow.get("why", "")):
+        # LAUNCHER-1784, critic 7bd1c042 F6: plain llama-server has no load of its own here, so "llama.cpp keeps N" comes from the plugin's (smaller) compute figure:
+        # strict for the floor, but real llama.cpp may hold fewer layers on the GPU than that (a first --stock start spilled 1237 MiB to shared memory on our PC)
+        why = list(why) + [f"llama.cpp's placement here is planned from the plugin's compute buffer ({trow.get('value')} MiB): plain llama-server has no load of its own on this machine yet"]
     return {"ok": not bad, "ours": (n_o, ub_o, kv_o), "stock": (n_s, ub_s, kv_s), "bad": bad, "pin": pin, "notes": why}
 
 
@@ -737,9 +742,14 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             a.planned_compute = (float(row["value"]), str(row["why"]).split(" (", 1)[0])
     except Exception:
         a.planned_compute = None
-    _tb = next((r for r in (tuned.get("inputs") or []) if r.get("setting") == "gpu_compute_mib" and str(r.get("why", "")).startswith(f"compute buffer at -ub {tuned.get('ub')}: " + COMPUTE_TABLE_LABEL[:30])), None)
-    if _tb:          # LAUNCHER-1784 (main 12-26, z): the one start line when the compute buffer comes from the table of another model
-        say(f"moe-cache: compute buffer {_tb['value']} MiB at -ub {tuned.get('ub')}: {COMPUTE_TABLE_LABEL}")
+    planner_path()
+    import gguf_plan as _gp
+    _tb = next((r for r in (tuned.get("inputs") or []) if r.get("setting") == "gpu_compute_mib" and _gp.COMPUTE_TABLE_LABEL in str(r.get("why", ""))), None)
+    if _tb:          # LAUNCHER-1784 (main 12-26, z): the one start line when the compute buffer comes from the table of another model; once per plan (critic 7bd1c042 F2)
+        line = f"moe-cache: compute buffer {_tb['value']} MiB at -ub {tuned.get('ub')}: {_gp.COMPUTE_TABLE_LABEL}"
+        recs = getattr(_TL, "notes", None) or []
+        if not (recs and any(t == line for t, _e in recs[0])):
+            say(line)
     return tuned, desk_kw, ub_asked
 
 
