@@ -49,7 +49,7 @@ os.environ.pop("MOE_CACHE_CKPT", None); os.environ.pop("MOE_CACHE_DEEP_CKPT", No
 
 p = mc.deep_ckpt_plan(model, 8192, [], 2 * GIB, 24 * GIB, HELP)
 check(p and p["n"] == mc.DEEP_CKPT_MAX and p["args"] == ["--ctx-checkpoints", "32", "--checkpoint-min-step", "0"], f"the model fits with room: 32, min-step 0 ({p and p['args']})")
-check(p and "the RAM left after the whole model file" in p["line"] and "--no-deep-checkpoints" in p["line"], "the line names the source and the off flag")
+check(p and "half the RAM left after the model file" in p["line"] and "--no-deep-checkpoints" in p["line"], "the line names the source and the off flag")
 check(mc.deep_ckpt_plan(model, 8192, [], 2 * GIB, 24 * GIB, OLD_HELP) is None, "a llama-server without --checkpoint-min-step: off (nothing it cannot parse)")
 check(mc.deep_ckpt_plan(model, 8192, [], 2 * GIB, 24 * GIB, None) is None, "no help text: off")
 check(mc.deep_ckpt_plan(model, 8192, ["--ctx-checkpoints", "4"], 2 * GIB, 24 * GIB, HELP) is None, "your own --ctx-checkpoints wins")
@@ -60,6 +60,13 @@ check(mc.deep_ckpt_plan(model, 8192, [], 2 * GIB, 24 * GIB, HELP) is None, "MOE_
 os.environ.pop("MOE_CACHE_CKPT")
 check(mc.deep_ckpt_plan(model, 8192, [], 2 * GIB, 24 * GIB, HELP, off="--exact") is None, "off: none")
 
+# critic 1767f5d9 F1: a model that fits leaves a margin: at most half of (avail - size - 1.5 GB), so the server keeps room for its KV, buffers, prompt cache
+for size_g, avail_g in ((17, 24), (10, 24), (20, 24), (2, 24)):
+    p = mc.deep_ckpt_plan(model, 8192, [], size_g * GIB, avail_g * GIB, HELP)
+    used = p["mib"] if p else 0
+    left = avail_g * 1024 - size_g * 1024 - used
+    check(left >= (avail_g - size_g) * 1024 / 2 - 1 or (p and "1/16" in p["source"] and used <= avail_g * 1024 / 16 + 1),
+          f"model {size_g} GiB in {avail_g} GiB: {used} MiB of checkpoints leaves {left:.0f} MiB ({p and p['source']})")
 # the model does not fit: 1/16 of the server's memory, never more than the room
 avail = int(each * 20 * mc.DEEP_CKPT_SHARE * 2**20)          # 1/16 of it holds 20 checkpoints
 p = mc.deep_ckpt_plan(model, 8192, [], avail * 2, avail, HELP)
@@ -110,7 +117,7 @@ check(r and r[1] == 32 and abs(r[0] - 32 * each) < 2, f"the reserve counts the d
 import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
 src = launcher_src.read_launcher_src()
 check("ck = ckpt[0] if (ckpt and (a.agent or deep) and not ck_off) else 0" in src, "the reserve applies in every mode when deep is on (the line this test mirrors)")
-check(src.count("deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail, stock=stock)") == 1
+check(src.count("    deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail)      # SERVER-1743") == 1
       and src.index("deep_ckpt_stage(a, extra, model, ctx") < src.index("alias, slotdir = agent_stage(a, extra, model)"), "the stage runs before agent_stage")
 help_src = open(os.path.join(HERE, "..", "bin", "mcinc_planobj.py")).read()
 check('"--no-deep-checkpoints", dest="no_deep_ckpt"' in help_src and "--no-deep-checkpoints  keep llama-server's own" in help_src, "the off flag and its help line")

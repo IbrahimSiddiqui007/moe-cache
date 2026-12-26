@@ -3517,7 +3517,7 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
     of 53,119 tokens (Qwen3.8-27B, 64k) and 29,519 instead of 102,393 (Qwen3.6-35B-A3B, 128k); the requests in between read the same tokens in every arm.
     -> dict(n, each, mib, source, line, args) or None when it does not apply (not a model with checkpoints, a server without the flag, your own
     --ctx-checkpoints / --checkpoint-min-step / MOE_CACHE_CKPT, or off). The fit: n = how many checkpoints of `each` MiB fit in the RAM left after the
-    whole model file (avail - size), or in 1/DEEP_CKPT_SHARE of avail when the model does not fit; at most DEEP_CKPT_MAX; under DEEP_CKPT_MIN = None."""
+    model file and STOCK_HEADROOM (half of avail - size - STOCK_HEADROOM), or in 1/DEEP_CKPT_SHARE of avail when that is less; at most DEEP_CKPT_MAX; under DEEP_CKPT_MIN = None."""
     if off:
         return None
     if arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is not None or arg_after(list(extra), "--checkpoint-min-step") is not None:
@@ -3535,9 +3535,12 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
     if not one or not avail:
         return None
     each = one / 2**20
-    spare = (avail - size) / 2**20 if size and avail > size else 0.0
+    # critic 1767f5d9 F1: the RAM left beside the model also holds the KV cache on the CPU side, compute buffers and the prompt cache, so the room is
+    # half of what is left after decide()'s own STOCK_HEADROOM, not all of it
+    spare = max(avail - size - STOCK_HEADROOM, 0.0) / 2**20 / 2 if size and avail > size else 0.0
     share = avail / 2**20 / DEEP_CKPT_SHARE
-    room, source = (spare, "the RAM left after the whole model file") if spare >= share else (share, f"1/{DEEP_CKPT_SHARE} of the server's memory (our pick, not measured)")
+    room, source = ((spare, "half the RAM left after the model file and a 1.5 GB headroom") if spare >= share
+                    else (share, f"1/{DEEP_CKPT_SHARE} of the server's memory (our pick, not measured)"))
     n = min(DEEP_CKPT_MAX, int(room // each))
     if n < DEEP_CKPT_MIN:
         return None
@@ -3548,7 +3551,7 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
     return {"n": n, "each": each, "mib": mib, "source": source, "line": line, "args": ["--ctx-checkpoints", str(n), "--checkpoint-min-step", "0"]}
 
 
-def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail, stock=False):
+def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
     """SERVER-1743: add the deep checkpoints (deep_ckpt_plan) to extra in place, before agent_stage (which then keeps them instead of its 8). Off with
     --no-deep-checkpoints, MOE_CACHE_DEEP_CKPT=0, --exact or --stock (the comparison arm); each says so in one line when the model has checkpoints."""
     off = ("--no-deep-checkpoints" if getattr(a, "no_deep_ckpt", False) else "MOE_CACHE_DEEP_CKPT=0" if str(os.environ.get("MOE_CACHE_DEEP_CKPT", "")).strip().lower() in ("0", "off", "false", "no")
@@ -5807,7 +5810,7 @@ def _launch_plan(a, extra, argv, machine):
     lan_addr = lan_stage(a, extra)
     api_key, key_env = api_key_stage(a, extra, lan_addr)
     extra += amd_windows_checkpoint_args(gpu, model, extra, agent=a.agent)
-    deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail, stock=stock)      # SERVER-1743: before agent_stage, which keeps a -ctxcp already there
+    deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail)      # SERVER-1743: before agent_stage, which keeps a -ctxcp already there
     alias, slotdir = agent_stage(a, extra, model)
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
     # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
