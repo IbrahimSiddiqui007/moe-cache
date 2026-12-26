@@ -2484,7 +2484,16 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             return rule_block_mib(path, lay, u) * 1048576
         return long_prompt_block_bytes(lay, u)
 
+    def block_short_mib(u):
+        """LAUNCHER-1817: MiB the plugin's first long-prompt block came up short at an earlier load of this plan (the driver's free figure under what the plan left), or 0."""
+        v = (mbuf.get(int(u)) or {}).get("block_short_mib") if plugin and not want_cache and cut_block else None
+        return float(v) if isinstance(v, (int, float)) and v > 0 else 0.0
+
     def block_for(u):
+        base = _block_base(u)
+        return base + block_short_mib(u) * 1048576 if base else base
+
+    def _block_base(u):
         if not plugin:
             return 0              # stock llama-server: no plugin, no long-prompt GPU block (LAUNCHER-1177: 839 MiB were kept free for nothing on the laptop 35B)
         if want_cache:
@@ -2650,6 +2659,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
           f"room for the plugin's long-prompt GPU block at a short context: {share:.0%} of one expert layer's weights (the plugin splits a bigger block) plus the batch's results, "
           f"rule of ours" + ("; a looped model's uncounted bias buffer keeps part of the full room" if heads_uncounted else ""))
          if plugin else "0: stock llama-server runs no plugin, so no long-prompt block")
+    if block and block_short_mib(ub):
+        _bs = mbuf.get(int(ub)) or {}
+        inputs[-1]["why"] += (f"; plus {block_short_mib(ub):.0f} MiB the block came up short at "
+                              + (f"the last {_bs['block_short_loads']} loads" if (_bs.get("block_short_loads") or 0) > 1 else "an earlier load")
+                              + " of this plan (the plugin found less GPU memory free than it needs: the driver's free figure is under what the plan left"
+                              + (f"; recorded {_bs['block_short_at']}" if _bs.get("block_short_at") else "") + ")")
+        inputs[-1]["source"] = "measured"
     if loop_n_head and comp:
         note("loop_bias_mib", 0 if has_bias(ub) else loop_bias_mib(ub), "probe" if not has_bias(ub) else "measured",
              f"looped model: its dense relative-position bias (2 x ctx x -ub x {loop_n_head} heads x 4 B), part of gpu_compute_mib"
@@ -2724,7 +2740,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     return {**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
             **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "block_cost_layers": block_cost_layers, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
-            "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
+            "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "block_short_mib": round(block_short_mib(ub)) if block else 0, "plugin": bool(plugin), "static_n_cpu_moe": static_n,
             # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
             # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick
             # q8_0 KV by itself (kv-fit row). The same inputs as the plan, no second estimate.

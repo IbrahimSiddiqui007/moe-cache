@@ -218,7 +218,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=Tr
                             # would read as overhead (the plan counts them itself). The ready-time gap (learn_ready_gap) keeps the same engine rule.
                             "free_plan_mib": free_plan if (runs[0] == 1 and engine == "stock" and not arg_after(cmd, "--mmproj", "-mm")
                                                            and "--moe-cache-mib" not in cmd) else None,
-                            "free_source": getattr(a, "plan_free_source", None), "planned_compute": getattr(a, "planned_compute", None),
+                            "free_source": getattr(a, "plan_free_source", None), "planned_compute": getattr(a, "planned_compute", None), "planned_block_short": getattr(a, "planned_block_short", 0) or 0,
                             # LAUNCHER-1592 B': after the load, this build's own fit figure for the same plan is stored beside it (a later new kit compares its own with it)
                             "fit_probe": None if (getattr(a, "exact", False) or not fit_probe) else fit_probe_for(ls, model, int(arg_after(cmd, "-c", "--ctx-size") or ctx), kv_key(cmd), fa_key(cmd, "auto"),
                                                                               device=fit_device_for(a), pin=None),
@@ -227,6 +227,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=Tr
     return make
 
 
+BLOCK_SHORT_RE = re.compile(r"a long-prompt block needs ([0-9.]+) MiB of GPU memory but only ([0-9.]+) MiB are free")      # LAUNCHER-1817: the plugin line (src/mc_backend.inl)
 OFFLOAD_RE = re.compile(r"load_tensors: offloaded ([0-9]+)/([0-9]+) layers to GPU")
 
 
@@ -742,6 +743,16 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             if b"moe-cache:" in line:
                 seen["plugin"] = True
                 seen["last"] = line.decode(errors="replace").strip()
+                bsm = BLOCK_SHORT_RE.search(seen["last"]) if rec is not None and not seen.get("block_short") else None
+                if bsm:                   # LAUNCHER-1817: the first long-prompt block found less GPU memory free than it needs: the next plan keeps that much more room
+                    seen["block_short"] = True
+                    try:
+                        use = rec.block_short(float(bsm.group(1)), float(bsm.group(2)))
+                    except Exception:
+                        use = None
+                    if use:
+                        say(f"moe-cache: the long-prompt block found {float(bsm.group(2)):.0f} MiB of GPU memory free and needs {float(bsm.group(1)):.0f} MiB: "
+                            f"the next start with this plan keeps {use:.0f} MiB more room for it (one CPU expert layer more when that is what it takes; --n-cpu-moe after -- or --exact keeps yours)", err=True)
                 note = slow_path_note(seen["last"])
                 if note and note[0] not in seen.setdefault("slow", set()):
                     seen["slow"].add(note[0])

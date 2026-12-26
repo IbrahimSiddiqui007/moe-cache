@@ -761,6 +761,7 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
         except Exception as e:
             say(f"moe-cache: the model header or GPU plan is unreadable, so every expert stays on the CPU ({type(e).__name__}: {e})", err=True)      # the fallback stays, the reason is no longer silent
             tuned = None
+    a.planned_block_short = int((tuned or {}).get("block_short_mib") or 0)       # LAUNCHER-1817: room this plan already added for the block; a new shortfall adds to it
     a.planned_compute = None
     try:       # LAUNCHER-1592 B' (R22): the compute buffer this plan used, and whether it came from another build's load: told against the real figure after the load
         row = next((r for r in ((tuned or {}).get("inputs") or []) if r.get("setting") == "gpu_compute_mib"), None)
