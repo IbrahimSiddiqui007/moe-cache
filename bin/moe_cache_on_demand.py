@@ -27,14 +27,19 @@ import moe_cache_stopevent as stopevent  # noqa: E402  (LAUNCHER-1765: graceful 
 WINDOWS = mc.WINDOWS
 
 
+try:
+    time.clock_gettime(time.CLOCK_BOOTTIME)           # decided ONCE: a clock that fails later must not swap to another clock in the middle of an interval
+    _USE_BOOTTIME = True
+except (AttributeError, OSError):                     # no such clock (macOS, Windows) or a kernel / container that refuses the id
+    _USE_BOOTTIME = False
+
+
 def _clock():
     """LAUNCHER-1829: the ONE clock of every interval in this file (idle stop, idle release, start timeout, drain). Never time.time(): the wall clock
     steps (NTP, a manual change, and WSL2 steps it back by seconds), which unloaded the model early or kept it loaded. It also keeps counting while
     the computer sleeps where the system has such a clock (Linux CLOCK_BOOTTIME), as the old wall-clock timer did, so a model idle across a sleep
-    still unloads on wake. Elsewhere it is time.monotonic()."""
-    if hasattr(time, "CLOCK_BOOTTIME"):
-        return time.clock_gettime(time.CLOCK_BOOTTIME)
-    return time.monotonic()
+    still unloads on wake. Elsewhere, or where CLOCK_BOOTTIME is refused, it is time.monotonic()."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) if _USE_BOOTTIME else time.monotonic()
 # server-type probes that llama-server answers with 404: answered the same while the model is stopped, so a probe does not load it
 NOT_FOUND_PROBES = ("/api/v1/models", "/api/tags", "/v1/props", "/version")
 CHOICE_FILE = os.path.join(mc.CACHE_DIR, "on-demand.json")

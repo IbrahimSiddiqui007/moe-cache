@@ -141,23 +141,64 @@ for label, step in (("+1 h", +3600), ("-1 h", -3600)):
     check(f"swap drain, wall clock {label}: gives up after the drain time, not before and not never", took is not None and 0.9 <= took < 4 and "still answering" in err, (took, err))
 
 # the clock helper: where the system has a clock that counts the computer's sleep (Linux CLOCK_BOOTTIME) it is used, so a model idle across a sleep
-# still unloads on wake (the old wall-clock timer did that; plain time.monotonic would not); elsewhere time.monotonic
+# still unloads on wake (the old wall-clock timer did that; plain time.monotonic would not); elsewhere, or where the system refuses that clock, time.monotonic
 if hasattr(time, "CLOCK_BOOTTIME"):
-    check("_clock() counts sleep where the system can: it follows CLOCK_BOOTTIME", abs(od._clock() - time.clock_gettime(time.CLOCK_BOOTTIME)) < 0.5)
+    check("_clock() counts sleep where the system can: it follows CLOCK_BOOTTIME", od._USE_BOOTTIME and abs(od._clock() - time.clock_gettime(time.CLOCK_BOOTTIME)) < 0.5)
 else:
-    check("_clock() is time.monotonic() where there is no CLOCK_BOOTTIME", abs(od._clock() - time.monotonic()) < 0.5)
+    check("_clock() is time.monotonic() where there is no CLOCK_BOOTTIME", not od._USE_BOOTTIME and abs(od._clock() - time.monotonic()) < 0.5)
+import importlib  # noqa: E402
+_real_cg = time.clock_gettime
+def _refuse(clock_id):
+    if hasattr(time, "CLOCK_BOOTTIME") and clock_id == time.CLOCK_BOOTTIME:
+        raise OSError(22, "Invalid argument")
+    return _real_cg(clock_id)
+time.clock_gettime = _refuse
+try:
+    importlib.reload(od)
+    check("a system that refuses CLOCK_BOOTTIME (OSError): _clock() falls back to time.monotonic()", not od._USE_BOOTTIME and abs(od._clock() - time.monotonic()) < 0.5)
+finally:
+    time.clock_gettime = _real_cg
+    importlib.reload(od)
 
 # source guard, on the syntax tree (a docstring may SAY time.time): no wall-clock read may creep back into the listener. A future wall-clock read that
 # is really wanted (a stamp saved to disk or shown to a person) belongs in another module or needs this test's list to change on purpose.
 WALL = {("time", "time"), ("time", "time_ns"), ("datetime", "now"), ("datetime", "utcnow"), ("datetime", "today"), ("date", "today")}
-bad = []
-src = open(os.path.join(ROOT, "bin", "moe_cache_on_demand.py")).read()
-for node in ast.walk(ast.parse(src)):
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        base = node.func.value
-        name = base.id if isinstance(base, ast.Name) else (base.attr if isinstance(base, ast.Attribute) else None)
-        if (name, node.func.attr) in WALL:
-            bad.append(f"line {node.lineno}: {name}.{node.func.attr}()")
+def wall_clock_reads(src):
+    bad = []
+    tree = ast.parse(src)
+    alias = {}        # local name -> what it stands for: "import time as t" -> t = module time; "from time import time as now" -> now = time.time; "from datetime import datetime as dt" -> dt = datetime
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for n in node.names:
+                alias[n.asname or n.name] = ("module", n.name)
+        elif isinstance(node, ast.ImportFrom) and node.module in ("time", "datetime"):
+            for n in node.names:
+                alias[n.asname or n.name] = ("from", node.module, n.name)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if isinstance(f, ast.Attribute):                                    # time.time(), t.time(), datetime.now(), dt.now(), datetime.datetime.now()
+            base = f.value
+            name = base.id if isinstance(base, ast.Name) else (base.attr if isinstance(base, ast.Attribute) else None)
+            a_ = alias.get(name)
+            canon = a_[1] if a_ and a_[0] == "module" else (a_[2] if a_ and a_[0] == "from" else name)
+            if (canon, f.attr) in WALL:
+                bad.append(f"line {node.lineno}: {name}.{f.attr}()")
+        elif isinstance(f, ast.Name):                                       # a bare time() after "from time import time"
+            a_ = alias.get(f.id)
+            if a_ and a_[0] == "from" and (a_[1], a_[2]) in WALL:
+                bad.append(f"line {node.lineno}: {f.id}() (from {a_[1]} import {a_[2]})")
+    return bad
+
+
+for label, snippet in (("time.time()", "import time\nx = time.time()"), ("a bare time() after from time import time", "from time import time\nx = time()"),
+                       ("from time import time as now", "from time import time as now\nx = now()"), ("import time as t", "import time as t\nx = t.time()"),
+                       ("datetime.now()", "from datetime import datetime\nx = datetime.now()"), ("import datetime; datetime.datetime.now()", "import datetime\nx = datetime.datetime.now()"),
+                       ("from datetime import datetime as dt", "from datetime import datetime as dt\nx = dt.utcnow()")):
+    check(f"the source guard catches {label}", len(wall_clock_reads(snippet)) == 1, wall_clock_reads(snippet))
+check("the source guard leaves time.monotonic() and a docstring that says time.time() alone", wall_clock_reads('import time\n"""time.time()"""\nx = time.monotonic()\ny = time.sleep(1)') == [])
+bad = wall_clock_reads(open(os.path.join(ROOT, "bin", "moe_cache_on_demand.py")).read())
 check("moe_cache_on_demand.py reads no wall clock (time.time, datetime.now ...): its timers must survive a clock step (LAUNCHER-1829; see this file's top)", not bad, bad)
 print("on-demand clock test:", "FAIL" if fails else "PASS")
 sys.exit(1 if fails else 0)
