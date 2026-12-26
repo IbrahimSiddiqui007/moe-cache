@@ -470,25 +470,38 @@ def remove(path, rec):
     """Delete the file when it is still the one this launcher wrote (a newer server on the same port keeps its own). LAUNCHER-1765: a file with
     launcher_pid is this launcher's when the pid is ours; a file without it (older launcher, --plan-file) is compared by content as before. A line says
     where the plan record no longer matched the file (and, with MOE_CACHE_DEBUG=1, that it was removed) (main 12-26, rule 8). A delete that fails
-    (Windows: a scanner or indexer still holds the file) is tried again for up to 2 s and then said in one line, never swallowed: Windows CI
-    51860053148 left the file once with no word, and the same code with diagnosis lines removed it in 3 of 3 runs (51874680363), so the cause was a
-    one-off the old code hid."""
+    (Windows: likely a scanner or indexer still holding the file) is tried again, 9 tries over about 2 s, and then said in one line, never swallowed.
+    Windows CI 51860053148 once left the file with no word; the same code with diagnosis lines removed it in 3 of 3 runs (51874680363), so that
+    failure was not reproduced and its cause is not proven: a delete error the old code swallowed is the likely one. Ownership is checked again
+    before every try: a launcher restarted on the same port during the retries keeps its new file (critic 63983b8f F1)."""
     def _say(line):
         try:
             sys.stderr.write(line + "\n")
         except Exception:                                # no stderr at exit (pythonw, a closed pipe): nothing to tell (critic f083a44f N1)
             pass
+    want = None
+    def _owned():
+        """(mine, diff) for the file as it is now; (False, None) when it is gone or unreadable."""
+        try:
+            with open(path, encoding="utf-8") as f:
+                cur = json.load(f)
+        except (OSError, ValueError):
+            return False, None
+        diff = _diff_paths(cur, want)
+        return (cur.get("launcher_pid") == os.getpid() if isinstance(cur, dict) and "launcher_pid" in cur else not diff), diff
     try:
-        with open(path, encoding="utf-8") as f:
-            cur = json.load(f)
-        diff = _diff_paths(cur, json.loads(json.dumps(rec)))
-    except (OSError, ValueError, TypeError):
-        return                                           # gone already, or not a plan file of ours: nothing to remove
-    mine = cur.get("launcher_pid") == os.getpid() if isinstance(cur, dict) and "launcher_pid" in cur else not diff
+        want = json.loads(json.dumps(rec))
+    except (TypeError, ValueError):
+        return
+    mine, diff = _owned()
     if not mine:
         return
     err = None
-    for _ in range(9):                                   # 9 tries, 0.25 s apart: about 2 s
+    for n in range(9):                                   # 9 tries, 0.25 s apart: about 2 s
+        if n:
+            time.sleep(0.25)
+            if not _owned()[0]:                          # gone, or another launcher's file now: not ours to delete
+                return
         try:
             os.unlink(path)
             err = None
@@ -498,7 +511,6 @@ def remove(path, rec):
             break
         except OSError as e:
             err = e
-            time.sleep(0.25)
     name = os.path.basename(path)
     if err is not None:
         _say("moe-cache: plan file NOT removed (%s: %s): delete %s by hand; the next start on this port replaces it" % (name, type(err).__name__, path))

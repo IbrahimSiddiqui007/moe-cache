@@ -114,6 +114,18 @@ with tempfile.TemporaryDirectory() as t:           # Windows CI 51860053148: the
     with um.patch.object(pf.os, "unlink", side_effect=flaky), um.patch.object(pf.time, "sleep"), contextlib.redirect_stderr(buf):
         pf.remove(pth, {"schema": 1, "launcher_pid": os.getpid()})
     check(not os.path.exists(pth) and buf.getvalue() == "" and len(calls) == 3, "remove: a delete that fails twice (a scanner holds the file) is tried again and succeeds quietly")
+    pf.write(pth, {"schema": 1, "launcher_pid": os.getpid()}); once = []
+    def fail_once(x, _u=os.unlink):
+        if not once:
+            once.append(x)
+            raise PermissionError(13, "in use")
+        _u(x)
+    def restart(_s):                                   # a launcher restarted on the port during the retry writes its own file
+        pf.write(pth, {"schema": 1, "launcher_pid": os.getpid() + 1})
+    with um.patch.object(pf.os, "unlink", side_effect=fail_once), um.patch.object(pf.time, "sleep", side_effect=restart):
+        pf.remove(pth, {"schema": 1, "launcher_pid": os.getpid()})
+    check(os.path.exists(pth), "remove: a file another launcher wrote during the retries stays (critic 63983b8f F1)")
+    os.unlink(pth)
     with um.patch.object(pf.sys, "stderr", None):
         pf.write(pth, {"schema": 1, "launcher_pid": os.getpid(), "y": float("nan")}); pf.remove(pth, {"schema": 1, "launcher_pid": os.getpid(), "y": float("nan")})
     check(not os.path.exists(pth), "remove: no stderr at exit does not stop the removal (critic N1)")
