@@ -32,6 +32,14 @@ real = mc.run_launch_plan
 i, plan = sid(["--fast"])
 check(i.endswith("-q8_0-q8_0"), "--fast: server.id says q8_0 KV (got ...%s)" % i[-24:])
 check(i == mc.model_identity(model, plan.ctx, "q8_0", "q8_0"), "--fast: server.id equals the identity of the command that runs")
+# the floor's stock twin (planned after ours, f16 KV) must not write server.id: where the floor KEEPS our first plan nothing writes it again afterwards
+# (experimental 51207650 recorded f16 for a q8_0 server in both cases below; found with LAUNCHER-1728 fix 1)
+for more, what in ((["--vram", "24"], "a 24 GB card"), (["--ctx", "131072"], "128k context")):
+    i, plan = sid(["--fast"] + more)
+    kept = isinstance(getattr(plan, "floor", None), dict) and plan.floor.get("applied") and not plan.floor.get("adopted")
+    check(kept, f"--fast, {what}: the floor keeps our first plan (the case where the twin wrote last; floor {getattr(plan, 'floor', None) and {k: plan.floor.get(k) for k in ('applied', 'adopted')}})")
+    check(i == mc.model_identity(model, plan.ctx, "q8_0", "q8_0") and "-ctk q8_0" in " ".join(map(str, plan.cmd)),
+          f"--fast, {what}: server.id is the running q8_0 command's identity, not the floor twin's f16 (got ...{i[-24:]})")
 i, plan = sid([])
 check(i.endswith("-f16-f16"), "no --fast: server.id says f16 KV")
 i, plan = sid([], ["-ctk", "q4_0", "-ctv", "q4_0"])

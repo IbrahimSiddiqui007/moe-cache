@@ -1074,6 +1074,13 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         # never-slower floor (_floor_plan) holds the plan to llama.cpp's own placement, so the plugin keeps the GPU layers stock keeps and its long-prompt block takes only the
         # room left. Plugin at stock's placement, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, A B B A, n=1 per arm (item 331, 2026-11-21, forecast): prompt +1.7 %,
         # decode +3.5 % over plain llama-server on the same plan. Built, not measured as this default.
+        if _floor_keeps_block_on() and cut and os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() != "0":
+            # LAUNCHER-1728 fix 1: the floor now lets the plugin keep the CPU layers its long-prompt block's room costs (n1224engpick above measured that plan 2x faster than plain
+            # llama-server in this nearly-fits case); the floor line says which placement the plan reached
+            return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
+                    "the plugin runs, held by the never-slower floor to llama.cpp's placement plus at most the layers its long-prompt block's room costs (the floor line says which it reached; "
+                    "one PC run each, forecast: at llama.cpp's placement decode +3.5 %, prompt +1.7 %; with the block's room 2x plain llama-server's prompt and decode). "
+                    "--stock runs plain llama-server; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds it to llama.cpp's placement; --no-floor gives the old rule (plain llama-server here)")
         return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
                 "the plugin runs with llama.cpp's placement instead (see the floor line), so it keeps every GPU layer plain llama.cpp keeps (one PC run with the same placement: decode +3.5 %, "
                 "prompt +1.7 %, a forecast). --stock runs plain llama-server; --no-floor gives the old rule (plain llama-server here)")
@@ -2419,6 +2426,7 @@ LOOP_MAX_TENSOR_SRC = "our constant, assumed: low end of the 2-4 GiB Vulkan sing
 
 LOOP_KNOWN_ARCHS = ("inkling2_loop",)   # where the bias formula, the NaN rule and PR 32704 were seen; any other looped arch gets them as "assumed from Inkling 2" (printed)
 _LS_BUILD = {}
+_LS_BUILD_TEXT = {}     # the build line of each server (once per plan, see ls_build_cached)
 
 
 def ls_build_cached(ls):
@@ -2428,7 +2436,17 @@ def ls_build_cached(ls):
         note = ls_build_note(ls) if ls in _LS_BUILD_SRC else ""
         if note:            # critic b0985538 L4: said once for the server this start uses, so every rule that reads the number (looped -ub, LOOP_FIT, hybrid CUDA) has its source
             b = _LS_BUILD[ls]
-            say(f"moe-cache: llama-server build {'b' + str(b) if b else 'unknown'}{note}")
+            _LS_BUILD_TEXT[ls] = f"moe-cache: llama-server build {'b' + str(b) if b else 'unknown'}{note}"
+            if not getattr(_TL, "plan_root", None):
+                say(_LS_BUILD_TEXT[ls])                  # asked outside a plan: said once, as before
+    root = getattr(_TL, "plan_root", None)
+    if root and ls in _LS_BUILD_TEXT and ls not in root[2]:
+        # inside a plan: once per plan, into the outermost plan's own lines, printed if that plan prints; a first ask in a quiet sub-plan (the floor's twin, its
+        # re-plans) no longer loses it, and a second plan in one process (--plan-json after --dry-run in the tests) has it too (LAUNCHER-1728 1a)
+        root[2].add(ls)
+        root[0].append((_LS_BUILD_TEXT[ls], False))
+        if not root[1]:
+            print(_LS_BUILD_TEXT[ls], flush=True)
     return _LS_BUILD[ls]
 
 
@@ -5901,8 +5919,10 @@ def _launch_plan(a, extra, argv, machine):
     # (MOE_CACHE_WIN_VIEW=0); --ram still sizes the cache (MOE_CACHE_RAM_GIB).
     win_view = view_switch_on(os.environ.get("MOE_CACHE_WIN_VIEW"))
     win_limit = float(a.ram) * 1e9 if (win and a.ram and method != "none (stock)" and not win_view) else None
-    if a.project and not dry:
-        write_server_id(slotdir, model, ctx, cmd)        # after the long-prompt stage: the KV types in cmd are final
+    if a.project and not dry and not getattr(a, "floor_twin", False):
+        # after the long-prompt stage: the KV types in cmd are final. The floor's stock twin (a quiet plan made after ours, only to compare) never writes it: a floor that
+        # keeps our first plan would otherwise leave the twin's KV types in server.id (--fast: q8_0 runs, f16 recorded; project_id_test, found with LAUNCHER-1728 fix 1)
+        write_server_id(slotdir, model, ctx, cmd)
     plan = LaunchPlan()
     plan.mtp_added = mtp_added
     plan.a, plan.extra, plan.argv_in = a, extra, argv
