@@ -930,8 +930,9 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             try:
                 run([qz] + (["--imatrix", pass_imx] if pass_imx else []) + keep + [bf, qtmp, q], env, tail=True)
             except Refuse as e:
+                which_imx = "the importance matrix built here" if build else "the folder's importance matrix"
                 if pass_imx and mat and not explicit and matrix_failure(e):      # a default 3-bit pick: the matrix does not fit this model; say how to avoid it
-                    raise Refuse(str(e)[len("moe-cache ingest: "):] + f". llama-quantize stopped on {"the importance matrix built here" if build else "the folder's importance matrix"}, which does not fit this model; {FALLBACK_QUANT} needs no matrix: pass --quant {FALLBACK_QUANT} (--ingest-quant on server, learn and pack)")
+                    raise Refuse(str(e)[len("moe-cache ingest: "):] + f". llama-quantize stopped on {which_imx}, which does not fit this model; {FALLBACK_QUANT} needs no matrix: pass --quant {FALLBACK_QUANT} (--ingest-quant on server, learn and pack)")
                 if not pass_imx or mat or not matrix_failure(e):      # a type that needs the matrix cannot be made without it; any other failure (disk, memory) is not the matrix
                     raise
                 say(f"moe-cache ingest: llama-quantize stopped with the importance matrix and named it; {q} does not need one, so it is made again once without it, which takes about as long again (the matrix may be wrong for this model: wrong size, NaN or unreadable)")
