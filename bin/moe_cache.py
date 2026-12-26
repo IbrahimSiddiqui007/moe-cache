@@ -3561,6 +3561,8 @@ def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail, stock=False)
             say(f"moe-cache: context checkpoints: deep checkpoints off ({off}): llama-server's own spacing (one per 8192 tokens at most) is kept")
             a.deep_ckpt_row = (0, "user", f"{off}: llama-server's own spacing")
         return None
+    if not has:                     # no window layers or recurrent state: no checkpoints, and no --help probe
+        return None
     try:
         help_text = ls_help(ls, machine.run) if machine else ls_help(ls)
     except Exception:
