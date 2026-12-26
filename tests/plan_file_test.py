@@ -74,6 +74,17 @@ def main():
         check(row(rec2, "n_cpu_moe")["source"] == "measured", "an ncmoe pick makes --n-cpu-moe 'measured'")
         rec2 = pf.build(stub(base, None, {"ub": ("2048", "1024"), "n_cpu_moe": ("25", "27")}))
         check(row(rec2, "ub")["source"] == "probe" and "commit" in row(rec2, "ub")["why"] and "commit" in row(rec2, "n_cpu_moe")["why"], "a value the commit check changed says so")
+        # LAUNCHER-1792 (critic 0a130ca9 F1): layers the floor set by its measured offset are not "your --n-cpu-moe", and the planner's input rows stay
+        st_f = stub(["llama-server", "--n-cpu-moe", "45", "-ub", "4096", "-c", "65536"])
+        st_f.ncmoe_user, st_f.ncmoe_floor = "45", 45
+        st_f.tuned = {"why": [], "inputs": [{"setting": "gpu_weights_mib", "value": 1000, "source": "measured", "why": "w"}]}
+        rec_f = pf.build(st_f)
+        check(row(rec_f, "n_cpu_moe")["source"] == "measured" and "measured layer offset" in row(rec_f, "n_cpu_moe")["why"] and "your" not in row(rec_f, "n_cpu_moe")["why"],
+              "1792: the floor's layer offset is labelled as the floor's, not yours")
+        check(row(rec_f, "gpu_weights_mib") is not None, "1792: the planner's input rows stay with the floor's layer offset")
+        st_u = stub(["llama-server", "--n-cpu-moe", "45", "-ub", "4096", "-c", "65536"])
+        st_u.ncmoe_user = "45"
+        check(row(pf.build(st_u), "n_cpu_moe")["source"] == "user", "1792: a typed --n-cpu-moe is still yours")
         # LAUNCHER-1152: the table and the control page's figures show the GPU memory the placement planned with (the room), not the driver's figure
         st = stub(base)
         st.a.plan_free_mib, st.a.plan_free_source = 13.66 * 1024, "room"
