@@ -75,6 +75,13 @@ def twin_opts(opts):
     return out + ["--stock"]
 
 
+def block_room(p):
+    """LAUNCHER-1728 fix 1: the CPU layers the plan kept above llama.cpp's for its long-prompt block's room, from its floor line ("the long-prompt block's room (N layers");
+    0 when the line does not say so (the floor took llama.cpp's placement, the block is off, the old rule). Not a plan key: the launch-plan contract stays v1."""
+    m = re.search(r"the long-prompt block's room \((\d+) layers", "\n".join(t for t, _ in (p or {}).get("notes") or []))
+    return int(m.group(1)) if m else 0
+
+
 def floor_violations(p, s, opts, extra):
     """Independent of the launcher's floor code: the rules of the row, applied to the two finished commands."""
     c, cs = [str(x) for x in p["argv"]], [str(x) for x in s["argv"]]
@@ -84,10 +91,10 @@ def floor_violations(p, s, opts, extra):
     user_ub = "--ub" in opts or any(x in ("-ub", "--ubatch-size") for x in extra)
     user_kv = any(x in ("-ctk", "-ctv", "--cache-type-k", "--cache-type-v") for x in extra)
     n, ns = num(c, "--n-cpu-moe", "-ncmoe"), num(cs, "--n-cpu-moe", "-ncmoe")
-    # LAUNCHER-1728 fix 1: a plugin plan whose long-prompt block runs keeps the layers its reserve costs (plan.floor.block_layers, from tune), no more; the stock engine,
+    # LAUNCHER-1728 fix 1: a plugin plan whose long-prompt block runs keeps the layers its reserve costs (block_room: the floor line's count, from tune), no more; the stock engine,
     # a block the floor turned off and every other plan keep the old rule (critic plan review F9)
     fl = p.get("floor") or {}
-    tol = int(fl.get("block_layers") or 0) if p.get("engine") == "plugin" and not fl.get("block_off") else 0
+    tol = block_room(p) if p.get("engine") == "plugin" and not fl.get("block_off") else 0
     if not user_n and n is not None and ns is not None and n > ns + tol:
         bad.append(f"--n-cpu-moe {n} > stock {ns}" + (f" + the block's {tol} layers" if tol else ""))
     if tol and n is not None and ns is not None and n > ns and "the long-prompt block's room" not in text:
@@ -304,7 +311,7 @@ def main():
                     os.environ[k] = v
             r = lpt.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], model, tmp, flag="--plan-json", call=c)
             q = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
-            return (num([str(x) for x in q["argv"]], "--n-cpu-moe"), (q.get("floor") or {}).get("block_layers"), q["notes"]) if q else (None, None, [])
+            return (num([str(x) for x in q["argv"]], "--n-cpu-moe"), block_room(q), q["notes"]) if q else (None, None, [])
         rs = lpt.run_case("linux", ["--ram", "12", "--ctx", "65536", "--stock"], [], model, tmp, flag="--plan-json")
         ns64 = num([str(x) for x in json.loads(rs["stdout"])["argv"]], "--n-cpu-moe") if rs["rc"] in (0, None) else None
         n1, bl1, notes1 = fix1(())
@@ -343,12 +350,38 @@ def main():
                 p, _ = plan_json(mname, ["--ram", ram, "--ctx", "65536"] + more, [], twin, tmp) if mname == "linux16" else \
                     (lambda r: (json.loads(r["stdout"]) if r["rc"] in (0, None) else None, r))(lpt.run_case(mname, ["--ram", ram, "--ctx", "65536"] + more, [], twin, tmp, flag="--plan-json", call=build))
                 lpt.mc._LS_BUILD.clear()
-                got[arm] = (num([str(x) for x in p["argv"]], "--n-cpu-moe"), p["engine"], int(((p.get("floor") or {}).get("block_layers")) or 0)) if p else (None, None, 0)
+                got[arm] = (num([str(x) for x in p["argv"]], "--n-cpu-moe"), p["engine"], block_room(p)) if p else (None, None, 0)
             n, ns, no, tol = got["ours"][0], got["stock"][0], got["old"][0], got["ours"][2]
             # LAUNCHER-1728 fix 1: the plugin keeps the layers its long-prompt block's reserve costs (tol), no more; the old target of about 3 was the twin's own count
             ok = n is not None and ns is not None and n <= ns + tol and got["ours"][1] == "plugin" and (not target or n <= ns + tol)
             check(ok, f"Qwen3.6-35B-A3B twin, 16 GB card ({mname}), 64k, --ram {ram}: {n} CPU expert layers (stock twin {ns} + the block's {tol}, old rule {no}, engine {got['ours'][1]}"
                   + ("; target about 3)" if target else "; desktop holds 1.3 GiB: the floor holds, the room itself is smaller)"))
+        # LAUNCHER-1728 fix 1a (main 12-26): where the floor must pin the plan (our first plan's -ub 4096 has no measured win), the pinned plan keeps the long-prompt block's
+        # room on top of llama.cpp's placement, at llama.cpp's -ub, with the block running (the shape the PC ran on 12-26: Qwen4-35B-A3B 26 CPU layers with the block,
+        # -ub 2048, against llama.cpp's 23-24 with the block off: 49.5 s vs 133 s, a screen, forecast); MOE_CACHE_FLOOR_KEEPS_BLOCK=0 gives llama.cpp's placement again
+        def plan1a(more, env=()):
+            def c(e=env):          # no build pin here: with b13565's measured stock row this machine takes fix 1's own path (first plan within the room), not 1a's
+                for k, v in e:
+                    os.environ[k] = v
+            r = lpt.run_case("pc16", ["--ram", "24", "--ctx", "65536"] + more, [], twin, tmp, flag="--plan-json", call=c)
+            lpt.mc._LS_BUILD.clear()
+            p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+            if not p:
+                return None, None, {}, "", 0
+            return (num([str(x) for x in p["argv"]], "--n-cpu-moe"), num([str(x) for x in p["argv"]], "-ub") or 512, dict((k, v) for k, v in p.get("env") or []),
+                    next((t for t, _ in p["notes"] if "floor:" in t), ""), block_room(p))
+        n_a, ub_a, env_a, fl_a, room_a = plan1a([])
+        n_s1, ub_s1, _, _, _ = plan1a(["--stock"])
+        n_o1, ub_o1, _, _, _ = plan1a(["--no-floor"])
+        # the 1a path: the floor pinned -ub to llama.cpp's ("took llama.cpp's own -ub"), and the pinned plan kept the block's room, block on (no MIN_TOKENS=0)
+        check(None not in (n_a, n_s1) and room_a > 0 and n_s1 < n_a <= n_s1 + room_a and ub_a == ub_s1 and f"took llama.cpp's own -ub {ub_s1}" in fl_a
+              and env_a.get("MOE_CACHE_GPU_MIN_TOKENS") != "0"
+              and "took llama.cpp's own placement" not in fl_a and "the long-prompt block's room" in fl_a and "MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds the plan" in fl_a,
+              f"fix 1a: 16 GB PC, Qwen3.6 twin, 64k, --ram 24: the pinned plan keeps the block's room ({n_a} CPU layers, -ub {ub_a}; llama.cpp {n_s1} / -ub {ub_s1}; "
+              f"room {room_a}; --no-floor {n_o1} / -ub {ub_o1}; MOE_CACHE_GPU_MIN_TOKENS {env_a.get('MOE_CACHE_GPU_MIN_TOKENS')})")
+        n_k, ub_k, env_k, fl_k, _ = plan1a([], (("MOE_CACHE_FLOOR_KEEPS_BLOCK", "0"),))
+        check(n_k == n_s1 and ub_k == ub_s1 and "the long-prompt block's room is not kept (MOE_CACHE_FLOOR_KEEPS_BLOCK=0)" in fl_k and "block's room (" not in fl_k,
+              f"fix 1a off (MOE_CACHE_FLOOR_KEEPS_BLOCK=0): llama.cpp's placement again ({n_k} CPU layers, -ub {ub_k}; llama.cpp {n_s1})")
         # Inkling 2 Mini-like looped model, 64k, 16 GB PC (main 12-23 from the PC records, one run each, forecast: stock with 9 CPU expert layers 242-261 prompt / 36.5-38.7 decode,
         # all 24 on the CPU 84.7-85.4 / 17.9-18.4): the default runs the plugin (not plain llama-server) and never puts more expert layers on the CPU than the stock twin
         loopm = os.path.join(tmpd, "Inkling-2-Mini-twin.gguf")

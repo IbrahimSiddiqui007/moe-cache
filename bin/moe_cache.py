@@ -1913,7 +1913,16 @@ def launch_plan(a, extra, argv, machine=None, quiet=False):
         lock.acquire()
         old_umask = os.umask(0o077)       # the plan builder sets 0077 for the files a launch writes; a caller that only describes a launch keeps its own
     try:
-        plan = _floor_plan(a, extra, argv, machine, notes, _TL.quiet)
+        root = not getattr(_TL, "plan_depth", 0)
+        if root:
+            _TL.plan_root = (notes, bool(_TL.quiet), set())      # the outermost plan's own lines: a per-plan line (the build line) goes here even from a quiet sub-plan
+        _TL.plan_depth = getattr(_TL, "plan_depth", 0) + 1
+        try:
+            plan = _floor_plan(a, extra, argv, machine, notes, _TL.quiet)
+        finally:
+            _TL.plan_depth -= 1
+            if root:
+                _TL.plan_root = None
     finally:
         recorders.remove(notes)
         _TL.quiet, _TL.max_ram = old_quiet, old_max_ram
@@ -2247,6 +2256,11 @@ def _floor_twin(a0, x0, argv, machine, mtp=False):
         _TL.notes = saved if saved is not None else []
 
 
+def _floor_keeps_block_on():
+    """LAUNCHER-1728 fix 1's off flag: MOE_CACHE_FLOOR_KEEPS_BLOCK=0 (or false / no / off) gives the old floor (never more CPU expert layers than llama.cpp's own plan)."""
+    return os.environ.get("MOE_CACHE_FLOOR_KEEPS_BLOCK", "").strip().lower() not in ("0", "false", "no", "off")
+
+
 def _floor_block_layers(plan):
     """LAUNCHER-1728 fix 1: the expert layers the plugin plan's long-prompt block reserve costs (tune's block_cost_layers), or 0 where the block does not run as planned:
     not the plugin engine, MOE_CACHE_FLOOR_KEEPS_BLOCK=0 (the old floor), or your MOE_CACHE_GPU_MIN_TOKENS=0 (block off by you; critic plan review F7)."""
@@ -2254,7 +2268,7 @@ def _floor_block_layers(plan):
         return 0
     if any(x in ("-ot", "--override-tensor") for x in (getattr(plan, "cmd", None) or [])):
         return 0                          # an -ot placement (looped models by use count, inkling_loop_stage): its own rule, not the block's layers (floor_test R1)
-    if os.environ.get("MOE_CACHE_FLOOR_KEEPS_BLOCK", "").strip().lower() in ("0", "false", "no", "off"):
+    if not _floor_keeps_block_on():
         return 0
     try:
         return max(int((getattr(plan, "tuned", None) or {}).get("block_cost_layers") or 0), 0)
@@ -2280,7 +2294,8 @@ def _floor_compare(a, extra, ours, twin):
     elif not user_n and n_o is not None and n_s is not None and n_s < n_o <= n_s + _floor_block_layers(ours):
         # LAUNCHER-1728 fix 1 (owner 12-25 E-376): on the plugin the layers the long-prompt block's reserve costs stay on the CPU (PC, Qwen3.6-35B-A3B, 58k prompt,
         # n=2: 43.6 s with the block's room vs 90.0 s at the twin's placement with the block off, forecast until twin_pack)
-        why.append(f"{n_o} CPU layers where llama.cpp keeps {n_s}: the long-prompt block's room ({_floor_block_layers(ours)} layers; one PC run, forecast)")
+        why.append(f"{n_o} CPU layers where llama.cpp keeps {n_s}: the long-prompt block's room ({_floor_block_layers(ours)} layers; one PC run, forecast; "
+                   "MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds the plan to llama.cpp's placement)")
     elif not user_n and n_o is not None and n_s is not None and n_o > n_s:
         bad.append(f"{n_o} expert layers on the CPU where llama.cpp keeps {n_s}")
         pin["ncmoe"] = n_s
@@ -2400,21 +2415,46 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
             if tn is not None and v["stock"][0] is not None and tn > v["stock"][0]:
                 pin["ub_max"] = v["stock"][1]
                 pin["ub_why"] = f"-ub {v['ours'][1]} (a measured win) cannot hold llama.cpp's GPU layers here ({tn} vs {v['stock'][0]} on the CPU): the layers come first"
-        a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
-        extra[:] = x0
-        a.floor_pin = {k: pin[k] for k in ("ncmoe", "ub_max") if k in pin}
-        re_notes = []
-        _TL.notes = [re_notes]
-        _TL.quiet = getattr(_TL, "quiet", 0) + 1
-        try:
-            plan = _loop_switch_plan(a, extra, argv, machine, re_notes, _TL.quiet)   # quiet: printed below unless the old nearly-fits rule takes over
-        except BaseException:
+        def replan(p):
+            a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
+            extra[:] = x0
+            a.floor_pin = {k: p[k] for k in ("ncmoe", "ub_max") if k in p}
+            notes_ = []
+            _TL.notes = [notes_]
+            _TL.quiet = getattr(_TL, "quiet", 0) + 1
+            try:
+                got = _loop_switch_plan(a, extra, argv, machine, notes_, _TL.quiet)   # quiet: printed below unless the old nearly-fits rule takes over
+            except BaseException:
+                _TL.quiet -= 1; _TL.notes = saved
+                for t, e in notes_:
+                    say(t, err=e)
+                raise
             _TL.quiet -= 1; _TL.notes = saved
-            for t, e in re_notes:
-                say(t, err=e)
-            raise
-        _TL.quiet -= 1; _TL.notes = saved
-        v2 = _floor_compare(a0, x0, plan, twin)
+            return got, notes_
+        room = _floor_block_layers(plan)          # the first plan's block room (its tune's block_cost_layers), before the re-plans below replace `plan`
+        first_engine = getattr(plan, "engine", None)
+        plan, v2, re_notes, room_why = None, None, [], None
+        if "ncmoe" in pin and room > 0:
+            # LAUNCHER-1728 fix 1a (main 12-26): a pinned plan keeps the long-prompt block's room too: llama.cpp's CPU layers plus the layers the block costs, at the -ub the pin
+            # allows, taken only when that plan meets the floor with its block running (PC 12-26 ft_main_q4, Qwen4-35B-A3B UD-Q4_K_M 64k, -ub 2048 pinned in every arm, n=2:
+            # 26 CPU layers with the block 49.5 s vs llama.cpp's 23-24 with the block off 133 s vs plain llama-server 122 s, a screen, forecast); else llama.cpp's own placement
+            try_pin = dict(pin, ncmoe=pin["ncmoe"] + room)
+            plan_r, notes_r = replan(try_pin)
+            v_r = _floor_compare(a0, x0, plan_r, twin)
+            block_runs = getattr(plan_r, "engine", None) == "plugin" and not getattr(a, "floor_block_off", False) and _floor_block_layers(plan_r) > 0
+            if v_r["ok"] and block_runs:
+                plan, v2, re_notes, pin = plan_r, v_r, notes_r, try_pin
+                pin["room"] = room
+            else:                                 # said in the floor line: which plan the floor took and why (main 12-26)
+                room_why = (f"the long-prompt block's room ({room} layers) was not kept: " +
+                            ("the plan with it would run without its block" if v_r["ok"] else "the plan with it does not meet the floor (" + "; ".join(v_r["bad"]) + ")"))
+        elif "ncmoe" in pin and first_engine == "plugin" and not _floor_keeps_block_on():
+            room_why = "the long-prompt block's room is not kept (MOE_CACHE_FLOOR_KEEPS_BLOCK=0)"
+        if plan is None:
+            plan, re_notes = replan(pin)
+            v2 = _floor_compare(a0, x0, plan, twin)
+        if room_why:
+            v2["notes"].append(room_why)
         if not v2["ok"] and "ncmoe" in pin and waived and (v2["ours"][0] is None or v2["ours"][0] > pin["ncmoe"]):
             plan = old_nearly_plan(f"the plugin plan cannot hold llama.cpp's placement ({v2['ours'][0]} vs {pin['ncmoe']} expert layers on the CPU)",
                                    counts=(v["stock"][0], v["ours"][0]))
@@ -2430,7 +2470,9 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
         # only what the re-plan reached is said to be taken (a pin the planner could not hold is named as such, never claimed)
         got_n = "ncmoe" in pin and v2["ours"][0] is not None and v2["ours"][0] <= pin["ncmoe"]
         got_ub = "ub_max" in pin and v2["ours"][1] is not None and v2["ours"][1] <= pin["ub_max"]
-        adopted = ", ".join(x for x in ((f"placement (--n-cpu-moe {pin['ncmoe']})" if got_n else ""), (f"-ub {pin['ub_max']}" if got_ub else "")) if x) or None
+        # fix 1a: a pin that kept the block's room is not llama.cpp's placement; the compare's note says "the long-prompt block's room (N layers ...)" for it
+        adopted = ", ".join(x for x in ((f"placement (--n-cpu-moe {pin['ncmoe']})" if got_n and not pin.get("room") else ""),
+                                        (f"-ub {pin['ub_max']}" if got_ub else "")) if x) or None
         if "ncmoe" in pin and not got_n:
             v2["notes"].append(f"llama.cpp's placement (--n-cpu-moe {pin['ncmoe']}) could not be taken: " + (
                 "this plugin build cannot cap its long-prompt block, so the block keeps the GPU room those layers need (a current plugin build meets the floor here)"
@@ -2445,8 +2487,9 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
             say(t, err=e)
     block_off = bool(getattr(a, "floor_block_off", False)) and getattr(plan, "engine", None) == "plugin"
     plan.floor = {"applied": True, "ok": v["ok"], "ours": list(v["ours"]), "stock": list(v["stock"]), "bad": v["bad"], "pin": v.get("pin"), "adopted": adopted,
-                  "first": list(v["first"]) if v.get("first") else None, "twin_cmd": list(getattr(twin, "cmd", None) or []), "block_off": block_off,
-                  "block_layers": _floor_block_layers(plan)}           # LAUNCHER-1728 fix 1: the CPU layers above the twin that the block's room may keep (bench-report, the chain, floor_test)
+                  "first": list(v["first"]) if v.get("first") else None, "twin_cmd": list(getattr(twin, "cmd", None) or []), "block_off": block_off}
+    # LAUNCHER-1728 fix 1: the CPU layers the block's room keeps above the twin are said in the floor line ("the long-prompt block's room (N layers"), not a plan key:
+    # a new key would change the launch-plan contract (rust/moe-cache-cli/CONTRACT.md, v1)
     say(floor_line(v, adopted, getattr(plan, "engine", None), block_off), err=not v["ok"])
     return plan
 
@@ -4230,6 +4273,13 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         # never-slower floor (_floor_plan) holds the plan to llama.cpp's own placement, so the plugin keeps the GPU layers stock keeps and its long-prompt block takes only the
         # room left. Plugin at stock's placement, PC RX 9070 XT, Qwen3.6-35B-A3B UD-IQ3_XXS 64k 6-turn, A B B A, n=1 per arm (item 331, 2026-11-21, forecast): prompt +1.7 %,
         # decode +3.5 % over plain llama-server on the same plan. Built, not measured as this default.
+        if _floor_keeps_block_on() and cut and os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() != "0":
+            # LAUNCHER-1728 fix 1: the floor now lets the plugin keep the CPU layers its long-prompt block's room costs (n1224engpick above measured that plan 2x faster than plain
+            # llama-server in this nearly-fits case); the floor line says which placement the plan reached
+            return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
+                    "the plugin runs, held by the never-slower floor to llama.cpp's placement plus at most the layers its long-prompt block's room costs (the floor line says which it reached; "
+                    "one PC run each, forecast: at llama.cpp's placement decode +3.5 %, prompt +1.7 %; with the block's room 2x plain llama-server's prompt and decode). "
+                    "--stock runs plain llama-server; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds it to llama.cpp's placement; --no-floor gives the old rule (plain llama-server here)")
         return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
                 "the plugin runs with llama.cpp's placement instead (see the floor line), so it keeps every GPU layer plain llama.cpp keeps (one PC run with the same placement: decode +3.5 %, "
                 "prompt +1.7 %, a forecast). --stock runs plain llama-server; --no-floor gives the old rule (plain llama-server here)")
@@ -5517,6 +5567,7 @@ LOOP_MAX_TENSOR_SRC = "our constant, assumed: low end of the 2-4 GiB Vulkan sing
 
 LOOP_KNOWN_ARCHS = ("inkling2_loop",)   # where the bias formula, the NaN rule and PR 32704 were seen; any other looped arch gets them as "assumed from Inkling 2" (printed)
 _LS_BUILD = {}
+_LS_BUILD_TEXT = {}     # the build line of each server (once per plan, see ls_build_cached)
 
 
 def ls_build_cached(ls):
@@ -5526,7 +5577,17 @@ def ls_build_cached(ls):
         note = ls_build_note(ls) if ls in _LS_BUILD_SRC else ""
         if note:            # critic b0985538 L4: said once for the server this start uses, so every rule that reads the number (looped -ub, LOOP_FIT, hybrid CUDA) has its source
             b = _LS_BUILD[ls]
-            say(f"moe-cache: llama-server build {'b' + str(b) if b else 'unknown'}{note}")
+            _LS_BUILD_TEXT[ls] = f"moe-cache: llama-server build {'b' + str(b) if b else 'unknown'}{note}"
+            if not getattr(_TL, "plan_root", None):
+                say(_LS_BUILD_TEXT[ls])                  # asked outside a plan: said once, as before
+    root = getattr(_TL, "plan_root", None)
+    if root and ls in _LS_BUILD_TEXT and ls not in root[2]:
+        # inside a plan: once per plan, into the outermost plan's own lines, printed if that plan prints; a first ask in a quiet sub-plan (the floor's twin, its
+        # re-plans) no longer loses it, and a second plan in one process (--plan-json after --dry-run in the tests) has it too (LAUNCHER-1728 1a)
+        root[2].add(ls)
+        root[0].append((_LS_BUILD_TEXT[ls], False))
+        if not root[1]:
+            print(_LS_BUILD_TEXT[ls], flush=True)
     return _LS_BUILD[ls]
 
 
@@ -8937,8 +8998,10 @@ def _launch_plan(a, extra, argv, machine):
     # (MOE_CACHE_WIN_VIEW=0); --ram still sizes the cache (MOE_CACHE_RAM_GIB).
     win_view = view_switch_on(os.environ.get("MOE_CACHE_WIN_VIEW"))
     win_limit = float(a.ram) * 1e9 if (win and a.ram and method != "none (stock)" and not win_view) else None
-    if a.project and not dry:
-        write_server_id(slotdir, model, ctx, cmd)        # after the long-prompt stage: the KV types in cmd are final
+    if a.project and not dry and not getattr(a, "floor_twin", False):
+        # after the long-prompt stage: the KV types in cmd are final. The floor's stock twin (a quiet plan made after ours, only to compare) never writes it: a floor that
+        # keeps our first plan would otherwise leave the twin's KV types in server.id (--fast: q8_0 runs, f16 recorded; project_id_test, found with LAUNCHER-1728 fix 1)
+        write_server_id(slotdir, model, ctx, cmd)
     plan = LaunchPlan()
     plan.mtp_added = mtp_added
     plan.a, plan.extra, plan.argv_in = a, extra, argv
