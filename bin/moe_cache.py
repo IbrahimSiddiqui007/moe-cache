@@ -5177,7 +5177,7 @@ def handover_kit_why(ls):
     return None
 
 
-HANDOVER_FLAG_OFF = [False]      # set from --no-handover at the start of server()
+HANDOVER_FLAG_OFF = [False]      # set from --no-handover at the end of every parse_server() call (as WATCH_OFF is)
 
 
 def handover_switch():
