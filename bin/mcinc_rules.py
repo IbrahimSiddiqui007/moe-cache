@@ -48,7 +48,7 @@ def amd_windows_checkpoint_args(gpu, model, extra, agent=False):
 RESTORE_GUARD_ENV = "MOE_CACHE_QWEN4EXP_RESTORE"     # ENGINE-1822: "1" lets a qwen4exp model restore saved states again (your risk: picks may be wrong after a restore)
 RESTORE_GUARD_WHY = ("Qwen3.8-Flash-Next / Qwen4 (qwen4exp) may pick the wrong context blocks after a saved state is loaded back (llama.cpp's indexer "
                      "cache keeps no 2D position in a saved state; shown on a related model, Qwen3.8-27B with an opt-in patch, not yet confirmed on "
-                     "Flash-Next; ENGINE-1822)")
+                     "Flash-Next)")      # ENGINE-1822 (the code stays out of the text: public_codes_test)
 RESTORE_GUARD_COST = "a repeated or switched-back prompt is processed again instead of loaded from the cache (slower prefill on repeats; answers unchanged)"
 
 

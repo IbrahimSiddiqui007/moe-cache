@@ -42,7 +42,7 @@ def cram_in(text):
 box["key"] = "qwen4exp"
 t = go()
 check(cram_in(t) == "0", f"qwen4exp: the command has --cache-ram 0 (got {cram_in(t)})")
-check("prompt cache off (--cache-ram 0)" in t and "ENGINE-1822" in t and "slower prefill on repeats" in t and "MOE_CACHE_QWEN4EXP_RESTORE=1" in t,
+check("prompt cache off (--cache-ram 0)" in t and "keeps no 2D position" in t and "slower prefill on repeats" in t and "MOE_CACHE_QWEN4EXP_RESTORE=1" in t,
       "qwen4exp: the start line says the prompt cache is off, why, what it costs and how to turn it back on")
 t = go(["--cache-ram", "4096"])
 check(cram_in(t) == "4096" and "WARNING: your --cache-ram 4096 keeps the prompt cache on" in t, "qwen4exp: your --cache-ram is kept, with a warning")
@@ -51,7 +51,7 @@ check(cram_in(t) == "0" and "WARNING: your --cache-ram" not in t, "qwen4exp: you
 
 box["key"] = "qwen35moe"
 t = go()
-check(cram_in(t) not in (None, "0") and "ENGINE-1822" not in t, f"another architecture: the prompt cache is as before (--cache-ram {cram_in(t)}), no guard line")
+check(cram_in(t) not in (None, "0") and "keeps no 2D position" not in t, f"another architecture: the prompt cache is as before (--cache-ram {cram_in(t)}), no guard line")
 
 # the switch and the unreadable-model case, on the function itself (run_case clears MOE_CACHE_* from the environment)
 box["key"] = "qwen4exp"
@@ -95,14 +95,14 @@ try:
     refused = ""
 except SystemExit as e:
     refused = str(e.code)
-check("restore refused" in refused and "ENGINE-1822" in refused and not sent, f"project restore: refused with the reason, no request sent ({refused[:80]})")
+check("restore refused" in refused and "keeps no 2D position" in refused and not sent, f"project restore: refused with the reason, no request sent ({refused[:80]})")
 os.environ[mc.RESTORE_GUARD_ENV] = "1"
 try:
     mc.project(["restore", "p1"])
     went = "no exit"
 except SystemExit as e:
     went = str(e.code)
-check("ENGINE-1822" not in went, f"project restore with MOE_CACHE_QWEN4EXP_RESTORE=1: the guard lets it through to the old checks ({went[:80]})")
+check("keeps no 2D position" not in went, f"project restore with MOE_CACHE_QWEN4EXP_RESTORE=1: the guard lets it through to the old checks ({went[:80]})")
 os.environ.pop(mc.RESTORE_GUARD_ENV, None)
 mc.CACHE_DIR, mc.http = saved_cache, saved_http
 
