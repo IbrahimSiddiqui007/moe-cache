@@ -214,7 +214,7 @@ check(mc.handover_kv_why(["-ub", "2048"]) == mc.HANDOVER_KV_WHY and mc.handover_
 del os.environ["LLAMA_ARG_CACHE_TYPE_V"]
 lp.MACHINES["win_rdna3"] = dict(lp.MACHINES["win"], listing="Available devices:\n  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 23000 MiB free)\n")
 o7, c7, r7 = go(Q, ["--ctx", "65536"], machine="win_rdna3", asked=False)
-check("hand-over ON" not in o7 and not has_env(o7, "GGML_SCHED_HANDOVER", "1") and "hand-over off: the picked GPU is not an AMD RDNA4 card" in o7 and "ENGINE-1705" in o7 and "MOE_CACHE_HANDOVER=1 turns it on anyway" in o7,
+check("hand-over ON" not in o7 and not has_env(o7, "GGML_SCHED_HANDOVER", "1") and "hand-over off: the picked GPU is not an AMD RDNA4 card" in o7 and "HTTP 500 after about 41k tokens" in o7 and "MOE_CACHE_HANDOVER=1 turns it on anyway" in o7,
       f"ENGINE-1705: one RX 7900 XTX on Vulkan, default: off, the start says why and how to turn it on ({[l for l in o7.splitlines() if 'hand-over' in l][:2]})")
 o8, c8, r8 = go(Q, ["--ctx", "65536"], machine="win_rdna3", asked=True)
 check("hand-over ON" in o8 and has_env(o8, "GGML_SCHED_HANDOVER", "1"), "ENGINE-1705: RX 7900 XTX with MOE_CACHE_HANDOVER=1: on (the user's 1 wins)")

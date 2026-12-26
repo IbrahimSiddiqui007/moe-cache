@@ -5084,13 +5084,13 @@ HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server h
 
 HANDOVER_RDNA4_RE = re.compile(r"gfx12\d\d|\bRX\s*9\d{3}\b|\bR9\d{3}\b", re.I)    # RDNA4: RX 9060 / 9070 (XT), Radeon AI PRO R9700; RADV adds "(RADV GFX1201)"
 HANDOVER_SCRATCH_WHY = ("in long prompts llama.cpp's flash attention copies the KV cache into a scratch buffer that grows in 16 MiB steps, and with the hand-over on the old buffers "
-                        "stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705: HTTP 500 after about 41k tokens on our test laptop, RTX 4060 8 GB, f16 KV cache). "
+                        "stay allocated until the prompt ends, so the card can run out of GPU memory (HTTP 500 after about 41k tokens on our test laptop, RTX 4060 8 GB, f16 KV cache). "
                         "llama.cpp takes that path in llama-server's default setup (several slots sharing one KV cache, flash attention) on AMD and NVIDIA cards, on Intel Xe cards whose "
                         "flash-attention kernel reads row lists, on AMD cards before RDNA4 also without shared slots, and on every card with a quantized KV cache. "
                         "It stays on only on an AMD RDNA4 card on Windows (our test PC ran 64k and 128k with it without an error, one run each; Windows probably moves what does not fit into shared memory instead of failing). "
                         "Off until the fix is in; MOE_CACHE_HANDOVER=1 turns it on anyway")
 HANDOVER_KV_WHY = ("the KV cache is quantized (--cache-type-k / --cache-type-v, or the draft model's -ctkd / -ctvd): llama.cpp's flash attention then converts it into a scratch buffer "
-                   "that grows in 16 MiB steps in long prompts, and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705). "
+                   "that grows in 16 MiB steps in long prompts, and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory. "
                    "Off until the fix is in; MOE_CACHE_HANDOVER=1 turns it on anyway")
 HANDOVER_KV_PLAIN = ("f16", "bf16", "f32")
 
