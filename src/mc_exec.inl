@@ -389,8 +389,10 @@ const char * exec_scale_refusal(const ggml_tensor * nd) {
                                                                                                : "a weight scale that is not in host memory";
 }
 
-// ENGINE-1812: the scale refusal of a graph's first expert op that the executor would take (nullptr when there is none). The start summary
-// reads it for the first graph, so a model whose scales the executor refuses does not show its kernels as on (every graph holds the same weights)
+// ENGINE-1812: the scale refusal of a graph's first expert op whose weights the plugin holds unrepacked (nullptr when there is none). Unlike
+// exec_eligible, which gives up on the whole graph at any other op, this walk skips such ops and looks on. The start summary reads it for the
+// first graph only: the reasons are properties of the weight and scale tensors, so later graphs with the same expert layers are refused alike;
+// a first graph with no expert op (or only an MTP draft layer) says nothing about the others (critic compact-1 N1, N2)
 const char * graph_scale_refusal(state_t & s, ggml_cgraph * cg) {
     for (int i = 0; i < ggml_graph_n_nodes(cg); i++) {
         const ggml_tensor * nd = ggml_graph_node(cg, i);
