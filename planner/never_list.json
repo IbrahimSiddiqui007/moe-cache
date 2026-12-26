@@ -95,6 +95,9 @@
   "ckpt_reserve_mib": {
    "class": "exact"
   },
+  "deep_ckpt": {
+   "class": "placement"
+  },
   "handover_cap": {
    "class": "placement"
   },
