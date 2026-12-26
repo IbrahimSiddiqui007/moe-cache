@@ -52,7 +52,7 @@ def think_tokens(url, text, n_tokens, stop, thinking=True):
 
 
 def cmd_run(a):
-    tasks = json.load(open(a.tasks, encoding="utf-8"))
+    tasks = json.load(open(a.tasks, encoding="utf-8-sig"))
     if a.only:
         keep = set(a.only.split(",")); tasks = [t for t in tasks if t["id"] in keep]
     props = Y.get(a.url, "/props")
@@ -109,11 +109,11 @@ def summary_text(run):
 
 def cmd_summary(a):
     for f in a.files:
-        print(summary_text(json.load(open(f, encoding="utf-8"))))
+        print(summary_text(json.load(open(f, encoding="utf-8-sig"))))
 
 
 def cmd_compare(a):
-    A, B = (json.load(open(f, encoding="utf-8")) for f in (a.a, a.b)); ia = {x["id"]: x for x in A["items"] if x}; ib = {x["id"]: x for x in B["items"] if x}
+    A, B = (json.load(open(f, encoding="utf-8-sig")) for f in (a.a, a.b)); ia = {x["id"]: x for x in A["items"] if x}; ib = {x["id"]: x for x in B["items"] if x}
     for k in ("model", "build", "no_think", "cap", "n_ctx", "n_tasks"):
         if A.get(k) != B.get(k):
             print(f"WARNING: runs differ in {k}: {A.get(k)!r} vs {B.get(k)!r} (totals below are not a like-for-like comparison)")
