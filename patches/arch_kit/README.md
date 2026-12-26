@@ -80,14 +80,20 @@ Pass a JSON with the same keys as `DEFAULT_PROBE_MAP` in `parity.py`:
 
 A new llama.cpp probe name also goes into the dump's `--filter` default (`dump/arch_kit_dump.cpp`) and into `LAYER_PROBES` (`arch_kit_report.py`).
 
-## Kill test (2026-12-26, laptop, llama.cpp b13565 CPU)
+## Kill test (2026-12-26, laptop, CPU F32, 4 threads; reference transformers 5.27.1 / torch 2.15.0)
 
-| Run | Model | Result |
-|---|---|---|
-| K1 | random-weight Qwen3 (3 layers, hidden 256, head_dim 64, GQA 4/2, vocab 1024), untied and tied, 64 and 512 tokens | PASS: max KLD 2e-12 to 7e-11, every probe rel err ~1e-6 |
-| K2b | K1 with the GGUF's RMS eps changed 1e-6 -> 1e-5 | FAIL, first divergence `attn_norm-0` |
-| K2c | K1 with RoPE theta 1e6 -> 1e4 | FAIL, first divergence `kqv_out-0`; `Kcur_normed-0` still matches |
-| K3 | Qwen/Qwen3-0.6B (real weights, real converter and tokenizer), 64 tokens | PASS: max KLD 2.9e-11, 28.7 s |
+Run on stock llama.cpp b13565 first, then on our fork (b13565 + all `patches/llama.cpp` patches, CPU build). The results match on both.
+
+| Run | Model | Stock b13565 | Our fork |
+|---|---|---|---|
+| K1 | random-weight Qwen3 (3 layers, hidden 256, head_dim 64, GQA 4/2, vocab 1024), untied, 64 / 512 tokens | PASS: max KLD 2.1e-12 / 6.7e-11 | PASS: max KLD 2.1e-12 / 6.7e-11 |
+| K1 tied | same, tied embeddings, 64 / 512 tokens | PASS: max KLD 1.8e-12 / 4.2e-11 | PASS: max KLD 1.8e-12 / 4.2e-11 |
+| K2 | K1 with q-norm removed from `src/models/qwen3.cpp` (fork build) | not run | FAIL: max KLD 0.17, top-1 53 %, first divergence `Qcur_normed-0`; `attn_norm-0` and `Kcur_normed-0` still match |
+| K2b | K1 with the GGUF's RMS eps changed 1e-6 -> 1e-5 | FAIL, first divergence `attn_norm-0` | not run |
+| K2c | K1 with RoPE theta 1e6 -> 1e4 | FAIL, first divergence `kqv_out-0`; `Kcur_normed-0` still matches | not run |
+| K3 | Qwen/Qwen3-0.6B (real weights, real converter and tokenizer), 64 tokens | PASS: max KLD 2.9e-11 | PASS: max KLD 2.9e-11 |
+
+In every PASS, top-1 agreement is 100 % and every probe's relative error is about 1e-6 or less.
 
 `make_tiny.py` writes the random-weight models. It re-draws every weight, because the default init leaves norm weights at 1 and would hide norm bugs.
 
