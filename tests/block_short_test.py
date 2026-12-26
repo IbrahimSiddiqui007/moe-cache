@@ -52,11 +52,18 @@ check(lr.lookup(cache, "gpu1", "b13565-kit", "qwen36", 65536, 2048, ("f16", "f16
 # the recorder
 cache2 = os.path.join(tmp, "cache2")
 os.makedirs(cache2)
-ctx = {"cache_dir": cache2, "machine": "gpu1", "build": "b", "model": "m", "ctx": 65536, "ub": 2048, "kv": ("f16", "f16"), "engine": "plugin", "planned_block_short": 0}
+ctx = {"cache_dir": cache2, "machine": "gpu1", "build": "b", "model": "m", "ctx": 65536, "ub": 2048, "kv": ("f16", "f16"), "engine": "plugin", "planned_block_short": 0, "block_learn": True}
 check(lr.Recorder(dict(ctx)).block_short(627, 321) == 306, "the recorder stores need minus free")
 r = lr.Recorder(dict(ctx, planned_block_short=306))
 check(r.block_short(627, 500) == 433 and r.block_short(627, 100) is None, "a plan that already kept 306 MiB more and is still 127 short stores 433; once per load")
 check(lr.Recorder(dict(ctx, engine="stock")).block_short(627, 321) is None, "a stock load stores nothing")
+check(lr.Recorder(dict(ctx, block_learn=False)).block_short(627, 321) is None,
+      "a load not placed by the plan's own pick (your --n-cpu-moe, --exact, a GPU cache) stores nothing")
+cache3 = os.path.join(tmp, "cache3")
+os.makedirs(cache3)
+c3 = dict(ctx, cache_dir=cache3)
+check(lr.Recorder(dict(c3, planned_block_short=500)).block_short(627, 100) == 627, "the stored room never passes the whole block's need (a free figure that does not move)")
+check(lr.Recorder(dict(c3, planned_block_short=627)).block_short(627, 100) == 627, "a second load at a fixed free figure does not make it grow")
 
 # the launcher's pattern against the plugin source and a real PC line
 src = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read()
@@ -76,6 +83,10 @@ _comp = open(os.path.join(HERE, "src", "mc_compute.inl"), encoding="utf-8").read
 check("does not fit the free GPU memory as a whole" not in _comp or "does not fit the free GPU memory as a whole (needs %.0f MiB, %.0f MiB free)" in _comp,
       "where the plugin has the token-slice line, it still prints need and free the way the launcher reads them")
 check("bneed, bfree" in loadrec, "the reader takes need and free from whichever line matched")
+loopfloor = open(os.path.join(HERE, "bin", "mcinc_loopfloor.py"), encoding="utf-8").read()
+check('"block_learn": getattr(a, "block_learn_ncmoe", None) is not None' in loadrec and "int(n) == a.block_learn_ncmoe" in loadrec
+      and 'a.block_learn_ncmoe = int(tuned["n_cpu_moe"]) if (tuned or {}).get("block_learn") and not getattr(a, "exact", False)' in loopfloor,
+      "the reader learns only when the start runs the plan's own CPU layer count (not --exact, not a GPU cache)")
 check("rec.block_short(" in loadrec and "planned_block_short" in loadrec, "the server-log reader stores it, with the room the plan already kept")
 
 # the plan
@@ -100,6 +111,28 @@ check(int(short["n_cpu_moe"]) >= int(base["n_cpu_moe"]), f"the plan keeps at lea
 check(int(short["n_cpu_moe"]) > int(base["n_cpu_moe"]) or base.get("room_left_mib", 0) >= 306, "a 306 MiB shortfall on a plan with no slack costs a CPU layer")
 check(short.get("block_short_mib") == 306 and base.get("block_short_mib") == 0, "the plan returns the extra room (the next load's shortfall adds to it)")
 check(row(plan(306, plugin=False), "long_prompt_block_mib")["value"] == 0, "stock: no block, the shortfall is not read")
+check(base.get("block_learn") and not plan(306, want_cache=True).get("block_learn") and not plan(306, cut_block=False).get("block_learn"),
+      "the plan says when its start may learn (a static plugin plan with the block's room cut; not a GPU cache, not --exact)")
+check(row(plan(306, cut_block=False), "long_prompt_block_mib")["value"] == row(plan(cut_block=False), "long_prompt_block_mib")["value"],
+      "--exact (no cut) keeps the room it always had")
+# the never-slower floor (the default plan): at the floor's own count, and below and above it
+n0 = int(base["n_cpu_moe"])
+for fl in (n0, n0 - 1, n0 + 1):
+    f0, f1 = plan(floor_ncmoe=fl), plan(306, floor_ncmoe=fl)
+    k = f1.get("block_short_mib") or 0
+    check(int(f1["n_cpu_moe"]) >= int(f0["n_cpu_moe"]), f"floor {fl}: the learned room never takes a CPU layer back ({f0['n_cpu_moe']} -> {f1['n_cpu_moe']})")
+    check(k == 0 or int(f1["n_cpu_moe"]) > int(f0["n_cpu_moe"]) or (f1.get("block_cap_mib") or 0) == 0 or (f1.get("block_cap_mib") or 0) >= (f0.get("block_cap_mib") or 0) + k - 1,
+          f"floor {fl}: the room the plan reports as kept ({k} MiB) is really in the plan (layers or block cap)")
+    w = row(f1, "long_prompt_block_mib")["why"]
+    check(k == 306 or "the never-slower floor kept" in w, f"floor {fl}: a learned room the floor cut is said in the plan row")
+fe0, fe1 = plan(floor_ncmoe=n0), plan(306, floor_ncmoe=n0)
+check(int(fe1["n_cpu_moe"]) > int(fe0["n_cpu_moe"]) and fe1.get("block_short_mib") == 306,
+      f"at the floor's own count (the PC case) the floor keeps the learned room ({fe0['n_cpu_moe']} -> {fe1['n_cpu_moe']} CPU layers)")
+os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"] = "0"
+fk = plan(306, floor_ncmoe=n0)
+del os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"]
+check(int(fk["n_cpu_moe"]) == int(fe0["n_cpu_moe"]) and (fk.get("block_short_mib") or 0) < 306,
+      "MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds llama.cpp's count, and the plan does not claim the room it did not keep")
 c0, c1 = plan(want_cache=True), plan(306, want_cache=True)
 check(row(c0, "long_prompt_block_mib")["value"] == row(c1, "long_prompt_block_mib")["value"], "a GPU expert cache plan is unchanged")
 
