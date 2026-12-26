@@ -94,7 +94,7 @@ function Find-Python {
 function Install-KitPython([string]$kitDir, [string]$root) {
     # PACKAGING-1753 (plan rev 2 option (d)): the kit's python\ is copied to <root>\python\<VERSION>\ (outside kit\, so a later update can swap kit\
     # while the control page, the server or the on-demand listener runs from this Python). Its ._pth lists the installed kit's bin\ and planner\ RELATIVE to
-    # itself (..\..\kit\bin: an absolute path in an ASCII file broke on a profile like C:\Users\José, critic 9435bc08 F1); the copy is proven to run, then marked complete last. An existing complete copy of the same version is reused as is.
+    # itself (..\..\kit\bin: an absolute path in an ASCII file broke on a profile with a non-ASCII user name, critic 9435bc08 F1); the copy is proven to run, then marked complete last. An existing complete copy of the same version is reused as is.
     # Returns @{Exe; Args; Version; Kit = $true}, or $null when the kit carries no python\ (an older release: the system Python path stays).
     $vf = Join-Path $kitDir 'python\VERSION'
     if (-not (Test-Path -LiteralPath $vf)) { return $null }
@@ -102,7 +102,7 @@ function Install-KitPython([string]$kitDir, [string]$root) {
     if ($v -notmatch '^3\.[0-9]+\.[0-9]+$') { throw "REFUSED: $vf names '$v', not a Python version" }
     $tag = ($v -split '\.')[0] + ($v -split '\.')[1]
     $pyRoot = Join-Path $root 'python'; $dst = Join-Path $pyRoot $v; $part = "$dst.part"
-    if (-not (Test-Path -LiteralPath (Join-Path $dst '.moe-cache-complete'))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $dst '.moe-cache-complete')) -or -not (Test-Path -LiteralPath (Join-Path $dst 'python.exe'))) {   # reused only when complete AND its python.exe is there (critic 4722ec16 N2)
         if (Test-Path -LiteralPath $dst) { Remove-Tree $dst }
         if (Test-Path -LiteralPath $part) { Remove-Tree $part }
         [void](New-Item -ItemType Directory -Force -Path $pyRoot)
