@@ -149,7 +149,7 @@ def build(plan):
         rows.append(_row("n_cpu_moe", None, "llama", "no --n-cpu-moe passed (dense model, or llama.cpp places the layers)"))
     elif getattr(plan, "ncmoe_floor", None) is not None and not ("ncmoe" in uflags or _has(uextra, "--n-cpu-moe", "-ncmoe")):
         rows.append(_row("n_cpu_moe", n, "constant", "the never-slower floor's layer offset for this model shape: llama.cpp's own placement plus the layers "
-                         "a win at this -ub backs, on our test PC, forecast (2 runs), not measured on your machine (the floor line says the record); --no-floor turns it off"))
+                         "a win at this -ub backs, measured on our test PC (alternated runs, 2 each), not on your machine (the floor line says the record); --no-floor turns it off"))
     elif plan.ncmoe_user is not None or "ncmoe" in uflags or _has(uextra, "--n-cpu-moe", "-ncmoe"):
         rows.append(_row("n_cpu_moe", n, "user", "your --n-cpu-moe"))
     elif "n_cpu_moe" in cc:

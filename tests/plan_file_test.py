@@ -79,7 +79,7 @@ def main():
         st_f.ncmoe_user, st_f.ncmoe_floor = "45", 45
         st_f.tuned = {"why": [], "inputs": [{"setting": "gpu_weights_mib", "value": 1000, "source": "measured", "why": "w"}]}
         rec_f = pf.build(st_f)
-        check(row(rec_f, "n_cpu_moe")["source"] == "constant" and "forecast (2 runs)" in row(rec_f, "n_cpu_moe")["why"] and "your --n-cpu-moe" not in row(rec_f, "n_cpu_moe")["why"],
+        check(row(rec_f, "n_cpu_moe")["source"] == "constant" and "measured on our test PC" in row(rec_f, "n_cpu_moe")["why"] and "your --n-cpu-moe" not in row(rec_f, "n_cpu_moe")["why"],
               "1792: the floor's layer offset is labelled as the floor's, not yours")
         check(row(rec_f, "gpu_weights_mib") is not None, "1792: the planner's input rows stay with the floor's layer offset")
         st_u = stub(["llama-server", "--n-cpu-moe", "45", "-ub", "4096", "-c", "65536"])
