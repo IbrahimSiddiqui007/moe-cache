@@ -84,8 +84,14 @@ def floor_violations(p, s, opts, extra):
     user_ub = "--ub" in opts or any(x in ("-ub", "--ubatch-size") for x in extra)
     user_kv = any(x in ("-ctk", "-ctv", "--cache-type-k", "--cache-type-v") for x in extra)
     n, ns = num(c, "--n-cpu-moe", "-ncmoe"), num(cs, "--n-cpu-moe", "-ncmoe")
-    if not user_n and n is not None and ns is not None and n > ns:
-        bad.append(f"--n-cpu-moe {n} > stock {ns}")
+    # LAUNCHER-1728 fix 1: a plugin plan whose long-prompt block runs keeps the layers its reserve costs (plan.floor.block_layers, from tune), no more; the stock engine,
+    # a block the floor turned off and every other plan keep the old rule (critic plan review F9)
+    fl = p.get("floor") or {}
+    tol = int(fl.get("block_layers") or 0) if p.get("engine") == "plugin" and not fl.get("block_off") else 0
+    if not user_n and n is not None and ns is not None and n > ns + tol:
+        bad.append(f"--n-cpu-moe {n} > stock {ns}" + (f" + the block's {tol} layers" if tol else ""))
+    if tol and n is not None and ns is not None and n > ns and "the long-prompt block's room" not in text:
+        bad.append("kept CPU layers for the block's room but the floor line does not say so")
     ub, ubs = num(c, "-ub", "--ubatch-size") or 512, num(cs, "-ub", "--ubatch-size") or 512
     if not user_ub and ub > ubs:          # critic d76e9601 B4: no measured win exempts a bigger -ub until a run against the twin's placement backs it
         bad.append(f"-ub {ub} > stock {ubs}")
@@ -237,8 +243,10 @@ def main():
               f"the NOT MET plans are the old plugin builds (no block cap), and the sweep sees them ({nm})")
         import gguf_plan
         # critic b29399c1 R2: your MOE_CACHE_GPU_MIN_TOKENS stands under the headroom, with the cap and a WARNING (synthetic header, 8 GB Linux card, --ram 12, 4k)
+        # these exercise the floor's trim path (a gap above the block's own layers): run with LAUNCHER-1728 fix 1 off, which keeps the trim for any gap
         def user_min(tmp=tmp):
             os.environ["MOE_CACHE_GPU_MIN_TOKENS"] = "32"
+            os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"] = "0"
         r = lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=user_min)
         p2 = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
         env2 = dict((k, v) for k, v in (p2 or {}).get("env") or [])
@@ -248,6 +256,7 @@ def main():
         # critic b55c0972 small items: your own MOE_CACHE_GPU_BLOCK_CAP_MIB stands and the warning says so; a blank MIN_TOKENS is unset (the floor may switch the block off, no warning)
         for extra_env, want in ((("MOE_CACHE_GPU_MIN_TOKENS", "32"), ("MOE_CACHE_GPU_BLOCK_CAP_MIB", "900")), "stands"), ((("MOE_CACHE_GPU_MIN_TOKENS", " "),), "blank"):
             def setenv(e=extra_env):
+                os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"] = "0"
                 for k, v in e:
                     os.environ[k] = v
             r = lpt.run_case("linux", ["--ram", "12", "--ctx", "4096"], [], model, tmp, flag="--plan-json", call=setenv)
@@ -280,11 +289,31 @@ def main():
         os.environ.pop("MOE_CACHE_FLOOR_BLOCK_SHARE", None)
         check(HEADROOM_MIN == gguf_plan.BLOCK_HEADROOM_MIN_MIB == 128, f"B1: the planner's block headroom ({gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB) is the plugin's mchead::MIN ({HEADROOM_MIN} MiB)")
         offs = [r for r in rows if r[3] == "ok"]
-        p, _ = plan_json("win", ["--ram", "12"], [], model, tmp)
+        def keeps_off():                  # B1 is the trim path too (fix 1 off; run_case clears MOE_CACHE_* before the call and restores after)
+            os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"] = "0"
+        r = lpt.run_case("win", ["--ram", "12"], [], model, tmp, flag="--plan-json", call=keeps_off)
+        p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
         env = dict((k, v) for k, v in (p or {}).get("env") or [])
         check(p is not None and (p.get("floor") or {}).get("block_off") and env.get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and "MOE_CACHE_GPU_BLOCK_CAP_MIB" not in env
               and any("long-prompt GPU block off" in t and "under the plugin's 128 MiB block headroom" in t for t, _ in p["notes"]),
               f"B1: a floor trim that leaves under 128 MiB (win, --ram 12) turns the block off and says so; no cap under the headroom (MOE_CACHE_GPU_MIN_TOKENS={env.get('MOE_CACHE_GPU_MIN_TOKENS')})")
+        # LAUNCHER-1728 fix 1 (owner 12-25 E-376): the plugin keeps the block's layers; its off flag and your MOE_CACHE_GPU_MIN_TOKENS=0 give the old rule (critic plan review F7)
+        def fix1(env):
+            def c(e=env):
+                for k, v in e:
+                    os.environ[k] = v
+            r = lpt.run_case("linux", ["--ram", "12", "--ctx", "65536"], [], model, tmp, flag="--plan-json", call=c)
+            q = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
+            return (num([str(x) for x in q["argv"]], "--n-cpu-moe"), (q.get("floor") or {}).get("block_layers"), q["notes"]) if q else (None, None, [])
+        rs = lpt.run_case("linux", ["--ram", "12", "--ctx", "65536", "--stock"], [], model, tmp, flag="--plan-json")
+        ns64 = num([str(x) for x in json.loads(rs["stdout"])["argv"]], "--n-cpu-moe") if rs["rc"] in (0, None) else None
+        n1, bl1, notes1 = fix1(())
+        check(n1 is not None and ns64 is not None and ns64 < n1 <= ns64 + (bl1 or 0) and any("the long-prompt block's room" in t for t, _ in notes1),
+              f"fix 1: linux 8 GB, 64k: the plugin keeps {n1} CPU layers, stock {ns64}, the block's {bl1} layers, and the floor line says so")
+        n2, bl2, _ = fix1((("MOE_CACHE_FLOOR_KEEPS_BLOCK", "0"),))
+        check(n2 is not None and n2 <= ns64 and not bl2, f"fix 1 off (MOE_CACHE_FLOOR_KEEPS_BLOCK=0): the old rule, {n2} CPU layers <= stock {ns64}")
+        n3, bl3, _ = fix1((("MOE_CACHE_GPU_MIN_TOKENS", "0"),))
+        check(n3 is not None and n3 <= ns64 and not bl3, f"F7: your MOE_CACHE_GPU_MIN_TOKENS=0 (block off): the old rule, {n3} CPU layers <= stock {ns64}")
         check(not missing, "every checked plan prints its floor line" + (f" (missing: {', '.join(missing)})" if missing else ""))
         if VERBOSE:
             old = {r[0]: r for r in rows_old}
@@ -314,10 +343,11 @@ def main():
                 p, _ = plan_json(mname, ["--ram", ram, "--ctx", "65536"] + more, [], twin, tmp) if mname == "linux16" else \
                     (lambda r: (json.loads(r["stdout"]) if r["rc"] in (0, None) else None, r))(lpt.run_case(mname, ["--ram", ram, "--ctx", "65536"] + more, [], twin, tmp, flag="--plan-json", call=build))
                 lpt.mc._LS_BUILD.clear()
-                got[arm] = (num([str(x) for x in p["argv"]], "--n-cpu-moe"), p["engine"]) if p else (None, None)
-            n, ns, no = got["ours"][0], got["stock"][0], got["old"][0]
-            ok = n is not None and ns is not None and n <= ns and got["ours"][1] == "plugin" and (not target or n <= 4)
-            check(ok, f"Qwen3.6-35B-A3B twin, 16 GB card ({mname}), 64k, --ram {ram}: {n} CPU expert layers (stock twin {ns}, old rule {no}, engine {got['ours'][1]}"
+                got[arm] = (num([str(x) for x in p["argv"]], "--n-cpu-moe"), p["engine"], int(((p.get("floor") or {}).get("block_layers")) or 0)) if p else (None, None, 0)
+            n, ns, no, tol = got["ours"][0], got["stock"][0], got["old"][0], got["ours"][2]
+            # LAUNCHER-1728 fix 1: the plugin keeps the layers its long-prompt block's reserve costs (tol), no more; the old target of about 3 was the twin's own count
+            ok = n is not None and ns is not None and n <= ns + tol and got["ours"][1] == "plugin" and (not target or n <= ns + tol)
+            check(ok, f"Qwen3.6-35B-A3B twin, 16 GB card ({mname}), 64k, --ram {ram}: {n} CPU expert layers (stock twin {ns} + the block's {tol}, old rule {no}, engine {got['ours'][1]}"
                   + ("; target about 3)" if target else "; desktop holds 1.3 GiB: the floor holds, the room itself is smaller)"))
         # Inkling 2 Mini-like looped model, 64k, 16 GB PC (main 12-23 from the PC records, one run each, forecast: stock with 9 CPU expert layers 242-261 prompt / 36.5-38.7 decode,
         # all 24 on the CPU 84.7-85.4 / 17.9-18.4): the default runs the plugin (not plain llama-server) and never puts more expert layers on the CPU than the stock twin

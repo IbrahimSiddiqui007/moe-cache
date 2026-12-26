@@ -189,6 +189,21 @@ def _floor_twin(a0, x0, argv, machine, mtp=False):
         _TL.notes = saved if saved is not None else []
 
 
+def _floor_block_layers(plan):
+    """LAUNCHER-1728 fix 1: the expert layers the plugin plan's long-prompt block reserve costs (tune's block_cost_layers), or 0 where the block does not run as planned:
+    not the plugin engine, MOE_CACHE_FLOOR_KEEPS_BLOCK=0 (the old floor), or your MOE_CACHE_GPU_MIN_TOKENS=0 (block off by you; critic plan review F7)."""
+    if getattr(plan, "engine", None) != "plugin" or os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "").strip() == "0":
+        return 0
+    if any(x in ("-ot", "--override-tensor") for x in (getattr(plan, "cmd", None) or [])):
+        return 0                          # an -ot placement (looped models by use count, inkling_loop_stage): its own rule, not the block's layers (floor_test R1)
+    if os.environ.get("MOE_CACHE_FLOOR_KEEPS_BLOCK", "").strip().lower() in ("0", "false", "no", "off"):
+        return 0
+    try:
+        return max(int((getattr(plan, "tuned", None) or {}).get("block_cost_layers") or 0), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _floor_compare(a, extra, ours, twin):
     """-> dict: the floor's verdict on `ours` against the stock twin: ok, the three numbers both ways, the pin a re-plan needs, and the line to print."""
     n_o, ub_o, kv_o = floor_facts(ours)
@@ -204,6 +219,10 @@ def _floor_compare(a, extra, ours, twin):
         why.append("a GPU expert cache plan (its experts are not placed by layer)")
     elif not user_n and n_o is not None and n_s is not None and n_s < n_o <= n_s + (win_e[2] if win_e else 0) and ub_o > ub_s:
         why.append(f"{n_o} CPU layers where llama.cpp keeps {n_s}: the cost of -ub {ub_o}, inside its measured win")
+    elif not user_n and n_o is not None and n_s is not None and n_s < n_o <= n_s + _floor_block_layers(ours):
+        # LAUNCHER-1728 fix 1 (owner 12-25 E-376): on the plugin the layers the long-prompt block's reserve costs stay on the CPU (PC, Qwen3.6-35B-A3B, 58k prompt,
+        # n=2: 43.6 s with the block's room vs 90.0 s at the twin's placement with the block off, forecast until twin_pack)
+        why.append(f"{n_o} CPU layers where llama.cpp keeps {n_s}: the long-prompt block's room ({_floor_block_layers(ours)} layers; one PC run, forecast)")
     elif not user_n and n_o is not None and n_s is not None and n_o > n_s:
         bad.append(f"{n_o} expert layers on the CPU where llama.cpp keeps {n_s}")
         pin["ncmoe"] = n_s
@@ -230,7 +249,7 @@ def floor_line(v, adopted=None, engine=None, block_off=False):
     # critic d76e9601 B1/N6: the check is placement, -ub and KV, not speed; with the long-prompt block off the plugin reads long prompts' CPU-layer experts on the CPU
     head = ("floor: llama.cpp's own placement, long-prompt GPU block off" if block_off else "floor: placement, -ub and KV at least llama.cpp's own plan") if v["ok"] else "floor: NOT MET: placement below llama.cpp's own plan"
     off = (["the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, or so small that the block would be split into many parts and run "
-            "slower than without it (LAUNCHER-1728), so the long-prompt GPU block is off "
+            "slower than without it, so the long-prompt GPU block is off "
             "(prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp)"] if block_off else [])
     tail = ([f"took llama.cpp's own {adopted}" + (" (the plugin keeps running)" if engine == "plugin" else "")] if adopted else []) + off + v["notes"] + v["bad"]
     return f"moe-cache: {head} ({lay}, ub {ub_o} vs {ub_s}, kv {kv_o[0]} vs {kv_s[0]})" + ("; " + "; ".join(tail) if tail else "") + "; --no-floor turns the check off (built, not measured)"
@@ -368,7 +387,8 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
             say(t, err=e)
     block_off = bool(getattr(a, "floor_block_off", False)) and getattr(plan, "engine", None) == "plugin"
     plan.floor = {"applied": True, "ok": v["ok"], "ours": list(v["ours"]), "stock": list(v["stock"]), "bad": v["bad"], "pin": v.get("pin"), "adopted": adopted,
-                  "first": list(v["first"]) if v.get("first") else None, "twin_cmd": list(getattr(twin, "cmd", None) or []), "block_off": block_off}
+                  "first": list(v["first"]) if v.get("first") else None, "twin_cmd": list(getattr(twin, "cmd", None) or []), "block_off": block_off,
+                  "block_layers": _floor_block_layers(plan)}           # LAUNCHER-1728 fix 1: the CPU layers above the twin that the block's room may keep (bench-report, the chain, floor_test)
     say(floor_line(v, adopted, getattr(plan, "engine", None), block_off), err=not v["ok"])
     return plan
 
