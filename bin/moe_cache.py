@@ -9817,8 +9817,27 @@ def restore_sigint():
     return False
 
 
+def win_break_as_ctrl_c(sig=None):
+    """LAUNCHER-1787 (rule 8; PC a8_stops 12-26: 10 of 10 Ctrl+Break stops ended the launcher with 0xC000013A, no exit line, plan file left):
+    Python's default Ctrl+Break action on Windows ends the process at once, without atexit or finally blocks, while llama-server in the same
+    console stops cleanly. The launcher takes Ctrl+Break as Ctrl+C: the stop is said, the server is stopped and waited for, the exit line and the
+    plan-file removal run; a second one escalates like a second Ctrl+C. Windows only (no SIGBREAK elsewhere); not the main thread: left alone.
+    `sig` = a stand-in for the signal module (tests). True when the handler was set."""
+    sig = sig or signal
+    if not (WINDOWS or sig is not signal) or not hasattr(sig, "SIGBREAK"):
+        return False
+    def on_break(signum, frame):
+        raise KeyboardInterrupt
+    try:
+        sig.signal(sig.SIGBREAK, on_break)
+        return True
+    except (ValueError, OSError):        # not the main thread (embedded use): leave it
+        return False
+
+
 def main():
     restore_sigint()
+    win_break_as_ctrl_c()
     cmds = {"room": room_cmd, "server": server, "pick": pick_cmd, "check": check, "doctor": check, "learn": learn, "project": project, "connect": connect, "key": key_cmd, "on-demand": on_demand_cmd, "diffusion": diffusion, "pack": pack_cmd, "update": update_cmd}
     if sys.argv[1:2] == ["ui"] or (sys.argv[1:2] == ["server"] and "--ui" in sys.argv[2:]):     # GUI1: the control page
         from moe_cache_ui import ui

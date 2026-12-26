@@ -363,6 +363,12 @@ jobs:
           }
           $global:LASTEXITCODE = 0
 
+      - name: "LAUNCHER-1787: one real CTRL_BREAK_EVENT ends a real launcher with its exit work (plan file gone, no 0xC000013A, no llama-server left)"
+        run: |
+          $env:GGUF = "$env:GITHUB_WORKSPACE\granite.gguf"; $env:LLAMA_SERVER = "$env:LLAMA_DIR\llama-server.exe"
+          python tests\lau1787_win_break_live.py
+          if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1787 live Ctrl+Break test failed ($LASTEXITCODE)" }
+
       - name: bench-report from the kit (R2-1; real servers stock / moe-cache / moe-cache / stock, Granite fits so the plugin is forced, warm) and its test
         run: |
           python tests\bench_report_test.py
