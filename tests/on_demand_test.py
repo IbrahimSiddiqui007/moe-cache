@@ -279,7 +279,7 @@ check("no request is counted as running", b.active == 0, b.active)
 import moe_cache_ui as ui
 asked = []
 ui.child_pid, ui.ask_idle_release = (lambda pid: 4242), (lambda pid: asked.append(pid) or True)
-b.idle, b.release, b.released, b.last = 60, 0.5, False, time.time()
+b.idle, b.release, b.released, b.last = 60, 0.5, False, time.monotonic()
 threading.Thread(target=b.watch, args=(0.2,), daemon=True).start()
 t = time.monotonic()
 while not asked and time.monotonic() - t < 10:
@@ -437,7 +437,7 @@ check("connect opencode writes both models, the default selected", rc == 0 and l
 srv.shutdown(); srv.server_close()
 
 # TEST-1827: this file measures every interval with time.monotonic(): the PC's WSL2 steps the WALL clock back (about 2.5 s in some 10 s windows, measured 12-27), which made the 3 s fake dry run read 0.6 s.
-# Only b.last (the N3 idle-release block, "b.idle, b.release, b.released, b.last = ...") stays wall time, because the code under test (moe_cache_on_demand) keeps its idle clock in time.time().
+# (LAUNCHER-1829: the code under test now keeps its idle clock in time.monotonic() too, so every interval here, b.last in the N3 idle-release block included, is monotonic.)
 # 7: the port opens before the option check (a launcher dry run took 16 s on a Windows PC and the port was refused meanwhile); a request
 # sent at once waits in the backlog and is answered when the check is done
 PORT = free_port()
