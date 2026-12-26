@@ -483,7 +483,7 @@ def parse_llama_ini(text):
 FLOOR_UB_LAYER_OFFSET = (
     (("qwen4exp", 48, 2560, 512, 10), 3,
      "Qwen3.8-Flash-Next at -ub 4096: our test PC (RX 9070 XT), 64k, 6-turn replay, drafting off, auto-tune off, alternated runs, 2 each: 45 CPU expert layers took 11.5 % less time "
-     "over the conversation than 44, with short-turn decode no slower (item fn45c_confirm; the screen before it: 10.7 %, and 46 decoded 2.4 % slower on the first turn)"),
+     "over the conversation than 44, with short-turn decode no slower (the screen before it: 10.7 %, and 46 decoded 2.4 % slower on the first turn)"),
 )
 
 
