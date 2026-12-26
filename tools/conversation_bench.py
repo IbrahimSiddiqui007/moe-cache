@@ -1086,6 +1086,8 @@ def _one(a, url, arm, log=print):
     if sc and sc < ctx:
         log(f"the server's context is {sc}, below --ctx {ctx}: using {sc}")
         ctx = sc
+    if getattr(a, "full_answers", False) and a.no_keep_answers:
+        log("--full-answers ignored: --no-keep-answers wins, so no answer text is saved")      # critic cdb7198b L2: never silent
     stats = Stats(a.stats_pid, a.stats_log) if a.stats_pid and a.stats_log else None
     script = load_script(a.script) if a.script else None
     log(f"conversation: arm {arm}, {url}, context {ctx}, {a.max_tokens} tokens per answer, seed {a.seed}, temperature {a.temperature}, system {'neutral' if a.system == 'neutral' else ('custom' if a.system else 'original')}, thinking {'off' if no_think else 'server default'}, answer hint {'on' if hint else 'off'}")
