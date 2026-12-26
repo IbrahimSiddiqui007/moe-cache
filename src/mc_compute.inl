@@ -623,7 +623,7 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     static std::atomic<bool> hb_never_said{false}, hb_exec_seen{false};
     static std::atomic<uint32_t> hb_small_graphs{0}, hb_all_graphs{0};
     if (hybrid_asked && !c->hb_tried && !hb_never_said.load()) {
-        if (exec_graph) {
+        if (exec_graph && !hb_exec_seen.load()) {
             hb_exec_seen.store(true);
         }
         const bool small_hit = exec_graph && hb_small_graphs.fetch_add(1) + 1 >= 512;
