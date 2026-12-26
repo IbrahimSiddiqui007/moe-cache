@@ -292,6 +292,62 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1765 live stop test failed ($LASTEXITCODE)" }
           python tests\lau1765_stop_test.py
 
+      - name: "The kit's own Python (PACKAGING-1753): install.ps1 from a local release folder with only System32 on the PATH (no py, no python), then the command, the page's child and the fallbacks"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = "$env:RUNNER_TEMP\rel_ownpy"; $root = "$env:RUNNER_TEMP\root_ownpy"
+          New-Item -ItemType Directory -Force $rel | Out-Null
+          $zipName = 'moe-cache-v0.0.0-ci-windows-x64.zip'
+          Copy-Item "kitzip\$zipName" $rel
+          $h = (Get-FileHash -Algorithm SHA256 "$rel\$zipName").Hash.ToLower()
+          Set-Content -Encoding ascii "$rel\SHA256SUMS-windows" "$h  $zipName"
+          $saved = $env:Path
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          Remove-Item Env:MOE_CACHE_PYTHON -ErrorAction SilentlyContinue
+          try {
+            foreach ($p in 'py', 'python', 'python3') {
+              & where.exe $p 2>$null | Out-Null
+              if ($LASTEXITCODE -eq 0) { throw "own Python: $p is still on the PATH; this step must run with no Python" }
+            }
+            $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\install.ps1" -Version 0.0.0-ci -BaseUrl $rel -Root $root -NoPath 2>&1) -join "`n"
+            $rc = $LASTEXITCODE
+            Write-Host $out
+            if ($rc -ne 0) { throw "own Python: install.ps1 failed with no Python on the PATH ($rc)" }
+            if ($out -notmatch 'Python:') { throw "own Python: install.ps1 printed no 'Python:' line" }
+            $ver = (Get-Content "$root\kit\python\VERSION" -TotalCount 1).Trim()
+            $py = "$root\python\$ver\python.exe"
+            if (-not (Test-Path $py)) { throw "own Python: no installed copy at $py" }
+            if (-not (Test-Path "$root\python\$ver\.moe-cache-complete")) { throw "own Python: the installed copy has no complete marker" }
+            $shim = "$root\bin\moe-cache.cmd"
+            $v = (& $shim --version 2>&1) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $v -notmatch '^moe-cache ') { throw "own Python: the moe-cache command does not run with no Python on the PATH ($LASTEXITCODE): $v" }
+            # the installed copy itself: its ._pth reaches kit\bin and kit\planner; ssl and ctypes load; the page's child (pythonw) is the installed copy
+            $sx = (& $py -c "import sys, ssl, ctypes, moe_cache_on_demand as o, gguf_plan; print(sys.executable); print(o.pythonw())" 2>&1) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw "own Python: the installed copy cannot import the kit or ssl / ctypes: $sx" }
+            $lines = $sx -split "`r?`n"
+            if (-not $lines[0].StartsWith("$root\python\", [StringComparison]::OrdinalIgnoreCase)) { throw "own Python: sys.executable is not under $root\python: $($lines[0])" }
+            if (-not $lines[1].StartsWith("$root\python\", [StringComparison]::OrdinalIgnoreCase) -or $lines[1] -notmatch 'pythonw\.exe$') { throw "own Python: the on-demand child is not the installed pythonw: $($lines[1])" }
+            $ok = $false
+            foreach ($i in 1..3) {
+              & $py -c "import urllib.request; urllib.request.urlopen('https://www.python.org/', timeout=30).read(1)" 2>&1 | Out-Null
+              if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+              Start-Sleep -Seconds 10
+            }
+            if (-not $ok) { throw "own Python: an HTTPS request failed 3 times (the certificate store or ssl)" }
+            # fallback: without the installed copy the command runs on the kit's python\
+            Rename-Item "$root\python" "python.off"
+            $v2 = (& $shim --version 2>&1) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $v2 -notmatch '^moe-cache ') { throw "own Python: without the installed copy the command does not fall back to the kit's python\ ($LASTEXITCODE): $v2" }
+            Rename-Item "$root\python.off" "python"
+            # uninstall removes the installed copy
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\install.ps1" -Uninstall -Root $root -NoPath 2>&1 | Write-Host
+            if (Test-Path "$root\python") { throw "own Python: uninstall left $root\python" }
+            Write-Host "own Python: PASS"
+          } finally {
+            $env:Path = $saved
+          }
+          $global:LASTEXITCODE = 0
+
       - name: bench-report from the kit (R2-1; real servers stock / moe-cache / moe-cache / stock, Granite fits so the plugin is forced, warm) and its test
         run: |
           python tests\bench_report_test.py
