@@ -499,6 +499,7 @@ def parse_server(argv):
     ap.add_argument("--ngram", action="store_true", default=None); ap.add_argument("--no-ngram", dest="ngram", action="store_false")      # DECODE-1612: prompt n-gram drafting
     ap.add_argument("--no-sampling-defaults", action="store_true")
     ap.add_argument("--no-vram-watch", action="store_true"); ap.add_argument("--no-stall-watch", action="store_true")      # LAUNCHER-1744: the GPU spill watch (Windows) and the stall heartbeat, both warn only
+    ap.add_argument("--no-handover", action="store_true")      # DEFAULTS-1613 rule 6: the hand-over's own off flag (same as MOE_CACHE_HANDOVER=0)
     ap.add_argument("--no-vk-pipeline-cache", action="store_true")      # PATCH-1648: keep the Vulkan pipeline cache (patch 0110, on by default where the kit has it) off
     ap.add_argument("--preset", choices=["exact", "fast", "max"], default=None)      # LAUNCHER-1770: exact = --exact, fast = the default, max = every gated accelerator (bin/moe_cache_preset.py)
     ap.add_argument("--approx", choices=["exact", "safe", "careful", "aggressive"], default=None)      # QUALITY-970: opt-in tiers that change answers (bin/moe_cache_approx.py); off by default
@@ -535,6 +536,7 @@ def parse_server(argv):
             raise SystemExit("--preset max does not go with --stock: its speed-ups need the plugin (--preset exact gives plain llama.cpp's output)")
         if a.preset == "exact":
             a.exact = True
+    HANDOVER_FLAG_OFF[0] = bool(getattr(a, "no_handover", False))      # DEFAULTS-1613: read by handover_switch (phase A and B)
     return a, extra, argv
 
 

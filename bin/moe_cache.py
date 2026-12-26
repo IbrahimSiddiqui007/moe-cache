@@ -5082,8 +5082,13 @@ def handover_kit_why(ls):
     return None
 
 
+HANDOVER_FLAG_OFF = [False]      # set from --no-handover at the start of server()
+
+
 def handover_switch():
     """-> (asked, off): MOE_CACHE_HANDOVER=1 asks for it where the scope holds, 0 turns it off; junk is said and ignored."""
+    if HANDOVER_FLAG_OFF[0]:        # --no-handover (DEFAULTS-1613 rule 6): the feature's own off flag wins over MOE_CACHE_HANDOVER
+        return False, True
     v = os.environ.get("MOE_CACHE_HANDOVER", "").strip().lower()
     if v in ("1", "true", "yes", "on"):
         return True, False
@@ -5191,7 +5196,9 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     a.handover_on, a.handover_why, a.handover_undo = False, None, None
     asked, off = handover_switch()
     if off or not (HANDOVER_DEFAULT_ON or asked):
-        a.handover_why = "MOE_CACHE_HANDOVER=0" if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        a.handover_why = ("--no-handover" if HANDOVER_FLAG_OFF[0] else "MOE_CACHE_HANDOVER=0") if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        if HANDOVER_FLAG_OFF[0]:
+            say("moe-cache: hand-over off: --no-handover", err=True)
         return cmd
     try:
         why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv)
