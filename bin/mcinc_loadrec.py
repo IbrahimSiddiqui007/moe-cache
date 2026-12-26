@@ -219,6 +219,7 @@ def load_recorder_for(a, plan_cmd, machine, ls, model, ctx, engine, fit_probe=Tr
                             "free_plan_mib": free_plan if (runs[0] == 1 and engine == "stock" and not arg_after(cmd, "--mmproj", "-mm")
                                                            and "--moe-cache-mib" not in cmd) else None,
                             "free_source": getattr(a, "plan_free_source", None), "planned_compute": getattr(a, "planned_compute", None), "planned_block_short": getattr(a, "planned_block_short", 0) or 0,
+                            "block_learn": getattr(a, "block_learn_ncmoe", None) is not None and "--moe-cache-mib" not in cmd and (n or "").isdigit() and int(n) == a.block_learn_ncmoe,
                             # LAUNCHER-1592 B': after the load, this build's own fit figure for the same plan is stored beside it (a later new kit compares its own with it)
                             "fit_probe": None if (getattr(a, "exact", False) or not fit_probe) else fit_probe_for(ls, model, int(arg_after(cmd, "-c", "--ctx-size") or ctx), kv_key(cmd), fa_key(cmd, "auto"),
                                                                               device=fit_device_for(a), pin=None),

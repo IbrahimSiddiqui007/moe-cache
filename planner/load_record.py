@@ -1235,11 +1235,12 @@ class Recorder:
     def block_short(self, need_mib, free_mib):
         """LAUNCHER-1817: the plugin's first long-prompt block of this load needed need_mib and found free_mib: store the shortfall for the next plan (once per load)."""
         c = self.ctx
-        if c.get("block_short_saved") or str(c.get("engine") or "") != "plugin":
+        if c.get("block_short_saved") or str(c.get("engine") or "") != "plugin" or not c.get("block_learn"):      # critic cb45d895 F2: only the plan's own placement
             return None
         c["block_short_saved"] = True
         return save_block_short(c.get("cache_dir"), c.get("machine"), c.get("build"), c.get("model"), c.get("ctx"), c.get("ub"), c.get("kv"),
-                                float(need_mib) - float(free_mib) + float(c.get("planned_block_short") or 0))      # the room this plan already added for it, plus what was still short
+                                min(float(need_mib) - float(free_mib) + float(c.get("planned_block_short") or 0), float(need_mib)))      # the room this plan already added, plus
+        # what was still short; never more than the whole block's need (critic cb45d895 F3: a free figure that does not move with the room would otherwise climb every load)
 
     def served_oom(self):
         """LAUNCHER-1433: this MTP server ran out of GPU memory while serving: store it for the next plan (save_served_oom). True when written."""
