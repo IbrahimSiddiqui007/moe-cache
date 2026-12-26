@@ -53,7 +53,7 @@ def make_dense(path, n_layers=24, d=2048):
 
 # --- the table ---
 check(ax.token_mode("kv8")["status"] == "lost" and not ax.default_on("kv8"), "kv8 (q8_0 KV from 128k) is marked lost: not a default any more")
-check(ax.token_mode("kv-fit")["status"] == "kept" and ax.default_on("kv-fit") and "R19" in ax.token_mode("kv-fit")["reason"], "kv-fit (8-bit only when f16 cannot fit) is kept, and its reason names the owner's exception to R19")
+check(ax.token_mode("kv-fit")["status"] == "kept" and ax.default_on("kv-fit") and "fastest-default rule" in ax.token_mode("kv-fit")["reason"], "kv-fit (8-bit only when f16 cannot fit) is kept, and its reason names the owner's exception to R19")
 check("not measured" in ax.token_mode("long-prompt")["what"].lower() and "not measured" in ax.token_mode("long-prompt")["reason"].lower(), "the long-prompt row says 'not measured' in its description and its reason")
 
 with tempfile.TemporaryDirectory() as t:

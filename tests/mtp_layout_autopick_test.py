@@ -61,7 +61,7 @@ for name, nums, want in (("Qwen3.6", Q36, at.LAYOUT_ID), ("Qwen4", Q4, "C0")):
         if walk is not None:
             check(res.get("walk", {}).get("steps", 0) >= 1, f"{name}: the edge walk still runs after the layout candidate ({res.get('walk')})")
         if want == at.LAYOUT_ID:
-            check("fixed work, R23" in res["why"], "the why names the conversation score")
+            check("fixed work)" in res["why"], "the why names the conversation score")
 
 # a gain under LAYOUT_MARGIN keeps the MTP plan
 tiny = {"M": (1000.0, 50.0), "P": (1000.0, 50.5)}

@@ -122,7 +122,7 @@ check(RM(t(23), None, 40) is None and RM(t(23), t(21, gpu_cache_mib=500), 40) is
       "unmatched (no plan without MTP, a GPU expert cache, unknown layer count or placement): the rule does not decide")
 for r in (RM(t(23), t(21), 40), RM(t(30), t(28), 40), mc.mtp_rule_dense(5.0, 10.0), mc.mtp_rule_dense(0.0, 10.0)):
     ln = mc.mtp_rule_line(r)
-    check(ln.startswith("moe-cache: MTP o") and "LAUNCHER-1641" in ln and "nearest record" in ln and ("our laptop" in ln or "our PC" in ln)
+    check(ln.startswith("moe-cache: MTP o") and "by the per-machine rule:" in ln and "nearest record" in ln and ("our laptop" in ln or "our PC" in ln)
           and ln.endswith("--no-mtp turns it off" if r["on"] else "--mtp turns it on"), f"the rule line names the record, its machine label and the way out ({ln[:80]}...{ln[-30:]})")
 RD = mc.mtp_rule_dense
 check(RD(1.0, 10.0)["on"] and RD(0.0, 10.0)["on"] is False and RD(0.5, 10.0) is None and RD(1.0, 0) is None, "dense: 10 % in RAM on, fits off, 5 % undecided, unknown size undecided")

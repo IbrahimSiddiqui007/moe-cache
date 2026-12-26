@@ -271,7 +271,7 @@ mc.expert_scale_tensors = _ets
 said.clear()
 notes_ = []
 load, method = mc.plugin_load_env(LS, LIB, "auto", INK, notes=notes_)
-check(len(notes_) == 1 and "ENGINE-1652" in notes_[0] and not said, "N6: with notes=, the line goes into the notes, nothing is said")
+check(len(notes_) == 1 and "per-expert scales" in notes_[0] and not said, "N6: with notes=, the line goes into the notes, nothing is said")
 _src2 = launcher_src.read_launcher_src() + "".join(open(os.path.join(ROOT, "bin", f_), encoding="utf-8").read() for f_ in ("moe_cache_subcmds.py",) if os.path.isfile(os.path.join(ROOT, "bin", f_)))
 check("notes=notes" in _src2.split("def diffusion_plan(", 1)[1].split("\ndef ", 1)[0], "N6: diffusion_plan hands its notes to plugin_load_env")
 # N7: check / doctor says the line (once: run_check reuses that load)
@@ -290,7 +290,7 @@ check([mc.exec_value_on(x) for x in ("0", "00", "-1", "+0", " off ", "FALSE", "n
 _lp = launcher_src.read_launcher_src()
 _lp = _lp[_lp.index("def _loop_switch_plan("):]
 _lp = _lp[:_lp.index("\ndef ")]
-check('if getattr(a, "exec_guard", False):\n            who = "the plugin runs it (its CPU executor is off for this model, ENGINE-1652)"' in _lp, "E5: the looped note follows the executor guard")
+check('if getattr(a, "exec_guard", False):\n            who = "the plugin runs it (its CPU executor is off for this model)"' in _lp, "E5: the looped note follows the executor guard")
 for k in ("MOE_CACHE_GPU_MIN_TOKENS", "MOE_CACHE_GPU_PACK"):
     os.environ.pop(k, None)
 print("scale_guard_plan_test: " + ("all passed" if not fails else f"{fails} FAILED"))

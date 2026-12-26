@@ -71,7 +71,7 @@ try:
     for q in range(24, 80):
         for ub in (512, 2048):
             t = gguf_plan.tune(twin, 8192, free=q / 4 * GiB, want_cache=False, plugin=True, free_source="room", ub=ub)
-            line = next((w for w in t["why"] if "PREFILL-1640 L1" in w), None)
+            line = next((w for w in t["why"] if "no-layer-loss rule" in w), None)
             if not line:
                 continue
             slack = int(re.search(r"slack (\d+) MiB", line).group(1))
@@ -86,7 +86,7 @@ try:
             nc_off = gguf_plan.tune(twin, 8192, free=q / 4 * GiB, want_cache=False, plugin=True, free_source="room", ub=ub, cut_block=False)
             os.environ["MOE_CACHE_PREFILL_NO_LAYER_LOSS"] = "1"
             no_cut += 1
-            if any("PREFILL-1640 L1" in w for w in nc["why"]) or (nc["n_cpu_moe"], nc["block_cap_mib"]) != (nc_off["n_cpu_moe"], nc_off["block_cap_mib"]):
+            if any("no-layer-loss rule" in w for w in nc["why"]) or (nc["n_cpu_moe"], nc["block_cap_mib"]) != (nc_off["n_cpu_moe"], nc_off["block_cap_mib"]):
                 check(False, f"3b/B2: free {q / 4} GiB ub {ub}, cut_block=False: L1 fired or the plan changed (n_cpu_moe {nc['n_cpu_moe']} vs {nc_off['n_cpu_moe']}, "
                              f"block_cap_mib {nc['block_cap_mib']} vs {nc_off['block_cap_mib']})")
 finally:
