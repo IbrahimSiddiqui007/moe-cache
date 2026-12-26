@@ -223,6 +223,7 @@ def layer_offset_test():
     calls = []
     def switch(a, extra, argv, machine, notes, quiet, ub=4096):
         calls.append(a.n_cpu_moe)
+        assert isinstance(a.n_cpu_moe, str), "a.n_cpu_moe must be a string, as argparse gives it"
         return P(a.n_cpu_moe, switch.ub, a)
     switch.ub = 4096
     try:
