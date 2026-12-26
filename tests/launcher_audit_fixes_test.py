@@ -262,7 +262,7 @@ if sys.platform.startswith("linux"):
     time.sleep(0.2)
     got4 = [x.strip() for x in lines4 if x.startswith("GOT")]
     check(len(got4) == 1 and any(x.strip() == "PLAIN-RC 0" for x in lines4), f"SERVER-1465: run_plain_child's child gets a group SIGTERM once ({got4}, {[x.strip() for x in lines4 if x.startswith('PLAIN-RC')]})")
-check(all("_own_group_child" in (launcher_src.read_launcher_src() if f == "moe_cache.py" else open(os.path.join(HERE, "..", "bin", f)).read()) for f in ("moe_cache.py", "moe_cache_bench.py")), "SERVER-1465: the probe, check, measure and bench children use _own_group_child")
+check("_own_group_child" in launcher_src.read_launcher_src() and "_own_group_child" in open(os.path.join(HERE, "..", "bin", "moe_cache_bench.py")).read(), "SERVER-1465: the probe, check, measure and bench children use _own_group_child")
 
 # DeepSeek 73a87bcd items 2-4: one forward per stop on the plain path too; a server that ignores the SIGTERM is killed (after STOP_KILL_S, or at once on a
 # second SIGTERM that comes STOP_REPEAT_S or more after the first); the real systemd_stopping against a stub systemctl; the real 10 s grace

@@ -132,7 +132,9 @@ with tempfile.TemporaryDirectory() as t:           # Windows CI 51860053148: the
     pf.write(pth, {"schema": 1}); pf.remove(pth, {"schema": 1})
     check(not os.path.exists(pth), "remove: a file without launcher_pid is still compared by content")
 
-src = "".join(open(os.path.join(HERE, "bin", n), encoding="utf-8").read() for n in ("moe_cache.py", "mcinc_loadrec.py"))
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, every include file spliced in)
+src = launcher_src.read_launcher_src()
 check('rec["launcher_pid"] = os.getpid()' in src and "pf.sweep_dead(os.path.dirname(path), skip=path)" in src,
       "plan_file_stage writes launcher_pid and sweeps before its own write")
 check("moe_cache_stopevent.listen(win_stop)" in src and "moe_cache_stopevent.release(win_stop)" in src, "the launcher listens for the stop event and releases its handler when the run ends (Windows branch)")

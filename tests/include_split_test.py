@@ -59,7 +59,28 @@ def _unwrap(e):
     return e
 
 
+def _loop_names(tree, src):
+    """For each call node: the names bound by an enclosing for loop or comprehension whose iterable names the launcher, e.g.
+    `for n in ("moe_cache.py", "x.py"): open(join(HERE, "bin", n))` (CLEANUP-1697 P5: lau1765_stop_test and ngram_default_test read moe_cache.py
+    through such a loop and missed the moved lines). Only enclosing loops count, so a later loop that reuses the name is not flagged."""
+    out = {}
+    def visit(node, bound):
+        gens = node.generators if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) else [node] if isinstance(node, (ast.For, ast.AsyncFor)) else []
+        add = set()
+        for g in gens:
+            if LREF.search(ast.get_source_segment(src, g.iter) or ""):
+                add.update(t.id for t in ast.walk(g.target) if isinstance(t, ast.Name))
+        bound = bound | add
+        if isinstance(node, ast.Call):
+            out[id(node)] = bound
+        for c in ast.iter_child_nodes(node):
+            visit(c, bound)
+    visit(tree, frozenset())
+    return out
+
+
 def _reads_launcher(tree, src):
+    loops = _loop_names(tree, src)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -77,7 +98,12 @@ def _reads_launcher(tree, src):
             arg = ast.get_source_segment(src, _unwrap(f.value)) or ""
         else:
             continue
-        if LREF.search(arg.strip()):
+        loopn = loops.get(id(node), ())
+        try:
+            names = {t.id for t in ast.walk(ast.parse(arg.strip() or "0", mode="eval")) if isinstance(t, ast.Name)}
+        except SyntaxError:
+            names = set()
+        if LREF.search(arg.strip()) or names & set(loopn):
             yield node.lineno
 
 
