@@ -190,6 +190,26 @@ check("hand-over ON" not in o6 and "an NVIDIA card on Vulkan" not in o6, "ENGINE
 check(mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=("Vulkan0", "AMD Radeon RX 9070 XT (RADV GFX1201)"))) is None and mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=("Vulkan1", "NVIDIA GeForce RTX 4060 Laptop GPU"))) and mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=("CUDA0", "NVIDIA GeForce RTX 4060"))) is None and mc.handover_vendor_why(types.SimpleNamespace(ho_gpu=None)) is None,
       "ENGINE-1673: the guard names NVIDIA on Vulkan only (AMD on Vulkan and a CUDA device are not it; no GPU is not it)")
 check(("hand-over ON" in o) == bool(re.search(r"Vulkan\d+:", lp.MACHINES["linux"]["listing"])), "DEFAULTS-1613: Linux with one Vulkan card: on like Windows (not measured there, said)")
+# ENGINE-1705 (rule 8 guard): the gated scratch growth runs out of GPU memory on every Vulkan card that is not AMD RDNA4, and with a quantized KV cache
+NS = types.SimpleNamespace
+for name in ("AMD Radeon RX 7900 XTX", "AMD Radeon RX 6800 XT (RADV NAVI21)", "AMD Radeon RX 5700", "Intel(R) Arc(TM) B580 Graphics", "Intel(R) Arc(TM) A770 Graphics"):
+    check(mc.handover_vendor_why(NS(ho_gpu=("Vulkan0", name))) == mc.HANDOVER_SCRATCH_WHY, f"ENGINE-1705: {name}: off by default (not RDNA4)")
+for name in ("AMD Radeon RX 9070 XT", "AMD Radeon RX 9060 XT (RADV GFX1200)", "AMD Radeon AI PRO R9700", "AMD Radeon Graphics (RADV GFX1201)"):
+    check(mc.handover_vendor_why(NS(ho_gpu=("Vulkan0", name))) is None, f"ENGINE-1705: {name}: RDNA4 stays on")
+check(mc.handover_vendor_why(NS(ho_gpu=("Vulkan1", "NVIDIA GeForce RTX 4060 Laptop GPU"))) == mc.HANDOVER_NVIDIA_WHY, "ENGINE-1705: NVIDIA keeps the ENGINE-1673 reason (checked first)")
+check(mc.handover_vendor_why(NS(ho_gpu=("CUDA0", "AMD Radeon RX 7900 XTX"))) is None, "ENGINE-1705: not a Vulkan device: not this guard (the scope check says why)")
+check(mc.handover_kv_why(["-ctk", "q8_0", "-ctv", "q8_0"]) == mc.HANDOVER_KV_WHY and mc.handover_kv_why(["--cache-type-v=q4_0"]) == mc.HANDOVER_KV_WHY
+      and mc.handover_kv_why(["-ctk", "f16", "-ctv", "f16"]) is None and mc.handover_kv_why(["--cache-type-k", "BF16"]) is None and mc.handover_kv_why(["-ub", "2048"]) is None,
+      "ENGINE-1705: a quantized K or V cache is off; f16 / bf16 / no flag is not")
+lp.MACHINES["win_rdna3"] = dict(lp.MACHINES["win"], listing="Available devices:\n  Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 23000 MiB free)\n")
+o7, c7, r7 = go(Q, ["--ctx", "65536"], machine="win_rdna3", asked=False)
+check("hand-over ON" not in o7 and not has_env(o7, "GGML_SCHED_HANDOVER", "1") and "hand-over off: the picked GPU is not an AMD RDNA4 card" in o7 and "ENGINE-1705" in o7 and "MOE_CACHE_HANDOVER=1 turns it on anyway" in o7,
+      f"ENGINE-1705: one RX 7900 XTX on Vulkan, default: off, the start says why and how to turn it on ({[l for l in o7.splitlines() if 'hand-over' in l][:2]})")
+o8, c8, r8 = go(Q, ["--ctx", "65536"], machine="win_rdna3", asked=True)
+check("hand-over ON" in o8 and has_env(o8, "GGML_SCHED_HANDOVER", "1"), "ENGINE-1705: RX 7900 XTX with MOE_CACHE_HANDOVER=1: on (the user's 1 wins)")
+o9, c9, r9 = go(Q, ["--ctx", "65536"], ["-ctk", "q8_0", "-ctv", "q8_0"], machine="win_ho_one", asked=False)
+check("hand-over ON" not in o9 and not has_env(o9, "GGML_SCHED_HANDOVER", "1") and "the KV cache is quantized" in o9,
+      f"ENGINE-1705: RX 9070 XT with a q8_0 KV cache: off, said ({[l for l in o9.splitlines() if 'hand-over' in l][:2]})")
 o, c, r = go(Q, ["--ctx", "65536"], machine="win_ho2")
 check("hand-over ON" not in o and "more than one" in o, "two discrete cards, no integrated GPU: off, says more than one (measured with exactly one)")
 o, c, r = go(Q, ["--ctx", "65536"], machine="win_ho_one")

@@ -8134,11 +8134,37 @@ HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server h
                        "Other NVIDIA drivers and Windows are not tested either way. Off until that is fixed; MOE_CACHE_HANDOVER=1 turns it on anyway")
 
 
+HANDOVER_RDNA4_RE = re.compile(r"gfx12\d\d|\bRX\s*9\d{3}\b|\bR9\d{3}\b", re.I)    # RDNA4: RX 9060 / 9070 (XT), Radeon AI PRO R9700; RADV adds "(RADV GFX1201)"
+HANDOVER_SCRATCH_WHY = ("the picked GPU is not an AMD RDNA4 card (RX 9000 series): in long prompts llama.cpp's flash attention grows a scratch buffer in 16 MiB steps, "
+                        "and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705: HTTP 500 after about 41k "
+                        "tokens on our test laptop; the code takes that path on NVIDIA, on AMD cards before RDNA4 and on Intel cards). Off until the fix is in; "
+                        "MOE_CACHE_HANDOVER=1 turns it on anyway")
+HANDOVER_KV_WHY = ("the KV cache is quantized (--cache-type-k / --cache-type-v): llama.cpp's flash attention then converts it into a scratch buffer that grows in 16 MiB steps in long prompts, "
+                   "and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705). Off until the fix is in; "
+                   "MOE_CACHE_HANDOVER=1 turns it on anyway")
+HANDOVER_KV_PLAIN = ("f16", "bf16", "f32")
+
+
 def handover_vendor_why(a):
-    """ENGINE-1673 (rule 8 guard): the hand-over default stays off on an NVIDIA card on Vulkan, or None. Not applied when MOE_CACHE_HANDOVER=1 asks for it (handover_stage)."""
+    """ENGINE-1673 / ENGINE-1705 (rule 8 guards): the hand-over default stays off on an NVIDIA card on Vulkan (1673, a hang) and on any other Vulkan card that is not AMD RDNA4
+    (1705, the gated scratch growth runs out of GPU memory; RDNA4 with an f16 KV cache does not take that path in the code and ran clean on our test PC at 64k), or None.
+    Not applied when MOE_CACHE_HANDOVER=1 asks for it (handover_stage). Called before the command exists (phase A), so the KV type is checked apart (handover_kv_why)."""
     gpu = getattr(a, "ho_gpu", None)
-    if gpu and str(gpu[0]).startswith("Vulkan") and HANDOVER_NVIDIA_RE.search(str(gpu[1])):
-        return HANDOVER_NVIDIA_WHY
+    if gpu and str(gpu[0]).startswith("Vulkan"):
+        if HANDOVER_NVIDIA_RE.search(str(gpu[1])):
+            return HANDOVER_NVIDIA_WHY
+        if not HANDOVER_RDNA4_RE.search(str(gpu[1])):
+            return HANDOVER_SCRATCH_WHY
+    return None
+
+
+def handover_kv_why(cmd):
+    """ENGINE-1705 (rule 8 guard): the hand-over default stays off when the command quantizes the KV cache (llama.cpp's flash attention then takes the growing-scratch path on every
+    vendor), or None. Not applied when MOE_CACHE_HANDOVER=1 asks for it."""
+    for flags in (("--cache-type-k", "-ctk"), ("--cache-type-v", "-ctv")):
+        t = arg_after(cmd, *flags)
+        if t and str(t).strip().lower() not in HANDOVER_KV_PLAIN:
+            return HANDOVER_KV_WHY
     return None
 
 
@@ -8195,7 +8221,7 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     try:
         why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv)
         if not asked and (not why or why == HANDOVER_NO_PROBE_WHY):
-            why = handover_vendor_why(a) or why   # ENGINE-1673: checked last, so a start that is off for another reason says that one (phase A skips the probe for this card, so 'no device probe result' is the guard's)
+            why = handover_vendor_why(a) or handover_kv_why(cmd) or why   # ENGINE-1673 / 1705: checked last, so a start that is off for another reason says that one (phase A skips the probe for this card, so 'no device probe result' is the guard's)
     except Exception as e:
         why = f"not decided ({type(e).__name__}: {e})"
     if why:
@@ -8238,6 +8264,8 @@ def handover_verify(a, cmd, env, ctx, ls, machine, user_argv):
         return cmd
     try:
         why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv, final=True)
+        if not why and not handover_switch()[0]:
+            why = handover_kv_why(cmd)   # ENGINE-1705: a later stage (the KV ladder) may have quantized the KV cache
     except Exception as e:
         why = f"not decided ({type(e).__name__}: {e})"
     if not why:
