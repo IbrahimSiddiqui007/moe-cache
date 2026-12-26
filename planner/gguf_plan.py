@@ -2712,7 +2712,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             if floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS:
                 floor_block_off = True          # B1: a cap under the plugin's headroom is a block that never runs on the GPU: no block, said in the floor line
                 block_cap = 0
-                why.append(f"LAUNCHER-1646 floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); "
+                why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); "
                            + (f"the {slack_mib} MiB left is under the plugin's {BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off" if slack_mib < BLOCK_HEADROOM_MIN_MIB else
                               f"the {slack_mib} MiB left is under {pays_mib} MiB ({floor_block_pays_share():.0%} of the block's {int(block // MiB)} MiB room), where the block would be split "
                               f"into many parts and run slower than without it (one PC run, forecast), so the long-prompt GPU block is off"))

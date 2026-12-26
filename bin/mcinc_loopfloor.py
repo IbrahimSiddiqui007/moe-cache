@@ -93,7 +93,7 @@ FLOOR_UB_WINS = (
     # (bar 3 %, written before the run; about 1 GB of spill over the turns), so it waits for its next screen (LAUNCHER-1792 notes, 12-26).
     ("lp_kv", "long-prompt mode with the f16 KV cache, a model bigger than its RAM budget (Qwen4-35B-A3B UD-Q4_K_M): our test PC (RX 9070 XT), kit 9f5ad9a0, 64k, "
               "one 58k-token request + 512 tokens, A B S S B A n=2 per arm, auto-tune off, a screen: -ub 4096 with 27 CPU expert layers 53.3 s against plain llama-server's "
-              "own plan (24, -ub 2048) 136.7 s and our plan at -ub 2048 (26) 55.7 s, forecast (raw records kept outside this repository: item f1a_main_q4, LAUNCHER-1728 notes)", 3),
+              "own plan (24, -ub 2048) 136.7 s and our plan at -ub 2048 (26) 55.7 s, forecast (raw records kept outside this repository, item f1a_main_q4)", 3),
 )
 # LAUNCHER-1792, critic d1ffd762 F2: an entry does not apply where one of these flags is also set on the planned options (lp_kv is also set in the
 # Qwen3.6-35B-A3B long-prompt shape, lp_shape35, whose -ub 4096 plan failed the short-turn bar of 12-26: it waits for its own screen, n1227q36ub)
