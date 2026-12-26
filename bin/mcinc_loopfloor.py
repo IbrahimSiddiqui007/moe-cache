@@ -255,7 +255,7 @@ def floor_line(v, adopted=None, engine=None, block_off=False):
     # critic d76e9601 B1/N6: the check is placement, -ub and KV, not speed; with the long-prompt block off the plugin reads long prompts' CPU-layer experts on the CPU
     head = ("floor: llama.cpp's own placement, long-prompt GPU block off" if block_off else "floor: placement, -ub and KV at least llama.cpp's own plan") if v["ok"] else "floor: NOT MET: placement below llama.cpp's own plan"
     off = (["the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, or so small that the block would be split into many parts and run "
-            "slower than without it, so the long-prompt GPU block is off "
+            "slower than without it (one PC run, forecast), so the long-prompt GPU block is off "
             "(prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp)"] if block_off else [])
     tail = ([f"took llama.cpp's own {adopted}" + (" (the plugin keeps running)" if engine == "plugin" else "")] if adopted else []) + off + v["notes"] + v["bad"]
     return f"moe-cache: {head} ({lay}, ub {ub_o} vs {ub_s}, kv {kv_o[0]} vs {kv_s[0]})" + ("; " + "; ".join(tail) if tail else "") + "; --no-floor turns the check off (built, not measured)"
