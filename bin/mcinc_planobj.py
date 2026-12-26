@@ -63,6 +63,7 @@ SERVER_HELP = """\
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
 --no-vram-watch  Windows: no GPU spill watch (by default llama-server's shared GPU memory beyond its pinned host buffers is read every 2 s and a move of
            +128 MiB with the card near full is said, a rule of ours; warn only; MOE_CACHE_VRAM_WATCH=0 does the same)
+--no-handover  the hand-over off (the next GPU split is no longer submitted before the CPU split runs; on by default where its check holds); the same as MOE_CACHE_HANDOVER=0 and wins over MOE_CACHE_HANDOVER=1
 --no-stall-watch  no stall heartbeat (by default /slots is read every 2 s during a request and no progress for 10 s decoding / 30 s on the prompt, or more on
            a slow machine, is said, and a GPU device lost; it never stops the server; MOE_CACHE_STALL_WATCH=0 does the same)
 --allow-sleep  let the machine sleep while the server runs (by default it is kept awake without changing a power setting: Windows power request,
