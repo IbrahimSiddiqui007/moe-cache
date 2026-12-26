@@ -101,8 +101,21 @@ while "--tensor-type" in a:
 if "--imatrix" in a:
     i = a.index("--imatrix"); imx = a[i + 1]; del a[i:i + 2]
 import os
+def failed(why):
+    open({log!r}, "a").write("qfail-" + a[2] + ("-imatrix" if imx else "") + "\\n"); sys.stderr.write(why + "\\n"); sys.exit(1)
+if os.environ.get("STUB_QFAIL"):
+    failed("write error: No space left on device")                             # a failure that is not the matrix
+bm = os.environ.get("STUB_BADMATRIX")
+if imx and bm:                                                                 # the texts llama.cpp prints (pin 223a76a1), one per value
+    if bm == "info":
+        sys.stderr.write("\\n====== llama_model_quantize_impl: imatrix size 5 is different from tensor size 9 for token_embd.weight\\n"); failed("another failure")
+    failed({{"1": "llama_model_quantize: failed to quantize: imatrix size 10 is different from tensor size 20 for blk.0.attn_q.weight",
+             "nan": "llama_model_quantize: failed to quantize: imatrix contains non-finite value nan",
+             "load": "load_imatrix: failed to load imatrix from 'x.dat'", "meta": "load_imatrix: missing imatrix metadata in file x.gguf"}}[bm])
+if not imx and os.environ.get("STUB_FAILNOIMX"):
+    failed("another failure")
 for n in range(2, 2 + int(os.environ.get("STUB_NEXTN", "0"))):
-    if imx and "blk\\\\.%d\\\\.=q4_k" % n not in tt:
+    if imx and a[2] in ("IQ3_XXS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ1_S", "IQ1_M", "Q2_K_S") and "blk\\\\.%d\\\\.=q4_k" % n not in tt:
         sys.stderr.write("Missing importance matrix for tensor blk.%d.attn_q.weight in a very low-bit quantization\\n" % n); sys.exit(1)      # as llama.cpp does
 if a[2] in ("IQ3_XXS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ1_S", "IQ1_M", "Q2_K_S") and not imx:
     sys.stderr.write("this quantization requires an imatrix!\\n"); sys.exit(1)      # as llama.cpp does
@@ -153,13 +166,15 @@ check(refuses(lambda: ing.ingest(bad, cache_dir=cache), "safetensors"), "refusal
 
 # quant pick
 check(ing.pick_quant(30e9)[0] == "IQ4_XS" and ing.pick_quant(80e9)[0] == "IQ4_XS", "quant: up to 80B is IQ4_XS")
-check(ing.pick_quant(27e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=None)[0] == "IQ3_S", "quant: a dense 27B with unknown GPU memory takes 3-bit (IQ3_S, assumed), not 4-bit")
+check(ing.pick_quant(27e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=None)[0] == "Q3_K_S", "quant: a dense 27B with unknown GPU memory takes 3-bit (Q3_K_S, assumed), not 4-bit")
 check(ing.pick_quant(27e9, cfg={}, vram=24 * 2**30)[0] == "IQ4_XS", "quant: a dense 27B on a 24 GiB GPU gets 4-bit (it fits)")
-check(ing.pick_quant(27e9, cfg={}, vram=16 * 2**30)[0] == "IQ3_S", "quant: a dense 27B on 16 GiB gets the largest that fits (3-bit)")
+check(ing.pick_quant(27e9, cfg={}, vram=16 * 2**30)[0] == "Q3_K_S", "quant: a dense 27B on 16 GiB gets the largest that fits (3-bit)")
 check(ing.pick_quant(27e9, cfg={"num_experts": 8}, vram=16 * 2**30)[0] == "IQ4_XS", "quant: a MoE of 27B is not the dense exception")
 check("assumed" in ing.pick_quant(400e9)[1] and "assumed" in open(os.path.join(HERE, "bin", "moe_cache_ingest.py")).read().split("ASSUMED: the 300B")[0] + "assumed", "quant: the 300B edge is labelled assumed in the printed source")
 check(not any(w in ing.pick_quant(p_)[1] + ing.pick_quant(27e9, cfg={})[1] for p_ in (1e9, 100e9, 400e9) for w in ("FACTS", "TOOLS-", "fork")), "quant: the printed source names no private file, ledger code or fork")
-check(ing.pick_quant(125e9)[0] == "IQ3_S" and "ships none" in ing.pick_quant(125e9)[1], "quant: 125B without an importance matrix is IQ3_S, and the line says why")
+check(ing.pick_quant(125e9)[0] == "Q3_K_S" and "ships none" in ing.pick_quant(125e9)[1], "quant: 125B without an importance matrix is Q3_K_S, and the line says why")
+check(ing.pick_quant(500e9)[0] == "Q2_K" and "WARNING" in ing.pick_quant(500e9)[1] and "poor answers" in ing.pick_quant(500e9)[1] and "--imatrix build" in ing.pick_quant(500e9)[1], "quant: the 2-bit tier says plainly that a file made without a matrix may give poor answers and points to a matrix")
+check("IQ3_S" in ing.pick_quant(125e9)[1] and "unusable" in ing.pick_quant(125e9)[1] and "big MoE is not measured" in ing.pick_quant(125e9)[1] and "IQ3_S" not in ing.LADDER, "quant: the no-matrix pick says why IQ3_S is not used (collapsed in our test, small model, big MoE not measured)")
 check(ing.pick_quant(125e9, imatrix="/x/imatrix.dat")[0] == "IQ3_XXS" and ing.pick_quant(1e12)[0] == "Q2_K", "quant: 125B with the folder's matrix is IQ3_XXS, much larger is Q2_K")
 check(all(ing.pick_quant(p_, cfg={}, vram=v_)[0] not in ing.IMATRIX_TYPES for p_ in (25e9, 30e9, 34e9) for v_ in (None, 8 * 2**30, 12 * 2**30, 16 * 2**30, 48 * 2**30)), "quant: the automatic pick is never a type that needs a matrix")
 q, why = ing.pick_quant(30e9, "Q4_K_M")
@@ -355,7 +370,7 @@ sha_a = ing.converter_sha256(os.path.join(gp, "convert_hf_to_gguf.py"))
 open(os.path.join(gp, "gguf-py", "gguf", "constants.py"), "w").write("A = 1\n")
 check(ing.converter_sha256(os.path.join(gp, "convert_hf_to_gguf.py")) != sha_a, "a change in gguf-py changes the converter's hash (the cached GGUF is made again)")
 
-# A: no matrix -> IQ3_S for a model over 80B; with imatrix.dat -> IQ3_XXS and --imatrix is passed; an explicit matrix type without one refuses before any work
+# A: no matrix -> Q3_K_S for a model over 80B; with imatrix.dat -> IQ3_XXS and --imatrix is passed; an explicit matrix type without one refuses before any work
 real_count, real_free = ing.count_params, ing.free_bytes
 ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
 ing.free_bytes = lambda p_: 10**15
@@ -363,7 +378,7 @@ big = os.path.join(tmp, "big"); make_model(big)
 n0 = len(calls()); out_ = io.StringIO()
 with contextlib.redirect_stdout(out_):
     pb = ing.ingest(big, cache_dir=cache)
-check(pb.endswith("-IQ3_S.gguf") and calls()[n0:] == ["convert", "quantize", "IQ3_S"] and "IQ3_XXS would need an importance matrix" in out_.getvalue(), "a 125B model without a matrix is made as IQ3_S, with one printed line giving the reason")
+check(pb.endswith("-Q3_K_S.gguf") and calls()[n0:] == ["convert", "quantize", "Q3_K_S"] and "IQ3_XXS would need an importance matrix" in out_.getvalue(), "a 125B model without a matrix is made as Q3_K_S, with one printed line giving the reason")
 open(os.path.join(big, "imatrix.dat"), "wb").write(b"matrix")
 n0 = len(calls())
 pb2 = ing.ingest(big, cache_dir=cache)
@@ -371,6 +386,36 @@ check(pb2.endswith("-IQ3_XXS.gguf") and calls()[n0:] == ["convert", "quantize", 
 big2 = os.path.join(tmp, "big2"); make_model(big2); open(os.path.join(big2, "tokenizer.json"), "w").write('{"b": 2}')
 n0 = len(calls())
 check(refuses(lambda: ing.ingest(big2, quant="IQ3_XXS", cache_dir=cache), "importance matrix") and len(calls()) == n0 and ing.hash_inputs(big2, os.path.join(cache, "models"), memo_only=True) is None, "an explicit IQ3_XXS without a matrix refuses before hashing or converting")
+# R1 (critic, 12-26): above 300B the folder's matrix is passed to Q2_K (not silently dropped); without one the pick carries the warning
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(500e9), 8)
+hu = os.path.join(tmp, "huge"); make_model(hu); open(os.path.join(hu, "tokenizer.json"), "w").write('{"h": 1}')
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ph = ing.ingest(hu, cache_dir=cache)
+check(ph.endswith("-Q2_K.gguf") and calls()[n0:] == ["convert", "quantize", "Q2_K"] and "WARNING: a 2-bit file made without an importance matrix may give poor answers" in out_.getvalue()
+      and "--quant Q3_K_S" in out_.getvalue() and "% larger" in out_.getvalue(), f"R1: a 500B model without a matrix is Q2_K and says plainly that it may give poor answers ({calls()[n0:]})")
+hu2 = os.path.join(tmp, "huge2"); make_model(hu2); open(os.path.join(hu2, "tokenizer.json"), "w").write('{"h": 2}')
+open(os.path.join(hu2, "imatrix.dat"), "wb").write(b"matrix")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ph2 = ing.ingest(hu2, cache_dir=cache)
+check(ph2.endswith("-Q2_K.gguf") and calls()[n0:] == ["convert", "quantize", "Q2_K", "imatrix"] and "WARNING" not in out_.getvalue(), f"R1: a 500B model with the folder's matrix passes it to Q2_K and has no warning ({calls()[n0:]})")
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
+# R2: the dense ladder can end at Q2_K: same warning
+dq = ing.pick_quant(25e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=8 * 2**30)
+dq2 = ing.pick_quant(25e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=12 * 2**30)
+check(dq2[0] == "Q2_K" and "WARNING" in dq2[1] and "the largest quant that fits" in dq2[1], "S4: the in-loop dense Q2_K pick (25B on 12 GiB) carries the warning")
+check("folder's importance matrix imatrix.dat is used" in ing.pick_quant(500e9, imatrix="/x/imatrix.dat")[1], "S3: the Q2_K start line says the folder's matrix is used")
+check(dq[0] == "Q2_K" and "WARNING" in dq[1] and ing.pick_quant(25e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=8 * 2**30, imatrix="/x/imatrix.dat")[1].count("WARNING") == 0, "R2: a dense model whose pick falls to Q2_K carries the warning (none with a matrix)")
+# R6: an old IQ3_S file is reused with a note
+old = os.path.join(tmp, "oldq"); make_model(old); open(os.path.join(old, "tokenizer.json"), "w").write('{"o": 1}')
+ing.ingest(old, quant="IQ3_S", cache_dir=cache)
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(old, quant="IQ3_S", cache_dir=cache)
+check("reusing the cached GGUF" in out_.getvalue() and "IQ3_S made without an importance matrix" in out_.getvalue() and "Q3_K_S" in out_.getvalue(), "R6: reusing an old IQ3_S file prints a note that it gave unusable output in our test")
+check(ing.BPW["Q3_K_S"] == 3.44, "R4: the Q3_K_S size figure is the measured one (the same as IQ3_S, 3.44)")
+
 ing.count_params, ing.free_bytes = real_count, real_free
 
 # C (owner 12-26): --imatrix build runs llama-imatrix on the bundled calibration text, then makes IQ3_XXS with that matrix; long, and says so
@@ -684,6 +729,108 @@ os.environ["STUB_MISS"] = "1"
 n0 = len(calls())
 check(refuses(lambda: ing.ingest(pm_, cache_dir=cache, imatrix="build"), "no data at all for layer(s) 1") and "quantize" not in calls()[n0:], "P2/Q3: a matrix that misses a layer refuses with a clear per-layer line before the quantize step")
 del os.environ["STUB_MISS"]
+# S1 (critic, 12-26): a matrix that misses a layer does not refuse a Q2_K (llama.cpp does not need one there); S2: an explicit --quant Q2_K with no matrix warns, with the server flag names too
+os.environ["STUB_MISS"] = "1"
+pq2 = big_model("S1-q2")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    r_q2 = ing.ingest(pq2, quant="Q2_K", cache_dir=cache, imatrix="build")
+check(r_q2.endswith("-Q2_K.gguf") and calls()[n0:] == "convert imatrix-build 1 c512 chunks40 quantize Q2_K imatrix".split() and "with an importance matrix built here" in out_.getvalue(),
+      f"S1: Q2_K with a built matrix that misses a layer is made, with the matrix, and the line says it is used ({calls()[n0:]})")
+# T1-T4 (critic round 4): a bad folder matrix does not stop a type that does not need one; types that ignore a matrix never get it; the record says what was passed
+os.environ["STUB_BADMATRIX"] = "1"
+pb1_ = big_model("T1-iq4"); open(os.path.join(pb1_, "imatrix.dat"), "wb").write(b"bad")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    rb1 = ing.ingest(pb1_, quant="IQ4_XS", cache_dir=cache)
+rec1 = json.load(open(rb1[:-5] + ".ingest.json"))
+check(calls()[n0:] == ["convert", "qfail-IQ4_XS-imatrix", "quantize", "IQ4_XS"] and "made again once without it" in out_.getvalue() and rec1["imatrix"] is None and rec1["imatrix_passed"] is False,
+      f"T1: IQ4_XS with a bad folder matrix is made again once without it, says so, and the record says no matrix was used ({calls()[n0:]})")
+pb2_ = big_model("T2-iq3"); open(os.path.join(pb2_, "imatrix.dat"), "wb").write(b"bad")
+check(refuses(lambda: ing.ingest(pb2_, quant="IQ3_XXS", cache_dir=cache), "llama-quantize failed"), "T3: a type that needs the matrix (IQ3_XXS) still stops with a bad matrix")
+del os.environ["STUB_BADMATRIX"]
+pb3_ = big_model("T2-q8"); open(os.path.join(pb3_, "imatrix.dat"), "wb").write(b"matrix")
+n0 = len(calls())
+rb3 = ing.ingest(pb3_, quant="Q8_0", cache_dir=cache)
+rec3 = json.load(open(rb3[:-5] + ".ingest.json"))
+check(calls()[n0:] == ["convert", "quantize", "Q8_0"] and rec3["imatrix"] is None and rec3["imatrix_passed"] is False, f"T2: Q8_0 is never given a matrix and the record does not name one ({calls()[n0:]})")
+pb4_ = big_model("T4-iq3s"); open(os.path.join(pb4_, "imatrix.dat"), "wb").write(b"matrix")
+ing.ingest(pb4_, quant="IQ3_S", cache_dir=cache)
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(pb4_, quant="IQ3_S", cache_dir=cache)
+check("reusing the cached GGUF" in out_.getvalue() and "made without an importance matrix" not in out_.getvalue(), "T4: an IQ3_S file made with a matrix is reused without the 'made without a matrix' note")
+# U1-U6 (critic round 5): the Q2_K retry says what is true; F16/BF16/F32 never get a matrix; one retry at most; a failure that is not the matrix is not retried; a default IQ3_XXS pick with a matrix that has gaps falls back to Q3_K_S
+os.environ["STUB_BADMATRIX"] = "1"
+pu1 = big_model("U1-q2"); open(os.path.join(pu1, "imatrix.dat"), "wb").write(b"bad")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ru1 = ing.ingest(pu1, quant="Q2_K", cache_dir=cache)
+rec_u1 = json.load(open(ru1[:-5] + ".ingest.json"))
+check(calls()[n0:] == ["convert", "qfail-Q2_K-imatrix", "quantize", "Q2_K"] and "WARNING: a 2-bit file made without an importance matrix" in out_.getvalue()
+      and rec_u1["imatrix"] is None and rec_u1["imatrix_passed"] is False and "WARNING" in rec_u1["quant_source"] and "is used for it" not in rec_u1["quant_source"],
+      f"U1: Q2_K with a bad folder matrix is made again without it, prints the no-matrix warning, and the record says so ({calls()[n0:]})")
+os.environ["STUB_FAILNOIMX"] = "1"
+pu3 = big_model("U3-twice"); open(os.path.join(pu3, "imatrix.dat"), "wb").write(b"bad")
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(pu3, quant="IQ4_XS", cache_dir=cache), "llama-quantize failed") and calls()[n0:] == ["convert", "qfail-IQ4_XS-imatrix", "qfail-IQ4_XS"],
+      f"U3: when the second run (without the matrix) fails too, it stops after two tries ({calls()[n0:]})")
+del os.environ["STUB_FAILNOIMX"], os.environ["STUB_BADMATRIX"]
+os.environ["STUB_QFAIL"] = "1"
+pu4 = big_model("U4-disk"); open(os.path.join(pu4, "imatrix.dat"), "wb").write(b"matrix")
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(pu4, quant="IQ4_XS", cache_dir=cache), "llama-quantize failed") and calls()[n0:] == ["convert", "qfail-IQ4_XS-imatrix"],
+      f"U4: a failure that does not name the matrix (disk full) is not run again without it ({calls()[n0:]})")
+del os.environ["STUB_QFAIL"]
+for t_ in ("F16", "BF16", "F32"):
+    pu2 = big_model("U2-" + t_); open(os.path.join(pu2, "imatrix.dat"), "wb").write(b"matrix")
+    n0 = len(calls())
+    ru2 = ing.ingest(pu2, quant=t_, cache_dir=cache)
+    check(calls()[n0:] == ["convert", "quantize", t_] and json.load(open(ru2[:-5] + ".ingest.json"))["imatrix"] is None, f"U2: {t_} is never given the folder matrix ({calls()[n0:]})")
+sys.path.insert(0, tmp)
+import importlib
+stubgguf = importlib.import_module("stubgguf")
+pu5 = big_model("U5-gap"); stubgguf.write(os.path.join(pu5, "imatrix.gguf"), ["blk.0.attn_q.weight.in_sum2", "blk.0.attn_q.weight.counts"])
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ru5 = ing.ingest(pu5, cache_dir=cache)
+rec_u5 = json.load(open(ru5[:-5] + ".ingest.json"))
+check(ru5.endswith("-Q3_K_S.gguf") and calls()[n0:] == ["convert", "quantize", "Q3_K_S"] and rec_u5["quant"] == "Q3_K_S" and rec_u5["imatrix"] is None and "has gaps" in rec_u5["quant_source"] and "layer(s) 1" in out_.getvalue(),
+      f"U5: a default IQ3_XXS pick with a folder matrix that has gaps falls back to Q3_K_S (no matrix passed), says why, and the record shows it ({calls()[n0:]})")
+pu6 = big_model("U6-gap"); stubgguf.write(os.path.join(pu6, "imatrix.gguf"), ["blk.0.attn_q.weight.in_sum2", "blk.0.attn_q.weight.counts"])
+check(refuses(lambda: ing.ingest(pu6, quant="IQ3_XXS", cache_dir=cache), "no data at all for layer(s) 1"), "U6: an explicit --quant IQ3_XXS with the same matrix still stops")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ru5b = ing.ingest(pu5, cache_dir=cache)
+check(ru5b == ru5 and calls()[n0:] == [] and "has gaps" in out_.getvalue(), f"U7: a second standalone ingest of the folder whose matrix has gaps uses the Q3_K_S file made before: no converter or quantize call ({calls()[n0:]})")
+for k_, txt_ in (("nan", "non-finite"), ("load", "failed to load imatrix"), ("meta", "missing imatrix metadata")):
+    os.environ["STUB_BADMATRIX"] = k_
+    pu8 = big_model("U8-" + k_); open(os.path.join(pu8, "imatrix.dat"), "wb").write(b"bad")
+    n0 = len(calls()); out_ = io.StringIO()
+    with contextlib.redirect_stdout(out_):
+        ing.ingest(pu8, quant="IQ4_XS", cache_dir=cache)
+    check(calls()[n0:] == ["convert", "qfail-IQ4_XS-imatrix", "quantize", "IQ4_XS"] and "about as long again" in out_.getvalue(), f"U8: the llama.cpp text '{txt_}' is a matrix failure: made again once without it ({calls()[n0:]})")
+os.environ["STUB_BADMATRIX"] = "info"
+pu9 = big_model("U9-info"); open(os.path.join(pu9, "imatrix.dat"), "wb").write(b"bad")
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(pu9, quant="IQ4_XS", cache_dir=cache), "llama-quantize failed") and calls()[n0:] == ["convert", "qfail-IQ4_XS-imatrix"],
+      f"U9: the harmless token_embd notice in the output, then an unrelated failure: not run again without the matrix ({calls()[n0:]})")
+os.environ["STUB_BADMATRIX"] = "1"
+pu10 = big_model("U10-default"); open(os.path.join(pu10, "imatrix.dat"), "wb").write(b"bad")
+check(refuses(lambda: ing.ingest(pu10, cache_dir=cache), "--quant Q3_K_S"), "U10: a default IQ3_XXS pick whose matrix llama-quantize rejects stops with the way out (--quant Q3_K_S)")
+del os.environ["STUB_BADMATRIX"]
+del os.environ["STUB_MISS"]
+pq3 = big_model("S2-q2")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(pq3, quant="Q2_K", cache_dir=cache)
+check("WARNING: a 2-bit file made without an importance matrix may give poor answers" in out_.getvalue() and "--ingest-quant" in out_.getvalue() and "--ingest-imatrix build" in out_.getvalue(),
+      "S2: an explicit --quant Q2_K without a matrix prints the warning, and names the server flags too")
+# S7: a folder matrix goes to every type llama-quantize takes it for (IQ4_XS here), the record says so
+pq4 = big_model("S7-iq4"); open(os.path.join(pq4, "imatrix.dat"), "wb").write(b"matrix")
+n0 = len(calls())
+r_q4 = ing.ingest(pq4, quant="IQ4_XS", cache_dir=cache)
+check(calls()[n0:] == ["convert", "quantize", "IQ4_XS", "imatrix"] and json.load(open(r_q4[:-5] + ".ingest.json"))["imatrix"] == "imatrix.dat", f"S7: a folder matrix is passed to IQ4_XS too, and the record names it ({calls()[n0:]})")
 os.environ.pop("STUB_NEXTN")
 del os.environ["STUB_GGUF"]
 names_ = ing.gguf_tensor_names(os.path.join(tmp, "stubgguf.py"))
@@ -722,8 +869,8 @@ n0 = len(calls())
 out_ = io.StringIO()
 with contextlib.redirect_stdout(out_):
     r_ = ing.rewrite_argv([bp])
-check(r_[0] == pb1 and calls()[n0:] == "convert imatrix-build 1 c512 chunks40 quantize IQ3_XXS imatrix".split(), f"Q1: a stale file made with --imatrix build is made again with that quant and matrix, not as IQ3_S ({calls()[n0:]})")
-check(out_.getvalue().count("is stale") == 1 and out_.getvalue().count("not used") == 0 and not [n for n in os.listdir(os.path.dirname(pb1)) if n.endswith("-IQ3_S.gguf")], "Q1: the reason is said once and no second file is left")
+check(r_[0] == pb1 and calls()[n0:] == "convert imatrix-build 1 c512 chunks40 quantize IQ3_XXS imatrix".split(), f"Q1: a stale file made with --imatrix build is made again with that quant and matrix, not as Q3_K_S ({calls()[n0:]})")
+check(out_.getvalue().count("is stale") == 1 and out_.getvalue().count("not used") == 0 and not [n for n in os.listdir(os.path.dirname(pb1)) if n.endswith("-Q3_K_S.gguf")], "Q1: the reason is said once and no second file is left")
 open(conv, "a").write("# another update\n")
 out_ = io.StringIO()
 try:
