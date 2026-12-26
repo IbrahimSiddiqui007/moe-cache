@@ -54,6 +54,12 @@ check(bool(kids), "llama-server runs as the launcher's child (%s)" % kids)
 t1 = time.time()
 import signal  # noqa: E402
 os.kill(p.pid, signal.CTRL_BREAK_EVENT)          # to the launcher's own process group: the launcher and its llama-server, never this test
+time.sleep(0.2)
+if p.poll() is None:
+    os.kill(p.pid, signal.CTRL_BREAK_EVENT)      # a second one 0.2 s later (main 12-26): it must take the second-Ctrl+C path, not the hard 0xC000013A exit.
+    print("  note: a second Ctrl+Break was sent while the launcher was still stopping")     # whether it ESCALATED (force-stopped a hung server) is not
+else:                                            # shown here: Granite's server stops in about 0.2 s; the escalation itself is the Ctrl+C path's
+    print("  note: the launcher had ended before the second Ctrl+Break")                  # (lau1787_break_test: the handler raises again on every call)
 try:
     p.wait(timeout=60)
 except subprocess.TimeoutExpired:

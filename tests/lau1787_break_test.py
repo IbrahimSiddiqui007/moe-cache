@@ -23,6 +23,11 @@ try:
 except KeyboardInterrupt:
     raised = True
 check(raised, "the handler raises KeyboardInterrupt: the Ctrl+C path (stop, wait, exit line, atexit)")
+try:
+    s.set[21](21, None); raised2 = False
+except KeyboardInterrupt:
+    raised2 = True
+check(raised2, "a second Ctrl+Break raises again: the second-Ctrl+C escalation path gets it (the escalation itself is that path's, not tested live)")
 class NoBreak:
     def signal(self, n, h): raise AssertionError("must not be called")
 check(mc.win_break_as_ctrl_c(NoBreak()) is False, "no SIGBREAK in the signal module (Linux, macOS): nothing set")
