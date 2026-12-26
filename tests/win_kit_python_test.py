@@ -110,5 +110,16 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(kit, "python", "VERSION"), "w").write("..\\..\\x\r\n")
     check(od_.installed_kit_python(kit) is None, "installed_kit_python: a VERSION that is not a Python version is not used (no path from it)")
 
+import moe_cache_update as up_  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    lay = {"kind": "windows", "root": d}
+    check(up_.new_python(lay) == sys.executable, "update: a kit without python\\ is checked with the running Python")
+    os.makedirs(os.path.join(d, "kit", "python")); open(os.path.join(d, "kit", "python", "VERSION"), "w").write("3.15.3\r\n")
+    inst = os.path.join(d, "python", "3.15.3"); os.makedirs(inst); open(os.path.join(inst, "python.exe"), "w").write("x")
+    check(up_.new_python(lay) == sys.executable, "update: an installed copy without its complete marker is not used")
+    open(os.path.join(inst, ".moe-cache-complete"), "w").write("3.15.3")
+    check(up_.new_python(lay) == os.path.join(inst, "python.exe"), "update: the new kit's modules are imported with the new kit's own Python")
+    check(up_.new_python({"kind": "linux"}) == sys.executable, "update: Linux keeps the running Python")
+
 print("win_kit_python tests: all passed" if not fails else f"win_kit_python tests: {fails} FAILED")
 sys.exit(1 if fails else 0)

@@ -325,8 +325,8 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $v -notmatch '^moe-cache ') { throw "own Python: the moe-cache command does not run with no Python on the PATH ($LASTEXITCODE): $v" }
             # the command runs on the installed copy, not the kit's python\: with the kit's python.exe moved away for one call it still runs
             Rename-Item "$root\kit\python\python.exe" "python.exe.off"
-            $v1 = (& $shim --version 2>&1) -join "`n"; $rc1 = $LASTEXITCODE
-            Rename-Item "$root\kit\python\python.exe.off" "python.exe"
+            try { $v1 = (& $shim --version 2>&1) -join "`n"; $rc1 = $LASTEXITCODE }
+            finally { Rename-Item "$root\kit\python\python.exe.off" "python.exe" }
             if ($rc1 -ne 0 -or $v1 -notmatch '^moe-cache ') { throw "own Python: without the kit's python.exe the command does not run, so it was not using the installed copy ($rc1): $v1" }
             # the installed copy itself: its ._pth reaches kit\bin and kit\planner; ssl and ctypes load; the page's child (pythonw) is the installed copy
             $sx = (& $py -c "import sys, ssl, ctypes, moe_cache_on_demand as o, gguf_plan; print(sys.executable); print(o.pythonw())" 2>&1) -join "`n"

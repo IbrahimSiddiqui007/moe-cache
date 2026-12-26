@@ -105,6 +105,20 @@ def new_bin_dir(layout):
     return os.path.join(layout["prefix"], "current", "bin") if layout["kind"] == "linux" else os.path.join(layout["root"], "kit", "bin")
 
 
+def new_python(layout):
+    """The Python that runs the NEW kit: on Windows the kit's own Python as install.ps1 copied it (<root>\\python\\<VERSION>\\, marked complete;
+    PACKAGING-1753), else the one running this update (an older kit without python\\, Linux)."""
+    if layout.get("kind") == "windows":
+        try:
+            v = open(os.path.join(layout["root"], "kit", "python", "VERSION"), encoding="utf-8").read().strip()
+        except OSError:
+            v = ""
+        d = os.path.join(layout["root"], "python", v)
+        if re.fullmatch(r"3\.[0-9]+\.[0-9]+", v) and os.path.isfile(os.path.join(d, ".moe-cache-complete")) and os.path.isfile(os.path.join(d, "python.exe")):
+            return os.path.join(d, "python.exe")
+    return sys.executable
+
+
 def verify_new(layout, tag, command, run=subprocess.run):
     """After the swap, without a model: the moe-cache command prints the new version, and the launcher modules import from the new folder alone
     (the same check tools/make_windows_kit.sh makes on the kit). Returns '' when fine, else what is wrong."""
@@ -115,7 +129,7 @@ def verify_new(layout, tag, command, run=subprocess.run):
         # RELEASE-1381: line 1 is 'moe-cache X.Y.Z'; 0.3.8 - 0.3.9.2 put the commit on that line, as ' (commit abc123456)'
         if r.returncode or not got or not re.fullmatch(re.escape(want) + r"( \(commit [0-9a-f]{7,40}(-dirty)?\))?", got[0]):
             return f"`{command} --version` printed {got or r.stderr.strip()[-120:]}, expected '{want}'"
-        r = run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, sys.argv[1]); import {KIT_MODULES}", new_bin_dir(layout)],
+        r = run([new_python(layout), "-I", "-c", f"import sys; sys.path.insert(0, sys.argv[1]); import {KIT_MODULES}", new_bin_dir(layout)],
                 capture_output=True, text=True, timeout=120)
         if r.returncode:
             return "a launcher module does not import from the new folder: " + (r.stderr.strip().splitlines() or ["?"])[-1]
