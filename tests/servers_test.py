@@ -74,26 +74,50 @@ def req(path, body=None):
             return x.status, x.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
-def wait_ready(port, t=30):
-    end = time.time() + t
+def wait_ready(port, t=60):
+    """TEST-1819: 60 s (was 30): on a busy machine the fake's Python start alone took most of 30 s. False as soon as the server left the list (it exited)."""
+    end, seen = time.time() + t, False
     while time.time() < end:
         m = {x["port"]: x for x in json.loads(req("/api/servers")[1])["managed"]}
         if port in m and m[port]["state"] == "ready":
             return True
+        if port in m:
+            seen = True
+        elif seen:
+            return False                   # it was listed and is gone: the fake exited (its port was taken after free_port() picked it)
         time.sleep(0.3)
     return False
 
+def start_ready(path, model, port, tries=3):
+    """TEST-1819 (rule 8): free_port() closes the socket it picked, so another job may bind that port before the fake does; the fake then exits and the
+    server drops off the list (seen 12-26 under load: KeyError at the 'started here' check). Start, and on a miss retry on a fresh port (at most 3 tries).
+    -> (status, body, port actually used). A miss prints the fake's argv file so a failure says what ran."""
+    for i in range(tries):
+        st, body = req(path, {"model": model, "port": port})
+        if st != 200:
+            return st, body, port
+        if wait_ready(port):
+            return st, body, port
+        argv = os.path.join(TMP, f"argv-{port}.json")
+        print(f"  note server on {port} did not get ready (try {i + 1} of {tries}); fake argv: {open(argv).read() if os.path.exists(argv) else 'not written (it never started)'}")
+        req("/api/servers/stop", {"port": port}) if path != "/api/start" else req("/api/stop", {})
+        port = free_port()
+        ui.PEEK_PORTS = list(ui.PEEK_PORTS) + [port]
+    return st, body, None
+
 check(json.loads(req("/api/servers")[1])["managed"] == [], "no server: nothing managed")
-st, body = req("/api/start", {"model": alpha, "port": P1})
-check(st == 200 and wait_ready(P1), f"main server ready on {P1}")
+st, body, P1 = start_ready("/api/start", alpha, P1)
+check(st == 200 and P1 is not None, f"main server ready on {P1}")
 st, body = req("/api/servers/start", {"model": beta, "port": P1})
 check(st == 400 and "another server of this page" in body, "a second server on the main server's port: refused")
-st, body = req("/api/servers/start", {"model": beta, "port": P2})
-check(st == 200 and wait_ready(P2), f"a second server starts on {P2} and gets ready")
+_P2_taken = P2
+st, body, P2 = start_ready("/api/servers/start", beta, P2)
+check(st == 200 and P2 is not None, f"a second server starts on {P2} and gets ready")
+check(P2 != _P2_taken, f"...after its first port {_P2_taken} was taken by another program, on a fresh port (TEST-1819: the test recovers from the race)")
 m = {x["port"]: x for x in json.loads(req("/api/servers")[1])["managed"]}
 check(set(m) == {P1, P2} and m[P1]["main"] and not m[P2]["main"] and "Beta" in m[P2]["model"], f"managed list: main and extra ({[(p, x['main'], x['state']) for p, x in m.items()]})")
-st, body = req("/api/servers/start", {"model": gamma, "port": P3})
-check(st == 200, "a third server (the second extra) is allowed")
+st, body, P3 = start_ready("/api/servers/start", gamma, P3)
+check(st == 200 and P3 is not None, "a third server (the second extra) is allowed")     # ready, so the fourth below meets two live extras (TEST-1819)
 st, body = req("/api/servers/start", {"model": delta, "port": free_port()})
 check(st == 400 and "at most 2" in body, "a fourth server is refused")
 check(req("/api/servers/start", {"model": "/etc/passwd", "port": free_port()})[0] == 400, "an unlisted model is refused (the same checks as Start)")
@@ -128,7 +152,8 @@ fp = fo.server_address[1]
 ui.PEEK_PORTS = [P1, P2, P3, fp]
 sv = json.loads(req("/api/servers")[1])["servers"]
 by = {x["port"]: x for x in sv}
-check(fp in by and not by[fp]["started_here"] and by[P2]["started_here"] and by[P1]["started_here"], "servers: the page's own are marked started here, the foreign one is not")
+check(fp in by and not by[fp]["started_here"] and by.get(P2, {}).get("started_here") and by.get(P1, {}).get("started_here"),
+      f"servers: the page's own are marked started here, the foreign one is not (listed: {sorted(by)})")
 st, body = chat(fp)
 check(st == 200 and "foreign says hi" in body, "chat with a server started elsewhere that wants no key")
 Foreign.keyed = True
