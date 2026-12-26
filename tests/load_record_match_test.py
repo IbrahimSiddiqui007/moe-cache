@@ -120,7 +120,9 @@ check("buffers" not in m_b and r_b["gpu_compute_mib"]["source"] == "constant" an
       and "was skipped" in r_b["gpu_compute_mib"]["why"], f"a load of another build is skipped and the compute row says so ({r_b['gpu_compute_mib']['why']})")
 check("another llama.cpp build" in t_b.get("record_miss", ""), "...and the plan carries the reason for the plan file")
 m_st = mc.measured_loads(A, LS, TWIN, 32768, False, _M(), False, False, None, "room")      # the stock engine, same build: the plugin load's buffers match
-check(m_st.get("buffers", {}).get(2048, {}).get("compute_mib") == 660.0, "the same build with the stock engine finds the plugin load's buffers (the engine is no key)")
+_b = m_st.get("buffers", {}).get(2048, {})
+check(_b.get("compute_mib") == 660.0 + 660.0 * 0.8 and (_b.get("buffer_forecast") or {}).get("raw_mib") == 660.0,
+      f"the same build with the stock engine finds the plugin load's buffers (the engine is no key), but as a forecast: 660 + max(80 %, 450 MiB) (LAUNCHER-1784: another engine's compute is not this one's) ({_b.get('compute_mib')})")
 
 # ---- 3. a missing load ----
 c3 = fresh_cache()
