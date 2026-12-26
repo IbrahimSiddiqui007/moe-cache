@@ -373,6 +373,33 @@ check(pb2.endswith("-IQ3_XXS.gguf") and calls()[n0:] == ["convert", "quantize", 
 big2 = os.path.join(tmp, "big2"); make_model(big2); open(os.path.join(big2, "tokenizer.json"), "w").write('{"b": 2}')
 n0 = len(calls())
 check(refuses(lambda: ing.ingest(big2, quant="IQ3_XXS", cache_dir=cache), "importance matrix") and len(calls()) == n0 and ing.hash_inputs(big2, os.path.join(cache, "models"), memo_only=True) is None, "an explicit IQ3_XXS without a matrix refuses before hashing or converting")
+# R1 (critic, 12-26): above 300B the folder's matrix is passed to Q2_K (not silently dropped); without one the pick carries the warning
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(500e9), 8)
+hu = os.path.join(tmp, "huge"); make_model(hu); open(os.path.join(hu, "tokenizer.json"), "w").write('{"h": 1}')
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ph = ing.ingest(hu, cache_dir=cache)
+check(ph.endswith("-Q2_K.gguf") and calls()[n0:] == ["convert", "quantize", "Q2_K"] and "WARNING: a 2-bit file made without an importance matrix may give poor answers" in out_.getvalue()
+      and "--quant Q3_K_S" in out_.getvalue() and "% larger" in out_.getvalue(), f"R1: a 500B model without a matrix is Q2_K and says plainly that it may give poor answers ({calls()[n0:]})")
+hu2 = os.path.join(tmp, "huge2"); make_model(hu2); open(os.path.join(hu2, "tokenizer.json"), "w").write('{"h": 2}')
+open(os.path.join(hu2, "imatrix.dat"), "wb").write(b"matrix")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ph2 = ing.ingest(hu2, cache_dir=cache)
+check(ph2.endswith("-Q2_K.gguf") and calls()[n0:] == ["convert", "quantize", "Q2_K", "imatrix"] and "WARNING" not in out_.getvalue(), f"R1: a 500B model with the folder's matrix passes it to Q2_K and has no warning ({calls()[n0:]})")
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
+# R2: the dense ladder can end at Q2_K: same warning
+dq = ing.pick_quant(25e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=8 * 2**30)
+check(dq[0] == "Q2_K" and "WARNING" in dq[1] and ing.pick_quant(25e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=8 * 2**30, imatrix="/x/imatrix.dat")[1].count("WARNING") == 0, "R2: a dense model whose pick falls to Q2_K carries the warning (none with a matrix)")
+# R6: an old IQ3_S file is reused with a note
+old = os.path.join(tmp, "oldq"); make_model(old); open(os.path.join(old, "tokenizer.json"), "w").write('{"o": 1}')
+ing.ingest(old, quant="IQ3_S", cache_dir=cache)
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(old, quant="IQ3_S", cache_dir=cache)
+check("reusing the cached GGUF" in out_.getvalue() and "IQ3_S made without an importance matrix" in out_.getvalue() and "Q3_K_S" in out_.getvalue(), "R6: reusing an old IQ3_S file prints a note that it gave unusable output in our test")
+check(ing.BPW["Q3_K_S"] == 3.44, "R4: the Q3_K_S size figure is the measured one (the same as IQ3_S, 3.44)")
+
 ing.count_params, ing.free_bytes = real_count, real_free
 
 # C (owner 12-26): --imatrix build runs llama-imatrix on the bundled calibration text, then makes IQ3_XXS with that matrix; long, and says so
