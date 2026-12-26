@@ -14,7 +14,7 @@ The quant follows the model size (the start line prints the rule that picked it)
 2-bit (Q2_K, no importance matrix needed; where "much larger" starts is an assumption, 300B); a dense model of 20-35B parameters takes the largest of 4-bit down to
 2-bit that fits the GPU memory without spilling (3-bit when the memory is unknown); a source already packed as MXFP4 (GPT-OSS) is kept as its native MXFP4 file.
 --imatrix build (MOE_CACHE_INGEST_IMATRIX=build; --ingest-imatrix build on server) builds the matrix with llama-imatrix on a small calibration text first (long; the time is printed) so the 3-bit pick can be IQ3_XXS; --quant or MOE_CACHE_INGEST_QUANT overrides and says so; on `server` / `learn` / `pack` the flag is --ingest-quant.
-Needs: python3 with numpy, torch, safetensors, transformers and gguf (the converter's own requirements), the converter script (MOE_CACHE_CONVERT, or found
+Needs: python3 with numpy, torch, transformers and gguf (the converter's own requirements), the converter script (MOE_CACHE_CONVERT, or found
 next to llama-server / in ~/llama.cpp) and llama-quantize (MOE_CACHE_QUANTIZE, or next to llama-server, or on PATH)."""
 import hashlib, json, os, re, shutil, struct, subprocess, sys, time
 
@@ -25,51 +25,19 @@ DENSE_MIN_B, DENSE_MAX_B = 20.0, 35.0     # the dense-model exception: the quant
 DENSE_OVERHEAD_GIB = 3.0                  # ASSUMED: GPU memory the context and compute buffers take besides the weights
 LADDER = ["IQ4_XS", "IQ3_S", "Q2_K"]
 # llama.cpp refuses these types without an importance matrix (tensor_requires_imatrix in llama-quant.cpp): never made without one
-IMATRIX_TYPES = {"IQ3_XXS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ1_S", "IQ1_M", "Q2_K_S"}
-DEQUANT_METHODS = {"fp8", "mxfp8", "fbgemm_fp8", "compressed-tensors", "modelopt", "bitnet"}      # the converter dequantizes these itself
+IMATRIX_TYPES = {"IQ3_XXS", "IQ3_XS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ1_S", "IQ1_M", "Q2_K_S"}
+PACKED_METHODS = ("compressed-tensors", "modelopt", "modelopt_mixed", "bitnet", "gptq")      # sources whose parameter count is estimated from packed tensors
 WIN_MEMO_MIN = 64 << 20                   # Windows: st_ctime is the creation time, so a file under this size is hashed again each time (cheap)
 TMP_MAX_AGE = 24 * 3600
-CALIBRATION = """\
-The harbour town woke slowly. Fishing boats knocked against the quay while gulls argued over the discarded nets, and the baker, already two hours into her day, propped the shop door open to let the smell of warm bread drift down the cobbled street. "You are early," she told the first customer, a schoolteacher carrying a bag of marked exercise books. "So is the weather," he said, nodding at the clouds gathering over the headland. Neither of them mentioned the letter that had arrived the evening before, though both had read it twice.
+IMATRIX_CTX, IMATRIX_CHUNKS = 512, 40      # llama-imatrix: 512-token chunks (its default), at most 40 of them (about 20,000 tokens) so the build time stays bounded
+IMATRIX_MIN_TOKENS = 2 * IMATRIX_CTX         # llama-imatrix refuses a text under two chunks ("you need at least 1024 tokens")
+CALIB_MIN_CHARS = 4 * IMATRIX_MIN_TOKENS     # a file under this is refused before anything is converted (4 characters per token is the usual English figure; the check is an estimate)
 
-def merge_sorted(left, right):
-    result, i, j = [], 0, 0
-    while i < len(left) and j < len(right):
-        if left[i] <= right[j]:
-            result.append(left[i]); i += 1
-        else:
-            result.append(right[j]); j += 1
-    result.extend(left[i:]); result.extend(right[j:])
-    return result
 
-static int ring_push(struct ring *r, const void *data, size_t n) {
-    if (r->used + n > r->cap) return -1;
-    size_t first = r->cap - r->head;
-    if (n <= first) memcpy(r->buf + r->head, data, n);
-    else { memcpy(r->buf + r->head, data, first); memcpy(r->buf, (const char *)data + first, n - first); }
-    r->head = (r->head + n) % r->cap; r->used += n;
-    return 0;
-}
-
-{"name": "weather-report", "units": "metric", "readings": [{"city": "Lisbon", "temp": 21.4, "humidity": 0.62}, {"city": "Oslo", "temp": 3.9, "humidity": 0.81}], "updated": "2026-03-14T09:30:00Z"}
-
-Question: A train leaves a station at 9:15 and travels 180 kilometres at an average speed of 72 kilometres per hour. When does it arrive?
-Answer: The journey takes 180 / 72 = 2.5 hours, which is two hours and thirty minutes, so the train arrives at 11:45.
-
-Photosynthesis converts light energy into chemical energy. In the chloroplast, chlorophyll absorbs red and blue light, splitting water and releasing oxygen, while the Calvin cycle uses the stored energy to fix carbon dioxide into sugars. The rate depends on light intensity, temperature and the availability of water, and it falls sharply when leaf pores close during drought.
-
-Dear colleagues, thank you for the careful review of the quarterly plan. Three points need a decision before Friday: the order of the two migrations, the owner of the monitoring work, and whether the launch can slip a week without affecting the contract. Please reply with your preference and any risks you see; I will summarise the answers on Thursday evening.
-
-La biblioteca abría sus puertas a las nueve, y desde esa hora los estudiantes llenaban las mesas largas del salón principal. Der Zug nach Hamburg fährt pünktlich um acht Uhr ab, und das Frühstück im Speisewagen ist ausgezeichnet. 今日は天気がよいので、公園まで散歩に行きましょう。
-
-| item | count | price |
-|------|-------|-------|
-| bolts | 120 | 0.35 |
-| washers | 400 | 0.05 |
-| brackets | 36 | 1.80 |
-
-Step 1: preheat the oven to 190 degrees. Step 2: whisk two eggs with sugar until pale, then fold in the flour and a pinch of salt. Step 3: bake for twenty-five minutes, until a skewer comes out clean. Let the cake rest before slicing, and serve with cream or fresh berries.
-"""
+def calibration_text():
+    """The bundled calibration text (bin/moe_cache_ingest_calib.py, about 30,000 tokens), imported only when an importance matrix is built."""
+    import moe_cache_ingest_calib
+    return moe_cache_ingest_calib.TEXT + "\n"
 
 # quant -> bits per weight (llama.cpp's own figures, for the disk estimate only)
 BPW = {"IQ4_XS": 4.25, "Q4_K_M": 4.85, "Q4_K_S": 4.58, "IQ3_XXS": 3.06, "IQ3_S": 3.44, "Q3_K_M": 3.91, "Q2_K": 2.63, "Q5_K_M": 5.69, "Q6_K": 6.56, "Q8_0": 8.5}
@@ -157,7 +125,8 @@ def safetensors_header(fn):
 
 def count_params(folder, files, method=None):
     """(parameter count, bytes in the files) from the headers. MXFP4: a U8 "_blocks" tensor holds two weights per byte; scale tensors are not counted. For
-    compressed-tensors / modelopt sources the packed weights are estimated (I32 x8, U8 x2): the count is then an estimate and says so at the start."""
+    packed sources the packed weights are estimated: compressed-tensors / modelopt / modelopt_mixed (I32 x8, U8 x2), bitnet (U8 x4: four ternary weights per
+    byte, as the converter unpacks them), gptq (qweight I32 x8, 4-bit assumed; qzeros and g_idx are not weights). The count is then an estimate and says so at the start."""
     n = 0
     for fn in files:
         for name, t in safetensors_header(os.path.join(folder, fn)).items():
@@ -165,15 +134,15 @@ def count_params(folder, files, method=None):
             for d in t["shape"]:
                 k *= d
             dt = t.get("dtype")
-            if "scale" in name and name.split(".")[-1] != "weight":
+            if ("scale" in name and name.split(".")[-1] != "weight") or (method == "gptq" and name.endswith(("qzeros", "g_idx"))):
                 k = 0
             elif dt == "U8" and name.endswith("_blocks"):
                 k *= 2
-            elif method in ("compressed-tensors", "modelopt"):
-                if dt == "I32" and name.endswith("weight_packed"):
+            elif method in PACKED_METHODS:
+                if dt == "I32" and name.endswith(("weight_packed", "qweight")):
                     k *= 8
                 elif dt == "U8" and name.endswith("weight"):
-                    k *= 2
+                    k *= 4 if method == "bitnet" else 2
             n += k
     return n, sum(os.path.getsize(os.path.join(folder, fn)) for fn in files)
 
@@ -200,6 +169,22 @@ def converter_architectures(script):
             continue
         for m in re.finditer(r"\.register\(([^)]*)\)", src):
             out.update(re.findall(r"[\"']([A-Za-z0-9_]+)[\"']", m.group(1)))
+    return out
+
+
+def converter_quant_methods(script):
+    """The quantization_config.quant_method values the converter unpacks itself (`quant_method == "fp8"`, `quant_method in ("modelopt", "modelopt_mixed")` ...), read as text from
+    the script and its conversion/ folder like the architectures: what this llama.cpp can take is what its own code says, not a list kept here."""
+    out = set()
+    for fn in converter_files(script):
+        if os.sep + "gguf-py" + os.sep in fn:
+            continue
+        try:
+            src = open(fn, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        for m in re.finditer(r"quant_method(?:[\"']\))?\s*(?:==\s*[\"']([\w-]+)[\"']|in\s*\(([^)]*)\))", src):
+            out.update([m.group(1)] if m.group(1) else re.findall(r"[\"']([\w-]+)[\"']", m.group(2)))
     return out
 
 
@@ -339,19 +324,21 @@ def memo_trusted(st, m, windows=None):
     return not ((os.name == "nt" if windows is None else windows) and st.st_size < WIN_MEMO_MIN)
 
 
-def hash_inputs(folder, cache_models, memo_only=False):
+def hash_inputs(folder, cache_models, memo_only=False, windows=None):
     """({file: sha256}, key): the SHA-256 of every input file and the key = SHA-256 of their (name, sha) list. A hash is remembered (see memo_trusted) so a second
-    run does not read 100 GB again; a changed file is hashed again. memo_only: never read a file; None when one would have to be hashed."""
+    run does not read 100 GB again; a changed file is hashed again. memo_only: never read a big file; None when one would have to be hashed. On Windows the small
+    files (under WIN_MEMO_MIN) are hashed even then: they are never trusted from the memo, and hashing them is cheap, so they must not count as a miss."""
+    win = (os.name == "nt") if windows is None else windows
     memo_fn = os.path.join(cache_models, ".hash-memo.json")
     try:
         memo = json.load(open(memo_fn))
     except (OSError, ValueError):
         memo = {}
     names = input_files(folder)
-    todo = [n for n in names if not memo_trusted(os.stat(os.path.join(folder, n)), memo.get(os.path.abspath(os.path.join(folder, n))))]
-    if todo and memo_only:
+    todo = [n for n in names if not memo_trusted(os.stat(os.path.join(folder, n)), memo.get(os.path.abspath(os.path.join(folder, n))), win)]
+    if memo_only and any(not (win and os.path.getsize(os.path.join(folder, n)) < WIN_MEMO_MIN) for n in todo):
         return None
-    if todo:
+    if todo and not memo_only:
         tot = sum(os.path.getsize(os.path.join(folder, n)) for n in todo)
         if tot > (1 << 30):
             say(f"moe-cache ingest: hashing {tot / GIB:.1f} GiB of input files (SHA-256; the first time only: later runs reuse the hashes while the files are unchanged)")
@@ -364,7 +351,7 @@ def hash_inputs(folder, cache_models, memo_only=False):
             continue
         out[n] = sha256_file(p)
         memo[os.path.abspath(p)] = [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns, out[n]]
-    if todo:
+    if todo and not memo_only:
         try:
             os.makedirs(cache_models, exist_ok=True)
             tmp = memo_fn + f".{os.getpid()}"
@@ -403,12 +390,15 @@ def check_cached(out_fn, meta_fn, verify, tools=None):
     return meta, "ok"
 
 
-def lock(path):
-    """One ingest per model at a time: an exclusive OS lock on the file (flock; msvcrt.locking on Windows), held until unlock(). The system drops it when the owner dies,
-    so there is no stale lock to take over and no race. The file stays in place (removing it would let two runs lock two different files). Returns the open file."""
-    f = open(path, "a+")
+def lock(path, windows=None):
+    """One ingest per model at a time: an exclusive OS lock on the first byte of the file (flock; msvcrt.locking on Windows), held until unlock(). The system drops it when the
+    owner dies, so there is no stale lock to take over and no race. The file stays in place (removing it would let two runs lock two different files). The pid is written
+    at offset 8, outside the locked byte: Windows locks are mandatory, so reading a locked byte fails. Returns the open file."""
+    win = (os.name == "nt") if windows is None else windows
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    f = os.fdopen(fd, "r+b")
     try:
-        if os.name == "nt":
+        if win:
             import msvcrt
             f.seek(0)
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
@@ -416,23 +406,35 @@ def lock(path):
             import fcntl
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        f.seek(0)
-        who = f.read().strip()
+        who = ""
+        try:
+            f.seek(8)
+            who = f.read().decode("ascii", "replace").strip()
+        except OSError:
+            pass
         f.close()
-        raise Refuse(f"another ingest of this model is running" + (f" (pid {who})" if who.isdigit() else "") + f" ({path}); wait for it, then run again")
-    f.seek(0)
+        raise Refuse("another ingest of this model is running" + (f" (pid {who})" if who.isdigit() else "") + f" ({path}); wait for it, then run again")
+    f.seek(8)
     f.truncate()
-    f.write(str(os.getpid()))
+    f.write(str(os.getpid()).encode())
     f.flush()
     return f
 
 
-def unlock(f):
+def unlock(f, windows=None):
+    win = (os.name == "nt") if windows is None else windows
     try:
-        f.seek(0)
+        f.seek(8)
         f.truncate()
     except OSError:
         pass
+    if win:
+        try:
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)       # unlock before close, as the msvcrt documentation asks
+        except (OSError, ImportError):
+            pass
     f.close()                                     # closing drops the OS lock
 
 
@@ -496,12 +498,12 @@ def check_python(py, conv):
     try:
         r = subprocess.run([py, conv, "--help"], env=converter_env(conv), capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise Refuse(f"{py} cannot run the converter ({e}); set MOE_CACHE_INGEST_PYTHON (or --ingest-python) to a python that has numpy, torch, safetensors, transformers and gguf")
+        raise Refuse(f"{py} cannot run the converter ({e}); set MOE_CACHE_INGEST_PYTHON (or --ingest-python) to a python that has numpy, torch, transformers and gguf")
     if r.returncode != 0:
         m = re.search(r"No module named '([A-Za-z0-9_.]+)'", r.stderr or "")
         what = f"lacks the Python package {m.group(1)}" if m else "failed on its own start (" + ((r.stderr or "").strip().splitlines() or ["no message"])[-1][:160] + ")"
         raise Refuse(f"the Python {py} {what}, which the converter needs; set MOE_CACHE_INGEST_PYTHON (or --ingest-python) to a python that has numpy, torch, "
-                     "safetensors, transformers and gguf (llama.cpp's requirements/requirements-convert_hf_to_gguf.txt lists them)")
+                     "transformers and gguf (llama.cpp's requirements/requirements-convert_hf_to_gguf.txt lists them)")
 
 
 def find_cached(dest, stem, lookup_only):
@@ -529,19 +531,20 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
         raise Refuse(f"{folder}/config.json has no \"architectures\" entry, so the architecture cannot be detected")
     method = quantization_method(cfg)
     native = method == "mxfp4"
-    if method and not native and method not in DEQUANT_METHODS:
-        raise Refuse(f"the weights are already quantized by the source ({method}) in a form the converter cannot unpack; only unquantized (bf16, f16, f32), FP8, "
-                     "compressed-tensors, modelopt and MXFP4 sources can be ingested. Use a GGUF of this model, or the unquantized weights")
     params, nbytes = count_params(folder, files, method)
     imx = find_imatrix(folder)
-    build = (imatrix or os.environ.get("MOE_CACHE_INGEST_IMATRIX")) == "build" and not imx
-    if (imatrix or os.environ.get("MOE_CACHE_INGEST_IMATRIX")) not in (None, "", "build"):
+    mode = imatrix or os.environ.get("MOE_CACHE_INGEST_IMATRIX")
+    if mode not in (None, "", "build"):
         raise Refuse("--imatrix takes only `build` (build an importance matrix with llama-imatrix); a matrix the folder ships (imatrix.dat) is used by itself")
+    build = mode == "build" and not imx
     explicit = quant or os.environ.get("MOE_CACHE_INGEST_QUANT")
     if native:
         q, why = "MXFP4", "the source is already MXFP4: kept as its native MXFP4 file (no requantization)"
         if explicit:
             say(f"moe-cache ingest: --quant {explicit} ignored: an MXFP4 source is kept as its native MXFP4 file")
+        if build:
+            say("moe-cache ingest: --imatrix build ignored: an MXFP4 source is kept as its native file and is not requantized")
+            build = False
     else:
         q, why = pick_quant(params, quant, os.environ.get("MOE_CACHE_INGEST_QUANT"), cfg, None if explicit else gpu_bytes(), imx, build)
         if build and q not in IMATRIX_TYPES:
@@ -549,12 +552,12 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
             build = False
         if q in IMATRIX_TYPES and not imx and not build:
             raise Refuse(f"{q} is a type llama.cpp makes only with an importance matrix, and {folder} ships none (imatrix.dat or *.imatrix); choose another quant "
-                         "(--quant IQ3_S, Q3_K_M, IQ4_XS, ...) or put the matrix in the folder")
+                         "(--quant IQ3_S, Q3_K_M, IQ4_XS, ...), put the matrix in the folder, or let this tool build one (--imatrix build)")
     if q not in BPW and q not in {"F16", "BF16", "Q8_0", "MXFP4"}:
         say(f"moe-cache ingest: note: quant {q} is not in the size table; the disk estimate uses 8.5 bits per weight")
     cache = os.path.abspath(cache_dir or default_cache_dir())
     models = os.path.join(cache, "models")
-    say(f"moe-cache ingest: {os.path.basename(folder)}: architecture {arch}, {params / 1e9:.2f}B parameters" + (" (estimated from packed weights)" if method in ("compressed-tensors", "modelopt") else "")
+    say(f"moe-cache ingest: {os.path.basename(folder)}: architecture {arch}, {params / 1e9:.2f}B parameters" + (" (estimated from packed weights)" if method in PACKED_METHODS else "")
         + f", {nbytes / GIB:.1f} GiB of safetensors")
     say(f"moe-cache ingest: quant {q}: {why}")
     stem = f"{model_stem(cfg, folder)}-{q}"
@@ -568,21 +571,15 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
     if imx:
         tools["imatrix_sha256"] = None            # filled below once the matrix is hashed with the other inputs
     calib = None
-    im_tool = None
     if build:
         calib = os.environ.get("MOE_CACHE_INGEST_CALIBRATION")
         if calib and not os.path.isfile(calib):
             raise Refuse(f"MOE_CACHE_INGEST_CALIBRATION={calib} is not a file")
-        tools["calibration_sha256"] = sha256_file(calib) if calib else hashlib.sha256(CALIBRATION.encode()).hexdigest()
-        exe = "llama-imatrix" + (".exe" if os.name == "nt" else "")
-        sib = os.path.join(os.path.dirname(qz), exe) if qz and not os.environ.get("MOE_CACHE_IMATRIX") else None      # the same build as the quantize tool
-        im_tool = sib if sib and os.path.isfile(sib) else find_tool("MOE_CACHE_IMATRIX", exe, "llama-imatrix")
-        if not im_tool:
-            raise Refuse("--imatrix build needs llama-imatrix: set MOE_CACHE_IMATRIX=/path/llama-imatrix, or put it next to llama-quantize or on the PATH")
-        tools["imatrix_tool_sha256"] = sha256_file(im_tool)
-        eta = max(1, round(5 + params / 1e9 * 0.5))
-        say(f"moe-cache ingest: --imatrix build: llama-imatrix will run on a small bundled calibration text ({'your file ' + calib if calib else 'a few KB of mixed text and code'}) over the bf16 GGUF before the quantize step. "
-            f"This is LONG: a guess of about {eta} min extra for {params / 1e9:.0f}B parameters on a CPU, much longer when the bf16 file does not fit in RAM")
+        text = open(calib, encoding="utf-8", errors="replace").read() if calib else calibration_text()
+        if len(text) < CALIB_MIN_CHARS:
+            raise Refuse(f"the calibration text{' ' + calib if calib else ''} is only {len(text)} characters (about {len(text) // 4} tokens); llama-imatrix needs at least "
+                         f"{IMATRIX_MIN_TOKENS} tokens (two chunks of {IMATRIX_CTX}) and refuses less, so it would fail after the whole conversion. Use a longer text")
+        tools["calibration_sha256"] = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
     # the cache first: nothing is hashed or checked for tools when the hashes are remembered and the GGUF is there (a moved llama.cpp must not lose a made GGUF)
     known = None if force else hash_inputs(folder, models, memo_only=True)
     if known:
@@ -602,7 +599,7 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
         raise Refuse(f"{folder} is not ingested yet (a first run hashes {nbytes / GIB:.0f} GiB of inputs, converts and quantizes, which takes long): run `moe_cache.py ingest {folder}` first")
     if not conv:
         raise Refuse("no converter found. It is llama.cpp's convert_hf_to_gguf.py: set MOE_CACHE_CONVERT=/path/convert_hf_to_gguf.py, or keep a llama.cpp "
-                     "checkout in ~/llama.cpp (it needs python3 with numpy, torch, safetensors, transformers and gguf; the checkout's requirements.txt lists them)")
+                     "checkout in ~/llama.cpp (it needs python3 with numpy, torch, transformers and gguf; the checkout's requirements.txt lists them)")
     kn = converter_architectures(conv)
     if not kn:
         raise Refuse(f"could not read the list of architectures from the converter {conv} (no @ModelBase.register lines in it or in its conversion/ folder); "
@@ -610,8 +607,26 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
     if arch not in kn:
         raise Refuse(f"the architecture {arch} (from config.json) is not supported by the converter {conv} yet, so this model cannot be converted. "
                      "Update llama.cpp (a newer convert_hf_to_gguf.py may know it) and run again; until llama.cpp supports it there is no way to load this model")
+    if method and not native:
+        km = converter_quant_methods(conv) - {"mxfp4"}
+        if method not in km:
+            raise Refuse(f"the weights are already quantized by the source ({method}), and the converter {conv} does not unpack that "
+                         + (f"(it unpacks: {', '.join(sorted(km))}). " if km else "(it unpacks no quantized source). ")
+                         + "Use the unquantized weights (bf16, f16, f32) or a source in a form it unpacks, or a GGUF of this model")
     if not native and not qz:
         raise Refuse("llama-quantize not found: set MOE_CACHE_QUANTIZE=/path/llama-quantize, or put it next to llama-server or on the PATH")
+    im_tool = None
+    if build:
+        exe = "llama-imatrix" + (".exe" if os.name == "nt" else "")
+        sib = os.path.join(os.path.dirname(qz), exe) if qz and not os.environ.get("MOE_CACHE_IMATRIX") else None      # the same build as the quantize tool
+        im_tool = sib if sib and os.path.isfile(sib) else find_tool("MOE_CACHE_IMATRIX", exe, "llama-imatrix")
+        if not im_tool:
+            raise Refuse("--imatrix build needs llama-imatrix: set MOE_CACHE_IMATRIX=/path/llama-imatrix, or put it next to llama-quantize or on the PATH")
+        tools["imatrix_tool_sha256"] = sha256_file(im_tool)
+        eta = max(1, round(5 + params / 1e9 * 0.5))
+        say(f"moe-cache ingest: --imatrix build: llama-imatrix will run on a calibration text ({'your file ' + calib if calib else 'the bundled one, about 20,000 tokens of prose, code, tables and a few languages'}; "
+            f"{IMATRIX_CHUNKS} chunks of {IMATRIX_CTX} tokens at most) over the bf16 GGUF before the quantize step. This is LONG: a guess of about {eta} min extra for {params / 1e9:.0f}B parameters on a CPU, "
+            "much longer when the bf16 file does not fit in RAM. A matrix from so little text is a small calibration set, not a full one")
     py = python or os.environ.get("MOE_CACHE_INGEST_PYTHON") or sys.executable
     need, inter, final = disk_need(params, q, nbytes if native else None)
     free = free_bytes(models)
@@ -622,6 +637,7 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
     if dry_run:
         say(f"moe-cache ingest: --dry-run: would check that {py} can run the converter, hash {nbytes / GIB:.0f} GiB of inputs (unless remembered), convert with {conv}"
             + (f", quantize with {qz}" + (f" (--imatrix {os.path.basename(imx)})" if imx and q in IMATRIX_TYPES else "") if qz else "")
+            + (f", build an importance matrix with {im_tool}" if build else "")
             + f", and write <cache>/models/<sha256 of the inputs>/{stem}.gguf under {cache}; nothing was read or written")
         return None
     check_python(py, conv)
@@ -641,6 +657,11 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
     lk = lock(os.path.join(dest, ".lock"))
     tmpd = os.path.join(dest, f".tmp-{os.getpid()}")
     try:
+        if not force:                            # a run that held the lock before us may have made the file while we waited: check again, with the lock
+            meta, reason = check_cached(out_fn, meta_fn, verify, tools)
+            if meta:
+                say(f"moe-cache ingest: reusing the cached GGUF (inputs {key[:12]}, output sha256 {meta['sha256'][:12]}): {out_fn}")
+                return out_fn
         sweep_tmp(dest, os.getpid())
         os.makedirs(tmpd)
         bf = os.path.join(tmpd, "bf16.gguf")
@@ -656,10 +677,10 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
                 cal = calib
                 if not cal:
                     cal = os.path.join(tmpd, "calibration.txt")
-                    open(cal, "w", encoding="utf-8").write(CALIBRATION)
+                    open(cal, "w", encoding="utf-8").write(calibration_text())
                 use_imx = os.path.join(tmpd, "imatrix.dat")
                 say(f"moe-cache ingest: building the importance matrix now with {im_tool} (long; see the time guess above)")
-                run([im_tool, "-m", bf, "-f", cal, "-o", use_imx], env)
+                run([im_tool, "-m", bf, "-f", cal, "-o", use_imx, "-c", str(IMATRIX_CTX), "--chunks", str(IMATRIX_CHUNKS)], env)
                 if not os.path.isfile(use_imx) or os.path.getsize(use_imx) == 0:
                     raise Refuse("llama-imatrix finished without writing the importance matrix")
             qtmp = os.path.join(tmpd, stem + ".gguf")
@@ -672,7 +693,8 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
         os.replace(qtmp, out_fn)
         st = os.stat(out_fn)
         meta = dict({"inputs": hashes, "key": key, "architecture": arch, "params": params, "quant": q, "quant_source": why, "sha256": osha, "size": st.st_size,
-                     "mtime_ns": st.st_mtime_ns, "converter": conv, "quantize": qz, "python": py, "imatrix": ("built here" if build else (os.path.basename(imx) if imx else None)), "seconds": round(time.time() - t0, 1)}, **tools)
+                     "mtime_ns": st.st_mtime_ns, "converter": conv, "quantize": qz, "python": py, "imatrix": ("built here (small calibration set)" if build else (os.path.basename(imx) if imx else None)),
+                     "seconds": round(time.time() - t0, 1)}, **tools)
         json.dump(meta, open(meta_fn + ".tmp", "w"), indent=1)
         os.replace(meta_fn + ".tmp", meta_fn)
         say(f"moe-cache ingest: done in {time.time() - t0:.0f} s: {out_fn} ({st.st_size / GIB:.2f} GiB, sha256 {osha[:12]})")
@@ -687,7 +709,7 @@ def parse_args(argv):
     ap = argparse.ArgumentParser(prog="moe_cache.py ingest", description="Convert and quantize a Hugging Face safetensors folder into the cache (or reuse the cached GGUF).")
     ap.add_argument("folder", help="the folder with config.json and *.safetensors")
     ap.add_argument("--quant", help="the llama-quantize type (default: by model size)")
-    ap.add_argument("--python", help="the python that runs the converter (needs numpy, torch, safetensors, transformers, gguf); default MOE_CACHE_INGEST_PYTHON, else this one")
+    ap.add_argument("--python", help="the python that runs the converter (needs numpy, torch, transformers, gguf); default MOE_CACHE_INGEST_PYTHON, else this one")
     ap.add_argument("--imatrix", help="`build`: for a 3-bit pick that needs an importance matrix (IQ3_XXS) and a folder that ships none, build one with llama-imatrix on a small calibration text first (long)")
     ap.add_argument("--cache-dir", help="the moe-cache folder (default: the launcher's)")
     ap.add_argument("--force", action="store_true", help="convert again even when a cached GGUF exists")
@@ -709,7 +731,7 @@ def main(argv):
 def rewrite_argv(argv, convert=True):
     """The launcher's one entry hook: an argument that is a safetensors folder is replaced by its ingested GGUF; everything else is left alone. --ingest-quant TYPE and
     --ingest-python PATH are read here (the launcher does not know them). convert=False (check, doctor): only a folder that is already ingested is accepted. With
-    --dry-run, --plan-json, -h or --help nothing is converted: the ingest plan is printed, and a folder that is not cached yet ends there (the launcher's plan needs the file)."""
+    --dry-run or --plan-json nothing is converted: the ingest plan is printed (a refusal a real run would hit is printed as a line, rc 0, with --dry-run), and a folder that is not cached yet ends there (the launcher's plan needs the file). -h / --help leave everything alone."""
     out, quant, py, imx_mode, i = [], None, None, None, 0
     argv = list(argv)
     while i < len(argv):
@@ -731,10 +753,20 @@ def rewrite_argv(argv, convert=True):
             continue
         out.append(x)
         i += 1
-    show_only = any(x in ("--dry-run", "--plan-json", "-h", "--help") for x in out)
+    if any(x in ("-h", "--help") for x in out):
+        return out                                 # the launcher prints its help: no folder is looked at, nothing is refused
+    if "--plan-json" in out:
+        QUIET[0] = True                            # stdout is the launcher's JSON: the ingest lines go to stderr
+    show_only = any(x in ("--dry-run", "--plan-json") for x in out)
     for j, x in enumerate(out):
         if not x.startswith("-") and is_safetensors_dir(x):
-            r = ingest(x, quant=quant, lookup_only=not convert, dry_run=show_only and convert, python=py, imatrix=imx_mode)
+            try:
+                r = ingest(x, quant=quant, lookup_only=not convert, dry_run=show_only and convert, python=py, imatrix=imx_mode)
+            except Refuse as e:
+                if "--dry-run" not in out:
+                    raise
+                say(f"moe-cache ingest: --dry-run: a real run would stop here: {e.code}")          # a plan shows what would refuse, it does not fail
+                raise SystemExit(0)
             if r is None:
                 say("moe-cache ingest: this folder is not ingested yet, so there is no launcher plan to show: run `moe_cache.py ingest " + x + "` first")
                 raise SystemExit(0)

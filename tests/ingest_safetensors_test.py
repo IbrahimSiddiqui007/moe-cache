@@ -56,6 +56,13 @@ class ModelBase:
     register = staticmethod(lambda *a: (lambda c: c))
 @ModelBase.register("TinyForCausalLM", "OtherModel")
 class X: pass
+def unpack(quant_method):
+    if quant_method == "fp8":
+        return 1
+    elif quant_method in ("compressed-tensors", "modelopt", "modelopt_mixed"):
+        return 2
+    elif quant_method == "bitnet":
+        return 3
 if __name__ == "__main__":
     a = sys.argv
     if "--help" in a:
@@ -80,7 +87,10 @@ imt = os.path.join(tmp, "llama-imatrix")
 open(imt, "w").write(f'''#!/usr/bin/env python3
 import sys
 a = sys.argv[1:]
-open({log!r}, "a").write("imatrix-build " + str(open(a[a.index("-f") + 1]).read().count("harbour")) + "\\n")
+txt = open(a[a.index("-f") + 1]).read()
+if len(txt) // 4 < 1024:                                             # as llama-imatrix: two chunks of 512 tokens at least (about 4 characters a token)
+    sys.stderr.write("you need at least 1024 tokens for a context of 512\\n"); sys.exit(1)
+open({log!r}, "a").write("imatrix-build " + str(txt.count("harbour")) + " c" + a[a.index("-c") + 1] + " chunks" + a[a.index("--chunks") + 1] + "\\n")
 open(a[a.index("-o") + 1], "wb").write(b"matrix")
 ''')
 os.chmod(imt, 0o755)
@@ -230,10 +240,10 @@ lk = os.path.join(d, ".lock")
 holder_code = "import sys, time; sys.path.insert(0, %r); import moe_cache_ingest as i; f = i.lock(sys.argv[1]); print('held', flush=True); time.sleep(60)" % os.path.join(HERE, "bin")
 live = subprocess.Popen([sys.executable, "-c", holder_code, lk], stdout=subprocess.PIPE, text=True)
 live.stdout.readline()
-check(refuses(lambda: ing.lock(lk), "another ingest") and str(live.pid) in open(lk).read(), "a lock held by a live process refuses and names its pid")
+check(refuses(lambda: ing.lock(lk), "another ingest") and str(live.pid) in open(lk).read().strip("\0"), "a lock held by a live process refuses and names its pid")
 live.kill(); live.wait()
 f_ = ing.lock(lk)
-check(open(lk).read() == str(os.getpid()), "a lock whose owner is gone is taken (the system dropped it)")
+check(open(lk).read().strip("\0") == str(os.getpid()), "a lock whose owner is gone is taken (the system dropped it)")
 ing.unlock(f_)
 
 # ingest itself takes the lock (kills 'drop the lock call')
@@ -338,10 +348,10 @@ bb = os.path.join(tmp, "bb"); make_model(bb); open(os.path.join(bb, "tokenizer.j
 n0 = len(calls()); out_ = io.StringIO()
 with contextlib.redirect_stdout(out_):
     pbb = ing.ingest(bb, cache_dir=cache, imatrix="build")
-check(pbb.endswith("-IQ3_XXS.gguf") and calls()[n0:] == ["convert", "imatrix-build", "1", "quantize", "IQ3_XXS", "imatrix"], f"--imatrix build: converter, llama-imatrix on the calibration text, then IQ3_XXS with the matrix ({calls()[n0:]})")
+check(pbb.endswith("-IQ3_XXS.gguf") and calls()[n0:] == ["convert", "imatrix-build", "1", "c512", "chunks40", "quantize", "IQ3_XXS", "imatrix"], f"--imatrix build: converter, llama-imatrix on the calibration text, then IQ3_XXS with the matrix ({calls()[n0:]})")
 check("LONG" in out_.getvalue() and "min extra" in out_.getvalue(), "--imatrix build prints the expected extra time and says it is long, before it starts")
 json_ = json.load(open(pbb[:-5] + ".ingest.json"))
-check(json_["imatrix"] == "built here" and json_["calibration_sha256"], "the record says the matrix was built here and with which calibration text")
+check(json_["imatrix"].startswith("built here") and json_["calibration_sha256"], "the record says the matrix was built here and with which calibration text")
 solo = os.path.join(tmp, "solo"); os.makedirs(solo); shutil.copy(qz, os.path.join(solo, "llama-quantize"))
 real_dirs, real_which = ing.llama_dirs, shutil.which
 ing.llama_dirs, shutil.which = (lambda: []), (lambda *a_, **k_: None)
@@ -362,13 +372,15 @@ check(ing.rewrite_argv(["--ingest-imatrix", "build", "--ingest-quant", "Q4_K_M",
 # B: --dry-run / --plan-json / -h never convert
 m6 = os.path.join(tmp, "m6"); make_model(m6); open(os.path.join(m6, "tokenizer.json"), "w").write('{"m": 6}')
 n0 = len(calls())
-for flag in ("--dry-run", "--plan-json", "-h"):
+for flag in ("--dry-run", "--plan-json"):
     try:
         ing.rewrite_argv([flag, m6])
         ok_ = False
     except SystemExit as e:
         ok_ = e.code == 0
     check(ok_ and len(calls()) == n0, f"server DIR {flag} on a folder that is not ingested prints the plan and converts nothing")
+ing.QUIET[0] = False
+check(ing.rewrite_argv(["-h", m6]) == ["-h", m6] and len(calls()) == n0, "server DIR -h leaves the arguments alone: the launcher prints its help, nothing is looked at")
 check(not os.path.exists(os.path.join(cache, "models", ".hash-memo.json")) or ing.hash_inputs(m6, os.path.join(cache, "models"), memo_only=True) is None, "and hashes nothing")
 ing.rewrite_argv([m6])
 check(ing.rewrite_argv(["--dry-run", m6])[1].endswith(".gguf") and len(calls()) == n0 + 3, "--dry-run on an ingested folder hands the cached file to the launcher")
@@ -426,6 +438,169 @@ mx2 = os.path.join(tmp, "mx2"); make_model(mx2); open(os.path.join(mx2, "tokeniz
 json.dump({"architectures": ["TinyForCausalLM"], "quantization_config": {"quant_method": "mxfp4"}}, open(os.path.join(mx2, "config.json"), "w"))
 check(refuses(lambda: ing.ingest(mx2, cache_dir=cache), "the converter finished without writing its file") or refuses(lambda: ing.ingest(mx2, cache_dir=cache), "the converter"), "an empty native output names the converter, not the quantizer")
 os.environ["MOE_CACHE_CONVERT"] = conv
+
+# ---- the second re-critic's findings (N1-N10) ----
+real_hash = ing.hash_inputs
+win_hash = lambda f_, c_, memo_only=False, windows=None: real_hash(f_, c_, memo_only, True)       # force the Windows branch (small files never trusted from the memo)
+
+# N1: on Windows a lookup of a made model hits (the small files are hashed, not counted as a miss); the made file is reused, check/doctor find it, the converter is not needed
+check(real_hash(m8, os.path.join(cache, "models"), memo_only=True, windows=True) is not None, "N1: on Windows a memo-only lookup hashes the small files and finds the key")
+check(real_hash(m8, os.path.join(cache, "models"), memo_only=True, windows=True)[1] == real_hash(m8, os.path.join(cache, "models"))[1], "N1: and the key is the same as the full hash's")
+ing.hash_inputs = win_hash
+check(ing.rewrite_argv([m8], convert=False)[0] == p8, "N1: on Windows check/doctor find an ingested folder")
+saved = {k_: os.environ.pop(k_) for k_ in ("MOE_CACHE_CONVERT", "MOE_CACHE_QUANTIZE")}
+real_dirs, real_which = ing.llama_dirs, shutil.which
+ing.llama_dirs, shutil.which = (lambda: []), (lambda *a_, **k_: None)
+n0 = len(calls())
+check(ing.ingest(m8, quant="Q8_0", cache_dir=cache) == p8 and len(calls()) == n0, "N1: on Windows a made GGUF is reused with no converter, no torch and no disk check")
+ing.llama_dirs, shutil.which = real_dirs, real_which
+os.environ.update(saved)
+ing.hash_inputs = real_hash
+# a big changed file is still a miss on Windows (memo-only never reads it)
+real_win = ing.WIN_MEMO_MIN
+ing.WIN_MEMO_MIN = 4
+open(os.path.join(m8, "tokenizer.json"), "w").write('{"m": 8, "x": "a longer file than four bytes"}')
+check(real_hash(m8, os.path.join(cache, "models"), memo_only=True, windows=True) is None, "N1: on Windows a file over the small-file size that changed is a miss in a lookup (never read)")
+ing.WIN_MEMO_MIN = real_win
+open(os.path.join(m8, "tokenizer.json"), "w").write('{"m": 8}')
+
+# N2: the Windows lock: a held lock is the same refusal (no traceback), the lock is released before the file is closed
+import types
+calls_ = []
+held = [False]
+fake = types.ModuleType("msvcrt")
+fake.LK_NBLCK, fake.LK_UNLCK = 2, 0
+def fake_locking(fd, mode, n):
+    calls_.append(mode)
+    if mode == fake.LK_NBLCK and held[0]:
+        raise PermissionError(13, "Permission denied")
+fake.locking = fake_locking
+sys.modules["msvcrt"] = fake
+wl = os.path.join(tmp, "winlock", ".lock"); os.makedirs(os.path.dirname(wl))
+real_fdopen = os.fdopen
+class MandatoryLocked:                       # Windows locks are mandatory: reading the locked first byte fails; the rest of the file reads
+    def __init__(self, f): self._f = f
+    def __getattr__(self, n): return getattr(self._f, n)
+    def read(self, *a_):
+        if held[0] and self._f.tell() < 1:
+            raise PermissionError(13, "the process cannot access the file because another process has locked a portion of the file")
+        return self._f.read(*a_)
+os.fdopen = lambda fd, *a_, **k_: MandatoryLocked(real_fdopen(fd, *a_, **k_))
+held[0] = True
+check(refuses(lambda: ing.lock(wl, windows=True), "another ingest"), "N2: a held Windows lock is the plain refusal, not a traceback")
+os.fdopen = real_fdopen
+held[0] = False
+calls_.clear()
+f_ = ing.lock(wl, windows=True)
+ing.unlock(f_, windows=True)
+check(calls_ == [fake.LK_NBLCK, fake.LK_UNLCK] and f_.closed, "N2: the Windows lock is released (LK_UNLCK) before the file is closed")
+del sys.modules["msvcrt"]
+
+# N3: the bundled calibration text is long enough for llama-imatrix (two chunks of 512 tokens at least); a short text is refused before the conversion
+cal = ing.calibration_text()
+check(len(cal) >= 80000 and cal.count("harbour") == 1, f"N3: the bundled calibration text is long ({len(cal)} characters, about 30,000 tokens measured with a Qwen3 tokenizer)")
+shortc = os.path.join(tmp, "short.txt"); open(shortc, "w").write("a short calibration text. " * 20)
+ing.count_params = lambda f_, fl_, m_=None: (int(125e9), 8)
+ing.free_bytes = lambda p_: 10**15
+bs = os.path.join(tmp, "bs"); make_model(bs); open(os.path.join(bs, "tokenizer.json"), "w").write('{"b": "s"}')
+os.environ["MOE_CACHE_INGEST_CALIBRATION"] = shortc
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(bs, cache_dir=cache, imatrix="build"), "1024 tokens") and len(calls()) == n0 and real_hash(bs, os.path.join(cache, "models"), memo_only=True) is None, "N3: a calibration text under 1024 tokens refuses before hashing and converting")
+os.environ["MOE_CACHE_INGEST_CALIBRATION"] = os.path.join(HERE, "bin", "moe_cache_ingest_calib.py")
+n0 = len(calls())
+ing.ingest(bs, cache_dir=cache, imatrix="build")
+check(calls()[n0:][:2] == ["convert", "imatrix-build"], "N3: a calibration file of your own is used")
+del os.environ["MOE_CACHE_INGEST_CALIBRATION"]
+ing.count_params, ing.free_bytes = real_count, real_free
+
+# N5: only what the found converter unpacks; the refusal comes before hashing; counts for packed sources
+def source(name, method, extra=None):
+    d = os.path.join(tmp, name); make_model(d); open(os.path.join(d, "tokenizer.json"), "w").write(json.dumps({"n": name}))
+    json.dump({"architectures": ["TinyForCausalLM"], "quantization_config": dict({"quant_method": method}, **(extra or {}))}, open(os.path.join(d, "config.json"), "w"))
+    return d
+check(ing.converter_quant_methods(conv) == {"fp8", "compressed-tensors", "modelopt", "modelopt_mixed", "bitnet"}, "N5: the converter's unpackable methods are read from its own code")
+for meth in ("fbgemm_fp8", "mxfp8", "gptq", "awq"):
+    d = source("q_" + meth, meth)
+    n0 = len(calls())
+    check(refuses(lambda: ing.ingest(d, cache_dir=cache), "does not unpack") and len(calls()) == n0 and real_hash(d, os.path.join(cache, "models"), memo_only=True) is None, f"N5: {meth} is refused before hashing when the converter does not unpack it")
+conv2 = os.path.join(tmp, "conv2.py"); open(conv2, "w").write(open(conv).read().replace('if quant_method == "fp8":', 'if quant_method in ("fp8", "gptq", "mxfp8"):'))
+os.environ["MOE_CACHE_CONVERT"] = conv2
+check(all(ing.ingest(source("q2_" + m_, m_), cache_dir=cache).endswith(".gguf") for m_ in ("gptq", "mxfp8")), "N5: a method the found converter unpacks is accepted (gptq, mxfp8 here)")
+os.environ["MOE_CACHE_CONVERT"] = conv
+check(all(ing.ingest(source("q3_" + m_, m_), cache_dir=cache).endswith(".gguf") for m_ in ("modelopt_mixed", "bitnet")), "N5: modelopt_mixed and bitnet are accepted when the converter has them")
+h_ = {"w.weight": {"dtype": "U8", "shape": [10, 10]}, "w.weight_scale": {"dtype": "F32", "shape": [10]}}
+real_hdr = ing.safetensors_header
+ing.safetensors_header = lambda fn: h_
+check(ing.count_params(tmp, ["hdr.safetensors"], "bitnet")[0] == 400 and ing.count_params(tmp, ["hdr.safetensors"], "modelopt")[0] == 200, "N5: bitnet counts four weights per byte (modelopt two)")
+h_ = {"w.qweight": {"dtype": "I32", "shape": [4, 8]}, "w.qzeros": {"dtype": "I32", "shape": [2, 1]}, "w.g_idx": {"dtype": "I32", "shape": [32]}, "w.scales": {"dtype": "F16", "shape": [2, 8]}}
+check(ing.count_params(tmp, ["hdr.safetensors"], "gptq")[0] == 4 * 8 * 8, "N5: gptq counts qweight x8 and not qzeros, g_idx or scales")
+ing.safetensors_header = real_hdr
+
+# N4: --plan-json keeps stdout for the launcher's JSON (the ingest lines go to stderr)
+out_ = io.StringIO(); err_ = io.StringIO()
+with contextlib.redirect_stdout(out_), contextlib.redirect_stderr(err_):
+    ing.rewrite_argv(["--plan-json", m1])
+ing.QUIET[0] = False
+check(out_.getvalue() == "" and "reusing the cached GGUF" in err_.getvalue(), "N4: --plan-json prints the ingest lines on stderr, nothing on stdout")
+
+# N6: IQ3_XS needs a matrix too
+bq = os.path.join(tmp, "bq"); make_model(bq); open(os.path.join(bq, "tokenizer.json"), "w").write('{"b": "q"}')
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(bq, quant="IQ3_XS", cache_dir=cache), "importance matrix") and len(calls()) == n0, "N6: --quant IQ3_XS without a matrix refuses before converting")
+
+# N7: --dry-run with no converter shows what a real run would stop at, rc 0; -h never looks at the folder
+saved = {k_: os.environ.pop(k_) for k_ in ("MOE_CACHE_CONVERT", "MOE_CACHE_QUANTIZE")}
+real_dirs, real_which = ing.llama_dirs, shutil.which
+ing.llama_dirs, shutil.which = (lambda: []), (lambda *a_, **k_: None)
+bn = os.path.join(tmp, "bn"); make_model(bn); open(os.path.join(bn, "tokenizer.json"), "w").write('{"b": "n"}')
+out_ = io.StringIO()
+try:
+    with contextlib.redirect_stdout(out_):
+        ing.rewrite_argv(["--dry-run", bn])
+    code_ = None
+except SystemExit as e:
+    code_ = e.code
+check(code_ == 0 and "no converter found" in out_.getvalue(), "N7: server DIR --dry-run with no converter prints what a real run stops at, rc 0")
+check(refuses(lambda: ing.rewrite_argv([bn]), "no converter found"), "N7: and a real start still refuses")
+check(ing.rewrite_argv(["-h", bn]) == ["-h", bn], "N7: -h with no converter is left to the launcher")
+ing.llama_dirs, shutil.which = real_dirs, real_which
+os.environ.update(saved)
+
+# N8: --imatrix build is dropped for an MXFP4 source and not announced on a start that reuses the made file
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(mx, cache_dir=cache, imatrix="build")
+check("ignored: an MXFP4 source" in out_.getvalue() and "LONG" not in out_.getvalue(), "N8: --imatrix build on an MXFP4 source is ignored with a line and no time estimate")
+os.environ["MOE_CACHE_INGEST_IMATRIX"] = "build"
+ing.count_params = lambda f_, fl_, m_=None: (int(125e9), 8)
+ing.free_bytes = lambda p_: 10**15
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(bb, cache_dir=cache)
+check("reusing the cached GGUF" in out_.getvalue() and "LONG" not in out_.getvalue(), "N8: a start that reuses the made file prints no matrix-build estimate")
+del os.environ["MOE_CACHE_INGEST_IMATRIX"]
+ing.count_params, ing.free_bytes = real_count, real_free
+
+# N9: a run that waited for the lock checks the cache again (another run made the file meanwhile)
+meta9 = json.load(open(p8[:-5] + ".ingest.json")) if False else None
+pm9 = ing.ingest(m1, cache_dir=cache, force=True)
+rec9 = pm9[:-5] + ".ingest.json"
+data9, jdata9, mt9 = open(pm9, "rb").read(), open(rec9).read(), json.load(open(rec9))["mtime_ns"]
+os.unlink(pm9); os.unlink(rec9)
+real_lock = ing.lock
+def lock_then_other_run_finishes(path, windows=None):
+    f9 = real_lock(path, windows)
+    open(pm9, "wb").write(data9); open(rec9, "w").write(jdata9); os.utime(pm9, ns=(mt9, mt9))
+    return f9
+ing.lock = lock_then_other_run_finishes
+n0 = len(calls())
+check(ing.ingest(m1, cache_dir=cache) == pm9 and len(calls()) == n0, "N9: after taking the lock the cache is checked again: no second conversion")
+ing.lock = real_lock
+
+# N10 / N5 text: the CHANGELOG row says only what holds
+cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
+row = [l for l in cl.splitlines() if l.startswith("| Launcher / run a model from its Hugging Face safetensors folder")][0]
+check("GPTQ/AWQ" not in row and "REALRUN_PLACEHOLDER" not in row, "N10: the CHANGELOG row has no wrong GPTQ claim and no leftover placeholder")
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("FAIL: %d" % len(fails) if fails else "all ok")
