@@ -88,7 +88,9 @@ check(order == sorted(order), "install.ps1 shim: the same finder order")
 f = ps[ps.index("function Install-KitPython"):ps.index("function Get-File")]
 check(f.index("Copy-Item") < f.index("python$tag._pth") < f.index("python.exe') -c") < f.index("[IO.Directory]::Move($part, $dst)") < f.index(".moe-cache-complete'), \"$v"),
       "install.ps1: copy, absolute ._pth, run check, rename, complete marker last")
-check("Join-Path $root 'kit\\bin'" in f and "Join-Path $root 'kit\\planner'" in f, "install.ps1: the installed ._pth names the installed kit's bin\\ and planner\\")
+check("'..\\..\\kit\\bin', '..\\..\\kit\\planner'" in f and "Join-Path $root 'kit\\bin'" not in f,
+      "install.ps1: the installed ._pth names the kit's bin\\ and planner\\ relative to itself (critic 9435bc08 F1: no absolute, non-ASCII path in an ASCII file)")
+check("import sys, gguf_plan, moe_cache_preset;" in f, "install.ps1: the installed copy's proof run imports from kit\\bin and kit\\planner, not only the version")
 check("Say-NoPython; throw 'REFUSED: this release brings no Python" in ps and "python\\VERSION'))) { Remove-Tree $stage" in ps, "install.ps1: an older kit without python\\ and no system Python is refused after the unpack, nothing installed")
 check("$pyU = Join-Path $Root 'python'" in ps, "install.ps1 -Uninstall removes the kit's own Python")
 od = open(os.path.join(HERE, "bin", "moe_cache_on_demand.py"), encoding="utf-8").read()
@@ -103,6 +105,8 @@ with tempfile.TemporaryDirectory() as d:
     check(od_.installed_kit_python(kit) is None, "installed_kit_python: a copy without its complete marker is not used")
     open(os.path.join(inst, ".moe-cache-complete"), "w").write("3.15.3")
     check(od_.installed_kit_python(kit) == inst, "installed_kit_python: the complete copy of the kit's version")
+    open(os.path.join(kit, "python", "VERSION"), "w").write("..\\..\\x\r\n")
+    check(od_.installed_kit_python(kit) is None, "installed_kit_python: a VERSION that is not a Python version is not used (no path from it)")
 
 print("win_kit_python tests: all passed" if not fails else f"win_kit_python tests: {fails} FAILED")
 sys.exit(1 if fails else 0)

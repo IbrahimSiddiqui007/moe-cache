@@ -857,8 +857,10 @@ def installed_kit_python(here=None):
         v = open(os.path.join(here, "python", "VERSION"), encoding="utf-8").read().strip()
     except OSError:
         return None
+    if not re.fullmatch(r"3\.[0-9]+\.[0-9]+", v):     # the same check install.ps1 makes (critic 9435bc08 note): VERSION never names a path
+        return None
     d = os.path.join(os.path.dirname(here), "python", v)
-    return d if v and os.path.isfile(os.path.join(d, ".moe-cache-complete")) and os.path.isfile(os.path.join(d, "pythonw.exe")) else None
+    return d if os.path.isfile(os.path.join(d, ".moe-cache-complete")) and os.path.isfile(os.path.join(d, "pythonw.exe")) else None
 
 
 def pythonw():
