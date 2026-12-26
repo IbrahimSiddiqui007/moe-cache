@@ -35,7 +35,13 @@ for vram in ("19", "20"):
         label = f"--vram {vram} {'q4_0' if kv else 'f16'}"
         check(bool(nf) and bool(n) and bool(said), f"1 {label}: a nearly-fits line and a command ({len(nf)} line(s), command {'found' if n else 'missing'})")
         if nf and n and said:
-            check(said.group(1) == n.group(1), f"1 {label}: the line's stock count {said.group(1)} = the command's --n-cpu-moe {n.group(1)}")
+            # LAUNCHER-1728 fix 1: the plugin may keep the long-prompt block's room on top of llama.cpp's placement (the floor line names it, in layers), never more
+            fl = re.search(r"floor: .*?layers (\d+) vs (\d+) on the CPU", out)
+            room = re.search(r"the long-prompt block's room \((\d+) layers", out)
+            k = int(room.group(1)) if room else 0
+            ns, nc = int(said.group(1)), int(n.group(1))
+            check(bool(fl) and int(fl.group(2)) == ns and int(fl.group(1)) == nc and ns <= nc <= ns + k and (nc == ns or k > 0),
+                  f"1 {label}: the line's stock count {ns} = the floor line's; the command's --n-cpu-moe {nc} is that plus at most the block's room ({k} layers)")
 
 # 2. lookup with a stored load of another KV type
 def store(entries):
