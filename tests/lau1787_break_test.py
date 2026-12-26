@@ -12,6 +12,10 @@ def check(c, w):
     if not c: FAILS.append(w)
 class Sig:
     SIGBREAK = 21
+    SIGINT = 2
+    @staticmethod
+    def default_int_handler(n, f):
+        raise KeyboardInterrupt
     def __init__(self, fail=None): self.set, self.fail = {}, fail
     def signal(self, n, h):
         if self.fail: raise self.fail
@@ -32,6 +36,20 @@ class NoBreak:
     def signal(self, n, h): raise AssertionError("must not be called")
 check(mc.win_break_as_ctrl_c(NoBreak()) is False, "no SIGBREAK in the signal module (Linux, macOS): nothing set")
 check(mc.win_break_as_ctrl_c(Sig(fail=ValueError("not main thread"))) is False, "not the main thread: left alone, no error")
+# critic c18560aa F1: the spawn hold (LAUNCHER-1431) sets SIGINT through _sig_int, which on Windows sets SIGBREAK to the same handler
+hs = Sig(); _w, _s = mc.WINDOWS, mc.signal
+mc.WINDOWS, mc.signal = True, hs
+try:
+    hold = lambda n, f: None
+    mc._sig_int(hold)
+    check(hs.set.get(2) is hold and hs.set.get(21) is hold, "Windows: the spawn hold counts a Ctrl+Break like a Ctrl-C (same handler on SIGINT and SIGBREAK)")
+    mc._sig_int(hs.default_int_handler)
+    check(hs.set.get(21) is hs.default_int_handler, "Windows: after the hold both raise again")
+    mc.WINDOWS = False; hs.set.clear(); mc._sig_int(hold)
+    check(21 not in hs.set and hs.set.get(2) is hold, "off Windows only SIGINT is set")
+finally:
+    mc.WINDOWS, mc.signal = _w, _s
+check(launcher_src.read_launcher_src().count("signal.signal(signal.SIGINT, ") == 2, "SIGINT is set only in _sig_int and restore_sigint (every other place goes through _sig_int)")
 if not mc.WINDOWS:
     check(mc.win_break_as_ctrl_c() is False, "the real call off Windows sets nothing")
 src = launcher_src.read_launcher_src()

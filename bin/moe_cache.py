@@ -9820,16 +9820,15 @@ def restore_sigint():
 def win_break_as_ctrl_c(sig=None):
     """LAUNCHER-1787 (rule 8; PC a8_stops 12-26: 10 of 10 Ctrl+Break stops ended the launcher with 0xC000013A, no exit line, plan file left):
     Python's default Ctrl+Break action on Windows ends the process at once, without atexit or finally blocks, while llama-server in the same
-    console stops cleanly. The launcher takes Ctrl+Break as Ctrl+C: the stop is said, the server is stopped and waited for, the exit line and the
+    console stops cleanly
+    (the a8_stops record: llama_exit 0x00000000 in all 10 tries). The launcher takes Ctrl+Break as Ctrl+C: the stop is said, the server is stopped and waited for, the exit line and the
     plan-file removal run; a second one escalates like a second Ctrl+C. Windows only (no SIGBREAK elsewhere); not the main thread: left alone.
     `sig` = a stand-in for the signal module (tests). True when the handler was set."""
     sig = sig or signal
     if not (WINDOWS or sig is not signal) or not hasattr(sig, "SIGBREAK"):
         return False
-    def on_break(signum, frame):
-        raise KeyboardInterrupt
     try:
-        sig.signal(sig.SIGBREAK, on_break)
+        sig.signal(sig.SIGBREAK, sig.default_int_handler)       # raises KeyboardInterrupt; the spawn hold swaps it with SIGINT's (_sig_int, critic F1)
         return True
     except (ValueError, OSError):        # not the main thread (embedded use): leave it
         return False

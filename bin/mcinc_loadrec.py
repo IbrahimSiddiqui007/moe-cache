@@ -307,6 +307,14 @@ def stop_child_safely(p, grace=10.0):
             return
 
 
+def _sig_int(h):
+    """Set the Ctrl-C handler, and on Windows the Ctrl+Break one with it (LAUNCHER-1787, critic c18560aa F1): the spawn hold (LAUNCHER-1431) then
+    counts a Ctrl+Break exactly as a Ctrl-C, so a break inside Popen never leaves an unnamed llama-server behind."""
+    signal.signal(signal.SIGINT, h)
+    if WINDOWS and hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, h)
+
+
 def guard_child(f):
     """LAUNCHER-1431: an exception out of run_child_once (a thread that cannot start, say) leaves neither llama-server running nor the Ctrl-C hold handler installed."""
     @functools.wraps(f)
@@ -318,13 +326,13 @@ def guard_child(f):
         except BaseException:
             p = _CHILD.p
             if threading.current_thread() is threading.main_thread() and before is signal.default_int_handler:
-                signal.signal(signal.SIGINT, before)      # the hold handler goes first: a Ctrl-C during the cleanup is then seen (and shortens the wait) instead of swallowed
+                _sig_int(before)      # the hold handler goes first: a Ctrl-C during the cleanup is then seen (and shortens the wait) instead of swallowed
             if p is not None:
                 stop_child_safely(p)
             raise
         finally:
             if threading.current_thread() is threading.main_thread() and before is signal.default_int_handler:
-                signal.signal(signal.SIGINT, before)
+                _sig_int(before)
     return run
 
 
@@ -452,7 +460,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
     if hold:
         def hold_int(sig, frame):
             held[0] += 1
-        signal.signal(signal.SIGINT, hold_int)
+        _sig_int(hold_int)
     try:
         prof_path = env.get("MOE_CACHE_PROFILE") if expect_plugin and not WINDOWS else None     # LAUNCHER-1630: was the plugin's profile written at exit?
         prof_before = file_mtime(prof_path)
@@ -469,7 +477,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
         OWN_SERVER_PIDS.add(p.pid)        # MULTIMODEL-003: never counted as "another" llama-server by a later check of this launcher
     except BaseException:
         if hold:
-            signal.signal(signal.SIGINT, signal.default_int_handler)
+            _sig_int(signal.default_int_handler)
         raise
     # term["at"]: monotonic time at which a SIGTERM is passed on; "sent": when it was (at most one forward per run, DeepSeek b0d5c451 item 4); "asked": a
     # SIGTERM came; "kill": a later SIGTERM asked for the kill (DeepSeek 73a87bcd item 2); "why": why the launcher killed it (said once, by say_exit).
@@ -759,7 +767,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             try:
                 if hold:                           # from here a Ctrl-C raises inside this try again; the ones held during setup are raised now
                     hold = False
-                    signal.signal(signal.SIGINT, signal.default_int_handler)
+                    _sig_int(signal.default_int_handler)
                     if held[0]:
                         first_int[1] += held[0] - 1
                         raise KeyboardInterrupt
