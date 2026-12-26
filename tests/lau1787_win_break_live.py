@@ -60,15 +60,9 @@ try:
     except OSError as e:                             # critic c18560aa F2: said as the runner's, not the launcher's, and still a FAIL (no skip)
         check(False, "this runner cannot send CTRL_BREAK_EVENT (%r): not a launcher result" % (e,))
         print("\n".join(lines[-40:])); sys.exit(1)        # the finally below still stops this test's processes
-    time.sleep(0.2)
-    if p.poll() is None:
-        try:
-            os.kill(p.pid, signal.CTRL_BREAK_EVENT)  # a second one 0.2 s later (main 12-26): it must take the second-Ctrl+C path, not the hard 0xC000013A exit.
-        except OSError as e:
-            print("  note: the second Ctrl+Break could not be sent (%r)" % (e,))
-        print("  note: a second Ctrl+Break was sent while the launcher was still stopping")     # whether it ESCALATED (force-stopped a hung server) is not
-    else:                                            # shown here: Granite's server stops in about 0.2 s; the escalation itself is the Ctrl+C path's
-        print("  note: the launcher had ended before the second Ctrl+Break")                  # (lau1787_break_test: the handler raises again on every call)
+    # critic 4c8d7bf3 F4: no second Ctrl+Break here. Granite's server stops in about 0.2 s, so a second one would land in the exit work (a coin flip,
+    # proving nothing); a second Ctrl+Break or Ctrl-C during the exit work is LAUNCHER-1788. Escalation of a hung server: untested live, the
+    # unit test shows the handler raises on every call (the second-Ctrl-C path gets it).
     try:
         p.wait(timeout=60)
     except subprocess.TimeoutExpired:
