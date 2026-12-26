@@ -3506,6 +3506,71 @@ def ckpt_reserve_mib(model, ctx, kv, extra):
     return int(n * each + 0.999), n, each
 
 
+DEEP_CKPT_MAX = 32            # SERVER-1743: llama-server's own --ctx-checkpoints default; the PC screens (n1226p1743) kept 32 and needed more than 16
+DEEP_CKPT_MIN = 12            # fewer than this fit: keep the old plan (8 in agent mode, the server's own otherwise); cap16 lost depth 24 on both models
+DEEP_CKPT_SHARE = 16          # the model does not fit in the server's memory: checkpoints may take at most 1/16 of it from the expert cache (our pick, not measured)
+
+
+def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, off=None):
+    """SERVER-1743 (rule 6, PC 2026-12-26 n1226p1743, plain llama-server b13565, n=1 screens, forecast): llama-server thins its context checkpoints by
+    --checkpoint-min-step (8192), so in a conversation of short requests no checkpoint survives behind the last ~8k tokens and an edit further back reads the
+    whole prompt again (server-context.cpp 2983-3018). --checkpoint-min-step 0 with 32 checkpoints kept them: an edit 12 requests back re-read 15,239 instead
+    of 53,119 tokens (Qwen3.8-27B, 64k) and 29,519 instead of 102,393 (Qwen3.6-35B-A3B, 128k); the requests in between read the same tokens in every arm.
+    -> dict(n, each, mib, source, line, args) or None when it does not apply (not a model with checkpoints, a server without the flag, your own
+    --ctx-checkpoints / --checkpoint-min-step / MOE_CACHE_CKPT, or off). The fit: n = how many checkpoints of `each` MiB fit in the RAM left after the
+    whole model file (avail - size), or in 1/DEEP_CKPT_SHARE of avail when the model does not fit; at most DEEP_CKPT_MAX; under DEEP_CKPT_MIN = None."""
+    if off:
+        return None
+    if arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is not None or arg_after(list(extra), "--checkpoint-min-step") is not None:
+        return None
+    if str(os.environ.get("MOE_CACHE_CKPT", "")).isdigit():
+        return None
+    if not help_text or "--checkpoint-min-step" not in str(help_text):
+        return None
+    try:
+        planner_path()
+        import gguf_plan
+        one = gguf_plan.ckpt_bytes(model, kv_q8=False, tokens=int(ctx) if ctx else None)     # f16 KV: the larger size, so the fit is on the safe side
+    except Exception:
+        return None
+    if not one or not avail:
+        return None
+    each = one / 2**20
+    spare = (avail - size) / 2**20 if size and avail > size else 0.0
+    share = avail / 2**20 / DEEP_CKPT_SHARE
+    room, source = (spare, "the RAM left after the whole model file") if spare >= share else (share, f"1/{DEEP_CKPT_SHARE} of the server's memory (our pick, not measured)")
+    n = min(DEEP_CKPT_MAX, int(room // each))
+    if n < DEEP_CKPT_MIN:
+        return None
+    mib = int(n * each + 0.999)
+    line = (f"moe-cache: context checkpoints: {n} kept deep (--ctx-checkpoints {n} --checkpoint-min-step 0, so an edit far back in a conversation is not "
+            f"read again from the start), about {each:.0f} MiB each = {mib / 1024:.2f} GiB, fitted to {room / 1024:.1f} GiB = {source} "
+            f"(the server's memory {avail / 2**30:.1f} GiB, measured at start); --no-deep-checkpoints turns it off")
+    return {"n": n, "each": each, "mib": mib, "source": source, "line": line, "args": ["--ctx-checkpoints", str(n), "--checkpoint-min-step", "0"]}
+
+
+def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail, stock=False):
+    """SERVER-1743: add the deep checkpoints (deep_ckpt_plan) to extra in place, before agent_stage (which then keeps them instead of its 8). Off with
+    --no-deep-checkpoints, MOE_CACHE_DEEP_CKPT=0, --exact or --stock (the comparison arm); each says so in one line when the model has checkpoints."""
+    off = ("--no-deep-checkpoints" if getattr(a, "no_deep_ckpt", False) else "MOE_CACHE_DEEP_CKPT=0" if str(os.environ.get("MOE_CACHE_DEEP_CKPT", "")).strip().lower() in ("0", "off", "false", "no")
+           else "--exact" if a.exact else "--stock" if getattr(a, "stock", False) else None)      # the --stock comparison arm, not the stock engine
+    a.deep_ckpt = None
+    if off:
+        if not getattr(a, "stock", False) and ckpt_reserve_mib(model, ctx, False, extra):
+            say(f"moe-cache: context checkpoints: deep checkpoints off ({off}): llama-server's own spacing (one per 8192 tokens at most) is kept")
+        return None
+    try:
+        help_text = ls_help(ls, machine.run) if machine else ls_help(ls)
+    except Exception:
+        help_text = None
+    plan = deep_ckpt_plan(model, ctx, extra, size, avail, help_text, agent=a.agent)
+    if plan:
+        extra += plan["args"]
+        a.deep_ckpt = plan
+        say(plan["line"])
+    return plan
+
+
 def prompt_cache_fit_mib(state_parts, ctx, extra, mem_limit_bytes):
     """The --cache-ram of MOE_CACHE_PROMPT_CACHE_MIB=fit (prompt_cache_fit_info's "alloc"); None when the state size is unknown."""
     info = prompt_cache_fit_info(state_parts, ctx, extra, mem_limit_bytes)
@@ -3604,9 +3669,10 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
     # cache about 2 GiB smaller from the first turn for llama-server's default 32 checkpoints, a default change that is the owner's (NEEDS_OWNER line by main)
     ck_env = os.environ.get("MOE_CACHE_CKPT_RESERVE", "").strip().lower()
     ck_off = "--no-ckpt-reserve" if getattr(a, "no_ckpt_reserve", False) else "MOE_CACHE_CKPT_RESERVE=0" if ck_env in ("0", "false", "no", "off") else None
-    ck = ckpt[0] if (ckpt and a.agent and not ck_off) else 0
+    deep = getattr(a, "deep_ckpt", None)          # SERVER-1743: deep checkpoints are kept in every mode, so their RAM is kept free in every mode
+    ck = ckpt[0] if (ckpt and (a.agent or deep) and not ck_off) else 0
     # critic 2eac1dfd C4: the plan file shows the reserve (setting ckpt_reserve_mib), on or off and why
-    a.ckpt_reserve_row = (None if stock else (ck, "constant", f"{ckpt[1]} checkpoints of about {ckpt[2]:.0f} MiB at this context, from the model's header (agent mode)") if ck
+    a.ckpt_reserve_row = (None if stock else (ck, "constant", f"{ckpt[1]} checkpoints of about {ckpt[2]:.0f} MiB at this context, from the model's header ({'deep checkpoints' if deep else 'agent mode'})") if ck
                           else (0, "user", f"{ck_off}: agent mode keeps its old 1 GiB") if (ckpt and a.agent and ck_off)
                           else (0, "constant", "not agent mode: llama-server's checkpoints are not reserved") if ckpt
                           else (0, "constant", "no checkpoint size for this model (no window layers or recurrent state in its header)"))
@@ -5733,6 +5799,7 @@ def _launch_plan(a, extra, argv, machine):
     lan_addr = lan_stage(a, extra)
     api_key, key_env = api_key_stage(a, extra, lan_addr)
     extra += amd_windows_checkpoint_args(gpu, model, extra, agent=a.agent)
+    deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail, stock=stock)      # SERVER-1743: before agent_stage, which keeps a -ctxcp already there
     alias, slotdir = agent_stage(a, extra, model)
     # LAUNCHER-1244 (R19): --exact turns the chat-template fix and the model-card sampling defaults off too (your own flags after -- still win)
     # LAUNCHER-1464 (trap 2): --stock is the comparison arm, so it skips them too
