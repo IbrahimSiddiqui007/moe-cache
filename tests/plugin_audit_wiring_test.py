@@ -152,6 +152,16 @@ chk("pinned = sched_setaffinity(0, sizeof(set), &set) == 0;" in st and "pinned =
     "ENGINE-1773 F2: a worker reads its core type only after its pin succeeded (Windows: after a yield, so it is on that CPU)")
 chk('static_assert(fastk3::kCoreEff == 2' in ex, "ENGINE-1773: the pool's literal 2 is fastk3::kCoreEff")
 chk("efficiency cores pick at first use" in ex and "on(executor, performance and efficiency cores)" in ex, "ENGINE-1773: the start summary says how the efficiency cores picked")
+# ENGINE-1799: with the executor off, the executor-only kernels say "unused" with the reason, and the IQ3_XXS pick is not timed
+pc = ex[ex.index("void print_capabilities(state_t & s) {"):ex.index(" pool_park=")]
+chk('const std::string unused = "unused(the executor is off: " + exec_off_why + ")";' in pc and '"every expert layer carries input scales"' in pc
+    and "s.repack_tag ? \"repacked weights\"" in pc, "ENGINE-1799: one reason string for an executor that never runs (MOE_CACHE_EXEC=0, repacked weights, gpu_min_tokens=1, all layers refused)")
+chk('" iq3_xxs_kernel=") + (!exec_off_why.empty() ? unused.c_str() : fast_iq3_dot()' in pc,
+    "ENGINE-1799: with the executor off the IQ3_XXS field says unused before fast_iq3_dot() is called (no timing, no pick line)")
+chk('exec_off_why.empty() ? "executor(column sums, exact to llama.cpp\'s #30447)" : unused.c_str()' in pc and 'exec_off_why.empty() ? "executor only(not preloaded)" : unused.c_str()' in pc,
+    "ENGINE-1799: the executor-only q2_0 cases say unused with the executor off; on(interposed) is unchanged (it runs inside llama.cpp)")
+ml = ex[ex.index('o += std::string(" multi_col=")'):ex.index("#endif", ex.index('o += std::string(" multi_col=")'))]
+chk("!exec_off_why.empty() ? unused" in ml, "ENGINE-1799: multi_col says unused with the executor off")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")
