@@ -30,11 +30,12 @@ int main() {
     s.direct_broken = std::vector<std::atomic<bool>>(1);
     char * arena = (char *) plat::aligned_alloc_page(260 * PAGE);
     char * bounce = (char *) plat::aligned_alloc_page(64 * PAGE);
+    size_t bounce_cap = 64 * PAGE;
     std::mt19937 rng(7);
     auto one = [&](size_t off, size_t nb2) -> bool {
         memset(arena, 0xAB, 260 * PAGE);
         io_job_t j{ arena + off, off, nb2, 0, true, nullptr };
-        s.read_job(j, bounce);
+        s.read_job(j, bounce, bounce_cap);
         bool ok = memcmp(arena + off, file.data() + off, nb2) == 0;
         for (size_t i = 0; i < 260 * PAGE && ok; i++) {
             if ((i < off || i >= off + nb2) && (unsigned char) arena[i] != 0xAB) { ok = false; }

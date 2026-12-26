@@ -15,6 +15,42 @@ static inline void cpu_relax() {
 #endif
 }
 
+// CLEANUP-1736 critic F3 (main 12-25, rule 6: own off flag): after 4095 spins an executor thread that waits for an expert read parks on a
+// condition variable (1 ms at most) and the readers wake it. MOE_CACHE_POOL_PARK=0 keeps the old wait: spin only, the stop check every 4096
+// spins, and the readers skip the fence and the wake. Built, not measured (a PC A/B is its own gate row).
+inline bool pool_park_enabled() {
+    static const bool on = mcenv::env_flag("MOE_CACHE_POOL_PARK", true);
+    return on;
+}
+// Readers publish flags with release stores. Keep the hot path lock-free.
+struct expert_completion_t {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::atomic<unsigned> waiting{0};
+
+    void publish() {
+        if (!pool_park_enabled()) {
+            return;
+        }
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (waiting.load(std::memory_order_relaxed)) {
+            std::lock_guard<std::mutex> lock(mu);
+            cv.notify_all();
+        }
+    }
+
+    void park(const uint8_t * flag) {
+        std::unique_lock<std::mutex> lock(mu);
+        waiting.fetch_add(1, std::memory_order_seq_cst);
+        // A timeout also handles cancellation and independent flag producers.
+        cv.wait_for(lock, std::chrono::milliseconds(1), [flag] {
+            return !__atomic_load_n(flag, __ATOMIC_ACQUIRE);
+        });
+        waiting.fetch_sub(1, std::memory_order_relaxed);
+    }
+};
+static expert_completion_t expert_completion;
+
 constexpr int EXEC_MAXCOL = 8;
 // DECODE-818: one weight row against up to EXEC_MAXCOL activation columns (the row is unpacked once); s[k] = dot(row, vy[k]), each bit-identical
 // to the task's one-column kernel. Only the plugin's own kernels have one (fast_iq3.h); null: the columns go one by one through dot.
@@ -130,9 +166,12 @@ struct exec_pool_t {
             if (ng && g_empty && pool) {
                 pool->ccd_stolen.fetch_add((uint64_t) (c1 - c0), std::memory_order_relaxed);
             }
+            int ti_idx = c0 / j->nch;
+            int ch_idx = c0 % j->nch;
             for (int c = c0; c < c1; c++) {
-                const exec_task_t & t = j->tasks[ng ? j->gtask[g][c / j->nch] : c / j->nch];
-                const int64_t r0 = (int64_t) (c % j->nch) * j->chunk;
+                const exec_task_t & t = j->tasks[ng ? j->gtask[g][ti_idx] : ti_idx];
+                const int64_t r0 = (int64_t) ch_idx * j->chunk;
+                if (++ch_idx == j->nch) { ch_idx = 0; ti_idx++; }
                 const int64_t r1 = std::min<int64_t>(r0 + j->chunk, t.rows);
                 if (mcabort::stop_requested(mcabort::global())) {   // SERVER-012: cancelled request: skip the chunk (counted as done so the barrier ends); the graph returns ABORTED
                     fin++;
@@ -145,10 +184,19 @@ struct exec_pool_t {
                     bool cancelled = false;
                     for (unsigned spin = 0; __atomic_load_n(t.flag, __ATOMIC_ACQUIRE); spin++) {
                         cpu_relax();
-                        if ((spin & 0xFFFu) == 0xFFFu && mcabort::stop_requested(mcabort::global())) {
+                        if (!pool_park_enabled()) {          // MOE_CACHE_POOL_PARK=0: the wait before CLEANUP-1736
+                            if ((spin & 0xFFFu) == 0xFFFu && mcabort::stop_requested(mcabort::global())) {
+                                cancelled = true;
+                                break;
+                            }
+                            continue;
+                        }
+                        if (spin < 4095) { continue; }
+                        if (mcabort::stop_requested(mcabort::global())) {
                             cancelled = true;
                             break;
                         }
+                        expert_completion.park(t.flag);
                     }
                     if (f0) {
                         fw += exec_now_ns() - f0;
@@ -174,6 +222,9 @@ struct exec_pool_t {
                     wh.k = 0;
 #endif
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
+#if defined(__x86_64__)
+                        if (r + 2 < r1) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); }
+#endif
 #ifdef _WIN32
                         wh.r = r;
                         wh.dst = &dst0[r];
@@ -187,6 +238,9 @@ struct exec_pool_t {
                     wh.k = -1;
 #endif
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
+#if defined(__x86_64__)
+                        if (r + 2 < r1) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); }
+#endif
                         float * outs[EXEC_MAXCOL];
                         for (int k = 0; k < t.ncol; k++) outs[k] = &t.dsts[k][r];
 #ifdef _WIN32
@@ -197,6 +251,9 @@ struct exec_pool_t {
                     }
                 } else {
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
+#if defined(__x86_64__)
+                        if (r + 2 < r1) { _mm_prefetch(wr + 2 * nb01, _MM_HINT_T0); }
+#endif
 #ifdef _WIN32
                         wh.r = r;
 #endif

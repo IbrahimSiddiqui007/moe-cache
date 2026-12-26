@@ -347,12 +347,12 @@ button.danger { border-color:var(--ink); }
     <button class="icon" id="tglLeft" title="Chats, agent sessions, models">☰</button>
     <img class="logo only-wide" alt="" width="16" height="16" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAA3ElEQVR42mNkYGBgyJ65+T8DGWBqui8jIz7NvWFiDAwMDAxGOt4MjnXzsaphwaeJIWwrVkORDcQw4EJoIlY2Mjh3ZSvcEAwDDFZDnarjjcLe35QI13juCsJlKGEAcz4x4EJoIkPS9VcIFyBrxhVo+5tQvQT3Ai6bY1eXw9mLQzuxGsqCL7DwRS9KIMIDCwZ0vBl6w8QYLqxG1VS86hVGTLDA/IwcshgxgiecmGCBYaTjjWI6rrSBDlCiERbX+ADMIqwpEd0l2AB6TDCSmxNhgGlqui8juZqnpvsyAgC+smIzN+7F6wAAAABJRU5ErkJggg=="><span class="brand only-wide" id="sys" title="">moe-cache</span>
     <div class="modelpick" id="modelpick" title="The model Start uses (pick one in the list on the left)"><b id="topmodel">scanning…</b><span class="badge wait" id="topverdict"></span></div>
-    <div class="seg only-wide" data-seg="mode" title="Default: the launcher's own settings (long-prompt mode from 32k to 128k, f16 KV cache; MTP only when switched on; can differ slightly from plain llama.cpp) · Exact: same output as plain llama.cpp, all of that off · Fast: skips rarely needed experts, about 1 token in 40-50 comes out different (faster only in a laptop test, no win on the PC) · Hybrid: experimental"><button data-v="default">Default</button><button data-v="exact">Exact</button><button data-v="fast">Fast</button><button data-v="hybrid">Hybrid</button></div>
+    <div class="seg only-wide" data-seg="mode" title="Default: the launcher's own settings (long-prompt mode from 32k to 128k, f16 KV cache; MTP only when switched on; can differ slightly from plain llama.cpp) · Exact: same output as plain llama.cpp, all of that off · Fast: skips rarely needed experts, about 1 token in 40-50 comes out different (faster only in a laptop test, no win on the PC) · Hybrid: experimental · Max: every speed-up that passed its quality gate for this model (answers are NOT identical to plain llama.cpp; the start lines say which ones were left out)"><button data-v="default">Default</button><button data-v="exact">Exact</button><button data-v="fast">Fast</button><button data-v="hybrid">Hybrid</button><button data-v="max">Max</button></div>
     <span class="grow"></span>
     <span class="state"><span class="dot" id="statedot"></span><b id="state">idle</b> <span class="small only-wide" id="statemodel"></span></span>
     <span class="startgrp"><button class="primary" id="start">Start</button><button class="primary" id="switch" hidden title="Stop the running model and start the selected one with the settings shown">Switch</button><button class="danger" id="stop" hidden>Stop</button><button class="primary" id="startmenu" title="More ways to start">▾</button></span>
-    <button class="ghost" id="monpop" title="Small always-on-top-able window (360 x 480): speed, context, cache, SSD, memory and the last log lines">⧉ Mini</button>
-    <button class="ghost" id="monopen" title="Live monitor: speed, cache, SSD, memory, per-layer hits, plan and a searchable log">📈 Monitor</button>
+    <button class="ghost" id="monpop" title="Small always-on-top-able window (360 x 480): speed, context, cache, expert reads, memory and the last log lines">⧉ Mini</button>
+    <button class="ghost" id="monopen" title="Live monitor: speed, cache, expert reads, memory, per-layer hits, plan and a searchable log">📈 Monitor</button>
     <button class="icon" id="tglRight" title="Status, context, files, agents, log">◧</button>
     <div class="menu rowmenu" id="rowmenu" role="menu" hidden></div>
     <div class="menu" id="menu" hidden>
@@ -419,7 +419,7 @@ button.danger { border-color:var(--ink); }
           <div class="stat"><b id="s-dec">–</b><span>decode tok/s</span></div>
           <div class="stat"><b id="s-pre">–</b><span>prefill tok/s</span></div>
           <div class="stat"><b id="s-hit">–</b><span>cache hit</span></div>
-          <div class="stat"><b id="s-read">–</b><span>SSD MB/s</span></div>
+          <div class="stat"><b id="s-read">–</b><span>Expert MB/s</span></div>
           <div class="stat" title=""><b id="s-ram">–</b><span id="s-ram-l">RAM</span></div>
           <div class="stat"><b id="s-vram">–</b><span id="s-vram-l">VRAM</span></div>
         </div>
@@ -501,7 +501,7 @@ button.danger { border-color:var(--ink); }
       <div class="mcard"><h4>Speed <span class="mleg"><i style="background:var(--accent)"></i>decode tok/s</span><span class="mleg"><i style="background:var(--gpu)"></i>prompt tok/s</span></h4><div id="ch-speed"></div></div>
       <div class="mcard"><h4>Context depth <span class="small" id="ch-ctx-n"></span></h4><div id="ch-ctx"></div></div>
       <div class="mcard moe-only"><h4>Cache hit rate <span class="mleg"><i style="background:var(--ok)"></i>all</span><span class="mleg"><i style="background:var(--accent)"></i>decode only</span></h4><div id="ch-hit"></div></div>
-      <div class="mcard moe-only"><h4>SSD reads <span class="mleg"><i style="background:var(--gpu)"></i>GB/s</span><span class="mleg"><i style="background:var(--warn)"></i>wait, s per s</span></h4><div id="ch-ssd"></div></div>
+      <div class="mcard moe-only"><h4>Logical expert reads <span class="mleg"><i style="background:var(--gpu)"></i>GB/s</span><span class="mleg"><i style="background:var(--warn)"></i>wait, s per s</span></h4><div id="ch-ssd"></div></div>
       <div class="mcard"><h4>Memory <span class="mleg"><i style="background:var(--ok)"></i>llama-server</span><span class="mleg"><i style="background:var(--accent)"></i>whole machine</span><span class="mleg"><i style="background:var(--gpu)"></i>VRAM</span><span class="mleg"><i style="background:var(--warn)"></i>commit</span><span class="mleg"><i style="background:var(--bad)"></i>cap</span></h4><div id="ch-mem"></div></div>
       <div class="mcard moe-only"><h4>CPU expert executor <span class="mleg"><i style="background:var(--accent)"></i>share of cache time</span><span class="mleg"><i style="background:var(--muted)"></i>evictions/s</span></h4><div id="ch-cpu"></div></div>
     </div>
@@ -576,7 +576,7 @@ button.danger { border-color:var(--ink); }
     <label>Context</label>
     <div class="seg" id="ctx"><button data-v="8192">8k</button><button data-v="32768">32k</button><button data-v="65536">64k</button><button data-v="131072">128k</button><button data-v="262144">256k</button></div>
     <label>Mode <span class="small">(also in the top bar)</span></label>
-    <div class="seg" data-seg="mode"><button data-v="default">Default</button><button data-v="exact">Exact</button><button data-v="fast">Fast</button><button data-v="hybrid">Hybrid</button></div>
+    <div class="seg" data-seg="mode"><button data-v="default">Default</button><button data-v="exact">Exact</button><button data-v="fast">Fast</button><button data-v="hybrid">Hybrid</button><button data-v="max">Max</button></div>
     <div class="hint" id="modehint"></div>
     <label>Run as</label>
     <div class="seg" id="engine"><button data-v="auto">Auto</button><button data-v="plugin">moe-cache</button><button data-v="stock">Stock</button></div>
@@ -682,7 +682,8 @@ function seg(sel, key, cb) {
 }
 const MODEHINT = { default: "Default (no flag): the launcher's own settings: long-prompt mode from 32k to 128k context when the card has room (f16 KV cache, quality not measured); MTP only when switched on. The KV cache is f16; q8_0 only when f16 cannot fit. Exact turns all of that off.",
                    exact: "Exact (--exact): same output as plain llama.cpp. Turns off the long-prompt mode and MTP.", fast: "Fast (--fast): skips experts that are rarely needed and not in RAM. About 1 token in 40-50 comes out different; faster only in a laptop test with memory far below the model, no win on the PC.",
-                   hybrid: "Hybrid (--hybrid, experimental): the most used experts run on the GPU, the rest on the CPU; some tokens come out different from stock." };
+                   hybrid: "Hybrid (--hybrid, experimental): the most used experts run on the GPU, the rest on the CPU; some tokens come out different from stock.",
+                   max: "Max (--preset max): every speed-up that has a passing quality-gate record for this model: expert skipping (only when the 8-bit KV cache passed too), the 8-bit KV cache, and the model's own drafting. Answers are NOT identical to plain llama.cpp's. Anything without a passing record is left out, and the start lines say which and why." };
 const APPROXHINT = { "": "Off. Every tier below changes some answers: they are NOT identical to plain llama.cpp's. Each mode has a quality limit (docs/reference/quality-gate.md) and runs only for models it was measured on; at the start a short check against the exact setting steps the tier down when the answers drift too far. The plan above does not show a tier.",
   safe: "Safe: answers are NOT identical to stock. The KV cache is stored in 8 bit (mean KL 0.0045-0.015 against f16 on 512-token test windows at 4k-8k; one model failed the strict same-top-token limit there; 0.009-0.011 at 32k-60k in one probe, machine not recorded; not measured at 64k+) and, if the model has the head, it drafts 2 tokens ahead and checks them. Every expert is still computed. Limit: KL 0.015, same top token 95 %.",
   careful: "Careful: answers are NOT identical to stock. Rarely picked experts that are not in RAM are skipped (about 1 token in 40-50 differs; faster only in a laptop test, no win on the PC), 8-bit KV cache, own drafting. Limit: KL 0.040, same top token 90 %.",
@@ -1197,12 +1198,12 @@ function resultCharts(rec) {
     if (runs.some(r => nz(r[k]))) out.push({ title: label, unit, type: "bar", dec: 1, cats: ["mean of the runs"], series: ser(a => [mean(of(a).map(r => nz(r[k]) ? r[k] / div : null))]) });
   return out;
 }
-// the per-turn numbers of one run (the deep view: new and cached tokens, speeds, SSD read per answered token, expert hits)
+// the per-turn numbers of one run (the deep view: new and cached tokens, speeds, Expert read per answered token, expert hits)
 function turnsHtml(run) {
   const t = (run && run.turns) || [];
   if (!t.length) return '<div class="small">This run has no per-turn numbers (only conversation runs do).</div>';
   const f = (v, d) => nz(v) ? v.toFixed(d) : "–";
-  return `<table><tr><th>turn</th><th>kind</th><th class="num">depth</th><th class="num">new / cached</th><th class="num">prompt tok/s</th><th class="num">answer tok/s</th><th class="num">first token s</th><th class="num">SSD MB per token</th><th class="num">expert hits</th></tr>` +
+  return `<table><tr><th>turn</th><th>kind</th><th class="num">depth</th><th class="num">new / cached</th><th class="num">prompt tok/s</th><th class="num">answer tok/s</th><th class="num">first token s</th><th class="num">Expert MB per token</th><th class="num">expert hits</th></tr>` +
     t.map(x => `<tr><td>${esc(x.turn)}</td><td>${esc(x.kind || "")}</td><td class="num">${f(x.depth_after, 0)}</td><td class="num">${f(x.prompt_n, 0)} / ${f(x.cache_n, 0)}</td><td class="num">${f(x.prompt_tps, 0)}</td><td class="num">${f(x.decode_tps, 1)}</td><td class="num">${f(x.ttft_s, 2)}</td>` +
       `<td class="num">${nz(x.read_gb) && x.predicted_n ? f(1000 * x.read_gb / x.predicted_n, 2) : "–"}</td><td class="num">${nz(x.hits_dec) && x.hits_dec + x.misses_dec ? f(100 * x.hits_dec / (x.hits_dec + x.misses_dec), 1) + " %" : "–"}</td></tr>`).join("") + "</table>";
 }
@@ -1505,7 +1506,12 @@ $("newchat").onclick = () => { if (!C.busy) newChat(); };
 async function saveChat() {
   const c = C.chat; if (!c.messages.length) return;
   if (!c.title) { c.title = (c.messages.find(m => m.role == "user") || {}).shown?.slice(0, 70) || "chat"; $("chattitle").textContent = c.title; }
-  try { await api("/api/chats/save", c); await loadChatList(); } catch (e) { showErr("could not save the chat: " + e.message); }
+  try {
+    const row = await api("/api/chats/save", c);
+    if (row.n == null) return await loadChatList();
+    C.list = [row, ...C.list.filter(x => x.id !== row.id)].sort((a, b) => b.t - a.t);
+    paintChatList();
+  } catch (e) { showErr("could not save the chat: " + e.message); }
 }
 $("trashchat").onclick = async () => {
   if (C.busy || !C.chat.messages.length) return;
@@ -1950,8 +1956,10 @@ function monTiles() {
   tile(nz(last.pre) ? last.pre.toFixed(0) : (M.data.requests || []).length ? (M.data.requests.slice(-1)[0].prefill_tps || 0).toFixed(0) + " (last)" : "–", "prompt tok/s");
   tile(d.ctx && nz(d.ctx.depth) ? d.ctx.depth + (d.ctx.max ? " / " + d.ctx.max : "") : "–", "context tokens", d.ctx && d.ctx.max && d.ctx.depth > d.ctx.max * 0.9 ? "warn" : "");
   tile(pct(lastOf("hit")), "hit rate (now)", "moe-only"); tile(pct(tot.hits_total), "hit rate (run)", "moe-only");
-  tile(nz(lastOf("ssd")) ? lastOf("ssd").toFixed(2) + " GB/s" : "–", "SSD read", "moe-only");
-  const w = lastOf("wait"); tile(nz(w) ? (w * 100).toFixed(0) + " %" : "–", "time waiting for SSD", "moe-only" + (w > 0.3 ? " warn" : ""), "seconds the model thread waited for the SSD per second");
+  tile(nz(lastOf("ssd")) ? lastOf("ssd").toFixed(2) + " GB/s" : "–", "Expert read", "moe-only");
+  const w = lastOf("wait"); tile(nz(w) ? (w * 100).toFixed(0) + " %" : "–", "GPU upload wait", "moe-only" + (w > 0.3 ? " warn" : ""), "seconds waiting for expert data before GPU upload per second, excluding executor worker waits");
+  const workerWait = lastOf("worker_wait");
+  if (nz(workerWait)) tile(workerWait.toFixed(2) + " s/s", "Worker wait", "moe-only", "Wait time summed across CPU workers per second. Parallel waits can exceed one second.");
   tile(pct(lastOf("cpu")), "CPU expert executor", "moe-only");
   const m = d.mtp || {}; tile(nz(m.rate) ? (m.rate * 100).toFixed(0) + " %" : "–", "MTP acceptance" + (nz(m.last) ? "" : " (off)"));
   tile(nz(ram) ? fmtGiB(ram) + (cap ? " / " + fmtGiB(cap) : "") : "–", "llama-server RAM / cap", cap && ram > cap ? "bad" : cap && ram > cap * 0.92 ? "warn" : "");
@@ -2037,7 +2045,7 @@ function monPaint() {
   monPanels(); monHeat(); monLog(true);
 }
 async function monPoll() {
-  if (!M.open || M.paused || M.busy) return;
+  if (!M.open || M.paused || M.busy || (typeof document !== "undefined" && document.hidden)) return;
   M.busy = true;
   try {
     const j = await api(`/api/monitor?since=${M.since}&log=${M.logSeq}`);
@@ -2069,6 +2077,7 @@ $("monrange").onchange = () => monPaint();
 $("monq").oninput = () => monLog(true); $("monlevel").onchange = () => monLog(true); document.querySelectorAll(".monsrc").forEach(e => e.onchange = () => monLog(true));
 $("monlogtxt").onclick = () => monDownload("txt"); $("monlogjson").onclick = () => monDownload("jsonl");
 document.addEventListener("keydown", e => { if (e.key == "Escape" && M.open && document.activeElement !== $("monq")) monClose(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && M.open && !M.paused) monPoll(); });
 $("resopen").onclick = openResults;
 $("resclose").onclick = () => { $("resdlg").hidden = true; $("chart-tip").hidden = true; };
 $("reslist").onchange = () => showResult($("reslist").value);

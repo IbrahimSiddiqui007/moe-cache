@@ -64,7 +64,8 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
     if not frees:
         return None
     lay = layout or gguf_plan.model_layout(path)
-    L, e = lay["n_layers"], lay["expert_bytes_per_layer"]
+    fit = gguf_plan.loaded_layout(lay, mtp, mtp_head_loaded)
+    L, e = fit["n_layers"], fit["expert_bytes_per_layer"]
     if not L or not e:
         return None                                   # dense model: nothing to split by experts (llama.cpp's --fit / llama-fit-params does layers)
     kv = kv if kv is not None else gguf_plan._kv_or_flat(path, ctx, kv_q8)
@@ -77,8 +78,8 @@ def plan(path, ctx, frees, kv_q8=False, ub=None, reserve_gb=0.5, layout=None, kv
     block = gguf_plan.long_prompt_block_bytes(lay, u, ctx if cut_block else None, gguf_plan.loop_bias_bytes(ctx, u, gguf_plan.loop_heads(path)) if layout is None else 0)
     caps = [gguf_plan.room_bytes(f, buf / MIB, reserve_gb, block if k == 0 else 0) for k, f in enumerate(frees)]       # tune()'s own subtraction, per card
     light = (gguf_plan.gpu_fixed_weights_bytes(lay, skip_mtp=gguf_plan.skip_mtp_head(lay, mtp, mtp_head_loaded)) + kv) / (L + 1)      # the same fixed part tune() counts (token_embd stays on the CPU), spread over the slots
-    by = lay.get("expert_bytes_by_layer") or {}
-    expert = [by.get(i, e) for i in range(L)]                              # the real size of each layer's experts, as tune() counts them (gpu_expert_bytes)
+    by = fit.get("expert_bytes_by_layer") or {}
+    expert = [by.get(i, 0) if by else e for i in range(L)]                              # the real size of each layer's experts, as tune() counts them (gpu_expert_bytes)
     heavy = [light + x for x in expert]
     if draft_mib is None:
         draft_mib = ((gguf_plan.mtp_draft_estimate_mib(path, ctx, int(mtp_draft_ub or u), shared=mtp_draft_shared)[0] if mtp else 0)

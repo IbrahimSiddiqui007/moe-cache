@@ -6,7 +6,7 @@
 
 Serves one local page at http://127.0.0.1:8070 (this machine only) that lists the GGUF models in the model folders with the planner's verdict
 and its reasons (fits in RAM / does not fit / experts on the GPU), starts and stops one server through the launcher (`moe_cache.py server`),
-and shows live speed, cache hit rate, SSD reads, RAM and VRAM, llama-server's own chat page and the log.
+and shows live speed, cache hit rate, expert reads, RAM and VRAM, llama-server's own chat page and the log.
 Live numbers: the plugin's stats snapshot (MOE_CACHE_STATS_SIGNAL: SIGUSR1 on Linux, a named event on Windows), llama-server's /slots and
 its timing lines. The plugin and llama.cpp are not changed.
 """
@@ -566,7 +566,8 @@ def summary(out, mode="default", engine="auto"):
         if avail and size + HEADROOM <= avail:
             return f"moe-cache, as you chose: the model ({gb(size)}) fits in {room}, so stock would likely be faster."
         tail = {"fast": " --fast skips a few rarely used experts that are not in RAM (some tokens differ; faster only in a laptop test, no win on the PC).",
-                "hybrid": " --hybrid also runs the most used experts on the GPU (experimental, answers differ)."}.get(mode, " The answers are the same as stock's (Exact)." if mode == "exact" else " Default settings: answers are not byte-identical to plain llama.cpp's (Exact keeps them identical).")
+                "hybrid": " --hybrid also runs the most used experts on the GPU (experimental, answers differ).",
+                "max": " --preset max turns on every speed-up that passed its quality gate for this model (answers are NOT identical to stock's; the start lines say what was left out)."}.get(mode, " The answers are the same as stock's (Exact)." if mode == "exact" else " Default settings: answers are not byte-identical to plain llama.cpp's (Exact keeps them identical).")
         return (f"moe-cache: the model ({gb(size)}) is {x} {room}. Stock llama-server would keep re-reading it from the disk; "
                 f"the cache{held} reads the rest only when needed." + tail)
     return ""
@@ -668,7 +669,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
     """Verdict, mode and the reasons for one model under these settings. ram in GB, vram in GiB (the launcher's units).
     engine: auto (the launcher decides), plugin (--always-plugin) or stock (--stock). mtp: None (auto), True, False; ls: llama-server for its MTP check."""
     if engine == "stock":
-        mode = "exact"                             # --fast and --hybrid need the plugin; the page forces Exact with --stock
+        mode = "exact"                             # --fast, --hybrid and --preset max need the plugin; the page forces Exact with --stock
     if leave_room and not ram:
         ram = mc.leave_room_ram_gb(mc.Machine())    # the launcher's --leave-room budget, so the fit decision below is the one the start makes
     stock_fits, size, avail = mc.decide(path, ram)     # the launcher's own stock-or-plugin rule: does it fit?
@@ -695,7 +696,7 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
     except Exception as e:
         if model_kind(path) == "dense":
             return dense_verdict(out, path, size, avail, stock_fits, vram, ctx, ram)         # AUDIT-PUBLIC 2: the launcher plans a dense model by --fit; the page says so
-        stock = mc.decide(path, ram, plugin_wanted=engine == "plugin" or mode in ("fast", "hybrid"), stock_wanted=engine == "stock")[0]
+        stock = mc.decide(path, ram, plugin_wanted=engine == "plugin" or mode in ("fast", "hybrid", "max"), stock_wanted=engine == "stock")[0]
         out.update(kind="stock" if stock else "error", verdict=("stock llama-server" + ("" if stock_fits else ", as asked (--stock)")) if stock else "cannot plan this model")
         R.append(f"planner: {e}" + (" (not a MoE model: moe-cache has nothing to manage; llama-server runs it stock)" if "MoE" in str(e) else ""))
         out["summary"] = ("Stock llama-server: this is not a MoE model, so moe-cache has nothing to manage." if "MoE" in str(e) and stock
@@ -725,13 +726,15 @@ def plan_model(path, ram=None, vram=None, ctx=8192, mode="default", agent=False,
         out.update(kind="cache", verdict="runs with moe-cache (fits in RAM, some expert layers stay on the CPU)")
         R.append(PARTIAL_FIT_EVIDENCE)
     else:
-        name = {"fast": "moe-cache --fast", "hybrid": "moe-cache --hybrid"}.get(mode, "moe-cache")
+        name = {"fast": "moe-cache --fast", "hybrid": "moe-cache --hybrid", "max": "moe-cache --preset max"}.get(mode, "moe-cache")
         why = "you chose --always-plugin" if mode in ("default", "exact") else mode + " needs the plugin"
         out.update(kind="cache", verdict=f"runs with {name} (fits in RAM, but {why})" if stock_fits else f"runs with {name} (bigger than free RAM)")
         if mode == "fast":
             R.append("--fast skips low-ranked experts that are not in RAM: about 1 token in 40-50 differs from stock; faster only in a laptop test with memory far below the model, no win on the PC")
         elif mode == "hybrid":
             R.append("--hybrid computes the most used experts on the GPU from a bank, the rest on the CPU (output differs from stock)")
+        elif mode == "max":
+            R.append("--preset max turns on the strongest speed-up per class that has a passing quality-gate record for this model (answers are NOT identical to plain llama.cpp's); the start lines say which ones were left out and why")
         elif mode == "exact":
             R.append("exact (--exact): same output as plain llama.cpp, so no long-prompt mode and no MTP unless you set it (the KV cache is f16 anyway); experts that are not in RAM are read from the SSD")
         else:
@@ -777,9 +780,11 @@ def server_args(s):
         a.append("--fast")
     elif s.get("mode") == "hybrid":
         a.append("--hybrid")
+    elif s.get("mode") == "max":
+        a += ["--preset", "max"]
     elif s.get("engine") == "plugin":
         a.append("--always-plugin")
-    if s.get("approx") in ("safe", "careful", "aggressive"):
+    if s.get("approx") in ("safe", "careful", "aggressive") and s.get("mode") != "max":   # LAUNCHER-1770: the launcher refuses --preset max with --approx, and the preset sets the tier itself
         a += ["--approx", s["approx"]]       # QUALITY-970: opt-in tiers that change answers; the launcher refuses a model without a gate record
     elif s.get("engine") != "stock" and s.get("mode") == "exact":
         a.append("--exact")                # Exact = same output as plain llama.cpp (also turns the long-prompt mode and the MTP default off); Default passes no flag (OWNER 2026-11-09)
@@ -1025,7 +1030,7 @@ def token_mode_status(plan, mtp_on, s):
     env = plan.get("env") or {}
     known = bool(env)
     kv = (plan.get("kv_k") or "").startswith("q8")
-    user_kv = kv and (s.get("mode") == "fast" or bool(s.get("approx")))     # the 8-bit cache the user asked for (--fast / --approx) is kv8; otherwise the launcher chose it because f16 does not fit (kv-fit)
+    user_kv = kv and (s.get("mode") in ("fast", "max") or bool(s.get("approx")))     # the 8-bit cache the user asked for (--fast / --preset max / --approx) is kv8; otherwise the launcher chose it because f16 does not fit (kv-fit)
     on = {"kv8": user_kv, "kv-fit": kv and not user_kv, "long-prompt": str(plan.get("ub")) == "4096", "mtp": mtp_on,
           "fast1": env.get("MOE_CACHE_ROUTE") == "skip" if known else None, "fast2": (env.get("MOE_CACHE_ROUTE_DROP") == "4") if known else None,
           "fewer": (int(env.get("MOE_CACHE_FEWER") or 0) > 0) if known else None, "approx-tiers": bool(s.get("approx"))}
@@ -1668,7 +1673,7 @@ class Runner:
             elif logs.PHRASE_FITS_PARTIAL in line:
                 self.fit_partial = True                  # the launcher's plugin_for_partial_offload line
             elif logs.PHRASE_CACHED_LAYERS in line or logs.PHRASE_PLACED_CPU in line:
-                self.mode = "moe-cache " + {"fast": "--fast", "hybrid": "--hybrid"}.get(self.settings.get("mode"), "exact" if self.settings.get("mode") == "exact" else "default") \
+                self.mode = "moe-cache " + {"fast": "--fast", "hybrid": "--hybrid", "max": "--preset max"}.get(self.settings.get("mode"), "exact" if self.settings.get("mode") == "exact" else "default") \
                     + (" (the experts an -ot rule placed on the CPU)" if logs.PHRASE_PLACED_CPU in line
                        else " (the model fits in RAM, some experts on the CPU)" if getattr(self, "fit_partial", False) else "")
             elif logs.PHRASE_ALL_GPU in line:
@@ -2289,16 +2294,35 @@ def chat_path(cid):
     return os.path.join(CHAT_DIR, cid + ".json")
 
 
+_CHAT_SUMMARIES = {}
+_CHAT_SUMMARY_LOCK = threading.Lock()
+
+
+def _chat_summary(c, mtime):
+    return {"id": c["id"], "title": c.get("title") or "", "model": c.get("model") or "",
+            "t": c.get("t") or mtime, "n": len(c.get("messages") or []), "tokens": c.get("tokens")}
+
+
 def list_chats():
     out = []
+    current = {}
+    with _CHAT_SUMMARY_LOCK:
+        previous = _CHAT_SUMMARIES.copy()
     for f in glob.glob(os.path.join(glob.escape(CHAT_DIR), "*.json")):
         try:
-            with open(f, encoding="utf-8") as fh:
-                c = json.load(fh)
-            out.append({"id": c["id"], "title": c.get("title") or "", "model": c.get("model") or "", "t": c.get("t") or os.path.getmtime(f),
-                        "n": len(c.get("messages") or []), "tokens": c.get("tokens")})
+            st = os.stat(f)
+            key = (f, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            summary = previous.get(key)
+            if summary is None:
+                with open(f, encoding="utf-8") as fh:
+                    summary = _chat_summary(json.load(fh), st.st_mtime)
+            current[key] = summary
+            out.append(summary.copy())
         except (OSError, ValueError, KeyError, TypeError):
             continue
+    with _CHAT_SUMMARY_LOCK:
+        _CHAT_SUMMARIES.clear()
+        _CHAT_SUMMARIES.update(current)
     return sorted(out, key=lambda c: -c["t"])
 
 
@@ -2340,7 +2364,7 @@ def save_chat(c):
             except OSError:
                 pass
             raise
-    return {"id": keep["id"], "t": keep["t"]}
+    return _chat_summary(keep, keep["t"])
 
 
 def chat_request(body):
@@ -3237,14 +3261,14 @@ class Handler(BaseHTTPRequestHandler):
         raise ValueError("unknown model (refresh the list)")
 
     def settings(self, d):
-        s = {"model": self.known(d.get("model")), "mode": d.get("mode") if d.get("mode") in ("default", "exact", "fast", "hybrid") else "default",   # a saved "exact" stays Exact
+        s = {"model": self.known(d.get("model")), "mode": d.get("mode") if d.get("mode") in ("default", "exact", "fast", "hybrid", "max") else "default",   # a saved "exact" stays Exact
              "engine": d.get("engine") if d.get("engine") in ("auto", "plugin", "stock") else "auto",
              "mtp": {"on": True, "off": False}.get(str(d.get("mtp")).lower()),
              "agent": str(d.get("agent")).lower() in ("1", "true", "on"), "no_warm": str(d.get("no_warm")).lower() in ("1", "true", "on"),
              "leave_room": str(d.get("leave_room")).lower() in ("1", "true", "on"), "no_long_prompt": str(d.get("no_long_prompt")).lower() in ("1", "true", "on"), "approx": d.get("approx") if d.get("approx") in ("safe", "careful", "aggressive") else "", "llama_server": self.store.ls, "api_key": d.get("api_key") or ""}
         s["mode_rev"] = MODE_REV                  # saved with the page's settings: this mode was chosen, not left over from the time Exact was the only launch mode
         if s["engine"] == "stock":
-            s["mode"] = "exact"                   # --fast and --hybrid need the plugin
+            s["mode"] = "exact"                   # --fast, --hybrid and --preset max need the plugin
         for k, lo, hi, conv, what in (("ram", 0.1, 65536, float, "RAM budget (GB)"), ("vram", 0.1, 4096, float, "VRAM (GiB)"),
                                       ("ctx", 512, 1048576, int, "context"), ("port", 1, 65535, int, "port")):
             x = number(d.get(k), lo, hi, conv, what)

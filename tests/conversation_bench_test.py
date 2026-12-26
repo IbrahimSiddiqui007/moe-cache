@@ -205,7 +205,7 @@ if os.name != "nt":
     try:
         F, uf = start("F", 4096, 200.0, 20.0)
         rp = cb.run_conversation(uf, "moe-cache", 4096, 32, 42, "", "m", 30, cb.Stats(os.getpid(), log2), 4, None, False, False, quiet)
-        check(all(t["read_gb"] == 2.0 for t in rp["turns"]) and rp["disk_read_gb"] == 8.0, "disk reads per turn and per run come from the plugin's read_bytes counter (2 GB per turn here)")
+        check(all(t["read_gb"] == 2.0 for t in rp["turns"]) and rp["logical_expert_gb"] == 8.0 and "disk_read_gb" not in rp, "logical expert reads per turn and per run come from the plugin's read_bytes counter (2 GB per turn here)")
         runs3 = [rs, rp, dict(rp), dict(rs)]
         for r in runs3: r.setdefault("settings", None)
         ns = type("A", (), dict(model=None, llama_server=None, backend=None, model_url=None, command_line=None, server_cmd=None, baseline=None, other_programs=None, cache=None))()
@@ -213,7 +213,7 @@ if os.name != "nt":
         check(rr.validate(rec3, rr.load_schema()) == [], "a record with monitor, settings and disk reads still validates")
         e0, e1 = rec3["runs"][0], rec3["runs"][1]
         check(isinstance(e0["process_ram_peak_mib"], (int, float)) and e0["load_s"] == 42.5, "the stock run carries its peaks and load time")
-        check(e1["disk_read_gb"] == 8.0 and e1["hit_rate_dec_pct"] == 83.3, "the plugin run carries disk reads and the decode hit rate")
+        check(e1["logical_expert_gb"] == 8.0 and e1["hit_rate_dec_pct"] == 83.3, "the plugin run carries logical reads and the decode hit rate")
         check(e0["hit_rate_dec_pct"] == "n/a (no cache)", "the stock run's hit rate is n/a (no cache) in the record")
         tab3 = cb.band_table(runs3)
         check("n/a (no cache)" in tab3 and "moe-cache hit rate %" in tab3, "the stock hit-rate cells in the band table say n/a (no cache), not a dash")

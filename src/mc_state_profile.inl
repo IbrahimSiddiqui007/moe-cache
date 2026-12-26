@@ -138,7 +138,6 @@
         if (ti->layer >= 0) {
             layer_tensors[ti->layer].push_back(idx);
         }
-        max_nb2_all = std::max(max_nb2_all, ti->nb2);
         tensors.push_back(std::move(ti));
         by_tensor[t] = idx;
         return idx;
@@ -222,7 +221,7 @@
         const char * pa = getenv("MOE_CACHE_PRELOAD_ALL");
         const mcwarm::plan_t wp = mcwarm::plan(wt, [this](int l, int e) { return learned.at(l, e); }, preload_on, mcenv::is_off(pa), preload_frac, budget);
         const size_t acc = wp.acc;
-        size_t max_nb2 = 0, n_taken = 0;
+        size_t n_taken = 0;
         std::vector<io_job_t> jobs;
         struct cand_t { int l, e; };
         std::vector<cand_t> take;
@@ -247,7 +246,6 @@
                 resident_bytes += ti.nb2;
                 if (ti.view) { view_bytes += ti.nb2; }
                 push_mru(s);
-                max_nb2 = std::max(max_nb2, ti.nb2);
                 jobs.push_back({ ti.data + (size_t) take[i].e * ti.nb2, ti.file_off + (size_t) take[i].e * ti.nb2, ti.nb2, ti.fdi, ti.direct, ti.repack ? ti.tensor : nullptr });
                 jobs.back().node = s;      // the pack groups the three slices of an expert by node
                 n_taken++;
@@ -256,7 +254,7 @@
         const auto r0 = std::chrono::steady_clock::now();
         std::vector<pack_job_t *> pjs;
         pack_extract(jobs, pjs);
-        do_reads(jobs, max_nb2, &pjs);
+        do_reads(jobs, &pjs);
         fprintf(stderr, "moe-cache: warm start loaded %zu expert tensors (%.2f GiB, %.0f%% of the cache) in %.1f s\n", n_taken, acc / (double) (1u << 30),
                 100.0 * acc / (double) budget, std::chrono::duration<double>(std::chrono::steady_clock::now() - r0).count());
     }

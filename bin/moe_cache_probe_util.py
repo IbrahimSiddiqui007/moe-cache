@@ -156,37 +156,43 @@ def server_missing_model_features(ls, arch, pretok, ldd_fn=None):
         pretok = ""
     if not arch and not pretok:
         return []
-    try:
-        rls = os.path.realpath(ls)
-        st = os.stat(rls)
-        key = (rls, st.st_mtime_ns, st.st_size, arch, pretok)
-    except OSError:
-        return None
-    if key in _MODEL_COMPAT_CACHE:
-        return list(_MODEL_COMPAT_CACHE[key]) if _MODEL_COMPAT_CACHE[key] is not None else None
-    deps = ldd_fn(ls) if ldd_fn else ""
-    bins = llama_vocab_binaries(ls, deps)
+    bins = llama_vocab_binaries(ls, ldd_fn(ls) if ldd_fn else "")
     if not bins:
-        _MODEL_COMPAT_CACHE[key] = None
         return None
-    blob = bytearray()
-    for b in bins:
-        try:
-            with open(b, "rb") as f:
-                blob.extend(f.read())
-        except OSError:
-            continue
-    if b"llama\x00" not in blob:
-        _MODEL_COMPAT_CACHE[key] = None
-        return None
-    missing = []
+
+    def identity(path):
+        st = os.stat(path)
+        return os.path.realpath(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+    markers = [("llama", None), (arch, f"architecture '{arch}'"), (pretok, f"pre-tokenizer '{pretok}'")]
     try:
-        if arch and (arch.encode("ascii") + b"\x00") not in blob:
-            missing.append(f"architecture '{arch}'")
-        if pretok and (pretok.encode("ascii") + b"\x00") not in blob:
-            missing.append(f"pre-tokenizer '{pretok}'")
-    except UnicodeEncodeError:
-        _MODEL_COMPAT_CACHE[key] = None
+        key = (identity(ls), tuple(map(identity, bins)), arch, pretok)
+        pending = [(value.encode("ascii") + b"\0", label) for value, label in markers if value]
+    except (OSError, UnicodeEncodeError):
         return None
+    cached = _MODEL_COMPAT_CACHE.get(key)
+    if cached is not None:
+        return list(cached)
+    overlap = max(len(token) for token, _ in pending) - 1
+    for path in bins:
+        tail = b""
+        try:
+            with open(path, "rb") as f:
+                while pending:
+                    chunk = f.read(256 * 1024)
+                    if not chunk:
+                        break
+                    block = tail + chunk
+                    pending = [(token, label) for token, label in pending if token not in block]
+                    tail = block[-overlap:]
+        except OSError:
+            return None
+        if not pending:
+            break
+    missing = [label for _, label in pending]
+    if None in missing:
+        return None
+    if len(_MODEL_COMPAT_CACHE) >= 128:
+        _MODEL_COMPAT_CACHE.clear()
     _MODEL_COMPAT_CACHE[key] = tuple(missing)
     return missing

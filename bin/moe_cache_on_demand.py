@@ -176,20 +176,20 @@ class PortTaken(RuntimeError):
 PROGRESS_PATHS = ("/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions", "/completion")
 
 
-def with_prompt_progress(path, data, enabled):
+def with_prompt_progress(path, data, enabled, parsed=None):
     """AGENTS-061 (MOE_CACHE_PROMPT_PROGRESS=1, default off): a streaming request that does not say otherwise gets "return_progress": true, so llama-server sends a
     small event after every batch of the prompt (an empty delta and a prompt_progress object) while it reads a long prompt. Without it the stream is silent until
     the first answer token and a client with a read timeout gives up on a long prompt. llama-server ignores the field when it does not know it. Returns the body."""
     if not enabled or not data or path.split("?")[0].rstrip("/") not in PROGRESS_PATHS:
         return data
     try:
-        req = json.loads(data)
+        req = parsed if parsed is not None else json.loads(data)
     except (ValueError, UnicodeDecodeError):
         return data
     if not isinstance(req, dict) or req.get("stream") is not True or "return_progress" in req:
         return data
     req["return_progress"] = True
-    return json.dumps(req).encode()
+    return json.dumps(req, ensure_ascii=False, separators=(",", ":")).encode()
 
 
 def model_first(argv):
@@ -586,6 +586,13 @@ class Handler(BaseHTTPRequestHandler):
         got = h[7:].strip() if h[:7].lower() == "bearer " else (self.headers.get("X-Api-Key") or "")
         return hmac.compare_digest(got.encode(), self.server.pool.key.encode())
 
+    def reserve(self, count):
+        with self.server.budget_lock:
+            if self.server.body_bytes + count > self.server.body_limit:
+                raise BufferError("concurrent request body budget exhausted")
+            self.server.body_bytes += count
+            self.charged += count
+
     def body(self):
         """The request body; ValueError on a bad or too large length (the caller answers 400 / 413 and closes)."""
         n = self.headers.get("Content-Length")
@@ -594,7 +601,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("bad Content-Length")
             if int(n) > self.MAX_BODY:
                 raise OverflowError("request body too large")
-            return self.rfile.read(int(n))
+            if self.headers.get("Transfer-Encoding"):
+                raise ValueError("ambiguous body length")
+            self.reserve(int(n))
+            data = self.rfile.read(int(n))
+            if len(data) != int(n):
+                raise ValueError("incomplete request body")
+            return data
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             out = bytearray()
             while True:
@@ -604,11 +617,13 @@ class Handler(BaseHTTPRequestHandler):
                 if size == 0:
                     while self.rfile.readline(65537) not in (b"\r\n", b"\n", b""):
                         pass
-                    return bytes(out)
+                    return out
                 if len(out) + size > self.MAX_BODY:
                     raise OverflowError("request body too large")
+                self.reserve(size)
                 out += self.rfile.read(size)
-                self.rfile.readline(64)
+                if self.rfile.readline(64) != b"\r\n":
+                    raise ValueError("incomplete chunk")
         return None
 
     def local_host(self):
@@ -644,18 +659,46 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, f"moe-cache on-demand: {', '.join(b.alias for b in pool.bs)}, {pool.state}. Agents: base URL "
                                        f"http://{self.headers.get('Host')}/v1 with the API key from `moe_cache.py key`.\n", "text/plain; charset=utf-8")
             return self.reply(401, {"error": {"message": "Invalid API Key", "type": "authentication_error", "code": 401}})
+        self.charged = 0
+        if not self.server.slots.acquire(blocking=False):
+            self.close_connection = True
+            return self.reply(503, {"error": {"message": "too many concurrent requests"}})
+        try:
+            return self.forward(pool, path)
+        finally:
+            with self.server.budget_lock:
+                self.server.body_bytes -= self.charged
+            self.server.slots.release()
+
+    def forward(self, pool, path):
         try:
             data = self.body()
+        except BufferError as e:
+            self.close_connection = True
+            return self.reply(503, {"error": {"message": str(e)}})
         except (ValueError, OverflowError) as e:
             self.close_connection = True
             return self.reply(413 if isinstance(e, OverflowError) else 400, {"error": {"message": str(e), "type": "invalid_request_error", "code": 400}})
         name = None
-        if data and self.command == "POST":
+        parsed = None
+        progress = self.command == "POST" and os.environ.get("MOE_CACHE_PROMPT_PROGRESS") == "1"
+        if data and self.command == "POST" and (len(pool.bs) > 1 or progress) and len(data) > self.server.parse_limit:
+            self.close_connection = True
+            return self.reply(413, {"error": {"message": "request too large for JSON routing or progress"}})
+        if data and self.command == "POST" and len(pool.bs) > 1:
             try:
-                name = json.loads(data).get("model")
+                parsed = json.loads(data)
+                name = parsed.get("model")
             except (ValueError, AttributeError, UnicodeDecodeError):
                 pass
-        data = with_prompt_progress(path, data, os.environ.get("MOE_CACHE_PROMPT_PROGRESS") == "1") if self.command == "POST" else data
+        if progress:
+            data = with_prompt_progress(path, data, True, parsed)
+        del parsed
+        if data and len(data) > self.charged:
+            try:
+                self.reserve(len(data) - self.charged)
+            except BufferError as e:
+                return self.reply(503, {"error": {"message": str(e)}})
         b = pool.pick(name)
         if self.command == "GET" and (pool.state != "ready" or len(pool.bs) > 1):
             if path in ("/v1/models", "/models"):        # with several models: always all of them, not only the running one
@@ -719,10 +762,63 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = handle_any
 
 
+def _od_limit(name, default):
+    """CLEANUP-1736 critic F10 (main 12-25, rule 6): every listener limit has an override. Unset or not a whole number: the default;
+    0 or less: no limit (None)."""
+    v = os.environ.get(name, "").strip()
+    if not v:
+        return default
+    try:
+        n = int(v)
+    except ValueError:
+        print(f"moe-cache on-demand: {name}={v!r} is not a whole number: the default {default} is used", file=sys.stderr)
+        return default
+    return n if n > 0 else None
+
+
+_NO_LIMIT = 1 << 30      # a semaphore that never runs out, for a limit set to 0
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = not WINDOWS          # on Windows SO_REUSEADDR would let two listeners share the port
     request_queue_size = 64                    # agents that connect while the listener still starts wait in the backlog
+
+    parse_limit = 32 << 20  # bound transient JSON expansion when routing or rewriting requests
+    body_limit = 512 << 20  # aggregate wire bytes across startup, queueing and proxying
+
+    def __init__(self, *args, **kwargs):
+        # the defaults, and the variables that change them (0 = no limit; docs/reference/configuration.md)
+        conns = _od_limit("MOE_CACHE_OD_CONNECTIONS", 64)
+        slots = _od_limit("MOE_CACHE_OD_IN_FLIGHT", 32)
+        self.conn_timeout = _od_limit("MOE_CACHE_OD_TIMEOUT_S", 60)
+        budget = _od_limit("MOE_CACHE_OD_BODY_BUDGET_MIB", 512)
+        parse = _od_limit("MOE_CACHE_OD_PARSE_MIB", 32)
+        self.body_limit = (budget << 20) if budget else float("inf")
+        self.parse_limit = (parse << 20) if parse else float("inf")
+        self.connections = threading.BoundedSemaphore(conns or _NO_LIMIT)
+        self.slots = threading.BoundedSemaphore(slots or _NO_LIMIT)
+        self.budget_lock = threading.Lock()
+        self.body_bytes = 0
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        # Limit slow headers and idle keep-alives before ThreadingMixIn starts a thread.
+        if not self.connections.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            request.settimeout(self.conn_timeout)          # None (MOE_CACHE_OD_TIMEOUT_S=0): no timeout
+            super().process_request(request, client_address)
+        except BaseException:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
 
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):   # an agent that hung up

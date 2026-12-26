@@ -59,6 +59,8 @@ jobs:
           g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/evict_defer_test.cpp -o /tmp/evict_defer_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/evict_defer_test
           # CACHE-1304: a short prompt batch with MOE_CACHE_SCAN_TOKENS low leaves the experts decode uses in the cache (whole state_t, real load path)
           g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/scan_protect_test.cpp -o /tmp/scan_protect_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/scan_protect_test
+          # CLEANUP-1736 critic F4: with a full cache a miss early in ID order does not evict a later hit of the same group (whole state_t, real prepare_group)
+          g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v3/include -Ithird_party/ggml-v3/src -Isrc tests/lru_premark_test.cpp -o /tmp/lru_premark_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/lru_premark_test
           # PATCH-1336: an op whose result is not F32 (BF16 since llama.cpp b13565's ggml_set_compute_type) is never claimed: the plugin writes F32
           g++ -std=c++17 -Wall -Werror -Wno-unused-function -Wno-unused-parameter -Ithird_party/ggml-v4/include -Ithird_party/ggml-v4/src -Isrc tests/result_type_guard_test.cpp -o /tmp/result_type_guard_test -lpthread -ldl -no-pie -Wl,--unresolved-symbols=ignore-all && /tmp/result_type_guard_test
           # DECODE-923: the executor pool with the L3 group split writes the same values as without it

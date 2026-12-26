@@ -744,6 +744,7 @@ def parse_server(argv):
     ap.add_argument("--no-sampling-defaults", action="store_true")
     ap.add_argument("--no-vram-watch", action="store_true"); ap.add_argument("--no-stall-watch", action="store_true")      # LAUNCHER-1744: the GPU spill watch (Windows) and the stall heartbeat, both warn only
     ap.add_argument("--no-vk-pipeline-cache", action="store_true")      # PATCH-1648: keep the Vulkan pipeline cache (patch 0110, on by default where the kit has it) off
+    ap.add_argument("--preset", choices=["exact", "fast", "max"], default=None)      # LAUNCHER-1770: exact = --exact, fast = the default, max = every gated accelerator (bin/moe_cache_preset.py)
     ap.add_argument("--approx", choices=["exact", "safe", "careful", "aggressive"], default=None)      # QUALITY-970: opt-in tiers that change answers (bin/moe_cache_approx.py); off by default
     ap.add_argument("--approx-off", action="append", default=[], metavar="MODE"); ap.add_argument("--approx-unverified", action="store_true"); ap.add_argument("--no-approx-canary", action="store_true")
     ap.add_argument("--spec-draft-n-max", type=int, default=None, metavar="N")        # LAUNCHER-1565: the MTP / draft length, a launcher flag too (it used to need `-- --spec-draft-n-max N`); merged into the llama-server flags below
@@ -771,6 +772,13 @@ def parse_server(argv):
             extra = extra + ["--spec-draft-n-max", str(a.spec_draft_n_max)]
         elif arg_after(extra, "--spec-draft-n-max") != str(a.spec_draft_n_max):
             raise SystemExit(f"--spec-draft-n-max {a.spec_draft_n_max} and the one after -- differ: give one")
+    if a.preset:          # LAUNCHER-1770: one preset, no silent winner over the switches it stands for
+        if a.approx or a.approx_off or a.approx_unverified or (a.exact and a.preset != "exact"):
+            raise SystemExit(f"--preset {a.preset} does not go with " + ("--exact" if a.exact else "--approx / --approx-off / --approx-unverified") + ": the preset sets those itself; give one")
+        if a.preset == "max" and a.stock:      # critic a184d6ea N4: said --approx, which the user never typed
+            raise SystemExit("--preset max does not go with --stock: its speed-ups need the plugin (--preset exact gives plain llama.cpp's output)")
+        if a.preset == "exact":
+            a.exact = True
     return a, extra, argv
 
 
@@ -1033,6 +1041,12 @@ def server(argv):
         raise SystemExit(plan.commit_refusal)       # LAUNCHER-991: before anything loads a model, the --approx canary included
     if a.max_ram and not a.plan_json:
         os.environ["MOE_CACHE_MAX_RAM_GB"] = a.max_ram     # this process is the launch: its later memory decisions (OOM retry, warm-keeper threads) keep the cap
+    if (a.dry_run or a.plan_json) and getattr(a, "preset", None):       # LAUNCHER-1770: the knob diff against the stock plan, only with --preset (a plain dry run says what it always said)
+        import moe_cache_preset as mp
+        for line in mp.stock_diff(a.preset, plan, full_argv, parse_server, launch_plan):
+            plan.notes.append((line, False))          # in the plan's dry_run_lines too: --plan-json shows what --dry-run says
+            if a.dry_run:
+                say(line)
     if a.dry_run or a.plan_json:
         plan_file_stage(a, plan)
     if a.plan_json:
@@ -1046,6 +1060,9 @@ def server(argv):
         if final and final != a.approx:
             argv_full = list(full_argv)
             i = next((k for k, t in enumerate(argv_full) if t == "--approx" or t.startswith("--approx=")), None)
+            if i is None and getattr(a, "preset", None) == "max":      # LAUNCHER-1770: --preset max has no --approx to step down; the stepped-down tier replaces the preset
+                import moe_cache_approx as ax_, moe_cache_preset as mp_
+                argv_full = mp_.canary_argv(argv_full, final, a.approx_off or [], ax_.TIERS); i = len(argv_full) - 1
             if i is not None:
                 argv_full[i:i + (1 if "=" in argv_full[i] else 2)] = [f"--approx={final}"]
                 a2, extra2, argv2 = parse_server(argv_full)
@@ -4842,6 +4859,13 @@ def approx_stage(a, model):
     (a.approx_kv) and the model's own MTP drafting (a.approx_spec). Off unless asked. Your own --fast wins; --exact and --stock refuse. Sets a.approx_info (the control page and --plan-json show it)."""
     a.approx_kv = a.approx_spec = False
     a.approx_info = None
+    if getattr(a, "preset", None):          # LAUNCHER-1770: --preset max takes, per class, the strongest mode with a passing gate record for this model
+        import moe_cache_preset as mp
+        ps = mp.preset_settings(a.preset, os.path.basename(model), dense=is_dense_model(model), no_mtp=getattr(a, "mtp", None) is False)
+        for line in ps["lines"]:
+            say(line)
+        if a.preset == "max":
+            a.approx, a.approx_off = ps["approx"], list(ps["approx_off"])
     try:          # critic M1 (R22): a file named like a catalogue model that is not byte-equal to it is said at every start (server, launch --model PATH, the page's plan)
         import moe_cache_pick as pk0
         k0 = next((k_ for k_, m_ in pk0.MODELS.items() if re.search(m_["pattern"], os.path.basename(model))), None)

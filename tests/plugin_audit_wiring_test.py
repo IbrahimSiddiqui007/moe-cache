@@ -110,6 +110,13 @@ chk("if (dot && dot == fast_iq3_dot()) {\n        mdot = fast_iq3_multi();\n    
     "DECODE-818: mdot is set only as the partner of the plugin's IQ3_XXS kernel or its Q2_0 column-sum kernel")
 chk("fast_iq3_dot();\n        if (!one || !multi_col_enabled()) {" in ex, "DECODE-818: the IQ3_XXS multi kernel obeys the off flag")
 chk('mcenv::env_flag("MOE_CACHE_MULTI_COL", true)' in ex and "`MOE_CACHE_MULTI_COL=0`" in rd("docs/reference/configuration.md"), "DECODE-818: MOE_CACHE_MULTI_COL=0 turns it off and is documented")
+# CLEANUP-1736 critic F3: the executor's park wait has its own off flag; off = the old spin wait, and the readers skip the wake
+chk('mcenv::env_flag("MOE_CACHE_POOL_PARK", true)' in pool and "`MOE_CACHE_POOL_PARK=0`" in rd("docs/reference/configuration.md"), "F3: MOE_CACHE_POOL_PARK=0 exists and is documented")
+pub = pool[pool.index("void publish() {"):pool.index("void park(")]
+chk(pub.index("if (!pool_park_enabled()) {") < pub.index("std::atomic_thread_fence"), "F3: with the flag off the readers skip the fence and the wake")
+wl = pool[pool.index("for (unsigned spin = 0;"):pool.index("expert_completion.park(t.flag);")]
+chk(wl.index("if (!pool_park_enabled()) {") < wl.index("if (spin < 4095) { continue; }") and "(spin & 0xFFFu) == 0xFFFu && mcabort::stop_requested" in wl, "F3: with the flag off the wait is the old spin loop with its stop check")
+chk('" pool_park="' in ex, "F3: the start summary says whether the park wait is on")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")

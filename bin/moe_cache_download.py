@@ -2,15 +2,14 @@
 """Model downloads for the control page (GUI-008). Standard library only.
 
 One download at a time, file by file, only for the files the owner confirmed. Each file is written to <name>.part and renamed when its size is
-right, so a cut-off download (cancel, closed page, lost connection) continues from the bytes already on disk (HTTP Range). When every file is here
-the sha256 of each is checked with the picker's own verify_download (the same check `moe-cache launch` makes); a file that does not match is moved
-to <name>.bad (or <name>.bad2, .bad3 ... when one exists: nothing is overwritten) so a retry starts clean.
+right and its checksum matches. Interrupted transfers keep the partial file. A bad shard is kept as .bad for inspection.
 
 The catalogue is models.json (bin/moe_cache_pick.py CAT); the source is huggingface.co/<repo>/resolve/<revision>/<path>. Tests point BASE at a local
 fake server and replace catalogue() with a one-file model; no real model is ever fetched by a test."""
 import os, re, shutil, threading, time, urllib.error, urllib.request
 
 import moe_cache_pick as pk
+import moe_cache_fetch as transfer
 
 BASE = os.environ.get("MOE_CACHE_HF_BASE") or "https://huggingface.co"      # the variable is for tests
 SPARE = 2 * 10**9          # free disk kept after a download (the picker's rule: size + 2 GB)
@@ -132,6 +131,10 @@ class Job:
                     "problems": list(self.problems), "files": list(self.files), "folder": self.folder,
                     "running": self.status in ("downloading", "verifying")}
 
+    def check_cancel(self):
+        if self.cancel.is_set():
+            raise Cancelled()
+
     def tick(self, n):
         with self.lock:
             self.cur_done += n
@@ -194,8 +197,18 @@ class Downloads:
 
     def run(self, j):
         try:
+            # Older versions could publish an unverified shard before cancellation.
             for f in entry_files(j.entry):
+                j.check_cancel()
                 if f["path"] not in j.files:
+                    path = file_path(j.folder, f["path"])
+                    if os.path.getsize(path) == f["bytes"] and f["sha256"]:
+                        with j.lock:
+                            j.message = f"Checking existing shard {f['path']}"
+                        if not transfer.sha256_matches(path, f["sha256"], cancel=j.check_cancel):
+                            raise RuntimeError(f"{path}: existing file has the wrong sha256 and is not replaced")
+                        with j.lock:
+                            j.message = ""
                     continue
                 self.fetch(j, f)
                 with j.lock:
@@ -221,27 +234,55 @@ class Downloads:
     def fetch(self, j, f):
         dest = file_path(j.folder, f["path"])
         part = dest + ".part"
+        root = os.path.realpath(j.folder)
+        if os.path.commonpath([root, os.path.realpath(dest)]) != root:
+            raise RuntimeError(f"{dest} is outside the download directory")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with transfer.destination_lock(dest):
+            self.fetch_locked(j, f, dest, part)
+
+    def fetch_locked(self, j, f, dest, part):
         with j.lock:
             j.cur, j.cur_total, j.cur_done = f["path"], f["bytes"], 0
-        if os.path.isfile(dest) and os.path.getsize(dest) == f["bytes"]:
-            with j.lock:
-                j.cur_done = f["bytes"]
-            return
-        if os.path.lexists(dest):          # the hard rule again, inside the job (the file may have appeared after start)
-            raise RuntimeError(f"{dest} already exists and is not the catalogue's file ({f['bytes']:,} bytes); it is not replaced. Move it away and press Download again")
+        if os.path.lexists(dest):
+            raise RuntimeError(f"{dest} already exists and is not replaced. Move it away and press Download again")
+        with transfer._safe_open(part) as stream:
+            if not transfer._lock(stream):
+                raise RuntimeError(f"{part} is in use by another download")
+            try:
+                writer = transfer.BoundedWriter(stream, f["bytes"], f["sha256"], j.check_cancel)
+                self.transfer(j, f, writer)
+                stream.flush()
+                identity = os.fstat(stream.fileno())
+                j.check_cancel()
+            finally:
+                transfer._unlock(stream)
+        transfer.check_identity(part, identity)
+        if identity.st_size != f["bytes"]:
+            raise RuntimeError(f"{part} changed size during download")
+        if writer.digest and writer.digest.hexdigest() != f["sha256"]:
+            bad, n = dest + ".bad", 1
+            while os.path.lexists(bad):
+                n += 1
+                bad = f"{dest}.bad{n}"
+            transfer.publish(part, bad, identity)
+            raise RuntimeError(f"{f['path']}: sha256 mismatch, kept as {bad}")
+        if os.path.lexists(dest):
+            raise RuntimeError(f"{dest} appeared while downloading and is not replaced")
+        transfer.publish(part, dest, identity)
+        if writer.digest:
+            transfer.note_verified(dest, f["sha256"])
+
+    def transfer(self, j, f, writer):
         fails = 0
         while True:
-            have = os.path.getsize(part) if os.path.isfile(part) else 0
-            if have > f["bytes"]:
-                os.truncate(part, 0)
-                have = 0
+            have = writer.have
             with j.lock:
                 j.cur_done = have
             if have == f["bytes"]:
                 break
             try:
-                self.get(j, self.url(j.entry, f["path"]), part, have, f["bytes"])
+                self.get(j, self.url(j.entry, f["path"]), writer, have, f["bytes"])
                 fails = 0
             except Cancelled:
                 raise
@@ -260,15 +301,8 @@ class Downloads:
                     if j.cancel.is_set():
                         raise Cancelled()
                     time.sleep(min(0.1, BACKOFF))
-        if os.path.getsize(part) != f["bytes"]:
-            raise RuntimeError(f"{f['path']}: size is {os.path.getsize(part)}, the catalogue says {f['bytes']}")
-        if os.path.lexists(dest):          # re-check right before the rename: a file that appeared meanwhile is never replaced; the .part stays
-            raise RuntimeError(f"{dest} appeared while downloading and is not replaced; the .part file is kept. Move that file away and press Download again")
-        os.replace(part, dest)
-        with j.lock:
-            j.message = ""
 
-    def get(self, j, url, part, have, want):
+    def get(self, j, url, writer, have, want):
         while True:
             req = urllib.request.Request(url, headers={"User-Agent": "moe-cache-page", **({"Range": f"bytes={have}-"} if have else {})})
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
@@ -281,48 +315,28 @@ class Downloads:
                     if not m or int(m.group(1)) != have:
                         have = 0                           # no usable or from-elsewhere Content-Range — never append; ask again from 0 (the retry lands on 0 or a correct resume), not a raise
                         continue
-                with open(part, "ab" if have else "wb") as out:
-                    if not have:
-                        out.truncate(0)
-                        with j.lock:
-                            j.cur_done = 0
-                    with j.lock:
-                        j.message = ""
-                    while True:
-                        if j.cancel.is_set():
-                            raise Cancelled()
-                        b = r.read(CHUNK)
-                        if not b:
-                            break
-                        out.write(b)
-                        j.tick(len(b))
-                if os.path.getsize(part) < want:
-                    raise ConnectionError(f"the connection closed after {os.path.getsize(part)} of {want} bytes")
+                if not have:
+                    writer.restart()
+                with j.lock:
+                    j.cur_done, j.message = have, ""
+                while True:
+                    j.check_cancel()
+                    b = r.read(CHUNK)
+                    if not b:
+                        break
+                    writer.write(b)
+                    j.tick(len(b))
+                if writer.have < want:
+                    raise ConnectionError(f"the connection closed after {writer.have} of {want} bytes")
                 return
 
     def verify(self, j):
         entry = j.entry
+        j.check_cancel()
         with j.lock:
             j.status, j.cur = "verifying", None
-        files = [f for f in entry_files(entry) if f["path"] in j.files]
-        done = {"n": 0}
-
-        def say(line):
-            with j.lock:
-                j.message = line.replace("moe-cache: ", "")
-            if j.cancel.is_set():
-                raise Cancelled()
-        problems, checked = pk.verify_download(j.k, j.folder, say, files=files)
-        for pr in problems:
-            rel = pr.split(":", 1)[0]
-            p = file_path(j.folder, rel)
-            if os.path.isfile(p) and "sha256" in pr:
-                bad_ = p + ".bad"
-                n_ = 1
-                while os.path.lexists(bad_):          # critic m6: an earlier .bad is never overwritten
-                    n_ += 1
-                    bad_ = f"{p}.bad{n_}"
-                os.replace(p, bad_)
+        problems = []
+        checked = sum(bool(f["sha256"]) for f in entry_files(entry) if f["path"] in j.files)
         link = entry.get("link")
         if not problems and isinstance(link, dict):
             a, b = file_path(j.folder, link["file"]), file_path(j.folder, link["target"])

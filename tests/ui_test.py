@@ -474,7 +474,7 @@ check(status.get("last", {}).get("decode_tps") == 25.0 and status["last"].get("p
 c = status.get("cache", {})
 check(abs((c.get("hit_rate") or 0) - 0.8) < 1e-9, f"recent hit rate from two snapshots: 80/100 ({c.get('hit_rate')})")
 check(abs((c.get("hit_rate_total") or 0) - 0.85) < 1e-9 and c.get("budget") == 7e9, "total hit rate and the cache budget")
-check((c.get("read_mbs") or 0) > 0, f"SSD reads MB/s from read_bytes ({c.get('read_mbs')})")
+check((c.get("read_mbs") or 0) > 0, f"Logical expert reads MB/s from read_bytes ({c.get('read_mbs')})")
 check(f"--port {port}" in status.get("command", ""), "the status shows the launcher command")
 d = status.get("decisions", [])
 check(len(d) == 5 and d[0].startswith("GPU AMD Radeon") and d[1].startswith("AMD GPU on Windows") and d[2].startswith("experts of 38 layers") and d[3].startswith("prompt cache: up to 2048 MiB")
@@ -1170,7 +1170,7 @@ if node:
         allsv = "".join(r_["svgs"])
         check(not re.search(r"#[0-9a-fA-F]{3,6}", re.sub(r"#[0-9]{6}", "", allsv)) and "#555555" in allsv and "#444444" in allsv, "charts: stock is the muted colour, moe-cache the accent; all colours come from the page's tokens (none of their own)")
         check("<script>" not in r_["turns"] and "<b>" not in r_["turns"].replace("<br>", "") .replace("<th", "").replace("</th", "") and "code&lt;b&gt;" in r_["turns"], "charts: text from a record is escaped in the per-turn table")
-        check("SSD MB per token" in r_["turns"] and ">5.00<" in r_["turns"] and "80.0 %" in r_["turns"] and "no per-turn numbers" in r_["none"], "per-turn table: SSD MB per token (0.5 GB / 100 tokens = 5.00), expert hits, and a clear line for a run without turns")
+        check("Expert MB per token" in r_["turns"] and ">5.00<" in r_["turns"] and "80.0 %" in r_["turns"] and "no per-turn numbers" in r_["none"], "per-turn table: Expert MB per token (0.5 GB / 100 tokens = 5.00), expert hits, and a clear line for a run without turns")
     _cc = re.search(r"function chartColours\(\) \{.*?\n\}\n", page, re.S).group(0)
     check("getPropertyValue" in _cc and not re.search(r"#[0-9a-fA-F]{3,6}\b", _cc) and all(v in _cc for v in ("--muted", "--accent", "--gpu", "--ok", "--warn", "--bad", "--panel")), "charts: colours are read from the page's CSS variables at draw time (both themes)")
 if node:

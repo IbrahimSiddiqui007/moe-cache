@@ -16,7 +16,7 @@ outside = [p for p in calls if not (inside <= p <= inside + 700)]
 check(not outside, f"no other hybrid_init(c, s) call in mc_compute.inl ({len(outside)} left)")
 pool = open(os.path.join(R, "src", "mc_pool.inl"), encoding="utf-8").read()
 i = pool.index("PLUGIN-1430 (audit 13)")
-w = pool[i:i + 900]
+w = pool[i:pool.index("#endif", i)]
 check("mcabort::stop_requested(mcabort::global())" in w and "cancelled = true" in w and "fin++;" in w and "continue;" in w, "audit 13: the pool's wait for an expert still being read checks the cancel flag, counts the chunk as done and moves on")
 ex = open(os.path.join(R, "src", "mc_exec.inl"), encoding="utf-8").read()
 bk = open(os.path.join(R, "src", "mc_backend.inl"), encoding="utf-8").read()

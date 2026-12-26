@@ -1022,7 +1022,10 @@ def sha256_text(s):
 
 def git_commit(root):
     """Short commit of the checkout at `root`; in an unpacked kit (no .git) the kit's REVISION file, else the 'built from commit XXXX' line of README_WINDOWS.txt."""
-    out = RUN(["git", "-C", root, "rev-parse", "--short=9", "HEAD"], timeout=10).strip()
+    # Git otherwise walks into an unrelated checkout enclosing an unpacked kit.
+    out = ""
+    if os.path.exists(os.path.join(root, ".git")):
+        out = RUN(["git", "-C", root, "rev-parse", "--short=9", "HEAD"], timeout=10).strip()
     if out:
         return out
     for rel, rx in (("REVISION", r"^\s*([0-9a-f]{7,40})\s*$"), ("README_WINDOWS.txt", r"built from commit ([0-9a-f]{7,40})")):
@@ -1176,7 +1179,7 @@ def run_entry(arm, index, r, mon=None):
     e = {"arm": arm, "index": index, "ok": not r.get("error"),
          "prompt_tps": rnd(g("prompt_tps", "prefill"), 2), "decode_tps": rnd(g("decode_tps", "decode"), 2), "ttft_s": rnd(g("ttft_s"), 2),
          "wall_s": rnd(g("wall_s"), 1), "load_s": rnd(g("load_s"), 1), "prompt_tokens": nr(g("prompt_tokens")), "cache_hit_pct": rnd(g("cache_hit_pct", "hit_rate"), 1),
-         "disk_read_gb": rnd(g("disk_read_gb", "gb_read"), 2), "gpu_blocks": nr(g("gpu_blocks")), "error": r.get("error") or ""}
+         "disk_read_gb": rnd(g("disk_read_gb"), 2), "logical_expert_gb": rnd(g("logical_expert_gb", "gb_read"), 2), "gpu_blocks": nr(g("gpu_blocks")), "error": r.get("error") or ""}
     for k in ("vram_used_peak_mib", "vram_source", "vram_system_peak_mib", "process_ram_peak_mib", "process_private_peak_mib", "system_ram_free_min_mib",
               "cpu_avg_pct", "cpu_peak_pct", "system_cpu_avg_pct", "system_cpu_peak_pct"):
         e[k] = (mon or r).get(k, NR) if (mon or r).get(k) is not None else NR

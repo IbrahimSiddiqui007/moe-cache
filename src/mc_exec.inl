@@ -87,10 +87,16 @@ ggml_vec_dot_t fast_iq3_dot() {
         bool vnni = false;
         const char * e = getenv("MOE_CACHE_FAST_KERNELS");
         const char * k = getenv("MOE_CACHE_IQ3_KERNEL");
+        // CLEANUP-1736 P0 (main 12-25): the AVX-512VBMI+VNNI kernel is OFF by default on every CPU, Intel and AMD; only MOE_CACHE_IQ3_KERNEL=1
+        // picks it. It is bit-identical, but slower than the library's own AVX-512 IQ3_XXS kernel: 338 vs 231 ns median per dot (x0.68), one
+        // microbench run on the test PC's Ryzen 9 7950X (kit cb8e82e5, ggml-cpu-zen4, tests/kernel_variants.cpp bench; forecast, not decode).
+        // Without =1 an AVX-512 CPU gets the VNNI / AVX2 kernel under the vendor rule below, as before this kernel existed.
         if (mcenv::is_off(e) || mcenv::is_off(k) || !fastk3::usable(vnni, mcenv::is_yes_word(k))) {     // TRAPS-D: off / false / no as 0
             return (ggml_vec_dot_t) nullptr;
         }
-        const ggml_vec_dot_t mine = vnni ? (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_vnni : (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx2;
+        const bool avx512 = mcenv::is_yes_word(k) && fastk3::usable_avx512();
+        const ggml_vec_dot_t mine = avx512 ? (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx512
+                                           : (vnni ? (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_vnni : (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx2);
         // bit-identical only to upstream's AVX2 function: compare with the running library's own on random blocks first, as for Q2_0 (a llama.cpp
         // built without AVX2, or a later change to that kernel, would otherwise give other tokens than stock without a word; audit 2026-10-29 N3)
         const ggml_type_traits_cpu * tt = cpu_traits(GGML_TYPE_IQ3_XXS);
@@ -130,6 +136,9 @@ exec_multi_t fast_iq3_multi() {
         const ggml_vec_dot_t one = fast_iq3_dot();
         if (!one || !multi_col_enabled()) {
             return (exec_multi_t) nullptr;
+        }
+        if (one == (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx512) {
+            return (exec_multi_t) fastk3::multi_iq3_xxs_avx512;
         }
         return one == (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_vnni ? (exec_multi_t) fastk3::multi_iq3_xxs_vnni : (exec_multi_t) fastk3::multi_iq3_xxs_avx2;
     }();
@@ -842,6 +851,7 @@ void print_capabilities(state_t & s) {
                                                                 : upstream_q2_0_enabled() ? "executor(column sums, exact to llama.cpp's #30447)" : "off(llama.cpp's own)")
                                                                : preload ? "on(interposed)" : "executor only(not preloaded)");
     o += std::string(" iq3_xxs_kernel=") + (fast_iq3_dot() ? "on(executor)" : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)");
+    o += std::string(" pool_park=") + (pool_park_enabled() ? "on(MOE_CACHE_POOL_PARK=0 turns it off)" : "off(MOE_CACHE_POOL_PARK=0)");
     o += std::string(" multi_col=") + (!multi_col_enabled() ? "off(MOE_CACHE_MULTI_COL=0)"
                                        : std::string("on(2-8 tokens:") + (fast_iq3_multi() ? " IQ3_XXS" : "") + (upstream_q2_0_enabled() ? " Q2_0" : "")
                                              + (!fast_iq3_multi() && !upstream_q2_0_enabled() ? " no kernel here" : "") + ")");

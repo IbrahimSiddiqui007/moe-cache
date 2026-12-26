@@ -105,6 +105,16 @@ check("-ts" in cmdseen[0] and "--n-cpu-moe" in cmdseen[0] and cmdseen[0][cmdseen
 
 # LAUNCHER-813: the MTP draft (or a draft model) is kept on the card that holds the last slot
 LAY = {"n_layers": 10, "expert_bytes_per_layer": 1 * GIB, "other_bytes": 1 * GIB, "cpu_only_bytes": 0}
+def split_layout(lay, loaded=False):
+    return multigpu.plan("x.gguf", 8192, [8 * GIB, 8 * GIB], layout=lay, kv=0, compute_mib=400,
+                         draft_mib=0, mtp_head_loaded=loaded)
+
+sparse = dict(LAY, expert_bytes_by_layer={i: GIB for i in range(2, 10)})
+with_head = dict(sparse, n_layers=11, mtp_blocks=1, other_bytes=2 * GIB, mtp_other_bytes=GIB,
+                 expert_bytes_by_layer={i: GIB for i in range(2, 11)})
+check(split_layout(with_head) == split_layout(sparse), "an unloaded MTP head uses no split slots or weights")
+check(sum(split_layout(sparse)["per_card_gib"]) == 9, "dense prefix layers consume no expert bytes")
+check(sum(map(int, split_layout(with_head, True)["tensor_split"].split(","))) == 12, "a loaded head keeps its slot")
 p0 = multigpu.plan("x.gguf", 8192, [6 * GIB, 6 * GIB], layout=LAY, kv=0, compute_mib=400, draft_mib=0)
 pd = multigpu.plan("x.gguf", 8192, [6 * GIB, 6 * GIB], layout=LAY, kv=0, compute_mib=400, draft_mib=2048)
 check(p0 and pd and pd["n_cpu_moe"] > p0["n_cpu_moe"] and "draft memory on the last card" in pd["why"][0], f"two cards: a 2 GiB draft costs expert layers ({p0['n_cpu_moe']} -> {pd['n_cpu_moe']}) and is named ({pd['why'][0]})")

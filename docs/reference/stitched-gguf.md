@@ -42,7 +42,7 @@ Why: the streamed layers dominate the bytes read from the SSD; Q2_0 experts are 
    Stitch with the `--n-cpu-moe` the launcher plans for 64k on the PC; keep the manifest with the results.
 2. **Speed, order A B B A** (A = pure IQ3_XXS, B = stitched), same launcher flags, 64k context, cold start each time (restart the server, drop nothing else), nothing else running on the PC:
    about 25 minutes per run (load about 3, 64k prompt, 256 generated tokens) = about 100 minutes for the four runs. Per run record: prefill tok/s at 64k, decode tok/s,
-   bytes read from disk (`read_bytes` in the plugin's stats), cache hit rate, peak RAM. A-vs-A and B-vs-B differences are the noise floor.
+   logical expert bytes (`read_bytes` in the plugin stats) and OS storage reads separately, cache hit rate, peak RAM. A-vs-A and B-vs-B differences are the noise floor.
 3. **Quality**, only if speed passes: the quality gate on the stitched file against the IQ3_XXS file (KL and top-1 on the gate's text, then its tasks), about 30 minutes.
 4. **Kill rule**: stop and delete the stitched file if (a) the B runs gain less than +3 % prefill **and** less than +2 % decode over the A runs, or the gain is smaller than the A-vs-A spread; or
    (b) the quality gate shows KL above the limit fixed in the [quality gate](quality-gate.md) before measuring, or any task regression against the IQ3_XXS file; or (c) a B run needs more peak RAM than the A runs. One failed

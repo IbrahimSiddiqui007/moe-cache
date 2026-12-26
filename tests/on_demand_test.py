@@ -105,6 +105,32 @@ def get(path, **kw):
     return out
 
 
+# Hold one incomplete body while competing requests arrive. No model should start.
+srv.body_limit = 10
+hold = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
+hold.putrequest("POST", "/v1/chat/completions")
+hold.putheader("Authorization", "Bearer " + KEY)
+hold.putheader("Content-Length", "9")
+hold.endheaders()
+hold.send(b"x")
+end = time.time() + 5
+while not srv.body_bytes and time.time() < end:
+    time.sleep(0.01)
+check("pending body reserves its full length", srv.body_bytes == 9)
+for chunked in (False, True):
+    client = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
+    client.request("POST", "/v1/chat/completions", [b"{}"] if chunked else b"{}",
+                   {"Authorization": "Bearer " + KEY}, encode_chunked=chunked)
+    response = client.getresponse()
+    check(f"concurrent body over budget refused, chunked={chunked}", response.status == 503)
+    response.read()
+    client.close()
+hold.close()
+end = time.time() + 5
+while srv.body_bytes and time.time() < end:
+    time.sleep(0.01)
+check("disconnect returns the aggregate body reservation", srv.body_bytes == 0)
+srv.body_limit = od.Server.body_limit
 chat = {"messages": [{"role": "user", "content": "there"}]}
 
 # 1
@@ -593,6 +619,26 @@ _buf = io.StringIO()
 with contextlib.redirect_stdout(_buf):
     _rc = od.on_demand(["--status"])
 check("--status with nothing chosen: exit 0 and says no model is chosen", _rc == 0 and "no model chosen yet" in _buf.getvalue(), (_rc, _buf.getvalue()))
+# CLEANUP-1736 critic F10: every listener limit has an override; 0 = no limit; a bad value keeps the default
+for k in ("MOE_CACHE_OD_CONNECTIONS", "MOE_CACHE_OD_IN_FLIGHT", "MOE_CACHE_OD_TIMEOUT_S", "MOE_CACHE_OD_BODY_BUDGET_MIB", "MOE_CACHE_OD_PARSE_MIB"):
+    os.environ.pop(k, None)
+check("limit default when unset", od._od_limit("MOE_CACHE_OD_IN_FLIGHT", 32) == 32)
+os.environ["MOE_CACHE_OD_IN_FLIGHT"] = "4"; check("limit override", od._od_limit("MOE_CACHE_OD_IN_FLIGHT", 32) == 4)
+os.environ["MOE_CACHE_OD_IN_FLIGHT"] = "0"; check("limit 0 = no limit", od._od_limit("MOE_CACHE_OD_IN_FLIGHT", 32) is None)
+os.environ["MOE_CACHE_OD_IN_FLIGHT"] = "lots"; check("a bad value keeps the default", od._od_limit("MOE_CACHE_OD_IN_FLIGHT", 32) == 32)
+os.environ.update({"MOE_CACHE_OD_BODY_BUDGET_MIB": "1", "MOE_CACHE_OD_PARSE_MIB": "0", "MOE_CACHE_OD_TIMEOUT_S": "0", "MOE_CACHE_OD_IN_FLIGHT": "2", "MOE_CACHE_OD_CONNECTIONS": "0"})
+s2 = od.Server(("127.0.0.1", 0), od.Handler) if hasattr(od, "Handler") else None
+if s2 is not None:
+    check("the server takes the overrides: 1 MiB budget, no parse limit, no timeout",
+          s2.body_limit == 1 << 20 and s2.parse_limit == float("inf") and s2.conn_timeout is None)
+    took = [s2.slots.acquire(blocking=False) for _ in range(3)]
+    check("MOE_CACHE_OD_IN_FLIGHT=2: a third request in flight is refused", took == [True, True, False])
+    check("MOE_CACHE_OD_CONNECTIONS=0: connections are not limited", all(s2.connections.acquire(blocking=False) for _ in range(200)))
+    s2.server_close()
+for k in ("MOE_CACHE_OD_CONNECTIONS", "MOE_CACHE_OD_IN_FLIGHT", "MOE_CACHE_OD_TIMEOUT_S", "MOE_CACHE_OD_BODY_BUDGET_MIB", "MOE_CACHE_OD_PARSE_MIB"):
+    os.environ.pop(k, None)
+check("defaults: 64 / 32 / 60 s / 512 MiB / 32 MiB", od._od_limit("MOE_CACHE_OD_CONNECTIONS", 64) == 64 and od.Server.body_limit == 512 << 20 and od.Server.parse_limit == 32 << 20)
+
 if _saved is not None: open(od.CHOICE_FILE, "w").write(_saved)
 
 print("FAILED: " + ", ".join(fails) if fails else "all on-demand tests passed")

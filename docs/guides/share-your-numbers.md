@@ -65,7 +65,7 @@ it writes `...record.json` with every turn (the report itself holds the record w
 adds it to `benchmarks/`.
 
 **Results, memory-limit test, presets (control page).** **Results** opens charts of your own reports and of the board's runs (`benchmarks/runs/`): speed bars with the moe-cache / stock ratio,
-speed by conversation depth, expert cache hit rate, turn by turn, GPU and RAM peaks, and a per-turn table with the SSD read per answered token; click a legend entry to hide a series. The charts use
+speed by conversation depth, expert cache hit rate, turn by turn, GPU and RAM peaks, and a per-turn table with the logical expert bytes per answered token; click a legend entry to hide a series. The charts use
 the page's colours in both themes. On Linux with a user systemd, **Test as a smaller machine** (or `bench-report --limit-gb 16`) runs both arms inside a hard memory limit with no swap, so a 64 GB
 machine can show what a 16 or 32 GB machine would do; the report says **EMULATED** above the result and in the record (`conditions.memory_limit`). It is not a real smaller computer: the limit counts
 the model's file cache like RAM does, but the drive and CPU are yours. Windows has no such limit for the file cache. The panel above the buttons suggests settings for your RAM (16 GB class: a smaller MoE, 16k;

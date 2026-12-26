@@ -1,6 +1,6 @@
 """Minimal GGUF header reader (standard library only) and GPU placement planner.
    fit_n_cpu_moe(path, ctx) -> how many layers keep their experts on the CPU so that the rest fill the free VRAM."""
-import atexit, glob, json, math, os, re, struct, subprocess, threading
+import atexit, glob, json, math, os, re, struct, subprocess, sys, threading
 
 def _win_ps():
     """powershell by its System32 path on Windows (a bare name searches the current folder first, AUD-034); the bare name elsewhere."""
@@ -77,6 +77,85 @@ def _skip_value(f, t):
 
 
 _KV = {}
+_DISK_CACHE_LOADED = False
+_DISK_CACHE_DATA = None
+_DISK_CACHE_MAX = 64
+
+
+_OFF_WORDS = ("0", "off", "false", "no")
+
+
+def launcher_cache_dir():
+    """The running launcher's own cache folder (bin/moe_cache.py CACHE_DIR: XDG_CACHE_HOME, else the install's own cache of an install under its
+    own --prefix / -Root, else ~/.cache/moe-cache), or None when the planner runs without the launcher (tools, tests). CLEANUP-1736 critic F5: the
+    planner's disk caches wrote to ~/.cache/moe-cache even for an install that keeps its cache in <prefix>/cache. The launcher may run as
+    __main__ (python moe_cache.py) or as the module moe_cache (bin/moe_cache_entry.py); both carry own_cache_base beside CACHE_DIR."""
+    for name in ("moe_cache", "__main__"):
+        m = sys.modules.get(name)
+        d = getattr(m, "CACHE_DIR", None) if m is not None and callable(getattr(m, "own_cache_base", None)) else None
+        if isinstance(d, str) and d:
+            return d
+    return None
+
+
+def _gguf_cache_file():
+    # MOE_CACHE_GGUF_CACHE=0: this cache's own off switch (rule 6); MOE_CACHE_LOAD_RECORD=0 keeps turning it off too
+    if os.environ.get("MOE_CACHE_GGUF_CACHE", "").strip().lower() in _OFF_WORDS or os.environ.get("MOE_CACHE_LOAD_RECORD") in _OFF_WORDS:
+        return None
+    own = launcher_cache_dir()
+    if own:
+        return os.path.join(own, "gguf_tensors_v1.json")
+    base = os.environ.get("XDG_CACHE_HOME") or (
+        os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "moe-cache")
+        if os.name == "nt"
+        else os.path.join(os.path.expanduser("~"), ".cache", "moe-cache")
+    )
+    return os.path.join(base, "gguf_tensors_v1.json") if os.path.basename(base) == "moe-cache" else os.path.join(base, "moe-cache", "gguf_tensors_v1.json")
+
+
+def _disk_cache_load():
+    global _DISK_CACHE_LOADED, _DISK_CACHE_DATA
+    if _DISK_CACHE_LOADED:
+        return _DISK_CACHE_DATA
+    _DISK_CACHE_LOADED = True
+    p = _gguf_cache_file()
+    if not p:
+        return None
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and d.get("v") == 1 and isinstance(d.get("t"), dict):
+            _DISK_CACHE_DATA = d
+    except (OSError, ValueError, TypeError):
+        _DISK_CACHE_DATA = None
+    return _DISK_CACHE_DATA
+
+
+def _disk_cache_save(key_str, tensors):
+    p = _gguf_cache_file()
+    if not p:
+        return
+    d = _disk_cache_load()
+    if not isinstance(d, dict):
+        d = {"v": 1, "t": {}}
+    t = d["t"]
+    path_part = key_str.rsplit("|", 2)[0] + "|"
+    for k in [k for k in t if k.startswith(path_part) and k != key_str]:
+        t.pop(k, None)              # an older (size, mtime) of the same file is stale: drop it rather than keep it until the cap
+    t[key_str] = tensors
+    if len(t) > _DISK_CACHE_MAX:
+        for k in list(t.keys())[:-_DISK_CACHE_MAX]:
+            t.pop(k, None)
+    global _DISK_CACHE_DATA
+    _DISK_CACHE_DATA = d
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = f"{p}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, separators=(",", ":"))
+        os.replace(tmp, p)
+    except OSError:
+        pass
 
 
 def _kv_index(path):
@@ -135,12 +214,36 @@ def model_key(path):
 _TENSORS = {}
 
 
+def _cache_entry_ok(hit):
+    """A disk-cache entry -> [(name, size)] only if every item is [str, int >= 0]; anything else (a damaged or hand-edited file) -> None,
+    and the GGUF is read again: a bad entry must never give the planner wrong tensor sizes without a word (rule 8)."""
+    if not isinstance(hit, list) or not hit:
+        return None
+    out = []
+    for x in hit:
+        if not (isinstance(x, (list, tuple)) and len(x) == 2 and isinstance(x[0], str)
+                and isinstance(x[1], int) and not isinstance(x[1], bool) and x[1] >= 0):
+            return None
+        out.append((x[0], x[1]))
+    return out
+
+
 def read_tensors(path):
     """-> [(name, size_bytes)] for the tensors stored in this one file (kept per file, size and modification time: a launch reads it several times)."""
     st = os.stat(path)
-    k = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    ap = os.path.abspath(path)
+    k = (ap, st.st_size, st.st_mtime_ns)
     if k not in _TENSORS:
-        _TENSORS[k] = _read_tensors(path)
+        sk = f"{ap}|{st.st_size}|{st.st_mtime_ns}"
+        dc = _disk_cache_load()
+        hit = _cache_entry_ok(dc["t"].get(sk)) if dc else None
+        if hit is not None:
+            _TENSORS[k] = hit
+        else:
+            res = _read_tensors(path)
+            _TENSORS[k] = res
+            if st.st_size >= (1 << 20):     # persist only real models (>= 1 MiB), not tiny synthetic test files
+                _disk_cache_save(sk, res)
     return list(_TENSORS[k])
 
 
@@ -1324,7 +1427,9 @@ _GPU_ID = []
 
 
 def fit_disk_file():
-    return os.environ.get("MOE_CACHE_FIT_CACHE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "moe-cache", FIT_DISK_NAME)
+    own = launcher_cache_dir()      # CLEANUP-1736 critic F5 (same gap, older): an own-prefix install keeps this beside its other caches too
+    return os.environ.get("MOE_CACHE_FIT_CACHE") or (os.path.join(own, FIT_DISK_NAME) if own else
+                                                     os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "moe-cache", FIT_DISK_NAME))
 
 
 def drm_driver_version():

@@ -301,10 +301,16 @@
 
     // one unbuffered read of the expert's block, then a copy of each wanted slice to its destination; if the read keeps failing, the per-tensor path takes over
     void read_pack_job(const pack_job_t & p) {
-        static thread_local char * buf = nullptr;
-        static thread_local size_t buf_size = 0;
-        static thread_local char * fb = nullptr;
-        static thread_local size_t fb_size = 0;
+        struct tls_pack_buf_t {
+            char * ptr = nullptr;
+            size_t sz = 0;
+            ~tls_pack_buf_t() { plat::aligned_free_page(ptr); }
+        };
+        static thread_local tls_pack_buf_t tbuf, tfb;
+        char *& buf = tbuf.ptr;
+        size_t & buf_size = tbuf.sz;
+        char *& fb = tfb.ptr;
+        size_t & fb_size = tfb.sz;
         if (!mcreadbuf::ensure(buf, buf_size, p.len, [](size_t n) { return plat::aligned_alloc_page(n); }, [](char * q) { plat::aligned_free_page(q); })) {
             // CACHE-693: no memory for the block: every slice it carries is noted as failed (the graph that needs them fails, the server keeps running)
             read_buf_failed("a pack read buffer");
@@ -330,14 +336,8 @@
             if (pack_fallbacks++ == 0) {
                 fprintf(stderr, "moe-cache: a read from the pack failed (%s); using the model file for those experts (output stays correct; this may be slower)\n", plat::last_error().c_str());
             }
-            const size_t need = round_up(max_nb2_all) + 2 * PAGE;
-            if (!mcreadbuf::ensure(fb, fb_size, need, [](size_t n) { return plat::aligned_alloc_page(n); }, [](char * q) { plat::aligned_free_page(q); })) {
-                read_buf_failed("the model-file fallback read buffer");
-                note_pack_failed(p);
-                return;
-            }
             for (int i = 0; i < p.n; i++) {
-                read_job(p.j[i], fb);
+                read_job(p.j[i], fb, fb_size);
             }
             return;
         }

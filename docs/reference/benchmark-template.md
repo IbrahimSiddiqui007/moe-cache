@@ -121,7 +121,9 @@ Rendering: `bench-record card RECORD --as env` prints the one-line text, the car
 | CPU % average and peak (`cpu_avg_pct`, `cpu_peak_pct`) | yes | CPU time of the process tree per 0.5 s interval, as % of **all logical CPUs** (100 = every CPU busy); average over the run, highest interval | same, `GetProcessTimes` |
 | system CPU % average, peak (`system_cpu_*`) | optional | `/proc/stat` | `GetSystemTimes`; shows other programs competing |
 | cache hit % (`cache_hit_pct`) | optional | plugin stats (`MOE_CACHE_STATS_SIGNAL`) | same |
-| disk read (`disk_read_gb`) | optional | plugin stats `read_bytes` | same |
+| logical expert loads (`logical_expert_gb`) | optional | plugin `read_bytes`, including warm mappings | same |
+| storage reads (`disk_read_gb`) | optional | process `/proc/<pid>/io` storage bytes | whole model drive PhysicalDisk delta, including other programs |
+| process reads (`disk_read_process_gb`) | optional | same process counter | ReadTransferCount, excluding mapped page-ins |
 | GPU blocks / segments (`gpu_blocks`) | optional | only if the plugin reports them; otherwise `not recorded` | same |
 | text hash (`text_sha256`) | yes | sha256 prefix of the answer | same |
 

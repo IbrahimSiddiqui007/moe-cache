@@ -1661,11 +1661,15 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
             return seg_fail(c, "too little free GPU memory");
         }
     }
+    // A retained tensor can be reused with different expert IDs. Even on Linux,
+    // never mark it filled when any private row would be uploaded as zeros.
 #ifdef _WIN32
-    // a whole expert tensor is uploaded (no packing: MOE_CACHE_GPU_PACK=0, or ids the packing cannot handle): all of its experts must be in RAM,
-    // else the copy reads decommitted memory (an access violation): keep such a block on the CPU. Linux reads zeros there, unused and harmless,
-    // so the check (which would send such blocks to the CPU for nothing) is Windows only.
-    for (const auto & u : uploads) {
+    const bool require_full_upload = true; // decommitted pages are inaccessible
+#else
+    static const bool keeper_on = getenv("MOE_CACHE_GPU_KEEP_MIB") && atoi(getenv("MOE_CACHE_GPU_KEEP_MIB")) > 0;
+    const bool require_full_upload = keeper_on;
+#endif
+    if (require_full_upload) for (const auto & u : uploads) {
         if (pack_weights.count(u.first)) {
             continue;
         }
@@ -1686,13 +1690,12 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 if (said_nr++ == 0) {
                     fprintf(stderr, "moe-cache: a long-prompt block would upload whole expert tensors with experts not in RAM: it stays on the CPU\n");
                 }
-                c->seg_why = "a whole expert tensor upload with experts not in RAM (Windows)";
+                c->seg_why = "a whole expert tensor upload with experts not in RAM";
                 ctx_free(c, ctx);
                 return false;
             }
         }
     }
-#endif
     if (!galloc_alloc_graph(c, ga)) {
         // not for good (it was for the rest of the process): another program may hold the GPU memory for a while (Windows). Try again later.
         ctx_free(c, ctx);

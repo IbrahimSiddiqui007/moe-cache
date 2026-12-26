@@ -645,13 +645,27 @@ jobs:
           MOE_CACHE_LINUX_VIEW: "0"
           MOE_CACHE_TEST_POISON_READS: "1"
           MOE_CACHE_TEST_READ_DELAY_US: "2000"
+          # TEST-1764: the mutant is caught only when the executor reads a neighbour inside the poison window, a race (one run missed it: identity
+          # 51813063172, b13565-api4, attempt 2). So it gets up to MUTANT_SHARED_TRIES runs and must be caught in one; the step fails only if every
+          # try misses. Seen so far: 1 miss in 27 tries (51813063172: 1 of 2; 51839584269: 25 of 25 caught). Even at a 20 % miss rate per try,
+          # 5 misses in a row are 0.03 % per row. The delay stays 2000 us: a longer one slows every read, and a timeout counts as a catch.
+          # Usually one try runs, so the step costs about what it did before.
+          MUTANT_SHARED_TRIES: "5"
         run: |
           if [ "${{ matrix.api }}" = 3 ]; then export GGML_API=3; elif [ "${{ matrix.api }}" = 4 ]; then export GGML_API=4; fi
           MOE_CACHE_CXXFLAGS=-DMOE_CACHE_TEST_MUTANT_DIRECT_SHARED BUILD_DIR=build-mut-shared ./build.sh --portable
-          if MOE_CACHE_LIB=$PWD/build-mut-shared/libggml-moe-cache.so IDENT_KEEP=mut_poison timeout 900 tests/dup_ids.sh granite.gguf 1 2>&1 | tee poison_mutant.txt; then
-            echo "FAIL: the mutant passed, so the poisoned-reads step does not cover reads over shared pages"; exit 1; fi
-          grep -q "moe-cache: cache mode" mut_poison/plugin.log || { echo "FAIL: the mutant plugin was not active"; tail -5 mut_poison/plugin.log; exit 1; }
-          echo "OK: the mutant fails (mismatch or crash)"
+          caught=0
+          for r in $(seq "$MUTANT_SHARED_TRIES"); do
+            rm -rf mut_poison
+            if MOE_CACHE_LIB=$PWD/build-mut-shared/libggml-moe-cache.so IDENT_KEEP=mut_poison timeout 900 tests/dup_ids.sh granite.gguf 1 > "poison_mutant_$r.txt" 2>&1; then
+              echo "try $r: the mutant PASSED (not caught this time)"; tail -3 "poison_mutant_$r.txt"
+            else
+              grep -q "moe-cache: cache mode" mut_poison/plugin.log || { echo "FAIL: try $r: the mutant plugin was not active"; tail -5 mut_poison/plugin.log; exit 1; }
+              echo "try $r: caught ($(grep -E '^FAIL' "poison_mutant_$r.txt" | head -1))"; caught=$r; break
+            fi
+          done
+          [ "$caught" != 0 ] || { echo "FAIL: the mutant passed all $MUTANT_SHARED_TRIES tries, so the poisoned-reads step does not cover reads over shared pages"; exit 1; }
+          echo "OK: the mutant fails (mismatch or crash), caught at try $caught of up to $MUTANT_SHARED_TRIES (read delay ${MOE_CACHE_TEST_READ_DELAY_US} us)"
 
       - name: Noise floor - plugin loaded but disabled, no repacking (must equal stock; if it does not, the comparison itself is not deterministic)
         env:

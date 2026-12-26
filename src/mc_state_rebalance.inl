@@ -97,8 +97,9 @@
         if (plan.empty()) {
             return;
         }
-        std::vector<char> bounce;
         char * bb = nullptr;
+        size_t capacity = 0;
+        auto free_scratch = mcguard::make_undo([&] { plat::aligned_free_page(bb); });
         size_t done = 0;
         for (const rb_pick & p : plan) {
             // a graph started (or even ran) while the previous expert was read: stop, the plan was made for a cache that has changed
@@ -156,12 +157,8 @@
             }
             if (!todo.empty()) {
                 lk.unlock();
-                if (!bb) {
-                    bounce.assign(round_up(max_nb2_all) + 3 * PAGE, 0);
-                    bb = (char *) round_up((size_t) bounce.data());      // read_job wants a page-aligned buffer
-                }
                 for (auto & td : todo) {
-                    read_job(td.first, bb);
+                    read_job(td.first, bb, capacity);
                 }
                 lk.lock();
                 for (auto & td : todo) {
@@ -170,6 +167,7 @@
                     rb_bytes_read += td.first.nb2;
                 }
                 load_cv.notify_all();
+                expert_completion.publish();
                 rb_acted = true;
                 done++;
             }

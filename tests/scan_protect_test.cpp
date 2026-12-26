@@ -62,7 +62,13 @@ static int kept(int scan_tokens, int n_tok) {
         s.begin_graph();
         s.cur_decode = tokens == 1;
         s.cur_scan = mclru::is_scan_batch(tokens, s.scan_tokens);
-        s.prepare_group({ tensor }, half);
+        // The first cold load deliberately requests pipelining with zero readers.
+        CHECK(s.prepare_group({ tensor }, half, tensor == 0) == 0);
+        CHECK(s.rq.empty() && s.pending_bytes == 0);
+        for (int e = 0; e < 8; ++e) {
+            const auto & n = s.nodes[s.tensors[tensor]->node0 + e];
+            CHECK(n.resident && !n.loading);
+        }
     };
     graph(0, 1);                                     // decode uses layer 0's experts 0..7
     graph(1, n_tok);                                 // a prompt batch: fits beside them

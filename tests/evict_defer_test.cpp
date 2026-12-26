@@ -216,6 +216,27 @@ static void run(bool view) {
         s.rq_stop = false;
     }
     for (int i = 0; i < 2; i++) { s.readers.emplace_back([&s] { s.reader_main(); }); }
+    if (view) {
+        // Adjacent mapped misses in one scan share a read, but every slice must wake up.
+        s.views = {buf};
+        s.view_sizes = {g_file.size()};
+        s.cur_scan = true;
+        s.begin_graph();
+        auto merged = s.coalesced.load();
+        std::vector<int> scan(NEXP, 1);
+        s.budget = g_file.size();
+        s.prepare_group({ up0 }, scan, true);
+        wait_loaded(s);
+        CHECK(s.coalesced.load() > merged);
+        CHECK(s.pending_bytes == 0);
+        for (int e = 0; e < NEXP; ++e) {
+            CHECK(s.nodes[node(up0, e)].resident);
+            CHECK(memcmp(ebytes(up0, e), g_file.data() + (size_t) e * NB2, NB2) == 0);
+        }
+        s.cur_scan = false;
+        s.budget = NB2 * 12;
+        s.begin_graph();
+    }
     std::atomic<int> bad{0};
     std::atomic<bool> stop{false};
     std::thread ta([&] { std::mt19937 ga(view ? 11 : 1); for (int it = 0; it < 3000; it++) { s.prepare_group({ up0 }, picks(ga, 3), true); wait_loaded(s); } });
