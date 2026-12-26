@@ -437,7 +437,7 @@ check("connect opencode writes both models, the default selected", rc == 0 and l
 srv.shutdown(); srv.server_close()
 
 # TEST-1827: this file measures every interval with time.monotonic(): the PC's WSL2 steps the WALL clock back (about 2.5 s in some 10 s windows, measured 12-27), which made the 3 s fake dry run read 0.6 s.
-# Only b.last (section 3) stays wall time, because the code under test (moe_cache_on_demand) keeps its idle clock in time.time().
+# Only b.last (the N3 idle-release block, "b.idle, b.release, b.released, b.last = ...") stays wall time, because the code under test (moe_cache_on_demand) keeps its idle clock in time.time().
 # 7: the port opens before the option check (a launcher dry run took 16 s on a Windows PC and the port was refused meanwhile); a request
 # sent at once waits in the backlog and is answered when the check is done
 PORT = free_port()
