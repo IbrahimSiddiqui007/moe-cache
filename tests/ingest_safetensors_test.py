@@ -153,13 +153,14 @@ check(refuses(lambda: ing.ingest(bad, cache_dir=cache), "safetensors"), "refusal
 
 # quant pick
 check(ing.pick_quant(30e9)[0] == "IQ4_XS" and ing.pick_quant(80e9)[0] == "IQ4_XS", "quant: up to 80B is IQ4_XS")
-check(ing.pick_quant(27e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=None)[0] == "IQ3_S", "quant: a dense 27B with unknown GPU memory takes 3-bit (IQ3_S, assumed), not 4-bit")
+check(ing.pick_quant(27e9, cfg={"architectures": ["Qwen3ForCausalLM"]}, vram=None)[0] == "Q3_K_S", "quant: a dense 27B with unknown GPU memory takes 3-bit (Q3_K_S, assumed), not 4-bit")
 check(ing.pick_quant(27e9, cfg={}, vram=24 * 2**30)[0] == "IQ4_XS", "quant: a dense 27B on a 24 GiB GPU gets 4-bit (it fits)")
-check(ing.pick_quant(27e9, cfg={}, vram=16 * 2**30)[0] == "IQ3_S", "quant: a dense 27B on 16 GiB gets the largest that fits (3-bit)")
+check(ing.pick_quant(27e9, cfg={}, vram=16 * 2**30)[0] == "Q3_K_S", "quant: a dense 27B on 16 GiB gets the largest that fits (3-bit)")
 check(ing.pick_quant(27e9, cfg={"num_experts": 8}, vram=16 * 2**30)[0] == "IQ4_XS", "quant: a MoE of 27B is not the dense exception")
 check("assumed" in ing.pick_quant(400e9)[1] and "assumed" in open(os.path.join(HERE, "bin", "moe_cache_ingest.py")).read().split("ASSUMED: the 300B")[0] + "assumed", "quant: the 300B edge is labelled assumed in the printed source")
 check(not any(w in ing.pick_quant(p_)[1] + ing.pick_quant(27e9, cfg={})[1] for p_ in (1e9, 100e9, 400e9) for w in ("FACTS", "TOOLS-", "fork")), "quant: the printed source names no private file, ledger code or fork")
-check(ing.pick_quant(125e9)[0] == "IQ3_S" and "ships none" in ing.pick_quant(125e9)[1], "quant: 125B without an importance matrix is IQ3_S, and the line says why")
+check(ing.pick_quant(125e9)[0] == "Q3_K_S" and "ships none" in ing.pick_quant(125e9)[1], "quant: 125B without an importance matrix is Q3_K_S, and the line says why")
+check("IQ3_S" in ing.pick_quant(125e9)[1] and "unusable" in ing.pick_quant(125e9)[1] and "big MoE is not measured" in ing.pick_quant(125e9)[1] and "IQ3_S" not in ing.LADDER, "quant: the no-matrix pick says why IQ3_S is not used (collapsed in our test, small model, big MoE not measured)")
 check(ing.pick_quant(125e9, imatrix="/x/imatrix.dat")[0] == "IQ3_XXS" and ing.pick_quant(1e12)[0] == "Q2_K", "quant: 125B with the folder's matrix is IQ3_XXS, much larger is Q2_K")
 check(all(ing.pick_quant(p_, cfg={}, vram=v_)[0] not in ing.IMATRIX_TYPES for p_ in (25e9, 30e9, 34e9) for v_ in (None, 8 * 2**30, 12 * 2**30, 16 * 2**30, 48 * 2**30)), "quant: the automatic pick is never a type that needs a matrix")
 q, why = ing.pick_quant(30e9, "Q4_K_M")
@@ -355,7 +356,7 @@ sha_a = ing.converter_sha256(os.path.join(gp, "convert_hf_to_gguf.py"))
 open(os.path.join(gp, "gguf-py", "gguf", "constants.py"), "w").write("A = 1\n")
 check(ing.converter_sha256(os.path.join(gp, "convert_hf_to_gguf.py")) != sha_a, "a change in gguf-py changes the converter's hash (the cached GGUF is made again)")
 
-# A: no matrix -> IQ3_S for a model over 80B; with imatrix.dat -> IQ3_XXS and --imatrix is passed; an explicit matrix type without one refuses before any work
+# A: no matrix -> Q3_K_S for a model over 80B; with imatrix.dat -> IQ3_XXS and --imatrix is passed; an explicit matrix type without one refuses before any work
 real_count, real_free = ing.count_params, ing.free_bytes
 ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
 ing.free_bytes = lambda p_: 10**15
@@ -363,7 +364,7 @@ big = os.path.join(tmp, "big"); make_model(big)
 n0 = len(calls()); out_ = io.StringIO()
 with contextlib.redirect_stdout(out_):
     pb = ing.ingest(big, cache_dir=cache)
-check(pb.endswith("-IQ3_S.gguf") and calls()[n0:] == ["convert", "quantize", "IQ3_S"] and "IQ3_XXS would need an importance matrix" in out_.getvalue(), "a 125B model without a matrix is made as IQ3_S, with one printed line giving the reason")
+check(pb.endswith("-Q3_K_S.gguf") and calls()[n0:] == ["convert", "quantize", "Q3_K_S"] and "IQ3_XXS would need an importance matrix" in out_.getvalue(), "a 125B model without a matrix is made as Q3_K_S, with one printed line giving the reason")
 open(os.path.join(big, "imatrix.dat"), "wb").write(b"matrix")
 n0 = len(calls())
 pb2 = ing.ingest(big, cache_dir=cache)
@@ -722,8 +723,8 @@ n0 = len(calls())
 out_ = io.StringIO()
 with contextlib.redirect_stdout(out_):
     r_ = ing.rewrite_argv([bp])
-check(r_[0] == pb1 and calls()[n0:] == "convert imatrix-build 1 c512 chunks40 quantize IQ3_XXS imatrix".split(), f"Q1: a stale file made with --imatrix build is made again with that quant and matrix, not as IQ3_S ({calls()[n0:]})")
-check(out_.getvalue().count("is stale") == 1 and out_.getvalue().count("not used") == 0 and not [n for n in os.listdir(os.path.dirname(pb1)) if n.endswith("-IQ3_S.gguf")], "Q1: the reason is said once and no second file is left")
+check(r_[0] == pb1 and calls()[n0:] == "convert imatrix-build 1 c512 chunks40 quantize IQ3_XXS imatrix".split(), f"Q1: a stale file made with --imatrix build is made again with that quant and matrix, not as Q3_K_S ({calls()[n0:]})")
+check(out_.getvalue().count("is stale") == 1 and out_.getvalue().count("not used") == 0 and not [n for n in os.listdir(os.path.dirname(pb1)) if n.endswith("-Q3_K_S.gguf")], "Q1: the reason is said once and no second file is left")
 open(conv, "a").write("# another update\n")
 out_ = io.StringIO()
 try:
