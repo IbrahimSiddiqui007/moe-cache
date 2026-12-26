@@ -28,6 +28,12 @@ if "if (s.gpu_dev && s.gpu_min_tokens > 0) {        // LAUNCHER-1462" not in ex:
     fails.append("the active line's block check / giveback words no longer need the block on")
 if "S().gpu_dev != nullptr && S().gpu_min_tokens > 0," not in dv:
     fails.append("the expert-sum claim (PATCH-127) no longer needs the block on")
+if "if (s.gpu_dev && s.gpu_min_tokens > 0) {          // critic 6389dfa9 F2" not in ex:
+    fails.append("the gpu_memory=shared block-copy word no longer needs the block on")
+if 'mcenv::is_on(v) && gpu_dev && gpu_min_tokens > 0) {' not in st:
+    fails.append("the second card (MOE_CACHE_GPU_DEV2) is picked without the block")
+if "auto igpu_ok = [&] { return gpu_min_tokens > 0; };" not in st or st.count("igpu_ok()") < 3:
+    fails.append("an integrated GPU can be picked for the bank alone (block off)")
 for f in fails:
     print("FAIL:", f)
 print("ok" if not fails else "FAILED", len(fails))

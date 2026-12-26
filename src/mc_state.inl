@@ -466,6 +466,9 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         // use stays gated by gpu_min_tokens > 0 (gpu_batch, the active line, the sum claim). --split-mode none with no usable GPU at --main-gpu stays no device.
         const bool hybrid_dev = mcenv::hybrid_mib(getenv("MOE_CACHE_HYBRID")) > 0;
         auto want_dev = [&] { return gpu_min_tokens > 0 || (hybrid_dev && gpu_pick_why.empty()); };
+        // critic 6389dfa9 F3: a device picked only for the bank (block off) is a discrete GPU: an integrated one shares system RAM and the bank is not counted
+        // against the cache budget there (shared_gpu_account runs after a block only); with the block on an iGPU is picked as before
+        auto igpu_ok = [&] { return gpu_min_tokens > 0; };
         if (sa.split_mode == "none" && want_dev() && !sa.device_none) {
             std::vector<ggml_backend_dev_t> cand;
             std::vector<size_t> order;
@@ -491,7 +494,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             const long e = mcdev::main_gpu_entry(order, sa.main_gpu);
             ggml_backend_dev_t d = e >= 0 ? cand[(size_t) e] : nullptr;
             const auto t = d ? ggml_backend_dev_type(d) : GGML_BACKEND_DEVICE_TYPE_CPU;
-            if ((t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) && block_device_ok(d)) {
+            if ((t == GGML_BACKEND_DEVICE_TYPE_GPU || (t == GGML_BACKEND_DEVICE_TYPE_IGPU && igpu_ok())) && block_device_ok(d)) {
                 gpu_dev = d;
                 gpu_pick_why = "--split-mode none, --main-gpu " + std::to_string(sa.main_gpu);
             } else {
@@ -506,7 +509,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
         for (size_t k = 0; k < sa.devices.size() && want_dev() && !gpu_dev; k++) {
             ggml_backend_dev_t d = ggml_backend_dev_by_name(sa.devices[k].c_str());
             const auto t = d ? ggml_backend_dev_type(d) : GGML_BACKEND_DEVICE_TYPE_CPU;
-            if ((t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) && block_device_ok(d)) {
+            if ((t == GGML_BACKEND_DEVICE_TYPE_GPU || (t == GGML_BACKEND_DEVICE_TYPE_IGPU && igpu_ok())) && block_device_ok(d)) {
                 gpu_dev = d;
             }
         }
@@ -522,13 +525,13 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
                 gpu_dev = d;
                 break;
             }
-            if (t == GGML_BACKEND_DEVICE_TYPE_IGPU && !gpu_dev) {
+            if (t == GGML_BACKEND_DEVICE_TYPE_IGPU && !gpu_dev && igpu_ok()) {
                 gpu_dev = d;
             }
         }
         // N3/MG5 (MOE_CACHE_GPU_DEV2=auto|1|DEVICE-NAME, default off): a second card for the long-prompt block. auto: the next discrete GPU of the same backend as the
         // first (an iGPU only when named); a name: that device. Used only for a block that does not fit on the first card but fits on the second. Never run on two discrete cards.
-        if (const char * v = getenv("MOE_CACHE_GPU_DEV2"); mcenv::is_on(v) && gpu_dev) {        // TRAPS-D: 0 / off / false / no = off
+        if (const char * v = getenv("MOE_CACHE_GPU_DEV2"); mcenv::is_on(v) && gpu_dev && gpu_min_tokens > 0) {   // critic 6389dfa9 F1: a second card only for the block        // TRAPS-D: 0 / off / false / no = off
             const std::string tv = mcenv::trimmed(v);
             const bool any = tv == "auto" || tv == "1" || tv == "on" || tv == "true" || tv == "yes";
             const mcargs::server_args & sa2 = server_args();

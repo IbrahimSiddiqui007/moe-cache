@@ -1015,7 +1015,7 @@ void print_capabilities(state_t & s) {
         o += s.gpu_giveback ? " gpu_block_giveback=on(buffer released when under 256 MiB of GPU memory is free; MOE_CACHE_GPU_GIVEBACK=0 turns it off)" : " gpu_block_giveback=off(MOE_CACHE_GPU_GIVEBACK=0)";
         o += s.gpu_check ? " gpu_block_check=on(NaN/inf result: block computed again on the CPU; MOE_CACHE_GPU_CHECK=0 turns it off)" : " gpu_block_check=off(MOE_CACHE_GPU_CHECK=0)";
     }
-    if (s.gpu_dev) {
+    if (s.gpu_dev && s.gpu_min_tokens > 0) {          // critic 6389dfa9 F2: the block copy cap is a block word
         const shared_plan_t sp = shared_gpu_plan(s, s.gpu_dev);
         if (sp.shared) {
             o += " gpu_memory=shared(block copy capped at " + std::to_string(sp.cap >> 20) + " MiB" + (s.auto_mode ? ", counted against the cache budget)" : ")");
