@@ -483,7 +483,7 @@ def save_answers_file(path, answers, meta):
 
 def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="conversation-bench", timeout=1800, stats=None, max_turns=None,
                      script=None, no_think=False, ignore_eos=False, log=print, monitor_pid=None, drive=None, answer_hint=False, min_median=MIN_MEDIAN_ANSWER,
-                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None, sample_resources=True):
+                     system=None, temperature=0.0, empty_marker="(no visible answer)", hint_text=None, keep_answers=True, ignore_eos_from_depth=None, reasoning_effort=None, save_answers=None, force_answers=None, sample_resources=True, full_answers=False):
     """Play the conversation; returns the run dict (turns, bands, stop reason). monitor_pid: llama-server's pid, sampled during the whole run for VRAM, process
     RAM, free RAM and CPU peaks (the same Sampler as bench-report, bin/moe_cache_record.py). ignore_eos_from_depth: from this many tokens of depth on every
     answer is forced to max_tokens with ignore_eos, so the deep bands have decode turns (TEST-1184)."""
@@ -622,6 +622,8 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                 log(f"  [{arm}] turn {n:3d}: WARNING: the request differs from the reference's (forced run not comparable from here)")
         if keep_answers:
             row["answer_head"] = r["text"][:400]          # the first 400 characters of the visible answer: what the 1-2 token answers actually say
+        if full_answers:
+            row["answer_text"] = r["text"]                # TOOLS-1562: the whole visible answer in the run json, so the same-meaning quality gate can read a speed arm's answers in full
         if forced is not None and not r["error"]:
             ref = forced[n] if n < len(forced) else None
             if ref is None:
@@ -1039,6 +1041,7 @@ def _run_args(p):
     p.add_argument("--hint", help="the sentence added to every user message instead of the default one")
     p.add_argument("--temperature", type=float, default=0.0, help="sampling temperature (default 0, greedy)")
     p.add_argument("--empty-marker", default="(no visible answer)", help="what goes into the history when an answer has no visible text (default '(no visible answer)'; '' stores an empty answer)")
+    p.add_argument("--full-answers", action="store_true", help="write the whole visible answer of every turn into the run json (answer_text), not only the first 400 characters (answer_head); for A/B speed items whose answers the same-meaning gate must read")
     p.add_argument("--no-keep-answers", action="store_true", help="do not save the first 400 characters of every answer in the run")
     p.add_argument("--min-median-answer", type=int, default=MIN_MEDIAN_ANSWER, help="warn when the median answer is under this many tokens (default %d)" % MIN_MEDIAN_ANSWER)
     p.add_argument("--ignore-eos", action="store_true", help="make every answer exactly --max-tokens long (the model may ramble)")
@@ -1096,7 +1099,7 @@ def _one(a, url, arm, log=print):
         cmd = ""
     run = run_conversation(url, arm, ctx, a.max_tokens, a.seed, key, a.model, a.timeout, stats, a.max_turns, script, no_think, a.ignore_eos, log, a.monitor_pid,
                            model_drive(cmd) if os.name == "nt" else None, hint, a.min_median_answer,
-                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers, sample_resources=getattr(a, "sample_resources", True))
+                           NEUTRAL_SYSTEM if a.system == "neutral" else a.system, a.temperature, a.empty_marker, a.hint, not a.no_keep_answers, a.ignore_eos_from_depth, getattr(a, "reasoning_effort", None), a.save_answers, a.force_answers, sample_resources=getattr(a, "sample_resources", True), full_answers=getattr(a, "full_answers", False))
     try:
         import moe_cache_record as rr
         lines = []
