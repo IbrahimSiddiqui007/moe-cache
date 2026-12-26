@@ -46,6 +46,11 @@ def _jdump(obj, path, **kw):
         json.dump(obj, f, **kw)
 
 
+def _read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
 def _write_text(path, text):
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
@@ -118,7 +123,7 @@ def check_folder(path):
 
 def read_config(path):
     try:
-        return json.load(open(os.path.join(path, "config.json"), encoding="utf-8"))
+        return _jload(os.path.join(path, "config.json"))
     except (OSError, ValueError) as e:
         raise Refuse(f"{path}/config.json cannot be read as JSON ({e})")
 
@@ -268,7 +273,7 @@ def converter_architectures(script):
         if os.sep + "gguf-py" + os.sep in fn:
             continue
         try:
-            src = open(fn, encoding="utf-8", errors="replace").read()
+            src = _read_text(fn)
         except OSError:
             continue
         for m in re.finditer(r"\.register\(([^)]*)\)", src):
@@ -284,7 +289,7 @@ def converter_quant_methods(script):
         if os.sep + "gguf-py" + os.sep in fn:
             continue
         try:
-            src = open(fn, encoding="utf-8", errors="replace").read()
+            src = _read_text(fn)
         except OSError:
             continue
         for m in re.finditer(r"quant_method(?:[\"']\))?\s*(?:==\s*[\"']([\w-]+)[\"']|in\s*\(([^)]*)\))", src):
@@ -708,7 +713,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         calib = os.environ.get("MOE_CACHE_INGEST_CALIBRATION")
         if calib and not os.path.isfile(calib):
             raise Refuse(f"MOE_CACHE_INGEST_CALIBRATION={calib} is not a file")
-        text = open(calib, encoding="utf-8", errors="replace").read() if calib else calibration_text()
+        text = _read_text(calib) if calib else calibration_text()
         if len(text) < CALIB_MIN_CHARS:
             raise Refuse(f"the calibration text{' ' + calib if calib else ''} is only {len(text)} characters (about {len(text) // 4} tokens); llama-imatrix needs at least "
                          f"{IMATRIX_MIN_TOKENS} tokens (two chunks of {IMATRIX_CTX}) and refuses less, so it would fail after the whole conversion. Use a longer text")
