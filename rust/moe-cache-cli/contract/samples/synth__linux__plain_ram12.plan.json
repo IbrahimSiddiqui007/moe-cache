@@ -376,7 +376,7 @@
     "setting": "load_mode",
     "value": "mmap",
     "source": "constant",
-    "why": "mmap for mixture-of-experts models; dense models switch to none when the weights fit the GPU or RAM is short (rules of ours)",
+    "why": "Windows: none on the stock path for a mixture-of-experts model with CPU-side experts whose file fits the RAM; Linux and the plugin path: mmap; dense models switch to none when the weights fit the GPU or RAM is short (rules of ours)",
     "class": "exact"
    },
    {
