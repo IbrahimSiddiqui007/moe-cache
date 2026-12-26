@@ -53,7 +53,7 @@ check(st["threads"] == 16 and st["fact_sources"]["threads"].startswith("server l
 check(st["kv_type_k"].startswith("f16") and st["kv_type_v"].startswith("f16") and "default" in st["fact_sources"]["kv_type_k"], "no -ctk / -ctv on a real command line: the llama.cpp default f16, and the record says it is the default")
 check(st["n_layer"] == NR and st["gpu_expert_layers"] == NR, "stock log without layer facts and no model file here: n_layer and GPU expert layers stay 'not recorded'")
 st2 = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc_out)
-check(st2["n_layer"] == 48 and st2["gpu_expert_layers"] == 6 and st2["fact_sources"]["gpu_expert_layers"] == "n_layer - n_cpu_moe", "with the plugin's layer line: n_layer 48, GPU expert layers 48 - 42 = 6")
+check(st2["n_layer"] == 48 and st2["gpu_expert_layers"] == 6 and st2["fact_sources"]["gpu_expert_layers"].startswith("n_layer - n_cpu_moe"), "with the plugin's layer line: n_layer 48, GPU expert layers 48 - 42 = 6")
 g_iq3 = write_gguf("m-iq3.gguf", 48, 23, 18)
 st3 = rr.settings_from(cmd_stock, env={}, log_lines=stock_err, model=g_iq3)
 check(st3["n_layer"] == 48 and st3["gpu_expert_layers"] == 6 and "GGUF header" in st3["fact_sources"]["n_layer"], "stock arm: n_layer from the model's own GGUF block_count (the log has none)")
@@ -63,6 +63,16 @@ st3b = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc16, model=g_i
 check(st3b["n_layer"] == 48 and st3b["gpu_expert_layers"] == 6 and "GGUF header" in st3b["fact_sources"]["n_layer"], f"TOOLS-1683: a plugin line saying 16 layers does not beat the header's 48 ({st3b['n_layer']}, {st3b['fact_sources']['n_layer']})")
 st3c = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc16)
 check(st3c["n_layer"] == 16 and "may be the cached layers" in st3c["fact_sources"]["n_layer"], "TOOLS-1683: with no model file the plugin line is still used, and its source says it may be the cached layers")
+check("may be wrong" in st3c["fact_sources"].get("gpu_expert_layers", "may be wrong") or st3c["gpu_expert_layers"] == "not recorded", "TOOLS-1683 (critic L1): a gpu_expert_layers computed from the plugin line's n_layer carries its own caveat")
+_orig_mm = sys.modules.get("moe_cache_model")
+_bad = type(sys)("moe_cache_model")
+sys.modules["moe_cache_model"] = _bad      # no identity(): the header read raises AttributeError
+st3d = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc16, model=g_iq3)
+if _orig_mm is not None:
+    sys.modules["moe_cache_model"] = _orig_mm
+else:
+    del sys.modules["moe_cache_model"]
+check("GGUF header not read: AttributeError" in st3d["fact_sources"]["n_layer"], "TOOLS-1683 (critic L2): a failed header read says why instead of looking like a missing file")
 st4 = rr.settings_from(cmd_stock.replace("-ub 2048", "-ub 2048 -ctk q8_0 -ctv q4_0 -t 8"), env={}, log_lines=stock_err)
 check(st4["kv_type_k"] == "q8_0" and st4["kv_type_v"] == "q4_0" and st4["threads"] == 8 and "kv_type_k" not in st4.get("fact_sources", {}), "explicit -ctk / -ctv / -t win over the defaults and the log")
 st5 = rr.settings_from("", env={}, log_lines=[])

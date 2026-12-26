@@ -1109,13 +1109,18 @@ def _file_quant(model):
         return None
 
 
+_GGUF_ERR = [""]
+
+
 def _gguf_layers(model):
     """Block count (n_layer) from the GGUF header of `model`, or None where the file is not here / not readable (the PC that ran the server has it)."""
     try:
         sys.path.insert(0, HERE)
         import moe_cache_model as mm
+        _GGUF_ERR[0] = ""
         return mm.identity(model).n_layers or None
-    except Exception:
+    except Exception as ex:      # critic 13f7421e L2: say why (an ImportError must not look like "model file not here")
+        _GGUF_ERR[0] = "%s: %s" % (type(ex).__name__, str(ex)[:120])
         return None
 
 
@@ -1133,6 +1138,7 @@ def settings_from(cmdline, env=None, log_lines=None, extra=None, model=None):
     envs = {k: v for k, v in sorted((env or os.environ).items()) if re.match(r"(MOE_CACHE|GGML|LLAMA)_", k) and k != "LLAMA_API_KEY"}
     envs.update(env_in_line(cmdline))
     src = {}
+    plugin_n_layer = False
     n_layer = lg["n_layer"]
     if n_layer:
         src["n_layer"] = "server log (n_layer)"
@@ -1140,11 +1146,13 @@ def settings_from(cmdline, env=None, log_lines=None, extra=None, model=None):
         n_layer, src["n_layer"] = lg["offload_total"] - 1, "server log (offloaded layers - 1)"
     else:
         mp = model or p["model"]
+        plugin_n_layer = False
         n_layer = _gguf_layers(mp) if mp and os.path.isfile(mp) else None
         if n_layer:
             src["n_layer"] = "GGUF header block_count of " + os.path.basename(mp)
         elif lg["plugin_layers"]:      # TOOLS-1683: last resort only: the plugin's 'layers x experts' can be the CACHED layers (16 where the header says 40), so the header comes first
-            n_layer, src["n_layer"] = lg["plugin_layers"], "plugin log line (layers x experts; may be the cached layers, not n_layer)"
+            n_layer, src["n_layer"] = lg["plugin_layers"], "plugin log line (layers x experts; may be the cached layers, not n_layer)" + (" [GGUF header not read: %s]" % _GGUF_ERR[0] if mp and os.path.isfile(mp) and _GGUF_ERR[0] else "")
+            plugin_n_layer = True
     n_cpu_moe = p["n_cpu_moe"]
     if n_cpu_moe is None and lg["plugin_cpu_expert_layers"] is not None:
         n_cpu_moe, src["n_cpu_moe"] = lg["plugin_cpu_expert_layers"], "plugin log line (experts of N layers stay on the CPU)"
@@ -1155,7 +1163,7 @@ def settings_from(cmdline, env=None, log_lines=None, extra=None, model=None):
     gpu_exp = NR
     if isinstance(n_cpu_moe, int) and n_layer:
         gpu_exp = max(0, n_layer - n_cpu_moe) if not p["all_experts_on_cpu"] else 0
-        src["gpu_expert_layers"] = "n_layer - n_cpu_moe"
+        src["gpu_expert_layers"] = "n_layer - n_cpu_moe" + (" (n_layer is from the plugin log line and may be the cached layers: this number may be wrong)" if plugin_n_layer else "")      # critic 13f7421e L1
     kv_k, kv_v = p["kv_k"], p["kv_v"]
     if cmdline.strip():                      # a real command line without -ctk / -ctv runs the environment's type (LLAMA_ARG_CACHE_TYPE_K / _V), else llama.cpp's default
         for key, n in (("kv_type_k", "LLAMA_ARG_CACHE_TYPE_K"), ("kv_type_v", "LLAMA_ARG_CACHE_TYPE_V")):
