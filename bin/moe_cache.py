@@ -2970,6 +2970,8 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                 bufs[u] = b
         if bufs:
             out["buffers"] = bufs
+        if getattr(a, "floor_twin", False):
+            out["twin"] = True            # LAUNCHER-1784: a figure scaled from another -ub takes no margin in the floor's twin (it errs strict there)
         missing = [u for u in ubs if not bufs.get(u, {}).get("compute_mib")]
         if missing or "non_expert_mib" not in out:
             # LAUNCHER-1480 (R22): a part with no record says why: which stored load of this model was skipped and for what (the plan rows gpu_* print it)

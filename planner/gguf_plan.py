@@ -2261,6 +2261,26 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     mbuf = {int(k): v for k, v in (measured.get("buffers") or {}).items()}
     inputs = []
 
+    def own_scaled(u):
+        """LAUNCHER-1784 (main 12-26, fallback order 1): no load of this engine at -ub u, but one of its own for this model at another -ub: that figure scaled by
+        the -ub ratio, + SCALE_MARGIN (a forecast; errs high; LAUNCHER-1382 did this for the measured shapes' plugin loads only). PC 12-26 (RX 9070 XT, Qwen3.6-35B-A3B, 64k, f16, the plugin): 550.1 MiB at -ub 2048 and 1129 at
+        4096 (x2.05, n=1), where the table said 4660 (a Flash-Next figure). None when this engine has no own load at another -ub (borrowed, other-build and
+        other-KV figures do not count). The floor's twin takes it without the margin (strict side). Returns (MiB, from_ub, raw_mib, margin_mib)."""
+        if not u or not new_build or rule or loop_n_head or loop_compact:      # an older build or a looped model: no scaling (as LAUNCHER-1382)
+            return None
+        own = {u0: v for u0, v in mbuf.items()
+               if u0 and u0 != u and v.get("compute_mib") and not any(v.get(k) for k in ("buffer_engine", "buffer_forecast", "buffer_gap", "from_build", "from_kv"))}
+        v, u0 = scaled_compute_mib(own, u)
+        if v is None:
+            return None
+        raw, plain = float(own[u0]["compute_mib"]), float(own[u0]["compute_mib"]) * u / u0
+        return (plain if measured.get("twin") else v), u0, raw, (0.0 if measured.get("twin") else v - plain)
+
+    def own_at(u):
+        """A figure at -ub u that is this engine's own load (not borrowed from the other engine): it beats a scaled one."""
+        v = mbuf.get(u, {})
+        return bool(v.get("compute_mib")) and not v.get("buffer_engine")
+
     def note(name, value_mib, source, text):
         inputs.append({"setting": name, "value": round(value_mib), "source": source, "why": text})
     if measured.get("non_expert_mib"):
@@ -2396,6 +2416,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             if not guess and compute_buffer_mib(ctx, u) is None:
                 return None
             return rule_buffer_mib(path, lay, ctx, u, kv_q8, fit_params)[0]
+        if not own_at(u) and own_scaled(u):
+            return max(own_scaled(u)[0], loop_compact_mib(ctx, u, loop_compact_fit) + loop_stage_mib) if loop_stage_mib else own_scaled(u)[0]
         if mbuf.get(u, {}).get("compute_mib"):
             # measured at the last load with this context, micro-batch and KV type. The record does not say whether op-offload ran then, so with room asked for its copies
             # the estimate is the floor (INKLING-1250: never under-reserve)
@@ -2525,7 +2547,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     compute_note = None
     # LAUNCHER-1480 (Codex d061ace4 M): why no record sized the compute buffer at THIS -ub (another -ub may have one), or why none is used at all
     comp_miss = (measured.get("miss_by_ub") or {}).get(ub) or (measured.get("miss_by_ub") or {}).get(str(ub)) or measured.get("miss")
-    if mbuf.get(ub, {}).get("compute_mib"):
+    if not own_at(ub) and own_scaled(ub):
+        _sc = own_scaled(ub)
+        compute_note = (f"forecast: compute buffer at -ub {ub} scaled from this engine's own load of this model at -ub {_sc[1]} ({_sc[2]:.0f} MiB x {ub}/{_sc[1]}"
+             + (f", +{SCALE_MARGIN - 1:.0%}, errs high)" if _sc[3] else "; the floor's comparison plan: no margin, so the floor errs strict)")
+             + f": no load at -ub {ub} yet (on our PC this buffer grew x2.05 from -ub 2048 to 4096, Qwen3.6-35B-A3B 64k, n=1); this -ub's first load replaces it")
+        note("gpu_compute_mib", comp or 0, "forecast", compute_note)
+    elif mbuf.get(ub, {}).get("compute_mib"):
         fb = mbuf[ub].get("from_build")
         fk = mbuf[ub].get("from_kv")
         if fk:           # LAUNCHER-1676: no load with THIS KV type, so the same build's load with another KV type, plus a margin
