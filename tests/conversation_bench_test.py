@@ -535,6 +535,7 @@ check('"answer_text"' not in json.dumps(_rec_full, default=str), "TOOLS-1562: a 
 import ast as _ast
 _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 _ALLOW = {      # (file, the exact stripped source line) of each read-only open(..., utf-8) that stays plain utf-8: the repo's own docs / logs / schema, /proc, or a file this tool wrote itself. A new read, or an edited line, must say utf-8-sig or be added here on purpose (critic cdb7198b L1)
+    ('bin/moe_cache_record.py', 'with open(path, "r", encoding="utf-8", errors="replace") as f:'),
     ('bin/moe_cache_record.py', 'with open(path or SCHEMA_PATH, encoding="utf-8") as f:'),
     ('tools/card_image.py', 'html = open(CARD, encoding="utf-8").read()'),
     ('tools/card_markdown.py', 'src = open(CARD, encoding="utf-8").read()'),
