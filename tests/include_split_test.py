@@ -8,9 +8,9 @@ import ast, glob, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import launcher_src as L  # noqa: E402
 
-# bin/moe_cache.py gets its 1,000-line ceiling at the last part (P7). Until then other branches keep adding lines to it, so its size is printed,
-# not capped; each move commit is checked with --splice-equal instead (a pure move).
-CEILING = {}
+# bin/moe_cache.py keeps under 1,000 lines (CLEANUP-1697 P7): new launcher code goes into an include file (bin/mcinc_<area>.py) or a split
+# module, never back into moe_cache.py; each move commit is checked with --splice-equal (a pure move).
+CEILING = {"bin/moe_cache.py": 1000}
 INC_MAX = 1000
 # install.sh and install.ps1 search the TEXT of bin/moe_cache.py for own_cache_base (LAUNCHER-1754): it and CACHE_DIR stay in that file (K1, K2).
 # VERSION's line is read as text by bin/moe_cache_claims.py, release.yml, tools/set_version.sh and its test (critic F2 on 015ca60f)
@@ -48,6 +48,8 @@ for p in glob.glob(os.path.join(L.HERE, "bin", "*.py")) + glob.glob(os.path.join
 # a test that reads bin/moe_cache.py as text misses every line moved into an include: it reads launcher_src.read_launcher_src() instead
 # (the spliced text). Writing a fake moe_cache.py, or running it, is fine; only opening the file for reading (open(...) in a read mode, or
 # .read_text()/.read_bytes()/.open() on a path) is caught, on one line or spread over several (critic F2 on 015ca60f: mc.__file__, a with-block).
+# Known limit (critic compact-1 N1 on 7114acd8): a path kept in a variable with another name than MC/MC_PY/LAUNCHER/MOE_CACHE_PY is not
+# followed; no test does that today. A new test reads the launcher through tests/launcher_src.py.
 LREF = re.compile(r"""moe_cache\.py["']|\b(?:mc|_mc|moe_cache|MC_MOD)\.__file__\b|^(?:MC|MC_PY|LAUNCHER|MOE_CACHE_PY)$""")
 
 
