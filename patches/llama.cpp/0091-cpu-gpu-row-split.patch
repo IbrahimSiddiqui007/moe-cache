@@ -832,10 +832,10 @@ index 3c61e1c06..49191b8f7 100644
      set(FP8_MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-models-fp8")
 diff --git a/tests/test-cpu-gpu-split.cpp b/tests/test-cpu-gpu-split.cpp
 new file mode 100644
-index 000000000..6153b66f0
+index 000000000..49f8f1af3
 --- /dev/null
 +++ b/tests/test-cpu-gpu-split.cpp
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,220 @@
 +// moe-cache patch 0091: the CPU + GPU row split of the decode mat-vec must give the same answer as the plain CPU path, for every row,
 +// across share changes and a weight buffer that is freed and replaced. A second CPU backend plays the GPU (GGML_CPU_GPU_SPLIT_TEST=1),
 +// so this runs without a GPU. Exit code 0 = pass.
@@ -1037,7 +1037,12 @@ index 000000000..6153b66f0
 +            if (ns == 0) { off_graph = i; break; }
 +            last_split = ns;
 +        }
++        // with the stand-in slow every 64-op window lowers the share one 0.025 step: from the 0.60 ceiling 22 windows down plus 3 at the
++        // floor = 1600 ops = 8 graphs of 200, so the first graph with no split is at most graph 8 whatever share the earlier blocks left.
++        // A rest-of-graph that undoes the switch-off (45355a29) splits on at 0.05 and switches off again every 3 windows until one lands
++        // at a graph's end (graph 20 in compact-1's run of that code)
 +        CHECK(off_graph > 0, "mid-graph off: no graph of 200 ops ran without a split within 60 graphs (the rest of a graph brought the share back)");
++        CHECK(off_graph <= 8, "mid-graph off: graph %d is the first with no split (expected at most 8: the rest of the switch-off graph brought the share back)", off_graph);
 +        CHECK(last_split == 200, "mid-graph off: the switch-off graph split %lld of its 200 ops (expected all: one share per graph)", (long long) last_split);
 +        int64_t later = 0;
 +        for (int i = 0; i < 100; i++) { later += run_many(cpu, w.w, x, 200, y0, y1); if (i % 25 == 0) compare("mid-graph off, after", w.w, x, y1); }
