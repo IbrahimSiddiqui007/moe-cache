@@ -65,6 +65,9 @@ jobs:
       - name: The pinned release's prebuilt web UI, fetched with retries before the build (TOOLS-1663; llama.cpp's own fetch tries once)
         shell: bash
         run: tools/ci/prefetch_llama_ui.sh llama.cpp/build "$HF_UI_VERSION"
+      - name: LLVM OpenMP's licence put in the build cache before the configure (TOOLS-1825; llama.cpp downloads it once from raw.githubusercontent otherwise)
+        shell: bash
+        run: tools/ci/seed_openmp_license.sh llama.cpp llama.cpp/build x64
       - run: choco install ninja
       - name: Install LLVM 22.1.8 (llama.cpp's GGML_OPENMP_FETCH wants Clang 22.x on Windows, as its own release.yml does at this pin)
         run: |
