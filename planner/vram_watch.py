@@ -5,8 +5,9 @@ What is read: llama-server's own PDH counters '\\GPU Process Memory(pid_<server>
 QueryVideoMemoryInfo is not used: it reports the calling process (the launcher), not the server. Shared Usage also counts pinned host buffers, by design (LAUNCHER-1716:
 663 MiB on our PC with no paging), so the watch subtracts what llama.cpp and the plugin print about them and watches the rest (the residual).
 
-Rules of ours, NOT measured (labelled in every line that uses them): readings every 2 s, a spill is the residual 128 MiB over its baseline in 2 readings in a row, or 128 MiB
-already at the first reading with dedicated memory near the plan's room. When the pinned sizes are not known (no buffer lines at the user's log level), only the eviction
+Rules of ours, NOT measured (labelled in every line that uses them): readings every 2 s, a spill is the residual 128 MiB over its baseline in 2 readings in a row while
+dedicated memory fell 128 MiB from its peak or sits within 256 MiB of the plan's room (P2 12-26: with room left the rise was host-visible memory, a false warning), or
+128 MiB already at the first reading with dedicated within 256 MiB of the plan's room. When the pinned sizes are not known (no buffer lines at the user's log level), only the eviction
 signature counts: dedicated down 128 MiB from its peak AND shared up 128 MiB from its baseline. Warn only: there is no VRAM hot-expert cache to shrink (row gate).
 
 Pure parts first (SpillDetector, Pinned, parsers: tests feed them fake readings); the Windows sampler and the thread below them. Nothing here raises into the launcher."""
@@ -22,6 +23,9 @@ SETTLE_S = 5                # first reading this long after ready
 BASE_N = 3                  # the baseline is the smallest residual of the first BASE_N readings
 MISS_STOP = 3               # counters unreadable this many times in a row: the watch stops
 NEAR_ROOM_MIB = 1024        # the same "near the room" as planner/real_room.py
+FULL_MIB = 256              # LAUNCHER-1744 P2 (PC 12-26): a residual rise counts as a spill only when Windows evicted (dedicated fell SPILL_MIB from its peak) or
+                            # dedicated is within this of the plan's room; with room left the driver has no reason to page, and the rise is host-visible memory the
+                            # logs do not name (LAUNCHER-1716 probe). A rule of ours, not measured.
 
 RULE_LABEL = f"rules of ours, not measured: every {EVERY_S:.0f} s, +{SPILL_MIB} MiB in 2 readings"
 
@@ -78,6 +82,11 @@ class SpillDetector:
         self.ded_peak = None; self.sha_peak = None
         self.res_min = self.res_max = None
         self.over = 0; self.last_warn_t = None; self.armed = True; self.warnings = 0
+        self.grew = 0.0         # the largest residual rise that was NOT a spill (dedicated had room, nothing evicted): said in the summary
+
+    def _full(self, ded):
+        """Dedicated memory is at the plan's room (within FULL_MIB); room unknown counts as full (the residual alone decides, as before)."""
+        return self.room_mib is None or ded >= self.room_mib - FULL_MIB
 
     def residual(self, sha):
         return sha - self.pinned.total()
@@ -93,7 +102,7 @@ class SpillDetector:
         self.res_max = res if self.res_max is None else max(self.res_max, res)
         if self.base is None:
             self.firsts.append((res, sha))
-            if self.n == 1 and self.pinned.known and res >= SPILL_MIB and (self.room_mib is None or ded >= self.room_mib - NEAR_ROOM_MIB):
+            if self.n == 1 and self.pinned.known and res >= SPILL_MIB and self._full(ded):
                 return self._warn(t, "at_start", ded, sha, res)
             if len(self.firsts) >= BASE_N:
                 self.base = min(r for r, _ in self.firsts)
@@ -101,7 +110,9 @@ class SpillDetector:
             return None
         if self.pinned.known:
             up = res - self.base
-            hit = up >= SPILL_MIB
+            hit = up >= SPILL_MIB and ((self.ded_peak - ded) >= SPILL_MIB or self._full(ded))      # P2 12-26: a rise with room left is not a spill
+            if up >= SPILL_MIB and not hit:
+                self.grew = max(self.grew, up)
         else:
             up = sha - self.base_sha
             hit = up >= SPILL_MIB and (self.ded_peak - ded) >= SPILL_MIB       # the eviction signature: pages moved from dedicated to shared
@@ -126,7 +137,9 @@ class SpillDetector:
         mode = "pinned sizes known" if self.pinned.known else "pinned sizes not known: dedicated-to-shared moves only"
         return (f"moe-cache: GPU spill watch: {self.n} readings; residual (shared minus pinned) {self.res_min:.0f} to {self.res_max:.0f} MiB"
                 + (f", baseline {self.base:.0f} MiB" if self.base is not None and self.pinned.known else "")
-                + f"; dedicated peak {self.ded_peak:.0f} MiB, shared peak {self.sha_peak:.0f} MiB; {self.warnings} warning(s) ({mode})")
+                + f"; dedicated peak {self.ded_peak:.0f} MiB, shared peak {self.sha_peak:.0f} MiB; {self.warnings} warning(s) ({mode})"
+                + (f"; shared memory beyond the named pinned buffers grew {self.grew:.0f} MiB while dedicated had room and nothing was evicted: host-visible memory, not a spill"
+                   if self.grew else ""))
 
 
 def warning_line(ev, others_mib=None, ncmoe=None):
