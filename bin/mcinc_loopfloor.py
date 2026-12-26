@@ -92,12 +92,12 @@ FLOOR_UB_WINS = (
     # lp_shape35 (Qwen3.6-35B-A3B) is NOT here: its -ub 4096 plan won the whole conversation but decoded 3.7 % slower on the short turn of the 6-turn replay
     # (bar 3 %, written before the run; about 1 GB of spill over the turns), so it waits for its next screen (LAUNCHER-1792 notes, 12-26).
     # Qwen3.8-Flash-Next (same flag, n1226fn6t): main 12-26 on owner E-441's gate (our default at most 3 % slower than --no-floor, which runs -ub 4096): kept on -ub 4096
-    # although its short turns decode 4.5 / 7.5 % slower (our own 3 % bar) with 495-687 MiB of spill; booked as a known cost, a middle screen at 45/46 CPU layers is staged.
+    # although its short turns decode 4.5 / 7.5 % fewer tokens per second (8.2 % more decode time on turn 5; our own 3 % bar) with 495-687 MiB of spill; booked as a known cost, a middle screen at 45/46 CPU layers is staged.
     ("lp_kv", "long-prompt mode with the f16 KV cache, a model bigger than its RAM budget (Qwen4-35B-A3B UD-Q4_K_M): our test PC (RX 9070 XT), kit 9f5ad9a0, 64k, "
               "one 58k-token request + 512 tokens, A B S S B A n=2 per arm, auto-tune off, a screen: -ub 4096 with 27 CPU expert layers 53.3 s against plain llama-server's "
               "own plan (24, -ub 2048) 136.7 s and our plan at -ub 2048 (26) 55.7 s, forecast (raw records kept outside this repository, item f1a_main_q4); "
-              "Qwen3.8-Flash-Next IQ3_XXS, same PC, 64k, 6-turn replay, drafting off, A P P A n=2, forecast: -ub 4096 at 44 CPU layers (the plan plain llama-server runs with the floor off) "
-              "3.8 % less time over the conversation than -ub 2048 at 44, at a known cost: decode 4.5 % and 7.5 % slower on the two short turns and 495-687 MiB of GPU spill (item fn6t_p1b)", 3),
+              "Qwen3.8-Flash-Next IQ3_XXS, same PC, 64k, 6-turn replay, drafting off, A P P A n=2, forecast: -ub 4096 at 44 CPU layers (our plan with the floor off) "
+              "3.8 % less time over the conversation than -ub 2048 at 44, at a known cost: decode 4.5 % and 7.5 % fewer tokens per second on the two short turns and 495-687 MiB of GPU spill; the answers were judged the same in meaning on the saved answers, a weak pass (P answered shorter on three turns) (item fn6t_p1b)", 3),
 )
 # LAUNCHER-1792, critic d1ffd762 F2: an entry does not apply where one of these flags is also set on the planned options (lp_kv is also set in the
 # Qwen3.6-35B-A3B long-prompt shape, lp_shape35, whose -ub 4096 plan failed the short-turn bar of 12-26: it waits for its own screen, n1227q36ub)
