@@ -102,7 +102,7 @@ def make_turn(seed, index, attempt=0):
 
 def load_script(path):
     """--script FILE: a JSON list of user messages (strings) played in order instead of the seeded script."""
-    data = json.load(open(path, encoding="utf-8"))
+    data = json.load(open(path, encoding="utf-8-sig"))
     return [{"index": i, "kind": "script", "text": t if isinstance(t, str) else t.get("text", "")} for i, t in enumerate(data)]
 
 
@@ -1140,7 +1140,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     if a.cmd == "spread":
-        d = json.load(open(a.file, encoding="utf-8"))
+        d = json.load(open(a.file, encoding="utf-8-sig"))
         print(spread_table(d["runs"] if "runs" in d else [d]))
         return 0
     if a.cmd == "run":
@@ -1165,7 +1165,7 @@ def main(argv=None):
         print(band_table(runs))
         return 0
     if a.cmd == "assemble":
-        runs = [json.load(open(f, encoding="utf-8")) for f in a.runs]
+        runs = [json.load(open(f, encoding="utf-8-sig")) for f in a.runs]
         rec = build_record(runs, a)
         import moe_cache_record as rr
         errs = rr.validate(rec, rr.load_schema()) if rr.load_schema() else []
@@ -1175,7 +1175,7 @@ def main(argv=None):
         print(band_table(runs))
         return 1 if errs else 0
     if a.cmd == "table":
-        d = json.load(open(a.file, encoding="utf-8"))
+        d = json.load(open(a.file, encoding="utf-8-sig"))
         runs = d["runs"] if "runs" in d and "record_schema" in d else [d]
         for r in runs:
             r.setdefault("final_depth", r.get("prompt_tokens"))
