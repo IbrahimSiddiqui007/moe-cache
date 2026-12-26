@@ -521,6 +521,8 @@ def parse_server(argv):
             ap.error(unknown_args_message(bad, options=ap._option_string_actions, tool_flags=binary_flags(_arg_value(argv, "--llama-server") or default_llama_server())))
     a, unknown = ap.parse_known_args(fast_levels_only(argv))
     WATCH_OFF[:] = [f for f, on in (("--no-vram-watch", a.no_vram_watch), ("--no-stall-watch", a.no_stall_watch)) if on]       # LAUNCHER-1744
+    for line in switch_conflicts(argv):      # LAUNCHER-1813 (rule 8): a switch and its off switch both given: argparse keeps the last one; say so
+        print(line, file=sys.stderr)
     if unknown:
         ap.error(unknown_args_message(unknown, options=ap._option_string_actions,
                                       tool_flags=binary_flags(a.llama_server) if any(str(x).startswith("-") for x in unknown) else None))
@@ -539,6 +541,20 @@ def parse_server(argv):
         if a.preset == "exact":
             a.exact = True
     return a, extra, argv
+
+
+SWITCH_PAIRS = (("--mtp", "--no-mtp", "MTP drafting"), ("--ngram", "--no-ngram", "n-gram drafting"))
+
+
+def switch_conflicts(argv):
+    """LAUNCHER-1813: one line per switch given both on and off (--ngram ... --no-ngram), naming the one that wins: the last, as argparse keeps it.
+    Only the launcher's own arguments count (argv is what comes before `--`); found by a test spec that appended --no-ngram after --ngram."""
+    out = []
+    for on, off, what in SWITCH_PAIRS:
+        seen = [t for t in argv if t in (on, off)]
+        if on in seen and off in seen:
+            out.append(f"moe-cache: both {on} and {off} given: the last one ({seen[-1]}) wins, so {what} is {'on' if seen[-1] == on else 'off'}")
+    return out
 
 
 FAST_LEVELS = ("1", "2", "kv", "fewer")
