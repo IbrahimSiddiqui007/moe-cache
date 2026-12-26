@@ -269,7 +269,12 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     c->hb_tried = true;
     const char * env = getenv("MOE_CACHE_HYBRID");
     size_t mib = mcenv::hybrid_mib(env);
-    if (!mib || !s.gpu_dev || c->gpu_failed) {
+    if (!mib) {
+        return false;
+    }
+    if (!s.gpu_dev || c->gpu_failed) {         // LAUNCHER-1798 (rule 8): asked for, so a run without the bank says why (hb_tried makes this once per run)
+        fprintf(stderr, "moe-cache: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n",
+                !s.gpu_dev ? "no GPU device takes the bank (no usable GPU, or --device none)" : "the GPU path failed earlier in this run");
         return false;
     }
     {
