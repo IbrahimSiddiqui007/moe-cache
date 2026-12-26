@@ -156,7 +156,7 @@ class SpillDetector:
         return (f"moe-cache: GPU spill watch: {self.n} readings; residual (shared minus pinned) {self.res_min:.0f} to {self.res_max:.0f} MiB"
                 + (f", baseline {self.base:.0f} MiB" if self.base is not None and self.pinned.known else "")
                 + f"; dedicated peak {self.ded_peak:.0f} MiB, shared peak {self.sha_peak:.0f} MiB; {self.warnings} warning(s) ({mode})"
-                + (f"; shared memory beyond the named pinned buffers grew {self.grew:.0f} MiB while the card had room and nothing was evicted: host-visible memory, not a spill (seen on our test PC, LAUNCHER-1716)"
+                + (f"; shared memory beyond the named pinned buffers grew {self.grew:.0f} MiB while the card had room and nothing was evicted: host-visible memory, not a spill (seen on our test PC)"      # LAUNCHER-1716 probe
                    if self.grew else ""))
 
 
