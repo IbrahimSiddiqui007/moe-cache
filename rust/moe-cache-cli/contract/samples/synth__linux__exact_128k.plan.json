@@ -92,6 +92,7 @@
   "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
   "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
   "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
+  "moe-cache: compute buffer 960 MiB at -ub 512: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start",
   "moe-cache: micro-batch -ub 512 (prompt processing; --ub N to change)",
   "moe-cache: at 128k context the KV cache stays f16 (full precision, owner decision 2026-12-03); --fast=kv would store it as q8_0 (2.7 instead of 5.0 GiB): 4 more layers of experts on the GPU (36 instead of 40 on the CPU). It changes some tokens (users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)",
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
@@ -134,6 +135,10 @@
   ],
   [
    "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
+   false
+  ],
+  [
+   "moe-cache: compute buffer 960 MiB at -ub 512: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start",
    false
   ],
   [
@@ -188,6 +193,7 @@
   "moe-cache: browser access: only pages from this machine's own server may call the API (LLAMA_ARG_CORS_ORIGINS=localhost); a web app on another origin gets HTTP 403: pass -- --cors-origins http://localhost:3000 (its address) to allow it",
   "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
   "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
+  "moe-cache: compute buffer 960 MiB at -ub 512: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start",
   "moe-cache: micro-batch -ub 512 (prompt processing; --ub N to change)",
   "moe-cache: at 128k context the KV cache stays f16 (full precision, owner decision 2026-12-03); --fast=kv would store it as q8_0 (2.7 instead of 5.0 GiB): 4 more layers of experts on the GPU (36 instead of 40 on the CPU). It changes some tokens (users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)",
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
@@ -283,7 +289,7 @@
     "setting": "gpu_compute_mib",
     "value": 960,
     "source": "constant",
-    "why": "compute buffer at -ub 512: our table (measured on Flash-Next on the PC); no load of this model was recorded on this machine yet (the first real start records it)",
+    "why": "compute buffer at -ub 512: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start; no load of this model was recorded on this machine yet (the first real start records it)",
     "class": "input"
    },
    {

@@ -97,6 +97,7 @@
   "moe-cache: live RAM follow: off on Linux's default path (the cached experts are read-only file mappings: page cache the kernel manages itself); MOE_CACHE_LINUX_VIEW=0 uses private memory, where the cache follows the system's available RAM; the plugin's own line says which applies",
   "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
   "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
+  "moe-cache: compute buffer 990 MiB at -ub 2048: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start",
   "moe-cache: micro-batch -ub 2048 (prompt processing; --ub N to change)",
   "moe-cache: prompt cache: 2048 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: prompt cache: up to 2048 MiB of host RAM keeps finished conversations for reuse (--cache-ram); llama-server's default number of slots. To change it: moe-cache-server ... -- --cache-ram MiB",
@@ -163,6 +164,10 @@
    false
   ],
   [
+   "moe-cache: compute buffer 990 MiB at -ub 2048: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start",
+   false
+  ],
+  [
    "moe-cache: micro-batch -ub 2048 (prompt processing; --ub N to change)",
    false
   ],
@@ -213,6 +218,7 @@
   "moe-cache: live RAM follow: off on Linux's default path (the cached experts are read-only file mappings: page cache the kernel manages itself); MOE_CACHE_LINUX_VIEW=0 uses private memory, where the cache follows the system's available RAM; the plugin's own line says which applies",
   "moe-cache: memory cap 28.0 GiB (30.1 GB) for the whole server (physical RAM minus max(4 GiB, 12.5 %); --max-ram GB changes it)",
   "moe-cache: other programs hold 0.6 GiB of the GPU memory: keeping 0.5 GB free for them and the long-prompt block (--gpu-margin GiB to change)",
+  "moe-cache: compute buffer 990 MiB at -ub 2048: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start",
   "moe-cache: micro-batch -ub 2048 (prompt processing; --ub N to change)",
   "moe-cache: prompt cache: 2048 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: prompt cache: up to 2048 MiB of host RAM keeps finished conversations for reuse (--cache-ram); llama-server's default number of slots. To change it: moe-cache-server ... -- --cache-ram MiB",
@@ -311,7 +317,7 @@
     "setting": "gpu_compute_mib",
     "value": 990,
     "source": "constant",
-    "why": "compute buffer at -ub 2048: our table (measured on Flash-Next on the PC); no load of this model was recorded on this machine yet (the first real start records it)",
+    "why": "compute buffer at -ub 2048: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start; no load of this model was recorded on this machine yet (the first real start records it)",
     "class": "input"
    },
    {
