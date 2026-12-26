@@ -553,7 +553,7 @@ def lazy_table_stage(cmd, extra, model, machine, ls, by_rule):
         say(line)
 
 
-def load_mode_cache_none(a, cmd, extra, machine, model, cram):
+def load_mode_cache_none(a, cmd, extra, machine, model, cram, gpu_cache=True):
     """CACHE-1187 / LAUNCHER-1188: when the launcher itself turns on llama.cpp's GPU expert cache (--gpu-cache auto / MIB, stock engine) for a MoE model that fits the RAM the
     server may use, the load is `--load-mode none` instead of mmap. Measured once (laptop 4060, 35B IQ3_XXS, b12207, single request at 8k and 60k, stock cache 3000 with and without it,
     2 runs with it, 1 without): prompt +14-20 %, decode +8-11 %; llama.cpp itself warns that mmap is slow with CPU-side experts. `none` copies the whole file into private RAM, so only when the
@@ -573,6 +573,11 @@ def load_mode_cache_none(a, cmd, extra, machine, model, cram):
     need = size / 2**30 + cram_gib(cram, 0.0) + margin
     if need > avail / 2**30:
         return None
+    if not gpu_cache:      # LAUNCHER-1691: the stock-path default (our test PC, b13565, Qwen3.6-35B-A3B UD-IQ3_XXS at 64k, 4 expert layers on the CPU, n=2, forecast)
+        return (f"load: --load-mode none (default on the stock path with CPU-side experts): the {size / 2**30:.1f} GiB model fits the {avail / 2**30:.1f} GiB of RAM this server may use "
+                f"(with the prompt cache and a {margin:.1f} GiB reserve). On our test PC (two runs per arm, drafting off, a forecast) it held 3.3 GiB in RAM instead of 13.8, the server was "
+                "ready in 14 s instead of 32, decode was within the run-to-run spread, and its private memory peak was 1.3 GiB higher (16.4 instead of 15.1); "
+                "--load-mode mmap after -- or --exact keeps mmap")
     return (f"GPU expert cache: the {size / 2**30:.1f} GiB model fits the {avail / 2**30:.1f} GiB of RAM this server may use (with the prompt cache and a {margin:.1f} GiB reserve): "
             "--load-mode none (llama.cpp warns that mmap is slow with CPU-side experts; --exact or --load-mode after -- keeps mmap)")
 
@@ -2405,7 +2410,7 @@ def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, 
     # MTP's draft context needs GPU memory next to the layers; with more expert layers on the GPU than planned, llama.cpp over-commits the card
     # (it logs "failed to fit params to free device memory") and on Windows the spill then starves host memory: GGML_ASSERT(ctx->mem_buffer != NULL)
     # while creating the draft context (GLM on the PC, 41 and 43 CPU layers with MTP; the planned 45 loads, RESULTS 62). Same warning on Linux.
-    if (ncmoe_user or "").isdigit() and tuned and not no_vram and gcache == "off" and mtp_in_args(extra) and int(ncmoe_user) < int(tuned["n_cpu_moe"]) < 999:
+    if (ncmoe_user or "").isdigit() and not getattr(a, "floor_offset", None) and tuned and not no_vram and gcache == "off" and mtp_in_args(extra) and int(ncmoe_user) < int(tuned["n_cpu_moe"]) < 999:
         say(f"moe-cache: WARNING: --n-cpu-moe {ncmoe_user} puts more expert layers on the GPU than planned ({tuned['n_cpu_moe']}) while MTP is on: "
             "MTP's draft context needs GPU memory too, and llama-server may abort at load (seen on GLM: GGML_ASSERT(ctx->mem_buffer != NULL)). "
             f"Use --n-cpu-moe {tuned['n_cpu_moe']} or more, or --no-mtp", err=True)
@@ -4187,8 +4192,20 @@ def command_stage(a, ls, model, ctx, port, ncmoe, extra, pinargs, vram_user, den
             cmd[cmd.index("--load-mode") + 1] = "none"
             LOAD_NONE_BY_RULE[0] = True
             say("moe-cache: " + why)
-    if method == "none (stock)" and not dense and LAUNCHER_CACHE[0] and getattr(a, "cuda_listing", False) and "--load-mode" in cmd:
-        why = load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"))
+    # LAUNCHER-1691 (owner yes E-344, v0.4.0): the stock path loads a MoE model with CPU-side experts with --load-mode none, not only when the launcher turns on the GPU expert cache
+    # (CACHE-1187). Same fit test and the same exceptions (--exact, --stock, -ot, a load flag of yours; --load-mode mmap after -- turns it off); the commit check may still step back to mmap.
+    if (method == "none (stock)" and not dense and not cpu_only and "--load-mode" in cmd
+            and ((LAUNCHER_CACHE[0] and getattr(a, "cuda_listing", False)) or str(ncmoe) not in ("", "0", "None"))):
+        _gc = bool(LAUNCHER_CACHE[0] and getattr(a, "cuda_listing", False))
+        if _gc or getattr(machine, "windows", False):
+            why = load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"), gpu_cache=_gc)
+        else:      # LAUNCHER-1691 (main 12-25): Windows only. On Linux the mapped pages are page cache the system can take back; none made them private memory
+            why = None
+            if load_mode_cache_none(a, cmd, extra, machine, model, arg_after(extra, "--cache-ram", "-cram"), gpu_cache=False):
+                say("moe-cache: load: --load-mode mmap kept on Linux: --load-mode none is the default on Windows only. On our test laptop (CUDA, Qwen3.6-35B-A3B UD-IQ3_XXS, 64k, "
+                    "two runs per arm, other jobs beside it, drafting off, a forecast) none was ready later (9.8 s instead of 6.4 after the file was dropped from the page cache, 14.3 s instead of 2.9 with it cached) "
+                    "and left less RAM free (8.4 GiB instead of 15.1 at the lowest), because mapped pages "
+                    "are page cache Linux can take back; --load-mode none after -- uses it anyway")
         if why:
             cmd[cmd.index("--load-mode") + 1] = "none"
             say("moe-cache: " + why)
@@ -5160,8 +5177,13 @@ def handover_kit_why(ls):
     return None
 
 
+HANDOVER_FLAG_OFF = [False]      # set from --no-handover at the end of every parse_server() call (as WATCH_OFF is)
+
+
 def handover_switch():
     """-> (asked, off): MOE_CACHE_HANDOVER=1 asks for it where the scope holds, 0 turns it off; junk is said and ignored."""
+    if HANDOVER_FLAG_OFF[0]:        # --no-handover (DEFAULTS-1613 rule 6): the feature's own off flag wins over MOE_CACHE_HANDOVER
+        return False, True
     v = os.environ.get("MOE_CACHE_HANDOVER", "").strip().lower()
     if v in ("1", "true", "yes", "on"):
         return True, False
@@ -5269,7 +5291,9 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     a.handover_on, a.handover_why, a.handover_undo = False, None, None
     asked, off = handover_switch()
     if off or not (HANDOVER_DEFAULT_ON or asked):
-        a.handover_why = "MOE_CACHE_HANDOVER=0" if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        a.handover_why = ("--no-handover" if HANDOVER_FLAG_OFF[0] else "MOE_CACHE_HANDOVER=0") if off else "off by default (opt-in with MOE_CACHE_HANDOVER=1)"
+        if HANDOVER_FLAG_OFF[0]:
+            say("moe-cache: hand-over off: --no-handover", err=True)
         return cmd
     try:
         why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv)
@@ -5472,7 +5496,7 @@ def never_filter(cands, facts):
         r = nl.veto(c.edits, facts)
         ok, why = nl.tuner_may_pick(c.edits)          # answer classes: a setting that can change answers needs its passed quality gate
         if r:
-            out.append(f"{c.id} ({r['source']})")
+            out.append(f"{c.id} ({nl.title(r)})")
         elif (facts or {}).get("model") == "dense" and any(e.get("dim") == "mtp" for e in (c.edits or [])):
             out.append(f"{c.id} (MTP on a dense model: {MTP_DENSE_WHY}; the launcher's own per-machine rule decides it, not the tuner)")       # LAUNCHER-1641: the forecast stage owns the dense MTP default
         elif not ok:
@@ -6013,6 +6037,7 @@ def _launch_plan(a, extra, argv, machine):
             f"fits the memory the server may use: {size / 1e9:.1f} + {STOCK_HEADROOM / 1e9:.1f} GB against {avail / 1e9:.1f} GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)")
     plan.engine = "stock" if method == "none (stock)" else "plugin"
     plan.n_cpu_moe, plan.ncmoe_user, plan.ub, plan.kv_q8 = ncmoe, ncmoe_user, ub, kv_q8
+    plan.ncmoe_floor = getattr(a, "floor_offset", None)          # LAUNCHER-1792: the floor set these layers (its measured offset), not you
     plan.cache_ram, plan.profile, plan.alias, plan.slotdir, plan.host = cram, profile, alias, slotdir, host
     plan.api_key, plan.cmd, plan.env, plan.key_env, plan.win_limit = api_key, cmd, env, key_env, win_limit
     plan.machine, plan.commit_refusal = machine, commit_refusal
@@ -6143,7 +6168,8 @@ def run_launch_plan(plan):
             say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} " + ("" if a.gpu_margin is not None else f" (it keeps a fixed {margin:.2f} GiB margin: a value from our test PC, not measured on this machine; --gpu-margin sets it)"))
             return new
         if ncmoe_user is not None or "--n-cpu-moe" not in cmd:
-            say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin", err=True)
+            say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin"
+                + (f" (the {ncmoe_user} CPU expert layers are the floor's measured offset for this model shape; --no-floor turns it off)" if getattr(a, "floor_offset", None) else ""), err=True)
             return None
         try:
             planner_path()

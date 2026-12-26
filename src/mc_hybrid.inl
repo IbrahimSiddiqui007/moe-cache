@@ -269,7 +269,22 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     c->hb_tried = true;
     const char * env = getenv("MOE_CACHE_HYBRID");
     size_t mib = mcenv::hybrid_mib(env);
-    if (!mib || !s.gpu_dev || c->gpu_failed) {
+    if (!mib) {
+        return false;
+    }
+    if (!s.gpu_dev || c->gpu_failed) {         // LAUNCHER-1798 (rule 8): asked for, so a run without the bank says why (hb_tried makes this once per run)
+        // the plugin picks its GPU device only for its long-prompt GPU block (gpu_min_tokens > 0); when that block is off the line names the source the
+        // rule recorded (mc_env.h gpu_min_tokens_rule / mc_state.inl --split-mode none), never a guessed cause (critic 59f55ce8 F1)
+        std::string why;
+        if (c->gpu_failed) {
+            why = "the GPU path failed earlier in this run";
+        } else if (s.gpu_min_tokens == 0) {
+            why = std::string("no GPU device was picked: the plugin picks one only for its long-prompt GPU block, which is off here (source: ") + s.gpu_min_src +
+                  (s.gpu_pick_why.empty() ? std::string("") : "; " + s.gpu_pick_why) + ")";
+        } else {
+            why = s.gpu_pick_why.empty() ? std::string("no usable GPU device (no GPU, or --device none)") : "no usable GPU device (" + s.gpu_pick_why + ")";
+        }
+        fprintf(stderr, "moe-cache: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n", why.c_str());
         return false;
     }
     {

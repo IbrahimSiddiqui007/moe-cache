@@ -80,6 +80,15 @@ struct exec_where_t {
 };
 thread_local exec_where_t g_exec_where;
 #endif
+// ENGINE-1773: the core type of a pinned compute thread (fastk3::core_kind_t: 0 = not pinned, not a hybrid CPU or not x86, 1 = performance core,
+// 2 = efficiency core), and on a hybrid CPU the plugin's IQ3_XXS kernel picked for performance cores together with the function that gives an
+// efficiency-core thread its own pick (timed on that core at first use; mc_exec.inl). Both kernels give the same bits, so only speed changes.
+thread_local int t_core_kind = 0;
+struct iq3_eff_swap_t {
+    ggml_vec_dot_t from = nullptr;                                 // the performance-core kernel the tasks carry
+    void (*get)(ggml_vec_dot_t & dot, exec_multi_t & mdot) = nullptr;   // replaces both with the efficiency-core pick
+};
+iq3_eff_swap_t g_iq3_eff;     // written once, before the first task with that kernel is published (run() publishes with seq_cst)
 
 struct exec_job_t {
     const char * name = nullptr;          // the op (for the crash report)
@@ -209,7 +218,11 @@ struct exec_pool_t {
     #endif
                 const uint64_t b0 = tm ? exec_now_ns() : 0;
                 const size_t nb01 = t.nb01 ? t.nb01 : j->nb01;
-                const ggml_vec_dot_t dotf = t.dot ? t.dot : j->dot;
+                ggml_vec_dot_t dotf = t.dot ? t.dot : j->dot;
+                exec_multi_t mdotf = t.mdot;
+                if (t_core_kind == 2 && dotf && dotf == g_iq3_eff.from) {     // ENGINE-1773: an efficiency core (fastk3::kCoreEff) uses its own IQ3_XXS pick
+                    g_iq3_eff.get(dotf, mdotf);
+                }
                 const int ne00 = (int) j->ne00;
                 const char * wr = t.w + (size_t) r0 * nb01;
 #ifdef _WIN32
@@ -231,7 +244,7 @@ struct exec_pool_t {
 #endif
                         dotf(ne00, &dst0[r], 0, wr, 0, col0, 0, 1);
                     }
-                } else if (t.mdot) {      // DECODE-818: each weight row unpacked once for all its columns (same bits per column)
+                } else if (mdotf) {       // DECODE-818: each weight row unpacked once for all its columns (same bits per column)
                     const void * cv[EXEC_MAXCOL];
                     for (int k = 0; k < t.ncol; k++) cv[k] = t.cols[k];
 #ifdef _WIN32
@@ -247,7 +260,7 @@ struct exec_pool_t {
                         wh.r = r;
                         wh.dst = outs[0];
 #endif
-                        t.mdot(ne00, t.ncol, outs, wr, cv);
+                        mdotf(ne00, t.ncol, outs, wr, cv);
                     }
                 } else {
                     for (int64_t r = r0; r < r1; r++, wr += nb01) {
@@ -288,17 +301,30 @@ struct exec_pool_t {
             th.emplace_back([this, cpu, home] {
                 mcthr::mark_own();
 #if defined(__linux__)
+                bool pinned = false;      // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core
                 if (cpu >= 0 && cpu < CPU_SETSIZE) {
                     cpu_set_t set;
                     CPU_ZERO(&set);
                     CPU_SET(cpu, &set);
-                    sched_setaffinity(0, sizeof(set), &set);
+                    pinned = sched_setaffinity(0, sizeof(set), &set) == 0;     // the thread is moved before the call returns
                 }
 #elif defined(_WIN32)
+                bool pinned = false;
                 if (cpu >= 0 && cpu < 64) {
-                    SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu);   // processor group 0 only
+                    pinned = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu) != 0;   // processor group 0 only
+                    if (pinned) {
+                        SwitchToThread();     // so the thread is surely on that CPU before its type is read
+                    }
+                }
+#else
+                const bool pinned = false;
+#endif
+#if defined(MC_X86_KERNELS)
+                if (pinned) {
+                    t_core_kind = (int) fastk3::core_kind_now();     // ENGINE-1773: the type of this one core
                 }
 #endif
+                (void) pinned;
                 static const int spin_limit = [] {
                     const char * e = getenv("MOE_CACHE_POOL_SPIN");
                     int v = e && *e ? atoi(e) : 40000;

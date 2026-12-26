@@ -73,6 +73,22 @@ check(_f.show("ggml-cpu: IQ AVX-512 dot kernels on (default; iq3_xxs, iq3_s, iq2
       and _f.show("ggml-cpu: IQ AVX-512 dot kernels off (GGML_IQ_AVX512=0; unset it to use the default, on)\n")
       and _f.show("ggml-cpu: GGML_IQ_AVX512 set but not available in this build (needs AVX-512 F/BW/VBMI/VNNI at compile time); the standard IQ kernels run\n"),
       "patch 0108's on/off line shows even right after a hidden verbosity-4 line (ENGINE-1569, R22)")
+# LAUNCHER-1810 (rule 8): a raw warning without the log prefix shows even right after a hidden verbosity-4 line; the hidden block stays hidden
+_f = lr.LineFilter(); _f.show("0.00.100.000 I load_tensors: CPU_Mapped model buffer size = 100 MiB\n")
+check(_f.show("ggml_vulkan: WARNING: Instance extension VK_KHR_portability_enumeration not found.\n")
+      and _f.show("ggml_vulkan: WARNING: Validation layer or layer extension VK_EXT_layer_settings not found.\n")
+      and _f.show("WARNING: Using native backtrace. Set GGML_BACKTRACE_LLDB for more info.\n")
+      and _f.show("llama_model_loader: cannot use mmap here, reading the file instead\n"),
+      "a raw warning (ggml_vulkan: WARNING, WARNING:, name: cannot) shows right after a hidden verbosity-4 line (LAUNCHER-1810)")
+_f = lr.LineFilter(); _f.show("0.00.100.000 I load_tensors: CPU_Mapped model buffer size = 100 MiB\n")
+check(_f.show("[WARN] the driver is older than the one this build was tested with\n") and _f.show("*** WARNING: GPU clock is throttled\n")
+      and _f.show("!!! warning: shader cache is full\n") and _f.show("(warning) falling back to the scalar path\n")
+      and _f.show("DeprecationWarning: this option will be removed\n") and _f.show("ggml_vulkan: subgroup size control not supported\n"),
+      "...and so do [WARN], *** WARNING:, !!! warning, (warning), DeprecationWarning: and 'not supported' lines (LAUNCHER-1810 r2, critic N1/N2)")
+_f = lr.LineFilter(); _f.show("0.00.100.000 I load_tensors: CPU_Mapped model buffer size = 100 MiB\n")
+check(not _f.show("  offloading the output layer\n") and not _f.show("<|im_start|>system: you cannot see this, warning the user is not found\n")
+      and not _f.show("ggml_vulkan: 0 = NVIDIA GeForce RTX (NVIDIA) | uma: 0 | fp16: 1\n"),
+      "...while a plain continuation, template text and a raw line with no warning word stay hidden (LAUNCHER-1810)")
 
 # ---- 3. the 35B header twin ----
 twin_dir = tempfile.mkdtemp(prefix="placement-")

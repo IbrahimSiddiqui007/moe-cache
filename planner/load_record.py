@@ -150,6 +150,12 @@ NUB_RE = re.compile(r"llama_context: n_ubatch\s*=\s*([0-9]+)")
 KVTYPE_RE = re.compile(r"llama_kv_cache: size =.*K \((\w+)\).*V \((\w+)\)")
 LOG_LINE_RE = re.compile(r"^\s*[0-9.]+ ([DIWE]) (\S+)")
 ERROR_LINE_RE = re.compile(r"error|fail|abort|assert|out of memory|exception|terminate|segmentation", re.I)
+# LAUNCHER-1810 (rule 8): a program's own warning printed without the log prefix ("ggml_vulkan: WARNING: ...", "WARNING: ...", a patch's raw line): it starts
+# with a name and a colon, or with warn after nothing, "[", "(", "***" or "!!!" ("[WARN] ...", "*** WARNING: ...", "(warning) ...", "DeprecationWarning: ..."),
+# and says warn / deprecated / cannot / could not / not found / unsupported / not supported. Such a line always shows, even right after a hidden
+# verbosity-4 line. The start rule keeps the chat-template dump (free text after "example_format:", lines starting with "<" or "{") hidden.
+RAW_WARN_RE = re.compile(r"^\s*(?:[A-Za-z_][\w.\-]*:|warn|\[\s*warn|\*{2,}\s*warn|!{2,}\s*warn|\(\s*warn)", re.I)
+RAW_WARN_WORDS_RE = re.compile(r"warn(?:ing)?\b|\bdeprecat|\bcannot\b|\bcould not\b|\bnot found\b|\bunsupported\b|\bnot supported\b", re.I)
 
 
 # tagged info lines that llama-server prints only at verbosity 4 ((tag, function) as the log shows them; laptop logs of 2026-11-13 / 2026-11-15, verbosity 3 vs 4)
@@ -175,7 +181,8 @@ def extra_log_line(line):
 
 class LineFilter:
     """Which lines to show when the launcher raised the verbosity: extra_log_line, and lines without the log prefix that continue a hidden line (the chat
-    template dump after "srv init: ... example_format:"). Plugin lines ("moe-cache: ...") and continuations of shown lines always show."""
+    template dump after "srv init: ... example_format:"). Plugin lines ("moe-cache: ...") and continuations of shown lines always show, and so do errors and
+    raw warnings without the prefix (ERROR_LINE_RE, RAW_WARN_RE; LAUNCHER-1810)."""
     def __init__(self):
         self.last_hidden = False
 
@@ -189,6 +196,8 @@ class LineFilter:
             return True
         if line.lstrip().startswith(("ggml-cpu: IQ AVX-512", "ggml-cpu: GGML_IQ_AVX512")):
             return True                      # ENGINE-1569 (R22): llama.cpp's own line for patch 0108 (on / off / not available) has no log prefix and can follow a hidden line
+        if RAW_WARN_RE.match(line) and RAW_WARN_WORDS_RE.search(line):
+            return True                      # LAUNCHER-1810: a raw warning (no log prefix) always shows; the hidden block it follows stays hidden
         return not self.last_hidden
 
 

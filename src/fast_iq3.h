@@ -9,6 +9,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#if defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>     // ENGINE-1773: the core type (leaf 0x1A); this header is x86-only anyway (critic N3)
+#endif
 #include <immintrin.h>
 #include <vector>
 #include "iq_tables.h"   // block layouts and lookup tables
@@ -331,6 +334,46 @@ template <class F> double median_ns(F && f) {
         t.push_back(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count());
     }
     return median_of(t);
+}
+
+// ENGINE-1773: on a hybrid Intel CPU the plugin's gather kernel is fast on a performance core and slow on an efficiency core (laptop i7-13620H,
+// tests/kernel_variants.cpp, 5 quiet runs: x1.26 against llama.cpp's own on a P-core, x0.22 on an E-core; microbench, forecast). So the pick is
+// made per core type, each timed on a core of that type. core_kind_now() is the type of the core the calling thread runs on now (CPUID leaf 0x1A);
+// it is only meaningful for a thread pinned to one core. Not hybrid (AMD, older Intel) = kCoreAny: one pick, as before.
+enum core_kind_t { kCoreAny = 0, kCorePerf = 1, kCoreEff = 2 };
+inline bool cpu_is_hybrid() {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    return __get_cpuid_count(7, 0, &a, &b, &c, &d) && ((d >> 15) & 1u);     // CPUID.(7,0):EDX[15] = hybrid
+}
+inline core_kind_t kind_of_core_type(unsigned core_type) {     // CPUID.1AH:EAX[31:24]
+    return core_type == 0x40 ? kCorePerf : (core_type == 0x20 ? kCoreEff : kCoreAny);
+}
+inline core_kind_t core_kind_now() {
+    if (!cpu_is_hybrid()) {
+        return kCoreAny;
+    }
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (!__get_cpuid_count(0x1A, 0, &a, &b, &c, &d)) {      // 0 when the leaf is above the CPU's highest leaf
+        return kCoreAny;
+    }
+    return kind_of_core_type(a >> 24);
+}
+// The words of the start line: which core type the timing ran on, so which cores the pick is for (main 12-26: "timed on P-core / E-core").
+inline const char * kind_words(int kind) {
+    return kind == kCorePerf ? " for performance cores (timed on a P-core)"
+         : (kind == kCoreEff ? " for efficiency cores (timed on an E-core)" : " for every core (hybrid CPU, but the core type is not known: one pick, as before)");
+}
+constexpr const char * kNotHybridWords = " for every core (not a hybrid CPU: one pick)";
+constexpr const char * kOnlyEffWords = " for every core (the compute threads are pinned to efficiency cores only: timed on an E-core)";
+// critic F1 (compact-1 12-26): the performance-core pick is timed on the first CPU of the compute threads' list that IS a performance core (a
+// CPU mask or -C list may start with an efficiency core). kind_of(cpu) gives the core type of a CPU; -1 when none of them is a performance core.
+template <class F> int first_perf_cpu(const std::vector<int> & cpus, F && kind_of) {
+    for (int c : cpus) {
+        if (kind_of(c) == kCorePerf) {
+            return c;
+        }
+    }
+    return -1;
 }
 
 }  // namespace fastk3
