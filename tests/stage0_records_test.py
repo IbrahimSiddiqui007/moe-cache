@@ -41,6 +41,10 @@ stock_err = ["0.00.091.602 I srv  llama_server: initializing ...", "0.12.691.866
 mc_out = ["moe-cache: profile C:\\x.usage loaded (48 layers x 512 experts)", "moe-cache: experts of 42 layers stay on the CPU and are managed by the cache; plugin loaded by path"]
 lg = rr.parse_llama_log(stock_err + mc_out)
 check(lg["threads"] == 16 and lg["plugin_layers"] == 48 and lg["plugin_cpu_expert_layers"] == 42, f"log: threads 16 from the threadpool line, 48 layers and 42 CPU expert layers from the plugin ({lg['threads']}, {lg['plugin_layers']}, {lg['plugin_cpu_expert_layers']})")
+lg2 = rr.parse_llama_log(["moe-cache: IQ3_XXS kernel (for IQ3_XXS expert weights, if the model has any) picked at start: llama.cpp's own 300 ns, the plugin's AVX-VNNI 250 ns per 2048-weight dot (median of 31, alternating): the plugin's is used",
+                          "moe-cache: active: load=GGML_BACKEND_PATH cache=on iq3_xxs_kernel=on(executor) multi_col=on(2-8 tokens: IQ3_XXS)"])
+check(lg2["plugin_iq3_xxs_kernel"] == "on" and lg2["plugin_iq3_pick_ns"] == {"llama": 300, "plugin": 250}, f"log: the plugin's IQ3_XXS pick is kept (ENGINE-1739 N3): {lg2['plugin_iq3_xxs_kernel']} {lg2['plugin_iq3_pick_ns']}")
+check(rr.parse_llama_log(["nothing"])["plugin_iq3_xxs_kernel"] is None, "log: no pick line, no kernel fact (old logs)")
 check(rr.parse_llama_log([])["threads"] is None, "an empty log gives no threads")
 
 cmd_stock = r"llama-server -m D:\models\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf -ngl 99 --n-cpu-moe 42 -c 65536 -fa on --load-mode mmap --port 8099 -ub 2048 -b 2048 --cache-ram 2048"

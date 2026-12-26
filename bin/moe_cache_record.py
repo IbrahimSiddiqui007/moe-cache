@@ -206,8 +206,16 @@ def parse_typeperf(text):
 def parse_llama_log(lines):
     """Facts from llama-server's own log: n_layer, offloaded layers, buffers per device (MiB), threads, flash attention.
     {'n_layer', 'offloaded', 'offload_total', 'buffers': {device: {'model','KV','compute',...}}, 'vram_from_log_mib'}."""
-    d = {"n_layer": None, "offloaded": None, "offload_total": None, "buffers": {}, "threads": None, "plugin_layers": None, "plugin_cpu_expert_layers": None}
+    d = {"n_layer": None, "offloaded": None, "offload_total": None, "buffers": {}, "threads": None, "plugin_layers": None, "plugin_cpu_expert_layers": None,
+         "plugin_iq3_xxs_kernel": None, "plugin_iq3_pick_ns": None}
     for l in lines:
+        # ENGINE-1739 (critic N3): the plugin's IQ3_XXS kernel pick, so the two arms of a pair can be checked for the same kernel
+        m = re.search(r"\biq3_xxs_kernel=(\S+?)(?:\(|\s|$)", l)
+        if m and d["plugin_iq3_xxs_kernel"] is None:
+            d["plugin_iq3_xxs_kernel"] = m.group(1)
+        m = re.search(r"picked at start: llama\.cpp's own (\d+) ns, the plugin's \S+ (\d+) ns", l)
+        if m and d["plugin_iq3_pick_ns"] is None:
+            d["plugin_iq3_pick_ns"] = {"llama": int(m.group(1)), "plugin": int(m.group(2))}
         m = re.search(r"\bn_threads\s*=\s*(\d+)", l)            # 'llama threadpool init, n_threads = 16' (b12000+ prints this at the default verbosity)
         if m and d["threads"] is None:
             d["threads"] = int(m.group(1))
