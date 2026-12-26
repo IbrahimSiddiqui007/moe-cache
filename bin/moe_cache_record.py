@@ -791,7 +791,7 @@ def snapshot_from_gtm_line(d):
             "ram_moe_cache_gb": round(mine, 2) if llama else NR,
             "ram_rest_of_system_gb": round(max(used - mine, 0), 2) if isinstance(used, (int, float)) and llama else NR,
             "top_programs": [[n, gb(b)] for n, b in top] if top else NR, "vram_total_gb": NR, "vram_per_process": NR, "commit_free_gb": NR,
-            "source": "gputaskman --json via chain gtm_sampler.ps1" if g else "chain gtm_sampler.ps1 (no gputaskman data in this line)"}
+            "source": "gputaskman --json via our PC test runner's gtm_sampler.ps1" if g else "our PC test runner's gtm_sampler.ps1 (no gputaskman data in this line)"}
     if g and g.get("processes") is not None:
         s = env_snapshot(_NoProbe(), pids, g)
         snap.update({"vram_total_gb": s["vram_total_gb"], "vram_per_process": s["vram_per_process"]})

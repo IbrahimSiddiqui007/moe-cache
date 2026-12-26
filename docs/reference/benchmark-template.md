@@ -94,7 +94,7 @@ A published number is **real-use: measured on a working desktop**, so it says wh
 | `source` | `gputaskman --json` (Windows PC `C:\tools\gputaskman\...`, laptop `gtm`), or `own counters (no gputaskman)`: then `top_programs` is `not recorded` on Windows and the VRAM list is moe-cache and "other programs" |
 
 Rendering: `bench-record card RECORD --as env` prints the one-line text, the card's detail lines, the RESULTS section, `claim show` and the board's *Working desktop* column carry it:
-`working desktop (at peak): 31 GB RAM, moe-cache 9.0 GB, other programs 8.4 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: moe-cache 10.9 GB, desktop 1.8 GB`. A run without the block prints `Environment: not recorded` in `claim show` and no line elsewhere. For runs the chain harness makes outside `Sampler`, `bench-record env-from-gtm FILE.gtm.jsonl --start T --end T [--line]` builds the same block from chain's `gtm_sampler.ps1` lines for one run's time window.
+`working desktop (at peak): 31 GB RAM, moe-cache 9.0 GB, other programs 8.4 GB (Claude 0.8, Dia 0.4, Code 0.3...), GPU: moe-cache 10.9 GB, desktop 1.8 GB`. A run without the block prints `Environment: not recorded` in `claim show` and no line elsewhere. For runs our PC test runner makes outside `Sampler`, `bench-record env-from-gtm FILE.gtm.jsonl --start T --end T [--line]` builds the same block from our PC test runner's GPU sampler lines (`gtm_sampler.ps1`, not shipped) for one run's time window.
 
 ## 6. Protocol (`protocol`)
 
