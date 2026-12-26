@@ -130,6 +130,7 @@ jobs:
           python3 tests/security_test.py     # external-audit regressions: key race, key disclosure, chat saves, custom key, CORS loopback, wrong-model state
           python3 tests/on_demand_test.py    # on-demand endpoint: key, CORS, start on first request, SSE pass-through, idle stop, restart; fake server
           python3 tests/awake_test.py        # keep-awake lock (I47)
+          python3 tests/ingest_safetensors_test.py   # TOOLS-1769: safetensors folder ingest (stub converter, no download)
           python3 tests/doctor_test.py       # doctor/check overview (N34)
           python3 tests/desk_margin_test.py   # GPU margin scales with what the desktop holds
           python3 tests/oom_retry_test.py   # GPU out of memory at load: one retry with a new plan

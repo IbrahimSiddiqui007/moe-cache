@@ -16,6 +16,7 @@
   moe_cache.py connect hermes|opencode|claude|codex|pi|openclaw|aider|qwen [--url URL] [--write]   point Hermes Agent, OpenCode, Claude Code, Codex CLI, Pi, OpenClaw, Aider or Qwen Code at a running server (start it with --agent); --check proves the setup works (models, chat, tool call, window; --json)
   moe_cache.py on-demand [MODEL.gguf] [options] [--install-autostart]      agent endpoint that starts the model on the first request, stops it when idle
   moe_cache.py diffusion MODEL.gguf -p PROMPT [--canvas 256 --steps 64]  run llama-diffusion-cli (LLaDA-MoE, RND1) with the plugin, experts on the CPU side
+  moe_cache.py ingest  SAFETENSORS_DIR [--quant T]                             convert + quantize a Hugging Face safetensors folder into the cache (server, learn, pack accept the folder too; --ingest-quant T; check, doctor use an ingested one)
   moe_cache.py pack    MODEL.gguf [--out PATH] [--verify]                 write MODEL.moepack: one block per expert, so a missing expert is one large read
   moe_cache.py key     [--path]                                            print the API key that agent mode and --project servers use
   moe_cache.py room    [--reset]                                           show (or forget) what was learned about this GPU's real memory room (MOE_CACHE_LEARN_ROOM=0 turns it off)
@@ -6714,6 +6715,11 @@ def main():
     restore_sigint()
     win_break_as_ctrl_c()
     cmds = {"room": room_cmd, "server": server, "pick": pick_cmd, "check": check, "doctor": check, "learn": learn, "project": project, "connect": connect, "key": key_cmd, "on-demand": on_demand_cmd, "diffusion": diffusion, "pack": pack_cmd, "update": update_cmd}
+    if sys.argv[1:2] == ["ingest"] or sys.argv[1:2] in (["server"], ["check"], ["doctor"], ["learn"], ["pack"]):     # TOOLS-1769: a safetensors folder where a model file goes
+        import moe_cache_ingest
+        if sys.argv[1] == "ingest":
+            return moe_cache_ingest.main(sys.argv[2:])
+        sys.argv[2:] = moe_cache_ingest.rewrite_argv(sys.argv[2:], convert=sys.argv[1] not in ("check", "doctor"))
     if sys.argv[1:2] == ["ui"] or (sys.argv[1:2] == ["server"] and "--ui" in sys.argv[2:]):     # GUI1: the control page
         from moe_cache_ui import ui
         return ui([x for x in sys.argv[2:] if x != "--ui"]) or 0
