@@ -107,7 +107,8 @@ check(a.deep_ckpt and mc.arg_after(ex, "--ctx-checkpoints") == "32", "agent mode
 # the reserve: ckpt_reserve_mib reads the deep N from extra
 r = mc.ckpt_reserve_mib(model, 8192, False, ["--ctx-checkpoints", "32", "--checkpoint-min-step", "0"])
 check(r and r[1] == 32 and abs(r[0] - 32 * each) < 2, f"the reserve counts the deep checkpoints ({r})")
-src = open(os.path.join(HERE, "..", "bin", "moe_cache.py")).read()
+import launcher_src  # noqa: E402  (CLEANUP-1697: the launcher as one text, include files spliced in)
+src = launcher_src.read_launcher_src()
 check("ck = ckpt[0] if (ckpt and (a.agent or deep) and not ck_off) else 0" in src, "the reserve applies in every mode when deep is on (the line this test mirrors)")
 check(src.count("deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail, stock=stock)") == 1
       and src.index("deep_ckpt_stage(a, extra, model, ctx") < src.index("alias, slotdir = agent_stage(a, extra, model)"), "the stage runs before agent_stage")
