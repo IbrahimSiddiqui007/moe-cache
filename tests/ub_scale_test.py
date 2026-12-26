@@ -71,12 +71,15 @@ try:
     other = gguf_plan.tune(MODEL, 65536, **base)
     gguf_plan.model_shape = lambda p: ("qwen35moe", 40, 2048, 256, 8)
     check(comp(other)["why"].startswith("compute buffer at -ub 4096: " + gguf_plan.COMPUTE_TABLE_LABEL), f"the first start of an unmeasured shape: another model's table, labelled ({comp(other)['why'][:120]})")
-    src = open(os.path.join(HERE, "bin", "moe_cache.py"), encoding="utf-8").read()
+    import launcher_src
+    src = launcher_src.read_launcher_src()
     check(repr(gguf_plan.COMPUTE_TABLE_LABEL)[1:-1] in src.replace('("', "'").replace('")', "'") or gguf_plan.COMPUTE_TABLE_LABEL in src, "the launcher's start line uses the same label")
     second = gguf_plan.tune(MODEL, 65536, measured={"buffers": {4096: {"compute_mib": 1129.0}}}, **base)
     check(comp(second)["value"] == 1129 and comp(second)["source"] == "measured" and gguf_plan.COMPUTE_TABLE_LABEL not in comp(second)["why"],
           f"the second start: the load recorded at the first start, not the table ({comp(second)['value']})")
 
+    leg = gguf_plan.tune(MODEL, 65536, measured={"buffers": {2048: {"compute_mib": 550.1, "buffer_legacy": True}}}, **base)
+    check("scaled from this engine's own load" not in comp(leg)["why"], "a record from before the engines were kept apart is not scaled")
     old = gguf_plan.tune(MODEL, 65536, measured=rec, **dict(base, llama_build=11966))
     check("scaled from this engine's own load" not in comp(old)["why"], "an older llama.cpp build: no scaling (as LAUNCHER-1382)")
 finally:
