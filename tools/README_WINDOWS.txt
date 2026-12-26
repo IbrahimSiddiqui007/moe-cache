@@ -38,7 +38,7 @@ launcher then runs it stock by itself.
    Start-menu entry:   moe-cache.bat --shortcut
    (moe-cache.exe does the same as moe-cache.bat; it is there for winget and scoop.)
    To stop it from its window: Ctrl+C (or Ctrl+Break). moe-cache and any server it started stop first; Windows then asks
-   "Terminate batch job (Y/N)?" about the .bat file itself. Either answer is safe: Y closes at once, N lets the .bat finish.
+   "Terminate batch job (Y/N)?" about the .bat file itself. Either answer is safe: Y closes at once, N lets the .bat finish (after an error it then waits for a key).
 
    Or from a command prompt in this folder:
      python\python.exe bin\moe_cache.py check D:\models\model.gguf --llama-server C:\llama\llama-server.exe --run
