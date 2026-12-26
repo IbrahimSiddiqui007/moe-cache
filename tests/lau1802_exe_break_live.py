@@ -93,11 +93,16 @@ try:
             py_end = time.time()
         time.sleep(0.1)
     rc = p.returncode
+    if exe_end is None:                                  # say what is still waiting (diagnosis: cmd.exe at its batch prompt, or the launcher)
+        print("  still running 60 s after Ctrl+Break, under moe-cache.exe: %s" % descendants(p.pid))
     check(exe_end is not None, "moe-cache.exe ended by itself within 60 s after Ctrl+Break (rc %s)" % rc)
     check(rc is not None and (rc & 0xFFFFFFFF) != 0xC000013A, "not the hard Ctrl+Break exit 0xC000013A (rc %s): the exe waited for its child" % (None if rc is None else hex(rc & 0xFFFFFFFF)))
     check(exe_end is not None and not py_alive_at_exe_end, "moe-cache.exe did not end while the launcher's Python still ran (alive at its end: %s)" % (py_alive_at_exe_end if exe_end else "n/a"))
+    if p.poll() is None:                                 # the stdout pipe stays open while the exe runs: stop this test's own exe (by PID) before reading
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
     rd.join(timeout=10)
     out = "".join(buf)
+    print("  output tail: %r" % out[-600:])
     check("Terminate batch job" not in out, "no 'Terminate batch job (Y/N)?' prompt was printed")
 finally:
     left = [x for x in pys if running(x)]
