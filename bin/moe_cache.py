@@ -8139,7 +8139,7 @@ HANDOVER_SCRATCH_WHY = ("in long prompts llama.cpp's flash attention copies the 
                         "stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705: HTTP 500 after about 41k tokens on our test laptop, RTX 4060 8 GB, f16 KV cache). "
                         "llama.cpp takes that path in llama-server's default setup (several slots sharing one KV cache, flash attention) on AMD and NVIDIA cards, on Intel Xe cards whose "
                         "flash-attention kernel reads row lists, on AMD cards before RDNA4 also without shared slots, and on every card with a quantized KV cache. "
-                        "It stays on only on an AMD RDNA4 card on Windows (our test PC: 64k and 128k ran with it, Windows moves what does not fit into shared memory instead of failing). "
+                        "It stays on only on an AMD RDNA4 card on Windows (our test PC ran 64k and 128k with it without an error, one run each; Windows probably moves what does not fit into shared memory instead of failing). "
                         "Off until the fix is in; MOE_CACHE_HANDOVER=1 turns it on anyway")
 HANDOVER_KV_WHY = ("the KV cache is quantized (--cache-type-k / --cache-type-v, or the draft model's -ctkd / -ctvd): llama.cpp's flash attention then converts it into a scratch buffer "
                    "that grows in 16 MiB steps in long prompts, and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705). "
@@ -8150,7 +8150,7 @@ HANDOVER_KV_PLAIN = ("f16", "bf16", "f32")
 def handover_vendor_why(a, machine=None):
     """ENGINE-1673 / ENGINE-1705 (rule 8 guards): why the hand-over default stays off on this card, or None. NVIDIA on Vulkan: 1673 (a hang). Any other Vulkan card: 1705
     (the gated scratch growth can run the card out of GPU memory; llama-server's shared-slot default sends AMD, NVIDIA and Intel Xe down that path), except an AMD RDNA4 card
-    on Windows, the one class measured with it (our test PC, 64k and 128k, n=1 each; Windows pages what does not fit instead of failing the allocation).
+    on Windows, the one class measured with it (our test PC, 64k and 128k, n=1 each, no error; that Windows pages what does not fit instead of failing is likely, not recorded).
     machine None (unknown OS) counts as Windows, the measured case, only for RDNA4. Not applied when MOE_CACHE_HANDOVER=1 asks for it (handover_stage).
     Called before the command exists (phase A), so the KV type is checked apart (handover_kv_why). Remove the 1705 part when patch 0117 (ENGINE-1705 fix) is in the kit."""
     gpu = getattr(a, "ho_gpu", None)
