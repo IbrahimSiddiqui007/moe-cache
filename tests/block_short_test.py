@@ -1,6 +1,6 @@
 """LAUNCHER-1817: the plugin's long-prompt block found less GPU memory free than it needs (our test PC, Qwen3.6-35B-A3B UD-IQ3_XXS 64k, 4 CPU expert layers:
 "needs 627 MiB ... only 321 MiB are free", the driver's free figure about 1.7 GB under the card's free memory on Windows AMD, n=1). The launcher reads that line,
-stores the shortfall in the load record (planner/load_record.py save_block_short), and the next plan of the same machine, build, model, context, micro-batch and KV
+(or its token-slice start line, src/mc_compute.inl, with the token-slice engine) stores the shortfall in the load record (planner/load_record.py save_block_short), and the next plan of the same machine, build, model, context, micro-batch and KV
 type keeps that much more block room. Checks, with a header twin of the model (no weights, no GPU):
   - the store: a shortfall round-trips through lookup for the plugin engine only, keeps the largest of the last loads, refuses misreads (<= 0, over the cap);
   - the recorder: the shortfall stored adds the room the plan already kept (a second short load raises the figure, never lowers it), once per load, plugin only;
@@ -62,11 +62,20 @@ check(lr.Recorder(dict(ctx, engine="stock")).block_short(627, 321) is None, "a s
 src = open(os.path.join(HERE, "src", "mc_backend.inl"), encoding="utf-8").read()
 check("a long-prompt block needs %.0f MiB of GPU memory but only %.0f MiB are free" in src, "the plugin still prints the line the launcher reads")
 loadrec = open(os.path.join(HERE, "bin", "mcinc_loadrec.py"), encoding="utf-8").read()
-pat = re.search(r'BLOCK_SHORT_RE = re\.compile\(r"([^"]+)"\)', loadrec)
+_blk = re.search(r'BLOCK_SHORT_RE = re\.compile\((.*?)\)\n', loadrec, re.S)
+_src = "".join(re.findall(r'r"([^"]+)"', _blk.group(1))) if _blk else ""
+pat = type("P", (), {"group": lambda self, i: _src})() if _src else None
 line = ("moe-cache: a long-prompt block needs 627 MiB of GPU memory but only 321 MiB are free: it stays on the CPU (a smaller --moe-cache-mib or --gpu-margin "
         "leaves room; about 251 MiB per layer for this model) [fallback 1: weights 259 + inputs 16 + results 224 MiB, 0 MiB already held, 128 MiB headroom]")
 mm = re.search(pat.group(1), line) if pat else None
 check(bool(mm) and mm.group(1) == "627" and mm.group(2) == "321", "the launcher's pattern reads need and free from the PC's line")
+for tail in ("in 2 token slices of 1024 tokens, each split into 4 parts", "whole in 2 token slices of 1024 tokens"):
+    ms = re.search(pat.group(1), "moe-cache: a long-prompt block does not fit the free GPU memory as a whole (needs 612 MiB, 321 MiB free): it runs " + tail) if pat else None
+    check(bool(ms) and ms.group(3) == "612" and ms.group(4) == "321", f"the pattern reads the token-slice line too ({tail.split(' of')[0]})")
+_comp = open(os.path.join(HERE, "src", "mc_compute.inl"), encoding="utf-8").read()
+check("does not fit the free GPU memory as a whole" not in _comp or "does not fit the free GPU memory as a whole (needs %.0f MiB, %.0f MiB free)" in _comp,
+      "where the plugin has the token-slice line, it still prints need and free the way the launcher reads them")
+check("bneed, bfree" in loadrec, "the reader takes need and free from whichever line matched")
 check("rec.block_short(" in loadrec and "planned_block_short" in loadrec, "the server-log reader stores it, with the room the plan already kept")
 
 # the plan
