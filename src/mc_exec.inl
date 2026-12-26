@@ -83,9 +83,19 @@ void q2_0_ys_dot(int n, float * s, size_t bs, const void * vx, size_t bx, const 
 // IQ3_XXS weights (GLM-5.3-Flash down projections): gather-based dot product, bit-identical, about 1.2x; Intel CPUs only by default (slow gathers
 // on AMD Zen 2/3, and 0.58-0.64x on a Zen 4 7950X); MOE_CACHE_IQ3_KERNEL=1 uses it on any AVX2 CPU, =0 turns it off
 bool g_iq3_library_won = false;          // ENGINE-1739: fast_iq3_dot() measured llama.cpp's own IQ3_XXS kernel faster and left it in place
+static_assert(fastk3::kCoreEff == 2, "mc_pool.inl compares t_core_kind with 2");
+bool g_iq3_eff_picked = false;           // ENGINE-1773: an efficiency-core thread made its own pick (hybrid CPU) ...
+bool g_iq3_eff_library_won = false;      // ... and llama.cpp's own won it
 volatile float g_iq3_pick_sink = 0.0f;   // keeps the timed dots from being optimised away
-ggml_vec_dot_t fast_iq3_dot() {
-    static const ggml_vec_dot_t fn = [] {
+// The plugin's kernel and llama.cpp's own, once their bits were found equal (nullptr mine: the plugin's kernel is not used at all).
+struct iq3_choice_t {
+    ggml_vec_dot_t lib = nullptr, mine = nullptr;
+    const char * name = "";
+    bool forced = false;     // MOE_CACHE_IQ3_KERNEL=1: no timing, the plugin's kernel everywhere
+};
+const iq3_choice_t & iq3_choice() {
+    static const iq3_choice_t c = [] {
+        iq3_choice_t r;
         bool vnni = false;
         const char * e = getenv("MOE_CACHE_FAST_KERNELS");
         const char * k = getenv("MOE_CACHE_IQ3_KERNEL");
@@ -94,7 +104,7 @@ ggml_vec_dot_t fast_iq3_dot() {
         // microbench run on the test PC's Ryzen 9 7950X (kit cb8e82e5, ggml-cpu-zen4, tests/kernel_variants.cpp bench; forecast, not decode).
         // Without =1 an AVX-512 CPU gets the VNNI / AVX2 kernel under the vendor rule below, as before this kernel existed.
         if (mcenv::is_off(e) || mcenv::is_off(k) || !fastk3::usable(vnni, mcenv::is_yes_word(k))) {     // TRAPS-D: off / false / no as 0
-            return (ggml_vec_dot_t) nullptr;
+            return r;
         }
         const bool avx512 = mcenv::is_yes_word(k) && fastk3::usable_avx512();
         const ggml_vec_dot_t mine = avx512 ? (ggml_vec_dot_t) fastk3::vec_dot_iq3_xxs_avx512
@@ -103,12 +113,12 @@ ggml_vec_dot_t fast_iq3_dot() {
         // built without AVX2, or a later change to that kernel, would otherwise give other tokens than stock without a word; audit 2026-10-29 N3)
         const ggml_type_traits_cpu * tt = cpu_traits(GGML_TYPE_IQ3_XXS);
         if (!tt || !tt->vec_dot) {
-            return (ggml_vec_dot_t) nullptr;
+            return r;
         }
         std::vector<fastk::block_iq3_xxs> w(8);
         std::vector<fastk::block_q8_K> a(8);
-        uint32_t r = 54321;
-        auto rnd = [&]() { r = r * 1664525u + 1013904223u; return r >> 8; };
+        uint32_t rs = 54321;
+        auto rnd = [&]() { rs = rs * 1664525u + 1013904223u; return rs >> 8; };
         for (int trial = 0; trial < 64; trial++) {
             for (auto & b : w) { for (auto & q : b.qs) q = (uint8_t) rnd(); b.d = (uint16_t) (0x2800 + rnd() % 0x1000); }
             for (auto & b : a) { b.d = 0.001f * (float) (1 + rnd() % 100); for (auto & q : b.qs) q = (int8_t) ((int) (rnd() % 255) - 127); }
@@ -117,43 +127,104 @@ ggml_vec_dot_t fast_iq3_dot() {
             mine(8 * 256, &y, 0, w.data(), 0, a.data(), 0, 1);
             if (memcmp(&x, &y, sizeof(float)) != 0) {
                 fprintf(stderr, "moe-cache: this llama.cpp's IQ3_XXS kernel gives other bits than the plugin's: llama.cpp's own is used\n");
-                return (ggml_vec_dot_t) nullptr;
+                return r;
             }
         }
-        // ENGINE-1739 (owner E-389 via main 12-25): the bits are the same (checked just above), so only speed is left to decide. Unless
-        // MOE_CACHE_IQ3_KERNEL=1 forces the plugin's kernel, time both on these blocks and keep llama.cpp's own when it is at least 5 % faster
-        // (fastk3::library_faster; a tie keeps the plugin's, as before). Our patch 0108 gives llama.cpp an AVX-512 kernel that was faster than
-        // ours on the test PC (microbench, forecast; not measured on Intel); a stock llama.cpp has none, so the plugin measures instead of guessing.
-        // The multi-column kernel (drafting's 2-8 column steps) goes with this pick: fast_iq3_multi() is used only beside the plugin's own one-
-        // column kernel (critic N1: the pick times one column only; DECODE-818's multi-column gain is not measured either).
-        if (!mcenv::is_yes_word(k)) {
-            constexpr int kDots = 64;            // dots of 8 blocks per timed call
-            auto timed = [&](ggml_vec_dot_t f) {
-                return [&, f] {
-                    float acc = 0.0f;
-                    for (int i = 0; i < kDots; i++) {
-                        float v = 0.0f;
-                        f(8 * 256, &v, 0, w.data(), 0, a.data(), 0, 1);
-                        acc += v;
-                    }
-                    g_iq3_pick_sink = g_iq3_pick_sink + acc;
-                };
-            };
-            const fastk3::pick_t pr = fastk3::pick_kernel(timed(tt->vec_dot), timed(mine));
-            const double lib_ns = pr.lib_ns / kDots, mine_ns = pr.mine_ns / kDots;
-            const bool lib = pr.use_library;
-            const char * name = avx512 ? "AVX-512" : (vnni ? "AVX-VNNI" : "AVX2");
-            fprintf(stderr, "moe-cache: IQ3_XXS kernel (for IQ3_XXS expert weights, if the model has any) picked at start: llama.cpp's own %.0f ns, "
-                            "the plugin's %s %.0f ns per 2048-weight dot (median of %d, alternating): %s; the multi-column kernel follows this pick; "
-                            "MOE_CACHE_IQ3_KERNEL=1 forces the plugin's, =0 turns it off\n",
-                    lib_ns, name, mine_ns, fastk3::kPickReps,
-                    lib ? "llama.cpp's own is used (at least 5 % faster)" : "the plugin's is used (llama.cpp's own is not at least 5 % faster)");
-            if (lib) {
-                g_iq3_library_won = true;
-                return (ggml_vec_dot_t) nullptr;
+        r.lib = tt->vec_dot;
+        r.mine = mine;
+        r.name = avx512 ? "AVX-512" : (vnni ? "AVX-VNNI" : "AVX2");
+        r.forced = mcenv::is_yes_word(k);
+        return r;
+    }();
+    return c;
+}
+// ENGINE-1739 (owner E-389 via main 12-25): the bits are the same (checked in iq3_choice), so only speed is left to decide. Time both on random
+// blocks and keep llama.cpp's own when it is at least 5 % faster (fastk3::library_faster; a tie keeps the plugin's, as before). Our patch 0108
+// gives llama.cpp an AVX-512 kernel that was faster than ours on the test PC (microbench, forecast; not measured on Intel); a stock llama.cpp
+// has none, so the plugin measures instead of guessing. The multi-column kernel (drafting's 2-8 column steps) goes with this pick: it is used only
+// beside the plugin's own one-column kernel (critic N1: the pick times one column only; DECODE-818's multi-column gain is not measured either).
+// where: the core the timing ran on, in words (ENGINE-1773).
+bool iq3_pick_library(const iq3_choice_t & c, const char * where) {
+    std::vector<fastk::block_iq3_xxs> w(8);
+    std::vector<fastk::block_q8_K> a(8);
+    uint32_t rs = 12345;
+    auto rnd = [&]() { rs = rs * 1664525u + 1013904223u; return rs >> 8; };
+    for (auto & b : w) { for (auto & q : b.qs) q = (uint8_t) rnd(); b.d = (uint16_t) (0x2800 + rnd() % 0x1000); }
+    for (auto & b : a) { b.d = 0.001f * (float) (1 + rnd() % 100); for (auto & q : b.qs) q = (int8_t) ((int) (rnd() % 255) - 127); }
+    constexpr int kDots = 64;            // dots of 8 blocks per timed call
+    auto timed = [&](ggml_vec_dot_t f) {
+        return [&, f] {
+            float acc = 0.0f;
+            for (int i = 0; i < kDots; i++) {
+                float v = 0.0f;
+                f(8 * 256, &v, 0, w.data(), 0, a.data(), 0, 1);
+                acc += v;
             }
+            g_iq3_pick_sink = g_iq3_pick_sink + acc;
+        };
+    };
+    const fastk3::pick_t pr = fastk3::pick_kernel(timed(c.lib), timed(c.mine));
+    fprintf(stderr, "moe-cache: IQ3_XXS kernel (for IQ3_XXS expert weights, if the model has any) picked at first use%s: llama.cpp's own %.0f ns, "
+                    "the plugin's %s %.0f ns per 2048-weight dot (median of %d, alternating): %s; the multi-column kernel follows this pick; "
+                    "MOE_CACHE_IQ3_KERNEL=1 forces the plugin's, =0 turns it off\n",
+            where, pr.lib_ns / kDots, c.name, pr.mine_ns / kDots, fastk3::kPickReps,
+            pr.use_library ? "llama.cpp's own is used (at least 5 % faster)" : "the plugin's is used (llama.cpp's own is not at least 5 % faster)");
+    return pr.use_library;
+}
+// ENGINE-1773: the efficiency-core pick of a hybrid CPU, timed on the efficiency core whose thread first needs it (the executor's efficiency-core
+// workers are pinned, one core each). It runs once; until it is done other efficiency-core workers wait for it (about 15 ms, once).
+void iq3_eff_get(ggml_vec_dot_t & dot, exec_multi_t & mdot) {
+    static std::once_flag once;
+    static bool lib = false;
+    std::call_once(once, [] {
+        lib = iq3_pick_library(iq3_choice(), fastk3::kind_words(fastk3::kCoreEff));
+        g_iq3_eff_library_won = lib;
+        g_iq3_eff_picked = true;
+    });
+    if (lib) {
+        dot = iq3_choice().lib;
+        mdot = nullptr;          // the multi-column kernel goes only with the plugin's own one-column kernel
+    }
+}
+ggml_vec_dot_t fast_iq3_dot() {
+    static const ggml_vec_dot_t fn = [] {
+        const iq3_choice_t & c = iq3_choice();
+        if (!c.mine || c.forced) {
+            return c.mine;
         }
-        return mine;
+        bool lib = false;
+        int kind = fastk3::kCoreAny;
+        if (fastk3::cpu_is_hybrid()) {
+            // ENGINE-1773: the performance-core pick is timed on a performance core: the calling thread (any core; the start summary calls this
+            // too) is bound to the first CPU the compute threads are pinned to for the timing, then gets its old CPUs back. With MOE_CACHE_CPU_PIN=off
+            // nothing is bound and the start line names the core the timing began on.
+            const char * off = getenv("MOE_CACHE_CPU_PIN");
+            const std::vector<int> pins = mcenv::is_off(off) ? std::vector<int>() : pin_cpus();
+            std::string where;
+            {
+                mcccd::thread_mask_t tm;
+                if (!pins.empty()) {
+                    tm.bind({ pins[0] });
+                }
+                kind = fastk3::core_kind_now();
+                where = fastk3::kind_words(kind);
+                if (pins.empty()) {
+                    where += " (not pinned: the thread may have moved during the timing)";
+                }
+                lib = iq3_pick_library(c, where.c_str());
+            }
+            if (!lib && kind == fastk3::kCorePerf) {     // a core type it does not know: one pick for every core, as before
+                g_iq3_eff.get = iq3_eff_get;       // efficiency-core threads make their own pick at first use
+                g_iq3_eff.from = c.mine;
+            }
+        } else {
+            lib = iq3_pick_library(c, fastk3::kNotHybridWords);
+        }
+        if (lib) {
+            g_iq3_library_won = true;
+            return (ggml_vec_dot_t) nullptr;
+        }
+        return c.mine;
     }();
     return fn;
 }
@@ -885,7 +956,11 @@ void print_capabilities(state_t & s) {
     o += std::string(" q2_0_kernel=") + (!fast_kernels_enabled() ? (q2_0_library_is_plain() ? "off(MOE_CACHE_FAST_KERNELS=0 or no AVX2)"
                                                                 : upstream_q2_0_enabled() ? "executor(column sums, exact to llama.cpp's #30447)" : "off(llama.cpp's own)")
                                                                : preload ? "on(interposed)" : "executor only(not preloaded)");
-    o += std::string(" iq3_xxs_kernel=") + (fast_iq3_dot() ? "on(executor)" : (g_iq3_library_won ? "off(llama.cpp's own measured at least 5 % faster at start: MOE_CACHE_IQ3_KERNEL=1 forces it on)"
+    o += std::string(" iq3_xxs_kernel=") + (fast_iq3_dot() ? (!g_iq3_eff.from ? "on(executor)"
+                                                                          : (!g_iq3_eff_picked ? "on(executor, performance cores; efficiency cores pick at first use)"
+                                                                          : (g_iq3_eff_library_won ? "on(executor, performance cores; efficiency cores: llama.cpp's own measured at least 5 % faster)"
+                                                                                                   : "on(executor, performance and efficiency cores)")))
+                                                           : (g_iq3_library_won ? "off(llama.cpp's own measured at least 5 % faster at start: MOE_CACHE_IQ3_KERNEL=1 forces it on)"
                                                                     : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)"));
     o += std::string(" pool_park=") + (pool_park_enabled() ? "on(MOE_CACHE_POOL_PARK=0 turns it off)" : "off(MOE_CACHE_POOL_PARK=0)");
     o += std::string(" multi_col=") + (!multi_col_enabled() ? "off(MOE_CACHE_MULTI_COL=0)"

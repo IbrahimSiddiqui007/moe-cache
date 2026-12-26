@@ -105,7 +105,8 @@ lru = rd("src/mc_state_lru.inl"); pg = lru[lru.index("size_t prepare_group("):lr
 chk("const bool sampled = probe_refresh();" in pg and pg.index("std::unique_lock<std::mutex> lk(mu);") < pg.index("probe_take_base();"), "PACKAGING-1658: prepare_group takes the sample's base under mu, before the group's reads")
 # DECODE-818: the multi-column kernel is used only for tasks with 2+ columns, only as the partner of the plugin's IQ3_XXS kernel, and has its off flag
 pool = rd("src/mc_pool.inl"); ex = rd("src/mc_exec.inl")
-chk(pool.index("if (t.ncol == 1) {") < pool.index("} else if (t.mdot) {") and "t.mdot(ne00, t.ncol, outs, wr, cv);" in pool, "DECODE-818: the pool keeps one-column tasks on dot and gives 2+ columns to mdot")
+chk(pool.index("if (t.ncol == 1) {") < pool.index("} else if (mdotf) {") and "mdotf(ne00, t.ncol, outs, wr, cv);" in pool and "exec_multi_t mdotf = t.mdot;" in pool,
+    "DECODE-818: the pool keeps one-column tasks on dot and gives 2+ columns to mdot (the task's, or the efficiency-core pick's, ENGINE-1773)")
 chk("if (dot && dot == fast_iq3_dot()) {\n        mdot = fast_iq3_multi();\n    } else if (dot == q2_0_ys_dot && multi_col_enabled()) {\n        mdot = q2_0_ys_multi;" in ex and "nt.mdot = mdot;" in ex,
     "DECODE-818: mdot is set only as the partner of the plugin's IQ3_XXS kernel or its Q2_0 column-sum kernel")
 chk("fast_iq3_dot();\n        if (!one || !multi_col_enabled()) {" in ex, "DECODE-818: the IQ3_XXS multi kernel obeys the off flag")
@@ -118,15 +119,35 @@ wl = pool[pool.index("for (unsigned spin = 0;"):pool.index("expert_completion.pa
 chk(wl.index("if (!pool_park_enabled()) {") < wl.index("if (spin < 4095) { continue; }") and "(spin & 0xFFFu) == 0xFFFu && mcabort::stop_requested" in wl, "F3: with the flag off the wait is the old spin loop with its stop check")
 chk('" pool_park="' in ex, "F3: the start summary says whether the park wait is on")
 # ENGINE-1739: the run-time pick between llama.cpp's own IQ3_XXS kernel and the plugin's
-fq = ex[ex.index("ggml_vec_dot_t fast_iq3_dot() {"):ex.index("// DECODE-818: multi-column partners")]
-chk("mcenv::is_off(e) || mcenv::is_off(k)" in fq and fq.index("mcenv::is_off(k)") < fq.index("fastk3::pick_kernel("), "ENGINE-1739: MOE_CACHE_IQ3_KERNEL=0 turns the plugin's kernel off before any timing")
-chk("if (!mcenv::is_yes_word(k)) {" in fq and fq.index("if (!mcenv::is_yes_word(k)) {") < fq.index("fastk3::pick_kernel("), "ENGINE-1739: MOE_CACHE_IQ3_KERNEL=1 forces the plugin's kernel (no pick)")
-chk(fq.index("memcmp(&x, &y, sizeof(float)) != 0") < fq.index("fastk3::pick_kernel("), "ENGINE-1739: the same-bits check runs before the pick, so either kernel gives the same answers")
-chk("fastk3::pick_kernel(timed(tt->vec_dot), timed(mine))" in fq and "const bool lib = pr.use_library;" in fq, "ENGINE-1739: both kernels are timed on the same blocks by pick_kernel (5 % rule)")
-lib_branch = fq[fq.index("if (lib) {"):fq.index("return mine;", fq.index("if (lib) {"))]
+fq = ex[ex.index("bool g_iq3_library_won = false;"):ex.index("// DECODE-818: multi-column partners")]
+ch = fq[fq.index("const iq3_choice_t & iq3_choice() {"):fq.index("bool iq3_pick_library(")]
+pk = fq[fq.index("bool iq3_pick_library("):fq.index("void iq3_eff_get(")]
+fd = fq[fq.index("ggml_vec_dot_t fast_iq3_dot() {"):]
+chk("mcenv::is_off(e) || mcenv::is_off(k)" in ch and "r.forced = mcenv::is_yes_word(k);" in ch, "ENGINE-1739: MOE_CACHE_IQ3_KERNEL=0 turns the plugin's kernel off; =1 is recorded as forced")
+chk(fd.index("if (!c.mine || c.forced) {") < fd.index("iq3_pick_library("), "ENGINE-1739: MOE_CACHE_IQ3_KERNEL=1 forces the plugin's kernel (no pick), =0 or a bit mismatch leaves llama.cpp's own (no pick)")
+chk(ch.index("memcmp(&x, &y, sizeof(float)) != 0") < ch.index("r.mine = mine;"), "ENGINE-1739: the same-bits check runs before the kernel can be picked, so either kernel gives the same answers")
+chk("fastk3::pick_kernel(timed(c.lib), timed(c.mine))" in pk and "return pr.use_library;" in pk, "ENGINE-1739: both kernels are timed on the same blocks by pick_kernel (5 % rule)")
+lib_branch = fd[fd.index("if (lib) {\n            g_iq3_library_won"):fd.index("return c.mine;\n    }();")]
 chk("g_iq3_library_won = true;" in lib_branch and "return (ggml_vec_dot_t) nullptr;" in lib_branch, "ENGINE-1739: when llama.cpp's own wins, the plugin's kernel is not used (nullptr) and the reason is kept")
-chk("picked at start: llama.cpp's own %.0f ns, " in fq and "the plugin's %s %.0f ns per 2048-weight dot" in fq, "ENGINE-1739: one start line prints both times and the winner")
+chk("picked at first use%s: llama.cpp's own %.0f ns, " in pk and "the plugin's %s %.0f ns per 2048-weight dot" in pk, "ENGINE-1739: one start line per pick prints both times, the winner and the core type (ENGINE-1773)")
 chk("g_iq3_library_won ? \"off(llama.cpp's own measured" in ex, "ENGINE-1739: the plugin's start summary says when llama.cpp's own won the pick")
+# ENGINE-1773: one pick per core type on a hybrid CPU
+chk("if (fastk3::cpu_is_hybrid()) {" in fd and "tm.bind({ pins[0] });" in fd and fd.index("tm.bind({ pins[0] });") < fd.index("lib = iq3_pick_library(c, where.c_str());"),
+    "ENGINE-1773: on a hybrid CPU the main pick is timed with the caller bound to the first performance core the compute threads use")
+chk("mcenv::is_off(off) ? std::vector<int>() : pin_cpus()" in fd and "(not pinned: the thread may have moved during the timing)" in fd, "ENGINE-1773: with MOE_CACHE_CPU_PIN=off nothing is bound and the line says so")
+chk(fd.index("if (!lib && kind == fastk3::kCorePerf) {") < fd.index("g_iq3_eff.get = iq3_eff_get;") < fd.index("g_iq3_eff.from = c.mine;"),
+    "ENGINE-1773: efficiency cores get their own pick only when the plugin's kernel won, timed on a performance core (get set before from); an unknown core type keeps one pick")
+chk("lib = iq3_pick_library(c, fastk3::kNotHybridWords);" in fd, "ENGINE-1773: not hybrid: one pick, labelled")
+eg = fq[fq.index("void iq3_eff_get("):fq.index("ggml_vec_dot_t fast_iq3_dot() {")]
+chk("std::call_once(once," in eg and "fastk3::kind_words(fastk3::kCoreEff)" in eg and "dot = iq3_choice().lib;" in eg and "mdot = nullptr;" in eg,
+    "ENGINE-1773: the efficiency-core pick runs once, on that core; when llama.cpp's own wins there, the task's multi-column kernel is dropped too")
+sw = pool[pool.index("ggml_vec_dot_t dotf = t.dot ? t.dot : j->dot;"):pool.index("if (t.ncol == 1) {")]
+chk("if (t_core_kind == 2 && dotf && dotf == g_iq3_eff.from) {" in sw and "g_iq3_eff.get(dotf, mdotf);" in sw, "ENGINE-1773: an efficiency-core worker swaps only the plugin's IQ3_XXS kernel for its own pick")
+st = pool[pool.index("void start(const std::vector<int> & cpus, int n_workers) {"):pool.index("static const int spin_limit")]
+chk(st.index("sched_setaffinity(0, sizeof(set), &set);") < st.index("t_core_kind = (int) fastk3::core_kind_now();") and "if (cpu >= 0) {\n                    t_core_kind" in st,
+    "ENGINE-1773: a worker reads its core type only after it is pinned to one core")
+chk('static_assert(fastk3::kCoreEff == 2' in ex, "ENGINE-1773: the pool's literal 2 is fastk3::kCoreEff")
+chk("efficiency cores pick at first use" in ex and "on(executor, performance and efficiency cores)" in ex, "ENGINE-1773: the start summary says how the efficiency cores picked")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 print("plugin audit wiring: all checks passed")
