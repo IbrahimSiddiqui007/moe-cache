@@ -765,6 +765,9 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
     # critic cb45d895 F2: a shortfall is learned only from a start that runs this plan's own placement with the block room it plans (not --exact, a GPU cache, stock,
     # or another --n-cpu-moe): the record has no layer count in its key, so a load placed otherwise would teach the next plan a figure of another placement
     a.block_learn_ncmoe = int(tuned["n_cpu_moe"]) if (tuned or {}).get("block_learn") and not getattr(a, "exact", False) else None
+    if a.planned_block_short:            # rule 6: a default that changes the placement is said at start, with its off flag
+        say(f"moe-cache: long-prompt block: {a.planned_block_short} MiB more GPU room kept for it, learned from an earlier load of this plan where the block "
+            "found less GPU memory free than it needs (MOE_CACHE_BLOCK_LEARN=0 turns it off)")
     a.planned_compute = None
     try:       # LAUNCHER-1592 B' (R22): the compute buffer this plan used, and whether it came from another build's load: told against the real figure after the load
         row = next((r for r in ((tuned or {}).get("inputs") or []) if r.get("setting") == "gpu_compute_mib"), None)

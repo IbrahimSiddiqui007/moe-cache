@@ -133,6 +133,12 @@ fk = plan(306, floor_ncmoe=n0)
 del os.environ["MOE_CACHE_FLOOR_KEEPS_BLOCK"]
 check(int(fk["n_cpu_moe"]) == int(fe0["n_cpu_moe"]) and (fk.get("block_short_mib") or 0) < 306,
       "MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds llama.cpp's count, and the plan does not claim the room it did not keep")
+os.environ["MOE_CACHE_BLOCK_LEARN"] = "0"
+off = plan(306)
+del os.environ["MOE_CACHE_BLOCK_LEARN"]
+check(row(off, "long_prompt_block_mib")["value"] == row(base, "long_prompt_block_mib")["value"] and int(off["n_cpu_moe"]) == int(base["n_cpu_moe"])
+      and not off.get("block_learn") and not off.get("block_short_mib"), "MOE_CACHE_BLOCK_LEARN=0: the plan of before, and the start learns nothing")
+check("MOE_CACHE_BLOCK_LEARN=0 turns it off" in loopfloor and "more GPU room kept for it" in loopfloor, "the start says the learned room and its off flag (rule 6)")
 c0, c1 = plan(want_cache=True), plan(306, want_cache=True)
 check(row(c0, "long_prompt_block_mib")["value"] == row(c1, "long_prompt_block_mib")["value"], "a GPU expert cache plan is unchanged")
 

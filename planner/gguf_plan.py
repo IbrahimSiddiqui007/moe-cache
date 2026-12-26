@@ -2111,6 +2111,11 @@ def small_ctx_block(full, weights, ctx, uncounted=0):
     return full - max(0.0, give - uncounted)
 
 
+def block_learn_on():
+    """LAUNCHER-1817's off flag: MOE_CACHE_BLOCK_LEARN=0 (or false / no / off): the long-prompt block's room is planned as before (no learned shortfall read or stored)."""
+    return os.environ.get("MOE_CACHE_BLOCK_LEARN", "").strip().lower() not in ("0", "false", "no", "off")
+
+
 def long_prompt_block_bytes(lay, ub, ctx=None, uncounted=0):
     """Room kept free for the plugin's long-prompt GPU block at micro-batch ub (one expert layer plus the batch's results, rule of ours; see tune()). 0 for a dense model.
     ctx: below BLOCK_FULL_CTX only a share of the layer's weights is kept (small_ctx_block; None = the full layer, as before). uncounted: see small_ctx_block."""
@@ -2487,6 +2492,8 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     def block_short_mib(u):
         """LAUNCHER-1817: MiB the plugin's first long-prompt block came up short at an earlier load of this plan (the driver's free figure under what the plan left), or 0."""
         # block_learn: the full-room comparison plan below (cut_block off inside tune) keeps the learned room too; --exact and the other cut_block=False callers do not
+        if not block_learn_on():
+            return 0.0            # MOE_CACHE_BLOCK_LEARN=0: the room as planned before, nothing learned is read
         v = (mbuf.get(int(u)) or {}).get("block_short_mib") if plugin and not want_cache and (cut_block if block_learn is None else block_learn) else None
         return float(v) if isinstance(v, (int, float)) and v > 0 else 0.0
 
@@ -2762,7 +2769,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     return {**({"floor_block_mib": floor_slack, "floor_ncmoe": int(floor_ncmoe), "floor_block_off": floor_block_off} if floor_ncmoe is not None and n_cpu_moe != 999 else {}),
             **({"record_miss": comp_miss} if comp_miss and not comp_measured else {}),     # LAUNCHER-1480: why no recorded load sized this plan's compute buffer (plan file)
             "n_cpu_moe": n_cpu_moe, "block_cost_layers": block_cost_layers, "ub": ub, "gpu_cache_mib": cache_mib, "kv_mib": int(kv // 1048576), "block_cap_mib": block_cap,
-            "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "block_short_mib": short_applied, "block_learn": bool(plugin and cut_block and not want_cache and block > 0 and n_cpu_moe != 999), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
+            "compute_mib": comp, "loop_bias_mib": round(loop_bias_mib(ub)) if (comp and not has_bias(ub)) else 0, "why": why, "inputs": inputs, "gap_mib": round(gap / MiB), "block_short_mib": short_applied, "block_learn": bool(plugin and cut_block and not want_cache and block > 0 and n_cpu_moe != 999 and block_learn_on()), "plugin": bool(plugin), "static_n_cpu_moe": static_n,
             # LAUNCHER-1354: room_mib = what is left of the card at the chosen -ub after weights + KV + compute buffer + reserve + the long-prompt block; hard_room_mib = the same at the smallest
             # micro-batch and without the block, with every expert on the CPU. A negative hard_room_mib means this KV type does not fit the card at all: the launcher's only reason to pick
             # q8_0 KV by itself (kv-fit row). The same inputs as the plan, no second estimate.
