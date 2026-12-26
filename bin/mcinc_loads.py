@@ -250,6 +250,7 @@ def real_room_stage(a, g, machine):
         from real_room import room_ceiling_info, room_forget, enabled, NEAR_ROOM_MIB, OTHERS_MOVED_MIB, others_moved, const_label
         total, driver = float(g[3]), float(g[2])
         REAL_ROOM.clear(); REAL_ROOM["device"] = g[1]
+        REAL_ROOM["total_mib"] = total      # LAUNCHER-1744 critic F1: the spill watch's full test (dedicated + others near the card's size)
         others = others_dedicated_mib(machine.gpu_process_text())
         how = {"native": ", Windows counters read natively", "PowerShell": ", Windows counters read through PowerShell"}.get((_GPU_PROC[2:] or [None])[0], "")     # LAUNCHER-1725 (R19): which reader gave the text this plan used
         learn = enabled()                                  # MOE_CACHE_LEARN_ROOM=0: no learned ceiling, no stored measurements (the pre-load room below stays)

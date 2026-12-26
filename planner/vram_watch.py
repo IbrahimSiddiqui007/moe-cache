@@ -6,7 +6,8 @@ QueryVideoMemoryInfo is not used: it reports the calling process (the launcher),
 663 MiB on our PC with no paging), so the watch subtracts what llama.cpp and the plugin print about them and watches the rest (the residual).
 
 Rules of ours, NOT measured (labelled in every line that uses them): readings every 2 s, a spill is the residual 128 MiB over its baseline in 2 readings in a row while
-dedicated memory fell 128 MiB from its peak or sits within 256 MiB of the plan's room (P2 12-26: with room left the rise was host-visible memory, a false warning), or
+dedicated memory fell 128 MiB from its peak, or sits within 256 MiB of the plan's room, or dedicated + the other programs' use is within 256 MiB of the card's size (P2 12-26 on
+our test PC: with room left the rise was host-visible memory, a false warning), or
 128 MiB already at the first reading with dedicated within 256 MiB of the plan's room. When the pinned sizes are not known (no buffer lines at the user's log level), only the eviction
 signature counts: dedicated down 128 MiB from its peak AND shared up 128 MiB from its baseline. Warn only: there is no VRAM hot-expert cache to shrink (row gate).
 
@@ -23,11 +24,12 @@ SETTLE_S = 5                # first reading this long after ready
 BASE_N = 3                  # the baseline is the smallest residual of the first BASE_N readings
 MISS_STOP = 3               # counters unreadable this many times in a row: the watch stops
 NEAR_ROOM_MIB = 1024        # the same "near the room" as planner/real_room.py
+OTHERS_EVERY_S = 30         # the other programs' use is read at most this often by the full test (the counter text is slow)
 FULL_MIB = 256              # LAUNCHER-1744 P2 (PC 12-26): a residual rise counts as a spill only when Windows evicted (dedicated fell SPILL_MIB from its peak) or
                             # dedicated is within this of the plan's room; with room left the driver has no reason to page, and the rise is host-visible memory the
                             # logs do not name (LAUNCHER-1716 probe). A rule of ours, not measured.
 
-RULE_LABEL = f"rules of ours, not measured: every {EVERY_S:.0f} s, +{SPILL_MIB} MiB in 2 readings"
+RULE_LABEL = f"rules of ours, not measured: every {EVERY_S:.0f} s, +{SPILL_MIB} MiB in 2 readings with the card within {FULL_MIB} MiB of full or memory moved out of it"
 
 PLUGIN_PIN_RE = re.compile(r"moe-cache: pinned host buffer: [+-]?[\d.]+ MiB for .*?, plugin total ([\d.]+) MiB")
 
@@ -76,17 +78,33 @@ class Pinned:
 class SpillDetector:
     """feed(t, ded, sha) with one reading (MiB) -> None or an event dict {kind: 'spill' | 'at_start', ...}. kind 'at_start': the first reading is already spilled.
     room_mib: the plan's room for this card (None: unknown, the at-start check then needs nothing more than the residual)."""
-    def __init__(self, pinned, room_mib=None):
-        self.pinned, self.room_mib = pinned, room_mib
+    def __init__(self, pinned, room_mib=None, total_mib=None, others=None):
+        self.pinned, self.room_mib, self.total_mib, self.others_fn = pinned, room_mib, total_mib, others
+        self.others_t = None; self.others_v = None      # critic F1 on fa5e9f69: the other programs' use, read at most every OTHERS_EVERY_S
         self.n = 0; self.firsts = []; self.base = None; self.base_sha = None
         self.ded_peak = None; self.sha_peak = None
         self.res_min = self.res_max = None
         self.over = 0; self.last_warn_t = None; self.armed = True; self.warnings = 0
         self.grew = 0.0         # the largest residual rise that was NOT a spill (dedicated had room, nothing evicted): said in the summary
 
-    def _full(self, ded):
-        """Dedicated memory is at the plan's room (within FULL_MIB); room unknown counts as full (the residual alone decides, as before)."""
-        return self.room_mib is None or ded >= self.room_mib - FULL_MIB
+    def _others(self, t):
+        if self.others_fn is None:
+            return None
+        if self.others_t is None or t is None or t - self.others_t >= OTHERS_EVERY_S:
+            try:
+                self.others_v = self.others_fn()
+            except Exception:
+                self.others_v = None
+            self.others_t = t
+        return self.others_v
+
+    def _full(self, ded, t=None):
+        """The card is full for this server: dedicated within FULL_MIB of the plan's room, or (critic F1 on fa5e9f69: the room is stale when other programs took the card
+        after the plan) dedicated + the other programs' use within FULL_MIB of the card's size. Room unknown counts as full (the residual alone decides, as before)."""
+        if self.room_mib is None or ded >= self.room_mib - FULL_MIB:
+            return True
+        o = self._others(t) if self.total_mib else None
+        return o is not None and ded + o >= self.total_mib - FULL_MIB
 
     def residual(self, sha):
         return sha - self.pinned.total()
@@ -102,7 +120,7 @@ class SpillDetector:
         self.res_max = res if self.res_max is None else max(self.res_max, res)
         if self.base is None:
             self.firsts.append((res, sha))
-            if self.n == 1 and self.pinned.known and res >= SPILL_MIB and self._full(ded):
+            if self.n == 1 and self.pinned.known and res >= SPILL_MIB and self._full(ded, t):
                 return self._warn(t, "at_start", ded, sha, res)
             if len(self.firsts) >= BASE_N:
                 self.base = min(r for r, _ in self.firsts)
@@ -110,7 +128,7 @@ class SpillDetector:
             return None
         if self.pinned.known:
             up = res - self.base
-            hit = up >= SPILL_MIB and ((self.ded_peak - ded) >= SPILL_MIB or self._full(ded))      # P2 12-26: a rise with room left is not a spill
+            hit = up >= SPILL_MIB and ((self.ded_peak - ded) >= SPILL_MIB or self._full(ded, t))      # P2 12-26: a rise with room left is not a spill
             if up >= SPILL_MIB and not hit:
                 self.grew = max(self.grew, up)
         else:
@@ -138,7 +156,7 @@ class SpillDetector:
         return (f"moe-cache: GPU spill watch: {self.n} readings; residual (shared minus pinned) {self.res_min:.0f} to {self.res_max:.0f} MiB"
                 + (f", baseline {self.base:.0f} MiB" if self.base is not None and self.pinned.known else "")
                 + f"; dedicated peak {self.ded_peak:.0f} MiB, shared peak {self.sha_peak:.0f} MiB; {self.warnings} warning(s) ({mode})"
-                + (f"; shared memory beyond the named pinned buffers grew {self.grew:.0f} MiB while dedicated had room and nothing was evicted: host-visible memory, not a spill"
+                + (f"; shared memory beyond the named pinned buffers grew {self.grew:.0f} MiB while the card had room and nothing was evicted: host-visible memory, not a spill (seen on our test PC, LAUNCHER-1716)"
                    if self.grew else ""))
 
 
@@ -221,7 +239,7 @@ class PdhSampler:
             pass
 
 
-def run(pid, say, alive, ready, pinned, room_mib=None, luid=None, ncmoe=None, others=None, sampler=None, sleep=None, clock=None, state=None):
+def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None, ncmoe=None, others=None, sampler=None, sleep=None, clock=None, state=None):
     """The watch loop (its own thread): waits for ready, settles, then reads every EVERY_S (SLOW_EVERY_S when one sample is slow) while alive(). others() -> the other
     programs' MiB on this card, read once per warning. state (a dict) gets 'det', the detector, so the launcher's exit path says its summary line (V2-5: also after a kill
     or a crash, when this thread may still be asleep). Returns the detector. Never raises."""
@@ -235,7 +253,7 @@ def run(pid, say, alive, ready, pinned, room_mib=None, luid=None, ncmoe=None, ot
             return None
         sleep(SETTLE_S)
         smp = sampler or PdhSampler(pid, luid)
-        det = SpillDetector(pinned, room_mib)
+        det = SpillDetector(pinned, room_mib, total_mib, others)
         if state is not None:
             state["det"] = det
         every, costs, miss, ever = EVERY_S, [], 0, False
