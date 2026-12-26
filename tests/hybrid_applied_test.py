@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""LAUNCHER-1790 (rule 8, PC 2026-12-26 Inkling-2-Mini UD-IQ4_XS, raw e1652_ink_iq4_hybrid): --hybrid must never be a silent no-op. gpu_cache_stage asks for the
+GPU bank (MOE_CACHE_HYBRID) only when the plan leaves expert layers to --n-cpu-moe; the looped-model rule's -ot placement (--n-cpu-moe 0) skipped it with no word.
+Checks: a plan with expert layers on the CPU says hybrid is ON (stdout) and asks for the bank; an -ot placement with --n-cpu-moe 0 says "--hybrid not applied" with the
+-ot reason (stderr), asks for no bank and keeps the placement; a plan with every expert on the GPU says "not applied" with that reason; no --hybrid says nothing.
+No GPU, no model.   python3 tests/hybrid_applied_test.py"""
+import os, sys, types
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(HERE, "bin"))
+sys.path.insert(0, os.path.join(HERE, "planner"))
+import moe_cache as mc  # noqa: E402
+
+fails = []
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+said = []
+_real_say = mc.say
+mc.say = lambda m, err=False: said.append((m, err))
+OT = ["-ot", "blk\\.(0|1|2|3|4|5|18|19|20|21|22)\\.ffn_(gate_up|gate|up|down)_exps\\.weight=CPU"]          # the looped-model rule's -ot of the PC run
+
+
+def stage(hybrid, ncmoe, extra, profile=__file__):
+    said.clear()
+    a = types.SimpleNamespace(hybrid=hybrid)
+    env, ex = [], list(extra)
+    out = mc.gpu_cache_stage(a, ex, env, "ls", "m.gguf", "", "off", ncmoe, None, False, profile, None)
+    return a, out, env, ex
+
+
+def lines(needle):
+    return [(m, e) for m, e in said if needle in m]
+
+
+# ---- applied: expert layers left to --n-cpu-moe ----
+a, out, env, ex = stage(True, "12", [])
+on = lines("--hybrid (experimental): ON")
+check(out == "999" and ("MOE_CACHE_HYBRID", os.environ.get("MOE_CACHE_HYBRID", "auto")) in env and a.hybrid_applied is True,
+      f"--n-cpu-moe 12: hybrid applied (every expert to the CPU side, the bank asked for) [ncmoe {out}, env {env}]")
+check(len(on) == 1 and on[0][1] is False and "GPU bank of N experts in M layers" in on[0][0], f"applied: one ON line on stdout that points at the server's bank line ({on})")
+check(not lines("not applied"), "applied: no 'not applied' line")
+a, out, env, ex = stage(True, "12", [], profile=os.path.join(HERE, "no-such-profile.usage"))
+check(len(lines("no usage profile yet")) == 1, "applied with no usage profile: the first-session line is still said")
+
+# ---- not applied: the -ot placement (the PC 12-26 case) ----
+a, out, env, ex = stage(True, "0", OT)
+na = lines("--hybrid not applied")
+check(out == "0" and not any(k == "MOE_CACHE_HYBRID" for k, _ in env) and ex == OT and a.hybrid_applied is False,
+      f"-ot placement with --n-cpu-moe 0: no bank asked for, the placement kept [ncmoe {out}, env {env}]")
+check(len(na) == 1 and na[0][1] is True and "-ot rule" in na[0][0] and "--n-cpu-moe 999" in na[0][0], f"-ot placement: one 'not applied' line on stderr with the -ot reason ({na})")
+check(not lines("): ON"), "-ot placement: no ON line")
+a, out, env, ex = stage(True, "0", ["--override-tensor=blk\\.(0|1)\\.ffn_up_exps\\.weight=CPU"])
+check(len(lines("-ot rule")) == 1, "your own --override-tensor=...exps...=CPU: the same -ot reason")
+
+# ---- not applied: every expert on the GPU ----
+a, out, env, ex = stage(True, "0", [])
+na = lines("--hybrid not applied")
+check(out == "0" and not env and a.hybrid_applied is False, f"every expert on the GPU: no bank asked for [ncmoe {out}, env {env}]")
+check(len(na) == 1 and na[0][1] is True and "every expert fits in GPU memory" in na[0][0], f"every expert on the GPU: one 'not applied' line on stderr with that reason ({na})")
+
+# ---- no --hybrid: nothing said ----
+for n, ex0 in (("12", []), ("0", OT), ("0", [])):
+    a, out, env, ex = stage(False, n, ex0)
+    check(not lines("hybrid") and out == n and not env and a.hybrid_applied is None, f"no --hybrid (ncmoe {n}, extra {bool(ex0)}): no hybrid line, nothing asked for")
+
+# ---- the wiring: the default order runs the looped-model stage (which can set the -ot placement) before gpu_cache_stage ----
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import launcher_src  # noqa: E402  (the launcher as one text, include files spliced in)
+src = launcher_src.read_launcher_src()
+k = src.index("    else:\n        ub, ncmoe = inkling_loop_stage(")
+check(src.index("ncmoe = gpu_cache_stage(", k) > k, "the default order: the looped-model stage first, then gpu_cache_stage, which therefore sees its -ot placement")
+# ---- the floor line (decided before the plan) no longer claims hybrid's own placement as a fact ----
+_fl = mc.floor_skip_why(types.SimpleNamespace(hybrid=True, stock=False, floor_twin=False, exact=False, no_floor=False, cpu_only=False, vram=None, gpu_cache="off", multi_gpu=False), [])
+check(_fl and _fl[1] and "when it applies" in _fl[0] and "--hybrid not applied" in _fl[0], f"the floor line with --hybrid says the placement is hybrid's only when it applies, and points at the not-applied line ({_fl})")
+_fg = mc.floor_skip_why(types.SimpleNamespace(hybrid=False, stock=False, floor_twin=False, exact=False, no_floor=False, cpu_only=False, vram=None, gpu_cache="auto", multi_gpu=False), [])
+check(_fg and "--gpu-cache auto" in _fg[0] and "not applied" not in _fg[0], f"the floor line with --gpu-cache is unchanged ({_fg})")
+check("--hybrid not applied" not in mc.hybrid_not_applied_ot and "LAUNCHER-" not in mc.hybrid_not_applied_ot, "the user-facing reason carries no ticket code")
+
+mc.say = _real_say
+print("FAIL" if fails else "ok", len(fails), "failed" if fails else "")
+sys.exit(1 if fails else 0)

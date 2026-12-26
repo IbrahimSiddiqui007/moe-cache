@@ -2198,7 +2198,10 @@ def floor_skip_why(a, extra):
     if getattr(a, "cpu_only", False) or str(getattr(a, "vram", "") or "") in ("0", "0.0"):
         return "", False
     if getattr(a, "hybrid", False) or str(getattr(a, "gpu_cache", "") or "").strip().lower() not in ("", "off"):
-        return "not checked: you asked for " + ("--hybrid" if getattr(a, "hybrid", False) else f"--gpu-cache {a.gpu_cache}") + ", a mode with its own expert placement (a GPU bank or cache, not layers)", True
+        if getattr(a, "hybrid", False):          # LAUNCHER-1790: decided before the plan, so it cannot know yet whether the bank applies; the stage line says so when it does not
+            return ("not checked: you asked for --hybrid, a mode with its own expert placement (a GPU bank, not layers) when it applies; "
+                    "a '--hybrid not applied' line below says when this start runs without it"), True
+        return f"not checked: you asked for --gpu-cache {a.gpu_cache}, a mode with its own expert placement (a GPU bank or cache, not layers)", True
     if getattr(a, "multi_gpu", False):
         return "not checked: --multi-gpu (prototype) splits the model across cards, which plain llama.cpp's one-card plan does not", True
     return None
@@ -6594,12 +6597,23 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
         if gcmib:
             ncmoe = "999"; extra += ["--moe-cache-mib", gcmib]; env.append(("MOE_CACHE_GPU_CACHE", "1")); LAUNCHER_CACHE[0] = True
             say(f"moe-cache: GPU expert cache of {gcmib} MiB; " + ("llama.cpp keeps the hottest experts on the GPU" if stock else "all experts are managed by the plugin (RAM) and the hottest ones are computed on the GPU"))
+    a.hybrid_applied = None if not a.hybrid else ncmoe != "0"          # LAUNCHER-1790: read by the tests and the plan record
     if a.hybrid and ncmoe != "0":
         ncmoe = "999"; env.append(("MOE_CACHE_HYBRID", os.environ.get("MOE_CACHE_HYBRID", "auto")))
-        say("moe-cache: --hybrid (experimental): the most used experts are computed on the GPU from a bank, the rest on the CPU in parallel (output no longer identical to stock)")
+        say("moe-cache: --hybrid (experimental): ON: every expert goes to the CPU side and the most used ones are computed on the GPU from a bank, the rest on the CPU in parallel "
+            "(output no longer identical to stock); the server's own line 'moe-cache: hybrid: GPU bank of N experts in M layers' says what the bank holds, or why there is none")
         if not os.path.isfile(profile):
             say(f"moe-cache: --hybrid: no usage profile yet ({profile}): the bank is chosen from it, so this first session runs without one")
+    elif a.hybrid:
+        # LAUNCHER-1790 (rule 8, PC 12-26 Inkling-2-Mini UD-IQ4_XS): the placement left no expert layer to --n-cpu-moe, so the bank was never asked for, and nothing said so
+        why = (hybrid_not_applied_ot if cpu_side_experts(ncmoe, extra) else
+               "every expert fits in GPU memory (--n-cpu-moe 0), so a GPU bank has nothing to add")
+        say(f"moe-cache: --hybrid not applied: {why}; this start runs without it", err=True)
     return ncmoe
+
+
+hybrid_not_applied_ot = ("the expert placement here is an -ot rule (experts of some layers on the CPU, the rest kept on the GPU; the launcher's own or yours), and the GPU bank "
+                         "is built only for a plan that puts every expert on the CPU side (--n-cpu-moe 999)")
 
 
 def host_reserve_mib(cram, agent, ckpt_mib=0):
