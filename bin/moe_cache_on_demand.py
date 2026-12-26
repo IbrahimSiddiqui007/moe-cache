@@ -222,7 +222,7 @@ class Backend:
         self.key = mc.take_api_key_from_args(self.args) or custom_key() or mc.stored_key(create=True)       # a configured custom key is THE key (listener and backend)
         self.lock = threading.Lock()             # held while starting / stopping
         self.count = threading.Lock()
-        self.p, self.port, self.state, self.active, self.last, self.t0 = None, None, "idle", 0, time.time(), 0.0
+        self.p, self.port, self.state, self.active, self.last, self.t0 = None, None, "idle", 0, time.monotonic(), 0.0
         self.profile = None
         self.stop_asked = False                  # SERVER-836: set by stop() when it ended a model load
         self.alias = model_alias(choice["model"], choice.get("args", []))
@@ -239,7 +239,7 @@ class Backend:
     def busy(self, delta):
         with self.count:
             self.active += delta
-            self.last = time.time()
+            self.last = time.monotonic()
             self.released = False
 
     def running(self):
@@ -262,7 +262,7 @@ class Backend:
     def _start_locked(self, why):
         port = free_port()
         self.stop_asked = False
-        self.state, self.t0, self.port, self.profile = "starting", time.time(), port, None
+        self.state, self.t0, self.port, self.profile = "starting", time.monotonic(), port, None
         self.log(f"starting {os.path.basename(self.c['model'])} (first request: {why}; idle stop after {self.idle / 60:g} min)")
         got, ready = {}, threading.Event()
         # Linux sends the parent-death signal when the THREAD that started the child ends: a thread that lives as long as the server starts it
@@ -272,7 +272,7 @@ class Backend:
         if p is None:
             self.state = "idle"
             raise RuntimeError(f"could not start the launcher: {got.get('error', 'timeout')}")
-        while time.time() - self.t0 < self.start_timeout:
+        while time.monotonic() - self.t0 < self.start_timeout:
             if p.poll() is not None:
                 self.state = "idle"
                 if self.stop_asked:          # SERVER-836: stop() ended the load: no second try
@@ -289,7 +289,7 @@ class Backend:
             raise RuntimeError(f"the model server was not ready after {self.start_timeout} s; see {LOG_FILE}")
         self.state = "ready"
         self.busy(0)
-        self.log(f"ready on 127.0.0.1:{port} after {time.time() - self.t0:.0f} s")
+        self.log(f"ready on 127.0.0.1:{port} after {time.monotonic() - self.t0:.0f} s")
         self._remember(port)
 
     def _log_tail_has(self, text, n=4096):
@@ -388,7 +388,7 @@ class Backend:
         except subprocess.TimeoutExpired:
             p.kill(); p.wait()
         self.state = "idle"
-        self.log(f"stopped ({reason}) after {(time.time() - self.t0) / 60:.1f} min; the memory is free until the next request")
+        self.log(f"stopped ({reason}) after {(time.monotonic() - self.t0) / 60:.1f} min; the memory is free until the next request")
 
     def stop(self, reason):
         if not self.lock.acquire(timeout=5):
@@ -422,14 +422,14 @@ class Backend:
         """Stop the server after `idle` seconds without a request (a request that streams for an hour counts as busy all along)."""
         while True:
             time.sleep(every)
-            if self.state == "ready" and self.active == 0 and time.time() - self.last > self.idle and self.lock.acquire(blocking=False):
+            if self.state == "ready" and self.active == 0 and time.monotonic() - self.last > self.idle and self.lock.acquire(blocking=False):
                 try:
-                    if self.state == "ready" and self.active == 0 and time.time() - self.last > self.idle:
+                    if self.state == "ready" and self.active == 0 and time.monotonic() - self.last > self.idle:
                         self._stop_locked(f"{self.idle / 60:g} min without a request")
                 finally:
                     self.lock.release()
             elif (self.release and self.release < self.idle and not self.released and self.state == "ready" and self.active == 0
-                  and time.time() - self.last > self.release):
+                  and time.monotonic() - self.last > self.release):
                 self.released = True
                 self.idle_release()
 
@@ -524,8 +524,8 @@ class Pool:
         with self.lock:
             for o in ([] if self.concurrent else self.bs):
                 if o is not b and o.running():
-                    t = time.time()
-                    while o.active > 0 and time.time() - t < self.drain:
+                    t = time.monotonic()
+                    while o.active > 0 and time.monotonic() - t < self.drain:
                         time.sleep(0.2)
                     if o.active > 0:
                         raise RuntimeError(f"{o.alias} is still answering another request; try again when it is done")
