@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""LAUNCHER-1829: the on-demand idle and release timers run on the monotonic clock, not the wall clock.
-On WSL2 the wall clock steps back (about 2.5 s in some 10 s windows, measured 12-27) and NTP or a manual change can step it either way: a wall-clock
-idle timer then unloads the model early (step forward) or late (step back). Here the wall clock (time.time) is faked to jump an hour each way while
-Backend.watch runs; the model must still stop after `idle` real seconds and not before. No model, no server.
+"""LAUNCHER-1829: every interval in the on-demand listener (idle stop, idle release, start timeout, drain of a swap) runs on a clock that wall-clock
+steps cannot move. On WSL2 the wall clock steps back (about 2.5 s in some 10 s windows, measured on our test PC 12-27), and NTP or a manual change can step
+it either way: a wall-clock timer then unloads the model early (step forward) or late (step back). Here the wall clock (time.time) is faked to jump an hour
+each way while each timer runs: it must still fire after its configured seconds of real time, and not before. No model, no server.
 
    python3 tests/on_demand_clock_test.py
 """
-import atexit, os, shutil, sys, tempfile, threading, time
+import ast, atexit, os, shutil, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="od-clock-test-")
@@ -26,30 +26,138 @@ def check(name, ok, info=""):
 
 
 real_time = time.time
+MODEL = os.path.join(TMP, "M.gguf")
+CHOICE = {"model": MODEL, "args": [], "env": {}}
 
 
-def run_case(step_s, idle_s=1.0):
-    """A ready backend with `idle_s` idle seconds and no request; the wall clock is stepped by step_s right after the watcher starts.
-    Returns (seconds until the stop, or None when it did not stop within 4 x idle)."""
-    b = od.Backend({"model": os.path.join(TMP, "M.gguf"), "args": [], "env": {}}, launcher=[sys.executable, "-c", "pass"], idle_min=idle_s / 60, release_min=0, log=lambda m: None)
+def stepped(step_s, fn, delay=0.0):
+    """Runs fn() with every wall-clock reader (time.time) seeing a jump of step_s seconds, applied `delay` s after fn starts (the step must land INSIDE
+    a timer's interval: a step that is already in place when the timer starts cancels out of a wall-clock difference and proves nothing)."""
+    def jump():
+        time.time = lambda: real_time() + step_s
+    tm = threading.Timer(delay, jump) if delay else None
+    if tm:
+        tm.start()
+    else:
+        jump()
+    try:
+        return fn()
+    finally:
+        if tm:
+            tm.cancel()
+        time.time = real_time
+
+
+def idle_case(step_s, idle_s=1.0):
+    """Seconds until the idle stop fires, or None (not within 4 x idle_s)."""
+    b = od.Backend(CHOICE, launcher=[sys.executable, "-c", "pass"], idle_min=idle_s / 60, release_min=0, log=lambda m: None)
     stopped = []
     b._stop_locked = lambda reason: (stopped.append(time.monotonic()), setattr(b, "state", "idle"))
-    b.state, b.active = "ready", 0                          # b.last was set by Backend() itself, in whatever clock the code under test uses
+    b.state, b.active = "ready", 0                           # b.last was set by Backend() itself, in whatever clock the code under test uses
     t0 = time.monotonic()
-    time.time = lambda: real_time() + step_s            # the fake step: every wall-clock reader sees the jump from here on
-    threading.Thread(target=b.watch, args=(0.05,), daemon=True).start()
-    while not stopped and time.monotonic() - t0 < 4 * idle_s:
-        time.sleep(0.05)
-    time.time = real_time
-    b.state = "stopping-test"                            # ends the watcher's work
+    def go():
+        threading.Thread(target=b.watch, args=(0.05,), daemon=True).start()
+        while not stopped and time.monotonic() - t0 < 4 * idle_s:
+            time.sleep(0.05)
+    stepped(step_s, go)
+    b.state = "done"
     return (stopped[0] - t0) if stopped else None
 
 
-early = run_case(+3600)       # wall clock jumps an hour FORWARD: a wall-clock timer would stop at once
-late = run_case(-3600)        # wall clock jumps an hour BACK: a wall-clock timer would never stop
-check("wall clock +1 h: the model is NOT stopped early (not before the idle time)", early is not None and early >= 0.9, early)
-check("wall clock +1 h: it is stopped after the idle time", early is not None and early < 2.5, early)
-check("wall clock -1 h: the model is still stopped after the idle time", late is not None and 0.9 <= late < 2.5, late)
-check("no wall-clock reads left in the idle/release/start timers", "time.time()" not in open(os.path.join(ROOT, "bin", "moe_cache_on_demand.py")).read())
+def release_case(step_s, release_s=1.0):
+    """Seconds until the earlier idle stage (the cache's RAM goes back) fires, with a long idle stop that must not fire."""
+    b = od.Backend(CHOICE, launcher=[sys.executable, "-c", "pass"], idle_min=10, release_min=release_s / 60, log=lambda m: None)
+    fired, stopped = [], []
+    b.idle_release = lambda: fired.append(time.monotonic())
+    b._stop_locked = lambda reason: (stopped.append(reason), setattr(b, "state", "idle"))
+    b.state, b.active = "ready", 0
+    t0 = time.monotonic()
+    def go():
+        threading.Thread(target=b.watch, args=(0.05,), daemon=True).start()
+        while not fired and time.monotonic() - t0 < 4 * release_s:
+            time.sleep(0.05)
+    stepped(step_s, go)
+    b.state = "done"
+    return ((fired[0] - t0) if fired else None), stopped
+
+
+def start_timeout_case(step_s, timeout_s=2):
+    """Seconds until a server that never answers is given up (RuntimeError 'not ready after'), or None (still waiting after 4 x timeout_s)."""
+    b = od.Backend(CHOICE, launcher=[sys.executable, "-c", "import time; time.sleep(60)"], idle_min=10, start_timeout=timeout_s, log=lambda m: None)
+    res = {}
+    def attempt():
+        try:
+            b.ensure("test")
+            res["err"] = "started?"
+        except RuntimeError as e:
+            res["err"] = str(e)
+    t0 = time.monotonic()
+    th = threading.Thread(target=attempt, daemon=True)
+    def go():
+        th.start(); th.join(4 * timeout_s + 10)
+    stepped(step_s, go, delay=0.5)
+    took = (time.monotonic() - t0) if not th.is_alive() else None
+    try:
+        if b.p is not None and b.p.poll() is None:
+            b.p.kill()                                    # the fake launcher of a case that never timed out
+    except OSError:
+        pass
+    return took, res.get("err", "")
+
+
+def drain_case(step_s, drain_s=1.0):
+    """Seconds until a swap gives up on a running model that stays busy (RuntimeError 'still answering'), or None."""
+    import subprocess
+    a = od.Backend(CHOICE, launcher=[sys.executable, "-c", "pass"], idle_min=10, log=lambda m: None)
+    c = od.Backend(dict(CHOICE, model=os.path.join(TMP, "N.gguf")), launcher=[sys.executable, "-c", "pass"], idle_min=10, log=lambda m: None)
+    a.p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    a.active = 1
+    pool = od.Pool([a, c], drain_timeout=drain_s)
+    res = {}
+    def attempt():
+        try:
+            pool.ensure(c, "test"); res["err"] = "swapped?"
+        except RuntimeError as e:
+            res["err"] = str(e)
+    t0 = time.monotonic()
+    th = threading.Thread(target=attempt, daemon=True)
+    def go():
+        th.start(); th.join(4 * drain_s + 5)
+    stepped(step_s, go, delay=0.5)
+    took = (time.monotonic() - t0) if not th.is_alive() else None
+    a.active = 0
+    a.p.kill(); a.p.wait()
+    return took, res.get("err", "")
+
+
+for label, step in (("+1 h", +3600), ("-1 h", -3600)):
+    r = idle_case(step)
+    check(f"idle stop, wall clock {label}: fires after the idle time, not before and not never", r is not None and 0.9 <= r < 2.5, r)
+    r, stopped = release_case(step)
+    check(f"idle release, wall clock {label}: fires after the release time, not before and not never; the idle stop does not fire", r is not None and 0.9 <= r < 2.5 and not stopped, (r, stopped))
+    took, err = start_timeout_case(step)
+    check(f"start timeout, wall clock {label}: gives up after the start timeout, not before and not never", took is not None and 1.9 <= took < 6 and "not ready after" in err, (took, err))
+    took, err = drain_case(step)
+    check(f"swap drain, wall clock {label}: gives up after the drain time, not before and not never", took is not None and 0.9 <= took < 4 and "still answering" in err, (took, err))
+
+# the clock helper: where the system has a clock that counts the computer's sleep (Linux CLOCK_BOOTTIME) it is used, so a model idle across a sleep
+# still unloads on wake (the old wall-clock timer did that; plain time.monotonic would not); elsewhere time.monotonic
+if hasattr(time, "CLOCK_BOOTTIME"):
+    check("_clock() counts sleep where the system can: it follows CLOCK_BOOTTIME", abs(od._clock() - time.clock_gettime(time.CLOCK_BOOTTIME)) < 0.5)
+else:
+    check("_clock() is time.monotonic() where there is no CLOCK_BOOTTIME", abs(od._clock() - time.monotonic()) < 0.5)
+
+# source guard, on the syntax tree (a docstring may SAY time.time): no wall-clock read may creep back into the listener. A future wall-clock read that
+# is really wanted (a stamp saved to disk or shown to a person) belongs in another module or needs this test's list to change on purpose.
+WALL = {("time", "time"), ("time", "time_ns"), ("datetime", "now"), ("datetime", "utcnow"), ("datetime", "today"), ("date", "today")}
+bad = []
+src = open(os.path.join(ROOT, "bin", "moe_cache_on_demand.py")).read()
+for node in ast.walk(ast.parse(src)):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        base = node.func.value
+        name = base.id if isinstance(base, ast.Name) else (base.attr if isinstance(base, ast.Attribute) else None)
+        if (name, node.func.attr) in WALL:
+            bad.append(f"line {node.lineno}: {name}.{node.func.attr}()")
+check("moe_cache_on_demand.py reads no wall clock (time.time, datetime.now ...): its timers must survive a clock step (LAUNCHER-1829; see this file's top)", not bad, bad)
 print("on-demand clock test:", "FAIL" if fails else "PASS")
 sys.exit(1 if fails else 0)

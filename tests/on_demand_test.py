@@ -279,7 +279,7 @@ check("no request is counted as running", b.active == 0, b.active)
 import moe_cache_ui as ui
 asked = []
 ui.child_pid, ui.ask_idle_release = (lambda pid: 4242), (lambda pid: asked.append(pid) or True)
-b.idle, b.release, b.released, b.last = 60, 0.5, False, time.monotonic()
+b.idle, b.release, b.released, b.last = 60, 0.5, False, od._clock()      # the code under test's own clock
 threading.Thread(target=b.watch, args=(0.2,), daemon=True).start()
 t = time.monotonic()
 while not asked and time.monotonic() - t < 10:
