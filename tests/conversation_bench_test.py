@@ -515,6 +515,13 @@ with tempfile.TemporaryDirectory() as bomd:
     open(op, "wb").write(json.dumps(["hello", {"text": "w\u00f6rld"}]).encode("utf-8"))
     sb, sp = cb.load_script(bp), cb.load_script(op)
     check(sb == sp and sb[0]["text"] == "hello" and sb[1]["text"] == "w\u00f6rld", "TOOLS-1567: a --script file with a UTF-8 BOM loads the same as one without (utf-8-sig)")
+# TOOLS-1562: --full-answers keeps the whole visible answer of every turn (answer_text); without it only the 400-character head
+S25, u25 = start("S25", 8192, 100.0, 10.0)
+r25 = cb.run_conversation(u25, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet, full_answers=True)
+r25n = cb.run_conversation(u25, "stock", 8192, 32, 42, "", "m", 30, None, 2, None, True, False, quiet)
+check(all("answer_text" in t and t["answer_text"] and len(t["answer_text"]) >= len(t.get("answer_head") or "") for t in r25["turns"] if not t.get("error")) and r25["turns"],
+      "TOOLS-1562: --full-answers puts answer_text (the whole visible answer, never shorter than answer_head) into every turn")
+check(all("answer_text" not in t for t in r25n["turns"]) and all("answer_head" in t for t in r25n["turns"]), "TOOLS-1562: without --full-answers a turn has only the 400-character answer_head")
 # TOOLS-1567 guard: no INPUT read of a JSON file or a prompt file in the bench tools uses plain utf-8 (a PowerShell BOM would break it or ride into the prompt)
 import glob as _g, re as _re
 _bad = []
