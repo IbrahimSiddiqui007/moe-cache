@@ -529,6 +529,7 @@ check(all("answer_text" not in t and "answer_head" not in t for t in r25k["turns
 _rs_full = dict(rs, turns=[dict(tn, answer_text="x" * 500) for tn in rs["turns"]])
 _mc_full = dict(mc_lib, turns=[dict(tn, answer_text="y" * 500) for tn in mc_lib["turns"]])
 _rec_full = cb.build_record([dict(_rs_full), _mc_full, dict(_mc_full), dict(_rs_full)], ns4)
+check("--full-answers ignored: --no-keep-answers wins" in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "conversation_bench.py"), encoding="utf-8").read(), "TOOLS-1562: the ignored --full-answers prints a line (critic cdb7198b L2)")
 check('"answer_text"' not in json.dumps(_rec_full, default=str), "TOOLS-1562: a record assembled from --full-answers runs carries no answer_text (critic F5)")
 # TOOLS-1567 guard (AST walk, critic e7a093df F2): no read-only open(..., encoding="utf-8") in the tools or the record tool, except the repo's own files and logs listed here
 import ast as _ast
