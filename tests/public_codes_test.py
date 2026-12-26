@@ -25,6 +25,9 @@ PATTERNS = [
     ("session name", re.compile(r"\b(?:chain[0-9]+|compact-[0-9]+|(?:docs|codebase)-cleanup-[0-9]+|rust-launcher-[0-9]+|bench-bugs-[0-9]+)\b")),
     ("test-runner name", re.compile(r"(?i)\bchainkit\b|\b(?:night|day)-chain\b|\bchain's\b|\bthe chain (?:harness|does|log)\b|\bchain (?:log|harness|gtm_sampler)\b")),     # our PC test runner: say that in plain words
 ]
+# docs only: the bare word "chain" is our PC test runner's name there; the words that mean a real chain are allowed (an add chain, a sampler chain)
+CHAIN_OK = r"(?<!add )(?<!sampler )(?<!markov )(?<!call )(?<!build )(?<!supply )"
+DOC_PATTERNS = PATTERNS + [("test-runner name", re.compile(r"(?i)" + CHAIN_OK + r"\bchain(?:s|ed)?\b(?!-?of[- ]thought)(?![-/]\w)"))]
 DOC_GLOBS = ["README.md", "CHANGELOG.md", "docs/**", "rust/**/*.md", "rust/**/*.json"]
 PY_GLOBS = ["bin/*.py", "planner/*.py"]
 C_GLOBS = ["src/*"]
@@ -32,15 +35,34 @@ KIT_SCRIPT = "tools/make_windows_kit.sh"     # its `cp ... "$K/tools/"` line is 
 TOOL_REF = re.compile(r"\btools/[A-Za-z0-9_./-]+\.(?:py|sh|ps1)\b")
 
 
+def kit_globs(kit):
+    """The tools/ globs of every `cp ... "$K/tools/"` line of KIT_SCRIPT's text; stops the test (never a silent wider or narrower list) when there is no
+    such line, a line has no "$X"/tools/ source left (a renamed variable would otherwise scan every tracked file), (a line continued with a backslash is joined first)."""
+    lines = [l for l in re.sub(r"\\\n", " ", kit).splitlines() if l.lstrip().startswith("cp ") and '"$K/tools/"' in l]      # a continued line is read whole
+    if not lines:
+        raise ValueError("no `cp ... \"$K/tools/\"` line (the kit's tool list moved: update shipped_tools)")
+    out = []
+    for l in lines:
+        g = re.findall(r'"\$X"/(tools/[^\s"]+)', l)
+        if not g:
+            raise ValueError("a `cp ... \"$K/tools/\"` line names no \"$X\"/tools/ source (renamed variable?): update kit_globs: " + l.strip()[:120])
+        out += g
+    return out
+
+
 def shipped_tools(root=ROOT):
     """The tools a user gets and runs: the ones the Windows kit copies (parsed from KIT_SCRIPT, globs expanded against git) and every tools/ script
     that README or docs/ names (the Linux tarball ships all of tools/, and the docs are where a user is told to run one). The rest of tools/ is for us."""
-    kit = open(os.path.join(root, KIT_SCRIPT), encoding="utf-8").read()
-    line = next((l for l in kit.splitlines() if l.startswith("cp ") and '"$K/tools/"' in l), None)
-    if line is None:
-        sys.exit("public codes test: no `cp ... \"$K/tools/\"` line in " + KIT_SCRIPT + " (the kit's tool list moved: update shipped_tools)")
-    globs = [g for g in re.findall(r'"\$X"/(tools/[^\s"]+)', line)]
-    names = set(tracked([":(glob)" + g for g in globs], root))      # the shell glob: tools/*.ps1 is the top folder only
+    try:
+        globs = kit_globs(open(os.path.join(root, KIT_SCRIPT), encoding="utf-8").read())
+    except ValueError as e:
+        sys.exit("public codes test: " + KIT_SCRIPT + ": " + str(e))
+    names = set()
+    for g in globs:
+        got = tracked([":(glob)" + g], root)      # the shell glob: tools/*.ps1 is the top folder only
+        if not got:
+            sys.exit("public codes test: " + KIT_SCRIPT + " copies " + g + ", which matches no tracked file: update shipped_tools")
+        names.update(got)
     for f in tracked(["README.md", "docs/**"], root):
         if not f.lower().endswith(BINARY):
             names.update(TOOL_REF.findall(open(os.path.join(root, f), encoding="utf-8", errors="replace").read()))
@@ -180,9 +202,9 @@ def script_text(src, ps1=False):
 
 def find_bad(root=ROOT):
     bad = []
-    def scan(f, pieces):
+    def scan(f, pieces, patterns=PATTERNS):
         for line, text in pieces:
-            for kind, rx in PATTERNS:
+            for kind, rx in patterns:
                 for m in rx.finditer(text):
                     bad.append(f"{f}:{line + text.count(chr(10), 0, m.start())}: {kind} {m.group()}")
     for f in tracked(DOC_GLOBS, root):
@@ -190,7 +212,7 @@ def find_bad(root=ROOT):
             data = fh.read()
         if b"\0" in data:
             continue
-        scan(f, [(i + 1, l) for i, l in enumerate(data.decode("utf-8", "replace").split("\n"))])
+        scan(f, [(i + 1, l) for i, l in enumerate(data.decode("utf-8", "replace").split("\n"))], DOC_PATTERNS)
     for f in tracked(PY_GLOBS, root):
         scan(f, py_strings(open(os.path.join(root, f), encoding="utf-8").read()))
     for f in shipped_tools(root):
@@ -216,6 +238,17 @@ def self_test():
     want(hits("R2-1 and $R1 and %R2") == [], "R2-1, $R1 and %R2 are not rule codes")
     want([k for k, _ in hits("from chain32 and compact-1")] == ["session name"] * 2, "session names are caught")
     want([k for k, _ in hits("chainkit arms, chain's probe, the night-chain runs")] == ["test-runner name"] * 3, "the bare test-runner name is caught")
+    doc = lambda s: [m.group() for kind, rx in DOC_PATTERNS if kind == "test-runner name" for m in rx.finditer(s)]
+    want(doc("lost the night chain of 2026-11-07") == ["chain"] and doc("a restart before a chain removed a drift") == ["chain"], "a bare 'chain' in docs is caught")
+    want(doc("the add chain after its last expert, the sampler chain, a toolchain, chain-of-thought") == [], "an add chain, a sampler chain and toolchain are not the runner")
+    kit = 'cp "$X"/tools/*.ps1 "$X"/tools/a.py "$K/tools/"\n  cp "$X"/tools/b.py \\\n     "$X"/tools/c.py "$K/tools/"'
+    want(kit_globs(kit) == ["tools/*.ps1", "tools/a.py", "tools/b.py", "tools/c.py"], "every cp line into the kit's tools folder is read, a continued one whole")
+    for bad_kit, what in (('cp "$SRC"/tools/a.py "$K/tools/"', "a renamed source variable"), ('cp x "$K/bin/"', "no cp line into the kit's tools folder")):
+        try:
+            kit_globs(bad_kit)
+            want(False, what + " stops the test")
+        except ValueError:
+            pass
     want(hits("the add chain after its last expert, a toolchain, the sampler chain") == [], "ordinary uses of the word chain are not")
     py = 'def f():\n    """doc LAUNCHER-1"""\n    x = 1  # LAUNCHER-1641\n    say("line (ENGINE-1652)")\n    return f"a {x} TOOLS-1759 b"\n'
     got = [c for _, s in py_strings(py) for _, c in hits(s)]
