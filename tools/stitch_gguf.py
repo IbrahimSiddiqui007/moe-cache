@@ -291,7 +291,7 @@ def main(argv=None):
         if os.path.exists(args.out):
             raise StitchError(f"{args.out} exists; move it away first (nothing is overwritten)")
         write(a, b, picks, args.out)
-        with open(args.out + ".stitch.json", "w") as f:
+        with open(args.out + ".stitch.json", "w", encoding="utf-8") as f:
             json.dump(m, f, indent=1)
         print(f"wrote {args.out} ({os.path.getsize(args.out) / 1e6:.1f} MB) and {args.out}.stitch.json")
         if args.verify:

@@ -161,7 +161,7 @@ def main():
         notes.append("note: the long-prompt greedy answers differ between -ub values (rounding; not a failure, all of them are readable and mean the same): " + "; ".join(f"-ub {u}: {t!r}" for u, t in texts.items()))
     out = {"runs": runs, "problems": bad, "notes": notes}
     if a.json:
-        json.dump(out, open(a.json, "w"), indent=1)
+        json.dump(out, open(a.json, "w", encoding="utf-8"), indent=1)
     for r in runs:
         print(f"-ub {r['ub']}: " + (r.get("error") or f"start check {'ok' if r['start_check'][0] else 'FAILED'}, long prompt {r['long'].get('prompt_tokens')} tokens -> {r['long']['text']!r}, long-prompt blocks per prompt (probe, long): {r.get('block_counts')}"))
         for l in r.get("block_lines", []):

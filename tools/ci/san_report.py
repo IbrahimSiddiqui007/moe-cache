@@ -44,7 +44,7 @@ def main(argv):
     rc = None
     if "--rc" in argv:
         rc = int(argv[argv.index("--rc") + 1])
-    ok, out = verdict(open(argv[0], errors="replace").read(), rc, "--need-active" in argv)
+    ok, out = verdict(open(argv[0], errors="replace", encoding="utf-8").read(), rc, "--need-active" in argv)
     print("\n".join(out))
     return 0 if ok else 1
 

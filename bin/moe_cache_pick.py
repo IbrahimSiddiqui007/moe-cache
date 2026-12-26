@@ -56,7 +56,7 @@ def cpu_flags():
         except Exception:
             return None, None
     try:
-        for line in open("/proc/cpuinfo"):
+        for line in open("/proc/cpuinfo", encoding="utf-8"):
             if line.startswith("flags"):
                 fl = line.split(":", 1)[1].split()
                 return "avx2" in fl, "avx512f" in fl
@@ -101,11 +101,11 @@ def dedicated_vram():
     best = (None, None)
     for d in glob.glob("/sys/class/drm/card[0-9]*/device"):
         try:
-            tot = int(open(d + "/mem_info_vram_total").read())
+            tot = int(open(d + "/mem_info_vram_total", encoding="utf-8").read())
         except (OSError, ValueError):
             continue
         if tot >= GIB and (best[1] is None or tot > best[1]):
-            vendor = {"0x1002": "AMD", "0x8086": "Intel"}.get(open(d + "/vendor").read().strip(), "GPU")
+            vendor = {"0x1002": "AMD", "0x8086": "Intel"}.get(open(d + "/vendor", encoding="utf-8").read().strip(), "GPU")
             best = (vendor + " GPU", float(tot))
     return best
 
@@ -163,14 +163,14 @@ def disk_kind(path):
         st = os.stat(path)
         p = os.path.realpath(f"/sys/dev/block/{os.major(st.st_dev)}:{os.minor(st.st_dev)}")
         if not os.path.exists(p):           # btrfs, overlay: st_dev is not a block device; the mount's source is
-            dev = device_for(path, open("/proc/mounts").read())
+            dev = device_for(path, open("/proc/mounts", encoding="utf-8").read())
             p = os.path.realpath(os.path.join("/sys/class/block", os.path.basename(os.path.realpath(dev)))) if dev else ""
             if not p:
                 return None                  # a share or memory: no block device (critic 2febfc85 I1: never look for queue/ in the current folder)
         for _ in range(4):                       # a partition's queue is on its parent disk; dm / md devices: their first slave
             q = os.path.join(p, "queue", "rotational")
             if os.path.isfile(q):
-                return "HDD" if open(q).read().strip() == "1" else "SSD"
+                return "HDD" if open(q, encoding="utf-8").read().strip() == "1" else "SSD"
             slaves = glob.glob(os.path.join(p, "slaves", "*"))
             p = os.path.realpath(slaves[0]) if slaves else os.path.dirname(p)
     except Exception:

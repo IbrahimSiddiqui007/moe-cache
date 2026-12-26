@@ -19,7 +19,7 @@ import argparse, collections, json, sys
 
 def load(path):
     reqs = collections.OrderedDict()
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             r = json.loads(line)
             if r["phase"] != "decode":

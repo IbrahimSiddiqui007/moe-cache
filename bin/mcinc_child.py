@@ -267,7 +267,7 @@ def say_exit(rc, seen, with_ready):
 def meminfo_available():
     """MemAvailable in bytes (Linux), None elsewhere or when unreadable."""
     try:
-        for line in open("/proc/meminfo"):
+        for line in open("/proc/meminfo", encoding="utf-8"):
             if line.startswith("MemAvailable"):
                 return int(line.split()[1]) * 1024.0
     except (OSError, ValueError):
@@ -349,7 +349,7 @@ def proc_resident_bytes(pid):
                 return float(c.WorkingSetSize) if ps.GetProcessMemoryInfo(h, ctypes.byref(c), c.cb) else None
             finally:
                 k.CloseHandle(h)
-        for line in open(f"/proc/{int(pid)}/status"):
+        for line in open(f"/proc/{int(pid)}/status", encoding="utf-8"):
             if line.startswith("VmRSS:"):
                 return int(line.split()[1]) * 1024.0
     except Exception:

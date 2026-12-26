@@ -59,13 +59,13 @@ def export_prompts(out_path, sessions):
     POST /v1/chat/completions request, in order, with "stream" forced false. Nothing is run here."""
     reqs = []
     for path in sessions:
-        data = json.load(open(path))
+        data = json.load(open(path, encoding="utf-8"))
         for r in data.get("requests", []):
             if r.get("method") == "POST" and r.get("path") == "/v1/chat/completions":
                 body = dict(r.get("body") or {})
                 body["stream"] = False
                 reqs.append(body)
-    with open(out_path, "w") as f:
+    with open(out_path, "w", encoding="utf-8") as f:
         json.dump({"format": "moe-cache starter prompts 1", "requests": reqs}, f)
     print(f"{out_path}: {len(reqs)} chat requests from {len(sessions)} session(s)")
 

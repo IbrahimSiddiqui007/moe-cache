@@ -1075,9 +1075,9 @@ def gpu_total_free_bytes():
     best = None
     for d in glob.glob("/sys/class/drm/card[0-9]*/device"):
         try:
-            if open(d + "/vendor").read().strip() != "0x1002":
+            if open(d + "/vendor", encoding="utf-8").read().strip() != "0x1002":
                 continue
-            tot = int(open(d + "/mem_info_vram_total").read()); used = int(open(d + "/mem_info_vram_used").read())
+            tot = int(open(d + "/mem_info_vram_total", encoding="utf-8").read()); used = int(open(d + "/mem_info_vram_used", encoding="utf-8").read())
         except Exception:
             continue
         if tot >= 2**30 and (best is None or tot > best[0]):
@@ -1116,9 +1116,9 @@ def sample_gpu_mem_linux(pid=None):
     best = None
     for d in glob.glob("/sys/class/drm/card[0-9]*/device"):
         try:
-            if open(d + "/vendor").read().strip() != "0x1002":
+            if open(d + "/vendor", encoding="utf-8").read().strip() != "0x1002":
                 continue
-            tot = int(open(d + "/mem_info_vram_total").read()); used = int(open(d + "/mem_info_vram_used").read()); gtt = int(open(d + "/mem_info_gtt_used").read())
+            tot = int(open(d + "/mem_info_vram_total", encoding="utf-8").read()); used = int(open(d + "/mem_info_vram_used", encoding="utf-8").read()); gtt = int(open(d + "/mem_info_gtt_used", encoding="utf-8").read())
         except Exception:
             continue
         if best is None or tot > best[0]:
@@ -1291,9 +1291,9 @@ def free_vram_bytes():
     best = None
     for d in glob.glob("/sys/class/drm/card[0-9]*/device"):
         try:
-            if open(d + "/vendor").read().strip() != "0x1002":
+            if open(d + "/vendor", encoding="utf-8").read().strip() != "0x1002":
                 continue
-            tot = int(open(d + "/mem_info_vram_total").read()); used = int(open(d + "/mem_info_vram_used").read())
+            tot = int(open(d + "/mem_info_vram_total", encoding="utf-8").read()); used = int(open(d + "/mem_info_vram_used", encoding="utf-8").read())
         except Exception:
             continue
         # mem_info_vram_total is dedicated VRAM: on an integrated GPU (APU) the BIOS carve-out, which the OS cannot use, so it is counted. GTT (system
@@ -1485,7 +1485,7 @@ def drm_driver_version():
     for n in sorted(x for x in names if x and x != "driver"):
         v = ""
         try:
-            v = open(f"/sys/module/{n}/version").read().strip()
+            v = open(f"/sys/module/{n}/version", encoding="utf-8").read().strip()
         except OSError:
             pass
         versioned = versioned or bool(v)
@@ -1518,7 +1518,7 @@ def gpu_identity():
         ids = []
         for card in sorted(glob.glob("/sys/class/drm/card[0-9]*/device")):
             try:
-                ids.append(open(card + "/vendor").read().strip() + ":" + open(card + "/device").read().strip())
+                ids.append(open(card + "/vendor", encoding="utf-8").read().strip() + ":" + open(card + "/device", encoding="utf-8").read().strip())
             except OSError:
                 pass
         ident = "drm:" + ",".join(ids) if ids else ""

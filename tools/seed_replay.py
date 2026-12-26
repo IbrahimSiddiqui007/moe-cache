@@ -245,7 +245,7 @@ def main():
             pad = d["padded"][p]
             print(f"{p:<9}" + "".join(f"{(100.0 * h / n if n else float('nan')):>12.1f}%" for (h, n) in ws.values()) + (f"   ({pad} slots padded from the profile)" if pad else ""))
     if a.json:
-        json.dump({str(f): d for f, d in res.items()}, open(a.json, "w"), indent=1, default=str)
+        json.dump({str(f): d for f, d in res.items()}, open(a.json, "w", encoding="utf-8"), indent=1, default=str)
     return 0
 
 

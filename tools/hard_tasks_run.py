@@ -79,12 +79,12 @@ def cmd_run(a):
         with lock:
             out["items"][i] = rec; done[0] += 1
             print(f"[{done[0]}/{len(tasks)}] {t['id']:15s} {'PASS' if rec['pass'] else 'fail'} think {rec['think_tokens']:6d} total {rec['n_tokens']:6d} stop={stop} loop={rec['loop']} {rec['seconds']}s", flush=True)
-            json.dump(out, open(a.out + ".partial", "w"), ensure_ascii=False)
+            json.dump(out, open(a.out + ".partial", "w", encoding="utf-8"), ensure_ascii=False)
 
     with ThreadPoolExecutor(a.workers) as ex:
         list(ex.map(work, range(len(tasks))))
     out["seconds"] = round(time.time() - t0)
-    json.dump(out, open(a.out, "w"), ensure_ascii=False, indent=1)
+    json.dump(out, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(summary_text(out))
 
 
@@ -109,11 +109,11 @@ def summary_text(run):
 
 def cmd_summary(a):
     for f in a.files:
-        print(summary_text(json.load(open(f))))
+        print(summary_text(json.load(open(f, encoding="utf-8"))))
 
 
 def cmd_compare(a):
-    A, B = (json.load(open(f)) for f in (a.a, a.b)); ia = {x["id"]: x for x in A["items"] if x}; ib = {x["id"]: x for x in B["items"] if x}
+    A, B = (json.load(open(f, encoding="utf-8")) for f in (a.a, a.b)); ia = {x["id"]: x for x in A["items"] if x}; ib = {x["id"]: x for x in B["items"] if x}
     for k in ("model", "build", "no_think", "cap", "n_ctx", "n_tasks"):
         if A.get(k) != B.get(k):
             print(f"WARNING: runs differ in {k}: {A.get(k)!r} vs {B.get(k)!r} (totals below are not a like-for-like comparison)")

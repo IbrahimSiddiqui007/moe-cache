@@ -741,7 +741,7 @@ def physical_cores():
     else:
         try:
             seen, pkg = set(), "0"
-            for line in open("/proc/cpuinfo"):
+            for line in open("/proc/cpuinfo", encoding="utf-8"):
                 k, _, v = line.partition(":")
                 k = k.strip()
                 if k == "physical id":
@@ -781,7 +781,7 @@ def mem_total():
     if WINDOWS:
         return win_memory()[0]
     try:
-        for line in open("/proc/meminfo"):
+        for line in open("/proc/meminfo", encoding="utf-8"):
             if line.startswith("MemTotal:"):
                 return int(line.split()[1]) * 1024
     except OSError:

@@ -444,7 +444,7 @@ def fits_ram_stable(model, size, avail, ram_gb=None, cap=None):
     except Exception:
         return plain
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             store = json.load(f)
         if not isinstance(store, dict):
             store = {}
@@ -458,7 +458,7 @@ def fits_ram_stable(model, size, avail, ram_gb=None, cap=None):
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
             tmp = path + f".{os.getpid()}.tmp"
-            with open(tmp, "w") as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(store, f)
             os.replace(tmp, path)
         except OSError:
@@ -586,15 +586,15 @@ class Machine:
     def cpu_atom_count(self):
         """Efficiency cores of a hybrid Intel CPU on Linux (0 when unreadable)."""
         try:
-            return len(parse_cpus(open("/sys/devices/cpu_atom/cpus").read()))
+            return len(parse_cpus(open("/sys/devices/cpu_atom/cpus", encoding="utf-8").read()))
         except Exception:
             return 0
 
     def perf_core_mask(self):
         """Hex mask of one hardware thread per performance core (Linux hybrid CPUs); None when unreadable."""
         try:
-            cores = parse_cpus(open("/sys/devices/cpu_core/cpus").read())
-            prim = [c for c in cores if min(parse_cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list").read())) == c]
+            cores = parse_cpus(open("/sys/devices/cpu_core/cpus", encoding="utf-8").read())
+            prim = [c for c in cores if min(parse_cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list", encoding="utf-8").read())) == c]
             return hex(sum(1 << c for c in prim))
         except Exception:
             return None
@@ -605,10 +605,10 @@ class Machine:
         so the GPU driver's threads have cores of their own. Laptop i7-13620H (6 P-cores), Qwen3-14B, FFN in RAM: 8 threads on 4 cores 8.7 tok/s, 12 threads 7.3, the old
         6 single threads (one per core) 5.1; layer split 8.3 vs 5.9-6.8; RAM only +8 %; a MoE does not gain (17.3 with 6 singles, 12-14 with 8 threads). None when unreadable."""
         try:
-            cores = parse_cpus(open("/sys/devices/cpu_core/cpus").read())
-            prim = sorted(c for c in cores if min(parse_cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list").read())) == c)
+            cores = parse_cpus(open("/sys/devices/cpu_core/cpus", encoding="utf-8").read())
+            prim = sorted(c for c in cores if min(parse_cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list", encoding="utf-8").read())) == c)
             use = prim[:max(1, len(prim) - 2)]
-            cpus = sorted({t for c in use for t in parse_cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list").read())})
+            cpus = sorted({t for c in use for t in parse_cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list", encoding="utf-8").read())})
             return hex(sum(1 << c for c in cpus)), len(cpus)
         except Exception:
             return None
@@ -1542,7 +1542,7 @@ def share_ram_skip():
 def linux_ppid(pid, proc="/proc"):
     """The parent pid of a Linux process from /proc/PID/stat (the field after the parenthesised name, which may itself hold spaces or ')'); None when gone."""
     try:
-        st = open(os.path.join(proc, str(pid), "stat")).read()
+        st = open(os.path.join(proc, str(pid), "stat"), encoding="utf-8").read()
         return int(st[st.rindex(")") + 2:].split()[1])
     except (OSError, ValueError, IndexError):
         return None
@@ -1577,7 +1577,7 @@ def linux_is_llama_server(pid, proc="/proc"):
     """Linux: True when the process is a llama-server: its name is exactly llama-server (comm), or its program file is (critic N6: a prefix match also took
     llama-server-anything)."""
     try:
-        if open(os.path.join(proc, str(pid), "comm")).read().strip() == "llama-server":
+        if open(os.path.join(proc, str(pid), "comm"), encoding="utf-8").read().strip() == "llama-server":
             return True
     except OSError:
         return False
@@ -1636,7 +1636,7 @@ def other_llama_servers():
                     continue
                 if is_descendant(int(d), me, linux_ppid):
                     continue          # this launcher's own server (a re-plan or a retry while it runs)
-                b = linux_private_rss(open(f"/proc/{d}/status").read())
+                b = linux_private_rss(open(f"/proc/{d}/status", encoding="utf-8").read())
                 if b is not None:
                     out.append((int(d), b))
             except OSError:
@@ -1659,7 +1659,7 @@ def drm_vram_bytes(pid, proc="/proc"):
         return None
     for n in names:
         try:
-            lines = open(os.path.join(proc, str(pid), "fdinfo", n)).read().splitlines()
+            lines = open(os.path.join(proc, str(pid), "fdinfo", n), encoding="utf-8").read().splitlines()
         except OSError:
             continue
         kv = {}

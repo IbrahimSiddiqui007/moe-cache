@@ -317,7 +317,7 @@ def proc_read_bytes(pid):
         except Exception:
             return None
     try:
-        with open(f"/proc/{int(pid)}/io") as f:
+        with open(f"/proc/{int(pid)}/io", encoding="utf-8") as f:
             for line in f:
                 if line.startswith("read_bytes:"):
                     return int(line.split()[1])

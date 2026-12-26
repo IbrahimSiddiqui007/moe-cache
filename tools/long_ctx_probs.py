@@ -73,7 +73,7 @@ def cmd_run(a):
     rec = {"label": a.label, "n_predict": a.n_predict, "n_probs": a.n_probs, "seed": a.seed, "prompt_sha": hashlib.sha256(prompt.encode()).hexdigest()[:16],
            "prompt_tokens": (resp.get("timings") or {}).get("prompt_n") or resp.get("tokens_evaluated"), "text": resp.get("content", ""),
            "tokens": [{"tok": t, "lp": lp, "top": top} for t, lp, top in p]}
-    json.dump(rec, open(a.out, "w"), indent=1)
+    json.dump(rec, open(a.out, "w", encoding="utf-8"), indent=1)
     print(f"{a.label}: {len(p)} tokens, prompt tokens {rec['prompt_tokens']}, saved {a.out}")
     return 0
 
@@ -106,9 +106,9 @@ def compare(ref, test):
 
 
 def cmd_compare(a):
-    ref = json.load(open(a.ref))
+    ref = json.load(open(a.ref, encoding="utf-8"))
     for f in a.tests:
-        r = compare(ref, json.load(open(f)))
+        r = compare(ref, json.load(open(f, encoding="utf-8")))
         print(f"{ref['label']} -> {r['label']}: " + ", ".join(f"{k} {v}" for k, v in r.items() if k != "label"))
     print("note: greedy runs diverge after the first flip, so the distribution numbers cover only the positions before it; a proxy from top-k lists, not llama-perplexity's KL.")
     return 0

@@ -11,7 +11,7 @@ def mem_available_now():
     if WINDOWS:
         return win_memory()[1]
     try:
-        for line in open("/proc/meminfo"):
+        for line in open("/proc/meminfo", encoding="utf-8"):
             if line.startswith("MemAvailable"):
                 return int(line.split()[1]) * 1024.0
     except (OSError, ValueError):
@@ -24,7 +24,7 @@ def cgroup_mem_limit(proc_cgroup="/proc/self/cgroup", root="/sys/fs/cgroup"):
     says "max"), cgroup v2 memory.max and memory.high (systemd's MemoryMax and MemoryHigh; SERVER-005: the cache is sized to stay below the soft limit too, or
     the kernel starts reclaiming it), cgroup v1 memory.limit_in_bytes; None when nothing limits it. The paths are arguments for tests/cgroup_test.py."""
     try:
-        lines = open(proc_cgroup).read().strip().splitlines()
+        lines = open(proc_cgroup, encoding="utf-8").read().strip().splitlines()
     except OSError:
         return None
     best = None
@@ -43,7 +43,7 @@ def cgroup_mem_limit(proc_cgroup="/proc/self/cgroup", root="/sys/fs/cgroup"):
         while True:
             for name in names:
                 try:
-                    v = open(os.path.join(base, d.lstrip("/"), name)).read().strip()
+                    v = open(os.path.join(base, d.lstrip("/"), name), encoding="utf-8").read().strip()
                 except OSError:
                     v = ""
                 if v.isdigit() and int(v) < 2**60:            # v1 says 9223372036854771712 for "no limit"; "max" is not a number
@@ -63,7 +63,7 @@ def _mem_for_server(ram_gb):
     if lim:
         return float(lim)
     try:
-        for line in open("/proc/meminfo"):
+        for line in open("/proc/meminfo", encoding="utf-8"):
             if line.startswith("MemAvailable"):
                 return int(line.split()[1]) * 1024.0
     except (OSError, ValueError):
@@ -277,8 +277,8 @@ def model_profile(model, name, dry=False):
 def project_id_ok(slotdir, name):
     """True when the saved project file `name`.bin was written by a server with the model identity now recorded in server.id; files without an identity are not trusted."""
     try:
-        want = open(os.path.join(slotdir, "server.id")).read().strip()
-        have = open(os.path.join(slotdir, name + ".bin.id")).read().strip()
+        want = open(os.path.join(slotdir, "server.id"), encoding="utf-8").read().strip()
+        have = open(os.path.join(slotdir, name + ".bin.id"), encoding="utf-8").read().strip()
     except OSError:
         return False
     return bool(want) and want == have
@@ -289,7 +289,7 @@ def _read_key(wait=0.0):
     end = time.time() + wait
     while True:
         try:
-            k = open(KEY_FILE).read().strip()
+            k = open(KEY_FILE, encoding="utf-8").read().strip()
             if k:
                 return k
         except OSError:
@@ -337,7 +337,7 @@ def stored_key(create=False):
         harden_key_dir(kd)          # Windows: a folder created outside the user profile inherits the parent's ACL — strip it (best effort)
     fd, tmp = tempfile.mkstemp(prefix="api.key.", suffix=".tmp", dir=os.path.dirname(KEY_FILE))      # mkstemp: mode 0600
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(k + "\n")
             f.flush()
             os.fsync(f.fileno())
@@ -355,7 +355,7 @@ def stored_key(create=False):
                 fd2 = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             except FileExistsError:
                 return _read_key(5.0) or k
-            with os.fdopen(fd2, "w") as f:
+            with os.fdopen(fd2, "w", encoding="utf-8") as f:
                 f.write(k + "\n")
             return k
     finally:
@@ -424,7 +424,7 @@ def pid_start(pid):
             k.CloseHandle(h)
             return f"{t[0].dwHighDateTime}.{t[0].dwLowDateTime}" if ok else ""
         if sys.platform.startswith("linux"):
-            return open(f"/proc/{int(pid)}/stat").read().rsplit(")", 1)[1].split()[19]        # field 22: start time in clock ticks since boot
+            return open(f"/proc/{int(pid)}/stat", encoding="utf-8").read().rsplit(")", 1)[1].split()[19]        # field 22: start time in clock ticks since boot
         return subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=3).stdout.strip().replace(" ", "_")
     except Exception:
         return ""
@@ -454,7 +454,7 @@ class OwnsPort:
         if self.path:
             try:
                 os.makedirs(SERVER_DIR, mode=0o700, exist_ok=True)
-                with open(self.path, "w") as f:
+                with open(self.path, "w", encoding="utf-8") as f:
                     f.write(f"{os.getpid()} {pid_start(os.getpid())}".strip())
             except OSError:
                 self.path = None
@@ -463,7 +463,7 @@ class OwnsPort:
     def __exit__(self, *a):
         if self.path:
             try:
-                if open(self.path).read().split()[0] == str(os.getpid()):
+                if open(self.path, encoding="utf-8").read().split()[0] == str(os.getpid()):
                     os.remove(self.path)
             except OSError:
                 pass
@@ -478,13 +478,13 @@ def launcher_owns(url):
     if not port:
         return False
     try:
-        rec = open(os.path.join(SERVER_DIR, f"{port}.pid")).read().split()
+        rec = open(os.path.join(SERVER_DIR, f"{port}.pid"), encoding="utf-8").read().split()
         if pid_is(int(rec[0]), rec[1] if len(rec) > 1 else ""):
             return True
     except (OSError, ValueError, IndexError):
         pass
     try:
-        rec = open(os.path.join(CACHE_DIR, "on-demand.pid")).read().split()
+        rec = open(os.path.join(CACHE_DIR, "on-demand.pid"), encoding="utf-8").read().split()
         return int(rec[1]) == port and pid_is(int(rec[0]), rec[2] if len(rec) > 2 else "")
     except (OSError, ValueError, IndexError):
         return False

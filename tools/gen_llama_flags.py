@@ -55,12 +55,12 @@ def main(argv):
         print(__doc__)
         return 2
     src, pin = argv[0], argv[1]
-    text = render(value_flags(open(os.path.join(src, "common", "arg.cpp")).read()), pin)
+    text = render(value_flags(open(os.path.join(src, "common", "arg.cpp"), encoding="utf-8").read()), pin)
     if "--check" in argv:
-        same = os.path.isfile(OUT) and open(OUT).read() == text
+        same = os.path.isfile(OUT) and open(OUT, encoding="utf-8").read() == text
         print("llama flags: up to date" if same else f"llama flags: {OUT} differs from {src} ({pin}); run tools/gen_llama_flags.py {src} {pin}")
         return 0 if same else 1
-    open(OUT, "w").write(text)
+    open(OUT, "w", encoding="utf-8").write(text)
     print(f"wrote {OUT}")
     return 0
 

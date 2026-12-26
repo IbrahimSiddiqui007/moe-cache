@@ -62,7 +62,7 @@ def _store_lock(cache_dir):
         f, locked = None, False
         try:
             os.makedirs(cache_dir, exist_ok=True)
-            f = open(os.path.join(cache_dir, FILE_NAME + ".lock"), "a+")
+            f = open(os.path.join(cache_dir, FILE_NAME + ".lock"), "a+", encoding="utf-8")
             deadline = time.monotonic() + 10.0
             while True:
                 try:

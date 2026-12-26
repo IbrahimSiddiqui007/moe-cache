@@ -11,7 +11,7 @@ import gpu_tier_replay as g
 
 def load_both(path):
     pre = collections.defaultdict(collections.Counter)
-    for line in open(path):
+    for line in open(path, encoding="utf-8"):
         r = json.loads(line)
         if r["phase"] == "prefill":
             for e in r["experts"]:

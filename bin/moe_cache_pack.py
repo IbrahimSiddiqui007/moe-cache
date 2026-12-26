@@ -259,12 +259,12 @@ def pack_main(argv):
     done = set()
     sig = f"{VERSION} {crc} {total} {len(layers)}"
     if os.path.exists(prog) and os.path.exists(part) and not a.force:
-        lines = open(prog).read().split("\n")
+        lines = open(prog, encoding="utf-8").read().split("\n")
         if lines and lines[0] == sig:
             done = {int(x) for x in lines[1:] if x.strip().isdigit()}
             print(f"moe-cache pack: resuming {part}: {len(done)} of {len(layers)} layers already written")
     if not done:
-        with open(prog, "w") as f:
+        with open(prog, "w", encoding="utf-8") as f:
             f.write(sig + "\n")
         open(part, "wb").close()
     srcs = [open(p, "rb", buffering=0) for p in files]
@@ -295,7 +295,7 @@ def pack_main(argv):
                     written += len(buf)
                 dst.flush()
                 os.fsync(dst.fileno())
-                with open(prog, "a") as f:
+                with open(prog, "a", encoding="utf-8") as f:
                     f.write(f"{l}\n")
                 el = time.time() - t0
                 frac = (n_done + 1) / len(layers)

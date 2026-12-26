@@ -188,6 +188,6 @@ if __name__ == "__main__":
                 g = [[int(ch) if ch.isdigit() else 0 for ch in t["check"]["grid"][r * 9:(r + 1) * 9]] for r in range(9)]
                 s = sudoku_solutions(g); assert len(s) == 1 and "".join(str(v) for r in s[0] for v in r) == t["check"]["answer"], t["id"]
         print("verified", len(T))
-    json.dump(T, open(out, "w"), indent=1, ensure_ascii=False)
+    json.dump(T, open(out, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
     import collections
     print(len(T), "tasks:", dict(collections.Counter(t["category"] for t in T)), "->", out)

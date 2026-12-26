@@ -467,13 +467,13 @@ def _on_battery():
             pass
         return None
     try:
-        sup = [d for d in os.listdir("/sys/class/power_supply") if open(f"/sys/class/power_supply/{d}/type").read().strip() == "Battery"]
+        sup = [d for d in os.listdir("/sys/class/power_supply") if open(f"/sys/class/power_supply/{d}/type", encoding="utf-8").read().strip() == "Battery"]
         if not sup:
             return None
-        ac = [d for d in os.listdir("/sys/class/power_supply") if open(f"/sys/class/power_supply/{d}/type").read().strip() == "Mains"]
+        ac = [d for d in os.listdir("/sys/class/power_supply") if open(f"/sys/class/power_supply/{d}/type", encoding="utf-8").read().strip() == "Mains"]
         if ac:
-            return not any(open(f"/sys/class/power_supply/{d}/online").read().strip() == "1" for d in ac)
-        return open(f"/sys/class/power_supply/{sup[0]}/status").read().strip() == "Discharging"
+            return not any(open(f"/sys/class/power_supply/{d}/online", encoding="utf-8").read().strip() == "1" for d in ac)
+        return open(f"/sys/class/power_supply/{sup[0]}/status", encoding="utf-8").read().strip() == "Discharging"
     except OSError:
         return None
 
@@ -493,9 +493,9 @@ def _big_programs(limit_gb=1.0):
             for pid in os.listdir("/proc"):
                 if pid.isdigit():
                     try:
-                        rss = int(open(f"/proc/{pid}/statm").read().split()[1]) * 4096 / 1e9
+                        rss = int(open(f"/proc/{pid}/statm", encoding="utf-8").read().split()[1]) * 4096 / 1e9
                         if rss > limit_gb:
-                            out.append((open(f"/proc/{pid}/comm").read().strip(), rss))
+                            out.append((open(f"/proc/{pid}/comm", encoding="utf-8").read().strip(), rss))
                     except (OSError, ValueError, IndexError):
                         pass
     except (OSError, subprocess.SubprocessError):
