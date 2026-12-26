@@ -72,6 +72,7 @@ jobs:
           $MINGW_CXX -std=c++17 -O2 -Wall -Werror -Isrc tests/win_read_bench.cpp -o build/win/win_read_bench.exe -static
           $MINGW_CXX -std=c++17 -O2 -Isrc tests/kernel_check.cpp -o build/win/kernel_check.exe -static     # the executor's Q2_0 kernels, as built for Windows
           $MINGW_CXX -std=c++17 -O2 -Wall -Werror -Wno-unused-function -Isrc tests/ccd_test.cpp -o build/win/ccd_test.exe -static      # DECODE-923: the L3 group parser, and this runner's real topology
+          $MINGW_CXX -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/iq3_pick_test.cpp -o build/win/iq3_pick_test.exe -static      # ENGINE-1739/1773: the IQ3_XXS pick and the CPUID core-type reading, as built for Windows
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: win-dll
@@ -83,6 +84,7 @@ jobs:
             build/win/file_view_load_test.exe
             build/win/win_read_bench.exe
             build/win/kernel_check.exe
+            build/win/iq3_pick_test.exe
             build/win/ccd_test.exe
       - name: Cache restore (kit's llama.cpp zip; a miss downloads in the kit step, with retries and the pinned sha256)
         id: kitzip
@@ -211,6 +213,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "file_view_load_test failed" }
           & "$env:GITHUB_WORKSPACE\dll\ccd_test.exe"
           if ($LASTEXITCODE -ne 0) { throw "ccd_test failed" }
+          & "$env:GITHUB_WORKSPACE\dll\iq3_pick_test.exe"
+          if ($LASTEXITCODE -ne 0) { throw "iq3_pick_test failed" }
           Pop-Location
 
       - name: Cache restore (dlcache; a miss downloads below, with retries)
