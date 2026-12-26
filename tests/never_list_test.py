@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LAUNCHER-1225 step 2: the never-list (planner/never_list.json + never_list.py). Every row is well formed and names its evidence; a listed setting is vetoed only
 inside its scope (backend, dense/MoE, context); the auto-tune's candidate filter drops a listed candidate and keeps C0; a setting the user gave gets a note, never a refusal."""
-import json, os, sys
+import json, os, re, sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE, "planner"))
@@ -25,6 +25,10 @@ check(raw.get("schema") == 1 and len(raw["rows"]) == len(nl.rows()) >= 5, f"neve
 ids = [r["id"] for r in nl.rows()]
 check(len(ids) == len(set(ids)), "row ids are unique")
 check(all(r.get("loss") and r.get("source") and ("value" in r or "min" in r) for r in nl.rows()), "every row says the measured loss, its source row and the value it lists")
+_code = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-[0-9]{3,4}\b")
+check(all(nl.title(r) == r.get("title", "").strip() and r["title"] and not _code.search(r["title"] + " " + r["loss"]) for r in nl.rows()),
+      "every row has a plain title, and neither the title nor the loss (the printed parts) carries a row code (TOOLS-1783)")
+check(nl.title({"source": "PREFILL-185"}) == "a setting measured as a loss", "a row without a title prints plain words, never its source code")
 check({"dflash-draft", "vk-no-host-visible-vidmem", "ub-8192", "mtp-dense-128k"} <= set(ids), "seeded from the ledger losses: DFlash draft, Vulkan host-visible vidmem off, -ub 8192, MTP dense 128k")
 
 vk = {"backend": "vulkan", "model": "moe", "ctx": 65536}
@@ -45,15 +49,16 @@ check(nl.veto([{"dim": "ncmoe", "flag": "--n-cpu-moe", "delta": -2}], cu) is Non
 # the auto-tune filter in the launcher
 cands = [at.Candidate("C0", "plan", []), at.Candidate("ub8192", "-ub 8192", ub8k), at.Candidate("np1", "-np 1", [{"dim": "np", "flag": "-np", "value": "1"}])]
 kept, out = mc.never_filter(cands, vk)
-check([c.id for c in kept] == ["C0", "np1"] and out == ["ub8192 (PREFILL-185)"], f"never_filter drops the listed candidate, keeps C0 and the rest ({[c.id for c in kept]}, {out})")
+check([c.id for c in kept] == ["C0", "np1"] and out == ["ub8192 (a micro-batch of 8192 for a MoE model at 64k and up on Vulkan)"], f"never_filter drops the listed candidate, keeps C0 and the rest ({[c.id for c in kept]}, {out})")
 kept, out = mc.never_filter(cands[:1], cu)
 check([c.id for c in kept] == ["C0"] and out == [], "C0 alone: kept")
 
 # notes for the user's own settings
 vkd = {"backend": "vulkan", "model": "dense", "ctx": 65536}
 notes = nl.user_notes(["llama-server", "-ub", "8192", "--spec-type", "draft-dflash"], [], vkd, environ={}) + nl.user_notes(["llama-server", "-ub", "8192"], [], vk, environ={})
-check(len(notes) == 2 and all("yours is kept" in n for n in notes) and any("PREFILL-185" in n for n in notes) and any("DECODE-704" in n for n in notes),
-      "user's -ub 8192 (Vulkan MoE 64k) and DFlash (Vulkan dense 64k): a note each naming the evidence, nothing refused")
+check(len(notes) == 2 and all("yours is kept" in n for n in notes) and any("(a micro-batch of 8192 for a MoE model at 64k and up on Vulkan)" in n for n in notes)
+      and any("(DFlash drafting on a dense model at 64k and up on Vulkan)" in n for n in notes) and not any(_code.search(n) for n in notes),
+      "user's -ub 8192 (Vulkan MoE 64k) and DFlash (Vulkan dense 64k): a note each with the row's plain title and its measured loss, no row code, nothing refused")
 check(nl.user_notes(["llama-server", "-ub", "8192", "--spec-type", "draft-dflash"], [], cu, environ={}) == [],
       "...on CUDA (not measured there) neither is noted: the rows stay inside their measured scope (backend, model, context)")
 check(nl.user_notes(["llama-server", "-ub", "8192"], [], dict(vk, ctx=32768), environ={}) == [], "...-ub 8192 at 32k: out of the measured scope")
