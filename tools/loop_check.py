@@ -85,7 +85,7 @@ def main():
     a = p.parse_args()
     a.prefix = ""
     if a.prefix_file:
-        src = open(a.prefix_file, encoding="utf-8", errors="replace").read() or "x "
+        src = open(a.prefix_file, encoding="utf-8-sig", errors="replace").read() or "x "
         want = a.prefix_tokens * 4
         a.prefix = "Background material (read it, then answer the question after it):\n" + (src * (want // len(src) + 1))[:want]
     key = a.api_key or _key_for(a.url)

@@ -622,7 +622,7 @@ def run_conversation(url, arm, ctx, max_tokens=128, seed=42, api_key="", model="
                 log(f"  [{arm}] turn {n:3d}: WARNING: the request differs from the reference's (forced run not comparable from here)")
         if keep_answers:
             row["answer_head"] = r["text"][:400]          # the first 400 characters of the visible answer: what the 1-2 token answers actually say
-        if full_answers:
+        if full_answers and keep_answers:      # --no-keep-answers wins: no answer text is saved at all (critic e7a093df F4)
             row["answer_text"] = r["text"]                # TOOLS-1562: the whole visible answer in the run json, so the same-meaning quality gate can read a speed arm's answers in full
         if forced is not None and not r["error"]:
             ref = forced[n] if n < len(forced) else None
@@ -970,7 +970,7 @@ def build_record(runs, a):
             e[k] = run.get(k, rr.NR)
         e["settings"] = run.get("settings") or rr.NR
         e["server_log_facts"] = run.get("server_log_facts") or rr.NR
-        e["turns"] = run["turns"]
+        e["turns"] = [{k: v for k, v in tn.items() if k != "answer_text"} for tn in run["turns"]]      # critic e7a093df F5: the whole answers stay in the run json; a record that can be published never carries them
         e["bands"] = run["bands"]
         e["stop_reason"] = run["stop_reason"]
         e["thinking_only_turns"] = (run.get("answer_stats") or {}).get("thinking_only_turns", rr.NR)     # INKLING-1250: turns whose token cap ran out inside the thinking
@@ -1041,7 +1041,7 @@ def _run_args(p):
     p.add_argument("--hint", help="the sentence added to every user message instead of the default one")
     p.add_argument("--temperature", type=float, default=0.0, help="sampling temperature (default 0, greedy)")
     p.add_argument("--empty-marker", default="(no visible answer)", help="what goes into the history when an answer has no visible text (default '(no visible answer)'; '' stores an empty answer)")
-    p.add_argument("--full-answers", action="store_true", help="write the whole visible answer of every turn into the run json (answer_text), not only the first 400 characters (answer_head); for A/B speed items whose answers the same-meaning gate must read")
+    p.add_argument("--full-answers", action="store_true", help="write the whole visible answer of every turn into the run json (answer_text), not only the first 400 characters (answer_head); assemble leaves it out of the record. Unlike --save-answers (one answers file of a reference run, to force later runs), this keeps EVERY run's own answers beside its result, so the same-meaning gate can read each A/B arm. --no-keep-answers wins")
     p.add_argument("--no-keep-answers", action="store_true", help="do not save the first 400 characters of every answer in the run")
     p.add_argument("--min-median-answer", type=int, default=MIN_MEDIAN_ANSWER, help="warn when the median answer is under this many tokens (default %d)" % MIN_MEDIAN_ANSWER)
     p.add_argument("--ignore-eos", action="store_true", help="make every answer exactly --max-tokens long (the model may ramble)")
