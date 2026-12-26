@@ -957,11 +957,18 @@ void print_capabilities(state_t & s) {
     const bool preload = mcenv::env_on("MOE_CACHE_PRELOAD");
     o += std::string(" load=") + (preload ? "LD_PRELOAD" : "GGML_BACKEND_PATH");
     o += std::string(" cache=") + (s.cache_on ? "on" : "off(pass-through or disabled)");
+    // ENGINE-1799: why the executor never runs (empty when it can run). The q2_0 column-sum kernel, the IQ3_XXS kernel and the multi-column kernels run
+    // only inside the executor, so with it off their fields say "unused" with this reason instead of "on" (and the IQ3_XXS pick is not timed at all).
+    const bool exec_refused = s.exec_on && !s.repack_tag && s.gpu_min_tokens != 1 &&
+                              !strcmp(mcscale::exec_word(s.input_scaled_layers.size(), s.expert_layers.size()), "refused");
+    const std::string exec_off_why = !s.exec_on ? "MOE_CACHE_EXEC=0" : s.repack_tag ? "repacked weights" : s.gpu_min_tokens == 1 ? "gpu_min_tokens=1"
+                                   : exec_refused ? "every expert layer carries input scales" : "";
+    const std::string unused = "unused(the executor is off: " + exec_off_why + ")";
     if (!s.exec_on) {
         o += " executor=off(MOE_CACHE_EXEC=0)";
     } else if (s.repack_tag || s.gpu_min_tokens == 1) {
         o += std::string(" executor=off(") + (s.repack_tag ? "repacked weights" : "gpu_min_tokens=1") + ")";
-    } else if (!strcmp(mcscale::exec_word(s.input_scaled_layers.size(), s.expert_layers.size()), "refused")) {      // ENGINE-1652 F1 / B1, 2.1: every expert layer has input scales
+    } else if (exec_refused) {      // ENGINE-1652 F1 / B1, 2.1: every expert layer has input scales
         o += " executor=refused(all " + std::to_string(s.input_scaled_layers.size()) + " expert layers carry input scales, which llama.cpp's CPU kernel never reads: "
              "llama.cpp's own CPU kernels run them)";
     } else {
@@ -973,9 +980,10 @@ void print_capabilities(state_t & s) {
     }
 #ifdef MC_X86_KERNELS
     o += std::string(" q2_0_kernel=") + (!fast_kernels_enabled() ? (q2_0_library_is_plain() ? "off(MOE_CACHE_FAST_KERNELS=0 or no AVX2)"
-                                                                : upstream_q2_0_enabled() ? "executor(column sums, exact to llama.cpp's #30447)" : "off(llama.cpp's own)")
-                                                               : preload ? "on(interposed)" : "executor only(not preloaded)");
-    o += std::string(" iq3_xxs_kernel=") + (fast_iq3_dot() ? (!g_iq3_eff.from ? "on(executor)"
+                                                                : !upstream_q2_0_enabled() ? "off(llama.cpp's own)"
+                                                                : exec_off_why.empty() ? "executor(column sums, exact to llama.cpp's #30447)" : unused.c_str())
+                                                               : preload ? "on(interposed)" : exec_off_why.empty() ? "executor only(not preloaded)" : unused.c_str());
+    o += std::string(" iq3_xxs_kernel=") + (!exec_off_why.empty() ? unused.c_str() : fast_iq3_dot() ? (!g_iq3_eff.from ? "on(executor)"
                                                                           : (!g_iq3_eff_picked.load() ? "on(executor, performance cores; efficiency cores pick at first use)"
                                                                           : (g_iq3_eff_library_won.load() ? "on(executor, performance cores; efficiency cores: llama.cpp's own measured at least 5 % faster)"
                                                                                                    : "on(executor, performance and efficiency cores)")))
@@ -983,6 +991,7 @@ void print_capabilities(state_t & s) {
                                                                     : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)"));
     o += std::string(" pool_park=") + (pool_park_enabled() ? "on(MOE_CACHE_POOL_PARK=0 turns it off)" : "off(MOE_CACHE_POOL_PARK=0)");
     o += std::string(" multi_col=") + (!multi_col_enabled() ? "off(MOE_CACHE_MULTI_COL=0)"
+                                       : !exec_off_why.empty() ? unused
                                        : std::string("on(2-8 tokens:") + (fast_iq3_multi() ? " IQ3_XXS" : "") + (upstream_q2_0_enabled() ? " Q2_0" : "")
                                              + (!fast_iq3_multi() && !upstream_q2_0_enabled() ? " no kernel here" : "") + ")");
 #endif
