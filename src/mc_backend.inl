@@ -605,7 +605,7 @@ static bool graph_fits(const ggml_tensor * root, size_t size) {
     static std::atomic<int> said{0};
     if (said++ == 0) {
         fprintf(stderr, "moe-cache: a long-prompt block's graph would hold %zu nodes and %zu inputs but has room for %zu: it stays on the CPU "
-                        "(CACHE-988; please report this line with the model name)\n", n.nodes, n.leafs, size);
+                        "(please report this line with the model name)\n", n.nodes, n.leafs, size);
     }
     return false;
 }
@@ -904,7 +904,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
     if (scale_unknown && pack_env) {
         static std::atomic<int> said_scale{0};
         if (said_scale++ == 0) {
-            fprintf(stderr, "moe-cache: a long-prompt GPU block has an expert scale of a shape the packing does not know: it uploads whole expert tensors (ENGINE-1652)\n");
+            fprintf(stderr, "moe-cache: a long-prompt GPU block has an expert scale of a shape the packing does not know: it uploads whole expert tensors\n");
         }
     }
     if (pack_env && !scale_unknown) {
@@ -1303,7 +1303,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
                 if (!graph_fits(pout, n_slots)) {         // CACHE-988: the assert would end the server
                     ctx_free(c, pctx);
                     ctx_free(c, ctx);
-                    return seg_fail(c, "the graph of a block part has more nodes than its graph holds (CACHE-988)");
+                    return seg_fail(c, "the graph of a block part has more nodes than its graph holds");
                 }
                 ggml_build_forward_expand(pg, pout);
                 ggml_cgraph * pga = gpu_graph_supported(c, pg) ? gpu_alloc_rules(c, s, pctx, pg) : nullptr;       // LAUNCHER-1462: the backend's allocation rules
@@ -1607,7 +1607,7 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         }
         if (!graph_fits(gout, n_slots)) {                  // CACHE-988: the assert would end the server
             ctx_free(c, ctx);
-            return seg_fail(c, "the block's graph has more nodes than its graph holds (CACHE-988)");
+            return seg_fail(c, "the block's graph has more nodes than its graph holds");
         }
         ggml_build_forward_expand(g, gout);
     }

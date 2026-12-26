@@ -61,7 +61,7 @@ check("pack_scales.count(src) ? 's'" in seg, "gpu_segment: the template key mark
 # critic 6bd4b4e1 F1: no silent ignore: the start line says refused, --fast / --hybrid say they do nothing there, the bank leaves scaled layers out
 st = src("mc_state.inl")
 check("scaled_layers.insert(" in st, "the tensor table read records the layers with per-expert scales")
-check('o += " executor=refused(' in ex and 'mcscale::exec_word(s.input_scaled_layers.size(), s.expert_layers.size()), "refused")' in ex and '" expert layers: they carry input scales (ENGINE-1652)"' in ex,
+check('o += " executor=refused(' in ex and 'mcscale::exec_word(s.input_scaled_layers.size(), s.expert_layers.size()), "refused")' in ex and '" expert layers: they carry input scales"' in ex,
       "the start line: refused only when every expert layer has input scales (exec_word), else executor=on with 'not for N of M' (B1, 2.1)")
 check('input_scaled_layers.insert(' in st, "the tensor table read records the layers with input scales (2.1)")
 check("mcscale::scale_tensor_name(tn)" in st and "expert_layers.insert(" in st and "ggml_type_size(gguf_get_tensor_type" not in st[st.index("scale_tensor_name(tn)") - 400:st.index("scale_tensor_name(tn)") + 200],
@@ -71,7 +71,7 @@ check("--fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing" in ex and "--hyb
 check("!s.input_scaled_layers.count(tp->layer)" in hy, "the bank gives layers with input scales no room (weight-scaled layers get room: 2.1)")
 _io = src("mc_state_io.inl")
 check("weight-scaled expert ops run by the executor: %llu" in _io and "s.exec_scaled_ops++" in ex, "the executor counts and prints its weight-scaled ops (tests/exec_scaled_floor.sh reads the line)")
-check(ex.count("graphs with it run on llama.cpp's own path (ENGINE-1652)") == 3, "every executor refusal of a scaled node says why (scale_b, type/shape, not on the host)")
+check(ex.count("graphs with it run on llama.cpp's own path\\n") == 3, "every executor refusal of a scaled node says why (scale_b, type/shape, not on the host)")
 _fl = open(os.path.join(ROOT, "tests", "exec_scaled_floor.sh"), encoding="utf-8").read()
 check("weight-scaled expert ops run by the executor: [0-9]+" in _fl, "exec_scaled_floor.sh greps the plugin's exact line")
 

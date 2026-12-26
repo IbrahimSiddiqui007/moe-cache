@@ -678,7 +678,7 @@ def tune(cands, runner, agent=False, budget_s=BUDGET_S, clock=time.monotonic, sa
     if best["id"] != "C0" and gain >= need:
         res.update(picked=best["id"], changed=True, state="tuned",
                    why=f"{best['id']} ({best['label']}) was {gain * 100:.0f} % faster than the plan as it is for "
-                       + (f"a conversation of {CONV_PROMPT_TOKENS} prompt plus {CONV_DECODE_TOKENS} generated tokens (fixed work, R23) " if conv else
+                       + (f"a conversation of {CONV_PROMPT_TOKENS} prompt plus {CONV_DECODE_TOKENS} generated tokens (fixed work) " if conv else
                           f"a {SCORE_PROMPT_AGENT if agent else SCORE_PROMPT}-token prompt plus {DECODE_TOKENS} generated tokens ")
                        + f"(prompt {best['prompt_tps']:.0f} vs {base['prompt_tps']:.0f} tok/s, decode {best['decode_tps']:.1f} vs {base['decode_tps']:.1f} tok/s)" + confirm_note + noise)
     else:

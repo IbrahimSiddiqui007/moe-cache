@@ -57,7 +57,7 @@ def now_text(adapters=None, counters=None):
     import gguf_plan as gp
     if adapters is None and counters is None and os.name != "nt":
         return []
-    out = ["this machine now (Windows; LAUNCHER-1725):"]
+    out = ["this machine now (Windows):"]
     if adapters is None:
         try:
             import win_counters as wc

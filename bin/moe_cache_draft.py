@@ -456,7 +456,7 @@ def mtp_forecast_line(fc, ctx, dense):
     src = ("dense constants: PC Qwen3.8-27B all on the GPU, outside tester's RTX 3070 Laptop with layers in RAM; RAM/GPU bandwidth ratio a guess" if dense else
            "MoE constants: PC RX 9070 XT, Qwen3.6-35B-A3B and Qwen4-35B-A3B at 64k")
     verdict = ("MTP on" if fc["on"] else "MTP off")
-    return (f"moe-cache: {verdict} by the per-machine forecast (LAUNCHER-1641): {fc['parts']}; at {ctx // 1024}k a standard conversation on fixed work would take "
+    return (f"moe-cache: {verdict} by the per-machine forecast: {fc['parts']}; at {ctx // 1024}k a standard conversation on fixed work would take "
             f"{abs(pct):.0f} % {'less' if pct <= 0 else 'more'} time with MTP (decode x{fc['decode']:.2f}, prompt x{fc['prefill']:.2f}; forecast from {src}, not measured on this machine); "
             + ("--no-mtp turns it off" if fc["on"] else "--mtp turns it on"))
 

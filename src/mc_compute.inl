@@ -425,7 +425,7 @@ void ho_note_gpu(moe_cache_backend_ctx * c, const ggml_cgraph * cg, const char *
         return;
     }
     if (g_ho_gpu_touch.fetch_add(1) == 0 || ho_debug_on()) {
-        fprintf(stderr, "moe-cache: HO gated graph made a GPU call (%s): this must not happen (CACHE-1421 P)\n", site);
+        fprintf(stderr, "moe-cache: HO gated graph made a GPU call (%s): this must not happen\n", site);
     }
 }
 

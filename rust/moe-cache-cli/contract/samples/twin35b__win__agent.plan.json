@@ -128,7 +128,7 @@
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: Windows memory: RAM 24.0 GB free; commit 80.0 GB free of 96.0 GB (RAM + page file)",
   "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots, 8 checkpoints per slot; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
-  "moe-cache: context checkpoints: up to 8 per conversation, about 63 MiB each at this context (the model's window layers and recurrent state, from its header): 0.49 GiB of host RAM kept free for them before the expert cache is sized (they grow inside the same memory limit; LAUNCHER-1650). -- --ctx-checkpoints N changes how many",
+  "moe-cache: context checkpoints: up to 8 per conversation, about 63 MiB each at this context (the model's window layers and recurrent state, from its header): 0.49 GiB of host RAM kept free for them before the expert cache is sized (they grow inside the same memory limit). -- --ctx-checkpoints N changes how many",
   "moe-cache: experts of 10 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf.usage; plugin loaded by path",
   "moe-cache: GPU spill watch: on (every 2 s, warn only; --no-vram-watch); stall heartbeat: on (warn only; --no-stall-watch)",
   "moe-cache: context 65536 tokens (the launcher's default for --agent; plain llama-server would use the model's own training context; a longer prompt is refused; --ctx N changes it)",
@@ -216,7 +216,7 @@
    false
   ],
   [
-   "moe-cache: context checkpoints: up to 8 per conversation, about 63 MiB each at this context (the model's window layers and recurrent state, from its header): 0.49 GiB of host RAM kept free for them before the expert cache is sized (they grow inside the same memory limit; LAUNCHER-1650). -- --ctx-checkpoints N changes how many",
+   "moe-cache: context checkpoints: up to 8 per conversation, about 63 MiB each at this context (the model's window layers and recurrent state, from its header): 0.49 GiB of host RAM kept free for them before the expert cache is sized (they grow inside the same memory limit). -- --ctx-checkpoints N changes how many",
    false
   ],
   [
@@ -268,7 +268,7 @@
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: Windows memory: RAM 24.0 GB free; commit 80.0 GB free of 96.0 GB (RAM + page file)",
   "moe-cache: prompt cache: off (--cache-ram 0): a conversation that is replaced is processed again when it comes back; llama-server's default number of slots, 8 checkpoints per slot; the slots share the one --ctx pool and idle conversations are not cleared, so a second conversation can fill it, and llama-server then drops the idle one (it prints 'failed to find a memory slot', its normal recovery). To change it: moe-cache-server ... -- --cache-ram MiB",
-  "moe-cache: context checkpoints: up to 8 per conversation, about 63 MiB each at this context (the model's window layers and recurrent state, from its header): 0.49 GiB of host RAM kept free for them before the expert cache is sized (they grow inside the same memory limit; LAUNCHER-1650). -- --ctx-checkpoints N changes how many",
+  "moe-cache: context checkpoints: up to 8 per conversation, about 63 MiB each at this context (the model's window layers and recurrent state, from its header): 0.49 GiB of host RAM kept free for them before the expert cache is sized (they grow inside the same memory limit). -- --ctx-checkpoints N changes how many",
   "moe-cache: experts of 10 layers stay on the CPU and are managed by the cache; profile <TMP>/cache/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf.usage; plugin loaded by path",
   "moe-cache: GPU spill watch: on (every 2 s, warn only; --no-vram-watch); stall heartbeat: on (warn only; --no-stall-watch)",
   "moe-cache: context 65536 tokens (the launcher's default for --agent; plain llama-server would use the model's own training context; a longer prompt is refused; --ctx N changes it)",
@@ -471,7 +471,7 @@
     "setting": "ckpt_reserve_mib",
     "value": 503,
     "source": "constant",
-    "why": "8 checkpoints of about 63 MiB at this context, from the model's header (agent mode; LAUNCHER-1650)",
+    "why": "8 checkpoints of about 63 MiB at this context, from the model's header (agent mode)",
     "class": "exact"
    },
    {

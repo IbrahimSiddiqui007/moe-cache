@@ -7,7 +7,7 @@
   validate  check a record against the schema (required fields present, every value a number / text or "not recorded")
   ingest, claim, board, lint, replay   runs, claims and the board of benchmarks/ (bin/moe_cache_claims.py)
   card      print the record as the benchmark card's four detail lines, a table row, a RESULTS section or an issue body (--as env: the working-desktop line)
-  env-from-gtm   the environment block (BENCH-1150: RAM and VRAM of the whole machine) from chain's .gtm.jsonl
+  env-from-gtm   the environment block (RAM and VRAM of the whole machine) from a bench run's .gtm.jsonl
 
 A value that could not be read is written "not recorded" (NR), never guessed. bench-report (bin/moe_cache_bench.py) uses the Sampler and the record
 builder, so its report carries the same fields. The OS-specific readers are small probes (LinuxProbe, WindowsProbe) that tests drive with fake files
@@ -1502,7 +1502,7 @@ def main(argv=None):
     v = sub.add_parser("validate", help="check a record against docs/reference/bench-record.schema.json"); v.add_argument("record")
     r = sub.add_parser("card", help="print a record as card lines / row / RESULTS section / issue body"); r.add_argument("record")
     r.add_argument("--as", dest="fmt", choices=["details", "row", "results", "issue", "gaps", "env"], default="details"); r.add_argument("--section"); r.add_argument("--title", default="TITLE")
-    e = sub.add_parser("env-from-gtm", help="the environment block (BENCH-1150) from chain's .gtm.jsonl lines, optionally one run's time window")
+    e = sub.add_parser("env-from-gtm", help="the environment block from a bench run's .gtm.jsonl lines, optionally one run's time window")
     e.add_argument("file"); e.add_argument("--start"); e.add_argument("--end"); e.add_argument("--line", action="store_true", help="print the one-line text instead of the JSON")
     a = ap.parse_args(argv)
     if a.cmd == "env-from-gtm":

@@ -1,5 +1,5 @@
 {
- "$comment": "Contract v1 of `moe_cache.py server --plan-json` (LaunchPlan.to_dict, bin/moe_cache.py). Frozen 2026-12-25 from the 234 plans of the 252 golden runs (LAUNCHER-1747 A.1). A key added, removed or retyped in Python fails tests/launch_plan_contract_test.py until this file is changed on purpose (then: version 2, CONTRACT.md change log). Subset of JSON Schema: type, properties, required, additionalProperties, items, enum.",
+ "$comment": "Contract v1 of `moe_cache.py server --plan-json` (LaunchPlan.to_dict, bin/moe_cache.py). Frozen 2026-12-25 from the 234 plans of the 252 golden runs. A key added, removed or retyped in Python fails tests/launch_plan_contract_test.py until this file is changed on purpose (then: version 2, CONTRACT.md change log). Subset of JSON Schema: type, properties, required, additionalProperties, items, enum.",
  "version": 1,
  "type": "object",
  "additionalProperties": false,
@@ -74,7 +74,7 @@
   "approx": {"type": "object", "$comment": "only when --fast / approximate settings are on (a.approx_info)"},
   "floor": {
    "type": "object",
-   "$comment": "only when the never-slower floor ran (LAUNCHER-1646)",
+   "$comment": "only when the never-slower floor ran",
    "additionalProperties": false,
    "required": ["applied"],
    "properties": {

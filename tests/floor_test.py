@@ -340,7 +340,7 @@ def main():
             # LAUNCHER-1675 (n1224engpick, 12-24): the plugin's own plan runs there only up to ENGPICK_MAX_RATIO (7 vs 4 measured as a win); this twin's plugin plan keeps
             # 11 vs 4, beyond it, so plain llama-server still runs llama.cpp's plan and the line says the ratio is not measured; --no-floor keeps the old rule
             check(eng == "stock" and n == got["stock"][0] == got["old"][0] and got["old"][1] == "stock"
-                  and any("nearly fits the GPU, so the nearly-fits rule picks the engine" in t for t in notes_) and any("not measured" in t and "LAUNCHER-1675" in t for t in notes_),
+                  and any("nearly fits the GPU, so the nearly-fits rule picks the engine" in t for t in notes_) and any("not measured" in t and "won on our PC only up to" in t for t in notes_),
                   f"B2 / LAUNCHER-1675: Qwen3.6-35B-A3B twin, 16 GB PC, 64k, {label}: the floor cannot be held and the plugin plan is beyond the measured ratio, so plain llama-server runs llama.cpp's plan "
                   f"(engine {eng}, {n} CPU layers; stock {got['stock'][0]}; --no-floor {got['old'][1]} {got['old'][0]})")
         # critic b29399c1 R1: on a looped model the layers run by -ot (with --n-cpu-moe 0); where the floor gave the block's room to the twin's layers, the plugin is
@@ -351,7 +351,7 @@ def main():
             p = json.loads(r["stdout"]) if r["rc"] in (0, None) else None
             env = dict((k, v) for k, v in (p or {}).get("env") or [])
             fl = (p or {}).get("floor") or {}
-            trimmed = bool(fl.get("adopted")) or any("LAUNCHER-1646 floor: kept" in str(w) for w in (p or {}).get("reasons") or [])
+            trimmed = bool(fl.get("adopted")) or any("never-slower floor: kept" in str(w) for w in (p or {}).get("reasons") or [])
             told = "MOE_CACHE_GPU_BLOCK_CAP_MIB" in env or env.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
             check(p is not None and (told or not trimmed),
                   f"R1: looped twin, 16 GB PC, {int(ctx) // 1024}k: the floor's trim reaches the plugin (cap {env.get('MOE_CACHE_GPU_BLOCK_CAP_MIB')}, MIN_TOKENS {env.get('MOE_CACHE_GPU_MIN_TOKENS')}, trimmed {trimmed})")

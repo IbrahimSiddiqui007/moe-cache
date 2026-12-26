@@ -70,9 +70,9 @@ def _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet):
     plan = _launch_plan(a, extra, argv, machine)
     if getattr(plan, "engine", None) == "plugin" and why:
         if getattr(a, "exec_guard", False):
-            who = "the plugin runs it (its CPU executor is off for this model, ENGINE-1652)"
+            who = "the plugin runs it (its CPU executor is off for this model)"
         elif getattr(a, "exec_scaled_aside", False):     # ENGINE-1652 L2: never say the executor runs the layers it leaves to llama.cpp
-            who = "the plugin runs it (its CPU executor leaves the expert layers with per-expert scales to llama.cpp's own CPU kernels, ENGINE-1652)"
+            who = "the plugin runs it (its CPU executor leaves the expert layers with per-expert scales to llama.cpp's own CPU kernels)"
         elif not exec_user_on():                          # W3: your MOE_CACHE_EXEC turned the executor off
             who = "the plugin runs it (its CPU executor is off: your MOE_CACHE_EXEC)"
         else:
@@ -94,7 +94,7 @@ FLOOR_UB_WINS_PARKED = (
     # (flag on the planned options, record, extra layers covered): the record's -ub 4096 arm carried more CPU expert layers than its -ub 2048 arm and still won, so up to that many
     # more layers than the stock twin are part of the measured win (the mean of the record's repeats, rounded down); beyond it the layers come first and the -ub falls back to the twin's.
     ("lp_shape35", "Qwen3.6-35B-A3B on a Windows Vulkan GPU at 64k-128k, -ub 4096 with the f16 KV cache: PC RX 9070 XT 2026-12-19, a typed --ub 4096 (the launcher placed the layers for it) "
-                   "against our -ub 2048 default, A B B A n=2 per arm, whole conversation -7.6 % (64k) / -8.3 % (128k), decode -1.3 / -1.9 %, forecast; the 4096 arm kept 6 and 1 more CPU layers than the 2048 arm in its repeats (LAUNCHER-1477 notes)", 3),
+                   "against our -ub 2048 default, A B B A n=2 per arm, whole conversation -7.6 % (64k) / -8.3 % (128k), decode -1.3 / -1.9 %, forecast; the 4096 arm kept 6 and 1 more CPU layers than the 2048 arm in its repeats", 3),
     ("lp_kv", "long-prompt mode, a model bigger than RAM (Qwen3.8-Flash-Next): PC 2026-11-21 items 361 (64k, prompt +50.7 %, decode +5.3 %) and 613 (128k, +17.6 % / +5.9 %), one A B B A each, "
               "forecast; our default with 3 more CPU expert layers than stock's plan (46 vs 43) decoded 20.87 vs 11.45 and read prompts at 359.8 vs 43.4 tok/s (PC 64k 6-turn, ours 12-10 v0.3.10, stock 11-25 b12651, kept outside this repository)", 3),
 )
@@ -160,7 +160,7 @@ def _floor_kv_why(a, ours_kv, stock_kv, extra):
         if getattr(a, "dense_kv_spills", False):
             # owner decision D2 (2026-12-03) / LAUNCHER-982: q8_0 even when the model still spills, for the smaller spill (more of the model on the GPU; PC 27B at 64k with f16 spilling:
             # 18.9 tok/s against 35 at 24k). PREFILL-1640 L2 (prompt 0.47x, noisy, outside laptop) questions it: left to that row, not overruled by the floor
-            return "more of the model stays on the GPU that way (the smaller spill, owner decision D2)"
+            return "more of the model stays on the GPU that way (the smaller spill, an owner decision of 2026-12-03)"
         return "the context only fits the GPU that way"
     if kv_user_set(extra) or getattr(a, "fast", None) or getattr(a, "approx_kv", False) or getattr(a, "kv_4bit", False):
         return "you asked for it"
@@ -267,7 +267,7 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
         a.floor_old_nearly = True
         a.floor_counts = counts              # LAUNCHER-1675: (plain llama.cpp's, our first plan's) CPU expert layers, from the twin and the first plan; None when not known
         say(f"moe-cache: floor: {why}; the model nearly fits the GPU, so the nearly-fits rule picks the engine (its line says which: the plugin's own plan "
-            "up to the CPU-layer ratio measured as a win, LAUNCHER-1675, else plain llama-server); a plugin plan that meets the floor here is row LAUNCHER-1655", err=True)
+            "up to the CPU-layer ratio measured as a win, else plain llama-server); a plugin plan that meets the floor here is not built yet", err=True)
         return _loop_switch_plan(a, extra, argv, machine, notes, outer_quiet)
     mine = []
     saved = _TL.__dict__.get("notes")

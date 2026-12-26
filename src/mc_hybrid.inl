@@ -305,7 +305,7 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
         }
     }
     if (layer_bytes.empty() && !s.input_scaled_layers.empty()) {
-        fprintf(stderr, "moe-cache: hybrid: every expert layer carries input scales, so no bank (ENGINE-1652)\n");
+        fprintf(stderr, "moe-cache: hybrid: every expert layer carries input scales, so no bank\n");
         return false;
     }
     std::vector<std::tuple<double, int, int>> cand;
@@ -423,14 +423,14 @@ bool hybrid_group(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int 
             // a scale of another type or shape) would be read at the slot number, not the expert's: the executor (or llama.cpp's CPU path) runs it
             static std::atomic<int> said_scale{0};
             if (said_scale++ == 0) {
-                fprintf(stderr, "moe-cache: hot-expert bank: layers whose experts carry input scales or scales of another shape run on the CPU (ENGINE-1652)\n");
+                fprintf(stderr, "moe-cache: hot-expert bank: layers whose experts carry input scales or scales of another shape run on the CPU\n");
             }
             return false;
         }
         if (mcscale::expert_scale(n, GGML_OP_MUL_MAT_ID) && n->src[3] && !scale_on_host(n->src[3])) {
             static std::atomic<int> said_dev{0};     // main 12-25 (rule 8): say why, once
             if (said_dev++ == 0) {
-                fprintf(stderr, "moe-cache: hot-expert bank: the weight scale of %s is not in host memory: its layer runs without the bank (ENGINE-1652)\n", n->name);
+                fprintf(stderr, "moe-cache: hot-expert bank: the weight scale of %s is not in host memory: its layer runs without the bank\n", n->name);
             }
             return false;      // critic e6b7fc42 F6: the per-slot gather reads the scale on the host; a scale held on a device stays with the executor's refusal too
         }

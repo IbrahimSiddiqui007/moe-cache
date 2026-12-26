@@ -409,7 +409,7 @@
     "setting": "ckpt_reserve_mib",
     "value": 0,
     "source": "constant",
-    "why": "not agent mode: llama-server's checkpoints are not reserved (critic d76e9601 N1)",
+    "why": "not agent mode: llama-server's checkpoints are not reserved",
     "class": "exact"
    },
    {

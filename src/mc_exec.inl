@@ -310,11 +310,11 @@ bool exec_eligible(state_t & s, ggml_cgraph * cg) {
             // main 12-25 (rule 8): a refusal says why, once per reason, so the executor can never fall back silently on scaled layers again (L24: 906 ops, no word)
             static std::atomic<int> said_b{0}, said_shape{0}, said_dev{0};
             if (nd->src[4]) {
-                if (said_b++ == 0) fprintf(stderr, "moe-cache: executor: %s carries an input scale (scale_b), which llama.cpp's CPU kernel never reads: graphs with it run on llama.cpp's own path (ENGINE-1652)\n", nd->name);
+                if (said_b++ == 0) fprintf(stderr, "moe-cache: executor: %s carries an input scale (scale_b), which llama.cpp's CPU kernel never reads: graphs with it run on llama.cpp's own path\n", nd->name);
             } else if (!mcscale::exec_scale_ok(nd, GGML_TYPE_F32)) {
-                if (said_shape++ == 0) fprintf(stderr, "moe-cache: executor: %s carries a weight scale of a type or shape it does not apply: graphs with it run on llama.cpp's own path (ENGINE-1652)\n", nd->name);
+                if (said_shape++ == 0) fprintf(stderr, "moe-cache: executor: %s carries a weight scale of a type or shape it does not apply: graphs with it run on llama.cpp's own path\n", nd->name);
             } else if (said_dev++ == 0) {
-                fprintf(stderr, "moe-cache: executor: the weight scale of %s is not in host memory (buffer %s): graphs with it run on llama.cpp's own path (ENGINE-1652)\n", nd->name,
+                fprintf(stderr, "moe-cache: executor: the weight scale of %s is not in host memory (buffer %s): graphs with it run on llama.cpp's own path\n", nd->name,
                         nd->src[3]->buffer ? ggml_backend_buffer_name(nd->src[3]->buffer) : "none");
             }
             // ENGINE-1652 2.1: the executor applies scale_as (src[3]) itself after the dot products (exec_run_prepared, mcscale::scale_rows), the
@@ -878,7 +878,7 @@ void print_capabilities(state_t & s) {
         o += " executor=on(<=" + std::to_string(EXEC_MAXCOL) + " tokens" + (s.exec_force ? ", forced" : ", steps aside when resident and bandwidth-bound") +
              (s.exec_chunk != 128 ? ", " + std::to_string(s.exec_chunk) + " rows per chunk" : "") +
              (s.input_scaled_layers.empty() ? std::string() : "; not for " + std::to_string(s.input_scaled_layers.size()) + " of " + std::to_string(s.expert_layers.size()) +
-                                                        " expert layers: they carry input scales (ENGINE-1652)") +
+                                                        " expert layers: they carry input scales") +
              (s.scaled_layers.empty() ? std::string() : "; applies the per-expert weight scales of " + std::to_string(s.scaled_layers.size()) + " expert layers") + ")";
     }
 #ifdef MC_X86_KERNELS
@@ -962,11 +962,11 @@ void print_capabilities(state_t & s) {
     if (!s.scaled_layers.empty() && s.exec_on) {     // ENGINE-1652 F1, 2.1: the flags that live in the executor or the bank do nothing for these layers: one line each
         if ((s.route_mode || s.fewer > 0) && !s.input_scaled_layers.empty()) {
             fprintf(stderr, "moe-cache: --fast (MOE_CACHE_ROUTE / MOE_CACHE_FEWER) does nothing for the %zu expert layers with input scales: their graphs run on "
-                            "llama.cpp's own CPU kernels, every expert computed (ENGINE-1652)\n", s.input_scaled_layers.size());
+                            "llama.cpp's own CPU kernels, every expert computed\n", s.input_scaled_layers.size());
         }
         if (hybrid_requested() && !s.input_scaled_layers.empty()) {      // 2.1: weight-scaled layers are in the bank (scales gathered per slot)
             fprintf(stderr, "moe-cache: --hybrid (MOE_CACHE_HYBRID): the GPU bank leaves out the %zu expert layers with input scales (llama.cpp's own CPU kernels "
-                            "run them; ENGINE-1652)\n", s.input_scaled_layers.size());
+                            "run them)\n", s.input_scaled_layers.size());
         }
     }
 }

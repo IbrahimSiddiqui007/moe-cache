@@ -827,7 +827,7 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             }
             fprintf(stderr, "moe-cache: expert executor's reader threads started (%d reader threads, %d extra efficiency-core workers)%s\n", exec_readers, exec_ecores,
                     input_scaled_layers.empty() ? "" : (std::string("; the executor does not run the ") + std::to_string(input_scaled_layers.size()) + " of " +
-                                                  std::to_string(expert_layers.size()) + " expert layers with input scales (ENGINE-1652)").c_str());
+                                                  std::to_string(expert_layers.size()) + " expert layers with input scales").c_str());
         } else if (defer_evict) {
             fprintf(stderr, "moe-cache: MOE_CACHE_DEFER_EVICT=1 needs the executor's reader threads (MOE_CACHE_EXEC=0 is set): evictions give pages back at once\n");
         }

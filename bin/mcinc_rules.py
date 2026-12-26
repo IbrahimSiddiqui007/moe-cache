@@ -56,7 +56,7 @@ MTP_GAIN = ("faster decode, slower prompt processing (drafting on, not a publish
             "Qwen4-35B-A3B decode +43 % and prompt -9 % with 2 more expert layers on the CPU (two runs per arm each, forecast); not measured on other models")
 
 
-MTP_DENSE_WHY = ("on a dense model MTP is decided per machine from the GPU fit (LAUNCHER-1641): on where the model's layers already run partly from system RAM, "
+MTP_DENSE_WHY = ("on a dense model MTP is decided per machine from the GPU fit: on where the model's layers already run partly from system RAM, "
                  "off where MTP would push weights or KV cache off a GPU the model fits")
 
 # LAUNCHER-1641 v2c' (owner 12-24 E-324: "yes, build the MTP fix after the lift"): the MTP default per machine is a rule on the plan this start runs, not the forecast. The forecast
@@ -110,7 +110,7 @@ def mtp_rule_dense(ram_gib_off, model_gib):
 
 def mtp_rule_line(r):
     """The start line of the LAUNCHER-1641 rule pick (R19: the source of the pick; ends with the flag that undoes it)."""
-    return (f"moe-cache: MTP {'on' if r['on'] else 'off'} by the per-machine rule (LAUNCHER-1641): {r['why']}; "
+    return (f"moe-cache: MTP {'on' if r['on'] else 'off'} by the per-machine rule: {r['why']}; "
             + ("--no-mtp turns it off" if r["on"] else "--mtp turns it on"))
 
 

@@ -277,7 +277,7 @@ def build(plan):
     elif mtp and getattr(a, "approx_spec", False):
         rows.append(_row("mtp", True, "user", "from your --approx tier"))
     elif mtp:
-        rows.append(_row("mtp", True, "constant", "on by default: the model has an MTP head and llama-server has draft-mtp (DEFAULTS-1613, owner 2026-12-21: drafting is on for users, off in our speed tests); --no-mtp turns it off"))
+        rows.append(_row("mtp", True, "constant", "on by default: the model has an MTP head and llama-server has draft-mtp (since 2026-12-21: drafting is on for users, off in our speed tests); --no-mtp turns it off"))
     elif getattr(a, "mtp_fit_off", None):
         rows.append(_row("mtp", False, "probe", f"off: {a.mtp_fit_off}; --mtp keeps it on"))
     else:
@@ -329,7 +329,7 @@ def build(plan):
         rows.append(_row("ckpt_reserve_mib", int(v), src, why))
     # hand-over (CACHE-1421, R21 F13): always a row, with the reason when it is off
     if getattr(a, "handover_on", False):
-        rows.append(_row("handover", "on", "probe", "the launcher's hand-over default (DEFAULTS-1613: on wherever its own check passes: one discrete Vulkan card, experts on the CPU, kit with patches 0099 / 0101 / 0107); measured only on our test PC (Windows, RX 9070 XT, 8k / 64k / 128k, one client, MTP off), this launcher path built, not measured; MOE_CACHE_HANDOVER=0 turns it off"))
+        rows.append(_row("handover", "on", "probe", "the launcher's hand-over default (on wherever its own check passes: one discrete Vulkan card, experts on the CPU, kit with patches 0099 / 0101 / 0107); measured only on our test PC (Windows, RX 9070 XT, 8k / 64k / 128k, one client, MTP off), this launcher path built, not measured; MOE_CACHE_HANDOVER=0 turns it off"))
         rows.append(_row("handover_cap", getattr(a, "handover_cap", None), "user" if getattr(a, "handover_cap_user", False) else "constant", "GGML_SCHED_HANDOVER_MAX_NODES: " + ("your own cap" if getattr(a, "handover_cap_user", False) else "a constant of ours (one Inkling run and one Qwen3.6 arm on our PC, no sweep)")))
     elif env.get("GGML_SCHED_HANDOVER"):
         rows.append(_row("handover", env.get("GGML_SCHED_HANDOVER"), "user", "your own GGML_SCHED_HANDOVER"))

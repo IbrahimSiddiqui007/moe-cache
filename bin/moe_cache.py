@@ -520,7 +520,7 @@ def lazy_table_plan(table, load_mode, by_rule, igpu, lazy_user):
     if no_mmap and igpu:
         if by_rule:
             return "mmap", (f"moe-cache: --load-mode mmap kept: without mmap, llama.cpp turns its lazy reads off on an integrated GPU and would read the model's {gb} "
-                            "per-layer embedding table into RAM at start (LAUNCHER-1010)")
+                            "per-layer embedding table into RAM at start")
         return None, (f"moe-cache: note: --load-mode {load_mode or 'auto'} on an integrated GPU: llama.cpp turns its lazy reads off, so the model's {gb} per-layer "
                       "embedding table is read into RAM at start; --load-mode mmap keeps it in the file")
     return None, f"moe-cache: the model's {gb} per-layer embedding table stays in the file: llama.cpp reads its rows when a token needs them (lazy, not prefetched at start)"
@@ -1090,7 +1090,7 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
         # break even on decode; the best it was ever measured is +29 % (v0.3.8 laptop band, not reproduced on the release code), so a plan that moves more layers than that runs stock
         say(f"moe-cache: the model nearly fits the GPU: stock llama-server keeps {ncmoe} expert layers on the CPU, the plugin would keep {ncmoe_p} (room for its long-prompt block), "
             f"more than its expert executor can make up (a launcher threshold, not a speed claim): plain llama-server runs it (--always-plugin keeps the plugin)"
-            + (f"; the plugin's own plan won on our PC only up to {ENGPICK_MAX_RATIO:g}x the CPU layers (7 vs 4, LAUNCHER-1675), this one is "
+            + (f"; the plugin's own plan won on our PC only up to {ENGPICK_MAX_RATIO:g}x the CPU layers (7 vs 4), this one is "
                + (f"{a.floor_counts[1]} vs {a.floor_counts[0]}" if getattr(a, "floor_counts", None) and None not in a.floor_counts else "not compared with llama.cpp's plan") + ": not measured"
                if getattr(a, "floor_old_nearly", False) else ""))
         return None
@@ -1755,7 +1755,7 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
             # owner 2026-12-06 "only when the file fits RAM": the plugin decides (the smallest of its RAM cap, physical RAM minus its margin and the limit the cache is sized under),
             # so the launcher does not predict it: the two could disagree (critic 2026-12-06, --max-ram 0, caps above physical RAM)
             say(f"moe-cache: expert read-ahead: the cache's warm-start experts (from the usage profile {profile}) are asked for from the system in the background while the model loads (a hint) when the model file fits "
-                "the RAM limit; the plugin prints its decision (built, not measured at this version: LAUNCHER-1396); MOE_CACHE_PREFETCH_EXPERTS=0 turns it off; --exact passes 0 unless you set "
+                "the RAM limit; the plugin prints its decision (built, not measured at this version); MOE_CACHE_PREFETCH_EXPERTS=0 turns it off; --exact passes 0 unless you set "
                 "MOE_CACHE_PREFETCH_EXPERTS yourself (your value wins)")
     cap = machine.mem_cap()
     if a.max_ram:
@@ -1772,7 +1772,7 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
         say(f"moe-cache: --peers is a PROTOTYPE: this server shares {(cap or 0) / 2**30:.1f} GiB with every moe-cache server that names {peers_dir}; not run with two real servers yet (docs/reference/platforms.md)")
     if cap:
         say(f"moe-cache: memory cap {cap / 2**30:.1f} GiB ({cap / 1e9:.1f} GB) for the whole server (" + ("--max-ram" if a.max_ram else "MOE_CACHE_MAX_RAM_GB" if os.environ.get("MOE_CACHE_MAX_RAM_GB")
-            else "RAM available now minus the reserve for your programs, at least max(4 GiB, the cache size); LAUNCHER-1249, passed to the plugin" if limit_env[0] is not None
+            else "RAM available now minus the reserve for your programs, at least max(4 GiB, the cache size), passed to the plugin" if limit_env[0] is not None
             else "physical RAM minus max(4 GiB, 12.5 %)") + "; --max-ram GB changes it)")
         if a.ram and float(a.ram) * 1e9 > cap:
             say(f"moe-cache: --ram {a.ram} GB is above the memory cap: the cap ({cap / 1e9:.1f} GB) wins", err=True)
@@ -1867,7 +1867,7 @@ def mtp_dense_stage(a, extra, ctx, ls, machine, mtp_list, dense):
         on = dense_gpu_fit_pair(a, a.model, ctx, machine, skip_mtp=False, rule=rule, swa_full=swa_full_in(extra), n_seq=np_in(extra))
         off = dense_gpu_fit_pair(a, a.model, ctx, machine, skip_mtp=mtp_layer_skipped(ls, off_extra, machine), rule=rule, swa_full=swa_full_in(extra), n_seq=np_in(extra))
         if not on or not off:
-            say("moe-cache: MTP on (dense): the GPU fit of this model is not known here, so the per-machine forecast cannot weigh it (LAUNCHER-1641); --no-mtp turns it off")
+            say("moe-cache: MTP on (dense): the GPU fit of this model is not known here, so the per-machine forecast cannot weigh it; --no-mtp turns it off")
             return mtp_list
         dub = arg_after(extra, "--spec-draft-n-ubatch")
         draft_gib = mtp_draft_estimate_mib(a.model, ctx, int(dub) if str(dub or "").isdigit() else int(getattr(a, "plan_ub", None) or 512), floor=False,
@@ -1884,7 +1884,7 @@ def mtp_dense_stage(a, extra, ctx, ls, machine, mtp_list, dense):
         fc = dict(fc, on=rule["on"], rule=rule)
         say(mtp_rule_line(rule))
     else:
-        say(f"moe-cache: MTP: not decided by the per-machine rule (LAUNCHER-1641): under {MTP_RULE_DENSE_RAM * 100:.0f} % of the model runs from system RAM without MTP; "
+        say(f"moe-cache: MTP: not decided by the per-machine rule: under {MTP_RULE_DENSE_RAM * 100:.0f} % of the model runs from system RAM without MTP; "
             "the forecast from our PC's and an outside tester's constants is used")
         say(mtp_forecast_line(fc, ctx, True))
     a.mtp_forecast = fc
@@ -2095,7 +2095,7 @@ def mtp_fit_stage(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_byte
         if rule is not None:
             say(mtp_rule_line(rule))
         else:
-            say("moe-cache: MTP: not decided by the per-machine rule (LAUNCHER-1641): " + (fc["parts"] if not t_off or tuned.get("gpu_cache_mib") or t_off.get("gpu_cache_mib")
+            say("moe-cache: MTP: not decided by the per-machine rule: " + (fc["parts"] if not t_off or tuned.get("gpu_cache_mib") or t_off.get("gpu_cache_mib")
                 else "the model's expert layer count is not known") + "; the forecast from our PC's constants is used")
             say(mtp_forecast_line(fc, ctx, False))
         if fc["on"] or not t_off:
@@ -2205,7 +2205,7 @@ def fast_env_stage(a, env, stock, model, machine):
         say("moe-cache: --fast=kv: q8_0 KV cache only (every expert is computed; KL about 0.005-0.012 against stock, output no longer identical; users report lower quality with an 8-bit KV cache on Qwen3.8-Flash-Next)")
     elif a.fast and getattr(a, "exec_guard", False):
         say("moe-cache: --fast: no expert is skipped for this model: skipping runs in the plugin's CPU executor, which is off here (its experts carry per-expert "
-            "scales, ENGINE-1652); the output stays as without --fast")
+            "scales); the output stays as without --fast")
     elif a.fast:
         env.append(("MOE_CACHE_ROUTE", "skip"))
         if a.fast == "2":
@@ -3202,14 +3202,14 @@ def exec_user_warning(model, lib, stock, extra=(), a=None):
     if scale_state(model, extra, a) == "none" or lib_has_scale_pack(lib):
         return None
     return (f"moe-cache: WARNING: your MOE_CACHE_EXEC={v} keeps the plugin's CPU executor on for this model, whose experts carry per-expert scales: "
-            "the executor never applies them, so the expert layers it computes give wrong answers with this plugin build (ENGINE-1652); unset it")
+            "the executor never applies them, so the expert layers it computes give wrong answers with this plugin build; unset it")
 
 
 def exec_guard_line(unknown=False):
     """The executor's own line, when the block is not part of it (your MOE_CACHE_GPU_MIN_TOKENS, or --cpu-only: E1, E3)."""
     why = ("this model's tensor table could not be read, so whether its experts carry per-expert scales is unknown: off to be safe"
            if unknown else "its experts carry per-expert scales, which the executor never applies")
-    return (f"moe-cache: the plugin's CPU executor is off for this model (MOE_CACHE_EXEC=0): {why} (ENGINE-1652); llama.cpp's own CPU kernels compute "
+    return (f"moe-cache: the plugin's CPU executor is off for this model (MOE_CACHE_EXEC=0): {why}; llama.cpp's own CPU kernels compute "
             "the experts (decode speed with them not measured); a MOE_CACHE_EXEC you set wins")
 
 
@@ -3234,8 +3234,8 @@ def scale_guard_line(a=None, n_cpu_side=True, unknown=False, exec_off=True):
     cost = "prompt batches of the experts on the CPU side run on the CPU and are slower" if n_cpu_side else "no expert is on the CPU side, so nothing is slower"
     hyb = "; --hybrid's GPU bank is off too (it has the same flaw)" if getattr(a, "hybrid", False) else ""
     why = ("this model's tensor table could not be read, so whether its experts carry per-expert scales, which this plugin build reads wrongly on the GPU "
-           "is unknown: off to be safe (ENGINE-1652)") if unknown else \
-          "its experts carry per-expert scales, which this plugin build reads wrongly on the GPU (ENGINE-1652)"
+           "is unknown: off to be safe") if unknown else \
+          "its experts carry per-expert scales, which this plugin build reads wrongly on the GPU"
     ex = "; the plugin's CPU executor is off too (MOE_CACHE_EXEC=0: it drops the scales; llama.cpp's own CPU kernels run the experts, decode speed with them not measured)" if exec_off else ""
     return f"moe-cache: long-prompt GPU block off for this model (MOE_CACHE_GPU_MIN_TOKENS=0): {why}{hyb}{ex}; {cost}; a MOE_CACHE_GPU_MIN_TOKENS you set wins"
 
@@ -3250,7 +3250,7 @@ def scale_guard_warning(model, lib, stock, extra=(), a=None):
     if scale_state(model) == "none" or lib_has_scale_pack(lib):
         return None
     return (f"moe-cache: WARNING: your MOE_CACHE_GPU_MIN_TOKENS={v} keeps the long-prompt GPU block on for this model, whose experts carry per-expert scales "
-            "on which this plugin build gives wrong answers (ENGINE-1652); unset it, or set MOE_CACHE_GPU_PACK=0 as well")
+            "on which this plugin build gives wrong answers; unset it, or set MOE_CACHE_GPU_PACK=0 as well")
 
 
 def scale_guard_note(model, lib, stock, extra=(), a=None):
@@ -3589,7 +3589,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
                     if fit == 0 and room > 0:
                         say(f"moe-cache: prompt cache {cram} -> 0 MiB: Windows' free commit leaves room for {room} MiB, and a {MIN_CACHED_TOKENS // 1024}k-token (with its {CKPT_PER_PROMPT} checkpoints) "
                             f"conversation already needs about {int(min_state)} MiB, so a cache that small would keep nothing (llama-server skips a saved state "
-                            "bigger than its cache; LAUNCHER-1473)", err=True)
+                            "bigger than its cache)", err=True)
                     else:
                         say(f"moe-cache: prompt cache {cram} -> {fit} MiB so llama-server stays inside Windows' free commit (other programs hold the rest)", err=True)
                     cram = str(fit)
@@ -3605,9 +3605,9 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
     ck_off = "--no-ckpt-reserve" if getattr(a, "no_ckpt_reserve", False) else "MOE_CACHE_CKPT_RESERVE=0" if ck_env in ("0", "false", "no", "off") else None
     ck = ckpt[0] if (ckpt and a.agent and not ck_off) else 0
     # critic 2eac1dfd C4: the plan file shows the reserve (setting ckpt_reserve_mib), on or off and why
-    a.ckpt_reserve_row = (None if stock else (ck, "constant", f"{ckpt[1]} checkpoints of about {ckpt[2]:.0f} MiB at this context, from the model's header (agent mode; LAUNCHER-1650)") if ck
+    a.ckpt_reserve_row = (None if stock else (ck, "constant", f"{ckpt[1]} checkpoints of about {ckpt[2]:.0f} MiB at this context, from the model's header (agent mode)") if ck
                           else (0, "user", f"{ck_off}: agent mode keeps its old 1 GiB") if (ckpt and a.agent and ck_off)
-                          else (0, "constant", "not agent mode: llama-server's checkpoints are not reserved (critic d76e9601 N1)") if ckpt
+                          else (0, "constant", "not agent mode: llama-server's checkpoints are not reserved") if ckpt
                           else (0, "constant", "no checkpoint size for this model (no window layers or recurrent state in its header)"))
     if ckpt and a.agent and ck_off and not stock:          # LAUNCHER-1650 (rule 6): the reserve's own off flag
         say(f"moe-cache: context checkpoints: no host RAM kept free for them ({ck_off}): agent mode keeps its old 1 GiB; up to {ckpt[1]} checkpoints "
@@ -3616,7 +3616,7 @@ def prompt_cache_stage(a, extra, env, ls, machine, win, dry, state_parts=None, c
         a.ckpt_reserve = ckpt
         say(f"moe-cache: context checkpoints: up to {ckpt[1]} per conversation, about {ckpt[2]:.0f} MiB each at this context (the model's "
             f"window layers and recurrent state, from its header): {ck / 1024:.2f} GiB of host RAM kept free for them before the expert cache is sized "
-            f"(they grow inside the same memory limit; LAUNCHER-1650). -- --ctx-checkpoints N changes how many")
+            f"(they grow inside the same memory limit). -- --ctx-checkpoints N changes how many")
     if cram is not None and re.fullmatch(r"[0-9-]+", cram):
         env.append(("MOE_CACHE_HOST_RESERVE_MIB", str(host_reserve_mib(cram, a.agent, ck))))
     elif a.agent or ck:
@@ -5077,7 +5077,7 @@ def handover_switch():
 
 HANDOVER_NO_PROBE_WHY = "the card could not be isolated (no device probe result)"
 HANDOVER_NVIDIA_RE = re.compile(r"nvidia|geforce|quadro|tesla", re.I)
-HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server hung at its first request with the hand-over on, on our one test laptop (ENGINE-1673: RTX 4060, "
+HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server hung at its first request with the hand-over on, on our one test laptop (RTX 4060, "
                        "Linux, NVIDIA driver 620.85, Qwen4-35B-A3B UD-IQ3_XXS at 64k: 7 of 8 starts hung with it on, 4 of them knob-screen arms; 6 of 6 answered with it off). "
                        "Other NVIDIA drivers and Windows are not tested either way. Off until that is fixed; MOE_CACHE_HANDOVER=1 turns it on anyway")
 
