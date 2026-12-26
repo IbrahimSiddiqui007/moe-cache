@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LAUNCHER-1823 probe (windows.yml, temporary, always exits 0): which way of running the launcher's Python from a .bat avoids cmd.exe's
 "Terminate batch job (Y/N)?" after one Ctrl+Break. Each variant: a .bat in a temp folder runs a tiny Python child that takes Ctrl+Break as Ctrl-C
-(as moe_cache.py does) and exits 0; cmd /d /c runs the .bat in its own process group; one CTRL_BREAK_EVENT; then it reports whether the prompt was
+(as moe_cache.py does, waiting in short steps: one long time.sleep would hold the handler back until it returns) and exits 0; cmd /d /c runs the .bat in its own process group; one CTRL_BREAK_EVENT; then it reports whether the prompt was
 printed, whether cmd.exe ended by itself within 20 s (stdin an open, unanswered pipe unless the variant says otherwise) and cmd.exe's exit code."""
 import os, signal, subprocess, sys, tempfile, threading, time
 
@@ -14,7 +14,7 @@ open(child, "w").write(
     "import os, signal, sys, time\n"
     "signal.signal(signal.SIGBREAK, signal.default_int_handler)\n"
     "open(%r, 'w').close()\n"
-    "try:\n    time.sleep(120)\nexcept KeyboardInterrupt:\n    print('child: stopped', flush=True)\n    sys.exit(0)\n" % ready)
+    "try:\n    for _ in range(1200):\n        time.sleep(0.1)\nexcept KeyboardInterrupt:\n    print('child: stopped', flush=True)\n    sys.exit(0)\n" % ready)
 PY = sys.executable
 V = {
     "plain": '@echo off\r\n"%s" "%s"\r\n' % (PY, child),
