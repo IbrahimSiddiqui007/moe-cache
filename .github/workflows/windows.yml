@@ -302,13 +302,15 @@ jobs:
           $h = (Get-FileHash -Algorithm SHA256 "$rel\$zipName").Hash.ToLower()
           Set-Content -Encoding ascii "$rel\SHA256SUMS-windows" "$h  $zipName"
           $saved = $env:Path
-          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"   # not SystemRoot itself: the py launcher installs py.exe there
           Remove-Item Env:MOE_CACHE_PYTHON -ErrorAction SilentlyContinue
           try {
             foreach ($p in 'py', 'python', 'python3') {
               & where.exe $p 2>$null | Out-Null
               if ($LASTEXITCODE -eq 0) { throw "own Python: $p is still on the PATH; this step must run with no Python" }
             }
+            # where.exe reads the PATH only; also make sure no Store alias folder (WindowsApps) is on it
+            if ($env:Path -match '(?i)WindowsApps') { throw "own Python: a WindowsApps alias folder is on the PATH" }
             $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\install.ps1" -Version 0.0.0-ci -BaseUrl $rel -Root $root -NoPath 2>&1) -join "`n"
             $rc = $LASTEXITCODE
             Write-Host $out
