@@ -68,10 +68,23 @@ jobs:
       - name: LLVM OpenMP's licence put in the build cache before the configure (TOOLS-1825; llama.cpp downloads it once from raw.githubusercontent otherwise)
         shell: bash
         run: tools/ci/seed_openmp_license.sh llama.cpp llama.cpp/build x64
+      - name: LLVM OpenMP's libomp from the pinned LLVM installer, fetched with retries before the configure (TOOLS-1826; llama.cpp downloads the installer once otherwise)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: tools/ci/prefetch_openmp.sh llama.cpp llama.cpp/build x64
       - run: choco install ninja
       - name: Install LLVM 22.1.8 (llama.cpp's GGML_OPENMP_FETCH wants Clang 22.x on Windows, as its own release.yml does at this pin)
         run: |
-          choco install llvm --version=22.1.8
+          # TOOLS-1826: up to 3 tries, 30 s apart (one failed fetch from the package host would fail the job)
+          $ok = $false
+          foreach ($i in 1..3) {
+            choco install llvm --version=22.1.8 -y
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Host "choco install llvm: try $i of 3 failed (exit $LASTEXITCODE)"
+            if ($i -lt 3) { Start-Sleep -Seconds 30 }
+          }
+          if (-not $ok) { Write-Host "::error::choco install llvm --version=22.1.8 failed 3 times"; exit 1 }
           echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
       - name: Build
         shell: cmd
