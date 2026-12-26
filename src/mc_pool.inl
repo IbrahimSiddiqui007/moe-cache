@@ -301,22 +301,30 @@ struct exec_pool_t {
             th.emplace_back([this, cpu, home] {
                 mcthr::mark_own();
 #if defined(__linux__)
+                bool pinned = false;      // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core
                 if (cpu >= 0 && cpu < CPU_SETSIZE) {
                     cpu_set_t set;
                     CPU_ZERO(&set);
                     CPU_SET(cpu, &set);
-                    sched_setaffinity(0, sizeof(set), &set);
+                    pinned = sched_setaffinity(0, sizeof(set), &set) == 0;     // the thread is moved before the call returns
                 }
 #elif defined(_WIN32)
+                bool pinned = false;
                 if (cpu >= 0 && cpu < 64) {
-                    SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu);   // processor group 0 only
+                    pinned = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu) != 0;   // processor group 0 only
+                    if (pinned) {
+                        SwitchToThread();     // so the thread is surely on that CPU before its type is read
+                    }
                 }
+#else
+                const bool pinned = false;
 #endif
 #if defined(MC_X86_KERNELS)
-                if (cpu >= 0) {
-                    t_core_kind = (int) fastk3::core_kind_now();     // ENGINE-1773: pinned, so the type of this one core (the move to it is immediate)
+                if (pinned) {
+                    t_core_kind = (int) fastk3::core_kind_now();     // ENGINE-1773: the type of this one core
                 }
 #endif
+                (void) pinned;
                 static const int spin_limit = [] {
                     const char * e = getenv("MOE_CACHE_POOL_SPIN");
                     int v = e && *e ? atoi(e) : 40000;
