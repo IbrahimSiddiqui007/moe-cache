@@ -110,6 +110,12 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(kit, "python", "VERSION"), "w").write("..\\..\\x\r\n")
     check(od_.installed_kit_python(kit) is None, "installed_kit_python: a VERSION that is not a Python version is not used (no path from it)")
 
+bat = open(os.path.join(HERE, "bin", "moe-cache-ui.bat"), encoding="utf-8").read()
+for name, txt in (("the shim", ps), ("moe-cache-ui.bat", bat)):
+    i = txt.index('set "PY=%MOE_CACHE_PYTHON%"')
+    check('if defined PY set "PY=%PY:"=%"' in txt[i:i + 400] and 'if defined PY set "PY="%PY%""' in txt[i:i + 400],
+          f"{name}: MOE_CACHE_PYTHON is unquoted then quoted (a path with a space runs; critic a72f8541 F1)")
+check(".Trim().Trim('\"')" in ps[ps.index("function Find-Python"):ps.index("function Find-Python") + 1500], "install.ps1 Find-Python: quotes typed into MOE_CACHE_PYTHON are taken off")
 import moe_cache_update as up_  # noqa: E402
 with tempfile.TemporaryDirectory() as d:
     lay = {"kind": "windows", "root": d}
@@ -120,8 +126,8 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(inst, ".moe-cache-complete"), "w").write("3.15.3")
     check(up_.new_python(lay) == os.path.join(inst, "python.exe"), "update: the new kit's modules are imported with the new kit's own Python")
     check(up_.new_python({"kind": "linux"}) == sys.executable, "update: Linux keeps the running Python")
-    os.environ["MOE_CACHE_PYTHON"] = sys.executable
-    check(up_.new_python(lay) == sys.executable, "update: with MOE_CACHE_PYTHON set the check runs on that Python, as the command does")
+    os.environ["MOE_CACHE_PYTHON"] = '"C:\\Program Files\\Py\\python.exe"'
+    check(up_.new_python(lay) == "C:\\Program Files\\Py\\python.exe", "update: with MOE_CACHE_PYTHON set the check runs on that Python (typed quotes off), as the command does")
     del os.environ["MOE_CACHE_PYTHON"]
 
 print("win_kit_python tests: all passed" if not fails else f"win_kit_python tests: {fails} FAILED")

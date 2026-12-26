@@ -76,7 +76,7 @@ function Same-Dir([string]$a, [string]$b) { return ([Environment]::ExpandEnviron
 function Find-Python {
     # MOE_CACHE_PYTHON, then the py launcher, then a python.exe that really runs (the one Windows ships without Python only opens the Store)
     $cands = @()
-    if ($env:MOE_CACHE_PYTHON) { $cands += , @($env:MOE_CACHE_PYTHON) }
+    if ($env:MOE_CACHE_PYTHON) { $cands += , @($env:MOE_CACHE_PYTHON.Trim().Trim('"')) }   # quotes typed into the value are not part of the path
     foreach ($n in 'py', 'python') {
         $c = Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($c) { if ($n -eq 'py') { $cands += , @($c.Source, '-3') } else { $cands += , @($c.Source) } }
@@ -334,6 +334,9 @@ function Install-MoeCache {
         'setlocal',
         'set "KIT=%~dp0..\kit"',
         'set "PY=%MOE_CACHE_PYTHON%"',
+        'rem a path with a space (C:\Program Files\...) runs only quoted; quotes the user typed into the value are taken off first',
+        'if defined PY set "PY=%PY:"=%"',
+        'if defined PY set "PY="%PY%""',
         'if defined PY goto run',
         'rem the kit''s own Python (PACKAGING-1753): the installed copy in ..\python\<VERSION>, then the kit''s python\; your Python only through MOE_CACHE_PYTHON',
         'set "PYV="',

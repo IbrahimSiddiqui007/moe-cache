@@ -560,7 +560,7 @@ def port_busy(port):
 
 
 def python_cmd():
-    return os.environ.get("MOE_CACHE_PYTHON") or sys.executable or "python3"
+    return os.environ.get("MOE_CACHE_PYTHON", "").strip().strip('"') or sys.executable or "python3"     # quotes typed into the value are not part of the path
 
 
 _JOB = None   # Windows job object: kept open for the launcher's lifetime; closing it (the launcher exits or is killed) kills llama-server

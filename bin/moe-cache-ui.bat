@@ -18,6 +18,9 @@ if /i [%1]==[--shortcut] goto shortcut
 if /i [%1]==["--shortcut"] goto shortcut
 
 set "PY=%MOE_CACHE_PYTHON%"
+rem a path with a space (C:\Program Files\...) runs only quoted; quotes the user typed into the value are taken off first
+if defined PY set "PY=%PY:"=%"
+if defined PY set "PY="%PY%""
 if defined PY goto have_python
 rem PACKAGING-1753: the kit's own Python. install.ps1 copies the kit's python\ to <install root>\python\<VERSION>\ (outside kit\, so an update can swap kit\
 rem while it runs) and marks it complete last; a kit run in place (zip, scoop, winget) uses its own python\. Your Python wins only through MOE_CACHE_PYTHON.

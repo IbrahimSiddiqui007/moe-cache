@@ -346,6 +346,14 @@ jobs:
             $v2 = (& $shim --version 2>&1) -join "`n"
             if ($LASTEXITCODE -ne 0 -or $v2 -notmatch '^moe-cache ') { throw "own Python: without the installed copy the command does not fall back to the kit's python\ ($LASTEXITCODE): $v2" }
             Rename-Item "$root\python.off" "python"
+            # MOE_CACHE_PYTHON with a space in its path (like C:\Program Files\...), as typed and with quotes typed in: the command runs on it
+            New-Item -ItemType Junction -Path "$env:RUNNER_TEMP\own py space" -Target $root | Out-Null
+            foreach ($val in @("$env:RUNNER_TEMP\own py space\python\$ver\python.exe", "`"$env:RUNNER_TEMP\own py space\python\$ver\python.exe`"")) {
+              $env:MOE_CACHE_PYTHON = $val
+              try { $v3 = (& $shim --version 2>&1) -join "`n"; $rc3 = $LASTEXITCODE } finally { Remove-Item Env:MOE_CACHE_PYTHON }
+              if ($rc3 -ne 0 -or $v3 -notmatch '^moe-cache ') { throw "own Python: MOE_CACHE_PYTHON=$val (a path with a space) does not run the command ($rc3): $v3" }
+            }
+            [IO.Directory]::Delete("$env:RUNNER_TEMP\own py space")   # the junction only, not what it points to
             # uninstall removes the installed copy
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\install.ps1" -Uninstall -Root $root -NoPath 2>&1 | Write-Host
             if (Test-Path "$root\python") { throw "own Python: uninstall left $root\python" }
