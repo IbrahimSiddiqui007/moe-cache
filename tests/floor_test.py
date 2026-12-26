@@ -94,6 +94,10 @@ def floor_violations(p, s, opts, extra):
     cap = env.get("MOE_CACHE_GPU_BLOCK_CAP_MIB")
     if cap is not None and int(cap) < HEADROOM_MIN:
         bad.append(f"block cap {cap} MiB under the plugin's {HEADROOM_MIN} MiB headroom")
+    # LAUNCHER-1728: under the floor a block cap is at least the share of the block's full room where it pays, else the block is off
+    blk = next((r.get("value") for r in (p.get("inputs") or []) if isinstance(r, dict) and r.get("setting") == "long_prompt_block_mib"), None)
+    if cap is not None and blk and (p.get("floor") or {}) and not (p.get("floor") or {}).get("block_off") and int(cap) < int(gguf_plan.floor_block_pays_share() * float(blk)):
+        bad.append(f"block cap {cap} MiB under {gguf_plan.floor_block_pays_share():.0%} of the block's {blk} MiB room (LAUNCHER-1728)")
     if (p.get("floor") or {}).get("block_off") and not (env.get("MOE_CACHE_GPU_MIN_TOKENS") == "0" and "long-prompt GPU block off" in text):
         bad.append("the floor switched the block off but the env or the floor line does not show it")
     k, ks = kv(c), kv(cs)
@@ -270,6 +274,10 @@ def main():
         out = dict(bcs([], t15, False, None, "14", False, [], []))
         check("MOE_CACHE_GPU_BLOCK_CAP_MIB" not in out, "a stage that moved --n-cpu-moe off the planner's count still drops the cap (as before)")
         check(lpt.mc.BLOCK_HEADROOM_MIN_MIB_LAUNCHER == HEADROOM_MIN, "the launcher's copy of the block headroom is mchead::MIN too")
+        for v, want in (("", gguf_plan.FLOOR_BLOCK_PAYS_SHARE), ("0", 0.0), ("0.25", 0.25), ("7", 1.0), ("-1", 0.0), ("nan", gguf_plan.FLOOR_BLOCK_PAYS_SHARE), ("x", gguf_plan.FLOOR_BLOCK_PAYS_SHARE)):
+            os.environ["MOE_CACHE_FLOOR_BLOCK_SHARE"] = v
+            check(gguf_plan.floor_block_pays_share() == want, f"LAUNCHER-1728: MOE_CACHE_FLOOR_BLOCK_SHARE={v!r} gives {want} ({gguf_plan.floor_block_pays_share()})")
+        os.environ.pop("MOE_CACHE_FLOOR_BLOCK_SHARE", None)
         check(HEADROOM_MIN == gguf_plan.BLOCK_HEADROOM_MIN_MIB == 128, f"B1: the planner's block headroom ({gguf_plan.BLOCK_HEADROOM_MIN_MIB} MiB) is the plugin's mchead::MIN ({HEADROOM_MIN} MiB)")
         offs = [r for r in rows if r[3] == "ok"]
         p, _ = plan_json("win", ["--ram", "12"], [], model, tmp)
