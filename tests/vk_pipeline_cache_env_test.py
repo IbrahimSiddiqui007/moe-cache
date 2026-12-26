@@ -117,5 +117,43 @@ check("--no-vk-pipeline-cache" in mb.plan_argv("m.gguf", "ls", None, 65536, []),
 for f in ("tools/prefill_ab.py", "tools/agent_bench_pair.sh", "tools/conversation_bench_pair.sh", "tools/agent_bench_pair.ps1", "tools/conversation_bench_pair.ps1"):
     src = open(os.path.join(HERE, "..", f), encoding="utf-8").read()
     check("--no-vk-pipeline-cache" in src, f"{f}: its launcher arms pass --no-vk-pipeline-cache")
+# PATCH-1674 G4: a kit with 0110 but no Vulkan device in llama-server's own list gets no folder and says so; an unknown list keeps the old behaviour
+check(mc.vk_devices_listed("Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4060 (8188 MiB, 7900 MiB free)\n") is True, "device list with Vulkan0: True")
+check(mc.vk_devices_listed("Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7900 MiB free)\n") is False, "device list with only CUDA0: False")
+check(mc.vk_devices_listed("") is None and mc.vk_devices_listed(None) is None and mc.vk_devices_listed("Available devices:\n") is None, "no list or an empty list: None (not known)")
+os.environ.pop("GGML_VK_PIPELINE_CACHE_DIR", None)
+open(NOTE, "w").write("llama.cpp b13565 + moe-cache patches 0004,0020,0108,0110 built in, switches all off\n")     # the kit with 0110 again (cases above changed it)
+_ga = mc.parse_server
+def _no_vk(argv):
+    a, x, y = _ga(argv); a.vk_devices = False; return a, x, y
+mc.parse_server = _no_vk
+check(get([], ls=PL) == [] and len(lines()) == 1 and "not used (this llama-server lists no Vulkan device)" in lines()[0], "a kit with 0110 and no Vulkan device: no folder, one 'not used' line")
+mc.parse_server = _ga
+check(get([], ls=PL) == [WANT], "vk_devices not set (no list read): used as before")
+# PATCH-1670: the sweep of files of older drivers, and PATCH-1674 G2: a .write-test-* file left by a killed start
+import time as _t
+SW = os.path.join(T, "sweep"); os.makedirs(SW)
+NOW = _t.time(); DAY = 86400
+U1, U2 = "a" * 32, "b" * 32
+def mk(n, age_days):
+    pth = os.path.join(SW, n); open(pth, "w").write("x"); os.utime(pth, (NOW - age_days * DAY, NOW - age_days * DAY)); return pth
+new_nv = mk("ggml-vk-10de-28e0-00000101-%s.cache" % U1, 1)            # current NVIDIA driver
+old_nv = mk("ggml-vk-10de-28e0-00000100-%s.cache" % U2, 40)           # older driver, 40 days: goes
+mid_nv = mk("ggml-vk-10de-28e0-000000ff-%s.cache" % U2, 10)           # older driver, 10 days: stays (under 30)
+intel = mk("ggml-vk-8086-a7a0-00000001-%s.cache" % U1, 90)            # the only file of another card, 90 days: stays (newest of its card)
+other = mk("notes.txt", 400)                                          # not 0110's: stays
+wt_old = mk(".write-test-abc", 1)                                     # a killed start's test file, a day old: goes
+wt_new = os.path.join(SW, ".write-test-now"); open(wt_new, "w").write("x")   # one being written now: stays
+gone = sorted(mc.vk_pipeline_cache_sweep(SW, now=NOW))
+check(gone == sorted([os.path.basename(old_nv), os.path.basename(wt_old)]), "sweep removes only an older driver's file over 30 days and an old .write-test file (%s)" % gone)
+check(all(os.path.exists(x) for x in (new_nv, mid_nv, intel, other, wt_new)), "sweep keeps the newest file per card, a recent older one, another card's only file, other files and a fresh test file")
+if os.name != "nt":
+    os.symlink(new_nv, os.path.join(SW, "ggml-vk-10de-28e0-00000001-%s.cache" % U2))
+    check(sorted(mc.vk_pipeline_cache_sweep(SW, now=NOW + 100 * DAY)) == sorted([os.path.basename(mid_nv), ".write-test-now"]) and os.path.exists(new_nv), "sweep never follows or removes a link; the newest real file stays")
+check(mc.vk_pipeline_cache_sweep(os.path.join(T, "no-such")) == [], "sweep of a missing folder: nothing, no error")
+import launcher_src  # noqa: E402
+_src = launcher_src.read_launcher_src()
+check("a.vk_devices = vk_devices_listed(dev_listing)" in _src and _src.index("a.vk_devices = vk_devices_listed(dev_listing)") < _src.index("    vk_pipeline_cache_stage(a, ls, env, cmd, machine, dry)"),
+      "the launch sets a.vk_devices from the server's own device list before the pipeline cache stage")
 print("FAIL" if FAILS else "PASS", "vk_pipeline_cache_env_test")
 sys.exit(1 if FAILS else 0)

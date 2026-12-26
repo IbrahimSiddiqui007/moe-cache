@@ -4680,6 +4680,54 @@ def vk_pipeline_cache_private_dir(d, windows=None, make=True):
         return f"{d} cannot be used: {e.strerror or e}"
 
 
+VK_CACHE_NAME_RE = re.compile(r"^ggml-vk-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{8})-([0-9a-f]{32})\.cache$")
+VK_CACHE_OLD_DAYS = 30                      # a file for an older driver of the same card goes after this many days without a save (a value of ours)
+VK_WRITE_TEST_OLD_S = 3600                  # a .write-test-* file of a start killed between write and remove (PATCH-1674 G2)
+
+
+def vk_pipeline_cache_sweep(d, now=None):
+    """PATCH-1670 (critic f6b8e5f1 F8): patch 0110 writes one file per card and driver, ggml-vk-<vendor>-<device>-<driver>-<uuid>.cache, about 5-7 MB each, and never
+    removes the file of an older driver. Per card (vendor and device) the newest file stays; any other file of that card whose last save (mtime) is over 30 days old is
+    removed: after a driver update the old one is no longer loaded or saved. Files of another card, newer files, files that are not 0110's and links are left alone.
+    Also removes our own .write-test-* files over 1 h old (a start killed between write and remove, PATCH-1674 G2). Returns the names removed; never raises."""
+    now = time.time() if now is None else now
+    gone, cards = [], {}
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return gone
+    for n in names:
+        p = os.path.join(d, n)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        import stat as _stat
+        if not _stat.S_ISREG(st.st_mode):
+            continue
+        if n.startswith(".write-test-"):
+            if now - st.st_mtime > VK_WRITE_TEST_OLD_S:
+                try:
+                    os.remove(p)
+                    gone.append(n)
+                except OSError:
+                    pass
+            continue
+        m = VK_CACHE_NAME_RE.match(n)
+        if m:
+            cards.setdefault((m.group(1), m.group(2)), []).append((st.st_mtime, n, p))
+    for files in cards.values():
+        files.sort(reverse=True)
+        for mt, n, p in files[1:]:
+            if now - mt > VK_CACHE_OLD_DAYS * 86400:
+                try:
+                    os.remove(p)
+                    gone.append(n)
+                except OSError:
+                    pass
+    return gone
+
+
 def vk_pipeline_user_dir_note(d, windows=None):
     """PATCH-1648 (critic f6b8e5f1 F3): patch 0110 turns the cache off for a folder that is not the user's own or is writable by group or others (Linux, macOS). Say so at
     start for the user's own GGML_VK_PIPELINE_CACHE_DIR, so the reason is not only in the server log. '' = nothing to add."""
@@ -4719,6 +4767,9 @@ def vk_pipeline_cache_stage(a, ls, env, cmd=None, machine=None, dry=False):
     if dev == "none":
         say("moe-cache: Vulkan pipeline cache: not used (--device none: no GPU device)")
         return None
+    if getattr(a, "vk_devices", None) is False:
+        say("moe-cache: Vulkan pipeline cache: not used (this llama-server lists no Vulkan device)")      # PATCH-1674 G4: a kit with 0110 but no Vulkan backend
+        return None
     if getattr(a, "exact", False) or getattr(a, "no_vk_pipeline_cache", False):
         say("moe-cache: Vulkan pipeline cache: off (" + ("--exact" if getattr(a, "exact", False) else "--no-vk-pipeline-cache") + "): llama.cpp compiles its GPU pipelines again in the first request of each start")
         return None
@@ -4727,6 +4778,11 @@ def vk_pipeline_cache_stage(a, ls, env, cmd=None, machine=None, dry=False):
     if why:
         say(f"moe-cache: Vulkan pipeline cache: off ({why}); llama.cpp compiles its GPU pipelines again in the first request of each start")
         return None
+    if not dry:
+        gone = [n for n in vk_pipeline_cache_sweep(d) if n.endswith(".cache")]        # a left .write-test-* file goes without a line
+        if gone:
+            say(f"moe-cache: Vulkan pipeline cache: removed {len(gone)} old file(s) ({', '.join(gone[:4])}{', ...' if len(gone) > 4 else ''}): "
+                "a newer file for the same card has replaced each one, and it was not used for 30 days (a driver update makes a new file)")
     env.append(("GGML_VK_PIPELINE_CACHE_DIR", d))
     say(f"moe-cache: Vulkan pipeline cache: on (default): GPU pipelines compiled once are kept in {d} (GGML_VK_PIPELINE_CACHE_DIR"
         + ("; a dry run makes no folder" if dry else "") + "), so later starts answer the first request sooner "
@@ -6430,6 +6486,14 @@ def vulkan_listing(listing):
     """True when the server's own device list shows Vulkan devices and nothing else (LAUNCHER-1303 critic: where a looped model's relative-position bias is a dense buffer)."""
     kinds = re.findall(r"^\s+([A-Za-z]+)\d+: ", listing or "", re.M)
     return bool(kinds) and set(kinds) == {"Vulkan"}
+
+
+def vk_devices_listed(listing):
+    """PATCH-1674 G4: whether llama-server's own device list (--list-devices) names a Vulkan device: True / False, None when no list was read (the start then
+    keeps the old behaviour)."""
+    if not listing or not re.search(r"^\s+[A-Za-z]+\d+: ", listing, re.M):
+        return None
+    return bool(re.search(r"^\s+Vulkan\d+: ", listing, re.M))
 
 
 def loop_bias_dense(a, gpu=None):
@@ -8825,6 +8889,7 @@ def _launch_plan(a, extra, argv, machine):
     refusal = hybrid_cuda_refusal(a.hybrid, dev_listing, ls_build_cached(ls) if a.hybrid and ls else None)       # CACHE-1199
     if refusal:
         raise SystemExit(refusal)
+    a.vk_devices = vk_devices_listed(dev_listing)          # PATCH-1674 G4: True / False from the server's own list, None when no list was read
     a.vulkan_listing = vulkan_listing(dev_listing)          # LAUNCHER-1303 critic: a looped model's bias is counted only on Vulkan (loop_bias_dense)
     a.fa_off = flash_attn_off(extra)                         # DEFAULTS-1613: the compact-bias default (loop_compact_ub) needs flash attention: the compact bias exists only inside it
     gcache = default_gpu_cache_stage(a, extra, ls, machine, dev_listing, dense, method == "none (stock)", gcache, ncmoe_user)
