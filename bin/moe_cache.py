@@ -2958,7 +2958,7 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                 out.setdefault("drafts", {})[u] = m["draft_mib"]       # LAUNCHER-813: a draft measured at one -ub is used only at that -ub
                 if "draft_shared_compute_mib" in m:
                     out.setdefault("drafts_shared_compute", {})[u] = m["draft_shared_compute_mib"]       # LAUNCHER-1635: the draft's own compute if the plan turns the sharing off
-            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine", "buffer_gap", "buffer_forecast") if k in m}
+            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine", "buffer_gap", "buffer_forecast", "buffer_legacy") if k in m}
             if b.get("buffer_forecast") and getattr(a, "floor_twin", False):
                 # LAUNCHER-1784: the floor's stock twin is a bound to compare against, not a load: a margin that errs high would let our plan keep MORE CPU layers
                 # (a lenient floor), so the twin plans with the other engine's raw figure. Under-counting stock's buffer puts the twin's placement on the GPU-heavy

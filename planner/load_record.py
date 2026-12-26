@@ -534,6 +534,8 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
     bkey = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv))
     b = d["buffers"].get(bkey)
     other_engine = None
+    if b and not b.get("by_engine"):
+        out["buffer_legacy"] = True        # LAUNCHER-1784: a store from before the engines were kept apart: whose load it was is not known, so it is never scaled to another -ub
     if b and isinstance((b.get("by_engine") or {}).get(engine), dict):
         b = b["by_engine"][engine]                     # LAUNCHER-1688: this engine's own loads
     elif b and b.get("by_engine"):

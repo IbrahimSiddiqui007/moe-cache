@@ -2273,7 +2273,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         if not u or not new_build or rule or loop_n_head or loop_compact:      # an older build or a looped model: no scaling (as LAUNCHER-1382)
             return None
         own = {u0: v for u0, v in mbuf.items()
-               if u0 and u0 != u and v.get("compute_mib") and not any(v.get(k) for k in ("buffer_engine", "buffer_forecast", "buffer_gap", "from_build", "from_kv"))}
+               if u0 and u0 != u and v.get("compute_mib") and not any(v.get(k) for k in ("buffer_engine", "buffer_forecast", "buffer_gap", "from_build", "from_kv", "buffer_legacy"))}
         v, u0 = scaled_compute_mib(own, u)
         if v is None:
             return None
