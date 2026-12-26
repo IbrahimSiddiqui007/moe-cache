@@ -58,6 +58,13 @@ time.sleep(2)
 text = "\n".join(lines)
 check("stop asked (control page or on-demand listener)" in text, "the launcher said the stop line")
 check(plan is not None and not os.path.exists(plan), "its plan file is gone (atexit ran)")
+print("  diag lines: %s" % [l for l in lines if l.startswith("plan-diag") or "plan file" in l])
+if plan and os.path.exists(plan):
+    try:
+        cur = json.load(open(plan, encoding="utf-8"))
+        print("  plan file left: launcher_pid %s (launcher %d), mtime %.1f s after start" % (cur.get("launcher_pid"), p.pid, os.path.getmtime(plan) - t0))
+    except Exception as e:
+        print("  plan file left, unreadable: %r" % e)
 left = [k for k in kids if running(k)]
 check(not left, "no llama-server left (%s)" % left)
 if p.poll() is None or left:                 # cleanup of this test's own processes only, by PID

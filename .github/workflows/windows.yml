@@ -288,8 +288,8 @@ jobs:
       - name: "LAUNCHER-1765: the stop event ends a real launcher by itself (its plan file and llama-server gone), as the control page now stops it"
         run: |
           $env:GGUF = "$env:GITHUB_WORKSPACE\granite.gguf"; $env:LLAMA_SERVER = "$env:LLAMA_DIR\llama-server.exe"
-          python tests\lau1765_win_stop_live.py
-          if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1765 live stop test failed ($LASTEXITCODE)" }
+          $rcs = @(); foreach ($i in 1..3) { python tests\lau1765_win_stop_live.py; $rcs += $LASTEXITCODE; Write-Host "diag run $i rc $LASTEXITCODE" }
+          if (($rcs | Where-Object { $_ -ne 0 }).Count -gt 0) { throw "LAUNCHER-1765 live stop test failed in a diag run ($($rcs -join ','))" }
           python tests\lau1765_stop_test.py
 
       - name: bench-report from the kit (R2-1; real servers stock / moe-cache / moe-cache / stock, Granite fits so the plugin is forced, warm) and its test

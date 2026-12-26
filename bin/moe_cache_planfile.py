@@ -447,9 +447,19 @@ def sweep_dead(plans_dir, skip=None):
 
 def remove(path, rec):
     """Delete the file when it is still the one this launcher wrote (a newer server on the same port keeps its own)."""
+    import sys as _s                                   # TEMP diagnosis branch (LAUNCHER-1765, not for merge)
+    _s.stderr.write("plan-diag: remove entered pid %d path %s exists %s\n" % (os.getpid(), path, os.path.exists(path)))
     try:
         with open(path, encoding="utf-8") as f:
-            if json.load(f) == json.loads(json.dumps(rec)):
-                os.unlink(path)
-    except (OSError, ValueError):
-        pass
+            cur = json.load(f)
+        want = json.loads(json.dumps(rec))
+        eq = cur == want
+        diff = sorted(k for k in set(cur) | set(want) if cur.get(k) != want.get(k)) if isinstance(cur, dict) and isinstance(want, dict) else ["(not dicts)"]
+        _s.stderr.write("plan-diag: equal %s, differing top keys %s, file pid %s\n" % (eq, diff, cur.get("launcher_pid") if isinstance(cur, dict) else None))
+        if eq:
+            os.unlink(path)
+            _s.stderr.write("plan-diag: unlinked, exists now %s\n" % os.path.exists(path))
+    except BaseException as e:
+        _s.stderr.write("plan-diag: exception %r\n" % (e,))
+        if not isinstance(e, (OSError, ValueError)):
+            raise
