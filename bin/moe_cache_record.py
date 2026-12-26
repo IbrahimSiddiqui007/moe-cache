@@ -1146,7 +1146,6 @@ def settings_from(cmdline, env=None, log_lines=None, extra=None, model=None):
         n_layer, src["n_layer"] = lg["offload_total"] - 1, "server log (offloaded layers - 1)"
     else:
         mp = model or p["model"]
-        plugin_n_layer = False
         n_layer = _gguf_layers(mp) if mp and os.path.isfile(mp) else None
         if n_layer:
             src["n_layer"] = "GGUF header block_count of " + os.path.basename(mp)

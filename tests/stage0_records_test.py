@@ -63,7 +63,7 @@ st3b = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc16, model=g_i
 check(st3b["n_layer"] == 48 and st3b["gpu_expert_layers"] == 6 and "GGUF header" in st3b["fact_sources"]["n_layer"], f"TOOLS-1683: a plugin line saying 16 layers does not beat the header's 48 ({st3b['n_layer']}, {st3b['fact_sources']['n_layer']})")
 st3c = rr.settings_from(cmd_stock, env={}, log_lines=stock_err + mc16)
 check(st3c["n_layer"] == 16 and "may be the cached layers" in st3c["fact_sources"]["n_layer"], "TOOLS-1683: with no model file the plugin line is still used, and its source says it may be the cached layers")
-check("may be wrong" in st3c["fact_sources"].get("gpu_expert_layers", "may be wrong") or st3c["gpu_expert_layers"] == "not recorded", "TOOLS-1683 (critic L1): a gpu_expert_layers computed from the plugin line's n_layer carries its own caveat")
+check("may be wrong" in st3c["fact_sources"].get("gpu_expert_layers", "") or st3c["gpu_expert_layers"] == "not recorded", "TOOLS-1683 (critic L1): a gpu_expert_layers computed from the plugin line's n_layer carries its own caveat")
 _orig_mm = sys.modules.get("moe_cache_model")
 _bad = type(sys)("moe_cache_model")
 sys.modules["moe_cache_model"] = _bad      # no identity(): the header read raises AttributeError
@@ -129,5 +129,10 @@ check(body.index("steady_clock::now()") > body.index("if (__atomic_load_n(f"), "
 
 
 
+# TOOLS-1683 (critic 3450e722 L2): the real Windows launcher line, `env A=1 ... llama-server -m D:\...` and the PowerShell form, still gives the model path (the header read keys on it)
+for _line in (r"env MOE_CACHE_X=1 GGML_Y=2 llama-server.exe -m D:\models\m.gguf -ngl 99 --n-cpu-moe 42 -c 65536",
+              r'$env:MOE_CACHE_X="1"; & llama-server.exe -m "D:\my models\m.gguf" -ngl 99 --n-cpu-moe 42'):
+    _pm = rr.parse_cmdline(_line)["model"]
+    check(_pm is not None and _pm.endswith("m.gguf") and _pm.startswith("D:\\"), f"TOOLS-1683 (critic L2): model path parsed from a Windows command line: {_pm!r}")
 print("stage 0 records test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)
