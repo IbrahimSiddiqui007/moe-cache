@@ -182,7 +182,9 @@ try:
     for c in (545.1, 578.0, 545.1, 578.0, 545.1):
         load(c)
         other.append(start())
-    check(len(set(other)) == 1, f"loads in the other order (545.1, 578, ...): the same plan every time ({other}; v0.3.10.4's tree: stock 3)")
+    # from the start after the largest load (578, the 2nd) on, one plan: with LAUNCHER-1784 the long-prompt block's room at -ub 4096 is scaled from this engine's own
+    # load, so the first start (545.1 alone) may plan one layer less; it moves once to the largest load's plan and never back (no loop)
+    check(len(set(other[1:])) == 1 and other[0][1] <= other[1][1], f"loads in the other order (545.1, 578, ...): settles at the largest load's plan and stays ({other}; v0.3.10.4's tree: stock 3)")
     with open(lr.store_path(store), "w", encoding="utf-8") as f:
         json.dump({"schema": FIX["schema"], "weights": FIX["weights"], "buffers": {}, "overhead": {}, "drafts": {}, "edges": {}, "cachefail": {}, "served": {}}, f)
     for c in (676.0, 545.1, 578.0, 545.1, 676.0, 578.0, 545.1, 578.0, 676.0, 545.1):
