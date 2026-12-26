@@ -469,7 +469,9 @@ def _floor_plan(a, extra, argv, machine, notes, outer_quiet):
         v = v2
     else:
         got = _floor_offset_plan(a, a0, x0, extra, argv, machine, plan, v, twin)
-        if got:
+        if isinstance(got, str):
+            v["notes"].append(got)               # rule 8: a measured offset that was not taken says why
+        elif got:
             plan, v, mine = got
         for t, e in mine:
             say(t, err=e)
@@ -490,17 +492,19 @@ def _floor_offset_plan(a, a0, x0, extra, argv, machine, plan, v, twin):
     n_o, ub_o, _kv = v["ours"]
     n_s = v["stock"][0]
     pa = getattr(plan, "a", None) or a
-    win_e = floor_ub_win(pa, ub_o)
-    if not win_e or n_o is None or n_s is None or n_o == 999 or ub_o is None or ub_o <= (v["stock"][1] or 0):
-        return None
-    if getattr(a0, "n_cpu_moe", None) is not None or getattr(a0, "exact", False) or any(x in ("-ot", "--override-tensor", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe") for x in x0):
-        return None
     off = floor_layer_offset(pa)
     if not off:
         return None
+    win_e = floor_ub_win(pa, ub_o)
+    if not win_e or n_o is None or n_s is None or n_o == 999 or ub_o is None or ub_o <= (v["stock"][1] or 0):
+        return None if not win_e else f"the measured layer offset for this model shape was not tried (layers {n_o} vs {n_s}, -ub {ub_o} vs {v['stock'][1]})"
+    if getattr(a0, "n_cpu_moe", None) is not None or any(x in ("-ot", "--override-tensor", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe") for x in x0):
+        return f"the measured layer offset for this model shape is not applied: the expert layers are set (--n-cpu-moe {getattr(a0, 'n_cpu_moe', None)})"
+    if getattr(a0, "exact", False):
+        return None
     target = n_s + off[0]
     if not (n_o < target <= n_s + win_e[2]):
-        return None
+        return None if n_o >= target else f"the measured layer offset for this model shape ({target} CPU layers) is past the win's margin here"
     keep_a, keep_x = copy.deepcopy(a.__dict__), list(extra)
     a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
     extra[:] = x0
@@ -510,17 +514,19 @@ def _floor_offset_plan(a, a0, x0, extra, argv, machine, plan, v, twin):
     saved = _TL.__dict__.get("notes")
     _TL.notes = [notes_t]
     _TL.quiet = getattr(_TL, "quiet", 0) + 1
+    err = None
     try:
         plan_t = _loop_switch_plan(a, extra, argv, machine, notes_t, _TL.quiet)
         v_t = _floor_compare(a0, x0, plan_t, twin)
-    except Exception:
-        plan_t, v_t = None, None
+    except Exception as e:
+        plan_t, v_t, err = None, None, f"{type(e).__name__}: {e}"
     finally:
         _TL.quiet -= 1; _TL.notes = saved
     if plan_t is None or not v_t["ok"] or v_t["ours"][0] != target or v_t["ours"][1] != ub_o:
         a.__dict__.clear(); a.__dict__.update(keep_a)
         extra[:] = keep_x
-        return None
+        return (f"the measured layer offset for this model shape ({target} CPU layers at -ub {ub_o}) was not taken: " +
+                (f"its plan failed ({err})" if err else f"its plan came out at {v_t['ours'][0]} layers, -ub {v_t['ours'][1]}" + ("" if v_t["ok"] else ", below the floor")))
     v_t["notes"].append(f"{target} CPU layers where the first plan kept {n_o}: a measured win at -ub {ub_o} for this model shape ({off[1]})")
     v_t["first"] = v["ours"]
     return plan_t, v_t, notes_t
