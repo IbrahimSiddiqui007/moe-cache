@@ -250,6 +250,9 @@ def layer_offset_test():
         check(isinstance(got, str) and "are set" in got, "your own --n-cpu-moe: no offset, said")
         got, a = run(FN, extra=["--n-cpu-moe", "44"])
         check(isinstance(got, str) and "are set" in got, "your --n-cpu-moe after --: no offset, said")
+        for x in (["-ot", "blk.0.ffn_up_exps=CPU"], ["-ncmoe", "44"], ["--cpu-moe"]):
+            got, a = run(FN, extra=x)
+            check(isinstance(got, str) and "are set" in got, f"your {x[0]} after --: no offset, said")
         got, a = run(FN, ub_t=2048)
         check(isinstance(got, str) and "-ub 2048" in got and a.n_cpu_moe is None, "a re-plan that loses -ub 4096 is dropped, said, and the options are restored")
     finally:
