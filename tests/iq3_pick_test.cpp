@@ -67,6 +67,14 @@ int main() {
           "main 12-26: the start line says which core type the pick is for and was timed on");
     check(has(fastk3::kind_words(fastk3::kCoreAny), "one pick") && has(fastk3::kNotHybridWords, "not a hybrid CPU: one pick"),
           "main 12-26: no hybrid, or a core type it does not know: one pick for every core, labelled");
+    // critic F1: the performance-core pick binds to the first CPU of the list that is a performance core, not simply the first CPU
+    auto kinds = [](std::vector<int> k) { return [k](int cpu) { return cpu >= 0 && cpu < (int) k.size() ? k[(size_t) cpu] : 0; }; };
+    check(fastk3::first_perf_cpu({ 0, 1, 2 }, kinds({ 1, 1, 2 })) == 0, "list starts with a performance core: that one");
+    check(fastk3::first_perf_cpu({ 2, 0, 1 }, kinds({ 1, 1, 2 })) == 0, "list starts with an efficiency core (CPU 2): the first performance core of the list (CPU 0)");
+    check(fastk3::first_perf_cpu({ 3, 2 }, kinds({ 1, 1, 2, 2 })) == -1, "only efficiency cores in the list: none (then one pick, timed on an E-core, said)");
+    check(fastk3::first_perf_cpu({}, kinds({ 1 })) == -1, "an empty list (MOE_CACHE_CPU_PIN=off, not hybrid on sysfs): none");
+    check(fastk3::first_perf_cpu({ 5, 1 }, kinds({ 0, 1 })) == 1, "a CPU of unknown type is skipped");
+    check(has(fastk3::kOnlyEffWords, "timed on an E-core") && has(fastk3::kOnlyEffWords, "every core"), "only efficiency cores pinned: the line says the one pick is for every core");
     const fastk3::core_kind_t now = fastk3::core_kind_now();
     check(fastk3::cpu_is_hybrid() || now == fastk3::kCoreAny, "a CPU that is not hybrid always reports 'any core'");
     std::printf("  this CPU: hybrid=%d, the core this test runs on: %d (0 any, 1 performance, 2 efficiency)\n", (int) fastk3::cpu_is_hybrid(), (int) now);

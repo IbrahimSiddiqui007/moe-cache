@@ -84,8 +84,15 @@ void q2_0_ys_dot(int n, float * s, size_t bs, const void * vx, size_t bx, const 
 // on AMD Zen 2/3, and 0.58-0.64x on a Zen 4 7950X); MOE_CACHE_IQ3_KERNEL=1 uses it on any AVX2 CPU, =0 turns it off
 bool g_iq3_library_won = false;          // ENGINE-1739: fast_iq3_dot() measured llama.cpp's own IQ3_XXS kernel faster and left it in place
 static_assert(fastk3::kCoreEff == 2, "mc_pool.inl compares t_core_kind with 2");
-bool g_iq3_eff_picked = false;           // ENGINE-1773: an efficiency-core thread made its own pick (hybrid CPU) ...
-bool g_iq3_eff_library_won = false;      // ... and llama.cpp's own won it
+std::atomic<bool> g_iq3_eff_picked{false};        // ENGINE-1773: an efficiency-core thread made its own pick (hybrid CPU) ...
+std::atomic<bool> g_iq3_eff_library_won{false};   // ... and llama.cpp's own won it (atomic: the start summary may read them while the pick runs)
+// After the calling thread's CPUs were narrowed: Linux moves it at once; on Windows give up the time slice so it is surely on the new CPU
+// before the core type is read (critic F2)
+void settle_on_new_cpu() {
+#ifdef _WIN32
+    SwitchToThread();
+#endif
+}
 volatile float g_iq3_pick_sink = 0.0f;   // keeps the timed dots from being optimised away
 // The plugin's kernel and llama.cpp's own, once their bits were found equal (nullptr mine: the plugin's kernel is not used at all).
 struct iq3_choice_t {
@@ -178,8 +185,8 @@ void iq3_eff_get(ggml_vec_dot_t & dot, exec_multi_t & mdot) {
     static bool lib = false;
     std::call_once(once, [] {
         lib = iq3_pick_library(iq3_choice(), fastk3::kind_words(fastk3::kCoreEff));
-        g_iq3_eff_library_won = lib;
-        g_iq3_eff_picked = true;
+        g_iq3_eff_library_won.store(lib);
+        g_iq3_eff_picked.store(true);
     });
     if (lib) {
         dot = iq3_choice().lib;
@@ -196,24 +203,36 @@ ggml_vec_dot_t fast_iq3_dot() {
         int kind = fastk3::kCoreAny;
         if (fastk3::cpu_is_hybrid()) {
             // ENGINE-1773: the performance-core pick is timed on a performance core: the calling thread (any core; the start summary calls this
-            // too) is bound to the first CPU the compute threads are pinned to for the timing, then gets its old CPUs back. With MOE_CACHE_CPU_PIN=off
-            // nothing is bound and the start line names the core the timing began on.
+            // too) is bound, for the timing only, to the first CPU of the compute threads' list that is a performance core (each candidate is
+            // bound briefly to read its type), then gets its old CPUs back. If every CPU of the list is an efficiency core, the pick is timed on
+            // the first one and is the pick for every core (the compute threads run only there), said so. With MOE_CACHE_CPU_PIN=off nothing is
+            // bound and the start line names the core the timing began on.
             const char * off = getenv("MOE_CACHE_CPU_PIN");
             const std::vector<int> pins = mcenv::is_off(off) ? std::vector<int>() : pin_cpus();
+            const int perf_cpu = fastk3::first_perf_cpu(pins, [](int cpu) {
+                mcccd::thread_mask_t probe;           // its own object per CPU: the destructor puts back the CPUs from before this probe
+                probe.bind({ cpu });
+                settle_on_new_cpu();
+                return (int) fastk3::core_kind_now();
+            });
+            const int bind_cpu = perf_cpu >= 0 ? perf_cpu : (pins.empty() ? -1 : pins[0]);
             std::string where;
             {
                 mcccd::thread_mask_t tm;
-                if (!pins.empty()) {
-                    tm.bind({ pins[0] });
+                if (bind_cpu >= 0) {
+                    tm.bind({ bind_cpu });
+                    settle_on_new_cpu();
                 }
                 kind = fastk3::core_kind_now();
-                where = fastk3::kind_words(kind);
+                where = (!pins.empty() && perf_cpu < 0 && kind == fastk3::kCoreEff) ? fastk3::kOnlyEffWords : fastk3::kind_words(kind);
                 if (pins.empty()) {
                     where += " (not pinned: the thread may have moved during the timing)";
                 }
                 lib = iq3_pick_library(c, where.c_str());
             }
-            if (!lib && kind == fastk3::kCorePerf) {     // a core type it does not know: one pick for every core, as before
+            // efficiency cores get a pick of their own only when this one was timed on a performance core and the plugin's kernel won it;
+            // timed on an efficiency core or on a core of unknown type, this pick is the one pick for every core (said in its line)
+            if (!lib && kind == fastk3::kCorePerf) {
                 g_iq3_eff.get = iq3_eff_get;       // efficiency-core threads make their own pick at first use
                 g_iq3_eff.from = c.mine;
             }
@@ -957,8 +976,8 @@ void print_capabilities(state_t & s) {
                                                                 : upstream_q2_0_enabled() ? "executor(column sums, exact to llama.cpp's #30447)" : "off(llama.cpp's own)")
                                                                : preload ? "on(interposed)" : "executor only(not preloaded)");
     o += std::string(" iq3_xxs_kernel=") + (fast_iq3_dot() ? (!g_iq3_eff.from ? "on(executor)"
-                                                                          : (!g_iq3_eff_picked ? "on(executor, performance cores; efficiency cores pick at first use)"
-                                                                          : (g_iq3_eff_library_won ? "on(executor, performance cores; efficiency cores: llama.cpp's own measured at least 5 % faster)"
+                                                                          : (!g_iq3_eff_picked.load() ? "on(executor, performance cores; efficiency cores pick at first use)"
+                                                                          : (g_iq3_eff_library_won.load() ? "on(executor, performance cores; efficiency cores: llama.cpp's own measured at least 5 % faster)"
                                                                                                    : "on(executor, performance and efficiency cores)")))
                                                            : (g_iq3_library_won ? "off(llama.cpp's own measured at least 5 % faster at start: MOE_CACHE_IQ3_KERNEL=1 forces it on)"
                                                                     : "off(MOE_CACHE_FAST_KERNELS=0 or MOE_CACHE_IQ3_KERNEL=0, no AVX2, or not Intel: MOE_CACHE_IQ3_KERNEL=1 forces it on)"));
