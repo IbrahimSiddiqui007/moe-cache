@@ -18,7 +18,7 @@ def settle_first_start(plan, replan):
         pa = getattr(plan, "a", None)
         if pa is not None and getattr(pa, "project", None) and not getattr(pa, "dry_run", False) and getattr(plan, "slotdir", None):
             try:
-                write_server_id(plan.slotdir, plan.model, plan.ctx, plan.cmd)        # the re-plan wrote server.id from its own command (--project): plan 1's again
+                write_server_id(plan.slotdir, plan.model, plan.ctx, plan.cmd)        # a pinned re-plan (never the stock twin, which writes none) wrote server.id from its own command (--project): plan 1's again
             except Exception:
                 pass
         return plan
