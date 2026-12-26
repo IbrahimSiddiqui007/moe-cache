@@ -1138,13 +1138,13 @@ def settings_from(cmdline, env=None, log_lines=None, extra=None, model=None):
         src["n_layer"] = "server log (n_layer)"
     elif lg["offload_total"]:
         n_layer, src["n_layer"] = lg["offload_total"] - 1, "server log (offloaded layers - 1)"
-    elif lg["plugin_layers"]:
-        n_layer, src["n_layer"] = lg["plugin_layers"], "plugin log line (layers x experts)"
     else:
         mp = model or p["model"]
         n_layer = _gguf_layers(mp) if mp and os.path.isfile(mp) else None
         if n_layer:
             src["n_layer"] = "GGUF header block_count of " + os.path.basename(mp)
+        elif lg["plugin_layers"]:      # TOOLS-1683: last resort only: the plugin's 'layers x experts' can be the CACHED layers (16 where the header says 40), so the header comes first
+            n_layer, src["n_layer"] = lg["plugin_layers"], "plugin log line (layers x experts; may be the cached layers, not n_layer)"
     n_cpu_moe = p["n_cpu_moe"]
     if n_cpu_moe is None and lg["plugin_cpu_expert_layers"] is not None:
         n_cpu_moe, src["n_cpu_moe"] = lg["plugin_cpu_expert_layers"], "plugin log line (experts of N layers stay on the CPU)"
