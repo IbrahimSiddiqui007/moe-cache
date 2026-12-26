@@ -9,7 +9,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <cpuid.h>
+#if defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>     // ENGINE-1773: the core type (leaf 0x1A); this header is x86-only anyway (critic N3)
+#endif
 #include <immintrin.h>
 #include <vector>
 #include "iq_tables.h"   // block layouts and lookup tables
@@ -362,5 +364,16 @@ inline const char * kind_words(int kind) {
          : (kind == kCoreEff ? " for efficiency cores (timed on an E-core)" : " for every core (hybrid CPU, but the core type is not known: one pick, as before)");
 }
 constexpr const char * kNotHybridWords = " for every core (not a hybrid CPU: one pick)";
+constexpr const char * kOnlyEffWords = " for every core (the compute threads are pinned to efficiency cores only: timed on an E-core)";
+// critic F1 (compact-1 12-26): the performance-core pick is timed on the first CPU of the compute threads' list that IS a performance core (a
+// CPU mask or -C list may start with an efficiency core). kind_of(cpu) gives the core type of a CPU; -1 when none of them is a performance core.
+template <class F> int first_perf_cpu(const std::vector<int> & cpus, F && kind_of) {
+    for (int c : cpus) {
+        if (kind_of(c) == kCorePerf) {
+            return c;
+        }
+    }
+    return -1;
+}
 
 }  // namespace fastk3

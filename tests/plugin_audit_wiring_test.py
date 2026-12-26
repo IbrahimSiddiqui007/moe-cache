@@ -132,20 +132,24 @@ chk("g_iq3_library_won = true;" in lib_branch and "return (ggml_vec_dot_t) nullp
 chk("picked at first use%s: llama.cpp's own %.0f ns, " in pk and "the plugin's %s %.0f ns per 2048-weight dot" in pk, "ENGINE-1739: one start line per pick prints both times, the winner and the core type (ENGINE-1773)")
 chk("g_iq3_library_won ? \"off(llama.cpp's own measured" in ex, "ENGINE-1739: the plugin's start summary says when llama.cpp's own won the pick")
 # ENGINE-1773: one pick per core type on a hybrid CPU
-chk("if (fastk3::cpu_is_hybrid()) {" in fd and "tm.bind({ pins[0] });" in fd and fd.index("tm.bind({ pins[0] });") < fd.index("lib = iq3_pick_library(c, where.c_str());"),
-    "ENGINE-1773: on a hybrid CPU the main pick is timed with the caller bound to the first performance core the compute threads use")
+chk("if (fastk3::cpu_is_hybrid()) {" in fd and "fastk3::first_perf_cpu(pins," in fd and "tm.bind({ bind_cpu });" in fd and fd.index("tm.bind({ bind_cpu });") < fd.index("lib = iq3_pick_library(c, where.c_str());"),
+    "ENGINE-1773: on a hybrid CPU the main pick is timed with the caller bound to the first CPU of the compute threads' list that is a performance core (critic F1)")
+chk("mcccd::thread_mask_t probe;" in fd and fd.index("probe.bind({ cpu });") < fd.index("settle_on_new_cpu();") and "fastk3::kOnlyEffWords" in fd,
+    "ENGINE-1773 F1: each candidate CPU is probed with its own mask object; only efficiency cores pinned is said")
 chk("mcenv::is_off(off) ? std::vector<int>() : pin_cpus()" in fd and "(not pinned: the thread may have moved during the timing)" in fd, "ENGINE-1773: with MOE_CACHE_CPU_PIN=off nothing is bound and the line says so")
 chk(fd.index("if (!lib && kind == fastk3::kCorePerf) {") < fd.index("g_iq3_eff.get = iq3_eff_get;") < fd.index("g_iq3_eff.from = c.mine;"),
     "ENGINE-1773: efficiency cores get their own pick only when the plugin's kernel won, timed on a performance core (get set before from); an unknown core type keeps one pick")
 chk("lib = iq3_pick_library(c, fastk3::kNotHybridWords);" in fd, "ENGINE-1773: not hybrid: one pick, labelled")
 eg = fq[fq.index("void iq3_eff_get("):fq.index("ggml_vec_dot_t fast_iq3_dot() {")]
+chk("g_iq3_eff_library_won.store(lib);" in eg and "std::atomic<bool> g_iq3_eff_picked{false};" in ex, "ENGINE-1773: the efficiency-core result is atomic (the summary may read it meanwhile)")
 chk("std::call_once(once," in eg and "fastk3::kind_words(fastk3::kCoreEff)" in eg and "dot = iq3_choice().lib;" in eg and "mdot = nullptr;" in eg,
     "ENGINE-1773: the efficiency-core pick runs once, on that core; when llama.cpp's own wins there, the task's multi-column kernel is dropped too")
 sw = pool[pool.index("ggml_vec_dot_t dotf = t.dot ? t.dot : j->dot;"):pool.index("if (t.ncol == 1) {")]
 chk("if (t_core_kind == 2 && dotf && dotf == g_iq3_eff.from) {" in sw and "g_iq3_eff.get(dotf, mdotf);" in sw, "ENGINE-1773: an efficiency-core worker swaps only the plugin's IQ3_XXS kernel for its own pick")
 st = pool[pool.index("void start(const std::vector<int> & cpus, int n_workers) {"):pool.index("static const int spin_limit")]
-chk(st.index("sched_setaffinity(0, sizeof(set), &set);") < st.index("t_core_kind = (int) fastk3::core_kind_now();") and "if (cpu >= 0) {\n                    t_core_kind" in st,
-    "ENGINE-1773: a worker reads its core type only after it is pinned to one core")
+chk("pinned = sched_setaffinity(0, sizeof(set), &set) == 0;" in st and "pinned = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu) != 0;" in st
+    and st.index("SwitchToThread();") < st.index("t_core_kind = (int) fastk3::core_kind_now();") and "if (pinned) {\n                    t_core_kind" in st,
+    "ENGINE-1773 F2: a worker reads its core type only after its pin succeeded (Windows: after a yield, so it is on that CPU)")
 chk('static_assert(fastk3::kCoreEff == 2' in ex, "ENGINE-1773: the pool's literal 2 is fastk3::kCoreEff")
 chk("efficiency cores pick at first use" in ex and "on(executor, performance and efficiency cores)" in ex, "ENGINE-1773: the start summary says how the efficiency cores picked")
 if fails:
