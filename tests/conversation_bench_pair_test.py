@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# model-load: none (fake launchers and a fake llama-server, no model or GPU)
 """tools/conversation_bench_pair.sh (the Linux A B B A driver) against fake launchers and a fake llama-server (no model, no GPU):
 the arms run in the order A B B A, each with its own XDG_CACHE_HOME, launcher root, arguments and environment; one record validates and holds four runs;
 the spread table is printed; a stopped driver (SIGTERM mid-run) leaves no server behind; a busy port is refused.
