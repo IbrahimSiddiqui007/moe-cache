@@ -8135,33 +8135,41 @@ HANDOVER_NVIDIA_WHY = ("the picked GPU is an NVIDIA card on Vulkan: the server h
 
 
 HANDOVER_RDNA4_RE = re.compile(r"gfx12\d\d|\bRX\s*9\d{3}\b|\bR9\d{3}\b", re.I)    # RDNA4: RX 9060 / 9070 (XT), Radeon AI PRO R9700; RADV adds "(RADV GFX1201)"
-HANDOVER_SCRATCH_WHY = ("the picked GPU is not an AMD RDNA4 card (RX 9000 series): in long prompts llama.cpp's flash attention grows a scratch buffer in 16 MiB steps, "
-                        "and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705: HTTP 500 after about 41k "
-                        "tokens on our test laptop; the code takes that path on NVIDIA, on AMD cards before RDNA4 and on Intel cards). Off until the fix is in; "
-                        "MOE_CACHE_HANDOVER=1 turns it on anyway")
-HANDOVER_KV_WHY = ("the KV cache is quantized (--cache-type-k / --cache-type-v): llama.cpp's flash attention then converts it into a scratch buffer that grows in 16 MiB steps in long prompts, "
-                   "and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705). Off until the fix is in; "
-                   "MOE_CACHE_HANDOVER=1 turns it on anyway")
+HANDOVER_SCRATCH_WHY = ("in long prompts llama.cpp's flash attention copies the KV cache into a scratch buffer that grows in 16 MiB steps, and with the hand-over on the old buffers "
+                        "stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705: HTTP 500 after about 41k tokens on our test laptop, RTX 4060 8 GB, f16 KV cache). "
+                        "llama.cpp takes that path in llama-server's default setup (several slots sharing one KV cache, flash attention) on AMD and NVIDIA cards, on Intel Xe cards whose "
+                        "flash-attention kernel reads row lists, on AMD cards before RDNA4 also without shared slots, and on every card with a quantized KV cache. "
+                        "It stays on only on an AMD RDNA4 card on Windows (our test PC: 64k and 128k ran with it, Windows moves what does not fit into shared memory instead of failing). "
+                        "Off until the fix is in; MOE_CACHE_HANDOVER=1 turns it on anyway")
+HANDOVER_KV_WHY = ("the KV cache is quantized (--cache-type-k / --cache-type-v, or the draft model's -ctkd / -ctvd): llama.cpp's flash attention then converts it into a scratch buffer "
+                   "that grows in 16 MiB steps in long prompts, and with the hand-over on the old buffers stay allocated until the prompt ends, so the card can run out of GPU memory (ENGINE-1705). "
+                   "Off until the fix is in; MOE_CACHE_HANDOVER=1 turns it on anyway")
 HANDOVER_KV_PLAIN = ("f16", "bf16", "f32")
 
 
-def handover_vendor_why(a):
-    """ENGINE-1673 / ENGINE-1705 (rule 8 guards): the hand-over default stays off on an NVIDIA card on Vulkan (1673, a hang) and on any other Vulkan card that is not AMD RDNA4
-    (1705, the gated scratch growth runs out of GPU memory; RDNA4 with an f16 KV cache does not take that path in the code and ran clean on our test PC at 64k), or None.
-    Not applied when MOE_CACHE_HANDOVER=1 asks for it (handover_stage). Called before the command exists (phase A), so the KV type is checked apart (handover_kv_why)."""
+def handover_vendor_why(a, machine=None):
+    """ENGINE-1673 / ENGINE-1705 (rule 8 guards): why the hand-over default stays off on this card, or None. NVIDIA on Vulkan: 1673 (a hang). Any other Vulkan card: 1705
+    (the gated scratch growth can run the card out of GPU memory; llama-server's shared-slot default sends AMD, NVIDIA and Intel Xe down that path), except an AMD RDNA4 card
+    on Windows, the one class measured with it (our test PC, 64k and 128k, n=1 each; Windows pages what does not fit instead of failing the allocation).
+    machine None (unknown OS) counts as Windows, the measured case, only for RDNA4. Not applied when MOE_CACHE_HANDOVER=1 asks for it (handover_stage).
+    Called before the command exists (phase A), so the KV type is checked apart (handover_kv_why). Remove the 1705 part when patch 0117 (ENGINE-1705 fix) is in the kit."""
     gpu = getattr(a, "ho_gpu", None)
     if gpu and str(gpu[0]).startswith("Vulkan"):
         if HANDOVER_NVIDIA_RE.search(str(gpu[1])):
             return HANDOVER_NVIDIA_WHY
         if not HANDOVER_RDNA4_RE.search(str(gpu[1])):
-            return HANDOVER_SCRATCH_WHY
+            return "the picked GPU is not an AMD RDNA4 card (RX 9000 series): " + HANDOVER_SCRATCH_WHY
+        if machine is not None and not getattr(machine, "windows", False):
+            return "the picked GPU is an AMD RDNA4 card, but not on Windows: " + HANDOVER_SCRATCH_WHY
     return None
 
 
 def handover_kv_why(cmd):
     """ENGINE-1705 (rule 8 guard): the hand-over default stays off when the command quantizes the KV cache (llama.cpp's flash attention then takes the growing-scratch path on every
     vendor), or None. Not applied when MOE_CACHE_HANDOVER=1 asks for it."""
-    for flags, env_name in ((("--cache-type-k", "-ctk"), "LLAMA_ARG_CACHE_TYPE_K"), (("--cache-type-v", "-ctv"), "LLAMA_ARG_CACHE_TYPE_V")):
+    for flags, env_name in ((("--cache-type-k", "-ctk"), "LLAMA_ARG_CACHE_TYPE_K"), (("--cache-type-v", "-ctv"), "LLAMA_ARG_CACHE_TYPE_V"),
+                            (("--spec-draft-type-k", "-ctkd", "--cache-type-k-draft"), "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K"),
+                            (("--spec-draft-type-v", "-ctvd", "--cache-type-v-draft"), "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V")):
         t = arg_after(cmd, *flags) or os.environ.get(env_name, "")   # llama-server reads the env when the flag is absent
         if t and str(t).strip().lower() not in HANDOVER_KV_PLAIN:
             return HANDOVER_KV_WHY
@@ -8221,7 +8229,7 @@ def handover_stage(a, cmd, env, ctx, ls, machine, user_argv):
     try:
         why = handover_scope_why(a, cmd, ctx, ls, machine, user_argv)
         if not asked and (not why or why == HANDOVER_NO_PROBE_WHY):
-            why = handover_vendor_why(a) or handover_kv_why(cmd) or why   # ENGINE-1673 / 1705: checked last, so a start that is off for another reason says that one (phase A skips the probe for this card, so 'no device probe result' is the guard's)
+            why = handover_vendor_why(a, machine) or handover_kv_why(cmd) or why   # ENGINE-1673 / 1705: checked last, so a start that is off for another reason says that one (phase A skips the probe for this card, so 'no device probe result' is the guard's)
     except Exception as e:
         why = f"not decided ({type(e).__name__}: {e})"
     if why:
@@ -8759,7 +8767,7 @@ def _launch_plan(a, extra, argv, machine):
     else:
         user_vk = (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip()
     _ho_asked, _ho_off = handover_switch()
-    if ag and not getattr(a, "exact", False) and not _ho_off and (_ho_asked or (HANDOVER_DEFAULT_ON and not handover_kit_why(ls) and not handover_vendor_why(a))) and not user_vk and not os.environ.get("GGML_SCHED_HANDOVER", "").strip():      # DEFAULTS-1613: the default probes only a kit that has the hand-over
+    if ag and not getattr(a, "exact", False) and not _ho_off and (_ho_asked or (HANDOVER_DEFAULT_ON and not handover_kit_why(ls) and not handover_vendor_why(a, machine))) and not user_vk and not os.environ.get("GGML_SCHED_HANDOVER", "").strip():      # DEFAULTS-1613: the default probes only a kit that has the hand-over
         try:
             a.ho_pin = vk_visible_pin(ag, listing if listing is not None else machine.list_devices(ls), ls, machine, exact=False, force=True)         # phase A: the raw index of the picked card, a probe only
         except Exception as e:

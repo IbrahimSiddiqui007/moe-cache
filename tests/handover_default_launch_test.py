@@ -193,14 +193,22 @@ check(("hand-over ON" in o) == bool(re.search(r"Vulkan\d+:", lp.MACHINES["linux"
 # ENGINE-1705 (rule 8 guard): the gated scratch growth runs out of GPU memory on every Vulkan card that is not AMD RDNA4, and with a quantized KV cache
 NS = types.SimpleNamespace
 for name in ("AMD Radeon RX 7900 XTX", "AMD Radeon RX 6800 XT (RADV NAVI21)", "AMD Radeon RX 5700", "Intel(R) Arc(TM) B580 Graphics", "Intel(R) Arc(TM) A770 Graphics"):
-    check(mc.handover_vendor_why(NS(ho_gpu=("Vulkan0", name))) == mc.HANDOVER_SCRATCH_WHY, f"ENGINE-1705: {name}: off by default (not RDNA4)")
+    check((mc.handover_vendor_why(NS(ho_gpu=("Vulkan0", name))) or "").endswith(mc.HANDOVER_SCRATCH_WHY) and "not an AMD RDNA4" in mc.handover_vendor_why(NS(ho_gpu=("Vulkan0", name))), f"ENGINE-1705: {name}: off by default (not RDNA4)")
 for name in ("AMD Radeon RX 9070 XT", "AMD Radeon RX 9060 XT (RADV GFX1200)", "AMD Radeon AI PRO R9700", "AMD Radeon Graphics (RADV GFX1201)"):
     check(mc.handover_vendor_why(NS(ho_gpu=("Vulkan0", name))) is None, f"ENGINE-1705: {name}: RDNA4 stays on")
 check(mc.handover_vendor_why(NS(ho_gpu=("Vulkan1", "NVIDIA GeForce RTX 4060 Laptop GPU"))) == mc.HANDOVER_NVIDIA_WHY, "ENGINE-1705: NVIDIA keeps the ENGINE-1673 reason (checked first)")
+WINM, LINM = NS(windows=True), NS(windows=False)
+check(mc.handover_vendor_why(NS(ho_gpu=("Vulkan0", "AMD Radeon RX 9070 XT")), WINM) is None, "ENGINE-1705: RDNA4 on Windows stays on (the measured class)")
+check("an AMD RDNA4 card, but not on Windows" in (mc.handover_vendor_why(NS(ho_gpu=("Vulkan0", "AMD Radeon RX 9070 XT (RADV GFX1201)")), LINM) or ""),
+      "ENGINE-1705: RDNA4 on Linux: off (llama-server's shared-slot row lists take the scratch path on every AMD card; only Windows was measured, and it pages instead of failing)")
+check(mc.handover_vendor_why(NS(ho_gpu=("Vulkan1", "NVIDIA GeForce RTX 4060 Laptop GPU")), WINM) == mc.HANDOVER_NVIDIA_WHY and "not an AMD RDNA4" in mc.handover_vendor_why(NS(ho_gpu=("Vulkan0", "AMD Radeon RX 7900 XTX")), WINM),
+      "ENGINE-1705: on Windows, NVIDIA and RDNA3 stay off")
 check(mc.handover_vendor_why(NS(ho_gpu=("CUDA0", "AMD Radeon RX 7900 XTX"))) is None, "ENGINE-1705: not a Vulkan device: not this guard (the scope check says why)")
 check(mc.handover_kv_why(["-ctk", "q8_0", "-ctv", "q8_0"]) == mc.HANDOVER_KV_WHY and mc.handover_kv_why(["--cache-type-v=q4_0"]) == mc.HANDOVER_KV_WHY
       and mc.handover_kv_why(["-ctk", "f16", "-ctv", "f16"]) is None and mc.handover_kv_why(["--cache-type-k", "BF16"]) is None and mc.handover_kv_why(["-ub", "2048"]) is None,
       "ENGINE-1705: a quantized K or V cache is off; f16 / bf16 / no flag is not")
+check(mc.handover_kv_why(["-ctkd", "q8_0"]) == mc.HANDOVER_KV_WHY and mc.handover_kv_why(["--spec-draft-type-v", "q4_0"]) == mc.HANDOVER_KV_WHY and mc.handover_kv_why(["--cache-type-k-draft=q8_0"]) == mc.HANDOVER_KV_WHY
+      and mc.handover_kv_why(["-ctkd", "f16"]) is None, "ENGINE-1705 (critic N1): the draft model's quantized KV (-ctkd / --spec-draft-type-v / --cache-type-k-draft) counts too")
 os.environ["LLAMA_ARG_CACHE_TYPE_V"] = "q8_0"
 check(mc.handover_kv_why(["-ub", "2048"]) == mc.HANDOVER_KV_WHY and mc.handover_kv_why(["-ctv", "f16"]) is None, "ENGINE-1705: LLAMA_ARG_CACHE_TYPE_V=q8_0 counts when no -ctv is given; the flag wins over the env")
 del os.environ["LLAMA_ARG_CACHE_TYPE_V"]
