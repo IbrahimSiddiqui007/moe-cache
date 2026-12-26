@@ -474,3 +474,77 @@ def parse_llama_ini(text):
         k, v = s.split("=", 1)
         out[sec][k.strip(" \t")] = re.split(r"[;#]", v, 1)[0].strip(" \t")
     return out
+
+
+# LAUNCHER-1792 follow-up (n1227fnmid, main 12-26): a measured win of more CPU expert layers under an FLOOR_UB_WINS entry, per model shape (gguf_plan.model_shape):
+# (shape, CPU layers above llama.cpp's own placement, record). Taken only where the entry's win holds, its extra layers cover it, the plan kept fewer layers, and the
+# layers are not yours; the re-plan must keep the same -ub and meet the floor, else the first plan stays.
+FLOOR_UB_LAYER_OFFSET = (
+    (("qwen4exp", 48, 2560, 512, 10), 3,
+     "Qwen3.8-Flash-Next at -ub 4096: our test PC (RX 9070 XT), 64k, 6-turn replay, drafting off, auto-tune off, n=2, forecast: 45 CPU expert layers took 10.7 % less time "
+     "over the conversation than 44, with short-turn decode no slower (46 was faster still but decoded 2.4 % slower on the first turn) (item fnmid_c)"),
+)
+
+
+def floor_layer_offset(pa):
+    """-> (layers above llama.cpp's own placement, record) for the planned model's shape, or None."""
+    sh = floor_model_shape(pa)
+    return next(((o, r) for s, o, r in FLOOR_UB_LAYER_OFFSET if sh == s), None)
+
+
+def floor_model_shape(pa):
+    """-> gguf_plan.model_shape of the planned model, None when unreadable."""
+    try:
+        planner_path()
+        from gguf_plan import model_shape
+        return model_shape(getattr(pa, "model", None))
+    except Exception:
+        return None
+
+
+def _floor_offset_plan(a, a0, x0, extra, argv, machine, plan, v, twin):
+    """LAUNCHER-1792 follow-up: where a plan that meets the floor runs a -ub by a measured win (FLOOR_UB_WINS) and its model shape has a measured layer offset
+    (FLOOR_UB_LAYER_OFFSET), the plan is made again with llama.cpp's CPU layers + that offset, the way the measured run was planned (a typed --n-cpu-moe).
+    -> (plan, verdict, notes) when that plan holds the same -ub and meets the floor, else None (the first plan stays, `a` as it was)."""
+    import copy
+    n_o, ub_o, _kv = v["ours"]
+    n_s = v["stock"][0]
+    pa = getattr(plan, "a", None) or a
+    off = floor_layer_offset(pa)
+    if not off:
+        return None
+    win_e = floor_ub_win(pa, ub_o)
+    if not win_e or n_o is None or n_s is None or n_o == 999 or ub_o is None or ub_o <= (v["stock"][1] or 0):
+        return None if not win_e else f"the measured layer offset for this model shape was not tried (layers {n_o} vs {n_s}, -ub {ub_o} vs {v['stock'][1]})"
+    if getattr(a0, "n_cpu_moe", None) is not None or any(x in ("-ot", "--override-tensor", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe") for x in x0):
+        return f"the measured layer offset for this model shape is not applied: the expert layers are set (--n-cpu-moe {getattr(a0, 'n_cpu_moe', None)})"
+    if getattr(a0, "exact", False):
+        return None
+    target = n_s + off[0]
+    if not (n_o < target <= n_s + win_e[2]):
+        return None if n_o >= target else f"the measured layer offset for this model shape ({target} CPU layers) is past the win's margin here"
+    keep_a, keep_x = copy.deepcopy(a.__dict__), list(extra)
+    a.__dict__.clear(); a.__dict__.update(copy.deepcopy(a0).__dict__)
+    extra[:] = x0
+    a.n_cpu_moe = target
+    a.floor_offset = target
+    notes_t = []
+    saved = _TL.__dict__.get("notes")
+    _TL.notes = [notes_t]
+    _TL.quiet = getattr(_TL, "quiet", 0) + 1
+    err = None
+    try:
+        plan_t = _loop_switch_plan(a, extra, argv, machine, notes_t, _TL.quiet)
+        v_t = _floor_compare(a0, x0, plan_t, twin)
+    except Exception as e:
+        plan_t, v_t, err = None, None, f"{type(e).__name__}: {e}"
+    finally:
+        _TL.quiet -= 1; _TL.notes = saved
+    if plan_t is None or not v_t["ok"] or v_t["ours"][0] != target or v_t["ours"][1] != ub_o:
+        a.__dict__.clear(); a.__dict__.update(keep_a)
+        extra[:] = keep_x
+        return (f"the measured layer offset for this model shape ({target} CPU layers at -ub {ub_o}) was not taken: " +
+                (f"its plan failed ({err})" if err else f"its plan came out at {v_t['ours'][0]} layers, -ub {v_t['ours'][1]}" + ("" if v_t["ok"] else ", below the floor")))
+    v_t["notes"].append(f"{target} CPU layers where the first plan kept {n_o}: a measured win at -ub {ub_o} for this model shape ({off[1]})")
+    v_t["first"] = v["ours"]
+    return plan_t, v_t, notes_t
