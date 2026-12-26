@@ -2405,7 +2405,7 @@ def layers_stage(a, extra, model, ctx, ncmoe, ncmoe_user, gcache, kv_q8, tuned, 
     # MTP's draft context needs GPU memory next to the layers; with more expert layers on the GPU than planned, llama.cpp over-commits the card
     # (it logs "failed to fit params to free device memory") and on Windows the spill then starves host memory: GGML_ASSERT(ctx->mem_buffer != NULL)
     # while creating the draft context (GLM on the PC, 41 and 43 CPU layers with MTP; the planned 45 loads, RESULTS 62). Same warning on Linux.
-    if (ncmoe_user or "").isdigit() and tuned and not no_vram and gcache == "off" and mtp_in_args(extra) and int(ncmoe_user) < int(tuned["n_cpu_moe"]) < 999:
+    if (ncmoe_user or "").isdigit() and not getattr(a, "floor_offset", None) and tuned and not no_vram and gcache == "off" and mtp_in_args(extra) and int(ncmoe_user) < int(tuned["n_cpu_moe"]) < 999:
         say(f"moe-cache: WARNING: --n-cpu-moe {ncmoe_user} puts more expert layers on the GPU than planned ({tuned['n_cpu_moe']}) while MTP is on: "
             "MTP's draft context needs GPU memory too, and llama-server may abort at load (seen on GLM: GGML_ASSERT(ctx->mem_buffer != NULL)). "
             f"Use --n-cpu-moe {tuned['n_cpu_moe']} or more, or --no-mtp", err=True)
@@ -5934,6 +5934,7 @@ def _launch_plan(a, extra, argv, machine):
             f"fits the memory the server may use: {size / 1e9:.1f} + {STOCK_HEADROOM / 1e9:.1f} GB against {avail / 1e9:.1f} GB (--stock / --always-plugin / --fast / --hybrid, a vision or MTP file and the plugin checks can change the pick)")
     plan.engine = "stock" if method == "none (stock)" else "plugin"
     plan.n_cpu_moe, plan.ncmoe_user, plan.ub, plan.kv_q8 = ncmoe, ncmoe_user, ub, kv_q8
+    plan.ncmoe_floor = getattr(a, "floor_offset", None)          # LAUNCHER-1792: the floor set these layers (its measured offset), not you
     plan.cache_ram, plan.profile, plan.alias, plan.slotdir, plan.host = cram, profile, alias, slotdir, host
     plan.api_key, plan.cmd, plan.env, plan.key_env, plan.win_limit = api_key, cmd, env, key_env, win_limit
     plan.machine, plan.commit_refusal = machine, commit_refusal
@@ -6064,7 +6065,8 @@ def run_launch_plan(plan):
             say("moe-cache: llama-server ran out of GPU memory while loading (another program took some after the plan" + (f", now {raw[0] / 2**30:.1f} GiB free" + (f", {free / 2**30:.1f} GiB of it for the model after the vision projector or MTP head file" if plan.mm_bytes else "") if raw and raw[0] else "") + f"): trying again once with {what} " + ("" if a.gpu_margin is not None else f" (it keeps a fixed {margin:.2f} GiB margin: a value from our test PC, not measured on this machine; --gpu-margin sets it)"))
             return new
         if ncmoe_user is not None or "--n-cpu-moe" not in cmd:
-            say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin", err=True)
+            say("moe-cache: llama-server ran out of GPU memory while loading: free some GPU memory, or give a larger --n-cpu-moe / smaller -ub / --gpu-margin"
+                + (f" (the {ncmoe_user} CPU expert layers are the floor's measured offset for this model shape; --no-floor turns it off)" if getattr(a, "floor_offset", None) else ""), err=True)
             return None
         try:
             planner_path()

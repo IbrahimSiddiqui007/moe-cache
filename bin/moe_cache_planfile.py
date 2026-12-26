@@ -147,6 +147,9 @@ def build(plan):
                          % (",".join(map(str, ot_cpu)), n if n is not None else "absent")))
     elif n is None:
         rows.append(_row("n_cpu_moe", None, "llama", "no --n-cpu-moe passed (dense model, or llama.cpp places the layers)"))
+    elif getattr(plan, "ncmoe_floor", None) is not None and not ("ncmoe" in uflags or _has(uextra, "--n-cpu-moe", "-ncmoe")):
+        rows.append(_row("n_cpu_moe", n, "measured", "the never-slower floor's measured layer offset for this model shape: llama.cpp's own placement plus the layers "
+                         "a measured win at this -ub backs (the floor line says the record); --no-floor turns it off"))
     elif plan.ncmoe_user is not None or "ncmoe" in uflags or _has(uextra, "--n-cpu-moe", "-ncmoe"):
         rows.append(_row("n_cpu_moe", n, "user", "your --n-cpu-moe"))
     elif "n_cpu_moe" in cc:
@@ -166,7 +169,7 @@ def build(plan):
     else:
         rows.append(_row("n_cpu_moe", n, "constant", "all experts on the CPU: no GPU memory figure was read, or the GPU plan could not be made"))
     # what the placement counted (planner map fix 1): each size with where it came from
-    if tuned and n is not None and plan.ncmoe_user is None:
+    if tuned and n is not None and (plan.ncmoe_user is None or getattr(plan, "ncmoe_floor", None) is not None):
         for r in tuned.get("inputs", []):
             rows.append(_row(r["setting"], r["value"], r["source"], r["why"]))
     if n is not None:
