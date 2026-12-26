@@ -209,6 +209,52 @@ def ub_win_scope_test():
     check(mc.floor_ub_win(none, 4096) is None, "F2: a plan without a win flag takes no win")
 
 
+def layer_offset_test():
+    """LAUNCHER-1792 follow-up (n1227fnmid): on the Flash-Next shape, a floor-met plan at -ub 4096 under the lp_kv win is made again at llama.cpp's CPU layers + 3
+    (45 where the twin keeps 42), the way the measured run was planned; not with your own layers, not past the win's margin, not on another shape, and the first
+    plan stays when the re-plan does not hold the -ub or the floor."""
+    mc = lpt.mc
+    FN = mc.FLOOR_UB_LAYER_OFFSET[0][0]
+    class P:
+        def __init__(self, n, ub, a=None): self.cmd = ["llama-server", "--n-cpu-moe", str(n), "-ub", str(ub)]; self.a = a
+    class A:
+        pass
+    saved = (mc.floor_model_shape, mc._loop_switch_plan)
+    calls = []
+    def switch(a, extra, argv, machine, notes, quiet, ub=4096):
+        calls.append(a.n_cpu_moe)
+        return P(a.n_cpu_moe, switch.ub, a)
+    switch.ub = 4096
+    try:
+        def run(shape, n_o=44, n_s=42, user=None, extra=None, ub_t=4096):
+            mc.floor_model_shape = lambda pa: shape
+            switch.ub = ub_t
+            a = A(); a.lp_kv = True; a.lp_shape35 = False; a.model = "m"; a.n_cpu_moe = user; a.exact = False; a.ub = "auto"
+            a0 = A(); a0.__dict__.update(a.__dict__)
+            x0 = list(extra or [])
+            plan, twin = P(n_o, 4096, a), P(n_s, 2048)
+            v = mc._floor_compare(a0, x0, plan, twin)
+            return mc._floor_offset_plan(a, a0, x0, list(x0), [], None, plan, v, twin), a
+        mc._loop_switch_plan = switch
+        got, a = run(FN)
+        check(got is not None and got[1]["ours"][0] == 45 and got[1]["ours"][1] == 4096 and got[1]["ok"], "Flash-Next shape: 44 -> 45 CPU layers at -ub 4096 (twin 42 + 3)")
+        check(got is not None and any("measured win at -ub 4096 for this model shape" in n for n in got[1]["notes"]), "the floor line says the measured layer offset")
+        got, a = run(("qwen4exp", 41, 2048, 256, 8))
+        check(got is None, "another shape (Qwen4-35B-A3B): no offset")
+        got, a = run(FN, n_o=45)
+        check(got is None, "already at 45: no re-plan")
+        got, a = run(FN, n_o=46, n_s=42)
+        check(got is None, "more layers than the target: no re-plan (the floor's own rules hold)")
+        got, a = run(FN, user=44)
+        check(got is None, "your own --n-cpu-moe: no offset")
+        got, a = run(FN, extra=["--n-cpu-moe", "44"])
+        check(got is None, "your --n-cpu-moe after --: no offset")
+        got, a = run(FN, ub_t=2048)
+        check(got is None and a.n_cpu_moe is None, "a re-plan that loses -ub 4096 is dropped and the options are restored")
+    finally:
+        mc.floor_model_shape, mc._loop_switch_plan = saved
+
+
 def engine_margin_test(tmpd):
     """ENGINE-1644: the fits-in-RAM answer (stock or plugin) does not flip when the free memory swings by less than the margin around the line."""
     mc = lpt.mc
@@ -446,6 +492,7 @@ def main():
         lpt.MACHINES.pop("linux16", None)
     kv_rule_test()
     ub_win_scope_test()
+    layer_offset_test()
     engine_margin_test(tmpd)
     print(("floor_test: all passed" if not fails else f"floor_test: {len(fails)} FAILED"))
     return 1 if fails else 0
