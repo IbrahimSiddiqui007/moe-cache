@@ -6601,7 +6601,7 @@ def gpu_cache_stage(a, extra, env, ls, model, listing, gcache, ncmoe, tuned, sto
     if a.hybrid and ncmoe != "0":
         ncmoe = "999"; env.append(("MOE_CACHE_HYBRID", os.environ.get("MOE_CACHE_HYBRID", "auto")))
         say("moe-cache: --hybrid (experimental): ON: every expert goes to the CPU side and the most used ones are computed on the GPU from a bank, the rest on the CPU in parallel "
-            "(output no longer identical to stock); the server's own line 'moe-cache: hybrid: GPU bank of N experts in M layers' says what the bank holds, or why there is none")
+            "(output no longer identical to stock); the server's own 'moe-cache: hybrid:' lines say what the bank holds ('GPU bank of N experts in M layers'), or why there is none")
         if not os.path.isfile(profile):
             say(f"moe-cache: --hybrid: no usage profile yet ({profile}): the bank is chosen from it, so this first session runs without one")
     elif a.hybrid:

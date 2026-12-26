@@ -43,7 +43,7 @@ a, out, env, ex = stage(True, "12", [])
 on = lines("--hybrid (experimental): ON")
 check(out == "999" and ("MOE_CACHE_HYBRID", os.environ.get("MOE_CACHE_HYBRID", "auto")) in env and a.hybrid_applied is True,
       f"--n-cpu-moe 12: hybrid applied (every expert to the CPU side, the bank asked for) [ncmoe {out}, env {env}]")
-check(len(on) == 1 and on[0][1] is False and "GPU bank of N experts in M layers" in on[0][0], f"applied: one ON line on stdout that points at the server's bank line ({on})")
+check(len(on) == 1 and on[0][1] is False and "'moe-cache: hybrid:' lines say what the bank holds" in on[0][0] and "GPU bank of N experts in M layers" in on[0][0], f"applied: one ON line on stdout that points at the server's bank line ({on})")
 check(not lines("not applied"), "applied: no 'not applied' line")
 a, out, env, ex = stage(True, "12", [], profile=os.path.join(HERE, "no-such-profile.usage"))
 check(len(lines("no usage profile yet")) == 1, "applied with no usage profile: the first-session line is still said")
