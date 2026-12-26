@@ -64,6 +64,48 @@ check(mc.seq_restore_guard(model) is True, "MOE_CACHE_QWEN4EXP_RESTORE=0 keeps i
 os.environ.pop(mc.RESTORE_GUARD_ENV, None)
 check(mc.seq_restore_guard(os.path.join(tmp, "missing.gguf")) is False, "an unreadable model counts as not qwen4exp")
 
+# critic_835d422558d2 F3: a real header (no faked model_key): a minimal GGUF with the three keys model_key reads, qwen4exp and another arch
+import struct
+def header(path, arch):
+    st = lambda x: struct.pack("<Q", len(x.encode())) + x.encode()
+    kv = [("general.architecture", 8, st(arch)), (f"{arch}.block_count", 4, struct.pack("<I", 48)), (f"{arch}.expert_count", 4, struct.pack("<I", 512))]
+    h = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv)) + b"".join(st(k) + struct.pack("<I", t) + v for k, t, v in kv)
+    open(path, "wb").write(h + b"\0" * ((-len(h)) % 32))
+gguf_plan.model_key = real_key
+q4 = os.path.join(tmp, "Qwen3.8-Flash-Next-hdr.gguf"); header(q4, "qwen4exp")
+q35 = os.path.join(tmp, "Qwen3.6-35B-hdr.gguf"); header(q35, "qwen35moe")
+check(real_key(q4) == "qwen4exp-48x512" and mc.seq_restore_guard(q4) is True, f"a real qwen4exp header turns the guard on ({real_key(q4)})")
+check(mc.seq_restore_guard(q35) is False, "a real qwen35moe header leaves it off")
+
+# the project folder marker and `moe_cache.py project restore` (another process): refused while the marker is there, with no request sent
+sd = os.path.join(tmp, "slots-p"); os.makedirs(sd)
+mc.write_restore_guard(sd, q4)
+check(os.path.isfile(os.path.join(sd, mc.RESTORE_GUARD_FILE)), "a guarded model leaves the marker in its project folder")
+mc.write_restore_guard(sd, q35)
+check(not os.path.exists(os.path.join(sd, mc.RESTORE_GUARD_FILE)), "another model's server removes it")
+saved_cache, saved_http = mc.CACHE_DIR, mc.http
+mc.CACHE_DIR = tmp
+pd = os.path.join(tmp, "slots", "p1"); os.makedirs(pd)
+open(os.path.join(pd, "p1.bin"), "wb").write(b"x")
+mc.write_restore_guard(pd, q4)
+sent = []
+mc.http = lambda *x, **k: (sent.append(x), (200, "ok"))[1]
+try:
+    mc.project(["restore", "p1"])
+    refused = ""
+except SystemExit as e:
+    refused = str(e.code)
+check("restore refused" in refused and "ENGINE-1822" in refused and not sent, f"project restore: refused with the reason, no request sent ({refused[:80]})")
+os.environ[mc.RESTORE_GUARD_ENV] = "1"
+try:
+    mc.project(["restore", "p1"])
+    went = "no exit"
+except SystemExit as e:
+    went = str(e.code)
+check("ENGINE-1822" not in went, f"project restore with MOE_CACHE_QWEN4EXP_RESTORE=1: the guard lets it through to the old checks ({went[:80]})")
+os.environ.pop(mc.RESTORE_GUARD_ENV, None)
+mc.CACHE_DIR, mc.http = saved_cache, saved_http
+
 # the two restore paths that run after the server is up (threads; a dry run never reaches them): the guard is checked before each
 src = launcher_src.read_launcher_src()
 check(src.count('a.project and os.path.isfile(os.path.join(slotdir, a.project + ".bin")) and seq_restore_guard(model):') == 1
@@ -72,6 +114,5 @@ check(src.count('a.project and os.path.isfile(os.path.join(slotdir, a.project + 
 check(src.count("if ident and seq_restore_guard(model):") == 1 and src.index("if ident and seq_restore_guard(model):") < src.index("elif ident: threading.Thread(target=warm_keeper"),
       "agent warm states: the guard comes before warm_keeper starts")
 
-gguf_plan.model_key = real_key
 print("restore guard 1822 test: " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

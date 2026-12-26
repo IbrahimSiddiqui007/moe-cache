@@ -6034,6 +6034,7 @@ def _launch_plan(a, extra, argv, machine):
         # after the long-prompt stage: the KV types in cmd are final. The floor's stock twin (a quiet plan made after ours, only to compare) never writes it: a floor that
         # keeps our first plan would otherwise leave the twin's KV types in server.id (--fast: q8_0 runs, f16 recorded; project_id_test, found with LAUNCHER-1728 fix 1)
         write_server_id(slotdir, model, ctx, cmd)
+        write_restore_guard(slotdir, model)          # ENGINE-1822: `moe_cache.py project restore` reads it
     plan = LaunchPlan()
     plan.mtp_added = mtp_added
     plan.a, plan.extra, plan.argv_in = a, extra, argv

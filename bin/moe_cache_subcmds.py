@@ -125,6 +125,9 @@ def project(argv):
     if not a.name or not _mc.NAME_RE.fullmatch(a.name):
         raise SystemExit("usage: moe-cache-project save|restore NAME [--url URL] [--api-key KEY]")
     sdir = os.path.join(d, a.name)
+    if a.cmd == "restore" and os.path.isfile(os.path.join(sdir, _mc.RESTORE_GUARD_FILE)) and os.environ.get(_mc.RESTORE_GUARD_ENV, "") != "1":
+        raise SystemExit(f"restore refused: the server of project {a.name} runs a model whose saved states are not loaded back: {_mc.RESTORE_GUARD_WHY}; "
+                         f"{_mc.RESTORE_GUARD_ENV}=1 restores it anyway")
     if a.cmd == "restore" and os.path.isfile(os.path.join(sdir, a.name + ".bin")) and not _mc.project_id_ok(sdir, a.name):
         raise SystemExit(f"restore refused: {a.name}.bin has no record of the model it was saved with, or it differs from the server started with "
                          f"--project {a.name}; a state only fits the same model file. Save it again with `project save`.")

@@ -46,8 +46,9 @@ def amd_windows_checkpoint_args(gpu, model, extra, agent=False):
 
 
 RESTORE_GUARD_ENV = "MOE_CACHE_QWEN4EXP_RESTORE"     # ENGINE-1822: "1" lets a qwen4exp model restore saved states again (your risk: picks may be wrong after a restore)
-RESTORE_GUARD_WHY = ("Qwen3.8-Flash-Next / Qwen4 (qwen4exp) can pick the wrong context blocks after a saved state is loaded back (llama.cpp's indexer "
-                     "cache keeps no 2D position in a saved state; ENGINE-1822)")
+RESTORE_GUARD_WHY = ("Qwen3.8-Flash-Next / Qwen4 (qwen4exp) may pick the wrong context blocks after a saved state is loaded back (llama.cpp's indexer "
+                     "cache keeps no 2D position in a saved state; shown on a related model, Qwen3.8-27B with an opt-in patch, not yet confirmed on "
+                     "Flash-Next; ENGINE-1822)")
 RESTORE_GUARD_COST = "a repeated or switched-back prompt is processed again instead of loaded from the cache (slower prefill on repeats; answers unchanged)"
 
 
@@ -66,6 +67,22 @@ def seq_restore_guard(model):
         return (model_key(model) or "").startswith("qwen4exp")
     except Exception:
         return False
+
+
+RESTORE_GUARD_FILE = "restore.guard"      # in a --project folder: the server there runs a model whose saved states must not be loaded back (ENGINE-1822)
+
+
+def write_restore_guard(slotdir, model):
+    """Leave RESTORE_GUARD_FILE in the project folder while its server runs a guarded model, and remove it otherwise, so `moe_cache.py project restore`
+    (another process, which only knows the folder) refuses the same restores the launcher skips."""
+    path = os.path.join(slotdir, RESTORE_GUARD_FILE)
+    try:
+        if seq_restore_guard(model):
+            write_text_atomic(path, RESTORE_GUARD_WHY + "\n")
+        elif os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
 
 
 MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
