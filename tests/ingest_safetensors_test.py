@@ -48,6 +48,16 @@ def make_model(d, arch="TinyForCausalLM", shards=1):
 
 tmp = tempfile.mkdtemp(prefix="ingest_test_")
 log = os.path.join(tmp, "calls.log")
+open(os.path.join(tmp, "stubgguf.py"), "w").write('''import struct
+def write(fn, names):
+    b = b"GGUF" + struct.pack("<IQQ", 3, len(names), 2)
+    b += struct.pack("<Q", 12) + b"general.name" + struct.pack("<I", 8) + struct.pack("<Q", 4) + b"tiny"
+    b += struct.pack("<Q", 1) + b"a" + struct.pack("<I", 9) + struct.pack("<IQ", 4, 3) + b"\\0" * 12          # an array value, to be skipped
+    for n in names:
+        nb = n.encode()
+        b += struct.pack("<Q", len(nb)) + nb + struct.pack("<I", 2) + struct.pack("<QQ", 4, 4) + struct.pack("<I", 0) + struct.pack("<Q", 0)
+    open(fn, "wb").write(b)
+''')
 conv = os.path.join(tmp, "convert_hf_to_gguf.py")
 open(conv, "w").write(f'''#!/usr/bin/env python3
 # stub of llama.cpp's converter
@@ -68,7 +78,12 @@ if __name__ == "__main__":
     if "--help" in a:
         sys.exit(0)
     open({log!r}, "a").write("convert\\n")
-    open(a[a.index("--outfile") + 1], "wb").write(b"BF16" * 1000)
+    import os
+    if os.environ.get("STUB_GGUF"):
+        import stubgguf
+        stubgguf.write(a[a.index("--outfile") + 1], ["token_embd.weight", "blk.0.attn_q.weight", "blk.0.attn_norm.weight", "blk.1.attn_q.weight"])      # layer 1 is the NextN layer
+    else:
+        open(a[a.index("--outfile") + 1], "wb").write(b"BF16" * 1000)
 ''')
 qz = os.path.join(tmp, "llama-quantize")
 open(qz, "w").write(f'''#!/usr/bin/env python3
@@ -90,8 +105,13 @@ a = sys.argv[1:]
 txt = open(a[a.index("-f") + 1]).read()
 if len(txt) // 4 < 1024:                                             # as llama-imatrix: two chunks of 512 tokens at least (about 4 characters a token)
     sys.stderr.write("you need at least 1024 tokens for a context of 512\\n"); sys.exit(1)
-open({log!r}, "a").write("imatrix-build " + str(txt.count("harbour")) + " c" + a[a.index("-c") + 1] + " chunks" + a[a.index("--chunks") + 1] + "\\n")
-open(a[a.index("-o") + 1], "wb").write(b"matrix")
+open({log!r}, "a").write("imatrix-build " + str(txt.count("harbour")) + " c" + a[a.index("-c") + 1] + " chunks" + a[a.index("--chunks") + 1] + (" nextn b" + a[a.index("-b") + 1] if "--nextn" in a else "") + "\\n")
+import os
+if os.environ.get("STUB_GGUF"):
+    import stubgguf
+    stubgguf.write(a[a.index("-o") + 1], ["blk.0.attn_q.weight.in_sum2", "blk.0.attn_q.weight.counts"] + (["blk.1.attn_q.weight.in_sum2", "blk.1.attn_q.weight.counts"] if "--nextn" in a else []))
+else:
+    open(a[a.index("-o") + 1], "wb").write(b"matrix")
 ''')
 os.chmod(imt, 0o755)
 os.environ["MOE_CACHE_CONVERT"], os.environ["MOE_CACHE_QUANTIZE"] = conv, qz
@@ -225,7 +245,7 @@ P = 4e9
 need, inter, final = ing.disk_need(P, "IQ4_XS")
 check(inter == P * 2 and need > inter + final, "disk need counts the temporary bf16 and the quant")
 real_count = ing.count_params
-ing.count_params = lambda f, fl, m=None: (int(P), 8)
+ing.count_params = lambda f, fl, m=None, b=None: (int(P), 8)
 ing.free_bytes = lambda p: int(final + 1.5 * 2**30)
 check(refuses(lambda: ing.ingest(m1, cache_dir=cache, force=True), "not enough disk"), "free space above the quant but below bf16 + quant refuses")
 ing.count_params = real_count
@@ -325,7 +345,7 @@ check(ing.converter_sha256(os.path.join(gp, "convert_hf_to_gguf.py")) != sha_a, 
 
 # A: no matrix -> IQ3_S for a model over 80B; with imatrix.dat -> IQ3_XXS and --imatrix is passed; an explicit matrix type without one refuses before any work
 real_count, real_free = ing.count_params, ing.free_bytes
-ing.count_params = lambda f_, fl_, m_=None: (int(125e9), 8)
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
 ing.free_bytes = lambda p_: 10**15
 big = os.path.join(tmp, "big"); make_model(big)
 n0 = len(calls()); out_ = io.StringIO()
@@ -342,7 +362,7 @@ check(refuses(lambda: ing.ingest(big2, quant="IQ3_XXS", cache_dir=cache), "impor
 ing.count_params, ing.free_bytes = real_count, real_free
 
 # C (owner 12-26): --imatrix build runs llama-imatrix on the bundled calibration text, then makes IQ3_XXS with that matrix; long, and says so
-ing.count_params = lambda f_, fl_, m_=None: (int(125e9), 8)
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
 ing.free_bytes = lambda p_: 10**15
 bb = os.path.join(tmp, "bb"); make_model(bb); open(os.path.join(bb, "tokenizer.json"), "w").write('{"b": "b"}')
 n0 = len(calls()); out_ = io.StringIO()
@@ -357,6 +377,7 @@ real_dirs, real_which = ing.llama_dirs, shutil.which
 ing.llama_dirs, shutil.which = (lambda: []), (lambda *a_, **k_: None)
 os.environ["MOE_CACHE_QUANTIZE"] = os.path.join(solo, "llama-quantize")
 bc = os.path.join(tmp, "bc"); make_model(bc); open(os.path.join(bc, "tokenizer.json"), "w").write('{"b": "c"}')
+json.dump({"architectures": ["TinyForCausalLM"], "_name_or_path": "org/Other-Name-C"}, open(os.path.join(bc, "config.json"), "w"))      # a name no made file in the cache has: no pre-hash look-up
 n0 = len(calls())
 check(refuses(lambda: ing.ingest(bc, cache_dir=cache, imatrix="build"), "needs llama-imatrix") and len(calls()) == n0 and ing.hash_inputs(bc, os.path.join(cache, "models"), memo_only=True) is None, "--imatrix build without llama-imatrix refuses before hashing")
 ing.llama_dirs, shutil.which = real_dirs, real_which
@@ -387,6 +408,7 @@ check(ing.rewrite_argv(["--dry-run", m6])[1].endswith(".gguf") and len(calls()) 
 
 # C: a python without the converter's packages refuses in one plain line before hashing
 m7 = os.path.join(tmp, "m7"); make_model(m7); open(os.path.join(m7, "tokenizer.json"), "w").write('{"m": 7}')
+json.dump({"architectures": ["TinyForCausalLM"], "_name_or_path": "org/Other-Name-7"}, open(os.path.join(m7, "config.json"), "w"))
 fakepy = os.path.join(tmp, "fakepy"); open(fakepy, "w").write("#!/bin/sh\necho \"ModuleNotFoundError: No module named 'torch'\" >&2\nexit 1\n"); os.chmod(fakepy, 0o755)
 n0 = len(calls())
 check(refuses(lambda: ing.ingest(m7, cache_dir=cache, python=fakepy), "lacks the Python package torch") and len(calls()) == n0, "a python without torch refuses with the package named and the flag to use")
@@ -500,7 +522,7 @@ del sys.modules["msvcrt"]
 cal = ing.calibration_text()
 check(len(cal) >= 80000 and cal.count("harbour") == 1, f"N3: the bundled calibration text is long ({len(cal)} characters, about 30,000 tokens measured with a Qwen3 tokenizer)")
 shortc = os.path.join(tmp, "short.txt"); open(shortc, "w").write("a short calibration text. " * 20)
-ing.count_params = lambda f_, fl_, m_=None: (int(125e9), 8)
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
 ing.free_bytes = lambda p_: 10**15
 bs = os.path.join(tmp, "bs"); make_model(bs); open(os.path.join(bs, "tokenizer.json"), "w").write('{"b": "s"}')
 os.environ["MOE_CACHE_INGEST_CALIBRATION"] = shortc
@@ -572,7 +594,7 @@ with contextlib.redirect_stdout(out_):
     ing.ingest(mx, cache_dir=cache, imatrix="build")
 check("ignored: an MXFP4 source" in out_.getvalue() and "LONG" not in out_.getvalue(), "N8: --imatrix build on an MXFP4 source is ignored with a line and no time estimate")
 os.environ["MOE_CACHE_INGEST_IMATRIX"] = "build"
-ing.count_params = lambda f_, fl_, m_=None: (int(125e9), 8)
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
 ing.free_bytes = lambda p_: 10**15
 out_ = io.StringIO()
 with contextlib.redirect_stdout(out_):
@@ -601,6 +623,79 @@ ing.lock = real_lock
 cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
 row = [l for l in cl.splitlines() if l.startswith("| Launcher / run a model from its Hugging Face safetensors folder")][0]
 check("GPTQ/AWQ" not in row and "REALRUN_PLACEHOLDER" not in row, "N10: the CHANGELOG row has no wrong GPTQ claim and no leftover placeholder")
+
+# ---- the third re-critic's findings (P1, P2, L1-L6) ----
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
+ing.free_bytes = lambda p_: 10**15
+
+def big_model(name, **cfg):
+    d = os.path.join(tmp, name); make_model(d); open(os.path.join(d, "tokenizer.json"), "w").write(json.dumps({"n": name}))
+    json.dump(dict({"architectures": ["TinyForCausalLM"], "_name_or_path": "org/" + name}, **cfg), open(os.path.join(d, "config.json"), "w"))
+    return d
+
+# P1: server / learn / pack DIR use the file that `ingest` made with --imatrix build or --quant; they make a new one only when another quant is asked for
+bp = big_model("P1-big")
+pb1 = ing.ingest(bp, cache_dir=cache, imatrix="build")
+n0 = len(calls())
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    r1 = ing.rewrite_argv([bp])
+check(r1[0] == pb1 and pb1.endswith("-IQ3_XXS.gguf") and len(calls()) == n0, "P1: server DIR after `ingest --imatrix build` uses the made IQ3_XXS file, no converter call")
+check("file made earlier" in out_.getvalue() and "importance matrix built here" in out_.getvalue() and "--ingest-quant" in out_.getvalue(), "P1: and says which file it is and how to ask for another")
+pq = big_model("P1-q")
+ing.count_params = real_count
+pq1 = ing.ingest(pq, quant="Q8_0", cache_dir=cache)
+n0 = len(calls())
+check(ing.rewrite_argv([pq])[0] == pq1 and len(calls()) == n0, "P1: server DIR after `ingest --quant Q8_0` uses the Q8_0 file")
+check(ing.rewrite_argv(["--ingest-quant", "Q4_K_M", pq])[0].endswith("-Q4_K_M.gguf") and len(calls()) == n0 + 3, "P1: --ingest-quant asks for another quant: that one is made")
+n1 = len(calls())
+check(ing.rewrite_argv([pq])[0].endswith(("-Q8_0.gguf", "-Q4_K_M.gguf")) and len(calls()) == n1, "P1: with several made files the start still converts nothing")
+check(ing.ingest(pq, cache_dir=cache).endswith("-IQ4_XS.gguf") and len(calls()) == n1 + 3, "P1: the `ingest` command itself without a flag still makes its default pick")
+ing.count_params = lambda f_, fl_, m_=None, b_=None: (int(125e9), 8)
+
+# P2: a model with NextN layers: the matrix is built with --nextn -b 512 and checked for coverage before the quantize step
+os.environ["STUB_GGUF"] = "1"
+pn = big_model("P2-mtp", num_nextn_predict_layers=1)
+n0 = len(calls())
+ing.ingest(pn, cache_dir=cache, imatrix="build")
+check(calls()[n0:] == ["convert", "imatrix-build", "1", "c512", "chunks40", "nextn", "b512", "quantize", "IQ3_XXS", "imatrix"], f"P2: a NextN model gets llama-imatrix --nextn -b 512 ({calls()[n0:]})")
+pm_ = big_model("P2-nomtp-config")                                       # config.json does not list the layers but the GGUF has them: the gap is caught before the quantize
+n0 = len(calls())
+check(refuses(lambda: ing.ingest(pm_, cache_dir=cache, imatrix="build"), "no data for layer(s) 1") and "quantize" not in calls()[n0:], "P2: a matrix that misses a layer refuses with a clear line before the quantize step")
+del os.environ["STUB_GGUF"]
+names_ = ing.gguf_tensor_names(os.path.join(tmp, "stubgguf.py"))
+check(names_ is None, "P2: a file that is not a GGUF is not judged (legacy matrix)")
+import importlib
+sys.path.insert(0, tmp)
+stubgguf = importlib.import_module("stubgguf")
+stubgguf.write(os.path.join(tmp, "t.gguf"), ["blk.2.ffn_up.weight", "x"])
+check(ing.gguf_tensor_names(os.path.join(tmp, "t.gguf")) == ["blk.2.ffn_up.weight", "x"], "P2: the GGUF header reader skips string and array values and returns the tensor names")
+ing.count_params, ing.free_bytes = real_count, real_free
+
+# L2: GPTQ bit width from the config
+h_ = {"w.qweight": {"dtype": "I32", "shape": [4, 8]}}
+real_hdr = ing.safetensors_header
+ing.safetensors_header = lambda fn: h_
+check(ing.count_params(tmp, ["hdr.safetensors"], "gptq", 8)[0] == 4 * 8 * 4 and ing.count_params(tmp, ["hdr.safetensors"], "gptq", None)[0] == 4 * 8 * 8 and ing.quantization_bits({"quantization_config": {"bits": 8}}) == 8, "L2: GPTQ 8-bit counts four weights per int32, 4-bit (or not stated) eight")
+ing.safetensors_header = real_hdr
+
+# L5: the memo misses (the folder moved) but a made file exists: hash first and reuse, before the disk and python checks
+moved = os.path.join(tmp, "moved_m8"); shutil.copytree(m8, moved)
+n0 = len(calls())
+real_free_ = ing.free_bytes
+ing.free_bytes = lambda p_: 1 << 20                                      # nearly full disk: a refusal here would be wrong, the file exists
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    pmv = ing.ingest(moved, quant="Q8_0", cache_dir=cache)
+ing.free_bytes = real_free_
+check(pmv == p8 and len(calls()) == n0 and "hashing the inputs to look for it" in out_.getvalue(), "L5: a moved folder (memo miss) with a made file is hashed and reused before the disk check")
+
+# L1 / L3 / L4 / L6: wording and file name
+cl = open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8").read()
+row = [l for l in cl.splitlines() if l.startswith("| Launcher / run a model from its Hugging Face safetensors folder")][0]
+check("a quant method the converter in use does not unpack" in row and "20,000" not in row and "quality has not been judged" in row, "L1/L3/L6: the CHANGELOG row says method, one token figure, and that the matrix quality is not judged")
+src_ = open(os.path.join(HERE, "bin", "moe_cache_ingest.py"), encoding="utf-8").read()
+check('"imatrix.gguf"' in src_ and '"imatrix.dat")' not in src_ and "at most 20,480 are used" in src_, "L3/L4: the built matrix is named imatrix.gguf and the start line says 30,000 tokens of which 20,480 are used")
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("FAIL: %d" % len(fails) if fails else "all ok")

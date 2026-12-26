@@ -16,7 +16,7 @@ The quant follows the model size (the start line prints the rule that picked it)
 --imatrix build (MOE_CACHE_INGEST_IMATRIX=build; --ingest-imatrix build on server) builds the matrix with llama-imatrix on a small calibration text first (long; the time is printed) so the 3-bit pick can be IQ3_XXS; --quant or MOE_CACHE_INGEST_QUANT overrides and says so; on `server` / `learn` / `pack` the flag is --ingest-quant.
 Needs: python3 with numpy, torch, transformers and gguf (the converter's own requirements), the converter script (MOE_CACHE_CONVERT, or found
 next to llama-server / in ~/llama.cpp) and llama-quantize (MOE_CACHE_QUANTIZE, or next to llama-server, or on PATH)."""
-import hashlib, json, os, re, shutil, struct, subprocess, sys, time
+import glob, hashlib, json, os, re, shutil, struct, subprocess, sys, time
 
 GIB = 1 << 30
 DISK_MARGIN_GIB = 2.0
@@ -29,7 +29,7 @@ IMATRIX_TYPES = {"IQ3_XXS", "IQ3_XS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ
 PACKED_METHODS = ("compressed-tensors", "modelopt", "modelopt_mixed", "bitnet", "gptq")      # sources whose parameter count is estimated from packed tensors
 WIN_MEMO_MIN = 64 << 20                   # Windows: st_ctime is the creation time, so a file under this size is hashed again each time (cheap)
 TMP_MAX_AGE = 24 * 3600
-IMATRIX_CTX, IMATRIX_CHUNKS = 512, 40      # llama-imatrix: 512-token chunks (its default), at most 40 of them (about 20,000 tokens) so the build time stays bounded
+IMATRIX_CTX, IMATRIX_CHUNKS = 512, 40      # llama-imatrix: 512-token chunks (its default), at most 40 of them (20,480 tokens of the bundled ~30,000) so the build time stays bounded
 IMATRIX_MIN_TOKENS = 2 * IMATRIX_CTX         # llama-imatrix refuses a text under two chunks ("you need at least 1024 tokens")
 CALIB_MIN_CHARS = 4 * IMATRIX_MIN_TOKENS     # a file under this is refused before anything is converted (4 characters per token is the usual English figure; the check is an estimate)
 
@@ -123,10 +123,10 @@ def safetensors_header(fn):
     return h
 
 
-def count_params(folder, files, method=None):
+def count_params(folder, files, method=None, bits=None):
     """(parameter count, bytes in the files) from the headers. MXFP4: a U8 "_blocks" tensor holds two weights per byte; scale tensors are not counted. For
     packed sources the packed weights are estimated: compressed-tensors / modelopt / modelopt_mixed (I32 x8, U8 x2), bitnet (U8 x4: four ternary weights per
-    byte, as the converter unpacks them), gptq (qweight I32 x8, 4-bit assumed; qzeros and g_idx are not weights). The count is then an estimate and says so at the start."""
+    byte, as the converter unpacks them), gptq (qweight I32 x 32/bits, 4-bit when the config does not say; qzeros and g_idx are not weights). The count is then an estimate and says so at the start."""
     n = 0
     for fn in files:
         for name, t in safetensors_header(os.path.join(folder, fn)).items():
@@ -140,11 +140,90 @@ def count_params(folder, files, method=None):
                 k *= 2
             elif method in PACKED_METHODS:
                 if dt == "I32" and name.endswith(("weight_packed", "qweight")):
-                    k *= 8
+                    k *= (32 // bits) if (method == "gptq" and bits in (2, 4, 8)) else 8
                 elif dt == "U8" and name.endswith("weight"):
                     k *= 4 if method == "bitnet" else 2
             n += k
     return n, sum(os.path.getsize(os.path.join(folder, fn)) for fn in files)
+
+
+def quantization_bits(cfg):
+    q = cfg.get("quantization_config") or (cfg.get("text_config") or {}).get("quantization_config") or {}
+    try:
+        return int(q.get("bits"))
+    except (TypeError, ValueError):
+        return None
+
+
+def has_nextn(cfg):
+    """True when config.json says the model has MTP / NextN layers (the converter keeps them by default)."""
+    c = dict(cfg, **(cfg.get("text_config") or {}))
+    for k in ("num_nextn_predict_layers", "mtp_num_hidden_layers", "num_mtp_layers"):
+        try:
+            if int(c.get(k) or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
+
+
+_GGUF_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+
+
+def gguf_tensor_names(fn):
+    """The tensor names in a GGUF file's header (None when it is not a readable GGUF: a legacy .dat matrix, a stub). Reads the header only."""
+    try:
+        with open(fn, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return None
+            rd = lambda fmt: struct.unpack(fmt, f.read(struct.calcsize(fmt)))
+            string = lambda: f.read(rd("<Q")[0])
+            rd("<I")
+            n_t, n_kv = rd("<QQ")
+            if n_t > 10_000_000 or n_kv > 10_000_000:
+                return None
+
+            def skip(t):
+                if t == 8:
+                    string()
+                elif t == 9:
+                    at, n = rd("<IQ")
+                    for _ in range(n):
+                        skip(at)
+                else:
+                    f.seek(_GGUF_SIZES[t], 1)
+            for _ in range(n_kv):
+                string()
+                skip(rd("<I")[0])
+            names = []
+            for _ in range(n_t):
+                names.append(string().decode("utf-8", "replace"))
+                nd = rd("<I")[0]
+                f.seek(8 * nd + 4 + 8, 1)
+            return names
+    except (OSError, struct.error, KeyError, MemoryError):
+        return None
+
+
+def check_matrix_covers(bf, mat):
+    """Before the long quantize step: every layer that has weights in the bf16 GGUF must have data in the importance matrix. The quantize tool stops with "Missing importance
+    matrix" at the first tensor without one, hours in (an MTP / NextN layer is the usual gap: the matrix tool collects it only with --nextn). A matrix that cannot be read
+    (legacy .dat) is not judged."""
+    names, have = gguf_tensor_names(bf), gguf_tensor_names(mat)
+    if not names or not have:
+        say("moe-cache ingest: the importance matrix could not be read to check that it covers every layer; the quantize step will say if a tensor has no data")
+        return
+    layer = lambda n: (re.match(r"blk\.(\d+)\.", n) or [None, None])[1]
+    base = lambda n: re.sub(r"\.(in_sum2|counts)$", "", n)
+    need = {layer(n) for n in names if n.endswith(".weight") and layer(n)}
+    got = {layer(base(n)) for n in have if layer(base(n))}
+    if not got:
+        say("moe-cache ingest: the importance matrix has no per-layer names this tool knows, so its coverage was not checked")
+        return
+    gap = sorted(need - got, key=int)
+    if gap:
+        raise Refuse(f"the importance matrix has no data for layer(s) {', '.join(gap)} of the model, and the quantize step would stop there (\"Missing importance matrix\") after its long run. "
+                     "This is usually a NextN/MTP layer: llama-imatrix collects those only with --nextn (this tool passes it when config.json lists NextN layers). The model was not made")
 
 
 def converter_files(script):
@@ -519,9 +598,10 @@ def find_cached(dest, stem, lookup_only):
     return out_fn, meta_fn
 
 
-def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_run=False, python=None, lookup_only=False, imatrix=None):
+def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_run=False, python=None, lookup_only=False, imatrix=None, any_made=False):
     """Returns the path of the quantized GGUF for the safetensors folder (converting on the first run; lookup_only: never hash, never convert, refuse when it is not
-    cached yet; dry_run: print what would happen, read and write nothing big, and return the path only when it is already cached, else None). Raises Refuse."""
+    cached yet; dry_run: print what would happen, read and write nothing big, and return the path only when it is already cached, else None; any_made: when no quant and no
+    --imatrix was asked for, a file already made for this folder with another quant is used instead of making the default one). Raises Refuse."""
     folder = os.path.abspath(folder)
     files = check_folder(folder)
     cfg = read_config(folder)
@@ -531,13 +611,14 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
         raise Refuse(f"{folder}/config.json has no \"architectures\" entry, so the architecture cannot be detected")
     method = quantization_method(cfg)
     native = method == "mxfp4"
-    params, nbytes = count_params(folder, files, method)
+    params, nbytes = count_params(folder, files, method, quantization_bits(cfg))
     imx = find_imatrix(folder)
     mode = imatrix or os.environ.get("MOE_CACHE_INGEST_IMATRIX")
     if mode not in (None, "", "build"):
         raise Refuse("--imatrix takes only `build` (build an importance matrix with llama-imatrix); a matrix the folder ships (imatrix.dat) is used by itself")
     build = mode == "build" and not imx
     explicit = quant or os.environ.get("MOE_CACHE_INGEST_QUANT")
+    reuse_any = lookup_only or (any_made and not explicit and not mode)       # nothing asked for: a file made earlier with another quant or a built matrix is the one to use
     if native:
         q, why = "MXFP4", "the source is already MXFP4: kept as its native MXFP4 file (no requantization)"
         if explicit:
@@ -580,23 +661,37 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
             raise Refuse(f"the calibration text{' ' + calib if calib else ''} is only {len(text)} characters (about {len(text) // 4} tokens); llama-imatrix needs at least "
                          f"{IMATRIX_MIN_TOKENS} tokens (two chunks of {IMATRIX_CTX}) and refuses less, so it would fail after the whole conversion. Use a longer text")
         tools["calibration_sha256"] = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
-    # the cache first: nothing is hashed or checked for tools when the hashes are remembered and the GGUF is there (a moved llama.cpp must not lose a made GGUF)
-    known = None if force else hash_inputs(folder, models, memo_only=True)
-    if known:
-        hashes, key = known
-        dest = os.path.join(models, key)
-        out_fn, meta_fn = find_cached(dest, stem, lookup_only)
-        want = {k: v for k, v in tools.items() if v is not None} if conv and (native or qz) else {}
+    def reuse(key, want):
+        """The made file for these inputs (the default one, or with reuse_any the newest made one), or None. Says which one is used and why."""
+        out_fn, meta_fn = find_cached(os.path.join(models, key), stem, reuse_any)
         meta, reason = check_cached(out_fn, meta_fn, verify, want)
         if meta:
-            if not conv:
-                say("moe-cache ingest: the converter was not found, so the tools that made the cached file could not be compared with the installed ones")
             say(f"moe-cache ingest: reusing the cached GGUF (inputs {key[:12]}, output sha256 {meta['sha256'][:12]}): {out_fn}")
+            if os.path.basename(out_fn) != stem + ".gguf":
+                say(f"moe-cache ingest: this is the file made earlier for this folder ({meta.get('quant')}"
+                    + (", importance matrix built here" if str(meta.get('imatrix') or '').startswith("built") else "")
+                    + f"), used because no quant was asked for; pass --ingest-quant TYPE (or --quant on ingest) to make another")
             return out_fn
         if reason != "none yet":
             say(f"moe-cache ingest: the cached GGUF is not used: {reason}; converting again")
+        return None
+
+    # the cache first: nothing is hashed or checked for tools when the hashes are remembered and the GGUF is there (a moved llama.cpp must not lose a made GGUF)
+    known = None if force else hash_inputs(folder, models, memo_only=True)
+    if known:
+        got = reuse(known[1], {k: v for k, v in tools.items() if v is not None} if conv and (native or qz) else {})
+        if got:
+            if not conv:
+                say("moe-cache ingest: the converter was not found, so the tools that made the cached file could not be compared with the installed ones")
+            return got
     if lookup_only:
         raise Refuse(f"{folder} is not ingested yet (a first run hashes {nbytes / GIB:.0f} GiB of inputs, converts and quantizes, which takes long): run `moe_cache.py ingest {folder}` first")
+    if not known and not force and not dry_run and glob.glob(os.path.join(glob.escape(models), "*", glob.escape(model_stem(cfg, folder)) + "-*.ingest.json")):
+        say("moe-cache ingest: a file made from a folder with this name exists in the cache; hashing the inputs to look for it before anything else is checked")
+        hashes, key = hash_inputs(folder, models)
+        got = reuse(key, {k: v for k, v in tools.items() if v is not None} if conv and (native or qz) else {})
+        if got:
+            return got
     if not conv:
         raise Refuse("no converter found. It is llama.cpp's convert_hf_to_gguf.py: set MOE_CACHE_CONVERT=/path/convert_hf_to_gguf.py, or keep a llama.cpp "
                      "checkout in ~/llama.cpp (it needs python3 with numpy, torch, transformers and gguf; the checkout's requirements.txt lists them)")
@@ -624,9 +719,9 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
             raise Refuse("--imatrix build needs llama-imatrix: set MOE_CACHE_IMATRIX=/path/llama-imatrix, or put it next to llama-quantize or on the PATH")
         tools["imatrix_tool_sha256"] = sha256_file(im_tool)
         eta = max(1, round(5 + params / 1e9 * 0.5))
-        say(f"moe-cache ingest: --imatrix build: llama-imatrix will run on a calibration text ({'your file ' + calib if calib else 'the bundled one, about 20,000 tokens of prose, code, tables and a few languages'}; "
+        say(f"moe-cache ingest: --imatrix build: llama-imatrix will run on a calibration text ({'your file ' + calib if calib else 'the bundled one: about 30,000 tokens of our own prose, code, tables and a few languages, of which at most 20,480 are used'}; "
             f"{IMATRIX_CHUNKS} chunks of {IMATRIX_CTX} tokens at most) over the bf16 GGUF before the quantize step. This is LONG: a guess of about {eta} min extra for {params / 1e9:.0f}B parameters on a CPU, "
-            "much longer when the bf16 file does not fit in RAM. A matrix from so little text is a small calibration set, not a full one")
+            "much longer when the bf16 file does not fit in RAM. A matrix from so little text is a small calibration set, not a full one, and its quality against IQ3_S has not been judged")
     py = python or os.environ.get("MOE_CACHE_INGEST_PYTHON") or sys.executable
     need, inter, final = disk_need(params, q, nbytes if native else None)
     free = free_bytes(models)
@@ -648,20 +743,18 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
         tools["imatrix_sha256"] = hashes.get(os.path.basename(imx))
     tools = {k: v for k, v in tools.items() if v is not None}
     if not force:
-        meta, reason = check_cached(out_fn, meta_fn, verify, tools)
-        if meta:
-            say(f"moe-cache ingest: reusing the cached GGUF (inputs {key[:12]}, output sha256 {meta['sha256'][:12]}): {out_fn}")
-            return out_fn
+        got = reuse(key, tools)
+        if got:
+            return got
     env = converter_env(conv)
     os.makedirs(dest, exist_ok=True)
     lk = lock(os.path.join(dest, ".lock"))
     tmpd = os.path.join(dest, f".tmp-{os.getpid()}")
     try:
         if not force:                            # a run that held the lock before us may have made the file while we waited: check again, with the lock
-            meta, reason = check_cached(out_fn, meta_fn, verify, tools)
-            if meta:
-                say(f"moe-cache ingest: reusing the cached GGUF (inputs {key[:12]}, output sha256 {meta['sha256'][:12]}): {out_fn}")
-                return out_fn
+            got = reuse(key, tools)
+            if got:
+                return got
         sweep_tmp(dest, os.getpid())
         os.makedirs(tmpd)
         bf = os.path.join(tmpd, "bf16.gguf")
@@ -678,11 +771,15 @@ def ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_ru
                 if not cal:
                     cal = os.path.join(tmpd, "calibration.txt")
                     open(cal, "w", encoding="utf-8").write(calibration_text())
-                use_imx = os.path.join(tmpd, "imatrix.dat")
-                say(f"moe-cache ingest: building the importance matrix now with {im_tool} (long; see the time guess above)")
-                run([im_tool, "-m", bf, "-f", cal, "-o", use_imx, "-c", str(IMATRIX_CTX), "--chunks", str(IMATRIX_CHUNKS)], env)
+                use_imx = os.path.join(tmpd, "imatrix.gguf")
+                nextn = has_nextn(cfg)
+                say(f"moe-cache ingest: building the importance matrix now with {im_tool} (long; see the time guess above)"
+                    + (" with --nextn: config.json lists NextN/MTP layers, which the matrix must cover too" if nextn else ""))
+                run([im_tool, "-m", bf, "-f", cal, "-o", use_imx, "-c", str(IMATRIX_CTX), "--chunks", str(IMATRIX_CHUNKS)] + (["--nextn", "-b", str(IMATRIX_CTX)] if nextn else []), env)
                 if not os.path.isfile(use_imx) or os.path.getsize(use_imx) == 0:
                     raise Refuse("llama-imatrix finished without writing the importance matrix")
+            if use_imx and q in IMATRIX_TYPES:
+                check_matrix_covers(bf, use_imx)
             qtmp = os.path.join(tmpd, stem + ".gguf")
             run([qz] + (["--imatrix", use_imx] if use_imx and q in IMATRIX_TYPES else []) + [bf, qtmp, q], env)
             os.unlink(bf)                        # one copy of the weights: the temporary bf16 goes before the result is hashed and moved
@@ -761,7 +858,7 @@ def rewrite_argv(argv, convert=True):
     for j, x in enumerate(out):
         if not x.startswith("-") and is_safetensors_dir(x):
             try:
-                r = ingest(x, quant=quant, lookup_only=not convert, dry_run=show_only and convert, python=py, imatrix=imx_mode)
+                r = ingest(x, quant=quant, lookup_only=not convert, dry_run=show_only and convert, python=py, imatrix=imx_mode, any_made=True)
             except Refuse as e:
                 if "--dry-run" not in out:
                     raise
