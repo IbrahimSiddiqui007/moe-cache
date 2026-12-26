@@ -38,7 +38,7 @@ GROWTH_CAP_MIB = 512        # growth after load counted at most (laptop 35B: 79 
 EDGE_MAX_AGE_DAYS = 30
 FILE_NAME = "loads.json"
 SCHEMA = 1
-KINDS = ("weights", "buffers", "overhead", "drafts", "edges", "cachefail", "served")
+KINDS = ("weights", "buffers", "overhead", "drafts", "edges", "cachefail", "served", "blockshort")
 _LOCK = threading.Lock()
 
 
@@ -538,6 +538,10 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         return {}
     d = _read(cache_dir)
     out = {}
+    if engine == "plugin":
+        bs = block_short_for(d, machine, build, model, ctx, ub, kv)        # LAUNCHER-1817: the block came up short at an earlier load of this plan
+        if bs:
+            out["block_short_mib"], out["block_short_loads"], out["block_short_at"] = bs
     w = d["weights"].get(_key(machine, build, model, bool(mtp)))
     if w and isinstance(w.get("non_expert_mib"), (int, float)):
         out["non_expert_mib"], out["non_expert_mib_at"] = float(w["non_expert_mib"]), w.get("at")
@@ -1114,6 +1118,42 @@ def save_ready_gap(cache_dir, machine, build, engine, free_source, gap_mib, at=N
         return None
 
 
+BLOCK_SHORT_WINDOW = 8          # LAUNCHER-1817: the last loads' shortfalls kept per machine, build, model, context, micro-batch and KV type
+BLOCK_SHORT_CAP_MIB = 4096      # a figure above this is a misread (another program took the card), not stored
+
+
+def save_block_short(cache_dir, machine, build, model, ctx, ub, kv, short_mib, at=None):
+    """LAUNCHER-1817: the plugin's long-prompt block found less GPU memory free than it needed at this load ("a long-prompt block needs N MiB of GPU memory but
+    only F MiB are free": N - F), on the free figure the driver gives the process (on Windows AMD the process budget, about 1.7 GB under the card's free memory on
+    our test PC, n=1). Stored as the last BLOCK_SHORT_WINDOW loads' figures; the next plan of the same machine, build, model, context, micro-batch and KV type keeps
+    the largest of them as extra block room. Returns the figure the plan will use, or None. Never raises."""
+    if not (machine and build and model) or short_mib is None or not (0 < float(short_mib) <= BLOCK_SHORT_CAP_MIB):
+        return None
+    try:
+        with _store_lock(cache_dir):
+            d = _read(cache_dir)
+            key = _key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv))
+            ent = d["blockshort"].get(key) if isinstance(d["blockshort"].get(key), dict) else {}
+            vals = (list(ent.get("short_mib") or []) + [round(float(short_mib), 1)])[-BLOCK_SHORT_WINDOW:]
+            ent = {"short_mib": vals, "at": at or time.strftime("%Y-%m-%d %H:%M")}
+            d["blockshort"].pop(key, None)
+            d["blockshort"][key] = ent
+            for o in list(d["blockshort"])[:-KEEP]:
+                del d["blockshort"][o]
+            _write(cache_dir, d)
+        return max(vals)
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def block_short_for(d, machine, build, model, ctx, ub, kv):
+    """LAUNCHER-1817: (largest shortfall MiB, loads, time) recorded for this plan's key, or None."""
+    ent = d.get("blockshort", {}).get(_key(machine, build, model, int(ctx), int(ub or 0), kv_name(kv)))
+    if not isinstance(ent, dict) or not ent.get("short_mib"):
+        return None
+    return max(float(v) for v in ent["short_mib"]), len(ent["short_mib"]), ent.get("at")
+
+
 def save(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, ent, free_source=None, base=None, fa=None, patches=None, fit=None):
     """Write the entries (atomic, private); returns True when something was written. Never raises."""
     if not (machine and build and model) or not ent:
@@ -1191,6 +1231,15 @@ class Recorder:
     def __init__(self, ctx):
         self.ctx, self.lines, self.saved, self.loaded = ctx, [], 0, False
         self.note = None                       # LAUNCHER-1480: why this load's buffer sizes were not stored as planned (the launcher says it once), or None
+
+    def block_short(self, need_mib, free_mib):
+        """LAUNCHER-1817: the plugin's first long-prompt block of this load needed need_mib and found free_mib: store the shortfall for the next plan (once per load)."""
+        c = self.ctx
+        if c.get("block_short_saved") or str(c.get("engine") or "") != "plugin":
+            return None
+        c["block_short_saved"] = True
+        return save_block_short(c.get("cache_dir"), c.get("machine"), c.get("build"), c.get("model"), c.get("ctx"), c.get("ub"), c.get("kv"),
+                                float(need_mib) - float(free_mib) + float(c.get("planned_block_short") or 0))      # the room this plan already added for it, plus what was still short
 
     def served_oom(self):
         """LAUNCHER-1433: this MTP server ran out of GPU memory while serving: store it for the next plan (save_served_oom). True when written."""
