@@ -58,16 +58,20 @@ check(unnamed_encoding('open("a", "w", encoding="utf-8")') == [], "the checker a
 check(unnamed_encoding('open("a", "wb")') == [] and unnamed_encoding("os.open(p, os.O_RDONLY)") == [], "binary modes and os.open are not text")
 check(unnamed_encoding('os.fdopen(fd, "w")') == [(1, "fdopen")] and unnamed_encoding('p.write_text("x")') == [(1, "write_text")], "fdopen and write_text are found")
 
-# the repository
+# the repository: the tracked .py files of the shipped folders (git ls-files; without git the folders are walked)
+SHIPPED = ("bin/", "tools/", "planner/", "ui/", "packaging/")
+try:
+    files = subprocess.run(["git", "ls-files", "*.py"], cwd=HERE, capture_output=True, text=True, timeout=60, check=True).stdout.split("\n")
+except Exception:
+    files = [os.path.relpath(os.path.join(dp, f), HERE) for dp, dn, fn in os.walk(HERE) if not set(dp.split(os.sep)) & SKIP_DIRS for f in fn if f.endswith(".py")]
 bad = []
-for dp, dn, fn in os.walk(HERE):
-    dn[:] = [d for d in dn if d not in SKIP_DIRS]
-    for f in fn:
-        if f.endswith(".py"):
-            p = os.path.join(dp, f)
-            with open(p, encoding="utf-8") as fh:
-                for ln, kind in unnamed_encoding(fh.read()):
-                    bad.append(f"{os.path.relpath(p, HERE)}:{ln} {kind}")
+for rel in files:
+    rel = rel.replace(os.sep, "/")
+    p = os.path.join(HERE, rel)
+    if rel.endswith(".py") and rel.startswith(SHIPPED) and os.path.isfile(p):
+        with open(p, encoding="utf-8") as fh:
+            for ln, kind in unnamed_encoding(fh.read()):
+                bad.append(f"{rel}:{ln} {kind}")
 check(not bad, "no text-mode open / fdopen / read_text / write_text without encoding= in bin, tools, planner, ui, packaging" + ("" if not bad else ": " + ", ".join(bad[:20])))
 
 # a forced non-UTF-8 locale really breaks a plain open (so the test above guards something) and not one with encoding=

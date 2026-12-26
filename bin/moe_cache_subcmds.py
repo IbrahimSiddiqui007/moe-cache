@@ -238,7 +238,7 @@ def check(argv, machine=None):
     else:
         warn("cpu", f"{platform.machine()}: only x86-64 was tested")
     if os.access("/sys/devices/cpu_core/cpus", os.R_OK):
-        ok("cpu pinning", f"hybrid Intel CPU (performance cores {open('/sys/devices/cpu_core/cpus', encoding="utf-8").read().strip()}): threads are pinned to the performance cores automatically")
+        ok("cpu pinning", f"hybrid Intel CPU (performance cores {open('/sys/devices/cpu_core/cpus', encoding='utf-8').read().strip()}): threads are pinned to the performance cores automatically")
     elif not _mc.WINDOWS:
         ok("cpu pinning", "not a hybrid Intel CPU: no pinning needed")
     else:

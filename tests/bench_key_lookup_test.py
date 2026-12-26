@@ -40,10 +40,11 @@ check(ab._key_for("http://127.0.0.1:1") == "", "agent_bench._key_for: a server t
 # F1: a launcher-owned server that does not answer the key check, or has no stored key: one line says no key was sent
 import io, contextlib, socket
 fake.launcher_owns = lambda url: True
-s0 = socket.socket(); s0.bind(("127.0.0.1", 0)); dead = s0.getsockname()[1]; s0.close()
+s0 = socket.socket(); s0.bind(("127.0.0.1", 0)); dead = s0.getsockname()[1]      # bound and never listening, kept open during the check: the OS refuses the connection and no other program can take the port
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     k = ab._key_for(f"http://127.0.0.1:{dead}")
+s0.close()
 check(k == "" and "no API key is sent" in buf.getvalue() and "did not answer" in buf.getvalue(), "agent_bench._key_for: an owned server that does not answer says no key was sent (got %r)" % buf.getvalue())
 if saved is not None:
     sys.modules["moe_cache"] = saved
