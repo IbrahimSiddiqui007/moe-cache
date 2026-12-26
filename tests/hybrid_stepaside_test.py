@@ -41,9 +41,27 @@ else:
     if re.search(r"\b[A-Z]{2,}-\d{3,}\b", txt):
         fails.append("guard line carries a tracking code: " + txt)
     gi = body.find(g.group(0))
-    cond = body[max(0, gi - 400):gi]
-    if "exec_graph" not in cond or "!c->hb_tried" not in cond:
-        fails.append("guard does not count only executor-size graphs that never tried the bank")
+    cond = body[max(0, gi - 1800):gi]
+    if "!c->hb_tried" not in cond:
+        fails.append("guard does not wait for a bank that was never tried")
+    if not re.search(r"exec_graph && hb_small_graphs\.fetch_add\(1\) \+ 1 >= 512", cond):
+        fails.append("guard: the 512 executor-size graph count is gone or changed")
+    if not re.search(r"hb_all_graphs\.fetch_add\(1\) \+ 1 >= 4096 && !hb_exec_seen\.load\(\)", cond):
+        fails.append("guard: the 4096 any-graph count (executor never takes a graph) is gone or changed")
+    if "!hb_never_said.exchange(true)" not in cond:
+        fails.append("guard is no longer once-only (exchange(true))")
+    for why in ("the executor is off", "repacked", "no executor graph reached the GPU bank"):
+        if why not in cond:
+            fails.append("guard reason missing: " + why)
+
+# 5. hybrid_init says why when the bank is asked for but there is no GPU device or the GPU path failed (it sets hb_tried first, so the guard above cannot)
+hpath = os.path.join(os.path.dirname(src_path), "mc_hybrid.inl")
+h = open(hpath, encoding="utf-8").read()
+hi = h.find("bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {")
+hb = h[hi:hi + 3000]
+m5 = re.search(r"if \(!s\.gpu_dev \|\| c->gpu_failed\) \{[^}]*fprintf\(stderr, \"moe-cache: hybrid: asked for[^\"]*goes without it", hb)
+if hi < 0 or not m5:
+    fails.append("hybrid_init returns false without a line when there is no GPU device or the GPU path failed")
 
 for f in fails:
     print("FAIL:", f)

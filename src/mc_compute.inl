@@ -617,12 +617,25 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     // --fast (routing) and --hybrid live in the executor path: when asked for explicitly they keep it, whatever the weight type
     static const bool hybrid_asked = hybrid_requested();
     // LAUNCHER-1798 (rule 8): --hybrid asked for but no graph has tried to build the bank yet (a path that never reaches the executor's MUL_MAT_ID loop):
-    // say so once instead of running without it in silence
-    static std::atomic<bool> hb_never_said{false};
-    static std::atomic<uint32_t> hb_small_graphs{0};        // decode-size graphs (the executor's size) only: a long first prompt must not count
-    if (hybrid_asked && exec_graph && !c->hb_tried && hb_small_graphs.fetch_add(1) + 1 >= 512 && !hb_never_said.exchange(true)) {
-        fprintf(stderr, "moe-cache: hybrid: asked for (MOE_CACHE_HYBRID) but none of the first 512 small graphs reached the GPU bank (%s), so this run goes without it\n",
-                !s.gpu_dev ? "no GPU device for it" : c->gpu_failed ? "the GPU path failed earlier" : "the executor stepped aside every time");
+    // say so once instead of running without it in silence. Two counts: 512 executor-size graphs (after the step-aside fix any of them calls hybrid_init at
+    // once, so this only fires if a later change breaks that), or 4096 graphs of any kind when the executor never takes one (exec_eligible false every
+    // time: executor off, repacked weights, gpu_min_tokens 1, a scaled layer); a long first prompt is far under 4096 graphs.
+    static std::atomic<bool> hb_never_said{false}, hb_exec_seen{false};
+    static std::atomic<uint32_t> hb_small_graphs{0}, hb_all_graphs{0};
+    if (hybrid_asked && !c->hb_tried && !hb_never_said.load()) {
+        if (exec_graph) {
+            hb_exec_seen.store(true);
+        }
+        const bool small_hit = exec_graph && hb_small_graphs.fetch_add(1) + 1 >= 512;
+        const bool all_hit = hb_all_graphs.fetch_add(1) + 1 >= 4096 && !hb_exec_seen.load();
+        if ((small_hit || all_hit) && !hb_never_said.exchange(true)) {
+            const char * why = !hb_exec_seen.load() ? (!s.cache_on ? "the expert cache is off" : !s.exec_on ? "the executor is off (MOE_CACHE_EXEC)"
+                                                       : s.repack_tag ? "the expert weights are repacked, so the executor never takes them"
+                                                       : s.gpu_min_tokens == 1 ? "the long-prompt GPU block takes every batch (MOE_CACHE_GPU_MIN_TOKENS 1)"
+                                                       : "the executor takes none of these graphs (see the 'executor:' lines above)")
+                                                    : "no executor graph reached the GPU bank";
+            fprintf(stderr, "moe-cache: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n", why);
+        }
     }
     if (exec_graph && !s.exec_force && !(s.route_mode || s.fewer > 0) && !hybrid_asked) {
         // the executor only pays for weights whose dot product is compute-bound (IQ types, Q2_0: our kernels and parallel reads win); for K-quants
