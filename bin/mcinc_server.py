@@ -755,7 +755,16 @@ def launch_plan(a, extra, argv, machine=None, quiet=False):
         lock.acquire()
         old_umask = os.umask(0o077)       # the plan builder sets 0077 for the files a launch writes; a caller that only describes a launch keeps its own
     try:
-        plan = _floor_plan(a, extra, argv, machine, notes, _TL.quiet)
+        root = not getattr(_TL, "plan_depth", 0)
+        if root:
+            _TL.plan_root = (notes, bool(_TL.quiet), set())      # the outermost plan's own lines: a per-plan line (the build line) goes here even from a quiet sub-plan
+        _TL.plan_depth = getattr(_TL, "plan_depth", 0) + 1
+        try:
+            plan = _floor_plan(a, extra, argv, machine, notes, _TL.quiet)
+        finally:
+            _TL.plan_depth -= 1
+            if root:
+                _TL.plan_root = None
     finally:
         recorders.remove(notes)
         _TL.quiet, _TL.max_ram = old_quiet, old_max_ram
