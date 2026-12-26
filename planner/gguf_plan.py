@@ -2152,6 +2152,9 @@ _SHAPE_COMPUTE_2048 = {QWEN35B_SHAPE: ((32768, 625), (65536, 845), (131072, 1020
                        QWEN4_35B_SHAPE: ((32768, 893), (65536, 1562), (131072, 2795))}
 _SHAPE_FLOOR_MIB = 256
 SCALE_MARGIN = 1.10                                      # on a buffer scaled from a load recorded at another -ub
+# critic 83083b15 N3: scaling DOWN needs more: a fixed part of the buffer does not shrink with -ub. Our PC's store (RX 9070 XT, Qwen3.6-35B-A3B, 64k, f16, 12-26):
+# 1129 MiB at -ub 4096 halved is 565, x1.10 = 621, but a real load at 2048 took 632 (x1.12 over the halved figure). 1.25 covers it with room; one model, forecast.
+SCALE_DOWN_MARGIN = 1.25
 
 
 def model_shape(path):
@@ -2185,7 +2188,7 @@ def scaled_compute_mib(mbuf, ub):
     if not known:
         return None, None
     m = min(known, key=lambda u: (abs(u - ub), -u))
-    return max(_SHAPE_FLOOR_MIB, mbuf[m]["compute_mib"] * ub / m * SCALE_MARGIN), m
+    return max(_SHAPE_FLOOR_MIB, mbuf[m]["compute_mib"] * ub / m * (SCALE_DOWN_MARGIN if m > ub else SCALE_MARGIN)), m
 
 
 def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5, ub=None, fit_params=None, long_prompt=False, plugin=True, measured=None,
@@ -2288,10 +2291,10 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                 raw = float(own[u0]["compute_mib"]); plain = raw * u / u0
                 r = (plain, u0, raw, 0.0, True) if measured.get("twin") else (plain * SCALE_MARGIN, u0, raw, plain * (SCALE_MARGIN - 1), True)
             elif own and shape:
-                # a measured shape (SCALABLE_SHAPES): scaled down as LAUNCHER-1382 did, + SCALE_MARGIN (tests/compute_shape_test.py: every measured pair covered both ways)
+                # a measured shape (SCALABLE_SHAPES): scaled down as LAUNCHER-1382 did, + SCALE_DOWN_MARGIN (tests/compute_shape_test.py: every measured pair covered both ways)
                 u0 = min(own)
                 raw = float(own[u0]["compute_mib"]); plain = raw * u / u0
-                r = (plain, u0, raw, 0.0, True) if measured.get("twin") else (plain * SCALE_MARGIN, u0, raw, plain * (SCALE_MARGIN - 1), True)
+                r = (plain, u0, raw, 0.0, True) if measured.get("twin") else (plain * SCALE_DOWN_MARGIN, u0, raw, plain * (SCALE_DOWN_MARGIN - 1), True)
             elif own:
                 u0 = min(own)
                 raw = float(own[u0]["compute_mib"])
@@ -2574,7 +2577,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
         _sc = own_scaled(ub)
         if _sc[4]:
             compute_note = (f"forecast: compute buffer at -ub {ub} scaled from this engine's own load of this model at -ub {_sc[1]} ({_sc[2]:.0f} MiB x {ub}/{_sc[1]}"
-                            + (f", +{SCALE_MARGIN - 1:.0%}, errs high)" if _sc[3] else "; the floor's comparison plan: no margin, so the floor errs strict)"))
+                            + (f", +{(SCALE_DOWN_MARGIN if _sc[1] > ub else SCALE_MARGIN) - 1:.0%}, errs high)" if _sc[3] else "; the floor's comparison plan: no margin, so the floor errs strict)"))
         else:
             compute_note = f"forecast: compute buffer at -ub {ub}: this engine's own load of this model at the larger -ub {_sc[1]} ({_sc[2]:.0f} MiB), not scaled down (errs high)"
         compute_note += (("" if model_shape(path) in SCALABLE_SHAPES else "; the growth with -ub is NOT measured for this model's shape (our PC's pairs: Qwen3.6, Qwen4, Inkling 2 Mini)")
