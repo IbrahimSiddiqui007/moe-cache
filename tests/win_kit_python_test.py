@@ -90,6 +90,8 @@ check(f.index("Copy-Item") < f.index("python$tag._pth") < f.index("python.exe') 
       "install.ps1: copy, absolute ._pth, run check, rename, complete marker last")
 check("'..\\..\\kit\\bin', '..\\..\\kit\\planner'" in f and "Join-Path $root 'kit\\bin'" not in f,
       "install.ps1: the installed ._pth names the kit's bin\\ and planner\\ relative to itself (critic 9435bc08 F1: no absolute, non-ASCII path in an ASCII file)")
+check("-or -not (Test-Path -LiteralPath (Join-Path $dst 'python.exe'))" in f, "install.ps1: a complete copy whose python.exe is gone is copied again, not reused")
+check(all(b < 128 for b in open(os.path.join(HERE, "install.ps1"), "rb").read()), "install.ps1 is pure ASCII (no BOM: Windows PowerShell 5.1 reads it as ANSI)")
 check("import sys, gguf_plan, moe_cache_preset;" in f, "install.ps1: the installed copy's proof run imports from kit\\bin and kit\\planner, not only the version")
 check("Say-NoPython; throw 'REFUSED: this release brings no Python" in ps and "python\\VERSION'))) { Remove-Tree $stage" in ps, "install.ps1: an older kit without python\\ and no system Python is refused after the unpack, nothing installed")
 check("$pyU = Join-Path $Root 'python'" in ps, "install.ps1 -Uninstall removes the kit's own Python")
