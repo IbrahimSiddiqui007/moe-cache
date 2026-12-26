@@ -529,11 +529,42 @@ check(all("answer_text" not in t and "answer_head" not in t for t in r25k["turns
 _rs_full = dict(rs, turns=[dict(tn, answer_text="x" * 500) for tn in rs["turns"]])
 _mc_full = dict(mc_lib, turns=[dict(tn, answer_text="y" * 500) for tn in mc_lib["turns"]])
 _rec_full = cb.build_record([dict(_rs_full), _mc_full, dict(_mc_full), dict(_rs_full)], ns4)
-check("--full-answers ignored: --no-keep-answers wins" in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "conversation_bench.py"), encoding="utf-8").read(), "TOOLS-1562: the ignored --full-answers prints a line (critic cdb7198b L2)")
+class _Stop(Exception):
+    pass
+
+
+def _stub_rc(*_a, **_k):
+    raise _Stop()
+
+
+_orig_stubs = {n: getattr(cb, n) for n in ("_settings", "_key", "server_ctx", "run_conversation")}
+cb._settings, cb._key, cb.server_ctx, cb.run_conversation = (lambda a: (64, False, None)), (lambda u, k: "k"), (lambda u, k: None), _stub_rc
+_logged = []
+try:
+    class _A:      # the attributes _one reads before it starts the conversation
+        full_answers, no_keep_answers, ctx, stats_pid, stats_log, script, api_key, seed, temperature, system, server_cmd = True, True, 4096, None, None, None, "", 1, 0.0, None, ""
+        def __getattr__(self, name):
+            return None
+    try:
+        cb._one(_A(), "http://x", "A", log=_logged.append)
+    except _Stop:
+        pass
+    _logged_off = []
+    _a2 = _A(); _a2.no_keep_answers = False
+    try:
+        cb._one(_a2, "http://x", "A", log=_logged_off.append)
+    except _Stop:
+        pass
+finally:
+    for _n, _v in _orig_stubs.items():
+        setattr(cb, _n, _v)
+check(any("--full-answers ignored: --no-keep-answers wins" in l for l in _logged) and not any("--full-answers ignored" in l for l in _logged_off), "TOOLS-1562: _one prints the ignored --full-answers line under --no-keep-answers, and only then (critic de992ba2 F2: run, not a source grep)")
 check('"answer_text"' not in json.dumps(_rec_full, default=str), "TOOLS-1562: a record assembled from --full-answers runs carries no answer_text (critic F5)")
 # TOOLS-1567 guard (AST walk, critic e7a093df F2): no read-only open(..., encoding="utf-8") in the tools or the record tool, except the repo's own files and logs listed here
 import ast as _ast
 _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+_seen = {}
+_ALLOW_TWICE = {('tools/check_doc_links.py', 'for n, line in enumerate(open(os.path.join(ROOT, path), encoding="utf-8", errors="replace").read().split("\\n"), 1):'): 2}      # the same repo-doc read line appears twice in this file (lines 39 and 90): allowed exactly twice
 _ALLOW = {      # (file, the exact stripped source line) of each read-only open(..., utf-8) that stays plain utf-8: the repo's own docs / logs / schema, /proc, or a file this tool wrote itself. A new read, or an edited line, must say utf-8-sig or be added here on purpose (critic cdb7198b L1)
     ('bin/moe_cache_record.py', 'with open(path, "r", encoding="utf-8", errors="replace") as f:'),
     ('bin/moe_cache_record.py', 'with open(path or SCHEMA_PATH, encoding="utf-8") as f:'),
@@ -580,7 +611,9 @@ for _f in _files:
         _mode = _kw.get("mode") or (_n.args[1] if len(_n.args) > 1 else None)
         if any(c in str(_mode.value if isinstance(_mode, _ast.Constant) else "") for c in "wax+"):
             continue
-        if (_rel, _lines[_n.lineno - 1].strip()) not in _ALLOW:
+        _key_ = (_rel, _lines[_n.lineno - 1].strip())
+        _seen[_key_] = _seen.get(_key_, 0) + 1      # critic de992ba2 F3: each allow-list entry covers ONE read; a second identical line in the same file is not allowed
+        if _key_ not in _ALLOW or _seen[_key_] > _ALLOW_TWICE.get(_key_, 1):
             _bad.append("%s:%d" % (_rel, _n.lineno))
 check(not _bad, "TOOLS-1567: every read-only open(..., utf-8) in the tools and the record tool is on the allow-list (else it breaks on a PowerShell BOM): " + ", ".join(_bad))
 print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
