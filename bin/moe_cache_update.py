@@ -107,8 +107,8 @@ def new_bin_dir(layout):
 
 def new_python(layout):
     """The Python that runs the NEW kit: on Windows the kit's own Python as install.ps1 copied it (<root>\\python\\<VERSION>\\, marked complete;
-    PACKAGING-1753), else the one running this update (an older kit without python\\, Linux)."""
-    if layout.get("kind") == "windows":
+    PACKAGING-1753), else the one running this update (an older kit without python\\, Linux, or MOE_CACHE_PYTHON set: the command runs that one first)."""
+    if layout.get("kind") == "windows" and not os.environ.get("MOE_CACHE_PYTHON"):
         try:
             v = open(os.path.join(layout["root"], "kit", "python", "VERSION"), encoding="utf-8").read().strip()
         except OSError:

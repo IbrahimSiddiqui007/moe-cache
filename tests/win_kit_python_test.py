@@ -120,6 +120,9 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(inst, ".moe-cache-complete"), "w").write("3.15.3")
     check(up_.new_python(lay) == os.path.join(inst, "python.exe"), "update: the new kit's modules are imported with the new kit's own Python")
     check(up_.new_python({"kind": "linux"}) == sys.executable, "update: Linux keeps the running Python")
+    os.environ["MOE_CACHE_PYTHON"] = sys.executable
+    check(up_.new_python(lay) == sys.executable, "update: with MOE_CACHE_PYTHON set the check runs on that Python, as the command does")
+    del os.environ["MOE_CACHE_PYTHON"]
 
 print("win_kit_python tests: all passed" if not fails else f"win_kit_python tests: {fails} FAILED")
 sys.exit(1 if fails else 0)
