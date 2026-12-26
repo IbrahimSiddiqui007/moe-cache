@@ -290,7 +290,7 @@ def cmd_mix(args):
         o.truncate(o.tell())
     man = {"a": os.path.abspath(a.path), "b": os.path.abspath(b.path), "usage": os.path.abspath(args.usage), "fraction": args.fraction, "fine_type": args.fine,
            "experts_from_a": taken["a"], "experts_from_b": taken["b"], "q8_0_fallback_tensors": len(small_tensors), "out": os.path.abspath(args.out), "bytes": os.path.getsize(args.out)}
-    with open(args.out + ".mix.json", "w") as f:
+    with open(args.out + ".mix.json", "w", encoding="utf-8") as f:
         json.dump(man, f, indent=1)
     print(f"wrote {args.out} ({man['bytes'] / 1e9:.2f} GB): {taken['a']} expert slices from A, {taken['b']} from B (fraction {args.fraction}), type {args.fine}")
     return 0

@@ -117,7 +117,7 @@ def main():
         arm = arms[ch]
         print(f"run {i + 1}/{len(a.order)}: {arm}", flush=True)
         r = run_arm(a, arm, i + 1)
-        with open(os.path.join(a.out, f"{i + 1:02d}-{arm}.json"), "w") as f:
+        with open(os.path.join(a.out, f"{i + 1:02d}-{arm}.json"), "w", encoding="utf-8") as f:
             json.dump(r, f, indent=1)
         if r.get("error"):
             print("  ERROR", r["error"], flush=True)

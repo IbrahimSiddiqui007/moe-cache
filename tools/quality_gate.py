@@ -414,7 +414,7 @@ def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
     out = tmp_name(os.path.join(a.out, f"tasks_{tag}.json")) + ".json"
     cmd = [a.llama_server, "-m", a.model, "-ngl", str(a.ngl), "--n-cpu-moe", str(a.n_cpu_moe), "-c", str(a.ctx), "-np", "1", "-fa", "on",
            "--no-warmup", "--port", str(port), "--seed", "42"] + a.common_args.split() + extra
-    logf = open(os.path.join(a.out, f"server_{tag}.log"), "w")
+    logf = open(os.path.join(a.out, f"server_{tag}.log"), "w", encoding="utf-8")
     e = child_env(dict({"MOE_CACHE_STATS": "1"}, **env), drop)
     srv = subprocess.Popen(cmd, env=e, stdout=logf, stderr=subprocess.STDOUT)
     try:
@@ -441,7 +441,7 @@ def serve_and_run_tasks(a, env, extra, tag, port, drop=()):
         except subprocess.TimeoutExpired:
             srv.kill()
         logf.close()
-    log = open(logf.name, errors="replace").read()
+    log = open(logf.name, errors="replace", encoding="utf-8").read()
     # the usual name in --out gets a copy, swapped in by rename (never written in place: a reader may hold a pin of the old one); the base's name in the cache dir
     # is published by the caller
     canon = os.path.join(a.out, f"tasks_{tag}.json")
@@ -707,7 +707,7 @@ def main():
     res["exit_crash_verdict"] = exit_crash_verdict(EXIT_CRASH_ARMS)
     if res["exit_crash_verdict"].startswith("candidate only"):
         print(f"WARNING: exit crash {res['exit_crash_verdict']}", flush=True)
-    json.dump(res, open(os.path.join(a.out, "gate.json"), "w"), indent=1)
+    json.dump(res, open(os.path.join(a.out, "gate.json"), "w", encoding="utf-8"), indent=1)
     print(json.dumps(res))
     if fails and a.report_only:
         print("REPORT ONLY, would fail (" + a.level + "): " + "; ".join(fails)); return

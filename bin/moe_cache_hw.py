@@ -362,7 +362,7 @@ def physical_cores():
     try:
         ids = set()
         phys = core = None
-        for line in open("/proc/cpuinfo"):
+        for line in open("/proc/cpuinfo", encoding="utf-8"):
             if line.startswith("physical id"):
                 phys = line.split(":")[1].strip()
             elif line.startswith("core id"):
@@ -439,9 +439,9 @@ class HostMeter:
                 io = self.win.process_io(self.pid) if self.pid else None
                 return t, st, pt, io, 1e7                              # 100 ns ticks per second
             hz = os.sysconf("SC_CLK_TCK")
-            st = parse_proc_stat_total(open("/proc/stat").read())
-            pt = parse_pid_stat(open(f"/proc/{self.pid}/stat").read()) if self.pid else None
-            io = parse_pid_io(open(f"/proc/{self.pid}/io").read()) if self.pid else None
+            st = parse_proc_stat_total(open("/proc/stat", encoding="utf-8").read())
+            pt = parse_pid_stat(open(f"/proc/{self.pid}/stat", encoding="utf-8").read()) if self.pid else None
+            io = parse_pid_io(open(f"/proc/{self.pid}/io", encoding="utf-8").read()) if self.pid else None
             return t, st, pt, io, float(hz)
         except (OSError, ValueError, IndexError):
             return t, None, None, None, 1.0
@@ -487,7 +487,7 @@ def pid_of_port(port):
         inodes = set()
         for fn in ("/proc/net/tcp", "/proc/net/tcp6"):
             try:
-                for line in open(fn).read().splitlines()[1:]:
+                for line in open(fn, encoding="utf-8").read().splitlines()[1:]:
                     f = line.split()
                     if f[3] == "0A" and int(f[1].rsplit(":", 1)[1], 16) == port:       # state LISTEN
                         inodes.add(f[9])

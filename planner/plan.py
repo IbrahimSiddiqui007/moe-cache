@@ -211,8 +211,8 @@ def _compute(a):
         best = None
         for d in glob.glob("/sys/class/drm/card[0-9]*/device"):
             try:
-                if open(d + "/vendor").read().strip() != "0x1002": continue
-                tot = int(open(d + "/mem_info_vram_total").read()); used = int(open(d + "/mem_info_vram_used").read())
+                if open(d + "/vendor", encoding="utf-8").read().strip() != "0x1002": continue
+                tot = int(open(d + "/mem_info_vram_total", encoding="utf-8").read()); used = int(open(d + "/mem_info_vram_used", encoding="utf-8").read())
             except Exception: continue
             if tot >= 2**30 and (best is None or tot > best[0]): best = (tot, tot - used)
         return best[1] if best else None
@@ -240,7 +240,7 @@ def _compute(a):
                 return m.ullAvailPhys
             print("moe-cache: the memory query failed: assuming 8 GiB of free RAM (pass --ram-gib to set it)", file=sys.stderr)
             return 8 * GIB
-        for l in open("/proc/meminfo"):
+        for l in open("/proc/meminfo", encoding="utf-8"):
             if l.startswith("MemAvailable"): return int(l.split()[1]) * 1024
     ram = a.ram_gib * GIB if a.ram_gib is not None else mem_avail()
     cpu_experts = ncmoe * per_layer + (mtp_experts if a.mtp else 0)

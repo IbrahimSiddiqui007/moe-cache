@@ -150,7 +150,7 @@ def ram_now():
         return mc.win_memory()
     tot = avail = None
     try:
-        for line in open("/proc/meminfo"):
+        for line in open("/proc/meminfo", encoding="utf-8"):
             if line.startswith("MemTotal:"):
                 tot = int(line.split()[1]) * 1024.0
             elif line.startswith("MemAvailable:"):
@@ -173,9 +173,9 @@ def vram_now():
     best = None
     for d in glob.glob("/sys/class/drm/card[0-9]*/device"):
         try:
-            if open(d + "/vendor").read().strip() != "0x1002":
+            if open(d + "/vendor", encoding="utf-8").read().strip() != "0x1002":
                 continue
-            tot = int(open(d + "/mem_info_vram_total").read()); used = int(open(d + "/mem_info_vram_used").read())
+            tot = int(open(d + "/mem_info_vram_total", encoding="utf-8").read()); used = int(open(d + "/mem_info_vram_used", encoding="utf-8").read())
         except Exception:
             continue
         if tot >= GIB and (best is None or tot > best["total"]):
@@ -422,7 +422,7 @@ PEEK_PORTS = range(8080, 8090)
 def on_demand_port():
     """The port of this user's on-demand listener (from its pid file in the private cache folder) while that process lives, else None."""
     try:
-        rec = open(os.path.join(mc.CACHE_DIR, "on-demand.pid")).read().split()
+        rec = open(os.path.join(mc.CACHE_DIR, "on-demand.pid"), encoding="utf-8").read().split()
         pid, port = int(rec[0]), int(rec[1])
     except (OSError, ValueError, IndexError):
         return None
@@ -931,7 +931,7 @@ def child_pid(pid):
     # the launcher also runs short helpers first (planner/plan.py, `llama-server --help`): take the child that serves (--port on its command line)
     try:
         for t in os.listdir(f"/proc/{pid}/task"):
-            for k in open(f"/proc/{pid}/task/{t}/children").read().split():
+            for k in open(f"/proc/{pid}/task/{t}/children", encoding="utf-8").read().split():
                 try:
                     if b"\0--port\0" in open(f"/proc/{k}/cmdline", "rb").read():
                         return int(k)
@@ -971,7 +971,7 @@ def _kill0(pid):
 def catches_usr1(pid, sig=None):
     """Linux: True when the process handles SIGUSR1 (or sig; the plugin installs the handler; stock llama-server would die of it)."""
     try:
-        for line in open(f"/proc/{pid}/status"):
+        for line in open(f"/proc/{pid}/status", encoding="utf-8"):
             if line.startswith("SigCgt:"):
                 return bool(int(line.split()[1], 16) >> ((sig or signal.SIGUSR1) - 1) & 1)
     except (OSError, ValueError, AttributeError):
@@ -1091,7 +1091,7 @@ def proc_rss(pid):
         except Exception:
             return None
     try:
-        for line in open(f"/proc/{pid}/status"):
+        for line in open(f"/proc/{pid}/status", encoding="utf-8"):
             if line.startswith("VmRSS:"):
                 return int(line.split()[1]) * 1024.0
     except OSError:
@@ -1209,7 +1209,7 @@ def move_to_trash(path):
             break
         except FileExistsError:
             n += 1
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(f"[Trash Info]\nPath={urllib.parse.quote(path)}\nDeletionDate={datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}\n")
     try:
         os.rename(path, os.path.join(trash, "files", name))

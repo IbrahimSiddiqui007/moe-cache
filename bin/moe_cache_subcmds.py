@@ -131,7 +131,7 @@ def project(argv):
     st, body = _mc.http(f"{a.url}/slots/0?action={a.cmd}", {"filename": a.name + ".bin"}, _mc.key_for(a.url, a.api_key, _mc.launcher_owns(a.url)), timeout=600)
     if a.cmd == "save" and st == 200:
         try:
-            ident = open(os.path.join(sdir, "server.id")).read().strip()
+            ident = open(os.path.join(sdir, "server.id"), encoding="utf-8").read().strip()
             other = _mc.server_model_differs(a.url, _mc.key_for(a.url, a.api_key, _mc.launcher_owns(a.url)), ident)
             if other:
                 _mc.say(f"moe-cache: note: saved, but the server at {a.url} runs {other}, not the model the server started with --project {a.name} recorded; "
@@ -153,7 +153,7 @@ def cpu_name():
     try:
         if _mc.WINDOWS:
             return os.environ.get("PROCESSOR_IDENTIFIER", "")
-        for line in open("/proc/cpuinfo"):
+        for line in open("/proc/cpuinfo", encoding="utf-8"):
             if line.startswith("model name"):
                 return line.split(":", 1)[1].strip()
     except OSError:
@@ -163,7 +163,7 @@ def cpu_name():
 
 def meminfo_total_gb():
     try:
-        for line in open("/proc/meminfo"):
+        for line in open("/proc/meminfo", encoding="utf-8"):
             if line.startswith("MemTotal"):
                 return int(line.split()[1]) * 1024 / 1e9
     except OSError:
@@ -238,7 +238,7 @@ def check(argv, machine=None):
     else:
         warn("cpu", f"{platform.machine()}: only x86-64 was tested")
     if os.access("/sys/devices/cpu_core/cpus", os.R_OK):
-        ok("cpu pinning", f"hybrid Intel CPU (performance cores {open('/sys/devices/cpu_core/cpus').read().strip()}): threads are pinned to the performance cores automatically")
+        ok("cpu pinning", f"hybrid Intel CPU (performance cores {open('/sys/devices/cpu_core/cpus', encoding="utf-8").read().strip()}): threads are pinned to the performance cores automatically")
     elif not _mc.WINDOWS:
         ok("cpu pinning", "not a hybrid Intel CPU: no pinning needed")
     else:
@@ -371,7 +371,7 @@ def check(argv, machine=None):
         (ok if cfree >= bar else warn)("commit", f"{cfree / 1e9:.1f} GB free of {ctot / 1e9:.1f} GB (RAM + page file)" + ("" if cfree >= bar else
             f": tight: {_mc.commit_bar_words(bar, keep_b, gpu_mib)}; close big programs or let Windows manage the page file size (docs/guides/troubleshooting.md)"))
     try:
-        sw = next(int(l.split()[1]) * 1024 / 1e9 for l in open("/proc/meminfo") if l.startswith("SwapTotal"))
+        sw = next(int(l.split()[1]) * 1024 / 1e9 for l in open("/proc/meminfo", encoding="utf-8") if l.startswith("SwapTotal"))
         if sw >= 1 and dense_model and not (memav and dense_gb > memav):
             info("swap", f"swap is on ({sw:.1f} GB); the dense model ({dense_gb:.1f} GB) fits in the available RAM, so it should not be needed")
         elif sw >= 1:

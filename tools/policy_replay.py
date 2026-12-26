@@ -24,7 +24,7 @@ def load(path):
         cur = []
     if path.endswith(".jsonl"):
         req = None
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             for line in f:
                 r = json.loads(line)
                 if r["phase"] != "decode": continue

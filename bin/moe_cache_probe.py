@@ -147,7 +147,7 @@ def _path(cache_dir):
 def cache_get(cache_dir, key):
     """"ok", "bad", "indeterminate" (the check could not tell: a wrong answer with nothing safe to compare with, or wrong at both settings; NOT a pass) or None."""
     try:
-        with open(_path(cache_dir)) as f:
+        with open(_path(cache_dir), encoding="utf-8") as f:
             return (json.load(f).get(key) or {}).get("r")
     except (OSError, ValueError, AttributeError):
         return None
@@ -156,7 +156,7 @@ def cache_get(cache_dir, key):
 def cache_put(cache_dir, key, result, why=""):
     try:
         try:
-            with open(_path(cache_dir)) as f:
+            with open(_path(cache_dir), encoding="utf-8") as f:
                 d = json.load(f)
             if not isinstance(d, dict):
                 d = {}
@@ -168,7 +168,7 @@ def cache_put(cache_dir, key, result, why=""):
                 del d[k]
         os.makedirs(cache_dir, exist_ok=True)
         tmp = _path(cache_dir) + f".{os.getpid()}.tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f)
         os.replace(tmp, _path(cache_dir))
     except OSError:

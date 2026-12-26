@@ -72,10 +72,10 @@ def physical_core_ids():
         return sorted(c[0] for e, c in cores if e == top and c)
     try:
         base = "/sys/devices/cpu_core/cpus" if os.access("/sys/devices/cpu_core/cpus", os.R_OK) else None
-        allowed = mc.parse_cpus(open(base).read()) if base else sorted(os.sched_getaffinity(0))
+        allowed = mc.parse_cpus(open(base, encoding="utf-8").read()) if base else sorted(os.sched_getaffinity(0))
         seen, prim = set(), []
         for c in allowed:
-            sib = tuple(mc.parse_cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list").read()))
+            sib = tuple(mc.parse_cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list", encoding="utf-8").read()))
             if sib not in seen:
                 seen.add(sib); prim.append(min(sib))
         return sorted(prim)

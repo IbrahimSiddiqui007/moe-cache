@@ -99,7 +99,7 @@ def write_pid_file(port):
         pass
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, PID_FILE)
     except BaseException:
@@ -930,7 +930,7 @@ def remove_autostart():
 def running_pid():
     """PID of a listener that is still running (from its PID file), else None."""
     try:
-        pid, port = (int(x) for x in open(PID_FILE).read().split()[:2])
+        pid, port = (int(x) for x in open(PID_FILE, encoding="utf-8").read().split()[:2])
     except (OSError, ValueError):
         return None
     if mc.http(f"http://127.0.0.1:{port}/health", timeout=2)[1].find('"on_demand"') < 0:
@@ -1166,7 +1166,7 @@ def on_demand(argv):
         except RuntimeError:
             pass      # a stop/swap already in progress holds the server lock — its own thread finishes that stop
         try:
-            if open(PID_FILE).read().split()[0] == str(os.getpid()):
+            if open(PID_FILE, encoding="utf-8").read().split()[0] == str(os.getpid()):
                 os.remove(PID_FILE)
         except OSError:
             pass
