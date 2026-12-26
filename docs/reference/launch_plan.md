@@ -33,6 +33,7 @@ A `constant` row is the launcher's answer to "was this measured on a machine lik
 | `threads` | CPU threads and the CPU mask |
 | `load_mode` | how the model file is loaded (`--load-mode`) |
 | `cache_ram_mib` | llama-server's prompt cache size (`--cache-ram`) |
+| `deep_ckpt` | Deep context checkpoints: how many llama-server keeps with `--checkpoint-min-step 0` (0 = off or not applied, and why); only for models with recurrent or window layers. `probe` = fitted to the RAM measured at start, `user` = turned off (`--no-deep-checkpoints`, `MOE_CACHE_DEEP_CKPT=0`, `--exact`) |
 | `ckpt_reserve_mib` | RAM kept free for llama-server's context checkpoints (agent mode, and every mode with the deep checkpoints; `--no-ckpt-reserve` or `MOE_CACHE_CKPT_RESERVE=0` turns it off, `--exact` keeps it: a memory safety margin) |
 | `mtp` | MTP drafting on or off |
 | `offload_min_batch` | stock run with CPU expert layers: batches below this stay on the CPU (`GGML_OP_OFFLOAD_MIN_BATCH`; never set for a dense model) |
