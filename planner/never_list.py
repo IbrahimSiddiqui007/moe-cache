@@ -1,6 +1,6 @@
 """The never-list (LAUNCHER-1225 step 2): settings measured as a loss, read from never_list.json next to this file.
 
-A row is (kind flag|env, name, value or "*" or a minimum, scope, loss, source). Scope keys (all optional, all must hold): "backend" (cuda / vulkan / rocm / sycl / metal / cpu,
+A row is (title, kind flag|env, name, value or "*" or a minimum, scope, loss, source); the title is what the launcher prints, the source (our row code) stays in the file. Scope keys (all optional, all must hold): "backend" (cuda / vulkan / rocm / sycl / metal / cpu,
 from the server's device listing), "model" (dense / moe), "ctx_min" (context at or above). An unknown scope fact (backend None) does NOT match: a row only vetoes where its
 evidence applies.
 
@@ -92,6 +92,11 @@ def veto(edits, facts):
     return None
 
 
+def title(r):
+    """The words printed for a row: its plain "title". Its "source" (our row code) is never printed (TOOLS-1783); a row without a title says so plainly."""
+    return (r.get("title") or "").strip() or "a setting measured as a loss"
+
+
 def user_notes(cmd, env, facts, environ=None):
     """One line per listed setting found in the command or the environment (the plan's and the user's own), said once: what was measured; the setting stays."""
     out, seen = [], set()
@@ -112,7 +117,7 @@ def user_notes(cmd, env, facts, environ=None):
         if value_hits(r, v):
             seen.add(r["id"])
             what = f"{r['name']} {v}" if r["kind"] == "flag" else f"{r['name']}={v}"
-            out.append(f"moe-cache: note: {what} was measured as a loss ({r['loss']}; {r['source']}); the launcher never picks it on its own; yours is kept")
+            out.append(f"moe-cache: note: {what} ({title(r)}) was measured as a loss ({r['loss']}); the launcher never picks it on its own; yours is kept")
     return out
 
 

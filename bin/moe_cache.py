@@ -5376,7 +5376,7 @@ def never_filter(cands, facts):
         r = nl.veto(c.edits, facts)
         ok, why = nl.tuner_may_pick(c.edits)          # answer classes: a setting that can change answers needs its passed quality gate
         if r:
-            out.append(f"{c.id} ({r['source']})")
+            out.append(f"{c.id} ({nl.title(r)})")
         elif (facts or {}).get("model") == "dense" and any(e.get("dim") == "mtp" for e in (c.edits or [])):
             out.append(f"{c.id} (MTP on a dense model: {MTP_DENSE_WHY}; the launcher's own per-machine rule decides it, not the tuner)")       # LAUNCHER-1641: the forecast stage owns the dense MTP default
         elif not ok:
