@@ -139,6 +139,20 @@ for _will in (True, False):
     mc.ngram_over_mtp(_a, [], env={}, ls="ls", model="m.gguf", will_ngram=True)
     check(_a.mtp is False and (any("MTP off because you asked for --ngram" in x for x in _said) == _will), f"DEFAULTS-1703 (main N1): the MTP-off line is said only when MTP would have run (would run: {_will}; said: {_said})")
 mc.say, mc.mtp_will_run = _rs, _rw
+# TEST-1789 (DEFAULTS-1761 critic N1): doing what you asked is information (stdout); a drafting of yours that cannot run is a warning (stderr)
+_streams = []; _rs = mc.say; _rw = mc.mtp_will_run
+mc.say = lambda m, err=False: _streams.append((m, err))
+mc.mtp_will_run = lambda *x, **k: True
+for _ng, _env, _src in ((True, {}, "--ngram"), (None, {"MOE_CACHE_NGRAM": "1"}, "MOE_CACHE_NGRAM=1")):
+    for _will, _needle, _want in ((True, f"MTP off because you asked for {_src}", [False]), (False, f"MTP stays on: your {_src} cannot run here", [True])):
+        _streams.clear()
+        mc.ngram_over_mtp(types.SimpleNamespace(ngram=_ng, mtp=None, exact=False, stock=False), [], env=_env, ls="ls", model="m.gguf", will_ngram=_will)
+        _got = [e for m, e in _streams if _needle in m]
+        check(_got == _want, f"TEST-1789 (N1): '{_needle}' said once, on {'stderr' if _want[0] else 'stdout'} (said: {_streams})")
+mc.say, mc.mtp_will_run = _rs, _rw
+# TEST-1789 (DEFAULTS-1761 critic N2): _ngram_asked reads --ngram and MOE_CACHE_NGRAM=1 (the env path had no test)
+for _ng, _env, _want in ((None, {}, False), (True, {}, True), (None, {"MOE_CACHE_NGRAM": "1"}, True), (None, {"MOE_CACHE_NGRAM": " 1 "}, True), (None, {"MOE_CACHE_NGRAM": "0"}, False)):
+    check(mc._ngram_asked(types.SimpleNamespace(ngram=_ng), env=_env) is _want, f"TEST-1789 (N2): _ngram_asked(ngram={_ng}, env={_env}) is {_want}")
 _a = types.SimpleNamespace(ngram=None, mtp=None, exact=False, stock=False)
 mc.ngram_over_mtp(_a, [], env={"MOE_CACHE_NGRAM": "1"}, will_ngram=True)
 check(_a.mtp is False, "DEFAULTS-1703 (main N1): MOE_CACHE_NGRAM=1 turns the MTP default off")
@@ -318,6 +332,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check("ngram-simple" in c, "another architecture, dense: on (DEFAULTS-1613 widening; the test file has no expert tensors)")
     o, c, r = go(q, ["--cpu-only"])
     check("n-gram drafting off: --cpu-only" in o, "DEFAULTS-1703 (compact-1 F2): --cpu-only: the n-gram line is printed")
+    # TEST-1789 (DEFAULTS-1761 critic N2): the stream of the off line on the real launch path: stdout for a plain default, stderr when you asked (flag or env)
+    check("n-gram drafting off: --cpu-only" in r["stdout"] and "n-gram drafting off" not in r["stderr"], "TEST-1789 (N2): a plain default under --cpu-only: the off line is information (stdout)")
+    for _opts, _env, _lab in ((["--cpu-only"], {"MOE_CACHE_NGRAM": "1"}, "MOE_CACHE_NGRAM=1"), (["--cpu-only", "--ngram"], None, "--ngram")):
+        o, c, r = go(q, _opts, env=_env)
+        check("n-gram drafting off: --cpu-only" in r["stderr"] and "n-gram drafting off" not in r["stdout"], f"TEST-1789 (N2): {_lab} that cannot run (--cpu-only): the off line is a warning (stderr)")
     o, c, r = go(q, ["--ngram"], flag="--plan-json")
     import json
     js = json.loads(r["stdout"][r["stdout"].index("{"):])
