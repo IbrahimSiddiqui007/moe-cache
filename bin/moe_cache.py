@@ -2312,6 +2312,11 @@ def _floor_compare(a, extra, ours, twin):
 
     elif kv_why != "same":
         why.append(f"KV {kv_o[0]} ({kv_why})")
+    trow = next((r for r in ((getattr(twin, "tuned", None) or {}).get("inputs") or []) if r.get("setting") == "gpu_compute_mib"), None)
+    if trow and "the floor's comparison plan: no margin" in str(trow.get("why", "")):
+        # LAUNCHER-1784, critic 7bd1c042 F6: plain llama-server has no load of its own here, so "llama.cpp keeps N" comes from the plugin's (smaller) compute figure:
+        # strict for the floor, but real llama.cpp may hold fewer layers on the GPU than that (a first --stock start spilled 1237 MiB to shared memory on our PC)
+        why = list(why) + [f"llama.cpp's placement here is planned from the plugin's compute buffer ({trow.get('value')} MiB): plain llama-server has no load of its own on this machine yet"]
     return {"ok": not bad, "ours": (n_o, ub_o, kv_o), "stock": (n_s, ub_s, kv_s), "bad": bad, "pin": pin, "notes": why}
 
 
@@ -2804,6 +2809,14 @@ def tune_launch(a, extra, ls, model, ctx, machine, gpu, gcache, kv_q8, mm_bytes)
             a.planned_compute = (float(row["value"]), str(row["why"]).split(" (", 1)[0])
     except Exception:
         a.planned_compute = None
+    planner_path()
+    import gguf_plan as _gp
+    _tb = next((r for r in (tuned.get("inputs") or []) if r.get("setting") == "gpu_compute_mib" and _gp.COMPUTE_TABLE_LABEL in str(r.get("why", ""))), None)
+    if _tb:          # LAUNCHER-1784 (main 12-26, z): the one start line when the compute buffer comes from the table of another model; once per plan (critic 7bd1c042 F2)
+        line = f"moe-cache: compute buffer {_tb['value']} MiB at -ub {tuned.get('ub')}: {_gp.COMPUTE_TABLE_LABEL}"
+        recs = getattr(_TL, "notes", None) or []
+        if not (recs and any(t == line for t, _e in recs[0])):
+            say(line)
     return tuned, desk_kw, ub_asked
 
 
@@ -3019,7 +3032,13 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                 out.setdefault("drafts", {})[u] = m["draft_mib"]       # LAUNCHER-813: a draft measured at one -ub is used only at that -ub
                 if "draft_shared_compute_mib" in m:
                     out.setdefault("drafts_shared_compute", {})[u] = m["draft_shared_compute_mib"]       # LAUNCHER-1635: the draft's own compute if the plan turns the sharing off
-            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine") if k in m}     # LAUNCHER-1688: the plan row says when, over how many loads, whose
+            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine", "buffer_gap", "buffer_forecast", "buffer_legacy") if k in m}
+            if b.get("buffer_forecast") and getattr(a, "floor_twin", False):
+                # LAUNCHER-1784: the floor's stock twin is a bound to compare against, not a load: a margin that errs high would let our plan keep MORE CPU layers
+                # (a lenient floor), so the twin plans with the other engine's raw figure. Under-counting stock's buffer puts the twin's placement on the GPU-heavy
+                # side, which makes the floor STRICTER: the safe side for never-slower (main 12-26). A real --stock start keeps the margin (it must not spill)
+                b["compute_mib"] = b["buffer_forecast"]["raw_mib"]
+                b["buffer_forecast"] = dict(b["buffer_forecast"], margin_mib=0.0, twin=True)     # LAUNCHER-1688: the plan row says when, over how many loads, whose
             if b and m.get("compute_from"):
                 b["from_build"] = m["compute_from"]           # LAUNCHER-1521: the compute buffer is another build's (same base tag) plus a margin
             if b and m.get("compute_from_kv"):
@@ -3028,6 +3047,8 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                 bufs[u] = b
         if bufs:
             out["buffers"] = bufs
+        if getattr(a, "floor_twin", False):
+            out["twin"] = True            # LAUNCHER-1784: a figure scaled from another -ub takes no margin in the floor's twin (it errs strict there)
         missing = [u for u in ubs if not bufs.get(u, {}).get("compute_mib")]
         if missing or "non_expert_mib" not in out:
             # LAUNCHER-1480 (R22): a part with no record says why: which stored load of this model was skipped and for what (the plan rows gpu_* print it)

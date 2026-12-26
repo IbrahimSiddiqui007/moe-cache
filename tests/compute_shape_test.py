@@ -49,6 +49,9 @@ check(abs(gguf_plan.shape_compute_mib(S, 196608, 2048) - 1645) < 1 and abs(gguf_
 check(abs(gguf_plan.shape_compute_mib(S, 262144, 2048) - 1645) < 1 and abs(gguf_plan.shape_compute_mib(S, 262144, 1024) - 822.5) < 1 and gguf_plan.shape_compute_mib(S, 262145, 2048) is None, "LAUNCHER-1491: Qwen3.6 256k row = the PC's 1316 +25 % (822 at -ub 1024, the PC measured 660); past 256k nothing is measured: our table as before")
 
 # scaling from a recorded load
+# critic 83083b15 N3: our PC's Qwen3.6-35B-A3B pair (1129 MiB at -ub 4096, a real 632 at 2048): scaled down it covers the real load
+v36, _ = gguf_plan.scaled_compute_mib({4096: {"compute_mib": 1129}}, 2048)
+check(v36 >= 632, f"Qwen3.6 1129 at 4096 scaled down to 2048 covers the real 632 ({v36:.0f})")
 v, m = gguf_plan.scaled_compute_mib({4096: {"compute_mib": 2776}}, 2048)
 check(m == 4096 and v >= 1420, f"4096 recorded -> 2048 covers the measured 1420 MiB ({v:.0f})")
 v, m = gguf_plan.scaled_compute_mib({2048: {"compute_mib": 1420}}, 4096)
@@ -98,7 +101,7 @@ try:
     # the first start (nothing recorded) must not reserve more than 10 % over what a load measured at the same -ub (2776 MiB at 64k -ub 4096, PC 2026-12-12) and not under it
     check(2776 <= gguf_plan.shape_compute_mib(gguf_plan.QWEN4_35B_SHAPE, 65536, 4096) <= 2776 * 1.15, "Qwen4 64k -ub 4096: the first-start figure is within 15 % over the measured 2776")
     q4r = gguf_plan.tune(MODEL, 65536, llama_build=12969, measured={"buffers": {4096: {"compute_mib": 2776}}}, **base)
-    check(q4r["ub"] == 2048 and abs(q4r["compute_mib"] - 2776 / 2 * 1.1) < 1, f"Qwen4: a recorded -ub 4096 load scales to 2048 ({q4r['compute_mib']})")
+    check(q4r["ub"] == 2048 and abs(q4r["compute_mib"] - 2776 / 2 * gguf_plan.SCALE_DOWN_MARGIN) < 1, f"Qwen4: a recorded -ub 4096 load scales to 2048 ({q4r['compute_mib']})")
 finally:
     gguf_plan.model_shape = orig
 

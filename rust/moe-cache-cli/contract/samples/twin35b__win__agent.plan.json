@@ -120,6 +120,7 @@
   "moe-cache: long-prompt mode (-ub 4096) not added for Qwen3.6-35B-A3B at 64k: RAM check for -ub 4096 at 64k: this server may use 11.2 GiB; on our test PC (Qwen3.6-35B-A3B Q4_K_M, --ram 24) the run peaked at 12.0 GiB used (-ub 4096 adds 0.8 GiB over -ub 2048) and 14.0 GiB with a 2 GiB margin are needed: not enough; -ub 2048 stays (--long-prompt asks for it)",
   "moe-cache: hybrid CPU: pinning llama-server threads to the performance cores (-C 0x1); --no-pin to disable",
   "moe-cache: expert executor will also use 4 efficiency cores (--no-ecores to disable)",
+  "moe-cache: compute buffer 1750 MiB at -ub 2048: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start",
   "moe-cache: micro-batch -ub 2048 (prompt processing; --ub N to change)",
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: Windows memory: RAM 24.0 GB free; commit 80.0 GB free of 96.0 GB (RAM + page file)",
@@ -202,6 +203,10 @@
    false
   ],
   [
+   "moe-cache: compute buffer 1750 MiB at -ub 2048: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start",
+   false
+  ],
+  [
    "moe-cache: micro-batch -ub 2048 (prompt processing; --ub N to change)",
    false
   ],
@@ -266,6 +271,7 @@
   "moe-cache: long-prompt mode (-ub 4096) not added for Qwen3.6-35B-A3B at 64k: RAM check for -ub 4096 at 64k: this server may use 11.2 GiB; on our test PC (Qwen3.6-35B-A3B Q4_K_M, --ram 24) the run peaked at 12.0 GiB used (-ub 4096 adds 0.8 GiB over -ub 2048) and 14.0 GiB with a 2 GiB margin are needed: not enough; -ub 2048 stays (--long-prompt asks for it)",
   "moe-cache: hybrid CPU: pinning llama-server threads to the performance cores (-C 0x1); --no-pin to disable",
   "moe-cache: expert executor will also use 4 efficiency cores (--no-ecores to disable)",
+  "moe-cache: compute buffer 1750 MiB at -ub 2048: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start",
   "moe-cache: micro-batch -ub 2048 (prompt processing; --ub N to change)",
   "moe-cache: prompt cache: 0 MiB (our-PC rule, not measured: 0 when the server may use under 16 GB, else 2048 MiB (the 16 GB cut-off was never swept); -- --cache-ram MiB sets it)",
   "moe-cache: Windows memory: RAM 24.0 GB free; commit 80.0 GB free of 96.0 GB (RAM + page file)",
@@ -365,7 +371,7 @@
     "setting": "gpu_compute_mib",
     "value": 1750,
     "source": "constant",
-    "why": "compute buffer at -ub 2048: our table (measured on Flash-Next on the PC); no load of this model was recorded on this machine yet (the first real start records it)",
+    "why": "compute buffer at -ub 2048: a table measured on another model (Qwen3.8-Flash-Next), our PC; this machine's own figure is recorded at this start and used from the next start; no load of this model was recorded on this machine yet (the first real start records it)",
     "class": "input"
    },
    {

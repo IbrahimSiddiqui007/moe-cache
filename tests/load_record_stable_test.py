@@ -71,8 +71,37 @@ for order in ((("plugin", 676.0), ("stock", 545.1), ("stock", 578.0), ("plugin",
 so = tempfile.mkdtemp(dir=tmpu)
 lr.save(so, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, {"buffers": {"compute_mib": 600.0, "context_mib": 1531.2, "at": "t"}})
 lp, ls_ = (lr.lookup(so, "g", "b", "m", 65536, 2048, ("f16", "f16"), e, False) for e in ("plugin", "stock"))
-check(lp.get("compute_mib") == 600.0 and lp.get("buffer_engine") == "stock" and "buffer_engine" not in ls_,
-      f"critic R5: a plugin plan with only plain llama-server's loads uses that figure and says whose it is ({lp.get('buffer_engine')}; stock: {ls_.get('buffer_engine')})")
+# LAUNCHER-1784 (main 12-26 option B, was critic R5's plain borrow): another engine's compute buffer is never this one's as it stands: it is a forecast, that
+# figure plus max(30 %, 160 MiB), said in the plan row; this engine's own first load replaces it
+check(lp.get("compute_mib") == 664.0 and lp.get("buffer_engine") == "stock" and lp.get("buffer_forecast") == {"engine": "stock", "raw_mib": 600.0, "margin_mib": 64.0}
+      and ls_.get("compute_mib") == 600.0 and "buffer_forecast" not in ls_,
+      f"LAUNCHER-1784: a plugin plan with only plain llama-server's 600 MiB plans 600 + 64 as a forecast (the plugin's buffer was never over 1.2 % above stock's on our PC) ({lp.get('compute_mib')}, {lp.get('buffer_forecast')}); stock reads its own ({ls_.get('compute_mib')})")
+sp = tempfile.mkdtemp(dir=tmpu)
+lr.save(sp, "g", "b", "m", 65536, 2048, ("f16", "f16"), "plugin", False, {"buffers": {"compute_mib": 499.0, "context_mib": 1531.2, "at": "t"}})
+st1 = lr.lookup(sp, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False)
+check(st1.get("compute_mib") == 949.0 and (st1.get("buffer_forecast") or {}).get("margin_mib") == 450.0 and 949.0 >= 642.3 and 550.1 + lr.engine_borrow_margin(550.1, "stock") >= 954.1,
+      f"LAUNCHER-1784, the PC's case: a --stock plan with only the plugin's 499 MiB plans 499 + 450 = 949 (stock's own load there: 642.3; Qwen3.6's pair 550.1 -> 954.1 is covered too) ({st1.get('compute_mib')})")
+lr.save(sp, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False, {"buffers": {"compute_mib": 642.0, "context_mib": 1531.2, "at": "t2"}})
+st1b = lr.lookup(sp, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False)
+check(st1b.get("compute_mib") == 642.0 and "buffer_forecast" not in st1b, f"LAUNCHER-1784: stock's own first load replaces the forecast ({st1b.get('compute_mib')})")
+sp = tempfile.mkdtemp(dir=tmpu)
+lr.save(sp, "g", "b", "m", 65536, 2048, ("f16", "f16"), "plugin", False, {"buffers": {"compute_mib": 499.0, "context_mib": 1531.2, "at": "t"}})
+# a gap measured where both engines have their own load (another micro-batch): the other engine's figure plus that gap, said
+lr.save(sp, "g", "b", "m", 65536, 1024, ("f16", "f16"), "plugin", False, {"buffers": {"compute_mib": 400.0, "context_mib": 1531.2, "at": "t"}})
+lr.save(sp, "g", "b", "m", 65536, 1024, ("f16", "f16"), "stock", False, {"buffers": {"compute_mib": 543.0, "context_mib": 1531.2, "at": "t"}})
+st2 = lr.lookup(sp, "g", "b", "m", 65536, 2048, ("f16", "f16"), "stock", False)
+pl2 = lr.lookup(sp, "g", "b", "m", 65536, 2048, ("f16", "f16"), "plugin", False)
+sp5 = tempfile.mkdtemp(dir=tmpu)
+for eng, mib in (("stock", 543.0), ("plugin", 400.0)):
+    lr.save(sp5, "g", "b", "m", 65536, 512, ("f16", "f16"), eng, False, {"buffers": {"compute_mib": mib, "context_mib": 1531.2, "at": "t"}})
+lr.save(sp5, "g", "b", "m", 65536, 4096, ("f16", "f16"), "plugin", False, {"buffers": {"compute_mib": 3200.0, "context_mib": 1531.2, "at": "t"}})
+st5 = lr.lookup(sp5, "g", "b", "m", 65536, 4096, ("f16", "f16"), "stock", False)
+check(abs(st5.get("compute_mib", 0) - 3200.0 * 543.0 / 400.0) < 0.01,
+      f"critic 7bd1c042 F3: a pair at -ub 512 (+143 MiB, x1.36) and a plan at -ub 4096: the plugin's 3200 x 1.36 = {3200 * 543 / 400:.0f}, not 3200 + 143 ({st5.get('compute_mib')})")
+want2 = 499.0 * 543.0 / 400.0
+check(abs(st2.get("compute_mib", 0) - want2) < 0.01 and st2.get("buffer_engine") == "plugin" and abs((st2.get("buffer_gap") or {}).get("ratio", 0) - 543.0 / 400.0) < 1e-9
+      and pl2.get("compute_mib") == 499.0 and "buffer_gap" not in pl2,
+      f"LAUNCHER-1784: with a pair measured between the engines (stock 543 vs plugin 400 at -ub 1024), stock at -ub 2048 = the plugin's 499 x 1.3575 = {want2:.1f}, a ratio, not +143 MiB (critic 7bd1c042 F3) ({st2.get('compute_mib')})")
 
 if os.name == "nt":                       # the twin is a 13 GB sparse file (see placement_test.py): Linux / macOS only
     print("load record stable checks 2-3: run on Linux and macOS only")
@@ -165,7 +194,7 @@ try:
     with open(lr.store_path(store), "w", encoding="utf-8") as f:
         json.dump(FIX, f)
     p0 = start()
-    load(545.1)
+    load(545.1, p0[0])          # LAUNCHER-1784: the load is the engine that ran
     p1 = start()
     check(p0 == p1, f"the PC's record (578 MiB) and then a smaller load (545.1): the same plan ({p0}, {p1}; v0.3.10.4's tree: stock 3)")
 

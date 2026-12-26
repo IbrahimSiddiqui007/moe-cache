@@ -83,7 +83,11 @@ check(_u["compute_mib"] == gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=
 _rec = {"buffers": {4096: {"compute_mib": 900}}}
 _r1 = gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=12969, kv_q8=True, measured=_rec, stock_row_ok=True)
 _r0 = gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=None, kv_q8=True, measured=_rec)
-check(_r1["compute_mib"] == _r0["compute_mib"], "stock + q8_0 KV + a record at another -ub: unchanged")
+check(_r1["compute_mib"] == 900,
+      f"stock + q8_0 KV + this engine's own record at the larger -ub 4096: that figure as it is, never scaled down off a measured-shape path (LAUNCHER-1784, critic 7bd1c042 F4) ({_r1['compute_mib']})")
+_rl = gguf_plan.tune(p, ctx=65536, free=14.9e9, want_cache=True, ub=2048, plugin=False, free_source="test", llama_build=12969, kv_q8=True,
+                     measured={"buffers": {4096: {"compute_mib": 900, "buffer_legacy": True}}}, stock_row_ok=True)
+check(_rl["compute_mib"] == _r0["compute_mib"], "stock + q8_0 KV + a record from before the engines were kept apart: not scaled (whose load it was is not known)")
 _q4 = gguf_plan.model_shape; gguf_plan.model_shape = lambda _p: gguf_plan.QWEN4_35B_SHAPE
 check(plan(65536, False)["compute_mib"] == plan(65536, False, build=None)["compute_mib"], "stock with the Qwen4-35B shape: unchanged (no stock figure for it)")
 gguf_plan.model_shape = _q4
