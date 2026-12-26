@@ -616,6 +616,14 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
     bool exec_graph = s.cache_on && exec_eligible(s, cg);
     // --fast (routing) and --hybrid live in the executor path: when asked for explicitly they keep it, whatever the weight type
     static const bool hybrid_asked = hybrid_requested();
+    // LAUNCHER-1798 (rule 8): --hybrid asked for but no graph has tried to build the bank yet (a path that never reaches the executor's MUL_MAT_ID loop):
+    // say so once instead of running without it in silence
+    static std::atomic<bool> hb_never_said{false};
+    static std::atomic<uint32_t> hb_small_graphs{0};        // decode-size graphs (the executor's size) only: a long first prompt must not count
+    if (hybrid_asked && exec_graph && !c->hb_tried && hb_small_graphs.fetch_add(1) + 1 >= 512 && !hb_never_said.exchange(true)) {
+        fprintf(stderr, "moe-cache: hybrid: asked for (MOE_CACHE_HYBRID) but none of the first 512 small graphs reached the GPU bank (%s), so this run goes without it\n",
+                !s.gpu_dev ? "no GPU device for it" : c->gpu_failed ? "the GPU path failed earlier" : "the executor stepped aside every time");
+    }
     if (exec_graph && !s.exec_force && !(s.route_mode || s.fewer > 0) && !hybrid_asked) {
         // the executor only pays for weights whose dot product is compute-bound (IQ types, Q2_0: our kernels and parallel reads win); for K-quants
         // and legacy types llama.cpp's own (repacked) kernels are faster even while some experts still have to be read
@@ -815,8 +823,10 @@ enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
         }
     }
 
-    // everything is resident and the weights are bandwidth-bound (K-quants, legacy types): llama.cpp's own path is as fast and has less overhead
-    if (exec_graph && exec_jobs == 0 && !exec_heavy && !s.exec_force) {
+    // everything is resident and the weights are bandwidth-bound (K-quants, legacy types): llama.cpp's own path is as fast and has less overhead.
+    // LAUNCHER-1798 (rule 8): not with --hybrid / MOE_CACHE_HYBRID asked for: the GPU bank lives in the executor path, so stepping aside here dropped it without a word
+    // (PC 12-26: Inkling-2-Mini UD-IQ4_XS resident in RAM, no 'hybrid:' line at all). The first step-aside above already keeps the executor for it.
+    if (exec_graph && exec_jobs == 0 && !exec_heavy && !s.exec_force && !hybrid_asked) {
         exec_graph = false;
         if (CPU().set_n_threads) {
             CPU().set_n_threads(c->cpu, c->n_threads);
