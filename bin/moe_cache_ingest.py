@@ -372,7 +372,9 @@ def pick_quant(params, override=None, env=None, cfg=None, vram=None, imatrix=Non
         return "Q3_K_S", (f"model size rule: {b:.1f}B parameters is above ~{SMALL_B:.0f}B, so 3-bit; IQ3_XXS would need an importance matrix and this folder ships none, "
                          "so Q3_K_S is used (a K-quant, needs no matrix; the IQ 3-bit type IQ3_S without a matrix gave unusable output in our test on a 0.6B model, perplexity 577 against 58 for Q3_K_M and 65 for Q3_K_S, same file size as IQ3_S; a big MoE is not measured)")
     return "Q2_K", (f"model size rule: {b:.1f}B parameters is much larger than ~{SMALL_B:.0f}B, so 2-bit (Q2_K: needs no importance matrix; "
-                    f"the {LARGE_B:.0f}B edge for 'much larger' is assumed)")
+                    f"the {LARGE_B:.0f}B edge for 'much larger' is assumed); WARNING: a 2-bit file made without an importance matrix may give poor answers "
+                    "(Q2_K without one gave unusable output in our test on a 0.6B model, perplexity 351 against 42 for bf16; a big MoE is not measured): "
+                    "to avoid that, use --quant IQ3_XXS with an importance matrix in the folder (imatrix.dat or *.imatrix) or with --imatrix build (long at this size)")
 
 
 def find_imatrix(folder):
