@@ -1,0 +1,727 @@
+{
+ "note": "DECODE-1741 policy reference vectors; regenerate with tools/spec_policy_ref.py --write-golden",
+ "params": {
+  "n_max": 16,
+  "n_max_mtp": 2,
+  "n_rs_seq": 1,
+  "have_mtp": true
+ },
+ "vectors": [
+  {
+   "step": 0,
+   "text": "Hello",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": null,
+   "g": null,
+   "drafter": 0,
+   "n": 0,
+   "k": 0,
+   "t_ms": 50.0,
+   "theta": null
+  },
+  {
+   "step": 1,
+   "text": " world",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.9,
+   "g": 0.95,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    50.0,
+    6.25,
+    12.5
+   ]
+  },
+  {
+   "step": 2,
+   "text": " the",
+   "regime": "prose",
+   "ngram_len": 8,
+   "ngram_match": 6,
+   "q1": 0.8,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 7,
+   "k": 7,
+   "t_ms": 112.0,
+   "theta": [
+    49.875609513,
+    6.125609513,
+    12.5
+   ]
+  },
+  {
+   "step": 3,
+   "text": "<think>",
+   "regime": "think",
+   "ngram_len": 3,
+   "ngram_match": 2,
+   "q1": 0.4,
+   "g": 0.5,
+   "drafter": 2,
+   "n": 1,
+   "k": 0,
+   "t_ms": 61.0,
+   "theta": [
+    48.826658761,
+    7.188288979,
+    12.85193837
+   ]
+  },
+  {
+   "step": 4,
+   "text": " hmm",
+   "regime": "think",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.2,
+   "g": 0.2,
+   "drafter": 0,
+   "n": 0,
+   "k": 0,
+   "t_ms": 50.0,
+   "theta": [
+    51.68490008,
+    6.856647794,
+    12.320291286
+   ]
+  },
+  {
+   "step": 5,
+   "text": "</think>\n",
+   "regime": "prose",
+   "ngram_len": 12,
+   "ngram_match": 7,
+   "q1": 0.95,
+   "g": 0.99,
+   "drafter": 1,
+   "n": 6,
+   "k": 6,
+   "t_ms": 106.0,
+   "theta": [
+    50.37105206,
+    7.953406748,
+    6.01735998
+   ]
+  },
+  {
+   "step": 6,
+   "text": "```\n",
+   "regime": "code",
+   "ngram_len": 16,
+   "ngram_match": 9,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 7,
+   "k": 3,
+   "t_ms": 117.0,
+   "theta": [
+    50.777328746,
+    7.354967821,
+    10.445471613
+   ]
+  },
+  {
+   "step": 7,
+   "text": "x = 1\n",
+   "regime": "code",
+   "ngram_len": 16,
+   "ngram_match": 9,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 3,
+   "k": 3,
+   "t_ms": 88.0,
+   "theta": [
+    50.14250897,
+    8.303146644,
+    6.254926155
+   ]
+  },
+  {
+   "step": 8,
+   "text": "```\n",
+   "regime": "prose",
+   "ngram_len": 2,
+   "ngram_match": 1,
+   "q1": 0.6,
+   "g": 0.7,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    51.210547808,
+    6.720563354,
+    15.942099779
+   ]
+  },
+  {
+   "step": 9,
+   "text": "<tool_call>",
+   "regime": "tool",
+   "ngram_len": 5,
+   "ngram_match": 4,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    50.721509279,
+    6.679404742,
+    16.66450951
+   ]
+  },
+  {
+   "step": 10,
+   "text": "{\"name\": \"x\"}",
+   "regime": "prose",
+   "ngram_len": 6,
+   "ngram_match": 6,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 6,
+   "k": 6,
+   "t_ms": 106.0,
+   "theta": [
+    50.438723599,
+    6.655604845,
+    17.082241682
+   ]
+  },
+  {
+   "step": 11,
+   "text": "</tool_call>\n",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    50.463674894,
+    6.624174238,
+    16.924037887
+   ]
+  },
+  {
+   "step": 12,
+   "text": "Hello",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": null,
+   "g": null,
+   "drafter": 2,
+   "n": 1,
+   "k": 0,
+   "t_ms": 61.0,
+   "theta": [
+    50.277369294,
+    6.608613532,
+    17.199680681
+   ]
+  },
+  {
+   "step": 13,
+   "text": " world",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.9,
+   "g": 0.95,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    50.881856322,
+    6.659101789,
+    16.305330253
+   ]
+  },
+  {
+   "step": 14,
+   "text": " the",
+   "regime": "prose",
+   "ngram_len": 8,
+   "ngram_match": 6,
+   "q1": 0.8,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 8,
+   "k": 8,
+   "t_ms": 118.0,
+   "theta": [
+    50.683105222,
+    6.642501604,
+    16.599386408
+   ]
+  },
+  {
+   "step": 15,
+   "text": "<think>",
+   "regime": "think",
+   "ngram_len": 3,
+   "ngram_match": 2,
+   "q1": 0.4,
+   "g": 0.5,
+   "drafter": 2,
+   "n": 1,
+   "k": 0,
+   "t_ms": 61.0,
+   "theta": [
+    50.957448808,
+    6.333333953,
+    17.778391276
+   ]
+  },
+  {
+   "step": 16,
+   "text": " hmm",
+   "regime": "think",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.2,
+   "g": 0.2,
+   "drafter": 0,
+   "n": 0,
+   "k": 0,
+   "t_ms": 50.0,
+   "theta": [
+    51.401739998,
+    6.359192399,
+    17.174745123
+   ]
+  },
+  {
+   "step": 17,
+   "text": "</think>\n",
+   "regime": "prose",
+   "ngram_len": 12,
+   "ngram_match": 7,
+   "q1": 0.95,
+   "g": 0.99,
+   "drafter": 1,
+   "n": 8,
+   "k": 8,
+   "t_ms": 118.0,
+   "theta": [
+    51.179510101,
+    6.437256902,
+    16.913658522
+   ]
+  },
+  {
+   "step": 18,
+   "text": "```\n",
+   "regime": "code",
+   "ngram_len": 16,
+   "ngram_match": 9,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 7,
+   "k": 3,
+   "t_ms": 117.0,
+   "theta": [
+    51.293498972,
+    6.294544777,
+    17.459120351
+   ]
+  },
+  {
+   "step": 19,
+   "text": "x = 1\n",
+   "regime": "code",
+   "ngram_len": 16,
+   "ngram_match": 9,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 3,
+   "k": 3,
+   "t_ms": 88.0,
+   "theta": [
+    51.207040948,
+    6.403202581,
+    17.444134366
+   ]
+  },
+  {
+   "step": 20,
+   "text": "```\n",
+   "regime": "prose",
+   "ngram_len": 2,
+   "ngram_match": 1,
+   "q1": 0.6,
+   "g": 0.7,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    51.219657107,
+    6.38745016,
+    17.545740132
+   ]
+  },
+  {
+   "step": 21,
+   "text": "<tool_call>",
+   "regime": "tool",
+   "ngram_len": 5,
+   "ngram_match": 4,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    51.051635943,
+    6.376819412,
+    17.778490336
+   ]
+  },
+  {
+   "step": 22,
+   "text": "{\"name\": \"x\"}",
+   "regime": "prose",
+   "ngram_len": 6,
+   "ngram_match": 6,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 6,
+   "k": 6,
+   "t_ms": 106.0,
+   "theta": [
+    50.91476984,
+    6.368159853,
+    17.9680832
+   ]
+  },
+  {
+   "step": 23,
+   "text": "</tool_call>\n",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    50.911458227,
+    6.371998608,
+    17.815650597
+   ]
+  },
+  {
+   "step": 24,
+   "text": "Hello",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": null,
+   "g": null,
+   "drafter": 2,
+   "n": 1,
+   "k": 0,
+   "t_ms": 61.0,
+   "theta": [
+    50.795692357,
+    6.364676481,
+    17.975920911
+   ]
+  },
+  {
+   "step": 25,
+   "text": " world",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.9,
+   "g": 0.95,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    51.117588271,
+    6.38503622,
+    17.530276968
+   ]
+  },
+  {
+   "step": 26,
+   "text": " the",
+   "regime": "prose",
+   "ngram_len": 8,
+   "ngram_match": 6,
+   "q1": 0.8,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 8,
+   "k": 8,
+   "t_ms": 118.0,
+   "theta": [
+    50.999761819,
+    6.377583762,
+    17.693400022
+   ]
+  },
+  {
+   "step": 27,
+   "text": "<think>",
+   "regime": "think",
+   "ngram_len": 3,
+   "ngram_match": 2,
+   "q1": 0.4,
+   "g": 0.5,
+   "drafter": 2,
+   "n": 1,
+   "k": 0,
+   "t_ms": 61.0,
+   "theta": [
+    51.09326377,
+    6.27109611,
+    18.073043348
+   ]
+  },
+  {
+   "step": 28,
+   "text": " hmm",
+   "regime": "think",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.2,
+   "g": 0.2,
+   "drafter": 0,
+   "n": 0,
+   "k": 0,
+   "t_ms": 50.0,
+   "theta": [
+    51.368222676,
+    6.286309428,
+    17.702243821
+   ]
+  },
+  {
+   "step": 29,
+   "text": "</think>\n",
+   "regime": "prose",
+   "ngram_len": 12,
+   "ngram_match": 7,
+   "q1": 0.95,
+   "g": 0.99,
+   "drafter": 1,
+   "n": 8,
+   "k": 8,
+   "t_ms": 118.0,
+   "theta": [
+    51.231270542,
+    6.328241716,
+    17.574416836
+   ]
+  },
+  {
+   "step": 30,
+   "text": "```\n",
+   "regime": "code",
+   "ngram_len": 16,
+   "ngram_match": 9,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 7,
+   "k": 3,
+   "t_ms": 117.0,
+   "theta": [
+    51.292537043,
+    6.253637024,
+    17.840656388
+   ]
+  },
+  {
+   "step": 31,
+   "text": "x = 1\n",
+   "regime": "code",
+   "ngram_len": 16,
+   "ngram_match": 9,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 3,
+   "k": 3,
+   "t_ms": 88.0,
+   "theta": [
+    51.239395951,
+    6.318488474,
+    17.881536199
+   ]
+  },
+  {
+   "step": 32,
+   "text": "```\n",
+   "regime": "prose",
+   "ngram_len": 2,
+   "ngram_match": 1,
+   "q1": 0.6,
+   "g": 0.7,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    51.234253782,
+    6.324740521,
+    17.840679221
+   ]
+  },
+  {
+   "step": 33,
+   "text": "<tool_call>",
+   "regime": "tool",
+   "ngram_len": 5,
+   "ngram_match": 4,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    51.122722708,
+    6.318084577,
+    17.993536873
+   ]
+  },
+  {
+   "step": 34,
+   "text": "{\"name\": \"x\"}",
+   "regime": "prose",
+   "ngram_len": 6,
+   "ngram_match": 6,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 6,
+   "k": 6,
+   "t_ms": 106.0,
+   "theta": [
+    51.025095342,
+    6.312258377,
+    18.127338954
+   ]
+  },
+  {
+   "step": 35,
+   "text": "</tool_call>\n",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.9,
+   "g": 0.9,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    51.020420937,
+    6.317736758,
+    18.005552589
+   ]
+  },
+  {
+   "step": 36,
+   "text": "Hello",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": null,
+   "g": null,
+   "drafter": 2,
+   "n": 1,
+   "k": 0,
+   "t_ms": 61.0,
+   "theta": [
+    50.932572706,
+    6.312500305,
+    18.125815109
+   ]
+  },
+  {
+   "step": 37,
+   "text": " world",
+   "regime": "prose",
+   "ngram_len": 0,
+   "ngram_match": 0,
+   "q1": 0.9,
+   "g": 0.95,
+   "drafter": 2,
+   "n": 1,
+   "k": 1,
+   "t_ms": 56.0,
+   "theta": [
+    51.16743819,
+    6.326500156,
+    17.804288829
+   ]
+  },
+  {
+   "step": 38,
+   "text": " the",
+   "regime": "prose",
+   "ngram_len": 8,
+   "ngram_match": 6,
+   "q1": 0.8,
+   "g": 0.9,
+   "drafter": 1,
+   "n": 8,
+   "k": 8,
+   "t_ms": 118.0,
+   "theta": [
+    51.078127449,
+    6.321176525,
+    17.926553496
+   ]
+  },
+  {
+   "step": 39,
+   "text": "<think>",
+   "regime": "think",
+   "ngram_len": 3,
+   "ngram_match": 2,
+   "q1": 0.4,
+   "g": 0.5,
+   "drafter": 2,
+   "n": 1,
+   "k": 0,
+   "t_ms": 61.0,
+   "theta": [
+    51.138829922,
+    6.251786819,
+    18.166903554
+   ]
+  }
+ ]
+}
