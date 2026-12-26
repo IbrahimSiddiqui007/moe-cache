@@ -266,14 +266,15 @@ check("_own_group_child" in launcher_src.read_launcher_src() and "_own_group_chi
 
 # DeepSeek 73a87bcd items 2-4: one forward per stop on the plain path too; a server that ignores the SIGTERM is killed (after STOP_KILL_S, or at once on a
 # second SIGTERM that comes STOP_REPEAT_S or more after the first); the real systemd_stopping against a stub systemctl; the real 10 s grace
+# TEST-1827: every interval in term_run uses time.monotonic() (CLOCK_MONOTONIC is shared by the child process): the PC's WSL2 steps the WALL clock back (about 2.5 s in some 10 s windows, measured 12-27), which made the real 10 s grace read 8.2-8.5 s. The launcher's own grace is monotonic.
 def term_run(setup, child_ignores, sends, child_s=20, extra_env=None):
     """Runs run_child_once in a driver with `setup` (python statements on m), sends SIGTERM to the launcher at the times in `sends` (s after the child is up).
-    Returns (GOT lines with their time.time(), LAUNCHER-RC lines, stderr, the time.time() of the first send, seconds the launcher took)."""
+    Returns (GOT lines with their time.monotonic(), LAUNCHER-RC lines, stderr, the time.monotonic() of the first send, seconds the launcher took)."""
     child = ("import signal,time,os,sys; n=[0]\n"
-             "def h(sig, f):\n n[0]+=1; print('GOT', n[0], time.time(), flush=True)\n"
+             "def h(sig, f):\n n[0]+=1; print('GOT', n[0], time.monotonic(), flush=True)\n"
              "signal.signal(signal.SIGTERM, h); print('PID', os.getpid(), flush=True)\n"
-             "t=time.time()\n"
-             f"while time.time()-t < {child_s} and (n[0] == 0 or {child_ignores!r}): time.sleep(0.05)\n"
+             "t=time.monotonic()\n"
+             f"while time.monotonic()-t < {child_s} and (n[0] == 0 or {child_ignores!r}): time.sleep(0.05)\n"
              "sys.exit(0)")
     drv = ("import sys,os,signal,importlib.util as u; s=u.spec_from_file_location('mc',%r); m=u.module_from_spec(s); s.loader.exec_module(m); %s; "
            "rc=m._run_child([sys.executable,'-c',%r], dict(os.environ), None, False, None, False, None); print('LAUNCHER-RC', rc, flush=True)") % (os.path.join(HERE, "..", "bin", "moe_cache.py"), setup, child)
@@ -285,16 +286,16 @@ def term_run(setup, child_ignores, sends, child_s=20, extra_env=None):
     while time.monotonic() < end and not any(x.startswith("PID ") for x in lines):
         time.sleep(0.05)
     time.sleep(0.3)
-    t0 = time.time(); m0 = time.monotonic(); first = None
+    t0 = time.monotonic(); m0 = time.monotonic(); first = None
     for at in sends:
         time.sleep(max(0, m0 + at - time.monotonic()))
-        first = first or time.time()
+        first = first or time.monotonic()
         os.kill(lp.pid, signal.SIGTERM)
     try:
         lp.wait(timeout=child_s + 15)
     except subprocess.TimeoutExpired:
         os.killpg(lp.pid, 9)
-    took = time.time() - t0
+    took = time.monotonic() - t0
     time.sleep(0.2)
     err = lp.stderr.read()
     return ([x.split() for x in lines if x.startswith("GOT")], [x.strip() for x in lines if x.startswith("LAUNCHER-RC")], err, first, took)
