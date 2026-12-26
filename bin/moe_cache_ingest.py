@@ -35,6 +35,21 @@ IMATRIX_MIN_TOKENS = 2 * IMATRIX_CTX         # llama-imatrix refuses a text unde
 CALIB_MIN_CHARS = 4 * IMATRIX_MIN_TOKENS     # a file under this is refused before anything is converted (4 characters per token is the usual English figure; the check is an estimate)
 
 
+def _jload(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _jdump(obj, path, **kw):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, **kw)
+
+
+def _write_text(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def calibration_text():
     """The bundled calibration text (bin/moe_cache_ingest_calib.py, about 30,000 tokens), imported only when an importance matrix is built."""
     import moe_cache_ingest_calib
@@ -91,7 +106,7 @@ def check_folder(path):
     idx = os.path.join(path, "model.safetensors.index.json")
     if os.path.isfile(idx):
         try:
-            need = sorted(set(json.load(open(idx))["weight_map"].values()))
+            need = sorted(set(_jload(idx)["weight_map"].values()))
         except (OSError, ValueError, KeyError) as e:
             raise Refuse(f"{idx} cannot be read ({e})")
         gone = [n for n in need if n not in names]
@@ -419,7 +434,7 @@ def hash_inputs(folder, cache_models, memo_only=False, windows=None):
     win = (os.name == "nt") if windows is None else windows
     memo_fn = os.path.join(cache_models, ".hash-memo.json")
     try:
-        memo = json.load(open(memo_fn))
+        memo = _jload(memo_fn)
     except (OSError, ValueError):
         memo = {}
     names = input_files(folder)
@@ -443,7 +458,7 @@ def hash_inputs(folder, cache_models, memo_only=False, windows=None):
         try:
             os.makedirs(cache_models, exist_ok=True)
             tmp = memo_fn + f".{os.getpid()}"
-            json.dump(memo, open(tmp, "w"))
+            _jdump(memo, tmp)
             os.replace(tmp, memo_fn)
         except OSError:
             pass
@@ -462,7 +477,7 @@ def check_cached(out_fn, meta_fn, verify, tools=None):
     if not os.path.isfile(out_fn) or not os.path.isfile(meta_fn):
         return None, "none yet"
     try:
-        meta = json.load(open(meta_fn))
+        meta = _jload(meta_fn)
         st = os.stat(out_fn)
     except (OSError, ValueError):
         return None, "its record cannot be read"
@@ -702,7 +717,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             STALE[0] = reason
             if reuse_any and not lookup_only and os.path.basename(out_fn) != stem + ".gguf":           # a file made earlier with another quant: that quant is made again, not the default pick
                 try:
-                    rec = json.load(open(meta_fn))
+                    rec = _jload(meta_fn)
                 except (OSError, ValueError):
                     rec = {}
                 if rec.get("quant"):
@@ -817,7 +832,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                 cal = calib
                 if not cal:
                     cal = os.path.join(tmpd, "calibration.txt")
-                    open(cal, "w", encoding="utf-8").write(calibration_text())
+                    _write_text(cal, calibration_text())
                 use_imx = os.path.join(tmpd, "imatrix.gguf")
                 say(f"moe-cache ingest: building the importance matrix now with {im_tool} (long; see the time guess above)")
                 run([im_tool, "-m", bf, "-f", cal, "-o", use_imx, "-c", str(IMATRIX_CTX), "--chunks", str(IMATRIX_CHUNKS)], env)
@@ -839,7 +854,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         meta = dict({"inputs": hashes, "key": key, "architecture": arch, "params": params, "quant": q, "quant_source": why, "sha256": osha, "size": st.st_size,
                      "mtime_ns": st.st_mtime_ns, "converter": conv, "quantize": qz, "python": py, "imatrix": ("built here (small calibration set)" if build else (os.path.basename(imx) if imx else None)),
                      "seconds": round(time.time() - t0, 1)}, **tools)
-        json.dump(meta, open(meta_fn + ".tmp", "w"), indent=1)
+        _jdump(meta, meta_fn + ".tmp", indent=1)
         os.replace(meta_fn + ".tmp", meta_fn)
         say(f"moe-cache ingest: done in {time.time() - t0:.0f} s: {out_fn} ({st.st_size / GIB:.2f} GiB, sha256 {osha[:12]})")
         return out_fn
