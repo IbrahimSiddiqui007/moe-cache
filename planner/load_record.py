@@ -492,9 +492,10 @@ def engine_borrow_margin(raw_mib, engine="stock"):
 
 
 def engine_gap(d, machine, build, model, engine, other):
-    """LAUNCHER-1784: the compute-buffer gap `engine` minus `other`, measured where BOTH engines have a load of their own on this machine, llama.cpp build and model
-    (any context, micro-batch or KV type): {"mib": the largest gap (the most room), "n": how many such entries, "ctx", "ub": where the largest one was measured}; None when
-    no entry has both. The largest, so the borrowed figure plus it never plans less room than any measured pair showed."""
+    """LAUNCHER-1784: the compute-buffer RATIO `engine` / `other`, measured where BOTH engines have a load of their own on this machine, llama.cpp build and model
+    (any context, micro-batch or KV type): {"ratio": the largest (the most room), "mib": that pair's gap, "n": how many such entries, "ctx", "ub": where it was measured};
+    None when no entry has both. A ratio, not a gap in MiB, because the buffers grow with -ub and context: a gap measured at -ub 512 added at -ub 4096 is too small
+    (critic 7bd1c042 F3). The largest, so the borrowed figure times it never plans less room than any measured pair showed."""
     best, n = None, 0
     for k, e in (d.get("buffers") or {}).items():
         try:
@@ -507,9 +508,9 @@ def engine_gap(d, machine, build, model, engine, other):
         a_, o_ = (by.get(engine) or {}).get("compute_mib"), (by.get(other) or {}).get("compute_mib")
         if isinstance(a_, (int, float)) and isinstance(o_, (int, float)) and a_ > 0 and o_ > 0:
             n += 1
-            g = float(a_) - float(o_)
-            if best is None or g > best["mib"]:
-                best = {"mib": g, "ctx": v[3], "ub": v[4]}
+            r = float(a_) / float(o_)
+            if best is None or r > best["ratio"]:
+                best = {"ratio": r, "mib": float(a_) - float(o_), "ctx": v[3], "ub": v[4]}
     if best:
         best["n"] = n
     return best
@@ -543,7 +544,7 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
         # LAUNCHER-1784 (rule 8, main 12-26): another engine's compute buffer is never this one's. PC 12-26 (RX 9070 XT, Qwen4-35B-A3B UD-Q4_K_M 64k -ub 2048, kit 2a9c3965):
         # the plugin's loads measured 499 MiB, plain llama-server's own 642 MiB; a --stock plan from the plugin's figure kept one layer too few on the CPU and spilled
         # 1237 MiB to shared GPU memory (917 MiB at the next start, on its own figure). With no load of its own the plan takes the table figure, or the other
-        # engine's figure plus the gap measured between the two engines on this machine, model and build (engine_gap), said in the plan row
+        # engine's figure times the ratio measured between the two engines on this machine, model and build (engine_gap), said in the plan row
         ob = (b["by_engine"].get(other_engine) or {}) if other_engine else {}
         gap = engine_gap(d, machine, build, model, engine, other_engine) if other_engine else None
         if isinstance(ob.get("compute_mib"), (int, float)) and ob["compute_mib"] > 0:
@@ -554,7 +555,7 @@ def lookup(cache_dir, machine, build, model, ctx, ub, kv, engine, mtp, free_sour
                 b = dict(ob, compute_mib=raw + mg)
                 out["buffer_forecast"] = {"engine": other_engine, "raw_mib": raw, "margin_mib": mg}
             else:
-                b = dict(ob, compute_mib=max(float(ob["compute_mib"]) + gap["mib"], 1.0))
+                b = dict(ob, compute_mib=max(float(ob["compute_mib"]) * gap["ratio"], 1.0))
                 out["buffer_gap"] = gap
     if b and fa and b.get("fa") and b["fa"] != fa:
         b = None            # LAUNCHER-1521 L1: flash attention is not in the key, but a load that says it ran with another setting is not this plan's (an entry that says nothing, an older store, is used as before)

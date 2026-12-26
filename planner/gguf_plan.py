@@ -2265,20 +2265,39 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     mbuf = {int(k): v for k, v in (measured.get("buffers") or {}).items()}
     inputs = []
 
+    _own_scaled_memo = {}
+
     def own_scaled(u):
-        """LAUNCHER-1784 (main 12-26, fallback order 1): no load of this engine at -ub u, but one of its own for this model at another -ub: that figure scaled by
-        the -ub ratio, + SCALE_MARGIN (a forecast; errs high; LAUNCHER-1382 did this for the measured shapes' plugin loads only). PC 12-26 (RX 9070 XT, Qwen3.6-35B-A3B, 64k, f16, the plugin): 550.1 MiB at -ub 2048 and 1129 at
-        4096 (x2.05, n=1), where the table said 4660 (a Flash-Next figure). None when this engine has no own load at another -ub (borrowed, other-build and
-        other-KV figures do not count). The floor's twin takes it without the margin (strict side). Returns (MiB, from_ub, raw_mib, margin_mib)."""
-        if not u or not new_build or rule or loop_n_head or loop_compact:      # an older build or a looped model: no scaling (as LAUNCHER-1382)
-            return None
-        own = {u0: v for u0, v in mbuf.items()
-               if u0 and u0 != u and v.get("compute_mib") and not any(v.get(k) for k in ("buffer_engine", "buffer_forecast", "buffer_gap", "from_build", "from_kv", "buffer_legacy"))}
-        v, u0 = scaled_compute_mib(own, u)
-        if v is None:
-            return None
-        raw, plain = float(own[u0]["compute_mib"]), float(own[u0]["compute_mib"]) * u / u0
-        return (plain if measured.get("twin") else v), u0, raw, (0.0 if measured.get("twin") else v - plain)
+        """LAUNCHER-1784 (main 12-26, fallback order 1): no load of this engine at -ub u, but one of its own for this model at another -ub. From a SMALLER -ub: scaled
+        by the -ub ratio, + SCALE_MARGIN (a forecast; errs high). From a larger -ub only: on a measured shape scaled down + SCALE_MARGIN (as LAUNCHER-1382), on any other shape that figure as it is, never scaled down (a fixed part
+        can make a scaled-down figure too small: PC Qwen3.6 1129 MiB at -ub 4096 / 2 = 565 against a real 632 at 2048; critic 7bd1c042 F4). The up-scaling basis, every own-engine pair in
+        our PC's store (RX 9070 XT, 64k, f16, 12-26, n=1-2 loads each): Qwen3.6-35B-A3B 341 / 545-632 / 1129-1182 / 2240 MiB at -ub 1024 / 2048 / 4096 / 8192,
+        Qwen4-35B-A3B 491-499 / 918 at 2048 / 4096, Inkling 2 Mini 369 / 732 at 512 / 1024: each doubling grew x1.6-2.05, inside x2 + 10 %. Only Qwen3.6 and Qwen4
+        are measured shapes (SCALABLE_SHAPES); for any other shape the row says it is not measured for that shape. None when this engine has no own load at another
+        -ub (borrowed, other-build, other-KV and pre-split records do not count). The floor's twin takes the plain ratio, no margin (strict side).
+        Returns (MiB, from_ub, raw_mib, margin_mib, scaled: bool)."""
+        if u in _own_scaled_memo:
+            return _own_scaled_memo[u]
+        r = None
+        if u and new_build and not rule and not loop_n_head and not loop_compact:      # an older build or a looped model: no scaling (as LAUNCHER-1382)
+            own = {u0: v for u0, v in mbuf.items()
+                   if u0 and u0 != u and v.get("compute_mib") and not any(v.get(k) for k in ("buffer_engine", "buffer_forecast", "buffer_gap", "from_build", "from_kv", "buffer_legacy"))}
+            below = [u0 for u0 in own if u0 < u]
+            if below:
+                u0 = max(below)
+                raw = float(own[u0]["compute_mib"]); plain = raw * u / u0
+                r = (plain, u0, raw, 0.0, True) if measured.get("twin") else (plain * SCALE_MARGIN, u0, raw, plain * (SCALE_MARGIN - 1), True)
+            elif own and shape:
+                # a measured shape (SCALABLE_SHAPES): scaled down as LAUNCHER-1382 did, + SCALE_MARGIN (tests/compute_shape_test.py: every measured pair covered both ways)
+                u0 = min(own)
+                raw = float(own[u0]["compute_mib"]); plain = raw * u / u0
+                r = (plain, u0, raw, 0.0, True) if measured.get("twin") else (plain * SCALE_MARGIN, u0, raw, plain * (SCALE_MARGIN - 1), True)
+            elif own:
+                u0 = min(own)
+                raw = float(own[u0]["compute_mib"])
+                r = (raw * u / u0, u0, raw, 0.0, True) if measured.get("twin") else (raw, u0, raw, 0.0, False)
+        _own_scaled_memo[u] = r
+        return r
 
     def own_at(u):
         """A figure at -ub u that is this engine's own load (not borrowed from the other engine): it beats a scaled one."""
@@ -2553,9 +2572,13 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
     comp_miss = (measured.get("miss_by_ub") or {}).get(ub) or (measured.get("miss_by_ub") or {}).get(str(ub)) or measured.get("miss")
     if not own_at(ub) and own_scaled(ub):
         _sc = own_scaled(ub)
-        compute_note = (f"forecast: compute buffer at -ub {ub} scaled from this engine's own load of this model at -ub {_sc[1]} ({_sc[2]:.0f} MiB x {ub}/{_sc[1]}"
-             + (f", +{SCALE_MARGIN - 1:.0%}, errs high)" if _sc[3] else "; the floor's comparison plan: no margin, so the floor errs strict)")
-             + f": no load at -ub {ub} yet (on our PC this buffer grew x2.05 from -ub 2048 to 4096, Qwen3.6-35B-A3B 64k, n=1); this -ub's first load replaces it")
+        if _sc[4]:
+            compute_note = (f"forecast: compute buffer at -ub {ub} scaled from this engine's own load of this model at -ub {_sc[1]} ({_sc[2]:.0f} MiB x {ub}/{_sc[1]}"
+                            + (f", +{SCALE_MARGIN - 1:.0%}, errs high)" if _sc[3] else "; the floor's comparison plan: no margin, so the floor errs strict)"))
+        else:
+            compute_note = f"forecast: compute buffer at -ub {ub}: this engine's own load of this model at the larger -ub {_sc[1]} ({_sc[2]:.0f} MiB), not scaled down (errs high)"
+        compute_note += (("" if model_shape(path) in SCALABLE_SHAPES else "; the growth with -ub is NOT measured for this model's shape (our PC's pairs: Qwen3.6, Qwen4, Inkling 2 Mini)")
+                         + f": no load at -ub {ub} yet; this -ub's first load replaces it")
         note("gpu_compute_mib", comp or 0, "forecast", compute_note)
     elif mbuf.get(ub, {}).get("compute_mib"):
         fb = mbuf[ub].get("from_build")
@@ -2575,7 +2598,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             note("gpu_compute_mib", comp or 0, "forecast", f"forecast: {'the plugin' if _bf['engine'] == 'plugin' else 'plain llama-server'} {_bf['raw_mib']:.0f} MiB + {_bf['margin_mib']:.0f} MiB margin "
                  + ("(the floor's comparison plan: no margin, so the floor errs strict) " if _bf.get("twin") else
                     "(this engine has no load of its own here yet, and another engine's compute buffer is not this one's: the margin is a rule of ours over the largest gap "
-                    "between the two engines in our PC's records, plain llama-server +404 MiB / +73 % over the plugin, Qwen3.6-35B-A3B 64k -ub 2048, n=1) ")
+                    "between the two engines in our PC's records, plain llama-server +404 MiB / +73 % over the plugin, Qwen3.6-35B-A3B 64k -ub 2048; two models measured, one load per engine each, so a third model can differ) ")
                  + "; this engine's first load replaces it")
         else:
             _mb = mbuf[ub]
@@ -2583,7 +2606,7 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context: {_over}"
                  + (f", measured {_mb['compute_mib_at']}" if _mb.get("compute_mib_at") else "")
                  + (({"stock": ", from plain llama-server's loads", "plugin": ", from the plugin's loads"}.get(_mb.get("buffer_engine"), "")
-                     + (f" plus the gap measured between the two engines here ({_mb['buffer_gap']['mib']:+.0f} MiB, the largest of {_mb['buffer_gap']['n']} pair(s), "
+                     + (f" times the ratio measured between the two engines here (x{_mb['buffer_gap']['ratio']:.2f}, the largest of {_mb['buffer_gap']['n']} pair(s), "
                         f"at context {_mb['buffer_gap']['ctx']} -ub {_mb['buffer_gap']['ub']})" if isinstance(_mb.get("buffer_gap"), dict) else "")
                      + " (this engine has none yet)")
                     if _mb.get("buffer_engine") else "")
