@@ -292,10 +292,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1765 live stop test failed ($LASTEXITCODE)" }
           python tests\lau1765_stop_test.py
 
-      - name: "The kit's own Python (PACKAGING-1753): install.ps1 from a local release folder with only System32 on the PATH (no py, no python), then the command, the page's child and the fallbacks"
+      - name: "The kit's own Python: install.ps1 from a local release folder with only System32 on the PATH (no py, no python), then the command, the page's child and the fallbacks"
         run: |
           $ErrorActionPreference = 'Stop'
-          $rel = "$env:RUNNER_TEMP\rel_ownpy"; $root = "$env:RUNNER_TEMP\root_ownpy_Jos$([char]0xE9)"   # a non-ASCII folder, like a profile C:\Users\Jos<e-acute> (critic 9435bc08 F1)
+          $rel = "$env:RUNNER_TEMP\rel_ownpy"; $root = "$env:RUNNER_TEMP\root_ownpy_Jos$([char]0xE9)"   # a non-ASCII folder, like a profile C:\Users\Jos<e-acute>
           New-Item -ItemType Directory -Force $rel | Out-Null
           $zipName = 'moe-cache-v0.0.0-ci-windows-x64.zip'
           Copy-Item "kitzip\$zipName" $rel
@@ -315,7 +315,7 @@ jobs:
             $rc = $LASTEXITCODE
             Write-Host $out
             if ($rc -ne 0) { throw "own Python: install.ps1 failed with no Python on the PATH ($rc)" }
-            if ($out -notmatch 'Python:') { throw "own Python: install.ps1 printed no 'Python:' line" }
+            if ($out -notmatch "Python: the kit's own Python") { throw "own Python: install.ps1 did not pick the kit's own Python" }
             $ver = (Get-Content "$root\kit\python\VERSION" -TotalCount 1).Trim()
             $py = "$root\python\$ver\python.exe"
             if (-not (Test-Path $py)) { throw "own Python: no installed copy at $py" }
@@ -323,6 +323,11 @@ jobs:
             $shim = "$root\bin\moe-cache.cmd"
             $v = (& $shim --version 2>&1) -join "`n"
             if ($LASTEXITCODE -ne 0 -or $v -notmatch '^moe-cache ') { throw "own Python: the moe-cache command does not run with no Python on the PATH ($LASTEXITCODE): $v" }
+            # the command runs on the installed copy, not the kit's python\: with the kit's python.exe moved away for one call it still runs
+            Rename-Item "$root\kit\python\python.exe" "python.exe.off"
+            $v1 = (& $shim --version 2>&1) -join "`n"; $rc1 = $LASTEXITCODE
+            Rename-Item "$root\kit\python\python.exe.off" "python.exe"
+            if ($rc1 -ne 0 -or $v1 -notmatch '^moe-cache ') { throw "own Python: without the kit's python.exe the command does not run, so it was not using the installed copy ($rc1): $v1" }
             # the installed copy itself: its ._pth reaches kit\bin and kit\planner; ssl and ctypes load; the page's child (pythonw) is the installed copy
             $sx = (& $py -c "import sys, ssl, ctypes, moe_cache_on_demand as o, gguf_plan; print(sys.executable); print(o.pythonw())" 2>&1) -join "`n"
             if ($LASTEXITCODE -ne 0) { throw "own Python: the installed copy cannot import the kit or ssl / ctypes: $sx" }
