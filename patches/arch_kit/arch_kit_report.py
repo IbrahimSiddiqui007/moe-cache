@@ -96,12 +96,20 @@ class Verdict:
     probes: list[ProbeResult] = field(default_factory=list)
     first_over: str | None = None
     biggest_jump: str | None = None
-    not_compared: list[str] = field(default_factory=list)
+    not_compared: list[str] = field(default_factory=list)     # one side only (the other side never made it)
+    unknown_both: list[str] = field(default_factory=list)     # on both sides, but not a probe this kit knows: not compared
+    n_layer_probes: int = 0                                   # per-layer probes compared (0 = the verdict rests on the logits)
     reasons: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)         # a PASS with these is weaker: read them
+
+
+# What a correct graph gave in the kill test (CPU F32): max KLD 2e-12 to 7e-11, probe rel err at most 3.7e-6.
+# The mildest planted bug (RMS eps 1e-6 -> 1e-5) gave max KLD 4.2e-5. KLD_WARN sits well above the first and far below the second.
+KLD_WARN = 1e-8
 
 
 def judge(ref: dict[str, np.ndarray], test: dict[str, np.ndarray], n_layer: int, *, kld_tol: float = 1e-5,
-          layer_tol: float = 1e-4, min_logit_std: float = 0.5) -> Verdict:
+          layer_tol: float = 1e-4, min_logit_std: float = 0.5, kld_warn: float = KLD_WARN) -> Verdict:
     """ref/test: probe name -> array; both must hold "logits" ([n_tokens, n_vocab]). Probes in only one side are listed as
     not compared. A shape mismatch is a failure at that probe (reported, never reshaped)."""
     if "logits" not in ref or "logits" not in test:
@@ -114,10 +122,12 @@ def judge(ref: dict[str, np.ndarray], test: dict[str, np.ndarray], n_layer: int,
     both = set(ref) & set(test)
     order = probe_order(n_layer, both)
     known = set(probe_order(n_layer))
-    not_compared = sorted((set(ref) | set(test)) - both) + sorted(n for n in both if n not in known)
+    not_compared = sorted((set(ref) | set(test)) - both)
+    unknown_both = sorted(n for n in both if n not in known)
 
     v = Verdict(passed=True, kld_mean=float(kl.mean()), kld_max=float(kl.max()), kld_argmax=int(kl.argmax()), top1=top1,
-                logit_max_abs=lmax, ref_logit_std=lstd, not_compared=not_compared)
+                logit_max_abs=lmax, ref_logit_std=lstd, not_compared=not_compared, unknown_both=unknown_both,
+                n_layer_probes=sum(1 for n in order if n not in ("logits", "tok_embd_out", "result_norm")))
     prev = None
     best_ratio = 0.0
     for name in order:
@@ -150,15 +160,29 @@ def judge(ref: dict[str, np.ndarray], test: dict[str, np.ndarray], n_layer: int,
     if lstd < min_logit_std:
         v.reasons.append(f"reference logits too flat (mean std {lstd:.3f} < {min_logit_std}): the KLD bar says little; scale lm_head")
     v.passed = not v.reasons
+    if v.passed and v.kld_max > kld_warn:
+        v.warnings.append(f"max KLD {v.kld_max:.3e} is above {kld_warn:g}: a correct F32 graph gave 2e-12 to 7e-11 in the kill test, "
+                          f"so a small bug (a wrong eps gave 4e-5 on a tiny model, less on a big one) may hide here; read the probe table")
+    if v.n_layer_probes == 0:
+        v.warnings.append("no per-layer probe was compared: the verdict rests on the logits alone (add the cb names or a --probe-map)")
+    else:
+        layer_one_side = [n for n in v.not_compared if base_name(n) in LAYER_PROBES]
+        if layer_one_side:
+            v.warnings.append(f"{len(layer_one_side)} layer probe(s) on one side only ({', '.join(layer_one_side[:8])}"
+                              f"{', ...' if len(layer_one_side) > 8 else ''}): those steps are not checked one by one")
     return v
 
 
 def format_report(v: Verdict, *, header: list[str] | None = None, all_probes: bool = False) -> str:
     out = list(header or [])
-    out.append(f"{'PASS' if v.passed else 'FAIL'}: mean KLD {v.kld_mean:.3e}, max KLD {v.kld_max:.3e} (pos {v.kld_argmax}), "
-               f"top-1 {v.top1*100:.2f} %, logit max abs diff {v.logit_max_abs:.3e}, ref logit std {v.ref_logit_std:.3f}")
+    word = ("PASS, with warnings" if v.warnings else "PASS") if v.passed else "FAIL"
+    out.append(f"{word}: mean KLD {v.kld_mean:.3e}, max KLD {v.kld_max:.3e} (pos {v.kld_argmax}), "
+               f"top-1 {v.top1*100:.2f} %, logit max abs diff {v.logit_max_abs:.3e}, ref logit std {v.ref_logit_std:.3f}, "
+               f"{v.n_layer_probes} layer probes compared, {len(v.not_compared)} on one side only")
     for r in v.reasons:
         out.append(f"  reason: {r}")
+    for w in v.warnings:
+        out.append(f"  warning: {w}")
     if v.first_over:
         b = base_name(v.first_over)
         out.append(f"  first divergence: {v.first_over}  -> {HINTS.get(b, '')}")
@@ -167,13 +191,19 @@ def format_report(v: Verdict, *, header: list[str] | None = None, all_probes: bo
             out.append(f"  last probe still matching: {v.probes[idx-1].name} (rel err {v.probes[idx-1].rel_err:.2e})")
     if v.biggest_jump:
         out.append(f"  biggest error jump: at {v.biggest_jump}")
-    out.append(f"  {'probe':<16} {'shape':<20} {'rel L2 err':>11} {'max abs':>11}")
-    shown = v.probes if all_probes or len(v.probes) <= 40 else v.probes
-    for p in shown:
-        mark = "  <== first over" if p.name == v.first_over else ""
-        out.append(f"  {p.name:<16} {str(p.shape):<20} {p.rel_err:>11.3e} {p.max_abs:>11.3e}{mark}")
+    if all_probes or len(v.probes) <= 40:
+        out.append(f"  {'probe':<16} {'shape':<20} {'rel L2 err':>11} {'max abs':>11}")
+        for p in v.probes:
+            mark = "  <== first over" if p.name == v.first_over else ""
+            out.append(f"  {p.name:<16} {str(p.shape):<20} {p.rel_err:>11.3e} {p.max_abs:>11.3e}{mark}")
+    else:
+        worst = max(v.probes, key=lambda p: p.rel_err)
+        out.append(f"  probe table: {len(v.probes)} rows, not printed here (--all-probes prints them; report.txt has all of them); "
+                   f"largest rel err {worst.rel_err:.3e} at {worst.name}")
     if v.not_compared:
         out.append(f"  not compared (one side only): {', '.join(v.not_compared)}")
+    if v.unknown_both:
+        out.append(f"  not compared (on both sides, not a probe this kit knows; add it to LAYER_PROBES): {', '.join(v.unknown_both)}")
     return "\n".join(out)
 
 

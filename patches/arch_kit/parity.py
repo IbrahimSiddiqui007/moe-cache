@@ -274,6 +274,22 @@ def parse_ids(args, n_vocab: int) -> list[int]:
     return [int(x) for x in rng.integers(0, n_vocab, size=args.prompt_len)]
 
 
+def gguf_types(args, gguf: str) -> dict[str, int]:
+    """Tensor type counts of the GGUF, read with the tree's own gguf-py ({} when it cannot be read: the header says so)."""
+    sys.path.insert(0, os.path.join(args.llama_src, "gguf-py"))
+    try:
+        from gguf import GGUFReader
+        out: dict[str, int] = {}
+        for t in GGUFReader(gguf).tensors:
+            out[t.tensor_type.name] = out.get(t.tensor_type.name, 0) + 1
+        return out
+    except Exception as e:   # a reader that does not fit this GGUF must not stop the report
+        print(f"parity: could not read the GGUF tensor types ({type(e).__name__}: {e})", file=sys.stderr)
+        return {}
+    finally:
+        sys.path.pop(0)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hf", required=True, help="Hugging Face model folder (config.json + *.safetensors)")
@@ -288,11 +304,13 @@ def main(argv=None) -> int:
     ap.add_argument("--device", default="cpu", choices=["cpu", "all"], help="all = offload to GPUs too (reported, not the gate)")
     ap.add_argument("--probe-map", help="JSON probe map for a non-llama-like HF layout (see README)")
     ap.add_argument("--trust-remote-code", action="store_true", help="run the checkpoint's own modeling code (read it first)")
-    ap.add_argument("--kld-tol", type=float, default=1e-5)
+    ap.add_argument("--kld-tol", type=float, default=1e-5, help="the gate: mean and max KLD at or under this")
+    ap.add_argument("--kld-warn", type=float, default=rep.KLD_WARN,
+                    help="a PASS with max KLD over this is printed 'PASS, with warnings' (correct graphs gave 2e-12 to 7e-11)")
     ap.add_argument("--layer-tol", type=float, default=1e-4)
     ap.add_argument("--min-logit-std", type=float, default=0.5)
     ap.add_argument("--work", help="work folder (default: <hf>/.arch_kit)")
-    ap.add_argument("--all-probes", action="store_true")
+    ap.add_argument("--all-probes", action="store_true", help="print the whole probe table here too (report.txt always has it)")
     args = ap.parse_args(argv)
 
     for p in (args.hf, args.llama_src, args.llama_build):
@@ -314,7 +332,12 @@ def main(argv=None) -> int:
     exe = build_dump(args, work)
     test, idx, exact_lines = run_dump(args, exe, gguf, ids, work)
     ref, n_layer, info = run_reference(args, ids, probe_map)
-    v = rep.judge(ref, test, n_layer, kld_tol=args.kld_tol, layer_tol=args.layer_tol, min_logit_std=args.min_logit_std)
+    v = rep.judge(ref, test, n_layer, kld_tol=args.kld_tol, layer_tol=args.layer_tol, min_logit_std=args.min_logit_std,
+                  kld_warn=args.kld_warn)
+    types = gguf_types(args, gguf)
+    if types and set(types) != {"F32"}:
+        v.warnings.append(f"the GGUF is not all F32 ({', '.join(f'{k} x{n}' for k, n in sorted(types.items()))}): "
+                          "the gate is meant for an F32 GGUF; a FAIL here may be quantization, not the graph")
 
     patches = ""
     pf = os.path.join(args.llama_src, "PATCHES-applied.txt")
@@ -323,7 +346,7 @@ def main(argv=None) -> int:
             patches = f.readline().strip()
     header = [
         f"arch-kit parity: {info['hf_class']} ({tcfg.get('model_type', '?')}), {n_layer} layers, {len(ids)} tokens, "
-        f"gguf {os.path.basename(gguf)}",
+        f"gguf {os.path.basename(gguf)} (tensor types: {', '.join(f'{k} x{n}' for k, n in sorted(types.items())) or 'not read'})",
         f"  reference: transformers {info['transformers']}, torch {info['torch']}, float32, CPU, eager attention, "
         f"{args.threads} threads, deterministic",
         f"  llama.cpp: {args.llama_src} (patches {patches or 'none listed'}), build {args.llama_build}",
@@ -334,11 +357,10 @@ def main(argv=None) -> int:
         header.append(f"  reference modules not in this model (probes skipped): {', '.join(info['missing_modules'])}")
     if args.device != "cpu":
         header.append("  NOTE: --device all is reported, not the gate (the gate is CPU F32)")
-    report = rep.format_report(v, header=header, all_probes=args.all_probes)
-    print(report)
+    print(rep.format_report(v, header=header, all_probes=args.all_probes))
     print(f"  ({time.time() - t0:.1f} s; report and JSON in {work})")
     with open(os.path.join(work, "report.txt"), "w", encoding="utf-8") as f:
-        f.write(report + "\n")
+        f.write(rep.format_report(v, header=header, all_probes=True) + "\n")
     with open(os.path.join(work, "report.json"), "w", encoding="utf-8") as f:
         json.dump(rep.verdict_json(v) | {"info": info, "ids": ids, "gguf": gguf}, f, indent=1, default=str)
     return 0 if v.passed else 1

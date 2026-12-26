@@ -102,6 +102,34 @@ def t_shape_and_missing():
     check(not v.passed and v.first_over == "l_out-2" and any("shape differs at l_out-2" in r for r in v.reasons),
           "a shape mismatch fails at its probe, never reshaped")
     check("Qcur_normed-0" in v.not_compared and "extra-0" in v.not_compared, "one-sided probes are listed as not compared")
+    ref3, test3 = make_pair()
+    ref3["mystery-1"] = test3["mystery-1"] = np.ones(4, dtype=np.float32)
+    v3 = rep.judge(ref3, test3, 3)
+    check("mystery-1" in v3.unknown_both and "mystery-1" not in v3.not_compared and "on both sides, not a probe" in rep.format_report(v3),
+          "a name on both sides that the kit does not know is labelled as such, not as one side only")
+
+
+def t_warnings():
+    ref, test = make_pair()
+    v = rep.judge(ref, test, 3)
+    check(v.passed and not v.warnings and rep.format_report(v).startswith("PASS:"), "a clean pass has no warnings")
+    test["logits"] = (test["logits"] + np.random.default_rng(4).normal(size=test["logits"].shape) * 2e-4).astype(np.float32)
+    v = rep.judge(ref, test, 3)
+    check(v.passed and rep.KLD_WARN < v.kld_max <= 1e-5 and any("above" in w for w in v.warnings)
+          and rep.format_report(v).startswith("PASS, with warnings"), f"a pass over the warn bar says so (max KLD {v.kld_max:.2e})")
+    ref, test = make_pair()
+    del test["Qcur_normed-1"]
+    v = rep.judge(ref, test, 3)
+    check(any("Qcur_normed-1" in w for w in v.warnings), "a layer probe on one side only is a warning")
+    ref, test = make_pair()
+    del test["tok_embd_out"]
+    check(not rep.judge(ref, test, 3).warnings, "tok_embd_out on one side only (an existing arch) is not a warning")
+    ref = {"logits": ref["logits"]}; test = {"logits": ref["logits"].copy()}
+    v = rep.judge(ref, test, 3)
+    check(v.n_layer_probes == 0 and any("logits alone" in w for w in v.warnings), "no layer probe compared is a warning")
+    big = rep.judge(*make_pair(n_layer=6), 6)
+    check(len(big.probes) > 40 and "probe table:" in rep.format_report(big) and "probe table:" not in rep.format_report(big, all_probes=True)
+          and rep.format_report(big, all_probes=True).count("l_out-") == 6, "a long probe table is left out of the console only; --all-probes prints every row")
 
 
 def t_load_dump():
@@ -196,7 +224,7 @@ def t_kit_files():
 
 if __name__ == "__main__":
     for fn in [t_identical, t_kld_value, t_first_divergence, t_small_noise_passes, t_tolerance_edges, t_shape_and_missing,
-               t_load_dump, t_touch_points_fake, t_touch_points_real, t_kit_files]:
+               t_warnings, t_load_dump, t_touch_points_fake, t_touch_points_real, t_kit_files]:
         fn()
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failure(s)")
     sys.exit(1 if FAILS else 0)
