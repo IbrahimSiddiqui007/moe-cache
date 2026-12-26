@@ -315,10 +315,42 @@ def _sig_int(h):
         signal.signal(signal.SIGBREAK, h)
 
 
+class _ExitKeys:
+    """LAUNCHER-1788 (critic 4c8d7bf3 F4): once the server has exited, a stop key (Ctrl-C, or Ctrl+Break on Windows) no longer raises at once, so it
+    cannot cut the exit work (the exit line, the load record, the plan file's removal at exit). The first such key is only counted; a second one raises, so a
+    launcher stuck in its exit work can still be forced out. A later spawn (guard_child) takes the default handler back, and a counted key stops that spawn."""
+    def __init__(self):
+        self.n = 0
+    def __call__(self, signum, frame):
+        self.n += 1
+        if self.n >= 2:
+            raise KeyboardInterrupt
+
+
+EXIT_KEYS = _ExitKeys()
+
+
+def exit_keys_on():
+    """From here on (the server has exited) the first stop key is only counted (EXIT_KEYS). Main thread only, and only over the default handler."""
+    if threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        EXIT_KEYS.n = 0
+        _sig_int(EXIT_KEYS)
+
+
+def exit_keys_off():
+    """Before a new spawn: the default handler is back; a key counted since the last server exited stops this spawn (KeyboardInterrupt)."""
+    if threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGINT) is EXIT_KEYS:
+        n, EXIT_KEYS.n = EXIT_KEYS.n, 0
+        _sig_int(signal.default_int_handler)
+        if n:
+            raise KeyboardInterrupt
+
+
 def guard_child(f):
     """LAUNCHER-1431: an exception out of run_child_once (a thread that cannot start, say) leaves neither llama-server running nor the Ctrl-C hold handler installed."""
     @functools.wraps(f)
     def run(*args, **kwargs):
+        exit_keys_off()                        # LAUNCHER-1788: a retry's spawn gets the default handler back (and a key counted since the last exit stops it)
         before = signal.getsignal(signal.SIGINT)
         _CHILD.p = None
         try:
@@ -795,6 +827,8 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
             first_int[0] = first_int[0] or time.monotonic()
             first_int[1] += 1
             fwd_int()
+    if first_int[1] or term["asked"]:
+        exit_keys_on()                 # LAUNCHER-1788: a stop was asked, so no retry follows: a further key no longer cuts the exit work below
     if prof_path:
         base_mtime = prof_at_stop[0] if prof_at_stop[0] is not None else prof_before
         seen["profile"] = (base_mtime, file_mtime(prof_path))

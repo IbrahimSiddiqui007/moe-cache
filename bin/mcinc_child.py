@@ -45,7 +45,9 @@ def run_child(cmd, env, port=None, expect_plugin=False, mem_limit=None, allow_sl
     global STOP_ASKED
     STOP_ASKED = False        # DeepSeek c3fbbc69 F1: a stop from an earlier call in this process does not block this one's retries
     with OwnsPort(port):
-        return _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry, tune_retry, mtp_added, probe, probe_retry)
+        out = _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry, tune_retry, mtp_added, probe, probe_retry)
+    exit_keys_on()                     # LAUNCHER-1788: the last server has exited; the first stop key from here on is only counted, so the exit work runs whole
+    return out
 
 
 def _run_child(cmd, env, port, expect_plugin, mem_limit, allow_sleep, oom_retry, kv_retry=None, tune_retry=None, mtp_added=None, probe=None, probe_retry=None):
