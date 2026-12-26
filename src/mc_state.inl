@@ -461,7 +461,12 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             }
         }
         // TRAPS-B: --split-mode none keeps one device of llama.cpp's list, the one --main-gpu names (mc_devpick.h): the block goes there too
-        if (sa.split_mode == "none" && gpu_min_tokens > 0 && !sa.device_none) {
+        // LAUNCHER-1806 (rule 8): the GPU device is picked for the long-prompt block (gpu_min_tokens > 0) AND for the --hybrid bank, which needs a device
+        // even when the block is off (--no-op-offload, MOE_CACHE_GPU_MIN_TOKENS=0, GGML_OP_OFFLOAD_MIN_BATCH): without it --hybrid built no bank. Every block
+        // use stays gated by gpu_min_tokens > 0 (gpu_batch, the active line, the sum claim). --split-mode none with no usable GPU at --main-gpu stays no device.
+        const bool hybrid_dev = mcenv::hybrid_mib(getenv("MOE_CACHE_HYBRID")) > 0;
+        auto want_dev = [&] { return gpu_min_tokens > 0 || (hybrid_dev && gpu_pick_why.empty()); };
+        if (sa.split_mode == "none" && want_dev() && !sa.device_none) {
             std::vector<ggml_backend_dev_t> cand;
             std::vector<size_t> order;
             if (!sa.devices.empty()) {
@@ -498,14 +503,14 @@ struct state_t : state_route_t, state_testfault_t, state_gpu_t, state_pack_t, st
             fprintf(stderr, "moe-cache: --main-gpu %d with --split-mode %s: llama.cpp keeps every GPU of its list then (main-gpu only picks where row-split "
                             "intermediate results and KV go), so the long-prompt block keeps its usual GPU; it follows --main-gpu only with --split-mode none\n", sa.main_gpu, sa.split_mode.c_str());
         }
-        for (size_t k = 0; k < sa.devices.size() && gpu_min_tokens > 0 && !gpu_dev; k++) {
+        for (size_t k = 0; k < sa.devices.size() && want_dev() && !gpu_dev; k++) {
             ggml_backend_dev_t d = ggml_backend_dev_by_name(sa.devices[k].c_str());
             const auto t = d ? ggml_backend_dev_type(d) : GGML_BACKEND_DEVICE_TYPE_CPU;
             if ((t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) && block_device_ok(d)) {
                 gpu_dev = d;
             }
         }
-        for (size_t i = 0; i < ggml_backend_dev_count() && gpu_min_tokens > 0 && !sa.device_none && sa.devices.empty() && gpu_pick_why.empty(); i++) {
+        for (size_t i = 0; i < ggml_backend_dev_count() && want_dev() && !sa.device_none && sa.devices.empty() && gpu_pick_why.empty(); i++) {
             // a discrete GPU first, else an integrated one (ggml-vulkan reports APUs as IGPU; stock llama.cpp offloads to them too).
             // Taking only GPU left the Vega 8 unused: prefill 363 vs stock 693 tok/s (mini PC, T7); with the iGPU 569-597
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
