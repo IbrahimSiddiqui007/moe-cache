@@ -1176,7 +1176,7 @@ def settle_first_start(plan, replan):
         pa = getattr(plan, "a", None)
         if pa is not None and getattr(pa, "project", None) and not getattr(pa, "dry_run", False) and getattr(plan, "slotdir", None):
             try:
-                write_server_id(plan.slotdir, plan.model, plan.ctx, plan.cmd)        # the re-plan wrote server.id from its own command (--project): plan 1's again
+                write_server_id(plan.slotdir, plan.model, plan.ctx, plan.cmd)        # a pinned re-plan (never the stock twin, which writes none) wrote server.id from its own command (--project): plan 1's again
             except Exception:
                 pass
         return plan
@@ -2322,7 +2322,7 @@ def floor_line(v, adopted=None, engine=None, block_off=False):
     # critic d76e9601 B1/N6: the check is placement, -ub and KV, not speed; with the long-prompt block off the plugin reads long prompts' CPU-layer experts on the CPU
     head = ("floor: llama.cpp's own placement, long-prompt GPU block off" if block_off else "floor: placement, -ub and KV at least llama.cpp's own plan") if v["ok"] else "floor: NOT MET: placement below llama.cpp's own plan"
     off = (["the room left after llama.cpp's GPU layers is under the plugin's 128 MiB block headroom, or so small that the block would be split into many parts and run "
-            "slower than without it, so the long-prompt GPU block is off "
+            "slower than without it (one PC run, forecast), so the long-prompt GPU block is off "
             "(prompt work of the CPU-held layers runs on the CPU; not measured against plain llama.cpp)"] if block_off else [])
     tail = ([f"took llama.cpp's own {adopted}" + (" (the plugin keeps running)" if engine == "plugin" else "")] if adopted else []) + off + v["notes"] + v["bad"]
     return f"moe-cache: {head} ({lay}, ub {ub_o} vs {ub_s}, kv {kv_o[0]} vs {kv_s[0]})" + ("; " + "; ".join(tail) if tail else "") + "; --no-floor turns the check off (built, not measured)"
@@ -4278,7 +4278,7 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
             # llama-server in this nearly-fits case); the floor line says which placement the plan reached
             return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
                     "the plugin runs, held by the never-slower floor to llama.cpp's placement plus at most the layers its long-prompt block's room costs (the floor line says which it reached; "
-                    "one PC run each, forecast: at llama.cpp's placement decode +3.5 %, prompt +1.7 %; with the block's room 2x plain llama-server's prompt and decode). "
+                    "one PC run each, forecast: at llama.cpp's placement decode +3.5 %, prompt +1.7 %; with the block's room 2x plain llama-server's prompt and decode on Qwen3.6-35B-A3B UD-IQ3_XXS at 64k, a kit from before the floor, our PC; no run of this build yet). "
                     "--stock runs plain llama-server; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds it to llama.cpp's placement; --no-floor gives the old rule (plain llama-server here)")
         return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
                 "the plugin runs with llama.cpp's placement instead (see the floor line), so it keeps every GPU layer plain llama.cpp keeps (one PC run with the same placement: decode +3.5 %, "
