@@ -1079,7 +1079,7 @@ def plugin_for_partial_offload(a, ls, model, ctx, machine, gpu=None, mm_bytes=0,
             # llama-server in this nearly-fits case); the floor line says which placement the plan reached
             return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
                     "the plugin runs, held by the never-slower floor to llama.cpp's placement plus at most the layers its long-prompt block's room costs (the floor line says which it reached; "
-                    "one PC run each, forecast: at llama.cpp's placement decode +3.5 %, prompt +1.7 %; with the block's room 2x plain llama-server's prompt and decode). "
+                    "one PC run each, forecast: at llama.cpp's placement decode +3.5 %, prompt +1.7 %; with the block's room 2x plain llama-server's prompt and decode on Qwen3.6-35B-A3B UD-IQ3_XXS at 64k, a kit from before the floor, our PC; no run of this build yet). "
                     "--stock runs plain llama-server; MOE_CACHE_FLOOR_KEEPS_BLOCK=0 holds it to llama.cpp's placement; --no-floor gives the old rule (plain llama-server here)")
         return (f"moe-cache: the model nearly fits the GPU: by a first check the plugin's own plan would keep {ncmoe_p} expert layers on the CPU against plain llama.cpp's {ncmoe} (room for its long-prompt block); "
                 "the plugin runs with llama.cpp's placement instead (see the floor line), so it keeps every GPU layer plain llama.cpp keeps (one PC run with the same placement: decode +3.5 %, "

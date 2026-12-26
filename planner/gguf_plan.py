@@ -1949,8 +1949,8 @@ BLOCK_HEADROOM_MIN_MIB = 128
 FLOOR_BLOCK_WINS = ()
 # LAUNCHER-1728: under the floor the long-prompt block runs only when the slack left after llama.cpp's GPU layers holds at least this share of the block's full
 # room; a smaller slack splits the block into many parts. Forecast, one PC run each (upload-1, RX 9070 XT, Qwen3.6-35B-A3B 64k, 58k prompt, kit cb8e82e5): about
-# 400 MiB of a 1161 MiB block split it into 17 parts and the prompt ran 41 % slower than with the block off. The share is set by the A B C D re-check
-# (spec_floor_block_slack); MOE_CACHE_FLOOR_BLOCK_SHARE (0..1) overrides it, 0 = the old rule (only the 128 MiB headroom).
+# 400 MiB of a 1161 MiB block (a share of 0.34) split it into 17 parts and the prompt ran 41 % slower than with the block off. 0.5 is our guess between that one bad
+# point and the full block, not measured: nothing ran at 0.5 or above (the A B C D re-check found the share alone is not the fix; critic c90ae99d F4); MOE_CACHE_FLOOR_BLOCK_SHARE (0..1) overrides it, 0 = the old rule (only the 128 MiB headroom).
 FLOOR_BLOCK_PAYS_SHARE = 0.5
 
 
