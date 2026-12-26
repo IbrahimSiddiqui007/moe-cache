@@ -116,12 +116,12 @@ def cmd_run(a):
     global API_KEY
     API_KEY = a.api_key or API_KEY
     if a.tasks:      # task file: JSON list of {prompt, answers: [regex], category?}; replaces the built-in 20 questions
-        tasks = [(t["prompt"], t["answers"]) for t in json.load(open(a.tasks, encoding="utf-8"))]
+        tasks = [(t["prompt"], t["answers"]) for t in json.load(open(a.tasks, encoding="utf-8-sig"))]
     else:
         tasks = TASKS
     items = ([] if a.tasks_only else [{"kind": "open", "prompt": p} for p in OPEN]) + [{"kind": "task", "prompt": p + TASK_SUFFIX, "answers": ans} for p, ans in tasks]
     if a.prompts:
-        items = json.load(open(a.prompts, encoding="utf-8"))
+        items = json.load(open(a.prompts, encoding="utf-8-sig"))
     props = get(a.url, "/props")
     out = {"label": a.label or "", "url": a.url, "n_predict": a.n_predict, "no_think": a.no_think, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
            "model": props.get("model_path", ""), "build": props.get("build_info", ""), "items": []}
@@ -154,11 +154,11 @@ def summary(run):
 
 
 def cmd_compare(a):
-    ref = json.load(open(a.ref, encoding="utf-8"))
+    ref = json.load(open(a.ref, encoding="utf-8-sig"))
     rs = summary(ref)
     rows = [("reference: " + (ref["label"] or a.ref), rs, None)]
     for path in a.test:
-        t = json.load(open(path, encoding="utf-8"))
+        t = json.load(open(path, encoding="utf-8-sig"))
         if [it["prompt"] for it in t["items"]] != [it["prompt"] for it in ref["items"]] or t["n_predict"] != ref["n_predict"] or t["no_think"] != ref["no_think"]:
             sys.exit(f"{path}: different prompts, --n-predict or --no-think than the reference; rerun with the same settings")
         flips, first, agree = 0, [], []

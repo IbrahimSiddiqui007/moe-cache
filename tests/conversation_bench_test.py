@@ -508,5 +508,12 @@ ra = {"user_turns_sha256": "same", "turns": [{"answer_sha256": "aaaa"}, {"answer
 rb = {"user_turns_sha256": "same", "turns": [{"answer_sha256": "aaaa"}, {"answer_sha256": "cccc"}]}
 check(cb.answers_sha256(ra) != cb.answers_sha256(rb) and cb.answers_sha256(ra) == cb.answers_sha256(json.loads(json.dumps(ra))), "text_sha256: two different answer sets give two hashes, equal answers equal")
 check(cb.answers_sha256({"turns": [{"answer_sha256": "a"}, {}]}) == rr.NR and cb.answers_sha256({"turns": []}) == rr.NR, "text_sha256: a turn without an answer hash is 'not recorded', never a made-up hash")
+# TOOLS-1567: a replay / script file written by PowerShell (Set-Content -Encoding UTF8) starts with a BOM; load_script and the JSON inputs read it as utf-8-sig
+with tempfile.TemporaryDirectory() as bomd:
+    bp = os.path.join(bomd, "replay_bom.json"); op = os.path.join(bomd, "replay_plain.json")
+    open(bp, "wb").write(b"\xef\xbb\xbf" + json.dumps(["hello", {"text": "w\u00f6rld"}]).encode("utf-8"))
+    open(op, "wb").write(json.dumps(["hello", {"text": "w\u00f6rld"}]).encode("utf-8"))
+    sb, sp = cb.load_script(bp), cb.load_script(op)
+    check(sb == sp and sb[0]["text"] == "hello" and sb[1]["text"] == "w\u00f6rld", "TOOLS-1567: a --script file with a UTF-8 BOM loads the same as one without (utf-8-sig)")
 print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

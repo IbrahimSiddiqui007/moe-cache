@@ -237,7 +237,7 @@ def main():
     if a.cmd == "run":
         return cmd_run(a)
     if a.cmd == "compare":
-        load = lambda f: json.load(open(f, encoding="utf-8"))
+        load = lambda f: json.load(open(f, encoding="utf-8-sig"))
         arms = [load(x) for x in a.arms]
         try:
             lines, verdicts = compare(load(a.ref), arms)

@@ -106,9 +106,9 @@ def compare(ref, test):
 
 
 def cmd_compare(a):
-    ref = json.load(open(a.ref, encoding="utf-8"))
+    ref = json.load(open(a.ref, encoding="utf-8-sig"))
     for f in a.tests:
-        r = compare(ref, json.load(open(f, encoding="utf-8")))
+        r = compare(ref, json.load(open(f, encoding="utf-8-sig")))
         print(f"{ref['label']} -> {r['label']}: " + ", ".join(f"{k} {v}" for k, v in r.items() if k != "label"))
     print("note: greedy runs diverge after the first flip, so the distribution numbers cover only the positions before it; a proxy from top-k lists, not llama-perplexity's KL.")
     return 0
