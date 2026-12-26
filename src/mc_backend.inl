@@ -130,6 +130,12 @@ struct moe_cache_backend_ctx {
     bool               hb_dropped = false;   // the bank was freed so a long prompt's GPU block fits; it is loaded again at the next decode step
     bool               seg_nomem = false;    // the last gpu_segment() call failed for lack of free GPU memory
     const char *       seg_why = nullptr;    // TRAPS-A: why the last gpu_segment() call kept the block on the CPU (nullptr: not recorded), for the running fallback line
+    bool               tok_slice_ok = false; // PREFILL-1786: this gpu_segment() call may ask for token slices (set by gpu_segment_guarded, which runs them)
+    bool               in_tok_slice = false; // PREFILL-1786: this call is one token slice: it never asks for slices again (it may still split by experts)
+    double             tok_slice_need = 0;   // LAUNCHER-1817: MiB the whole block needed (not held + headroom), for the start line
+    size_t             tok_slice_parts = 0;  // LAUNCHER-1817: expert parts each slice is expected to split into (0: slices hold their experts whole); for the start line
+    size_t             tok_slice_k = 0;      // PREFILL-1786: the slices the last call asked for (0: none); it returned false without touching the GPU
+    double             tok_slice_free = 0;   // PREFILL-1786: free GPU MiB when it asked, for the first-time line
     bool               seg_skip = false;     // PREFILL-1640 L3: the last gpu_segment() call kept the block on the CPU on purpose (MOE_CACHE_GPU_MIN_EXPERT_REUSE): not a fallback, not counted, not said
     ggml_backend_buffer_t rb_buf = nullptr;  // N22: the long-prompt block's result is read back into this pinned host buffer (the GPU device's own type)
     // idea P07 (MOE_CACHE_GPU_TMPL=1): finished long-prompt block graphs, kept by shape signature and reused by later blocks of the same shape
@@ -1078,6 +1084,52 @@ bool gpu_segment(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int f
         if (chunks_env > 1) {
             n_chunk = (size_t) chunks_env;
         } else if (!fits(need_for(pack_ids ? pack_used.size() : 0)) && !try_second_card(need_for(pack_ids ? pack_used.size() : 0))) {
+            // PREFILL-1786: before splitting the experts, try the whole block over token slices (run by gpu_segment_guarded, mc_compute.inl): the weights
+            // count whole, every other tensor of the block for one slice's tokens. Nothing is on the GPU yet, so this call ends here and the slices run as blocks of their own.
+            if (c->tok_slice_ok) {
+                size_t need_w = 0, need_t = 0, w_expert = 0;      // w_expert: one expert's bytes over the block's weight tensors (LAUNCHER-1817)
+                const size_t n_w = pack_ids ? pack_used.size() : 0;
+                std::unordered_set<const ggml_tensor *> seen;
+                for (ggml_tensor * n : seg) {
+                    need_t += ggml_row_size(n->type, n->ne[0]) * (size_t) (n->ne[1] * n->ne[2] * n->ne[3]);
+                    for (int k = 0; k < GGML_MAX_SRC; k++) {
+                        const ggml_tensor * src = n->src[k];
+                        if (!src || inside.count(src) || !seen.insert(src).second) {
+                            continue;
+                        }
+                        const bool w = n->op == GGML_OP_MUL_MAT_ID && k == 0;
+                        const size_t b = ggml_row_size(src->type, src->ne[0]) * (size_t) (src->ne[1] * (w && n_w > 0 ? (int64_t) n_w : src->ne[2]) * src->ne[3]);
+                        (w ? need_w : need_t) += b;
+                        if (w) {
+                            w_expert += ggml_row_size(src->type, src->ne[0]) * (size_t) (src->ne[1] * src->ne[3]);
+                        }
+                    }
+                }
+                size_t k = mctok::pick_slices(full_ids->ne[1], need_w, need_t, fits, (int64_t) s.gpu_min_tokens);
+                if (k < 2) {
+                    // LAUNCHER-1817: no slice fits with the weights whole, and an expert split alone keeps the token tensors full size (at 321 MiB free on the
+                    // PC no part count fit and blocks ran on the CPU): slices that each split by experts (the slice's own gpu_segment call splits them)
+                    const mctok::hybrid_t h = mctok::pick_hybrid(full_ids->ne[1], w_expert, full_used.size(), need_t, fits, (int64_t) s.gpu_min_tokens);
+                    k = h.slices;
+                    c->tok_slice_parts = h.parts;
+                }
+                if (k > 1) {
+                    c->tok_slice_k = k;
+                    c->tok_slice_free = gpu_free / 1048576.0;
+                    {   // LAUNCHER-1817 (floor-1 reads it): the whole block's need as the CPU fallback line counts it, the part not held plus the headroom
+                        const size_t whole = need_w + need_t;
+                        c->tok_slice_need = ((whole > held ? whole - held : 0) + mchead::for_need(whole)) / 1048576.0;
+                    }
+                    ctx_free(c, ctx);
+                    c->seg_why = "token slices asked";
+                    return false;
+                }
+                static std::atomic<int> said_no_slice{0};      // rule 8: not silent
+                if (said_no_slice++ == 0) {
+                    fprintf(stderr, "moe-cache: a long-prompt block does not fit the free GPU memory (%.0f MiB) even in %zu token slices of %lld tokens, split by experts or not: it splits by experts instead (shown once)\n",
+                            gpu_free / 1048576.0, mctok::MAX_SLICES, (long long) mctok::slice_len(full_ids->ne[1], mctok::MAX_SLICES));
+                }
+            }
             for (size_t k = 2; k <= 32; k++) {         // CACHE-1523: up to 32 parts (was 16)
                 if (fits(need_for((full_used.size() + k - 1) / k))) {
                     n_chunk = k;
