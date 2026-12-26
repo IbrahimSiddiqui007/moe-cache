@@ -12,8 +12,9 @@ launcher then runs it stock by itself.
      folder). Nothing to download. For the official build instead, download it from the
      llama.cpp releases page and point LLAMA_SERVER at it (below). To use another llama.cpp build instead, run once in a Command Prompt and open a
      new window:  setx LLAMA_SERVER "D:\path\to\llama-server.exe"
-   - Python: the kit brings its own (the python folder, python.org's Python, isolated from any
-     other Python). To use your own (3.8 or newer) instead, set MOE_CACHE_PYTHON to its python.exe
+   - Python: the kit brings its own (the python folder, python.org's Python; its ._pth file
+     keeps out site-packages and PYTHONPATH). If it does not run (an antivirus removed it) or
+     to use your own (3.8 or newer), set MOE_CACHE_PYTHON to that python.exe
    - a MoE model in GGUF format, on an SSD, with its size plus 10 GB of disk free (most are
      20-120 GB). Not sure which? python\python.exe bin\moe_cache.py pick  names one and prints the download
      command (it starts with hf: pip install -U huggingface_hub)

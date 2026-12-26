@@ -93,8 +93,8 @@ function Find-Python {
 
 function Install-KitPython([string]$kitDir, [string]$root) {
     # PACKAGING-1753 (plan rev 2 option (d)): the kit's python\ is copied to <root>\python\<VERSION>\ (outside kit\, so a later update can swap kit\
-    # while the control page, the server or the on-demand listener runs from this Python). Its ._pth lists the installed kit's bin\ and planner\ by
-    # absolute path; the copy is proven to run, then marked complete last. An existing complete copy of the same version is reused as is.
+    # while the control page, the server or the on-demand listener runs from this Python). Its ._pth lists the installed kit's bin\ and planner\ RELATIVE to
+    # itself (..\..\kit\bin: an absolute path in an ASCII file broke on a profile like C:\Users\José, critic 9435bc08 F1); the copy is proven to run, then marked complete last. An existing complete copy of the same version is reused as is.
     # Returns @{Exe; Args; Version; Kit = $true}, or $null when the kit carries no python\ (an older release: the system Python path stays).
     $vf = Join-Path $kitDir 'python\VERSION'
     if (-not (Test-Path -LiteralPath $vf)) { return $null }
@@ -107,9 +107,9 @@ function Install-KitPython([string]$kitDir, [string]$root) {
         if (Test-Path -LiteralPath $part) { Remove-Tree $part }
         [void](New-Item -ItemType Directory -Force -Path $pyRoot)
         Copy-Item -LiteralPath (Join-Path $kitDir 'python') -Destination $part -Recurse -ErrorAction Stop
-        $pth = @("python$tag.zip", '.', (Join-Path $root 'kit\bin'), (Join-Path $root 'kit\planner')) -join "`r`n"
-        [IO.File]::WriteAllText((Join-Path $part "python$tag._pth"), "# moe-cache install: isolated (no site-packages, no PYTHONPATH)`r`n$pth`r`n", (New-Object Text.ASCIIEncoding))
-        $out = & (Join-Path $part 'python.exe') -c "import sys; print('%d.%d.%d' % sys.version_info[:3])" 2>$null
+        $pth = @("python$tag.zip", '.', '..\..\kit\bin', '..\..\kit\planner') -join "`r`n"
+        [IO.File]::WriteAllText((Join-Path $part "python$tag._pth"), "# moe-cache install: no site-packages, no PYTHONPATH; the kit's bin\ and planner\ relative to this file`r`n$pth`r`n", (New-Object Text.ASCIIEncoding))
+        $out = & (Join-Path $part 'python.exe') -c "import sys, gguf_plan, moe_cache_preset; print('%d.%d.%d' % sys.version_info[:3])" 2>$null
         if ($LASTEXITCODE -ne 0 -or ($out | Select-Object -First 1) -ne $v) { Remove-Tree $part -Quiet; throw "REFUSED: the kit's Python $v did not run from $part (got '$out'). If your antivirus removed python.exe, allow it and run this again. The previous install is untouched." }
         [IO.Directory]::Move($part, $dst)
         [IO.File]::WriteAllText((Join-Path $dst '.moe-cache-complete'), "$v`r`n")
