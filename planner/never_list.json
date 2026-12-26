@@ -18,7 +18,7 @@
   },
   {
    "id": "vk-no-host-visible-vidmem",
-   "title": "no host-visible GPU memory on Vulkan",
+   "title": "turning off host-visible GPU memory on Vulkan",
    "kind": "env",
    "name": "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM",
    "value": "1",
@@ -30,7 +30,7 @@
   },
   {
    "id": "vk-suballoc-256m",
-   "title": "a larger Vulkan memory block size",
+   "title": "a changed Vulkan memory block size (measured at 256 MiB)",
    "kind": "env",
    "name": "GGML_VK_SUBALLOCATION_BLOCK_SIZE",
    "value": "*",
@@ -42,7 +42,7 @@
   },
   {
    "id": "ub-8192",
-   "title": "a micro-batch of 8192 for a MoE model at 64k and up on Vulkan",
+   "title": "a micro-batch of 8192 or more for a MoE model at 64k and up on Vulkan",
    "kind": "flag",
    "name": "-ub",
    "min": 8192,
