@@ -62,6 +62,10 @@ hb = h[hi:hi + 3000]
 m5 = re.search(r"if \(!s\.gpu_dev \|\| c->gpu_failed\) \{[^}]*fprintf\(stderr, \"moe-cache: hybrid: asked for[^\"]*goes without it", hb)
 if hi < 0 or not m5:
     fails.append("hybrid_init returns false without a line when there is no GPU device or the GPU path failed")
+# 6. the no-device reason tells the block-off case (gpu_min_tokens 0: --no-op-offload, the floor's placement) apart from no GPU at all (laptop 12-26:
+#    an RTX 4060 laptop was told "no usable GPU" when only the long-prompt block was off)
+if "s.gpu_min_tokens == 0 ?" not in hb or "long-prompt GPU block" not in hb:
+    fails.append("the no-device reason does not tell 'long-prompt block off' apart from 'no usable GPU'")
 
 for f in fails:
     print("FAIL:", f)

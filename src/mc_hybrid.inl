@@ -274,7 +274,10 @@ bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {
     }
     if (!s.gpu_dev || c->gpu_failed) {         // LAUNCHER-1798 (rule 8): asked for, so a run without the bank says why (hb_tried makes this once per run)
         fprintf(stderr, "moe-cache: hybrid: asked for (MOE_CACHE_HYBRID) but %s, so this run goes without it\n",
-                !s.gpu_dev ? "no GPU device takes the bank (no usable GPU, or --device none)" : "the GPU path failed earlier in this run");
+                !s.gpu_dev ? (s.gpu_min_tokens == 0 ? "no GPU device was picked: the plugin picks one only for its long-prompt GPU block, and that block is off here "
+                                                 "(--no-op-offload, llama.cpp's own placement from the floor check, or MOE_CACHE_GPU_MIN_TOKENS=0)"
+                                               : "no usable GPU device (no GPU, or --device none)")
+                            : "the GPU path failed earlier in this run");
         return false;
     }
     {
