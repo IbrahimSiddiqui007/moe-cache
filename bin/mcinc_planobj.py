@@ -62,7 +62,7 @@ SERVER_HELP = """\
            on the CPU, a bigger -ub (without a measured win) or a smaller KV type (without a reason) than that plan: the plugin then takes llama.cpp's placement and keeps
            running ("floor:" line at start; built, not measured). Not with --stock or --exact
 --no-vram-watch  Windows: no GPU spill watch (by default llama-server's shared GPU memory beyond its pinned host buffers is read every 2 s and a move of
-           +128 MiB is said, a rule of ours; warn only; MOE_CACHE_VRAM_WATCH=0 does the same)
+           +128 MiB with the card near full is said, a rule of ours; warn only; MOE_CACHE_VRAM_WATCH=0 does the same)
 --no-stall-watch  no stall heartbeat (by default /slots is read every 2 s during a request and no progress for 10 s decoding / 30 s on the prompt, or more on
            a slow machine, is said, and a GPU device lost; it never stops the server; MOE_CACHE_STALL_WATCH=0 does the same)
 --allow-sleep  let the machine sleep while the server runs (by default it is kept awake without changing a power setting: Windows power request,
