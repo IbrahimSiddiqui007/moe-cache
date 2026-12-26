@@ -265,7 +265,7 @@ def cached_ok(path, fp):
     if os.path.getsize(path) == 0:
         return False, "the cached file is empty"
     try:
-        man = json.load(open(path + ".fp.json", encoding="utf-8"))
+        man = json.load(open(path + ".fp.json", encoding="utf-8-sig"))
     except (OSError, ValueError):
         return False, "no fingerprint (written by an older gate or not validated)"
     if not isinstance(man, dict) or "fp" not in man or "data_sha256" not in man:
@@ -285,7 +285,7 @@ def cached_pin(path, fp):
     if not ok:
         return None, why
     try:
-        man = json.load(open(path + ".fp.json", encoding="utf-8"))
+        man = json.load(open(path + ".fp.json", encoding="utf-8-sig"))
         own = pin(path)
     except (OSError, ValueError):
         return None, "the cached file changed while it was checked (another gate run published one)"
@@ -694,7 +694,7 @@ def main():
         arm_check("candidate server", slog, not a.no_plugin)
         sys.path.insert(0, HERE)
         import quality_yardstick as qy
-        rs, rc = qy.summary(json.load(open(s_out, encoding="utf-8"))), qy.summary(json.load(open(c_out, encoding="utf-8")))
+        rs, rc = qy.summary(json.load(open(s_out, encoding="utf-8-sig"))), qy.summary(json.load(open(c_out, encoding="utf-8-sig")))
         res.update({f"tasks_{blabel}": rs["task_ok"], "tasks_candidate": rc["task_ok"], "tasks_n": rs["task_n"], f"loops_{blabel}": rs["loops"], "loops_candidate": rc["loops"]})
         print(f"   tasks right: {blabel} {rs['task_ok']}/{rs['task_n']}, candidate {rc['task_ok']}/{rc['task_n']}; looping answers: {blabel} {rs['loops']}, candidate {rc['loops']}")
         if rc["task_ok"] < rs["task_ok"] - tol: fails.append(f"tasks {rc['task_ok']} < {blabel} {rs['task_ok']} - {tol}")
