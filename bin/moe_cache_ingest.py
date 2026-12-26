@@ -10,10 +10,10 @@ there is one copy of the weights on disk besides the source). Second run: the ca
 recorded output SHA-256 are checked; --verify rehashes the output).
 
 It only works for architectures the converter (llama.cpp's convert_hf_to_gguf.py and its conversion/ folder) already knows.
-The quant follows the model size (the start line prints the rule that picked it): up to ~80B parameters 4-bit (IQ4_XS), above that 3-bit (IQ3_XXS with the folder's importance matrix when it ships one, else IQ3_S: llama.cpp makes IQ3_XXS only with a matrix), much larger
+The quant follows the model size (the start line prints the rule that picked it): up to ~80B parameters 4-bit (IQ4_XS), above that 3-bit (IQ3_XXS with the folder's importance matrix when it ships one, else Q3_K_S: llama.cpp makes IQ3_XXS only with a matrix), much larger
 2-bit (Q2_K, no importance matrix needed; where "much larger" starts is an assumption, 300B); a dense model of 20-35B parameters takes the largest of 4-bit down to
 2-bit that fits the GPU memory without spilling (3-bit when the memory is unknown); a source already packed as MXFP4 (GPT-OSS) is kept as its native MXFP4 file.
---imatrix build (MOE_CACHE_INGEST_IMATRIX=build; --ingest-imatrix build on server) builds the matrix with llama-imatrix on a small calibration text first (long; the time is printed) so the 3-bit pick can be IQ3_XXS; --quant or MOE_CACHE_INGEST_QUANT overrides and says so; on `server` / `learn` / `pack` the flag is --ingest-quant.
+--imatrix build (MOE_CACHE_INGEST_IMATRIX=build; --ingest-imatrix build on server) builds the matrix with llama-imatrix on a small calibration text first (long; the time is printed) so the 3-bit pick can be IQ3_XXS (and a 2-bit Q2_K pick uses it too); --quant or MOE_CACHE_INGEST_QUANT overrides and says so; on `server` / `learn` / `pack` the flag is --ingest-quant.
 Needs: python3 with numpy, torch, transformers and gguf (the converter's own requirements), the converter script (MOE_CACHE_CONVERT, or found
 next to llama-server / in ~/llama.cpp) and llama-quantize (MOE_CACHE_QUANTIZE, or next to llama-server, or on PATH)."""
 import glob, hashlib, json, os, re, shutil, struct, subprocess, sys, time
@@ -23,9 +23,14 @@ DISK_MARGIN_GIB = 2.0
 SMALL_B, LARGE_B = 80.0, 300.0            # up to ~80B 4-bit; above 3-bit; "much larger" 2-bit. ASSUMED: the 300B edge (the owner has not given a number; open question)
 DENSE_MIN_B, DENSE_MAX_B = 20.0, 35.0     # the dense-model exception: the quant that fits without spill
 DENSE_OVERHEAD_GIB = 3.0                  # ASSUMED: GPU memory the context and compute buffers take besides the weights
-LADDER = ["IQ4_XS", "IQ3_S", "Q2_K"]
+LADDER = ["IQ4_XS", "Q3_K_S", "Q2_K"]
 # llama.cpp refuses these types without an importance matrix (tensor_requires_imatrix in llama-quant.cpp): never made without one
 IMATRIX_TYPES = {"IQ3_XXS", "IQ3_XS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ1_S", "IQ1_M", "Q2_K_S"}
+NO_MATRIX_TYPES = {"F32", "F16", "BF16", "Q8_0"}    # llama-quantize ignores a matrix for these (and a bad one would only stop it): never passed
+# What llama.cpp prints when the matrix is the problem (pinned tree: src/llama-quant.cpp:1331 "imatrix size %d is different from tensor size", :1045 "imatrix contains non-finite value",
+# tools/quantize/quantize.cpp:186 "failed to load imatrix from", :191 "missing imatrix metadata"); matched in lower case. Anything else that stops the tool is not retried.
+MATRIX_ERRORS = ("imatrix size", "imatrix contains non-finite", "failed to load imatrix", "missing imatrix metadata")
+MATRIX_OPTIONAL = {"Q2_K"}         # llama-quantize takes --imatrix for these but does not need one: used when the folder ships one or --imatrix build was asked for
 PACKED_METHODS = ("compressed-tensors", "modelopt", "modelopt_mixed", "bitnet", "gptq")      # sources whose parameter count is estimated from packed tensors
 WIN_MEMO_MIN = 64 << 20                   # Windows: st_ctime is the creation time, so a file under this size is hashed again each time (cheap)
 TMP_MAX_AGE = 24 * 3600
@@ -45,6 +50,11 @@ def _jdump(obj, path, **kw):
         json.dump(obj, f, **kw)
 
 
+def _read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
 def _write_text(path, text):
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
@@ -56,7 +66,7 @@ def calibration_text():
     return moe_cache_ingest_calib.TEXT + "\n"
 
 # quant -> bits per weight (llama.cpp's own figures, for the disk estimate only)
-BPW = {"IQ4_XS": 4.25, "Q4_K_M": 4.85, "Q4_K_S": 4.58, "IQ3_XXS": 3.06, "IQ3_S": 3.44, "Q3_K_M": 3.91, "Q2_K": 2.63, "Q5_K_M": 5.69, "Q6_K": 6.56, "Q8_0": 8.5}
+BPW = {"IQ4_XS": 4.25, "Q4_K_M": 4.85, "Q4_K_S": 4.58, "IQ3_XXS": 3.06, "Q3_K_S": 3.44, "Q3_K_M": 3.91, "Q2_K": 2.63, "Q5_K_M": 5.69, "Q6_K": 6.56, "Q8_0": 8.5}
 INPUT_EXT = (".json", ".safetensors", ".model", ".txt", ".jinja", ".tiktoken", ".imatrix")
 DTYPE_BYTES = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U8": 1, "BOOL": 1, "F8_E4M3": 1, "F8_E5M2": 1}
 
@@ -117,7 +127,7 @@ def check_folder(path):
 
 def read_config(path):
     try:
-        return json.load(open(os.path.join(path, "config.json"), encoding="utf-8"))
+        return _jload(os.path.join(path, "config.json"))
     except (OSError, ValueError) as e:
         raise Refuse(f"{path}/config.json cannot be read as JSON ({e})")
 
@@ -267,7 +277,7 @@ def converter_architectures(script):
         if os.sep + "gguf-py" + os.sep in fn:
             continue
         try:
-            src = open(fn, encoding="utf-8", errors="replace").read()
+            src = _read_text(fn)
         except OSError:
             continue
         for m in re.finditer(r"\.register\(([^)]*)\)", src):
@@ -283,7 +293,7 @@ def converter_quant_methods(script):
         if os.sep + "gguf-py" + os.sep in fn:
             continue
         try:
-            src = open(fn, encoding="utf-8", errors="replace").read()
+            src = _read_text(fn)
         except OSError:
             continue
         for m in re.finditer(r"quant_method(?:[\"']\))?\s*(?:==\s*[\"']([\w-]+)[\"']|in\s*\(([^)]*)\))", src):
@@ -345,22 +355,36 @@ def gpu_bytes():
         return None
 
 
+def q2_warning(imatrix, build):
+    """What the start line adds to every Q2_K pick: that the folder's (or the built) importance matrix is used, or, without one, the plain warning."""
+    if imatrix:
+        return f"; the folder's importance matrix {os.path.basename(imatrix)} is used for it"
+    if build:
+        return "; with an importance matrix built here (--imatrix build)"
+    return ("; WARNING: a 2-bit file made without an importance matrix may give poor answers (Q2_K without one gave unusable output in our test on a 0.6B model, "
+            "perplexity 351 against 42 for bf16; a big MoE is not measured). To avoid that: put an importance matrix in the folder (imatrix.dat or *.imatrix; it is then used for this Q2_K), "
+            f"or ask for --imatrix build (--ingest-imatrix build on server, learn and pack; long at this size), or use --quant IQ3_XXS (--ingest-quant on server, learn and pack) "
+            f"with one of those (about {100 * (BPW['IQ3_XXS'] / BPW['Q2_K'] - 1):.0f} % larger), "
+            f"or --quant Q3_K_S (needs no matrix; measured as well as IQ3_XXS on the small model, about {100 * (BPW['Q3_K_S'] / BPW['Q2_K'] - 1):.0f} % larger)")
+
+
 def pick_quant(params, override=None, env=None, cfg=None, vram=None, imatrix=None, build=False):
     """(quant, source line): the rule that made the pick, printed at the start (nothing about our private notes). imatrix: the importance-matrix file the folder ships
-    (or None). A type llama.cpp makes only with a matrix (IQ3_XXS) is used only when there is one; otherwise IQ3_S, said in the line."""
+    (or None). A type llama.cpp makes only with a matrix (IQ3_XXS) is used only when there is one; otherwise Q3_K_S, said in the line."""
     if override:
-        return override, f"the --quant flag ({override})"
+        return override, f"the --quant flag ({override})" + (q2_warning(imatrix, build) if override == "Q2_K" else "")
     if env:
-        return env, f"MOE_CACHE_INGEST_QUANT ({env})"
+        return env, f"MOE_CACHE_INGEST_QUANT ({env})" + (q2_warning(imatrix, build) if env == "Q2_K" else "")
     b = params / 1e9
     if cfg is not None and DENSE_MIN_B <= b <= DENSE_MAX_B and is_dense(cfg):
         if vram:
             for q in LADDER:
                 if params * BPW[q] / 8 + DENSE_OVERHEAD_GIB * GIB <= vram:
                     return q, (f"model size rule, dense model of {b:.1f}B parameters: the largest quant that fits the GPU's {vram / GIB:.1f} GiB without spilling "
-                               f"({q}; assumed {DENSE_OVERHEAD_GIB:.0f} GiB for the context and compute buffers)")
-            return LADDER[-1], f"model size rule, dense model of {b:.1f}B parameters: no 4-bit to 2-bit quant fits the GPU's {vram / GIB:.1f} GiB, the smallest ({LADDER[-1]})"
-        return "IQ3_S", (f"model size rule, dense model of {b:.1f}B parameters: the GPU memory could not be read; 3-bit (IQ3_S) is assumed to fit "
+                               f"({q}; assumed {DENSE_OVERHEAD_GIB:.0f} GiB for the context and compute buffers)" + (q2_warning(imatrix, build) if q == "Q2_K" else ""))
+            return LADDER[-1], (f"model size rule, dense model of {b:.1f}B parameters: no 4-bit to 2-bit quant fits the GPU's {vram / GIB:.1f} GiB, the smallest ({LADDER[-1]})"
+                                + (q2_warning(imatrix, build) if LADDER[-1] == "Q2_K" else ""))
+        return "Q3_K_S", (f"model size rule, dense model of {b:.1f}B parameters: the GPU memory could not be read; 3-bit (Q3_K_S) is assumed to fit "
                          "without spilling where 4-bit does not")
     if b <= SMALL_B:
         return "IQ4_XS", f"model size rule: {b:.1f}B parameters is up to ~{SMALL_B:.0f}B, so 4-bit (IQ4_XS)"
@@ -369,10 +393,10 @@ def pick_quant(params, override=None, env=None, cfg=None, vram=None, imatrix=Non
             return "IQ3_XXS", f"model size rule: {b:.1f}B parameters is above ~{SMALL_B:.0f}B, so 3-bit (IQ3_XXS, with the folder's importance matrix {os.path.basename(imatrix)})"
         if build:
             return "IQ3_XXS", f"model size rule: {b:.1f}B parameters is above ~{SMALL_B:.0f}B, so 3-bit (IQ3_XXS, with an importance matrix built here: --imatrix build)"
-        return "IQ3_S", (f"model size rule: {b:.1f}B parameters is above ~{SMALL_B:.0f}B, so 3-bit; IQ3_XXS would need an importance matrix and this folder ships none, "
-                         "so IQ3_S (3-bit, needs no matrix) is used")
+        return "Q3_K_S", (f"model size rule: {b:.1f}B parameters is above ~{SMALL_B:.0f}B, so 3-bit; IQ3_XXS would need an importance matrix and this folder ships none, "
+                         "so Q3_K_S is used (a K-quant, needs no matrix; the IQ 3-bit type IQ3_S without a matrix gave unusable output in our test on a 0.6B model, perplexity 577 against 58 for Q3_K_M and 65 for Q3_K_S, same file size as IQ3_S; a big MoE is not measured)")
     return "Q2_K", (f"model size rule: {b:.1f}B parameters is much larger than ~{SMALL_B:.0f}B, so 2-bit (Q2_K: needs no importance matrix; "
-                    f"the {LARGE_B:.0f}B edge for 'much larger' is assumed)")
+                    f"the {LARGE_B:.0f}B edge for 'much larger' is assumed)" + q2_warning(imatrix, build))
 
 
 def find_imatrix(folder):
@@ -573,12 +597,34 @@ def sweep_tmp(dest, mine, max_age=TMP_MAX_AGE):
             shutil.rmtree(full, ignore_errors=True)
 
 
-def run(cmd, env=None):
+def run(cmd, env=None, tail=False):
+    """Run a tool. tail=True also keeps the last lines of its error output (still shown) on the refusal as .tail, with the exit code as .rc."""
     say("moe-cache ingest: running " + " ".join(cmd))
-    r = subprocess.run(cmd, env=env, stdout=sys.stderr if QUIET[0] else None)
-    if r.returncode != 0:
-        raise Refuse(f"{os.path.basename(cmd[0]) if cmd[0] != sys.executable and not cmd[0].endswith(('python', 'python3', 'python.exe')) else os.path.basename(cmd[1])} "
-                     f"failed with exit code {r.returncode}; its output is above")
+    lines = []
+    if tail:
+        p = subprocess.Popen(cmd, env=env, stdout=sys.stderr if QUIET[0] else None, stderr=subprocess.PIPE, text=True, errors="replace")
+        for ln in p.stderr:
+            sys.stderr.write(ln)
+            sys.stderr.flush()
+            lines.append(ln)
+            del lines[:-40]
+        rc = p.wait()
+    else:
+        rc = subprocess.run(cmd, env=env, stdout=sys.stderr if QUIET[0] else None).returncode
+    if rc != 0:
+        e = Refuse(f"{os.path.basename(cmd[0]) if cmd[0] != sys.executable and not cmd[0].endswith(('python', 'python3', 'python.exe')) else os.path.basename(cmd[1])} "
+                   f"failed with exit code {rc}; its output is above")
+        e.rc, e.tail = rc, "".join(lines)
+        raise e
+
+
+def matrix_failure(e):
+    """True when a failed llama-quantize run says the importance matrix was the problem (wrong size, non-finite, unreadable). A tool killed by a signal (out of memory) or one
+    that ran out of disk is not: a second run would only repeat hours of work and blame the wrong thing."""
+    t, rc = getattr(e, "tail", "").lower(), getattr(e, "rc", 1)
+    if rc < 0 or rc >= 128 or any(w in t for w in ("no space", "out of memory", "bad_alloc", "cannot allocate", "not enough memory")):
+        return False
+    return any(w in t for w in MATRIX_ERRORS)
 
 
 def quantization_method(cfg):
@@ -662,12 +708,13 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             build = False
     else:
         q, why = pick_quant(params, quant, os.environ.get("MOE_CACHE_INGEST_QUANT"), cfg, None if explicit else gpu_bytes(), imx, build)
-        if build and q not in IMATRIX_TYPES:
+        if build and q not in IMATRIX_TYPES and q not in MATRIX_OPTIONAL:
             say(f"moe-cache ingest: --imatrix build ignored: {q} needs no importance matrix")
             build = False
         if q in IMATRIX_TYPES and not imx and not build:
             raise Refuse(f"{q} is a type llama.cpp makes only with an importance matrix, and {folder} ships none (imatrix.dat or *.imatrix); choose another quant "
-                         "(--quant IQ3_S, Q3_K_M, IQ4_XS, ...), put the matrix in the folder, or let this tool build one (--imatrix build)")
+                         "(--quant Q3_K_S, Q3_K_M, IQ4_XS, ...), put the matrix in the folder, or let this tool build one (--imatrix build)")
+    mat = q in IMATRIX_TYPES      # a type llama.cpp makes only with a matrix: its NextN layers are kept at a no-matrix type and every layer must have matrix data
     if q not in BPW and q not in {"F16", "BF16", "Q8_0", "MXFP4"}:
         say(f"moe-cache ingest: note: quant {q} is not in the size table; the disk estimate uses 8.5 bits per weight")
     cache = os.path.abspath(cache_dir or default_cache_dir())
@@ -678,7 +725,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         say(f"moe-cache ingest: {os.path.basename(folder)}: architecture {arch}, {params / 1e9:.2f}B parameters" + (" (estimated from packed weights)" if method in PACKED_METHODS else "")
             + f", {nbytes / GIB:.1f} GiB of safetensors")
     say(f"moe-cache ingest: quant {q}: {why}")
-    if q in IMATRIX_TYPES:
+    if mat:
         say(f"moe-cache ingest: if the model has NextN/MTP layers they are kept at {NEXTN_TYPE} (a type that needs no importance matrix; a little larger than the rest, and counted in the disk check once the converted file shows how many)")
     stem = f"{model_stem(cfg, folder)}-{q}"
     conv = find_tool("MOE_CACHE_CONVERT", "convert_hf_to_gguf.py")
@@ -695,7 +742,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         calib = os.environ.get("MOE_CACHE_INGEST_CALIBRATION")
         if calib and not os.path.isfile(calib):
             raise Refuse(f"MOE_CACHE_INGEST_CALIBRATION={calib} is not a file")
-        text = open(calib, encoding="utf-8", errors="replace").read() if calib else calibration_text()
+        text = _read_text(calib) if calib else calibration_text()
         if len(text) < CALIB_MIN_CHARS:
             raise Refuse(f"the calibration text{' ' + calib if calib else ''} is only {len(text)} characters (about {len(text) // 4} tokens); llama-imatrix needs at least "
                          f"{IMATRIX_MIN_TOKENS} tokens (two chunks of {IMATRIX_CTX}) and refuses less, so it would fail after the whole conversion. Use a longer text")
@@ -708,6 +755,9 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         meta, reason = check_cached(out_fn, meta_fn, verify, want)
         if meta:
             say(f"moe-cache ingest: reusing the cached GGUF (inputs {key[:12]}, output sha256 {meta['sha256'][:12]}): {out_fn}")
+            if meta.get("quant") == "IQ3_S" and not meta.get("imatrix_passed"):
+                say("moe-cache ingest: note: this file is IQ3_S made without an importance matrix, which gave unusable output in our test on a small model "
+                    "(a big MoE is not measured); --ingest-quant Q3_K_S (--quant on ingest) makes a file of the same size that did not")
             if os.path.basename(out_fn) != stem + ".gguf":
                 say(f"moe-cache ingest: this is the file made earlier for this folder ({meta.get('quant')}"
                     + (", importance matrix built here" if str(meta.get('imatrix') or '').startswith("built") else "")
@@ -774,7 +824,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         eta = max(1, round(5 + params / 1e9 * 0.5))
         say(f"moe-cache ingest: --imatrix build: llama-imatrix will run on a calibration text ({'your file ' + calib if calib else 'the bundled one: about 30,000 tokens of our own prose, code, tables and a few languages, of which at most 20,480 are used'}; "
             f"{IMATRIX_CHUNKS} chunks of {IMATRIX_CTX} tokens at most) over the bf16 GGUF before the quantize step. This is LONG: a guess of about {eta} min extra for {params / 1e9:.0f}B parameters on a CPU, "
-            "much longer when the bf16 file does not fit in RAM. A matrix from so little text is a small calibration set, not a full one, and its quality against IQ3_S has not been judged")
+            f"much longer when the bf16 file does not fit in RAM. A matrix from so little text is a small calibration set, not a full one, and its quality against {'a plain Q2_K' if q in MATRIX_OPTIONAL else 'Q3_K_S'} has not been judged")
     py = python or os.environ.get("MOE_CACHE_INGEST_PYTHON") or sys.executable
     need, inter, final = disk_need(params, q, nbytes if native else None)
     free = free_bytes(models)
@@ -784,7 +834,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                      f"{DISK_MARGIN_GIB:.0f} GiB margin) and {free / GIB:.1f} GiB free on the disk of {models}. Free the space or set --cache-dir / XDG_CACHE_HOME to a bigger disk")
     if dry_run:
         say(f"moe-cache ingest: --dry-run: would check that {py} can run the converter, hash {nbytes / GIB:.0f} GiB of inputs (unless remembered), convert with {conv}"
-            + (f", quantize with {qz}" + (f" (--imatrix {os.path.basename(imx)})" if imx and q in IMATRIX_TYPES else "") if qz else "")
+            + (f", quantize with {qz}" + (f" (--imatrix {os.path.basename(imx)})" if imx and q not in NO_MATRIX_TYPES else "") if qz else "")
             + (f", build an importance matrix with {im_tool}" if build else "")
             + f", and write <cache>/models/<sha256 of the inputs>/{stem}.gguf under {cache}; nothing was read or written")
         return None
@@ -816,7 +866,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         if not os.path.isfile(bf):
             raise Refuse("the converter finished without writing its file")
         use_imx = imx
-        nx = nextn_layers(bf) if (not native and q in IMATRIX_TYPES) else []
+        nx = nextn_layers(bf) if (not native and mat) else []
         if nx:
             per_layer = os.path.getsize(bf) / (nx[-1] + 1)                       # the bf16 file split evenly over its blocks: rough
             extra = len(nx) * per_layer * max(0.0, NEXTN_BPW - BPW.get(q, 8.5)) / 16
@@ -825,6 +875,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                 f"a type that needs no importance matrix (MTP stays usable); about {extra / GIB:.1f} GiB more than {q} would give (a rough estimate); {free_now / GIB:.1f} GiB free")
             if free_now < (final + extra) * 1.02 + DISK_MARGIN_GIB * GIB:
                 raise Refuse(f"not enough disk for the quantized file with its NextN layers: about {(final + extra) / GIB:.1f} GiB + {DISK_MARGIN_GIB:.0f} GiB margin needed, {free_now / GIB:.1f} GiB free on the disk of {models}")
+        pass_imx = None
         if native:
             qtmp = bf
         else:
@@ -839,11 +890,40 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                 if not os.path.isfile(use_imx) or os.path.getsize(use_imx) == 0:
                     raise Refuse("llama-imatrix finished without writing the importance matrix")
             keep = []
-            if use_imx and q in IMATRIX_TYPES:
-                keep = [a for n in nx for a in ("--tensor-type", f"blk\\.{n}\\.={NEXTN_TYPE}")]
-                check_matrix_covers(bf, use_imx, nx)
+            if use_imx and mat:
+                try:
+                    check_matrix_covers(bf, use_imx, nx)
+                except Refuse as e:
+                    if explicit or build:                  # asked for this type, or the matrix was built here: stop
+                        raise
+                    q, mat, use_imx, nx = "Q3_K_S", False, None, []       # the default pick, and a folder matrix with gaps: a type that needs none beats a stop
+                    why = (f"model size rule: the folder's importance matrix {os.path.basename(imx)} has gaps, so Q3_K_S (a K-quant, needs no matrix) is made instead of IQ3_XXS "
+                           "(--quant IQ3_XXS stops instead; put a complete matrix in the folder or use --imatrix build for IQ3_XXS)")
+                    say(str(e).split(". The model was not made")[0] + ".")
+                    say(f"moe-cache ingest: quant {q}: {why}")
+                    stem = f"{model_stem(cfg, folder)}-{q}"
+                    out_fn, meta_fn = os.path.join(dest, stem + ".gguf"), os.path.join(dest, stem + ".ingest.json")
+                    final = disk_need(params, q)[2]
+                    free_now = free_bytes(models)
+                    if free_now < final * 1.02 + DISK_MARGIN_GIB * GIB:
+                        raise Refuse(f"not enough disk for the {q} file: about {final / GIB:.1f} GiB + {DISK_MARGIN_GIB:.0f} GiB margin needed, {free_now / GIB:.1f} GiB free on the disk of {models}")
+                else:
+                    keep = [a for n in nx for a in ("--tensor-type", f"blk\\.{n}\\.={NEXTN_TYPE}")]
             qtmp = os.path.join(tmpd, stem + ".gguf")
-            run([qz] + (["--imatrix", use_imx] if use_imx and q in IMATRIX_TYPES else []) + keep + [bf, qtmp, q], env)
+            pass_imx = use_imx if (use_imx and q not in NO_MATRIX_TYPES) else None
+            try:
+                run([qz] + (["--imatrix", pass_imx] if pass_imx else []) + keep + [bf, qtmp, q], env, tail=True)
+            except Refuse as e:
+                if not pass_imx or mat or not matrix_failure(e):      # a type that needs the matrix cannot be made without it; any other failure (disk, memory) is not the matrix
+                    raise
+                say(f"moe-cache ingest: llama-quantize stopped with the importance matrix and named it; {q} does not need one, so it is made again once without it (the matrix may be wrong for this model: wrong size, NaN or unreadable)")
+                pass_imx = None
+                if q in MATRIX_OPTIONAL:                     # the start line said the matrix was used: say what is true now
+                    why = (why + q2_warning(None, False)) if remade else pick_quant(params, quant, os.environ.get("MOE_CACHE_INGEST_QUANT"), cfg, None if explicit else gpu_bytes(), None, False)[1]
+                    say(f"moe-cache ingest: quant {q}, now without the importance matrix: {why}")
+                if os.path.exists(qtmp):
+                    os.unlink(qtmp)
+                run([qz] + keep + [bf, qtmp, q], env)
             os.unlink(bf)                        # one copy of the weights: the temporary bf16 goes before the result is hashed and moved
         if not os.path.isfile(qtmp) or os.path.getsize(qtmp) == 0:
             raise Refuse(("llama-quantize" if not native else "the converter") + " finished without writing its file")
@@ -852,7 +932,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         os.replace(qtmp, out_fn)
         st = os.stat(out_fn)
         meta = dict({"inputs": hashes, "key": key, "architecture": arch, "params": params, "quant": q, "quant_source": why, "sha256": osha, "size": st.st_size,
-                     "mtime_ns": st.st_mtime_ns, "converter": conv, "quantize": qz, "python": py, "imatrix": ("built here (small calibration set)" if build else (os.path.basename(imx) if imx else None)),
+                     "mtime_ns": st.st_mtime_ns, "converter": conv, "quantize": qz, "python": py, "imatrix": (None if native or not pass_imx else ("built here (small calibration set)" if build else os.path.basename(imx))), "imatrix_passed": bool(not native and pass_imx),
                      "seconds": round(time.time() - t0, 1)}, **tools)
         _jdump(meta, meta_fn + ".tmp", indent=1)
         os.replace(meta_fn + ".tmp", meta_fn)
@@ -880,7 +960,7 @@ def parse_args(argv):
     ap.add_argument("folder", help="the folder with config.json and *.safetensors")
     ap.add_argument("--quant", help="the llama-quantize type (default: by model size)")
     ap.add_argument("--python", help="the python that runs the converter (needs numpy, torch, transformers, gguf); default MOE_CACHE_INGEST_PYTHON, else this one")
-    ap.add_argument("--imatrix", help="`build`: for a 3-bit pick that needs an importance matrix (IQ3_XXS) and a folder that ships none, build one with llama-imatrix on a small calibration text first (long)")
+    ap.add_argument("--imatrix", help="`build`: for a 3-bit pick that needs an importance matrix (IQ3_XXS), or a 2-bit Q2_K pick (which then uses it), and a folder that ships none, build one with llama-imatrix on a small calibration text first (long)")
     ap.add_argument("--cache-dir", help="the moe-cache folder (default: the launcher's)")
     ap.add_argument("--force", action="store_true", help="convert again even when a cached GGUF exists")
     ap.add_argument("--verify", action="store_true", help="rehash a cached GGUF before reusing it (without it: size, time and the tools that made it are checked)")
