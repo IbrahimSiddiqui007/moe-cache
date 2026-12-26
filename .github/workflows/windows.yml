@@ -378,7 +378,7 @@ jobs:
           python tests\lau1744_exit_summary_live_test.py
           if ($LASTEXITCODE -ne 0) { throw "LAUNCHER-1744 exit summary test failed ($LASTEXITCODE)" }
 
-      - name: "LAUNCHER-1802: the kit's moe-cache.exe after one real CTRL_BREAK_EVENT (no 0xC000013A, waits for the launcher, no Terminate batch job prompt)"
+      - name: "LAUNCHER-1802: the kit's moe-cache.exe after one real CTRL_BREAK_EVENT (no 0xC000013A, waits for the launcher, answers the batch prompt, passes the exit code on)"
         run: |
           $env:KIT = "$env:RUNNER_TEMP\kit\moe-cache-v0.0.0-ci-windows-x64"
           python tests\lau1802_exe_break_live.py
