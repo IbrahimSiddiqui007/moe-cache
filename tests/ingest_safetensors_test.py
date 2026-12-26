@@ -101,6 +101,8 @@ while "--tensor-type" in a:
 if "--imatrix" in a:
     i = a.index("--imatrix"); imx = a[i + 1]; del a[i:i + 2]
 import os
+if imx and os.environ.get("STUB_BADMATRIX"):
+    sys.stderr.write("imatrix size does not match the model\\n"); sys.exit(1)      # as llama.cpp does for a wrong matrix
 for n in range(2, 2 + int(os.environ.get("STUB_NEXTN", "0"))):
     if imx and a[2] in ("IQ3_XXS", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ1_S", "IQ1_M", "Q2_K_S") and "blk\\\\.%d\\\\.=q4_k" % n not in tt:
         sys.stderr.write("Missing importance matrix for tensor blk.%d.attn_q.weight in a very low-bit quantization\\n" % n); sys.exit(1)      # as llama.cpp does
@@ -724,6 +726,29 @@ with contextlib.redirect_stdout(out_):
     r_q2 = ing.ingest(pq2, quant="Q2_K", cache_dir=cache, imatrix="build")
 check(r_q2.endswith("-Q2_K.gguf") and calls()[n0:] == "convert imatrix-build 1 c512 chunks40 quantize Q2_K imatrix".split() and "with an importance matrix built here" in out_.getvalue(),
       f"S1: Q2_K with a built matrix that misses a layer is made, with the matrix, and the line says it is used ({calls()[n0:]})")
+# T1-T4 (critic round 4): a bad folder matrix does not stop a type that does not need one; types that ignore a matrix never get it; the record says what was passed
+os.environ["STUB_BADMATRIX"] = "1"
+pb1_ = big_model("T1-iq4"); open(os.path.join(pb1_, "imatrix.dat"), "wb").write(b"bad")
+n0 = len(calls()); out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    rb1 = ing.ingest(pb1_, quant="IQ4_XS", cache_dir=cache)
+rec1 = json.load(open(rb1[:-5] + ".ingest.json"))
+check(calls()[n0:] == ["convert", "quantize", "IQ4_XS"] and "made again once without it" in out_.getvalue() and rec1["imatrix"] is None and rec1["imatrix_passed"] is False,
+      f"T1: IQ4_XS with a bad folder matrix is made again once without it, says so, and the record says no matrix was used ({calls()[n0:]})")
+pb2_ = big_model("T2-iq3"); open(os.path.join(pb2_, "imatrix.dat"), "wb").write(b"bad")
+check(refuses(lambda: ing.ingest(pb2_, quant="IQ3_XXS", cache_dir=cache), "llama-quantize failed"), "T3: a type that needs the matrix (IQ3_XXS) still stops with a bad matrix")
+del os.environ["STUB_BADMATRIX"]
+pb3_ = big_model("T2-q8"); open(os.path.join(pb3_, "imatrix.dat"), "wb").write(b"matrix")
+n0 = len(calls())
+rb3 = ing.ingest(pb3_, quant="Q8_0", cache_dir=cache)
+rec3 = json.load(open(rb3[:-5] + ".ingest.json"))
+check(calls()[n0:] == ["convert", "quantize", "Q8_0"] and rec3["imatrix"] is None and rec3["imatrix_passed"] is False, f"T2: Q8_0 is never given a matrix and the record does not name one ({calls()[n0:]})")
+pb4_ = big_model("T4-iq3s"); open(os.path.join(pb4_, "imatrix.dat"), "wb").write(b"matrix")
+ing.ingest(pb4_, quant="IQ3_S", cache_dir=cache)
+out_ = io.StringIO()
+with contextlib.redirect_stdout(out_):
+    ing.ingest(pb4_, quant="IQ3_S", cache_dir=cache)
+check("reusing the cached GGUF" in out_.getvalue() and "made without an importance matrix" not in out_.getvalue(), "T4: an IQ3_S file made with a matrix is reused without the 'made without a matrix' note")
 del os.environ["STUB_MISS"]
 pq3 = big_model("S2-q2")
 n0 = len(calls()); out_ = io.StringIO()
