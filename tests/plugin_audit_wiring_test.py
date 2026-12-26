@@ -166,7 +166,7 @@ chk("kernels_idle ? unused" in ml, "ENGINE-1799: multi_col says unused with the 
 el = ex[ex.index("bool exec_eligible(state_t & s, ggml_cgraph * cg) {"):ex.index("enum ggml_status exec_run_nodes(")]
 chk("if (exec_scale_refusal(nd)) {" in el and "said_b++ == 0" in el, "ENGINE-1812: exec_eligible refuses by the same exec_scale_refusal() the summary reads, and still says each reason once")
 gs = ex[ex.index("const char * graph_scale_refusal(state_t & s, ggml_cgraph * cg) {"):ex.index("bool exec_eligible(state_t & s, ggml_cgraph * cg) {")]
-chk("s.tensors[it->second]->repack" in gs and "exec_scale_refusal(nd)" in gs, "ENGINE-1812: the summary's graph check skips the ops the executor would not take anyway, like exec_eligible")
+chk("s.tensors[it->second]->repack" in gs and "exec_scale_refusal(nd)" in gs, "ENGINE-1812: the summary's graph check looks past ops the plugin does not hold unrepacked, to the first scale refusal")
 chk("const bool graph_refused = exec_off_why.empty() && graph_refusal;" in pc and "unused(the executor refuses graphs with " in pc and "refuses the first graph: it carries " in ex,
     "ENGINE-1812: with the first graph refused, the kernels say unused and the executor field names the refusal")
 chk("print_capabilities(s, s.cache_on ? graph_scale_refusal(s, cg) : nullptr);" in rd("src/mc_compute.inl"), "ENGINE-1812: the summary gets the first graph's refusal (only when the cache, and so the executor, is on)")
