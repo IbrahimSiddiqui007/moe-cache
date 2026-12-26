@@ -357,13 +357,13 @@ def guard_child(f):
             return f(*args, **kwargs)
         except BaseException:
             p = _CHILD.p
-            if threading.current_thread() is threading.main_thread() and before is signal.default_int_handler:
-                _sig_int(before)      # the hold handler goes first: a Ctrl-C during the cleanup is then seen (and shortens the wait) instead of swallowed
+            if threading.current_thread() is threading.main_thread() and before is signal.default_int_handler and signal.getsignal(signal.SIGINT) is not EXIT_KEYS:
+                _sig_int(before)      # LAUNCHER-1788 F1: never over EXIT_KEYS (the server has exited; it stays until the next spawn). The hold handler goes first: a Ctrl-C during the cleanup is then seen (and shortens the wait) instead of swallowed
             if p is not None:
                 stop_child_safely(p)
             raise
         finally:
-            if threading.current_thread() is threading.main_thread() and before is signal.default_int_handler:
+            if threading.current_thread() is threading.main_thread() and before is signal.default_int_handler and signal.getsignal(signal.SIGINT) is not EXIT_KEYS:
                 _sig_int(before)
     return run
 

@@ -50,6 +50,25 @@ if os.name != "nt":
     signal.signal(signal.SIGINT, h); mc.exit_keys_on()
     check(signal.getsignal(signal.SIGINT) is h, "a handler that is not the default one (a service wrapper's, say) is left alone")
     signal.signal(signal.SIGINT, signal.default_int_handler)
+if os.name != "nt":                   # critic 29da7553 F1: guard_child's finally put the default handler back over EXIT_KEYS when run_child_once returned
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    @mc.guard_child
+    def _ends_after_stop():
+        mc.exit_keys_on()
+        return 0
+    _ends_after_stop()
+    check(signal.getsignal(signal.SIGINT) is mc.EXIT_KEYS, "guard_child keeps EXIT_KEYS when the run it wraps set it (no gap before run_child sets it again)")
+    @mc.guard_child
+    def _fails_after_stop():
+        mc.exit_keys_on()
+        raise RuntimeError("x")
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        _fails_after_stop()
+    except RuntimeError:
+        pass
+    check(signal.getsignal(signal.SIGINT) is mc.EXIT_KEYS, "the same on guard_child's error path")
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 src = launcher_src.read_launcher_src()
 check("exit_keys_off()" in src[src.index("def guard_child"):src.index("def guard_child") + 600], "guard_child takes the default handler back before every spawn")
 i = src.index("def run_child(")
