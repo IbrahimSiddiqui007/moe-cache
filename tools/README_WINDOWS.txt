@@ -37,6 +37,7 @@ launcher then runs it stock by itself.
    The control page opens at http://127.0.0.1:8070: pick a model, press Start.
    Start-menu entry:   moe-cache.bat --shortcut
    (moe-cache.exe does the same as moe-cache.bat; it is there for winget and scoop.)
+   To stop it from its window: Ctrl+C (or Ctrl+Break), then answer Y to Windows' "Terminate batch job (Y/N)?".
 
    Or from a command prompt in this folder:
      python\python.exe bin\moe_cache.py check D:\models\model.gguf --llama-server C:\llama\llama-server.exe --run
