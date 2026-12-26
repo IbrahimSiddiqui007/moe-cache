@@ -56,6 +56,9 @@ def free_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 P1, P2, P3 = free_port(), free_port(), free_port()
 ui.PEEK_PORTS = [P1, P2, P3]               # the test servers use random ports; only those are peeked (a sweep of every port hit a real llama-server of another session and timed out)
+# TEST-1819: free_port() closes the port it picked, so another job may take it before the fake binds (seen 12-26 under load). Take P2 on purpose, every run,
+# so the start below always meets a taken port: the test must recover from that (a lost port is the test's race, not the page's bug).
+_taken = socket.socket(); _taken.bind(("127.0.0.1", P2)); _taken.listen(1)
 
 TOKEN = "srv-token"
 srv = ui.make_server(0, "llama-server", token=TOKEN)
