@@ -102,6 +102,27 @@ det = vw.SpillDetector(p2, room_mib=13998)
 ev = feed_all(det, [(13300, 8.0 + 437 + 400)] + [(13300, 845.0)] * 4)
 check(ev == [], "at start: 400 MiB residual with 700 MiB of the room left is not a spill")
 
+print("critic F1 on fa5e9f69: other programs fill the card after the plan (the room is stale), dedicated flat: still a spill")
+oth = [1118.0]
+det = vw.SpillDetector(p2, room_mib=13998, total_mib=16304, others=lambda: oth[0])
+ev = feed_all(det, [(13100, 450.0)] * 3, t0=0)
+oth[0] = 3100.0                                                # another program took 2 GiB of the card
+ev = feed_all(det, [(13100, 450.0 + 1450), (13100, 450.0 + 1950), (13100, 2400.0)], t0=100)
+check(len(ev) == 1 and ev[0]["kind"] == "spill", f"dedicated 13100 + others 3100 is the card's 16304 MiB: warned ({[e['kind'] for e in ev]})")
+det = vw.SpillDetector(p2, room_mib=13998, total_mib=16304, others=lambda: 1118.0)
+ev = feed_all(det, [(12780, 8.0)] * 3 + [(12781, 875.3)] * 3 + [(13090, 1141.8)] * 4 + [(13147, 1141.8)] * 3)
+check(ev == [], "P2 with the card's size and the others' 1118 MiB: no warning (about 2 GiB left on the card)")
+def boom():
+    raise OSError("counters")
+det = vw.SpillDetector(p2, room_mib=13998, total_mib=16304, others=boom)
+ev = feed_all(det, [(12780, 8.0)] * 3 + [(13090, 1141.8)] * 4)
+check(ev == [], "the others' use cannot be read: only the room and eviction tests decide (no exception)")
+calls = []
+det = vw.SpillDetector(p2, room_mib=13998, total_mib=16304, others=lambda: calls.append(1) or 1118.0)
+feed_all(det, [(12780, 8.0)] * 3 + [(13090, 1141.8)] * 20, dt=2.0)
+check(1 <= len(calls) <= 3, f"the others' use is read at most every {vw.OTHERS_EVERY_S} s ({len(calls)} reads in 40 s)")
+check("within 256 MiB of full" in vw.RULE_LABEL, "the warning's rule label names the full test (critic F2)")
+
 print("pinned sizes not known: eviction signature only (F-3)")
 det = vw.SpillDetector(u, room_mib=13505)
 ev = feed_all(det, [(13100, 663.0)] * 3 + [(13100, 900.0)] * 4)
