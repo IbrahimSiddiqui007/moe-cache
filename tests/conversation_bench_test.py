@@ -534,11 +534,30 @@ check('"answer_text"' not in json.dumps(_rec_full, default=str), "TOOLS-1562: a 
 # TOOLS-1567 guard (AST walk, critic e7a093df F2): no read-only open(..., encoding="utf-8") in the tools or the record tool, except the repo's own files and logs listed here
 import ast as _ast
 _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-_ALLOW = {      # (file, text on the line): reads of the repo's own docs / logs / schema, /proc, or a file this tool wrote itself; a new read in these files must still say utf-8-sig unless it is added here on purpose
-    "tools/card_image.py": "open(CARD", "tools/card_markdown.py": ("open(CARD", "open(README"), "tools/check_doc_links.py": "errors=\"replace\"", "tools/check_ggml_headers.py": "errors=\"replace\"",
-    "tools/ci/san_report.py": "errors=\"replace\"", "tools/claim_worklist.py": "open(f,", "tools/claims_gate.py": ("open(a.waiver", "open(a.lint_file"), "tools/conversation_bench.py": "/proc/",
-    "tools/env_names_check.py": "open(f,", "tools/gen_llama_flags.py": ("arg.cpp", "open(OUT"), "tools/gen_models_md.py": "open(DOC", "tools/quality_gate.py": ("logf.name", "open(p,"),
-    "tools/rn_blanks_check.py": "open(path", "tools/win_kit_python.py": ("open(path", "open(pth", "open(vf"), "bin/moe_cache_record.py": ("errors=\"replace\"", "SCHEMA_PATH")}
+_ALLOW = {      # (file, the exact stripped source line) of each read-only open(..., utf-8) that stays plain utf-8: the repo's own docs / logs / schema, /proc, or a file this tool wrote itself. A new read, or an edited line, must say utf-8-sig or be added here on purpose (critic cdb7198b L1)
+    ('bin/moe_cache_record.py', 'with open(path or SCHEMA_PATH, encoding="utf-8") as f:'),
+    ('tools/card_image.py', 'html = open(CARD, encoding="utf-8").read()'),
+    ('tools/card_markdown.py', 'src = open(CARD, encoding="utf-8").read()'),
+    ('tools/card_markdown.py', 'text = open(README, encoding="utf-8").read()'),
+    ('tools/check_doc_links.py', 'for line in open(p, encoding="utf-8", errors="replace").read().split("\\n"):'),
+    ('tools/check_doc_links.py', 'for n, line in enumerate(open(os.path.join(ROOT, path), encoding="utf-8", errors="replace").read().split("\\n"), 1):'),
+    ('tools/check_ggml_headers.py', 'mine = open(os.path.join(d, f), encoding="utf-8", errors="replace").read().splitlines()'),
+    ('tools/ci/san_report.py', 'ok, out = verdict(open(argv[0], errors="replace", encoding="utf-8").read(), rc, "--need-active" in argv)'),
+    ('tools/claim_worklist.py', 'lines = open(f, encoding="utf-8").read().splitlines()'),
+    ('tools/claims_gate.py', 'text, rc = open(a.lint_file, encoding="utf-8").read(), 1'),
+    ('tools/claims_gate.py', 'waiver = open(a.waiver, encoding="utf-8").read() if os.path.exists(a.waiver) else None'),
+    ('tools/conversation_bench.py', 'with open(f"/proc/{int(pid)}/io", encoding="utf-8") as f:'),
+    ('tools/env_names_check.py', 'text = open(f, encoding="utf-8", errors="replace").read()'),
+    ('tools/gen_llama_flags.py', 'same = os.path.isfile(OUT) and open(OUT, encoding="utf-8").read() == text'),
+    ('tools/gen_llama_flags.py', 'text = render(value_flags(open(os.path.join(src, "common", "arg.cpp"), encoding="utf-8").read()), pin)'),
+    ('tools/gen_models_md.py', 'text = open(DOC, encoding="utf-8").read()'),
+    ('tools/quality_gate.py', 'f.write(open(p, encoding="utf-8", errors="replace").read())'),
+    ('tools/quality_gate.py', 'log = open(logf.name, errors="replace", encoding="utf-8").read()'),
+    ('tools/rn_blanks_check.py', 'with open(path, encoding="utf-8") as f:'),
+    ('tools/win_kit_python.py', 'got = [l.strip() for l in open(pth, encoding="utf-8") if l.strip() and not l.lstrip().startswith("#")]'),
+    ('tools/win_kit_python.py', 'if os.path.isfile(vf) and open(vf, encoding="utf-8").read().strip() != version:'),
+    ('tools/win_kit_python.py', 'lines = [l.strip() for l in open(path, encoding="utf-8") if l.strip() and not l.lstrip().startswith("#")]'),
+}
 import glob as _g
 _files = sorted(_g.glob(os.path.join(_ROOT, "tools", "**", "*.py"), recursive=True)) + [os.path.join(_ROOT, "bin", "moe_cache_record.py")]
 _bad = []
@@ -560,9 +579,7 @@ for _f in _files:
         _mode = _kw.get("mode") or (_n.args[1] if len(_n.args) > 1 else None)
         if any(c in str(_mode.value if isinstance(_mode, _ast.Constant) else "") for c in "wax+"):
             continue
-        _al = _ALLOW.get(_rel)
-        _al = (_al,) if isinstance(_al, str) else (_al or ())
-        if not any(s in _lines[_n.lineno - 1] for s in _al):
+        if (_rel, _lines[_n.lineno - 1].strip()) not in _ALLOW:
             _bad.append("%s:%d" % (_rel, _n.lineno))
 check(not _bad, "TOOLS-1567: every read-only open(..., utf-8) in the tools and the record tool is on the allow-list (else it breaks on a PowerShell BOM): " + ", ".join(_bad))
 print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
