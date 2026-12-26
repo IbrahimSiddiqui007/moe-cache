@@ -88,6 +88,12 @@ FLOOR_UB_WINS = (
     # critic d76e9601 B4 (main 12-23): empty until a real run of ours against the stock twin's placement backs an entry (rule 7); the floor pins -ub to the twin's.
     # The two forecasts that stood here (lp_shape35: PC 12-19 Q4_K_M -ub 4096 vs our -ub 2048, neither arm at the twin's placement; lp_kv: items 361/613, an older KV form,
     # two dates and builds) are a staged laptop screen (LAUNCHER-1646 notes). Entry form: (flag on the planned options, record with its raw link, extra layers covered).
+    # LAUNCHER-1792: backed by the twin-pack runs of 12-26, which ran our -ub 4096 plan against both the stock twin's placement and our own plan at the twin's -ub.
+    # lp_shape35 (Qwen3.6-35B-A3B) is NOT here: its -ub 4096 plan won the whole conversation but decoded 3.7 % slower on the short turn of the 6-turn replay
+    # (bar 3 %, written before the run; about 1 GB of spill over the turns), so it waits for its next screen (LAUNCHER-1792 notes, 12-26).
+    ("lp_kv", "long-prompt mode with the f16 KV cache, a model bigger than its RAM budget (Qwen4-35B-A3B UD-Q4_K_M): our test PC (RX 9070 XT), 64k, one 58k-token request + 512 tokens, "
+              "A B S S B A n=2 per arm, auto-tune off, a screen: -ub 4096 with 27 CPU expert layers 53.3 s against plain llama-server's own plan (24, -ub 2048) 136.8 s "
+              "and our plan at -ub 2048 (26) 55.7 s, forecast", 3),
 )
 FLOOR_UB_WINS_PARKED = (
     # LAUNCHER-1646: the only plans whose -ub may sit above the stock twin's: a measured win, with its record (owner 2026-12-23: "whatever we build always has to be faster than llama.cpp").
