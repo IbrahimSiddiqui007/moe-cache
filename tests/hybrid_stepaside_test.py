@@ -59,13 +59,23 @@ hpath = os.path.join(os.path.dirname(src_path), "mc_hybrid.inl")
 h = open(hpath, encoding="utf-8").read()
 hi = h.find("bool hybrid_init(moe_cache_backend_ctx * c, state_t & s) {")
 hb = h[hi:hi + 3000]
-m5 = re.search(r"if \(!s\.gpu_dev \|\| c->gpu_failed\) \{[^}]*fprintf\(stderr, \"moe-cache: hybrid: asked for[^\"]*goes without it", hb)
+k5 = hb.find("if (!s.gpu_dev || c->gpu_failed) {")
+m5 = k5 >= 0 and re.search(r'fprintf\(stderr, "moe-cache: hybrid: asked for[^"]*goes without it', hb[k5:k5 + 1600]) is not None and "return false;" in hb[k5:k5 + 1600]
 if hi < 0 or not m5:
     fails.append("hybrid_init returns false without a line when there is no GPU device or the GPU path failed")
 # 6. the no-device reason tells the block-off case (gpu_min_tokens 0: --no-op-offload, the floor's placement) apart from no GPU at all (laptop 12-26:
 #    an RTX 4060 laptop was told "no usable GPU" when only the long-prompt block was off)
-if "s.gpu_min_tokens == 0 ?" not in hb or "long-prompt GPU block" not in hb:
+if "s.gpu_min_tokens == 0" not in hb or "long-prompt GPU block" not in hb:
     fails.append("the no-device reason does not tell 'long-prompt block off' apart from 'no usable GPU'")
+# 7. the block-off reason names the source the rule recorded (s.gpu_min_src: MOE_CACHE_GPU_MIN_TOKENS, --no-op-offload, GGML_OP_OFFLOAD_MIN_BATCH,
+#    --split-mode none) and how the device was picked (s.gpu_pick_why), never a fixed guessed list (critic 59f55ce8 F1)
+if "s.gpu_min_src" not in hb or "s.gpu_pick_why" not in hb:
+    fails.append("the no-device reason does not print the recorded source (gpu_min_src / gpu_pick_why)")
+if "llama.cpp's own placement from the floor check" in hb:
+    fails.append("the no-device reason still names a guessed cause (the floor)")
+st = open(os.path.join(os.path.dirname(src_path), "mc_state.inl"), encoding="utf-8").read()
+if 'gpu_min_src = "--split-mode none";' not in st or 'no usable GPU at that index' not in st:
+    fails.append("the --split-mode none source no longer records itself and its 'no usable GPU at that index' reason")
 
 for f in fails:
     print("FAIL:", f)
