@@ -34,7 +34,13 @@ def measured_loads(a, ls, model, ctx, kv_q8, machine, plugin, mtp, ub_asked=None
                 out.setdefault("drafts", {})[u] = m["draft_mib"]       # LAUNCHER-813: a draft measured at one -ub is used only at that -ub
                 if "draft_shared_compute_mib" in m:
                     out.setdefault("drafts_shared_compute", {})[u] = m["draft_shared_compute_mib"]       # LAUNCHER-1635: the draft's own compute if the plan turns the sharing off
-            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine") if k in m}     # LAUNCHER-1688: the plan row says when, over how many loads, whose
+            b = {k: m[k] for k in ("compute_mib", "context_mib", "compute_mib_at", "buffer_loads", "buffer_engine", "buffer_gap", "buffer_forecast") if k in m}
+            if b.get("buffer_forecast") and getattr(a, "floor_twin", False):
+                # LAUNCHER-1784: the floor's stock twin is a bound to compare against, not a load: a margin that errs high would let our plan keep MORE CPU layers
+                # (a lenient floor), so the twin plans with the other engine's raw figure. Under-counting stock's buffer puts the twin's placement on the GPU-heavy
+                # side, which makes the floor STRICTER: the safe side for never-slower (main 12-26). A real --stock start keeps the margin (it must not spill)
+                b["compute_mib"] = b["buffer_forecast"]["raw_mib"]
+                b["buffer_forecast"] = dict(b["buffer_forecast"], margin_mib=0.0, twin=True)     # LAUNCHER-1688: the plan row says when, over how many loads, whose
             if b and m.get("compute_from"):
                 b["from_build"] = m["compute_from"]           # LAUNCHER-1521: the compute buffer is another build's (same base tag) plus a margin
             if b and m.get("compute_from_kv"):

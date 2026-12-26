@@ -2552,12 +2552,22 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
                     else (f"({fb['fit_text']}; compute buffer only, the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub}; n=1 model on our PC, forecast)" if fb.get("fit_text") and not fb["fit_text"].startswith("fit-figure rule not used")
                           else f"(max of 10 % and 256 MiB; the load itself was {fb['raw_mib']:.0f} MiB at -ub {ub}" + (f"; {fb['fit_text']}" if fb.get("fit_text") else "") + ")"))
                  + ": the same llama.cpp base tag, another build of it; this build's own load replaces it")
+        elif isinstance(mbuf[ub].get("buffer_forecast"), dict):
+            _bf = mbuf[ub]["buffer_forecast"]
+            note("gpu_compute_mib", comp or 0, "forecast", f"forecast: {'the plugin' if _bf['engine'] == 'plugin' else 'plain llama-server'} {_bf['raw_mib']:.0f} MiB + {_bf['margin_mib']:.0f} MiB margin "
+                 + ("(the floor's comparison plan: no margin, so the floor errs strict) " if _bf.get("twin") else
+                    "(this engine has no load of its own here yet, and another engine's compute buffer is not this one's: the margin is a rule of ours over the largest gap "
+                    "between the two engines in our PC's records, plain llama-server +404 MiB / +73 % over the plugin, Qwen3.6-35B-A3B 64k -ub 2048, n=1) ")
+                 + "; this engine's first load replaces it")
         else:
             _mb = mbuf[ub]
             _over = (f"the largest of the last {min(_mb['buffer_loads'], 8)} loads" if isinstance(_mb.get("buffer_loads"), int) and _mb["buffer_loads"] > 1 else "a recorded load")
             note("gpu_compute_mib", comp or 0, "measured", f"llama-server's compute buffer at -ub {ub} and this context: {_over}"
                  + (f", measured {_mb['compute_mib_at']}" if _mb.get("compute_mib_at") else "")
-                 + ({"stock": ", from plain llama-server's loads (this engine has none yet)", "plugin": ", from the plugin's loads (this engine has none yet)"}.get(_mb.get("buffer_engine"), "")
+                 + (({"stock": ", from plain llama-server's loads", "plugin": ", from the plugin's loads"}.get(_mb.get("buffer_engine"), "")
+                     + (f" plus the gap measured between the two engines here ({_mb['buffer_gap']['mib']:+.0f} MiB, the largest of {_mb['buffer_gap']['n']} pair(s), "
+                        f"at context {_mb['buffer_gap']['ctx']} -ub {_mb['buffer_gap']['ub']})" if isinstance(_mb.get("buffer_gap"), dict) else "")
+                     + " (this engine has none yet)")
                     if _mb.get("buffer_engine") else "")
                  + " (or the size a failed load asked for)")
     elif loop_compact and (ub <= LOOP_COMPACT_MAX_UB or loop_compact_over):
