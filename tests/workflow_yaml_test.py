@@ -80,7 +80,8 @@ if have_yaml:
     # the check itself catches a gate that would pass a skipped job
     for broken, what in ((q.replace("    if: always()\n", "", 1), "no if: always()"),
                          (q.replace('[ "${{ needs.quick-cpp.result }}" = success ] && ', "", 1), "a need's result not checked"),
-                         (q.replace("needs: [quick-cpp, quick-tests]", "needs: [quick-cpp]", 1), "a job left out of needs"),
+                         (q.replace("needs: [quick-cpp, quick-tests, quick-py38]", "needs: [quick-cpp]", 1), "a job left out of needs"),
+                         (q.replace("needs: [quick-cpp, quick-tests, quick-py38]", "needs: [quick-cpp, quick-tests]", 1), "quick-py38 left out of needs"),
                          (q.replace(' "${{ needs.quick-tests.outputs.sha_3 }}"', "", 1), "a shard's commit not compared")):
         ok = broken != q and bool(quick_gate_problems(broken))
         print(("  ok   " if ok else "  FAIL ") + "the quick-gate check refuses a quick.yml with " + what)

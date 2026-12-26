@@ -135,8 +135,36 @@ jobs:
           REQUIRE_NODE: "1"       # AUD-094: ui_test skips its JavaScript checks without node; the script then runs tests/require_node_test.py, which fails instead
         run: tools/run_quick_tests.sh --shard ${{ matrix.shard }}/3
 
+  # TOOLS-1780 (critic G1): the launcher supports Python 3.8+ (README, bin/moe_cache.py docstring) but every other job runs a newer Python, so a line that only parses on 3.12+
+  # (an f-string that reuses its own quote inside {}, a match statement ...) passed CI and broke the launcher on 3.8-3.11. This job byte-compiles the shipped Python with a real 3.8.
+  quick-py38:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.tested.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Record the commit this job tests
+        id: tested
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.8"
+
+      - name: Every shipped .py compiles on Python 3.8
+        shell: bash
+        run: |
+          python --version
+          python -c "import sys; assert sys.version_info[:2] == (3, 8), sys.version"
+          python -m compileall -q bin planner tools tests packaging
+
   quick:
-    needs: [quick-cpp, quick-tests]
+    needs: [quick-cpp, quick-tests, quick-py38]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -147,9 +175,10 @@ jobs:
         id: check
         shell: bash
         run: |
-          echo "quick-cpp: ${{ needs.quick-cpp.result }}, quick-tests (3 shards): ${{ needs.quick-tests.result }}"
-          [ "${{ needs.quick-cpp.result }}" = success ] && [ "${{ needs.quick-tests.result }}" = success ] || { echo "FAIL: a quick job did not pass"; exit 1; }
+          echo "quick-cpp: ${{ needs.quick-cpp.result }}, quick-tests (3 shards): ${{ needs.quick-tests.result }}, quick-py38: ${{ needs.quick-py38.result }}"
+          [ "${{ needs.quick-cpp.result }}" = success ] && [ "${{ needs.quick-tests.result }}" = success ] && [ "${{ needs.quick-py38.result }}" = success ] || { echo "FAIL: a quick job did not pass"; exit 1; }
           a="${{ needs.quick-cpp.outputs.sha }}"
+          [ -n "$a" ] && [ "${{ needs.quick-py38.outputs.sha }}" = "$a" ] || { echo "FAIL: quick-cpp tested '$a' but quick-py38 reported '${{ needs.quick-py38.outputs.sha }}'"; exit 1; }
           for s in "${{ needs.quick-tests.outputs.sha_1 }}" "${{ needs.quick-tests.outputs.sha_2 }}" "${{ needs.quick-tests.outputs.sha_3 }}"; do
             [ -n "$a" ] && [ "$s" = "$a" ] || { echo "FAIL: quick-cpp tested '$a' but a shard reported '$s' (empty = the shard did not report)"; exit 1; }
           done
