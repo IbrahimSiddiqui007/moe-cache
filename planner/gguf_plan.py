@@ -1947,6 +1947,20 @@ def gpu_fixed_weights_bytes(lay, skip_mtp=False):
 # (then the trim keeps one layer fewer to give the block this much); there is none yet, so the twin's placement without the block is the default.
 BLOCK_HEADROOM_MIN_MIB = 128
 FLOOR_BLOCK_WINS = ()
+# LAUNCHER-1728: under the floor the long-prompt block runs only when the slack left after llama.cpp's GPU layers holds at least this share of the block's full
+# room; a smaller slack splits the block into many parts. Forecast, one PC run each (upload-1, RX 9070 XT, Qwen3.6-35B-A3B 64k, 58k prompt, kit cb8e82e5): about
+# 400 MiB of a 1161 MiB block split it into 17 parts and the prompt ran 41 % slower than with the block off. The share is set by the A B C D re-check
+# (spec_floor_block_slack); MOE_CACHE_FLOOR_BLOCK_SHARE (0..1) overrides it, 0 = the old rule (only the 128 MiB headroom).
+FLOOR_BLOCK_PAYS_SHARE = 0.5
+
+
+def floor_block_pays_share():
+    v = os.environ.get("MOE_CACHE_FLOOR_BLOCK_SHARE", "").strip()
+    try:
+        f = float(v) if v else FLOOR_BLOCK_PAYS_SHARE
+    except ValueError:
+        return FLOOR_BLOCK_PAYS_SHARE
+    return min(1.0, max(0.0, f)) if math.isfinite(f) else FLOOR_BLOCK_PAYS_SHARE
 BLOCK_FULL_CTX = 32768
 BLOCK_MIN_WEIGHT_SHARE = 0.25
 
@@ -2621,11 +2635,14 @@ def tune(path, ctx=8192, free=None, kv_q8=False, want_cache=True, reserve_gb=0.5
             slack_mib = max(0, int((no_blk_room - used_exp) // MiB))
             n_cpu_moe = fit_lay["n_layers"] - gpu_no_blk
             block_cap = max(64, slack_mib)      # never 0: 0 means uncapped (the full block), an OOM risk on Windows AMD/Intel; with under 256 MiB of slack the block is tiny but capped (PREFILL-1640 L1, critic)
-            if floor_on and slack_mib < BLOCK_HEADROOM_MIN_MIB and not FLOOR_BLOCK_WINS:
+            pays_mib = int(floor_block_pays_share() * block // MiB)           # LAUNCHER-1728: a block split into many parts costs more than it gives
+            if floor_on and slack_mib < max(BLOCK_HEADROOM_MIN_MIB, pays_mib) and not FLOOR_BLOCK_WINS:
                 floor_block_off = True          # B1: a cap under the plugin's headroom is a block that never runs on the GPU: no block, said in the floor line
                 block_cap = 0
-                why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); "
-                           f"the {slack_mib} MiB left is under the plugin's {BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off")
+                why.append(f"LAUNCHER-1646 floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); "
+                           + (f"the {slack_mib} MiB left is under the plugin's {BLOCK_HEADROOM_MIN_MIB} MiB block headroom, so the long-prompt GPU block is off" if slack_mib < BLOCK_HEADROOM_MIN_MIB else
+                              f"the {slack_mib} MiB left is under {pays_mib} MiB ({floor_block_pays_share():.0%} of the block's {int(block // MiB)} MiB room), where the block would be split "
+                              f"into many parts and run slower than without it (LAUNCHER-1728, one PC run, forecast), so the long-prompt GPU block is off"))
             else:
                 why.append(f"never-slower floor: kept {gpu_no_blk} GPU expert layers as plain llama.cpp's own plan does (+{gpu_no_blk - cur_gpu} vs the block reserve); the long-prompt block gets the leftover {slack_mib} MiB" if floor_on else
                            f"no-layer-loss rule (MOE_CACHE_PREFILL_NO_LAYER_LOSS=1): kept {gpu_no_blk} GPU expert layers (+{gpu_no_blk - cur_gpu} vs block reserve); leftover block slack {slack_mib} MiB")
