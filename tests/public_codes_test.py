@@ -31,6 +31,7 @@ DOC_PATTERNS = PATTERNS + [("test-runner name", re.compile(r"(?i)" + CHAIN_OK + 
 DOC_GLOBS = ["README.md", "CHANGELOG.md", "docs/**", "rust/**/*.md", "rust/**/*.json"]
 PY_GLOBS = ["bin/*.py", "planner/*.py"]
 C_GLOBS = ["src/*"]
+PRINTED_JSON = {"planner/never_list.json": ("title", "loss")}     # data files whose fields the launcher prints (the never-list notes and the auto-tune's "not tried" line); "source" (our row code) is not printed
 KIT_SCRIPT = "tools/make_windows_kit.sh"     # its `cp ... "$K/tools/"` line is the list of tools the Windows kit ships (no manifest file)
 TOOL_REF = re.compile(r"\btools/[A-Za-z0-9_./-]+\.(?:py|sh|ps1)\b")
 
@@ -220,7 +221,26 @@ def find_bad(root=ROOT):
         scan(f, py_strings(src) if f.endswith(".py") else script_text(src, ps1=f.endswith(".ps1")))
     for f in tracked(C_GLOBS, root):
         scan(f, c_strings(open(os.path.join(root, f), encoding="utf-8", errors="replace").read()))
+    for f, keys in PRINTED_JSON.items():
+        p = os.path.join(root, f)
+        if not os.path.exists(p):
+            bad.append(f"{f}: missing (the printed never-list fields cannot be checked: update PRINTED_JSON)")
+            continue
+        scan(f, json_printed(open(p, encoding="utf-8").read(), keys))
     return bad
+
+
+def json_printed(text, keys):
+    """(line, value) of each string field named in keys, from a JSON file written one key per line (as never_list.json is); the JSON must parse, so a broken file is not
+    a silent pass."""
+    import json
+    json.loads(text)
+    out = []
+    for i, l in enumerate(text.split("\n")):
+        m = re.match(r'\s*"(' + "|".join(map(re.escape, keys)) + r')"\s*:\s*"((?:[^"\\]|\\.)*)"', l)
+        if m:
+            out.append((i + 1, json.loads('"' + m.group(2) + '"')))
+    return out
 
 
 def self_test():
@@ -241,6 +261,9 @@ def self_test():
     doc = lambda s: [m.group() for kind, rx in DOC_PATTERNS if kind == "test-runner name" for m in rx.finditer(s)]
     want(doc("lost the night chain of 2026-11-07") == ["chain"] and doc("a restart before a chain removed a drift") == ["chain"], "a bare 'chain' in docs is caught")
     want(doc("the add chain after its last expert, the sampler chain, a toolchain, chain-of-thought") == [], "an add chain, a sampler chain and toolchain are not the runner")
+    js = '{\n "rows": [\n  {\n   "title": "a plain name",\n   "loss": "decode -28 %",\n   "source": "PREFILL-185"\n  }\n ]\n}'
+    want(json_printed(js, ("title", "loss")) == [(4, "a plain name"), (5, "decode -28 %")], "the printed fields of a data file are read, its source code is not")
+    want([k for _, v in json_printed(js.replace("a plain name", "see LAUNCHER-1133"), ("title",)) for k, _ in hits(v)] == ["row code"], "a code in a printed field is caught")
     kit = 'cp "$X"/tools/*.ps1 "$X"/tools/a.py "$K/tools/"\n  cp "$X"/tools/b.py \\\n     "$X"/tools/c.py "$K/tools/"'
     want(kit_globs(kit) == ["tools/*.ps1", "tools/a.py", "tools/b.py", "tools/c.py"], "every cp line into the kit's tools folder is read, a continued one whole")
     for bad_kit, what in (('cp "$SRC"/tools/a.py "$K/tools/"', "a renamed source variable"), ('cp x "$K/bin/"', "no cp line into the kit's tools folder")):

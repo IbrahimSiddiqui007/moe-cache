@@ -986,7 +986,7 @@ check("mtp" in at.locked_dims(_ty.SimpleNamespace(**dict(vars(_a), exact=True)),
 check("threads" in at.locked_dims(_ty.SimpleNamespace(**dict(vars(_a), leave_room=True)), ["m.gguf"], {}, engine="stock"), "--leave-room locks the thread count")
 check(not any(c.id.startswith("t") for c in at.build_candidates(["llama-server"], [], _lk, 65536, None, threads=3)), "fewer than 4 threads: no thread candidate")
 _k, _o = mc.never_filter(_c, {"backend": "vulkan", "model": "dense", "ctx": 131072})
-check("mtp" not in [c.id for c in _k] and any("LAUNCHER-1133" in x for x in _o), "dense at 128k: the MTP candidate is vetoed by the never-list")
+check("mtp" not in [c.id for c in _k] and any("(MTP drafting on a dense model at 128k and up)" in x for x in _o), "dense at 128k: the MTP candidate is vetoed by the never-list")
 _k, _o = mc.never_filter(_c, {"backend": "vulkan", "model": "dense", "ctx": 65536})
 check("mtp" not in [c.id for c in _k], "dense at 64k: the MTP candidate is vetoed too (DEFAULTS-1613: the MTP row is on, the launcher keeps MTP off on a dense model, so the tuner does too)")
 _saved = {k: os.environ.pop(k, None) for k in ("MOE_CACHE_TUNE_MTP", "MOE_CACHE_TUNE_THREADS")}
