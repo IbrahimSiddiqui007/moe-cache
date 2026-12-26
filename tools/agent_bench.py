@@ -274,7 +274,7 @@ def _key_for(url):
         return ""
     kf = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "moe-cache", "api.key")
     try:
-        with open(kf, encoding="utf-8") as f:
+        with open(kf, encoding="utf-8-sig") as f:
             k = f.read().strip()
         print(f"the server wants an API key: using moe-cache's stored key ({kf})", flush=True)
         return k
@@ -284,7 +284,7 @@ def _key_for(url):
 
 
 def replay(a):
-    with open(a.session, encoding="utf-8") as f:
+    with open(a.session, encoding="utf-8-sig") as f:
         s = json.load(f)
     reqs = [e for e in s["requests"] if a.all_requests or "recorded" in e]
     sched = _schedule(reqs)
@@ -402,7 +402,7 @@ def print_summary(out):
 
 
 def show(a):
-    with open(a.file, encoding="utf-8") as f:
+    with open(a.file, encoding="utf-8-sig") as f:
         s = json.load(f)
     if "summary" in s:
         print_summary(s); return
@@ -423,7 +423,7 @@ def table(a):
     print("|---|---|---|---|---|---|---|")
     groups = {}
     for fn in a.files:
-        with open(fn, encoding="utf-8") as f:
+        with open(fn, encoding="utf-8-sig") as f:
             o = json.load(f)
         s = o["summary"]
         sess = (o.get("name") or "").split(":")[0]

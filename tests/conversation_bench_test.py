@@ -515,5 +515,13 @@ with tempfile.TemporaryDirectory() as bomd:
     open(op, "wb").write(json.dumps(["hello", {"text": "w\u00f6rld"}]).encode("utf-8"))
     sb, sp = cb.load_script(bp), cb.load_script(op)
     check(sb == sp and sb[0]["text"] == "hello" and sb[1]["text"] == "w\u00f6rld", "TOOLS-1567: a --script file with a UTF-8 BOM loads the same as one without (utf-8-sig)")
+# TOOLS-1567 guard: no INPUT read of a JSON file or a prompt file in the bench tools uses plain utf-8 (a PowerShell BOM would break it or ride into the prompt)
+import glob as _g, re as _re
+_bad = []
+for _f in sorted(_g.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "*.py"))) + [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "moe_cache_record.py")]:
+    for _n, _l in enumerate(open(_f, encoding="utf-8"), 1):
+        if _re.search(r'json\.load\(open\([^)]*encoding="utf-8"\)\)', _l) or _re.search(r'open\(a\.(prompt_file|file|files?|runs|env)\b[^)]*encoding="utf-8"\)', _l):
+            _bad.append("%s:%d" % (os.path.basename(_f), _n))
+check(not _bad, "TOOLS-1567: no bench input read uses plain utf-8 (a BOM would break it): " + ", ".join(_bad))
 print("conversation bench test (all): " + ("PASS" if not fails else f"FAIL ({len(fails)})"))
 sys.exit(1 if fails else 0)

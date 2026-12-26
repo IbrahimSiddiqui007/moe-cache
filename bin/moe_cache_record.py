@@ -1450,8 +1450,8 @@ def cmd_monitor(a):
 
 
 def cmd_assemble(a):
-    env = json.load(open(a.env, encoding="utf-8")) if a.env else collect_environment(a.model, a.llama_server, backend=a.backend, model_url=a.model_url, hash_model=a.hash_model)
-    raw = json.load(open(a.runs, encoding="utf-8"))
+    env = json.load(open(a.env, encoding="utf-8-sig")) if a.env else collect_environment(a.model, a.llama_server, backend=a.backend, model_url=a.model_url, hash_model=a.hash_model)
+    raw = json.load(open(a.runs, encoding="utf-8-sig"))
     runs = []
     counts = {}
     for r in raw:
@@ -1459,9 +1459,9 @@ def cmd_assemble(a):
         counts[arm] = counts.get(arm, 0) + 1
         mon = r.get("monitor")
         if isinstance(mon, str):
-            mon = json.load(open(mon, encoding="utf-8"))
+            mon = json.load(open(mon, encoding="utf-8-sig"))
         runs.append(run_entry(arm, r.get("index", counts[arm]), r, mon))
-    prompt = open(a.prompt_file, encoding="utf-8").read() if a.prompt_file else None
+    prompt = open(a.prompt_file, encoding="utf-8-sig").read() if a.prompt_file else None
     proto = {"arms": sorted(counts), "order": a.order, "runs_per_arm": max(counts.values()) if counts else NR, "prompt_set": nr(a.prompt_set),
              "prompt_sha256": sha256_text(prompt)[:16] if prompt else NR, "prompt_tokens": nr(a.prompt_tokens), "n_predict": nr(a.n_predict), "temperature": a.temperature,
              "seed": a.seed, "sampler": nr(a.sampler)}
@@ -1522,7 +1522,7 @@ def main(argv=None):
         return cmd_monitor(a)
     if a.cmd == "assemble":
         return cmd_assemble(a)
-    rec = json.load(open(a.record, encoding="utf-8"))
+    rec = json.load(open(a.record, encoding="utf-8-sig"))
     if a.cmd == "validate":
         sch = load_schema()
         if not sch:
