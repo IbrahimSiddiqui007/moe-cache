@@ -57,9 +57,17 @@ def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
         import vram_watch as vw
         if not rr.enabled():
             return
-        gpu = (b or {}).get("gpu") or {}
+        by_dev = (b or {}).get("gpu_by_dev") or {}
+        dev_id = real_room.get("gpu_dev")
+        if dev_id and dev_id in by_dev:
+            gpu = by_dev[dev_id]                       # only the card llama-server is placed on: an iGPU's buffers are not in its dedicated counter
+        elif len(by_dev) == 1:
+            gpu = next(iter(by_dev.values()))          # one GPU device holds buffers: that is the card
+        else:
+            gpu = {} if by_dev else ((b or {}).get("gpu") or {})
         if ded is None or not gpu:
-            say("moe-cache: GPU demand: not judged for this start (llama.cpp's buffer lines were not seen)", err=True)
+            why = ("llama.cpp's buffers sit on several GPUs and the planned one is not among them" if len(by_dev) > 1 else "llama.cpp's buffer lines were not seen")
+            say(f"moe-cache: GPU demand: not judged for this start ({why})", err=True)
             return
         expected, held = float(sum(gpu.values())), float(ded)
         over = rr.demand_overhead(cache_dir, dev)

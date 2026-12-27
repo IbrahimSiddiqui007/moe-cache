@@ -92,6 +92,20 @@ check(said == [] and dem(d0) == {} and "demand_mib" not in st and not os.path.ex
 said, st = watch(d0, 12392.7, BUF6, real_room_env="")
 check(said == [] and dem(d0) == {} and "demand_mib" not in st, "without MOE_CACHE_REAL_ROOM=1 (the default): the same nothing")
 
+print("an iGPU listed beside the card (our test PC: Vulkan0 = the iGPU, Vulkan1 = the card): only the planned device's buffers count")
+BUF7_IGPU = [l.replace("Vulkan0", "Vulkan1") for l in BUF7] + ["load_tensors:        Vulkan0 model buffer size =   600.00 MiB"]
+dg = os.path.join(TMP, "igpu")
+said, st = watch(dg, 12636.8, BUF7_IGPU, real_room=state(gpu_dev="Vulkan1"))
+check(not any("GPU spill at load" in x for x in said) and abs(st.get("demand_mib", 0) - 12417.1) < 0.5,
+      f"the card is Vulkan1, the iGPU holds 600 MiB on Vulkan0: the clean 7-layer start stays clean, its ask is the card's 12417.1 MiB ({said}, {st.get('demand_mib')})")
+dg2 = os.path.join(TMP, "igpu_unknown")
+said, st = watch(dg2, 12636.8, BUF7_IGPU, real_room=state())
+check(said == ["moe-cache: GPU demand: not judged for this start (llama.cpp's buffers sit on several GPUs and the planned one is not among them)"] and dem(dg2) == {},
+      f"buffers on two GPUs and the planned device not known: not judged, one line, nothing learned ({said})")
+dg3 = os.path.join(TMP, "igpu_one")
+said, st = watch(dg3, 12392.7, [l.replace("Vulkan0", "Vulkan1") for l in BUF6], real_room=state())
+check(any("GPU spill at load" in x for x in said), f"one GPU device holds every buffer (device not stashed): it is judged as the card ({said[:1]})")
+
 print("no buffer lines (or no GPU buffer, or no reading): nothing is judged, one line")
 d1 = os.path.join(TMP, "nobuf")
 said, st = watch(d1, 12392.7, ["load_tensors: offloaded 41/41 layers to GPU"])

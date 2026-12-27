@@ -450,11 +450,14 @@ def parse_load_buffers(lines):
             off = (int(m.group(1)), int(m.group(2)))
     if not last:
         return None
-    gpu, cpu = {}, {}
+    gpu, cpu, by_dev = {}, {}, {}
     for (dev, kind), mib in last.items():
-        tgt = cpu if re.match(r"(CPU|HOST)", dev, re.I) or "host" in dev.lower() else gpu
+        host = re.match(r"(CPU|HOST)", dev, re.I) or "host" in dev.lower()
+        tgt = cpu if host else gpu
         tgt[kind] = tgt.get(kind, 0.0) + mib
-    return {"gpu": gpu, "cpu": cpu, "offloaded": off}
+        if not host:
+            by_dev.setdefault(dev, {})[kind] = by_dev.get(dev, {}).get(kind, 0.0) + mib     # per GPU device (an iGPU may be listed beside the card: Vulkan0 = iGPU on our test PC)
+    return {"gpu": gpu, "cpu": cpu, "offloaded": off, "gpu_by_dev": by_dev}
 
 
 def _flag(cmd, *names):
