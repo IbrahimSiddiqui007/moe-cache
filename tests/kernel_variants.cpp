@@ -174,7 +174,7 @@ static TGT void iq3xxs(int n, float * s, size_t, const void * vx, size_t, const 
 struct traits_cpu { void (*from_float)(const float *, void *, int64_t); dot_fn vec_dot; int vec_dot_type; int64_t nrows; };
 struct Variant { const char * name; dot_fn fn; };
 
-// ---- moe-cache patch 0116 (ENGINE-1757): AVX-512 Q4_K / Q6_K / IQ4_XS / MXFP4 kernels inside llama.cpp's CPU library ----
+// ---- moe-cache patch 0118 (ENGINE-1757): AVX-512 Q4_K / Q6_K / IQ4_XS / MXFP4 kernels inside llama.cpp's CPU library ----
 // The library picks one kernel per type at first use and reads GGML_K_AVX512 then. To check every kernel, three private copies of the
 // CPU library are loaded (a copy is a separate instance with its own state): GGML_K_AVX512=0 (the AVX2 kernel), =ymm and =zmm.
 // Every dot of the ymm and zmm copies must equal the AVX2 copy's bit for bit, and each forced copy must report it really runs that
@@ -184,7 +184,7 @@ static int k512_section(const std::string & cpu_path, void * hc, size_t (*row_si
                         size_t (*q_chunk)(int, const float *, void *, int64_t, int64_t, int64_t, const float *), bool check_only) {
     auto st0 = (int (*)(int)) dlsym(hc, "ggml_cpu_k512_state");
     if (!st0) {
-        printf("k512: this CPU library has no patch 0116 AVX-512 kernels (no patch, or a CPU variant built without AVX-512 F/BW/VL/VNNI): skipped\n");
+        printf("k512: this CPU library has no patch 0118 AVX-512 kernels (no patch, or a CPU variant built without AVX-512 F/BW/VL/VNNI): skipped\n");
         return 0;
     }
     if (!(__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vnni"))) {
