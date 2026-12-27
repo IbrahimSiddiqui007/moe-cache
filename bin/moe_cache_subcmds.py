@@ -831,7 +831,7 @@ def room_cmd(argv):
     if a.reset:
         print(f"forgot {rr.reset_learned(_mc.CACHE_DIR)} file(s) in {_mc.CACHE_DIR}")
         return 0
-    print("learning is OFF (opt-in: MOE_CACHE_REAL_ROOM=1 turns it on; MOE_CACHE_LEARN_ROOM=0 turns it off again)" if not rr.enabled() else "learning is on (opt-in MOE_CACHE_REAL_ROOM=1; MOE_CACHE_LEARN_ROOM=0 turns it off)")
+    print("learning is OFF (MOE_CACHE_REAL_ROOM=0 or MOE_CACHE_LEARN_ROOM=0 is set; unset it to turn it on)" if not rr.enabled() else "learning is on (the default; MOE_CACHE_REAL_ROOM=0 or MOE_CACHE_LEARN_ROOM=0 turns it off)")
     print("\n".join(rr.learned_text(_mc.CACHE_DIR)))
     try:
         lines = rr.now_text()           # LAUNCHER-1725: the DXGI budget beside the counters' room (Windows only)

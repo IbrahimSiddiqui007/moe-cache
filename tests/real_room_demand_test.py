@@ -132,8 +132,11 @@ os.environ["MOE_CACHE_LEARN_ROOM"] = "0"
 check(rr.demand_room(dof, DEV, 13993, 1127, CFG, now=T0 + 60) is None and rr.demand_learn(dof, DEV, 13998, 12966, 1100, 280, 1127, CFG, now=T0 + 120) is False,
       "MOE_CACHE_LEARN_ROOM=0: nothing is read or written")
 del os.environ["MOE_CACHE_LEARN_ROOM"]
+os.environ["MOE_CACHE_REAL_ROOM"] = "0"
+check(rr.demand_room(dof, DEV, 13993, 1127, CFG, now=T0 + 60) is None, "MOE_CACHE_REAL_ROOM=0: not used")
 del os.environ["MOE_CACHE_REAL_ROOM"]
-check(rr.demand_room(dof, DEV, 13993, 1127, CFG, now=T0 + 60) is None, "without MOE_CACHE_REAL_ROOM=1 (the default): not used")
+check(rr.demand_room(dof, DEV, 13993, 1127, CFG, now=T0 + 60) is not None, "unset (the default since the flip): used")
+os.environ["MOE_CACHE_REAL_ROOM"] = "0"
 os.environ["MOE_CACHE_REAL_ROOM"] = "1"
 
 # --- a damaged store is ignored and replaced ---

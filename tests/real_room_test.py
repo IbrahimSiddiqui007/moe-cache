@@ -227,9 +227,11 @@ a4, s4 = stage(SM())
 check(abs(a4.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and not mc.REAL_ROOM.get("device") and not any("before the card paged" in x for x in s4), "F4: MOE_CACHE_LEARN_ROOM=0: the learned ceiling is ignored, no watcher device (the pre-load room stays)")
 del os.environ["MOE_CACHE_LEARN_ROOM"]
 
-# --- default off (owner 2026-11-25): without MOE_CACHE_REAL_ROOM=1 nothing learned or measured is used; the plan's room is the pre-load room ---
+# --- off with MOE_CACHE_REAL_ROOM=0 (on by default since the LAUNCHER-1839 flip): nothing learned or measured is used; the plan's room is the pre-load room ---
 del os.environ["MOE_CACHE_REAL_ROOM"]
-check(not rr.enabled(), "default: real-room learning is off")
+check(rr.enabled(), "default: real-room learning is on")
+os.environ["MOE_CACHE_REAL_ROOM"] = "0"
+check(not rr.enabled(), "MOE_CACHE_REAL_ROOM=0: real-room learning is off")
 check(mc.measured_need(mdl, ctx, ("q4_0", "q4_0"), 512) is None, "default off: a stored measurement is not used")
 mc.CACHE_DIR = os.path.join(TMP, "f4_cache")      # holds a learned ceiling of 12000 MiB (stored above)
 a4b, s4b = stage(SM())

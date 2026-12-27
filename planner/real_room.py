@@ -144,7 +144,8 @@ def enabled(env=None):
     (and MOE_CACHE_LEARN_ROOM is not 0, which still turns it off). By default none of it is read, written or used and the plan's GPU room is the pre-load room of LAUNCHER-1133
     (a separate, stateless step that stays)."""
     e = os.environ if env is None else env
-    return e.get("MOE_CACHE_REAL_ROOM", "") == "1" and e.get("MOE_CACHE_LEARN_ROOM", "") != "0"
+    off = ("0", "false", "no", "off")
+    return e.get("MOE_CACHE_REAL_ROOM", "").strip().lower() not in off and e.get("MOE_CACHE_LEARN_ROOM", "").strip().lower() not in off      # ON by default (owner's word + A B B A, LAUNCHER-1839); either set to 0 turns it off
 
 
 def room_ceiling_info(cache_dir, device, now=None):

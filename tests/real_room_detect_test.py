@@ -89,8 +89,10 @@ d0 = os.path.join(TMP, "off")
 said, st = watch(d0, 12392.7, BUF6, learn="0")
 check(said == [] and dem(d0) == {} and "demand_mib" not in st and not os.path.exists(rr._store_file(d0)),
       "MOE_CACHE_LEARN_ROOM=0: no line, no record, no stash")
-said, st = watch(d0, 12392.7, BUF6, real_room_env="")
-check(said == [] and dem(d0) == {} and "demand_mib" not in st, "without MOE_CACHE_REAL_ROOM=1 (the default): the same nothing")
+said, st = watch(d0, 12392.7, BUF6, real_room_env="0")
+check(said == [] and dem(d0) == {} and "demand_mib" not in st, "MOE_CACHE_REAL_ROOM=0: the same nothing")
+said, st = watch(os.path.join(TMP, "default_on"), 12392.7, BUF6, real_room_env="")
+check(any("GPU spill at load" in x for x in said), f"unset (the default since the flip): it runs ({said[:1]})")
 
 print("an iGPU listed beside the card (our test PC: Vulkan0 = the iGPU, Vulkan1 = the card): only the planned device's buffers count")
 BUF7_IGPU = [l.replace("Vulkan0", "Vulkan1") for l in BUF7] + ["load_tensors:        Vulkan0 model buffer size =   600.00 MiB"]
