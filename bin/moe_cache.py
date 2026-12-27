@@ -3595,17 +3595,42 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
     --checkpoint-min-step (8192), so in a conversation of short requests no checkpoint survives behind the last ~8k tokens and an edit further back reads the
     whole prompt again (server-context.cpp 2983-3018). --checkpoint-min-step 0 with 32 checkpoints kept them: an edit 12 requests back re-read 15,239 instead
     of 53,119 tokens (Qwen3.8-27B, 64k) and 29,519 instead of 102,393 (Qwen3.6-35B-A3B, 128k); the requests in between read the same tokens in every arm.
-    -> dict(n, each, mib, source, line, args) or None when it does not apply (not a model with checkpoints, a server without the flag, your own
-    --ctx-checkpoints / --checkpoint-min-step / MOE_CACHE_CKPT, or off). The fit: n = how many checkpoints of `each` MiB fit in the RAM left after the
+    -> dict(n, each, mib, source, line, args[, user]) or None when it does not apply (not a model with checkpoints, a server without the flag, BOTH
+    your own count (--ctx-checkpoints / MOE_CACHE_CKPT) and your own --checkpoint-min-step, or off). LAUNCHER-1848: your count alone keeps ours min
+    step 0 (user="count"); your min step alone keeps our fitted count (user="step"). The fit: n = how many checkpoints of `each` MiB fit in the RAM left after the
     model file and STOCK_HEADROOM (half of avail - size - STOCK_HEADROOM), or in 1/DEEP_CKPT_SHARE of avail when that is less; at most DEEP_CKPT_MAX; under DEEP_CKPT_MIN = None."""
     if off:
         return None
-    if arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is not None or arg_after(list(extra), "--checkpoint-min-step") is not None:
-        return None
-    if str(os.environ.get("MOE_CACHE_CKPT", "")).isdigit():
+    # LAUNCHER-1848 (rule 8, main 12-27): a user who sets only the count asked only for the count, and one who sets only the spacing only for the
+    # spacing; the other value stays ours. Before, either flag (or MOE_CACHE_CKPT) dropped the whole pair, so a user's --ctx-checkpoints 8 silently
+    # ran llama.cpp's min step 8192 (PC n1228ckpt1848: 'max = 8, min spacing = 8192').
+    user_n = arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints")
+    env_n = str(os.environ.get("MOE_CACHE_CKPT", "")).strip()
+    n_src = "--ctx-checkpoints" if user_n is not None else ("MOE_CACHE_CKPT" if env_n.isdigit() else None)
+    user_n = user_n if user_n is not None else (env_n if env_n.isdigit() else None)
+    user_step = arg_after(list(extra), "--checkpoint-min-step")
+    if user_n is not None and user_step is not None:
         return None
     if not help_text or "--checkpoint-min-step" not in str(help_text):
         return None
+    if user_n is not None:
+        if not re.fullmatch(r"[0-9]+", str(user_n)) or int(user_n) <= 0:
+            return None
+        n = int(user_n)
+        try:
+            planner_path()
+            import gguf_plan
+            one = gguf_plan.ckpt_bytes(model, kv_q8=False, tokens=int(ctx) if ctx else None)
+        except Exception:
+            one = None
+        each = one / 2**20 if one else 0.0
+        mib = int(n * each + 0.999) if each else 0
+        size_txt = f", about {each:.0f} MiB each = {mib / 1024:.2f} GiB of host RAM kept free for them" if each else ""
+        line = (f"moe-cache: context checkpoints: {n} (yours, {n_src}), min step 0 (ours: llama.cpp's own 8192 would thin them so an edit far back is "
+                f"read again from the start; --checkpoint-min-step after -- sets yours){size_txt}; --no-deep-checkpoints turns ours off")
+        return {"n": n, "each": each, "mib": mib, "source": f"your {n_src}", "line": line, "user": "count",
+                # MOE_CACHE_CKPT is a count no flag carries yet (agent_stage reads it only in agent mode): pass it here so it holds in every mode
+                "args": (["--ctx-checkpoints", str(n)] if n_src == "MOE_CACHE_CKPT" else []) + ["--checkpoint-min-step", "0"]}
     try:
         planner_path()
         import gguf_plan
@@ -3625,6 +3650,10 @@ def deep_ckpt_plan(model, ctx, extra, size, avail, help_text, *, agent=False, of
     if n < DEEP_CKPT_MIN:
         return None
     mib = int(n * each + 0.999)
+    if user_step is not None:
+        line = (f"moe-cache: context checkpoints: {n} (ours, fitted to {room / 1024:.1f} GiB = {source}), min step {user_step} (yours, --checkpoint-min-step), "
+                f"about {each:.0f} MiB each = {mib / 1024:.2f} GiB; --ctx-checkpoints after -- sets yours, --no-deep-checkpoints turns ours off")
+        return {"n": n, "each": each, "mib": mib, "source": source, "line": line, "args": ["--ctx-checkpoints", str(n)], "user": "step"}
     line = (f"moe-cache: context checkpoints: {n} kept deep (--ctx-checkpoints {n} --checkpoint-min-step 0, so an edit far back in a conversation is not "
             f"read again from the start), about {each:.0f} MiB each = {mib / 1024:.2f} GiB, fitted to {room / 1024:.1f} GiB = {source} "
             f"(the server's memory {avail / 2**30:.1f} GiB, measured at start); --no-deep-checkpoints turns it off")
@@ -3654,10 +3683,11 @@ def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
     if plan:
         extra += plan["args"]
         a.deep_ckpt = plan
-        a.deep_ckpt_row = (plan["n"], "probe", f"{plan['n']} x about {plan['each']:.0f} MiB, fitted to {plan['source']} (the server's memory, measured at start)")
+        a.deep_ckpt_row = ((plan["n"], "user", f"{plan['n']} (yours), min step 0 (ours)") if plan.get("user") == "count" else
+                           (plan["n"], "probe", f"{plan['n']} x about {plan['each']:.0f} MiB, fitted to {plan['source']} (the server's memory, measured at start)"))
         say(plan["line"])
     elif has:
-        a.deep_ckpt_row = (0, "probe", "not applied: your own checkpoint flags, a llama-server without --checkpoint-min-step, or fewer than "
+        a.deep_ckpt_row = (0, "probe", "not applied: both your own checkpoint count and spacing, a llama-server without --checkpoint-min-step, or fewer than "
                            f"{DEEP_CKPT_MIN} fit in the RAM left")
     return plan
 
