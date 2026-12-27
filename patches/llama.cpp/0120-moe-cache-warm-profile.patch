@@ -265,10 +265,10 @@ index 744245dd9..6f52a67d2 100644
  private:
      struct impl;
 diff --git a/tests/test-moe-cache-ops.cpp b/tests/test-moe-cache-ops.cpp
-index 267c1b110..061303887 100644
+index 267c1b110..0096d0bd3 100644
 --- a/tests/test-moe-cache-ops.cpp
 +++ b/tests/test-moe-cache-ops.cpp
-@@ -1108,6 +1108,114 @@ static bool copies_host_experts(ggml_backend_dev_t dev) {
+@@ -1108,6 +1108,115 @@ static bool copies_host_experts(ggml_backend_dev_t dev) {
      return ggml_backend_dev_offload_op(dev, &probe);
  }
  
@@ -279,6 +279,7 @@ index 267c1b110..061303887 100644
 +    const llama_model_tensor_buft_override overrides[] = { llm_ffn_exps_cpu_override(), { nullptr, nullptr } };
 +    llama_model_params mp = llama_model_default_params();
 +    mp.devices               = devs;
++    mp.load_mtp              = true; // the model has an MTP layer (as the borrow test)
 +    mp.tensor_buft_overrides = overrides;
 +    llama_model_ptr model(llama_model_init_from_user(meta.get(), set_borrow_tensor, nullptr, mp));
 +    if (!model) {
@@ -383,7 +384,7 @@ index 267c1b110..061303887 100644
  static test_case borrow_case() {
      return { "borrow", [](ggml_backend_t, ggml_backend_dev_t dev, std::string & err) {
          return test_borrow(dev, err);
-@@ -1177,6 +1285,7 @@ int main(void) {
+@@ -1177,6 +1286,7 @@ int main(void) {
          if ((type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) &&
                  copies_host_experts(dev)) { // moe-cache 0116: also with a buffer size limit (Vulkan)
              tests.push_back(borrow_case());

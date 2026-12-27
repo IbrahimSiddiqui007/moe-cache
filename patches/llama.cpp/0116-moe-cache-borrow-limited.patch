@@ -53,7 +53,7 @@ index d687c68fb..938c0228c 100644
      return ggml_backend_buft_name(ggml_backend_buffer_get_type(buffer));
  }
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 8f9279f6c..35cc3dc7a 100644
+index 8f9279f6c..0546b619f 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
 @@ -1008,10 +1008,14 @@ struct llama_moe_cache::impl {
@@ -138,7 +138,7 @@ index 8f9279f6c..35cc3dc7a 100644
 +                    nb_max = std::max<size_t>(nb_max, gs.scale_rows[ip][k]*sizeof(float));
 +                }
 +            }
-+            const int64_t n_cap = max_size > 2*align ? (int64_t) ((max_size - 2*align)/nb_max) - n_zero - 1 : 0;
++            const int64_t n_cap = max_size > 2*align && nb_max > 0 ? (int64_t) ((max_size - 2*align)/nb_max) - n_zero - 1 : 0;
 +            if (n_cap < n_fit) {
 +                LLAMA_LOG_INFO("%s: %s: the compute buffer has a size limit of %.2f MiB, so a bank holds at most %lld experts\n", __func__, name,
 +                        max_size/1024.0/1024.0, (long long) std::max<int64_t>(n_cap, 0));
@@ -173,17 +173,17 @@ index 8f9279f6c..35cc3dc7a 100644
              g.scale_banks = db.scale_banks;
 -            if (first->buffer == b.buf && first->data == b.data && ggml_backend_buffer_get_size(first->buffer) == b.buf_size) {
 +            std::vector<std::pair<uint64_t, const void *>> where;
++            // an allocated graph gives every bank a buffer; without one the id 0 never matches, so the banks are filled again
++            auto id_of = [](const ggml_tensor * t) { return t->buffer != nullptr ? ggml_backend_buffer_get_id(t->buffer) : (uint64_t) 0; };
 +            for (size_t ip = 0; ip < db.banks.size(); ++ip) {
-+                GGML_ASSERT(db.banks[ip]->buffer != nullptr);
-+                where.emplace_back(ggml_backend_buffer_get_id(db.banks[ip]->buffer), db.banks[ip]->data);
++                where.emplace_back(id_of(db.banks[ip]), db.banks[ip]->data);
 +                for (const ggml_tensor * scale_bank : db.scale_banks[ip]) {
 +                    if (scale_bank != nullptr) {
-+                        GGML_ASSERT(scale_bank->buffer != nullptr);
-+                        where.emplace_back(ggml_backend_buffer_get_id(scale_bank->buffer), scale_bank->data);
++                        where.emplace_back(id_of(scale_bank), scale_bank->data);
 +                    }
 +                }
 +            }
-+            if (b.buf_id != 0 && ggml_backend_buffer_get_id(first->buffer) == b.buf_id && first->data == b.data &&
++            if (b.buf_id != 0 && id_of(first) == b.buf_id && first->data == b.data &&
 +                    ggml_backend_buffer_get_size(first->buffer) == b.buf_size && where == b.where) {
                  continue;
              }
@@ -198,7 +198,7 @@ index 8f9279f6c..35cc3dc7a 100644
              g.dev.host_newer = true;
  
 -            b.buf      = first->buffer;
-+            b.buf_id   = ggml_backend_buffer_get_id(first->buffer);
++            b.buf_id   = id_of(first);
              b.data     = first->data;
              b.buf_size = ggml_backend_buffer_get_size(first->buffer);
 +            b.where    = std::move(where);

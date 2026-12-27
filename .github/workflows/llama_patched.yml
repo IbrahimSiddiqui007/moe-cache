@@ -271,6 +271,10 @@ jobs:
           tools/llama_identity_run.sh pkg/llama-patched-win-x64/llama-server.exe granite.gguf 8113 ident/patched_on.jsonl LLAMA_RESERVE_TOP=10 LLAMA_PLE_PREFETCH_AHEAD=1 LLAMA_SLOT_SAVE_ASYNC=1
           grep -q "LLAMA_RESERVE_TOP" ident/patched_on.jsonl.log || { echo "FAIL: the 0040 switch did not take effect (no LLAMA_RESERVE_TOP line): the on-arm proves nothing"; exit 1; }
           if grep -q "LLAMA_RESERVE_TOP" ident/patched_off.jsonl.log ident/official.jsonl.log; then echo "FAIL: 0040 printed with its switch off"; exit 1; fi
+          # 0117 (on by default): one "prompt reuse:" line per request in the patched server's log, none in the official one; printed here so the live line is seen
+          grep "prompt reuse: " ident/patched_off.jsonl.log || { echo "FAIL: 0117 printed no prompt reuse line in the patched build (on by default)"; exit 1; }
+          [ "$(grep -c "prompt reuse: " ident/patched_off.jsonl.log)" -ge 3 ] || { echo "FAIL: 0117: fewer prompt reuse lines than the 3 requests"; exit 1; }
+          if grep -q "prompt reuse: " ident/official.jsonl.log; then echo "FAIL: the official build printed a 0117 line"; exit 1; fi
           cmp ident/official.jsonl ident/patched_off.jsonl || { echo "FAIL: patched build (switches off) answers differently from the official one"; exit 1; }
           cmp ident/official.jsonl ident/patched_on.jsonl || { echo "FAIL: patched build (switches on) answers differently from the official one"; exit 1; }
           echo "identity: 3 prompts x 100 tokens, official = patched off = patched on (byte-identical, text and token ids)"
@@ -450,6 +454,10 @@ jobs:
           tools/llama_identity_run.sh patched/llama-server granite.gguf 8113 ident/patched_on.jsonl LLAMA_RESERVE_TOP=10 LLAMA_PLE_PREFETCH_AHEAD=1 LLAMA_SLOT_SAVE_ASYNC=1
           grep -q "LLAMA_RESERVE_TOP" ident/patched_on.jsonl.log || { echo "FAIL: the 0040 switch did not take effect (no LLAMA_RESERVE_TOP line): the on-arm proves nothing"; exit 1; }
           if grep -q "LLAMA_RESERVE_TOP" ident/patched_off.jsonl.log ident/official.jsonl.log; then echo "FAIL: 0040 printed with its switch off"; exit 1; fi
+          # 0117 (on by default): one "prompt reuse:" line per request in the patched server's log, none in the official one; printed here so the live line is seen
+          grep "prompt reuse: " ident/patched_off.jsonl.log || { echo "FAIL: 0117 printed no prompt reuse line in the patched build (on by default)"; exit 1; }
+          [ "$(grep -c "prompt reuse: " ident/patched_off.jsonl.log)" -ge 3 ] || { echo "FAIL: 0117: fewer prompt reuse lines than the 3 requests"; exit 1; }
+          if grep -q "prompt reuse: " ident/official.jsonl.log; then echo "FAIL: the official build printed a 0117 line"; exit 1; fi
           cmp ident/official.jsonl ident/patched_off.jsonl || { echo "FAIL: patched build (switches off) answers differently from the official one"; exit 1; }
           cmp ident/official.jsonl ident/patched_on.jsonl || { echo "FAIL: patched build (switches on) answers differently from the official one"; exit 1; }
           echo "identity: 3 prompts x 100 tokens, official = patched off = patched on (byte-identical, text and token ids)"
