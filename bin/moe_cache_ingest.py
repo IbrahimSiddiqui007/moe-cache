@@ -627,12 +627,17 @@ def sweep_tmp(dest, mine, max_age=TMP_MAX_AGE):
             shutil.rmtree(full, ignore_errors=True)
 
 
-def run(cmd, env=None, tail=False):
-    """Run a tool. tail=True also keeps the last lines of its error output (still shown) on the refusal as .tail, with the exit code as .rc."""
+def _tool_dir(tool):
+    return os.path.dirname(os.path.abspath(tool))
+
+
+def run(cmd, env=None, tail=False, cwd=None):
+    """Run a tool. cwd: the folder it starts in; always a trusted one (the tool's own folder), never the caller's, which can be a downloaded model folder: a
+    GGML_BACKEND_DL build of llama.cpp loads libggml-*.so from the current folder too (Codex review cfc5c2fa #3, critic F2), so every path in cmd is absolute. tail=True also keeps the last lines of its error output (still shown) on the refusal as .tail, with the exit code as .rc."""
     say("moe-cache ingest: running " + " ".join(cmd))
     lines = []
     if tail:
-        p = subprocess.Popen(cmd, env=env, stdout=sys.stderr if QUIET[0] else None, stderr=subprocess.PIPE, text=True, errors="replace")
+        p = subprocess.Popen(cmd, env=env, stdout=sys.stderr if QUIET[0] else None, stderr=subprocess.PIPE, text=True, errors="replace", cwd=cwd)
         for ln in p.stderr:
             sys.stderr.write(ln)
             sys.stderr.flush()
@@ -640,7 +645,7 @@ def run(cmd, env=None, tail=False):
             del lines[:-40]
         rc = p.wait()
     else:
-        rc = subprocess.run(cmd, env=env, stdout=sys.stderr if QUIET[0] else None).returncode
+        rc = subprocess.run(cmd, env=env, stdout=sys.stderr if QUIET[0] else None, cwd=cwd).returncode
     if rc != 0:
         e = Refuse(f"{os.path.basename(cmd[0]) if cmd[0] != sys.executable and not cmd[0].endswith(('python', 'python3', 'python.exe')) else os.path.basename(cmd[1])} "
                    f"failed with exit code {rc}; its output is above")
@@ -915,7 +920,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
     env = converter_env(conv)
     os.makedirs(dest, exist_ok=True)
     lk = lock(os.path.join(dest, ".lock"))
-    tmpd = os.path.join(dest, f".tmp-{os.getpid()}")
+    tmpd = os.path.abspath(os.path.join(dest, f".tmp-{os.getpid()}"))
     try:
         if not force:                            # a run that held the lock before us may have made the file while we waited: check again, with the lock
             got = reuse(key, tools)
@@ -925,7 +930,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
         os.makedirs(tmpd)
         bf = os.path.join(tmpd, "bf16.gguf")
         t0 = time.time()
-        run([py, conv, folder, "--outfile", bf, "--outtype", "bf16"], env)
+        run([py, conv, os.path.abspath(folder), "--outfile", bf, "--outtype", "bf16"], env, cwd=_tool_dir(conv))
         if not os.path.isfile(bf):
             raise Refuse("the converter finished without writing its file")
         use_imx = imx
@@ -949,7 +954,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                     _write_text(cal, calibration_text())
                 use_imx = os.path.join(tmpd, "imatrix.gguf")
                 say(f"moe-cache ingest: building the importance matrix now with {im_tool} (long; see the time guess above)")
-                run([im_tool, "-m", bf, "-f", cal, "-o", use_imx, "-c", str(IMATRIX_CTX), "--chunks", str(IMATRIX_CHUNKS)], env)
+                run([os.path.abspath(im_tool), "-m", bf, "-f", os.path.abspath(cal), "-o", use_imx, "-c", str(IMATRIX_CTX), "--chunks", str(IMATRIX_CHUNKS)], env, cwd=_tool_dir(im_tool))
                 if not os.path.isfile(use_imx) or os.path.getsize(use_imx) == 0:
                     raise Refuse("llama-imatrix finished without writing the importance matrix")
             keep = []
@@ -976,7 +981,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             qtmp = os.path.join(tmpd, stem + ".gguf")
             pass_imx = use_imx if (use_imx and q not in NO_MATRIX_TYPES) else None
             try:
-                run([qz] + (["--imatrix", pass_imx] if pass_imx else []) + keep + [bf, qtmp, q], env, tail=True)
+                run([os.path.abspath(qz)] + (["--imatrix", os.path.abspath(pass_imx)] if pass_imx else []) + keep + [bf, qtmp, q], env, tail=True, cwd=_tool_dir(qz))
             except Refuse as e:
                 which_imx = "the importance matrix built here" if build else "the folder's importance matrix"
                 if pass_imx and mat and not explicit and matrix_failure(e):      # a default 3-bit pick: the matrix does not fit this model; say how to avoid it
@@ -992,7 +997,7 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
                     say(f"moe-cache ingest: quant {q}, now without the importance matrix: {why}")
                 if os.path.exists(qtmp):
                     os.unlink(qtmp)
-                run([qz] + keep + [bf, qtmp, q], env)
+                run([os.path.abspath(qz)] + keep + [bf, qtmp, q], env, cwd=_tool_dir(qz))
             os.unlink(bf)                        # one copy of the weights: the temporary bf16 goes before the result is hashed and moved
         if not os.path.isfile(qtmp) or os.path.getsize(qtmp) == 0:
             raise Refuse(("llama-quantize" if not native else "the converter") + " finished without writing its file")

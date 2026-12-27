@@ -2,6 +2,26 @@
 _LOAD_RECORDER = [None]         # planner map fix 1: a function cmd -> planner/load_record.Recorder (or None) for the launch running now; set by run_launch_plan
 
 
+def cwd_backend_libs(server, cwd=None):
+    """Codex review cfc5c2fa #3 (critic F2): a GGML_BACKEND_DL build of llama.cpp loads every libggml-*.so / ggml-*.dll it finds in the CURRENT folder as well as its own,
+    and a library's start-up code runs at once. The files of the current folder that would be loaded, unless it is the server's own folder (a build run from its bin/)."""
+    try:
+        here = cwd or os.getcwd()
+        if os.path.normcase(os.path.realpath(here)) == os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(server)))):
+            return []
+        return sorted(n for n in os.listdir(here) if re.match(r"(lib)?ggml-.*\.(so(\.\d+)*|dll|dylib)$", n, re.I))
+    except OSError:
+        return []
+
+
+def refuse_cwd_backends(server):
+    """Stop, in one plain line, a server start from a folder that ships ggml backend libraries (a downloaded model folder can); the probes that take no path run in the server's folder instead."""
+    bad = cwd_backend_libs(server)
+    if bad:
+        raise SystemExit(f"moe-cache: the current folder {os.getcwd()} holds ggml backend libraries ({', '.join(bad[:4])}), which llama-server would load and run from here; "
+                         "nothing was started. Start moe-cache from another folder (cd out of this one)")
+
+
 def user_set_log_verbosity(cmd, env):
     """The user chose llama-server's log level (flag after -- or LLAMA_ARG_LOG_VERBOSITY): the launcher then neither raises it nor hides lines."""
     return any(x in ("-lv", "--verbosity", "--log-verbosity", "-v", "--verbose", "--log-verbose") or x.startswith(("--verbosity=", "--log-verbosity="))
@@ -585,6 +605,7 @@ def run_child_once(cmd, env, port=None, expect_plugin=False, mem_limit=None, all
                 rec.ctx["free_before_raw"] = rec.ctx["read_free_mib"]()      # LAUNCHER-1690 critic O4: the free figure read just before the server starts
             except Exception:
                 pass
+        refuse_cwd_backends(cmd[0])
         p = _CHILD.p = subprocess.Popen(cmd, **kw)
         OWN_SERVER_PIDS.add(p.pid)        # MULTIMODEL-003: never counted as "another" llama-server by a later check of this launcher
     except BaseException:

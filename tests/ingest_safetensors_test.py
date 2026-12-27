@@ -991,6 +991,24 @@ for label, mname in (("hidden", ".imatrix.dat"), ("upper-case .IMATRIX", "MATRIX
     pb_ = ing.ingest(d_, quant="IQ3_XXS", cache_dir=cache)
     check(pb_ != pa and calls()[n0:] == ["convert", "quantize", "IQ3_XXS", "imatrix"], f"#5: replacing only the {label} matrix (same quant settings) makes a new file ({calls()[n0:]})")
 
+# critic F2: llama-quantize / llama-imatrix / the converter never start in the caller's folder (a GGML_BACKEND_DL build loads libggml-* from the current folder)
+seen_cwd = []
+real_run = ing.run
+def spy_run(cmd, env=None, tail=False, cwd=None):
+    seen_cwd.append((os.path.basename(cmd[0]) if not cmd[0].endswith(("python", "python3")) else os.path.basename(cmd[1]), cwd, [a for a in cmd if not os.path.isabs(a) and os.path.exists(a)]))
+    return real_run(cmd, env, tail, cwd)
+ing.run = spy_run
+d_ = os.path.join(tmp, "imx_cwd"); make_model(d_)
+old_cwd = os.getcwd()
+os.chdir(d_)
+try:
+    ing.ingest(".", quant="Q4_K_M", cache_dir=os.path.relpath(cache, d_))
+finally:
+    os.chdir(old_cwd)
+    ing.run = real_run
+check([n for n, _, _ in seen_cwd] == ["convert_hf_to_gguf.py", "llama-quantize"] and all(c and os.path.realpath(c) == os.path.realpath(tmp) for _, c, _ in seen_cwd)
+      and all(not rel for _, _, rel in seen_cwd), f"F2: converter and quantizer start in their own folder with absolute paths, though the caller sat in the model folder with relative arguments ({seen_cwd})")
+
 # Codex review cfc5c2fa #3: no empty, relative or working-directory entry reaches the converter's PYTHONPATH
 os.environ.pop("PYTHONPATH", None)
 cwd_ = os.getcwd()

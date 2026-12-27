@@ -308,13 +308,21 @@ def t_parity_isolation():
         with open(fake_dump, "w") as f:
             f.write(f"#!{sys.executable}\nimport sys, json, os, numpy as np\na = sys.argv\nout = a[a.index('--out')+1]\n"
                     "np.zeros((2, 3), dtype=np.float32).tofile(os.path.join(out, 'logits.f32'))\n"
+                    "open(os.path.join(out, 'cwd.txt'), 'w').write(os.getcwd())\n"
                     "json.dump({'n_tokens': 2, 'n_vocab': 3, 'tensors': {}, 'skipped': []}, open(os.path.join(out, 'index.json'), 'w'))\n"
                     "sys.stderr.write('arch_kit_dump: exact conditions\\n')\n")
         os.chmod(fake_dump, 0o755)
         scratch = tempfile.mkdtemp(prefix="arch_kit_t_")
         try:
-            args = _A(threads=1, device="cpu")
-            arrs, idx, lines = par.run_dump(args, fake_dump, "x.gguf", [1, 2], work, scratch)
+            args = _A(threads=1, device="cpu", llama_build=t["llama_build"])
+            old_cwd = os.getcwd()
+            os.chdir(victim)       # started from an untrusted folder
+            try:
+                arrs, idx, lines = par.run_dump(args, fake_dump, "x.gguf", [1, 2], work, scratch)
+            finally:
+                os.chdir(old_cwd)
+            check(os.path.realpath(open(os.path.join(scratch, "dump", "cwd.txt")).read()) == os.path.realpath(os.path.join(t["llama_build"], "bin")),
+                  "F1: the dump tool starts in the build's own bin folder, not the caller's (a GGML_BACKEND_DL build loads libggml-* from the current folder)")
             check(arrs["logits"].shape == (2, 3), "run_dump still reads the dump it made")
             check(sorted(os.listdir(victim)) == ["a.f32", "keep.txt"] and all(open(os.path.join(victim, n)).read() == "precious" for n in os.listdir(victim)),
                   "#2: a linked dump/, tokens.txt or dump.log in the work folder: the link target keeps every file and its content")
@@ -379,12 +387,39 @@ def t_parity_pythonpath():
                 os.environ["PYTHONPATH"] = old_pp
 
 
+def t_parity_path_and_work():
+    par = _load_parity()
+    old = os.environ.get("XDG_CACHE_HOME")
+    try:
+        os.environ["XDG_CACHE_HOME"] = "relative/cache"
+        check(os.path.isabs(par.default_work("/x/hf")), "F3: a relative XDG_CACHE_HOME still gives an absolute work folder")
+    finally:
+        if old is None:
+            os.environ.pop("XDG_CACHE_HOME", None)
+        else:
+            os.environ["XDG_CACHE_HOME"] = old
+    # F4: the search path is cleaned before the first import: a module planted in the start folder is never imported, from parity.py and from moe_cache.py
+    with tempfile.TemporaryDirectory() as bad:
+        mark = os.path.join(bad, "PLANTED_RAN")
+        for mod in ("argparse", "re"):
+            with open(os.path.join(bad, mod + ".py"), "w") as f:
+                f.write(f"open({mark!r}, 'w').write('x')\nraise ImportError('planted')\n")
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(["", ".", "rel"]))
+        r = subprocess.run([sys.executable, os.path.join(KIT, "parity.py"), "--help"], cwd=bad, env=env, capture_output=True, text=True)
+        check(r.returncode == 0 and "usage" in r.stdout and not os.path.exists(mark), f"F4: parity.py --help from a folder with a planted argparse.py and PYTHONPATH ':.' ignores it ({r.stderr[-120:]})")
+        r = subprocess.run([sys.executable, os.path.join(HERE, "..", "bin", "moe_cache.py"), "--version"], cwd=bad, env=env, capture_output=True, text=True)
+        check(r.returncode == 0 and "moe-cache" in r.stdout and not os.path.exists(mark), f"F4: moe_cache.py --version from a folder with a planted re.py ignores it ({r.stderr[-120:]})")
+
+
 def t_kernel_variants_source():
     # #4 (the C++ harness cannot be built here; CI builds it): the source must not use a predictable shared-tmp path or ignore copy / close failures
     src = open(os.path.join(HERE, "kernel_variants.cpp"), encoding="utf-8").read()
     check("temp_directory_path() / (\"kv_k512_\"" not in src and "getpid()) + ext" not in src, "#4: no predictable PID-named copy in the shared temp folder")
     check("mkdtemp" in src or "CreateDirectoryW" in src, "#4: the copies live in an atomically created private folder")
     check("O_EXCL" in src or "CREATE_NEW" in src, "#4: the copy is created exclusively")
+    check("struct Loaded" in src and "dlclose(x)" in src and "dlclose(h[m])" not in src, "F5: every loaded copy is closed on every way out (guard), not only at the end")
+    wf = open(os.path.join(HERE, "..", ".github", "workflows", "windows.yml"), encoding="utf-8").read()
+    check("tests/kernel_variants.cpp" in wf, "F5: windows.yml compiles kernel_variants.cpp (the Windows branch)")
 
 
 def t_kit_files():
@@ -396,7 +431,7 @@ def t_kit_files():
 if __name__ == "__main__":
     for fn in [t_identical, t_kld_value, t_first_divergence, t_small_noise_passes, t_tolerance_edges, t_shape_and_missing,
                t_warnings, t_load_dump, t_touch_points_fake, t_touch_points_real, t_kit_files,
-               t_nonfinite, t_parity_isolation, t_parity_pythonpath, t_kernel_variants_source]:
+               t_nonfinite, t_parity_isolation, t_parity_pythonpath, t_parity_path_and_work, t_kernel_variants_source]:
         fn()
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failure(s)")
     sys.exit(1 if FAILS else 0)

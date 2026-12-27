@@ -18,16 +18,8 @@ Needs: numpy (always); torch + transformers (+ safetensors) for steps 1-2; a C++
 """
 from __future__ import annotations
 
-import argparse
-import hashlib
-import json
 import os
-import shutil
-import subprocess
 import sys
-import tempfile
-import time
-from typing import NoReturn
 
 
 def trusted_pythonpath(entries, cwd=None) -> list[str]:
@@ -38,7 +30,17 @@ def trusted_pythonpath(entries, cwd=None) -> list[str]:
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:] = [HERE] + [e for e in trusted_pythonpath(sys.path) if e != HERE]
+sys.path[:] = [HERE] + [e for e in trusted_pythonpath(sys.path) if e != HERE]      # first, before any other import (Codex review cfc5c2fa #3, critic F4)
+
+import argparse  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+from typing import NoReturn  # noqa: E402
+
 import arch_kit_report as rep  # noqa: E402
 
 DEFAULT_PROBE_MAP = {
@@ -273,7 +275,8 @@ def run_dump(args, exe: str, gguf: str, ids: list[int], work: str, scratch: str)
     env = {k: v for k, v in os.environ.items() if not (k.startswith("LLAMA_") or k.startswith("GGML_"))}
     cleared = sorted(k for k in os.environ if k not in env)
     cmd = [exe, "--model", gguf, "--tokens", tok, "--out", d, "--threads", str(args.threads), "--device", args.device]
-    r = subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace")
+    # started in the build's own bin folder, never the caller's: a GGML_BACKEND_DL build loads libggml-* from the current folder too (critic F1)
+    r = subprocess.run(cmd, env=env, capture_output=True, encoding="utf-8", errors="replace", cwd=os.path.join(args.llama_build, "bin"))
     log = r.stderr
     write_file(os.path.join(work, "dump.log"), log)
     if r.returncode != 0:
@@ -316,7 +319,7 @@ def gguf_types(args, gguf: str) -> dict[str, int]:
 
 def default_work(hf: str) -> str:
     """Reports and the cached GGUF go to the user's cache, keyed by the model folder: never into the (untrusted) model folder itself."""
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    base = os.path.abspath(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"))      # absolute: the converter runs from another folder (critic F3)
     return os.path.join(base, "arch_kit", hashlib.sha256(os.path.abspath(hf).encode()).hexdigest()[:12])
 
 

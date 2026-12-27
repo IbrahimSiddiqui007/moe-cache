@@ -262,10 +262,22 @@ static int k512_section(const std::string & cpu_path, void * hc, size_t (*row_si
     }
     static const char * const MODES[3] = { "0", "ymm", "zmm" };
     static const char * const KN[3] = { "avx2", "ymm", "zmm" };
-    void * h[3] = {};
     std::string copies[3];
     PrivateDir tmpdir;
     if (!tmpdir.make()) { printf("k512: cannot create a private temporary folder: NO\n"); return 1; }
+    // declared after tmpdir, so it runs first on every way out: the loaded copies are closed (Windows cannot delete a loaded DLL) and the switch is unset again
+    struct Loaded {
+        void * h[3] = {};
+        ~Loaded() {
+            for (void * x : h) if (x) dlclose(x);
+#ifdef _WIN32
+            _putenv_s("GGML_K_AVX512", "");
+#else
+            unsetenv("GGML_K_AVX512");
+#endif
+        }
+    } loaded;
+    void ** h = loaded.h;
     const traits_cpu * (*tr[3])(int) = {};
     int (*st[3])(int) = {};
     const std::string ext = cpu_path.substr(cpu_path.rfind('.'));
@@ -394,7 +406,7 @@ static int k512_section(const std::string & cpu_path, void * hc, size_t (*row_si
 #else
     unsetenv("GGML_K_AVX512");
 #endif
-    for (int m = 0; m < 3; m++) dlclose(h[m]);      // the private folder (tmpdir) is removed when this function returns
+    // the copies are closed and the private folder removed when this function returns (Loaded, then tmpdir)
     return bad_total;
 }
 
