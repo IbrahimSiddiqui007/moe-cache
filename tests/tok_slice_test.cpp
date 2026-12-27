@@ -74,6 +74,16 @@ int main() {
         const hybrid_t short_batch = pick_hybrid(200, 1052, 252, 240u * 1024, fits);   // under 2 x 128 tokens: no slices
         CHECK(short_batch.slices == 0);
     }
+    {
+        // node_agrees (critic e5a7d0bc F1): expert nodes need every slice; tail nodes every slice or none
+        CHECK(node_agrees(3, 3, true));
+        CHECK(!node_agrees(2, 3, true));
+        CHECK(!node_agrees(0, 3, true));
+        CHECK(node_agrees(3, 3, false));
+        CHECK(node_agrees(0, 3, false));          // every slice left the tail to the CPU: the experts' rows were written by all
+        CHECK(!node_agrees(1, 3, false));         // slice A took the sum unsplit, slice B did not: A's rows were never written
+        CHECK(!node_agrees(2, 3, false));
+    }
     if (fails) {
         fprintf(stderr, "tok_slice_test: %d FAILED\n", fails);
         return 1;

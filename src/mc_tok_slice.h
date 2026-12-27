@@ -92,4 +92,11 @@ hybrid_t pick_hybrid(int64_t n_tok, size_t w_expert, size_t n_used, size_t need_
     return best;
 }
 
+// After every slice ran: may this node of the block count as taken? (critic e5a7d0bc F1) An expert node must be taken by every slice. A node of the claimed
+// tail (the weighted MUL, its views, the expert sum) must be taken by every slice or by none: a slice that takes the tail unsplit reads back only the sum and
+// never writes the experts' rows, so if another slice left the tail to the CPU, the CPU would sum rows that were never written for the first slice's tokens.
+inline bool node_agrees(size_t taken, size_t n_run, bool expert_node) {
+    return expert_node ? taken == n_run : (taken == 0 || taken == n_run);
+}
+
 }  // namespace mctok

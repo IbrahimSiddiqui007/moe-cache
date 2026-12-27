@@ -250,7 +250,14 @@ static bool tok_slices_run(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph *
     const int64_t len = mctok::slice_len(n_tok, k);
     std::unordered_map<ggml_tensor *, size_t> taken;      // original node -> number of slices that took it
     size_t n_run = 0;
-    const size_t seg_before = s.gpu_segments.load();
+    const uint64_t seg_before = s.gpu_segments.load(), split_before = s.gpu_split_blocks.load();
+    bool counted = false;
+    auto uncount = mcguard::make_undo([&] {     // critic e5a7d0bc F3: a failed slice run books no GPU block (the CPU computes it)
+        if (!counted) {
+            s.gpu_segments -= s.gpu_segments.load() - seg_before;
+            s.gpu_split_blocks -= s.gpu_split_blocks.load() - split_before;
+        }
+    });
     c->in_tok_slice = true;
     auto undo = mcguard::make_undo([&] { c->in_tok_slice = false; });
     for (int64_t t0 = 0; t0 < n_tok; t0 += len) {
@@ -283,20 +290,23 @@ static bool tok_slices_run(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph *
     seg.clear();
     for (int i = first; i <= end; i++) {
         ggml_tensor * n = ggml_graph_node(cg, i);
-        if (taken.count(n) && taken[n] == n_run) {
+        const size_t t = taken.count(n) ? taken[n] : 0;
+        if (!mctok::node_agrees(t, n_run, i <= last)) {      // critic e5a7d0bc F1: the CPU then computes the whole block again
+            c->seg_why = i <= last ? "a token slice did not take every expert node" : "the token slices did not all take the expert sum";
+            return false;
+        }
+        if (t == n_run) {
             seg.push_back(n);
         }
     }
-    for (int i = first; i <= last; i++) {          // the expert nodes are always taken by a slice that ran
-        if (!taken.count(ggml_graph_node(cg, i)) || taken[ggml_graph_node(cg, i)] != n_run) {
-            c->seg_why = "a token slice did not take every expert node";
-            return false;
-        }
-    }
-    // one block in the counters, not one per slice
-    const size_t ran = s.gpu_segments.load() - seg_before;
-    if (ran > 1) {
-        s.gpu_segments -= ran - 1;
+    // one block in the counters, not one per slice (critic e5a7d0bc F3: the split count too; on failure, none: the CPU runs the block)
+    counted = true;
+    s.gpu_segments -= s.gpu_segments.load() - seg_before;
+    s.gpu_segments++;
+    const bool any_split = s.gpu_split_blocks.load() > split_before;
+    s.gpu_split_blocks -= s.gpu_split_blocks.load() - split_before;
+    if (any_split) {
+        s.gpu_split_blocks++;
     }
     s.gpu_tok_slice_blocks++;
     s.gpu_tok_slices += n_run;
