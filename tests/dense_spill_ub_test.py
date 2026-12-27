@@ -39,6 +39,14 @@ with tempfile.TemporaryDirectory() as t:
             txt = " ".join(out)
             check(ub == want and new.count("-ub") == 1 and new[new.index("-ub") + 1] == want and new[new.index("-np") + 1] == "1", f"-np 1 frees {np1} GiB: the stage runs -ub {want} ({ub})")
             if want == "1024":
+                ot = "blk\\.(45|46)\\.ffn_(up|down|gate|gate_up)\\.weight=CPU"
+                out = []; mc.say = lambda x, **k: out.append(x)
+                try:
+                    n2, _ = mc.dense_spill_stage(a, ["llama-server", "-m", m, "-ngl", "99", "-ot", ot, "-ub", "512"], "512", [], 131072, "ls", mach, True)
+                finally:
+                    mc.say = real_say
+                check(n2[n2.index("-ot") + 1] == ot and n2[n2.index("-ngl") + 1] == "99" and "learned FFN-in-RAM placement in this command stays" in " ".join(out),
+                      "critic a56dc14c Q3: at 128k the rule keeps the learned -ot and -ngl 99, and says its estimate does not count them")
                 check("costs about 0.27 GiB more than -ub 512" in txt and "forecast n=2 per arm" in txt and "decode -4 %" in txt, "the line says the cost, the figures with their label, and that decode loses 4 %")
                 check(a.dense_spill_after_gib == max(2.0 - 0.44 + 0.274, 0.0), f"the after-spill estimate counts the bigger buffer ({a.dense_spill_after_gib:.2f})")
             else:
