@@ -51,10 +51,10 @@ index 112d06134..432b91508 100644
  
  // the backend buffers that a state write of this memory would touch - empty caches report none
 diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
-index 35cc3dc7a..5ac2c1272 100644
+index 35cc3dc7a..b656f8a2b 100644
 --- a/src/llama-moe-cache.cpp
 +++ b/src/llama-moe-cache.cpp
-@@ -1211,6 +1211,54 @@ struct llama_moe_cache::impl {
+@@ -1211,6 +1211,58 @@ struct llama_moe_cache::impl {
  
      bool warmup_done = false; // set once, so re-reserves do not refill the cache
  
@@ -79,6 +79,10 @@ index 35cc3dc7a..5ac2c1272 100644
 +        int32_t ne = 0;
 +        bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "XUSE", 4) == 0 && fread(&nl, 4, 1, f) == 1 && fread(&ne, 4, 1, f) == 1 &&
 +            nl > 0 && ne > 0 && nl <= 4096 && ne <= 65536;
++        if (ok) { // the file must hold the whole table before it is allocated (an optional 8-byte model fingerprint may follow; it is not checked here)
++            const long here = ftell(f);
++            ok = here >= 0 && fseek(f, 0, SEEK_END) == 0 && ftell(f) >= here + (long) ((size_t) nl*ne*sizeof(float)) && fseek(f, here, SEEK_SET) == 0;
++        }
 +        if (ok) {
 +            p.counts.resize((size_t) nl*ne);
 +            ok = fread(p.counts.data(), sizeof(float), p.counts.size(), f) == p.counts.size();
@@ -109,7 +113,7 @@ index 35cc3dc7a..5ac2c1272 100644
      uint32_t borrow_n_tokens = 0; // the graphs of ubatches up to this size keep the banks
      // the banks of the graph being built: build_borrow sets it at the start of each graph, read it only until that graph is reset
      const borrow_input * borrow_build = nullptr;
-@@ -2925,6 +2973,9 @@ struct llama_moe_cache::impl {
+@@ -2925,6 +2977,9 @@ struct llama_moe_cache::impl {
      // host-side only, with the upload paths of copy(), recording the LRU directly
      size_t warmup_group(int32_t ig) {
          group & g = groups[ig];
@@ -119,7 +123,7 @@ index 35cc3dc7a..5ac2c1272 100644
          const int32_t id = g.id;
          ggml_backend_t backend = devices[id].backend;
          const int32_t n_expert = g.ref[0]->ne[2];
-@@ -2977,11 +3028,113 @@ struct llama_moe_cache::impl {
+@@ -2977,11 +3032,113 @@ struct llama_moe_cache::impl {
          return group_bytes;
      }
  
@@ -233,7 +237,7 @@ index 35cc3dc7a..5ac2c1272 100644
          const char * env_warmup = getenv("LLAMA_MOE_CACHE_WARMUP");
          if (env_warmup != nullptr && *env_warmup != '\0' && atoi(env_warmup) == 0) {
              LLAMA_LOG_INFO("%s: disabled by LLAMA_MOE_CACHE_WARMUP=0\n", __func__);
-@@ -3359,6 +3512,17 @@ void llama_moe_cache::build_borrow(const llm_graph_context & g, bool decoder) co
+@@ -3359,6 +3516,19 @@ void llama_moe_cache::build_borrow(const llm_graph_context & g, bool decoder) co
      pimpl->build_borrow(g, decoder);
  }
  
@@ -245,7 +249,9 @@ index 35cc3dc7a..5ac2c1272 100644
 +    if (e < 0 || (int64_t) e >= g.ref[0]->ne[2]) {
 +        return -1;
 +    }
-+    return g.lru.slot_map[il][e] != g.lru.empty ? 1 : 0;
++    const int32_t pil = pimpl->layers[il].phys_il >= 0 ? pimpl->layers[il].phys_il : il; // looped layers share the physical layer's map
++    const int32_t * slots = g.lru.slot_map[pil];
++    return slots != nullptr && slots[e] != g.lru.empty ? 1 : 0;
 +}
 +
  llama_test_moe_cache_borrow_info llama_moe_cache::borrow_info(ggml_backend_dev_t dev) const {
@@ -265,10 +271,10 @@ index 744245dd9..6f52a67d2 100644
  private:
      struct impl;
 diff --git a/tests/test-moe-cache-ops.cpp b/tests/test-moe-cache-ops.cpp
-index 267c1b110..0096d0bd3 100644
+index 267c1b110..ce67f2d53 100644
 --- a/tests/test-moe-cache-ops.cpp
 +++ b/tests/test-moe-cache-ops.cpp
-@@ -1108,6 +1108,115 @@ static bool copies_host_experts(ggml_backend_dev_t dev) {
+@@ -1108,6 +1108,118 @@ static bool copies_host_experts(ggml_backend_dev_t dev) {
      return ggml_backend_dev_offload_op(dev, &probe);
  }
  
@@ -336,6 +342,9 @@ index 267c1b110..0096d0bd3 100644
 +        return TEST_NOT_SUPPORTED; // that layer is not cached on this device
 +    }
 +    for (const auto & h : hot) {
++        if (llama_test_moe_cache_holds(plain.get(), h[0], h[1]) < 0) {
++            return TEST_NOT_SUPPORTED; // that layer is not cached on this device
++        }
 +        if (llama_test_moe_cache_holds(plain.get(), h[0], h[1]) != 0) {
 +            err = "the front-to-back fill already holds layer " + std::to_string(h[0]) + " expert " + std::to_string(h[1]) + ": the test proves nothing";
 +            return TEST_FAIL;
@@ -384,7 +393,7 @@ index 267c1b110..0096d0bd3 100644
  static test_case borrow_case() {
      return { "borrow", [](ggml_backend_t, ggml_backend_dev_t dev, std::string & err) {
          return test_borrow(dev, err);
-@@ -1177,6 +1286,7 @@ int main(void) {
+@@ -1177,6 +1289,7 @@ int main(void) {
          if ((type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) &&
                  copies_host_experts(dev)) { // moe-cache 0116: also with a buffer size limit (Vulkan)
              tests.push_back(borrow_case());
