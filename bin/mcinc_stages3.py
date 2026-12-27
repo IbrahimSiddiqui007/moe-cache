@@ -882,13 +882,10 @@ def deep_ckpt_skip_why(extra, help_text):
     if not help_text or "--checkpoint-min-step" not in str(help_text):
         return "not applied: this llama-server has no --checkpoint-min-step"
     if n is not None:
-        return ("not applied: your --ctx-checkpoints 0 turns checkpoints off" if str(n).strip() == "0"
-                else f"not applied: your --ctx-checkpoints {n} is not a whole number (passed to llama-server as given)" if not re.fullmatch(r"[0-9]+", str(n))
+        return (f"not applied: your --ctx-checkpoints {n} is not a whole number (passed to llama-server as given)" if not re.fullmatch(r"[0-9]+", str(n))
                 else "not applied: your --ctx-checkpoints (no size for this model's checkpoints)")
     if env_n and not env_n.isdigit():
         return f"not applied: MOE_CACHE_CKPT={env_n} is not a whole number"
-    if env_n.isdigit() and int(env_n) <= 0:
-        return "not applied: MOE_CACHE_CKPT=0 (checkpoints off)"
     return f"not applied: fewer than {DEEP_CKPT_MIN} fit in the RAM left"
 
 
@@ -906,6 +903,13 @@ def deep_ckpt_stage(a, extra, model, ctx, ls, machine, size, avail):
             a.deep_ckpt_row = (0, "user", f"{off}: llama-server's own spacing")
         return None
     if not has:                     # no window layers or recurrent state: no checkpoints, and no --help probe
+        return None
+    # critic 054600422438 G1: MOE_CACHE_CKPT=0 turns checkpoints off in every mode (before, only agent_stage passed it, in agent mode; elsewhere llama-server
+    # silently kept its own 32 at spacing 8192)
+    if str(os.environ.get("MOE_CACHE_CKPT", "")).strip() == "0" and arg_after(list(extra), "-ctxcp", "--ctx-checkpoints", "--swa-checkpoints") is None:
+        extra += ["--ctx-checkpoints", "0"]
+        a.deep_ckpt_row = (0, "user", "MOE_CACHE_CKPT=0: checkpoints off")
+        say("moe-cache: context checkpoints: off (MOE_CACHE_CKPT=0): an edit back in a conversation is read again from the start")
         return None
     try:
         help_text = ls_help(ls, machine.run) if machine else ls_help(ls)

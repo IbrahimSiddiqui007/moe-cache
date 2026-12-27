@@ -130,12 +130,24 @@ a, ex, txt = stage({"agent": True}, extra=["--ctx-checkpoints", "8"])
 check(hasattr(mc, "agent_stage"), "agent_stage is reachable from the test"); a.no_warm, a.project = True, None; mc.agent_stage(a, ex, model)
 check(ex.count("--ctx-checkpoints") == 1 and mc.arg_after(ex, "--ctx-checkpoints") == "8" and mc.arg_after(ex, "--checkpoint-min-step") == "0",
       f"agent mode with your count: one --ctx-checkpoints (yours), min step 0 ({ex})")
-for extra_, env_, want in ((["--ctx-checkpoints", "abc"], None, "your --ctx-checkpoints abc"), ([], {"MOE_CACHE_CKPT": "0"}, "MOE_CACHE_CKPT=0 (checkpoints off)"),
+for extra_, env_, want in ((["--ctx-checkpoints", "abc"], None, "your --ctx-checkpoints abc"),
                            (["--ctx-checkpoints", "4", "--checkpoint-min-step", "64"], None, "count and spacing (both yours)")):
     a, ex, txt = stage(env=env_, extra=extra_)
     check(a.deep_ckpt is None and a.deep_ckpt_row and want in a.deep_ckpt_row[2], f"row text for {extra_ or env_}: its own cause ({a.deep_ckpt_row})")
 a, ex, txt = stage(extra=["--ctx-checkpoints", "0"])
 check(a.deep_ckpt is None and a.deep_ckpt_row is None and ex == ["--ctx-checkpoints", "0"], "your --ctx-checkpoints 0: checkpoints off, nothing added, no row")
+for opts_ in (None, {"agent": True}):
+    a, ex, txt = stage(opts_, env={"MOE_CACHE_CKPT": "0"})
+    check(ex == ["--ctx-checkpoints", "0"] and a.deep_ckpt is None and a.deep_ckpt_row == (0, "user", "MOE_CACHE_CKPT=0: checkpoints off")
+          and "context checkpoints: off (MOE_CACHE_CKPT=0)" in txt, f"MOE_CACHE_CKPT=0 ({'agent' if opts_ else 'not agent'} mode): --ctx-checkpoints 0 passed, said ({ex}, {a.deep_ckpt_row})")
+a, ex, txt = stage({"agent": True}, env={"MOE_CACHE_CKPT": "0"})
+a.no_warm, a.project = True, None
+os.environ["MOE_CACHE_CKPT"] = "0"
+try:
+    mc.agent_stage(a, ex, model)
+finally:
+    os.environ.pop("MOE_CACHE_CKPT")
+check(ex.count("--ctx-checkpoints") == 1 and mc.arg_after(ex, "--ctx-checkpoints") == "0", f"agent mode with MOE_CACHE_CKPT=0: one count, 0 ({ex})")
 a, ex, txt = stage(help_text=OLD_HELP, extra=["--ctx-checkpoints", "4"])
 check(a.deep_ckpt_row and "no --checkpoint-min-step" in a.deep_ckpt_row[2], f"row text for an old server: its own cause ({a.deep_ckpt_row})")
 a, ex, txt = stage({"agent": True}, env={"MOE_CACHE_CKPT": "4"})
