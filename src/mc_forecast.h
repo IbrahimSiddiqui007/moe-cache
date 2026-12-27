@@ -15,6 +15,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace mcfc {
@@ -32,6 +33,19 @@ inline int age_bin(int64_t age) {
     return b;           // number of edges <= age, at most kBins - 1 (never used = the last bin)
 }
 
+// ln(x) for x > 0 from the float's exponent and a cubic on the mantissa (abs error under 1e-3): an ordering key, not a forecast
+inline float fast_ln(float x) {
+    uint32_t u;
+    std::memcpy(&u, &x, 4);
+    const float ex = (float) ((int) (u >> 23) - 127);
+    u = (u & 0x007fffffu) | 0x3f800000u;
+    float m;
+    std::memcpy(&m, &u, 4);                     // m in [1, 2)
+    const float t = m - 1.0f;
+    const float l2 = t * (1.4234942f + t * (-0.5877692f + t * 0.1655899f));   // log2(1 + t), least squares on [0, 1): ln error under 1e-3
+    return (ex + l2) * 0.69314718f;
+}
+
 inline float sigmoid(float z) {
     z = z < -30.0f ? -30.0f : (z > 30.0f ? 30.0f : z);
     return 1.0f / (1.0f + std::exp(-z));
@@ -42,6 +56,7 @@ struct mode_a {
     int sgd_sample = 16;          // sampled experts per training row (the negatives are weighted to stand for all of them)
     int train_every = 64;         // a training row every N steps of a layer (1 = every step, as the replay; 64 = 3.0 us per token on the Flash-Next trace, hit rate within 0.14 pt)
     float lr = 0.05f, alpha = 32.0f;
+    double renorm_at = 1e30;      // scaled units are divided back when the layer's scale passes this (a member so a test can move it)
     double decay = 1.0;
     float wH[kNf] = {}, w1[kNf] = {};
     uint64_t rng = 0x1874u;
@@ -163,7 +178,7 @@ struct mode_a {
             l.lastu[e] = t;
         }
         l.step = t + 1;
-        if (l.inv > 1e30) {                 // keep the scaled units finite: divide everything by inv (rare, O(E))
+        if (l.inv > renorm_at) {                 // keep the scaled units finite: divide everything by inv (rare, O(E))
             const double s = 1.0 / l.inv;
             for (auto & v : l.rate_s) v *= s;
             l.tot_s *= s;
@@ -193,7 +208,8 @@ struct mode_a {
         }
     }
 
-    // forecasts for layer il's next step, from the current state and weights
+    // forecasts for layer il's next step, from the current state and weights. il and e must be valid (0 <= il < L, 0 <= e < E): unlike
+    // observe, which ignores out-of-range ids, these do not check (they sit on the eviction path)
     float p_within_h(int il, int e) const {
         const layer_t & l = layers[il];
         return sigmoid(z_of(wH, age_bin(l.step - l.lastu[e]), loglam_of(l.rate_s[e] / l.inv, l.tot_s / l.inv)));
@@ -203,6 +219,13 @@ struct mode_a {
         return sigmoid(z_of(w1, age_bin(l.step - l.lastu[e]), loglam_of(l.rate_s[e] / l.inv, l.tot_s / l.inv)));
     }
     int64_t last_use(int il, int e) const { return layers[il].lastu[e]; }
+
+    // the eviction score: the within-H head's logit (same order as p_within_h: the lowest goes), with a fast log, for picking among many candidates
+    float evict_score(int il, int e) const {
+        const layer_t & l = layers[il];
+        const float share = (float) ((l.rate_s[e] / l.inv + alpha / E) / (l.tot_s / l.inv + alpha));
+        return z_of(wH, age_bin(l.step - l.lastu[e]), fast_ln(share + 1e-9f) / 10.0f);
+    }
 };
 
 }  // namespace mcfc
