@@ -21,8 +21,14 @@ def check(ok, what):
 
 
 # ---- 1. the table row and the pure decision ----
-check(ax.token_mode("mtp")["status"] == "kept" and ax.default_on("mtp") and "mtp" in ax.default_ids(), "row mtp: on by default (status kept: owner decision, approximate)")
-check("owner 2026-12-21" in ax.token_mode("mtp")["reason"] and "speed tests" in ax.token_mode("mtp")["reason"], "row mtp says why: the owner, and that our speed tests run it off")
+# DECODE-1860 (2026-12-28): the shipped row is OFF (emergency wrong-output guard, rule 6) until MTP's same-meaning gate passes; --mtp still turns it on.
+check(ax.token_mode("mtp")["status"] == "lost" and not ax.default_on("mtp") and "mtp" not in ax.default_ids(), "row mtp: OFF by default (DECODE-1860 wrong-output guard)")
+check("DECODE-1860" in ax.token_mode("mtp")["reason"] and "--mtp still turns it on" in ax.token_mode("mtp")["reason"] and "off by default" in ax.token_mode("mtp")["switch"],
+      "row mtp says why it is off and how to turn it on")
+# The rest of this file checks the default-on path (DEFAULTS-1613) with the row turned back on in this process only, so the path stays tested for when the gate passes.
+ax.token_mode("mtp")["status"] = "kept"
+check(ax.default_on("mtp"), "row mtp set to kept for the default-on checks below (this process only)")
+check("owner 2026-12-21" in ax.token_mode("mtp")["reason"] and "speed tests" in ax.token_mode("mtp")["reason"], "row mtp keeps the owner's 12-21 reason and that our speed tests run it off")
 check(mc.mtp_held("/m/Qwen4-35B-A3B-UD-Q4_K_M.gguf") is None, "the qwen4exp hold is dropped (MODELS-1364 findings predate the draft budget; record in MTP_QWEN4_WHY's comment)")
 D = mc.mtp_decide
 on, why = D(None, True, 1, 1, True, False, loud=False)
