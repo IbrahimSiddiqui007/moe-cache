@@ -535,6 +535,32 @@ SMI_FREE_GAP_GIB = 0.08     # LAUNCHER-1313: the same gap when the figure is nvi
 DENSE_FIXED_GIB = 0.30        # CUDA context + compute buffer (-ub 512) besides the weights and the KV cache; the token embedding stays on the CPU. RTX 4060 8 GB: Qwen3-8B at 16k f16 peaked at 6.88 GiB (4.33 weights + 2.25 KV), Qwen3-14B q8_0 fits at 32k with 25 FFN layers off and not with 22
 
 
+def ffn_layers(path):
+    """-> (dict block -> FFN weight bytes (ffn_up/down/gate/gate_up), block_count, the number of MTP / NextN blocks at the end) from the header, or None."""
+    try:
+        m = read_meta(shards(path)[0])
+        arch = m.get("general.architecture")
+        ffn = {}
+        for pth in shards(path):
+            for name, size in read_tensors(pth):
+                mm = re.match(r"blk\.(\d+)\.ffn_(up|down|gate|gate_up)\.weight$", name)
+                if mm:
+                    ffn[int(mm.group(1))] = ffn.get(int(mm.group(1)), 0) + size
+        return ffn, int(m.get(f"{arch}.block_count", 0) or 0), int(m.get(f"{arch}.nextn_predict_layers", 0) or 0)
+    except Exception:
+        return None
+
+
+def ffn_layer_mib(path):
+    """LAUNCHER-1839 part 3 r2: one layer's FFN weights in MiB (the mean over the main layers, MTP blocks left out), or None."""
+    r = ffn_layers(path)
+    if not r:
+        return None
+    ffn, blocks, n_next = r
+    main = [v for k, v in ffn.items() if k < blocks - n_next]
+    return (sum(main) / len(main) / 1048576) if main else None
+
+
 def dense_ffn_split(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, free_source=None, why=None):
     """LAUNCHER-732 / owner lever (a): a dense, pure-attention model bigger than the GPU. -> dict(first_layer, n_layers, n_off, ffn_gib, need_gib, free_gib, kv_gib, fits_all)
     with the FFN weights of the last n_off layers sent to the CPU while attention, the KV cache and the rest of the weights stay on the GPU, or None when this is not the
