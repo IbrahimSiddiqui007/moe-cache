@@ -363,8 +363,9 @@ def t_parity_isolation():
 def t_parity_pythonpath():
     par = _load_parity()
     here = os.getcwd()
-    got = par.trusted_pythonpath(["", ".", "rel", here, os.path.join(here, "..", os.path.basename(here)), "/usr/lib"])
-    check(got == ["/usr/lib"], f"#3: empty, relative and working-directory entries are dropped ({got})")
+    good = os.path.abspath(os.sep + "usr_lib_x")       # absolute on every OS (a bare "/usr/lib" has no drive on Windows)
+    got = par.trusted_pythonpath(["", ".", "rel", here, os.path.join(here, "..", os.path.basename(here)), good])
+    check(got == [good], f"#3: empty, relative and working-directory entries are dropped ({got})")
     with tempfile.TemporaryDirectory() as root:
         t = _fake_tree(root)
         open(os.path.join(t["hf"], "model.safetensors"), "wb").write(b"x")
