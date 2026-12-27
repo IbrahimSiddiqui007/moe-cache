@@ -355,8 +355,8 @@ def lowest_forecast(fc, mask, sel):
 class ModeA:
     AGE_EDGES = (1, 2, 3, 5, 9, 17, 33, 65, 129, 513)      # age bins in layer steps (age 1 = used at the last step)
 
-    def __init__(s, n_layer, n_expert, H=24, rate_half=2048.0, lr=0.05):
-        s.L, s.E, s.H = n_layer, n_expert, H
+    def __init__(s, n_layer, n_expert, H=24, rate_half=2048.0, lr=0.05, topk=0):
+        s.L, s.E, s.H, s.topk = n_layer, n_expert, H, topk
         s.step_no = np.zeros(n_layer, dtype=np.int64)
         s.lastu = np.full((n_layer, n_expert), -10 ** 9, dtype=np.int64)
         s.rate = np.zeros((n_layer, n_expert))
@@ -392,6 +392,9 @@ class ModeA:
             if not S:
                 continue
             rows = s.C[il, list(S)]
+            if s.topk and s.topk < s.E:      # the shippable table: only each expert's top-k successors are kept (F1, review 1)
+                cut = np.partition(rows, s.E - s.topk, axis=1)[:, s.E - s.topk][:, None]
+                rows = np.where(rows >= cut, rows, 0.0)
             rs = rows.sum(axis=1, keepdims=True) + 1e-6
             co += (rows / rs).sum(axis=0) * (0.9 ** j)
         X[:, o + 1] = co
@@ -451,7 +454,7 @@ class ModeA:
 def run_arm(arm, recs, toks, part_of, layer_pool, slots, eb, a, n_layer, n_expert, nxt):
     pf = arm.endswith("+pf")
     base = arm[:-3] if pf else arm
-    fc = ModeA(n_layer, n_expert, H=a.horizon) if (base == "forecast" or pf) else None
+    fc = ModeA(n_layer, n_expert, H=a.horizon, topk=a.co_topk) if (base == "forecast" or pf) else None
     pools = []
     for n in slots:
         pools.append({"lru": LRUPool, "classlru": ClassLRUPool, "belady": BeladyPool}[base](n) if base != "forecast" else ForecastPool(n, fc))
@@ -613,6 +616,7 @@ def main():
     ap.add_argument("--arms", default="lru,classlru,belady,forecast,classlru+pf,forecast+pf")
     ap.add_argument("--max-tokens", type=int, default=0, help="replay only the first N tokens of each trace (0 = all)")
     ap.add_argument("--pf-window", type=lambda x: tuple(int(v) for v in x.split(",")), help="LO,HI: precision of P(use within H) over non-resident experts for a use LO..HI layer steps ahead (a read issued that early)")
+    ap.add_argument("--co-topk", type=int, default=0, help="keep only each expert's top-K successors in the co-occurrence score (0 = full table)")
     ap.add_argument("--json")
     a = ap.parse_args()
     if not a.gguf and a.fraction is None:
