@@ -259,7 +259,7 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
             } else {
                 s.pool->ccd.pin_experts = s.exec_ccd == mcccd::SPLIT_PINNED;      // ENGINE-1767
                 fprintf(stderr, "moe-cache: CCD split on (%s; MOE_CACHE_CCD_SPLIT=0 turns it off; same bytes computed). Check passed: %s. "
-                                "This also pins the executor threads inside the L3 groups (DECODE-923 placement): %s\n",
+                                "This also pins the executor threads inside the L3 groups: %s\n",
                         s.pool->ccd.pin_experts ? "each expert stays on one L3 group" : "experts split by load", chk, mcccd::describe(s.pool->ccd).c_str());
             }
         } else {
