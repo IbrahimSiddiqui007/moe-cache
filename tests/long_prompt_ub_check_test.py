@@ -14,6 +14,7 @@ open(fake, "w").write('''#!/usr/bin/env python3
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 A = sys.argv; port = int(A[A.index("--port") + 1]); ub = int(A[A.index("-ub") + 1]); mode = os.environ["FAKE_MODE"]
+if os.environ.get("FAKE_ENV_LOG"): open(os.environ["FAKE_ENV_LOG"], "a").write("%d %s\\n" % (ub, os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "-")))   # one line per server start
 class H(BaseHTTPRequestHandler):
     def log_message(self, *x): pass
     def do_GET(self):
@@ -27,7 +28,6 @@ class H(BaseHTTPRequestHandler):
         if mode == "differs_4096" and ub == 4096 and long_: toks, text = [11, 12, 13, 14, 15, 16, 17, 99], " Paris. The capital of Spain"
         if mode == "count_2048_only" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([11, 12, 13, 14, 15, 16, 17, 18], " Paris. The capital of Germany")
         blk_off = os.environ.get("MOE_CACHE_GPU_MIN_TOKENS") == "0"
-        if os.environ.get("FAKE_ENV_LOG"): open(os.environ["FAKE_ENV_LOG"], "a").write("%d %s\\n" % (ub, os.environ.get("MOE_CACHE_GPU_MIN_TOKENS", "-")))
         if (mode == "bisect_block" and ub == 4096 and not blk_off) or (mode == "bisect_llama" and ub == 4096) or (mode == "bisect_c" and ub == 2048) or (mode == "bisect_b" and blk_off): toks, text = [7] * 8, "......."
         if mode == "loop_4096" and ub == 4096 and long_: toks, text = [7, 8, 7, 8, 7, 8, 7, 8], " log log log log.: log log log log.:"
         if mode == "count_both_differ" and long_: toks, text = ([31, 32, 33, 34, 35, 36, 37, 38], " 41, 42, 43, 44, 45, 46, 47, 48") if ub == 2048 else ([31, 32, 33, 34, 35, 36, 37, 99], " 41, 42, 43, 44, 45, 46, 47, 49")
