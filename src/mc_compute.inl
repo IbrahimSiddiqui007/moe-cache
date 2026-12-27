@@ -287,6 +287,16 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
                         s.pool->l3hot.init((int) s.tensors.size(), ne);
                         s.pool->l3hot_on = true;
                         s.pool->l3_nosteal = mcenv::env_flag("MOE_CACHE_L3_NOSTEAL", true);   // ENGINE-1873 P4
+                        if (mcenv::env_flag("MOE_CACHE_L3_NTA", false)) {      // ENGINE-1873 P5: opt-in, AMD only (review F14), x86 only (F12)
+#if defined(__x86_64__) || defined(_M_X64)
+                            const bool amd = __builtin_cpu_is("amd");
+#else
+                            const bool amd = false;
+#endif
+                            s.pool->l3_nta = amd;
+                            fprintf(stderr, "moe-cache: L3 cold-row PREFETCHNTA %s\n", amd ? "on (MOE_CACHE_L3_NTA=1, opt-in, not measured): rows of experts outside the hot set are "
+                                            "prefetched non-temporal" : "not used: MOE_CACHE_L3_NTA=1 is for AMD x86 CPUs only (its effect elsewhere is not known)");
+                        }
                         fprintf(stderr, "moe-cache: L3 hot set on (MOE_CACHE_L3_HOT=1, opt-in, not measured; same bytes computed): the most-used experts stay on one L3 group "
                                         "each, %s%s; %s; MOE_CACHE_L3_BUDGET_FRAC changes the share\n", mcccd::describe_budget(s.pool->l3budget, frac).c_str(),
                                 s.pool->l3_nosteal ? "other groups take a hot expert's rows only when its group is far behind (MOE_CACHE_L3_NOSTEAL=0: always)"

@@ -50,6 +50,7 @@ int main() {
         hot.l3_nosteal = false;
         ns.ccd = pinned.ccd;                // ENGINE-1873 P4: hot lists for their own group only (the guard opens them)
         ns.l3hot_on = true;
+        ns.l3_nta = groups == 3;            // ENGINE-1873 P5: cold rows with PREFETCHNTA (3-group pass): same values
         CHECK(split.ccd.n_groups() == groups);
         std::vector<int> cpus(split.ccd.cpu.begin() + 1, split.ccd.cpu.end());
         plain.start(std::vector<int>(5, -1), 5);
