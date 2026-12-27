@@ -1,14 +1,14 @@
 #!/bin/bash
-# AGENTS-602 (patch 0116): llama-server prints one line per request with the prompt tokens reused, read again and the likely reason.
+# AGENTS-602 (patch 0117): llama-server prints one line per request with the prompt tokens reused, read again and the likely reason.
 # Takes server-reuse-why.h out of the patch, compiles a small driver against it with g++ (no llama.cpp, no model) and checks each reason;
 # then checks in the patch that each place that drops a slot's cache names why, and that the line is printed where n_past is final.
 #   bash tests/reuse_why_test.sh
 set -e
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-P="$HERE/patches/llama.cpp/0116-server-reuse-why.patch"
+P="$HERE/patches/llama.cpp/0117-server-reuse-why.patch"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
-[ -f "$P" ] || fail "0116 patch missing"
+[ -f "$P" ] || fail "0117 patch missing"
 command -v g++ >/dev/null || fail "g++ is needed (the C++ part of the quick tests needs it too)"
 
 # the new header, as the patch writes it
@@ -86,20 +86,20 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-format-truncation -I"$T" "$T/t.cpp" -o
 "$T/t" || fail "a reason line is wrong (see above)"
 
 # the off switch: LLAMA_REUSE_WHY=0, anything else (or unset) on
-grep -q '^+.*getenv("LLAMA_REUSE_WHY"); return !(v && v\[0\] == '"'"'0'"'"');' "$P" || fail "0116: LLAMA_REUSE_WHY=0 is the off switch, on otherwise"
+grep -q '^+.*getenv("LLAMA_REUSE_WHY"); return !(v && v\[0\] == '"'"'0'"'"');' "$P" || fail "0117: LLAMA_REUSE_WHY=0 is the off switch, on otherwise"
 # the line is printed once n_past is final (after the last-token step), before the cache is cut to it
 # (in the source the stats line comes after the last-token step and before keep_first(n_past))
 awk '/^ *slot.stats.n_prompt_cached    = n_past;/{a=NR} /^\+ *if \(server_reuse_why_on\(\)\) \{/{b=NR} END{exit !(a && b && a < b && b - a < 6)}' "$P" \
-  || fail "0116: the line must come right after slot.stats.n_prompt_cached = n_past (n_past final)"
-grep -q '^+ *SLT_INF(slot, "%s\\n", server_reuse_why_line(reuse_why).c_str());' "$P" || fail "0116: one info line per request"
-grep -q '^+ *reuse_why.n_lcp = n_past;' "$P" || fail "0116: the first differing position is taken right after get_common_prefix"
-grep -q '^+ *reuse_why.ckpt_failed = true;' "$P" || fail "0116: a failed checkpoint load is recorded"
+  || fail "0117: the line must come right after slot.stats.n_prompt_cached = n_past (n_past final)"
+grep -q '^+ *SLT_INF(slot, "%s\\n", server_reuse_why_line(reuse_why).c_str());' "$P" || fail "0117: one info line per request"
+grep -q '^+ *reuse_why.n_lcp = n_past;' "$P" || fail "0117: the first differing position is taken right after get_common_prefix"
+grep -q '^+ *reuse_why.ckpt_failed = true;' "$P" || fail "0117: a failed checkpoint load is recorded"
 # every place that drops a slot's cache names why (stock: prompt_clear() with no reason)
-grep -q '^+    void prompt_clear(const char \* why = "cleared") {' "$P" || fail "0116: prompt_clear takes the reason"
+grep -q '^+    void prompt_clear(const char \* why = "cleared") {' "$P" || fail "0117: prompt_clear takes the reason"
 for w in "evicted: the KV cache ran out of room" "idle slot moved to the prompt cache" "restoring this conversation from the prompt cache failed" \
          "paused to free KV cache for another request (KV preemption)" "erased by a /slots erase request" "an earlier request on this slot failed" \
          "a decode error cleared the whole context" "keeps no cache: a child, stateless, audio or realtime task" "was text to speech"; do
-  grep -F "$w" "$P" | grep -q '^+.*prompt_clear("' || fail "0116: no prompt_clear names '$w'"
+  grep -F "$w" "$P" | grep -q '^+.*prompt_clear("' || fail "0117: no prompt_clear names '$w'"
 done
-grep -q '^+ *slot.reuse_from_cache = true;' "$P" || fail "0116: a restore from the prompt cache is recorded"
+grep -q '^+ *slot.reuse_from_cache = true;' "$P" || fail "0117: a restore from the prompt cache is recorded"
 echo "PASS reuse_why_test"

@@ -1,4 +1,4 @@
-moe-cache patch 0116 (AGENTS-602): one log line per request with the prompt tokens reused, read again and the likely reason. LLAMA_REUSE_WHY=0 turns it off.
+moe-cache patch 0117 (AGENTS-602): one log line per request with the prompt tokens reused, read again and the likely reason. LLAMA_REUSE_WHY=0 turns it off.
 
 diff --git a/tools/server/server-reuse-why.h b/tools/server/server-reuse-why.h
 new file mode 100644
@@ -7,7 +7,7 @@ new file mode 100644
 @@ -0,0 +1,72 @@
 +#pragma once
 +
-+// moe-cache patch 0116 (AGENTS-602): one plain line per request saying how much of the prompt was reused
++// moe-cache patch 0117 (AGENTS-602): one plain line per request saying how much of the prompt was reused
 +// from the slot's KV cache and, when it was read again, the likely reason. A log line only: nothing that is
 +// computed changes. LLAMA_REUSE_WHY=0 turns the line off.
 +
@@ -91,7 +91,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
      }
  
 -    void prompt_clear() {
-+    // patch 0116: why the cached prompt was dropped, whether it came from the prompt cache, whether the slot ever held one
++    // patch 0117: why the cached prompt was dropped, whether it came from the prompt cache, whether the slot ever held one
 +    const char * reuse_cleared    = nullptr;
 +    bool         reuse_from_cache = false;
 +    bool         reuse_used       = false;
@@ -134,7 +134,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
  
          const auto lora = get_task_lora(task);
  
-+        // patch 0116: a restore that shares more with the new prompt than the slot did came from the prompt cache
++        // patch 0117: a restore that shares more with the new prompt than the slot did came from the prompt cache
 +        const int n_lcp_slot = (int) slot.prompt.tokens.get_common_prefix(task.tokens);
 +        slot.reuse_from_cache = false;
 +
@@ -193,7 +193,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
                          // keep track how many tokens we can reuse from the previous state
                          int n_past = 0;
  
-+                        // patch 0116: the inputs of the reuse line
++                        // patch 0117: the inputs of the reuse line
 +                        server_reuse_why_in reuse_why;
 +                        reuse_why.n_cached    = slot.prompt.n_tokens();
 +                        reuse_why.cleared     = slot.reuse_cleared;
