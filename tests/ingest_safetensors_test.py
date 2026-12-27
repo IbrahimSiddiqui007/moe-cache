@@ -388,6 +388,24 @@ _k = ing.hash_inputs(m1, os.path.join(cache, "models"))
 ing.now_ns_fn = lambda: max(os.stat(g).st_mtime_ns, os.stat(g).st_ctime_ns) + 10**6
 _mo = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
 check(_mo is not None and _mo[1] == _k[1], "racy: a small file not remembered still lets a memo-only lookup (check / doctor) find the made GGUF: it is hashed again, cheaply")
+# critic c776d763 F1: a big file (over WIN_MEMO_MIN) changed just before the ingest: its hash takes seconds, so it is judged settled at the end of the hash
+bg = os.path.join(m1, "model-big.safetensors"); open(bg, "wb").write(b"\0" * (ing.WIN_MEMO_MIN + 1))
+sb = os.stat(bg)
+if os.path.basename(bg) in ing.input_files(m1):
+    ing.now_ns_fn = lambda: max(sb.st_mtime_ns, sb.st_ctime_ns) + 5 * 10**9      # the clock at the end of a 5 s hash
+    _kb = ing.hash_inputs(m1, os.path.join(cache, "models"))
+    _mb = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+    check(_mb is not None and _mb[1] == _kb[1], "F1: a big file changed just before its hash, settled by the end of the hash: a memo-only lookup finds the key (no 'not ingested yet')")
+else:
+    check(False, "F1: the big test file is not an input file (input_files): the check did not run")
+os.remove(bg)
+# the real clock, end to end: a file made now is listed but not trusted, and a memo-only lookup still finds the key (small file hashed again)
+ing.now_ns_fn = REAL_NOW
+rc_ = os.path.join(m1, "tokenizer.json"); open(rc_, "w").write("{\"real\": 1}")
+_kr = ing.hash_inputs(m1, os.path.join(cache, "models"))
+_mm = json.load(open(os.path.join(cache, "models", ".hash-memo.json")))
+_mr = ing.hash_inputs(m1, os.path.join(cache, "models"), memo_only=True)
+check(_mm[os.path.abspath(rc_)][:4] == [None] * 4 and _mr is not None and _mr[1] == _kr[1], "real clock: a file written just now is listed, not trusted, and still found by a memo-only lookup")
 ing.now_ns_fn = lambda: REAL_NOW() + 10 * 10**9
 class FS:  # a fake stat
     st_size, st_mtime_ns, st_ino, st_ctime_ns = 100, 5, 7, 9

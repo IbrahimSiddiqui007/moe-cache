@@ -455,7 +455,8 @@ def memo_trusted(st, m, windows=None):
 
 # LAUNCHER-1858: a file changed within RACY_NS of the time it is hashed is not remembered ("racily clean", as git does). Its size, times, inode and
 # change time can all stay the same through an in-place rewrite inside one timestamp tick (Linux: a few ms; FAT / exFAT: 2 s mtime, no real change
-# time), so its remembered hash could be trusted for different content. Such a file is hashed again next time, then remembered.
+# time), so its remembered hash could be trusted for different content. Such a file is hashed again next time, then remembered. The clock is the
+# local one: on a network share (NFS, SMB) whose server clock runs more than RACY_NS behind, the old flaw comes back (not handled).
 RACY_NS = 3 * 10**9
 now_ns_fn = time.time_ns      # the clock racy() is measured against (tests move it)
 
@@ -488,7 +489,6 @@ def hash_inputs(folder, cache_models, memo_only=False, windows=None):
         if tot > (1 << 30):
             say(f"moe-cache ingest: hashing {tot / GIB:.1f} GiB of input files (SHA-256; the first time only: later runs reuse the hashes while the files are unchanged)")
     out = {}
-    now_ns = now_ns_fn()          # LAUNCHER-1858: read before the stats below, so a file changed after it counts as recent
     for n in names:
         p = os.path.join(folder, n)
         st = os.stat(p)
@@ -496,8 +496,12 @@ def hash_inputs(folder, cache_models, memo_only=False, windows=None):
             out[n] = memo[os.path.abspath(p)][4]
             continue
         out[n] = sha256_file(p)
+        # LAUNCHER-1858: racy is judged after the hash (critic c776d763 F1): stat again; unchanged and settled for RACY_NS by the end of the hash = trusted.
+        # A big file takes seconds to hash, so a just-converted big file is normally settled by then; a small one hashed at once stays racy (small_ok below).
+        st_after = os.stat(p)
+        same = [st_after.st_size, st_after.st_mtime_ns, st_after.st_ino, st_after.st_ctime_ns] == [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
         # a racy file is listed with no stat (never trusted: memo_trusted compares the stat), so a memo-only lookup knows it was seen and hashes it again if small
-        memo[os.path.abspath(p)] = ([None] * 4 if racy(st, now_ns) else [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]) + [out[n]]
+        memo[os.path.abspath(p)] = ([None] * 4 if not same or racy(st, now_ns_fn()) else [st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]) + [out[n]]
     if todo and not memo_only:
         try:
             os.makedirs(cache_models, exist_ok=True)
