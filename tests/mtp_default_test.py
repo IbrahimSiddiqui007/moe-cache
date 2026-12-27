@@ -25,7 +25,7 @@ def check(ok, what):
 check(ax.token_mode("mtp")["status"] == "lost" and not ax.default_on("mtp") and "mtp" not in ax.default_ids(), "row mtp: OFF by default (DECODE-1860 wrong-output guard)")
 _on, _why = mc.mtp_decide(None, ax.default_on("mtp"), 1, 1, True, False, loud=False)
 check(not _on and _why and "held since 2026-12-28" in _why and "--mtp turns it on" in _why, f"guard: the start line says MTP is off, why, and how to turn it on ({_why})")
-check("DECODE-1860" in ax.token_mode("mtp")["reason"] and "--mtp still turns it on" in ax.token_mode("mtp")["reason"] and "off by default" in ax.token_mode("mtp")["switch"],
+check("wrong-output guard (2026-12-28)" in ax.token_mode("mtp")["reason"] and "--mtp still turns it on" in ax.token_mode("mtp")["reason"] and "off by default" in ax.token_mode("mtp")["switch"],
       "row mtp says why it is off and how to turn it on")
 # The rest of this file checks the default-on path (DEFAULTS-1613) with the row turned back on in this process only, so the path stays tested for when the gate passes.
 ax.token_mode("mtp")["status"] = "kept"
