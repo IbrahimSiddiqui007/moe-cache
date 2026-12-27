@@ -73,7 +73,7 @@ struct mode_a {
         for (auto & l : layers) {
             l.lastu.assign(E, -1000000000);
             l.rate_s.assign(E, 0.0);
-            l.ring.resize(H + 1);
+            l.ring.resize((size_t) (H / (train_every > 1 ? train_every : 1) + 2));      // the rows that can be open at once (set train_every before init)
             for (auto & r : l.ring) {
                 r.seen.assign(words, 0);
                 r.samp.reserve(sgd_sample > 0 ? sgd_sample : E);
