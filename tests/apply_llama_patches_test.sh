@@ -153,4 +153,12 @@ grep -q '^+            ggml_backend_tensor_get_async(input_backend, input, input
 grep -q '^+                ggml_backend_synchronize(sched->backends\[b\]);' "$P115" || fail "0115: one synchronize per backend with queued reads"
 grep -q '^+        GGML_ASSERT(sched->batch_reads_pending == 0' "$P115" || fail "0115: host weights must never leave a queued read"
 awk '/batch_reads_pending & \(1u << b\)/{s=NR} /after the copies above, which may read host memory/{p=NR} END{exit !(s && p && s < p)}' "$P115" || fail "0115: the wait must come before the prefetch and the weight copies (the copy callback reads the other inputs)"
+# SERVER-1743 (0116): a checkpoint may also start at a TOOL message, behind LLAMA_CKPT_TOOL_TURNS (default on, 0 turns it off)
+P116="$HERE/patches/llama.cpp/0116-ckpt-tool-turns.patch"
+[ -f "$P116" ] || fail "0116 patch missing"
+grep -q '^+        const char \* e = getenv("LLAMA_CKPT_TOOL_TURNS");' "$P116" || fail "0116: the switch must be LLAMA_CKPT_TOOL_TURNS"
+grep -q '^+        return !(e && strcmp(e, "0") == 0);' "$P116" || fail "0116: on unless LLAMA_CKPT_TOOL_TURNS=0"
+grep -q '^+        if (sp.role == COMMON_CHAT_ROLE_TOOL && pos == (int32_t) sp.pos) {' "$P116" || fail "0116: only a TOOL message start is added"
+grep -q '^+    if (spans.is_user_start(pos)) {' "$P116" || fail "0116: USER starts still count"
+[ "$(grep -c '^+.*mc_ckpt_turn_start(spans' "$P116")" = 2 ] || fail "0116: both batch-break sites use the helper"
 echo "apply_llama_patches_test: PASS"

@@ -1,0 +1,68 @@
+SERVER-1743 (moe-cache 0116): a context checkpoint may also start at a TOOL message, not only at a USER message.
+
+llama-server breaks the prompt batch for a checkpoint only at USER message starts (common_chat_msg_spans::is_user_start).
+The Qwen parser tags tool results (<|im_start|>user\n<tool_response>) as COMMON_CHAT_ROLE_TOOL, so a long agent history
+sent in ONE request (a resumed session, a new server) gets no checkpoint between its tool turns, and an edit back re-reads
+nearly the whole prompt. With this patch, TOOL starts count too; the min-step rule still applies. LLAMA_CKPT_TOOL_TURNS=0 turns it off.
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 6864693..4ac049e 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1,6 +1,8 @@
+ #include "server-context.h"
+ #include <atomic>
+ #include <thread>
++#include <cstdlib>
++#include <cstring>
+ #include "base64.hpp"
+ #include "server-chat.h"
+ #include "server-common.h"
+@@ -1104,6 +1106,29 @@ static bool add_mtmd_chunk(const server_slot & slot, const mtmd_input_chunk * ch
+ // server_context_impl (private implementation)
+ //
+ 
++// moe-cache 0116 (SERVER-1743): a checkpoint may also start at a TOOL message (the Qwen parser tags
++// "<|im_start|>user\n<tool_response>" as a tool turn), not only at a USER message, so a long agent
++// history sent in one request (a resumed session, a new server) keeps checkpoints at each tool turn.
++// The min-step rule still applies. LLAMA_CKPT_TOOL_TURNS=0 turns it off.
++static bool mc_ckpt_turn_start(const common_chat_msg_spans & spans, int32_t pos) {
++    static const bool tools = [] {
++        const char * e = getenv("LLAMA_CKPT_TOOL_TURNS");
++        return !(e && strcmp(e, "0") == 0);
++    }();
++    if (spans.is_user_start(pos)) {
++        return true;
++    }
++    if (!tools) {
++        return false;
++    }
++    for (const auto & sp : spans.spans) {
++        if (sp.role == COMMON_CHAT_ROLE_TOOL && pos == (int32_t) sp.pos) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ struct server_context_impl {
+     friend struct server_context;
+ 
+@@ -4991,7 +5016,7 @@ private:
+                         slot.prompt.tokens.push_back(cur_tok);
+ 
+                         // break at the last user message, or at user messages at least min step past the last checkpoint
+-                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens())) {
++                        if (do_checkpoint && mc_ckpt_turn_start(spans, slot.prompt.n_tokens())) {
+                             const auto pos = slot.prompt.n_tokens();
+                             const auto & checkpoints = slot.prompt.checkpoints;
+ 
+@@ -5029,7 +5054,7 @@ private:
+ 
+                     const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
+ 
+-                    const bool is_user_start = spans.is_user_start(n_tokens_start);
++                    const bool is_user_start = mc_ckpt_turn_start(spans, n_tokens_start);
+                     const bool is_last_user_message = n_tokens_start == last_user_pos;
+ 
+                     // entire prompt has been processed
