@@ -139,6 +139,23 @@ TI = {"safe": {"modes": ["kv8", "spec-exact"]}, "careful": {"modes": ["fast1", "
 check(pr.canary_argv(["m.gguf", "--preset", "max", "--ram", "12"], "safe", ["kv8", "fast2"], TI) == ["m.gguf", "--ram", "12", "--approx-off", "kv8", "--approx=safe"],
       "canary_argv: the preset becomes --approx TIER (last) with the preset's --approx-off for that tier only")
 
+# --- Codex cfc5c2fa #10: the "--" separator: launcher words go before it, forwarded words stay as they are ---
+SEP = ["m.gguf", "--preset", "max", "--ram", "12", "--", "-t", "8", "--preset", "x"]
+check(pr.without_preset(SEP) == ["m.gguf", "--ram", "12", "--", "-t", "8", "--preset", "x"], "#10: without_preset leaves the forwarded words after -- alone")
+ca = pr.canary_argv(SEP, "safe", ["kv8"], TI)
+check(ca == ["m.gguf", "--ram", "12", "--approx-off", "kv8", "--approx=safe", "--", "-t", "8", "--preset", "x"], f"#10: canary_argv puts the tier before -- ({ca})")
+check(pr.approx_index(ca) == 5 and pr.approx_index(["m.gguf", "--", "--approx=safe"]) is None, "#10: approx_index finds the launcher's --approx only, never a forwarded one")
+a, ex, _ = mc.parse_server(pr.canary_argv(["m.gguf", "--preset", "max", "--", "-t", "8"], "safe", ["kv8"], TI))
+check(a.approx == "safe" and "--approx=safe" not in ex and "-t" in ex, f"#10: the step-down argv with -- parses: --approx safe for the launcher, -t 8 forwarded ({ex})")
+st = pr.with_launcher_args(pr.without_preset(["m.gguf", "--preset", "max", "--", "-t", "8"]), ["--stock"])
+check(st == ["m.gguf", "--stock", "--", "-t", "8"], f"#10: the stock comparison puts --stock before -- ({st})")
+a, ex, _ = mc.parse_server(st)
+check(a.stock and "--stock" not in ex and "-t" in ex, f"#10: the stock argv with -- parses: --stock for the launcher ({ex})")
+check(pr.with_launcher_args(["m.gguf"], ["--stock"]) == ["m.gguf", "--stock"], "#10: no separator: the words are added at the end as before")
+# the caller (mcinc_planobj) uses approx_index, not the old last-word rewrite
+_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "mcinc_planobj.py")).read()
+check("i = len(argv_full) - 1" not in _src and "mp_.approx_index(argv_full)" in _src, "#10: the step-down caller finds --approx before --, not the last word")
+
 # --- critic a184d6ea fixes ---
 import moe_cache_approx as ax_  # noqa: E402
 ca = pr.canary_argv(["m.gguf", "--preset", "max"], "exact", ["kv8"], ax_.TIERS)
