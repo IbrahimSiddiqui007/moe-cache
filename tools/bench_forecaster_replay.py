@@ -33,7 +33,7 @@ future: every label is used only after it happened.
 Decode-time ceiling: per token, misses x expert bytes / --upload-gibs (a miss uploads on the critical path) + --rest-ms (the rest of the token). Prefetched
 uploads are taken as hidden behind compute when inside the budget (rest-ms x upload rate / expert bytes per token): an upper bound.
 """
-import argparse, collections, heapq, json, math, os, re, struct, sys, time
+import argparse, bisect, collections, heapq, json, math, os, re, struct, sys, time
 
 import numpy as np
 
@@ -455,6 +455,15 @@ def run_arm(arm, recs, toks, part_of, layer_pool, slots, eb, a, n_layer, n_exper
     pools = []
     for n in slots:
         pools.append({"lru": LRUPool, "classlru": ClassLRUPool, "belady": BeladyPool}[base](n) if base != "forecast" else ForecastPool(n, fc))
+    win_n = np.zeros(20); win_u = np.zeros(20)
+    step_of, uses, cnt = {}, collections.defaultdict(list), collections.Counter()
+    if a.pf_window:
+        for j, (kd, l2, ids2) in enumerate(recs):
+            if kd == "d":
+                step_of[j] = cnt[l2]
+                for e in set(ids2):
+                    uses[(l2, e)].append(cnt[l2])
+                cnt[l2] += 1
     nr_n = np.zeros(20); nr_u = np.zeros(20)      # non-resident experts before each step: forecast bucket -> count, used at this step
     if fc is not None and base == "classlru":
         for q in pools:
@@ -495,6 +504,16 @@ def run_arm(arm, recs, toks, part_of, layer_pool, slots, eb, a, n_layer, n_exper
             bk = np.minimum((P * 20).astype(int), 19)
             nr_n += np.bincount(bk, minlength=20)
             nr_u += np.bincount(bk, weights=Uu[nr].astype(float), minlength=20)
+            if a.pf_window:
+                lo, hi = a.pf_window
+                st = step_of[i]
+                es = np.nonzero(nr & (fc.pH[il] >= 0.3))[0]
+                for e in es:
+                    us = uses.get((il, int(e)))
+                    j = bisect.bisect_left(us, st + lo) if us else 0
+                    ok = bool(us) and j < len(us) and us[j] <= st + hi
+                    b2 = min(int(fc.pH[il][e] * 20), 19)
+                    win_n[b2] += 1; win_u[b2] += ok
         h, fills = p.step(il, uniq, {"next": lambda k, i=i: nxt[i].get(k[1], 10 ** 12)})
         for k in fills:
             prefetched.pop(k, None)
@@ -549,6 +568,10 @@ def run_arm(arm, recs, toks, part_of, layer_pool, slots, eb, a, n_layer, n_exper
             curve[f"{tau:.2f}"] = {"per_token": round(n / scored, 2), "precision": round(u / n, 3) if n else None,
                                    "recall_of_misses": round(u / max(1, nr_u.sum()), 3)}
         res["nonresident_forecast_curve"] = curve
+        if a.pf_window:
+            res["nonresident_window_curve"] = {f"{tau:.2f}": {"per_token": round(win_n[int(round(tau * 20)):].sum() / scored, 2),
+                                                             "precision": round(win_u[int(round(tau * 20)):].sum() / max(1, win_n[int(round(tau * 20)):].sum()), 3)}
+                                               for tau in (0.3, 0.5, 0.65, 0.8)}
         cal = {f"{b / 20:.2f}": [n, round(u / n, 3)] for b, (n, u) in sorted(fc.cal.items()) if n}
         res["p_next_calibration"] = cal
     return res
@@ -580,6 +603,7 @@ def main():
     ap.add_argument("--upload-gibs", type=float, default=8.0); ap.add_argument("--rest-ms", type=float, default=16.25)
     ap.add_argument("--arms", default="lru,classlru,belady,forecast,classlru+pf,forecast+pf")
     ap.add_argument("--max-tokens", type=int, default=0, help="replay only the first N tokens of each trace (0 = all)")
+    ap.add_argument("--pf-window", type=lambda x: tuple(int(v) for v in x.split(",")), help="LO,HI: precision of P(use within H) over non-resident experts for a use LO..HI layer steps ahead (a read issued that early)")
     ap.add_argument("--json")
     a = ap.parse_args()
     if not a.gguf and a.fraction is None:
