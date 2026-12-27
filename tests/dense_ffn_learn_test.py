@@ -36,11 +36,17 @@ check(rr.dense_learn(s, DEV, CFG, 19, 300, 146.2, now=T0 + 120), "19 layers stil
 k = rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 180)
 check(k and k[0] == 19 + 4, f"then 19 + ceil((300 + 146.2) / 146.2) = 23 ({k and k[0]})")
 check(rr.dense_learn(s, DEV, CFG, 23, 0, 146.2, now=T0 + 240), "23 ran clean: the ok record")
-check(rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 300)[0] == 21, "between 19 and 23: 21")
-check(rr.dense_learn(s, DEV, CFG, 21, 0, 146.2, now=T0 + 360) and rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 420)[0] == 20, "21 clean: between 19 and 21 is 20")
-check(rr.dense_learn(s, DEV, CFG, 20, 0, 146.2, now=T0 + 480) and rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 540)[0] == 20, "20 clean: ok - bad = 1, the stop rule keeps 20")
+check(rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 300)[0] == 22, "critic F2: no count under 19 + 2 (the layers that do not cover 300 MiB) can be clean, so between 21 and 23: 22")
+check(rr.dense_learn(s, DEV, CFG, 22, 0, 146.2, now=T0 + 360) and rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 420)[0] == 22, "22 clean: ok - lo = 1, the stop rule keeps 22")
 check(rr.dense_learn(s, DEV, CFG, 10, 500, 146.2, now=T0 + 600) is False, "a spill with less offload than the bad record says nothing new")
 check(rr.dense_k(s, DEV, CFG, n_layers=65, now=T0 + 31 * 86400) is None, "the bad record is forgotten after 30 days")
+
+print("critic F3: the real bytes of the last layers, not the mean")
+s = store("f3")
+rr.dense_learn(s, DEV, CFG, 0, 2600, 146.2, now=T0)
+big = [176.0] * 24 + [120.0] * 41          # item 040: the last 24 layers' FFN is about 176 MiB each on Qwen3.8-27B UD-IQ4_XS, the mean 146.2
+k = rr.dense_k(s, DEV, CFG, n_layers=65, now=T0, layers_mib=big)
+check(k and k[0] == 16 and "settles in about two starts" in k[1], f"2600 MiB at 176 MiB a layer: 15 cover it, plus one: 16, not 19 ({k and k[0]})")
 
 print("caps, other configs, learning off")
 s = store("c")
@@ -66,6 +72,18 @@ try:
     check(mc.dense_ffn_override(a, "m.gguf", 65536, True, None, None, []) is None, "--no-ffn-ram: none")
     a.no_ffn_ram = False
     check(mc.dense_ffn_override(a, "m.gguf", 65536, True, None, None, ["-ot", "x=CPU"]) is None, "your own -ot after -- stands")
+    print("critic a56dc14c F1: the record learns the count that really runs")
+    a = types.SimpleNamespace(no_ffn_ram=False, dense_ffn_k=19, dense_ffn_line="moe-cache: dense model: the FFN weights of the last 19 layers go to RAM ...")
+    said.clear()
+    room = {"dense_learn": True}
+    check(mc.dense_k_ran(a, ot, [], room) == 19 and room["dense_k"] == 19 and said == [a.dense_ffn_line], "our learned -ot: 19, and its start line is said here")
+    room = {"dense_learn": True}
+    check(mc.dense_k_ran(types.SimpleNamespace(no_ffn_ram=False), None, [], room) == 0, "llama.cpp's own placement: 0")
+    for what, aa, extra in (("--no-ffn-ram", types.SimpleNamespace(no_ffn_ram=True), []), ("your own -ot", types.SimpleNamespace(no_ffn_ram=False), ["-ot", "x=CPU"])):
+        room = {"dense_learn": True, "dense_k": 5}
+        check(mc.dense_k_ran(aa, None, extra, room) is None and "dense_k" not in room, f"{what}: no count, so no record")
+    room = {"dense_k": 7}
+    check(mc.dense_k_ran(a, ot, [], room) is None and "dense_k" not in room, "not a dense start of the room stage (your -ngl skips the stage's branch; CPU-only, MoE): no count")
 finally:
     mc.say = sv
     gp.ffn_layers = real_ffn

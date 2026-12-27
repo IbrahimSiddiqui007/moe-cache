@@ -443,10 +443,12 @@ def dense_learn(cache_dir, device, config, k_ran, spilled_mib, ffn_mib, now=None
         return False
 
 
-def dense_k(cache_dir, device, config, n_layers=None, now=None):
+def dense_k(cache_dir, device, config, n_layers=None, now=None, layers_mib=None):
     """(k, the start line) for a dense start of this plan shape: how many of the last layers get their FFN weights in RAM; None when nothing is learned
-    (or learning is off). No clean record: k = bad.k + the layers that cover the shortfall plus one layer of headroom (ceil((spilled + ffn) / ffn)).
-    A clean record above it: ok.k when ok.k - bad.k <= 1 (the stop rule), else the middle. Capped at n_layers (or DENSE_K_MAX)."""
+    (or learning is off). layers_mib: the FFN MiB of each main layer, the LAST layer first (gguf_plan.ffn_layers); without it every layer counts the
+    recorded mean (bad.ffn). No clean record: k = bad.k + the fewest next layers whose FFN adds up to the shortfall plus one layer (critic a56dc14c F3: the
+    real bytes, the last layers of a 27B are bigger than the mean). A clean record above it: bisect between lo and ok.k, where lo = bad.k + the layers whose
+    FFN stays under the shortfall (no count below can be clean, critic F2); ok.k when ok.k - lo <= 1 (the stop rule). Capped at n_layers (or DENSE_K_MAX)."""
     if not enabled() or not config:
         return None
     try:
@@ -458,15 +460,24 @@ def dense_k(cache_dir, device, config, n_layers=None, now=None):
         if not bad or now - float(bad.get("t", 0)) > ROOM_KEEP_S:
             return None
         kb, sp, ffn = int(bad["k"]), float(bad["spilled"]), float(bad["ffn"])
+        cap = int(n_layers) if n_layers else (len(layers_mib) if layers_mib else DENSE_K_MAX)
+        def size(i):          # the FFN MiB of the i-th layer from the end (0 = the last main layer)
+            return float(layers_mib[i]) if layers_mib and i < len(layers_mib) else ffn
+        def cover(need):      # the fewest layers after bad.k whose FFN adds up to need
+            n, got = 0, 0.0
+            while got < need and kb + n < cap:
+                got += size(kb + n); n += 1
+            return n
+        lo = kb + max(0, cover(sp) - 1)           # the layers whose FFN stays under the shortfall: no count at or below lo can be clean
         ok = den.get("ok") or {}
-        cap = int(n_layers) if n_layers else DENSE_K_MAX
         if ok:
             ko = int(ok["k"])
-            k = ko if ko - kb <= 1 else (kb + ko + 1) // 2
-            why = f"between {kb} layers that still spilled and {ko} that ran clean"
+            k = ko if ko - lo <= 1 else (lo + ko + 1) // 2
+            why = f"between {lo} layers (too few for the {sp:.0f} MiB an earlier start held in shared GPU memory) and {ko} that ran clean"
         else:
-            k = kb + max(1, int(math.ceil((sp + ffn) / ffn)))
-            why = f"an earlier start of this model, context and KV with {kb} such layers held about {sp:.0f} MiB in shared GPU memory ({ffn:.0f} MiB per layer, plus one layer of headroom)"
+            k = kb + max(1, cover(sp + size(kb + cover(sp))))
+            why = (f"an earlier start of this model, context and KV with {kb} such layers held about {sp:.0f} MiB in shared GPU memory, so the FFN weights that cover it "
+                   f"plus one layer (it usually settles in about two starts)")
         k = max(1, min(k, cap))
         line = (f"moe-cache: dense model: the FFN weights of the last {k} layers go to RAM (attention and KV stay on the GPU): {why}, learned {_age_text(now - float(bad['t']))} ago; "
                 f"MOE_CACHE_REAL_ROOM=0 turns the learning off, --no-ffn-ram this placement")

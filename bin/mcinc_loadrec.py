@@ -85,7 +85,7 @@ def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
         # LAUNCHER-1839 part 3 r2: a dense model (its header read and shows layers but no experts) is learned by how many of its last layers had their FFN weights in RAM
         # (planner/real_room.py dense_learn), stepped by one layer's FFN weights. Only with one GPU device holding buffers (critic 0f0063ff F2, F3)
         dense_ffn = None
-        if not layer_mib and lay and lay.get("n_layers") and not lay.get("expert_bytes_per_layer") and len(by_dev) <= 1:
+        if not layer_mib and lay and lay.get("n_layers") and not lay.get("expert_bytes_per_layer") and len(by_dev) <= 1 and real_room.get("dense_k") is not None:      # critic a56dc14c F1: only the count that really ran
             import gguf_plan
             dense_ffn = gguf_plan.ffn_layer_mib(mp)
         real_room["demand_mib"] = expected          # what this start asked of the card; the run-side record (a spill during the run) reuses it
@@ -102,12 +102,12 @@ def demand_judge_load(ded, b, cmd, dev, cache_dir, real_room):
                    "nothing is learned from it for the next start (the plan's layer size or room is not known here, or a dense model on several GPUs: --vram GiB sets the room by hand)")
                 + f" (rules of ours: {vw.SPILL_MIB} MiB; MOE_CACHE_LEARN_ROOM=0 turns the learning off)", err=True)
             if dense_ffn:
-                rr.dense_learn(cache_dir, dev, cfg, real_room.get("dense_k", 0), short, dense_ffn)
+                rr.dense_learn(cache_dir, dev, cfg, real_room["dense_k"], short, dense_ffn)
             else:
                 rr.demand_learn(cache_dir, dev, room_mib, expected, short, layer_mib, others_mib, cfg)
         else:
             if dense_ffn:
-                rr.dense_learn(cache_dir, dev, cfg, real_room.get("dense_k", 0), 0, dense_ffn)
+                rr.dense_learn(cache_dir, dev, cfg, real_room["dense_k"], 0, dense_ffn)
             else:
                 rr.demand_learn(cache_dir, dev, room_mib, expected, 0, layer_mib, others_mib, cfg)
             rr.demand_overhead_learn(cache_dir, dev, held - expected)

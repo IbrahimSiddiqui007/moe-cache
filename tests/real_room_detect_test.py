@@ -142,7 +142,7 @@ BUF_DENSE_F = ["load_tensors: offloaded 66/66 layers to GPU", "load_tensors:    
 DCMD = ["llama-server", "-m", DMDL, "-c", "65536", "--port", "8080"]
 DCFG = rr.demand_config(DMDL, 65536, "q8_0", "q8_0", 512)
 dd = os.path.join(TMP, "dense")
-said, st = watch(dd, 12321.3, BUF_DENSE, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG))
+said, st = watch(dd, 12321.3, BUF_DENSE, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG, dense_k=0))      # llama.cpp's own placement ran: k 0
 ln = next((x for x in said if "GPU spill at load" in x), "")
 check("add up to 14921.5 MiB but llama-server holds 12321.3 MiB" in ln and "about 2600 MiB sit in shared system memory" in ln and "puts the FFN weights of more layers in RAM" in ln,
       f"the dense spill at load is said with its figures and the learning ({ln[:140]})")
@@ -156,7 +156,7 @@ said, st = watch(dd, 12900.0, BUF_DENSE_F, cmd=DCMD, real_room=state(gpu_dev="Vu
 ok = den(dd).get("ok") or {}
 check(not any("GPU spill at load" in x for x in said) and ok.get("k") == 19, f"a clean start at k 19 is the ok record ({ok})")
 r = rr.dense_k(dd, DEV, DCFG, n_layers=65)
-check(r is not None and r[0] == 10 and "between 0 layers that still spilled and 19 that ran clean" in r[1], f"then the bracket halves: k 10 ({r and r[0]})")
+check(r is not None and r[0] == 18 and "between 17 layers" in r[1] and "19 that ran clean" in r[1], f"then the bracket: no count under 17 can be clean (critic a56dc14c F2), so 18 ({r and r[0]})")
 def _lay_raise(path):
     raise ValueError("bad header")
 for what, fake, buf in (("an unreadable header", _lay_raise, BUF_DENSE),
@@ -164,8 +164,12 @@ for what, fake, buf in (("an unreadable header", _lay_raise, BUF_DENSE),
                         ("a dense model on two GPUs ('offloaded' counts both)", lambda path: dict(DENSE_LAY), BUF_DENSE + ["load_tensors:      Vulkan0 model buffer size =  2000.00 MiB"])):
     gp.model_layout = lambda path, f=fake: f(path) if path == DMDL else _real_layout(path)
     dx = os.path.join(TMP, "dense_no_" + str(abs(hash(what)) % 10**6))
-    said, st = watch(dx, 12321.3, buf, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG))
+    said, st = watch(dx, 12321.3, buf, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG, dense_k=0))
     check(dem(dx) == {} and den(dx) == {} and not any("plans a smaller GPU room" in x or "more layers in RAM" in x for x in said), f"{what}: no dense record, the warning says nothing is learned")
+gp.model_layout = lambda path: dict(DENSE_LAY) if path == DMDL else _real_layout(path)
+dn = os.path.join(TMP, "dense_no_k")
+said, st = watch(dn, 12321.3, BUF_DENSE, cmd=DCMD, real_room=state(gpu_dev="Vulkan1", demand_config=DCFG))
+check(den(dn) == {} and dem(dn) == {}, "critic a56dc14c F1: no count set for this start (your -ngl / -ot, --no-ffn-ram, CPU-only): no dense record")
 gp.model_layout = _real_layout
 gp.ffn_layer_mib = _real_ffn
 
