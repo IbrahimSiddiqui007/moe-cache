@@ -41,6 +41,7 @@ int main() {
     // (2) parity with the Python model (full gradient mode)
     {
         mcfc::mode_a fc;
+        fc.train_every = 1;            // the replay trains on every step
         fc.init(2, 16, 24);
         fc.sgd_sample = 0;
         synthetic(fc, 2, 300);
@@ -65,12 +66,12 @@ int main() {
         CHECK(same);
     }
 
-    // (4) it learns, sampled mode: expert 0 every step, expert 1 never, the rest rare
+    // (4) it learns with the shipped defaults (sampled SGD, a row every 64 steps): expert 0 every step, expert 1 never, the rest rare
     {
         mcfc::mode_a fc;
         fc.init(1, 64, 24);
         lcg_x = 7;
-        for (int t = 0; t < 3000; t++) {
+        for (int t = 0; t < 3000 * 64; t++) {
             int32_t ids[4] = { 0, (int32_t) (2 + lcg() % 62), (int32_t) (2 + lcg() % 62), (int32_t) (2 + lcg() % 62) };
             fc.observe(0, ids, 4);
         }

@@ -40,7 +40,7 @@ inline float sigmoid(float z) {
 struct mode_a {
     int L = 0, E = 0, H = 24;
     int sgd_sample = 16;          // sampled experts per training row (the negatives are weighted to stand for all of them)
-    int train_every = 1;          // a training row every N steps of a layer (1 = every step, as the replay)
+    int train_every = 64;         // a training row every N steps of a layer (1 = every step, as the replay; 64 = 3.0 us per token on the Flash-Next trace, hit rate within 0.14 pt)
     float lr = 0.05f, alpha = 32.0f;
     double decay = 1.0;
     float wH[kNf] = {}, w1[kNf] = {};

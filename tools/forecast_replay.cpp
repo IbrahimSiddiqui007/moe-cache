@@ -123,5 +123,14 @@ int main(int argc, char ** argv) {
         std::printf("forecast_replay: %s hit %.2f %% (%llu picks scored), forecaster observe %.1f us per token\n", arm == 0 ? "lru     " : "forecast",
                     100.0 * hits / (picks ? picks : 1), (unsigned long long) picks, fc_us / n_tok);
     }
+    {   // the forecaster alone, timed once over the whole trace (per-call clock reads would add about 40 ns a call)
+        mcfc::mode_a fc;
+        fc.train_every = every;
+        fc.init(L, E, H);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < recs.size(); i++) fc.observe(recs[i].layer, recs[i].ids.data(), (int) recs[i].ids.size());
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("forecast_replay: forecaster alone %.2f us per token (%.0f ns per layer step)\n", us / n_tok, 1000.0 * us / (double) recs.size());
+    }
     return 0;
 }
