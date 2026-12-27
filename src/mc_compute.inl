@@ -246,24 +246,38 @@ enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgr
         }
 #endif
         s.pool.reset(new exec_pool_t());
+        // ENGINE-1873 (Codex review cfc5c2fa #8): llama.cpp's -C / -Cr CPUs of the role this pool serves (decode or batch: mcargs::role_params by its thread
+        // count), unless MOE_CACHE_CPU_PIN=off or MOE_CACHE_CPU_MASK (g_pin_off / g_pin_env, set by pin_cpus() above). No executor thread leaves them.
+        std::vector<int> server_cpus;
+        if (!g_pin_off && !g_pin_env) {
+            server_cpus = mcargs::role_cpus(server_args(), n, mcccd::MAXCPU);
+        }
         if (s.exec_ccd != mcccd::SPLIT_OFF) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
             const char * off = getenv("MOE_CACHE_CPU_PIN");
-            const mcccd::topo_t topo = mcccd::read_topology();
-            const char * why = mcccd::setup(topo, !pins.empty(), extra, off, n, s.pool->ccd, cpus);
-            // ENGINE-1767 (rule 6): one line with the check's inputs and its result
-            char chk[160];
-            snprintf(chk, sizeof chk, "%d L3 group(s), %s, %d efficiency-core worker(s)%s", (int) topo.size(), pins.empty() ? "no CPU mask" : "a CPU mask",
-                     extra, mcenv::is_off(off) ? ", MOE_CACHE_CPU_PIN=off" : "");
+            // ENGINE-1873 (#9): the topology is read only when the split could use it (and the read never changes a thread's CPUs: mc_ccd.h allowed_masks)
+            const bool skip = mcenv::is_off(off) || !pins.empty() || extra > 0;
+            const mcccd::topo_t topo = skip ? mcccd::topo_t() : mcccd::read_topology();
+            const char * why = mcccd::setup(topo, !pins.empty(), extra, off, n, s.pool->ccd, cpus, server_cpus);
+            // ENGINE-1767 (rule 6): one line with the check's inputs and its result; ENGINE-1873: with the L3 layout (groups, cores, CPUs, size)
+            const std::string mask_words = !pins.empty() ? std::string("a CPU mask")
+                                         : !server_cpus.empty() ? "llama.cpp's -C / -Cr mask (" + std::to_string(server_cpus.size()) + " CPUs)" : std::string("no CPU mask");
+            const std::string chk = (skip ? std::string("L3 groups not read") : mcccd::describe_topo(topo)) + ", " + mask_words + ", " + std::to_string(extra) +
+                                    " efficiency-core worker(s)" + (mcenv::is_off(off) ? ", MOE_CACHE_CPU_PIN=off" : "");
             if (why) {
-                fprintf(stderr, "moe-cache: CCD split not used (check: %s): %s; the executor threads keep their placement\n", chk, why);
+                mcccd::spread_over(server_cpus, cpus);
+                fprintf(stderr, "moe-cache: CCD split not used (check: %s): %s; the executor threads keep their placement%s\n", chk.c_str(), why,
+                        server_cpus.empty() ? "" : " (inside llama.cpp's -C / -Cr mask)");
             } else {
                 s.pool->ccd.pin_experts = s.exec_ccd == mcccd::SPLIT_PINNED;      // ENGINE-1767
                 fprintf(stderr, "moe-cache: CCD split on (%s; MOE_CACHE_CCD_SPLIT=0 turns it off; same bytes computed). Check passed: %s. "
-                                "This also pins the executor threads inside the L3 groups: %s\n",
-                        s.pool->ccd.pin_experts ? "each expert stays on one L3 group" : "experts split by load", chk, mcccd::describe(s.pool->ccd).c_str());
+                                "This also pins the executor threads inside the L3 groups%s: %s\n",
+                        s.pool->ccd.pin_experts ? "each expert stays on one L3 group" : "experts split by load", chk.c_str(),
+                        server_cpus.empty() ? "" : " and inside llama.cpp's -C / -Cr mask", mcccd::describe(s.pool->ccd).c_str());
             }
         } else {
-            fprintf(stderr, "moe-cache: CCD split off (MOE_CACHE_CCD_SPLIT=0): the executor threads keep their placement\n");
+            mcccd::spread_over(server_cpus, cpus);
+            fprintf(stderr, "moe-cache: CCD split off (MOE_CACHE_CCD_SPLIT=0): the executor threads keep their placement%s\n",
+                    server_cpus.empty() ? "" : " (inside llama.cpp's -C / -Cr mask)");
         }
         s.pool->start(cpus, (int) cpus.size());
         fprintf(stderr, "moe-cache: executor pool: %d compute threads (%d on efficiency cores)\n", (int) cpus.size() + 1, extra);

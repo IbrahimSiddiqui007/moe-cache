@@ -290,34 +290,18 @@ struct exec_pool_t {
     }
 
     void start(const std::vector<int> & cpus, int n_workers) {
-#if defined(_WIN32)
-        if (std::any_of(cpus.begin(), cpus.end(), [](int c) { return c >= 64; })) {
-            fprintf(stderr, "moe-cache: note: CPUs 64 and above in the mask are not pinned (Windows processor group 0 only); their threads run unpinned\n");
-        }
-#endif
         for (int i = 0; i < n_workers; i++) {
             const int cpu = i < (int) cpus.size() ? cpus[(size_t) i] : -1;
             const int home = i + 1 < (int) ccd.group.size() ? ccd.group[(size_t) i + 1] : 0;
             th.emplace_back([this, cpu, home] {
                 mcthr::mark_own();
-#if defined(__linux__)
-                bool pinned = false;      // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core
-                if (cpu >= 0 && cpu < CPU_SETSIZE) {
-                    cpu_set_t set;
-                    CPU_ZERO(&set);
-                    CPU_SET(cpu, &set);
-                    pinned = sched_setaffinity(0, sizeof(set), &set) == 0;     // the thread is moved before the call returns
+                // ENGINE-1773 critic F2: the core type is read only on a thread that really is on one core. ENGINE-1873: Windows CPUs past 64 are pinned
+                // too (processor group = cpu / 64, SetThreadGroupAffinity in mcccd::pin_this_thread)
+                const bool pinned = mcccd::pin_this_thread(cpu);
+#if defined(_WIN32)
+                if (pinned) {
+                    SwitchToThread();     // so the thread is surely on that CPU before its type is read
                 }
-#elif defined(_WIN32)
-                bool pinned = false;
-                if (cpu >= 0 && cpu < 64) {
-                    pinned = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu) != 0;   // processor group 0 only
-                    if (pinned) {
-                        SwitchToThread();     // so the thread is surely on that CPU before its type is read
-                    }
-                }
-#else
-                const bool pinned = false;
 #endif
 #if defined(MC_X86_KERNELS)
                 if (pinned) {
