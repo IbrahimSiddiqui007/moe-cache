@@ -2,7 +2,7 @@
 _LOAD_RECORDER = [None]         # planner map fix 1: a function cmd -> planner/load_record.Recorder (or None) for the launch running now; set by run_launch_plan
 
 
-from moe_cache_cwdguard import cwd_backend_libs, refuse_cwd_backends  # noqa: E402  (bin/: the current-folder guard for llama.cpp children, critic N1)
+from moe_cache_cwdguard import cwd_backend_libs, refuse_cwd_backends, tool_dir  # noqa: E402  (bin/: the current-folder guard for llama.cpp children, critic N1)
 
 
 def user_set_log_verbosity(cmd, env):

@@ -617,7 +617,7 @@ _LIST_DEVICES_CACHE = {}    # ls -> (time, output) — every plan stage asked fo
 
 def list_devices_env(ls, env):
     """LAUNCHER-1501: (exit code, text) of `--list-devices` with extra environment (not memoized: each env gives a different list)."""
-    out = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=os.path.dirname(os.path.abspath(ls)),
+    out = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=tool_dir(ls),
                          env=dict(os.environ, **dict(sycl_sysman_env(ls)), **env))
     return out.returncode, out.stdout + out.stderr
 
@@ -632,7 +632,7 @@ def list_devices(ls, ttl=60.0):
     if hit and now - hit[0] < ttl:
         return hit[1]
     try:
-        out = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=os.path.dirname(os.path.abspath(ls)),
+        out = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=tool_dir(ls),
                              env=dict(os.environ, **dict(sycl_sysman_env(ls))))
         text = out.stdout + out.stderr
         _LIST_DEVICES_STDOUT[ls] = (text, out.stdout)

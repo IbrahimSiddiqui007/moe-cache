@@ -10,6 +10,7 @@ and shows live speed, cache hit rate, expert reads, RAM and VRAM, llama-server's
 Live numbers: the plugin's stats snapshot (MOE_CACHE_STATS_SIGNAL: SIGUSR1 on Linux, a named event on Windows), llama-server's /slots and
 its timing lines. The plugin and llama.cpp are not changed.
 """
+import moe_cache_cwdguard as _cwdguard
 import argparse, atexit, collections, csv, ctypes, glob, http.client, json, math, secrets, os, re, shutil, signal, socket, subprocess, sys, threading, time, urllib.parse, tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -389,7 +390,7 @@ def server_has_mtp(ls):
     asked once per llama-server."""
     if ls not in _MTP_SERVER:
         try:
-            _MTP_SERVER[ls] = "draft-mtp" in subprocess.run([ls, "--help"], capture_output=True, text=True, timeout=30, cwd=os.path.dirname(os.path.abspath(ls))).stdout
+            _MTP_SERVER[ls] = "draft-mtp" in subprocess.run([ls, "--help"], capture_output=True, text=True, timeout=30, cwd=_cwdguard.tool_dir(ls)).stdout
         except Exception:
             _MTP_SERVER[ls] = False
     return _MTP_SERVER[ls]
@@ -2459,7 +2460,7 @@ class Store:
         if bad:
             raise ValueError(f"'{r}' is not used: {bad}")
         try:
-            o = subprocess.run([r, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, cwd=os.path.dirname(os.path.abspath(r)))
+            o = subprocess.run([r, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, cwd=_cwdguard.tool_dir(r))
             text = (o.stdout + o.stderr).strip()
         except (OSError, subprocess.SubprocessError) as e:
             raise ValueError(f"'{r}' could not be run: {e}")

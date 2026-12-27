@@ -68,6 +68,13 @@ with tempfile.TemporaryDirectory() as root:
     os.symlink(os.path.join(real_dir, "llama-diffusion-cli"), link)
     check(g.cwd_backend_libs(link, real_dir, windows=False) == [], "R3: a server reached through a symlinked file is exempt in the real folder")
     check(g.cwd_backend_libs(link, other, windows=False) == ["libggml-cpu-x64.so"], "R3: and not exempt elsewhere")
+    os.environ["PATH"] = pathdir + os.pathsep + old_path
+    try:
+        check(g.tool_dir("llama-diffusion-cli") == pathdir, "probes: a bare tool name starts in the folder the PATH finds it in, not in the current folder")
+        check(g.tool_dir("no-such-program-xyz") == os.path.abspath("."), "probes: a name that cannot be found falls back to the current folder only to fail there (no program is started)")
+        check(g.tool_dir(link) == os.path.dirname(link), "probes: a path is its own folder")
+    finally:
+        os.environ["PATH"] = old_path
     zd = folder(root, "zd", ["libggml-zdnn.so", "libggml-hrx-x.so"])
     check(g.cwd_backend_libs(srv, zd, windows=False) == ["libggml-hrx-x.so", "libggml-zdnn.so"], "R1: zdnn and hrx backends are refused")
 
@@ -90,8 +97,9 @@ for fn, needle in [("mcinc_loadrec.py", "refuse_cwd_backends(cmd[0])"), ("mcinc_
     want = 3 if fn == "moe_cache_subcmds.py" else 1
     check(n == want, f"N3: {fn} has the guard before each of its {want} server / tool start(s) (found {n})")
 for fn, needles in [("moe_cache_ui.py", 2), ("moe_cache_bench.py", 2), ("mcinc_lsbuild.py", 2), ("mcinc_sysinfo.py", 2)]:
-    n = len(re.findall(r"cwd=os\.path\.dirname\(os\.path\.abspath\(", src(fn)))
-    check(n >= needles, f"N3: {fn} runs its --help / --version / --list-devices probes in the tool's own folder ({n} of {needles})")
+    n = len(re.findall(r"cwd=(_cwdguard\.)?tool_dir\(", src(fn)))
+    check(n >= needles, f"N3: {fn} runs its --help / --version / --list-devices probes in the tool's own folder, resolved as the OS will ({n} of {needles})")
+    check("cwd=os.path.dirname(os.path.abspath(" not in src(fn), f"N3: {fn} has no probe left that treats a bare name as living in the current folder")
 
 print("FAIL: %d" % len(FAILS) if FAILS else "all ok")
 sys.exit(1 if FAILS else 0)
