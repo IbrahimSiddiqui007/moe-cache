@@ -162,4 +162,12 @@ grep -q '^+            ggml_backend_tensor_get_async(input_backend, input, input
 grep -q '^+                ggml_backend_synchronize(sched->backends\[b\]);' "$P115" || fail "0115: one synchronize per backend with queued reads"
 grep -q '^+        GGML_ASSERT(sched->batch_reads_pending == 0' "$P115" || fail "0115: host weights must never leave a queued read"
 awk '/batch_reads_pending & \(1u << b\)/{s=NR} /after the copies above, which may read host memory/{p=NR} END{exit !(s && p && s < p)}' "$P115" || fail "0115: the wait must come before the prefetch and the weight copies (the copy callback reads the other inputs)"
+# CACHE-1835 (0116): the MoE cache lends a size-limited compute buffer only behind LLAMA_MOE_CACHE_BORROW_LIMITED (default off); banks are known by buffer id
+P116="$HERE/patches/llama.cpp/0116-moe-cache-borrow-limited.patch"
+[ -f "$P116" ] || fail "0116 patch missing"
+grep -q '^+        uint64_t id;' "$P116" || fail "0116: the buffer id field"
+grep -q '^+    static std::atomic<uint64_t> next_id{1};' "$P116" || fail "0116: ids come from one process-wide counter, never reused"
+grep -q '^+            const bool res = env != nullptr && atoi(env) != 0;' "$P116" || fail "0116: LLAMA_MOE_CACHE_BORROW_LIMITED must default to off"
+grep -q '^+            if (ggml_backend_buft_get_max_size(devices\[id\].buft) != SIZE_MAX && !borrow_limited()) {' "$P116" || fail "0116: a size-limited device lends only behind the switch"
+grep -q '^+                    ggml_backend_buffer_get_size(first->buffer) == b.buf_size && where == b.where) {' "$P116" || fail "0116: every bank's buffer id and address are checked"
 echo "apply_llama_patches_test: PASS"
