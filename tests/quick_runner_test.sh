@@ -11,7 +11,7 @@ mkdir -p "$T/tools" "$T/tests" "$T/bin" "$T/planner"
 python3 - "$HERE/tools/run_quick_tests.sh" "$T/tools/run_quick_tests.sh" <<'PYEOF'
 import re, sys
 s = open(sys.argv[1]).read()
-for k, v in (("PY_TESTS", "a_test b_test c_test"), ("SH_TESTS", "d_test e_test"), ("CPP_TESTS", ""), ("NOT_QUICK", "")):
+for k, v in (("PY_TESTS", "a_test b_test c_test"), ("SH_TESTS", "d_test e_test"), ("CPP_TESTS", ""), ("CPP_FLAGGED", ""), ("NOT_QUICK", "")):
     s, n = re.subn(r'^%s="[^"]*"' % k, '%s="%s"' % (k, v), s, count=1, flags=re.M)     # a list may span lines inside its quotes
     assert n == 1, k
 open(sys.argv[2], "w").write(s)
