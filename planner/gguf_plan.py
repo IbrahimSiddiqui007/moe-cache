@@ -1163,7 +1163,7 @@ def luid_key_text(luid):
 
 def parse_gpu_process_counters(text, pid=None, luid=None):
     """(dedicated MiB, shared MiB) from lines of 'counter path|value;...' (Get-Counter output flattened by the launcher); instances of other processes are
-    skipped when pid is given, and instances of other adapters when luid ((high, low), planner/vram_watch.py resolve_luid) is given (ENGINE-1876, Codex #11);
+    skipped when pid is given, and instances of other adapters when luid ((high, low), planner/vram_watch.py resolve_luid) is given (ENGINE-1876, review item 11);
     (None, None) when no counter matched."""
     ded = sha = None
     lk = luid_key_text(luid)
@@ -1303,7 +1303,7 @@ def others_dedicated_mib(text, exclude_pid=None, luid=None):
       - with adapter counters in the text: only the card's instances (the adapter with the most dedicated use, as bin/moe_cache_record.py picks it), and never more than that adapter's own
         figure minus our own share (exclude_pid);
       - without them (older text, a failed second counter): the plain sum over all adapters, as before (the safe side).
-    luid ((high, low), planner/vram_watch.py resolve_luid; ENGINE-1876, Codex #11): the card llama-server is placed on, instead of the busiest adapter, and with or
+    luid ((high, low), planner/vram_watch.py resolve_luid; ENGINE-1876, review item 11): the card llama-server is placed on, instead of the busiest adapter, and with or
     without adapter counters only its instances count (an instance name without a LUID still counts, as before)."""
     proc, adapters = [], {}
     for item in text.replace("\n", ";").split(";"):

@@ -490,7 +490,7 @@ def watch_room(pid, device, cache_dir, say, alive, ready, sampler=None, sleep=No
                luid=None):
     """After the load (ready() true) read our own process's dedicated and shared GPU memory at `delays`, then every `every` seconds while alive(): learn the ceiling and say one
     'moe-cache: warning:' line when paging starts. on_reading(ded, sha) gets every reading (the measurement store uses the first). Stops after 3 readings in a row without a counter.
-    sampler(pid) -> text and sleep(s) are injectable for tests. luid: the card's adapter (vram_watch.resolve_luid), so only its instances are read (ENGINE-1876, Codex #11)."""
+    sampler(pid) -> text and sleep(s) are injectable for tests. luid: the card's adapter (vram_watch.resolve_luid), so only its instances are read (ENGINE-1876, review item 11)."""
     from gguf_plan import parse_gpu_process_counters
     sampler = sampler or process_counters_text
     sleep = sleep or time.sleep

@@ -212,7 +212,7 @@ said = []
 vw.run(9, said.append, lambda: True, lambda: True, pc_pinned(), sampler=Boom(), sleep=lambda s: None, clock=lambda: 0.0)
 check(len(said) == 1 and "stopped (RuntimeError" in said[0], f"({said})")
 
-print("ENGINE-1876 (Codex #16): a reading needs both counters; a missing one stops the watch with a warning that names it")
+print("ENGINE-1876 (review item 16): a reading needs both counters; a missing one stops the watch with a warning that names it")
 class SeqSampler:
     def __init__(self, rows):
         self.rows = list(rows)
@@ -237,7 +237,7 @@ def alive():
 vw.run(9, said.append, alive, lambda: True, pc_pinned(), sampler=smp, sleep=lambda s: None, clock=lambda: 0.0)
 check(not any("stopped" in m for m in said), f"two half readings, a full one, two more: no stop (the count restarts) ({said})")
 
-print("ENGINE-1876 (Codex #11): the card's adapter LUID")
+print("ENGINE-1876 (review item 11): the card's adapter LUID")
 A = lambda name, lo, ded_gib, sw=False: {"name": name, "luid": (0, lo), "dedicated": int(ded_gib * 2**30), "software": sw}
 basic = A("Microsoft Basic Render Driver", 0x99, 0, True)
 r = vw.resolve_luid("AMD Radeon RX 9070 XT (RADV GFX1201)", 16304, [A("AMD Radeon RX 9070 XT", 0xd1a5, 15.9), basic], "")
@@ -262,7 +262,7 @@ check(r[0] == (0, 0xd1a5) and not r[2], f"no DXGI list, one adapter in the count
 r = vw.resolve_luid("AMD Radeon RX 9070 XT", 16304, [], "")
 check(r[0] is None and not r[2], f"nothing names an adapter: not known, not ambiguous (nothing to mix) ({r})")
 
-print("ENGINE-1876 (Codex #11): the others' use and the server's own use read only the card's adapter")
+print("ENGINE-1876 (review item 11): the others' use and the server's own use read only the card's adapter")
 import gguf_plan as gp   # noqa: E402
 # the iGPU (e2b6) is the busiest adapter here: before, the others came from it and were compared with the card's room
 T = TXT + (r";\GPU Process Memory(pid_7_luid_0x00000000_0x0000d1a5_phys_0)\Dedicated Usage|1048576000"

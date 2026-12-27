@@ -533,7 +533,7 @@ index 1ba92ccd5..94e1fa3e7 100644
  
 +// moe-cache patch 0118: a build (or CPU variant) without the AVX-512 Q4_K / Q6_K / IQ4_XS / MXFP4 kernels says so once when GGML_K_AVX512 asks for them
 +// called on every dot product of those types by every worker thread: a cheap read once done, and one compare-exchange decides
-+// which thread reads the environment and may print (ENGINE-1876, Codex #7: was a plain static int, a data race)
++// which thread reads the environment and may print (it was a plain static int: a data race)
 +#if defined(_MSC_VER) && !defined(__clang__)
 +static volatile long k512_note_done = 0;
 +#define K512_NOTE_DONE()    (k512_note_done != 0)       // aligned volatile long read: atomic, acquire under MSVC's /volatile:ms (x86 default)

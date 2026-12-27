@@ -486,7 +486,7 @@ def watches_start(cmd, env, p, seen, port, windows=None, thread=True, http_get=N
                     return True
                 def others_now():
                     import gguf_plan as gp
-                    return gp.others_dedicated_mib(gp.counters_text(), exclude_pid=p.pid, luid=REAL_ROOM.get("luid"))      # ENGINE-1876 (Codex #11): this card only
+                    return gp.others_dedicated_mib(gp.counters_text(), exclude_pid=p.pid, luid=REAL_ROOM.get("luid"))      # ENGINE-1876 (review item 11): this card only
                 vw.start(p.pid, sayw, alive, ready_v, pinned, thread=thread, room_mib=REAL_ROOM.get("room_mib"), total_mib=REAL_ROOM.get("total_mib"), ncmoe=arg_after(cmds, "--n-cpu-moe", "-ncmoe"),
                          luid=REAL_ROOM.get("luid"),
                          others=others or others_now, state=st, sampler=sampler, sleep=sleep, clock=clock,

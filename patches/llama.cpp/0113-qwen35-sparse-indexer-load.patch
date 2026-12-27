@@ -71,7 +71,7 @@ index 30d246606..ba8d76645 100644
 +        // the sparse graph (0114) pools a block with one view and one add per member on every QSA layer, and its inputs are kpool wide,
 +        // so the graph grows with the block width: 2*kpool nodes per layer against the 32 per tensor that qwen35 reserves (a QSA layer
 +        // has at least 16 tensors, 512 nodes). The trained model uses 4; a wider block is refused at load instead of building a graph
-+        // past its node budget (ENGINE-1876, Codex #17). The budget is capped too, so the derived widths (top-k + one block) fit int32.
++        // past its node budget. The budget is capped too, so the derived widths (top-k + one block) fit int32.
 +        constexpr uint32_t qsa_max_kpool = 128;
 +        constexpr uint32_t qsa_max_top_k = 1u << 24;
 +        if (hparams.indexer_kpool > qsa_max_kpool || hparams.indexer_top_k > qsa_max_top_k) {
@@ -124,3 +124,24 @@ index 30d246606..ba8d76645 100644
  std::unique_ptr<llm_graph_context> llama_model_qwen35::build_arch_graph(const llm_graph_params & params) const {
      if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
          return std::make_unique<graph_mtp>(params);
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index f485d91a0..c57df4f93 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -78,6 +78,16 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
+         throw std::runtime_error(format("QSA needs a compress ratio above 1 that divides the budget, got %u and %u",
+                                         hparams.indexer_kpool, hparams.indexer_top_k));
+     }
++    // moe-cache patch 0113: the same bound as qwen35's. The pooling adds one view and one add per block member on every QSA layer, so a wide
++    // block grows the graph past its node budget; it is refused at load, and the capped budget keeps the derived widths inside int32.
++    {
++        constexpr uint32_t qsa_max_kpool = 128;
++        constexpr uint32_t qsa_max_top_k = 1u << 24;
++        if (hparams.indexer_kpool > qsa_max_kpool || hparams.indexer_top_k > qsa_max_top_k) {
++            throw std::runtime_error(format("QSA supports a compress ratio up to %u and a top-k up to %u, got %u and %u",
++                                            qsa_max_kpool, qsa_max_top_k, hparams.indexer_kpool, hparams.indexer_top_k));
++        }
++    }
+     // the reference groups the visible tokens in cache order and always keeps the tail
+     hparams.indexer_kpool_row         = 2; // raw key | pooled key
+     hparams.indexer_kpool_by_order    = true;

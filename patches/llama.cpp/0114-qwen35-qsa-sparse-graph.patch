@@ -68,7 +68,7 @@ index d72eee18f..e017cd2e4 100644
 +                    const bool     same  = c < cattn.size() && !cattn.is_empty(c) && cattn.pos_get(c) == sq.cells[j].first;
 +                    const auto &   e     = same ? cattn.ext_get(c) : mem->get_mem_idx()->get_cells(s).ext_get(c);
 +                    if (!same) {
-+                        // contexts run set_input concurrently: one atomic exchange decides who warns (ENGINE-1876, Codex #13)
++                        // contexts run set_input concurrently: one atomic exchange decides who warns
 +                        static std::atomic<bool> warned{false};
 +                        if (!warned.load(std::memory_order_relaxed) && !warned.exchange(true, std::memory_order_relaxed)) {
 +                            LLAMA_LOG_WARN("%s: indexer cell %u (pos %d) is not mirrored by the attention cache: its block key uses the indexer's own 2D position\n",
@@ -221,7 +221,7 @@ index ba8d76645..5075545dd 100644
 +        return true;
 +    }
 +    if (e != nullptr && *e != '\0' && strcmp(e, "0") != 0) {
-+        // graphs of several contexts are built concurrently: one atomic exchange decides who warns (ENGINE-1876, Codex #13)
++        // graphs of several contexts are built concurrently: one atomic exchange decides who warns
 +        static std::atomic<bool> said{false};
 +        if (!said.load(std::memory_order_relaxed) && !said.exchange(true, std::memory_order_relaxed)) {
 +            LLAMA_LOG_WARN("%s: LLAMA_QSA='%s' is not 0 or 1: QSA sparse attention stays off\n", __func__, e);
@@ -381,7 +381,7 @@ index ba8d76645..5075545dd 100644
 +    inp->n_kv  = mctx_idx->get_n_kv();
 +    inp->n_new = mctx_hyb->get_n_kpool_new();
 +    // the top blocks plus the tail (the whole own block)
-+    // top-k and kpool are capped at load (0113), so this fits int32; checked anyway, it sizes the row lists (Codex #17)
++    // top-k and kpool are capped at load (0113), so this fits int32; checked anyway, it sizes the row lists
 +    const uint64_t n_sel64 = (uint64_t) kpool*std::min<uint32_t>(n_pool, hparams.indexer_top_k / kpool) + kpool;
 +    GGML_ASSERT(n_sel64 <= (uint64_t) INT32_MAX && "QSA row list width out of range");
 +    inp->n_sel = (uint32_t) n_sel64;

@@ -226,7 +226,7 @@ def counter_luids(text):
 
 
 def resolve_luid(name, total_mib=None, adapters=None, counters=None):
-    """ENGINE-1876 (Codex #11): the LUID of the adapter llama-server was placed on, so every counter read (the server's own use, the other programs' use) is of that card
+    """ENGINE-1876 (review item 11): the LUID of the adapter llama-server was placed on, so every counter read (the server's own use, the other programs' use) is of that card
     only, never a sum over adapters or the busiest one compared with this card's room. name / total_mib: the card as --list-devices gives it; adapters: DXGI rows
     (bin/moe_cache_hw.py dxgi_adapters: name, luid, dedicated bytes, software); counters: a counter text, used when DXGI listed nothing.
     -> (luid or None, how, ambiguous). DXGI: the only hardware adapter, else the one whose name matches (one contains the other, at least 8 letters), several by the
@@ -349,7 +349,7 @@ def run(pid, say, alive, ready, pinned, room_mib=None, total_mib=None, luid=None
                     every = SLOW_EVERY_S
                     say(f"moe-cache: GPU spill watch: one reading takes {sorted(costs)[2] * 1000:.0f} ms here (over {SLOW_SAMPLE_S * 1000:.0f} ms, a rule of ours): reading every {SLOW_EVERY_S:.0f} s instead")
             if ded is None or sha is None:
-                # ENGINE-1876 (Codex #16): a reading needs both counters; the detector cannot judge a dedicated-only (or shared-only) one, so it is a miss like an
+                # ENGINE-1876 (review item 16): a reading needs both counters; the detector cannot judge a dedicated-only (or shared-only) one, so it is a miss like an
                 # unreadable one, and the stop line names the counter that is missing -- never a watch that reads on and can no longer warn
                 miss += 1
                 lost = "Dedicated Usage and Shared Usage" if ded is None and sha is None else ("Shared Usage" if ded is not None else "Dedicated Usage")

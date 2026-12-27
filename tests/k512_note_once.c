@@ -1,4 +1,4 @@
-// ENGINE-1876 (Codex #7): patch 0118's "no AVX-512 kernels in this CPU variant" note is said once by whichever worker thread gets there
+// ENGINE-1876 (review item 7): patch 0118's "no AVX-512 kernels in this CPU variant" note is said once by whichever worker thread gets there
 // first. It was a plain static int read and written by every thread on its first Q4_K / Q6_K / IQ4_XS / MXFP4 dot product: a data race,
 // and with several threads arriving together the line could print more than once. This starts THREADS threads on one barrier, all calling
 // the variant's ggml_vec_dot_q4_K_q8_K at once with GGML_K_AVX512=1 (which asks for the kernels, so the note prints), and counts the line.

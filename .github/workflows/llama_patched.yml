@@ -392,7 +392,7 @@ jobs:
           set -e
           ./test-cpu-gpu-split 2>&1 | tee ../../../split_test.log | tail -5
           grep -q "test-cpu-gpu-split: PASS" ../../../split_test.log
-      - name: "AVX-512 K kernels (patch 0118): a CPU variant without them says so once, however many worker threads arrive at once (ENGINE-1876, Codex #7)"
+      - name: "AVX-512 K kernels (patch 0118): a CPU variant without them says so once, however many worker threads arrive at once (ENGINE-1876, review item 7)"
         if: matrix.variant == 'patched'
         run: |
           set -e

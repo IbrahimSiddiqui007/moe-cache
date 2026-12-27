@@ -195,7 +195,7 @@ glines = [x for x in s3 if "GPU room" in x]
 check(abs(a3.room_gib - (15400 - 2400 - 300) / 1024) < 0.01 and len(glines) == 2 and "guard floor" in glines[1] and glines[1].startswith("moe-cache: GPU room: an earlier start"),
       f"the guard floor through the stage: today's room and its own line after the pre-load room line: {[x[:80] for x in glines]}")
 
-# --- ENGINE-1876 (Codex #11): the card's adapter is told apart, or the start learns nothing ---
+# --- ENGINE-1876 (review item 11): the card's adapter is told apart, or the start learns nothing ---
 class SM2(SM):
     adapters = []
     def dxgi_adapters(self): return self.adapters
