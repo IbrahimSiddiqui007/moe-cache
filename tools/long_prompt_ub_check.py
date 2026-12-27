@@ -59,7 +59,7 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
     port = free_port()
     place = ["-ngl", "99", "--n-cpu-moe", "99"] if gpu else ["-ngl", "0", "--device", "none"]       # --gpu: experts on the CPU, everything else on the (GPU) device: the plugin's long-prompt block target
     cmd = [server, "-m", model, "-c", str(ctx), "-ub", str(ub), "-b", str(ub)] + place + ["-np", "1", "--port", str(port), "--no-warmup", "--threads", "4"] + extra
-    log = tempfile.NamedTemporaryFile("w+", suffix=f".ub{ub}.log", delete=False)
+    log = tempfile.NamedTemporaryFile("w+", suffix=f".ub{ub}.log", delete=False, encoding="utf-8", errors="replace")   # Windows: not the locale code page
     # TEST-1643: a process started from a background job (nohup, `cmd &`, a CI step) has SIGINT ignored and passes that on; the server then never reacted to the SIGINT below and every start
     # cost the whole 60 s wait (34 starts = about 30 min in tests/long_prompt_ub_check_test.py). The server gets the default SIGINT back.
     kw = {"preexec_fn": lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)} if hasattr(os, "fork") else {}
@@ -96,7 +96,10 @@ def run_one(server, model, ub, ctx, extra, load_timeout, gpu=False, env_extra=No
         res["log"] = log.name
         return res
     finally:
-        p.send_signal(signal.SIGINT)          # a clean stop: the plugin prints its exit summary (blocks on the GPU / fell back) into the log
+        if os.name == "nt":
+            p.terminate()                     # Windows: Popen.send_signal takes no SIGINT (ValueError); the tool ships in the Windows kit for issue 4
+        else:
+            p.send_signal(signal.SIGINT)      # a clean stop: the plugin prints its exit summary (blocks on the GPU / fell back) into the log
         try:
             p.wait(timeout=60)
         except subprocess.TimeoutExpired:
