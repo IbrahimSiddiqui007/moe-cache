@@ -1,15 +1,17 @@
-moe-cache patch 0117 (AGENTS-602): one log line per request with the prompt tokens reused, read again and the likely reason. LLAMA_REUSE_WHY=0 turns it off.
+moe-cache patch 0117 (AGENTS-602): one log line per request with the prompt tokens reused, read again and the likely reason; a routine reuse at debug level (-v), a read-again at info. LLAMA_REUSE_WHY=0 turns it off, and its extra prefix scans with it.
 
 diff --git a/tools/server/server-reuse-why.h b/tools/server/server-reuse-why.h
 new file mode 100644
 --- /dev/null
 +++ b/tools/server/server-reuse-why.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,114 @@
 +#pragma once
 +
 +// moe-cache patch 0117 (AGENTS-602): one plain line per request saying how much of the prompt was reused
 +// from the slot's KV cache and, when it was read again, the likely reason. A log line only: nothing that is
-+// computed changes. LLAMA_REUSE_WHY=0 turns the line off.
++// computed changes. LLAMA_REUSE_WHY=0 turns the line off, and with it the extra prefix scans it needs.
++// A routine reuse (only new tokens at the end, or the whole prompt cached) is logged at debug level (-v);
++// a request that reads cached tokens again is logged at info level.
 +
 +#include <cstdio>
 +#include <cstdlib>
@@ -34,6 +36,27 @@ new file mode 100644
 +static inline bool server_reuse_why_on() {
 +    static const bool on = [] { const char * v = getenv("LLAMA_REUSE_WHY"); return !(v && v[0] == '0'); }();
 +    return on;
++}
++
++// true when nothing cached was read again: no cache off, the slot held tokens, the new prompt differs from
++// them only after their end (or not at all), no cap or chunk shift, and the checkpoint step lost nothing
++static inline bool server_reuse_why_routine(const server_reuse_why_in & r) {
++    if (r.cache_off || r.n_cached == 0 || r.ckpt_failed) {
++        return false;
++    }
++    if (r.n_lcp < r.n_cached && r.n_lcp < r.n_prompt) {
++        return false;
++    }
++    if (r.cap && r.n_cap >= 0 && r.n_cap < r.n_lcp) {
++        return false;
++    }
++    if (r.n_shift > 0) {
++        return false;
++    }
++    if (r.n_prefix > 0 && r.n_past + 1 < r.n_prefix) {
++        return false;
++    }
++    return true;
 +}
 +
 +static inline std::string server_reuse_why_line(const server_reuse_why_in & r) {
@@ -149,12 +172,14 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
                  }
              }
          }
-@@ -2181,8 +2191,12 @@
+@@ -2181,8 +2191,14 @@
  
          const auto lora = get_task_lora(task);
  
 +        // patch 0117: a restore that shares more with the new prompt than the slot did came from the prompt cache
-+        const int n_lcp_slot = (int) slot.prompt.tokens.get_common_prefix(task.tokens);
++        // (the two prefix scans run only while the reuse line is on)
++        const bool reuse_why_on = server_reuse_why_on();
++        const int  n_lcp_slot   = reuse_why_on ? (int) slot.prompt.tokens.get_common_prefix(task.tokens) : 0;
 +        slot.reuse_from_cache = false;
 +
          if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
@@ -163,7 +188,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
  
              // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
              // the cache entry is kept on failure, so free those slots and retry once
-@@ -2194,11 +2208,16 @@
+@@ -2194,11 +2210,16 @@
                  SLT_INF(slot, "%s", "retrying prompt restore after clearing idle slots\n");
  
                  if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
@@ -173,7 +198,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
              }
          }
  
-+        if (slot.prompt.n_tokens() > 0 && (int) slot.prompt.tokens.get_common_prefix(task.tokens) > n_lcp_slot) {
++        if (reuse_why_on && slot.prompt.n_tokens() > 0 && (int) slot.prompt.tokens.get_common_prefix(task.tokens) > n_lcp_slot) {
 +            slot.reuse_from_cache = true;
 +            slot.reuse_cleared    = nullptr;
 +        }
@@ -181,7 +206,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
          prompt_cache->update();
  
          SRV_TRC("prompt cache update took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
-@@ -2224,7 +2243,7 @@
+@@ -2224,7 +2245,7 @@
              if (slot.prompt.n_tokens() > 0) {
                  SRV_WRN("purging slot %d with %zu tokens\n", slot.id, slot.prompt.tokens.size());
  
@@ -190,7 +215,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
  
                  res = true;
  
-@@ -3813,7 +3832,7 @@
+@@ -3813,7 +3834,7 @@
                      // Erase token cache
                      const size_t n_erased = slot->prompt.tokens.size();
  
@@ -199,7 +224,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
  
                      auto res = std::make_unique<server_task_result_slot_erase>();
                      res->id       = task.id;
-@@ -3902,7 +3921,7 @@
+@@ -3902,7 +3923,7 @@
                  slot.release();
  
                  // the failed batch may not have reached the memory, so the cached prompt cannot be trusted
@@ -208,7 +233,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
              }
          }
      }
-@@ -4538,6 +4557,14 @@
+@@ -4538,6 +4559,14 @@
                          // keep track how many tokens we can reuse from the previous state
                          int n_past = 0;
  
@@ -223,7 +248,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
                          // empty prompt passed -> release the slot and send empty response
                          if (input_tokens.empty()) {
                              SLT_WRN(slot, "%s", "empty prompt - releasing slot\n");
-@@ -4602,26 +4629,45 @@
+@@ -4602,26 +4631,45 @@
                                  return;
                              }
  
@@ -269,7 +294,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
  
                                  const auto n_cache_reuse = slot.task->params.n_cache_reuse;
  
-@@ -4684,6 +4730,7 @@
+@@ -4684,6 +4732,7 @@
                                      }
  
                                      SLT_DBG(slot, "after context reuse, new n_past = %d\n", n_past);
@@ -277,7 +302,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
                                  }
                              } else {
                                  // if we don't cache the prompt, we have to remove all previous tokens
-@@ -4694,6 +4741,7 @@
+@@ -4694,6 +4743,7 @@
  
                              // number of cached tokens shared with the new prompt, before any checkpoint is restored
                              const int n_prefix = n_past;
@@ -285,7 +310,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
  
                              // ref: https://github.com/ggml-org/llama.cpp/pull/24110
                              const bool has_new_tokens = (n_past < slot.task->n_tokens());
-@@ -4762,6 +4810,7 @@
+@@ -4762,6 +4812,7 @@
                                          // restored from a slot file, not guaranteed to load - fall back to full prompt re-processing
                                          SLT_WRN(slot, "%s", "failed to load context checkpoint restored from a slot file\n");
                                          reuse = {};
@@ -293,14 +318,19 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
                                      } else {
                                          // restore the draft's speculative state
                                          common_speculative_set_state(spec.get(), slot.id, cur.data_spec);
-@@ -4803,6 +4852,15 @@
+@@ -4803,6 +4854,20 @@
                          slot.stats.n_prompt_cached    = n_past;
                          slot.stats.n_prompt_processed = 0;
  
 +                        if (server_reuse_why_on()) {
 +                            reuse_why.n_prompt = slot.task->n_tokens();
 +                            reuse_why.n_past   = n_past;
-+                            SLT_INF(slot, "%s\n", server_reuse_why_line(reuse_why).c_str());
++                            // a routine reuse goes to the debug log (-v); a request that reads cached tokens again to the info log
++                            if (server_reuse_why_routine(reuse_why)) {
++                                SLT_DBG(slot, "%s\n", server_reuse_why_line(reuse_why).c_str());
++                            } else {
++                                SLT_INF(slot, "%s\n", server_reuse_why_line(reuse_why).c_str());
++                            }
 +                        }
 +                        slot.reuse_cleared    = nullptr;
 +                        slot.reuse_from_cache = false;
@@ -309,7 +339,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
                          metrics.add_prompt_cached(n_past);
  
                          slot.prompt.tokens.keep_first(n_past);
-@@ -5216,7 +5274,7 @@
+@@ -5216,7 +5281,7 @@
  
          // cells shared with another slot (see copy_prefix_to) stay with it, only the cells of this request are freed
          // prompt_clear() ends the sharing, the recompute fills cells of its own
@@ -318,7 +348,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
          victim->state         = SLOT_STATE_PREEMPTED;
          victim->preempt_epoch = n_slot_release;
  
-@@ -5309,7 +5367,7 @@
+@@ -5309,7 +5374,7 @@
  
                              // note: it's complicated to keep track of how much of the current batch has been
                              //       processed before the error occurred, so we simply clear the entire context

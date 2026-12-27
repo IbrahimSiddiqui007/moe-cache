@@ -26,6 +26,11 @@ static void has(const server_reuse_why_in & r, const char * want, const char * w
     printf("  %s %s\n      %s\n", ok ? "ok  " : "FAIL", what, s.c_str());
     if (!ok) fails++;
 }
+static void level(const server_reuse_why_in & r, bool routine, const char * what) {
+    const bool ok = server_reuse_why_routine(r) == routine;
+    printf("  %s %s: %s\n", ok ? "ok  " : "FAIL", what, routine ? "debug (routine)" : "info (read again)");
+    if (!ok) fails++;
+}
 static void hasnt(const server_reuse_why_in & r, const char * bad, const char * what) {
     const std::string s = server_reuse_why_line(r);
     const bool ok = strstr(s.c_str(), bad) == nullptr;
@@ -101,6 +106,24 @@ int main() {
     std::string longw(1000, 'x');
     r = {}; r.n_prompt = 1; r.used_before = true; r.cleared = longw.c_str();
     has(r, "likely reason: the slot's cache was dropped before this request (xxx", "a long reason is cut, not overflowed");
+    // the log level (Codex #18): a routine reuse goes to debug, a read-again to info
+    r = {}; r.n_prompt = 60500; r.n_cached = 60000; r.n_lcp = 60000; r.n_prefix = 60000; r.n_past = 60000; r.used_before = true;
+    level(r, true, "append");
+    r.from_cache = true; level(r, true, "append restored from the prompt cache");
+    r = {}; r.n_prompt = 1000; r.n_cached = 1000; r.n_lcp = 1000; r.n_prefix = 1000; r.n_past = 999; r.used_before = true;
+    level(r, true, "same prompt again (one token for the logits)");
+    r = {}; r.n_prompt = 900; r.n_cached = 1000; r.n_lcp = 900; r.n_prefix = 900; r.n_past = 899; r.used_before = true;
+    level(r, true, "shorter prompt inside the cache");
+    r = {}; r.n_prompt = 64000; r.n_cached = 63000; r.n_lcp = 41234; r.n_prefix = 41234; r.n_past = 41234; r.used_before = true;
+    level(r, false, "differs inside the cache");
+    r = {}; r.n_prompt = 50000; level(r, false, "first request on the slot");
+    r.used_before = true; r.cleared = "evicted: the KV cache ran out of room for another request"; level(r, false, "evicted slot");
+    r = {}; r.n_prompt = 800; r.n_cached = 800; r.n_lcp = 800; r.cache_off = "cache_prompt is false"; level(r, false, "cache off");
+    r = {}; r.n_prompt = 5000; r.n_cached = 4000; r.n_lcp = 4000; r.n_cap = 1200; r.cap = "a child request starts from the prefix it shares with its parent";
+    r.n_prefix = 1200; r.n_past = 1200; level(r, false, "a cap below the cache");
+    r = {}; r.n_prompt = 2690; r.n_cached = 2680; r.n_lcp = 2680; r.n_prefix = 2680; r.n_past = 2673; r.used_before = true;
+    level(r, false, "append that went back to an older checkpoint");
+    r.n_past = 0; r.ckpt_failed = true; level(r, false, "checkpoint load failure");
     printf(fails ? "FAIL: %d case(s)\n" : "all reasons ok\n", fails);
     return fails ? 1 : 0;
 }
@@ -114,7 +137,13 @@ grep -q '^+.*getenv("LLAMA_REUSE_WHY"); return !(v && v\[0\] == '"'"'0'"'"');' "
 # (in the source the stats line comes after the last-token step and before keep_first(n_past))
 awk '/^ *slot.stats.n_prompt_cached    = n_past;/{a=NR} /^\+ *if \(server_reuse_why_on\(\)\) \{/{b=NR} END{exit !(a && b && a < b && b - a < 6)}' "$P" \
   || fail "0117: the line must come right after slot.stats.n_prompt_cached = n_past (n_past final)"
-grep -q '^+ *SLT_INF(slot, "%s\\n", server_reuse_why_line(reuse_why).c_str());' "$P" || fail "0117: one info line per request"
+# one line per request: routine at debug, a read-again at info (Codex #18)
+awk '/^\+ *if \(server_reuse_why_routine\(reuse_why\)\) \{/{a=NR} /^\+ *SLT_DBG\(slot, "%s\\n", server_reuse_why_line\(reuse_why\).c_str\(\)\);/{b=NR} /^\+ *SLT_INF\(slot, "%s\\n", server_reuse_why_line\(reuse_why\).c_str\(\)\);/{c=NR} END{exit !(a && b == a + 1 && c == b + 2)}' "$P" \
+  || fail "0117: a routine reuse logs at debug, a read-again at info"
+# with the line off, no extra prefix scans (Codex #12): both scans in the prompt-cache update are gated by the switch
+grep -q '^+ *const int  n_lcp_slot   = reuse_why_on ? (int) slot.prompt.tokens.get_common_prefix(task.tokens) : 0;' "$P" || fail "0117: the scan before the restore runs only while the line is on"
+grep -q '^+ *if (reuse_why_on && slot.prompt.n_tokens() > 0 && (int) slot.prompt.tokens.get_common_prefix(task.tokens) > n_lcp_slot) {' "$P" || fail "0117: the scan after the restore runs only while the line is on"
+[ "$(grep -c '^+.*get_common_prefix' "$P")" = 2 ] || fail "0117: the patch adds exactly the two gated prefix scans"
 grep -q '^+ *reuse_why.n_lcp = n_past;' "$P" || fail "0117: the first differing position is taken right after get_common_prefix"
 grep -q '^+ *reuse_why.ckpt_failed = true;' "$P" || fail "0117: a failed checkpoint load is recorded"
 grep -q '^+ *reuse_why.n_cap = n_past;' "$P" || fail "0117: n_past after the child, decision and aLoRA caps is recorded"
