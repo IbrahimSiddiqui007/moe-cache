@@ -469,7 +469,16 @@ def run_arm(arm, recs, toks, part_of, layer_pool, slots, eb, a, n_layer, n_exper
         for q in pools:
             q.mask = np.zeros((n_layer, n_expert), dtype=bool)
     n_tok = max(toks) + 1 if toks else 0
-    warm = int(n_tok * a.warmup)
+    # warm-up per trace (the bar: "first 10 % of each trace's decode tokens"): token t is scored when it lies past the first --warmup share of its own part
+    span = {}
+    for t_, pt in zip(toks, part_of):
+        if t_ >= 0:
+            lo_, hi_ = span.get(pt, (t_, t_))
+            span[pt] = (min(lo_, t_), max(hi_, t_))
+    scored_tok = set()
+    for lo_, hi_ in span.values():
+        scored_tok.update(range(lo_ + int((hi_ - lo_ + 1) * a.warmup), hi_ + 1))
+    warm = 0
     per_part = collections.defaultdict(lambda: [0, 0, 0])      # part -> [picks, hits, tokens]
     picks = hits = 0
     pf_issued = pf_used_next = pf_used_ever = pf_budget_cut = 0
@@ -497,7 +506,7 @@ def run_arm(arm, recs, toks, part_of, layer_pool, slots, eb, a, n_layer, n_exper
                     del prefetched[k]
             for k in [k for k, v in prefetched.items() if k[0] == il and v == "next"]:
                 prefetched[k] = "later"
-        if fc is not None and t >= warm:
+        if fc is not None and t in scored_tok:
             nr = ~p.mask[il]
             P = fc.p1[il][nr]
             Uu = np.zeros(n_expert, dtype=bool); Uu[uniq] = True
@@ -517,7 +526,7 @@ def run_arm(arm, recs, toks, part_of, layer_pool, slots, eb, a, n_layer, n_exper
         h, fills = p.step(il, uniq, {"next": lambda k, i=i: nxt[i].get(k[1], 10 ** 12)})
         for k in fills:
             prefetched.pop(k, None)
-        if t >= warm:
+        if t in scored_tok:
             picks += len(uniq); hits += h
             pp = per_part[part_of[i]]; pp[0] += len(uniq); pp[1] += h
             miss_tok[t] += len(uniq) - h
@@ -544,12 +553,12 @@ def run_arm(arm, recs, toks, part_of, layer_pool, slots, eb, a, n_layer, n_exper
                 prefetched.pop(v, None)
                 prefetched[k] = "next"
                 budget_left -= cost
-                if t >= warm:
+                if t in scored_tok:
                     pf_issued += 1
-    for t in range(warm, n_tok):
+    for t in scored_tok:
         if t in tok_part:
             per_part[tok_part[t]][2] += 1
-    scored = max(1, n_tok - warm)
+    scored = max(1, len(scored_tok))
     eb_avg = sum(eb[layer_pool[l]] for l in layer_pool) / len(layer_pool)
     miss_per_tok = (picks - hits) / scored
     t_tok = a.rest_ms + miss_per_tok * eb_avg / (a.upload_gibs * 2 ** 30) * 1e3
