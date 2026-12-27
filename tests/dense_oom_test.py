@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(new is not None and layers_of(new) == 6, f"plenty free now (the estimate was wrong): exactly one more layer, 6 (got {layers_of(new) if new else None})")
     new, what = mc.dense_oom_replan(cmd5, model, ctx, True, 0.5 * GIB, 0.25)
     check(new is not None and layers_of(new) == 24 and new[new.index("-ub") + 1] == "256", f"almost nothing free: all 24 layers and -ub 256 (got {layers_of(new) if new else None})")
-    new, what = mc.dense_oom_replan(cmd5, model, ctx, True, 1.3 * GIB, 0.25)
+    new, what = mc.dense_oom_replan(cmd5, model, ctx, True, 1.3 * GIB + 2048 * 32000 * 2, 0.25)      # LAUNCHER-1067: the tied output copy of token_embd (125 MiB) is counted on the GPU
     check(new is not None and 6 < layers_of(new) < 24, f"some memory gone: several more layers (got {layers_of(new) if new else None})")
     check(new is not None and new.count("-ot") == 1, "one -ot only")
     # no free-memory figure: an eighth of the layers more (24 / 8 = 3)

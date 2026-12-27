@@ -690,13 +690,12 @@ def dense_gpu_fit(path, ctx, free_bytes, kv_q8=False, margin_gib=0.25, gap_gib=0
                 pairs.append((name, size))
                 emb += size if is_host_side(name) else 0
         head = output_head(pairs)
-        if head["tied"]:
-            emb -= head["bytes"]          # LAUNCHER-1067: a tied model's output copy of token_embd is on the GPU (the loader places it as the output layer)
+        tied_gib = head["bytes"] / GiB if head["tied"] else 0.0          # LAUNCHER-1067: a tied model's output copy of token_embd is on the GPU (the loader places it as the output layer)
         kv = kv_bytes(path, ctx, kv_q8=kv_q8, n_seq=nseq, ub=ub, swa_full=swa_full)       # ub / swa_full: the sliding-window cache as this plan runs it
         if kv is None:
             return None
         skipped = nextn_bytes(path) / GiB if skip_mtp else 0.0          # MTP is off and this llama-server does not load the MTP layer: it takes no GPU memory
-        model = (total - emb) / GiB - skipped
+        model = (total - emb) / GiB + tied_gib - skipped
         free = free_bytes / GiB - gap_gib
         need = (measured_gib if measured_gib else model + kv / GiB + fixed) + margin_gib
         moved = bool(head_cpu and head["bytes"] and need > free)        # LAUNCHER-1067 (opt-in): -ot keeps the head in host RAM, only when the plan does not fit with it on the GPU
