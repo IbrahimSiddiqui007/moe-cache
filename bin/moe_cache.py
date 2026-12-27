@@ -1770,6 +1770,10 @@ def memory_env_stage(a, ls, lib, model, profile, stock, gcache, machine):
             say(f"moe-cache: expert read-ahead: the cache's warm-start experts (from the usage profile {profile}) are asked for from the system in the background while the model loads (a hint) when the model file fits "
                 "the RAM limit; the plugin prints its decision (built, not measured at this version); MOE_CACHE_PREFETCH_EXPERTS=0 turns it off; --exact passes 0 unless you set "
                 "MOE_CACHE_PREFETCH_EXPERTS yourself (your value wins)")
+    # PREFILL-1786: token slices change a long-prompt block's batch shape, and the laptop check (12-27, Qwen3.6-35B-A3B-UD-IQ3_XXS) showed the first token's
+    # probabilities move a little (same top token): --exact turns them off explicitly, unless you set MOE_CACHE_TOKEN_SLICE yourself (your value wins)
+    if not stock and getattr(a, "exact", False) and os.environ.get("MOE_CACHE_TOKEN_SLICE") is None:
+        env.append(("MOE_CACHE_TOKEN_SLICE", "0"))
     cap = machine.mem_cap()
     if a.max_ram:
         env.append(("MOE_CACHE_MAX_RAM_GB", a.max_ram))
