@@ -1009,6 +1009,21 @@ finally:
 check([n for n, _, _ in seen_cwd] == ["convert_hf_to_gguf.py", "llama-quantize"] and all(c and os.path.realpath(c) == os.path.realpath(tmp) for _, c, _ in seen_cwd)
       and all(not rel for _, _, rel in seen_cwd), f"F2: converter and quantizer start in their own folder with absolute paths, though the caller sat in the model folder with relative arguments ({seen_cwd})")
 
+# critic N2: a relative interpreter (--ingest-python .venv/bin/python) and a relative MOE_CACHE_CONVERT still work, though the converter starts in its own folder
+rel_dir = os.path.join(tmp, "relwork"); os.makedirs(os.path.join(rel_dir, "venv"))
+os.symlink(sys.executable, os.path.join(rel_dir, "venv", "python"))
+make_model(os.path.join(rel_dir, "mdl"))
+old_cwd = os.getcwd()
+os.chdir(rel_dir)
+old_conv = os.environ["MOE_CACHE_CONVERT"]
+try:
+    os.environ["MOE_CACHE_CONVERT"] = os.path.relpath(conv, rel_dir)
+    pr_ = ing.ingest("mdl", quant="Q4_K_M", cache_dir=cache, python="venv/python")
+finally:
+    os.chdir(old_cwd)
+    os.environ["MOE_CACHE_CONVERT"] = old_conv
+check(pr_ and os.path.isfile(pr_), "N2: a relative --ingest-python and a relative MOE_CACHE_CONVERT work (made absolute before the converter starts in its own folder)")
+
 # Codex review cfc5c2fa #3: no empty, relative or working-directory entry reaches the converter's PYTHONPATH
 os.environ.pop("PYTHONPATH", None)
 cwd_ = os.getcwd()

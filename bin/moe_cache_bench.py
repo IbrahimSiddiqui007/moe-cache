@@ -378,8 +378,8 @@ def run_chat_arm(model, mode, a, port, workdir, key, plan_line):
 def server_info(ls):
     """(`llama-server --list-devices` text, its version line)."""
     try:
-        lst = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        ver = subprocess.run([ls, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        lst = subprocess.run([ls, "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=os.path.dirname(os.path.abspath(ls)))
+        ver = subprocess.run([ls, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=os.path.dirname(os.path.abspath(ls)))
         return lst.stdout + lst.stderr, next((l.strip() for l in (ver.stdout + ver.stderr).splitlines() if "version" in l), "unknown")
     except (OSError, subprocess.TimeoutExpired):
         return "", "unknown"

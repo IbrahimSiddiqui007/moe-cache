@@ -389,7 +389,7 @@ def server_has_mtp(ls):
     asked once per llama-server."""
     if ls not in _MTP_SERVER:
         try:
-            _MTP_SERVER[ls] = "draft-mtp" in subprocess.run([ls, "--help"], capture_output=True, text=True, timeout=30).stdout
+            _MTP_SERVER[ls] = "draft-mtp" in subprocess.run([ls, "--help"], capture_output=True, text=True, timeout=30, cwd=os.path.dirname(os.path.abspath(ls))).stdout
         except Exception:
             _MTP_SERVER[ls] = False
     return _MTP_SERVER[ls]
@@ -2459,7 +2459,7 @@ class Store:
         if bad:
             raise ValueError(f"'{r}' is not used: {bad}")
         try:
-            o = subprocess.run([r, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            o = subprocess.run([r, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, cwd=os.path.dirname(os.path.abspath(r)))
             text = (o.stdout + o.stderr).strip()
         except (OSError, subprocess.SubprocessError) as e:
             raise ValueError(f"'{r}' could not be run: {e}")

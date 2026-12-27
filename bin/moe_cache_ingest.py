@@ -333,7 +333,7 @@ def find_tool(env, script_name, which_name=None):
     v = os.environ.get(env)
     if v:
         if os.path.isfile(v):
-            return v
+            return os.path.abspath(v)       # absolute: the tool is started from another folder (critic N2)
         raise Refuse(f"{env}={v} is not a file")
     for d in llama_dirs():
         for sub in ("", "bin", os.path.join("build", "bin")):
@@ -892,6 +892,10 @@ def _ingest(folder, quant=None, cache_dir=None, force=False, verify=False, dry_r
             f"{IMATRIX_CHUNKS} chunks of {IMATRIX_CTX} tokens at most) over the bf16 GGUF before the quantize step. This is LONG: a guess of about {eta} min extra for {params / 1e9:.0f}B parameters on a CPU, "
             f"much longer when the bf16 file does not fit in RAM. A matrix from so little text is a small calibration set, not a full one, and its quality against {'a plain Q2_K' if q in MATRIX_OPTIONAL else 'Q3_K_S'} has not been judged")
     py = python or os.environ.get("MOE_CACHE_INGEST_PYTHON") or sys.executable
+    if os.sep in py or (os.altsep and os.altsep in py):
+        py = os.path.abspath(py)          # a relative interpreter path is resolved against the caller's folder once, before the child starts in another (critic N2)
+    else:
+        py = shutil.which(py) or py
     need, inter, final = disk_need(params, q, nbytes if native else None)
     free = free_bytes(models)
     say(f"moe-cache ingest: disk: needs about {need / GIB:.1f} GiB ({inter / GIB:.1f} temporary bf16 + {final / GIB:.1f} {q} + margin), {free / GIB:.1f} GiB free where {models} is")
